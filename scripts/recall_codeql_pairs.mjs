@@ -95,6 +95,7 @@ const archiveVerifier = String.raw`
 import hashlib, json, re, sys, zipfile, xml.etree.ElementTree as ET
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from xml.parsers import expat
 def digest_of(content, prefix=b"", raw_digest=None):
     digest = hashlib.sha256(prefix)
     for chunk in iter(lambda: content.read(1024 * 1024), b""):
@@ -117,6 +118,29 @@ def java_declarations(java):
     return re.sub(tokens, keep_parameter_name, java, flags=re.X)
 
 sql_noncode = re.compile(r"""--[^\r\n]*|/\*[\s\S]*?(?:\*/|\Z)|'(?:\\.|''|[^'\\])*(?:'|\Z)|"(?:\\.|""|[^"\\])*(?:"|\Z)|\x60(?:\x60\x60|[^\x60])*(?:\x60|\Z)""")
+
+def mapper_statement_locations(xml):
+    parser = expat.ParserCreate(namespace_separator="}")
+    parser.SetParamEntityParsing(expat.XML_PARAM_ENTITY_PARSING_NEVER)
+    parser.ExternalEntityRefHandler = lambda *_: 0
+    locations = {}
+    depth = 0
+
+    def start(tag, attributes):
+        nonlocal depth
+        depth += 1
+        if depth == 2 and "id" in attributes:
+            locations[tag, attributes["id"]] = {
+                "line": parser.CurrentLineNumber, "byte_offset": parser.CurrentByteIndex}
+
+    def end(_):
+        nonlocal depth
+        depth -= 1
+
+    parser.StartElementHandler = start
+    parser.EndElementHandler = end
+    parser.Parse(xml, True)
+    return locations
 
 def mapper_bindings(archive, entries, prefix, packets, contexts):
     mappers = {}
@@ -161,10 +185,12 @@ def mapper_bindings(archive, entries, prefix, packets, contexts):
             except ET.ParseError:
                 continue
             if root.tag == "mapper" and root.get("namespace") == namespace:
-                candidates.append((logical, hashlib.sha256(xml).hexdigest(), root))
+                candidates.append((logical, xml, root))
         if len(candidates) != 1:
             continue
-        xml_path, xml_sha256, root = candidates[0]
+        xml_path, xml, root = candidates[0]
+        xml_sha256 = hashlib.sha256(xml).hexdigest()
+        locations = None
         ids = Counter(x.get("id") for x in root)
         for stmt in root:
             method = stmt.get("id", "")
@@ -189,10 +215,18 @@ def mapper_bindings(archive, entries, prefix, packets, contexts):
                     and re.search(r"#\{\s*" + re.escape(loop.get("item")) + r"\s*(?:,[^}]+)?\}",
                         sql_noncode.sub(" ", "".join(loop.itertext()))) for loop in stmt.iter("foreach"))
                 if raw or bound:
+                    if locations is None:
+                        try:
+                            locations = mapper_statement_locations(xml)
+                        except expat.ExpatError:
+                            locations = {}
+                    location = locations.get((stmt.tag, method))
+                    if location is None:
+                        continue
                     line = java.count("\n", 0, signature.start(1) + param.start()) + 1
                     yield {"namespace": namespace, "statement": method, "parameter": name,
                         "interface": {"path": path, "sha256": binding["sha256"], "line": line},
-                        "mapper": {"path": xml_path, "sha256": xml_sha256},
+                        "mapper": {"path": xml_path, "sha256": xml_sha256, **location},
                         "binding": "raw_in_list" if raw else "bound_collection"}
 
 def verify_group(items):

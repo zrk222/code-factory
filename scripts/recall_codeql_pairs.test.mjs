@@ -68,7 +68,7 @@ function stagedPair(t, archivePrefix = 'src', ecosystem = 'PyPI', trailingSource
   const archiveFiles = Object.fromEntries(Object.entries(archiveText).map(([side, text]) =>
     [side, { [sample]: text, 'helper.py': 'VALUE = 0\n', ...archiveExtras[side] }]));
   const zip = spawnSync(process.env.CF_RECALL_PYTHON ?? 'python', ['-I', '-c',
-    'import json, sys, zipfile\nfor side, files in json.load(sys.stdin).items():\n with zipfile.ZipFile(side + ".zip", "w") as a:\n  for path, text in files.items(): a.writestr(sys.argv[1] + "/" + path, text)',
+    'import json, sys, zipfile\nfor side, files in json.load(sys.stdin.buffer).items():\n with zipfile.ZipFile(side + ".zip", "w") as a:\n  for path, text in files.items(): a.writestr(sys.argv[1] + "/" + path, text)',
     archivePrefix],
   { cwd: root, input: JSON.stringify(archiveFiles), encoding: 'utf8', windowsHide: true });
   assert.equal(zip.status, 0, zip.stderr ?? zip.error?.message);
@@ -227,8 +227,9 @@ test('archive-bound MyBatis bindings reach review without changing strict hunk r
     assert.equal(evidence.old.parameter, 'ids');
     assert.equal(evidence.old.binding, 'raw_in_list');
     assert.equal(evidence.fixed?.binding ?? null, bindingKind);
-    assert.deepEqual(evidence.old.mapper, { path: mapper, sha256: sha256(oldXml) });
-    assert.deepEqual(evidence.fixed?.mapper ?? null, bindingKind ? { path: mapper, sha256: sha256(fixedMapper) } : null);
+    const mapperLocation = text => ({ path: mapper, sha256: sha256(text), line: 1, byte_offset: text.indexOf('<select') });
+    assert.deepEqual(evidence.old.mapper, mapperLocation(oldXml));
+    assert.deepEqual(evidence.fixed?.mapper ?? null, bindingKind ? mapperLocation(fixedMapper) : null);
     const caseEvidence = joined.case_evidence[0];
     const { source_routing } = caseEvidence.layers[1];
     assert.deepEqual(source_routing.old.routes.find(row => row.path === mapper),
@@ -271,7 +272,8 @@ test('MyBatis binds qualified parameters and renamed XML without crediting comme
     'interface Sample { int selectIds(@org.apache.ibatis.annotations.Param("ids") String ids); }'].join('\n');
   const renamed = 'resources/read-model.xml';
   const conventional = 'resources/Sample.xml';
-  const mapper = body => '<mapper namespace="sample.Sample"><select id="selectIds">'
+  const mapper = body => '<mapper namespace="sample.Sample">\r\n'
+    + '<!-- café <select id="selectIds">example</select> -->\r\n<select id="selectIds">'
     + body + '</select></mapper>';
   const raw = mapper('SELECT id FROM example WHERE id IN (${ids})');
   const fixed = mapper('SELECT id FROM example WHERE id IN <foreach collection="ids" item="value" open="(" close=")">'
@@ -292,12 +294,13 @@ test('MyBatis binds qualified parameters and renamed XML without crediting comme
   const [scored] = observe(raw, fixed);
   assert.equal(scored.old.binding, 'raw_in_list');
   assert.equal(scored.fixed.binding, 'bound_collection');
-  assert.deepEqual(scored.old.mapper, { path: renamed, sha256: sha256(raw) });
+  assert.deepEqual(scored.old.mapper, { path: renamed, sha256: sha256(raw), line: 3,
+    byte_offset: Buffer.byteLength(raw.slice(0, raw.lastIndexOf('<select'))) });
   assert.equal(observe(raw, fixed, true), undefined);
   assert.equal(observe(raw.replace('${ids}', '${IDS}'), fixed), undefined);
   assert.equal(observe(mapper('SELECT id FROM example /* WHERE id IN (${ids}) */'), fixed), undefined);
   assert.equal(observe(mapper("SELECT 'WHERE id IN (${ids})' FROM example"), fixed), undefined);
-  const [uncertain] = observe(raw, fixed.replace('</select>', ' /* remaining ${ids} */</select>'));
+  const [uncertain] = observe(raw, fixed.replace('</select></mapper>', ' /* remaining ${ids} */</select></mapper>'));
   assert.equal(uncertain.fixed, null);
   const [mixed] = observe(raw, fixed.replace('</foreach>', ' ${value}</foreach>'));
   assert.equal(mixed.fixed, null);
