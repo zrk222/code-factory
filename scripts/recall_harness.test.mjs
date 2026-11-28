@@ -2447,12 +2447,12 @@ test('captured OpenGrep traces preserve precise off-hunk matches across source f
     codeFlows: [{ threadFlows: threads.map(locations => ({ locations })) }],
   }] }] });
   const hunks = {
-    [anchor]: { old: [3], new: [3], new_path: anchor },
+    [anchor]: { old: [2, 3], new: [2, 3], new_path: anchor },
     [sink]: { old: [1], new: [1], new_path: 'src/moved.ts' },
   };
-  const score = (threads, newFindings = [], families = ['sql']) => scoreCase({
+  const score = (threads, newFindings = [], families = ['sql'], editedLines) => scoreCase({
     hunks, families, oldFindings: sarifFindings(make(threads), eligibleFiles, undefined, undefined, true),
-    newFindings, rules: { 'javascript.fixture': ['sql'] },
+    newFindings, editedLines, rules: { 'javascript.fixture': ['sql'] },
   });
   const source = position(anchor, 3), endpoint = position(sink, 9);
   const positive = score([[source, endpoint], [source, endpoint]]);
@@ -2461,6 +2461,13 @@ test('captured OpenGrep traces preserve precise off-hunk matches across source f
     rule: 'javascript.fixture', sink: { path: sink, line: 9 }, anchor: { path: anchor, line: 3 },
     source_paths: [anchor, sink], fixed_sink_residual: false,
   }]);
+  const context = position(anchor, 2);
+  const editedLines = { deleted: new Map([[anchor, new Set([3])]]), added: new Map() };
+  const withEdit = score([[context, source, endpoint]], [], ['sql'], editedLines);
+  assert.equal(withEdit.hunk_hit, false);
+  assert.deepEqual(withEdit.anchored_trace_matches[0].anchor, { path: anchor, line: 3, on_deleted_line: true });
+  assert.deepEqual(score([[context, endpoint]], [], ['sql'], editedLines).anchored_trace_matches[0].anchor,
+    { path: anchor, line: 2, on_deleted_line: false });
   const fixed = [{ rule: 'javascript.fixture', path: 'src/moved.ts', line: 15 }];
   assert.equal(score([[source, endpoint]], fixed).anchored_trace_matches[0].fixed_sink_residual, true);
   assert.equal(score([[source, endpoint]], [], ['cmd']).anchored_trace_matches, undefined);

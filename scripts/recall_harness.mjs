@@ -328,21 +328,24 @@ function verifiedTraceSteps(thread, path, line) {
 }
 
 // Match a complete, source-bound flow to a changed line while keeping its actual endpoint.
-export function anchoredTraceMatches({ oldFindings, newFindings, hunks, families, rules, flows }) {
+export function anchoredTraceMatches({ oldFindings, newFindings, hunks, families, rules, flows, deletedLines }) {
   const wanted = new Set(families);
   const sinkKey = (rule, path) => JSON.stringify([rule, path]);
   const fixedSinks = new Set(newFindings.map(({ rule, path }) => sinkKey(rule, path)));
   const matches = new Map();
+  const onDeletedLine = ({ path, line }) => deletedLines?.get(path)?.has(line) === true;
   for (const [index, finding] of oldFindings.entries()) {
     const { rule, path, line, span } = finding;
     if (hunks[path]?.old?.includes(line) || !rules[rule]?.some(family => wanted.has(family))) continue;
     for (const thread of (flows?.[index] ?? finding.threads ?? []).flat()) {
       const steps = verifiedTraceSteps(thread, path, line);
       if (!steps) continue;
-      const anchor = steps.slice(0, -1).find(step => hunks[step.path]?.old?.includes(step.line));
+      const candidates = steps.slice(0, -1).filter(step => hunks[step.path]?.old?.includes(step.line));
+      const anchor = (deletedLines && candidates.find(onDeletedLine)) ?? candidates[0];
       if (!anchor) continue;
       const match = {
-        rule, sink: { path, line, ...(span ? { span } : {}) }, anchor: { path: anchor.path, line: anchor.line },
+        rule, sink: { path, line, ...(span ? { span } : {}) },
+        anchor: { path: anchor.path, line: anchor.line, ...(deletedLines && { on_deleted_line: onDeletedLine(anchor) }) },
         source_paths: [...new Set(steps.map(step => step.path))].sort(),
         fixed_sink_residual: fixedSinks.has(sinkKey(rule, hunks[path]?.new_path ?? path)),
       };
@@ -396,7 +399,7 @@ export function scoreCase({ families, hunks, editedLines, oldFindings, newFindin
     added_line_residuals: residual.filter(f => editedLines.added.get(f.path)?.has(f.line)).map(f => [f.rule, f.path, f.line]),
   };
   const anchored = oldFindings.some(f => f.threads?.length)
-    ? anchoredTraceMatches({ oldFindings, newFindings, hunks, families, rules }) : [];
+    ? anchoredTraceMatches({ oldFindings, newFindings, hunks, families, rules, deletedLines: editedLines?.deleted }) : [];
   return { ...(anchored.length ? { anchored_trace_matches: anchored } : {}), hunk_hit: hunkHits.length > 0, trace_hit: traceHits.length > 0, file_hit: oldHits.length > 0,
     hunk_findings: hunkHits.map(f => [f.rule, f.path, f.line]),
     ...(hunkSpans.some(Boolean) ? { hunk_spans: hunkSpans } : {}), matched_hunk_families: matchedFamilies,
