@@ -116,9 +116,12 @@ def java_declarations(java):
 
     return re.sub(tokens, keep_parameter_name, java, flags=re.X)
 
-def mapper_bindings(archive, entries, prefix, packets):
+sql_noncode = re.compile(r"""--[^\r\n]*|/\*[\s\S]*?(?:\*/|\Z)|'(?:\\.|''|[^'\\])*(?:'|\Z)|"(?:\\.|""|[^"\\])*(?:"|\Z)|\x60(?:\x60\x60|[^\x60])*(?:\x60|\Z)""")
+
+def mapper_bindings(archive, entries, prefix, packets, contexts):
     mappers = {}
     prefix = prefix + "/" if prefix else ""
+    changed_xml = {prefix + path for path in contexts if path.endswith(".xml")}
     for name, count in entries.items():
         if count == 1 and name.startswith(prefix) and name.endswith(".xml"):
             mappers.setdefault(name.rsplit("/", 1)[-1], []).append(name)
@@ -136,11 +139,16 @@ def mapper_bindings(archive, entries, prefix, packets):
         interface = re.search(r"(?m)^\s*(?:public\s+)?interface\s+(\w+)\b", java)
         if not package or not interface or path.rsplit("/", 1)[-1] != interface[1] + ".java":
             continue
-        if not re.search(r"(?m)^\s*import\s+org\.apache\.ibatis\.annotations\.Param\s*;", java):
+        qualified_param = r"org\.apache\.ibatis\.annotations\.Param"
+        imported = re.search(r"(?m)^\s*import\s+" + qualified_param + r"\s*;", java)
+        if not imported and not re.search(r"@" + qualified_param + r"\b", java):
             continue
+        annotation = r"(?:" + qualified_param + r"|Param)" if imported else qualified_param
         namespace = package[1] + "." + interface[1]
         candidates = []
-        for name in mappers.get(interface[1] + ".xml", []):
+        for name in sorted(set(mappers.get(interface[1] + ".xml", [])) | changed_xml):
+            if entries[name] != 1:
+                continue
             entry = archive.getinfo(name)
             logical = name[len(prefix):]
             if entry.file_size > 512 * 1024 or any(s in ("", ".", "..") for s in logical.split("/")) or "\\" in logical:
@@ -166,16 +174,20 @@ def mapper_bindings(archive, entries, prefix, packets):
             if len(signatures) != 1:
                 continue
             signature = signatures[0]
-            params = list(re.finditer(r'@Param\s*\(\s*"([A-Za-z_]\w*)"\s*\)', signature[1]))
+            params = list(re.finditer(r'@' + annotation + r'\s*\(\s*"([A-Za-z_]\w*)"\s*\)', signature[1]))
             counts = Counter(param[1] for param in params)
             sql = "".join(stmt.itertext())
+            live_sql = sql_noncode.sub(" ", sql)
             for param in params:
                 name = param[1]
                 if counts[name] != 1:
                     continue
-                raw = re.search(r"\bIN\s*\(\s*\$\{" + re.escape(name) + r"\}\s*\)", sql, re.I)
-                bound = any(loop.get("collection") == name and loop.get("item")
-                    and "#{" + loop.get("item") + "}" in "".join(loop.itertext()) for loop in stmt.iter("foreach"))
+                substitution = r"\$\{\s*" + re.escape(name) + r"\s*\}"
+                raw = re.search(r"\b(?i:IN)\s*\(\s*" + substitution + r"\s*\)", live_sql)
+                bound = not re.search(r"\$\{", sql) and any(
+                    loop.get("collection") == name and loop.get("item")
+                    and re.search(r"#\{\s*" + re.escape(loop.get("item")) + r"\s*(?:,[^}]+)?\}",
+                        sql_noncode.sub(" ", "".join(loop.itertext()))) for loop in stmt.iter("foreach"))
                 if raw or bound:
                     line = java.count("\n", 0, signature.start(1) + param.start()) + 1
                     yield {"namespace": namespace, "statement": method, "parameter": name,
@@ -229,7 +241,8 @@ def verify_group(items):
                 if item.get("contexts"):
                     side["context_sources"] = [source_binding(path) for path in item["contexts"]]
                 if item.get("java_sql_context"):
-                    side["sql_mapper_bindings"] = list(mapper_bindings(archive, entries, item["prefix"], verified))
+                    side["sql_mapper_bindings"] = list(mapper_bindings(
+                        archive, entries, item["prefix"], verified, item["contexts"]))
                 bindings[item["side"]] = side
     return bindings
 

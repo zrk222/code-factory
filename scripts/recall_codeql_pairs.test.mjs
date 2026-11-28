@@ -266,6 +266,43 @@ test('MyBatis archive evidence requires one live annotated interface declaration
   }
 });
 
+test('MyBatis binds qualified parameters and renamed XML without crediting comments or ambiguous namespaces', t => {
+  const java = ['package sample;',
+    'interface Sample { int selectIds(@org.apache.ibatis.annotations.Param("ids") String ids); }'].join('\n');
+  const renamed = 'resources/read-model.xml';
+  const conventional = 'resources/Sample.xml';
+  const mapper = body => '<mapper namespace="sample.Sample"><select id="selectIds">'
+    + body + '</select></mapper>';
+  const raw = mapper('SELECT id FROM example WHERE id IN (${ids})');
+  const fixed = mapper('SELECT id FROM example WHERE id IN <foreach collection="ids" item="value" open="(" close=")">'
+    + '#{value, jdbcType=INTEGER}</foreach>');
+  const observe = (oldXml, fixedXml, alternate = false) => {
+    const { value, capture, run } = stagedPair(t, 'src', 'Maven', java, {
+      extraChanges: [['M', renamed]],
+      archiveExtras: {
+        old: { [renamed]: oldXml, ...(alternate ? { [conventional]: raw } : {}) },
+        fixed: { [renamed]: fixedXml },
+      },
+    });
+    const pair = { ...value.cases[0], old: capture('old', undefined, true, []) };
+    const result = run({ ...value, cases: [pair] }).cases[0];
+    assert.equal(result.hunk_hit, false);
+    return result.sql_mapper_handoffs;
+  };
+  const [scored] = observe(raw, fixed);
+  assert.equal(scored.old.binding, 'raw_in_list');
+  assert.equal(scored.fixed.binding, 'bound_collection');
+  assert.deepEqual(scored.old.mapper, { path: renamed, sha256: sha256(raw) });
+  assert.equal(observe(raw, fixed, true), undefined);
+  assert.equal(observe(raw.replace('${ids}', '${IDS}'), fixed), undefined);
+  assert.equal(observe(mapper('SELECT id FROM example /* WHERE id IN (${ids}) */'), fixed), undefined);
+  assert.equal(observe(mapper("SELECT 'WHERE id IN (${ids})' FROM example"), fixed), undefined);
+  const [uncertain] = observe(raw, fixed.replace('</select>', ' /* remaining ${ids} */</select>'));
+  assert.equal(uncertain.fixed, null);
+  const [mixed] = observe(raw, fixed.replace('</foreach>', ' ${value}</foreach>'));
+  assert.equal(mixed.fixed, null);
+});
+
 
 test('changed archive context reaches review without pretending it was parsed', t => {
   const compose = 'compose.yml', removed = 'removed.toml', unrelated = 'unrelated.yml';
