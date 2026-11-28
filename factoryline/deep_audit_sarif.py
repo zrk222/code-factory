@@ -1606,7 +1606,7 @@ def _native_counts_disposition(counts):
 
 
 def _rule_accounting_gaps(
-    coverage, lane, required, report=None, *, execution_context=None
+    coverage, lane, required, report=None, *, execution_context=None, obligations=()
 ):
     if lane["engine"] == "zap":
         return ["ZAP_NATIVE_RULE_EXECUTION_REQUIRED"]
@@ -1614,7 +1614,8 @@ def _rule_accounting_gaps(
         return _codeql_retained_evidence_gaps(coverage, lane, required)
     if lane["engine"] == "semgrep" and "native_artifact_roles" in lane:
         return _semgrep_rule_execution_gaps(
-            coverage, lane, required, report, execution_context=execution_context
+            coverage, lane, required, report, execution_context=execution_context,
+            obligations=obligations,
         )
     if lane["engine"] == "trivy" and "native_artifact_roles" in lane:
         return _trivy_rule_execution_gaps(coverage, lane, required, report)
@@ -1879,9 +1880,13 @@ def _fuzz_retained_evidence_gaps(report, lane, sources):
 
 
 def _semgrep_rule_execution_gaps(
-    coverage, lane, required, report, *, execution_context=None
+    coverage, lane, required, report, *, execution_context=None, obligations=()
 ):
-    from .deep_audit_attestation import _php_interfile_profile, _semgrep_accounting
+    from .deep_audit_attestation import (
+        _PHP_SCOPED_RULE_EXECUTION,
+        _php_interfile_profile,
+        _semgrep_accounting,
+    )
     from .deep_audit_io import verify_semgrep_rule_execution
 
     try:
@@ -1900,6 +1905,7 @@ def _semgrep_rule_execution_gaps(
     if (
         "php_source_execution" not in coverage
         and "php_source_execution_sha256" not in account
+        and coverage["semgrep_rule_execution"]["schema"] != _PHP_SCOPED_RULE_EXECUTION
     ):
         return []  # Historical scan receipts carry no extraction assertion.
     try:
@@ -1907,7 +1913,7 @@ def _semgrep_rule_execution_gaps(
             coverage.get("profile_sha256"), lane
         ):
             return ["PHP_SOURCE_EXTRACTION_UNVERIFIED"]
-        expected = _semgrep_accounting(coverage, lane, required, checked)
+        expected = _semgrep_accounting(coverage, lane, required, checked, obligations=obligations)
         if account != expected or expected["state"] != "COMPLETE":
             return ["PHP_SOURCE_EXTRACTION_UNVERIFIED"]
     except (RuntimeAuditError, ValueError, TypeError, KeyError, AttributeError):
@@ -1998,7 +2004,8 @@ def _coverage_gaps(
     gaps = _coverage_source_gaps(report, coverage, lane, required)
     gaps.extend(_coverage_tool_gaps(coverage, lane))
     accounting_gaps = _rule_accounting_gaps(
-        coverage, lane, required, report, execution_context=execution_context
+        coverage, lane, required, report, execution_context=execution_context,
+        obligations=obligations,
     )
     if lane["engine"] == "gitleaks" and accounting_gaps:
         gaps.append("SECRETS_NATIVE_ACCOUNTING_UNAVAILABLE")

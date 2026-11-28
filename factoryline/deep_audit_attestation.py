@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from . import deep_audit_io as _deep_audit_io
 from datetime import datetime, timezone
+from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +20,7 @@ from .deep_audit_io import (
 )
 from .runtime_audit_common import sha256_bytes
 import base64
+import re
 from .enterprise_receipts import EnterpriseReceiptError, verify_signed_document
 from .runtime_audit_common import (
     RuntimeAuditError,
@@ -2296,6 +2298,8 @@ _PHP_INVENTORY_PROFILE = (
     "0ce6328aec1f2e4f9ec3874f9a083bf95fc76e16ad118f2d99f24e7c2d65c06f"
 )
 _SEMGREP_INVENTORY_FLAG = "--x-ignore-semgrepignore-files"
+_PHP_SCOPED_RULE_EXECUTION = "factory.semgrep-rule-execution.v3"
+_PHP_FULL_PARSER_EXECUTION = "factory.php-source-execution.v2"
 
 
 def _php_interfile_flags(ruleset_sha256):
@@ -2429,6 +2433,9 @@ def _semgrep_rule_runs(
     from .deep_audit_sarif import _local_execution_context
 
     execution_context = _local_execution_context(execution_context, lane)
+    scoped_php = _php_inventory_lane(lane)
+    if scoped_php and (execution_context or digest(profile) != _PHP_INVENTORY_PROFILE):
+        raise RuntimeAuditError("E_SEMGREP_PROFILE", "PHP inventory profile differs")
     if execution_context:
         from .deep_audit_sarif import _local_absolute_path
 
@@ -2512,7 +2519,10 @@ def _semgrep_rule_runs(
         )
     version = 2 if len(groups) < len(rules) else 1
     return {
-        "schema": f"factory.semgrep-rule-execution.v{version}",
+        "schema": (
+            _PHP_SCOPED_RULE_EXECUTION
+            if scoped_php else f"factory.semgrep-rule-execution.v{version}"
+        ),
         "observations": observations,
     }
 
@@ -2541,6 +2551,7 @@ def verify_semgrep_rule_execution(
     groups, observations = _deep_audit_io._semgrep_evidence_inputs(
         evidence, lane, sources
     )
+    scoped_php = evidence["schema"] == _PHP_SCOPED_RULE_EXECUTION
     findings, dispositions = [], []
     for (index, group), observation in zip(groups, observations):
         _deep_audit_io._semgrep_observation_identity(
@@ -2562,14 +2573,21 @@ def verify_semgrep_rule_execution(
             if single_rule
             else set()
         )
+        policy_excluded = (
+            _php_rule_exclusions(group[0], expected) if scoped_php else set()
+        )
+        expected -= policy_excluded
         scanned = _deep_audit_io._semgrep_scanned_sources(native, sources, lane)
         if scanned != expected or (not single_rule and native.get("results") != []):
             raise _deep_audit_io.RuntimeAuditError(
                 "E_SEMGREP_EXECUTION", "native source execution differs"
             )
-        findings.extend(
-            _deep_audit_io._semgrep_json_findings(native, group[0]["id"], sources)
+        rule_findings = _deep_audit_io._semgrep_json_findings(
+            native, group[0]["id"], sources
         )
+        if scoped_php and any(finding[1] not in scanned for finding in rule_findings):
+            raise RuntimeAuditError("E_SEMGREP_EXECUTION", "finding outside PHP rule scope")
+        findings.extend(rule_findings)
         not_applicable_sources = sorted(set(sources) - scanned)
         dispositions.extend(
             {
@@ -2577,6 +2595,10 @@ def verify_semgrep_rule_execution(
                 "executed_sources": sorted(scanned),
                 "not_applicable_sources": not_applicable_sources,
                 "native_report_sha256": observation["native_report_sha256"],
+                **(
+                    {"policy_excluded_sources": sorted(policy_excluded)}
+                    if scoped_php else {}
+                ),
             }
             for rule in group
         )
@@ -2601,6 +2623,11 @@ def _semgrep_evidence_inputs(evidence, lane, sources):
         not in (
             "factory.semgrep-rule-execution.v1",
             "factory.semgrep-rule-execution.v2",
+            _PHP_SCOPED_RULE_EXECUTION,
+        )
+        or (
+            evidence["schema"] == _PHP_SCOPED_RULE_EXECUTION
+            and not _php_inventory_lane(lane)
         )
     ):
         raise _deep_audit_io.RuntimeAuditError(
@@ -2775,6 +2802,7 @@ def _native_profile_coverage(
     covered_obligations,
     *,
     execution_context=None,
+    obligations=(),
 ):
     ledger = execution["ledger"]
     ledger_sha256 = execution["ledger_sha256"]
@@ -2822,7 +2850,9 @@ def _native_profile_coverage(
         )
     elif execution.get("semgrep_rule_execution") is not None:
         source_accounting = _deep_audit_io._semgrep_source_accounting(
-            execution, inventory, lane, execution_context=execution_context
+            execution, inventory, lane,
+            execution_context=execution_context,
+            obligations=obligations,
         )
         required = {
             "NATIVE_CHALLENGES_REQUIRED": _deep_audit_io._gitleaks_challenges_complete(
@@ -3618,6 +3648,54 @@ def _php_interfile_profile(profile_hash, lane):
     )
 
 
+def _php_inventory_lane(lane):
+    return lane.get("ruleset_sha256") == _PHP_INVENTORY_RULESET and _php_interfile_profile(
+        _PHP_INVENTORY_PROFILE, lane
+    )
+
+
+def _php_rule_exclusions(rule, sources):
+    """Recognize only recursive, project-relative exclusions used by the signed rules."""
+    paths = rule.get("paths", {})
+    if not isinstance(paths, dict) or set(paths) - {"exclude"}:
+        raise RuntimeAuditError("E_SEMGREP_RULESET", "unsupported signed PHP paths")
+    exclusions = paths.get("exclude", [])
+    if not isinstance(exclusions, list) or len(exclusions) > 64:
+        raise RuntimeAuditError("E_SEMGREP_RULESET", "invalid signed PHP exclusions")
+    excluded = set()
+    seen = set()
+    for pattern in exclusions:
+        if not isinstance(pattern, str) or len(pattern) > 256 or pattern in seen:
+            raise RuntimeAuditError("E_SEMGREP_RULESET", "ambiguous signed PHP exclusion")
+        seen.add(pattern)
+        parts = pattern.split("/")
+        directory = parts[-1] == "**"
+        globs = parts[1:-1] if directory else parts[1:]
+        if (
+            parts[0] != "**" or not globs or (not directory and len(globs) != 1)
+            or any(not re.fullmatch(r"[A-Za-z0-9_.*-]+", part) or part in {".", ".."}
+                   or "**" in part for part in globs)
+        ):
+            raise RuntimeAuditError("E_SEMGREP_RULESET", "unsupported signed PHP exclusion")
+        for source in sources:
+            components = source.split("/")
+            if directory:
+                regions = (
+                    components[start:start + len(globs)]
+                    for start in range(len(components) - len(globs))
+                )
+                if any(all(fnmatchcase(component, glob) for component, glob in zip(region, globs))
+                       for region in regions):
+                    excluded.add(source)
+            elif fnmatchcase(components[-1], globs[0]):
+                excluded.add(source)
+    return excluded
+
+
+def _php_parser_paths(sources):
+    return {path for path in sources if not path.lower().endswith(".blade.php")}
+
+
 def _php_ast_argv(path):
     return [
         "/usr/bin/opengrep",
@@ -3638,18 +3716,17 @@ def _php_source_execution(
     if not _php_interfile_profile(digest(profile), lane):
         return None
     sources = {item["path"]: item["sha256"] for item in inventory["files"]}
-    scanned = set().union(
-        *(
+    php = {item["path"] for item in inventory["files"] if item["language"] == "php"}
+    scoped = rules["schema"] == _PHP_SCOPED_RULE_EXECUTION
+    parse_paths = _php_parser_paths(php)
+    if not scoped:
+        parse_paths = php & set().union(*(
             _deep_audit_io._semgrep_scanned_sources(row["native_report"], sources, lane)
             for row in rules["observations"]
-        )
-    )
-    scanned &= {
-        item["path"] for item in inventory["files"] if item["language"] == "php"
-    }
+        ))
     rows = {}
     deadline = started + lane["timeout_seconds"]
-    for index, path in enumerate(sorted(scanned)):
+    for index, path in enumerate(sorted(parse_paths)):
         directory = scratch / f"php-parse-{index}"
         directory.mkdir()
         ast = directory / "ast.json"
@@ -3684,25 +3761,29 @@ def _php_source_execution(
             "top_level_nodes": nodes,
         }
     return {
-        "schema": "factory.php-source-execution.v1",
+        "schema": (
+            _PHP_FULL_PARSER_EXECUTION if scoped else "factory.php-source-execution.v1"
+        ),
         "candidate_sha256": inventory["candidate_sha256"],
         "rows": rows,
     }
 
 
-def _php_extracted_paths(evidence, lane, sources, scanned):
+def _php_extracted_paths(evidence, lane, sources, expected_paths, *, scoped=False):
     from .runtime_audit_common import _validate_runner_facts
     from .runtime_audit_process import MAX_OUTPUT
 
     if (
         not isinstance(evidence, dict)
         or set(evidence) != {"schema", "candidate_sha256", "rows"}
-        or evidence["schema"] != "factory.php-source-execution.v1"
+        or evidence["schema"] != (
+            _PHP_FULL_PARSER_EXECUTION if scoped else "factory.php-source-execution.v1"
+        )
         or not isinstance(evidence["rows"], dict)
-        or set(evidence["rows"]) != scanned
+        or set(evidence["rows"]) != expected_paths
     ):
         raise RuntimeAuditError(
-            "E_PHP_EXTRACTION", "PHP parse inventory differs from native scan"
+            "E_PHP_EXTRACTION", "PHP parse inventory differs from its source scope"
         )
     require_digest(evidence["candidate_sha256"], "PHP parse candidate")
     extracted = set()
@@ -3763,7 +3844,9 @@ def _php_extracted_paths(evidence, lane, sources, scanned):
     return extracted
 
 
-def _semgrep_source_accounting(execution, inventory, lane, *, execution_context=None):
+def _semgrep_source_accounting(
+    execution, inventory, lane, *, execution_context=None, obligations=()
+):
     required = {
         item["path"]: item["sha256"]
         for item in inventory["files"]
@@ -3783,11 +3866,16 @@ def _semgrep_source_accounting(execution, inventory, lane, *, execution_context=
         execution["raw_report"],
         execution_context=execution_context,
     )
-    return _semgrep_accounting(execution, lane, required, checked)
+    return _semgrep_accounting(execution, lane, required, checked, obligations=obligations)
 
 
-def _semgrep_accounting(execution, lane, required, checked):
+def _semgrep_accounting(execution, lane, required, checked, *, obligations=()):
     measured = set().union(*(row["executed_sources"] for row in checked["rules"]))
+    evidence = execution.get("semgrep_rule_execution", {})
+    if evidence.get("schema") == _PHP_SCOPED_RULE_EXECUTION:
+        return _php_scoped_accounting(
+            execution, lane, required, checked, measured, obligations
+        )
     missing = sorted(required.keys() - measured)
     if missing and not (
         lane.get("tool_version") == "2.0.0"
@@ -3821,6 +3909,41 @@ def _semgrep_accounting(execution, lane, required, checked):
             if extraction is not None
             else {}
         ),
+    }
+
+
+def _php_scoped_accounting(execution, lane, required, checked, measured, obligations):
+    parse_paths = _php_parser_paths(required)
+    policy_excluded = set.intersection(*(
+        set(row["policy_excluded_sources"]) for row in checked["rules"]
+    ))
+    if measured != parse_paths - policy_excluded:
+        raise RuntimeAuditError("E_SEMGREP_EXECUTION", "PHP detector scope is incomplete")
+    if any(row["native_report"].get("skipped_rules") != []
+           for row in execution["semgrep_rule_execution"]["observations"]):
+        raise RuntimeAuditError("E_PHP_EXTRACTION", "skipped PHP rule execution")
+    by_rule = {row["rule_id"]: set(row["executed_sources"]) for row in checked["rules"]}
+    for obligation in obligations:
+        if (obligation["engine"], obligation["family"]) != (lane["engine"], lane["family"]):
+            continue
+        required_paths = set(obligation["paths"]) | {
+            path for path in obligation["requirements"]
+            if path in required or path.lower().endswith(".php")
+        }
+        if not required_paths <= by_rule.get(obligation["detector_rule_id"], set()):
+            raise RuntimeAuditError("E_SEMGREP_EXECUTION", "registered PHP obligation was excluded")
+    extraction = execution.get("php_source_execution")
+    parsed = _php_extracted_paths(extraction, lane, required, parse_paths, scoped=True)
+    missing = sorted(required.keys() - parsed)
+    return {
+        "state": "COMPLETE" if measured and not missing else "INCOMPLETE",
+        "required_paths": sorted(required),
+        "measured_paths": sorted(parsed),
+        "missing_paths": missing,
+        "rule_measured_paths": sorted(measured),
+        "rule_policy_excluded_paths": sorted(policy_excluded),
+        "rule_execution_sha256": digest(checked),
+        "php_source_execution_sha256": digest(extraction),
     }
 
 

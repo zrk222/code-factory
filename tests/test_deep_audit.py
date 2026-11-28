@@ -1354,6 +1354,136 @@ def test_php_interfile_profile_keeps_bounded_flags_in_challenge_and_rule_executi
         assert "--interfile-depth=3" in command
 
 
+@pytest.mark.parametrize(
+    "case", [
+        "shared", "varied", "eligible_miss", "excluded_requirement",
+        "missing_requirement", "ambiguous",
+    ]
+)
+def test_php_rule_applicability_preserves_full_parser_inventory(tmp_path, monkeypatch, case):
+    import base64
+    from factoryline import deep_audit_attestation as attest, runtime_audit_process
+    from factoryline.deep_audit_io import canonical_bytes, sha256_bytes
+    from factoryline.deep_audit_sarif import _semgrep_rule_execution_gaps
+
+    deployment = Path("deploy/deep-adapters")
+    profile_path = deployment / "profiles/semgrep-php-interfile.json"
+    config = tmp_path / "rules.json"
+    attest._build_php_interfile_rules(
+        deployment / "rules/semgrep-pattern-limited.yml", profile_path, config
+    )
+    profile = json.loads(profile_path.read_bytes())
+    rules = json.loads(config.read_bytes())["rules"]
+    if case in {"varied", "ambiguous"}:
+        rules[0]["paths"] = (
+            {"exclude": []} if case == "varied" else {"exclude": ["**/[Tt]ests/**"]}
+        )
+        profile["ruleset_sha256"] = digest({"rules": rules})
+        monkeypatch.setattr(attest, "_PHP_INVENTORY_RULESET", profile["ruleset_sha256"])
+        monkeypatch.setattr(attest, "_PHP_INVENTORY_PROFILE", digest(profile))
+        monkeypatch.setitem(attest._PHP_INTERFILE_PROFILES, digest(profile), profile["ruleset_sha256"])
+    lane = {
+        **profile, "languages": ["php"], "family": "static", "timeout_seconds": 30,
+        "rule_ids": sorted(rule["id"] for rule in rules),
+    }
+    regular = {f"lib/file{index}.php" for index in range(8)}
+    excluded = {f"pkg/tests/fixture{index}.php" for index in range(3)}
+    sources = dict.fromkeys(regular | excluded, "a" * 64)
+    inventory = {
+        "candidate_sha256": digest(sources),
+        "files": [
+            {"path": path, "sha256": sha, "language": "php"} for path, sha in sources.items()
+        ],
+    }
+    ast = b'{"Pr":[{}]}\n'
+    facts = {
+        "exit_code": 0, "timed_out": False, "timeout_seconds": 20, "duration_ms": 1,
+        "launch_error": False, "output_limit_exceeded": False, "cleanup_confirmed": True,
+        "termination_reason": "process_exit", "stdout_sha256": sha256_bytes(ast),
+        "stderr_sha256": sha256_bytes(b""), "stdout_bytes": len(ast), "stderr_bytes": 0,
+    }
+
+    def parse(*_args, stdout_path, **_kwargs):
+        stdout_path.write_bytes(ast)
+        return facts
+
+    monkeypatch.setattr(runtime_audit_process, "run_bounded_command", parse)
+    observations = []
+    for index, rule in enumerate(sorted(rules, key=lambda item: item["id"])):
+        targets = (
+            sources.keys()
+            if case == "varied" and rule["id"] == rules[0]["id"] else regular.copy()
+        )
+        if case == "eligible_miss" and index == 0:
+            targets.remove(min(regular))
+        native = {
+            "version": "2.0.0", "errors": [], "results": [], "skipped_rules": [],
+            "paths": {"scanned": ["/src/" + path for path in sorted(targets)]},
+        }
+        argv = attest._semgrep_rule_prefix(
+            lane["tool_version"], mode=lane["mode"], ruleset_sha256=lane["ruleset_sha256"]
+        )
+        target = f"/tmp/factory-native-test/semgrep-rule-{index}"
+        argv.extend([f"{target}/rule.json", "--json-output", f"{target}/report.json", "/src"])
+        observations.append({
+            "rule_id": rule["id"], "rule_config_sha256": digest({"rules": [rule]}),
+            "rule_config_base64": base64.b64encode(canonical_bytes({"rules": [rule]})).decode(),
+            "argv_sha256": digest(argv), "argv": argv, "execution": facts,
+            "native_report": native, "native_report_sha256": digest(native),
+            "raw_report_sha256": digest(native),
+            "raw_report_base64": base64.b64encode(canonical_bytes(native)).decode(),
+        })
+    evidence = {
+        "schema": attest._PHP_SCOPED_RULE_EXECUTION,
+        "ruleset_base64": base64.b64encode(canonical_bytes({"rules": rules})).decode(),
+        "observations": observations,
+    }
+    ast_evidence = attest._php_source_execution(
+        profile, lane, tmp_path, tmp_path, inventory, evidence, time.monotonic(), None
+    )
+    assert set(ast_evidence["rows"]) == sources.keys()
+    report = {"runs": [{"results": []}]}
+    coverage = {
+        "profile_sha256": digest(profile), "php_source_execution": ast_evidence,
+        "semgrep_rule_execution": evidence,
+    }
+    execution = {**coverage, "raw_report": report}
+    requirement = {
+        "excluded_requirement": min(excluded),
+        "missing_requirement": "missing.php",
+    }.get(case)
+    obligations = [{
+        "engine": "semgrep", "family": "static", "detector_rule_id": rules[0]["id"],
+        "paths": [min(regular)], "requirements": [requirement] if requirement else [],
+    }]
+    if case in {"eligible_miss", "ambiguous"}:
+        with pytest.raises(RuntimeAuditError, match="E_SEMGREP_"):
+            attest._semgrep_source_accounting(execution, inventory, lane, obligations=obligations)
+        assert _semgrep_rule_execution_gaps(coverage, lane, sources, report) == [
+            "SEMGREP_NATIVE_RULE_EXECUTION_UNVERIFIED"
+        ]
+        return
+    if requirement:
+        coverage["source_accounting"] = attest._semgrep_source_accounting(execution, inventory, lane)
+        assert _semgrep_rule_execution_gaps(
+            coverage, lane, sources, report, obligations=obligations
+        ) == ["PHP_SOURCE_EXTRACTION_UNVERIFIED"]
+        with pytest.raises(RuntimeAuditError, match="registered PHP obligation"):
+            attest._semgrep_source_accounting(execution, inventory, lane, obligations=obligations)
+        return
+    accounting = attest._semgrep_source_accounting(execution, inventory, lane, obligations=obligations)
+    assert accounting["state"] == "COMPLETE"
+    assert len(accounting["measured_paths"]) == 11
+    assert accounting["rule_measured_paths"] == sorted(sources if case == "varied" else regular)
+    assert accounting["rule_policy_excluded_paths"] == ([] if case == "varied" else sorted(excluded))
+    coverage["source_accounting"] = accounting
+    assert _semgrep_rule_execution_gaps(coverage, lane, sources, report, obligations=obligations) == []
+    ast_evidence["rows"].pop(min(excluded))
+    assert _semgrep_rule_execution_gaps(coverage, lane, sources, report) == [
+        "PHP_SOURCE_EXTRACTION_UNVERIFIED"
+    ]
+
+
 def test_blade_structure_rejects_unpinned_grammar_before_launch(tmp_path, monkeypatch):
     import importlib.metadata
     import platform

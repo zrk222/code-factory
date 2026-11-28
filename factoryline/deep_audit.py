@@ -4868,6 +4868,7 @@ def execute_native_profile(
         profile,
         challenges,
         covered_obligations,
+        obligations=contract["obligations"],
         **({"execution_context": execution_context} if execution_context else {}),
     )
     if lane["engine"] == "osv":
