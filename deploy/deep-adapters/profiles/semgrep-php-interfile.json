@@ -3,12 +3,12 @@
   "engine": "semgrep",
   "mode": "pattern-limited",
   "tool_version": "2.0.0",
-  "ruleset_sha256": "e1c392069575e6653a663865ad5c6a4bfb7079568e27970719a22c7ddc13c2dc",
+  "ruleset_sha256": "b91d4f91a1e9d747645d94d3b650e31d39568565133f5dc92e28894e17c3ec6f",
   "commands": [{
     "argv": [
       "/usr/bin/opengrep", "scan", "--disable-version-check", "--no-git-ignore",
-      "--disable-nosem", "--dataflow-traces", "--enable-interfile",
-      "--interfile-depth=3", "--interfile-timeout=30", "--max-memory=512", "--jobs=1",
+      "--disable-nosem", "--dataflow-traces", "--x-ignore-semgrepignore-files", "--enable-interfile",
+      "--interfile-depth=4", "--interfile-timeout=30", "--max-memory=512", "--jobs=1",
       "--exclude=*.blade.php", "--config", "/opt/factory/rules/semgrep-pattern-limited.yml",
       "--sarif-output", "{report}", "{source}"
     ],

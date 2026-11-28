@@ -3910,7 +3910,13 @@ def _semgrep_challenge_result(
 
 
 def _semgrep_challenge_command(profile, *, execution_context=None):
-    from .deep_audit_attestation import _OPENGREP_VERSIONS, _PHP_INTERFILE_FLAGS
+    from .deep_audit_attestation import (
+        _OPENGREP_VERSIONS,
+        _PHP_INVENTORY_PROFILE,
+        _SEMGREP_INVENTORY_FLAG,
+        _php_interfile_flags,
+        _semgrep_inventory_targets,
+    )
 
     if profile.get("engine") != "semgrep" or len(profile.get("commands", [])) != 1:
         raise _deep_audit_io.RuntimeAuditError(
@@ -3935,11 +3941,21 @@ def _semgrep_challenge_command(profile, *, execution_context=None):
     if tool_version in _OPENGREP_VERSIONS:
         expected[0] = "/usr/bin/opengrep"
         expected.remove("--metrics=off")
-    if profile.get("mode") == "pattern-inventory":
-        expected.insert(expected.index("--config"), "--x-ignore-semgrepignore-files")
+    if _semgrep_inventory_targets(
+        tool_version, profile.get("mode"), profile.get("ruleset_sha256")
+    ):
+        if tool_version == "2.0.0" and profile.get("mode") == "pattern-limited" and (
+            execution_context or _deep_audit_io.digest(profile) != _PHP_INVENTORY_PROFILE
+        ):
+            raise _deep_audit_io.RuntimeAuditError(
+                "E_SEMGREP_PROFILE", "invalid PHP inventory profile"
+            )
+        expected.insert(expected.index("--config"), _SEMGREP_INVENTORY_FLAG)
     if tool_version == "2.0.0":
         config_index = expected.index("--config")
-        expected[config_index:config_index] = _PHP_INTERFILE_FLAGS
+        expected[config_index:config_index] = _php_interfile_flags(
+            profile.get("ruleset_sha256")
+        )
     if execution_context:
         expected[0] = execution_context["executable"]
         expected[expected.index("--config") + 1] = execution_context["rules_path"]

@@ -2289,17 +2289,36 @@ def _build_php_interfile_rules(baseline, profile_path, output):
 
 
 _OPENGREP_VERSIONS = frozenset({"1.15.0", "2.0.0", "2.1.0"})
-_PHP_INTERFILE_FLAGS = (
-    "--enable-interfile",
-    "--interfile-depth=3",
-    "--interfile-timeout=30",
-    "--max-memory=512",
-    "--jobs=1",
-    "--exclude=*.blade.php",
+_PHP_INVENTORY_RULESET = (
+    "b91d4f91a1e9d747645d94d3b650e31d39568565133f5dc92e28894e17c3ec6f"
 )
+_PHP_INVENTORY_PROFILE = (
+    "0ce6328aec1f2e4f9ec3874f9a083bf95fc76e16ad118f2d99f24e7c2d65c06f"
+)
+_SEMGREP_INVENTORY_FLAG = "--x-ignore-semgrepignore-files"
 
 
-def _semgrep_rule_prefix(tool_version, *, mode=None):
+def _php_interfile_flags(ruleset_sha256):
+    depth = 4 if ruleset_sha256 == _PHP_INVENTORY_RULESET else 3
+    return (
+        "--enable-interfile",
+        f"--interfile-depth={depth}",
+        "--interfile-timeout=30",
+        "--max-memory=512",
+        "--jobs=1",
+        "--exclude=*.blade.php",
+    )
+
+
+def _semgrep_inventory_targets(tool_version, mode, ruleset_sha256=None):
+    return mode == "pattern-inventory" or (
+        tool_version == "2.0.0"
+        and mode == "pattern-limited"
+        and ruleset_sha256 == _PHP_INVENTORY_RULESET
+    )
+
+
+def _semgrep_rule_prefix(tool_version, *, mode=None, ruleset_sha256=None):
     argv = [
         "/usr/bin/semgrep",
         "scan",
@@ -2315,10 +2334,10 @@ def _semgrep_rule_prefix(tool_version, *, mode=None):
     if tool_version in _OPENGREP_VERSIONS:
         argv[0] = "/usr/bin/opengrep"
         argv.remove("--metrics=off")
-    if mode == "pattern-inventory":
-        argv.insert(argv.index("--config"), "--x-ignore-semgrepignore-files")
+    if _semgrep_inventory_targets(tool_version, mode, ruleset_sha256):
+        argv.insert(argv.index("--config"), _SEMGREP_INVENTORY_FLAG)
     if tool_version == "2.0.0":
-        argv[-1:-1] = _PHP_INTERFILE_FLAGS
+        argv[-1:-1] = _php_interfile_flags(ruleset_sha256)
     return argv
 
 
@@ -2438,7 +2457,9 @@ def _semgrep_rule_runs(
         config_path, report_path = directory / "rule.json", directory / "report.json"
         config_path.write_bytes(config)
         argv = _semgrep_rule_prefix(
-            profile.get("tool_version"), mode=lane.get("mode")
+            profile.get("tool_version"),
+            mode=lane.get("mode"),
+            ruleset_sha256=lane.get("ruleset_sha256"),
         ) + [
             str(config_path),
             "--json-output",
@@ -2526,8 +2547,7 @@ def verify_semgrep_rule_execution(
             group,
             observation,
             index,
-            lane["tool_version"],
-            mode=lane.get("mode"),
+            lane,
             execution_context=execution_context,
         )
         _verify_semgrep_execution_facts(
@@ -2611,9 +2631,7 @@ def _semgrep_evidence_inputs(evidence, lane, sources):
     return groups, observations
 
 
-def _semgrep_observation_identity(
-    group, observation, index, tool_version, *, mode=None, execution_context=None
-):
+def _semgrep_observation_identity(group, observation, index, lane, *, execution_context=None):
     import base64
 
     fields = {
@@ -2653,19 +2671,19 @@ def _semgrep_observation_identity(
             "E_SEMGREP_EXECUTION", "native report digest differs"
         )
     _deep_audit_io._semgrep_raw_bindings(
-        observation, index, tool_version, mode=mode, execution_context=execution_context
+        observation, index, lane, execution_context=execution_context
     )
 
 
-def _semgrep_raw_bindings(
-    observation, index, tool_version, *, mode=None, execution_context=None
-):
+def _semgrep_raw_bindings(observation, index, lane, *, execution_context=None):
     import base64
     from pathlib import PurePosixPath
 
     argv = observation["argv"]
     prefix = _semgrep_rule_prefix(
-        observation["native_report"].get("version"), mode=mode
+        lane["tool_version"],
+        mode=lane.get("mode"),
+        ruleset_sha256=lane.get("ruleset_sha256"),
     )
     if execution_context:
         _local_semgrep_raw_argv(observation, index, execution_context, prefix)
@@ -2708,7 +2726,7 @@ def _semgrep_raw_bindings(
     if (
         len(raw) > _deep_audit_io.LIMIT
         or _deep_audit_io.sha256_bytes(raw) != observation["raw_report_sha256"]
-        or _semgrep_rule_json(raw, tool_version) != observation["native_report"]
+        or _semgrep_rule_json(raw, lane["tool_version"]) != observation["native_report"]
     ):
         raise _deep_audit_io.RuntimeAuditError(
             "E_SEMGREP_EXECUTION", "raw report binding differs"
@@ -3580,20 +3598,21 @@ def _native_source_accounting(
     return _deep_audit_io._native_runtime_accounting(report, inventory, lane)
 
 
-# Canonical profile digest for the opt-in, container-only PHP worker.
-_PHP_INTERFILE_PROFILE = (
-    "be1495c4676ccfed731d9c0b59e32151a5c50bccb1534edfd2264dca369aedf7"
-)
+# Exact profile and ruleset pairs for historic and current opt-in workers.
+_PHP_INTERFILE_PROFILES = {
+    "be1495c4676ccfed731d9c0b59e32151a5c50bccb1534edfd2264dca369aedf7": "e1c392069575e6653a663865ad5c6a4bfb7079568e27970719a22c7ddc13c2dc",
+    _PHP_INVENTORY_PROFILE: _PHP_INVENTORY_RULESET,
+}
 
 
 def _php_interfile_profile(profile_hash, lane):
+    ruleset_sha256 = _PHP_INTERFILE_PROFILES.get(profile_hash)
     return (
-        profile_hash == _PHP_INTERFILE_PROFILE
+        ruleset_sha256 is not None
+        and ruleset_sha256 == lane["ruleset_sha256"]
         and lane["engine"] == "semgrep"
         and lane["mode"] == "pattern-limited"
         and lane["tool_version"] == "2.0.0"
-        and lane["ruleset_sha256"]
-        == "e1c392069575e6653a663865ad5c6a4bfb7079568e27970719a22c7ddc13c2dc"
         and lane["languages"] == ["php"]
         and "runner_binding" not in lane
     )
@@ -3745,7 +3764,18 @@ def _php_extracted_paths(evidence, lane, sources, scanned):
 
 
 def _semgrep_source_accounting(execution, inventory, lane, *, execution_context=None):
-    sources = {item["path"]: item["sha256"] for item in inventory["files"]}
+    required = {
+        item["path"]: item["sha256"]
+        for item in inventory["files"]
+        if item["language"] in lane["languages"]
+    }
+    # The current PHP adapter and its host verifier attest the same PHP inventory.
+    # Historical witnesses preserve their original inventory and digest.
+    sources = (
+        required
+        if lane["ruleset_sha256"] == _PHP_INVENTORY_RULESET
+        else {item["path"]: item["sha256"] for item in inventory["files"]}
+    )
     checked = _deep_audit_io.verify_semgrep_rule_execution(
         execution["semgrep_rule_execution"],
         lane,
@@ -3753,11 +3783,6 @@ def _semgrep_source_accounting(execution, inventory, lane, *, execution_context=
         execution["raw_report"],
         execution_context=execution_context,
     )
-    required = {
-        item["path"]: item["sha256"]
-        for item in inventory["files"]
-        if item["language"] in lane["languages"]
-    }
     return _semgrep_accounting(execution, lane, required, checked)
 
 

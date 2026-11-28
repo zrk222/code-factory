@@ -1306,27 +1306,52 @@ def test_php_extraction_conserves_scanned_paths_and_process_evidence(fault):
 
 
 def test_php_interfile_profile_keeps_bounded_flags_in_challenge_and_rule_execution():
-    from factoryline.deep_audit_attestation import _semgrep_rule_prefix
-    from factoryline.deep_audit_io import _semgrep_challenge_command
+    from factoryline.deep_audit_attestation import _php_interfile_profile, _semgrep_rule_prefix
+    from factoryline.deep_audit_io import _semgrep_challenge_command, digest
 
     profiles = Path("deploy/deep-adapters/profiles")
     profile = json.loads((profiles / "semgrep-php-interfile.json").read_text())
     baseline = json.loads((profiles / "semgrep-pattern-limited.json").read_text())
     assert "--enable-interfile" not in _semgrep_challenge_command(baseline)["argv"]
     challenge = _semgrep_challenge_command(profile)["argv"]
-    per_rule = _semgrep_rule_prefix(profile["tool_version"])
+    per_rule = _semgrep_rule_prefix(
+        profile["tool_version"], mode=profile["mode"], ruleset_sha256=profile["ruleset_sha256"]
+    )
     for flag in (
+        "--x-ignore-semgrepignore-files",
         "--enable-interfile",
-        "--interfile-depth=3",
+        "--interfile-depth=4",
         "--interfile-timeout=30",
         "--max-memory=512",
         "--jobs=1",
         "--exclude=*.blade.php",
     ):
         assert flag in challenge and flag in per_rule
-    profile["commands"][0]["argv"].remove("--enable-interfile")
+    lane = {**profile, "languages": ["php"]}
+    assert _php_interfile_profile(digest(profile), lane)
+    assert not _php_interfile_profile(digest(profile), {**lane, "runner_binding": {}})
+    with pytest.raises(RuntimeAuditError, match="E_SEMGREP_PROFILE"):
+        _semgrep_challenge_command(profile, execution_context={"executable": "ignored"})
+    inventory_flag = "--x-ignore-semgrepignore-files"
+    argv = profile["commands"][0]["argv"]
+    index = argv.index("--interfile-depth=4")
+    argv[index] = "--interfile-depth=3"
     with pytest.raises(RuntimeAuditError, match="E_SEMGREP_PROFILE"):
         _semgrep_challenge_command(profile)
+    argv[index] = "--interfile-depth=-1"
+    with pytest.raises(RuntimeAuditError, match="E_SEMGREP_PROFILE"):
+        _semgrep_challenge_command(profile)
+    argv[index] = "--interfile-depth=3"
+    argv.remove(inventory_flag)
+    profile["ruleset_sha256"] = "e1c392069575e6653a663865ad5c6a4bfb7079568e27970719a22c7ddc13c2dc"
+    assert _php_interfile_profile(digest(profile), {**profile, "languages": ["php"]})
+    historical_challenge = _semgrep_challenge_command(profile)["argv"]
+    historical_rule = _semgrep_rule_prefix(
+        profile["tool_version"], mode=profile["mode"], ruleset_sha256=profile["ruleset_sha256"]
+    )
+    for command in (historical_challenge, historical_rule):
+        assert inventory_flag not in command
+        assert "--interfile-depth=3" in command
 
 
 def test_blade_structure_rejects_unpinned_grammar_before_launch(tmp_path, monkeypatch):
