@@ -287,7 +287,7 @@ void (async () => {
     assert.ok(registeredCommands.has("factoryline.openRequirementEvidence"));
     assert.ok(registeredCommands.has("factoryline.draftTestProof"));
     assert.ok(registeredCommands.has("factoryline.scanCurrentFile"));
-    assert.ok(workspaceEvents.get("save"), "scan-on-save must subscribe to document saves");
+    assert.ok(workspaceEvents.get("save"), "registerScanOnSave must subscribe to document saves");
     assert.ok(context.subscriptions.length >= 18);
     const openEvent = workspaceEvents.get("open");
     const changeEvent = workspaceEvents.get("change");

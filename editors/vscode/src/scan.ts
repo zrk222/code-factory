@@ -10,6 +10,16 @@ export function singleFileScanArgs(root: string): string[] {
   return ["scan", "--root", root, "--static-only", "--json"];
 }
 
+function specFor(item: ScanFinding, base: string): DiagnosticSpec | null {
+  if (!item || typeof item.line !== "number" || item.line < 1 || path.basename(String(item.path ?? "")) !== base) return null;
+  const startLine = item.line - 1, startColumn = Math.max(0, item.column ?? 0);
+  const endLine = typeof item.end_line === "number" && item.end_line >= item.line ? item.end_line - 1 : startLine;
+  const endColumn = typeof item.end_column === "number" ? Math.max(0, item.end_column) : startColumn + 1;
+  return { startLine, startColumn, endLine, endColumn: endLine === startLine ? Math.max(endColumn, startColumn + 1) : endColumn,
+    message: `${item.message ?? "FactoryLine static finding"} (single-file scan; cross-file context not applied)`,
+    code: String(item.code ?? "FACTORY_FINDING"), level: LEVELS[String(item.severity ?? "").toUpperCase()] ?? "information" };
+}
+
 /** Map `factory scan --json` findings for one file to editor ranges; null when the output is not a scan report.
  * The scanner reports 1-based lines and 0-based columns with an exclusive end, which is what the editor uses. */
 export function scanDiagnosticSpecs(output: string, fileName: string): DiagnosticSpec[] | null {
@@ -18,16 +28,7 @@ export function scanDiagnosticSpecs(output: string, fileName: string): Diagnosti
   const findings = (report as { static_security?: { findings?: unknown } })?.static_security?.findings;
   if (!Array.isArray(findings)) return null;
   const base = path.basename(fileName);
-  const specs: DiagnosticSpec[] = [];
-  for (const item of findings as ScanFinding[]) {
-    if (!item || typeof item.line !== "number" || item.line < 1 || path.basename(String(item.path ?? "")) !== base) continue;
-    const startLine = item.line - 1, startColumn = Math.max(0, item.column ?? 0);
-    const endLine = typeof item.end_line === "number" && item.end_line >= item.line ? item.end_line - 1 : startLine;
-    const endColumn = typeof item.end_column === "number" ? Math.max(0, item.end_column) : startColumn + 1;
-    specs.push({ startLine, startColumn, endLine, endColumn: endLine === startLine ? Math.max(endColumn, startColumn + 1) : endColumn,
-      message: `${item.message ?? "FactoryLine static finding"} (single-file scan; cross-file context not applied)`,
-      code: String(item.code ?? "FACTORY_FINDING"), level: LEVELS[String(item.severity ?? "").toUpperCase()] ?? "information" });
-  }
+  const specs = (findings as ScanFinding[]).map(item => specFor(item, base)).filter((spec): spec is DiagnosticSpec => spec !== null);
   return specs.slice(0, 200);
 }
 
