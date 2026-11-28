@@ -11,12 +11,30 @@ import { scoreCodeqlPairs } from './recall_codeql_pairs.mjs';
 const nativeFixtures = {
   Go: ['sample.go', 'go/diagnostics/successfully-extracted-files'],
   Maven: ['Sample.java', 'java/diagnostics/successfully-extracted-files'],
+  NuGet: ['Sample.cs', 'cs/diagnostics/successfully-extracted-files'],
   npm: ['sample.js', 'factory/js/diagnostics/parsed-source-files'],
   PyPI: ['sample.py', 'py/diagnostics/successfully-extracted-files'],
   RubyGems: ['sample.rb', 'rb/diagnostics/successfully-extracted-files'],
+  'crates.io': ['sample.rs', 'rust/diagnostics/successfully-extracted-files'],
 };
 
-function stagedPair(t, archivePrefix = 'src', ecosystem = 'PyPI') {
+const scannedCoverage = packets => Object.fromEntries(Object.entries(packets).map(([side, files]) =>
+  [side, files.map(packet => ({ ...packet, submitted: true, state: 'reported_scanned', reason: 'engine_scan_paths' }))]));
+
+function patternCapturePins(packets) {
+  const captures = {}, scan_sides = {};
+  for (const [side, files] of Object.entries(packets)) {
+    if (!files.length) continue;
+    const report = sha256(side + ':report'), coverage = sha256(side + ':coverage');
+    captures[side] = { source_root: side, sarif: { path: side + '.sarif', sha256: report },
+      native_report: { path: side + '.coverage.json', sha256: coverage } };
+    scan_sides[side] = { failed_exit: false, exit_code: 0, timeouts: 0, other: 0, blocking_parse_errors: 0,
+      report_sha256: report, coverage_report_sha256: coverage };
+  }
+  return { captures, scan_sides };
+}
+
+function stagedPair(t, archivePrefix = 'src', ecosystem = 'PyPI', trailingSource = '') {
   const root = mkdtempSync(join(tmpdir(), 'cf-codeql-pair-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const write = (path, bytes) => {
@@ -30,7 +48,7 @@ function stagedPair(t, archivePrefix = 'src', ecosystem = 'PyPI') {
   const manifest = json('manifest.json', { cases: [row], cases_sha256: caseDigest([row]) });
   const diff = write('diff.patch', `diff --git a/${sample} b/${sample}\n--- a/${sample}\n+++ b/${sample}\n@@ -1 +1 @@\n-VALUE = 1\n+VALUE = 2\n`);
   const changes = write('changes.z', `M\0${sample}\0`);
-  const source = { old: 'VALUE = 1\n', fixed: 'VALUE = 2\n' };
+  const source = { old: 'VALUE = 1\n' + trailingSource, fixed: 'VALUE = 2\n' + trailingSource };
   const revisions = { old: 'a'.repeat(40), fixed: row.fix };
   const source_packets = Object.fromEntries(Object.entries(source).map(([side, bytes]) => [
     side, [{ path: sample, bytes: bytes.length, sha256: sha256(bytes) }],
@@ -86,11 +104,49 @@ test('JavaScript needs parsed content evidence in addition to archive membership
 });
 
 test('each registered native lane accepts its own exact extraction diagnostic', t => {
-  for (const ecosystem of ['Go', 'Maven', 'RubyGems']) {
+  for (const ecosystem of ['Go', 'Maven', 'NuGet', 'RubyGems', 'crates.io']) {
     const { value, run } = stagedPair(t, 'src', ecosystem);
     const [scored] = run(value).cases;
     assert.equal(scored.native_coverage.old.complete, true, ecosystem);
     assert.equal(scored.native_coverage.fixed.complete, true, ecosystem);
+  }
+});
+
+test('unlocated extraction or parse errors block complete coverage', t => {
+  for (const ecosystem of ['NuGet', 'crates.io', 'PyPI']) {
+    const [uri, success] = nativeFixtures[ecosystem];
+    const { value, capture, run } = stagedPair(t, 'src', ecosystem);
+    const fixed = capture('fixed', [{ executionSuccessful: true, toolExecutionNotifications: [
+      { descriptor: { id: success }, locations: [{ physicalLocation: { artifactLocation: { uri } } }] },
+      { descriptor: { id: ecosystem === 'PyPI' ? 'py/diagnostics/parse-error'
+        : success.replace('successfully-extracted-files', 'extraction-errors') }, level: 'warning' },
+    ] }]);
+    const [scored] = run({ ...value, cases: [{ ...value.cases[0], fixed }] }).cases;
+    assert.deepEqual(scored.native_coverage.fixed.extracted, [uri], ecosystem);
+    assert.equal(scored.native_coverage.fixed.unlocated_extraction_errors, 1, ecosystem);
+    assert.equal(scored.native_coverage.fixed.complete, false, ecosystem);
+  }
+});
+
+test('Rust semantic extraction warnings block coverage even when both sides report extracted files', t => {
+  for (const ecosystem of ['crates.io', 'PyPI']) {
+    const [uri, extractionId] = nativeFixtures[ecosystem];
+    const { value, capture, run } = stagedPair(t, 'src', ecosystem);
+    const file = uri => [{ physicalLocation: { artifactLocation: { uri, uriBaseId: '%SRCROOT%' } } }];
+    for (const warningPath of [uri, 'unrelated.rs', null]) {
+      const fixed = capture('fixed', [{ executionSuccessful: true, toolExecutionNotifications: [
+        { descriptor: { id: extractionId }, level: 'none', locations: file(uri) },
+        { descriptor: { id: 'rust/diagnostics/extraction-warnings' },
+          message: { text: 'Extraction warning with message semantic analyzer unavailable (no manifest found)' },
+          ...(warningPath && { locations: file(warningPath) }) },
+      ] }]);
+      const [scored] = run({ ...value, cases: [{ ...value.cases[0], fixed }] }).cases;
+      const coverage = scored.native_coverage.fixed;
+      assert.deepEqual(coverage.extracted, [uri]);
+      assert.equal(coverage.complete, ecosystem !== 'crates.io' || warningPath === 'unrelated.rs');
+      assert.deepEqual(coverage.parse_failed, ecosystem === 'crates.io' && warningPath === uri ? [uri] : []);
+      assert.equal(coverage.unlocated_extraction_errors, ecosystem === 'crates.io' && !warningPath ? 1 : undefined);
+    }
   }
 });
 
@@ -234,23 +290,30 @@ test('cross-file evidence requires one ordered, archive-verified thread to the r
   assert.equal(receipt.strict_hunk_hits, 0);
   assert.equal(receipt.changed_file_hits, 0);
   assert.equal(receipt.cross_file_trace_hits, 1);
+  assert.deepEqual(receipt.cases[0].anchored_trace_matches, receipt.cases[0].cross_file_trace_matches);
   assert.deepEqual(receipt.cases[0].cross_file_trace_matches, [{
     rule: pair.query_id, sink: { path: 'helper.py', line: 1 }, anchor: { path: 'sample.py', line: 1 },
     source_paths: ['helper.py', 'sample.py'], fixed_sink_residual: false,
   }]);
   assert.equal(score(finding([anchor, sink]), [finding()]).cases[0].cross_file_trace_matches[0].fixed_sink_residual, true);
+  const mixedAnchor = position('sample.py');
+  mixedAnchor.physicalLocation.region.charOffset = 0;
+  const mixed = score(finding([mixedAnchor, sink]));
+  assert.equal(mixed.cases[0].fingerprints.old.invalid_trace_steps, 1);
+  assert.equal(mixed.cross_file_trace_hits, 0);
+  assert.equal(Object.hasOwn(mixed.cases[0], 'anchored_trace_matches'), false);
   for (const trace of [finding([anchor], [sink]), finding([sink, anchor]),
     finding([position('sample.py', 2), sink]), finding([anchor, position('missing.py'), sink])]) {
-    assert.equal(score(trace).cross_file_trace_hits, 0);
+    const invalid = score(trace);
+    assert.equal(invalid.cross_file_trace_hits, 0);
+    assert.equal(Object.hasOwn(invalid.cases[0], 'anchored_trace_matches'), false);
   }
 });
 
 test('native and pattern hits join only on identical evidence and are counted once', t => {
   const { root, row, value, binding, capture, json, run } = stagedPair(t);
   const base = { ...row, ...binding, status: 'scored', outcome: 'miss', hunk_hit: false, file_hit: false, hunk_findings: [],
-    file_coverage: { fixed: binding.source_packets.fixed.map(packet => ({
-      ...packet, submitted: true, state: 'reported_scanned', reason: 'engine_scan_paths',
-    })) }, fix_side_residual: [] };
+    ...patternCapturePins(binding.source_packets), file_coverage: scannedCoverage(binding.source_packets), fix_side_residual: [] };
   const score = (candidate, summary = {}) => {
     const pins = json('pattern-score.json', {
       schema: 'factory.recall-result.v1', scope: 'ecosystem', manifest_sha256: value.manifest.sha256,
@@ -267,6 +330,18 @@ test('native and pattern hits join only on identical evidence and are counted on
   assert.equal(detected.native_extraction_complete_pairs, 1);
   assert.equal(detected.observed_union_hunk_hits, 1);
   assert.equal(detected.observed_union_file_hits, 1);
+  assert.equal(detected.case_evidence.length, 1);
+  assert.deepEqual(detected.case_evidence[0].layers[1].pattern_captures, { old: 'report_pinned', fixed: 'report_pinned' });
+  assert.equal(detected.case_evidence[0].native_bundles[0], detected.case_evidence[0].cohort_sha256);
+  const lost = joined({ ...base, captures: { old: base.captures.old } });
+  assert.equal(lost.eligible_native_additions, 0);
+  assert.equal(lost.case_evidence[0].layers[1].pattern_captures.fixed, 'missing_capture');
+  assert.equal(lost.follow_up[0].next, 'resolve_pattern_coverage');
+  const mismatched = joined({ ...base, captures: { ...base.captures, fixed: {
+    ...base.captures.fixed, sarif: { ...base.captures.fixed.sarif, sha256: '0'.repeat(64) },
+  } } });
+  assert.equal(mismatched.eligible_native_additions, 0);
+  assert.equal(mismatched.case_evidence[0].layers[1].pattern_captures.fixed, 'unverified_capture');
   const found = joined({ ...base, outcome: 'hit', hunk_hit: true, file_hit: true,
     hunk_findings: [['test/rule', 'sample.py', 1]] });
   assert.equal(found.cases[0].disposition, 'overlap');
@@ -275,9 +350,15 @@ test('native and pattern hits join only on identical evidence and are counted on
   assert.equal(found.eligible_native_additions, 0);
   assert.equal(joined({ ...base, fix_side_residual: [['test/rule', 'sample.py', 1]] }).cases[0].disposition,
     'fixed_side_residual');
-  assert.equal(joined({ ...base, file_coverage: { fixed: [] } }).cases[0].disposition, 'fixed_coverage_unresolved');
+  for (const old of [undefined, [], [{ ...base.file_coverage.old[0], sha256: '0'.repeat(64) }]]) {
+    const unresolvedOld = joined({ ...base, file_coverage: { ...base.file_coverage, old } });
+    assert.equal(unresolvedOld.cases[0].disposition, 'old_coverage_unresolved');
+    assert.equal(unresolvedOld.eligible_native_additions, 0);
+  }
+  assert.equal(joined({ ...base, file_coverage: { ...base.file_coverage, fixed: [] } }).cases[0].disposition,
+    'fixed_coverage_unresolved');
   const [fixed] = base.file_coverage.fixed;
-  assert.equal(joined({ ...base, file_coverage: { fixed: [fixed, fixed] } }).cases[0].disposition,
+  assert.equal(joined({ ...base, file_coverage: { ...base.file_coverage, fixed: [fixed, fixed] } }).cases[0].disposition,
     'fixed_coverage_unresolved');
   assert.throws(() => joined({ ...base, diff_sha256: '0'.repeat(64) }), /Pattern case input differs/);
   assert.throws(() => run(value, { ...score(base), sha256: '0'.repeat(64) }), /Pattern score digest mismatch/);
@@ -311,6 +392,17 @@ test('native and pattern hits join only on identical evidence and are counted on
   assert.equal(fileMatch.observed_union_hunk_hits, 0);
   assert.equal(fileMatch.observed_union_file_hits, 1);
   assert.equal(fileMatch.eligible_native_additions, 0);
+  assert.equal(fileMatch.cases[0].disposition, 'native_miss');
+  const incompleteFixed = capture('fixed', [{ executionSuccessful: true, toolExecutionNotifications: [] }]);
+  const unfinishedFileOnly = { ...fileOnly, cases: [{ ...fileOnly.cases[0], fixed: incompleteFixed }] };
+  const unresolvedFileOnly = joined(base, unfinishedFileOnly);
+  assert.equal(unresolvedFileOnly.cases[0].disposition, 'native_extraction_unresolved');
+  assert.equal(unresolvedFileOnly.native_extraction_complete_pairs, 0);
+  assert.equal(unresolvedFileOnly.eligible_native_additions, 0);
+  assert.equal(unresolvedFileOnly.combined_hunk_hits, 0);
+  assert.equal(joined({ ...base, fix_side_residual: [['test/rule', 'sample.py', 1]] },
+    { ...value, cases: [{ ...pair, fixed: incompleteFixed }] }).cases[0].disposition, 'fixed_side_residual');
+  capture('fixed');
   assert.equal(joined({ ...base, file_hit: true }, fileOnly).observed_union_file_hits, 1);
 
   const result = nativeReport.runs[0].results[0];
@@ -345,6 +437,7 @@ test('registered CodeQL plans reconcile the exact query set and keep absent case
   };
   const linked = reuse(alias);
   const wrongFamily = reuse(unobserved);
+  const noWorker = reuse(unsupported);
   const wrongSource = reuse(divergent, { ...binding.source_packets,
     old: [{ ...binding.source_packets.old[0], sha256: 'f'.repeat(64) }] });
   const cases = [row, unobserved, unsupported, alias, divergent];
@@ -352,8 +445,7 @@ test('registered CodeQL plans reconcile the exact query set and keep absent case
   const previous = JSON.parse(readFileSync(join(root, value.reference.path), 'utf8'));
   const reference = json('registered-reference.json', { ...previous, candidate: { registered: 5, hunk_hits: 0 },
     manifest_sha256: manifest.sha256, manifest_cases_sha256: caseDigest(cases),
-    cases: [...previous.cases, { advisory: unsupported.ghsa, after: 'miss' },
-      ...[wrongFamily, linked, wrongSource].map(item => item.observation)] });
+    cases: [...previous.cases, ...[noWorker, wrongFamily, linked, wrongSource].map(item => item.observation)] });
   const extra = { id: 'test/other-family',
     source: write('extra.ql', '/**\n * @id test/other-family\n * @tags external/cwe/cwe-079\n */\n') };
   const queries = [{ id: pair.query_id, source: pair.query }, extra];
@@ -447,6 +539,27 @@ test('registered CodeQL plans reconcile the exact query set and keep absent case
   assert.deepEqual(combined.unscored_advisories, [unobserved.ghsa, unsupported.ghsa, divergent.ghsa]);
   assert.deepEqual(combined.cases.map(row => row.native_bundle_sha256), [registered.sha256, supplemental.sha256]);
   assert.equal(combined.bundles[0].plan_sha256, plan.sha256);
+  const supplied = new Map([[row.ghsa, binding], ...[noWorker, wrongFamily, linked, wrongSource].map(item =>
+    [item.observation.advisory, JSON.parse(readFileSync(join(root, item.row.prepared.path), 'utf8'))])]);
+  const pattern = json('routing-pattern.json', {
+    schema: 'factory.recall-result.v1', scope: 'ecosystem', manifest_sha256: manifest.sha256,
+    manifest_cases_sha256: caseDigest(cases), ruleset_sha256: 'c'.repeat(64), profile_sha256: 'd'.repeat(64),
+    engine: { executable_sha256: 'e'.repeat(64) }, summary: { cases: 5, hunk_hits: 0, file_hits: 0 },
+    cases: cases.map(entry => {
+      const input = supplied.get(entry.ghsa);
+      return { ...input, ...entry, status: 'scored', outcome: 'miss', hunk_hit: false, file_hit: false,
+        hunk_findings: [], fix_side_residual: [], ...patternCapturePins(input.source_packets), file_coverage: scannedCoverage(input.source_packets) };
+    }),
+  });
+  const routed = run({ ...cohort, schema: 'factory.recall-codeql-cohort.v2' }, { ...pattern, path: join(root, pattern.path) });
+  assert.equal(routed.pattern_join.combined_hunk_hits, 2);
+  assert.equal(routed.pattern_join.observed_union_hunk_hits, 2);
+  assert.deepEqual(routed.pattern_join.follow_up.map(({ advisory, next, plan_sha256s }) => [advisory, next, plan_sha256s]), [
+    [unobserved.ghsa, 'native_family_unmapped', []],
+    [unsupported.ghsa, 'no_registered_native_plan', []],
+    [divergent.ghsa, 'capture_registered_pair', [plan.sha256]],
+  ]);
+  assert.equal(routed.pattern_join.follow_up.at(-1).input_sha256, wrongSource.observation.input_sha256);
   assert.throws(() => run({ ...cohort, bundles: [registered, { ...supplemental, sha256: 'a'.repeat(64) }] }),
     /Artifact fingerprint differs/);
   assert.throws(() => run({ ...cohort, bundles: [registered, json('other-cohort.json', value)] }),
@@ -459,4 +572,187 @@ test('registered CodeQL plans reconcile the exact query set and keep absent case
     /Source archive hash differs for GHSA-5555-6666-7777\/fixed/);
   const overlap = json('registered-overlap.json', { ...bundle, cases: [...bundle.cases, linked.row] });
   assert.throws(() => run({ ...cohort, bundles: [overlap, supplemental] }), /Duplicate CodeQL advisory across/);
+});
+
+test('native detector arms retain their own extraction and count one shared case', t => {
+  const { root, row, value, binding, json, write, run } = stagedPair(t, 'src', 'PyPI', 'KEEP = 3\n');
+  const single = value.cases[0];
+  const read = pin => JSON.parse(readFileSync(join(root, pin.path), 'utf8'));
+  const arm = (name, { hit, parsed, offHunk = false, offFile = '', fixedHunk = false, ambiguousFixed = false,
+    mixedTrace = false }) => {
+    const id = 'test/' + name;
+    const query = write(name + '.ql', '/**\n * @id ' + id + '\n * @tags external/cwe/cwe-089\n */\n');
+    const capture = side => {
+      const prior = single[side];
+      const report = read(prior.sarif), scan = report.runs[0];
+      scan.tool.driver.rules[0].id = id;
+      if (ambiguousFixed && side === 'fixed') {
+        scan.results = [{ ruleId: id, locations: ['helper.py', 'sample.py'].map(uri => ({
+          physicalLocation: { artifactLocation: { uri }, region: { startLine: 1 } },
+        })) }];
+      } else if (fixedHunk && side === 'fixed') {
+        scan.results = [{ ruleId: id, locations: [{ physicalLocation: {
+          artifactLocation: { uri: 'sample.py' }, region: { startLine: 1 },
+        } }] }];
+      } else if (offFile && (offFile !== 'fixed-only' || side === 'fixed')) {
+        const column = side === 'fixed' && offFile === 'changed-span' ? 2 : 1;
+        const position = (uri, line, startColumn) => ({ physicalLocation: {
+          artifactLocation: { uri }, region: { startLine: line, startColumn },
+        } });
+        const sink = position('helper.py', 1, column);
+        if (offFile === 'invalid-region') sink.physicalLocation.region.startColumn = 0;
+        if (offFile === 'offset') {
+          sink.physicalLocation.region.charOffset = side === 'old' ? 1 : 2;
+          sink.physicalLocation.region.charLength = 1;
+        }
+        const result = { ruleId: id, locations: [sink] };
+        if (offFile === 'logical-step') {
+          result.codeFlows = [{ threadFlows: [{ locations: [
+            { location: { logicalLocations: [{ name: side }] } }, { location: sink },
+          ] }] }];
+        }
+        if (offFile === 'secondary') result.locations.push(position('helper.py', 1, side === 'old' ? 3 : 4));
+        if (offFile === 'changed-trace') {
+          const source = side === 'old' ? position('helper.py', 1, 2) : position('sample.py', 2, 1);
+          result.codeFlows = [{ threadFlows: [{ locations: [source, sink].map(location => ({ location })) }] }];
+        }
+        scan.results = [result];
+      } else if (side === 'old' && offHunk) {
+        const position = line => ({ physicalLocation: {
+          artifactLocation: { uri: 'sample.py' }, region: { startLine: line },
+        } });
+        scan.results = [{ ruleId: id, locations: [position(2)], codeFlows: [{
+          threadFlows: [{ locations: [1, 2].map(line => ({ location: position(line) })) }],
+        }] }];
+      } else if (side === 'old' && hit) {
+        const [result] = scan.results;
+        result.ruleId = id;
+        if (mixedTrace) {
+          result.codeFlows = [{ threadFlows: [{ locations: [{ location: { physicalLocation: {
+            artifactLocation: { uri: 'sample.py' }, region: { startLine: 1, charOffset: 0 },
+          } } }] }] }];
+        }
+      } else scan.results = [];
+      if (side === 'fixed' && !parsed) scan.invocations[0].toolExecutionNotifications = [];
+      const sarif = json(name + '-' + side + '.sarif', report);
+      const observation = json(name + '-' + side + '.json', { ...read(prior.observation),
+        query: id, query_sha256: query.sha256, native_sha256: sarif.sha256, reported_alerts: scan.results.length });
+      return { ...prior, sarif, observation };
+    };
+    return json(name + '-bundle.json', { ...value, cases: [{ ...single, query, query_id: id,
+      old: capture('old'), fixed: capture('fixed') }] });
+  };
+  const patternCase = { ...row, ...binding, status: 'scored', outcome: 'miss', hunk_hit: false,
+    file_hit: false, hunk_findings: [], fix_side_residual: [],
+    ...patternCapturePins(binding.source_packets), file_coverage: scannedCoverage(binding.source_packets) };
+  for (const side of ['old', 'fixed']) patternCase.file_coverage[side].push(
+    { path: 'nested/bridge.ts', submitted: false, state: 'excluded', reason: 'outside_ecosystem_language' },
+    { path: 'resources/mapper.xml', submitted: false, state: 'excluded', reason: 'outside_ecosystem_language' },
+    { path: 'readme.md', submitted: false, state: 'excluded', reason: 'outside_ecosystem_language' },
+  );
+  const pattern = json('pattern-score.json', {
+    schema: 'factory.recall-result.v1', scope: 'ecosystem', manifest_sha256: value.manifest.sha256,
+    manifest_cases_sha256: caseDigest([row]), ruleset_sha256: 'c'.repeat(64), profile_sha256: 'd'.repeat(64),
+    engine: { executable_sha256: 'e'.repeat(64) }, summary: { cases: 1, hunk_hits: 0, file_hits: 0 },
+    cases: [patternCase],
+  });
+  const evaluate = bundles => run({ schema: 'factory.recall-codeql-cohort.v2', bundles },
+    { ...pattern, path: join(root, pattern.path) });
+  const incomplete = arm('incomplete', { hit: true, parsed: false });
+  const negative = arm('negative', { hit: false, parsed: true });
+  const complete = arm('complete', { hit: true, parsed: true });
+  const twoSignals = evaluate([incomplete, negative]);
+  assert.equal(twoSignals.scored_pairs, 1);
+  assert.equal(twoSignals.scored_arm_pairs, 2);
+  assert.equal(twoSignals.pattern_join.eligible_native_additions, 0);
+  assert.equal(twoSignals.pattern_join.follow_up[0].next, 'resolve_native_extraction');
+  const unobservedFamily = evaluate([negative]);
+  assert.equal(unobservedFamily.pattern_join.follow_up[0].next, 'enhance_native_family_model');
+  const [assessment] = unobservedFamily.pattern_join.case_evidence;
+  assert.equal(assessment.input_sha256, unobservedFamily.cases[0].input_sha256);
+  assert.equal(assessment.cohort_sha256, unobservedFamily.input_sha256);
+  assert.equal(assessment.manifest_sha256, value.manifest.sha256);
+  assert.equal(assessment.reference_sha256, value.reference.sha256);
+  assert.deepEqual(assessment.layers.map(layer => layer.stage),
+    ['sink_collection', 'parser_coverage', 'source_to_sink', 'fixed_side', 'verdict']);
+  assert.equal(assessment.layers[4].state, 'unresolved');
+  const { routes, inventoried_paths } = assessment.layers[1].source_routing.old;
+  assert.equal(inventoried_paths, 4);
+  assert.equal(routes.find(x => x.path === 'sample.py').sha256, binding.source_packets.old[0].sha256);
+  assert.equal(routes.find(x => x.path === 'sample.py').state, 'pattern_parsed');
+  assert.deepEqual(routes.filter(x => !x.sha256), [
+    { path: 'nested/bridge.ts', state: 'cross_language' },
+    { path: 'resources/mapper.xml', state: 'context_required' },
+  ]);
+  assert.deepEqual(unobservedFamily.pattern_join.follow_up[0].source_follow_up, assessment.layers[4].source_follow_up);
+  assert.equal(assessment.layers[4].source_follow_up.length, 4);
+  const { layers, evidence_sha256: evidenceSha, ...pins } = assessment;
+  let prior = caseDigest([pins]);
+  for (const { output_sha256: output, ...packet } of layers) {
+    assert.equal(packet.input_sha256, prior);
+    assert.equal(caseDigest([packet]), output);
+    prior = output;
+  }
+  const modified = { ...layers[1], native_captures: 99 };
+  delete modified.output_sha256;
+  assert.notEqual(caseDigest([modified]), layers[2].input_sha256);
+  assert.equal(evidenceSha, caseDigest([{ ...pins, layers }]));
+  assert.equal(unobservedFamily.pattern_join.follow_up[0].evidence_sha256, assessment.evidence_sha256);
+  assert.equal(assessment.evidence_sha256, caseDigest([Object.fromEntries(
+    Object.entries(assessment).filter(([key]) => key !== 'evidence_sha256'),
+  )]));
+  assert.equal(unobservedFamily.cases[0].arms[0].native_family_alerts.matching_query_count, 1);
+  assert.equal(unobservedFamily.cases[0].arms[0].native_family_alerts.old.total, 0);
+  const persistent = evaluate([arm('retained', { parsed: true, offFile: 'retained' })]);
+  const family = persistent.cases[0].arms[0].native_family_alerts;
+  assert.equal(family.old.byte_verified_outside, 1);
+  assert.equal(family.retained_outside, 1);
+  assert.equal(persistent.pattern_join.follow_up[0].next, 'enhance_native_family_model');
+  for (const shape of ['changed-span', 'fixed-only', 'changed-trace', 'secondary', 'offset', 'logical-step', 'invalid-region']) {
+    const changedShape = evaluate([arm(shape, { parsed: true, offFile: shape })]);
+    assert.equal(changedShape.cases[0].arms[0].native_family_alerts.retained_outside, 0);
+    assert.equal(changedShape.pattern_join.follow_up[0].next, 'review_nonlocal_family_alerts');
+    assert.equal(changedShape.pattern_join.eligible_native_additions, 0);
+  }
+  const residual = evaluate([negative, arm('fixed-hunk', { parsed: true, fixedHunk: true })]);
+  assert.equal(residual.pattern_join.follow_up[0].next, 'review_fixed_side_path');
+  assert.equal(residual.pattern_join.case_evidence[0].layers[4].next, 'review_fixed_side_path');
+  assert.equal(residual.pattern_join.eligible_native_additions, 0);
+  const unresolvedTrace = arm('mixed-trace', { hit: true, parsed: true, mixedTrace: true });
+  const mixedTraceOnly = evaluate([unresolvedTrace]);
+  assert.equal(mixedTraceOnly.strict_hunk_hits, 1);
+  assert.equal(mixedTraceOnly.pattern_join.eligible_native_additions, 0);
+  assert.equal(mixedTraceOnly.pattern_join.cases[0].disposition, 'native_trace_source_unresolved');
+  const splitResidual = evaluate([unresolvedTrace, arm('split-fixed', { parsed: true, fixedHunk: true })]);
+  assert.equal(splitResidual.pattern_join.cases[0].disposition, 'fixed_side_residual');
+  assert.deepEqual(splitResidual.pattern_join.cases[0].arm_dispositions.map(arm => arm.disposition).sort(),
+    ['fixed_side_residual', 'native_trace_source_unresolved']);
+  assert.equal(splitResidual.pattern_join.follow_up[0].next, 'review_fixed_side_path');
+  assert.equal(splitResidual.pattern_join.eligible_native_additions, 0);
+  const uncertain = evaluate([arm('ambiguous-fixed', { hit: true, parsed: true, ambiguousFixed: true })]);
+  assert.equal(uncertain.pattern_join.follow_up[0].next, 'review_native_alert_locations');
+  assert.equal(uncertain.pattern_join.eligible_native_additions, 0);
+  const splitUncertainty = evaluate([complete, arm('other-fixed', { parsed: true, ambiguousFixed: true })]);
+  assert.equal(splitUncertainty.pattern_join.follow_up[0].next, 'review_native_alert_locations');
+  assert.equal(splitUncertainty.pattern_join.eligible_native_additions, 0);
+  const twoHits = evaluate([incomplete, complete]);
+  assert.equal(twoHits.strict_hunk_hits, 1);
+  assert.equal(twoHits.pattern_join.case_evidence[0].layers[4].state, 'unresolved');
+  assert.equal(twoHits.pattern_join.case_evidence[0].layers[4].next, 'resolve_source_routes');
+  assert.equal(twoHits.pattern_join.case_evidence[0].layers[4].historical_hunk_hit, false);
+  assert.equal(twoHits.pattern_join.follow_up.length, 1);
+  assert.equal(twoHits.pattern_join.eligible_native_additions, 1);
+  assert.equal(twoHits.pattern_join.eligible_native_additions, 1);
+  assert.equal(twoHits.cases[0].arms.length, 2);
+  const anchored = evaluate([arm('off-hunk', { parsed: true, offHunk: true }), negative]);
+  assert.equal(anchored.strict_hunk_hits, 0);
+  assert.equal(anchored.cross_file_trace_hits, 0);
+  assert.equal(anchored.pattern_join.eligible_native_additions, 0);
+  assert.equal(anchored.pattern_join.follow_up[0].next, 'review_bound_path');
+  assert.deepEqual(anchored.cases[0].anchored_trace_matches, [{
+    rule: 'test/off-hunk', sink: { path: 'sample.py', line: 2 }, anchor: { path: 'sample.py', line: 1 },
+    source_paths: ['sample.py'], fixed_sink_residual: false,
+  }]);
+  const sameQuery = json('same-query.json', { ...read(complete), label: 'duplicate-query-attempt' });
+  assert.throws(() => evaluate([complete, sameQuery]), /overlapping query IDs/);
 });
