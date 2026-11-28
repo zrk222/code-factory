@@ -35,7 +35,7 @@ function patternCapturePins(packets) {
 }
 
 function stagedPair(t, archivePrefix = 'src', ecosystem = 'PyPI', trailingSource = '', prefixes = {}) {
-  const { sourcePrefix = '', archiveTextPrefix = sourcePrefix, archiveExtras = {} } = prefixes;
+  const { sourcePrefix = '', archiveTextPrefix = sourcePrefix, archiveExtras = {}, extraChanges = [] } = prefixes;
   const root = mkdtempSync(join(tmpdir(), 'cf-codeql-pair-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const write = (path, bytes) => {
@@ -48,7 +48,7 @@ function stagedPair(t, archivePrefix = 'src', ecosystem = 'PyPI', trailingSource
     fix: 'b'.repeat(40), cwes: ['CWE-89'] };
   const manifest = json('manifest.json', { cases: [row], cases_sha256: caseDigest([row]) });
   const diff = write('diff.patch', `diff --git a/${sample} b/${sample}\n--- a/${sample}\n+++ b/${sample}\n@@ -1 +1 @@\n-VALUE = 1\n+VALUE = 2\n`);
-  const changes = write('changes.z', `M\0${sample}\0`);
+  const changes = write('changes.z', [[ 'M', sample ], ...extraChanges].flat().join('\0') + '\0');
   const source = { old: sourcePrefix + 'VALUE = 1\n' + trailingSource, fixed: sourcePrefix + 'VALUE = 2\n' + trailingSource };
   const archiveText = Object.fromEntries(Object.entries(source).map(([side, text]) =>
     [side, archiveTextPrefix + text.slice(sourcePrefix.length)]));
@@ -264,6 +264,43 @@ test('MyBatis archive evidence requires one live annotated interface declaration
     const pair = { ...value.cases[0], old: capture('old', undefined, true, []) };
     assert.equal(run({ ...value, cases: [pair] }).cases[0].sql_mapper_handoffs, undefined);
   }
+});
+
+
+test('changed archive context reaches review without pretending it was parsed', t => {
+  const compose = 'compose.yml', removed = 'removed.toml', unrelated = 'unrelated.yml';
+  const old = 'services:\n  app:\n    image: fixture:1\n', fixed = old.replace(':1', ':2');
+  const extras = { [removed]: 'name = "fixture"\n', [unrelated]: 'value: fixture\n' };
+  const { root, row, binding, value, capture, run, json } = stagedPair(t, 'src', 'PyPI', '', {
+    extraChanges: [['M', compose], ['D', removed]],
+    archiveExtras: { old: { ...extras, [compose]: old }, fixed: { ...extras, [compose]: fixed } },
+  });
+  const pair = { ...value.cases[0], old: capture('old', undefined, true, []) };
+  const patternCase = { ...row, ...binding, status: 'scored', outcome: 'miss', hunk_hit: false,
+    file_hit: false, hunk_findings: [], fix_side_residual: [],
+    ...patternCapturePins(binding.source_packets), file_coverage: scannedCoverage(binding.source_packets) };
+  const source = path => ({ path, state: 'excluded', submitted: false, reason: 'outside_ecosystem_language' });
+  patternCase.file_coverage.old.push(source(compose), source(removed));
+  patternCase.file_coverage.fixed.push(source(compose));
+  const pin = json('pattern.json', {
+    schema: 'factory.recall-result.v1', scope: 'ecosystem', manifest_sha256: value.manifest.sha256,
+    manifest_cases_sha256: caseDigest([row]), ruleset_sha256: 'c'.repeat(64), profile_sha256: 'd'.repeat(64),
+    engine: { executable_sha256: 'e'.repeat(64) }, summary: { cases: 1, hunk_hits: 0, file_hits: 0 },
+    cases: [patternCase],
+  });
+  const result = run({ ...value, cases: [pair] }, { ...pin, path: join(root, pin.path) });
+  const joined = result.pattern_join;
+  assert.equal(joined.combined_hunk_hits, 0);
+  const routes = joined.follow_up[0].source_follow_up;
+  for (const [side, data] of [['old', old], ['fixed', fixed]]) {
+    assert.deepEqual(routes.find(item => item.side === side && item.path === compose), {
+      side, path: compose, state: 'context_required', context_archives: [{
+        sha256: sha256(data), archive_sha256: pair[side].archive.sha256, bundle_sha256: result.input_sha256,
+      }],
+    });
+  }
+  assert.deepEqual(result.cases[0].fingerprints.fixed.context_sources, [{ path: compose, sha256: sha256(fixed) }]);
+  assert.equal(routes.some(item => item.path === unrelated || (item.path === removed && item.side === 'fixed')), false);
 });
 
 test('scannable proof resolves exact cross-language routes without awarding strict hits', t => {

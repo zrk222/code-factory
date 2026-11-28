@@ -10,7 +10,7 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { anchoredTraceMatches, caseDigest, checkpointArtifactsIntact, sarifTraceThreads, lineCoordinatesOnly, familiesFor, outcomeOf, parseHunks, reviewCapturePath, sarifFindings, scopeExtensions,
+import { anchoredTraceMatches, caseDigest, checkpointArtifactsIntact, sarifTraceThreads, lineCoordinatesOnly, familiesFor, isTestPath, outcomeOf, parseHunks, reviewCapturePath, sarifFindings, scopeExtensions,
   scoreCase, sha256, validateRecallManifest } from './recall_harness.mjs';
 import { changedFiles, completeFixedCoverage as completePatternCoverage, engineCoverage, sarifPath } from './recall_coverage.mjs';
 import { inputFingerprint } from './verify_registered_recall.mjs';
@@ -213,18 +213,21 @@ def verify_group(items):
                     if raw_digest is not None:
                         bom_reconstructions.append({"path": packet["path"],
                             "source_sha256": packet["sha256"], "archive_member_sha256": raw_digest.hexdigest()})
-                side_bindings = []
-                for path in item["references"]:
-                    name = item["prefix"] + "/" + path if item["prefix"] else path
-                    if path in verified:
-                        binding = verified[path]
-                    elif entries[name] == 1 and not archive.getinfo(name).is_dir():
-                        with archive.open(name) as data:
-                            binding = {"state": "archive_verified", "sha256": digest_of(data)}
-                    else:
-                        binding = {"state": "ambiguous" if entries[name] > 1 else "missing"}
-                    side_bindings.append({"path": path, **binding})
-                side = {"sources": side_bindings, "bom_reconstructions": bom_reconstructions}
+                def source_binding(path):
+                    if path not in verified:
+                        name = item["prefix"] + "/" + path if item["prefix"] else path
+                        entry = archive.getinfo(name) if entries[name] == 1 else None
+                        if entry and not entry.is_dir() and (entry.external_attr >> 16 & 0o170000) != 0o120000:
+                            with archive.open(entry) as data:
+                                verified[path] = {"state": "archive_verified", "sha256": digest_of(data)}
+                        else:
+                            verified[path] = {"state": "ambiguous" if entries[name] > 1 else "missing"}
+                    return {"path": path, **verified[path]}
+
+                side = {"sources": [source_binding(path) for path in item["references"]],
+                        "bom_reconstructions": bom_reconstructions}
+                if item.get("contexts"):
+                    side["context_sources"] = [source_binding(path) for path in item["contexts"]]
                 if item.get("java_sql_context"):
                     side["sql_mapper_bindings"] = list(mapper_bindings(archive, entries, item["prefix"], verified))
                 bindings[item["side"]] = side
@@ -640,7 +643,7 @@ function scannableRoutes(pin, primary, cases, pattern) {
   return routes;
 }
 
-function sourceRoute(file, packet, nativePaths, extensions, findings, capturePinned, mapperDigests, scannable) {
+function sourceRoute(file, packet, nativePaths, extensions, findings, capturePinned, mapperDigests, scannable, contexts) {
   if (packet) {
     const parsed = capturePinned && engineScanned(file, packet);
     return { ...packet, state: parsed ? 'pattern_parsed' : nativePaths.has(packet.path) ? 'native_parsed' : 'parser_recheck',
@@ -653,8 +656,9 @@ function sourceRoute(file, packet, nativePaths, extensions, findings, capturePin
   }
   if (!contextualSource.test(file.path)) return null;
   const sha256 = mapperDigests.get(file.path);
+  const archives = contexts.get(file.path);
   return sha256 ? { path: file.path, state: 'context_verified', sha256 }
-    : { path: file.path, state: 'context_required' };
+    : { path: file.path, state: 'context_required', ...(archives?.length ? { context_archives: archives } : {}) };
 }
 
 function sourceRouting(row, arms, captureStates, scannable) {
@@ -668,7 +672,7 @@ function sourceRouting(row, arms, captureStates, scannable) {
     requireProof(packets.size === packetList.length, 'Duplicate source route packet for ' + side);
     const paths = [...new Set([...byPath.keys(), ...packets.keys()])].sort();
     const nativePaths = new Set();
-    const mapperDigests = new Map();
+    const mapperDigests = new Map(), contexts = new Map();
     const sourceDigest = caseDigest(packetList);
     for (const arm of arms) {
       requireProof(arm.fingerprints[side].packet_list_sha256 === sourceDigest,
@@ -678,6 +682,11 @@ function sourceRouting(row, arms, captureStates, scannable) {
         if (!mapper) continue;
         const { path, sha256 } = mapper;
         mapperDigests.set(path, !mapperDigests.has(path) || mapperDigests.get(path) === sha256 ? sha256 : null);
+      }
+      for (const { path, sha256 } of arm.fingerprints[side].context_sources ?? []) {
+        if (!contexts.has(path)) contexts.set(path, []);
+        contexts.get(path).push({ sha256, archive_sha256: arm.fingerprints[side].archive_sha256,
+          bundle_sha256: arm.native_bundle_sha256 });
       }
       const parsed = arm.native_coverage[side];
       if (parsed.unlocated_extraction_errors) continue;
@@ -689,7 +698,7 @@ function sourceRouting(row, arms, captureStates, scannable) {
       findings.set(path, (findings.get(path) ?? 0) + 1);
     }
     const routes = paths.map(path => sourceRoute(byPath.get(path), packets.get(path), nativePaths, extensions, findings,
-      captureStates[side] === 'report_pinned', mapperDigests, scannable?.[side])).filter(Boolean);
+      captureStates[side] === 'report_pinned', mapperDigests, scannable?.[side], contexts)).filter(Boolean);
     const proof = scannable?.[side];
     return [side, { inventory_sha256: caseDigest(coverage), inventoried_paths: paths.length, routes,
       ...(routes.some(route => route.scope === 'scannable') ? {
@@ -746,7 +755,8 @@ function caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceC
     });
     const source_follow_up = Object.entries(source_routing).flatMap(([side, { routes }]) => routes
       .filter(route => !['pattern_parsed', 'native_parsed', 'context_verified'].includes(route.state))
-      .map(({ path, state }) => ({ side, path, state })));
+      .map(({ path, state, context_archives }) => ({ side, path, state,
+        ...(context_archives ? { context_archives } : {}) })));
     const next = pending?.next ?? (coverageGap ? 'resolve_pattern_coverage' : fixedReview)
       ?? (source_follow_up.length ? 'resolve_source_routes' : null);
     const pins = {
@@ -982,8 +992,13 @@ function scorePreparedPair(row, context) {
   const old = nativeCapture(root, row.old, 'old', input, engineVersion, policy, extractionId);
   const fixed = nativeCapture(root, row.fixed, 'fixed', input, engineVersion, policy, extractionId);
   const mapperContext = registered.ecosystem === 'Maven' && families.includes('sql');
-  for (const { archive } of [old, fixed]) {
+  const extensions = scopeExtensions(registered.ecosystem, 'scannable');
+  const contexts = changes.filter(({ path, status }) => status !== 'T' && relativeEntry(path)
+    && contextualSource.test(path) && !isTestPath(path) && !extensions.some(ext => path.endsWith('.' + ext)));
+  for (const [capture, absent] of [[old, 'A'], [fixed, 'D']]) {
+    const { archive } = capture;
     archive.java_sql_context = mapperContext;
+    archive.contexts = [...new Set(contexts.filter(({ status }) => status !== absent).map(({ path }) => path))].sort();
     archives.push(archive);
   }
 
@@ -1087,13 +1102,16 @@ function bindTraceSources(observations, bindings) {
   for (const row of observations) {
     const sourcesBySide = {};
     for (const side of ['old', 'fixed']) {
-      const { sources, bom_reconstructions: bom } = bindings[row.advisory + '/' + side] ?? {};
+      const { sources, bom_reconstructions: bom, context_sources = [] } = bindings[row.advisory + '/' + side] ?? {};
       requireProof(Array.isArray(sources), 'Missing trace-source verification for ' + row.advisory + '/' + side);
       sourcesBySide[side] = new Map(sources.map(source => [source.path, source]));
       const states = {};
       for (const source of sources) states[source.state] = (states[source.state] ?? 0) + 1;
       Object.assign(row.fingerprints[side], { trace_sources_sha256: caseDigest(sources), trace_source_states: states });
       if (bom.length) row.fingerprints[side].csharp_utf8_bom_reconstructions = bom;
+      // Archive-bound bytes can be handed to review without asserting parser or detector coverage.
+      const retained = context_sources.filter(source => source.sha256).map(({ path, sha256 }) => ({ path, sha256 }));
+      if (retained.length) row.fingerprints[side].context_sources = retained;
     }
     if (row.native_coverage.old.complete && row.native_coverage.fixed.complete) {
       const old = bindings[row.advisory + '/old'].sql_mapper_bindings ?? [];
