@@ -181,3 +181,40 @@ module EventMachine
     end
   end
 end
+
+class ClientOptions
+  def implicit_unverified(url)
+    # ruleid: ruby.disabled-tls-verification
+    @options = { ssl_options: { verify_ssl: OpenSSL::SSL::VERIFY_NONE } }
+    client = Kubeclient::Client.new(url, **@options)
+    client
+  end
+
+  def verified(url)
+    # ok: ruby.disabled-tls-verification
+    @options = { ssl_options: { verify_ssl: OpenSSL::SSL::VERIFY_PEER } }
+    client = Kubeclient::Client.new(url, **@options)
+    client
+  end
+
+  def explicit_opt_in(url, allow_insecure)
+    if allow_insecure
+      # ok: ruby.disabled-tls-verification
+      @options = { ssl_options: { verify_ssl: OpenSSL::SSL::VERIFY_NONE } }
+    else
+      @options = { ssl_options: { verify_ssl: OpenSSL::SSL::VERIFY_PEER } }
+    end
+    client = Kubeclient::Client.new(url, **@options)
+    client
+  end
+  def default_unverified(url, allow_insecure)
+    if allow_insecure
+      @options = { ssl_options: { verify_ssl: OpenSSL::SSL::VERIFY_PEER } }
+    else
+      # ruleid: ruby.disabled-tls-verification
+      @options = { ssl_options: { verify_ssl: OpenSSL::SSL::VERIFY_NONE } }
+    end
+    client = Kubeclient::Client.new(url, **@options)
+    client
+  end
+end

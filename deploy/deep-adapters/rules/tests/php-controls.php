@@ -198,3 +198,22 @@ function join_guarded_normalized_path(string $root, string $candidate): string {
     // ok: php.request-path-traversal
     return $root . DIRECTORY_SEPARATOR . $candidate;
 }
+
+function render_fixed() {
+  $exe = "/usr/bin/render";
+  $command = "{$exe} -t " . escapeshellarg($_POST["format"]) . " 2>&1";
+  // ok: php.request-command-injection
+  exec($command);
+}
+function render_untrusted_program() {
+  $exe = $_GET["program"];
+  $command = "{$exe} -t " . escapeshellarg($_POST["format"]) . " 2>&1";
+  // ruleid: php.request-command-injection
+  exec($command);
+}
+function render_untrusted_tail() {
+  $exe = "/usr/bin/render";
+  $command = "{$exe} -t " . escapeshellarg($_POST["format"]) . $_POST["tail"];
+  // ruleid: php.request-command-injection
+  exec($command);
+}

@@ -1122,6 +1122,17 @@ rules:
       - pattern: (int) $VALUE
       - pattern: (integer) $VALUE
       - pattern: intval(...)
+      # Recognize an escaped argument only in a bounded command template.
+      - exact: true
+        patterns:
+          - pattern: escapeshellarg($ARG)
+          - pattern-inside: $COMMAND = $PREFIX . escapeshellarg($ARG) . $SUFFIX
+          - metavariable-regex:
+              metavariable: $PREFIX
+              regex: ^"(?:[\w/\-.~]+|\{\$\w+\}) -[a-zA-Z0-9-]+ "$
+          - metavariable-regex:
+              metavariable: $SUFFIX
+              regex: ^" 2>&1"$
     pattern-sinks:
       - patterns:
           - pattern-either:
@@ -1744,6 +1755,41 @@ rules:
                     metavariable: $OPTIN
                     regex: >-
                       (?x)\A\s*(?:(?:\w+\.)*(?:insecure|skip_tls_verify|allow_invalid)\??|\w+\[\s*(?::|["'])(?:insecure|skip_tls_verify|allow_invalid|insecure-skip-tls-verify)["']?\s*\])(?:\s*==\s*true)?\s*\z
+                - focus-metavariable: $ASSIGN
+      # Bind TLS options to a Kubeclient constructor and preserve explicit opt-ins.
+      - patterns:
+          - pattern: OpenSSL::SSL::VERIFY_NONE
+          - pattern-inside: |-
+              def $METHOD(...)
+                ...
+                $OPTIONS = {..., :ssl_options => {..., :verify_ssl => OpenSSL::SSL::VERIFY_NONE, ...}, ...}
+                ...
+                $CLIENT = Kubeclient::Client.new(..., **$OPTIONS)
+                ...
+              end
+          - pattern-not-inside:
+              patterns:
+                - pattern-either:
+                    - pattern: |-
+                        if $OPTIN
+                          ...
+                          $ASSIGN
+                          ...
+                        end
+                    - pattern: |-
+                        if $OPTIN
+                          ...
+                          $ASSIGN
+                          ...
+                        else
+                          ...
+                        end
+                - metavariable-regex:
+                    metavariable: $OPTIN
+                    regex: ^\s*(?:allow_insecure|insecure|skip_tls_verify|allow_invalid)(?:\s*==\s*true)?\s*$
+                - metavariable-pattern:
+                    metavariable: $ASSIGN
+                    pattern: $OPT = {..., :ssl_options => {..., :verify_ssl => OpenSSL::SSL::VERIFY_NONE, ...}, ...}
                 - focus-metavariable: $ASSIGN
     paths:
       exclude: ["**/test/**", "**/tests/**", "**/__tests__/**", "**/testdata/**", "**/test_data/**", "**/test-data/**", "**/fixtures/**", "**/src/test/**", "**/*_test.go", "**/test_*.py", "**/*_test.py", "**/*.test.js", "**/*.test.ts", "**/*.spec.js", "**/*.spec.ts", "**/*Test.java", "**/*Tests.java", "**/*Test.cs", "**/*Tests.cs", "**/*_test.rs", "**/*_spec.rb", "**/exploits/**", "**/exploit/**", "**/poc/**", "**/pocs/**", "**/CVE-*/**", "**/cve-*/**", "**/*.generated.*", "**/*_generated.*", "**/generated/**", "**/__generated__/**", "**/*_pb2.py", "**/*.pb.go", "**/Lib/site-packages/**", "**/site-packages/**", "**/*venv*/**", "**/node_modules/**", "**/vendor/**", "**/third_party/**", "**/third-party/**", "**/bower_components/**", "**/.history/**", "**/*.min.js", "**/tests.rs", "**/test_utils.rs", "**/test_util.rs", "**/testutil/**", "**/testutils/**", "**/TestUtils/**", "**/Pods/**", "**/Carthage/**"]
