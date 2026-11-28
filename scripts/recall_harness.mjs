@@ -18,7 +18,7 @@
 //            [--labels labels.json] [--require-reviewed-controls true]
 //   observe  --controls deltas.json --labels labels.json   (queue emitted control alerts for review)
 //   review-alerts --score result.json --score-sha256 HEX --workdir DIR --out alerts.json
-//                 [--side fixed --rules ruleset.yml]
+//                 [--side fixed --rules ruleset.yml [--include-off-hunk true]]
 //   compare  before.json after.json
 //
 // Scoring runs the production profile argv (deploy/deep-adapters/profiles),
@@ -2618,7 +2618,7 @@ function oldReviewAlerts(root, row, rulesSha256) {
   return alerts;
 }
 
-function fixedReviewAlerts(root, row, rulesSha256, rules, scope) {
+function fixedReviewAlerts(root, row, rulesSha256, rules, scope, includeOffHunk) {
   const packets = row.source_packets?.fixed;
   if (!Array.isArray(packets) || !Array.isArray(row.fix_side_residual)) {
     throw new Error('Review score has no fixed-side packet or residual evidence');
@@ -2635,11 +2635,16 @@ function fixedReviewAlerts(root, row, rulesSha256, rules, scope) {
     || (row.fix_side_residual_spans && caseDigest(row.fix_side_residual_spans) !== caseDigest(spans ?? []))) {
     throw new Error('Review fixed-side hunk positions or spans differ from score capture');
   }
-  return computed.fix_side_residual.map(([rule, path, line], index) => {
-    const span = spans?.[index];
-    return { case: row.ghsa, root: source, path, line, rule, ...(span ? { span } : {}),
-      source_sha256: hashes.get(path), rules_sha256: rulesSha256, on_fix_hunk: true, side: 'fixed' };
+  const alert = (rule, path, line, span, onFixHunk) => ({
+    case: row.ghsa, root: source, path, line, rule, ...(span ? { span } : {}),
+    source_sha256: hashes.get(path), rules_sha256: rulesSha256, on_fix_hunk: onFixHunk, side: 'fixed',
   });
+  const residuals = computed.fix_side_residual;
+  if (!includeOffHunk) return residuals.map(([rule, path, line], index) => alert(rule, path, line, spans?.[index], true));
+  const identity = (location, span) => JSON.stringify([...location, span ?? null]);
+  const onHunk = new Set(residuals.map((location, index) => identity(location, spans?.[index])));
+  return findings.map(({ rule, path, line, span }) =>
+    alert(rule, path, line, span, onHunk.has(identity([rule, path, line], span))));
 }
 
 function requireDistinctOutput(real, output, input, label) {
@@ -2675,6 +2680,10 @@ function reviewAlerts(opts) {
   const side = opts.side ?? 'old';
   if (!['old', 'fixed'].includes(side)) throw new Error('Review --side must be old or fixed');
   if (side === 'fixed' && typeof opts.rules !== 'string') throw new Error('Fixed-side review requires --rules');
+  const includeOffHunk = opts['include-off-hunk'];
+  if (Object.hasOwn(opts, 'include-off-hunk') && (side !== 'fixed' || !['true', 'false'].includes(includeOffHunk))) {
+    throw new Error('Review --include-off-hunk must be true or false and requires --side fixed');
+  }
   assertReviewOutput(opts.out, opts.score, root, side === 'fixed' ? opts.rules : undefined);
   let rules;
   if (side === 'fixed') {
@@ -2684,7 +2693,7 @@ function reviewAlerts(opts) {
   }
   const cases = saved.cases.filter(row => scoredCase(row) && (side === 'old' || checkpointable(row)));
   const alerts = cases.flatMap(row => side === 'old' ? oldReviewAlerts(root, row, saved.ruleset_sha256)
-    : fixedReviewAlerts(root, row, saved.ruleset_sha256, rules, saved.scope));
+    : fixedReviewAlerts(root, row, saved.ruleset_sha256, rules, saved.scope, includeOffHunk === 'true'));
   writeFileSync(opts.out, `${JSON.stringify(alerts, null, 1)}\n`);
   console.log(JSON.stringify({ alerts: alerts.length, scored_cases: cases.length, omitted_cases: saved.cases.length - cases.length }));
 }

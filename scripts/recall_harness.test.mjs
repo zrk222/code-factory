@@ -1148,8 +1148,25 @@ test('replayCaseScore and fixed review recompute exact same-line residual spans 
   const scanner = join(root, 'scanner.mjs');
   const stub = readFileSync(scanner, 'utf8');
   assert.ok(stub.includes('const results = old &&'));
-  writeFileSync(scanner, stub.replace('const results = old &&', "const results = (old || basename(process.cwd()) === 'new') &&"));
+  writeFileSync(scanner, stub.replace('const results = old &&', "const results = (old || basename(process.cwd()) === 'new') &&")
+    .replace('results.splice(0, 1, span(1, 4), span(6, 9));', `results.splice(0, 1, span(1, 4), span(6, 9));
+      if (!old) {
+        const offHunk = span(2, 5);
+        offHunk.locations[0].physicalLocation.region.startLine = 2;
+        results.push(offHunk);
+      }`));
   writeFileSync(baseline, readFileSync(baseline, 'utf8') + '# hunk-spans\n');
+  const inputs = JSON.parse(readFileSync(manifest, 'utf8'));
+  const prepared = join(workdir, 'cases-v4', caseDigest(inputs.cases));
+  const preparedRecord = join(prepared, 'case.json');
+  const record = JSON.parse(readFileSync(preparedRecord, 'utf8'));
+  for (const [side, dir] of [['old', 'old'], ['fixed', 'new']]) {
+    const source = join(prepared, dir, 'sample.py');
+    writeFileSync(source, 'value = 1\n', { flag: 'a' });
+    const bytes = readFileSync(source);
+    record.source_packets[side][0] = { path: 'sample.py', bytes: bytes.length, sha256: sha256(bytes) };
+  }
+  writeFileSync(preparedRecord, JSON.stringify(record));
   const saved = join(root, 'score.json'), output = join(root, 'fixed-alerts.json');
   const script = 'scripts/recall_harness.mjs';
   const scored = spawnSync(process.execPath, [script, 'score', '--manifest', manifest, '--rules', baseline,
@@ -1159,7 +1176,6 @@ test('replayCaseScore and fixed review recompute exact same-line residual spans 
   const [row] = score.cases;
   const expected = [[1, 0, 4], [6, 0, 9]];
   assert.deepEqual(row.fix_side_residual_spans, expected);
-  const inputs = JSON.parse(readFileSync(manifest, 'utf8'));
   const retained = {};
   assert.equal(checkpointArtifactsIntact(workdir, row, retained), true);
   const recomputed = replayCaseScore(realpathSync(workdir), inputs.cases[0], row, retained,
@@ -1171,9 +1187,9 @@ test('replayCaseScore and fixed review recompute exact same-line residual spans 
   row.file_coverage.old[0].state = 'unreported';
   assert.deepEqual(replay().unreproduced, [row.ghsa]);
   row.file_coverage.old[0].state = oldCoverage;
-  const run = (rules = baseline, destination = output) => spawnSync(process.execPath, [script, 'review-alerts', '--score', saved,
+  const run = (rules = baseline, destination = output, ...extra) => spawnSync(process.execPath, [script, 'review-alerts', '--score', saved,
     '--score-sha256', sha256(readFileSync(saved)), '--workdir', workdir, '--out', destination,
-    '--side', 'fixed', '--rules', rules], { encoding: 'utf8' });
+    '--side', 'fixed', '--rules', rules, ...extra], { encoding: 'utf8' });
   const exported = run();
   assert.equal(exported.status, 0, exported.stderr);
   assert.deepEqual(JSON.parse(exported.stdout), { alerts: 2, scored_cases: 1, omitted_cases: 0 });
@@ -1181,6 +1197,12 @@ test('replayCaseScore and fixed review recompute exact same-line residual spans 
   assert.deepEqual(records.map(alert => alert.span), expected);
   assert.ok(records.every(alert => alert.side === 'fixed' && alert.on_fix_hunk
     && alert.source_sha256 === row.source_packets.fixed[0].sha256));
+  const expanded = run(baseline, output, '--include-off-hunk', 'true');
+  assert.equal(expanded.status, 0, expanded.stderr);
+  const all = JSON.parse(readFileSync(output, 'utf8'));
+  assert.deepEqual(all.slice(0, 2), records);
+  assert.equal(all.length, 3);
+  assert.deepEqual(all[2], { ...records[0], line: 2, span: [2, 0, 5], on_fix_hunk: false });
   rmSync(output);
   const pinnedRules = readFileSync(baseline);
   const rulesAlias = join(root, 'rules-alias.yml');
@@ -1196,6 +1218,7 @@ test('replayCaseScore and fixed review recompute exact same-line residual spans 
   assert.deepEqual(replay().unreproduced, [row.ghsa]);
   writeFileSync(saved, JSON.stringify(score));
   assert.match(run().stderr, /positions or spans differ/);
+  assert.match(run(baseline, output, '--include-off-hunk', 'true').stderr, /positions or spans differ/);
   writeFileSync(saved, pinned);
   const wrong = join(root, 'wrong.yml');
   writeFileSync(wrong, '# different rules\n');
