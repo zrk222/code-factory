@@ -2232,6 +2232,7 @@ def _trivy_evidence_inputs(evidence, lane, sources, disabled_rule_id):
 
 def _semgrep_rule_inventory(config, lane):
     import yaml
+    from .deep_audit_contract import _semgrep_inventory_ids
 
     if _deep_audit_io.sha256_bytes(config) != lane["ruleset_sha256"]:
         raise _deep_audit_io.RuntimeAuditError(
@@ -2243,26 +2244,15 @@ def _semgrep_rule_inventory(config, lane):
         raise _deep_audit_io.RuntimeAuditError(
             "E_SEMGREP_RULESET", "invalid Semgrep rules"
         ) from exc
-    if not isinstance(rules, list) or not 1 <= len(rules) <= 64:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_SEMGREP_RULESET", "bounded rules required"
-        )
-    if any(not isinstance(rule, dict) for rule in rules):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_SEMGREP_RULESET", "rule objects required"
-        )
-    ids = [
-        _deep_audit_io.require_str(rule.get("id"), "rule id", maximum=256)
-        for rule in rules
-    ]
-    if len(set(ids)) != len(ids) or sorted(ids) != lane.get("rule_ids"):
+    ids = _semgrep_inventory_ids(rules)
+    if ids != lane.get("rule_ids"):
         raise _deep_audit_io.RuntimeAuditError(
             "E_SEMGREP_RULESET", "signed rule inventory differs"
         )
-    inventory = {"ruleset_sha256": lane["ruleset_sha256"], "rule_ids": sorted(ids)}
+    inventory = {"ruleset_sha256": lane["ruleset_sha256"], "rule_ids": ids}
     return sorted(rules, key=lambda rule: rule["id"]), {
         "state": "VERIFIED",
-        "rule_ids": sorted(ids),
+        "rule_ids": ids,
         "sha256": _deep_audit_io.digest(inventory),
     }
 

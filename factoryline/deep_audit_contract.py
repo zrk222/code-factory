@@ -2776,7 +2776,11 @@ def _semgrep_rule_ids(config):
         raise _deep_audit_io.RuntimeAuditError(
             "E_SEMGREP_RULESET", "invalid Semgrep rules"
         ) from exc
-    if not isinstance(rules, list) or not 1 <= len(rules) <= 64:
+    return _semgrep_inventory_ids(rules)
+
+
+def _semgrep_inventory_ids(rules: object) -> list[str]:
+    if not isinstance(rules, list) or not 1 <= len(rules) <= 65:
         raise _deep_audit_io.RuntimeAuditError(
             "E_SEMGREP_RULESET", "bounded Semgrep rules required"
         )

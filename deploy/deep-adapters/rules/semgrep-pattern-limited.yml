@@ -4334,208 +4334,247 @@ rules:
     message: Review external values that select an executable, enter shell command text, or become template source in an unrestricted Jinja environment.
     severity: INFO
     languages: [python]
-    mode: taint
-    pattern-sources:
-      # Report the configuration binding only when this receiver supplies argv[0].
-      - label: CONFIGURED_EXECUTABLE
-        exact: true
-        patterns:
-          - pattern-inside: |
-              class $C(...):
-                ...
+    taint:
+      sources:
+        # Match the lookup and launch before checking cross-method resets in this class.
+        - label: CONFIGURED_EXECUTABLE
+          exact: true
+          all:
+            - inside:
+                pattern: |
+                  class $C(...):
+                    ...
+                    def $LAUNCH(self, ...):
+                      ...
+                      $ARGV = [self.$FIELD, ...]
+                      ...
+                      with subprocess.Popen($ARGV, ...) as $PROC:
+                        ...
+                      ...
+                    ...
+                as: $CLASS_CONTEXT
+            - any:
+                - all:
+                    - inside: |
+                        def $SET(self, ...):
+                          ...
+                          $CONNECTION = self.get_connection(...)
+                          ...
+                    - pattern: $CONNECTION.extra_dejson.get(...)
+                      as: $SETTING
+                - pattern: os.environ.get(...)
+                  as: $SETTING
+                - pattern: os.getenv(...)
+                  as: $SETTING
+            - inside: |
                 def $SET(self, ...):
                   ...
                   self.$FIELD = $SETTING
                   ...
-                ...
-                def $LAUNCH(self, ...):
-                  ...
-                  $ARGV = [self.$FIELD, ...]
-                  ...
-                  with $CALL as $PROC:
-                    ...
-                  ...
-                ...
-          - metavariable-pattern:
-              metavariable: $CALL
-              pattern-either:
-                - patterns:
-                    - pattern: subprocess.Popen($ARGV, ...)
-                    - pattern-not: subprocess.Popen(..., executable="...", ...)
-                - patterns:
-                    - pattern-either:
-                        - pattern: subprocess.Popen($ARGV, ..., shell=$SHELL, ...)
-                        - pattern: subprocess.Popen($ARGV, ..., **$OPTIONS)
-                    - pattern-not: subprocess.Popen(..., shell=False, ...)
-          - pattern-not-inside: |
-              def $SET(self, ...):
-                ...
-                self.$FIELD = $SETTING
-                ...
-                self.$FIELD = ...
-                ...
-          - pattern-not-inside: |
-              class $C(...):
-                ...
-                def $LAUNCH(self, ...):
-                  ...
-                  self.$FIELD = ...
-                  ...
-                  $ARGV = [self.$FIELD, ...]
-                  ...
-                  with $CALL as $PROC:
-                    ...
-                  ...
-                ...
-          - pattern-not-inside: |
-              class $C(...):
-                ...
-                def $LAUNCH(self, ...):
-                  ...
-                  $ARGV = [self.$FIELD, ...]
-                  ...
-                  $ARGV = ...
-                  ...
-                  with $CALL as $PROC:
-                    ...
-                  ...
-                ...
-          - pattern-not-inside: |
-              class $C(...):
-                ...
-                def $LAUNCH(self, ...):
-                  ...
-                  $ARGV = [self.$FIELD, ...]
-                  ...
-                  $ARGV[0] = ...
-                  ...
-                  with $CALL as $PROC:
-                    ...
-                  ...
-                ...
-          - pattern: $SETTING
-          - pattern-either:
-              - patterns:
-                  - pattern-inside: |
+          where:
+            - metavariable: $CLASS_CONTEXT
+              all:
+                - pattern: |
+                    class $C(...):
+                      ...
+                - not:
+                    inside: |
+                      class $C(...):
+                        ...
+                        def $SET(self, ...):
+                          ...
+                          self.$FIELD = $SETTING
+                          ...
+                          self.$FIELD = ...
+                          ...
+                        ...
+            - metavariable: $CLASS_CONTEXT
+              all:
+                - pattern: |
+                    class $C(...):
+                      ...
                       def $SET(self, ...):
                         ...
-                        $CONNECTION = self.get_connection(...)
+                        self.$FIELD = $SETTING
                         ...
-                  - pattern: $CONNECTION.extra_dejson.get(...)
-              - pattern: os.environ.get(...)
-              - pattern: os.getenv(...)
-      # Bind the shallow context helper to the same dictionary, renderer and shell sink.
-      - label: SHALLOW_COMMAND_CONTEXT
-        exact: true
-        patterns:
-          - pattern-inside: |
-              def $SANITIZE($DICT):
-                ...
-                $RESULT = {}
-                for $K, $V in $DICT.items():
-                  if isinstance($V, str):
-                    ...
-                  else:
-                    $RESULT[$K] = $V
-                return $RESULT
-              ...
-              class $CLASS:
-                ...
-                def $RUN(..., $VALUES=None, ...):
+                      ...
+                      def $LAUNCH(self, ...):
+                        ...
+                        $ARGV = [self.$FIELD, ...]
+                        ...
+                        with $CALL as $PROC:
+                          ...
+                        ...
+                      ...
+                - not:
+                    inside: |
+                      class $C(...):
+                        ...
+                        def $LAUNCH(self, ...):
+                          ...
+                          self.$FIELD = ...
+                          ...
+                          $ARGV = [self.$FIELD, ...]
+                          ...
+                          with $CALL as $PROC:
+                            ...
+                          ...
+                        ...
+                - not:
+                    inside: |
+                      class $C(...):
+                        ...
+                        def $LAUNCH(self, ...):
+                          ...
+                          $ARGV = [self.$FIELD, ...]
+                          ...
+                          $ARGV = ...
+                          ...
+                          with $CALL as $PROC:
+                            ...
+                          ...
+                        ...
+                - not:
+                    inside: |
+                      class $C(...):
+                        ...
+                        def $LAUNCH(self, ...):
+                          ...
+                          $ARGV = [self.$FIELD, ...]
+                          ...
+                          $ARGV[0] = ...
+                          ...
+                          with $CALL as $PROC:
+                            ...
+                          ...
+                        ...
+              where:
+                - metavariable: $CALL
+                  any:
+                    - all:
+                        - pattern: subprocess.Popen($ARGV, ...)
+                        - not: subprocess.Popen(..., executable="...", ...)
+                    - all:
+                        - any:
+                            - pattern: subprocess.Popen($ARGV, ..., shell=$SHELL, ...)
+                            - pattern: subprocess.Popen($ARGV, ..., **$OPTIONS)
+                        - not: subprocess.Popen(..., shell=False, ...)
+        # Bind the helper to the same dictionary, renderer and shell sink.
+        - label: SHALLOW_COMMAND_CONTEXT
+          exact: true
+          all:
+            - inside: |
+                def $SANITIZE($DICT):
                   ...
-                  for $COMMAND in $COMMANDS:
-                    ...
-                    if $SHOULD_RENDER:
-                      $CLEANED = $SANITIZE($VALUES)
-                      $TEXT = chevron.render($COMMAND, $CLEANED)
-                    else:
-                      $TEXT = $COMMAND
-                    ...
-                    try:
-                      $RET = secure_popen($TEXT, ...)
-                    except $T as $ERR:
+                  $RESULT = {}
+                  for $K, $V in $DICT.items():
+                    if isinstance($V, str):
                       ...
                     else:
+                      $RESULT[$K] = $V
+                  return $RESULT
+                ...
+                class $CLASS:
+                  ...
+                  def $RUN(..., $VALUES=None, ...):
+                    ...
+                    for $COMMAND in $COMMANDS:
+                      ...
+                      if $SHOULD_RENDER:
+                        $CLEANED = $SANITIZE($VALUES)
+                        $TEXT = chevron.render($COMMAND, $CLEANED)
+                      else:
+                        $TEXT = $COMMAND
+                      ...
+                      try:
+                        $RET = secure_popen($TEXT, ...)
+                      except $T as $ERR:
+                        ...
+                      else:
+                        ...
                       ...
                     ...
                   ...
-                ...
-          - pattern: isinstance($V, str)
-      - patterns:
-          - pattern-inside: |
-              def $F(..., $P, ...):
-                ...
-          - focus-metavariable: $P
-          - metavariable-regex: {metavariable: $P, regex: '^(?!(?i:req|request|r|ctx|c|context|w|writer|response|res|resp|self|cls|cmd|cmds|command|commands|cmdline|cmd_line|shell_cmd|script|argv|args)$)\w+$'}
-    pattern-sanitizers:
-      - pattern: shlex.quote(...)
-      - pattern: pipes.quote(...)
-      - pattern: int(...)
-      - pattern: str(int(...))
-    pattern-sinks:
-      - requires: CONFIGURED_EXECUTABLE
-        pattern-either:
-          - pattern: $CONNECTION.extra_dejson.get(...)
-          - pattern: os.environ.get(...)
-          - pattern: os.getenv(...)
-      - requires: SHALLOW_COMMAND_CONTEXT
-        pattern: isinstance($V, str)
-      - patterns:
-          - pattern-either:
-              - pattern: subprocess.$FN($CMD, ..., shell=True, ...)
-              - pattern: Popen($CMD, ..., shell=True, ...)
-              - pattern: os.system($CMD)
-              - pattern: os.popen($CMD, ...)
-              - pattern: subprocess.getoutput($CMD)
-              - pattern: subprocess.getstatusoutput($CMD)
-              - pattern: asyncio.create_subprocess_shell($CMD, ...)
-          - focus-metavariable: $CMD
-      # Command strings handed to a shell wrapper (secure_popen, run_command...).
-      - patterns:
-          - pattern: $RUN($CMD, ...)
-          - metavariable-regex:
-              metavariable: $RUN
+            - pattern: isinstance($V, str)
+        - all:
+            - inside: |
+                def $F(..., $P, ...):
+                  ...
+          where:
+            - focus: $P
+            - metavariable: $P
+              regex: ^(?!(?i:req|request|r|ctx|c|context|w|writer|response|res|resp|self|cls|cmd|cmds|command|commands|cmdline|cmd_line|shell_cmd|script|argv|args)$)\w+$
+      sanitizers:
+        - pattern: shlex.quote(...)
+        - pattern: pipes.quote(...)
+        - pattern: int(...)
+        - pattern: str(int(...))
+      sinks:
+        - requires: CONFIGURED_EXECUTABLE
+          any:
+            - pattern: $CONNECTION.extra_dejson.get(...)
+            - pattern: os.environ.get(...)
+            - pattern: os.getenv(...)
+        - requires: SHALLOW_COMMAND_CONTEXT
+          pattern: isinstance($V, str)
+        - all:
+            - any:
+                - pattern: subprocess.$FN($CMD, ..., shell=True, ...)
+                - pattern: Popen($CMD, ..., shell=True, ...)
+                - pattern: os.system($CMD)
+                - pattern: os.popen($CMD, ...)
+                - pattern: subprocess.getoutput($CMD)
+                - pattern: subprocess.getstatusoutput($CMD)
+                - pattern: asyncio.create_subprocess_shell($CMD, ...)
+          where:
+            - focus: $CMD
+        - all:
+            # Match shell wrappers by name.
+            - pattern: $RUN($CMD, ...)
+          where:
+            - metavariable: $RUN
               regex: ^(\w*popen|run_command|run_cmd|run_shell|shell_exec|exec_command|execute_command)$
-          - focus-metavariable: $CMD
-      # Compile only parameter-derived template text on an unrestricted Jinja environment.
-      - patterns:
-          - pattern: $ENV.from_string($TEMPLATE).render(...)
-          - pattern-inside: |
-              def $RENDER(..., $TEMPLATE, ...):
-                ...
-          - pattern-either:
-              - pattern-inside: |
-                  from jinja2 import Environment
+            - focus: $CMD
+        - all:
+            # Compile parameter-derived template text in an unrestricted Jinja environment.
+            - pattern: $ENV.from_string($TEMPLATE).render(...)
+            - inside: |
+                def $RENDER(..., $TEMPLATE, ...):
                   ...
-                  $ENV = Environment(...)
-                  ...
-              - pattern-inside: |
-                  import jinja2
-                  ...
-                  $ENV = jinja2.Environment(...)
-                  ...
-              - pattern-inside: |
-                  try:
-                    ...
+            - any:
+                - inside: |
                     from jinja2 import Environment
                     ...
                     $ENV = Environment(...)
                     ...
-                  except ImportError:
-                    ...
-                  ...
-              - pattern-inside: |
-                  try:
-                    ...
+                - inside: |
                     import jinja2
                     ...
                     $ENV = jinja2.Environment(...)
                     ...
-                  except ImportError:
+                - inside: |
+                    try:
+                      ...
+                      from jinja2 import Environment
+                      ...
+                      $ENV = Environment(...)
+                      ...
+                    except ImportError:
+                      ...
                     ...
-                  ...
-          - pattern-not: $ENV.from_string("...").render(...)
-          - focus-metavariable: $TEMPLATE
+                - inside: |
+                    try:
+                      ...
+                      import jinja2
+                      ...
+                      $ENV = jinja2.Environment(...)
+                      ...
+                    except ImportError:
+                      ...
+                    ...
+            - not: $ENV.from_string("...").render(...)
+          where:
+            - focus: $TEMPLATE
     paths:
       exclude: ["**/test/**", "**/__tests__/**", "**/testdata/**", "**/test_data/**", "**/test-data/**", "**/fixtures/**", "**/src/test/**", "**/*_test.go", "**/*_test.py", "**/*.test.js", "**/*.test.ts", "**/*.spec.js", "**/*.spec.ts", "**/*Test.java", "**/*Tests.java", "**/*Test.cs", "**/*Tests.cs", "**/*_test.rs", "**/*_spec.rb", "**/exploits/**", "**/exploit/**", "**/poc/**", "**/pocs/**", "**/CVE-*/**", "**/cve-*/**", "**/*.generated.*", "**/*_generated.*", "**/generated/**", "**/__generated__/**", "**/*_pb2.py", "**/*.pb.go", "**/Lib/site-packages/**", "**/site-packages/**", "**/*venv*/**", "**/node_modules/**", "**/vendor/**", "**/third_party/**", "**/third-party/**", "**/bower_components/**", "**/.history/**", "**/*.min.js", "**/tests.rs", "**/test_utils.rs", "**/test_util.rs", "**/testutil/**", "**/testutils/**", "**/TestUtils/**", "**/Pods/**", "**/Carthage/**", "**/spec/**", "**/migrations/**", "**/tests.py"]
     metadata:
@@ -4544,6 +4583,7 @@ rules:
       confidence: LOW
       cwe: ["CWE-78", "CWE-1336"]
       scope: Parameters entering shell text or unrestricted Jinja template source, and configuration used to select the program in an argument vector.
+
   - id: javascript.parameter-shell-command
     message: A function parameter is built into a shell command; use execFile or spawn with an argument array instead of shell text.
     severity: INFO

@@ -1108,6 +1108,30 @@ def test_semgrep_signed_mutation_preserves_every_other_rule(tmp_path, shard):
             _semgrep_disable_rule(baseline, "unknown-detector")
 
 
+def test_semgrep_signed_inventory_accepts_bundled_rules_and_bounds_growth():
+    import yaml
+    from factoryline.deep_audit_attestation import _semgrep_rule_inventory
+
+    baseline = Path(
+        "deploy/deep-adapters/rules/semgrep-pattern-limited.yml"
+    ).read_bytes()
+    rules = yaml.safe_load(baseline)["rules"]
+    ids = sorted(rule["id"] for rule in rules)
+    lane = {"ruleset_sha256": sha256_bytes(baseline), "rule_ids": ids}
+    _, inventory = _semgrep_rule_inventory(baseline, lane)
+    assert inventory["rule_ids"] == ids
+
+    larger = yaml.safe_dump({"rules": [*rules, {"id": "extra-control"}]}).encode()
+    with pytest.raises(RuntimeAuditError, match="bounded Semgrep rules"):
+        _semgrep_rule_inventory(
+            larger,
+            {
+                "ruleset_sha256": sha256_bytes(larger),
+                "rule_ids": sorted([*ids, "extra-control"]),
+            },
+        )
+
+
 def test_inventory_scanner_binds_scope_to_signed_mode():
     from factoryline.deep_audit_attestation import _semgrep_rule_prefix
     from factoryline.deep_audit_contract import _validate_lane_mode
