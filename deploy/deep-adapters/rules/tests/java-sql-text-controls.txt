@@ -56,3 +56,24 @@ class SearchStore {
 
     static final String KIND_DOCUMENT = "1";
 }
+
+class PropertyQuery {
+    void appendKey(StringBuilder target, String key) {
+        // ruleid: java.parameter-sql-text
+        target.append("record.").append("`property.").append(key).append("`");
+    }
+
+    void appendKnownKey(StringBuilder target, String key) {
+        // ok: java.parameter-sql-text
+        target.append("record.").append("`property.").append(allowlistedKey(key)).append("`");
+    }
+
+    void appendLogLabel(StringBuilder target, String label) {
+        // ok: java.parameter-sql-text
+        target.append("label: ").append("`").append(label).append("`");
+    }
+
+    private String allowlistedKey(String key) {
+        return "title".equals(key) ? "title" : "name";
+    }
+}

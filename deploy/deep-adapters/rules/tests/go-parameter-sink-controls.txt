@@ -267,3 +267,36 @@ func renderConstantSQLTemplate(content string, out *bytes.Buffer) string {
   if err = entry.Execute(out, nil); err != nil { return "" }
   return "done"
 }
+
+func addSQLLiteral(out []byte, value any) ([]byte, error) {
+	switch number := value.(type) {
+	case nil:
+		return append(out, "NULL"...), nil
+	case int64:
+		// ruleid: go.parameter-sql-text
+		return strconv.AppendInt(out, number, 10), nil
+	}
+	return out, nil
+}
+
+func addDelimitedSQLLiteral(out []byte, value any) ([]byte, error) {
+	switch number := value.(type) {
+	case nil:
+		return append(out, "NULL"...), nil
+	case int64:
+		// ok: go.parameter-sql-text
+		return strconv.AppendInt(append(out, ' '), number, 10), nil
+	}
+	return out, nil
+}
+
+func addJSONValue(out []byte, value any) ([]byte, error) {
+	switch number := value.(type) {
+	case nil:
+		return append(out, "null"...), nil
+	case int64:
+		// ok: go.parameter-sql-text
+		return strconv.AppendInt(out, number, 10), nil
+	}
+	return out, nil
+}

@@ -5094,6 +5094,16 @@ rules:
     languages: [go]
     mode: taint
     pattern-sources:
+    # SQL NULL output identifies a literal serializer. An immediate decimal append
+    # in the adjacent integer case has no delimiter or sign guard.
+    - label: SQL_NUMERIC
+      exact: true
+      patterns:
+      - pattern-inside: func $F(..., $B []byte, ...) ([]byte, error) { ... }
+      - pattern-inside: 'switch $V := $ARG.(type) { case ...: ... }'
+      - pattern-regex: '(?m)^[\t ]*case\s+nil\s*:\s+return\s+append\((\w+),\s*"NULL"\.\.\.\),\s*nil\r?\n(?:[\t ]*(?://[^\r\n]*)?\r?\n)*[\t ]*case\s+int64\s*:\r?\n(?:[\t ]*(?://[^\r\n]*)?\r?\n)*[\t ]*return\s+strconv\.AppendInt\(\1,\s*\w+,\s*10\)'
+      - pattern: strconv.AppendInt($B, $V, 10)
+      - focus-metavariable: $V
     # Bind the registered SQL helpers, caller text and executed template to the same renderer.
     - label: SQL_TEMPLATE
       exact: true
@@ -5157,6 +5167,10 @@ rules:
           - pattern-not: sqlbuilder.Escape(...)
           - pattern-not: sqlbuilder.EscapeAll(...)
     pattern-sinks:
+    - requires: SQL_NUMERIC
+      patterns:
+      - pattern: strconv.AppendInt($B, $V, 10)
+      - focus-metavariable: $V
     - requires: SQL_TEMPLATE
       pattern: $LIB.SQLTemplateFuncs(&$MAP)
     - requires: PARAM
@@ -5465,6 +5479,12 @@ rules:
           # Validation, allow-list and quoting helpers return a value the caller has vetted.
           - metavariable-regex: {metavariable: $F, regex: '(?i)^\w*(valid|sanitiz|escape|quote|allow|whitelist)\w*$'}
     pattern-sinks:
+      - patterns:
+          - pattern: $BUILDER.append("$PROPERTY").append("$PREFIX").append($X).append("`")
+          - pattern-inside: $R $F(..., StringBuilder $BUILDER, ...) { ... }
+          - metavariable-regex: {metavariable: $PROPERTY, regex: '^\w+\.$'}
+          - metavariable-regex: {metavariable: $PREFIX, regex: '^`[A-Za-z_]\w*\.$'}
+          - focus-metavariable: $X
       - patterns:
           - pattern-either:
               - pattern: '"$SQL" + $X'
