@@ -6131,10 +6131,42 @@ rules:
       cwe: ["CWE-22"]
       scope: String parameters joined under a base path in a function that touches the filesystem and has no containment check; callers are not checked.
   - id: javascript.parameter-path-join-without-containment
-    message: A function parameter is joined under a base directory and used for file access with no containment check; resolve the result and require it to stay under the base.
+    message: A caller-controlled path can reach filesystem access without a root boundary. Confine the path or keep external file access opt-in.
     severity: INFO
     languages: [javascript, typescript]
     pattern-either:
+      # Package-relative bin directories must be confined before globbing through a helper.
+      - patterns:
+          - pattern: path.join($BASE, $MANIFEST.directories.bin)
+          - pattern-inside: |
+              async function $F(...) {
+                ...
+                const $DIR = path.join($BASE, $MANIFEST.directories.bin);
+                ...
+                const $LIST = await $READ($DIR);
+                ...
+              }
+              ...
+              async function $READ($ARG: $TYPE): $RESULT {
+                ...
+                <... glob(..., {..., cwd: $ARG, ...}, ...) ...>
+                ...
+              }
+          - pattern-not-inside: |
+              const $DIR = path.join($BASE, $MANIFEST.directories.bin);
+              ...
+              if (!isSubdir($BASE, $DIR)) { return ...; }
+              ...
+              const $LIST = await $READ($DIR);
+      # Default document-conversion settings must not opt in to filesystem references.
+      - patterns:
+          - pattern: '{..., externalFileAccess: true, transformDocument: $TRANSFORM, ...}'
+          - pattern-either:
+              - pattern-inside: var $DEFAULT = $OBJECT;
+              - pattern-inside: const $DEFAULT = $OBJECT;
+              - pattern-inside: var $DEFAULT = $EXPORT = $OBJECT;
+              - pattern-inside: const $DEFAULT = $EXPORT = $OBJECT;
+          - metavariable-regex: {metavariable: $DEFAULT, regex: '(?i)^(?:default|standard)\w*(?:options|settings|config)$'}
       # A parameter joined under a base directory with path.join/resolve.
       - patterns:
           - pattern-either:

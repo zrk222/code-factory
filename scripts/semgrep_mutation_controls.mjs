@@ -185,7 +185,7 @@ export const fixedReviewedFindingCounts = Object.freeze({
   'opt.factory.rules.javascript.archive-path-traversal': 3,
   'opt.factory.rules.javascript.dom-innerhtml-from-variable': 8,
   'opt.factory.rules.javascript.html-template-unescaped-interpolation': 6,
-  'opt.factory.rules.javascript.parameter-path-join-without-containment': 3,
+  'opt.factory.rules.javascript.parameter-path-join-without-containment': 5,
   'opt.factory.rules.javascript.parameter-shell-command': 9,
   'opt.factory.rules.javascript.parameter-sql-text': 11,
   'opt.factory.rules.javascript.request-command-injection': 5,
@@ -277,6 +277,8 @@ export function javascriptControlManifest() {
     // Values stay reported; quoted identifiers, placeholder lists and aliased quoting helpers do not.
     ...[42, 47, 49, 55, 60, 71, 81, 88].map(line => ({ rule: 'opt.factory.rules.javascript.parameter-sql-text',
       path: 'typescript-sql-identifier.ts', line })),
+    ...[9, 39].map(line => ({ rule: 'opt.factory.rules.javascript.parameter-path-join-without-containment',
+      path: 'typescript-package-document-path.ts', line })),
     // Joined request paths before a fail-closed containment check, prefix-only and
     // non-exiting checks, raw concatenations, and reads that precede the check.
     ...[21, 39, 44, 48, 50, 58, 63, 67, 72, 81, 90].map(line => ({ rule: 'opt.factory.rules.javascript.request-path-traversal',
@@ -308,7 +310,7 @@ export function verifyJavascriptControlMatrix(manifest) {
 
 // Reviewed totals bind the enabled rule set and exact annotated finding count.
 const REVIEWED_RULES = 64;
-const REVIEWED_FINDINGS = 422;
+const REVIEWED_FINDINGS = 424;
 
 export function verifyFindingCountMatrix(manifest, ruleIds) {
   const expectedRuleIds = Object.keys(fixedReviewedFindingCounts).sort();
@@ -380,6 +382,7 @@ export const extensionControlFiles = Object.freeze([
   ['ts', 'tsx-html-escaped-local-controls.txt', 'typescript-html-escaped-local.ts'],
   ['ts', 'tsx-sql-identifier-controls.txt', 'typescript-sql-identifier.ts'],
   ['ts', 'tsx-path-guard-controls.txt', 'typescript-path-guard.ts'],
+  ['ts', 'typescript-package-document-path-controls.txt', 'typescript-package-document-path.ts'],
   ['ts', 'tsx-html-event-handler-controls.txt', 'typescript-html-event-handler.ts'],
   ['ts', 'tsx-shell-sanitizer-controls.txt', 'typescript-shell-sanitizer.ts'],
   ['rb', 'ruby-archive-output-controls.txt'], ['rb', 'ruby-parameter-sink-controls.txt'],

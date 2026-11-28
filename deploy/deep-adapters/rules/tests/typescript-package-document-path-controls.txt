@@ -1,0 +1,54 @@
+import path from "path";
+import { glob } from "tinyglobby";
+import isSubdir from "is-subdir";
+
+type Package = { directories: { bin: string } };
+
+export async function scanPackage(pkg: Package, root: string) {
+  // ruleid: javascript.parameter-path-join-without-containment
+  const directory = path.join(root, pkg.directories.bin);
+  const files = await readEntries(directory);
+  return files;
+}
+
+export async function scanPackageConfined(pkg: Package, root: string) {
+  // ok: javascript.parameter-path-join-without-containment
+  const directory = path.join(root, pkg.directories.bin);
+  if (!isSubdir(root, directory)) { return []; }
+  const files = await readEntries(directory);
+  return files;
+}
+
+export async function showPackage(pkg: Package, root: string) {
+  // ok: javascript.parameter-path-join-without-containment
+  const directory = path.join(root, pkg.directories.bin);
+  const description = await describeDirectory(directory);
+  return description;
+}
+
+async function readEntries(directory: string): Promise<string[]> {
+  return await glob("**", { cwd: directory, onlyFiles: true });
+}
+
+async function describeDirectory(directory: string): Promise<string> {
+  return directory.toUpperCase();
+}
+
+const identity = (doc: unknown) => doc;
+// ruleid: javascript.parameter-path-join-without-containment
+const defaultDocumentOptions = {
+  externalFileAccess: true,
+  transformDocument: identity,
+};
+
+// ok: javascript.parameter-path-join-without-containment
+const standardDocumentOptions = {
+  externalFileAccess: false,
+  transformDocument: identity,
+};
+
+// ok: javascript.parameter-path-join-without-containment
+const trustedLocalOptions = {
+  externalFileAccess: true,
+  transformDocument: identity,
+};
