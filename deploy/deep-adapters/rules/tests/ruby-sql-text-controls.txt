@@ -159,3 +159,47 @@ module ActiveRecord
     end
   end
 end
+
+class BinaryAdapter < ActiveModel::Type::Binary
+  def serialize(value)
+    # ruleid: ruby.parameter-sql-text
+    Bytes.new(normalize(value))
+  end
+
+  class Bytes < ActiveModel::Type::Binary::Data
+    def initialize(value)
+      @data = value
+    end
+
+    def hex
+      @data
+    end
+  end
+
+  def normalize(value)
+    value.delete("-")
+  end
+end
+
+class CheckedBinaryAdapter < ActiveModel::Type::Binary
+  def serialize(value)
+    text = normalize(value)
+    raise ArgumentError unless text.match?(/\A[[:xdigit:]]{32}\z/)
+    # ok: ruby.parameter-sql-text
+    Bytes.new(text)
+  end
+
+  class Bytes < ActiveModel::Type::Binary::Data
+    def initialize(value)
+      @data = value
+    end
+
+    def hex
+      @data
+    end
+  end
+
+  def normalize(value)
+    value.delete("-")
+  end
+end

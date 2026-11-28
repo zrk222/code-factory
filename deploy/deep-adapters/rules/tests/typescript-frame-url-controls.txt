@@ -1,0 +1,26 @@
+import isURL from "validator/lib/isURL";
+
+type UrlOptions = { protocols?: string[]; require_protocol?: boolean };
+const policy: UrlOptions = { protocols: ["https"], require_protocol: true };
+
+export function mountFrame(target: string) {
+  const frame = document.createElement("iframe");
+  // ruleid: javascript.dom-innerhtml-from-variable
+  frame.src = target;
+  document.body.appendChild(frame);
+}
+
+export function mountHttpsFrame(target: string, options: UrlOptions = {}) {
+  if (!isURL(target, { ...policy, ...options })) { throw new Error("invalid URL"); }
+  const frame = document.createElement("iframe");
+  // ok: javascript.dom-innerhtml-from-variable
+  frame.src = target;
+  document.body.appendChild(frame);
+}
+
+export function mountFixedFrame() {
+  const frame = document.createElement("iframe");
+  // ok: javascript.dom-innerhtml-from-variable
+  frame.src = "https://example.invalid/";
+  document.body.appendChild(frame);
+}

@@ -183,7 +183,7 @@ export const fixedReviewedFindingCounts = Object.freeze({
   'opt.factory.rules.java.request-path-traversal': 1,
   'opt.factory.rules.java.request-sql-injection': 7,
   'opt.factory.rules.javascript.archive-path-traversal': 3,
-  'opt.factory.rules.javascript.dom-innerhtml-from-variable': 8,
+  'opt.factory.rules.javascript.dom-innerhtml-from-variable': 9,
   'opt.factory.rules.javascript.html-template-unescaped-interpolation': 6,
   'opt.factory.rules.javascript.parameter-path-join-without-containment': 5,
   'opt.factory.rules.javascript.parameter-shell-command': 9,
@@ -217,7 +217,7 @@ export const fixedReviewedFindingCounts = Object.freeze({
   'opt.factory.rules.ruby.archive-path-traversal': 2,
   'opt.factory.rules.ruby.disabled-tls-verification': 6,
   'opt.factory.rules.ruby.parameter-shell-command': 8,
-  'opt.factory.rules.ruby.parameter-sql-text': 10,
+  'opt.factory.rules.ruby.parameter-sql-text': 11,
   'opt.factory.rules.ruby.request-command-injection': 4,
   'opt.factory.rules.ruby.request-html-injection': 1,
   'opt.factory.rules.ruby.request-path-traversal': 5,
@@ -279,6 +279,8 @@ export function javascriptControlManifest() {
       path: 'typescript-sql-identifier.ts', line })),
     ...[9, 39].map(line => ({ rule: 'opt.factory.rules.javascript.parameter-path-join-without-containment',
       path: 'typescript-package-document-path.ts', line })),
+    { rule: 'opt.factory.rules.javascript.dom-innerhtml-from-variable',
+      path: 'typescript-frame-url.ts', line: 9 },
     // Joined request paths before a fail-closed containment check, prefix-only and
     // non-exiting checks, raw concatenations, and reads that precede the check.
     ...[21, 39, 44, 48, 50, 58, 63, 67, 72, 81, 90].map(line => ({ rule: 'opt.factory.rules.javascript.request-path-traversal',
@@ -310,7 +312,7 @@ export function verifyJavascriptControlMatrix(manifest) {
 
 // Reviewed totals bind the enabled rule set and exact annotated finding count.
 const REVIEWED_RULES = 64;
-const REVIEWED_FINDINGS = 424;
+const REVIEWED_FINDINGS = 426;
 
 export function verifyFindingCountMatrix(manifest, ruleIds) {
   const expectedRuleIds = Object.keys(fixedReviewedFindingCounts).sort();
@@ -383,6 +385,7 @@ export const extensionControlFiles = Object.freeze([
   ['ts', 'tsx-sql-identifier-controls.txt', 'typescript-sql-identifier.ts'],
   ['ts', 'tsx-path-guard-controls.txt', 'typescript-path-guard.ts'],
   ['ts', 'typescript-package-document-path-controls.txt', 'typescript-package-document-path.ts'],
+  ['ts', 'typescript-frame-url-controls.txt', 'typescript-frame-url.ts'],
   ['ts', 'tsx-html-event-handler-controls.txt', 'typescript-html-event-handler.ts'],
   ['ts', 'tsx-shell-sanitizer-controls.txt', 'typescript-shell-sanitizer.ts'],
   ['rb', 'ruby-archive-output-controls.txt'], ['rb', 'ruby-parameter-sink-controls.txt'],

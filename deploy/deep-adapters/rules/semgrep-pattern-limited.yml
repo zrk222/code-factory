@@ -5395,6 +5395,35 @@ rules:
     languages: [ruby]
     patterns:
       - pattern-either:
+          # The adapter uses the binary data object's hex output as SQL literal text.
+          - patterns:
+              - pattern: $DATA.new($STRIP($VALUE))
+              - pattern-inside: |
+                  class $TYPE < ActiveModel::Type::Binary
+                    ...
+                    def serialize($VALUE)
+                      ...
+                      $DATA.new($STRIP($VALUE))
+                      ...
+                    end
+                    ...
+                    class $DATA < ActiveModel::Type::Binary::Data
+                      ...
+                      def initialize($RAW)
+                        $FIELD = $RAW
+                      end
+                      ...
+                      def hex
+                        $FIELD
+                      end
+                      ...
+                    end
+                    ...
+                    def $STRIP($ARG)
+                      $ARG.delete("-")
+                    end
+                    ...
+                  end
           # Bind nested condition keys to their caller and their SQL identifier.
           - patterns:
               - pattern-inside: |
@@ -6495,11 +6524,41 @@ rules:
     paths:
       exclude: ["**/test/**", "**/tests/**", "**/__tests__/**", "**/*.test.*", "**/*.spec.*", "**/examples/**", "**/docs/**", "**/scripts/**", "**/build/**", "**/dist/**", "**/gulpfile*", "**/node_modules/**", "**/*.min.js", "**/compiled/**", "**/*.development.js", "**/*.production.js"]
   - id: javascript.dom-innerhtml-from-variable
-    message: Review dynamic HTML, incomplete foreign-node sanitization, or a parameter URL opened without an opener policy.
+    message: Review dynamic HTML, incomplete foreign-node sanitization, or a caller-supplied URL used without a browser policy.
     severity: INFO
     languages: [javascript, typescript]
     patterns:
       - pattern-either:
+          # A caller-controlled frame URL is active content when the iframe is attached.
+          - patterns:
+              - pattern: $FRAME.src = $URL
+              - pattern-inside: |
+                  function $F(..., $URL, ...) {
+                    ...
+                    const $FRAME = document.createElement("iframe");
+                    ...
+                    $FRAME.src = $URL;
+                    ...
+                    document.body.appendChild($FRAME);
+                    ...
+                  }
+              - pattern-not-inside:
+                  patterns:
+                    - pattern-inside: |
+                        import $VALIDATE from "validator/lib/isURL";
+                        ...
+                        const $POLICY: $TYPE = { ..., protocols: ["https"], require_protocol: true, ... };
+                        ...
+                    - pattern: |
+                        function $F(..., $URL, ...) {
+                          ...
+                          if (!$VALIDATE($URL, {...$POLICY, ...$OPTIONS})) { throw ...; }
+                          ...
+                          const $FRAME = document.createElement("iframe");
+                          ...
+                          $FRAME.src = $URL;
+                          ...
+                        }
           - patterns:
               - pattern-either:
                   - pattern: $E.innerHTML = $V
