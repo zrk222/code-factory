@@ -1,0 +1,30 @@
+function QueryAdapter() {}
+QueryAdapter.prototype.buildFilter = function (model, filter) {
+  const query = {};
+  // ruleid: javascript.parameter-sql-text
+  Object.keys(filter).forEach(function (key) {
+    var condition = filter[key];
+    key = columns.getDatabaseColumnName(model, key);
+    query[key] = condition;
+  });
+  return query;
+};
+QueryAdapter.prototype.buildCleanFilter = function (model, filter) {
+  const query = {};
+  filter = cleanFilter(filter);
+  // ok: javascript.parameter-sql-text
+  Object.keys(filter).forEach(function (key) {
+    var condition = filter[key];
+    key = columns.getDatabaseColumnName(model, key);
+    query[key] = condition;
+  });
+  return query;
+};
+function cleanFilter(filter) {
+  for (const key in filter) {
+    if (key === "$where" || key === "mapReduce") {
+      delete filter[key];
+    }
+  }
+  return filter;
+}

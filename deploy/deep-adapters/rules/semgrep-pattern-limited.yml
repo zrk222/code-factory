@@ -1492,6 +1492,11 @@ rules:
               language: generic
               patterns:
                 - pattern-regex: (?i)(authorization|bearer|\w*token\b|\w*secret\b|\bpassword\b|\bpwd\b|api[_-]?key|cookie|credential|\w*user_?id\b|\bidentity\b|\bsession\w*|\baccount_?id\b)
+      # An insecure opt-in must not invert the matching invalid-peer flag.
+      - patterns:
+          - pattern: if $KEY == "tlsinsecure" { !$FLAG } else { $FLAG }
+          - pattern-inside: let $ALLOW = $EXPR;
+          - metavariable-regex: {metavariable: $ALLOW, regex: '^allow_invalid_(?:certificates|hostnames)$'}
       # BoringSSL verification setters take a positive verify flag.
       - patterns:
           - pattern-either:
@@ -5254,11 +5259,14 @@ rules:
       cwe: ["CWE-89"]
       scope: Function parameters in database query text or executed templates with SQL helpers in the same function.
   - id: javascript.parameter-sql-text
-    message: A function parameter is interpolated into SQL text; use a placeholder and pass the value in the parameters array.
+    message: A caller-supplied value reaches query construction. Bind SQL parameters or allowlist document-filter keys.
     severity: INFO
     languages: [javascript, typescript]
     mode: taint
     pattern-sources:
+      - label: DOCUMENT_FILTER
+        exact: true
+        pattern: Object.keys($FILTER)
       # Seed taint at the binding and let the engine follow its uses.
       - patterns:
           - pattern-either:
@@ -5318,6 +5326,47 @@ rules:
           - pattern: $QA.map((...) => $QT)
           - metavariable-regex: {metavariable: $QT, regex: '\A(?:([''"`])[(), ]*\?[?(), ]*\1|`[$@]\$\{[^`]*\}`|[''"][$@][''"]\s*\+[^,]*)\z'}
     pattern-sinks:
+      - requires: DOCUMENT_FILTER
+        patterns:
+          - pattern: Object.keys($FILTER)
+          - pattern-inside: |
+              $TYPE.prototype.$METHOD = function (..., $FILTER, ...) {
+                ...
+                Object.keys($FILTER).forEach(function ($KEY) {
+                  ...
+                  var $COND = $FILTER[$KEY];
+                  ...
+                  $KEY = $OBJ.getDatabaseColumnName($MODEL, $KEY);
+                  ...
+                  <... $QUERY[$KEY] = $COND ...>
+                  ...
+                });
+                ...
+                return $QUERY;
+              };
+          - pattern-not-inside: |
+              $TYPE.prototype.$METHOD = function (..., $FILTER, ...) {
+                ...
+                $FILTER = $SANITIZE($FILTER, ...);
+                ...
+                Object.keys($FILTER).forEach(...);
+                ...
+              };
+              ...
+              function $SANITIZE($INPUT, ...) {
+                ...
+                for (const $PROP in $INPUT) {
+                  ...
+                  if ($PROP === "$where" || $PROP === "mapReduce") {
+                    ...
+                    delete $INPUT[$PROP];
+                    ...
+                  }
+                  ...
+                }
+                ...
+                return $INPUT;
+              }
       - patterns:
           - pattern-either:
               - pattern: $DB.query($Q, ...)
@@ -5387,7 +5436,7 @@ rules:
       tier: review
       category: security
       confidence: LOW
-      cwe: ["CWE-89"]
+      cwe: ["CWE-89", "CWE-943"]
       scope: Function parameters interpolated into template or concatenated SQL passed to a driver call in the same function.
   - id: ruby.parameter-sql-text
     message: Review values interpolated into SQL and qualified keys reinterpreted inside nested conditions.
