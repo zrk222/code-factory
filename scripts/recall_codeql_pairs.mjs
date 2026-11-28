@@ -479,12 +479,15 @@ function sourceRouting(row, arms, captureStates) {
     const coverage = row.file_coverage?.[side] ?? [];
     const byPath = new Map();
     for (const file of coverage) byPath.set(file.path, byPath.has(file.path) ? null : file);
-    const packets = new Map((row.source_packets?.[side] ?? []).map(packet => [packet.path, packet]));
+    const packetList = row.source_packets?.[side] ?? [];
+    const packets = new Map(packetList.map(packet => [packet.path, packet]));
+    requireProof(packets.size === packetList.length, 'Duplicate source route packet for ' + side);
     const paths = [...new Set([...byPath.keys(), ...packets.keys()])].sort();
     const nativePaths = new Set();
-    const sourceDigest = caseDigest([...packets.values()]);
+    const sourceDigest = caseDigest(packetList);
     for (const arm of arms) {
-      if (arm.fingerprints[side].packet_list_sha256 !== sourceDigest) continue;
+      requireProof(arm.fingerprints[side].packet_list_sha256 === sourceDigest,
+        'Native source route packet fingerprint differs for ' + side);
       const parsed = arm.native_coverage[side];
       if (parsed.unlocated_extraction_errors) continue;
       const failed = new Set(parsed.parse_failed);
@@ -500,13 +503,15 @@ function sourceRouting(row, arms, captureStates) {
   }));
 }
 
-function caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceCases, observations, followUp, proofPins) {
+function caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceCases, observations, dispositions, followUp, proofPins) {
   const nativeByCase = new Map(observations.map(row => [row.advisory, row]));
   const pendingByCase = new Map(followUp.map(row => [row.advisory, row]));
+  const decisions = new Map(dispositions.map(row => [row.advisory, row]));
   return [...pattern].map(([advisory, row]) => {
     const native = nativeByCase.get(advisory);
     const arms = native?.arms ?? (native ? [native] : []);
     const pending = pendingByCase.get(advisory);
+    const decision = decisions.get(advisory);
     const fixedResiduals = native?.fixed_hunk_residuals ?? null;
     const historical = outcomes.get(advisory) === 'hit';
     const coverageGap = coverageGaps.get(advisory);
@@ -519,10 +524,13 @@ function caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceC
     const next = pending?.next ?? (coverageGap ? 'resolve_pattern_coverage' : fixedReview)
       ?? (source_follow_up.length ? 'resolve_source_routes' : null);
     const pins = {
-      advisory, input_sha256: referenceCases.get(advisory).input_sha256, ...proofPins,
+      ...proofPins, advisory, input_sha256: referenceCases.get(advisory).input_sha256,
       diff_sha256: row.diff_sha256, changed_files_sha256: row.changed_files_sha256,
       pattern_artifacts: row.captures ?? null,
       native_bundles: arms.map(arm => arm.native_bundle_sha256),
+      native_arm_proofs: arms.map(arm => ({
+        bundle_sha256: arm.native_bundle_sha256, arm_sha256: caseDigest([arm]),
+      })),
     };
     const layers = [
         { stage: 'sink_collection', pattern_alerts_in_changed_files: row.captures?.old ? row.alerts_in_changed_files ?? null : null,
@@ -537,7 +545,9 @@ function caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceC
         { stage: 'fixed_side', pattern_hunk_residuals: row.captures?.fixed || row.fix_side_residual.length ? row.fix_side_residual.length : null,
           native_hunk_residuals: fixedResiduals },
         { stage: 'verdict', state: next ? 'unresolved' : historical ? 'registered_hunk_hit' : 'verified_native_addition',
-          historical_hunk_hit: historical, next, next_plan_sha256s: pending?.plan_sha256s ?? [], source_follow_up },
+          historical_hunk_hit: historical, counted_in_strict_recall: historical || decision?.disposition === 'eligible',
+          complete_native_bundle_sha256: decision?.native_extraction_complete ? decision.selected_native_bundle_sha256 : null,
+          next, next_plan_sha256s: pending?.plan_sha256s ?? [], source_follow_up },
     ];
     let prior = caseDigest([pins]);
     const evidence = { ...pins, layers: layers.map(layer => {
@@ -603,6 +613,7 @@ function joinPatternScore(pin, manifestSha, casesSha, cases, referenceCases, obs
     return { advisory: native.advisory, input_sha256: native.input_sha256, pattern_outcome: outcome,
       pattern_file_hit: searchedFileHit(row, outcome), native_hunk_hit: native.hunk_hit, native_file_hit: native.file_hit,
       native_extraction_complete: selected.extraction_complete, disposition,
+      selected_native_bundle_sha256: selected.arm.native_bundle_sha256,
       arm_dispositions: evidence.map(({ arm, extraction_complete, disposition }) =>
         ({ ...arm.detector_arm, native_bundle_sha256: arm.native_bundle_sha256,
           native_family_alerts: arm.native_family_alerts, extraction_complete, disposition })) };
@@ -610,7 +621,7 @@ function joinPatternScore(pin, manifestSha, casesSha, cases, referenceCases, obs
   const additions = dispositions.filter(row => row.disposition === 'eligible').length;
   const newHunkHits = dispositions.filter(row => row.native_hunk_hit && row.pattern_outcome !== 'hit').length;
   const newFileHits = dispositions.filter(row => row.native_file_hit && !row.pattern_file_hit).length;
-  const registeredEvidence = caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceCases, observations,
+  const registeredEvidence = caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceCases, observations, dispositions,
     pendingEvidence(pattern, outcomes, coverageGaps, referenceCases, dispositions, observations, plans ?? []),
     { ...cohortPins, pattern_score_sha256: pin.sha256, pattern_rules_sha256: score.ruleset_sha256,
       pattern_profile_sha256: score.profile_sha256, pattern_executable_sha256: score.engine.executable_sha256 });

@@ -693,17 +693,27 @@ test('native detector arms retain their own extraction and count one shared case
   assert.equal(twoSignals.scored_pairs, 1);
   assert.equal(twoSignals.scored_arm_pairs, 2);
   assert.equal(twoSignals.pattern_join.eligible_native_additions, 0);
+  assert.equal(twoSignals.pattern_join.case_evidence[0].layers.at(-1).complete_native_bundle_sha256, null);
   assert.equal(twoSignals.pattern_join.follow_up[0].next, 'resolve_native_extraction');
+  const [twoArmEvidence] = twoSignals.pattern_join.case_evidence;
+  assert.deepEqual(twoArmEvidence.native_arm_proofs, twoSignals.cases[0].arms.map(arm => ({
+    bundle_sha256: arm.native_bundle_sha256, arm_sha256: caseDigest([arm]),
+  })));
   const unobservedFamily = evaluate([negative]);
   assert.equal(unobservedFamily.pattern_join.follow_up[0].next, 'enhance_native_family_model');
   const [assessment] = unobservedFamily.pattern_join.case_evidence;
   assert.equal(assessment.input_sha256, unobservedFamily.cases[0].input_sha256);
+  assert.deepEqual(assessment.native_arm_proofs, [{
+    bundle_sha256: negative.sha256, arm_sha256: caseDigest([unobservedFamily.cases[0].arms[0]]),
+  }]);
   assert.equal(assessment.cohort_sha256, unobservedFamily.input_sha256);
   assert.equal(assessment.manifest_sha256, value.manifest.sha256);
   assert.equal(assessment.reference_sha256, value.reference.sha256);
   assert.deepEqual(assessment.layers.map(layer => layer.stage),
     ['sink_collection', 'parser_coverage', 'source_to_sink', 'fixed_side', 'verdict']);
   assert.equal(assessment.layers[4].state, 'unresolved');
+  assert.equal(assessment.layers[4].counted_in_strict_recall, false);
+  assert.equal(assessment.layers[4].complete_native_bundle_sha256, negative.sha256);
   const { routes, inventoried_paths } = assessment.layers[1].source_routing.old;
   assert.equal(inventoried_paths, 4);
   assert.equal(routes.find(x => x.path === 'sample.py').sha256, binding.source_packets.old[0].sha256);
@@ -768,6 +778,7 @@ test('native detector arms retain their own extraction and count one shared case
   assert.equal(twoHits.pattern_join.case_evidence[0].layers[4].state, 'unresolved');
   assert.equal(twoHits.pattern_join.case_evidence[0].layers[4].next, 'resolve_source_routes');
   assert.equal(twoHits.pattern_join.case_evidence[0].layers[4].historical_hunk_hit, false);
+  assert.equal(twoHits.pattern_join.case_evidence[0].layers[4].counted_in_strict_recall, true);
   assert.equal(twoHits.pattern_join.follow_up.length, 1);
   assert.equal(twoHits.pattern_join.eligible_native_additions, 1);
   assert.equal(twoHits.pattern_join.eligible_native_additions, 1);
