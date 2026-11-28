@@ -7081,7 +7081,7 @@ rules:
       cwe: ["CWE-295"]
       scope: tls.Config ClientAuth set to a mode that requests or requires client certificates without chain verification.
   - id: go.tls-peer-not-verified
-    message: Review certificate trust. Verify TLS peers and check a parsed certificate validity period before using it to verify a signature.
+    message: Review peer authentication. Verify TLS peers, check certificate validity before signature verification, and reject empty decoded WireGuard key material.
     severity: INFO
     languages: [go]
     pattern-either:
@@ -7115,6 +7115,53 @@ rules:
                   if time.Now().Before($CERT.NotBefore) || time.Now().After($CERT.NotAfter) { return nil, ... }
                   ...
                   return $CERT.PublicKey.(*rsa.PublicKey), nil
+              }
+      # Bind base64 key material to derivation and subsequent WireGuard peer setup.
+      - patterns:
+          - pattern: $KEY, $ERR = $KDF.DeriveKey($KEY, $BYTES)
+          - pattern-inside: |
+              func $F(...) {
+                ...
+                if $ENABLED {
+                  ...
+                  if $FETCH_ERR != nil {
+                    ...
+                  } else {
+                    ...
+                    $BYTES, $ERR := base64.StdEncoding.DecodeString($ENCODED)
+                    if $ERR != nil {
+                      ...
+                    } else {
+                      ...
+                      $KEY, $ERR = $KDF.DeriveKey($KEY, $BYTES)
+                      ...
+                    }
+                    ...
+                  }
+                  ...
+                }
+                ...
+              }
+          - pattern-inside: |
+              func $F(..., $PEER *$WG.WireGuardHandler, ...) {
+                ...
+                if $ERR2 := $PEER.SetKey(..., $KEY); $ERR2 != nil {
+                  ...
+                }
+                ...
+              }
+          - pattern-not-inside: |
+              if $ERR != nil {
+                ...
+              } else {
+                ...
+                if len($BYTES) == 0 {
+                  ...
+                  return
+                }
+                ...
+                $KEY, $ERR = $KDF.DeriveKey($KEY, $BYTES)
+                ...
               }
       # A peer certificate read under a length check without VerifiedChains.
       - patterns:
@@ -7151,7 +7198,7 @@ rules:
       category: security
       confidence: LOW
       cwe: ["CWE-295", "CWE-319"]
-      scope: Unverified TLS peer certificates, unconditional insecure gRPC dial options, and PEM certificate keys used for RSA signature verification without a validity check.
+      scope: Unverified TLS peer certificates, unconditional insecure gRPC dial options, PEM certificates used without a validity check, and decoded WireGuard key material used without a nonempty check.
   - id: javascript.tls-reject-unauthorized-disabled
     message: Certificate verification is disabled for a TLS connection; remove rejectUnauthorized false and trust the needed CA instead.
     severity: INFO
