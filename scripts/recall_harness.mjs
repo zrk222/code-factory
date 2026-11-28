@@ -523,13 +523,20 @@ async function readBatchBlob(stream, path) {
   const header = end >= 0 && end <= 128 && stream.pending.toString('ascii', 0, end).match(/^blob (0|[1-9]\d*)$/);
   if (!header) throw new Error('Prepared source could not be read: ' + path);
   stream.pending = stream.pending.subarray(end + 1);
-  const raw = Buffer.allocUnsafe(Number(header[1]));
-  for (let offset = 0; offset < raw.length;) {
-    if (!stream.pending.length) stream.pending = await nextBlobChunk(stream.reader, path);
-    const bytes = Math.min(raw.length - offset, stream.pending.length);
-    stream.pending.copy(raw, offset, 0, bytes);
-    stream.pending = stream.pending.subarray(bytes);
-    offset += bytes;
+  const size = Number(header[1]);
+  let raw = stream.pending.subarray(0, size);
+  stream.pending = stream.pending.subarray(raw.length);
+  if (raw.length < size) {
+    const first = raw;
+    raw = Buffer.allocUnsafe(size);
+    first.copy(raw);
+    for (let offset = first.length; offset < size;) {
+      if (!stream.pending.length) stream.pending = await nextBlobChunk(stream.reader, path);
+      const bytes = Math.min(size - offset, stream.pending.length);
+      stream.pending.copy(raw, offset, 0, bytes);
+      stream.pending = stream.pending.subarray(bytes);
+      offset += bytes;
+    }
   }
   if (!stream.pending.length) stream.pending = await nextBlobChunk(stream.reader, path);
   if (stream.pending[0] !== 10) throw new Error('Invalid prepared source framing: ' + path);
@@ -556,10 +563,15 @@ async function materialize(repo, sources) {
     for (const [index, { paths, target }] of sources.entries()) {
       if (!paths.length) continue;
       timer.refresh();
+      const directories = new Set();
       for (const path of paths) {
         const raw = await readBatchBlob(stream, path);
         const location = join(target, path);
-        mkdirSync(dirname(location), { recursive: true });
+        const directory = dirname(location);
+        if (!directories.has(directory)) {
+          mkdirSync(directory, { recursive: true });
+          directories.add(directory);
+        }
         writeFileSync(location, raw);
         packets[index].push(packet(path, raw));
       }
