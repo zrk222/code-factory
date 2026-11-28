@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import childProcess, { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -243,7 +243,7 @@ test('archive-bound MyBatis bindings reach review without changing strict hunk r
 });
 
 test('scannable proof resolves exact cross-language routes without awarding strict hits', t => {
-  const { root, row, binding, value, capture, run, json } = stagedPair(t);
+  const { root, row, binding, value, capture, run, json, write } = stagedPair(t);
   const sideFile = { path: 'frontend/index.ts', bytes: 4, sha256: sha256('x();') };
   const pair = { ...value.cases[0], old: capture('old', undefined, true, []) };
   const bundle = { ...value, cases: [pair] };
@@ -262,9 +262,21 @@ test('scannable proof resolves exact cross-language routes without awarding stri
   const supplemental = structuredClone(primary);
   supplemental.diff_sha256 = 'f'.repeat(64);
   supplemental.hunk_hit = true;
-  for (const side of ['old', 'fixed']) supplemental.source_packets[side].push(sideFile);
+  for (const side of ['old', 'fixed']) supplemental.source_packets[side].unshift(sideFile);
   supplemental.file_coverage = scannedCoverage(supplemental.source_packets);
-  supplemental.file_coverage.fixed.at(-1).sha256 = sha256('different bytes');
+  for (const side of ['old', 'fixed']) {
+    const source_root = 'scannable-' + side;
+    mkdirSync(join(root, source_root, 'frontend'), { recursive: true });
+    const [primaryFile] = binding.source_packets[side];
+    write(source_root + '/' + primaryFile.path, side === 'old' ? 'VALUE = 1\n' : 'VALUE = 2\n');
+    write(source_root + '/' + sideFile.path, 'x();');
+    const scanned = side === 'old' ? [primaryFile.path, sideFile.path] : [primaryFile.path];
+    const sarif = json(source_root + '.sarif', { runs: [{ results: [] }] });
+    const native_report = json(source_root + '.coverage.json', { paths: { scanned } });
+    supplemental.captures[side] = { source_root, sarif, native_report };
+    Object.assign(supplemental.scan_sides[side],
+      { report_sha256: sarif.sha256, coverage_report_sha256: native_report.sha256 });
+  }
   const score = { ...base, scope: 'scannable', cases: [supplemental] };
   const scannable = pinned('scannable.json', score);
   const result = run(bundle, { ...baseline, scannable }).pattern_join;
@@ -281,9 +293,9 @@ test('scannable proof resolves exact cross-language routes without awarding stri
     /Scannable score digest mismatch/);
   assert.throws(() => run(bundle, { ...baseline, scannable: pinned('wrong-engine.json',
     { ...score, engine: { executable_sha256: '0'.repeat(64) } }) }), /does not match the registered scanner/);
-  supplemental.source_packets.old[0].sha256 = sha256('replaced registered bytes');
-  assert.throws(() => run(bundle, { ...baseline, scannable: pinned('wrong-source.json', score) }),
-    /source packets differ from registered bytes/);
+  write('scannable-old/' + sideFile.path, 'y();');
+  assert.throws(() => run(bundle, { ...baseline, scannable }),
+    /report or source bytes differ from the pinned captures/);
 });
 
 test('unlocated extraction or parse errors block complete coverage', t => {

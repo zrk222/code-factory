@@ -10,9 +10,9 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { anchoredTraceMatches, caseDigest, sarifTraceThreads, lineCoordinatesOnly, familiesFor, outcomeOf, parseHunks, reviewCapturePath, sarifFindings, scopeExtensions,
+import { anchoredTraceMatches, caseDigest, checkpointArtifactsIntact, sarifTraceThreads, lineCoordinatesOnly, familiesFor, outcomeOf, parseHunks, reviewCapturePath, sarifFindings, scopeExtensions,
   scoreCase, sha256, validateRecallManifest } from './recall_harness.mjs';
-import { changedFiles, completeFixedCoverage as completePatternCoverage, sarifPath } from './recall_coverage.mjs';
+import { changedFiles, completeFixedCoverage as completePatternCoverage, engineCoverage, sarifPath } from './recall_coverage.mjs';
 import { inputFingerprint } from './verify_registered_recall.mjs';
 
 const FORMAT = 'factory.recall-codeql-pairs.v1';
@@ -551,6 +551,7 @@ function scannableRoutes(pin, primary, cases, pattern) {
     && caseDigest(scanner(score)) === caseDigest(scanner(primary))
     && Array.isArray(score.cases) && score.cases.length > 0 && score.summary?.cases === score.cases.length,
   'Scannable score does not match the registered scanner');
+  const workdir = dirname(realpathSync(pin.path));
   const routes = new Map();
   const metadata = score.cases.map(row => {
     const registered = cases.get(row.ghsa), original = pattern.get(row.ghsa);
@@ -558,6 +559,9 @@ function scannableRoutes(pin, primary, cases, pattern) {
       && caseDigest([registered]) === caseDigest([Object.fromEntries(Object.keys(registered).map(key => [key, row[key]]))])
       && caseDigest([row.revisions, row.changed_files_sha256]) === caseDigest([original.revisions, original.changed_files_sha256]),
     'Scannable case differs from the registered revisions or changed inventory');
+    const retained = {};
+    requireProof(checkpointArtifactsIntact(workdir, row, retained),
+      'Scannable report or source bytes differ from the pinned captures');
     routes.set(row.ghsa, Object.fromEntries(['old', 'fixed'].map(side => {
       const packets = row.source_packets?.[side] ?? [];
       const byPath = new Map(packets.map(packet => [packet.path, packet]));
@@ -570,7 +574,11 @@ function scannableRoutes(pin, primary, cases, pattern) {
       const coverage = row.file_coverage?.[side] ?? [];
       const inventory = new Map(coverage.map(file => [file.path, file]));
       requireProof(inventory.size === coverage.length, 'Duplicate scannable coverage path');
-      return [side, { paths: new Map([...byPath].filter(([path, packet]) => engineScanned(inventory.get(path), packet))),
+      const observed = engineCoverage(json(retained[side].native_report));
+      requireProof(observed.timeouts === 0, 'Scannable coverage report contains a timeout');
+      const parsed = (path, packet) => engineScanned(inventory.get(path), packet)
+        && observed.scanned.has(path) && !observed.problems.has(path) && !observed.skipped.has(path);
+      return [side, { paths: new Map([...byPath].filter(([path, packet]) => parsed(path, packet))),
         sarif_sha256: row.captures[side].sarif.sha256, coverage_sha256: row.captures[side].native_report.sha256 }];
     })));
     return registered;
@@ -1120,7 +1128,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     requireProof(bundle && out && (!extra.length || ((extra.length === 4 || validScannable)
       && flag === '--pattern-score' && hashFlag === '--pattern-score-sha256')),
     'Usage: node scripts/recall_codeql_pairs.mjs BUNDLE OUTPUT [--pattern-score FILE --pattern-score-sha256 HEX'
-      + ' [--scannable-score FILE --scannable-score-sha256 HEX]]');
+      + ' [--scannable-score FILE --scannable-score-sha256 HEX]]; keep retained captures beside the scannable score');
     const scannable = validScannable ? { path: scannablePath, sha256: scannableSha256 } : null;
     const receipt = scoreCodeqlPairs(bundle, extra.length ? { path, sha256, scannable } : null);
     writeFileSync(out, JSON.stringify(receipt, null, 2) + '\n', { flag: 'wx' });
