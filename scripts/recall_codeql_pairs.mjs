@@ -94,6 +94,7 @@ function registeredPolicies(root, bundle, manifest) {
 const archiveVerifier = String.raw`
 import hashlib, json, re, sys, zipfile, xml.etree.ElementTree as ET
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 def digest_of(content, prefix=b"", raw_digest=None):
     digest = hashlib.sha256(prefix)
     for chunk in iter(lambda: content.read(1024 * 1024), b""):
@@ -209,7 +210,19 @@ def verify_group(items):
                 bindings[item["side"]] = side
     return bindings
 
-print(json.dumps([verify_group(items) for items in json.load(sys.stdin)], separators=(",", ":")))
+def verify_groups(groups):
+    results = [{} for _ in groups]
+    jobs = [(index, item) for index, items in enumerate(groups) for item in items]
+    pool = ThreadPoolExecutor(max_workers=min(4, max(1, len(jobs))))
+    try:
+        outputs = pool.map(verify_group, ([item] for _, item in jobs))
+        for (index, _), binding in zip(jobs, outputs):
+            results[index].update(binding)
+    finally:
+        pool.shutdown(cancel_futures=True)
+    return results
+
+print(json.dumps(verify_groups(json.load(sys.stdin)), separators=(",", ":")))
 `;
 
 function nativeUriPath(uri) {
