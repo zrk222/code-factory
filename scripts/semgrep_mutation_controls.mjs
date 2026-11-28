@@ -217,7 +217,7 @@ export const fixedReviewedFindingCounts = Object.freeze({
   'opt.factory.rules.python.unsafe-deserialization-unscoped': 10,
   'opt.factory.rules.ruby.archive-path-traversal': 2,
   'opt.factory.rules.ruby.disabled-tls-verification': 9,
-  'opt.factory.rules.ruby.parameter-shell-command': 8,
+  'opt.factory.rules.ruby.parameter-shell-command': 14,
   'opt.factory.rules.ruby.parameter-sql-text': 12,
   'opt.factory.rules.ruby.request-command-injection': 4,
   'opt.factory.rules.ruby.request-html-injection': 1,
@@ -315,7 +315,7 @@ export function verifyJavascriptControlMatrix(manifest) {
 
 // Reviewed totals bind the enabled rule set and exact annotated finding count.
 const REVIEWED_RULES = 65;
-const REVIEWED_FINDINGS = 452;
+const REVIEWED_FINDINGS = 458;
 
 export function verifyFindingCountMatrix(manifest, ruleIds) {
   const expectedRuleIds = Object.keys(fixedReviewedFindingCounts).sort();
@@ -393,6 +393,7 @@ export const extensionControlFiles = Object.freeze([
   ['ts', 'tsx-html-event-handler-controls.txt', 'typescript-html-event-handler.ts'],
   ['ts', 'tsx-shell-sanitizer-controls.txt', 'typescript-shell-sanitizer.ts'],
   ['rb', 'ruby-archive-output-controls.txt'], ['rb', 'ruby-parameter-sink-controls.txt'],
+  ['rb', 'ruby-argv-builder-controls.txt'],
   ['rb', 'ruby-path-param-controls.txt'], ['rb', 'ruby-sql-text-controls.txt'],
   ['cs', 'csharp-sql-builder-controls.txt', 'csharp-sql-builder.cs'],
   ['rs', 'rust-boring-hostname-controls.txt', 'rust-boring-hostname.rs'],

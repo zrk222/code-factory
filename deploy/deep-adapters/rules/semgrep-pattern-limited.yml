@@ -4883,6 +4883,20 @@ rules:
               - pattern: Open3.$FN($CMD, {...})
               - pattern: '`...`'
           - pattern-not: Open3.$FN(*$X, ...)
+          - pattern-not-inside:
+              patterns:
+              - pattern: '$CMD = $ARGV(...)
+
+                  IO.popen($CMD, ...)'
+              - pattern-inside: "class $C\n  ...\n  private\n  ...\n  def $ARGV(...)\n    [$EXE,\
+                  \ ...].concat($TAIL.split).reject { |$ITEM| $ITEM.nil? || $ITEM == '' }\n\
+                  \  end\n  ...\nend"
+              - metavariable-regex:
+                  metavariable: $EXE
+                  regex: \A(?:(?:'[A-Za-z0-9_./:-]+'|"[A-Za-z0-9_./:-]+")|@\w+\s*\?\s*(?:'[A-Za-z0-9_./:-]+'|"[A-Za-z0-9_./:-]+")\s*:\s*(?:'[A-Za-z0-9_./:-]+'|"[A-Za-z0-9_./:-]+"))\z
+              - pattern-not-inside: "class $C\n  ...\n  def $ARGV(...)\n    ...\n  end\n  ...\n\
+                  \  def $ARGV(...)\n    ...\n  end\n  ...\nend"
+              - pattern-not-inside: "class $C\n  ...\nend\n...\nclass $C\n  ...\nend"
           - metavariable-pattern:
               metavariable: $CMD
               patterns:

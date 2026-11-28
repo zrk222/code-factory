@@ -1,0 +1,84 @@
+class ArgvBuilder
+  def run(file, flags = '')
+    command = build(file: file, flags: flags)
+    # ok: ruby.parameter-shell-command
+    IO.popen(command)
+  end
+
+  def reread(file, flags = '')
+    command = build(file: file, flags: flags)
+    command = file
+    # ruleid: ruby.parameter-shell-command
+    IO.popen(command)
+  end
+
+  def string_call(file)
+    command = file
+    # ruleid: ruby.parameter-shell-command
+    IO.popen(command)
+  end
+
+  private
+  def build(file:, flags:)
+    [@alternate ? 'local-tool' : 'report-tool', file].concat(flags.split).reject { |x| x.nil? || x == '' }
+  end
+end
+
+class UnknownExecutable
+  def run(value, flags = '')
+    command = build(value: value, flags: flags)
+    # ruleid: ruby.parameter-shell-command
+    IO.popen(command)
+  end
+  private
+  def build(value:, flags:)
+    [value, 'heading'].concat(flags.split).reject { |x| x.nil? || x == '' }
+  end
+end
+
+class Redefined
+  def run(file, flags = '')
+    command = build(file: file, flags: flags)
+    # ruleid: ruby.parameter-shell-command
+    IO.popen(command)
+  end
+  private
+  def build(file:, flags:)
+    ['report-tool', file].concat(flags.split).reject { |x| x.nil? || x == '' }
+  end
+  def build(file:, flags:)
+    file
+  end
+end
+
+class UnknownFilter
+  def run(file, flags = '')
+    command = build(file: file, flags: flags)
+    # ruleid: ruby.parameter-shell-command
+    IO.popen(command)
+  end
+  private
+  def build(file:, flags:)
+    ['report-tool', file].concat(flags.split).reject { |x| x == 'report-tool' }
+  end
+end
+
+class ReopenedBuilder
+  def run(file, flags = '')
+    command = build(file: file, flags: flags)
+    # ruleid: ruby.parameter-shell-command
+    IO.popen(command)
+  end
+
+  private
+  def build(file:, flags:)
+    ['report-tool', file].concat(flags.split).reject { |x| x.nil? || x == '' }
+  end
+end
+
+class ReopenedBuilder
+  private
+  def build(file:, flags:)
+    file
+  end
+end
