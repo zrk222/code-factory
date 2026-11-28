@@ -242,6 +242,50 @@ test('archive-bound MyBatis bindings reach review without changing strict hunk r
   }
 });
 
+test('scannable proof resolves exact cross-language routes without awarding strict hits', t => {
+  const { root, row, binding, value, capture, run, json } = stagedPair(t);
+  const sideFile = { path: 'frontend/index.ts', bytes: 4, sha256: sha256('x();') };
+  const pair = { ...value.cases[0], old: capture('old', undefined, true, []) };
+  const bundle = { ...value, cases: [pair] };
+  const primary = { ...row, ...binding, status: 'scored', outcome: 'miss', hunk_hit: false,
+    file_hit: false, hunk_findings: [], fix_side_residual: [], ...patternCapturePins(binding.source_packets),
+    file_coverage: scannedCoverage(binding.source_packets) };
+  for (const side of ['old', 'fixed']) {
+    primary.file_coverage[side].push({ path: sideFile.path, state: 'excluded', submitted: false,
+      reason: 'outside_ecosystem_language' });
+  }
+  const base = { schema: 'factory.recall-result.v1', scope: 'ecosystem', manifest_sha256: value.manifest.sha256,
+    manifest_cases_sha256: caseDigest([row]), ruleset_sha256: 'c'.repeat(64), profile_sha256: 'd'.repeat(64),
+    engine: { executable_sha256: 'e'.repeat(64) }, summary: { cases: 1, hunk_hits: 0, file_hits: 0 }, cases: [primary] };
+  const pinned = (name, data) => { const pin = json(name, data); return { ...pin, path: join(root, pin.path) }; };
+  const baseline = pinned('pattern.json', base);
+  const supplemental = structuredClone(primary);
+  supplemental.diff_sha256 = 'f'.repeat(64);
+  supplemental.hunk_hit = true;
+  for (const side of ['old', 'fixed']) supplemental.source_packets[side].push(sideFile);
+  supplemental.file_coverage = scannedCoverage(supplemental.source_packets);
+  supplemental.file_coverage.fixed.at(-1).sha256 = sha256('different bytes');
+  const score = { ...base, scope: 'scannable', cases: [supplemental] };
+  const scannable = pinned('scannable.json', score);
+  const result = run(bundle, { ...baseline, scannable }).pattern_join;
+  const [evidence] = result.case_evidence;
+  const routing = evidence.layers[1].source_routing;
+  const verdict = evidence.layers.at(-1);
+  assert.equal(result.combined_hunk_hits, 0);
+  assert.equal(evidence.scannable_score_sha256, scannable.sha256);
+  assert.equal(routing.old.scannable_capture.sarif_sha256, supplemental.captures.old.sarif.sha256);
+  assert.deepEqual(routing.old.routes.find(r => r.path === sideFile.path),
+    { ...sideFile, state: 'pattern_parsed', scope: 'scannable' });
+  assert.deepEqual(verdict.source_follow_up, [{ side: 'fixed', path: sideFile.path, state: 'cross_language' }]);
+  assert.throws(() => run(bundle, { ...baseline, scannable: { ...scannable, sha256: '0'.repeat(64) } }),
+    /Scannable score digest mismatch/);
+  assert.throws(() => run(bundle, { ...baseline, scannable: pinned('wrong-engine.json',
+    { ...score, engine: { executable_sha256: '0'.repeat(64) } }) }), /does not match the registered scanner/);
+  supplemental.source_packets.old[0].sha256 = sha256('replaced registered bytes');
+  assert.throws(() => run(bundle, { ...baseline, scannable: pinned('wrong-source.json', score) }),
+    /source packets differ from registered bytes/);
+});
+
 test('unlocated extraction or parse errors block complete coverage', t => {
   for (const ecosystem of ['NuGet', 'crates.io', 'PyPI']) {
     const [uri, success] = nativeFixtures[ecosystem];
