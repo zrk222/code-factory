@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { docker } from './verify_worker_cves.mjs';
 
 const [image, output] = process.argv.slice(2);
@@ -28,18 +28,26 @@ try {
   assert.equal(hash(fromImage('/opt/factory/adapter-profile.json')), receipt.profile_sha256);
   const rules = fromImage('/opt/factory/rules/semgrep-pattern-limited.yml');
   assert.equal(hash(rules), profile.ruleset_sha256);
-  const ruleIds = JSON.parse(rules).rules.map(rule => rule.id).sort();
+  const pinnedRules = JSON.parse(rules).rules;
+  const ruleIds = pinnedRules.map(rule => rule.id).sort();
   assert.equal(ruleIds.length, 5);
   const source = join(root, 'source'), safe = join(root, 'safe'), mixed = join(root, 'mixed');
+  const detectorPaths = ['helper.php', 'main.php'];
+  const excludedPath = 'tests/parser-only.php';
+  for (const rule of pinnedRules) {
+    assert.ok(rule.paths?.exclude?.includes('**/tests/**'), `Expected a signed test-directory exclusion for ${rule.id}`);
+  }
   const fixture = {
     'helper.php': '<?php\nfunction store_fixture_output($value) { return record_test_marker($value); }\n',
     'main.php': "<?php\nrequire_once __DIR__ . '/helper.php';\nstore_fixture_output(marker_from_fixture());\n",
+    [excludedPath]: '<?php\nconst PARSER_CONTROL_VALUE = 1;\n',
   };
   const safeFixture = { ...fixture, 'main.php': fixture['main.php'].replace('marker_from_fixture()', "'fixed'") };
   for (const dir of [source, safe, mixed]) {
-    mkdirSync(dir);
     for (const [name, text] of Object.entries(dir === safe ? safeFixture : fixture)) {
-      writeFileSync(join(dir, name), text);
+      const path = join(dir, name);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, text);
     }
   }
   const template = '<p>{{ $message }}</p>\n';
@@ -48,6 +56,7 @@ try {
     path, language: 'php', sha256: hash(text),
   }));
   const files = inventory(fixture), safeFiles = inventory(safeFixture);
+  const phpPaths = files.map(file => file.path).sort();
   const lane = { id: 'php-control', family: 'static', languages: ['php'], timeout_seconds: 90,
     memory_mib: 768, native_artifact_roles: ['rule_inventory', 'sarif_report'], rule_ids: ruleIds,
     report: 'native.json', coverage: 'coverage.json', challenge_report: 'challenges.json' };
@@ -69,12 +78,33 @@ try {
   assert.equal(bundle.candidate_sha256, hash(JSON.stringify(files)));
   const coverage = bundle.artifacts['coverage.json'];
   assert.equal(coverage.complete, false, 'Unsigned fixture lacks admission challenges');
+  assert.deepEqual(coverage.errors, ['NATIVE_CHALLENGES_REQUIRED']);
+  assert.deepEqual(coverage.sources, Object.fromEntries(files.map(file => [file.path, file.sha256])));
+  const parser = coverage.php_source_execution;
+  assert.equal(parser.schema, 'factory.php-source-execution.v2');
+  assert.equal(parser.candidate_sha256, bundle.candidate_sha256);
+  assert.deepEqual(Object.keys(parser.rows).sort(), phpPaths);
+  const excludedAst = parser.rows[excludedPath];
+  assert.equal(excludedAst.source_sha256, hash(fixture[excludedPath]));
+  assert.equal(excludedAst.execution.exit_code, 0);
+  assert.match(excludedAst.execution.stdout_sha256, /^[a-f0-9]{64}$/);
+  assert.ok(excludedAst.top_level_nodes > 0);
+  assert.equal(coverage.semgrep_rule_execution.schema, 'factory.semgrep-rule-execution.v3');
   const observations = coverage.semgrep_rule_execution.observations;
   assert.deepEqual(observations.map(row => row.rule_id), ruleIds);
   for (const observation of observations) {
     assert.deepEqual(observation.native_report.paths.scanned.map(path => path.replace(/^\/src\//, '')).sort(),
-      ['helper.php', 'main.php'], 'Each pinned rule must scan both PHP sources');
+      detectorPaths, 'Each pinned rule must scan both original PHP sources');
   }
+  const scope = coverage.source_accounting;
+  assert.equal(scope.state, 'COMPLETE');
+  assert.deepEqual(scope.required_paths, phpPaths);
+  assert.deepEqual(scope.measured_paths, phpPaths);
+  assert.deepEqual(scope.missing_paths, []);
+  assert.deepEqual(scope.rule_measured_paths, detectorPaths);
+  assert.deepEqual(scope.rule_policy_excluded_paths, [excludedPath]);
+  receipt.php_path_scope = { parser_paths: scope.measured_paths, detector_paths: scope.rule_measured_paths,
+    policy_excluded_paths: scope.rule_policy_excluded_paths, excluded_ast_sha256: excludedAst.execution.stdout_sha256 };
   receipt.adapter_sha256 = hash(adapter.stdout);
   receipt.source_bindings = files;
   const unsupported = runAdapter(mixed, [...files, { path: 'view.blade.php', language: 'php', sha256: hash(template) }]);
@@ -84,9 +114,12 @@ try {
   const accounting = mixedCoverage.source_accounting;
   assert.equal(mixedCoverage.complete, false);
   assert.ok(mixedCoverage.errors.includes('NATIVE_SOURCE_ACCOUNTING_REQUIRED'));
+  assert.ok(mixedCoverage.errors.includes('NATIVE_CHALLENGES_REQUIRED'));
   assert.equal(accounting.state, 'INCOMPLETE');
-  assert.deepEqual(accounting.measured_paths, ['helper.php', 'main.php']);
+  assert.deepEqual(accounting.measured_paths, phpPaths);
   assert.deepEqual(accounting.missing_paths, ['view.blade.php']);
+  assert.deepEqual(accounting.rule_measured_paths, detectorPaths);
+  assert.deepEqual(accounting.rule_policy_excluded_paths, [excludedPath]);
   receipt.blade_scope = { state: accounting.state, missing_paths: accounting.missing_paths,
     retained_php_paths: accounting.measured_paths, sha256: hash(unsupported.stdout) };
 
@@ -144,6 +177,11 @@ try {
     }
     receipt.controls[name] = control;
   }
+  const independentlyParsed = receipt.controls.interfile.extraction.find(row => row.path === excludedPath);
+  const excludedParserArgv = [...receipt.parser.argv, `/src/${excludedPath}`];
+  assert.equal(excludedAst.argv_sha256, hash(JSON.stringify(excludedParserArgv)));
+  assert.equal(independentlyParsed.ast_sha256, excludedAst.execution.stdout_sha256);
+  assert.equal(independentlyParsed.top_level_nodes, excludedAst.top_level_nodes);
 
   // The parser can emit a partial AST for malformed PHP. Its exit code is decisive.
   const malformed = join(root, 'malformed');
