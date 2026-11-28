@@ -94,10 +94,12 @@ function registeredPolicies(root, bundle, manifest) {
 const archiveVerifier = String.raw`
 import hashlib, json, sys, zipfile
 from collections import Counter
-def digest_of(content):
-    digest = hashlib.sha256()
+def digest_of(content, prefix=b"", raw_digest=None):
+    digest = hashlib.sha256(prefix)
     for chunk in iter(lambda: content.read(1024 * 1024), b""):
         digest.update(chunk)
+        if raw_digest is not None:
+            raw_digest.update(chunk)
     return digest.hexdigest()
 
 def verify_group(items):
@@ -110,15 +112,26 @@ def verify_group(items):
             with zipfile.ZipFile(content) as archive:
                 entries = Counter(entry.filename for entry in archive.infolist())
                 verified = {}
+                bom_reconstructions = []
                 for packet in item["packets"]:
                     name = item["prefix"] + "/" + packet["path"] if item["prefix"] else packet["path"]
                     if entries[name] != 1:
                         raise ValueError("Source archive entry is missing or ambiguous for " + item["side"] + ": " + packet["path"])
                     entry = archive.getinfo(name)
+                    # The pinned C# extractor can omit a UTF-8 BOM in its ZIP.
+                    # Restore it in the digest only and prove the original fingerprint.
+                    bom = b"\xef\xbb\xbf" if (item["csharp_utf8_bom"]
+                        and packet["path"].lower().endswith(".cs")
+                        and entry.file_size + 3 == packet["bytes"]) else b""
+                    raw_digest = hashlib.sha256() if bom else None
                     with archive.open(entry) as data:
-                        if entry.file_size != packet["bytes"] or digest_of(data) != packet["sha256"]:
+                        if (entry.is_dir() or entry.file_size + len(bom) != packet["bytes"]
+                                or digest_of(data, bom, raw_digest) != packet["sha256"]):
                             raise ValueError("Source archive packet bytes differ for " + item["side"] + ": " + packet["path"])
                     verified[packet["path"]] = {"state": "packet_verified", "sha256": packet["sha256"]}
+                    if raw_digest is not None:
+                        bom_reconstructions.append({"path": packet["path"],
+                            "source_sha256": packet["sha256"], "archive_member_sha256": raw_digest.hexdigest()})
                 side_bindings = []
                 for path in item["references"]:
                     name = item["prefix"] + "/" + path if item["prefix"] else path
@@ -130,7 +143,7 @@ def verify_group(items):
                     else:
                         binding = {"state": "ambiguous" if entries[name] > 1 else "missing"}
                     side_bindings.append({"path": path, **binding})
-                bindings[item["side"]] = side_bindings
+                bindings[item["side"]] = {"sources": side_bindings, "bom_reconstructions": bom_reconstructions}
     return bindings
 
 print(json.dumps([verify_group(items) for items in json.load(sys.stdin)], separators=(",", ":")))
@@ -280,7 +293,8 @@ function nativeCapture(root, capture, side, input, engineVersion, policy, extrac
     fingerprints: { ...captureFingerprints(capture, input.revisions[side], policy, packets, findings, flows),
       extraction_coverage_sha256: caseDigest([coverage]) },
     archive: { archive: boundPath(root, capture.archive), sha256: capture.archive.sha256,
-      prefix: capture.archive_prefix, packets, references, side: input.ghsa + '/' + side } };
+      prefix: capture.archive_prefix, packets, references, side: input.ghsa + '/' + side,
+      csharp_utf8_bom: extractionId === 'cs/diagnostics/successfully-extracted-files' && engineVersion === '2.27.1' } };
 }
 
 const pendingFamilyAlerts = Symbol('pendingFamilyAlerts');
@@ -438,7 +452,10 @@ function pendingEvidence(pattern, outcomes, coverageGaps, referenceCases, dispos
     else if (result?.pattern_file_hit || result?.native_file_hit || result?.native_hunk_hit || anchored.has(advisory)) {
       next = 'review_bound_path';
     } else if (readyPlans.length) next = 'capture_registered_pair';
-    else if (arms.length) next = nativeSearchFollowUp(arms);
+    else if (result?.native_extraction_complete && families.some(family =>
+      !arms.some(arm => arm.extraction_complete && Object.hasOwn(arm.case_family_queries, family)))) {
+      next = 'native_family_unmapped';
+    } else if (arms.length) next = nativeSearchFollowUp(arms);
     else next = registered.length ? 'native_family_unmapped' : 'no_registered_native_plan';
     return [{ advisory, input_sha256: referenceCases.get(advisory).input_sha256,
       pattern_outcome: outcome, next, plan_sha256s: next === 'capture_registered_pair' ? readyPlans : [] }];
@@ -465,12 +482,15 @@ function sourceRouting(row, arms, captureStates) {
     const coverage = row.file_coverage?.[side] ?? [];
     const byPath = new Map();
     for (const file of coverage) byPath.set(file.path, byPath.has(file.path) ? null : file);
-    const packets = new Map((row.source_packets?.[side] ?? []).map(packet => [packet.path, packet]));
+    const packetList = row.source_packets?.[side] ?? [];
+    const packets = new Map(packetList.map(packet => [packet.path, packet]));
+    requireProof(packets.size === packetList.length, 'Duplicate source route packet for ' + side);
     const paths = [...new Set([...byPath.keys(), ...packets.keys()])].sort();
     const nativePaths = new Set();
-    const sourceDigest = caseDigest([...packets.values()]);
+    const sourceDigest = caseDigest(packetList);
     for (const arm of arms) {
-      if (arm.fingerprints[side].packet_list_sha256 !== sourceDigest) continue;
+      requireProof(arm.fingerprints[side].packet_list_sha256 === sourceDigest,
+        'Native source route packet fingerprint differs for ' + side);
       const parsed = arm.native_coverage[side];
       if (parsed.unlocated_extraction_errors) continue;
       const failed = new Set(parsed.parse_failed);
@@ -486,18 +506,22 @@ function sourceRouting(row, arms, captureStates) {
   }));
 }
 
-function caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceCases, observations, followUp, proofPins) {
+function caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceCases, observations, dispositions, followUp, proofPins) {
   const nativeByCase = new Map(observations.map(row => [row.advisory, row]));
   const pendingByCase = new Map(followUp.map(row => [row.advisory, row]));
+  const decisions = new Map(dispositions.map(row => [row.advisory, row]));
   return [...pattern].map(([advisory, row]) => {
     const native = nativeByCase.get(advisory);
     const arms = native?.arms ?? (native ? [native] : []);
     const pending = pendingByCase.get(advisory);
+    const decision = decisions.get(advisory);
     const fixedResiduals = native?.fixed_hunk_residuals ?? null;
     const historical = outcomes.get(advisory) === 'hit';
     const coverageGap = coverageGaps.get(advisory);
     const fixedReview = row.fix_side_residual.length || fixedResiduals ? 'review_fixed_side_path' : null;
     const pattern_captures = captureStates.get(advisory);
+    const completeArms = arms.filter(arm => arm.native_coverage.old.complete && arm.native_coverage.fixed.complete);
+    const pairedFamilies = new Set(completeArms.flatMap(arm => Object.keys(arm.detector_arm.case_family_queries)));
     const source_routing = sourceRouting(row, arms, pattern_captures);
     const source_follow_up = Object.entries(source_routing).flatMap(([side, { routes }]) => routes
       .filter(route => !['pattern_parsed', 'native_parsed'].includes(route.state))
@@ -505,25 +529,32 @@ function caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceC
     const next = pending?.next ?? (coverageGap ? 'resolve_pattern_coverage' : fixedReview)
       ?? (source_follow_up.length ? 'resolve_source_routes' : null);
     const pins = {
-      advisory, input_sha256: referenceCases.get(advisory).input_sha256, ...proofPins,
+      ...proofPins, advisory, input_sha256: referenceCases.get(advisory).input_sha256,
       diff_sha256: row.diff_sha256, changed_files_sha256: row.changed_files_sha256,
       pattern_artifacts: row.captures ?? null,
       native_bundles: arms.map(arm => arm.native_bundle_sha256),
+      native_arm_proofs: arms.map(arm => ({
+        bundle_sha256: arm.native_bundle_sha256, arm_sha256: caseDigest([arm]),
+      })),
     };
     const layers = [
         { stage: 'sink_collection', pattern_alerts_in_changed_files: row.captures?.old ? row.alerts_in_changed_files ?? null : null,
           native_alerts: native ? arms.reduce((sum, arm) => sum + arm.native_alerts.old, 0) : null },
         { stage: 'parser_coverage', pattern: coverageGap ?? outcomes.get(advisory), pattern_captures, source_routing,
-          native_captures: arms.length, complete_native_captures: arms.filter(arm =>
-            arm.native_coverage.old.complete && arm.native_coverage.fixed.complete).length },
-        { stage: 'source_to_sink', same_family_pattern_alerts: row.captures?.old ? row.family_alerts_in_changed_files ?? null : null,
+          native_captures: arms.length, complete_native_captures: completeArms.length },
+        { stage: 'source_to_sink', native_detector_pairing: {
+            paired_families: [...pairedFamilies].sort(),
+            missing_families: familiesFor(row.cwes).filter(family => !pairedFamilies.has(family)),
+          }, same_family_pattern_alerts: row.captures?.old ? row.family_alerts_in_changed_files ?? null : null,
           archive_bound_trace_anchors: native ? (native.anchored_trace_matches?.length ?? 0) : null,
           bound_native_traces: arms.filter(arm => arm.anchored_trace_matches?.length).map(arm =>
             ({ bundle_sha256: arm.native_bundle_sha256, trace_sha256: caseDigest(arm.anchored_trace_matches) })) },
         { stage: 'fixed_side', pattern_hunk_residuals: row.captures?.fixed || row.fix_side_residual.length ? row.fix_side_residual.length : null,
           native_hunk_residuals: fixedResiduals },
         { stage: 'verdict', state: next ? 'unresolved' : historical ? 'registered_hunk_hit' : 'verified_native_addition',
-          historical_hunk_hit: historical, next, next_plan_sha256s: pending?.plan_sha256s ?? [], source_follow_up },
+          historical_hunk_hit: historical, counted_in_strict_recall: historical || decision?.disposition === 'eligible',
+          complete_native_bundle_sha256: decision?.complete_native_bundle_sha256 ?? null,
+          next, next_plan_sha256s: pending?.plan_sha256s ?? [], source_follow_up },
     ];
     let prior = caseDigest([pins]);
     const evidence = { ...pins, layers: layers.map(layer => {
@@ -582,13 +613,17 @@ function joinPatternScore(pin, manifestSha, casesSha, cases, referenceCases, obs
       return { arm, extraction_complete, disposition: nativeDisposition(arm, row, outcome, extraction_complete, coverageGaps.get(native.advisory)) };
     });
     const selected = evidence.find(item => item.disposition === 'eligible')
+      ?? evidence.find(item => item.arm.hunk_hit && item.extraction_complete)
       ?? evidence.find(item => item.arm.hunk_hit)
       ?? evidence.find(item => item.disposition === 'fixed_side_residual') ?? evidence[0];
     const disposition = joinedDisposition(selected, native, evidence,
       outcome === 'miss' && !coverageGaps.get(native.advisory));
+    const complete = selected.extraction_complete ? selected : evidence.find(item => item.extraction_complete);
     return { advisory: native.advisory, input_sha256: native.input_sha256, pattern_outcome: outcome,
       pattern_file_hit: searchedFileHit(row, outcome), native_hunk_hit: native.hunk_hit, native_file_hit: native.file_hit,
-      native_extraction_complete: selected.extraction_complete, disposition,
+      native_extraction_complete: Boolean(complete), disposition,
+      complete_native_bundle_sha256: complete?.arm.native_bundle_sha256 ?? null,
+      selected_native_bundle_sha256: selected.arm.native_bundle_sha256,
       arm_dispositions: evidence.map(({ arm, extraction_complete, disposition }) =>
         ({ ...arm.detector_arm, native_bundle_sha256: arm.native_bundle_sha256,
           native_family_alerts: arm.native_family_alerts, extraction_complete, disposition })) };
@@ -596,7 +631,7 @@ function joinPatternScore(pin, manifestSha, casesSha, cases, referenceCases, obs
   const additions = dispositions.filter(row => row.disposition === 'eligible').length;
   const newHunkHits = dispositions.filter(row => row.native_hunk_hit && row.pattern_outcome !== 'hit').length;
   const newFileHits = dispositions.filter(row => row.native_file_hit && !row.pattern_file_hit).length;
-  const registeredEvidence = caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceCases, observations,
+  const registeredEvidence = caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceCases, observations, dispositions,
     pendingEvidence(pattern, outcomes, coverageGaps, referenceCases, dispositions, observations, plans ?? []),
     { ...cohortPins, pattern_score_sha256: pin.sha256, pattern_rules_sha256: score.ruleset_sha256,
       pattern_profile_sha256: score.profile_sha256, pattern_executable_sha256: score.engine.executable_sha256 });
@@ -671,6 +706,10 @@ function scorePreparedPair(row, context) {
       ...(policy.planSha256 ? { plan_sha256: policy.planSha256 } : {}),
       source_extensions: scopeExtensions(registered.ecosystem),
       query_ids: policy.queries.map(query => query.id).sort(),
+      case_family_queries: Object.fromEntries(families.flatMap(family => {
+        const ids = policy.queries.filter(query => query.families.includes(family)).map(query => query.id).sort();
+        return ids.length ? [[family, ids]] : [];
+      })),
       families: [...new Set(policy.queries.flatMap(query => query.families))].sort() },
     hunk_hit: score.hunk_hit,
     file_hit: score.file_hit,
@@ -720,12 +759,13 @@ function bindTraceSources(observations, bindings) {
   for (const row of observations) {
     const sourcesBySide = {};
     for (const side of ['old', 'fixed']) {
-      const sources = bindings[row.advisory + '/' + side];
+      const { sources, bom_reconstructions: bom } = bindings[row.advisory + '/' + side] ?? {};
       requireProof(Array.isArray(sources), 'Missing trace-source verification for ' + row.advisory + '/' + side);
       sourcesBySide[side] = new Map(sources.map(source => [source.path, source]));
       const states = {};
       for (const source of sources) states[source.state] = (states[source.state] ?? 0) + 1;
       Object.assign(row.fingerprints[side], { trace_sources_sha256: caseDigest(sources), trace_source_states: states });
+      if (bom.length) row.fingerprints[side].csharp_utf8_bom_reconstructions = bom;
     }
     row.native_family_alerts = summarizeFamilyAlerts(row[pendingFamilyAlerts], sourcesBySide);
     delete row[pendingFamilyAlerts];

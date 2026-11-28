@@ -34,7 +34,8 @@ function patternCapturePins(packets) {
   return { captures, scan_sides };
 }
 
-function stagedPair(t, archivePrefix = 'src', ecosystem = 'PyPI', trailingSource = '') {
+function stagedPair(t, archivePrefix = 'src', ecosystem = 'PyPI', trailingSource = '', prefixes = {}) {
+  const { sourcePrefix = '', archiveTextPrefix = sourcePrefix } = prefixes;
   const root = mkdtempSync(join(tmpdir(), 'cf-codeql-pair-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const write = (path, bytes) => {
@@ -48,10 +49,12 @@ function stagedPair(t, archivePrefix = 'src', ecosystem = 'PyPI', trailingSource
   const manifest = json('manifest.json', { cases: [row], cases_sha256: caseDigest([row]) });
   const diff = write('diff.patch', `diff --git a/${sample} b/${sample}\n--- a/${sample}\n+++ b/${sample}\n@@ -1 +1 @@\n-VALUE = 1\n+VALUE = 2\n`);
   const changes = write('changes.z', `M\0${sample}\0`);
-  const source = { old: 'VALUE = 1\n' + trailingSource, fixed: 'VALUE = 2\n' + trailingSource };
+  const source = { old: sourcePrefix + 'VALUE = 1\n' + trailingSource, fixed: sourcePrefix + 'VALUE = 2\n' + trailingSource };
+  const archiveText = Object.fromEntries(Object.entries(source).map(([side, text]) =>
+    [side, archiveTextPrefix + text.slice(sourcePrefix.length)]));
   const revisions = { old: 'a'.repeat(40), fixed: row.fix };
   const source_packets = Object.fromEntries(Object.entries(source).map(([side, bytes]) => [
-    side, [{ path: sample, bytes: bytes.length, sha256: sha256(bytes) }],
+    side, [{ path: sample, bytes: Buffer.byteLength(bytes), sha256: sha256(bytes) }],
   ]));
   const binding = { ghsa: row.ghsa, revisions, source_packets, diff_sha256: diff.sha256, changed_files_sha256: changes.sha256 };
   const prepared = json('case.json', { ...binding, status: 'ready', case_sha256: caseDigest([row]) });
@@ -65,7 +68,7 @@ function stagedPair(t, archivePrefix = 'src', ecosystem = 'PyPI', trailingSource
   const zip = spawnSync(process.env.CF_RECALL_PYTHON ?? 'python', ['-I', '-c',
     'import json, sys, zipfile\nfor side, text in json.load(sys.stdin).items():\n with zipfile.ZipFile(side + ".zip", "w") as a:\n  a.writestr(sys.argv[1] + "/" + sys.argv[2], text)\n  a.writestr(sys.argv[1] + "/helper.py", "VALUE = 0\\n")',
     archivePrefix, sample],
-  { cwd: root, input: JSON.stringify(source), encoding: 'utf8', windowsHide: true });
+  { cwd: root, input: JSON.stringify(archiveText), encoding: 'utf8', windowsHide: true });
   assert.equal(zip.status, 0, zip.stderr ?? zip.error?.message);
   const capture = (side, invocations = [{ executionSuccessful: true, toolExecutionNotifications: [{
     descriptor: { id: extractionId }, level: 'none',
@@ -87,6 +90,31 @@ function stagedPair(t, archivePrefix = 'src', ecosystem = 'PyPI', trailingSource
   return { root, row, value, capture, binding, inputSha256, json, write,
     run: (input, pattern) => scoreCodeqlPairs(join(root, json('bundle.json', input).path), pattern) };
 }
+
+test('C# archive proof reconstructs only an omitted UTF-8 BOM and binds both byte digests', t => {
+  const { value, run, binding, capture } = stagedPair(t, 'src', 'NuGet', '',
+    { sourcePrefix: '\uFEFF', archiveTextPrefix: '' });
+  const [scored] = run(value).cases;
+  for (const side of ['old', 'fixed']) {
+    const [packet] = binding.source_packets[side];
+    assert.equal(scored.native_coverage[side].complete, true);
+    assert.deepEqual(scored.fingerprints[side].csharp_utf8_bom_reconstructions, [{
+      path: 'Sample.cs', source_sha256: packet.sha256,
+      archive_member_sha256: sha256(side === 'old' ? 'VALUE = 1\n' : 'VALUE = 2\n'),
+    }]);
+  }
+  const old = capture('old', [{ executionSuccessful: true, toolExecutionNotifications: [{
+    descriptor: { id: 'cs/diagnostics/extraction-errors' }, level: 'error',
+  }] }]);
+  assert.throws(() => run({ ...value, cases: [{ ...value.cases[0], old }] }), /Unqualified CodeQL report/);
+});
+
+test('archive proof rejects BOM-sized differences outside the pinned C# normalization', t => {
+  for (const [ecosystem, sourcePrefix] of [['NuGet', '\uFEFE'], ['PyPI', '\uFEFF']]) {
+    const { value, run } = stagedPair(t, 'src', ecosystem, '', { sourcePrefix, archiveTextPrefix: '' });
+    assert.throws(() => run(value), /Source archive packet bytes differ/);
+  }
+});
 
 test('JavaScript needs parsed content evidence in addition to archive membership', t => {
   const { value, capture, run } = stagedPair(t, 'src', 'npm');
@@ -378,6 +406,8 @@ test('native and pattern hits join only on identical evidence and are counted on
     const observed = joined(base, { ...value, cases: [{ ...pair, fixed }] });
     assert.equal(observed.cases[0].disposition, 'native_extraction_unresolved');
     assert.equal(observed.native_extraction_complete_pairs, 0);
+    assert.deepEqual(observed.case_evidence[0].layers[2].native_detector_pairing,
+      { paired_families: [], missing_families: ['sql'] });
     assert.equal(observed.observed_union_hunk_hits, 1);
     assert.equal(observed.combined_hunk_hits, 0);
   }
@@ -554,12 +584,30 @@ test('registered CodeQL plans reconcile the exact query set and keep absent case
   const routed = run({ ...cohort, schema: 'factory.recall-codeql-cohort.v2' }, { ...pattern, path: join(root, pattern.path) });
   assert.equal(routed.pattern_join.combined_hunk_hits, 2);
   assert.equal(routed.pattern_join.observed_union_hunk_hits, 2);
+  assert.deepEqual(routed.cases[0].arms[0].detector_arm.case_family_queries, { sql: [pair.query_id] });
   assert.deepEqual(routed.pattern_join.follow_up.map(({ advisory, next, plan_sha256s }) => [advisory, next, plan_sha256s]), [
     [unobserved.ghsa, 'native_family_unmapped', []],
     [unsupported.ghsa, 'no_registered_native_plan', []],
     [divergent.ghsa, 'capture_registered_pair', [plan.sha256]],
   ]);
   assert.equal(routed.pattern_join.follow_up.at(-1).input_sha256, wrongSource.observation.input_sha256);
+  const unrelatedCapture = side => {
+    const captured = capture(side);
+    const observation = JSON.parse(readFileSync(join(root, captured.observation.path), 'utf8'));
+    return { ...captured, observation: json('unrelated-' + side + '.json', { ...observation, case: unobserved.ghsa }) };
+  };
+  const unrelated = json('unrelated-bundle.json', { ...bundle, cases: [{
+    ...bundle.cases[0], advisory: unobserved.ghsa, prepared: wrongFamily.row.prepared,
+    old: unrelatedCapture('old'), fixed: unrelatedCapture('fixed'),
+  }] });
+  const noPairing = run({ ...cohort, schema: 'factory.recall-codeql-cohort.v2', bundles: [unrelated] },
+    { ...pattern, path: join(root, pattern.path) }).pattern_join;
+  const extractionWithoutDetector = noPairing.case_evidence.find(evidence => evidence.advisory === unobserved.ghsa);
+  assert.equal(noPairing.native_extraction_complete_pairs, 1);
+  assert.equal(noPairing.combined_hunk_hits, 0);
+  assert.deepEqual(extractionWithoutDetector.layers[2].native_detector_pairing,
+    { paired_families: [], missing_families: ['tls'] });
+  assert.equal(extractionWithoutDetector.layers.at(-1).next, 'native_family_unmapped');
   assert.throws(() => run({ ...cohort, bundles: [registered, { ...supplemental, sha256: 'a'.repeat(64) }] }),
     /Artifact fingerprint differs/);
   assert.throws(() => run({ ...cohort, bundles: [registered, json('other-cohort.json', value)] }),
@@ -665,17 +713,32 @@ test('native detector arms retain their own extraction and count one shared case
   assert.equal(twoSignals.scored_pairs, 1);
   assert.equal(twoSignals.scored_arm_pairs, 2);
   assert.equal(twoSignals.pattern_join.eligible_native_additions, 0);
+  assert.equal(twoSignals.pattern_join.native_extraction_complete_pairs, 1);
+  assert.equal(twoSignals.pattern_join.cases[0].selected_native_bundle_sha256, incomplete.sha256);
+  assert.equal(twoSignals.pattern_join.case_evidence[0].layers.at(-1).complete_native_bundle_sha256, negative.sha256);
   assert.equal(twoSignals.pattern_join.follow_up[0].next, 'resolve_native_extraction');
+  assert.deepEqual(twoSignals.cases[0].arms[1].detector_arm.case_family_queries, { sql: ['test/negative'] });
+  assert.deepEqual(twoSignals.pattern_join.case_evidence[0].layers[2].native_detector_pairing,
+    { paired_families: ['sql'], missing_families: [] });
+  const [twoArmEvidence] = twoSignals.pattern_join.case_evidence;
+  assert.deepEqual(twoArmEvidence.native_arm_proofs, twoSignals.cases[0].arms.map(arm => ({
+    bundle_sha256: arm.native_bundle_sha256, arm_sha256: caseDigest([arm]),
+  })));
   const unobservedFamily = evaluate([negative]);
   assert.equal(unobservedFamily.pattern_join.follow_up[0].next, 'enhance_native_family_model');
   const [assessment] = unobservedFamily.pattern_join.case_evidence;
   assert.equal(assessment.input_sha256, unobservedFamily.cases[0].input_sha256);
+  assert.deepEqual(assessment.native_arm_proofs, [{
+    bundle_sha256: negative.sha256, arm_sha256: caseDigest([unobservedFamily.cases[0].arms[0]]),
+  }]);
   assert.equal(assessment.cohort_sha256, unobservedFamily.input_sha256);
   assert.equal(assessment.manifest_sha256, value.manifest.sha256);
   assert.equal(assessment.reference_sha256, value.reference.sha256);
   assert.deepEqual(assessment.layers.map(layer => layer.stage),
     ['sink_collection', 'parser_coverage', 'source_to_sink', 'fixed_side', 'verdict']);
   assert.equal(assessment.layers[4].state, 'unresolved');
+  assert.equal(assessment.layers[4].counted_in_strict_recall, false);
+  assert.equal(assessment.layers[4].complete_native_bundle_sha256, negative.sha256);
   const { routes, inventoried_paths } = assessment.layers[1].source_routing.old;
   assert.equal(inventoried_paths, 4);
   assert.equal(routes.find(x => x.path === 'sample.py').sha256, binding.source_packets.old[0].sha256);
@@ -719,6 +782,13 @@ test('native detector arms retain their own extraction and count one shared case
   assert.equal(residual.pattern_join.case_evidence[0].layers[4].next, 'review_fixed_side_path');
   assert.equal(residual.pattern_join.eligible_native_additions, 0);
   const unresolvedTrace = arm('mixed-trace', { hit: true, parsed: true, mixedTrace: true });
+  for (const bundles of [[incomplete, unresolvedTrace], [unresolvedTrace, incomplete]]) {
+    const joined = evaluate(bundles).pattern_join;
+    assert.equal(joined.native_extraction_complete_pairs, 1);
+    assert.equal(joined.cases[0].disposition, 'native_trace_source_unresolved');
+    assert.equal(joined.case_evidence[0].layers.at(-1).complete_native_bundle_sha256, unresolvedTrace.sha256);
+    assert.equal(joined.combined_hunk_hits, 0);
+  }
   const mixedTraceOnly = evaluate([unresolvedTrace]);
   assert.equal(mixedTraceOnly.strict_hunk_hits, 1);
   assert.equal(mixedTraceOnly.pattern_join.eligible_native_additions, 0);
@@ -740,6 +810,7 @@ test('native detector arms retain their own extraction and count one shared case
   assert.equal(twoHits.pattern_join.case_evidence[0].layers[4].state, 'unresolved');
   assert.equal(twoHits.pattern_join.case_evidence[0].layers[4].next, 'resolve_source_routes');
   assert.equal(twoHits.pattern_join.case_evidence[0].layers[4].historical_hunk_hit, false);
+  assert.equal(twoHits.pattern_join.case_evidence[0].layers[4].counted_in_strict_recall, true);
   assert.equal(twoHits.pattern_join.follow_up.length, 1);
   assert.equal(twoHits.pattern_join.eligible_native_additions, 1);
   assert.equal(twoHits.pattern_join.eligible_native_additions, 1);
