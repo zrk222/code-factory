@@ -125,22 +125,47 @@ def mapper_statement_locations(xml):
     parser.ExternalEntityRefHandler = lambda *_: 0
     locations = {}
     depth = 0
+    fragments = None
 
     def start(tag, attributes):
-        nonlocal depth
+        nonlocal depth, fragments
         depth += 1
         if depth == 2 and "id" in attributes:
-            locations[tag, attributes["id"]] = {
-                "line": parser.CurrentLineNumber, "byte_offset": parser.CurrentByteIndex}
+            fragments = []
+            locations[tag, attributes["id"]] = ({
+                "line": parser.CurrentLineNumber, "byte_offset": parser.CurrentByteIndex}, fragments)
 
     def end(_):
-        nonlocal depth
+        nonlocal depth, fragments
+        if depth == 2:
+            fragments = None
         depth -= 1
+
+    def text(value):
+        if fragments is not None:
+            fragments.append((value, parser.CurrentByteIndex, parser.CurrentLineNumber))
 
     parser.StartElementHandler = start
     parser.EndElementHandler = end
+    parser.CharacterDataHandler = text
     parser.Parse(xml, True)
     return locations
+
+def mapper_substitution_location(xml, sql, match, fragments):
+    if "".join(text for text, _, _ in fragments) != sql:
+        return None
+    offset = match.start(1)
+    token = match[1].encode("utf-8")
+    for text, start, line in fragments:
+        if offset >= len(text):
+            offset -= len(text)
+            continue
+        prefix = text[:offset].encode("utf-8")
+        physical = start + len(prefix)
+        if xml[start:physical + len(token)] == prefix + token:
+            return {"line": line + prefix.count(b"\n"), "byte_offset": physical,
+                "bytes": len(token), "sha256": hashlib.sha256(token).hexdigest()}
+        return None
 
 def mapper_bindings(archive, entries, prefix, packets, contexts):
     mappers = {}
@@ -203,13 +228,13 @@ def mapper_bindings(archive, entries, prefix, packets, contexts):
             params = list(re.finditer(r'@' + annotation + r'\s*\(\s*"([A-Za-z_]\w*)"\s*\)', signature[1]))
             counts = Counter(param[1] for param in params)
             sql = "".join(stmt.itertext())
-            live_sql = sql_noncode.sub(" ", sql)
+            live_sql = sql_noncode.sub(lambda match: " " * len(match[0]), sql)
             for param in params:
                 name = param[1]
                 if counts[name] != 1:
                     continue
                 substitution = r"\$\{\s*" + re.escape(name) + r"\s*\}"
-                raw = re.search(r"\b(?i:IN)\s*\(\s*" + substitution + r"\s*\)", live_sql)
+                raw = re.search(r"\b(?i:IN)\s*\(\s*(" + substitution + r")\s*\)", live_sql)
                 bound = not re.search(r"\$\{", sql) and any(
                     loop.get("collection") == name and loop.get("item")
                     and re.search(r"#\{\s*" + re.escape(loop.get("item")) + r"\s*(?:,[^}]+)?\}",
@@ -220,14 +245,20 @@ def mapper_bindings(archive, entries, prefix, packets, contexts):
                             locations = mapper_statement_locations(xml)
                         except expat.ExpatError:
                             locations = {}
-                    location = locations.get((stmt.tag, method))
-                    if location is None:
+                    mapped = locations.get((stmt.tag, method))
+                    if mapped is None:
                         continue
+                    location, fragments = mapped
                     line = java.count("\n", 0, signature.start(1) + param.start()) + 1
-                    yield {"namespace": namespace, "statement": method, "parameter": name,
+                    record = {"namespace": namespace, "statement": method, "parameter": name,
                         "interface": {"path": path, "sha256": binding["sha256"], "line": line},
                         "mapper": {"path": xml_path, "sha256": xml_sha256, **location},
                         "binding": "raw_in_list" if raw else "bound_collection"}
+                    if raw:
+                        sink = mapper_substitution_location(xml, sql, raw, fragments)
+                        if sink:
+                            record["substitution"] = sink
+                    yield record
 
 def verify_group(items):
     bindings = {}

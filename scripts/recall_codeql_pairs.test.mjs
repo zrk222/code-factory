@@ -275,7 +275,8 @@ test('MyBatis binds qualified parameters and renamed XML without crediting comme
   const mapper = body => '<mapper namespace="sample.Sample">\r\n'
     + '<!-- café <select id="selectIds">example</select> -->\r\n<select id="selectIds">'
     + body + '</select></mapper>';
-  const raw = mapper('SELECT id FROM example WHERE id IN (${ids})');
+  const marker = '${ids}';
+  const raw = mapper('SELECT id FROM example /* café: ${ids} */ WHERE id IN (${ids})');
   const fixed = mapper('SELECT id FROM example WHERE id IN <foreach collection="ids" item="value" open="(" close=")">'
     + '#{value, jdbcType=INTEGER}</foreach>');
   const observe = (oldXml, fixedXml, alternate = false) => {
@@ -296,14 +297,21 @@ test('MyBatis binds qualified parameters and renamed XML without crediting comme
   assert.equal(scored.fixed.binding, 'bound_collection');
   assert.deepEqual(scored.old.mapper, { path: renamed, sha256: sha256(raw), line: 3,
     byte_offset: Buffer.byteLength(raw.slice(0, raw.lastIndexOf('<select'))) });
+  assert.deepEqual(scored.old.substitution, { line: 3,
+    byte_offset: Buffer.byteLength(raw.slice(0, raw.lastIndexOf(marker))),
+    bytes: Buffer.byteLength(marker), sha256: sha256(marker) });
+  assert.equal(scored.fixed.substitution, undefined);
   assert.equal(observe(raw, fixed, true), undefined);
-  assert.equal(observe(raw.replace('${ids}', '${IDS}'), fixed), undefined);
+  assert.equal(observe(raw.replaceAll(marker, '${IDS}'), fixed), undefined);
   assert.equal(observe(mapper('SELECT id FROM example /* WHERE id IN (${ids}) */'), fixed), undefined);
   assert.equal(observe(mapper("SELECT 'WHERE id IN (${ids})' FROM example"), fixed), undefined);
   const [uncertain] = observe(raw, fixed.replace('</select></mapper>', ' /* remaining ${ids} */</select></mapper>'));
   assert.equal(uncertain.fixed, null);
   const [mixed] = observe(raw, fixed.replace('</foreach>', ' ${value}</foreach>'));
   assert.equal(mixed.fixed, null);
+  const [encoded] = observe(mapper('SELECT id FROM example WHERE id IN (&#36;{ids})'), fixed);
+  assert.equal(encoded.old.binding, 'raw_in_list');
+  assert.equal(encoded.old.substitution, undefined);
 });
 
 
