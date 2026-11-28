@@ -166,6 +166,7 @@ export const fixedReviewedFindingCounts = Object.freeze({
   'opt.factory.rules.csharp.request-sql-injection': 10,
   'opt.factory.rules.go.archive-path-traversal': 4,
   'opt.factory.rules.go.disabled-tls-verification': 2,
+  'opt.factory.rules.go.disabled-default-execution-policy': 2,
   'opt.factory.rules.go.parameter-path-join-without-containment': 1,
   'opt.factory.rules.go.parameter-shell-command': 4,
   'opt.factory.rules.go.parameter-sql-text': 13,
@@ -313,8 +314,8 @@ export function verifyJavascriptControlMatrix(manifest) {
 }
 
 // Reviewed totals bind the enabled rule set and exact annotated finding count.
-const REVIEWED_RULES = 64;
-const REVIEWED_FINDINGS = 450;
+const REVIEWED_RULES = 65;
+const REVIEWED_FINDINGS = 452;
 
 export function verifyFindingCountMatrix(manifest, ruleIds) {
   const expectedRuleIds = Object.keys(fixedReviewedFindingCounts).sort();
@@ -370,7 +371,7 @@ export const extensionControlFiles = Object.freeze([
   ['py', 'python-path-request-controls.txt'], ['py', 'python-shell-wrapper-controls.txt'],
   ['py', 'python-model-loader-controls.txt'],
   ['go', 'go-archive-output-controls.txt'], ['go', 'go-parameter-sink-controls.txt'],
-  ['go', 'go-path-join-controls.txt'], ['go', 'go-tls-trust-controls.txt'],
+  ['go', 'go-path-join-controls.txt'], ['go', 'go-tls-trust-controls.txt'], ['go', 'go-execution-policy-controls.txt'],
   ['java', 'java-archive-output-controls.txt'], ['java', 'java-sql-text-controls.txt'],
   ['cs', 'csharp-sql-library-controls.txt'], ['cs', 'csharp-command-controls.txt'],
   ['ts', 'javascript-archive-output-controls.txt'], ['ts', 'tsx-parameter-sink-controls.txt'],

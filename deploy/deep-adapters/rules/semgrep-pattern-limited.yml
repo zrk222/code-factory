@@ -7419,3 +7419,32 @@ rules:
       confidence: LOW
       cwe: ["CWE-295"]
       scope: Unconditional rejectUnauthorized false or NODE_TLS_REJECT_UNAUTHORIZED=0; option-guarded branches are excluded.
+  - id: go.disabled-default-execution-policy
+    message: Executable policy starts disabled. Use secure defaults and require explicit
+      operator opt-in before disabling checks.
+    languages:
+    - go
+    severity: WARNING
+    metadata:
+      cwe:
+      - CWE-78
+      category: security
+      confidence: MEDIUM
+    patterns:
+    - pattern: '&$CONFIG{..., $FIELD: $POLICY{..., Enabled: $FLAG, ...}, ...}'
+    - pattern-inside: func $F(...) (*$CONFIG, error) { ... }
+    - pattern-inside: "type $POLICY struct {\n ...\n AllowedExecutables []string\n ...\n\
+        }\n...\nfunc $F(...) (*$CONFIG, error) { ... }"
+    - metavariable-regex:
+        metavariable: $F
+        regex: (?i)^(?:load|new|default|build|init)\w*(?:config|settings)$
+    - metavariable-regex:
+        metavariable: $FIELD
+        regex: ^(?:Security|ExecutionPolicy|Sandbox)$
+    - metavariable-pattern:
+        metavariable: $FLAG
+        pattern: 'false'
+    - pattern-not-inside: if $OPTIN { ... }
+    - focus-metavariable: $FLAG
+    paths:
+      exclude: ["**/test/**", "**/tests/**", "**/__tests__/**", "**/testdata/**", "**/test_data/**", "**/test-data/**", "**/fixtures/**", "**/src/test/**", "**/*_test.go", "**/test_*.py", "**/*_test.py", "**/*.test.js", "**/*.test.ts", "**/*.spec.js", "**/*.spec.ts", "**/*Test.java", "**/*Tests.java", "**/*Test.cs", "**/*Tests.cs", "**/*_test.rs", "**/*_spec.rb", "**/exploits/**", "**/exploit/**", "**/poc/**", "**/pocs/**", "**/CVE-*/**", "**/cve-*/**", "**/*.generated.*", "**/*_generated.*", "**/generated/**", "**/__generated__/**", "**/*_pb2.py", "**/*.pb.go", "**/Lib/site-packages/**", "**/site-packages/**", "**/*venv*/**", "**/node_modules/**", "**/vendor/**", "**/third_party/**", "**/third-party/**", "**/bower_components/**", "**/.history/**", "**/*.min.js", "**/tests.rs", "**/test_utils.rs", "**/test_util.rs", "**/testutil/**", "**/testutils/**", "**/TestUtils/**", "**/Pods/**", "**/Carthage/**"]

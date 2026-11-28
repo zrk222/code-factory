@@ -251,7 +251,7 @@ test('rule families bind YAML metadata independent of key order and reject ambig
   assert.throws(() => ruleFamilies(rules + '  - id: malformed\n    metadata: [CWE-89]\n'), /parseable YAML/);
   const shipped = ruleFamilies(readFileSync('deploy/deep-adapters/rules/semgrep-pattern-limited.yml', 'utf8'));
   const shippedRuleCount = Object.keys(shipped).length;
-  assert.ok(shippedRuleCount > 0 && shippedRuleCount <= 64, `shipped rules must stay within the 64-rule ceiling (${shippedRuleCount})`);
+  assert.ok(shippedRuleCount > 0 && shippedRuleCount <= 65, `shipped rules must stay within the 65-rule ceiling (${shippedRuleCount})`);
   assert.deepEqual(shipped['php.archive-path-traversal'], ['path']);
 });
 
