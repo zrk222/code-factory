@@ -189,6 +189,7 @@ test('archive-bound MyBatis bindings reach review without changing strict hunk r
   for (const [fixedMapper, route, bindingKind] of [
     [fixedXml, 'review_bound_path', 'bound_collection'],
     [oldXml, 'review_fixed_side_path', 'raw_in_list'],
+    [xml('other.Sample', '(1)'), 'review_bound_path', null],
   ]) {
     const { root, row, binding, value, capture, run, json } = stagedPair(t, 'src', 'Maven', source, {
       archiveExtras: {
@@ -200,6 +201,13 @@ test('archive-bound MyBatis bindings reach review without changing strict hunk r
     const patternCase = { ...row, ...binding, status: 'scored', outcome: 'miss',
       hunk_hit: false, file_hit: false, hunk_findings: [], fix_side_residual: [],
       ...patternCapturePins(binding.source_packets), file_coverage: scannedCoverage(binding.source_packets) };
+    const unrelated = 'unrelated/Sample.xml';
+    for (const side of ['old', 'fixed']) {
+      for (const path of [mapper, unrelated]) {
+        patternCase.file_coverage[side].push({ path, submitted: false, state: 'excluded',
+          reason: 'outside_ecosystem_language' });
+      }
+    }
     const pins = json('pattern.json', {
       schema: 'factory.recall-result.v1', scope: 'ecosystem', manifest_sha256: value.manifest.sha256,
       manifest_cases_sha256: caseDigest([row]), ruleset_sha256: 'c'.repeat(64), profile_sha256: 'd'.repeat(64),
@@ -214,9 +222,21 @@ test('archive-bound MyBatis bindings reach review without changing strict hunk r
     assert.equal(evidence.old.namespace, 'sample.Sample');
     assert.equal(evidence.old.parameter, 'ids');
     assert.equal(evidence.old.binding, 'raw_in_list');
-    assert.equal(evidence.fixed.binding, bindingKind);
+    assert.equal(evidence.fixed?.binding ?? null, bindingKind);
     assert.deepEqual(evidence.old.mapper, { path: mapper, sha256: sha256(oldXml) });
-    assert.deepEqual(evidence.fixed.mapper, { path: mapper, sha256: sha256(fixedMapper) });
+    assert.deepEqual(evidence.fixed?.mapper ?? null, bindingKind ? { path: mapper, sha256: sha256(fixedMapper) } : null);
+    const caseEvidence = joined.case_evidence[0];
+    const { source_routing } = caseEvidence.layers[1];
+    assert.deepEqual(source_routing.old.routes.find(row => row.path === mapper),
+      { path: mapper, state: 'context_verified', sha256: sha256(oldXml) });
+    assert.deepEqual(source_routing.fixed.routes.find(row => row.path === mapper), bindingKind
+      ? { path: mapper, state: 'context_verified', sha256: sha256(fixedMapper) }
+      : { path: mapper, state: 'context_required' });
+    assert.deepEqual(caseEvidence.layers.at(-1).source_follow_up, [
+      { side: 'old', path: unrelated, state: 'context_required' },
+      ...(!bindingKind ? [{ side: 'fixed', path: mapper, state: 'context_required' }] : []),
+      { side: 'fixed', path: unrelated, state: 'context_required' },
+    ]);
     assert.equal(evidence.old.interface.sha256, binding.source_packets.old[0].sha256);
     assert.equal(evidence.bundle_sha256, joined.case_evidence[0].cohort_sha256);
   }

@@ -536,7 +536,7 @@ function pendingEvidence(pattern, outcomes, coverageGaps, referenceCases, dispos
 
 const contextualSource = /\.(?:blade\.php|erb|html?|jinja2?|j2|svelte|twig|vue|xml|ya?ml|toml|sql|properties|sh)$/i;
 
-function sourceRoute(file, packet, nativePaths, extensions, findings, capturePinned) {
+function sourceRoute(file, packet, nativePaths, extensions, findings, capturePinned, mapperDigests) {
   if (packet) {
     const parsed = capturePinned && file?.sha256 === packet.sha256 && file.bytes === packet.bytes
       && file.submitted === true && file.state === 'reported_scanned' && file.reason === 'engine_scan_paths';
@@ -545,7 +545,10 @@ function sourceRoute(file, packet, nativePaths, extensions, findings, capturePin
   }
   if (file?.reason !== 'outside_ecosystem_language') return null;
   if (extensions.some(ext => file.path.endsWith('.' + ext))) return { path: file.path, state: 'cross_language' };
-  return contextualSource.test(file.path) ? { path: file.path, state: 'context_required' } : null;
+  if (!contextualSource.test(file.path)) return null;
+  const sha256 = mapperDigests.get(file.path);
+  return sha256 ? { path: file.path, state: 'context_verified', sha256 }
+    : { path: file.path, state: 'context_required' };
 }
 
 function sourceRouting(row, arms, captureStates) {
@@ -559,10 +562,17 @@ function sourceRouting(row, arms, captureStates) {
     requireProof(packets.size === packetList.length, 'Duplicate source route packet for ' + side);
     const paths = [...new Set([...byPath.keys(), ...packets.keys()])].sort();
     const nativePaths = new Set();
+    const mapperDigests = new Map();
     const sourceDigest = caseDigest(packetList);
     for (const arm of arms) {
       requireProof(arm.fingerprints[side].packet_list_sha256 === sourceDigest,
         'Native source route packet fingerprint differs for ' + side);
+      for (const handoff of arm.sql_mapper_handoffs ?? []) {
+        const mapper = handoff[side]?.mapper;
+        if (!mapper) continue;
+        const { path, sha256 } = mapper;
+        mapperDigests.set(path, !mapperDigests.has(path) || mapperDigests.get(path) === sha256 ? sha256 : null);
+      }
       const parsed = arm.native_coverage[side];
       if (parsed.unlocated_extraction_errors) continue;
       const failed = new Set(parsed.parse_failed);
@@ -573,7 +583,7 @@ function sourceRouting(row, arms, captureStates) {
       findings.set(path, (findings.get(path) ?? 0) + 1);
     }
     const routes = paths.map(path => sourceRoute(byPath.get(path), packets.get(path), nativePaths, extensions, findings,
-      captureStates[side] === 'report_pinned')).filter(Boolean);
+      captureStates[side] === 'report_pinned', mapperDigests)).filter(Boolean);
     return [side, { inventory_sha256: caseDigest(coverage), inventoried_paths: paths.length, routes }];
   }));
 }
@@ -616,7 +626,7 @@ function caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceC
     const source_routing = sourceRouting(row, arms, pattern_captures);
     const pattern_trace_evidence = patternTraceEvidence(row, pattern_captures, coverageGap);
     const source_follow_up = Object.entries(source_routing).flatMap(([side, { routes }]) => routes
-      .filter(route => !['pattern_parsed', 'native_parsed'].includes(route.state))
+      .filter(route => !['pattern_parsed', 'native_parsed', 'context_verified'].includes(route.state))
       .map(({ path, state }) => ({ side, path, state })));
     const next = pending?.next ?? (coverageGap ? 'resolve_pattern_coverage' : fixedReview)
       ?? (source_follow_up.length ? 'resolve_source_routes' : null);
