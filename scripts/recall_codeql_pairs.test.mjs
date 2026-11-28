@@ -923,7 +923,7 @@ test('native detector arms retain their own extraction and count one shared case
         const position = (uri, line, startColumn) => ({ physicalLocation: {
           artifactLocation: { uri }, region: { startLine: line, startColumn },
         } });
-        const sink = position('helper.py', 1, column);
+        const sink = position(offFile === 'missing-source' ? 'missing.py' : 'helper.py', 1, column);
         if (offFile === 'invalid-region') sink.physicalLocation.region.startColumn = 0;
         if (offFile === 'offset') {
           sink.physicalLocation.region.charOffset = side === 'old' ? 1 : 2;
@@ -1048,16 +1048,17 @@ test('native detector arms retain their own extraction and count one shared case
   assert.equal(family.retained_outside, 1);
   assert.equal(family.outside_fingerprint_deltas, undefined);
   assert.equal(persistent.pattern_join.follow_up[0].next, 'enhance_native_family_model');
-  for (const shape of ['changed-span', 'fixed-only', 'changed-trace', 'secondary', 'offset', 'logical-step', 'invalid-region']) {
+  for (const shape of ['changed-span', 'fixed-only', 'changed-trace', 'secondary', 'offset', 'logical-step', 'invalid-region', 'missing-source']) {
     const changedShape = evaluate([arm(shape, { parsed: true, offFile: shape })]);
     assert.equal(changedShape.cases[0].arms[0].native_family_alerts.retained_outside, 0);
-    assert.equal(changedShape.pattern_join.follow_up[0].next, 'review_nonlocal_family_alerts');
     assert.equal(changedShape.pattern_join.eligible_native_additions, 0);
     const proof = changedShape.pattern_join.case_evidence[0].layers[2].outside_family_alert_changes;
-    if (['secondary', 'offset', 'logical-step', 'invalid-region'].includes(shape)) {
+    if (['secondary', 'offset', 'logical-step', 'invalid-region', 'missing-source'].includes(shape)) {
+      assert.equal(changedShape.pattern_join.follow_up[0].next, 'review_native_alert_locations');
       assert.equal(proof, undefined);
       continue;
     }
+    assert.equal(changedShape.pattern_join.follow_up[0].next, 'review_nonlocal_family_alerts');
     assert.deepEqual(changedShape.pattern_join.follow_up[0].outside_family_alert_changes, proof);
     assert.equal(proof[0].fixed[0].path, 'helper.py');
     assert.equal(proof[0].fixed[0].source_sha256, sha256('VALUE = 0\n'));

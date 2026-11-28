@@ -467,9 +467,12 @@ function summarizeFamilyAlerts(input, sources) {
 
 function nativeSearchFollowUp(arms) {
   const evidence = arms.map(arm => arm.native_family_alerts).filter(row => row?.matching_query_count);
+  if (evidence.some(({ old, fixed, unresolved_locations }) => unresolved_locations
+    || [old, fixed].some(side => side.outside_changed_files > side.byte_verified_outside))) {
+    return 'review_native_alert_locations';
+  }
   if (evidence.some(row => row.old.changed_file || row.fixed.changed_file)) return 'review_bound_path';
-  const review = evidence.some(row => Math.max(row.old.outside_changed_files, row.fixed.outside_changed_files) > row.retained_outside);
-  if (review) return 'review_nonlocal_family_alerts';
+  if (evidence.some(row => row.outside_fingerprint_deltas)) return 'review_nonlocal_family_alerts';
   return evidence.length ? 'enhance_native_family_model' : 'completed_native_search';
 }
 
