@@ -291,6 +291,71 @@ def provider_reachable_names(aliases, binding_roots):
     return reachable
 
 
+def _owning_module(nodes, parents):
+    node = nodes[0] if nodes else None
+    for _ in range(256):
+        if node is None or isinstance(node, ast.Module):
+            return node
+        node = parents.get(id(node))
+    return None
+
+
+def provider_reachable_events(
+    nodes, parents, aliases, audit, capture=False, argument=False
+):
+    """Provider events for nodes that can record a fact, and the alias bindings.
+
+    Events, bindings and root names are kept on the owning module for this exact
+    node tuple and parent map. With the plain alias resolver only events whose
+    root names reach an alias key (directly or through bindings) are returned,
+    plus every node whose capture or argument predicate would run, so predicates
+    are evaluated on exactly the original nodes in the original order. The others
+    cannot record a fact. Any other resolver gets every event.
+    """
+    from .finite_capture import _provider_alias_bindings, _provider_events
+    from .review_audits import _resolved_ast_name
+
+    module = _owning_module(nodes, parents)
+    cached = getattr(module, "_security_provider_events", None)
+    if not (
+        cached and cached[1] is parents and (cached[0] is nodes or cached[0] == nodes)
+    ):
+        events, bindings = (
+            _provider_events(nodes, parents),
+            _provider_alias_bindings(nodes),
+        )
+        roots = tuple(map(provider_event_roots, events))
+        values = {
+            name: frozenset(filter(None, map(provider_expr_root, bound)))
+            for name, bound in bindings.items()
+        }
+        cached = (nodes, parents, events, bindings, roots, values)
+        if module is not None:
+            module._security_provider_events = cached
+    events, bindings, roots, values = cached[2:]
+    if getattr(audit, "_resolved_ast_name", None) is not _resolved_ast_name:
+        return events, bindings
+    reachable = provider_reachable_names(aliases, values)
+    gated = (ast.Assign, ast.AnnAssign, ast.NamedExpr) if capture else ()
+    kept = tuple(
+        e
+        for e, r in zip(events, roots)
+        if not r.isdisjoint(reachable)
+        or isinstance(e, gated)
+        or argument
+        and _predicate_argument(e)
+    )
+    return kept, bindings
+
+
+def _predicate_argument(node):
+    """An event that reaches the argument-predicate branch: a name or loaded attribute."""
+    return isinstance(node, ast.Name) or (
+        isinstance(node, ast.Attribute)
+        and not isinstance(node.ctx, (ast.Store, ast.Del))
+    )
+
+
 class CodedError(ValueError):
     """Fail-closed validation error carrying a stable machine-readable code."""
 

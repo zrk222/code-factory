@@ -6929,3 +6929,39 @@ def test_alias_reachable_events_give_the_same_provider_facts():
         nodes, aliases, custom, parents
     )
     assert filtered == unfiltered and ("requests", "verify") in filtered
+
+
+def test_provider_reachable_events_caches_on_the_owning_module():
+    from types import SimpleNamespace
+
+    from factoryline import review_audits
+
+    tree = ast.parse("import requests as r\ns = r\ns.verify = False\nx = 1\nx.y = 2\n")
+    nodes, parents = scan_pool.tree_index(tree)
+    plain = SimpleNamespace(_resolved_ast_name=review_audits._resolved_ast_name)
+    events, bindings = scan_pool.provider_reachable_events(
+        nodes, parents, {"r": "requests"}, plain
+    )
+    assert tree._security_provider_events[0] is nodes and set(bindings) == {"s", "x"}
+    assert {type(event).__name__ for event in events} == {"Assign", "Attribute"}
+    assert all("x" not in scan_pool.provider_event_roots(event) for event in events)
+    inner = next(node for node in nodes if isinstance(node, ast.Attribute))
+    assert scan_pool._owning_module((inner,), parents) is tree
+    assert scan_pool._owning_module((), parents) is None
+
+
+def test_local_index_runs_the_capture_predicate_on_every_assignment():
+    from factoryline import finite_capture, review_audits
+
+    tree = ast.parse("import requests as r\na = 1\ns = r\nb = other\n")
+    nodes, parents = scan_pool.tree_index(tree)
+    seen = []
+
+    def capture(node):
+        seen.append(node.targets[0].id)
+        return True
+
+    facts = finite_capture.finite_provider_mutation_index(
+        nodes, {"r": "requests"}, review_audits, parents, capture_predicate=capture
+    )
+    assert seen == ["a", "s", "b"] and ("requests", "*") in facts

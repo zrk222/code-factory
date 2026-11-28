@@ -4378,7 +4378,9 @@ def finite_provider_mutation_index(
 ):
     """Collect provider mutation facts from writes, reflective calls, captured assignments, passed aliases, and returned aliases."""
     nodes = tuple(nodes)
-    events, bindings = _local_provider_events(nodes, parents, aliases, audit)
+    events, bindings = _local_provider_events(
+        nodes, parents, aliases, audit, capture_predicate, argument_predicate
+    )
     facts = set()
     _provider_mutation_facts(
         events,
@@ -4428,34 +4430,13 @@ def _provider_events(nodes, parents):
     )
 
 
-def _local_provider_events(nodes, parents, aliases, audit):
-    """Events and bindings per module; with the plain alias resolver, only alias-reachable events."""
-    from . import provider_event_roots, provider_expr_root, provider_reachable_names
-    from .review_audits import _resolved_ast_name
+def _local_provider_events(nodes, parents, aliases, audit, capture=None, argument=None):
+    """Alias-reachable events and the bindings for one node tuple (see provider_reachable_events)."""
+    from . import provider_reachable_events
 
-    module = nodes[0] if nodes and isinstance(nodes[0], ast.Module) else None
-    cached = getattr(module, "_security_provider_events", None)
-    if not (
-        cached and cached[1] is parents and (cached[0] is nodes or cached[0] == nodes)
-    ):
-        events, bindings = (
-            _provider_events(nodes, parents),
-            _provider_alias_bindings(nodes),
-        )
-        roots = tuple(map(provider_event_roots, events))
-        values = {
-            k: frozenset(filter(None, map(provider_expr_root, v)))
-            for k, v in bindings.items()
-        }
-        cached = (nodes, parents, events, bindings, roots, values)
-        if module is not None:
-            module._security_provider_events = cached
-    events, bindings, roots, values = cached[2:]
-    if getattr(audit, "_resolved_ast_name", None) is not _resolved_ast_name:
-        return events, bindings
-    reachable = provider_reachable_names(aliases, values)
-    kept = tuple(e for e, r in zip(events, roots) if not r.isdisjoint(reachable))
-    return kept, bindings
+    return provider_reachable_events(
+        nodes, parents, aliases, audit, capture is not None, argument is not None
+    )
 
 
 def _foreign_provider_mutation_facts(
@@ -4561,6 +4542,15 @@ def _foreign_provider_source_mutations(
     nodes, bindings = _project_provider_inventory(
         nodes, foreign_aliases, parents, bindings, inventory_projector
     )
+    if inventory_projector is None:
+        nodes = _local_provider_events(
+            nodes,
+            parents,
+            foreign_aliases,
+            audit,
+            capture_predicate,
+            argument_predicate,
+        )[0]
     captures = ()
     if split_capture:
         assignment = (ast.Assign, ast.AnnAssign, ast.NamedExpr)
