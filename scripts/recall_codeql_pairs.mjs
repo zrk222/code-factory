@@ -413,9 +413,19 @@ function summarizeFamilyAlerts(input, sources) {
     total, changed_file: total - outside.length, outside_changed_files: outside.length, unresolved_locations: unresolved,
     byte_verified_outside: [...counts.values()].reduce((sum, count) => sum + count, 0),
   });
+  const difference = (from, to) => [...from].flatMap(([key, count]) => {
+    const occurrences = count - (to.get(key) ?? 0);
+    if (occurrences <= 0) return [];
+    const [rule, path, line, span, source_sha256, trace] = JSON.parse(key);
+    return [{ rule, path, line, span, source_sha256, trace_sha256: caseDigest(trace),
+      alert_sha256: sha256(key), occurrences }];
+  }).sort((a, b) => a.alert_sha256.localeCompare(b.alert_sha256));
+  const oldSummary = side(input.old, old), fixedSummary = side(input.fixed, fixed);
+  const changed = Math.max(oldSummary.byte_verified_outside, fixedSummary.byte_verified_outside) > retained;
   return { matching_query_count: input.matching_query_count,
     unresolved_locations: input.old.unresolved + input.fixed.unresolved,
-    old: side(input.old, old), fixed: side(input.fixed, fixed), retained_outside: retained };
+    old: oldSummary, fixed: fixedSummary, retained_outside: retained,
+    ...(changed ? { outside_fingerprint_deltas: { old: difference(old, fixed), fixed: difference(fixed, old) } } : {}) };
 }
 
 function nativeSearchFollowUp(arms) {
@@ -682,6 +692,11 @@ function caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceC
     const pairedFamilies = new Set(completeArms.flatMap(arm => Object.keys(arm.detector_arm.case_family_queries)));
     const source_routing = sourceRouting(row, arms, pattern_captures, scannable?.get(advisory));
     const pattern_trace_evidence = patternTraceEvidence(row, pattern_captures, coverageGap);
+    const outside_family_alert_changes = arms.flatMap(arm => {
+      const changes = arm.native_family_alerts.outside_fingerprint_deltas;
+      return changes ? [{ bundle_sha256: arm.native_bundle_sha256, old_sarif_sha256: arm.fingerprints.old.sarif_sha256,
+        fixed_sarif_sha256: arm.fingerprints.fixed.sarif_sha256, ...changes }] : [];
+    });
     const source_follow_up = Object.entries(source_routing).flatMap(([side, { routes }]) => routes
       .filter(route => !['pattern_parsed', 'native_parsed', 'context_verified'].includes(route.state))
       .map(({ path, state }) => ({ side, path, state })));
@@ -708,6 +723,7 @@ function caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceC
             missing_families: familiesFor(row.cwes).filter(family => !pairedFamilies.has(family)),
           }, same_family_pattern_alerts: row.captures?.old ? row.family_alerts_in_changed_files ?? null : null,
           ...(pattern_trace_evidence ? { pattern_trace_evidence } : {}),
+          ...(outside_family_alert_changes.length ? { outside_family_alert_changes } : {}),
           archive_bound_trace_anchors: native ? (native.anchored_trace_matches?.length ?? 0) : null,
           bound_native_traces: arms.filter(arm => arm.anchored_trace_matches?.length).map(arm =>
             ({ bundle_sha256: arm.native_bundle_sha256, trace_sha256: caseDigest(arm.anchored_trace_matches),
@@ -740,11 +756,13 @@ function registerUnresolvedCases(caseEvidence, outcomes) {
   return caseEvidence.flatMap(({ advisory, input_sha256, evidence_sha256, layers }) => {
     const verdict = layers.at(-1);
     if (!verdict.next) return [];
-    const { bound_native_traces, pattern_trace_evidence, sql_mapper_handoffs } = layers.find(layer => layer.stage === 'source_to_sink');
+    const { bound_native_traces, pattern_trace_evidence, sql_mapper_handoffs, outside_family_alert_changes } =
+      layers.find(layer => layer.stage === 'source_to_sink');
     return [{ advisory, input_sha256, evidence_sha256, pattern_outcome: outcomes.get(advisory),
       next: verdict.next, plan_sha256s: verdict.next_plan_sha256s, source_follow_up: verdict.source_follow_up,
       ...(bound_native_traces.length ? { bound_native_traces } : {}),
       ...(pattern_trace_evidence ? { pattern_trace_evidence } : {}),
+      ...(outside_family_alert_changes ? { outside_family_alert_changes } : {}),
       ...(sql_mapper_handoffs?.length ? { sql_mapper_handoffs } : {}) }];
   });
 }

@@ -822,7 +822,7 @@ test('native detector arms retain their own extraction and count one shared case
           const source = side === 'old' ? position('helper.py', 1, 2) : position('sample.py', 2, 1);
           result.codeFlows = [{ threadFlows: [{ locations: [source, sink].map(location => ({ location })) }] }];
         }
-        scan.results = [result];
+        scan.results = offFile === 'repeated' && side === 'old' ? [result, result] : [result];
       } else if (offHunk && (side === 'old' || offHunk === 'retained')) {
         const position = line => ({ physicalLocation: {
           artifactLocation: { uri: 'sample.py' }, region: { startLine: line },
@@ -928,13 +928,31 @@ test('native detector arms retain their own extraction and count one shared case
   const family = persistent.cases[0].arms[0].native_family_alerts;
   assert.equal(family.old.byte_verified_outside, 1);
   assert.equal(family.retained_outside, 1);
+  assert.equal(family.outside_fingerprint_deltas, undefined);
   assert.equal(persistent.pattern_join.follow_up[0].next, 'enhance_native_family_model');
   for (const shape of ['changed-span', 'fixed-only', 'changed-trace', 'secondary', 'offset', 'logical-step', 'invalid-region']) {
     const changedShape = evaluate([arm(shape, { parsed: true, offFile: shape })]);
     assert.equal(changedShape.cases[0].arms[0].native_family_alerts.retained_outside, 0);
     assert.equal(changedShape.pattern_join.follow_up[0].next, 'review_nonlocal_family_alerts');
     assert.equal(changedShape.pattern_join.eligible_native_additions, 0);
+    const proof = changedShape.pattern_join.case_evidence[0].layers[2].outside_family_alert_changes;
+    if (['secondary', 'offset', 'logical-step', 'invalid-region'].includes(shape)) {
+      assert.equal(proof, undefined);
+      continue;
+    }
+    assert.deepEqual(changedShape.pattern_join.follow_up[0].outside_family_alert_changes, proof);
+    assert.equal(proof[0].fixed[0].path, 'helper.py');
+    assert.equal(proof[0].fixed[0].source_sha256, sha256('VALUE = 0\n'));
+    assert.match(proof[0].fixed[0].trace_sha256, /^[0-9a-f]{64}$/);
+    assert.equal(proof[0].fixed[0].occurrences, 1);
+    if (shape === 'fixed-only') assert.deepEqual(proof[0].old, []);
+    else assert.notEqual(proof[0].old[0].alert_sha256, proof[0].fixed[0].alert_sha256);
   }
+  const repeated = evaluate([arm('repeated', { parsed: true, offFile: 'repeated' })]);
+  const [extra] = repeated.pattern_join.follow_up[0].outside_family_alert_changes;
+  assert.equal(extra.old[0].occurrences, 1);
+  assert.deepEqual(extra.fixed, []);
+  assert.equal(repeated.pattern_join.eligible_native_additions, 0);
   const residual = evaluate([negative, arm('fixed-hunk', { parsed: true, fixedHunk: true })]);
   assert.equal(residual.pattern_join.follow_up[0].next, 'review_fixed_side_path');
   assert.equal(residual.pattern_join.case_evidence[0].layers[4].next, 'review_fixed_side_path');
