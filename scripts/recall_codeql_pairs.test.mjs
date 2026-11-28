@@ -406,6 +406,8 @@ test('native and pattern hits join only on identical evidence and are counted on
     const observed = joined(base, { ...value, cases: [{ ...pair, fixed }] });
     assert.equal(observed.cases[0].disposition, 'native_extraction_unresolved');
     assert.equal(observed.native_extraction_complete_pairs, 0);
+    assert.deepEqual(observed.case_evidence[0].layers[2].native_detector_pairing,
+      { paired_families: [], missing_families: ['sql'] });
     assert.equal(observed.observed_union_hunk_hits, 1);
     assert.equal(observed.combined_hunk_hits, 0);
   }
@@ -582,12 +584,30 @@ test('registered CodeQL plans reconcile the exact query set and keep absent case
   const routed = run({ ...cohort, schema: 'factory.recall-codeql-cohort.v2' }, { ...pattern, path: join(root, pattern.path) });
   assert.equal(routed.pattern_join.combined_hunk_hits, 2);
   assert.equal(routed.pattern_join.observed_union_hunk_hits, 2);
+  assert.deepEqual(routed.cases[0].arms[0].detector_arm.case_family_queries, { sql: [pair.query_id] });
   assert.deepEqual(routed.pattern_join.follow_up.map(({ advisory, next, plan_sha256s }) => [advisory, next, plan_sha256s]), [
     [unobserved.ghsa, 'native_family_unmapped', []],
     [unsupported.ghsa, 'no_registered_native_plan', []],
     [divergent.ghsa, 'capture_registered_pair', [plan.sha256]],
   ]);
   assert.equal(routed.pattern_join.follow_up.at(-1).input_sha256, wrongSource.observation.input_sha256);
+  const unrelatedCapture = side => {
+    const captured = capture(side);
+    const observation = JSON.parse(readFileSync(join(root, captured.observation.path), 'utf8'));
+    return { ...captured, observation: json('unrelated-' + side + '.json', { ...observation, case: unobserved.ghsa }) };
+  };
+  const unrelated = json('unrelated-bundle.json', { ...bundle, cases: [{
+    ...bundle.cases[0], advisory: unobserved.ghsa, prepared: wrongFamily.row.prepared,
+    old: unrelatedCapture('old'), fixed: unrelatedCapture('fixed'),
+  }] });
+  const noPairing = run({ ...cohort, schema: 'factory.recall-codeql-cohort.v2', bundles: [unrelated] },
+    { ...pattern, path: join(root, pattern.path) }).pattern_join;
+  const extractionWithoutDetector = noPairing.case_evidence.find(evidence => evidence.advisory === unobserved.ghsa);
+  assert.equal(noPairing.native_extraction_complete_pairs, 1);
+  assert.equal(noPairing.combined_hunk_hits, 0);
+  assert.deepEqual(extractionWithoutDetector.layers[2].native_detector_pairing,
+    { paired_families: [], missing_families: ['tls'] });
+  assert.equal(extractionWithoutDetector.layers.at(-1).next, 'native_family_unmapped');
   assert.throws(() => run({ ...cohort, bundles: [registered, { ...supplemental, sha256: 'a'.repeat(64) }] }),
     /Artifact fingerprint differs/);
   assert.throws(() => run({ ...cohort, bundles: [registered, json('other-cohort.json', value)] }),
@@ -697,6 +717,9 @@ test('native detector arms retain their own extraction and count one shared case
   assert.equal(twoSignals.pattern_join.cases[0].selected_native_bundle_sha256, incomplete.sha256);
   assert.equal(twoSignals.pattern_join.case_evidence[0].layers.at(-1).complete_native_bundle_sha256, negative.sha256);
   assert.equal(twoSignals.pattern_join.follow_up[0].next, 'resolve_native_extraction');
+  assert.deepEqual(twoSignals.cases[0].arms[1].detector_arm.case_family_queries, { sql: ['test/negative'] });
+  assert.deepEqual(twoSignals.pattern_join.case_evidence[0].layers[2].native_detector_pairing,
+    { paired_families: ['sql'], missing_families: [] });
   const [twoArmEvidence] = twoSignals.pattern_join.case_evidence;
   assert.deepEqual(twoArmEvidence.native_arm_proofs, twoSignals.cases[0].arms.map(arm => ({
     bundle_sha256: arm.native_bundle_sha256, arm_sha256: caseDigest([arm]),

@@ -452,7 +452,10 @@ function pendingEvidence(pattern, outcomes, coverageGaps, referenceCases, dispos
     else if (result?.pattern_file_hit || result?.native_file_hit || result?.native_hunk_hit || anchored.has(advisory)) {
       next = 'review_bound_path';
     } else if (readyPlans.length) next = 'capture_registered_pair';
-    else if (arms.length) next = nativeSearchFollowUp(arms);
+    else if (result?.native_extraction_complete && families.some(family =>
+      !arms.some(arm => arm.extraction_complete && Object.hasOwn(arm.case_family_queries, family)))) {
+      next = 'native_family_unmapped';
+    } else if (arms.length) next = nativeSearchFollowUp(arms);
     else next = registered.length ? 'native_family_unmapped' : 'no_registered_native_plan';
     return [{ advisory, input_sha256: referenceCases.get(advisory).input_sha256,
       pattern_outcome: outcome, next, plan_sha256s: next === 'capture_registered_pair' ? readyPlans : [] }];
@@ -517,6 +520,8 @@ function caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceC
     const coverageGap = coverageGaps.get(advisory);
     const fixedReview = row.fix_side_residual.length || fixedResiduals ? 'review_fixed_side_path' : null;
     const pattern_captures = captureStates.get(advisory);
+    const completeArms = arms.filter(arm => arm.native_coverage.old.complete && arm.native_coverage.fixed.complete);
+    const pairedFamilies = new Set(completeArms.flatMap(arm => Object.keys(arm.detector_arm.case_family_queries)));
     const source_routing = sourceRouting(row, arms, pattern_captures);
     const source_follow_up = Object.entries(source_routing).flatMap(([side, { routes }]) => routes
       .filter(route => !['pattern_parsed', 'native_parsed'].includes(route.state))
@@ -536,9 +541,11 @@ function caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceC
         { stage: 'sink_collection', pattern_alerts_in_changed_files: row.captures?.old ? row.alerts_in_changed_files ?? null : null,
           native_alerts: native ? arms.reduce((sum, arm) => sum + arm.native_alerts.old, 0) : null },
         { stage: 'parser_coverage', pattern: coverageGap ?? outcomes.get(advisory), pattern_captures, source_routing,
-          native_captures: arms.length, complete_native_captures: arms.filter(arm =>
-            arm.native_coverage.old.complete && arm.native_coverage.fixed.complete).length },
-        { stage: 'source_to_sink', same_family_pattern_alerts: row.captures?.old ? row.family_alerts_in_changed_files ?? null : null,
+          native_captures: arms.length, complete_native_captures: completeArms.length },
+        { stage: 'source_to_sink', native_detector_pairing: {
+            paired_families: [...pairedFamilies].sort(),
+            missing_families: familiesFor(row.cwes).filter(family => !pairedFamilies.has(family)),
+          }, same_family_pattern_alerts: row.captures?.old ? row.family_alerts_in_changed_files ?? null : null,
           archive_bound_trace_anchors: native ? (native.anchored_trace_matches?.length ?? 0) : null,
           bound_native_traces: arms.filter(arm => arm.anchored_trace_matches?.length).map(arm =>
             ({ bundle_sha256: arm.native_bundle_sha256, trace_sha256: caseDigest(arm.anchored_trace_matches) })) },
@@ -699,6 +706,10 @@ function scorePreparedPair(row, context) {
       ...(policy.planSha256 ? { plan_sha256: policy.planSha256 } : {}),
       source_extensions: scopeExtensions(registered.ecosystem),
       query_ids: policy.queries.map(query => query.id).sort(),
+      case_family_queries: Object.fromEntries(families.flatMap(family => {
+        const ids = policy.queries.filter(query => query.families.includes(family)).map(query => query.id).sort();
+        return ids.length ? [[family, ids]] : [];
+      })),
       families: [...new Set(policy.queries.flatMap(query => query.families))].sort() },
     hunk_hit: score.hunk_hit,
     file_hit: score.file_hit,
