@@ -1,4 +1,5 @@
-import factoryline as scan_pool
+import factoryline.audit_action_refs as scan_pool
+from factoryline import tree_index
 from types import SimpleNamespace as _Namespace_refactor
 from factoryline import context_efficiency as _context_refactor
 from factoryline import review_audits as _audit_refactor
@@ -6905,7 +6906,7 @@ def test_alias_reachable_events_give_the_same_provider_facts():
         "setattr(t, 'auth', None)\nuse(s)\n"
     )
     tree = ast.parse(source)
-    nodes, parents = scan_pool.tree_index(tree)
+    nodes, parents = tree_index(tree)
     aliases = review_audits._module_security_aliases(tree)
     plain = SimpleNamespace(_resolved_ast_name=review_audits._resolved_ast_name)
     custom = SimpleNamespace(
@@ -6937,7 +6938,7 @@ def test_provider_reachable_events_caches_on_the_owning_module():
     from factoryline import review_audits
 
     tree = ast.parse("import requests as r\ns = r\ns.verify = False\nx = 1\nx.y = 2\n")
-    nodes, parents = scan_pool.tree_index(tree)
+    nodes, parents = tree_index(tree)
     plain = SimpleNamespace(_resolved_ast_name=review_audits._resolved_ast_name)
     events, bindings = scan_pool.provider_reachable_events(
         nodes, parents, {"r": "requests"}, plain
@@ -6954,7 +6955,7 @@ def test_local_index_runs_the_capture_predicate_on_every_assignment():
     from factoryline import finite_capture, review_audits
 
     tree = ast.parse("import requests as r\na = 1\ns = r\nb = other\n")
-    nodes, parents = scan_pool.tree_index(tree)
+    nodes, parents = tree_index(tree)
     seen = []
 
     def capture(node):

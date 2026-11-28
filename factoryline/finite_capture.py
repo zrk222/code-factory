@@ -4432,7 +4432,7 @@ def _provider_events(nodes, parents):
 
 def _local_provider_events(nodes, parents, aliases, audit, capture=None, argument=None):
     """Alias-reachable events and the bindings for one node tuple (see provider_reachable_events)."""
-    from . import provider_reachable_events
+    from .audit_action_refs import provider_reachable_events
 
     return provider_reachable_events(
         nodes, parents, aliases, audit, capture is not None, argument is not None
