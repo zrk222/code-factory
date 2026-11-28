@@ -110,3 +110,16 @@ class ListingControls
     `#{command}`
   end
 end
+
+class LegacyQueryController < ApplicationController
+  def index
+    # ruleid: ruby.request-command-injection
+    Inventory.searchlogic(params[:criteria])
+    # ok: ruby.request-command-injection
+    Inventory.searchlogic({active: true})
+    # ok: ruby.request-command-injection
+    Inventory.search(params[:criteria])
+    # ok: ruby.request-command-injection
+    client.searchlogic(params[:criteria])
+  end
+end

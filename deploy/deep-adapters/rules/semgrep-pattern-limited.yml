@@ -2264,6 +2264,9 @@ rules:
               - pattern: spawn($VALUE)
               - pattern: IO.popen($VALUE, ...)
               - pattern: Open3.$POPEN($VALUE, ...)
+              - patterns:
+                  - pattern: $MODEL.searchlogic($VALUE)
+                  - metavariable-regex: {metavariable: $MODEL, regex: '^(?:[A-Z]\w*::)*[A-Z]\w*$'}
           - focus-metavariable: $VALUE
     paths:
       exclude: ["**/test/**", "**/tests/**", "**/__tests__/**", "**/testdata/**", "**/test_data/**", "**/test-data/**", "**/fixtures/**", "**/src/test/**", "**/*_test.go", "**/test_*.py", "**/*_test.py", "**/*.test.js", "**/*.test.ts", "**/*.spec.js", "**/*.spec.ts", "**/*Test.java", "**/*Tests.java", "**/*Test.cs", "**/*Tests.cs", "**/*_test.rs", "**/*_spec.rb", "**/exploits/**", "**/exploit/**", "**/poc/**", "**/pocs/**", "**/CVE-*/**", "**/cve-*/**", "**/*.generated.*", "**/*_generated.*", "**/generated/**", "**/__generated__/**", "**/*_pb2.py", "**/*.pb.go", "**/Lib/site-packages/**", "**/site-packages/**", "**/*venv*/**", "**/node_modules/**", "**/vendor/**", "**/third_party/**", "**/third-party/**", "**/bower_components/**", "**/.history/**", "**/*.min.js", "**/tests.rs", "**/test_utils.rs", "**/test_util.rs", "**/testutil/**", "**/testutils/**", "**/TestUtils/**", "**/Pods/**", "**/Carthage/**"]
@@ -5497,6 +5500,46 @@ rules:
     languages: [python]
     patterns:
       - pattern-either:
+          # A file path forwarded to an attachment reader needs confinement before the read.
+          - patterns:
+              - pattern-inside: |
+                  def $UPLOAD(..., $P, ...):
+                    ...
+              - metavariable-regex:
+                  metavariable: $UPLOAD
+                  regex: '^(?:upload(_\w+)?|\w+_upload)$'
+              - pattern-inside: |
+                  if not os.path.isabs($P):
+                    $P = os.path.abspath($P)
+                  ...
+                  with open($P, "rb") as $INPUT:
+                    ...
+              - pattern: $P = os.path.abspath($P)
+              - pattern-not-inside: |
+                  if not os.path.isabs($P):
+                    $P = os.path.abspath($P)
+                  ...
+                  Path($P).resolve().relative_to(Path($ROOT).resolve())
+                  ...
+                  with open($P, "rb") as $INPUT:
+                    ...
+              - pattern-not-inside: |
+                  if not os.path.isabs($P):
+                    $P = os.path.abspath($P)
+                  ...
+                  if not Path($P).resolve().is_relative_to(Path($ROOT).resolve()):
+                    return ...
+                  ...
+                  with open($P, "rb") as $INPUT:
+                    ...
+              - pattern-not-inside: |
+                  if not os.path.isabs($P):
+                    $P = os.path.abspath($P)
+                  ...
+                  $P = $REBOUND
+                  ...
+                  with open($P, "rb") as $INPUT:
+                    ...
           - patterns:
               # Every positive match is inside a function. Skip function-free modules before matching.
               - pattern-regex: '(?s)\A(?=.*\bdef\b).*'

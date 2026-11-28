@@ -311,3 +311,45 @@ class CollectionStorageGuarded:
                 if exists(target):
                     # ok: python.parameter-path-join-without-containment
                     shutil.rmtree(target)
+
+import os
+from pathlib import Path
+
+def upload_attachment(path: str):
+    if not os.path.isabs(path):
+        # ruleid: python.parameter-path-join-without-containment
+        path = os.path.abspath(path)
+    with open(path, "rb") as handle:
+        return handle.read()
+
+def upload_checked(path: str, root: str):
+    if not os.path.isabs(path):
+        # ok: python.parameter-path-join-without-containment
+        path = os.path.abspath(path)
+    if not Path(path).resolve().is_relative_to(Path(root).resolve()):
+        return None
+    with open(path, "rb") as handle:
+        return handle.read()
+
+def upload_different(path: str, approved: str):
+    if not os.path.isabs(path):
+        # ok: python.parameter-path-join-without-containment
+        path = os.path.abspath(path)
+    with open(approved, "rb") as handle:
+        return handle.read()
+
+def upload_walk(path: str, root: str):
+    if not os.path.isabs(path):
+        # ok: python.parameter-path-join-without-containment
+        path = os.path.abspath(path)
+    Path(path).resolve().relative_to(Path(root).resolve())
+    with open(path, "rb") as handle:
+        return handle.read()
+
+def upload_rebound(path: str, approved: str):
+    if not os.path.isabs(path):
+        # ok: python.parameter-path-join-without-containment
+        path = os.path.abspath(path)
+    path = approved
+    with open(path, "rb") as handle:
+        return handle.read()
