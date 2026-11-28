@@ -126,9 +126,23 @@ function readEditLine(cursor, line) {
   return true;
 }
 
-function editRecorder() {
+const versionAssignment = /^\s*(VERSION|__version__)\s*=\s*(['"])\d+(?:\.\d+){1,3}(?:[-+][0-9A-Za-z.-]+)?\2\s*;?\s*$/;
+
+function editRecorder(keep) {
   const deleted = new Map(), added = new Map();
-  let cursor = null, valid = true;
+  const versionLines = { '-': new Set(), '+': new Set() };
+  let cursor = null, valid = true, versionsOnly = true;
+  function recordVersion(line) {
+    const side = line[0];
+    const hits = versionLines[side];
+    if (!hits || !versionsOnly) return;
+    const { path } = cursor[side === '-' ? 'old' : 'fixed'];
+    if (!keep(path)) return;
+    const match = versionAssignment.exec(line.slice(1));
+    const key = match && JSON.stringify([path, match[1]]);
+    if (!key || hits.has(key)) versionsOnly = false;
+    else hits.add(key);
+  }
   return {
     start(match, oldPath, newPath) {
       const [oldStart, oldCount, newStart, newCount] = [match[1], match[2] ?? '1', match[3], match[4] ?? '1'].map(Number);
@@ -139,23 +153,32 @@ function editRecorder() {
     },
     consume(line) {
       if (!hunkHasLines(cursor)) return false;
-      if (readEditLine(cursor, line)) return true;
+      if (readEditLine(cursor, line)) {
+        recordVersion(line);
+        return true;
+      }
       cursor = null;
       valid = false;
       return false;
     },
     finish(editedLines) {
-      if (valid && !hunkHasLines(cursor)) Object.assign(editedLines, { deleted, added });
+      if (!valid || hunkHasLines(cursor)) return;
+      Object.assign(editedLines, { deleted, added });
+      const removed = versionLines['-'], inserted = versionLines['+'];
+      if (versionsOnly && removed.size && removed.size === inserted.size && [...removed].every(key => inserted.has(key))) {
+        editedLines.version_assignments_only = true;
+      }
     },
   };
 }
 
 // Old- and new-side line sets of every in-language, non-test file in a -U5 diff.
 export function parseHunks(diff, extensions, editedLines = null) {
-  const files = {}, edits = editedLines ? editRecorder() : null;
+  const files = {};
   let oldPath = null, newPath = null;
   let inHunks = false;
   const keep = path => path && extensions.some(ext => path.endsWith(`.${ext}`)) && !isTestPath(path);
+  const edits = editedLines ? editRecorder(keep) : null;
   for (const line of diff.replace(/\n$/, '').split('\n')) {
     if (edits?.consume(line)) continue;
     if (line.startsWith('diff --git ')) { oldPath = newPath = null; inHunks = false; continue; }
@@ -942,6 +965,7 @@ async function scoreOne(context, row) {
   const coverage = fileCoverage(prepared.changes, { packets: prepared.source_packets,
     scans: { old, fixed }, extensions: scopeExtensions(row.ecosystem, context.scope), isTestPath });
   const rowResult = { families, changed_files: Object.keys(prepared.hunks).sort(),
+    ...(prepared.editedLines.version_assignments_only ? { version_assignments_only: true } : {}),
     revisions: prepared.revisions, source_packets: prepared.source_packets, diff_sha256: prepared.diff_sha256,
     changed_files_sha256: prepared.changed_files_sha256, file_coverage: coverage,
     scan_notes: old.diagnostics, scan_sides: { old: old.diagnostics, fixed: fixed.diagnostics },
@@ -2557,7 +2581,8 @@ export function replayCaseScore(root, input, row, retained, rules, scope, pathPo
     scan_sides: { old: row.scan_sides?.old, fixed: row.scan_sides?.fixed } },
   prepared.source_packets.old, prepared.source_packets.fixed);
   return { ...scored, hunk_spans: scored.hunk_spans, fix_side_residual_spans: scored.fix_side_residual_spans,
-    ...classification, families, file_coverage, changed_files: Object.keys(prepared.hunks).sort() };
+    ...classification, families, file_coverage, changed_files: Object.keys(prepared.hunks).sort(),
+    ...(Object.hasOwn(row, 'version_assignments_only') ? { version_assignments_only: prepared.editedLines.version_assignments_only } : {}) };
 }
 
 function oldReviewAlerts(root, row, rulesSha256) {

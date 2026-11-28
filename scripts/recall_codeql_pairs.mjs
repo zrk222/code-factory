@@ -557,7 +557,8 @@ function pendingEvidence(pattern, outcomes, coverageGaps, referenceCases, dispos
     let next;
     if (outcome !== 'miss' || coverageGaps.get(advisory)) {
       next = 'resolve_pattern_coverage';
-    } else if (result?.disposition === 'fixed_side_residual') next = 'review_fixed_side_path';
+    } else if (row.version_assignments_only === true) next = 'review_registered_fix';
+    else if (result?.disposition === 'fixed_side_residual') next = 'review_fixed_side_path';
     else if (result?.disposition === 'native_alert_locations_unresolved') next = 'review_native_alert_locations';
     else if (arms.some(arm => !arm.extraction_complete)) next = 'resolve_native_extraction';
     else if ((traces.length && traces.every(trace => trace.fixed_sink_residual))
@@ -763,6 +764,7 @@ function caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceC
         { stage: 'sink_collection', pattern_alerts_in_changed_files: row.captures?.old ? row.alerts_in_changed_files ?? null : null,
           native_alerts: native ? arms.reduce((sum, arm) => sum + arm.native_alerts.old, 0) : null },
         { stage: 'parser_coverage', pattern: coverageGap ?? outcomes.get(advisory), pattern_captures, source_routing,
+           ...(row.version_assignments_only === true ? { version_assignments_only: true } : {}),
           native_captures: arms.length, complete_native_captures: completeArms.length },
         { stage: 'source_to_sink', native_detector_pairing: {
             paired_families: [...pairedFamilies].sort(),

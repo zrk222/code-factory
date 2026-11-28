@@ -172,6 +172,25 @@ test('hunks keep in-language non-test files with old and new sides', () => {
   assert.ok(isTestPath('pkg/__tests__/a.ts') && isTestPath('a_test.go') && !isTestPath('src/contest.py'));
 });
 
+test('version-assignment diagnostic applies only to paired in-language assignments', () => {
+  const change = (path, removed, added) => [
+    'diff --git a/' + path + ' b/' + path, '--- a/' + path, '+++ b/' + path,
+    '@@ -1 +1 @@', '-' + removed, '+' + added,
+  ].join('\n') + '\n';
+  const release = change('lib/version.rb', 'VERSION = "1.5.0"', 'VERSION = "1.5.1"');
+  const outside = change('web/tool.php', 'old()', 'fixed()');
+  const behavior = change('lib/tool.rb', 'old()', 'fixed()');
+  const diagnostic = patch => {
+    const edits = {};
+    parseHunks(patch, ['rb'], edits);
+    return edits.version_assignments_only;
+  };
+  assert.equal(diagnostic(release + outside), true);
+  assert.equal(diagnostic(release + behavior), undefined);
+  assert.equal(diagnostic(release.replace('VERSION = "1.5.1"', 'OTHER = "1.5.1"')), undefined);
+  assert.equal(diagnostic(release.slice(0, release.indexOf('\n+VERSION'))), undefined);
+});
+
 test('hunk content cannot overwrite paths and file headers retain spaces', () => {
   const diff = [
     'diff --git a/café file.py b/café file.py', '--- a/café file.py\t', '+++ b/café file.py\t',

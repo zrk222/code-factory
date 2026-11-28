@@ -151,12 +151,12 @@ test('paired evidence preserves pattern traces and rejects an unbound source pat
   const patternCase = { ...row, ...binding, status: 'scored', outcome: 'miss', trace_hit: true,
     hunk_hit: false, file_hit: true, hunk_findings: [], fix_side_residual: [],
     ...patternCapturePins(binding.source_packets), file_coverage: scannedCoverage(binding.source_packets) };
-  const evaluate = traces => {
+  const evaluate = (traces, details) => {
     const pin = json('pattern.json', {
       schema: 'factory.recall-result.v1', scope: 'ecosystem', manifest_sha256: value.manifest.sha256,
       manifest_cases_sha256: caseDigest([row]), ruleset_sha256: 'c'.repeat(64), profile_sha256: 'd'.repeat(64),
       engine: { executable_sha256: 'e'.repeat(64) }, summary: { cases: 1, hunk_hits: 0, file_hits: 1 },
-      cases: [{ ...patternCase, anchored_trace_matches: traces }],
+      cases: [{ ...patternCase, anchored_trace_matches: traces, ...details }],
     });
     return run({ ...value, cases: [pair] }, { ...pin, path: join(root, pin.path) }).pattern_join;
   };
@@ -170,6 +170,10 @@ test('paired evidence preserves pattern traces and rejects an unbound source pat
     fixed_sarif_sha256: patternCase.captures.fixed.sarif.sha256,
     candidates: [{ ...trace, old_sources: [{ path: source.path, sha256: source.sha256 }] }],
   });
+  const versionOnly = evaluate([], { version_assignments_only: true });
+  assert.equal(versionOnly.combined_hunk_hits, 0);
+  assert.equal(versionOnly.follow_up[0].next, 'review_registered_fix');
+  assert.equal(versionOnly.case_evidence[0].layers[1].version_assignments_only, true);
   assert.throws(() => evaluate([{ ...trace, source_paths: [source.path, 'not-captured.py'] }]),
     /Pattern trace has no bound source packet/);
 });
