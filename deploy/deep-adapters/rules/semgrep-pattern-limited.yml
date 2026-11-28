@@ -4226,7 +4226,7 @@ rules:
       cwe: ["CWE-79"]
       scope: Typed servlet request values written to the response writer or stream.
   - id: python.parameter-shell-command
-    message: External values select the executable or enter shell command text. Use an approved executable and validate command inputs.
+    message: Review external values that select an executable, enter shell command text, or become template source in an unrestricted Jinja environment.
     severity: INFO
     languages: [python]
     mode: taint
@@ -4392,14 +4392,53 @@ rules:
               metavariable: $RUN
               regex: ^(\w*popen|run_command|run_cmd|run_shell|shell_exec|exec_command|execute_command)$
           - focus-metavariable: $CMD
+      # Compile only parameter-derived template text on an unrestricted Jinja environment.
+      - patterns:
+          - pattern: $ENV.from_string($TEMPLATE).render(...)
+          - pattern-inside: |
+              def $RENDER(..., $TEMPLATE, ...):
+                ...
+          - pattern-either:
+              - pattern-inside: |
+                  from jinja2 import Environment
+                  ...
+                  $ENV = Environment(...)
+                  ...
+              - pattern-inside: |
+                  import jinja2
+                  ...
+                  $ENV = jinja2.Environment(...)
+                  ...
+              - pattern-inside: |
+                  try:
+                    ...
+                    from jinja2 import Environment
+                    ...
+                    $ENV = Environment(...)
+                    ...
+                  except ImportError:
+                    ...
+                  ...
+              - pattern-inside: |
+                  try:
+                    ...
+                    import jinja2
+                    ...
+                    $ENV = jinja2.Environment(...)
+                    ...
+                  except ImportError:
+                    ...
+                  ...
+          - pattern-not: $ENV.from_string("...").render(...)
+          - focus-metavariable: $TEMPLATE
     paths:
       exclude: ["**/test/**", "**/__tests__/**", "**/testdata/**", "**/test_data/**", "**/test-data/**", "**/fixtures/**", "**/src/test/**", "**/*_test.go", "**/*_test.py", "**/*.test.js", "**/*.test.ts", "**/*.spec.js", "**/*.spec.ts", "**/*Test.java", "**/*Tests.java", "**/*Test.cs", "**/*Tests.cs", "**/*_test.rs", "**/*_spec.rb", "**/exploits/**", "**/exploit/**", "**/poc/**", "**/pocs/**", "**/CVE-*/**", "**/cve-*/**", "**/*.generated.*", "**/*_generated.*", "**/generated/**", "**/__generated__/**", "**/*_pb2.py", "**/*.pb.go", "**/Lib/site-packages/**", "**/site-packages/**", "**/*venv*/**", "**/node_modules/**", "**/vendor/**", "**/third_party/**", "**/third-party/**", "**/bower_components/**", "**/.history/**", "**/*.min.js", "**/tests.rs", "**/test_utils.rs", "**/test_util.rs", "**/testutil/**", "**/testutils/**", "**/TestUtils/**", "**/Pods/**", "**/Carthage/**", "**/spec/**", "**/migrations/**", "**/tests.py"]
     metadata:
       tier: review
       category: security
       confidence: LOW
-      cwe: ["CWE-78"]
-      scope: Function parameters to shell text and configuration used to select the program in an argument vector.
+      cwe: ["CWE-78", "CWE-1336"]
+      scope: Parameters entering shell text or unrestricted Jinja template source, and configuration used to select the program in an argument vector.
   - id: javascript.parameter-shell-command
     message: A function parameter is built into a shell command; use execFile or spawn with an argument array instead of shell text.
     severity: INFO
