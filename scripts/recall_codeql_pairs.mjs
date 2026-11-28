@@ -103,6 +103,19 @@ def digest_of(content, prefix=b"", raw_digest=None):
             raw_digest.update(chunk)
     return digest.hexdigest()
 
+def java_declarations(java):
+    tokens = r'''
+        (//[^\r\n]* | /\*[\s\S]*?\*/ | "{3}[\s\S]*?"{3} | '(?:\\.|[^'\\])*')
+        | "(?:\\.|[^"\\])*"
+    '''
+    def keep_parameter_name(match):
+        token = match[0]
+        if not match[1] and re.fullmatch(r'"[A-Za-z_]\w*"', token):
+            return token
+        return re.sub(r"[^\r\n]", " ", token)
+
+    return re.sub(tokens, keep_parameter_name, java, flags=re.X)
+
 def mapper_bindings(archive, entries, prefix, packets):
     mappers = {}
     prefix = prefix + "/" if prefix else ""
@@ -116,7 +129,7 @@ def mapper_bindings(archive, entries, prefix, packets):
         if member.file_size > 512 * 1024:
             continue
         try:
-            java = archive.read(member).decode("utf-8-sig")
+            java = java_declarations(archive.read(member).decode("utf-8-sig"))
         except UnicodeDecodeError:
             continue
         package = re.search(r"(?m)^\s*package\s+([\w.]+)\s*;", java)
@@ -149,17 +162,24 @@ def mapper_bindings(archive, entries, prefix, packets):
             method = stmt.get("id", "")
             if stmt.tag not in ("select", "update", "delete", "insert") or not re.fullmatch(r"\w+", method) or ids[method] != 1:
                 continue
-            signature = re.search(r"\b" + re.escape(method) + r"\s*\(([^;{}]*)\)\s*;", java)
-            if not signature:
+            signatures = list(re.finditer(r"\b" + re.escape(method) + r"\s*\(([^;{}]*)\)\s*;", java))
+            if len(signatures) != 1:
                 continue
+            signature = signatures[0]
+            params = list(re.finditer(r'@Param\s*\(\s*"([A-Za-z_]\w*)"\s*\)', signature[1]))
+            counts = Counter(param[1] for param in params)
             sql = "".join(stmt.itertext())
-            for name in sorted(set(re.findall(r'@Param\("([A-Za-z_]\w*)"\)', signature[1]))):
+            for param in params:
+                name = param[1]
+                if counts[name] != 1:
+                    continue
                 raw = re.search(r"\bIN\s*\(\s*\$\{" + re.escape(name) + r"\}\s*\)", sql, re.I)
                 bound = any(loop.get("collection") == name and loop.get("item")
                     and "#{" + loop.get("item") + "}" in "".join(loop.itertext()) for loop in stmt.iter("foreach"))
                 if raw or bound:
+                    line = java.count("\n", 0, signature.start(1) + param.start()) + 1
                     yield {"namespace": namespace, "statement": method, "parameter": name,
-                        "interface": {"path": path, "sha256": binding["sha256"]},
+                        "interface": {"path": path, "sha256": binding["sha256"], "line": line},
                         "mapper": {"path": xml_path, "sha256": xml_sha256},
                         "binding": "raw_in_list" if raw else "bound_collection"}
 
@@ -375,6 +395,7 @@ function nativeCapture(root, capture, side, input, engineVersion, policy, extrac
 
 const pendingFamilyAlerts = Symbol('pendingFamilyAlerts');
 const pendingTraceSinks = Symbol('pendingTraceSinks');
+const pendingMapperEdits = Symbol('pendingMapperEdits');
 
 function collectFamilyAlerts(old, fixed, families, rules, changes) {
   const wanted = new Set(families);
@@ -958,8 +979,9 @@ function scorePreparedPair(row, context) {
   const extractionId = extractionDiagnostics.get(registered.ecosystem);
   const old = nativeCapture(root, row.old, 'old', input, engineVersion, policy, extractionId);
   const fixed = nativeCapture(root, row.fixed, 'fixed', input, engineVersion, policy, extractionId);
+  const mapperContext = registered.ecosystem === 'Maven' && families.includes('sql');
   for (const { archive } of [old, fixed]) {
-    archive.java_sql_context = registered.ecosystem === 'Maven' && families.includes('sql');
+    archive.java_sql_context = mapperContext;
     archives.push(archive);
   }
 
@@ -993,6 +1015,7 @@ function scorePreparedPair(row, context) {
     cross_file_trace_matches: anchored.filter(match => !Object.hasOwn(hunks, match.sink.path))
       .map(match => ({ ...match, sink: { path: match.sink.path, line: match.sink.line } })),
     deleted_line_hit: score.edited_lines.deleted_line_hit, fixed_hunk_residuals: score.fix_side_residual.length,
+    ...(mapperContext ? { [pendingMapperEdits]: editedLines } : {}),
     [pendingFamilyAlerts]: collectFamilyAlerts(old, fixed, families, rules, changes),
     native_alerts: { old: old.findings.length, fixed: fixed.findings.length },
     native_coverage: { old: old.coverage, fixed: fixed.coverage },
@@ -1045,12 +1068,17 @@ function bindTraceCandidates(anchors, fixed, sources) {
   }));
 }
 
-function pairMapperBindings(old, fixed) {
+function pairMapperBindings(old, fixed, edited) {
   const key = ({ namespace, statement, parameter, interface: source, mapper }) =>
     JSON.stringify([namespace, statement, parameter, source.path, mapper.path]);
   const fixedByKey = new Map(fixed.map(entry => [key(entry), entry]));
+  const bind = (entry, lines) => {
+    if (!entry || !lines) return entry ?? null;
+    const source = entry.interface;
+    return { ...entry, interface: { ...source, on_edited_line: lines.get(source.path)?.has(source.line) ?? false } };
+  };
   return old.filter(entry => entry.binding === 'raw_in_list').map(entry =>
-    ({ old: entry, fixed: fixedByKey.get(key(entry)) ?? null }));
+    ({ old: bind(entry, edited?.deleted), fixed: bind(fixedByKey.get(key(entry)), edited?.added) }));
 }
 
 function bindTraceSources(observations, bindings) {
@@ -1068,9 +1096,10 @@ function bindTraceSources(observations, bindings) {
     if (row.native_coverage.old.complete && row.native_coverage.fixed.complete) {
       const old = bindings[row.advisory + '/old'].sql_mapper_bindings ?? [];
       const fixed = bindings[row.advisory + '/fixed'].sql_mapper_bindings ?? [];
-      const handoffs = pairMapperBindings(old, fixed);
+      const handoffs = pairMapperBindings(old, fixed, row[pendingMapperEdits]);
       if (handoffs.length) row.sql_mapper_handoffs = handoffs;
     }
+    delete row[pendingMapperEdits];
     row.native_family_alerts = summarizeFamilyAlerts(row[pendingFamilyAlerts], sourcesBySide);
     delete row[pendingFamilyAlerts];
     const verifiedTrace = match => sourcesBySide.old.get(match.anchor.path)?.state === 'packet_verified'

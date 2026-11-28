@@ -237,8 +237,28 @@ test('archive-bound MyBatis bindings reach review without changing strict hunk r
       ...(!bindingKind ? [{ side: 'fixed', path: mapper, state: 'context_required' }] : []),
       { side: 'fixed', path: unrelated, state: 'context_required' },
     ]);
-    assert.equal(evidence.old.interface.sha256, binding.source_packets.old[0].sha256);
+    assert.deepEqual(evidence.old.interface, { path: binding.source_packets.old[0].path,
+      sha256: binding.source_packets.old[0].sha256, line: 4, on_edited_line: false });
+    if (bindingKind) assert.equal(evidence.fixed.interface.on_edited_line, false);
     assert.equal(evidence.bundle_sha256, joined.case_evidence[0].cohort_sha256);
+  }
+});
+
+
+test('MyBatis archive evidence requires one live annotated interface declaration', t => {
+  const xml = '<mapper namespace="sample.Sample"><select id="selectIds">SELECT id FROM example WHERE id IN (${ids})</select></mapper>';
+  const sources = [
+    'interface Sample { /* int selectIds(@Param("ids") String ids); */ int selectIds(String ids); }',
+    'interface Sample { int selectIds(@Param("ids") String ids); int selectIds(int count); }',
+    'interface Sample { String EXAMPLE = """\nint selectIds(@Param("ids") String ids);\n"""; int selectIds(String ids); }',
+  ];
+  for (const declaration of sources) {
+    const source = ['package sample;', 'import org.apache.ibatis.annotations.Param;', declaration].join('\n');
+    const extras = { 'resources/Sample.xml': xml };
+    const { value, capture, run } = stagedPair(t, 'src', 'Maven', source,
+      { archiveExtras: { old: extras, fixed: extras } });
+    const pair = { ...value.cases[0], old: capture('old', undefined, true, []) };
+    assert.equal(run({ ...value, cases: [pair] }).cases[0].sql_mapper_handoffs, undefined);
   }
 });
 
