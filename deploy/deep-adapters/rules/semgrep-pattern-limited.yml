@@ -1847,11 +1847,14 @@ rules:
       cwe: ["CWE-89"]
       scope: Typed/framework-constrained local taint candidate; no interprocedural or sanitizer guarantee.
   - id: java.request-command-injection
-    message: Review request-controlled command operands or public script evaluators using Nashorn with Java access enabled.
+    message: Review unvalidated input in command construction or a public Nashorn evaluator with Java access enabled.
     severity: INFO
     languages: [java]
     mode: taint
     pattern-sources:
+      - label: UNCHECKED_SUFFIX
+        exact: true
+        pattern: this.$FIELD = $CONFIG.findStringEntry("$ENTRY", ...)
       - patterns:
           - pattern-either:
               - pattern-inside: "$RET $F(..., javax.servlet.http.HttpServletRequest $REQ, ...) { ... }"
@@ -1870,6 +1873,26 @@ rules:
       - pattern: new javax.script.ScriptEngineManager().getEngineByName("Nashorn")
         exact: true
     pattern-sinks:
+      - requires: UNCHECKED_SUFFIX
+        patterns:
+          - pattern: this.$FIELD = $CONFIG.findStringEntry("$ENTRY", ...)
+          - metavariable-regex: {metavariable: $ENTRY, regex: '^(?:IN|OUT|INPUT|OUTPUT)_FILE_(?:ENDING|SUFFIX|EXTENSION)$'}
+          - pattern-inside: |
+              class $CLASS {
+                ...
+                $TYPE $NAMES(...) {
+                  ...
+                  return new $TYPE(..., this.$FIELD, ...);
+                }
+                ...
+                String[] $MAKE(..., $TYPE $FILES, ...) {
+                  ...
+                  $COMMAND = $COMMAND.replaceAll("$SLOT", $FILES.$ACCESSOR());
+                  ...
+                  return new String[] {"/bin/sh", "-c", $PREFIX + $COMMAND};
+                }
+                ...
+              }
       - patterns:
           - pattern-either:
               - patterns:
@@ -5534,11 +5557,14 @@ rules:
       confidence: LOW
       cwe: [CWE-89]
   - id: java.parameter-sql-text
-    message: A parameter is used to build SQL text or a JDBC URL. Bind query parameters and build JDBC endpoints from validated URI components.
+    message: Review unvalidated SQL text, JDBC endpoint construction, or an incomplete SQL comment guard.
     severity: INFO
     languages: [java]
     mode: taint
     pattern-sources:
+      - label: SQL_COMMENT_RE
+        exact: true
+        pattern: Pattern.compile($TEXT)
       # A configuration getter supplies the network endpoint in raw JDBC URL concatenation.
       - label: JDBC_ENDPOINT
         exact: true
@@ -5567,6 +5593,28 @@ rules:
           # Validation, allow-list and quoting helpers return a value the caller has vetted.
           - metavariable-regex: {metavariable: $F, regex: '(?i)^\w*(valid|sanitiz|escape|quote|allow|whitelist)\w*$'}
     pattern-sinks:
+      - requires: SQL_COMMENT_RE
+        patterns:
+          - pattern: Pattern.compile($TEXT)
+          - metavariable-regex: {metavariable: $TEXT, regex: '^"/\\\\\*\.\*\\\\\*/"$'}
+          - metavariable-regex: {metavariable: $GUARD, regex: '(?i)^.*sql.*(?:annotation|comment).*$'}
+          - pattern-inside: |
+              class $CLASS {
+                ...
+                static final Pattern $GUARD = Pattern.compile($TEXT);
+                ...
+                $RET $CHECK(..., String $VALUE, ...) {
+                  ...
+                  Matcher $MATCH = $GUARD.matcher($VALUE);
+                  ...
+                  if ($MATCH.find()) {
+                    ...
+                    throw new $EXCEPTION(...);
+                  }
+                  ...
+                }
+                ...
+              }
       - requires: JDBC_ENDPOINT
         patterns:
           - pattern-inside: |

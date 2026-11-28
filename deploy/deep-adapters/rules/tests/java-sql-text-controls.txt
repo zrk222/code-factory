@@ -1,3 +1,5 @@
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.sql.DriverManager;
 class SearchStore {
     java.util.List<String> searchSpaces(org.hibernate.Session session, String whereClause) {
@@ -88,5 +90,76 @@ class ConnectionUrlSettings {
     String structuredEndpoint(DbOptions config) throws java.net.URISyntaxException {
         // ok: java.parameter-sql-text
         return new java.net.URI("jdbc:" + config.getDriver(), config.getHost(), "/" + config.getName(), null, null).toString();
+    }
+}
+
+class SqlCommentGuard {
+    // ruleid: java.parameter-sql-text
+    static final Pattern SQL_COMMENT = Pattern.compile("/\\*.*\\*/");
+
+    void reject(String input) {
+        Matcher match = SQL_COMMENT.matcher(input);
+        if (match.find()) {
+            throw new IllegalArgumentException("unexpected comment");
+        }
+    }
+}
+
+class MultilineSqlCommentGuard {
+    // ok: java.parameter-sql-text
+    static final Pattern SQL_COMMENT = Pattern.compile("/\\*.*\\*/", Pattern.DOTALL);
+
+    void reject(String input) {
+        Matcher match = SQL_COMMENT.matcher(input);
+        if (match.find()) {
+            throw new IllegalArgumentException("unexpected comment");
+        }
+    }
+}
+
+class ConfiguredFileArguments {
+    ConfiguredFileArguments(Config cfg) {
+        // ruleid: java.request-command-injection
+        this.suffix = cfg.findStringEntry("INPUT_FILE_SUFFIX", ".txt");
+    }
+
+    TemporaryNames names() {
+        return new TemporaryNames(this.suffix);
+    }
+
+    String[] command(TemporaryNames files, String text) {
+        text = text.replaceAll("<FILE>", files.getName());
+        return new String[] {"/bin/sh", "-c", "tool " + text};
+    }
+}
+
+class CheckedFileArguments {
+    CheckedFileArguments(Config cfg) {
+        // ok: java.request-command-injection
+        this.suffix = allowlistedSuffix(cfg.findStringEntry("INPUT_FILE_SUFFIX", ".txt"));
+    }
+
+    TemporaryNames names() {
+        return new TemporaryNames(this.suffix);
+    }
+
+    String[] command(TemporaryNames files, String text) {
+        text = text.replaceAll("<FILE>", files.getName());
+        return new String[] {"/bin/sh", "-c", "tool " + text};
+    }
+}
+
+class DirectFileArguments {
+    DirectFileArguments(Config cfg) {
+        // ok: java.request-command-injection
+        this.suffix = cfg.findStringEntry("INPUT_FILE_SUFFIX", ".txt");
+    }
+
+    TemporaryNames names() {
+        return new TemporaryNames(this.suffix);
+    }
+
+    String[] command(TemporaryNames files) {
+        return new String[] {"tool", files.getName()};
     }
 }
