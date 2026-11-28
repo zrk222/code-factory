@@ -92,7 +92,7 @@ function registeredPolicies(root, bundle, manifest) {
 
 // Check the actual archive bytes and exact entry names, lengths and hashes.
 const archiveVerifier = String.raw`
-import hashlib, json, sys, zipfile
+import hashlib, json, re, sys, zipfile, xml.etree.ElementTree as ET
 from collections import Counter
 def digest_of(content, prefix=b"", raw_digest=None):
     digest = hashlib.sha256(prefix)
@@ -101,6 +101,66 @@ def digest_of(content, prefix=b"", raw_digest=None):
         if raw_digest is not None:
             raw_digest.update(chunk)
     return digest.hexdigest()
+
+def mapper_bindings(archive, entries, prefix, packets):
+    mappers = {}
+    prefix = prefix + "/" if prefix else ""
+    for name, count in entries.items():
+        if count == 1 and name.startswith(prefix) and name.endswith(".xml"):
+            mappers.setdefault(name.rsplit("/", 1)[-1], []).append(name)
+    for path, binding in packets.items():
+        if not path.endswith(".java"):
+            continue
+        member = archive.getinfo(prefix + path)
+        if member.file_size > 512 * 1024:
+            continue
+        try:
+            java = archive.read(member).decode("utf-8-sig")
+        except UnicodeDecodeError:
+            continue
+        package = re.search(r"(?m)^\s*package\s+([\w.]+)\s*;", java)
+        interface = re.search(r"(?m)^\s*(?:public\s+)?interface\s+(\w+)\b", java)
+        if not package or not interface or path.rsplit("/", 1)[-1] != interface[1] + ".java":
+            continue
+        if not re.search(r"(?m)^\s*import\s+org\.apache\.ibatis\.annotations\.Param\s*;", java):
+            continue
+        namespace = package[1] + "." + interface[1]
+        candidates = []
+        for name in mappers.get(interface[1] + ".xml", []):
+            entry = archive.getinfo(name)
+            logical = name[len(prefix):]
+            if entry.file_size > 512 * 1024 or any(s in ("", ".", "..") for s in logical.split("/")) or "\\" in logical:
+                continue
+            xml = archive.read(entry)
+            if b"<!ENTITY" in xml or b"\x00" in xml:
+                continue
+            try:
+                root = ET.fromstring(xml)
+            except ET.ParseError:
+                continue
+            if root.tag == "mapper" and root.get("namespace") == namespace:
+                candidates.append((logical, hashlib.sha256(xml).hexdigest(), root))
+        if len(candidates) != 1:
+            continue
+        xml_path, xml_sha256, root = candidates[0]
+        ids = Counter(x.get("id") for x in root)
+        for stmt in root:
+            method = stmt.get("id", "")
+            if stmt.tag not in ("select", "update", "delete", "insert") or not re.fullmatch(r"\w+", method) or ids[method] != 1:
+                continue
+            signature = re.search(r"\b" + re.escape(method) + r"\s*\(([^;{}]*)\)\s*;", java)
+            if not signature:
+                continue
+            sql = "".join(stmt.itertext())
+            for name in sorted(set(re.findall(r'@Param\("([A-Za-z_]\w*)"\)', signature[1]))):
+                raw = re.search(r"\bIN\s*\(\s*\$\{" + re.escape(name) + r"\}\s*\)", sql, re.I)
+                bound = any(loop.get("collection") == name and loop.get("item")
+                    and "#{" + loop.get("item") + "}" in "".join(loop.itertext()) for loop in stmt.iter("foreach"))
+                if raw or bound:
+                    yield {"namespace": namespace, "statement": method, "parameter": name,
+                        "interface": {"path": path, "sha256": binding["sha256"]},
+                        "mapper": {"path": xml_path, "sha256": xml_sha256},
+                        "binding": "raw_in_list" if raw else "bound_collection"}
 
 def verify_group(items):
     bindings = {}
@@ -143,7 +203,10 @@ def verify_group(items):
                     else:
                         binding = {"state": "ambiguous" if entries[name] > 1 else "missing"}
                     side_bindings.append({"path": path, **binding})
-                bindings[item["side"]] = {"sources": side_bindings, "bom_reconstructions": bom_reconstructions}
+                side = {"sources": side_bindings, "bom_reconstructions": bom_reconstructions}
+                if item.get("java_sql_context"):
+                    side["sql_mapper_bindings"] = list(mapper_bindings(archive, entries, item["prefix"], verified))
+                bindings[item["side"]] = side
     return bindings
 
 print(json.dumps([verify_group(items) for items in json.load(sys.stdin)], separators=(",", ":")))
@@ -431,10 +494,13 @@ function verifiedPatternOutcome(row) {
 
 function pendingEvidence(pattern, outcomes, coverageGaps, referenceCases, dispositions, observations, plans) {
   const native = new Map(dispositions.map(row => [row.advisory, row]));
-  const anchors = new Map(observations.map(row => [row.advisory, row.anchored_trace_matches ?? []]));
+  const byAdvisory = new Map(observations.map(row => [row.advisory, row]));
   return [...pattern].flatMap(([advisory, row]) => {
     const outcome = outcomes.get(advisory), result = native.get(advisory);
-    const traces = anchors.get(advisory) ?? [];
+    const observed = byAdvisory.get(advisory);
+    const traces = observed?.anchored_trace_matches ?? [];
+    const nativeArms = observed?.arms ?? (observed ? [observed] : []);
+    const mapperEvidence = nativeArms.flatMap(arm => arm.sql_mapper_handoffs ?? []);
     if (outcome === 'hit' || result?.disposition === 'eligible') return [];
     const registered = plans.filter(plan => !plan.unsupported_advisories.includes(advisory));
     const families = familiesFor(row.cwes);
@@ -450,8 +516,12 @@ function pendingEvidence(pattern, outcomes, coverageGaps, referenceCases, dispos
     } else if (result?.disposition === 'fixed_side_residual') next = 'review_fixed_side_path';
     else if (result?.disposition === 'native_alert_locations_unresolved') next = 'review_native_alert_locations';
     else if (arms.some(arm => !arm.extraction_complete)) next = 'resolve_native_extraction';
-    else if (traces.length && traces.every(trace => trace.fixed_sink_residual)) next = 'review_fixed_side_path';
-    else if (result?.pattern_file_hit || result?.native_file_hit || result?.native_hunk_hit || traces.length) {
+    else if ((traces.length && traces.every(trace => trace.fixed_sink_residual))
+      || (!traces.length && mapperEvidence.length
+        && mapperEvidence.every(handoff => handoff.fixed?.binding === 'raw_in_list'))) {
+      next = 'review_fixed_side_path';
+    } else if (result?.pattern_file_hit || result?.native_file_hit || result?.native_hunk_hit
+      || traces.length || mapperEvidence.length) {
       next = 'review_bound_path';
     } else if (readyPlans.length) next = 'capture_registered_pair';
     else if (result?.native_extraction_complete && families.some(family =>
@@ -554,7 +624,11 @@ function caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceC
               old_flow_sha256: arm.fingerprints.old.flow_trace_sha256,
               fixed_sarif_sha256: arm.fingerprints.fixed.sarif_sha256,
               fixed_sources_sha256: arm.fingerprints.fixed.trace_sources_sha256,
-              candidates: arm.bound_trace_candidates })) },
+              candidates: arm.bound_trace_candidates })),
+           ...(arms.some(arm => arm.sql_mapper_handoffs?.length) ? {
+             sql_mapper_handoffs: arms.flatMap(arm => (arm.sql_mapper_handoffs ?? []).map(handoff =>
+               ({ ...handoff, bundle_sha256: arm.native_bundle_sha256 }))),
+           } : {}) },
         { stage: 'fixed_side', pattern_hunk_residuals: row.captures?.fixed || row.fix_side_residual.length ? row.fix_side_residual.length : null,
           native_hunk_residuals: fixedResiduals },
         { stage: 'verdict', state: next ? 'unresolved' : historical ? 'registered_hunk_hit' : 'verified_native_addition',
@@ -576,10 +650,11 @@ function registerUnresolvedCases(caseEvidence, outcomes) {
   return caseEvidence.flatMap(({ advisory, input_sha256, evidence_sha256, layers }) => {
     const verdict = layers.at(-1);
     if (!verdict.next) return [];
-    const { bound_native_traces } = layers.find(layer => layer.stage === 'source_to_sink');
+    const { bound_native_traces, sql_mapper_handoffs } = layers.find(layer => layer.stage === 'source_to_sink');
     return [{ advisory, input_sha256, evidence_sha256, pattern_outcome: outcomes.get(advisory),
       next: verdict.next, plan_sha256s: verdict.next_plan_sha256s, source_follow_up: verdict.source_follow_up,
-      ...(bound_native_traces.length ? { bound_native_traces } : {}) }];
+      ...(bound_native_traces.length ? { bound_native_traces } : {}),
+      ...(sql_mapper_handoffs?.length ? { sql_mapper_handoffs } : {}) }];
   });
 }
 
@@ -700,7 +775,10 @@ function scorePreparedPair(row, context) {
   const extractionId = extractionDiagnostics.get(registered.ecosystem);
   const old = nativeCapture(root, row.old, 'old', input, engineVersion, policy, extractionId);
   const fixed = nativeCapture(root, row.fixed, 'fixed', input, engineVersion, policy, extractionId);
-  archives.push(old.archive, fixed.archive);
+  for (const { archive } of [old, fixed]) {
+    archive.java_sql_context = registered.ecosystem === 'Maven' && families.includes('sql');
+    archives.push(archive);
+  }
 
   const editedLines = {};
   const hunks = parseHunks(patch.toString('utf8'), scopeExtensions(registered.ecosystem), editedLines);
@@ -784,6 +862,14 @@ function bindTraceCandidates(anchors, fixed, sources) {
   }));
 }
 
+function pairMapperBindings(old, fixed) {
+  const key = ({ namespace, statement, parameter, interface: source, mapper }) =>
+    JSON.stringify([namespace, statement, parameter, source.path, mapper.path]);
+  const fixedByKey = new Map(fixed.map(entry => [key(entry), entry]));
+  return old.filter(entry => entry.binding === 'raw_in_list').map(entry =>
+    ({ old: entry, fixed: fixedByKey.get(key(entry)) ?? null }));
+}
+
 function bindTraceSources(observations, bindings) {
   for (const row of observations) {
     const sourcesBySide = {};
@@ -795,6 +881,12 @@ function bindTraceSources(observations, bindings) {
       for (const source of sources) states[source.state] = (states[source.state] ?? 0) + 1;
       Object.assign(row.fingerprints[side], { trace_sources_sha256: caseDigest(sources), trace_source_states: states });
       if (bom.length) row.fingerprints[side].csharp_utf8_bom_reconstructions = bom;
+    }
+    if (row.native_coverage.old.complete && row.native_coverage.fixed.complete) {
+      const old = bindings[row.advisory + '/old'].sql_mapper_bindings ?? [];
+      const fixed = bindings[row.advisory + '/fixed'].sql_mapper_bindings ?? [];
+      const handoffs = pairMapperBindings(old, fixed);
+      if (handoffs.length) row.sql_mapper_handoffs = handoffs;
     }
     row.native_family_alerts = summarizeFamilyAlerts(row[pendingFamilyAlerts], sourcesBySide);
     delete row[pendingFamilyAlerts];

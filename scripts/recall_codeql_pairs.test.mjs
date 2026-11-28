@@ -35,7 +35,7 @@ function patternCapturePins(packets) {
 }
 
 function stagedPair(t, archivePrefix = 'src', ecosystem = 'PyPI', trailingSource = '', prefixes = {}) {
-  const { sourcePrefix = '', archiveTextPrefix = sourcePrefix } = prefixes;
+  const { sourcePrefix = '', archiveTextPrefix = sourcePrefix, archiveExtras = {} } = prefixes;
   const root = mkdtempSync(join(tmpdir(), 'cf-codeql-pair-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const write = (path, bytes) => {
@@ -65,10 +65,12 @@ function stagedPair(t, archivePrefix = 'src', ecosystem = 'PyPI', trailingSource
       input_sha256: inputSha256 }] });
   const id = 'test/fixture.scope.detail';
   const query = write('query.ql', '/**\n * @id ' + id + '\n * @tags external/cwe/cwe-089\n */\n');
+  const archiveFiles = Object.fromEntries(Object.entries(archiveText).map(([side, text]) =>
+    [side, { [sample]: text, 'helper.py': 'VALUE = 0\n', ...archiveExtras[side] }]));
   const zip = spawnSync(process.env.CF_RECALL_PYTHON ?? 'python', ['-I', '-c',
-    'import json, sys, zipfile\nfor side, text in json.load(sys.stdin).items():\n with zipfile.ZipFile(side + ".zip", "w") as a:\n  a.writestr(sys.argv[1] + "/" + sys.argv[2], text)\n  a.writestr(sys.argv[1] + "/helper.py", "VALUE = 0\\n")',
-    archivePrefix, sample],
-  { cwd: root, input: JSON.stringify(archiveText), encoding: 'utf8', windowsHide: true });
+    'import json, sys, zipfile\nfor side, files in json.load(sys.stdin).items():\n with zipfile.ZipFile(side + ".zip", "w") as a:\n  for path, text in files.items(): a.writestr(sys.argv[1] + "/" + path, text)',
+    archivePrefix],
+  { cwd: root, input: JSON.stringify(archiveFiles), encoding: 'utf8', windowsHide: true });
   assert.equal(zip.status, 0, zip.stderr ?? zip.error?.message);
   const capture = (side, invocations = [{ executionSuccessful: true, toolExecutionNotifications: [{
     descriptor: { id: extractionId }, level: 'none',
@@ -137,6 +139,54 @@ test('each registered native lane accepts its own exact extraction diagnostic', 
     const [scored] = run(value).cases;
     assert.equal(scored.native_coverage.old.complete, true, ecosystem);
     assert.equal(scored.native_coverage.fixed.complete, true, ecosystem);
+  }
+});
+
+test('archive-bound MyBatis bindings reach review without changing strict hunk recall', t => {
+  const source = [
+    'package sample;',
+    'import org.apache.ibatis.annotations.Param;',
+    'interface Sample { int selectIds(@Param("ids") java.util.List<String> ids); }',
+  ].join('\n');
+  const xml = (namespace, body) =>
+    '<mapper namespace="' + namespace + '"><select id="selectIds">SELECT id FROM items WHERE id IN '
+    + body + '</select></mapper>';
+  const mapper = 'resources/Sample.xml';
+  const oldXml = xml('sample.Sample', '(${ids})');
+  const fixedXml = xml('sample.Sample', '<foreach collection="ids" item="id">#{id}</foreach>');
+  for (const [fixedMapper, route, bindingKind] of [
+    [fixedXml, 'review_bound_path', 'bound_collection'],
+    [oldXml, 'review_fixed_side_path', 'raw_in_list'],
+  ]) {
+    const { root, row, binding, value, capture, run, json } = stagedPair(t, 'src', 'Maven', source, {
+      archiveExtras: {
+        old: { [mapper]: oldXml, 'unrelated/Sample.xml': xml('other.Sample', '(${ids})') },
+        fixed: { [mapper]: fixedMapper },
+      },
+    });
+    const pair = { ...value.cases[0], old: capture('old', undefined, true, []) };
+    const patternCase = { ...row, ...binding, status: 'scored', outcome: 'miss',
+      hunk_hit: false, file_hit: false, hunk_findings: [], fix_side_residual: [],
+      ...patternCapturePins(binding.source_packets), file_coverage: scannedCoverage(binding.source_packets) };
+    const pins = json('pattern.json', {
+      schema: 'factory.recall-result.v1', scope: 'ecosystem', manifest_sha256: value.manifest.sha256,
+      manifest_cases_sha256: caseDigest([row]), ruleset_sha256: 'c'.repeat(64), profile_sha256: 'd'.repeat(64),
+      engine: { executable_sha256: 'e'.repeat(64) }, summary: { cases: 1, hunk_hits: 0, file_hits: 0 },
+      cases: [patternCase],
+    });
+    const joined = run({ ...value, cases: [pair] }, { ...pins, path: join(root, pins.path) }).pattern_join;
+    assert.equal(joined.combined_hunk_hits, 0);
+    assert.equal(joined.follow_up[0].next, route);
+    const [evidence] = joined.follow_up[0].sql_mapper_handoffs;
+    assert.deepEqual(joined.case_evidence[0].layers[2].sql_mapper_handoffs, [evidence]);
+    assert.equal(evidence.old.namespace, 'sample.Sample');
+    assert.equal(evidence.old.parameter, 'ids');
+    assert.equal(evidence.old.binding, 'raw_in_list');
+    assert.equal(evidence.fixed.binding, bindingKind);
+    assert.deepEqual(evidence.old.mapper, { path: mapper, sha256: sha256(oldXml) });
+    assert.deepEqual(evidence.fixed.mapper, { path: mapper, sha256: sha256(fixedMapper) });
+    assert.equal(evidence.old.interface.sha256, binding.source_packets.old[0].sha256);
+    assert.equal(evidence.bundle_sha256, joined.case_evidence[0].cohort_sha256);
   }
 });
 
