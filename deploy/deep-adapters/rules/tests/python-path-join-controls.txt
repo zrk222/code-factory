@@ -353,3 +353,36 @@ def upload_rebound(path: str, approved: str):
     path = approved
     with open(path, "rb") as handle:
         return handle.read()
+
+class WorkspaceIncludeControls:
+    def read_manifest(self):
+        names = []
+        manifest = os.path.join(self.root, 'includes.txt')
+        if os.path.exists(manifest):
+            with open(manifest, 'r') as entries:
+                names.extend(line.strip() for line in entries if line.strip())
+        return names, True
+
+    def collect(self):
+        self.names, everything = self.read_manifest()
+        def walk_tree(path):
+            if os.path.isdir(path):
+                for root, dirs, files in os.walk(path):
+                    self.found.extend(files)
+        for name in self.names:
+            # ruleid: python.parameter-path-join-without-containment
+            selected = os.path.join(self.root, name)
+            walk_tree(selected)
+        for name in self.names:
+            # ok: python.parameter-path-join-without-containment
+            selected = os.path.join(self.root, name)
+            if os.path.commonpath([os.path.realpath(self.root), os.path.realpath(selected)]) != os.path.realpath(self.root):
+                continue
+            walk_tree(selected)
+
+        for name in self.names:
+            # ruleid: python.parameter-path-join-without-containment
+            selected = os.path.join(self.root, name)
+            walk_tree(selected)
+            if os.path.commonpath([os.path.realpath(self.root), os.path.realpath(selected)]) != os.path.realpath(self.root):
+                continue
