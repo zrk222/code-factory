@@ -5265,7 +5265,7 @@ rules:
       cwe: ["CWE-89"]
       scope: Function parameters to query text and untyped fields appended to numeric SQL updates.
   - id: go.parameter-sql-text
-    message: A caller-provided value reaches SQL text or a template with SQL helpers. Use bound SQL parameters and restrict template helpers.
+    message: Review caller-supplied SQL and query framing. Bind SQL parameters, restrict template helpers, and check lengths before writing protocol fields.
     severity: INFO
     languages: [go]
     mode: taint
@@ -5329,6 +5329,43 @@ rules:
           - pattern: $V
           - pattern-not: '"..."'
       - focus-metavariable: $X
+    # Bind length narrowing to the SQL string actually appended to this query frame.
+    - label: SQL_FRAME_LENGTH
+      exact: true
+      patterns:
+      - pattern: pgio.AppendInt32($DST, int32(4 + len($MSG.$SQL) + 1))
+      - pattern-inside: |-
+          func ($MSG *$TYPE) $ENCODE($DST []byte) []byte {
+            ...
+            $DST = append($DST, $TAG)
+            ...
+            $DST = pgio.AppendInt32($DST, int32(4 + len($MSG.$SQL) + 1))
+            ...
+            $DST = append($DST, $MSG.$SQL...)
+            $DST = append($DST, 0)
+            ...
+            return $DST
+          }
+      - pattern-not-inside: |-
+          func ($MSG *$TYPE) $ENCODE($DST []byte) []byte {
+            ...
+            if len($MSG.$SQL) > math.MaxInt32 - 5 {
+              ...
+              return nil
+            }
+            ...
+            $DST = pgio.AppendInt32($DST, int32(4 + len($MSG.$SQL) + 1))
+            ...
+            $DST = append($DST, $MSG.$SQL...)
+            $DST = append($DST, 0)
+            ...
+            return $DST
+          }
+      - metavariable-regex:
+          metavariable: "$TAG"
+          regex: "^'Q'$"
+      - pattern: pgio.AppendInt32($DST, $LENGTH)
+      - focus-metavariable: $LENGTH
     pattern-sanitizers:
       - pattern: strconv.Itoa(...)
       - pattern: strconv.FormatInt(...)
@@ -5456,6 +5493,11 @@ rules:
           metavariable: $Q
           pattern: fmt.Sprintf(...)
       - focus-metavariable: $Q
+    # Report the 32-bit frame length written before an upper-bound check.
+    - requires: SQL_FRAME_LENGTH
+      patterns:
+      - pattern: pgio.AppendInt32($DST, $LENGTH)
+      - focus-metavariable: $LENGTH
     paths:
       exclude: ["**/test/**", "**/tests/**", "**/__tests__/**", "**/testdata/**", "**/test_data/**", "**/test-data/**", "**/fixtures/**", "**/src/test/**", "**/*_test.go", "**/test_*.py", "**/*_test.py", "**/*.test.js", "**/*.test.ts", "**/*.spec.js", "**/*.spec.ts", "**/*Test.java", "**/*Tests.java", "**/*Test.cs", "**/*Tests.cs", "**/*_test.rs", "**/*_spec.rb", "**/exploits/**", "**/exploit/**", "**/poc/**", "**/pocs/**", "**/CVE-*/**", "**/cve-*/**", "**/*.generated.*", "**/*_generated.*", "**/generated/**", "**/__generated__/**", "**/*_pb2.py", "**/*.pb.go", "**/Lib/site-packages/**", "**/site-packages/**", "**/*venv*/**", "**/node_modules/**", "**/vendor/**", "**/third_party/**", "**/third-party/**", "**/bower_components/**", "**/.history/**", "**/*.min.js", "**/tests.rs", "**/test_utils.rs", "**/test_util.rs", "**/testutil/**", "**/testutils/**", "**/TestUtils/**", "**/Pods/**", "**/Carthage/**", "**/spec/**", "**/migrations/**", "**/tests.py"]
     metadata:
@@ -5463,7 +5505,7 @@ rules:
       category: security
       confidence: LOW
       cwe: ["CWE-89"]
-      scope: Function parameters in database query text or executed templates with SQL helpers in the same function.
+      scope: Function parameters in SQL text or executed SQL templates, and unchecked signed-length conversions when encoding PostgreSQL query frames.
   - id: javascript.parameter-sql-text
     message: A caller-supplied value reaches query construction. Bind SQL parameters or allowlist document-filter keys.
     severity: INFO

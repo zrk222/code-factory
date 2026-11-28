@@ -6,6 +6,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"math"
+	"github.com/jackc/pgio"
 	"net/http"
 	"github.com/huandu/go-sqlbuilder"
 	"github.com/jmoiron/sqlx"
@@ -335,4 +337,33 @@ func guardedClear(pool *sql.DB) (int64, error) {
 	result, err := c.ExecContext(context.Background(), "DELETE FROM sessions")
 	if err != nil { return 0, err }
 	return result.RowsAffected()
+}
+
+type encodedStatement struct { Text string }
+func (m *encodedStatement) encode(b []byte) []byte {
+  b = append(b, 'Q')
+  // ruleid: go.parameter-sql-text
+  b = pgio.AppendInt32(b, int32(4 + len(m.Text) + 1))
+  b = append(b, m.Text...)
+  b = append(b, 0)
+  return b
+}
+func (m *encodedStatement) encodeChecked(b []byte) []byte {
+  if len(m.Text) > math.MaxInt32 - 5 {
+    return nil
+  }
+  b = append(b, 'Q')
+  // ok: go.parameter-sql-text
+  b = pgio.AppendInt32(b, int32(4 + len(m.Text) + 1))
+  b = append(b, m.Text...)
+  b = append(b, 0)
+  return b
+}
+func (m *encodedStatement) encodeOther(b []byte) []byte {
+  b = append(b, 'P')
+  // ok: go.parameter-sql-text
+  b = pgio.AppendInt32(b, int32(4 + len(m.Text) + 1))
+  b = append(b, m.Text...)
+  b = append(b, 0)
+  return b
 }
