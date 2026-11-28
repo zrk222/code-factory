@@ -2104,6 +2104,8 @@ test('local Git source bytes survive preparation, scanning, and the reported pac
     const source = join(repository, 'sample.py');
     writeFileSync(source, beforeBytes);
     writeFileSync(join(repository, 'long file.py'), longBefore);
+    const renamed = Array.from({ length: 30 }, (_, i) => `line_${i} = ${i}\n`);
+    writeFileSync(join(repository, 'rename before.py'), renamed.join(''));
     writeFileSync(join(repository, 'empty after.py'), 'before\n');
     for (const file of ['retired.py', 'clean file.py', 'View.vue', 'skipped.py', 'partial.py', 'unreported.py']) {
       writeFileSync(join(repository, file), 'before\n');
@@ -2113,6 +2115,10 @@ test('local Git source bytes survive preparation, scanning, and the reported pac
     const parent = git('rev-parse', 'HEAD');
     writeFileSync(source, afterBytes);
     writeFileSync(join(repository, 'long file.py'), longAfter);
+    git('mv', 'rename before.py', 'rename after.py');
+    renamed[1] = 'line_1 = 101\n';
+    renamed[22] = 'line_22 = 122\n';
+    writeFileSync(join(repository, 'rename after.py'), renamed.join(''));
     writeFileSync(join(repository, 'empty after.py'), '');
     for (const file of ['new.py', 'clean file.py', 'View.vue', 'skipped.py', 'partial.py', 'unreported.py']) {
       writeFileSync(join(repository, file), 'after\n');
@@ -2125,12 +2131,20 @@ test('local Git source bytes survive preparation, scanning, and the reported pac
     writeFileSync(manifest, JSON.stringify({ cases: [current], cases_sha256: caseDigest([current]) }));
     const out = join(root, 'score.json');
     const override = 'url.' + pathToFileURL(repository).href + '.insteadOf';
-    const result = spawnSync(process.execPath, ['scripts/recall_harness.mjs', 'score', '--manifest', manifest,
-      '--rules', baseline, '--profile', profile, '--workdir', scanWorkdir, '--opengrep', process.execPath,
-      '--jobs', '1', '--out', out], { encoding: 'utf8', timeout: 20000, env: { ...process.env,
-        GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: override,
-        GIT_CONFIG_VALUE_0: 'https://github.com/example/label-demo.git', GIT_ALLOW_PROTOCOL: 'file' } });
-    assert.equal(result.status, 0, result.stderr);
+    const score = (workdir, output, config, diffOptions) => {
+      const entries = Object.entries({ [override]: 'https://github.com/example/label-demo.git', ...config });
+      const env = { ...process.env, GIT_CONFIG_COUNT: String(entries.length),
+        GIT_ALLOW_PROTOCOL: 'file', GIT_DIFF_OPTS: diffOptions };
+      for (const [index, [key, value]] of entries.entries()) {
+        env[`GIT_CONFIG_KEY_${index}`] = key;
+        env[`GIT_CONFIG_VALUE_${index}`] = value;
+      }
+      const result = spawnSync(process.execPath, ['scripts/recall_harness.mjs', 'score', '--manifest', manifest,
+        '--rules', baseline, '--profile', profile, '--workdir', workdir, '--opengrep', process.execPath,
+        '--jobs', '1', '--out', output], { encoding: 'utf8', timeout: 20000, env });
+      assert.equal(result.status, 0, result.stderr);
+    };
+    score(scanWorkdir, out, {}, '');
     const scored = JSON.parse(readFileSync(out, 'utf8'));
     const captured = scored.cases[0];
     const directory = join(scanWorkdir, 'cases-v4', caseDigest([current]));
@@ -2158,6 +2172,18 @@ test('local Git source bytes survive preparation, scanning, and the reported pac
     assert.equal(coverage('old', 'skipped.py').reason, 'exceeded_size_limit');
     assert.equal(coverage('old', 'partial.py').state, 'partial');
     assert.equal(coverage('old', 'unreported.py').state, 'unreported');
+    const alternate = join(root, 'alternate');
+    const alternateOut = join(root, 'alternate-score.json');
+    score(alternate, alternateOut, { 'diff.noprefix': 'true', 'diff.renames': 'false',
+      'diff.algorithm': 'histogram', 'diff.indentHeuristic': 'false', 'diff.interHunkContext': '40',
+      'diff.suppressBlankEmpty': 'true', 'color.ui': 'always' }, '--unified=0');
+    const [alternateCase] = JSON.parse(readFileSync(alternateOut, 'utf8')).cases;
+    const alternateDirectory = join(alternate, 'cases-v4', caseDigest([current]));
+    assert.equal(alternateCase.hunk_hit, captured.hunk_hit);
+    assert.deepEqual(alternateCase.source_packets, captured.source_packets);
+    for (const artifact of ['diff.patch', 'changes.z']) {
+      assert.deepEqual(readFileSync(join(alternateDirectory, artifact)), readFileSync(join(directory, artifact)));
+    }
   }));
 
 test('parse warnings stay diagnostics; timeouts and failed scans make a case incomplete', async () => {

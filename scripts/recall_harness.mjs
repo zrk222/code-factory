@@ -529,7 +529,9 @@ function runProcess(command, args, { cwd, env, timeout = SCAN_PROCESS_TIMEOUT_MS
 
 const git = (dir, ...args) => runProcess('git', ['-C', dir, ...args], { timeout: 900000 });
 
-const gitBytes = (dir, ...args) => runProcess('git', ['-C', dir, ...args], { timeout: 900000, bytes: true });
+const gitBytes = (dir, ...args) => runProcess('git', ['-C', dir, ...args], {
+  timeout: 900000, bytes: true, env: { GIT_DIFF_OPTS: '' },
+});
 const byPath = (a, b) => a.path < b.path ? -1 : a.path === b.path ? 0 : 1;
 const utf8 = raw => new TextDecoder('utf-8', { fatal: true }).decode(raw);
 const packet = (path, raw) => ({ path, bytes: raw.length, sha256: sha256(raw) });
@@ -739,9 +741,13 @@ function bindPreparedCase(directory, record, key, row, scope) {
 }
 
 async function prepareChanges(repo, dir, parent, fix, extensions) {
+  // The byte-pinned evidence uses Git's standard paths and hunk context.
+  const diffOptions = ['--no-color', '--no-ext-diff', '--no-textconv', '-O/dev/null'];
   const [inventory, diff] = await Promise.all([
-    gitBytes(repo, 'diff', '--name-status', '--no-renames', '-z', parent, fix, '--'),
-    gitBytes(repo, '-c', 'core.quotePath=false', 'diff', '-U5', parent, fix, '--',
+    gitBytes(repo, 'diff', ...diffOptions, '--name-status', '--no-renames', '-z', parent, fix, '--'),
+    gitBytes(repo, '-c', 'core.quotePath=false', '-c', 'diff.suppressBlankEmpty=false', 'diff', ...diffOptions,
+      '--src-prefix=a/', '--dst-prefix=b/', '--diff-algorithm=myers', '--indent-heuristic',
+      '--find-renames=50%', '-l1000', '--inter-hunk-context=0', '-U5', parent, fix, '--',
       ...extensions.map(ext => '*.' + ext)),
   ]);
   if (inventory.status !== 0) throw new Error('Prepared changed-file inventory could not be read');
