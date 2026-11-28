@@ -767,6 +767,48 @@ function registerUnresolvedCases(caseEvidence, outcomes) {
   });
 }
 
+function sharedStrictEvidence(pattern, outcomes, coverageGaps, dispositions, observations) {
+  const native = new Map(observations.map(row => [row.advisory, row]));
+  const added = new Map(dispositions.filter(row => row.disposition === 'eligible')
+    .map(row => [row.advisory, row.selected_native_bundle_sha256]));
+  const hits = [...pattern.values()].filter(row => outcomes.get(row.ghsa) === 'hit' || added.has(row.ghsa));
+  const byFix = Map.groupBy(hits, row => row.repository + '@' + row.fix);
+  const groups = new Map();
+  for (const candidates of byFix.values()) {
+    if (candidates.length < 2) continue;
+    for (const row of candidates) {
+      const nativeCase = native.get(row.ghsa);
+      const historical = outcomes.get(row.ghsa) === 'hit';
+      // Leave overlaps and missing coverage for advisory-level review.
+      if (coverageGaps.get(row.ghsa) || (historical && nativeCase?.hunk_hit)) continue;
+      const arm = (nativeCase?.arms ?? (nativeCase ? [nativeCase] : []))
+        .find(value => value.native_bundle_sha256 === added.get(row.ghsa));
+      const findings = historical ? row.hunk_findings : arm?.hunk_matches;
+      const spans = historical ? row.hunk_spans : arm?.hunk_spans;
+      if (!findings?.length || findings.length !== spans?.length) continue;
+      const paths = new Set(row.source_packets.old.map(packet => packet.path));
+      const exact = ([rule, path, startLine], index) => {
+        const span = spans[index];
+        if (typeof rule !== 'string' || !paths.has(path) || !Array.isArray(span) || span.length !== 3) return false;
+        const [start, offset, end] = span;
+        return Number.isSafeInteger(offset) && (offset > 0 || start !== null || end !== null)
+          && lineCoordinatesOnly({ startLine, endLine: startLine + offset,
+            startColumn: start ?? 1, endColumn: end ?? undefined });
+      };
+      if (!findings.every(exact)) continue;
+      const evidence = findings.map((finding, index) => JSON.stringify([...finding, spans[index]])).sort();
+      const evidence_sha256 = caseDigest([row.repository, row.ecosystem, familiesFor(row.cwes), row.revisions,
+        row.source_packets, row.diff_sha256, row.changed_files_sha256, historical ? 'pattern' : 'native',
+        evidence, arm?.fingerprints.old.flow_trace_sha256 ?? null]);
+      if (!groups.has(evidence_sha256)) groups.set(evidence_sha256, []);
+      groups.get(evidence_sha256).push({ advisory: row.ghsa, input_sha256: inputFingerprint(row) });
+    }
+  }
+  return [...groups].filter(([, advisories]) => advisories.length > 1)
+    .map(([evidence_sha256, advisories]) => ({ evidence_sha256, advisories }))
+    .sort((a, b) => a.evidence_sha256.localeCompare(b.evidence_sha256));
+}
+
 function joinPatternScore(pin, manifestSha, casesSha, cases, referenceCases, observations, plans, cohortPins) {
   requireProof(typeof pin.path === 'string' && digest.test(pin.sha256), 'Pattern score path and SHA-256 are required');
   const bytes = readFileSync(pin.path);
@@ -821,6 +863,8 @@ function joinPatternScore(pin, manifestSha, casesSha, cases, referenceCases, obs
           native_family_alerts: arm.native_family_alerts, extraction_complete, disposition })) };
   });
   const additions = dispositions.filter(row => row.disposition === 'eligible').length;
+  const shared_strict_evidence = sharedStrictEvidence(pattern, outcomes, coverageGaps, dispositions, observations);
+  const repeatedEvidence = shared_strict_evidence.reduce((sum, group) => sum + group.advisories.length - 1, 0);
   const newHunkHits = dispositions.filter(row => row.native_hunk_hit && row.pattern_outcome !== 'hit').length;
   const newFileHits = dispositions.filter(row => row.native_file_hit && !row.pattern_file_hit).length;
   const scannable = pin.scannable && scannableRoutes(pin.scannable, score, cases, pattern);
@@ -834,7 +878,8 @@ function joinPatternScore(pin, manifestSha, casesSha, cases, referenceCases, obs
     verified_pattern_cases: pattern.size, verified_native_pairs: dispositions.length,
     native_extraction_complete_pairs: dispositions.filter(row => row.native_extraction_complete).length,
     observed_union_hunk_hits: hunkHits + newHunkHits, observed_union_file_hits: fileHits + newFileHits,
-    eligible_native_additions: additions, combined_hunk_hits: hunkHits + additions, cases: dispositions,
+    eligible_native_additions: additions, combined_hunk_hits: hunkHits + additions,
+    distinct_strict_evidence_hits: hunkHits + additions - repeatedEvidence, shared_strict_evidence, cases: dispositions,
     follow_up: registerUnresolvedCases(registeredEvidence, outcomes), case_evidence: registeredEvidence };
 }
 

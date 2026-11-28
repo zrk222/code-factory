@@ -609,6 +609,44 @@ test('native and pattern hits join only on identical evidence and are counted on
   assert.equal(unresolved.cases[0].disposition, 'native_trace_source_unresolved');
 });
 
+test('paired strict evidence groups shared findings and preserves distinct spans', t => {
+  const { root, row, value, binding, capture, json, run } = stagedPair(t);
+  const alias = { ...row, ghsa: 'GHSA-5555-6666-7777' };
+  const manifestCases = [row, alias];
+  const cases = manifestCases.map(entry => ({ ...binding, ...entry, status: 'scored', outcome: 'hit', hunk_hit: true,
+    file_hit: true, hunk_findings: [['fixture.sql', 'sample.py', 1]], hunk_spans: [[1, 0, 2]], fix_side_residual: [],
+    ...patternCapturePins(binding.source_packets), file_coverage: scannedCoverage(binding.source_packets) }));
+  const manifest = json('registry.json', { cases: manifestCases, cases_sha256: caseDigest(manifestCases) });
+  const reference = json('paired-reference.json', {
+    schema: 'factory.recall-exposed-run-readback.v1', manifest_sha256: manifest.sha256,
+    manifest_cases_sha256: caseDigest(manifestCases), candidate: { registered: 2, hunk_hits: 0 },
+    cases: cases.map(({ ghsa, revisions, source_packets, diff_sha256, changed_files_sha256 }) => ({
+      advisory: ghsa, after: 'miss', input_sha256: sha256(JSON.stringify(sortKeys({
+        ghsa, revisions, source_packets, diff_sha256, changed_files_sha256,
+      }))),
+    })),
+  });
+  const bundle = { ...value, manifest, reference, cases: [{ ...value.cases[0], old: capture('old', undefined, true, []) }] };
+  const score = () => {
+    const pin = json('pattern.json', { schema: 'factory.recall-result.v1', scope: 'ecosystem',
+      manifest_sha256: manifest.sha256, manifest_cases_sha256: caseDigest(manifestCases),
+      ruleset_sha256: 'c'.repeat(64), profile_sha256: 'd'.repeat(64), engine: { executable_sha256: 'e'.repeat(64) },
+      summary: { cases: 2, file_hits: 2, hunk_hits: 2 }, cases });
+    return run(bundle, { ...pin, path: join(root, pin.path) }).pattern_join;
+  };
+  const shared = score();
+  assert.equal(shared.combined_hunk_hits, 2);
+  assert.equal(shared.distinct_strict_evidence_hits, 1);
+  assert.deepEqual(shared.shared_strict_evidence[0].advisories.map(entry => entry.advisory), [row.ghsa, alias.ghsa]);
+  for (const span of [[2, 0, 4], null]) {
+    cases[1].hunk_spans = [span];
+    const separate = score();
+    assert.equal(separate.combined_hunk_hits, 2);
+    assert.equal(separate.distinct_strict_evidence_hits, 2);
+    assert.deepEqual(separate.shared_strict_evidence, []);
+  }
+});
+
 test('registered CodeQL plans reconcile the exact query set and keep absent cases visible', t => {
   const { root, row, value, binding, inputSha256, json, write, run } = stagedPair(t);
   const pair = value.cases[0];
@@ -641,8 +679,11 @@ test('registered CodeQL plans reconcile the exact query set and keep absent case
     manifest_sha256: manifest.sha256, reference_sha256: reference.sha256, policies: [{ ecosystem: 'PyPI', queries }],
     advisory_schedule: [row, unobserved, alias, divergent].map(item => item.ghsa) });
   const queries_sha256 = caseDigest(queries.map(({ id, source }) => ({ id, sha256: source.sha256 })));
+  const addOldSpan = scan => Object.assign(scan.runs[0].results[0].locations[0].physicalLocation.region,
+    { startColumn: 1, endColumn: 2 });
   const capture = (side, complete = true) => {
     const raw = JSON.parse(readFileSync(join(root, pair[side].sarif.path), 'utf8'));
+    if (side === 'old') addOldSpan(raw);
     const run = raw.runs[0];
     if (complete) {
       run.tool.driver.rules.push({ id: extra.id, properties: { tags: ['external/cwe/cwe-079'] } });
@@ -690,7 +731,11 @@ test('registered CodeQL plans reconcile the exact query set and keep absent case
 
   const aliasCapture = side => {
     const observed = JSON.parse(readFileSync(join(root, pair[side].observation.path), 'utf8'));
-    return { ...pair[side], observation: json('supplemental-' + side + '.json', { ...observed, case: alias.ghsa }) };
+    const raw = JSON.parse(readFileSync(join(root, pair[side].sarif.path), 'utf8'));
+    if (side === 'old') addOldSpan(raw);
+    const sarif = json('supplemental-' + side + '.sarif', raw);
+    return { ...pair[side], sarif, observation: json('supplemental-' + side + '.json',
+      { ...observed, case: alias.ghsa, native_sha256: sarif.sha256 }) };
   };
   const supplemental = json('supplemental.json', { ...value, manifest, reference,
     cases: [{ ...pair, advisory: alias.ghsa, prepared: linked.row.prepared,
@@ -741,6 +786,8 @@ test('registered CodeQL plans reconcile the exact query set and keep absent case
   });
   const routed = run({ ...cohort, schema: 'factory.recall-codeql-cohort.v2' }, { ...pattern, path: join(root, pattern.path) });
   assert.equal(routed.pattern_join.combined_hunk_hits, 2);
+  assert.equal(routed.pattern_join.distinct_strict_evidence_hits, 1);
+  assert.deepEqual(routed.pattern_join.shared_strict_evidence[0].advisories.map(entry => entry.advisory), [row.ghsa, alias.ghsa]);
   assert.equal(routed.pattern_join.observed_union_hunk_hits, 2);
   assert.deepEqual(routed.cases[0].arms[0].detector_arm.case_family_queries, { sql: [pair.query_id] });
   assert.deepEqual(routed.pattern_join.follow_up.map(({ advisory, next, plan_sha256s }) => [advisory, next, plan_sha256s]), [
