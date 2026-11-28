@@ -101,3 +101,25 @@ class GuardedIndexWidget(Layer):
         with tf.init_scope():
             initializer = tf.lookup.TextFileInitializer(filename=filename)
         return initializer
+
+class JavaModel(BaseModel):
+    def __init__(self, model_path):
+        # ruleid: python.parameter-path-join-without-containment
+        self.path = model_path
+
+    def predict(self, options):
+        args = ["tool.Model", "-l", self.path] + options
+        output, errors = java(args, classpath=classpath)
+        return output
+
+
+class ConfinedJavaModel(BaseModel):
+    def __init__(self, model_path):
+        validate_tool_path(model_path, context="classify")
+        # ok: python.parameter-path-join-without-containment
+        self.path = model_path
+
+    def predict(self, options):
+        args = ["tool.Model", "-l", self.path] + options
+        output, errors = java(args, classpath=classpath)
+        return output

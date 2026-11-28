@@ -5485,11 +5485,21 @@ rules:
       confidence: LOW
       cwe: [CWE-89]
   - id: java.parameter-sql-text
-    message: A method parameter is concatenated or formatted into SQL text; use a PreparedStatement placeholder or a bound query parameter instead.
+    message: A parameter is used to build SQL text or a JDBC URL. Bind query parameters and build JDBC endpoints from validated URI components.
     severity: INFO
     languages: [java]
     mode: taint
     pattern-sources:
+      # A configuration getter supplies the network endpoint in raw JDBC URL concatenation.
+      - label: JDBC_ENDPOINT
+        exact: true
+        patterns:
+          - pattern-inside: |
+              import java.sql.DriverManager;
+              ...
+          - pattern-inside: String $BUILD($T $CONFIG) { ... }
+          - pattern: '"jdbc:" + ... + "://" + $CONFIG.$HOST() + ...'
+          - metavariable-regex: {metavariable: $HOST, regex: '^(?:get)?(?:Database|Server)?(?:Host|Address)$'}
       - patterns:
           - pattern-either:
               - pattern-inside: $RET $M(..., $T $P, ...) { ... }
@@ -5508,6 +5518,14 @@ rules:
           # Validation, allow-list and quoting helpers return a value the caller has vetted.
           - metavariable-regex: {metavariable: $F, regex: '(?i)^\w*(valid|sanitiz|escape|quote|allow|whitelist)\w*$'}
     pattern-sinks:
+      - requires: JDBC_ENDPOINT
+        patterns:
+          - pattern-inside: |
+              import java.sql.DriverManager;
+              ...
+          - pattern-inside: String $BUILD($T $CONFIG) { ... }
+          - pattern: '"jdbc:" + ... + "://" + $CONFIG.$HOST() + ...'
+          - metavariable-regex: {metavariable: $HOST, regex: '^(?:get)?(?:Database|Server)?(?:Host|Address)$'}
       - patterns:
           - pattern: $BUILDER.append("$PROPERTY").append("$PREFIX").append($X).append("`")
           - pattern-inside: $R $F(..., StringBuilder $BUILDER, ...) { ... }
@@ -5549,6 +5567,31 @@ rules:
     languages: [python]
     patterns:
       - pattern-either:
+          # A model file is read by a JVM tool after crossing an instance field.
+          - patterns:
+              - pattern: self.$FIELD = $MODEL
+              - pattern-inside: |
+                  class $C(...):
+                    ...
+                    def __init__(self, ..., $MODEL, ...):
+                      ...
+                      self.$FIELD = $MODEL
+                      ...
+                    ...
+                    def $USE(self, ...):
+                      ...
+                      $CMD = [..., "-l", self.$FIELD, ...] + $OPTIONS
+                      ...
+                      $OUT, $ERR = java($CMD, ..., classpath=$CLASSPATH, ...)
+                      ...
+                    ...
+              - pattern-not-inside: |
+                  def __init__(self, ..., $MODEL, ...):
+                    ...
+                    validate_tool_path($MODEL, ...)
+                    ...
+                    self.$FIELD = $MODEL
+                    ...
           # A file path forwarded to an attachment reader needs confinement before the read.
           - patterns:
               - pattern-inside: |

@@ -1,3 +1,4 @@
+import java.sql.DriverManager;
 class SearchStore {
     java.util.List<String> searchSpaces(org.hibernate.Session session, String whereClause) {
         // ruleid: java.parameter-sql-text
@@ -75,5 +76,17 @@ class PropertyQuery {
 
     private String allowlistedKey(String key) {
         return "title".equals(key) ? "title" : "name";
+    }
+}
+
+class ConnectionUrlSettings {
+    String endpoint(DbOptions config) {
+        // ruleid: java.parameter-sql-text
+        return "jdbc:" + config.getDriver() + "://" + config.getHost() + "/" + config.getName();
+    }
+
+    String structuredEndpoint(DbOptions config) throws java.net.URISyntaxException {
+        // ok: java.parameter-sql-text
+        return new java.net.URI("jdbc:" + config.getDriver(), config.getHost(), "/" + config.getName(), null, null).toString();
     }
 }
