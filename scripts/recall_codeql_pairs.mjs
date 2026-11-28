@@ -578,6 +578,25 @@ function sourceRouting(row, arms, captureStates) {
   }));
 }
 
+function patternTraceEvidence(row, captureStates, coverageGap) {
+  if (coverageGap || captureStates.old !== 'report_pinned' || captureStates.fixed !== 'report_pinned'
+    || row.anchored_trace_matches === undefined) return null;
+  const traces = row.anchored_trace_matches;
+  requireProof(Array.isArray(traces), 'Invalid pattern trace evidence for ' + row.ghsa);
+  if (!traces.length) return null;
+  const sources = new Map(row.source_packets.old.map(({ path, sha256 }) => [path, sha256]));
+  const boundLocation = loc => Number.isSafeInteger(loc?.line) && loc.line > 0 && sources.has(loc.path);
+  requireProof(traces.every(trace => trace && typeof trace.rule === 'string'
+    && boundLocation(trace.anchor) && boundLocation(trace.sink) && typeof trace.fixed_sink_residual === 'boolean'
+    && Array.isArray(trace.source_paths) && trace.source_paths.includes(trace.anchor.path)
+    && trace.source_paths.includes(trace.sink.path) && trace.source_paths.every(path => sources.has(path))),
+  'Pattern trace has no bound source packet for ' + row.ghsa);
+  return { trace_sha256: caseDigest(traces), old_sarif_sha256: row.captures.old.sarif.sha256,
+    fixed_sarif_sha256: row.captures.fixed.sarif.sha256, candidates: traces.map(trace => ({ ...trace,
+      old_sources: trace.source_paths.map(path => ({ path, sha256: sources.get(path) })) })),
+  };
+}
+
 function caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceCases, observations, dispositions, followUp, proofPins) {
   const nativeByCase = new Map(observations.map(row => [row.advisory, row]));
   const pendingByCase = new Map(followUp.map(row => [row.advisory, row]));
@@ -595,6 +614,7 @@ function caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceC
     const completeArms = arms.filter(arm => arm.native_coverage.old.complete && arm.native_coverage.fixed.complete);
     const pairedFamilies = new Set(completeArms.flatMap(arm => Object.keys(arm.detector_arm.case_family_queries)));
     const source_routing = sourceRouting(row, arms, pattern_captures);
+    const pattern_trace_evidence = patternTraceEvidence(row, pattern_captures, coverageGap);
     const source_follow_up = Object.entries(source_routing).flatMap(([side, { routes }]) => routes
       .filter(route => !['pattern_parsed', 'native_parsed'].includes(route.state))
       .map(({ path, state }) => ({ side, path, state })));
@@ -618,6 +638,7 @@ function caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceC
             paired_families: [...pairedFamilies].sort(),
             missing_families: familiesFor(row.cwes).filter(family => !pairedFamilies.has(family)),
           }, same_family_pattern_alerts: row.captures?.old ? row.family_alerts_in_changed_files ?? null : null,
+          ...(pattern_trace_evidence ? { pattern_trace_evidence } : {}),
           archive_bound_trace_anchors: native ? (native.anchored_trace_matches?.length ?? 0) : null,
           bound_native_traces: arms.filter(arm => arm.anchored_trace_matches?.length).map(arm =>
             ({ bundle_sha256: arm.native_bundle_sha256, trace_sha256: caseDigest(arm.anchored_trace_matches),
@@ -650,10 +671,11 @@ function registerUnresolvedCases(caseEvidence, outcomes) {
   return caseEvidence.flatMap(({ advisory, input_sha256, evidence_sha256, layers }) => {
     const verdict = layers.at(-1);
     if (!verdict.next) return [];
-    const { bound_native_traces, sql_mapper_handoffs } = layers.find(layer => layer.stage === 'source_to_sink');
+    const { bound_native_traces, pattern_trace_evidence, sql_mapper_handoffs } = layers.find(layer => layer.stage === 'source_to_sink');
     return [{ advisory, input_sha256, evidence_sha256, pattern_outcome: outcomes.get(advisory),
       next: verdict.next, plan_sha256s: verdict.next_plan_sha256s, source_follow_up: verdict.source_follow_up,
       ...(bound_native_traces.length ? { bound_native_traces } : {}),
+      ...(pattern_trace_evidence ? { pattern_trace_evidence } : {}),
       ...(sql_mapper_handoffs?.length ? { sql_mapper_handoffs } : {}) }];
   });
 }

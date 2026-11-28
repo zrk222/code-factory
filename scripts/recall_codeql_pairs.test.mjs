@@ -142,6 +142,38 @@ test('each registered native lane accepts its own exact extraction diagnostic', 
   }
 });
 
+test('paired evidence preserves pattern traces and rejects an unbound source path', t => {
+  const { root, row, binding, value, capture, run, json } = stagedPair(t, 'src', 'PyPI', 'render(VALUE)\n');
+  const pair = { ...value.cases[0], old: capture('old', undefined, true, []) };
+  const source = binding.source_packets.old[0];
+  const trace = { rule: 'python.parameter-sql-text', anchor: { path: source.path, line: 1 },
+    sink: { path: source.path, line: 2 }, source_paths: [source.path], fixed_sink_residual: false };
+  const patternCase = { ...row, ...binding, status: 'scored', outcome: 'miss', trace_hit: true,
+    hunk_hit: false, file_hit: true, hunk_findings: [], fix_side_residual: [],
+    ...patternCapturePins(binding.source_packets), file_coverage: scannedCoverage(binding.source_packets) };
+  const evaluate = traces => {
+    const pin = json('pattern.json', {
+      schema: 'factory.recall-result.v1', scope: 'ecosystem', manifest_sha256: value.manifest.sha256,
+      manifest_cases_sha256: caseDigest([row]), ruleset_sha256: 'c'.repeat(64), profile_sha256: 'd'.repeat(64),
+      engine: { executable_sha256: 'e'.repeat(64) }, summary: { cases: 1, hunk_hits: 0, file_hits: 1 },
+      cases: [{ ...patternCase, anchored_trace_matches: traces }],
+    });
+    return run({ ...value, cases: [pair] }, { ...pin, path: join(root, pin.path) }).pattern_join;
+  };
+  const joined = evaluate([trace]);
+  const evidence = joined.case_evidence[0].layers[2].pattern_trace_evidence;
+  assert.equal(joined.combined_hunk_hits, 0);
+  assert.equal(joined.follow_up[0].next, 'review_bound_path');
+  assert.deepEqual(joined.follow_up[0].pattern_trace_evidence, evidence);
+  assert.deepEqual(evidence, { trace_sha256: caseDigest([trace]),
+    old_sarif_sha256: patternCase.captures.old.sarif.sha256,
+    fixed_sarif_sha256: patternCase.captures.fixed.sarif.sha256,
+    candidates: [{ ...trace, old_sources: [{ path: source.path, sha256: source.sha256 }] }],
+  });
+  assert.throws(() => evaluate([{ ...trace, source_paths: [source.path, 'not-captured.py'] }]),
+    /Pattern trace has no bound source packet/);
+});
+
 test('archive-bound MyBatis bindings reach review without changing strict hunk recall', t => {
   const source = [
     'package sample;',

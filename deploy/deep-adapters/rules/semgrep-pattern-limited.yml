@@ -368,16 +368,30 @@ rules:
     languages: [javascript, typescript]
     mode: taint
     pattern-sources:
-      - pattern: '$REQ.query'
-      - pattern: '$REQ.body'
-      - pattern: '$REQ.params'
-      - patterns:
+      - label: HTML_INPUT
+        pattern: '$REQ.query'
+      - label: HTML_INPUT
+        pattern: '$REQ.body'
+      - label: HTML_INPUT
+        pattern: '$REQ.params'
+      - label: HTML_INPUT
+        patterns:
           - pattern-either:
               - pattern-inside: |
                   $MD.renderer.rules.$RULE = ($TOKENS, ...) => { ... }
               - pattern-inside: |
                   $MD.renderer.rules.$RULE = function ($TOKENS, ...) { ... }
           - pattern: $TOKENS[$INDEX]
+      - label: FRAME_URL
+        exact: true
+        patterns:
+          - pattern-inside: |
+              function $F(..., $URL, ...) {
+                ...
+                const $FRAME = document.createElement("iframe");
+                ...
+              }
+          - focus-metavariable: $URL
     options:
       symbolic_propagation: true
     pattern-sanitizers:
@@ -401,7 +415,8 @@ rules:
     pattern-sinks:
       # Only string-building or direct request values can become HTML markup.
       # Objects (JSON), buffers and helper results need review in other lanes.
-      - patterns:
+      - requires: HTML_INPUT
+        patterns:
           - pattern-either:
               - pattern: '$RES.send(`...`)'
               - pattern: '$RES.send("..." + $X)'
@@ -410,7 +425,8 @@ rules:
               - pattern: '$RES.send($REQ.$SOURCE[$FIELD])'
           - pattern: '$RES.send($HTML)'
           - focus-metavariable: $HTML
-      - patterns:
+      - requires: HTML_INPUT
+        patterns:
           - pattern-either:
               - pattern-inside: |
                   const $TOKEN = new $TOKEN_TYPE($KIND, ...);
@@ -423,6 +439,38 @@ rules:
               regex: ^["']html_(inline|block)["']$
           - pattern: $TOKEN.content = $HTML
           - focus-metavariable: $HTML
+      # A caller-controlled frame URL is active content when the iframe is attached.
+      - requires: FRAME_URL
+        patterns:
+          - pattern: $FRAME.src = $URL
+          - pattern-inside: |
+              function $F(..., $URL, ...) {
+                ...
+                const $FRAME = document.createElement("iframe");
+                ...
+                $FRAME.src = $URL;
+                ...
+                document.body.appendChild($FRAME);
+                ...
+              }
+          - pattern-not-inside:
+              patterns:
+                - pattern-inside: |
+                    import $VALIDATE from "validator/lib/isURL";
+                    ...
+                    const $POLICY: $TYPE = { ..., protocols: ["https"], require_protocol: true, ... };
+                    ...
+                - pattern: |
+                    function $F(..., $URL, ...) {
+                      ...
+                      if (!$VALIDATE($URL, {...$POLICY, ...$OPTIONS})) { throw ...; }
+                      ...
+                      const $FRAME = document.createElement("iframe");
+                      ...
+                      $FRAME.src = $URL;
+                      ...
+                    }
+          - focus-metavariable: $URL
     paths:
       exclude: ["**/test/**", "**/tests/**", "**/__tests__/**", "**/testdata/**", "**/test_data/**", "**/test-data/**", "**/fixtures/**", "**/src/test/**", "**/*_test.go", "**/test_*.py", "**/*_test.py", "**/*.test.js", "**/*.test.ts", "**/*.spec.js", "**/*.spec.ts", "**/*Test.java", "**/*Tests.java", "**/*Test.cs", "**/*Tests.cs", "**/*_test.rs", "**/*_spec.rb", "**/exploits/**", "**/exploit/**", "**/poc/**", "**/pocs/**", "**/CVE-*/**", "**/cve-*/**", "**/*.generated.*", "**/*_generated.*", "**/generated/**", "**/__generated__/**", "**/*_pb2.py", "**/*.pb.go", "**/Lib/site-packages/**", "**/site-packages/**", "**/*venv*/**", "**/node_modules/**", "**/vendor/**", "**/third_party/**", "**/third-party/**", "**/bower_components/**", "**/.history/**", "**/*.min.js", "**/tests.rs", "**/test_utils.rs", "**/test_util.rs", "**/testutil/**", "**/testutils/**", "**/TestUtils/**", "**/Pods/**", "**/Carthage/**"]
     metadata:
@@ -6854,36 +6902,6 @@ rules:
     languages: [javascript, typescript]
     patterns:
       - pattern-either:
-          # A caller-controlled frame URL is active content when the iframe is attached.
-          - patterns:
-              - pattern: $FRAME.src = $URL
-              - pattern-inside: |
-                  function $F(..., $URL, ...) {
-                    ...
-                    const $FRAME = document.createElement("iframe");
-                    ...
-                    $FRAME.src = $URL;
-                    ...
-                    document.body.appendChild($FRAME);
-                    ...
-                  }
-              - pattern-not-inside:
-                  patterns:
-                    - pattern-inside: |
-                        import $VALIDATE from "validator/lib/isURL";
-                        ...
-                        const $POLICY: $TYPE = { ..., protocols: ["https"], require_protocol: true, ... };
-                        ...
-                    - pattern: |
-                        function $F(..., $URL, ...) {
-                          ...
-                          if (!$VALIDATE($URL, {...$POLICY, ...$OPTIONS})) { throw ...; }
-                          ...
-                          const $FRAME = document.createElement("iframe");
-                          ...
-                          $FRAME.src = $URL;
-                          ...
-                        }
           - patterns:
               - pattern-either:
                   - pattern: $E.innerHTML = $V

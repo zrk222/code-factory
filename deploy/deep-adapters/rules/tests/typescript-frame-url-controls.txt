@@ -5,7 +5,7 @@ const policy: UrlOptions = { protocols: ["https"], require_protocol: true };
 
 export function mountFrame(target: string) {
   const frame = document.createElement("iframe");
-  // ruleid: javascript.dom-innerhtml-from-variable
+  // ruleid: javascript.request-html-injection
   frame.src = target;
   document.body.appendChild(frame);
 }
@@ -13,14 +13,14 @@ export function mountFrame(target: string) {
 export function mountHttpsFrame(target: string, options: UrlOptions = {}) {
   if (!isURL(target, { ...policy, ...options })) { throw new Error("invalid URL"); }
   const frame = document.createElement("iframe");
-  // ok: javascript.dom-innerhtml-from-variable
+  // ok: javascript.request-html-injection
   frame.src = target;
   document.body.appendChild(frame);
 }
 
 export function mountFixedFrame() {
   const frame = document.createElement("iframe");
-  // ok: javascript.dom-innerhtml-from-variable
+  // ok: javascript.request-html-injection
   frame.src = "https://example.invalid/";
   document.body.appendChild(frame);
 }
