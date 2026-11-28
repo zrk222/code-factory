@@ -3,7 +3,7 @@
   "engine": "semgrep",
   "mode": "pattern-inventory",
   "tool_version": "2.1.0",
-  "ruleset_sha256": "5c5daafd2420f0ef3a648b9dd57d9a88f2081cff533fdbd2b91d8c9c75fd01fe",
+  "ruleset_sha256": "887247a2f60032ba6884168c18ed90fcee861c8d93f1bab72c7f74ae7658ab98",
   "commands": [
     {
       "argv": [

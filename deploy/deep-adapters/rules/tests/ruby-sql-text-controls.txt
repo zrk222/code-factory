@@ -136,3 +136,26 @@ def guarded_recursive_identifier(attrs, default_name = table_name, top_level = t
   end.join(' AND ')
   finalize(built)
 end
+
+module ActiveRecord
+  class ReviewCommentAdapter
+    def escape_sql_comment(text)
+      # ruleid: ruby.parameter-sql-text
+      text.to_s.gsub(%r{ /\* | \*/ }x, "")
+      # ruleid: ruby.parameter-sql-text
+      text.gsub!(%r{ /\* | \*/ }x, "")
+    end
+
+    def sanitize_as_sql_comment(text)
+      # ok: ruby.parameter-sql-text
+      text.to_s.gsub(%r{\A/\*|\*/\z}, "")
+      # ok: ruby.parameter-sql-text
+      text.to_s.gsub(%r{ /\* | \*/ }x, " ")
+    end
+
+    def display_label(text)
+      # ok: ruby.parameter-sql-text
+      text.to_s.gsub(%r{ /\* | \*/ }x, "")
+    end
+  end
+end

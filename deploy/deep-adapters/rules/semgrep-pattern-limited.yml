@@ -5406,6 +5406,25 @@ rules:
           - pattern-regex: '"(?:[^"\\\n]|\\.)*?(?<![\w.])(?:(?i:select\s[^"\n]*?\bfrom|insert\s+into|update\s+[\w.`]+\s+set|delete\s+from)|WHERE|LIMIT|OFFSET|ORDER\s+BY|GROUP\s+BY|HAVING|AND|OR)\b(?:[^"\\\n]|\\.)*?(?<!`)(?<!\\")#\{(?!\s*(?:[\w:]+\.)*(?:quote\w*|quoted_\w+|sanitize\w*|table_name|quote_table_name|quote_column_name|connection\.quote\w*)\b)(?![^}\n]*\.(?:to_[if]|to_sql|id)\s*\})[^}\n]*\}'
           # ActiveRecord query methods given an interpolated string.
           - pattern-regex: '\.(?:where|order|reorder|group|having|joins|select|pluck|from|find_by_sql|lock|count_by_sql)\(\s*(?:Arel\.sql\(\s*)?"[^"\n]*(?<!`)(?<!\\")#\{(?!\s*(?:[\w:]+\.)*(?:quote\w*|quoted_\w+|sanitize\w*|table_name|quote_table_name|quote_column_name)\b)(?![^}\n]*\.(?:to_[if]|to_sql|id)\s*\})[^}\n]*\}'
+          # Deleting interior SQL-comment delimiters can rejoin their surrounding text.
+          - patterns:
+              - pattern-inside: |
+                  module ActiveRecord
+                    ...
+                  end
+              - pattern-inside: |
+                  def $ESCAPER(...)
+                    ...
+                  end
+              - metavariable-regex:
+                  metavariable: $ESCAPER
+                  regex: '^(?:sanitize_as_sql_comment|escape_sql_comment)$'
+              - pattern-either:
+                  - pattern: $TEXT.gsub($DELIMITERS, "")
+                  - pattern: $TEXT.gsub!($DELIMITERS, "")
+              - metavariable-regex:
+                  metavariable: $DELIMITERS
+                  regex: '(?s)\A%r\{(?!.*\\A.*\\[zZ])(?=.*/.{0,48}\\\*)(?=.*\\\*.{0,48}/).*\}[imxounes]*\z'
           # Match the same validated value on both sides using the portable regex frontend.
           - patterns:
               - pattern-regex: '(?m)^[ \t]*case[ \t]+(?P<VALUE>[A-Za-z_]\w*)[ \t]*\r?$(?:\n[ \t]*(?:when[ \t]+[^\r\n]*|#[^\r\n]*)?\r?$)+'
