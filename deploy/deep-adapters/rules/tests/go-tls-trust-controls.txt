@@ -178,3 +178,53 @@ func configurePeerWithPrecondition(peer *wg.WireGuardHandler, enabled bool, name
     return
   }
 }
+
+func persistSession(w http.ResponseWriter, r *http.Request) (bool, error) {
+    secure := false
+    if legacyProtocol(r) == "https" {
+        secure = true
+    }
+    cookie := &http.Cookie{Name: "session", Secure: secure}
+    http.SetCookie(w, cookie)
+    return true, nil
+}
+
+func legacyProtocol(r *http.Request) string {
+    // ruleid: go.tls-peer-not-verified
+    if r.Header.Get("X-Forwarded-Proto") == "https" {
+        return "https"
+    } else {
+        return "http"
+    }
+}
+
+func persistCheckedSession(w http.ResponseWriter, r *http.Request) (bool, error) {
+    secure := false
+    if verifiedProtocol(r) == "https" {
+        secure = true
+    }
+    cookie := &http.Cookie{Name: "session", Secure: secure}
+    http.SetCookie(w, cookie)
+    return true, nil
+}
+
+func verifiedProtocol(r *http.Request) string {
+    if r.TLS != nil {
+        return "https"
+    }
+    // ok: go.tls-peer-not-verified
+    if r.Header.Get("X-Forwarded-Proto") == "https" {
+        return "https"
+    } else {
+        return "http"
+    }
+}
+
+func proxyTelemetry(r *http.Request) string {
+    // ok: go.tls-peer-not-verified
+    if r.Header.Get("X-Forwarded-Proto") == "https" {
+        return "https"
+    } else {
+        return "http"
+    }
+}

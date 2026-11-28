@@ -7225,7 +7225,7 @@ rules:
       cwe: ["CWE-295"]
       scope: tls.Config ClientAuth set to a mode that requests or requires client certificates without chain verification.
   - id: go.tls-peer-not-verified
-    message: Review peer authentication. Verify TLS peers, check certificate validity before signature verification, and reject empty decoded WireGuard key material.
+    message: Review peer authentication. Verify TLS peers, check certificate validity before signature verification, and reject empty decoded WireGuard key material, and account for direct TLS when setting secure cookies.
     severity: INFO
     languages: [go]
     pattern-either:
@@ -7307,6 +7307,51 @@ rules:
                 $KEY, $ERR = $KDF.DeriveKey($KEY, $BYTES)
                 ...
               }
+      # Tie the request scheme to the Secure flag on the cookie actually issued.
+      - patterns:
+          - pattern: $REQ.Header.Get($PROTO) == "https"
+          - pattern-inside: |-
+              func $FUNC(..., $REQ *http.Request, ...) string {
+                  ...
+                  if $REQ.Header.Get($PROTO) == "https" {
+                      return "https"
+                  } else {
+                      return "http"
+                  }
+                  ...
+              }
+          - pattern-inside: |-
+              func $LOGIN(..., $R *http.Request, ...) ($RESULT, $ERROR) {
+                  ...
+                  $SECURE := false
+                  if $FUNC($R) == "https" {
+                      $SECURE = true
+                  }
+                  ...
+                  $COOKIE := &http.Cookie{..., Secure: $SECURE, ...}
+                  ...
+                  http.SetCookie($WRITER, $COOKIE)
+                  ...
+              }
+              ...
+              func $FUNC(..., $REQ *http.Request, ...) string { ... }
+          - pattern-not-inside: |-
+              func $FUNC(..., $REQ *http.Request, ...) string {
+                  ...
+                  if $REQ.TLS != nil {
+                      return "https"
+                  }
+                  ...
+                  if $REQ.Header.Get($PROTO) == "https" {
+                      return "https"
+                  } else {
+                      return "http"
+                  }
+                  ...
+              }
+          - metavariable-regex:
+              metavariable: "$PROTO"
+              regex: "^(?:\"X-Forwarded-Proto\"|(?:[A-Za-z_]\\w*\\.)?HEADER_FORWARDED_PROTO)$"
       # A peer certificate read under a length check without VerifiedChains.
       - patterns:
           - pattern-either:
@@ -7342,7 +7387,7 @@ rules:
       category: security
       confidence: LOW
       cwe: ["CWE-295", "CWE-319"]
-      scope: Unverified TLS peer certificates, unconditional insecure gRPC dial options, PEM certificates used without a validity check, and decoded WireGuard key material used without a nonempty check.
+      scope: Unverified TLS peer certificates, unconditional insecure gRPC dial options, PEM certificates used without a validity check, decoded WireGuard key material used without a nonempty check, and cookie Secure flags derived without checking direct TLS.
   - id: javascript.tls-reject-unauthorized-disabled
     message: Certificate verification is disabled for a TLS connection; remove rejectUnauthorized false and trust the needed CA instead.
     severity: INFO
