@@ -94,10 +94,12 @@ function registeredPolicies(root, bundle, manifest) {
 const archiveVerifier = String.raw`
 import hashlib, json, sys, zipfile
 from collections import Counter
-def digest_of(content):
-    digest = hashlib.sha256()
+def digest_of(content, prefix=b"", raw_digest=None):
+    digest = hashlib.sha256(prefix)
     for chunk in iter(lambda: content.read(1024 * 1024), b""):
         digest.update(chunk)
+        if raw_digest is not None:
+            raw_digest.update(chunk)
     return digest.hexdigest()
 
 def verify_group(items):
@@ -110,15 +112,26 @@ def verify_group(items):
             with zipfile.ZipFile(content) as archive:
                 entries = Counter(entry.filename for entry in archive.infolist())
                 verified = {}
+                bom_reconstructions = []
                 for packet in item["packets"]:
                     name = item["prefix"] + "/" + packet["path"] if item["prefix"] else packet["path"]
                     if entries[name] != 1:
                         raise ValueError("Source archive entry is missing or ambiguous for " + item["side"] + ": " + packet["path"])
                     entry = archive.getinfo(name)
+                    # The pinned C# extractor can omit a UTF-8 BOM in its ZIP.
+                    # Restore it in the digest only and prove the original fingerprint.
+                    bom = b"\xef\xbb\xbf" if (item["csharp_utf8_bom"]
+                        and packet["path"].lower().endswith(".cs")
+                        and entry.file_size + 3 == packet["bytes"]) else b""
+                    raw_digest = hashlib.sha256() if bom else None
                     with archive.open(entry) as data:
-                        if entry.file_size != packet["bytes"] or digest_of(data) != packet["sha256"]:
+                        if (entry.is_dir() or entry.file_size + len(bom) != packet["bytes"]
+                                or digest_of(data, bom, raw_digest) != packet["sha256"]):
                             raise ValueError("Source archive packet bytes differ for " + item["side"] + ": " + packet["path"])
                     verified[packet["path"]] = {"state": "packet_verified", "sha256": packet["sha256"]}
+                    if raw_digest is not None:
+                        bom_reconstructions.append({"path": packet["path"],
+                            "source_sha256": packet["sha256"], "archive_member_sha256": raw_digest.hexdigest()})
                 side_bindings = []
                 for path in item["references"]:
                     name = item["prefix"] + "/" + path if item["prefix"] else path
@@ -130,7 +143,7 @@ def verify_group(items):
                     else:
                         binding = {"state": "ambiguous" if entries[name] > 1 else "missing"}
                     side_bindings.append({"path": path, **binding})
-                bindings[item["side"]] = side_bindings
+                bindings[item["side"]] = {"sources": side_bindings, "bom_reconstructions": bom_reconstructions}
     return bindings
 
 print(json.dumps([verify_group(items) for items in json.load(sys.stdin)], separators=(",", ":")))
@@ -280,7 +293,8 @@ function nativeCapture(root, capture, side, input, engineVersion, policy, extrac
     fingerprints: { ...captureFingerprints(capture, input.revisions[side], policy, packets, findings, flows),
       extraction_coverage_sha256: caseDigest([coverage]) },
     archive: { archive: boundPath(root, capture.archive), sha256: capture.archive.sha256,
-      prefix: capture.archive_prefix, packets, references, side: input.ghsa + '/' + side } };
+      prefix: capture.archive_prefix, packets, references, side: input.ghsa + '/' + side,
+      csharp_utf8_bom: extractionId === 'cs/diagnostics/successfully-extracted-files' && engineVersion === '2.27.1' } };
 }
 
 const pendingFamilyAlerts = Symbol('pendingFamilyAlerts');
@@ -720,12 +734,13 @@ function bindTraceSources(observations, bindings) {
   for (const row of observations) {
     const sourcesBySide = {};
     for (const side of ['old', 'fixed']) {
-      const sources = bindings[row.advisory + '/' + side];
+      const { sources, bom_reconstructions: bom } = bindings[row.advisory + '/' + side] ?? {};
       requireProof(Array.isArray(sources), 'Missing trace-source verification for ' + row.advisory + '/' + side);
       sourcesBySide[side] = new Map(sources.map(source => [source.path, source]));
       const states = {};
       for (const source of sources) states[source.state] = (states[source.state] ?? 0) + 1;
       Object.assign(row.fingerprints[side], { trace_sources_sha256: caseDigest(sources), trace_source_states: states });
+      if (bom.length) row.fingerprints[side].csharp_utf8_bom_reconstructions = bom;
     }
     row.native_family_alerts = summarizeFamilyAlerts(row[pendingFamilyAlerts], sourcesBySide);
     delete row[pendingFamilyAlerts];

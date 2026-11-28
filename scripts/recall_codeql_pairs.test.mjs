@@ -34,7 +34,8 @@ function patternCapturePins(packets) {
   return { captures, scan_sides };
 }
 
-function stagedPair(t, archivePrefix = 'src', ecosystem = 'PyPI', trailingSource = '') {
+function stagedPair(t, archivePrefix = 'src', ecosystem = 'PyPI', trailingSource = '', prefixes = {}) {
+  const { sourcePrefix = '', archiveTextPrefix = sourcePrefix } = prefixes;
   const root = mkdtempSync(join(tmpdir(), 'cf-codeql-pair-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const write = (path, bytes) => {
@@ -48,10 +49,12 @@ function stagedPair(t, archivePrefix = 'src', ecosystem = 'PyPI', trailingSource
   const manifest = json('manifest.json', { cases: [row], cases_sha256: caseDigest([row]) });
   const diff = write('diff.patch', `diff --git a/${sample} b/${sample}\n--- a/${sample}\n+++ b/${sample}\n@@ -1 +1 @@\n-VALUE = 1\n+VALUE = 2\n`);
   const changes = write('changes.z', `M\0${sample}\0`);
-  const source = { old: 'VALUE = 1\n' + trailingSource, fixed: 'VALUE = 2\n' + trailingSource };
+  const source = { old: sourcePrefix + 'VALUE = 1\n' + trailingSource, fixed: sourcePrefix + 'VALUE = 2\n' + trailingSource };
+  const archiveText = Object.fromEntries(Object.entries(source).map(([side, text]) =>
+    [side, archiveTextPrefix + text.slice(sourcePrefix.length)]));
   const revisions = { old: 'a'.repeat(40), fixed: row.fix };
   const source_packets = Object.fromEntries(Object.entries(source).map(([side, bytes]) => [
-    side, [{ path: sample, bytes: bytes.length, sha256: sha256(bytes) }],
+    side, [{ path: sample, bytes: Buffer.byteLength(bytes), sha256: sha256(bytes) }],
   ]));
   const binding = { ghsa: row.ghsa, revisions, source_packets, diff_sha256: diff.sha256, changed_files_sha256: changes.sha256 };
   const prepared = json('case.json', { ...binding, status: 'ready', case_sha256: caseDigest([row]) });
@@ -65,7 +68,7 @@ function stagedPair(t, archivePrefix = 'src', ecosystem = 'PyPI', trailingSource
   const zip = spawnSync(process.env.CF_RECALL_PYTHON ?? 'python', ['-I', '-c',
     'import json, sys, zipfile\nfor side, text in json.load(sys.stdin).items():\n with zipfile.ZipFile(side + ".zip", "w") as a:\n  a.writestr(sys.argv[1] + "/" + sys.argv[2], text)\n  a.writestr(sys.argv[1] + "/helper.py", "VALUE = 0\\n")',
     archivePrefix, sample],
-  { cwd: root, input: JSON.stringify(source), encoding: 'utf8', windowsHide: true });
+  { cwd: root, input: JSON.stringify(archiveText), encoding: 'utf8', windowsHide: true });
   assert.equal(zip.status, 0, zip.stderr ?? zip.error?.message);
   const capture = (side, invocations = [{ executionSuccessful: true, toolExecutionNotifications: [{
     descriptor: { id: extractionId }, level: 'none',
@@ -87,6 +90,31 @@ function stagedPair(t, archivePrefix = 'src', ecosystem = 'PyPI', trailingSource
   return { root, row, value, capture, binding, inputSha256, json, write,
     run: (input, pattern) => scoreCodeqlPairs(join(root, json('bundle.json', input).path), pattern) };
 }
+
+test('C# archive proof reconstructs only an omitted UTF-8 BOM and binds both byte digests', t => {
+  const { value, run, binding, capture } = stagedPair(t, 'src', 'NuGet', '',
+    { sourcePrefix: '\uFEFF', archiveTextPrefix: '' });
+  const [scored] = run(value).cases;
+  for (const side of ['old', 'fixed']) {
+    const [packet] = binding.source_packets[side];
+    assert.equal(scored.native_coverage[side].complete, true);
+    assert.deepEqual(scored.fingerprints[side].csharp_utf8_bom_reconstructions, [{
+      path: 'Sample.cs', source_sha256: packet.sha256,
+      archive_member_sha256: sha256(side === 'old' ? 'VALUE = 1\n' : 'VALUE = 2\n'),
+    }]);
+  }
+  const old = capture('old', [{ executionSuccessful: true, toolExecutionNotifications: [{
+    descriptor: { id: 'cs/diagnostics/extraction-errors' }, level: 'error',
+  }] }]);
+  assert.throws(() => run({ ...value, cases: [{ ...value.cases[0], old }] }), /Unqualified CodeQL report/);
+});
+
+test('archive proof rejects BOM-sized differences outside the pinned C# normalization', t => {
+  for (const [ecosystem, sourcePrefix] of [['NuGet', '\uFEFE'], ['PyPI', '\uFEFF']]) {
+    const { value, run } = stagedPair(t, 'src', ecosystem, '', { sourcePrefix, archiveTextPrefix: '' });
+    assert.throws(() => run(value), /Source archive packet bytes differ/);
+  }
+});
 
 test('JavaScript needs parsed content evidence in addition to archive membership', t => {
   const { value, capture, run } = stagedPair(t, 'src', 'npm');
