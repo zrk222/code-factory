@@ -9,12 +9,17 @@ _QUICK_HELP = """Code Factory - review your code and its evidence.
 Start here:
   Scan my code       factory scan --root .
   Python checks only factory scan --static-only --root .
+  See a weak test    factory first-proof --root .
   Open dashboard     factory studio --root .
   Get guidance       factory guide
 
+Five bricks (SpecLine, ForgeLine, HSF, Prestige + this core):
+  Check the bricks   factory doctor
+  Preview the chain  factory init && factory assemble <feature> --dry-run
+
 Next steps:
   More scan options  factory scan --help
-  Check setup        factory doctor --strict --json
+  Setup as JSON      factory doctor --strict --json
   All commands       factory --help-all
 
 Default scan includes applicable checks and authorized configured workers.
