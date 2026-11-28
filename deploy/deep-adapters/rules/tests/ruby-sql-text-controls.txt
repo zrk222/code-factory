@@ -203,3 +203,42 @@ class CheckedBinaryAdapter < ActiveModel::Type::Binary
     value.delete("-")
   end
 end
+
+class ImageSortController < ApplicationController
+  def index
+    if params[:order]
+      params[:order] = 'image asc'
+    else
+      # ruleid: ruby.parameter-sql-text
+      params[:order] = "#{params[:sort_by]} #{direction(params[:sort_order])}"
+    end
+    sorted_images
+  end
+
+  def sorted_images
+    Image.all.order(params[:order])
+  end
+end
+
+class CheckedImageSortController < ApplicationController
+  def index
+    params[:sort_by] = allowed_column(params[:sort_by])
+    if params[:order]
+      params[:order] = 'image asc'
+    else
+      # ok: ruby.parameter-sql-text
+      params[:order] = "#{params[:sort_by]} #{direction(params[:sort_order])}"
+    end
+    sorted_images
+  end
+
+  COLUMNS = %w[image size].freeze
+
+  def allowed_column(column)
+    COLUMNS.include?(column) ? column : 'image'
+  end
+
+  def sorted_images
+    Image.all.order(params[:order])
+  end
+end

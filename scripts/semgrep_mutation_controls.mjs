@@ -174,7 +174,7 @@ export const fixedReviewedFindingCounts = Object.freeze({
   'opt.factory.rules.go.request-path-traversal': 1,
   'opt.factory.rules.go.request-sql-injection': 6,
   'opt.factory.rules.go.tls-client-cert-requested-not-verified': 1,
-  'opt.factory.rules.go.tls-peer-not-verified': 2,
+  'opt.factory.rules.go.tls-peer-not-verified': 3,
   'opt.factory.rules.java.archive-path-traversal': 3,
   'opt.factory.rules.java.disabled-hostname-verification': 5,
   'opt.factory.rules.java.parameter-sql-text': 10,
@@ -217,7 +217,7 @@ export const fixedReviewedFindingCounts = Object.freeze({
   'opt.factory.rules.ruby.archive-path-traversal': 2,
   'opt.factory.rules.ruby.disabled-tls-verification': 7,
   'opt.factory.rules.ruby.parameter-shell-command': 8,
-  'opt.factory.rules.ruby.parameter-sql-text': 11,
+  'opt.factory.rules.ruby.parameter-sql-text': 12,
   'opt.factory.rules.ruby.request-command-injection': 4,
   'opt.factory.rules.ruby.request-html-injection': 1,
   'opt.factory.rules.ruby.request-path-traversal': 5,
@@ -314,7 +314,7 @@ export function verifyJavascriptControlMatrix(manifest) {
 
 // Reviewed totals bind the enabled rule set and exact annotated finding count.
 const REVIEWED_RULES = 64;
-const REVIEWED_FINDINGS = 434;
+const REVIEWED_FINDINGS = 436;
 
 export function verifyFindingCountMatrix(manifest, ruleIds) {
   const expectedRuleIds = Object.keys(fixedReviewedFindingCounts).sort();

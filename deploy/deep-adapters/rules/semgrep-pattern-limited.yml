@@ -5592,6 +5592,56 @@ rules:
                     end
                     ...
                   end
+          # Bind an interpolated request sort column to the ORM order sink.
+          - patterns:
+              - pattern: params[:order] = $VALUE
+              - pattern-inside: |
+                  class $C < $P
+                    ...
+                    def $ENTRY(...)
+                      ...
+                      if params[:order]
+                        ...
+                      else
+                        params[:order] = $VALUE
+                        ...
+                      end
+                      ...
+                      <... $QUERY(...) ...>
+                      ...
+                    end
+                    ...
+                    def $QUERY(...)
+                      ...
+                      <... $REL.order(params[:order]) ...>
+                      ...
+                    end
+                    ...
+                  end
+              - metavariable-regex:
+                  metavariable: $VALUE
+                  regex: '^"#\{\s*params\[:sort_by\]\s*\}\s+#\{'
+              - pattern-not-inside: |
+                  class $CONTROLLER < $PARENT
+                    ...
+                    def $GUARDED(...)
+                      ...
+                      params[:sort_by] = $VALIDATE(params[:sort_by])
+                      ...
+                      if params[:order]
+                        ...
+                      else
+                        params[:order] = ...
+                        ...
+                      end
+                      ...
+                    end
+                    ...
+                    def $VALIDATE($COLUMN)
+                      $ALLOW.include?($COLUMN) ? $COLUMN : "..."
+                    end
+                    ...
+                  end
           # Bind nested condition keys to their caller and their SQL identifier.
           - patterns:
               - pattern-inside: |
@@ -6974,10 +7024,41 @@ rules:
       cwe: ["CWE-295"]
       scope: tls.Config ClientAuth set to a mode that requests or requires client certificates without chain verification.
   - id: go.tls-peer-not-verified
-    message: The TLS peer is not verified; a gRPC client dials without transport security, or a handler trusts a peer certificate without checking VerifiedChains. Configure TLS credentials, or require len(r.TLS.VerifiedChains) > 0 first.
+    message: Review certificate trust. Verify TLS peers and check a parsed certificate validity period before using it to verify a signature.
     severity: INFO
     languages: [go]
     pattern-either:
+      # Check validity before using a parsed PEM certificate for signature verification.
+      - patterns:
+          - pattern: return $CERT.PublicKey.(*rsa.PublicKey), nil
+          - pattern-inside: |
+              func $KEY(..., $PEM string, ...) (*rsa.PublicKey, error) {
+                  ...
+                  $BLOCK, $REST := pem.Decode([]byte($PEM))
+                  ...
+                  $CERT, $PARSE := x509.ParseCertificate($BLOCK.Bytes)
+                  ...
+                  return $CERT.PublicKey.(*rsa.PublicKey), nil
+              }
+          - pattern-inside: |
+              func ($RECV *$TYPE) $VERIFY(...) error {
+                  ...
+                  $PUB, $ERR := $KEY(..., $RECV.$FIELD, ...)
+                  ...
+                  $ERR = rsa.VerifyPKCS1v15($PUB, ...)
+                  ...
+              }
+              ...
+              func $KEY(...) (*rsa.PublicKey, error) { ... }
+          - pattern-not-inside: |
+              func $KEY(...) (*rsa.PublicKey, error) {
+                  ...
+                  $CERT, $PARSE := x509.ParseCertificate(...)
+                  ...
+                  if time.Now().Before($CERT.NotBefore) || time.Now().After($CERT.NotAfter) { return nil, ... }
+                  ...
+                  return $CERT.PublicKey.(*rsa.PublicKey), nil
+              }
       # A peer certificate read under a length check without VerifiedChains.
       - patterns:
           - pattern-either:
@@ -7013,7 +7094,7 @@ rules:
       category: security
       confidence: LOW
       cwe: ["CWE-295", "CWE-319"]
-      scope: Handlers that read the first peer certificate under a length check without consulting VerifiedChains, and unconditional insecure gRPC dial options.
+      scope: Unverified TLS peer certificates, unconditional insecure gRPC dial options, and PEM certificate keys used for RSA signature verification without a validity check.
   - id: javascript.tls-reject-unauthorized-disabled
     message: Certificate verification is disabled for a TLS connection; remove rejectUnauthorized false and trust the needed CA instead.
     severity: INFO

@@ -3,7 +3,7 @@
   "engine": "semgrep",
   "mode": "pattern-limited",
   "tool_version": "2.1.0",
-  "ruleset_sha256": "5516eda084289fad7ecd1c7fceb713bbd370778d06cc8b70fe41ecb1f49dda2a",
+  "ruleset_sha256": "bab403d83379e648005dd13c2859b1a760890f285895e3a358c4e05270ef9947",
   "commands": [
     {
       "argv": [

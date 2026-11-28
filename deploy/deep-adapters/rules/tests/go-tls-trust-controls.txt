@@ -1,6 +1,12 @@
 package controls
 
 import (
+	"crypto"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/pem"
+	"errors"
+	"time"
 	"crypto/tls"
 	"net/http"
 
@@ -45,4 +51,55 @@ func dialOpt(addr string, plaintext bool) (*grpc.ClientConn, error) {
 		opts = append(opts, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	}
 	return grpc.Dial(addr, opts...)
+}
+
+type signatureCheck struct {
+  certificate string
+}
+
+func (s *signatureCheck) validate(digest, signature []byte) error {
+  key, err := signingKey(s.certificate)
+  if err != nil {
+    return err
+  }
+  err = rsa.VerifyPKCS1v15(key, crypto.SHA256, digest, signature)
+  return err
+}
+
+func signingKey(certificate string) (*rsa.PublicKey, error) {
+  block, _ := pem.Decode([]byte(certificate))
+  if block == nil {
+    return nil, errors.New("invalid PEM")
+  }
+  cert, err := x509.ParseCertificate(block.Bytes)
+  if err != nil {
+    return nil, err
+  }
+  // ruleid: go.tls-peer-not-verified
+  return cert.PublicKey.(*rsa.PublicKey), nil
+}
+
+func (s *signatureCheck) validateDated(digest, signature []byte) error {
+  key, err := datedSigningKey(s.certificate)
+  if err != nil {
+    return err
+  }
+  err = rsa.VerifyPKCS1v15(key, crypto.SHA256, digest, signature)
+  return err
+}
+
+func datedSigningKey(certificate string) (*rsa.PublicKey, error) {
+  block, _ := pem.Decode([]byte(certificate))
+  if block == nil {
+    return nil, errors.New("invalid PEM")
+  }
+  cert, err := x509.ParseCertificate(block.Bytes)
+  if err != nil {
+    return nil, err
+  }
+  if time.Now().Before(cert.NotBefore) || time.Now().After(cert.NotAfter) {
+    return nil, errors.New("certificate outside validity window")
+  }
+  // ok: go.tls-peer-not-verified
+  return cert.PublicKey.(*rsa.PublicKey), nil
 }
