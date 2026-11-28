@@ -3023,41 +3023,46 @@ def map_scan_jobs(jobs, scan, settle=None, absorb=None):
     return [(job[0], row) for job, row in zip(jobs, rows)]
 
 
+def _batch_memo(source_model_out):
+    source = (source_model_out or {}).get("source")
+    return getattr(source, "class_chain_memo", None)
+
+
+def _batch_settle(source_model_out):
+    # The parent's batch exit re-validates every merged path against fresh
+    # source, so a worker checks only what lives in its own memory.
+    from .credential_role_constructor_provider import _view, helper_epochs_valid
+
+    current = _batch_memo(source_model_out)
+    state = getattr(current, "_analysis_batch", None)
+    if state is None:
+        return None
+    fresh = (
+        current.matches(current.imports, current.classes, current.audit)
+        and _view(current.imports, current.classes) == current.view
+        and current.index.inventory == current.inventory
+        and helper_epochs_valid(state.helper_epoch)
+    )
+    return fresh, dict(current.index.validated)
+
+
+def _batch_absorb(source_model_out, states):
+    from .runtime_audit_common import RuntimeAuditError
+
+    current = _batch_memo(source_model_out)
+    for item in states:
+        if item is not None and (current is None or not item[0]):
+            raise RuntimeAuditError("E_INPUT_CHANGED", "Shared batch rejected.")
+        if item is not None:
+            current.index.validated.update(item[1])
+
+
 def scan_batch_bridge(source_model_out):
     """Carry each forked worker's batch freshness and validated paths back to the parent."""
-
-    def memo():
-        source = (source_model_out or {}).get("source")
-        return getattr(source, "class_chain_memo", None)
-
-    def settle():
-        # The parent's batch exit re-validates every merged path against fresh
-        # source, so a worker checks only what lives in its own memory.
-        from .credential_role_constructor_provider import _view, helper_epochs_valid
-
-        current = memo()
-        state = getattr(current, "_analysis_batch", None)
-        if state is None:
-            return None
-        fresh = (
-            current.matches(current.imports, current.classes, current.audit)
-            and _view(current.imports, current.classes) == current.view
-            and current.index.inventory == current.inventory
-            and helper_epochs_valid(state.helper_epoch)
-        )
-        return fresh, dict(current.index.validated)
-
-    def absorb(states):
-        from .runtime_audit_common import RuntimeAuditError
-
-        current = memo()
-        for item in states:
-            if item is not None and (current is None or not item[0]):
-                raise RuntimeAuditError("E_INPUT_CHANGED", "Shared batch rejected.")
-            if item is not None:
-                current.index.validated.update(item[1])
-
-    return settle, absorb
+    return (
+        lambda: _batch_settle(source_model_out),
+        lambda states: _batch_absorb(source_model_out, states),
+    )
 
 
 def provider_expr_root(expr):
@@ -3109,20 +3114,9 @@ def _owning_module(nodes, parents):
     return None
 
 
-def provider_reachable_events(
-    nodes, parents, aliases, audit, capture=False, argument=False
-):
-    """Provider events for nodes that can record a fact, and the alias bindings.
-
-    Events, bindings and root names are kept on the owning module for this exact
-    node tuple and parent map. With the plain alias resolver only events whose
-    root names reach an alias key (directly or through bindings) are returned,
-    plus every node whose capture or argument predicate would run, so predicates
-    are evaluated on exactly the original nodes in the original order. The others
-    cannot record a fact. Any other resolver gets every event.
-    """
+def _provider_event_index(nodes, parents):
+    """Events, bindings and root names, kept on the owning module for this node tuple and parent map."""
     from .finite_capture import _provider_alias_bindings, _provider_events
-    from .review_audits import _resolved_ast_name
 
     module = _owning_module(nodes, parents)
     cached = getattr(module, "_security_provider_events", None)
@@ -3141,7 +3135,24 @@ def provider_reachable_events(
         cached = (nodes, parents, events, bindings, roots, values)
         if module is not None:
             module._security_provider_events = cached
-    events, bindings, roots, values = cached[2:]
+    return cached[2:]
+
+
+def provider_reachable_events(
+    nodes, parents, aliases, audit, capture=False, argument=False
+):
+    """Provider events for nodes that can record a fact, and the alias bindings.
+
+    Events, bindings and root names are kept on the owning module for this exact
+    node tuple and parent map. With the plain alias resolver only events whose
+    root names reach an alias key (directly or through bindings) are returned,
+    plus every node whose capture or argument predicate would run, so predicates
+    are evaluated on exactly the original nodes in the original order. The others
+    cannot record a fact. Any other resolver gets every event.
+    """
+    from .review_audits import _resolved_ast_name
+
+    events, bindings, roots, values = _provider_event_index(nodes, parents)
     if getattr(audit, "_resolved_ast_name", None) is not _resolved_ast_name:
         return events, bindings
     reachable = provider_reachable_names(aliases, values)
