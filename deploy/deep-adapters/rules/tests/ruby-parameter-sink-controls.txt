@@ -123,3 +123,61 @@ class LegacyQueryController < ApplicationController
     client.searchlogic(params[:criteria])
   end
 end
+
+module EventMachine
+  class UncheckedHandshake < Connection
+    def connection_completed
+      @owner.connection_completed
+    end
+  end
+
+  class AsyncConnection
+    def connect
+      EventMachine.bind_connect(@local, @host, @port, UncheckedHandshake) do |stream|
+        @stream = stream
+      end
+    end
+
+    def negotiate
+      # ruleid: ruby.disabled-tls-verification
+      @stream.start_tls(@options)
+    end
+  end
+end
+
+module EventMachine
+  class CheckedHandshake < Connection
+    def connection_completed
+      @owner.connection_completed
+    end
+
+    def ssl_verify_peer(certificate)
+      if @store.verify(certificate)
+        true
+      else
+        raise OpenSSL::SSL::SSLError
+      end
+    end
+
+    def ssl_handshake_completed
+      unless OpenSSL::SSL.verify_certificate_identity(@certificate, @host)
+        raise OpenSSL::SSL::SSLError
+      else
+        true
+      end
+    end
+  end
+
+  class CheckedAsyncConnection
+    def connect
+      EventMachine.bind_connect(@local, @host, @port, CheckedHandshake) do |stream|
+        @stream = stream
+      end
+    end
+
+    def negotiate
+      # ok: ruby.disabled-tls-verification
+      @stream.start_tls(@options)
+    end
+  end
+end

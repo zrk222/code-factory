@@ -1605,6 +1605,67 @@ rules:
     severity: INFO
     languages: [ruby]
     pattern-either:
+      # A custom EventMachine connection must perform both peer chain and hostname checks.
+      - patterns:
+          - pattern: $CONN.start_tls($OPTIONS)
+          - pattern-inside: |
+              module EventMachine
+                ...
+                class $WRAPPER < Connection
+                  ...
+                  def connection_completed
+                    $OWNER.connection_completed
+                  end
+                  ...
+                end
+                ...
+                class $CLIENT
+                  ...
+                  def $START(...)
+                    ...
+                    EventMachine.bind_connect(..., $WRAPPER) do |$CALLBACK|
+                      ...
+                    end
+                    ...
+                  end
+                  ...
+                  def $SECURE(...)
+                    ...
+                    <... $CONN.start_tls($OPTIONS) ...>
+                    ...
+                  end
+                  ...
+                end
+                ...
+              end
+          - pattern-not-inside: |
+              module EventMachine
+                ...
+                class $WRAPPER < Connection
+                  ...
+                  def ssl_verify_peer(...)
+                    ...
+                    if $STORE.verify(...)
+                      ...
+                    else
+                      ...
+                    end
+                    ...
+                  end
+                  ...
+                  def ssl_handshake_completed
+                    ...
+                    unless OpenSSL::SSL.verify_certificate_identity(...)
+                      ...
+                    else
+                      ...
+                    end
+                    ...
+                  end
+                  ...
+                end
+                ...
+              end
       - pattern: $CTX.verify_mode = OpenSSL::SSL::VERIFY_NONE
       - pattern: "$F(..., verify_mode: OpenSSL::SSL::VERIFY_NONE, ...)"
       - pattern: "$F(..., ssl_verify_mode: OpenSSL::SSL::VERIFY_NONE, ...)"
@@ -5122,6 +5183,9 @@ rules:
     languages: [go]
     mode: taint
     pattern-sources:
+    - label: CONNECTION_POLICY
+      exact: true
+      pattern: sqlite.Limit($CONN, $LIMIT, 0)
     # SQL NULL output identifies a literal serializer. An immediate decimal append
     # in the adjacent integer case has no delimiter or sign guard.
     - label: SQL_NUMERIC
@@ -5195,6 +5259,38 @@ rules:
           - pattern-not: sqlbuilder.Escape(...)
           - pattern-not: sqlbuilder.EscapeAll(...)
     pattern-sinks:
+    # Initialize the SQLite connection policy on each connection used by the pool.
+    - requires: CONNECTION_POLICY
+      patterns:
+      - pattern: sqlite.Limit($CONN, $LIMIT, 0)
+      - metavariable-regex: {metavariable: $LIMIT, regex: '(?i)^(?:sqlite(?:3)?\.)?(?:sqlite|sqlite3)?_?limit_?attached$'}
+      - pattern-inside: |
+          func $SETUP($POOL *sql.DB) error {
+            ...
+            $CONN, $ACQUIRE := $POOL.Conn(...)
+            ...
+          }
+      - pattern-inside: |
+          func $OPEN(...) (*$WRAP, error) {
+            ...
+            $DB, $OPENERR := sql.Open("sqlite", ...)
+            ...
+            if $CHECK := $SETUP($DB); $CHECK != nil { ... }
+            ...
+            return &$WRAP{$INITFIELD: $DB, ...}, nil
+          }
+          ...
+          func $SETUP($POOL *sql.DB) error { ... }
+      - pattern-inside: |
+          func $SETUP($POOL *sql.DB) error { ... }
+          ...
+          func ($RECV *$EXECWRAP) $EXEC(...) (int64, error) {
+            ...
+            $RESULT, $ERR := $RECV.$USEFIELD.Exec(...)
+            ...
+          }
+      - metavariable-comparison: {comparison: 'str($WRAP) == str($EXECWRAP)'}
+      - metavariable-comparison: {comparison: 'str($INITFIELD) == str($USEFIELD)'}
     - requires: SQL_NUMERIC
       patterns:
       - pattern: strconv.AppendInt($B, $V, 10)

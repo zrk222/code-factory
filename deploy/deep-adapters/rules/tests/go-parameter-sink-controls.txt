@@ -1,3 +1,4 @@
+import "modernc.org/sqlite"
 package controls
 
 import (
@@ -299,4 +300,39 @@ func addJSONValue(out []byte, value any) ([]byte, error) {
 		return strconv.AppendInt(out, number, 10), nil
 	}
 	return out, nil
+}
+
+type SessionStore struct { db *sql.DB }
+
+func openSessionStore(dsn string) (*SessionStore, error) {
+	pool, err := sql.Open("sqlite", dsn)
+	if err != nil { return nil, err }
+	if err := initialLimit(pool); err != nil { return nil, err }
+	return &SessionStore{db: pool}, nil
+}
+
+func initialLimit(pool *sql.DB) error {
+	c, err := pool.Conn(context.Background())
+	if err != nil { return err }
+	defer c.Close()
+	// ruleid: go.parameter-sql-text
+	_, err = sqlite.Limit(c, sqliteLimitAttached, 0)
+	return err
+}
+
+func (store *SessionStore) clear() (int64, error) {
+	result, err := store.db.Exec("DELETE FROM sessions")
+	if err != nil { return 0, err }
+	return result.RowsAffected()
+}
+
+func guardedClear(pool *sql.DB) (int64, error) {
+	c, err := pool.Conn(context.Background())
+	if err != nil { return 0, err }
+	defer c.Close()
+	// ok: go.parameter-sql-text
+	if _, err := sqlite.Limit(c, sqliteLimitAttached, 0); err != nil { return 0, err }
+	result, err := c.ExecContext(context.Background(), "DELETE FROM sessions")
+	if err != nil { return 0, err }
+	return result.RowsAffected()
 }
