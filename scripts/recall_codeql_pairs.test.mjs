@@ -665,7 +665,7 @@ test('native detector arms retain their own extraction and count one shared case
           result.codeFlows = [{ threadFlows: [{ locations: [source, sink].map(location => ({ location })) }] }];
         }
         scan.results = [result];
-      } else if (side === 'old' && offHunk) {
+      } else if (offHunk && (side === 'old' || offHunk === 'retained')) {
         const position = line => ({ physicalLocation: {
           artifactLocation: { uri: 'sample.py' }, region: { startLine: line },
         } });
@@ -824,6 +824,30 @@ test('native detector arms retain their own extraction and count one shared case
     rule: 'test/off-hunk', sink: { path: 'sample.py', line: 2 }, anchor: { path: 'sample.py', line: 1 },
     source_paths: ['sample.py'], fixed_sink_residual: false,
   }]);
+  const [traceEvidence] = anchored.pattern_join.follow_up[0].bound_native_traces;
+  const [caseEvidence] = anchored.pattern_join.case_evidence;
+  assert.deepEqual(caseEvidence.layers[2].bound_native_traces, [traceEvidence]);
+  assert.equal(traceEvidence.trace_sha256, caseDigest(anchored.cases[0].anchored_trace_matches));
+  const { old, fixed } = anchored.cases[0].arms.find(arm => arm.anchored_trace_matches).fingerprints;
+  assert.equal(traceEvidence.old_flow_sha256, old.flow_trace_sha256);
+  assert.equal(traceEvidence.fixed_sarif_sha256, fixed.sarif_sha256);
+  assert.equal(traceEvidence.fixed_sources_sha256, fixed.trace_sources_sha256);
+  assert.deepEqual(traceEvidence.candidates, [{
+    ...anchored.cases[0].anchored_trace_matches[0],
+    old_sources: [{ path: 'sample.py', sha256: binding.source_packets.old[0].sha256 }],
+    fixed_sinks: [],
+  }]);
+
+  const continued = evaluate([arm('retained-sink', { parsed: true, offHunk: 'retained' })]);
+  const [followUp] = continued.pattern_join.follow_up;
+  assert.equal(followUp.next, 'review_fixed_side_path');
+  const [candidate] = followUp.bound_native_traces[0].candidates;
+  assert.equal(candidate.fixed_sink_residual, true);
+  assert.deepEqual(candidate.fixed_sinks, [{
+    path: 'sample.py', line: 2, span: null, sha256: binding.source_packets.fixed[0].sha256,
+    location_verified: true,
+  }]);
+  assert.equal(continued.pattern_join.eligible_native_additions, 0);
   const sameQuery = json('same-query.json', { ...read(complete), label: 'duplicate-query-attempt' });
   assert.throws(() => evaluate([complete, sameQuery]), /overlapping query IDs/);
 });

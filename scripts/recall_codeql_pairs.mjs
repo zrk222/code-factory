@@ -298,6 +298,7 @@ function nativeCapture(root, capture, side, input, engineVersion, policy, extrac
 }
 
 const pendingFamilyAlerts = Symbol('pendingFamilyAlerts');
+const pendingTraceSinks = Symbol('pendingTraceSinks');
 
 function collectFamilyAlerts(old, fixed, families, rules, changes) {
   const wanted = new Set(families);
@@ -430,9 +431,10 @@ function verifiedPatternOutcome(row) {
 
 function pendingEvidence(pattern, outcomes, coverageGaps, referenceCases, dispositions, observations, plans) {
   const native = new Map(dispositions.map(row => [row.advisory, row]));
-  const anchored = new Set(observations.filter(row => row.anchored_trace_matches?.length).map(row => row.advisory));
+  const anchors = new Map(observations.map(row => [row.advisory, row.anchored_trace_matches ?? []]));
   return [...pattern].flatMap(([advisory, row]) => {
     const outcome = outcomes.get(advisory), result = native.get(advisory);
+    const traces = anchors.get(advisory) ?? [];
     if (outcome === 'hit' || result?.disposition === 'eligible') return [];
     const registered = plans.filter(plan => !plan.unsupported_advisories.includes(advisory));
     const families = familiesFor(row.cwes);
@@ -445,11 +447,11 @@ function pendingEvidence(pattern, outcomes, coverageGaps, referenceCases, dispos
     let next;
     if (outcome !== 'miss' || coverageGaps.get(advisory)) {
       next = 'resolve_pattern_coverage';
-    }
-    else if (result?.disposition === 'fixed_side_residual') next = 'review_fixed_side_path';
+    } else if (result?.disposition === 'fixed_side_residual') next = 'review_fixed_side_path';
     else if (result?.disposition === 'native_alert_locations_unresolved') next = 'review_native_alert_locations';
     else if (arms.some(arm => !arm.extraction_complete)) next = 'resolve_native_extraction';
-    else if (result?.pattern_file_hit || result?.native_file_hit || result?.native_hunk_hit || anchored.has(advisory)) {
+    else if (traces.length && traces.every(trace => trace.fixed_sink_residual)) next = 'review_fixed_side_path';
+    else if (result?.pattern_file_hit || result?.native_file_hit || result?.native_hunk_hit || traces.length) {
       next = 'review_bound_path';
     } else if (readyPlans.length) next = 'capture_registered_pair';
     else if (result?.native_extraction_complete && families.some(family =>
@@ -548,7 +550,11 @@ function caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceC
           }, same_family_pattern_alerts: row.captures?.old ? row.family_alerts_in_changed_files ?? null : null,
           archive_bound_trace_anchors: native ? (native.anchored_trace_matches?.length ?? 0) : null,
           bound_native_traces: arms.filter(arm => arm.anchored_trace_matches?.length).map(arm =>
-            ({ bundle_sha256: arm.native_bundle_sha256, trace_sha256: caseDigest(arm.anchored_trace_matches) })) },
+            ({ bundle_sha256: arm.native_bundle_sha256, trace_sha256: caseDigest(arm.anchored_trace_matches),
+              old_flow_sha256: arm.fingerprints.old.flow_trace_sha256,
+              fixed_sarif_sha256: arm.fingerprints.fixed.sarif_sha256,
+              fixed_sources_sha256: arm.fingerprints.fixed.trace_sources_sha256,
+              candidates: arm.bound_trace_candidates })) },
         { stage: 'fixed_side', pattern_hunk_residuals: row.captures?.fixed || row.fix_side_residual.length ? row.fix_side_residual.length : null,
           native_hunk_residuals: fixedResiduals },
         { stage: 'verdict', state: next ? 'unresolved' : historical ? 'registered_hunk_hit' : 'verified_native_addition',
@@ -570,8 +576,10 @@ function registerUnresolvedCases(caseEvidence, outcomes) {
   return caseEvidence.flatMap(({ advisory, input_sha256, evidence_sha256, layers }) => {
     const verdict = layers.at(-1);
     if (!verdict.next) return [];
+    const { bound_native_traces } = layers.find(layer => layer.stage === 'source_to_sink');
     return [{ advisory, input_sha256, evidence_sha256, pattern_outcome: outcomes.get(advisory),
-      next: verdict.next, plan_sha256s: verdict.next_plan_sha256s, source_follow_up: verdict.source_follow_up }];
+      next: verdict.next, plan_sha256s: verdict.next_plan_sha256s, source_follow_up: verdict.source_follow_up,
+      ...(bound_native_traces.length ? { bound_native_traces } : {}) }];
   });
 }
 
@@ -717,7 +725,10 @@ function scorePreparedPair(row, context) {
     hunk_matches: score.hunk_findings, fixed_hunk_matches: score.fix_side_residual,
     ...(score.hunk_spans ? { hunk_spans: score.hunk_spans } : {}),
     ...(score.fix_side_residual_spans ? { fix_side_residual_spans: score.fix_side_residual_spans } : {}),
-    ...(anchored.length ? { anchored_trace_matches: anchored } : {}),
+    ...(anchored.length ? { anchored_trace_matches: anchored, [pendingTraceSinks]: {
+      paths: new Map(anchored.map(({ sink }) => [sink.path, hunks[sink.path]?.new_path ?? sink.path])),
+      findings: fixed.findings, unresolved: fixed.locationsUnresolved,
+    } } : {}),
     cross_file_trace_matches: anchored.filter(match => !Object.hasOwn(hunks, match.sink.path))
       .map(match => ({ ...match, sink: { path: match.sink.path, line: match.sink.line } })),
     deleted_line_hit: score.edited_lines.deleted_line_hit, fixed_hunk_residuals: score.fix_side_residual.length,
@@ -755,6 +766,24 @@ function verifySourceArchives(groups) {
   return json(Buffer.from(verified.stdout, 'utf8'));
 }
 
+function bindTraceCandidates(anchors, fixed, sources) {
+  const sinks = new Map();
+  const fixedPaths = new Set(fixed.paths.values());
+  for (const [index, { rule, path, line, span }] of fixed.findings.entries()) {
+    if (!fixedPaths.has(path)) continue;
+    const key = JSON.stringify([rule, path]);
+    if (!sinks.has(key)) sinks.set(key, []);
+    const sha256 = sources.fixed.get(path)?.sha256;
+    sinks.get(key).push({ path, line, span: span ?? null, sha256: sha256 ?? null,
+      location_verified: Boolean(sha256 && !fixed.unresolved[index]) });
+  }
+  return anchors.map(match => ({
+    ...match,
+    old_sources: match.source_paths.map(path => ({ path, sha256: sources.old.get(path).sha256 })),
+    fixed_sinks: sinks.get(JSON.stringify([match.rule, fixed.paths.get(match.sink.path)])) ?? [],
+  }));
+}
+
 function bindTraceSources(observations, bindings) {
   for (const row of observations) {
     const sourcesBySide = {};
@@ -772,8 +801,11 @@ function bindTraceSources(observations, bindings) {
     const verifiedTrace = match => sourcesBySide.old.get(match.anchor.path)?.state === 'packet_verified'
       && match.source_paths.every(path => ['packet_verified', 'archive_verified'].includes(sourcesBySide.old.get(path)?.state));
     const anchors = row.anchored_trace_matches?.filter(verifiedTrace);
-    if (anchors?.length) row.anchored_trace_matches = anchors;
-    else delete row.anchored_trace_matches;
+    if (anchors?.length) {
+      row.anchored_trace_matches = anchors;
+      row.bound_trace_candidates = bindTraceCandidates(anchors, row[pendingTraceSinks], sourcesBySide);
+    } else delete row.anchored_trace_matches;
+    delete row[pendingTraceSinks];
     row.cross_file_trace_matches = row.cross_file_trace_matches.filter(verifiedTrace);
   }
 }
