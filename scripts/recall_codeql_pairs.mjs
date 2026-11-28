@@ -601,7 +601,15 @@ function scannableRoutes(pin, primary, cases, pattern) {
       requireProof(observed.timeouts === 0, 'Scannable coverage report contains a timeout');
       const parsed = (path, packet) => engineScanned(inventory.get(path), packet)
         && observed.scanned.has(path) && !observed.problems.has(path) && !observed.skipped.has(path);
-      return [side, { paths: new Map([...byPath].filter(([path, packet]) => parsed(path, packet))),
+      const paths = new Map([...byPath].filter(([path, packet]) => parsed(path, packet)));
+      const outside = new Set((original.file_coverage?.[side] ?? [])
+        .filter(file => file.reason === 'outside_ecosystem_language' && paths.has(file.path)).map(file => file.path));
+      // Supplemental findings are evidence for review. Registered verdicts use the ecosystem score.
+      const alerts = outside.size ? sarifFindings(json(retained[side].sarif), new Set(byPath.keys()))
+        .filter(({ path, line }) => outside.has(path) && Number.isSafeInteger(line) && line > 0)
+        .map(({ rule, path, line, span }) =>
+          ({ rule, path, line, ...(span ? { span } : {}), source_sha256: paths.get(path).sha256 })) : [];
+      return [side, { paths, alerts,
         sarif_sha256: row.captures[side].sarif.sha256, coverage_sha256: row.captures[side].native_report.sha256 }];
     })));
     return registered;
@@ -703,7 +711,11 @@ function caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceC
     const pattern_captures = captureStates.get(advisory);
     const completeArms = arms.filter(arm => arm.native_coverage.old.complete && arm.native_coverage.fixed.complete);
     const pairedFamilies = new Set(completeArms.flatMap(arm => Object.keys(arm.detector_arm.case_family_queries)));
-    const source_routing = sourceRouting(row, arms, pattern_captures, scannable?.get(advisory));
+    const supplemental = scannable?.get(advisory);
+    const source_routing = sourceRouting(row, arms, pattern_captures, supplemental);
+    const cross_language_pattern_alerts = Object.fromEntries(Object.entries(supplemental ?? {})
+      .filter(([, proof]) => proof.alerts?.length).map(([side, proof]) =>
+        [side, { sarif_sha256: proof.sarif_sha256, alerts: proof.alerts }]));
     const pattern_trace_evidence = patternTraceEvidence(row, pattern_captures, coverageGap);
     const outside_family_alert_changes = arms.flatMap(arm => {
       const changes = arm.native_family_alerts.outside_fingerprint_deltas;
@@ -736,6 +748,7 @@ function caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceC
             missing_families: familiesFor(row.cwes).filter(family => !pairedFamilies.has(family)),
           }, same_family_pattern_alerts: row.captures?.old ? row.family_alerts_in_changed_files ?? null : null,
           ...(pattern_trace_evidence ? { pattern_trace_evidence } : {}),
+          ...(Object.keys(cross_language_pattern_alerts).length ? { cross_language_pattern_alerts } : {}),
           ...(outside_family_alert_changes.length ? { outside_family_alert_changes } : {}),
           archive_bound_trace_anchors: native ? (native.anchored_trace_matches?.length ?? 0) : null,
           bound_native_traces: arms.filter(arm => arm.anchored_trace_matches?.length).map(arm =>
@@ -769,13 +782,14 @@ function registerUnresolvedCases(caseEvidence, outcomes) {
   return caseEvidence.flatMap(({ advisory, input_sha256, evidence_sha256, layers }) => {
     const verdict = layers.at(-1);
     if (!verdict.next) return [];
-    const { bound_native_traces, pattern_trace_evidence, sql_mapper_handoffs, outside_family_alert_changes } =
-      layers.find(layer => layer.stage === 'source_to_sink');
+    const { bound_native_traces, pattern_trace_evidence, sql_mapper_handoffs, outside_family_alert_changes,
+      cross_language_pattern_alerts } = layers.find(layer => layer.stage === 'source_to_sink');
     return [{ advisory, input_sha256, evidence_sha256, pattern_outcome: outcomes.get(advisory),
       next: verdict.next, plan_sha256s: verdict.next_plan_sha256s, source_follow_up: verdict.source_follow_up,
       ...(bound_native_traces.length ? { bound_native_traces } : {}),
       ...(pattern_trace_evidence ? { pattern_trace_evidence } : {}),
       ...(outside_family_alert_changes ? { outside_family_alert_changes } : {}),
+      ...(cross_language_pattern_alerts ? { cross_language_pattern_alerts } : {}),
       ...(sql_mapper_handoffs?.length ? { sql_mapper_handoffs } : {}) }];
   });
 }

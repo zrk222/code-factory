@@ -271,7 +271,12 @@ test('scannable proof resolves exact cross-language routes without awarding stri
     write(source_root + '/' + primaryFile.path, side === 'old' ? 'VALUE = 1\n' : 'VALUE = 2\n');
     write(source_root + '/' + sideFile.path, 'x();');
     const scanned = side === 'old' ? [primaryFile.path, sideFile.path] : [primaryFile.path];
-    const sarif = json(source_root + '.sarif', { runs: [{ results: [] }] });
+    const results = [sideFile.path, primaryFile.path].map(uri => ({
+      ruleId: 'fixture.javascript.review',
+      locations: [{ physicalLocation: { artifactLocation: { uri },
+        region: { startLine: 1, startColumn: 1, endColumn: 4 } } }],
+    }));
+    const sarif = json(source_root + '.sarif', { runs: [{ results }] });
     const native_report = json(source_root + '.coverage.json', { paths: { scanned } });
     supplemental.captures[side] = { source_root, sarif, native_report };
     Object.assign(supplemental.scan_sides[side],
@@ -288,6 +293,11 @@ test('scannable proof resolves exact cross-language routes without awarding stri
   assert.equal(routing.old.scannable_capture.sarif_sha256, supplemental.captures.old.sarif.sha256);
   assert.deepEqual(routing.old.routes.find(r => r.path === sideFile.path),
     { ...sideFile, state: 'pattern_parsed', scope: 'scannable' });
+  const supplementalAlerts = { old: { sarif_sha256: supplemental.captures.old.sarif.sha256,
+    alerts: [{ rule: 'javascript.review', path: sideFile.path, line: 1, span: [1, 0, 4],
+      source_sha256: sideFile.sha256 }] } };
+  assert.deepEqual(evidence.layers[2].cross_language_pattern_alerts, supplementalAlerts);
+  assert.deepEqual(result.follow_up[0].cross_language_pattern_alerts, supplementalAlerts);
   assert.deepEqual(verdict.source_follow_up, [{ side: 'fixed', path: sideFile.path, state: 'cross_language' }]);
   assert.throws(() => run(bundle, { ...baseline, scannable: { ...scannable, sha256: '0'.repeat(64) } }),
     /Scannable score digest mismatch/);
