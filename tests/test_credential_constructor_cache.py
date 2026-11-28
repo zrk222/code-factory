@@ -1117,6 +1117,25 @@ def test_immutable_source_capture_keeps_hash_bound_snapshot_valid(tmp_path):
     assert index.validate(path) is True
 
 
+def test_ast_source_match_rejects_location_and_literal_type_drift():
+    from factoryline.credential_role_constructor_provider import _ast_matches_source
+
+    raw = b"items = [0.0, 1]\n"
+    tree = ast.parse(raw)
+    assert _ast_matches_source(raw, tree)
+
+    tree.body[0].value.elts[0].value = -0.0
+    assert not _ast_matches_source(raw, tree)
+    tree.body[0].value.elts[0].value = 0.0
+
+    tree.body[0].value.elts[1].value = True
+    assert not _ast_matches_source(raw, tree)
+    tree.body[0].value.elts[1].value = 1
+
+    tree.body[0].value.elts[1].end_col_offset += 1
+    assert not _ast_matches_source(raw, tree)
+
+
 @pytest.mark.parametrize("mutation", ["binding", "code", "ast_helper"])
 def test_constructor_epoch_tracks_extracted_snapshot_validation(monkeypatch, mutation):
     from factoryline import credential_role_constructor_provider as provider

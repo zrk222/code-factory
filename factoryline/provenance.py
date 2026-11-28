@@ -23,6 +23,43 @@ from . import __version__
 from ._build_provenance import SOURCE_COMMIT
 
 
+def _ast_matches_source(raw, tree):
+    """Compare the parsed snapshot without serializing either AST."""
+    try:
+        pending = [(ast.parse(raw), tree)]
+        missing = object()
+        while pending:
+            parsed, captured = pending.pop()
+            if parsed is captured:
+                continue
+            kind = type(parsed)
+            if kind is not type(captured):
+                return False
+            if isinstance(parsed, ast.AST):
+                if (
+                    parsed._fields != captured._fields
+                    or parsed._attributes != captured._attributes
+                ):
+                    return False
+                pending.extend(
+                    (getattr(parsed, field, missing), getattr(captured, field, missing))
+                    for field in (*parsed._fields, *parsed._attributes)
+                )
+            elif kind is list:
+                if len(parsed) != len(captured):
+                    return False
+                pending.extend(zip(parsed, captured))
+            elif kind in (float, complex):
+                # Python equality collapses signed zero, which is visible in a source snapshot.
+                if repr(parsed) != repr(captured):
+                    return False
+            elif parsed != captured:
+                return False
+        return True
+    except (SyntaxError, ValueError, TypeError, RecursionError, MemoryError):
+        return False
+
+
 class _LiteralConsumers(_FiniteInputCapture):
     def __init__(
         self, root, snapshots, imports, audit, integrity, *, source_bytes, inventory
@@ -863,13 +900,7 @@ class _LiteralConsumers(_FiniteInputCapture):
             return False
         if digest != getattr(tree, "_oracle_source_sha256", None):
             return False
-        try:
-            parsed = ast.parse(raw)
-            return ast.dump(parsed, include_attributes=True) == ast.dump(
-                tree, include_attributes=True
-            )
-        except (SyntaxError, ValueError, RecursionError, MemoryError):
-            return False
+        return _ast_matches_source(raw, tree)
 
     def _finalize_fixture_parameters(self):
         self.provider_blocked_prefixes = finite_blocked_provider_prefixes(
@@ -3838,6 +3869,7 @@ def credential_consumer_helpers(audit):
         finite_template_witness,
         _finite_template_facts,
         _finite_template_sources_match,
+        _ast_matches_source,
         audit._LiteralConsumers,
         _LiteralConsumers,
         *(value for value in vars(_LiteralConsumers).values() if callable(value)),
