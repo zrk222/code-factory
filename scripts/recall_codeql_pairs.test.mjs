@@ -693,7 +693,9 @@ test('native detector arms retain their own extraction and count one shared case
   assert.equal(twoSignals.scored_pairs, 1);
   assert.equal(twoSignals.scored_arm_pairs, 2);
   assert.equal(twoSignals.pattern_join.eligible_native_additions, 0);
-  assert.equal(twoSignals.pattern_join.case_evidence[0].layers.at(-1).complete_native_bundle_sha256, null);
+  assert.equal(twoSignals.pattern_join.native_extraction_complete_pairs, 1);
+  assert.equal(twoSignals.pattern_join.cases[0].selected_native_bundle_sha256, incomplete.sha256);
+  assert.equal(twoSignals.pattern_join.case_evidence[0].layers.at(-1).complete_native_bundle_sha256, negative.sha256);
   assert.equal(twoSignals.pattern_join.follow_up[0].next, 'resolve_native_extraction');
   const [twoArmEvidence] = twoSignals.pattern_join.case_evidence;
   assert.deepEqual(twoArmEvidence.native_arm_proofs, twoSignals.cases[0].arms.map(arm => ({
@@ -757,6 +759,13 @@ test('native detector arms retain their own extraction and count one shared case
   assert.equal(residual.pattern_join.case_evidence[0].layers[4].next, 'review_fixed_side_path');
   assert.equal(residual.pattern_join.eligible_native_additions, 0);
   const unresolvedTrace = arm('mixed-trace', { hit: true, parsed: true, mixedTrace: true });
+  for (const bundles of [[incomplete, unresolvedTrace], [unresolvedTrace, incomplete]]) {
+    const joined = evaluate(bundles).pattern_join;
+    assert.equal(joined.native_extraction_complete_pairs, 1);
+    assert.equal(joined.cases[0].disposition, 'native_trace_source_unresolved');
+    assert.equal(joined.case_evidence[0].layers.at(-1).complete_native_bundle_sha256, unresolvedTrace.sha256);
+    assert.equal(joined.combined_hunk_hits, 0);
+  }
   const mixedTraceOnly = evaluate([unresolvedTrace]);
   assert.equal(mixedTraceOnly.strict_hunk_hits, 1);
   assert.equal(mixedTraceOnly.pattern_join.eligible_native_additions, 0);

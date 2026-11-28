@@ -546,7 +546,7 @@ function caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceC
           native_hunk_residuals: fixedResiduals },
         { stage: 'verdict', state: next ? 'unresolved' : historical ? 'registered_hunk_hit' : 'verified_native_addition',
           historical_hunk_hit: historical, counted_in_strict_recall: historical || decision?.disposition === 'eligible',
-          complete_native_bundle_sha256: decision?.native_extraction_complete ? decision.selected_native_bundle_sha256 : null,
+          complete_native_bundle_sha256: decision?.complete_native_bundle_sha256 ?? null,
           next, next_plan_sha256s: pending?.plan_sha256s ?? [], source_follow_up },
     ];
     let prior = caseDigest([pins]);
@@ -606,13 +606,16 @@ function joinPatternScore(pin, manifestSha, casesSha, cases, referenceCases, obs
       return { arm, extraction_complete, disposition: nativeDisposition(arm, row, outcome, extraction_complete, coverageGaps.get(native.advisory)) };
     });
     const selected = evidence.find(item => item.disposition === 'eligible')
+      ?? evidence.find(item => item.arm.hunk_hit && item.extraction_complete)
       ?? evidence.find(item => item.arm.hunk_hit)
       ?? evidence.find(item => item.disposition === 'fixed_side_residual') ?? evidence[0];
     const disposition = joinedDisposition(selected, native, evidence,
       outcome === 'miss' && !coverageGaps.get(native.advisory));
+    const complete = selected.extraction_complete ? selected : evidence.find(item => item.extraction_complete);
     return { advisory: native.advisory, input_sha256: native.input_sha256, pattern_outcome: outcome,
       pattern_file_hit: searchedFileHit(row, outcome), native_hunk_hit: native.hunk_hit, native_file_hit: native.file_hit,
-      native_extraction_complete: selected.extraction_complete, disposition,
+      native_extraction_complete: Boolean(complete), disposition,
+      complete_native_bundle_sha256: complete?.arm.native_bundle_sha256 ?? null,
       selected_native_bundle_sha256: selected.arm.native_bundle_sha256,
       arm_dispositions: evidence.map(({ arm, extraction_complete, disposition }) =>
         ({ ...arm.detector_arm, native_bundle_sha256: arm.native_bundle_sha256,
