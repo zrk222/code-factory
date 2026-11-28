@@ -6,6 +6,7 @@ from factoryline import review_audits as _audit_refactor
 import ast
 import io
 import json
+import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -6833,7 +6834,7 @@ def test_map_scan_jobs_replays_a_worker_exception_in_the_parent(monkeypatch):
     assert scan_pool._run_forked.__doc__
 
 
-def test_map_scan_jobs_absorbs_every_worker_settle_state(monkeypatch):
+def test_map_scan_jobs_absorbs_settle_state_only_when_forking(monkeypatch):
     _single_threaded(monkeypatch)
     jobs = [(name, index) for index, name in enumerate("abcdef")]
     seen = []
@@ -6841,14 +6842,15 @@ def test_map_scan_jobs_absorbs_every_worker_settle_state(monkeypatch):
         jobs, lambda name, index: name, lambda: "settled", seen.extend
     )
     assert [row for _, row in rows] == list("abcdef")
-    assert seen == ["settled"] * 6
+    expected_states = ["settled"] * len(jobs) if sys.platform == "linux" else []
+    assert seen == expected_states
 
 
 def test_scan_workers_stays_serial_in_a_threaded_process(monkeypatch):
     import threading
 
     _single_threaded(monkeypatch)
-    assert scan_pool.scan_workers(6) == 2
+    assert scan_pool.scan_workers(6) == (2 if sys.platform == "linux" else 1)
     monkeypatch.setattr(threading, "active_count", lambda: 2)
     assert scan_pool.scan_workers(6) == 1
 
