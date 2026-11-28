@@ -217,3 +217,36 @@ function render_untrusted_tail() {
   // ruleid: php.request-command-injection
   exec($command);
 }
+
+function safe_lookup() {
+    $names = array("json" => "json", "text" => "text");
+    $selected = $names[$_GET["format"]];
+    // ok: php.request-command-injection
+    exec("/usr/bin/report " . $selected);
+}
+function dynamic_map() {
+    $names = $_POST["list"];
+    $selected = $names["format"];
+    // ruleid: php.request-command-injection
+    exec("/usr/bin/report " . $selected);
+}
+function mutated_map() {
+    $names = array("json" => "json", "text" => "text");
+    $names["json"] = $_POST["format"];
+    $selected = $names[$_GET["mode"]];
+    // ruleid: php.request-command-injection
+    exec("/usr/bin/report " . $selected);
+}
+function direct_indexed_request() {
+    $key = $_GET["mode"];
+    $selected = $_POST[$key];
+    // ruleid: php.request-command-injection
+    exec("/usr/bin/report " . $selected);
+}
+function reused_index_remains_tainted() {
+    $names = array("json" => "json", "text" => "text");
+    $key = $_GET["format"];
+    $selected = $names[$key];
+    // ruleid: php.request-command-injection
+    exec("/usr/bin/report " . $selected . " " . $key);
+}

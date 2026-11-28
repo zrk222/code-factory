@@ -1133,6 +1133,17 @@ rules:
           - metavariable-regex:
               metavariable: $SUFFIX
               regex: ^" 2>&1"$
+      # Preserve taint on table values while treating a request key as a selection.
+      - exact: true
+        patterns:
+          - pattern: $TABLE[$INDEX]
+          - pattern-inside: |-
+              $TABLE = $LITERAL;
+              ...
+          - metavariable-regex:
+              metavariable: $LITERAL
+              regex: ^(?:array\s*)?\(\s*(?:"[A-Za-z0-9_.-]+"\s*=>\s*"[A-Za-z0-9_][A-Za-z0-9_.,:=\-]*"\s*,\s*)*(?:"[A-Za-z0-9_.-]+"\s*=>\s*"[A-Za-z0-9_][A-Za-z0-9_.,:=\-]*")?\s*\)$
+          - focus-metavariable: $INDEX
     pattern-sinks:
       - patterns:
           - pattern-either:
