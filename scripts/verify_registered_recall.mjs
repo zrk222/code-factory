@@ -189,7 +189,9 @@ export function replayRegisteredCaptures(candidate, captureRoot, manifest, rules
     try {
       // Every capture has already been re-read and hashed. Resolve source paths per side.
       const replay = replayCaseScore(root, inputs.get(row.ghsa), row, retained, rules, candidate.scope, pathPolicy, sarifCache);
-      if (caseDigest([replay]) !== caseDigest([Object.fromEntries(Object.keys(replay).map(key => [key, row[key]]))])) {
+      const claimed = Object.fromEntries(Object.keys(replay).map(key => [key, row[key]]));
+      if (Object.hasOwn(row, 'anchored_trace_matches')) claimed.anchored_trace_matches = row.anchored_trace_matches;
+      if (caseDigest([replay]) !== caseDigest([claimed])) {
         throw new Error('Case score differs from replay');
       }
     } catch { unreproduced.push(row.ghsa); }

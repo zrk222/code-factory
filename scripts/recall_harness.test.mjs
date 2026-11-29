@@ -1183,6 +1183,10 @@ test('replayCaseScore and fixed review recompute exact same-line residual spans 
   assert.deepEqual(recomputed.fix_side_residual_spans, expected);
   const replay = () => replayRegisteredCaptures(score, workdir, inputs, readFileSync(baseline, 'utf8'));
   assert.deepEqual(replay(), { verified_capture_cases: 1, replayed_case_scores: 1, invalid: [], unreproduced: [] });
+  row.anchored_trace_matches = [{ rule: 'python.demo', anchor: { path: 'sample.py', line: 1, on_deleted_line: true },
+    sink: { path: 'sample.py', line: 2 }, source_paths: ['sample.py'], fixed_sink_residual: false }];
+  assert.deepEqual(replay().unreproduced, [row.ghsa]);
+  delete row.anchored_trace_matches;
   const oldCoverage = row.file_coverage.old[0].state;
   row.file_coverage.old[0].state = 'unreported';
   assert.deepEqual(replay().unreproduced, [row.ghsa]);
