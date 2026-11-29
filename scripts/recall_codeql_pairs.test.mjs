@@ -347,6 +347,8 @@ test('changed archive context reaches review without pretending it was parsed', 
   const result = run({ ...value, cases: [pair] }, { ...pin, path: join(root, pin.path) });
   const joined = result.pattern_join;
   assert.equal(joined.combined_hunk_hits, 0);
+  assert.equal(joined.follow_up[0].next, 'resolve_source_routes');
+  assert.equal(joined.case_evidence[0].layers.at(-1).counted_in_strict_recall, false);
   const routes = joined.follow_up[0].source_follow_up;
   for (const [side, data] of [['old', old], ['fixed', fixed]]) {
     assert.deepEqual(routes.find(item => item.side === side && item.path === compose), {
@@ -1095,7 +1097,7 @@ test('native detector arms retain their own extraction and count one shared case
     bundle_sha256: arm.native_bundle_sha256, arm_sha256: caseDigest([arm]),
   })));
   const unobservedFamily = evaluate([negative]);
-  assert.equal(unobservedFamily.pattern_join.follow_up[0].next, 'enhance_native_family_model');
+  assert.equal(unobservedFamily.pattern_join.follow_up[0].next, 'resolve_source_routes');
   const [assessment] = unobservedFamily.pattern_join.case_evidence;
   assert.equal(assessment.input_sha256, unobservedFamily.cases[0].input_sha256);
   assert.deepEqual(assessment.native_arm_proofs, [{
@@ -1141,7 +1143,7 @@ test('native detector arms retain their own extraction and count one shared case
   assert.equal(family.old.byte_verified_outside, 1);
   assert.equal(family.retained_outside, 1);
   assert.equal(family.outside_fingerprint_deltas, undefined);
-  assert.equal(persistent.pattern_join.follow_up[0].next, 'enhance_native_family_model');
+  assert.equal(persistent.pattern_join.follow_up[0].next, 'resolve_source_routes');
   for (const shape of ['changed-span', 'fixed-only', 'changed-trace', 'secondary', 'offset', 'logical-step', 'invalid-region', 'missing-source']) {
     const changedShape = evaluate([arm(shape, { parsed: true, offFile: shape })]);
     assert.equal(changedShape.cases[0].arms[0].native_family_alerts.retained_outside, 0);

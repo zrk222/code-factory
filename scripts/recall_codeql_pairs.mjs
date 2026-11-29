@@ -716,6 +716,10 @@ function caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceC
         ...(context_archives ? { context_archives } : {}) })));
     let next = pending?.next ?? (coverageGap ? 'resolve_pattern_coverage' : fixedReview)
       ?? (source_follow_up.length ? 'resolve_source_routes' : null);
+    // An exhausted detector plan cannot rule out evidence in inputs it never received.
+    if (next === 'enhance_native_family_model' && source_follow_up.length) {
+      next = 'resolve_source_routes';
+    }
     // A version-only hunk describes the registered language. Other changed source can carry the fix.
     if (next === 'review_registered_fix') {
       if (source_follow_up.some(route => route.state === 'cross_language')) next = 'resolve_source_routes';
