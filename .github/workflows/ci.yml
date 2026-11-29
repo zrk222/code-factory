@@ -96,13 +96,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: zrk222/code-factory-1-spec
-          ref: c00fef6f490ea7dff72ea3d9d699315a28c80d9e
+          ref: 43e121bb89ab778b03468190af7f30f065d8c09a
           path: .integration/spec
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: zrk222/code-factory-2-forge
-          ref: 7830ef1465a80cabfaafad69a0fbd7c1077d8226
+          ref: 48cd58357391fd528c9fa3dda86f63bd077c907b
           path: .integration/forge
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
@@ -342,7 +342,7 @@ jobs:
           node-version: "22"
       - name: Install fixed audit and TypeScript parser versions
         run: |
-          python -m pip install "code-factory-2-forge @ git+https://github.com/zrk222/code-factory-2-forge.git@36304efbfececed506a30403fe1b4655f60a18cf"
+          python -m pip install "code-factory-2-forge @ git+https://github.com/zrk222/code-factory-2-forge.git@48cd58357391fd528c9fa3dda86f63bd077c907b"
           npm install --no-save --no-package-lock typescript@5.9.3
       - name: Require A grade at 97.9, 99.85% attribution and the strict 464 Python file ceiling
         run: |
