@@ -2,8 +2,8 @@
   "schema": "factory.native-profile.v1",
   "engine": "semgrep",
   "mode": "pattern-limited",
-  "tool_version": "1.15.0",
-  "ruleset_sha256": "d96bc134860a258dab03d1e5f9f475adb7fafdfedc572818a4d3b7b5143d2bdd",
+  "tool_version": "2.1.0",
+  "ruleset_sha256": "23bd771c0fdaf06c4763dcbebd8442e5ab1df2ba460c7fbe2284aaabc9f4696a",
   "commands": [
     {
       "argv": [

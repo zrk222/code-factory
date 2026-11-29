@@ -48,6 +48,36 @@ export function verifyStructuralBundle(bundle, candidate, expected, pins) {
 const stableJson = value => JSON.stringify(value, (_, item) =>
   item && typeof item === 'object' && !Array.isArray(item)
     ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item);
+const compareRecords = (a, b) => {
+  const left = stableJson(a);
+  const right = stableJson(b);
+  return Number(left > right) - Number(left < right);
+};
+const isGoExtraction = item => item.descriptor?.id === 'go/diagnostics/successfully-extracted-files';
+
+const knownIndexOwners = new Set([
+  ['artifacts', null, 'location'], // Validated self-indices.
+  ['invocations', null, 'toolExecutionNotifications', null, 'descriptor'],
+  ['properties', 'metricResults', null, 'rule'],
+].map(path => JSON.stringify(path)));
+
+function hasArtifactIndexReference(value, path = []) {
+  if (Array.isArray(value)) return value.some(item => hasArtifactIndexReference(item, [...path, null]));
+  return value && typeof value === 'object' && Object.entries(value).some(([key, item]) =>
+    key === 'artifactIndex' || key === 'parentIndex'
+    || (key === 'index' && !knownIndexOwners.has(JSON.stringify(path)))
+    || hasArtifactIndexReference(item, [...path, key]));
+}
+
+function sortUnreferencedGoArtifacts(run) {
+  if (!Array.isArray(run.artifacts) || !run.artifacts.every((artifact, index) => {
+    const location = artifact?.location;
+    return typeof location?.uri === 'string' && (!Object.hasOwn(location, 'index') || location.index === index);
+  }) || hasArtifactIndexReference(run)) return;
+  // CodeQL can number extracted files in either order, even when no consumer uses the indices.
+  for (const artifact of run.artifacts) delete artifact.location.index;
+  run.artifacts.sort(compareRecords);
+}
 
 export function assertStructuralParity(first, repeat) {
   const semantics = ({ sarif, coverage, challenges }) => {
@@ -55,16 +85,28 @@ export function assertStructuralParity(first, repeat) {
     // The raw digest includes CodeQL telemetry timestamps. Keep it in the stored bundle.
     delete report.properties?.factory_native_raw_sha256;
     for (const run of report.runs) {
+      let hasGoExtraction = false;
       for (const invocation of run.invocations ?? []) {
-        for (const notification of invocation.toolExecutionNotifications ?? []) {
+        const notifications = invocation.toolExecutionNotifications ?? [];
+        for (const notification of notifications) {
           delete notification.timeUtc;
           if (['cli/file-coverage-baseline', 'cli/platform'].includes(notification.descriptor?.id)) {
             delete notification.properties?.attributes?.durationMilliseconds;
+          } else if (notification.descriptor?.id === 'rust/extractor/telemetry') {
+            delete notification.properties?.attributes?.durations;
           }
         }
+        const extracted = notifications.filter(isGoExtraction);
+        if (extracted.length) {
+          hasGoExtraction = true;
+          const sorted = extracted.sort(compareRecords).values();
+          invocation.toolExecutionNotifications = notifications.map(notification =>
+            isGoExtraction(notification) ? sorted.next().value : notification);
+        }
       }
+      if (hasGoExtraction) sortUnreferencedGoArtifacts(run);
       // CodeQL exports these counters as an unordered list.
-      run.properties?.metricResults?.sort((a, b) => stableJson(a).localeCompare(stableJson(b)));
+      run.properties?.metricResults?.sort(compareRecords);
     }
     // Wrapper executions and archive/stream hashes are retained in the raw bundle.
     // These fields describe the analysis result and the exact inputs it covered.
@@ -94,6 +136,7 @@ function main([image, output, target]) {
     'codeql-java-worker': 'java',
     'codeql-csharp-worker': 'csharp',
     'codeql-go-worker': 'go',
+    'codeql-rust-worker': 'rust',
   }[target];
   if (!image || !output || !language) throw new Error('Specify image, output, and a compiled CodeQL target');
   const fixtures = {
@@ -103,6 +146,12 @@ function main([image, output, target]) {
       'nested/go.mod': 'module example.test/native\n\ngo 1.24.0\n',
       'nested/compute.go': 'package native\n\nfunc Add(x, y int) int { return x + y }\n',
       'nested/compute_test.go': 'package native\n\nimport "testing"\n\nfunc TestCompileOnly(*testing.T) { panic("not an execution test") }\n',
+    },
+    rust: {
+      'Cargo.toml': '[package]\nname = "native_control"\nversion = "0.0.1"\nedition = "2021"\n',
+      'Cargo.lock': 'version = 4\n\n[[package]]\nname = "native_control"\nversion = "0.0.1"\n',
+      'src/lib.rs': 'pub mod arithmetic;\n',
+      'src/arithmetic.rs': 'pub fn add(left: i32, right: i32) -> i32 { left.wrapping_add(right) }\n',
     },
   }[language];
   const hash = value => createHash('sha256').update(value).digest('hex');
@@ -135,7 +184,8 @@ function main([image, output, target]) {
     const files = Object.entries(fixtures).map(([path, content]) => {
       mkdirSync(dirname(join(source, path)), { recursive: true });
       writeFileSync(join(source, path), content);
-      return { path, sha256: hash(content), language: path.endsWith('go.mod') ? 'dependency' : language };
+      const isDependency = /(?:^|\/)(?:go\.mod|Cargo\.(?:toml|lock))$/.test(path);
+      return { path, sha256: hash(content), language: isDependency ? 'dependency' : language };
     });
     const candidate = hash(JSON.stringify(files));
     const lane = { id: 'codeql-structural-control', family: 'static', languages: [language],
