@@ -18,7 +18,7 @@ import re
 from typing import Any
 
 from .appforge_evidence_kit import _read_candidate
-from .appforge_surface_matrix import RECEIPT_SCHEMA as MATRIX_SCHEMA
+from .appforge_native_surface import MATRIX_RECEIPT_SCHEMA as MATRIX_SCHEMA
 from .appforge_storefront_story import RECEIPT_SCHEMA as STORY_SCHEMA
 from .revenueforge import _artifact_local, _artifact_json
 from .revenueforge import _artifact_receipt_sealed as _sealed

@@ -729,7 +729,7 @@ def _command_appforge_native_surface(args: Any, root: Path) -> dict:
 
 
 def _command_appforge_surface_matrix(args: Any, root: Path) -> dict:
-    from .appforge_surface_matrix import create_surface_matrix
+    from .appforge_native_surface import create_surface_matrix
 
     payload = create_surface_matrix(
         root, Path(args.candidate), Path(args.native_surface), Path(args.out)
@@ -840,6 +840,12 @@ def _command_appforge_design(args: Any, root: Path) -> dict:
 
     payload = compile_appforge_design(root, Path(args.brief), Path(args.out_dir))
     return payload
+
+
+def _typed_command(args: Any) -> str:
+    """Name the command the way the user typed it (`appforge eas`, not `revenue appforge-eas`)."""
+    short = getattr(args, "appforge_cmd", None)
+    return f"appforge {short}" if short else f"revenue {args.revenue_cmd}"
 
 
 def _advance_stop(step: dict, through_evidence_gates: bool) -> str | None:
@@ -1020,7 +1026,7 @@ def run(args: Any) -> int:
         print(
             json.dumps(error, indent=2, sort_keys=True)
             if args.json
-            else f"revenue {args.revenue_cmd} refused: {error['code']}: {exc}"
+            else f"{_typed_command(args)} refused: {error['code']}: {exc}"
             + (f" ({error['path']})" if "path" in error else ""),
             file=sys.stderr,
         )

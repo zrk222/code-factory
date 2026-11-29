@@ -510,7 +510,7 @@ def _ready_assurance(
     ):
         raise RevenueForgeError(
             "APPFORGE_REHEARSAL_ASSURANCE_BLOCKED",
-            "rerun `factory revenue submission-assurance` for the exact candidate and pass all gates before rehearsal",
+            "rerun `factory appforge submission-assurance` for the exact candidate and pass all gates before rehearsal",
         )
     verify_current_submission_assurance(workspace, assurance, candidate)
     return assurance, assurance_source

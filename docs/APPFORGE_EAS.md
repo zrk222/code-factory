@@ -6,7 +6,7 @@ runner: Code Factory never reads Expo, Apple, or CI credentials; runs an EAS
 build; uploads to TestFlight; submits to App Review; or claims approval.
 
 ```powershell
-factory revenue appforge-eas `
+factory appforge eas `
   --root . `
   --candidate .factory/appforge/release-candidate.json `
   --eas-json eas.json `

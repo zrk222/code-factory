@@ -22,7 +22,7 @@ design/accessibility/full-stack evidence, SaaS lifecycle proof, and a final
 Markdown/PDF checklist - use [AppForge Submission Assurance](APPFORGE_SUBMISSION_ASSURANCE.md).
 
 ```bash
-factory revenue app-review-gate \
+factory appforge app-review \
   --root . \
   --contract app-review-contract.json \
   --evidence app-review-evidence.json \
