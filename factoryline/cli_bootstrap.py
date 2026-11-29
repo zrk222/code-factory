@@ -13,11 +13,9 @@ Start here:
   Open dashboard     factory studio --root .
   Get guidance       factory guide
 
-Five bricks (SpecLine, ForgeLine, HSF, Prestige + this core):
-  Check the bricks   factory doctor
-  Preview the chain  factory init && factory assemble <feature> --dry-run
-
 Next steps:
+  Check the 5 bricks factory doctor
+  Preview the chain  factory init && factory assemble <feature> --dry-run
   More scan options  factory scan --help
   Setup as JSON      factory doctor --strict --json
   All commands       factory --help-all
