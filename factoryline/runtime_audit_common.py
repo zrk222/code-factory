@@ -15,9 +15,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 from . import PrefixedCodedError
 
-FACTORY_CSHARP_REVOCATION_QUERY = (
-    "factory/csharp-revocation/0.0.1/RevocationFlagPolarity.ql"
-)
+CSHARP_REVOCATION_QUERY = "factory/csharp-revocation/0.0.1/RevocationFlagPolarity.ql"
 MAX_ARTIFACT_BYTES = 1_048_576
 MAX_SECURITY_SOURCE_FILES = 2000
 MAX_CHALLENGE_FILES = 64
@@ -579,7 +577,7 @@ def require_str(
 
 
 def require_digest(value: object, field: str) -> str:
-    """Validate and return one canonical lowercase SHA-256 hexadecimal digest string."""
+    """Require a lowercase SHA-256 hex digest."""
     if not isinstance(value, str) or re.fullmatch(r"[0-9a-f]{64}", value) is None:
         raise RuntimeAuditError(
             "E_DIGEST", f"{field} must be a lowercase SHA-256 hex digest"
@@ -588,14 +586,14 @@ def require_digest(value: object, field: str) -> str:
 
 
 def require_bool(value: object, field: str) -> bool:
-    """Require a real JSON boolean rather than accepting integer truthiness or string approximations."""
+    """Require an actual JSON boolean."""
     if type(value) is not bool:
         raise RuntimeAuditError("E_FIELD", f"{field} must be boolean")
     return value
 
 
 def require_int(value: object, field: str, *, minimum: int, maximum: int) -> int:
-    """Validate a bounded integer while explicitly refusing booleans and implicit numeric coercion."""
+    """Require a bounded integer and reject booleans."""
     if (
         isinstance(value, bool)
         or not isinstance(value, int)
@@ -608,7 +606,7 @@ def require_int(value: object, field: str, *, minimum: int, maximum: int) -> int
 
 
 def require_number(value: object, field: str, *, minimum: float = 0.0) -> float:
-    """Validate a finite numeric observation above the declared floor and return a float."""
+    """Convert a finite number meeting the floor to float."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise RuntimeAuditError("E_FIELD", f"{field} must be numeric")
     result = float(value)
@@ -620,7 +618,7 @@ def require_number(value: object, field: str, *, minimum: float = 0.0) -> float:
 def require_unique_strings(
     value: object, field: str, *, minimum: int, maximum: int
 ) -> list[str]:
-    """Validate a bounded list of distinct printable strings without silently deduplicating evidence."""
+    """Require a bounded list of unique printable strings."""
     if not isinstance(value, list) or not minimum <= len(value) <= maximum:
         raise RuntimeAuditError(
             "E_FIELD", f"{field} must contain {minimum}..{maximum} items"
@@ -638,7 +636,7 @@ def reject_secret_material(
     depth: int = 0,
     max_string_length: int = 4096,
 ) -> None:
-    """Recursively reject secret-shaped fields, excessive depth, non-finite numbers, and oversized strings."""
+    """Reject secrets and invalid values throughout bounded evidence."""
     if depth > 32:
         raise RuntimeAuditError("E_ARTIFACT_DEPTH", "maximum nesting depth is 32")
     if isinstance(value, dict):
@@ -691,7 +689,7 @@ def _unique_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 def parse_json_bytes(raw: bytes, *, max_string_length: int = 4096) -> dict[str, Any]:
-    """Strictly decode one bounded JSON object while rejecting duplicate keys and unsafe evidence values."""
+    """Decode bounded JSON with unique keys and safe values."""
     if len(raw) > MAX_ARTIFACT_BYTES:
         raise RuntimeAuditError("E_ARTIFACT_SIZE", "artifact too large")
     try:
@@ -707,7 +705,7 @@ def parse_json_bytes(raw: bytes, *, max_string_length: int = 4096) -> dict[str, 
 def read_stable_json(
     path: Path, *, max_string_length: int = 4096
 ) -> tuple[dict[str, Any], str]:
-    """Read a non-symlink JSON artifact twice and return its parsed object plus exact-byte digest."""
+    """Read stable JSON without links and return its exact digest."""
     if not path.is_file():
         raise RuntimeAuditError("E_ARTIFACT_MISSING", str(path))
     if path.is_symlink():
@@ -735,7 +733,7 @@ def lane_result(
     *,
     details: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Construct one closed-state audit result from independently computed facts and bounded details."""
+    """Build a bounded result from verified facts."""
     if state not in {"PASS", "FAIL", "INCOMPLETE"}:
         raise RuntimeAuditError("E_STATE", state)
     return {
@@ -748,7 +746,7 @@ def lane_result(
 
 
 def _validate_lane_result(result: Any, lane: str) -> None:
-    """Require the lane's closed result contract and bounded serialized output."""
+    """Enforce the lane result schema and output size."""
     if (
         not isinstance(result, dict)
         or result.get("lane") != lane
@@ -764,7 +762,7 @@ def _validate_lane_result(result: Any, lane: str) -> None:
 
 
 def guarded_lane_evaluator(lane: str):
-    """Turn malformed lane evidence into a bounded INCOMPLETE result, never a crash or pass."""
+    """Report malformed lane evidence as INCOMPLETE."""
 
     def decorate(evaluator: Callable[..., dict[str, Any]]):
         @wraps(evaluator)
@@ -794,12 +792,12 @@ def guarded_lane_evaluator(lane: str):
 
 
 def _stat_identity(info: os.stat_result) -> tuple[int, int, int, int, int]:
-    """Return fields that reveal file replacement or mutation during bounded reads."""
+    """Return file identity and mutation fields."""
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
 def _stable_read_identity(before, opened, after, current, *, windows: bool) -> bool:
-    """Compare ctime within each API because Windows path/handle semantics differ."""
+    """Compare ctime only within the same Windows API."""
     path_before, path_after = _stat_identity(before), _stat_identity(current)
     fd_before, fd_after = _stat_identity(opened), _stat_identity(after)
     cross_api = (
@@ -809,7 +807,7 @@ def _stable_read_identity(before, opened, after, current, *, windows: bool) -> b
 
 
 def _linked_entry(info: os.stat_result) -> bool:
-    """Reject symbolic links and Windows reparse-point entries such as junctions."""
+    """Reject symlinks and Windows reparse points."""
     reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
     return stat.S_ISLNK(info.st_mode) or bool(
         getattr(info, "st_file_attributes", 0) & reparse
@@ -817,7 +815,7 @@ def _linked_entry(info: os.stat_result) -> bool:
 
 
 def _bounded_target(path: Path, root: Path | None) -> Path:
-    """Resolve a path lexically under its optional root and reject linked ancestors."""
+    """Bound a lexical path and reject linked ancestors."""
     target = path
     if root is not None:
         base = root.resolve(strict=True)
@@ -886,7 +884,7 @@ def _bounded_file(path: Path, *, root: Path | None = None) -> bytes:
 
 
 def _render_profile_argv(template: list[str], values: dict[str, str]) -> list[str]:
-    """Render a closed native profile argv template without accepting free-form shell text."""
+    """Render argv only from a closed profile template."""
     names = {
         "source",
         "output",
@@ -922,7 +920,7 @@ def _render_profile_argv(template: list[str], values: dict[str, str]) -> list[st
 
 
 def _validate_runner_facts(facts: Any, timeout: int) -> dict[str, Any]:
-    """Reject absent or malformed process facts instead of filling them with success defaults."""
+    """Require all process facts and validate their types."""
     required = {
         "exit_code",
         "timed_out",
@@ -975,7 +973,7 @@ def _validate_native_bindings(
     *,
     fixture: Path | None = None,
 ) -> None:
-    """Ensure every closed argv placeholder resolves to this exact isolated run."""
+    """Bind argv placeholders to the isolated run."""
     expected = {
         "source": source,
         "output": scratch,
@@ -1014,7 +1012,7 @@ def _validate_native_bindings(
 
 
 def _challenge_state(facts: dict[str, Any], expected_exit: int) -> str:
-    """Classify execution only when launch, timeout, output, exit and cleanup facts agree."""
+    """Classify launch, timeout, output, exit and cleanup."""
     if (
         facts["launch_error"]
         or facts["timed_out"]
@@ -1036,7 +1034,7 @@ def _challenge_report(
     rule_id: str,
     enabled: bool,
 ) -> tuple[dict[str, Any], str]:
-    """Parse a bounded sanitized native report and wrap it in the stable signed report shape."""
+    """Wrap a bounded native report in the signed schema."""
     native = parser(raw)
     if not isinstance(native, dict):
         raise RuntimeAuditError("E_CHALLENGE_REPORT", "native report must be an object")
@@ -1059,7 +1057,7 @@ def _challenge_report(
 def _challenge_manifest(
     value: object, anchor_path: str, anchor_sha: str
 ) -> dict[str, str]:
-    """Validate a canonical signed path-to-digest map and preserve v1 singleton controls."""
+    """Validate signed path digests and v1 singleton controls."""
     if value is None:
         return {anchor_path: anchor_sha}
     if not isinstance(value, dict) or not 1 <= len(value) <= MAX_CHALLENGE_FILES:
@@ -1092,7 +1090,7 @@ def _challenge_manifest(
 
 
 def _unsafe_manifest_component(part: str) -> bool:
-    """Reject Windows path aliases that could resolve differently on the host."""
+    """Reject ambiguous Windows path aliases."""
     reserved = r"(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?"
     return (
         part.endswith((".", " "))
@@ -1103,7 +1101,7 @@ def _unsafe_manifest_component(part: str) -> bool:
 def _native_artifact_paths(
     engine: str, roles: object, paths: object
 ) -> dict[str, Path]:
-    """Require the signed engine role set and one distinct direct scratch output per role."""
+    """Require distinct scratch files for the signed roles."""
     allowed = NATIVE_ARTIFACT_ROLES.get(engine)
     if engine == "syft" or allowed is None:
         raise RuntimeAuditError(
@@ -1134,7 +1132,7 @@ def _native_artifact_paths(
 def _validate_native_artifact_paths(
     engine: str, paths: dict[str, Path], scratch: Path, report: Path, ledger: Path
 ) -> None:
-    """Bind each profile output to one direct scratch child and the expected report path."""
+    """Bind profile outputs to direct scratch children."""
     root = scratch.absolute()
     for path in paths.values():
         if (
@@ -1157,7 +1155,7 @@ def _validate_native_artifact_paths(
 
 
 def _native_artifact_records(paths: dict[str, Path]) -> list[dict[str, Any]]:
-    """Hash exact bounded native outputs without retaining report or tool output bytes."""
+    """Hash bounded native outputs without retaining bytes."""
     records = []
     total = 0
     for role, path in sorted(paths.items()):
@@ -1180,7 +1178,7 @@ def _validate_v2_lane(
     rule_ids: object,
     mutation_hashes: object,
 ) -> None:
-    """Bind the signed rule inventory and exact target-removal digest for v2 controls."""
+    """Bind signed rule IDs and the v2 removal digest."""
     if not isinstance(rule_ids, list):
         raise RuntimeAuditError(
             "E_CHALLENGE_RULES", "signed rule inventory must be a list"
@@ -1214,7 +1212,7 @@ def _validate_v2_lane(
 
 
 def _source_tree_entries(root: Path) -> tuple[Path, set[str], set[str]]:
-    """Enumerate a bounded source tree while rejecting links and traversal errors."""
+    """Enumerate bounded sources and reject links and errors."""
     if _linked_entry(root.lstat()) or not root.is_dir():
         raise RuntimeAuditError(
             "E_CHALLENGE_SOURCE", "isolated source directory required"
@@ -1254,7 +1252,7 @@ def _source_tree_entries(root: Path) -> tuple[Path, set[str], set[str]]:
 
 
 def _manifest_directories(manifest: dict[str, str]) -> set[str]:
-    """Return the exact parent directory set implied by canonical manifest paths."""
+    """Return the manifest paths’ exact parent directories."""
     expected_dirs = set()
     for name in manifest:
         parts = PurePosixPath(name).parts
@@ -1265,7 +1263,7 @@ def _manifest_directories(manifest: dict[str, str]) -> set[str]:
 
 
 def _read_manifest_files(root: Path, manifest: dict[str, str]) -> dict[str, bytes]:
-    """Read each signed file once within per-file and aggregate source limits."""
+    """Read signed files within both source size limits."""
     collected = {}
     total = 0
     for name, expected_sha in manifest.items():
@@ -1282,7 +1280,7 @@ def _read_manifest_files(root: Path, manifest: dict[str, str]) -> dict[str, byte
 
 
 def _challenge_source_files(root: Path, manifest: dict[str, str]) -> dict[str, bytes]:
-    """Require the bounded scanner source tree to match every signed file and no others."""
+    """Require exact signed scanner source coverage."""
     root, actual_dirs, actual_files = _source_tree_entries(root)
     expected_dirs = _manifest_directories(manifest)
     if actual_files != set(manifest) or actual_dirs != expected_dirs:

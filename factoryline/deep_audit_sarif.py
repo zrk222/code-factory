@@ -10,17 +10,14 @@ from . import deep_audit_io as _deep_audit_io
 from pathlib import Path
 from pathlib import PureWindowsPath, PurePosixPath
 from urllib.parse import urlsplit, unquote
-from collections import Counter
 from collections.abc import Iterable, Iterator
-from xml.etree import ElementTree as ET
-from xml.parsers import expat
 from copy import deepcopy
 from typing import Any, cast
 import re
 
 from .deep_audit_io import bound_bytes, digest, relative_path, sha256_bytes, strict_json
 from .runtime_audit_common import (
-    FACTORY_CSHARP_REVOCATION_QUERY,
+    CSHARP_REVOCATION_QUERY,
     RuntimeAuditError,
     canonical_bytes,
     require_digest,
@@ -4601,7 +4598,7 @@ def _codeql_result_path(query_path):
         raise _deep_audit_io.RuntimeAuditError(
             "E_CODEQL_EXECUTION", "relative query path required"
         ) from error
-    if query_path != FACTORY_CSHARP_REVOCATION_QUERY and (
+    if query_path != CSHARP_REVOCATION_QUERY and (
         len(parts) < 4
         or parts[0] != "codeql"
         or parts[1]
@@ -5280,202 +5277,10 @@ runpy.run_path(script, run_name="__main__")
 MAX_MAPPER_SOURCE_BYTES = 512 * 1024
 
 
-def java_declarations(java):
-    tokens = r"""
-        (//[^\r\n]* | /\*[\s\S]*?\*/ | "{3}[\s\S]*?"{3} | '(?:\\.|[^'\\])*')
-        | "(?:\\.|[^"\\])*"
-    """
-
-    def keep_parameter_name(match):
-        token = match[0]
-        if not match[1] and re.fullmatch(r'"[A-Za-z_]\w*"', token):
-            return token
-        return re.sub(r"[^\r\n]", " ", token)
-
-    return re.sub(tokens, keep_parameter_name, java, flags=re.X)
-
-
-sql_noncode = re.compile(
-    r"""--[^\r\n]*|/\*[\s\S]*?(?:\*/|\Z)|'(?:\\.|''|[^'\\])*(?:'|\Z)|"(?:\\.|""|[^"\\])*(?:"|\Z)|\x60(?:\x60\x60|[^\x60])*(?:\x60|\Z)"""
-)
-
-
-def mapper_statement_locations(xml):
-    parser = expat.ParserCreate(namespace_separator="}")
-    parser.SetParamEntityParsing(expat.XML_PARAM_ENTITY_PARSING_NEVER)
-    parser.ExternalEntityRefHandler = lambda *_: 0
-    locations = {}
-    depth = 0
-    fragments = None
-
-    def start(tag, attributes):
-        nonlocal depth, fragments
-        depth += 1
-        if depth == 2 and "id" in attributes:
-            fragments = []
-            locations[tag, attributes["id"]] = (
-                {
-                    "line": parser.CurrentLineNumber,
-                    "byte_offset": parser.CurrentByteIndex,
-                },
-                fragments,
-            )
-
-    def end(_):
-        nonlocal depth, fragments
-        if depth == 2:
-            fragments = None
-        depth -= 1
-
-    def text(value):
-        if fragments is not None:
-            fragments.append((value, parser.CurrentByteIndex, parser.CurrentLineNumber))
-
-    parser.StartElementHandler = start
-    parser.EndElementHandler = end
-    parser.CharacterDataHandler = text
-    parser.Parse(xml, True)
-    return locations
-
-
-def mapper_substitution_location(xml, sql, match, fragments):
-    if "".join(text for text, _, _ in fragments) != sql:
-        return None
-    offset = match.start(1)
-    token = match[1].encode("utf-8")
-    for text, start, line in fragments:
-        if offset >= len(text):
-            offset -= len(text)
-            continue
-        prefix = text[:offset].encode("utf-8")
-        physical = start + len(prefix)
-        if xml[start : physical + len(token)] == prefix + token:
-            return {
-                "line": line + prefix.count(b"\n"),
-                "byte_offset": physical,
-                "bytes": len(token),
-                "sha256": sha256_bytes(token),
-            }
-        return None
-
-
-def _mapper_source_path(path, extension):
-    return (
-        path.endswith(extension)
-        and "\\" not in path
-        and "\0" not in path
-        and not any(part in ("", ".", "..") for part in path.split("/"))
-    )
-
-
 def mapper_file_bindings(
     path: str, java_source: bytes, xml_sources: Iterable[tuple[str, bytes]]
 ) -> Iterator[dict]:
-    """Report verified statement bindings from one Java interface and candidate XML bytes."""
-    if (
-        not _mapper_source_path(path, ".java")
-        or len(java_source) > MAX_MAPPER_SOURCE_BYTES
-    ):
-        return
-    try:
-        java = java_declarations(java_source.decode("utf-8-sig"))
-    except UnicodeDecodeError:
-        return
-    package = re.search(r"(?m)^\s*package\s+([\w.]+)\s*;", java)
-    interface = re.search(r"(?m)^\s*(?:public\s+)?interface\s+(\w+)\b", java)
-    if (
-        not package
-        or not interface
-        or path.rsplit("/", 1)[-1] != interface[1] + ".java"
-    ):
-        return
-    qualified_param = r"org\.apache\.ibatis\.annotations\.Param"
-    imported = re.search(r"(?m)^\s*import\s+" + qualified_param + r"\s*;", java)
-    if not imported and not re.search(r"@" + qualified_param + r"\b", java):
-        return
-    annotation = r"(?:" + qualified_param + r"|Param)" if imported else qualified_param
-    namespace = package[1] + "." + interface[1]
+    """Report source-bound mapper statements from Java and candidate XML bytes."""
+    from .external_evidence import mapper_file_bindings as bind_mapper
 
-    candidates = []
-    for logical, xml in xml_sources:
-        if (
-            not _mapper_source_path(logical, ".xml")
-            or len(xml) > MAX_MAPPER_SOURCE_BYTES
-        ):
-            continue
-        if b"<!ENTITY" in xml or b"\0" in xml:
-            continue
-        try:
-            root = ET.fromstring(xml)
-        except ET.ParseError:
-            continue
-        if root.tag == "mapper" and root.get("namespace") == namespace:
-            candidates.append((logical, xml, root))
-    if len(candidates) != 1:
-        return
-    java_sha256 = sha256_bytes(java_source)
-    xml_path, xml, root = candidates[0]
-    xml_sha256 = sha256_bytes(xml)
-    locations = None
-    ids = Counter(x.get("id") for x in root)
-    for stmt in root:
-        method = stmt.get("id", "")
-        if (
-            stmt.tag not in ("select", "update", "delete", "insert")
-            or not re.fullmatch(r"\w+", method)
-            or ids[method] != 1
-        ):
-            continue
-        signatures = list(
-            re.finditer(r"\b" + re.escape(method) + r"\s*\(([^;{}]*)\)\s*;", java)
-        )
-        if len(signatures) != 1:
-            continue
-        signature = signatures[0]
-        params = list(
-            re.finditer(
-                r"@" + annotation + r'\s*\(\s*"([A-Za-z_]\w*)"\s*\)', signature[1]
-            )
-        )
-        counts = Counter(param[1] for param in params)
-        sql = "".join(stmt.itertext())
-        live_sql = sql_noncode.sub(lambda match: " " * len(match[0]), sql)
-        for param in params:
-            name = param[1]
-            if counts[name] != 1:
-                continue
-            substitution = r"\$\{\s*" + re.escape(name) + r"\s*\}"
-            raw = re.search(r"\b(?i:IN)\s*\(\s*(" + substitution + r")\s*\)", live_sql)
-            bound = not re.search(r"\$\{", sql) and any(
-                loop.get("collection") == name
-                and loop.get("item")
-                and re.search(
-                    r"#\{\s*" + re.escape(loop.get("item")) + r"\s*(?:,[^}]+)?\}",
-                    sql_noncode.sub(" ", "".join(loop.itertext())),
-                )
-                for loop in stmt.iter("foreach")
-            )
-            if raw or bound:
-                if locations is None:
-                    try:
-                        locations = mapper_statement_locations(xml)
-                    except expat.ExpatError:
-                        locations = {}
-                mapped = locations.get((stmt.tag, method))
-                if mapped is None:
-                    continue
-                location, fragments = mapped
-                line = java.count("\n", 0, signature.start(1) + param.start()) + 1
-                record = {
-                    "namespace": namespace,
-                    "statement": method,
-                    "parameter": name,
-                    "interface": {"path": path, "sha256": java_sha256, "line": line},
-                    "mapper": {"path": xml_path, "sha256": xml_sha256, **location},
-                    "binding": "raw_in_list" if raw else "bound_collection",
-                }
-                if raw:
-                    sink = mapper_substitution_location(xml, sql, raw, fragments)
-                    if sink:
-                        record["substitution"] = sink
-                yield record
+    return bind_mapper(path, java_source, xml_sources, limit=MAX_MAPPER_SOURCE_BYTES)

@@ -10,11 +10,15 @@ provider, retaining source, or granting release/repair authority.
 from __future__ import annotations
 
 from . import canonical_json_bytes as _canonical_encode
+from collections import Counter
+from collections.abc import Iterable, Iterator
 from hashlib import sha256
 import json
 from pathlib import Path
 import re
 from typing import Any
+from xml.etree import ElementTree as ET
+from xml.parsers import expat
 from . import sha256_hex as _sha_bytes
 from . import PrefixedCodedError
 
@@ -568,3 +572,226 @@ __all__ = [
     "diff_external_runtime_receipts",
     "verify_external_runtime_receipt",
 ]
+
+
+def _java_declarations(java):
+    tokens = r"""
+        (//[^\r\n]* | /\*[\s\S]*?\*/ | "{3}[\s\S]*?"{3} | '(?:\\.|[^'\\])*')
+        | "(?:\\.|[^"\\])*"
+    """
+
+    def keep_parameter_name(match):
+        token = match[0]
+        if not match[1] and re.fullmatch(r'"[A-Za-z_]\w*"', token):
+            return token
+        return re.sub(r"[^\r\n]", " ", token)
+
+    return re.sub(tokens, keep_parameter_name, java, flags=re.X)
+
+
+sql_noncode = re.compile(
+    r"""--[^\r\n]*|/\*[\s\S]*?(?:\*/|\Z)|'(?:\\.|''|[^'\\])*(?:'|\Z)|"(?:\\.|""|[^"\\])*(?:"|\Z)|\x60(?:\x60\x60|[^\x60])*(?:\x60|\Z)"""
+)
+
+
+def _mapper_statement_locations(xml):
+    parser = expat.ParserCreate(namespace_separator="}")
+    parser.SetParamEntityParsing(expat.XML_PARAM_ENTITY_PARSING_NEVER)
+    parser.ExternalEntityRefHandler = lambda *_: 0
+    locations = {}
+    depth = 0
+    fragments = None
+
+    def start(tag, attributes):
+        nonlocal depth, fragments
+        depth += 1
+        if depth == 2 and "id" in attributes:
+            fragments = []
+            locations[tag, attributes["id"]] = (
+                {
+                    "line": parser.CurrentLineNumber,
+                    "byte_offset": parser.CurrentByteIndex,
+                },
+                fragments,
+            )
+
+    def end(_):
+        nonlocal depth, fragments
+        if depth == 2:
+            fragments = None
+        depth -= 1
+
+    def text(value):
+        if fragments is not None:
+            fragments.append((value, parser.CurrentByteIndex, parser.CurrentLineNumber))
+
+    parser.StartElementHandler = start
+    parser.EndElementHandler = end
+    parser.CharacterDataHandler = text
+    parser.Parse(xml, True)
+    return locations
+
+
+def _mapper_substitution_location(xml, sql, match, fragments):
+    if "".join(text for text, _, _ in fragments) != sql:
+        return None
+    offset = match.start(1)
+    token = match[1].encode("utf-8")
+    for text, start, line in fragments:
+        if offset >= len(text):
+            offset -= len(text)
+            continue
+        prefix = text[:offset].encode("utf-8")
+        physical = start + len(prefix)
+        if xml[start : physical + len(token)] == prefix + token:
+            return {
+                "line": line + prefix.count(b"\n"),
+                "byte_offset": physical,
+                "bytes": len(token),
+                "sha256": _sha_bytes(token),
+            }
+        return None
+
+
+def _mapper_source_path(path, extension):
+    return (
+        path.endswith(extension)
+        and "\\" not in path
+        and "\0" not in path
+        and not any(part in ("", ".", "..") for part in path.split("/"))
+    )
+
+
+def _mapper_java_context(path, java_source, limit):
+    if not _mapper_source_path(path, ".java") or len(java_source) > limit:
+        return None
+    try:
+        java = _java_declarations(java_source.decode("utf-8-sig"))
+    except UnicodeDecodeError:
+        return None
+    package = re.search(r"(?m)^\s*package\s+([\w.]+)\s*;", java)
+    interface = re.search(r"(?m)^\s*(?:public\s+)?interface\s+(\w+)\b", java)
+    if (
+        not package
+        or not interface
+        or path.rsplit("/", 1)[-1] != interface[1] + ".java"
+    ):
+        return None
+    qualified_param = r"org\.apache\.ibatis\.annotations\.Param"
+    imported = re.search(r"(?m)^\s*import\s+" + qualified_param + r"\s*;", java)
+    if not imported and not re.search(r"@" + qualified_param + r"\b", java):
+        return None
+    annotation = r"(?:" + qualified_param + r"|Param)" if imported else qualified_param
+    namespace = package[1] + "." + interface[1]
+
+    return java, annotation, namespace
+
+
+def _unique_mapper_xml(xml_sources, namespace, limit):
+    candidates = []
+    for logical, xml in xml_sources:
+        if not _mapper_source_path(logical, ".xml") or len(xml) > limit:
+            continue
+        if b"<!ENTITY" in xml or b"\0" in xml:
+            continue
+        try:
+            root = ET.fromstring(xml)
+        except ET.ParseError:
+            continue
+        if root.tag == "mapper" and root.get("namespace") == namespace:
+            candidates.append((logical, xml, root))
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def _mapper_parameter_style(stmt, param, sql, live_sql):
+    name = param[1]
+    substitution = r"\$\{\s*" + re.escape(name) + r"\s*\}"
+    raw = re.search(r"\b(?i:IN)\s*\(\s*(" + substitution + r")\s*\)", live_sql)
+    bound = not re.search(r"\$\{", sql) and any(
+        loop.get("collection") == name
+        and loop.get("item")
+        and re.search(
+            r"#\{\s*" + re.escape(loop.get("item")) + r"\s*(?:,[^}]+)?\}",
+            sql_noncode.sub(" ", "".join(loop.itertext())),
+        )
+        for loop in stmt.iter("foreach")
+    )
+    return raw, bound
+
+
+def _mapper_candidates(java, annotation, root):
+    ids = Counter(x.get("id") for x in root)
+    for stmt in root:
+        method = stmt.get("id", "")
+        if (
+            stmt.tag not in ("select", "update", "delete", "insert")
+            or not re.fullmatch(r"\w+", method)
+            or ids[method] != 1
+        ):
+            continue
+        signatures = list(
+            re.finditer(r"\b" + re.escape(method) + r"\s*\(([^;{}]*)\)\s*;", java)
+        )
+        if len(signatures) != 1:
+            continue
+        signature = signatures[0]
+        params = list(
+            re.finditer(
+                r"@" + annotation + r'\s*\(\s*"([A-Za-z_]\w*)"\s*\)', signature[1]
+            )
+        )
+        counts = Counter(param[1] for param in params)
+        sql = "".join(stmt.itertext())
+        live_sql = sql_noncode.sub(lambda match: " " * len(match[0]), sql)
+        for param in params:
+            if counts[param[1]] == 1:
+                raw, bound = _mapper_parameter_style(stmt, param, sql, live_sql)
+                if raw or bound:
+                    yield stmt.tag, method, signature, param, sql, raw
+
+
+def mapper_file_bindings(
+    path: str,
+    java_source: bytes,
+    xml_sources: Iterable[tuple[str, bytes]],
+    *,
+    limit: int,
+) -> Iterator[dict]:
+    """Verify source-bound MyBatis statement bindings using Java and mapper XML bytes."""
+    context = _mapper_java_context(path, java_source, limit)
+    if context is None:
+        return
+    java, annotation, namespace = context
+    selected = _unique_mapper_xml(xml_sources, namespace, limit)
+    if selected is None:
+        return
+    xml_path, xml, root = selected
+    java_sha256, xml_sha256 = _sha_bytes(java_source), _sha_bytes(xml)
+    locations = None
+    for tag, method, signature, param, sql, raw in _mapper_candidates(
+        java, annotation, root
+    ):
+        name = param[1]
+        if locations is None:
+            try:
+                locations = _mapper_statement_locations(xml)
+            except expat.ExpatError:
+                locations = {}
+        mapped = locations.get((tag, method))
+        if mapped is None:
+            continue
+        location, fragments = mapped
+        line = java.count("\n", 0, signature.start(1) + param.start()) + 1
+        record = {
+            "namespace": namespace,
+            "statement": method,
+            "parameter": name,
+            "interface": {"path": path, "sha256": java_sha256, "line": line},
+            "mapper": {"path": xml_path, "sha256": xml_sha256, **location},
+            "binding": "raw_in_list" if raw else "bound_collection",
+        }
+        if raw:
+            sink = _mapper_substitution_location(xml, sql, raw, fragments)
+            if sink:
+                record["substitution"] = sink
+        yield record

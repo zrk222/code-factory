@@ -23,6 +23,34 @@ from . import __version__
 from ._build_provenance import SOURCE_COMMIT
 
 
+def _ast_pair_matches(parsed, captured, pending, missing):
+    if parsed is captured:
+        return True
+    kind = type(parsed)
+    if kind is not type(captured):
+        return False
+    if isinstance(parsed, ast.AST):
+        if (
+            parsed._fields != captured._fields
+            or parsed._attributes != captured._attributes
+        ):
+            return False
+        pending.extend(
+            (getattr(parsed, field, missing), getattr(captured, field, missing))
+            for field in (*parsed._fields, *parsed._attributes)
+        )
+    elif kind is list:
+        if len(parsed) != len(captured):
+            return False
+        pending.extend(zip(parsed, captured))
+    elif kind in (float, complex):
+        # Python equality collapses signed zero, which persists in a source snapshot.
+        return repr(parsed) == repr(captured)
+    else:
+        return parsed == captured
+    return True
+
+
 def _ast_matches_source(raw, tree):
     """Compare the parsed snapshot without serializing either AST."""
     try:
@@ -30,30 +58,7 @@ def _ast_matches_source(raw, tree):
         missing = object()
         while pending:
             parsed, captured = pending.pop()
-            if parsed is captured:
-                continue
-            kind = type(parsed)
-            if kind is not type(captured):
-                return False
-            if isinstance(parsed, ast.AST):
-                if (
-                    parsed._fields != captured._fields
-                    or parsed._attributes != captured._attributes
-                ):
-                    return False
-                pending.extend(
-                    (getattr(parsed, field, missing), getattr(captured, field, missing))
-                    for field in (*parsed._fields, *parsed._attributes)
-                )
-            elif kind is list:
-                if len(parsed) != len(captured):
-                    return False
-                pending.extend(zip(parsed, captured))
-            elif kind in (float, complex):
-                # Python equality collapses signed zero, which is visible in a source snapshot.
-                if repr(parsed) != repr(captured):
-                    return False
-            elif parsed != captured:
+            if not _ast_pair_matches(parsed, captured, pending, missing):
                 return False
         return True
     except (SyntaxError, ValueError, TypeError, RecursionError, MemoryError):
