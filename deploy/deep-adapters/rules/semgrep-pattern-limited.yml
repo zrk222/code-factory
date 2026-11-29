@@ -241,6 +241,9 @@ rules:
               - pattern: ssl._create_unverified_context(...)
               - patterns:
                   - pattern: $CTX.check_hostname = False
+                  - pattern-not-inside: |
+                      if $CONDITION:
+                        ...
                   # Reported once per context, at verify_mode, when both checks are disabled.
                   - pattern-not-inside: |
                       $CTX.check_hostname = False
@@ -248,10 +251,20 @@ rules:
                       $CTX.verify_mode = ssl.CERT_NONE
               - pattern: $CTX.verify_mode = ssl.CERT_NONE
               - pattern: 'ssl.wrap_socket(..., cert_reqs=ssl.CERT_NONE, ...)'
-              - pattern: urllib3.disable_warnings(...)
-          - pattern-not-inside: |
-              if $OPTIN:
-                ...
+              - patterns:
+                  - pattern: urllib3.disable_warnings(...)
+                  - pattern-not-inside: |
+                      if $CONDITION:
+                        ...
+          - pattern-not-inside:
+              patterns:
+                - pattern-inside: |
+                    if $OPTIN:
+                      $...THEN
+                - focus-metavariable: $...THEN
+                - metavariable-regex:
+                    metavariable: $OPTIN
+                    regex: '(?i)^(?:[A-Za-z_]\w*\.)*(?:insecure|skip_verify|no_verify|allow_invalid_(?:certs|certificates)|unsafe_tls)$'
           # An explicit verification setting chooses the verified branch.
           - pattern-not-inside:
               patterns:

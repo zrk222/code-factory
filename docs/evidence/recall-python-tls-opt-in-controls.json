@@ -1,0 +1,119 @@
+{
+  "scope": "Exposed development and static Python dependency source controls",
+  "baseline_ruleset_sha256": "9c791e7538524d8bfda6ab97cf1258cdcd7a7620b64e3308b3403a3e60966226",
+  "candidate_ruleset_sha256": "adedd4fd4019ab58425768a2840bf1257c20b7307027667e6977f157fa9d652e",
+  "exposed": {
+    "cases": 161,
+    "strict_before": 108,
+    "strict_after": 108,
+    "priority_cases": 33,
+    "priority_before": 22,
+    "priority_after": 22,
+    "case_evidence_changes": [],
+    "report_digest_changes": [
+      {
+        "advisory": "GHSA-6vmq-24h2-pj7j",
+        "side": "old",
+        "report": "sarif"
+      },
+      {
+        "advisory": "GHSA-6vmq-24h2-pj7j",
+        "side": "old",
+        "report": "native_report"
+      },
+      {
+        "advisory": "GHSA-6vmq-24h2-pj7j",
+        "side": "fixed",
+        "report": "sarif"
+      },
+      {
+        "advisory": "GHSA-6vmq-24h2-pj7j",
+        "side": "fixed",
+        "report": "native_report"
+      },
+      {
+        "advisory": "GHSA-mrq8-fv7v-hhjg",
+        "side": "old",
+        "report": "sarif"
+      },
+      {
+        "advisory": "GHSA-mrq8-fv7v-hhjg",
+        "side": "old",
+        "report": "native_report"
+      },
+      {
+        "advisory": "GHSA-mrq8-fv7v-hhjg",
+        "side": "fixed",
+        "report": "sarif"
+      },
+      {
+        "advisory": "GHSA-mrq8-fv7v-hhjg",
+        "side": "fixed",
+        "report": "native_report"
+      }
+    ],
+    "fixed_hunk_alerts_after": 13,
+    "timeouts": 0
+  },
+  "fixtures": {
+    "preserved_findings_per_engine": 465,
+    "new_findings_per_engine": 3,
+    "receipt_sha256": "faf3c1c4d30b7942fec504d7ad34ba9d568cc22444c9785b1e7cce90a11feb21"
+  },
+  "installed_source_controls": {
+    "scope": "Installed Python distribution source controls, read-only OpenGrep scans of copied Python files",
+    "engine_sha256": "3f54f4f5c4cb6d10a513c0e7b1c15d40e45a4363d141d141480f7e9c82dd49c6",
+    "rulesets": {
+      "baseline": "9c791e7538524d8bfda6ab97cf1258cdcd7a7620b64e3308b3403a3e60966226",
+      "candidate": "adedd4fd4019ab58425768a2840bf1257c20b7307027667e6977f157fa9d652e"
+    },
+    "controls": {
+      "requests": {
+        "version": "2.33.0",
+        "source_inventory_sha256": "7a2d9705ce01398af5150b69ac7d12f5161cb7e19790181c120233160dcba86e",
+        "baseline": {
+          "alerts": 0,
+          "verified_files": 18,
+          "report_sha256": "de7a78ddee1e600fd564bf4635b926ce563881ad786517476a1771987b5603b9"
+        },
+        "candidate": {
+          "alerts": 0,
+          "verified_files": 18,
+          "report_sha256": "de7a78ddee1e600fd564bf4635b926ce563881ad786517476a1771987b5603b9"
+        }
+      },
+      "urllib3": {
+        "version": "2.7.0",
+        "source_inventory_sha256": "8999bedf1266505e3d5e7d2d66d0f9ebededc25239783631aa94fc993343e040",
+        "baseline": {
+          "alerts": 1,
+          "verified_files": 36,
+          "report_sha256": "9910a1aaf3ba110eabe74577a56c452458e9b20edbca2bf88a4875dbce86a846"
+        },
+        "candidate": {
+          "alerts": 1,
+          "verified_files": 36,
+          "report_sha256": "fa98e7dbd2e0b100e282d67b7b635a1330fc6eee8214e92e50be76add9071b8d"
+        }
+      }
+    }
+  },
+  "rejected_wider_control_alerts": 2,
+  "urllib3_existing_finding": {
+    "baseline_engine_fingerprint": "6adb00ed798494a9fe3e06cb68e6c507de548a790fd57d26c16549b45e407b3077b014cb96a9fa0ce1d77cf108366df26abfe807f1a5bdd3efd94094771602ef_0",
+    "candidate_engine_fingerprint": "d5b717eaa133226ef86b3c28906c226eab215e4a18e7006951550a06e0452afdd24a6180ffb091eac2fa2651c60c12188de7dd7739ce5803d18e26c5da7cf9a5_0",
+    "same_rule_and_location": true
+  },
+  "local_fresh_wall_seconds": {
+    "baseline": 179.0,
+    "candidate": 151.0
+  },
+  "artifacts_sha256": {
+    "go-path-function-release-score.json": "6cb7d30b64d620d5ced320489b55228a1f45b5e87287800f3bd67d91d9558dfe",
+    "tls-explicit-opt-in-final-release-score.json": "63a9f6f866bbf1fd2b7e1303d1a06a71980aa2f0ea1217d1ceba0122649d73dc",
+    "result.json": "5e7294d03270ef4dbb312d3f8dc703dbf20bfb8fda95e17691f274ba7e99fa22",
+    "tls-explicit-opt-in-final-joined.json": "6b4dc34309fb2193bb023727df82f11bdb26f12d3de102c3830181aa32d736a6",
+    "original-33-tls-explicit-opt-in-final.json": "57853202297b2b1d44f69c44924fe562d243141d0e30ecde00be78aa408a5864",
+    "receipt.json": "f4341ff86e4010d7e2a890bf23030393415afa19da006b34b0268f1897f2792b"
+  }
+}

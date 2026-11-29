@@ -28,3 +28,39 @@ def hostname_only():
     # ruleid: python.disabled-tls-verification
     context.check_hostname = False
     return context
+
+
+def rebuild_context(rebuild):
+    if rebuild:
+        # ruleid: python.disabled-tls-verification
+        return ssl._create_unverified_context()
+    return ssl.create_default_context()
+
+
+def explicit_opt_in(options):
+    if options.skip_verify:
+        # ok: python.disabled-tls-verification
+        return ssl._create_unverified_context()
+    return ssl.create_default_context()
+
+
+def negated_opt_in(allow_invalid_certs):
+    if not allow_invalid_certs:
+        # ruleid: python.disabled-tls-verification
+        return ssl._create_unverified_context()
+    return ssl.create_default_context()
+
+
+def branch_sensitive_opt_in(insecure):
+    if insecure:
+        return ssl.create_default_context()
+    else:
+        # ruleid: python.disabled-tls-verification
+        return ssl._create_unverified_context()
+
+
+def later_validate_hostname(context, manual_validation):
+    if manual_validation:
+        # ok: python.disabled-tls-verification
+        context.check_hostname = False
+    return context
