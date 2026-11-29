@@ -568,15 +568,25 @@ test('native receipts keep old and fixed finding spans aligned with same-line ma
 });
 
 test('CodeQL Java scoring requires complete classpath resolution on both revisions', t => {
-  const { value, capture, run } = stagedPair(t);
+  const { root, value, capture, run } = stagedPair(t, 'src', 'Maven');
   const [pair] = value.cases;
   const replay = (old = capture('old'), fixed = capture('fixed')) => run({ ...value, cases: [{ ...pair, old, fixed }] });
-  const note = id => [{ executionSuccessful: true, toolExecutionNotifications: [{ level: 'note', descriptor: { id } }] }];
+  const note = id => {
+    const invocations = JSON.parse(readFileSync(join(root, pair.old.sarif.path), 'utf8')).runs[0].invocations;
+    invocations[0].toolExecutionNotifications.push({ level: 'note', descriptor: { id } });
+    return invocations;
+  };
   const failed = note('java/autobuilder/buildless/classpath-from-tool-failed');
   assert.throws(() => replay(capture('old', failed)), /Unqualified CodeQL Java classpath for old/);
   assert.throws(() => replay(undefined, capture('fixed', failed)), /Unqualified CodeQL Java classpath for fixed/);
   const download = note('java/autobuilder/buildless/maven-download-failed');
   assert.equal(replay(capture('old', download)).scored_pairs, 1);
+  const diagnostic = 'java/extractor/buildless/supplied-classpath-insufficient';
+  const qualifiedFiles = replay(capture('old', note(diagnostic))).cases[0];
+  assert.deepEqual(qualifiedFiles.fingerprints.old.java_classpath_diagnostics, [diagnostic]);
+  assert.equal(qualifiedFiles.fingerprints.fixed.java_classpath_diagnostics, undefined);
+  assert.equal(qualifiedFiles.native_coverage.old.complete, true);
+  assert.equal(qualifiedFiles.native_coverage.fixed.complete, true);
 });
 
 test('CodeQL uses the same source-root resolution for indexed endpoints and trace steps', t => {

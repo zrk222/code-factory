@@ -309,8 +309,11 @@ function nativeCapture(root, capture, side, input, engineVersion, policy, extrac
     && Array.isArray(run.results) && Array.isArray(run.invocations) && run.invocations.length > 0
     && run.invocations.every(call => call.executionSuccessful === true
       && !call.toolExecutionNotifications?.some(fatalNotification)), 'Unqualified CodeQL report for ' + side);
-  requireProof(!run.invocations.some(call => call.toolExecutionNotifications?.some(note =>
-    note.descriptor?.id === 'java/autobuilder/buildless/classpath-from-tool-failed')),
+  const classpathDiagnostics = [...new Set(run.invocations.flatMap(call =>
+    (call.toolExecutionNotifications ?? []).map(note => note.descriptor?.id).filter(id =>
+      id === 'java/autobuilder/buildless/classpath-from-tool-failed'
+      || id === 'java/extractor/buildless/supplied-classpath-insufficient')))].sort();
+  requireProof(!classpathDiagnostics.includes('java/autobuilder/buildless/classpath-from-tool-failed'),
     'Unqualified CodeQL Java classpath for ' + side);
   const descriptors = new Map((driver.rules ?? []).map(rule => [rule.id, rule]));
   requireProof(descriptors.size === policy.queries.length && descriptors.size === driver.rules?.length
@@ -342,7 +345,8 @@ function nativeCapture(root, capture, side, input, engineVersion, policy, extrac
     ...flows.flat(3).map(step => step.path).filter(Boolean)])].sort();
   return { findings, flows, locationsUnresolved, coverage,
     fingerprints: { ...captureFingerprints(capture, input.revisions[side], policy, packets, findings, flows),
-      extraction_coverage_sha256: caseDigest([coverage]) },
+      extraction_coverage_sha256: caseDigest([coverage]),
+      ...(classpathDiagnostics.length ? { java_classpath_diagnostics: classpathDiagnostics } : {}) },
     archive: { archive: boundPath(root, capture.archive), sha256: capture.archive.sha256,
       prefix: capture.archive_prefix, packets, references, side: input.ghsa + '/' + side,
       csharp_utf8_bom: extractionId === 'cs/diagnostics/successfully-extracted-files' && engineVersion === '2.27.1' } };
@@ -428,10 +432,15 @@ function nativeSearchFollowUp(arms) {
   return evidence.length ? 'enhance_native_family_model' : 'completed_native_search';
 }
 
+function unresolvedClasspath(native) {
+  return Object.values(native.fingerprints).some(proof => proof.java_classpath_diagnostics?.length);
+}
+
 function unmatchedNativeDisposition(native, extractionComplete) {
   if (!extractionComplete) return 'native_extraction_unresolved';
   if (native.fixed_hunk_residuals) return 'fixed_side_residual';
-  return native.native_family_alerts.matching_query_count ? 'native_miss' : 'native_family_unmapped';
+  if (!native.native_family_alerts.matching_query_count) return 'native_family_unmapped';
+  return unresolvedClasspath(native) ? 'native_classpath_unresolved' : 'native_miss';
 }
 
 function nativeDisposition(native, pattern, outcome, extractionComplete, coverageGap) {
@@ -443,6 +452,7 @@ function nativeDisposition(native, pattern, outcome, extractionComplete, coverag
   if (Object.values(native.fingerprints).some(side => side.trace_source_states.missing
     || side.trace_source_states.ambiguous || side.invalid_trace_steps)) return 'native_trace_source_unresolved';
   if (coverageGap) return coverageGap;
+  if (extractionComplete && unresolvedClasspath(native)) return 'native_classpath_unresolved';
   return extractionComplete ? 'eligible' : 'native_extraction_unresolved';
 }
 
@@ -520,6 +530,7 @@ function pendingEvidence(pattern, outcomes, coverageGaps, referenceCases, dispos
     else if (result?.disposition === 'fixed_side_residual') next = 'review_fixed_side_path';
     else if (result?.disposition === 'native_alert_locations_unresolved') next = 'review_native_alert_locations';
     else if (arms.some(arm => !arm.extraction_complete)) next = 'resolve_native_extraction';
+    else if (!readyPlans.length && result?.disposition === 'native_classpath_unresolved') next = 'resolve_native_classpath';
     else if ((traces.length && traces.every(trace => trace.fixed_sink_residual))
       || (!traces.length && mapperEvidence.length
         && mapperEvidence.every(handoff => handoff.fixed?.binding === 'raw_in_list'))) {
@@ -713,6 +724,7 @@ function caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceC
         sarif_sha256: proof.sarif_sha256,
         query_sha256: proof.query_sha256,
         archive_sha256: proof.archive_sha256,
+        ...(proof.java_classpath_diagnostics ? { java_classpath_diagnostics: proof.java_classpath_diagnostics } : {}),
       }])),
     }));
     const supplemental = scannable?.get(advisory);
