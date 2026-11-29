@@ -5943,11 +5943,17 @@ rules:
       confidence: LOW
       cwe: [CWE-89]
   - id: java.parameter-sql-text
-    message: Review unvalidated SQL text, JDBC endpoint construction, or an incomplete SQL comment guard.
+    message: Review unvalidated SQL text, JDBC endpoint construction, or incomplete SQL comment or identifier validation.
     severity: INFO
     languages: [java]
     mode: taint
     pattern-sources:
+      - label: SQL_GUARD_INPUT
+        exact: true
+        patterns:
+          - pattern-inside: public boolean $CHECK(String $SQL) { ... }
+          - metavariable-regex: {metavariable: $SQL, regex: '(?i)^(?:sql|query|statement)(?:Text)?$'}
+          - focus-metavariable: $SQL
       - label: SQL_COMMENT_RE
         exact: true
         pattern: Pattern.compile($TEXT)
@@ -5979,6 +5985,51 @@ rules:
           # Validation, allow-list and quoting helpers return a value the caller has vetted.
           - metavariable-regex: {metavariable: $F, regex: '(?i)^\w*(valid|sanitiz|escape|quote|allow|whitelist)\w*$'}
     pattern-sinks:
+      # Parsing SQL does not establish that its table and field names are valid.
+      - requires: SQL_GUARD_INPUT
+        patterns:
+          - pattern: $RULES.get($NAME)
+          - pattern-inside: |
+              public boolean $CHECK(String $SQL) {
+                ...
+                try {
+                  $ITEMS = this.$PARSE($SQL.toLowerCase());
+                  ...
+                } catch (Exception $ERROR) { ... }
+                ...
+                boolean $ALLOW = true;
+                ...
+                for ($TYPE $ITEM : $ITEMS) {
+                  String $NAME = $ITEM.getName();
+                  String $FIELDS = $RULES.get($NAME);
+                  ...
+                  if ($FIELDS != null) {
+                    if ($PREDICATE) {
+                      ...
+                      $ALLOW = false;
+                      ...
+                    }
+                    ...
+                  }
+                  ...
+                }
+                ...
+                return $ALLOW;
+              }
+          - pattern-not-inside:
+              patterns:
+                - pattern: |
+                    public boolean $CHECK(String $SQL) {
+                      ...
+                      if (!$VALIDATE($ITEMS)) { return false; }
+                      ...
+                      boolean $ALLOW = true;
+                      ...
+                    }
+                - metavariable-regex:
+                    metavariable: $VALIDATE
+                    regex: '(?i)^(?:validate|check|valid|areValid|isValid|allow)\w*(?:Identifier|Column|TableAndField)\w*$'
+          - focus-metavariable: $NAME
       - requires: SQL_COMMENT_RE
         patterns:
           - pattern: Pattern.compile($TEXT)

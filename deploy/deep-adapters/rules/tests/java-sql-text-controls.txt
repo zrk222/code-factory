@@ -163,3 +163,48 @@ class DirectFileArguments {
         return new String[] {"tool", files.getName()};
     }
 }
+
+class QueryIdentifierPolicy {
+    public boolean denyOnly(String sql) {
+        List<RelationName> relations;
+        try {
+            relations = this.parseRelations(sql.toLowerCase());
+        } catch (Exception error) {
+            return false;
+        }
+        boolean allowed = true;
+        for (RelationName relation : relations) {
+            String name = relation.getName();
+            // ruleid: java.parameter-sql-text
+            String denied = rules.get(name);
+            if (denied != null) {
+                if (relation.hasField(denied)) {
+                    allowed = false;
+                }
+            }
+        }
+        return allowed;
+    }
+
+    public boolean validateThenDeny(String sql) {
+        List<RelationName> relations;
+        try {
+            relations = this.parseRelations(sql.toLowerCase());
+        } catch (Exception error) {
+            return false;
+        }
+        if (!validateIdentifiers(relations)) { return false; }
+        boolean allowed = true;
+        for (RelationName relation : relations) {
+            String name = relation.getName();
+            // ok: java.parameter-sql-text
+            String denied = rules.get(name);
+            if (denied != null) {
+                if (relation.hasField(denied)) {
+                    allowed = false;
+                }
+            }
+        }
+        return allowed;
+    }
+}
