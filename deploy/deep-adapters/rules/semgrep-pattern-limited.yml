@@ -411,6 +411,16 @@ rules:
           - metavariable-regex:
               metavariable: $CHECK
               regex: ^(is_?[Vv]alid|[Vv]alidate|has|includes)[A-Za-z0-9_]*$
+          - pattern-not-inside: |
+              function $F(..., $X, ...) {
+                ...
+                $OBJ.$CHECK($X);
+                ...
+                const $FRAME = document.createElement("iframe");
+                ...
+                $FRAME.src = $X;
+                ...
+              }
           - focus-metavariable: $X
     pattern-sinks:
       # Only string-building or direct request values can become HTML markup.

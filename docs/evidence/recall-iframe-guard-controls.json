@@ -1,0 +1,111 @@
+{
+  "scope": "Exposed development and pinned static controls for the iframe guard fix",
+  "ruleset_sha256": "af31825f5f5110defa6da8dcad270898e538d9e378987aebc417fc2f881268f0",
+  "baseline_ruleset_sha256": "4acc59c49def910baed12e9da96076e278c81c6b56bfc4d02c6df0a6a4fa6e36",
+  "manifest_sha256": "bb7a28c66c7062256851933a1e746c1fb33327021e53294d3a2e6e10d04deb60",
+  "registered": {
+    "distinct_strict_hits": 108,
+    "cases": 161,
+    "priority_strict_hits": 22,
+    "priority_cases": 33,
+    "fixed_side_residual_alerts": 13,
+    "timeouts": 0,
+    "changed_case_outcomes": 0
+  },
+  "priority_trace": {
+    "advisory": "GHSA-vp4f-wxgw-7x8x",
+    "trace": {
+      "rule": "javascript.request-html-injection",
+      "sink": {
+        "path": "packages/lib/src/SingleSignOn.ts",
+        "line": 40,
+        "span": [
+          16,
+          0,
+          19
+        ]
+      },
+      "anchor": {
+        "path": "packages/lib/src/SingleSignOn.ts",
+        "line": 33,
+        "on_deleted_line": true
+      },
+      "source_paths": [
+        "packages/lib/src/SingleSignOn.ts"
+      ],
+      "fixed_sink_residual": false
+    },
+    "diff_sha256": "7c266b5cdca9f9e8c8458964b7c064943a79c34dff4543eab98b73d2edb3e65c",
+    "captures_sha256": {
+      "old": {
+        "sarif": "bda2c4e170156039f1f45095a789f1b975162bb28072dfd64255424aaf8c1776",
+        "native_report": "4a54d7d3c200d37b19b58f3ea1b9ee204068c6fadbbe5244b5737470ae614acb"
+      },
+      "fixed": {
+        "sarif": "b15efdf69411abfb90defb17e26395ca1764d5c1854b0ed47238b57f05285780",
+        "native_report": "a2c5eb9d2d4a834b3789f0e15a9c8f99c906459c9407bbb5b33b1c68a6a7a8ea"
+      }
+    }
+  },
+  "synthetic": {
+    "existing_fixture_findings_preserved_per_engine": 464,
+    "new_fixture_findings_per_engine": 1,
+    "report_sha256s": {
+      "2.1.0": "562afe54e8831d2eefb123751084320e27c6faf0d1756fdc7157aaa665849d75",
+      "1.15.0": "c39750a5779274e7dbd20ae2cfe17955c75c6acd764085c9a0e7240e3f79d12c"
+    },
+    "isolated_probe": {
+      "baseline": {
+        "report_sha256": "d623926ae11e1f536f90032ff186ae26b21a2b2f195bf83d563d173058b26278",
+        "findings": [
+          13
+        ]
+      },
+      "candidate": {
+        "report_sha256": "8b46e61134369fda746c4e527b17420a7f950d0ac1916213ecd128c55e63cda8",
+        "findings": [
+          6,
+          13
+        ]
+      }
+    }
+  },
+  "pinned_benign_controls": {
+    "expressjs_express": {
+      "source_tree": {
+        "sha256": "52ebaac07e67d2caa455849aa1851e1ba8ab8ff438b784378c7e8a73e79ccb90",
+        "entries": 216
+      },
+      "before": 4,
+      "after": 4
+    },
+    "jquery_jquery": {
+      "source_tree": {
+        "sha256": "b5adf837963f086c837b59a9480c89f986ef726baae6d5c8e2a0ee96a0c9efca",
+        "entries": 351
+      },
+      "before": 1,
+      "after": 1
+    },
+    "markedjs_marked": {
+      "source_tree": {
+        "sha256": "3311f469e7f80073a15b6b7368fc3d6319d204008e518488a1e976849d3dc0b5",
+        "entries": 706
+      },
+      "before": 2,
+      "after": 2
+    }
+  },
+  "local_wall_seconds": {
+    "before": 143.0,
+    "after": 153.0
+  },
+  "artifacts_sha256": {
+    "java-mapper-caller-final-release-score.json": "5aeaa91a42f4c1188abab7b5d7858a929c0efc4f8f92e3dad9fc6796df2e91e3",
+    "iframe-guard-ignored-release-score.json": "26c40349b022bc53b3a20e01749ae58d1b4c61c3f37a9b44706390ca7b6692d7",
+    "iframe-guard-ignored-joined.json": "2e741120013574c79e079ada58a92a6b9d2eabf118839332ff68a279e67dbe7d",
+    "original-33-iframe-guard-ignored.json": "d556856fc2f785b35db12a548827b84618a579fdd8414459c416bb82dc22541c",
+    "receipt.json": "60776871529352b9482e497d06cc783a8617ecc34c0b165f580b529b703019f1",
+    "deltas.json": "1b658b18dc1188b31ddf9601415f5060e4f752b5543a707bf5e7b963f32178eb"
+  }
+}
