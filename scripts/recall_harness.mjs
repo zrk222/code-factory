@@ -977,13 +977,13 @@ function classifyCaseScore(result, old, fixed) {
   return { status: ['error', 'timeout', 'coverage_incomplete'].includes(outcome) ? 'incomplete' : status, outcome };
 }
 
-async function scoreOne(context, row) {
+async function scoreOne(context, row, scanRoot) {
   const prepared = await prepareCase(context.workdir, row, context.scope);
   if (prepared.status !== 'ready') return { status: prepared.status };
-  const reports = join(context.scanRoot, row.ghsa);
+  const reports = prepared.old || prepared.new ? join(scanRoot(), row.ghsa) : null;
   const { old: oldPackets, fixed: fixedPackets } = prepared.source_packets;
-  const old = await observeSide(context, prepared.old, join(reports, 'old.sarif'), oldPackets);
-  const fixed = await observeSide(context, prepared.new, join(reports, 'new.sarif'), fixedPackets);
+  const old = await observeSide(context, prepared.old, reports && join(reports, 'old.sarif'), oldPackets);
+  const fixed = await observeSide(context, prepared.new, reports && join(reports, 'new.sarif'), fixedPackets);
   const families = familiesFor(row.cwes);
   const result = scoreCase({ families, hunks: prepared.hunks, editedLines: prepared.editedLines, oldFindings: old.findings,
     newFindings: fixed.findings, rules: context.ruleMap });
@@ -1223,9 +1223,10 @@ async function scorePreparedManifest(manifest, opts, context) {
   };
   await verifyPins('case scoring');
   mkdirSync(context.workdir, { recursive: true });
-  context.scanRoot = mkdtempSync(join(context.workdir, 'scan-'));
-  const one = async (row, scanContext = context) => {
-    try { return { ...row, ...(await scoreOne(scanContext, row)) }; }
+  let scanDirectory;
+  const scanRoot = () => scanDirectory ??= mkdtempSync(join(context.workdir, 'scan-'));
+  const one = async (row, reports = scanRoot) => {
+    try { return { ...row, ...(await scoreOne(context, row, reports)) }; }
     catch (error) {
       if (error instanceof RecallInputDrift) throw error;
       return { ...row, status: 'error', detail: String(error.message).slice(-300) };
@@ -1278,9 +1279,8 @@ async function scorePreparedManifest(manifest, opts, context) {
     if (rows[index].outcome !== 'timeout') continue;
     retried = true;
     const initial = rows[index];
-    const serial = { ...context, scanRoot: join(context.scanRoot, 'serial') };
     const row = manifest.cases[index];
-    const recovered = { ...(await one(row, serial)), retried_serially: true,
+    const recovered = { ...(await one(row, () => join(scanRoot(), 'serial'))), retried_serially: true,
       initial_scan_sides: initial.scan_sides, initial_captures: initial.captures };
     rows[index] = recovered;
     if (checkpoints && checkpointable(recovered) && checkpointScoreIntact(context.workdir, recovered, row, context.scope)) {
@@ -1293,7 +1293,7 @@ async function scorePreparedManifest(manifest, opts, context) {
     manifest_sha256: manifest.sha256, ruleset_sha256: context.rulesSha256, profile_sha256: context.profileSha256,
     scope: context.scope, engine_args: context.extra, case_workers: jobs,
     ...(context.pathPolicy ? { scanner_path_policy: context.pathPolicy.proof } : {}),
-    scan_directory: basename(context.scanRoot),
+    scan_directory: scanDirectory ? basename(scanDirectory) : null,
     ...(checkpoints ? { resumed_cases: resumed.sort() } : {}),
     argv: profileArgv(context.profile, { bin: context.bin, rules: '{rules}', report: '{report}', source: '{source}', extra: context.extra }),
     summary: summarize(rows), cases: rows };

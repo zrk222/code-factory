@@ -1,0 +1,31 @@
+{
+  "scope": "Registered exposed development replay against a local pinned OpenGrep container",
+  "ruleset_sha256": "af31825f5f5110defa6da8dcad270898e538d9e378987aebc417fc2f881268f0",
+  "manifest_sha256": "bb7a28c66c7062256851933a1e746c1fb33327021e53294d3a2e6e10d04deb60",
+  "scorer_sha256": "d00af55ace00e8bc3de8a53df65d34da516c30fb4eabd8db14f8835316c5cbcd",
+  "warm": {
+    "paired_executions": 8,
+    "checkpoints_resumed_per_arm": 161,
+    "empty_directories_created": {
+      "baseline": 8,
+      "candidate": 0
+    },
+    "baseline_median_ms": 1103.899,
+    "candidate_median_ms": 1010.185,
+    "proof_sha256": "80ff327768e343b783d40ff76456819df2e366aeed612f989cc9e31864543ac9"
+  },
+  "fresh": {
+    "baseline_wall_seconds": 155.0,
+    "candidate_wall_seconds": 147.0,
+    "strict_hits": 108,
+    "registered_cases": 161,
+    "priority_strict_hits": 22,
+    "priority_cases": 33,
+    "fixed_residual_alerts": 13,
+    "timeouts": 0,
+    "report_hashes_matched": true,
+    "baseline_sha256": "16d8854d3b5e6698246e81295f190791dfc93af503db670d84666b62bc222ccf",
+    "candidate_sha256": "e3e1edaf34066ef1886ff5230e1def51980f6ad9aad15f9014ca937e269382ec",
+    "replay_sha256": "70398d739da35c25e4460cc64c1f87455480093b684f7a96aaf2fdad291da181"
+  }
+}

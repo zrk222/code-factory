@@ -2284,7 +2284,7 @@ test('a control incomplete on both rulesets is rejected even with matching count
 });
 
 test('a resumed score reuses only exactly matching completed cases', () => feederFixture(async fixture => {
-  const { root, manifest, baseline, opts } = fixture;
+  const { root, workdir, manifest, baseline, opts } = fixture;
   const checkpointDir = join(root, 'checkpoints');
   const resumable = { ...opts, 'checkpoint-dir': checkpointDir };
   const fresh = await scoreManifest(manifest, baseline, resumable);
@@ -2316,10 +2316,12 @@ test('a resumed score reuses only exactly matching completed cases', () => feede
   assert.equal(recoveredCase.outcome, 'hit');
   assert.equal(recoveredCase.initial_scan_sides.old.timeouts, 1);
   assert.equal(readdirSync(checkpointDir).length, before + 1);
+  const existingScanDirectories = readdirSync(workdir).filter(name => name.startsWith('scan-')).sort();
   const resumedRetry = await scoreManifest(manifest, timeouts, retrySettings);
   assert.deepEqual(resumedRetry.resumed_cases, [feederRow.ghsa]);
   assert.deepEqual(resumedRetry.cases, recovered.cases);
-  assert.deepEqual(readdirSync(join(fixture.workdir, resumedRetry.scan_directory)), []);
+  assert.equal(resumedRetry.scan_directory, null);
+  assert.deepEqual(readdirSync(workdir).filter(name => name.startsWith('scan-')).sort(), existingScanDirectories);
   const noReports = structuredClone(recoveredCase);
   const watchdog = { watchdog_timeout: true, failed_exit: true, timeouts: 1 };
   noReports.initial_captures.old = null;
@@ -2339,7 +2341,8 @@ test('a resumed score reuses only exactly matching completed cases', () => feede
   const resumedWatchdog = await scoreManifest(manifest, timeouts, retrySettings);
   assert.deepEqual(resumedWatchdog.resumed_cases, [feederRow.ghsa]);
   assert.deepEqual(resumedWatchdog.cases, [noReports]);
-  assert.deepEqual(readdirSync(join(fixture.workdir, resumedWatchdog.scan_directory)), []);
+  assert.equal(resumedWatchdog.scan_directory, null);
+  assert.deepEqual(readdirSync(workdir).filter(name => name.startsWith('scan-')).sort(), existingScanDirectories);
   writeCheckpoint(checkpointDir, inputs, recoveredCase);
   const initialReport = join(fixture.workdir, recoveredCase.initial_captures.old.native_report.path);
   writeFileSync(initialReport, '{}');
