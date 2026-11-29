@@ -91,14 +91,29 @@ scan does not establish runtime coverage. Missing evidence stays **INCOMPLETE**.
 `factory guide` helps you choose the next step.
 The [quick guide](docs/START_HERE.md) explains scan results and CI options.
 
-## Build, check, review
+## The five bricks
 
-**[SpecLine](https://github.com/zrk222/code-factory-1-spec)** captures what needs
-to be true, **[ForgeLine](https://github.com/zrk222/code-factory-2-forge)**
-coordinates execution, and **FactoryLine** records the proof and next action.
-**HSF** (Harness Software Factory) compiles selected rules into repeatable logic.
-**Prestige** checks design where applicable. **AppForge** handles app and mobile
-delivery inside Code Factory.
+Code Factory is five installable bricks. The core works alone; the others join
+when you install the full toolchain.
+
+| Brick | Answers | First command |
+| --- | --- | --- |
+| **FactoryLine** (this core) | What was actually checked, and what next? | `factory scan --root .` |
+| **[SpecLine](https://github.com/zrk222/code-factory-1-spec)** | What needs to be true? | `specline strict <feature>` |
+| **[ForgeLine](https://github.com/zrk222/code-factory-2-forge)** | Is the code built and tested to that spec? | `forge architect <feature> <ssat>` |
+| **HSF** (Harness Software Factory) | Do the selected rules run the same way every time? | `hsf compile specs/<feature>.yaml` |
+| **Prestige** | Does the interface meet the design bar? | `prestige score smoke/<feature>.ui` |
+
+AppForge (app and mobile delivery) runs inside the core, not as a separate brick.
+
+**First five minutes:**
+
+1. `factory scan --root . --static-only`: findings with file and line (about a second on a small project).
+2. `factory first-proof --root .`: a sandbox test that cannot fail, caught and written to a shareable receipt.
+3. `python -m pip install "factoryline-code-factory[factory]==0.50.1"`, then `factory doctor`: which bricks are installed.
+4. `factory init`, then `factory assemble <feature> --dry-run`: which brick runs each stage, and the one next
+   step (`first_run.next`). Nothing executes in a dry run.
+
 Core 0.50.0 connects these steps in a resumable local mission with recorded
 recovery and resource-aware checks.
 [Install the full toolchain](docs/START_HERE.md#install-the-full-toolchain) or see
