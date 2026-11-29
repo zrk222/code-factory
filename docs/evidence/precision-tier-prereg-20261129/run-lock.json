@@ -1,0 +1,85 @@
+{
+  "schema": "factory.arm-g-run-lock.v1",
+  "date": "2026-11-29",
+  "rule": "Run python scripts/precision_cohort_preflight.py arm-g verify-lock first from the clean candidate checkout. A failure prevents opening either cohort.",
+  "candidate": {
+    "commit": "the commit that adds this record (branch claude/arm-g-reseal), based on Codex's frozen detector and extraction commit 80d7a0bbe68c73b3d86d0146f520d246dcf98b31",
+    "codex_base": "80d7a0bbe68c73b3d86d0146f520d246dcf98b31",
+    "main_arm": "cd27fa3877e7bc941cf374e21e2648f3a25fb2d5",
+    "rules_sha256": "28634d2c976bd86662d5c88bf4f06db8d4fb069c0921b3d227fcbf6d3d200e03"
+  },
+  "repo_files": {
+    "deploy/deep-adapters/rules/semgrep-pattern-limited.yml": "28634d2c976bd86662d5c88bf4f06db8d4fb069c0921b3d227fcbf6d3d200e03",
+    "deploy/deep-adapters/profiles/semgrep-pattern-limited.json": "0016fd398bd2fbedc86e85d578d0601f0f613f55e864eb562c55a43521f1ba70",
+    "docs/evidence/recall-registered-exposed-161-profile.json": "8ec08b713a3bd64cd272cda054faab0fe206be45d79258d74b1099f1ab326dd6",
+    "docs/evidence/precision-tier-prereg-20261129/prereg.json": "8c8345183ca4000ee63eaf6a5e89c7d2e20ad18c1dc80cc4b08745fc6fc47f46",
+    "docs/evidence/precision-tier-prereg-20261129/triage_prompt_v3.txt": "18d3bd04e856e90be3e56889ea832c3e9aedb0a99613db347ef6f02aaed5c419",
+    "docs/evidence/precision-tier-prereg-20261129/triage_agent_prompt.txt": "5995c7950cc2c914426f830ab6e36371ad1e0eed5b1a07a9b3d8fde5f3d74036",
+    "docs/evidence/precision-tier-prereg-20261129/labeler_prompt.txt": "051e83c265dd9a10c266df8f45e9210737916e546abb63c7068d49c22b18dca8",
+    "docs/evidence/precision-tier-prereg-20261129/adjudication_prompt.txt": "74f5d73a7310a21c27883c5b0b99857fb5dd7901d26b7eb21829e14edfd0851b",
+    "scripts/precision_cohort_preflight.py": "f4e111749a434d3433a507cd4d114e5bb6bdba2e1797b11f2295a9bf8b3e51fb"
+  },
+  "scorer": {
+    "source": "scripts/ at the candidate commit (Codex base 80d7a0bbe68c73b3d86d0146f520d246dcf98b31)",
+    "files": {
+      "recall_harness.mjs": "d00af55ace00e8bc3de8a53df65d34da516c30fb4eabd8db14f8835316c5cbcd",
+      "recall_coverage.mjs": "adc4d63a2252d45139d9193c829a9efa39fe444565c830b53a6e9ef583327f7b",
+      "recall_losses.mjs": "b5a622969c6f44c1aa267f0780f5083d18e033316e0e0155a9266093349809d8"
+    }
+  },
+  "engine": {
+    "name": "OpenGrep 2.1.0",
+    "sha256": {
+      "linux": "d6a68a84c01a3d8ee933f60847decf1b4d0fd7791a26833b32b95922baf28974",
+      "windows": "fae553cdfd1badcb30a480ec5c47e3e14355744167bff4303dc45ab436253e7a"
+    },
+    "score_args": [
+      "--profile",
+      "docs/evidence/recall-registered-exposed-161-profile.json",
+      "--scope",
+      "ecosystem",
+      "--scanner-path-policy",
+      "true",
+      "--jobs",
+      "4",
+      "--extra-arg",
+      "--timeout=15",
+      "--extra-arg",
+      "--jobs=1"
+    ]
+  },
+  "models": {
+    "triage_stage1": "claude-haiku-5-5, 3 fresh agents per part (Ha, Hb, Hc)",
+    "triage_stage2": "claude-sonnet-5-5, 3 fresh agents per part (Sa, Sb, Sc)",
+    "labelers": "claude-opus-5-5 and claude-fable-5-2",
+    "adjudicators": "a fresh claude-opus-5-5 and a fresh claude-fable-5-2"
+  },
+  "packet": {
+    "builder": "scripts/precision_cohort_preflight.py arm-g packet",
+    "seed": "20261129",
+    "max_items_per_part": 64
+  },
+  "steps": [
+    "1. python scripts/precision_cohort_preflight.py arm-g verify-lock REPO OPENGREP -> LOCK VERIFIED",
+    "2. score the reserve once: node scripts/recall_harness.mjs score --manifest RESERVE --rules RULES --opengrep ENGINE --workdir W --checkpoint-dir FRESH --out SCORE plus engine.score_args",
+    "2b. secondary only, after step 2: capture native old/fixed pairs for the reserve with the pinned native lane and join them with the step-2 pattern score: node scripts/recall_codeql_pairs.mjs BUNDLE OUT --pattern-score SCORE --pattern-score-sha256 SCORE_SHA256 -> combined recall (secondary_combined_recall). It never feeds the packet.",
+    "3. Record the score receipt SHA-256 from step 2. The next step invokes the pinned review-alerts export with that digest and the recorded score work directory.",
+    "4. python scripts/precision_cohort_preflight.py arm-g packet REPO RUN SCORE W SCORE_SHA256 --cohort reserve --commitment COMMITMENT_JSON --commitment-sha256 REGISTERED_COMMITMENT_SHA256; use the independently registered factory.arm-g-cohort-commitment.v1 record containing schema, cohort and manifest_sha256. Obtain its digest independently of SCORE. For the separate Q4 run use --cohort q4 with its own commitment. Record packet and key digests; split packet.json into parts of <=64 items. Provide only assigned parts and their parent packet digest to agents.",
+    "5. stage 1: three fresh Haiku agents per part with triage_agent_prompt.txt -> triage-H{a,b,c}-partN.json",
+    "6. python scripts/precision_cohort_preflight.py arm-g stage2 RUN; split stage2.json; give its digest and only assigned parts to fresh Sonnet agents -> triage-S{a,b,c}-partN.json",
+    "7. labels (independent of steps 5-6): one Opus and one Fable agent per part of packet.json with labeler_prompt.txt -> labels-opus.json, labels-fable.json",
+    "8. python scripts/precision_cohort_preflight.py arm-g adjudication RUN; give the output packet and its digest to fresh adjudicators -> adjudication-opus.json and adjudication-fable.json. With zero disagreements, no adjudicator output is needed.",
+    "9. python scripts/precision_cohort_preflight.py arm-g score RUN SCORE KEY_SHA256 -> Arm G endpoints, once. Q4 runs separately with the same steps.",
+    "Blinding: triage agents never see labels; labelers and adjudicators never see triage outputs, key.json, rule ids, tiers or arms. A failed agent call is retried once, then its verdicts count as missing (SUPPRESS). All prompts and raw outputs are kept with the receipt. Keep the key and raw scanner export in the operator work directory; never share that directory with reviewers. Preserve every part row when assembling labels so validation can reject duplicates."
+  ],
+  "whole_repo_endpoint": "not part of arm G; a separate comparison later",
+  "native_lane": {
+    "roots": [
+      "deploy/deep-adapters",
+      "scripts/recall_codeql_pairs.mjs",
+      "scripts/precision_native_capture.py"
+    ],
+    "sha256": "66c646ff3fd681784d5118396a63727bec0f2307e93d3e9d0789a920b50de6a2",
+    "use": "secondary_combined_recall only"
+  }
+}
