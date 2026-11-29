@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .revenue_evidence import read_receipt, receipt_paths
+from .revenue_evidence import read_receipt, receipt_paths, receipts_by_age
 
 from . import canonical_json_compat_bytes as _canonical_encode
 
@@ -364,9 +364,9 @@ def submission_integrity_projection(
     invalid: list[str] = []
     base = workspace / ".factory" / "appforge"
     if base.exists():
-        for path in sorted(
+        for path in receipts_by_age(
             receipt_paths(workspace, "*submission-integrity*.json", inventory)
-        )[:100]:
+        )[-100:]:
             try:
                 value = read_receipt(workspace, path)
                 supplied = value.get("receipt_sha256")

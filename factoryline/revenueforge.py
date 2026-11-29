@@ -58,14 +58,26 @@ def _local(root: Path, value: Path, *, exists: bool = True) -> Path:
     try:
         resolved.relative_to(workspace)
     except ValueError as exc:
-        raise RevenueForgeError(
-            "REVENUEFORGE_PATH_REJECTED", "path must remain inside the workspace"
+        raise _with_path(
+            RevenueForgeError(
+                "REVENUEFORGE_PATH_REJECTED", "path must remain inside the workspace"
+            ),
+            value,
         ) from exc
     if exists and not resolved.is_file():
-        raise RevenueForgeError(
-            "REVENUEFORGE_INPUT_UNAVAILABLE", "input must be a regular file"
+        raise _with_path(
+            RevenueForgeError(
+                "REVENUEFORGE_INPUT_UNAVAILABLE", "input must be a regular file"
+            ),
+            value,
         )
     return resolved
+
+
+def _with_path(error: RevenueForgeError, path: object) -> RevenueForgeError:
+    """Attach the path as the user typed it; the message itself stays byte-identical."""
+    error.path = str(path)
+    return error
 
 
 def _artifact_local(root, path, prefix, exists=True):
@@ -75,12 +87,18 @@ def _artifact_local(root, path, prefix, exists=True):
     try:
         target.relative_to(workspace)
     except ValueError as exc:
-        raise RevenueForgeError(
-            prefix + "_PATH_REJECTED", "paths must remain inside the workspace"
+        raise _with_path(
+            RevenueForgeError(
+                prefix + "_PATH_REJECTED", "paths must remain inside the workspace"
+            ),
+            path,
         ) from exc
     if exists and not target.is_file():
-        raise RevenueForgeError(
-            prefix + "_INPUT_UNAVAILABLE", "input must be a regular workspace file"
+        raise _with_path(
+            RevenueForgeError(
+                prefix + "_INPUT_UNAVAILABLE", "input must be a regular workspace file"
+            ),
+            path,
         )
     return target
 

@@ -1851,8 +1851,22 @@ def dry_run_first_run(workspace: Path, feature: str, stages: list) -> dict[str, 
         "bricks_missing": missing_bricks,
         "inputs_missing": missing_inputs,
         "next": step,
+        **_mobile_after_ship(workspace),
         "authority": "dry run only; nothing was executed",
     }
+
+
+def _mobile_after_ship(workspace: Path) -> dict[str, str]:
+    """A mobile target continues into AppForge after the core chain; say so in the first-run summary."""
+    try:
+        manifest = json.loads(
+            (Path(workspace) / "target_manifest.json").read_text("utf-8")
+        )
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(manifest, dict) or manifest.get("target_kind") != "mobile":
+        return {}
+    return {"after_ship": "factory appforge next --root ."}
 
 
 def _assemble_locked_state(

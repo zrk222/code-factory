@@ -1,5 +1,6 @@
 from pathlib import Path
 import json
+import os
 
 import pytest
 
@@ -107,8 +108,14 @@ def test_design_status_preserves_depth_limit_and_isolates_bad_receipts(
             json.dumps({**core, "receipt_sha256": canonical_sha(core)}),
             encoding="utf-8",
         )
+        os.utime(
+            path,
+            ns=(1_700_000_000_000_000_000 + number, 1_700_000_000_000_000_000 + number),
+        )
     malformed = base / "design-000" / "appforge-design-receipt.json"
-    malformed.write_bytes(b"\xff")
+    malformed.write_bytes(
+        b"\xff"
+    )  # rewritten last, so it is the newest file in the window
     nested = base / "archive" / "nested" / malformed.name
     nested.parent.mkdir(parents=True)
     nested.write_text("null", encoding="utf-8")
@@ -118,7 +125,9 @@ def test_design_status_preserves_depth_limit_and_isolates_bad_receipts(
     assert full["current_count"] == focus["current_count"] == 99
     assert full["invalid_count"] == focus["invalid_count"] == 1
     assert full["latest"] == focus["latest"]
-    assert full["latest"]["number"] == 99
+    assert (
+        full["latest"]["number"] == 104
+    )  # newest by modification time, not the lexically last name
 
 
 def test_repeated_compile_skips_replacing_identical_artifacts(
@@ -545,3 +554,147 @@ def test_status_brief_lines_and_receipt_candidate_filter(
     )
     lines = list(appforge_status_lines(brief))
     assert lines[-1].startswith("next: factory revenue appforge-native-surface")
+
+
+def _sealed_quality_audit(path: Path, *, ok: bool) -> None:
+    from factoryline import canonical_sha
+    from factoryline.appforge_quality_audit import RECEIPT_SCHEMA
+
+    core = {
+        "schema": RECEIPT_SCHEMA,
+        "marker": "APPFORGE_QUALITY_AUDIT_READY"
+        if ok
+        else "APPFORGE_QUALITY_AUDIT_BLOCKED",
+        "ok": ok,
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps({**core, "receipt_sha256": canonical_sha(core)}), encoding="utf-8"
+    )
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "newest_ok"),
+    [
+        ("quality-audit.json", "quality-audit-fixed.json", True),
+        ("quality-audit.json", "quality-audit-2.json", False),
+    ],
+)
+def test_latest_quality_audit_is_the_newest_receipt_not_the_last_name(
+    tmp_path: Path, first: str, second: str, newest_ok: bool
+) -> None:
+    """receipts_by_age orders by modification time: a fixed rerun is seen, a newer block masks an older ready."""
+    from factoryline.appforge_quality_audit import quality_audit_projection
+    from factoryline.revenue_evidence import receipts_by_age
+
+    base = tmp_path / ".factory/appforge"
+    _sealed_quality_audit(base / first, ok=not newest_ok)
+    _sealed_quality_audit(base / second, ok=newest_ok)
+    os.utime(base / first, ns=(1_000_000_000, 1_000_000_000))
+    os.utime(base / second, ns=(2_000_000_000, 2_000_000_000))
+    assert receipts_by_age([base / second, base / first])[-1] == base / second
+    latest = quality_audit_projection(tmp_path)["latest"]
+    assert latest["path"].endswith(second) and latest["ok"] is newest_ok
+
+
+def test_next_names_the_dossier_stage_behind_a_supporting_lane(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    from factoryline.appforge_design import _DOSSIER_STAGES, appforge_next
+
+    _af_workspace(tmp_path, monkeypatch)
+    step = appforge_next(tmp_path)
+    assert step["stage"] == "native-surface" and "native_surface" not in _DOSSIER_STAGES
+    assert step["dossier_next"]["stage"] == "app-review"
+    capsys.readouterr()
+    assert _cli("appforge", "next", "--root", ".") == 0
+    out = capsys.readouterr().out
+    assert "next for the dossier (the supporting lane above stays open)" in out
+
+
+def test_producers_print_the_next_step_and_blocked_gates_say_why(capsys) -> None:
+    from factoryline.cli_revenue import _print_blocked_reasons, _render_text_command
+
+    _print_blocked_reasons(
+        {
+            "findings": [
+                {"detail": "Bind all evidence to the exact signed candidate."}
+            ],
+            "path": "r.json",
+        }
+    )
+    shown = capsys.readouterr().out
+    assert (
+        "Bind all evidence to the exact signed candidate." in shown
+        and "r.json" in shown
+    )
+    _render_text_command(
+        "app-review-gate",
+        {"marker": "APP_REVIEW_BLOCKED", "ok": False, "findings": [{"message": "m1"}]},
+    )
+    assert "  - m1" in capsys.readouterr().out
+
+
+def test_print_appforge_next_follows_an_appforge_producer(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    from factoryline.cli_revenue import _print_appforge_next
+
+    _af_workspace(tmp_path, monkeypatch)
+    capsys.readouterr()
+    _print_appforge_next("appforge-design", tmp_path)
+    assert capsys.readouterr().out.startswith("next: factory revenue ")
+    _print_appforge_next("validate", tmp_path)
+    assert capsys.readouterr().out == ""
+
+
+def test_advance_runs_only_what_next_names_and_stops_at_a_persons_step(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    from factoryline.cli_revenue import _advance_stop
+
+    _af_workspace(tmp_path, monkeypatch, kit=False)
+    capsys.readouterr()
+    assert _cli("appforge", "advance", "--root", ".", "--json") == 0
+    result = json.loads(capsys.readouterr().out)
+    assert [row["stage"] for row in result["steps"]] == ["evidence-kit"]
+    assert result["stopped"].startswith("native-surface needs ")
+    assert _advance_stop({"stage": "complete", "argv": None}, False) == "complete"
+    assert "--through-evidence-gates" in _advance_stop(
+        {
+            "stage": "app-review",
+            "argv": ["factory"],
+            "inputs_missing": [],
+            "human_required": True,
+        },
+        False,
+    )
+    assert (
+        _advance_stop({"stage": "x", "argv": ["factory"], "human_required": True}, True)
+        is None
+    )
+    assert _cli("appforge", "advance", "--root", ".") == 0
+    assert (
+        "stopped     : native-surface needs" in capsys.readouterr().out
+    )  # _print_advance
+
+
+def test_command_appforge_advance_reports_a_blocked_stage(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import factoryline.cli_revenue as cli_revenue
+    from factoryline.appforge_design import appforge_next as real_next
+
+    _af_workspace(tmp_path, monkeypatch, kit=False)
+    monkeypatch.setitem(
+        cli_revenue._COMMANDS,
+        "evidence-kit",
+        lambda args, root: {"marker": "X_BLOCKED", "ok": False},
+    )
+    import argparse
+
+    result = cli_revenue._command_appforge_advance(
+        argparse.Namespace(through_evidence_gates=False), tmp_path
+    )
+    assert result["marker"] == "APPFORGE_ADVANCE_BLOCKED" and result["ok"] is False
+    assert real_next(tmp_path)["stage"] == "evidence-kit"

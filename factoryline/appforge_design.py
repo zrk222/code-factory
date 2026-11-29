@@ -26,7 +26,7 @@ from .appforge_storefront_story import storefront_story_projection
 from .appforge_fastlane_capture import fastlane_capture_projection
 from .appforge_submission_integrity import submission_integrity_projection
 from .appforge_mobile_evidence import mobile_evidence_projection
-from .revenue_evidence import read_receipt, receipt_paths
+from .revenue_evidence import read_receipt, receipt_paths, receipts_by_age
 
 
 SCHEMA = "factory.appforge.design-director.v1"
@@ -64,7 +64,7 @@ def _design_status(workspace: Path) -> dict[str, Any]:
     invalid = 0
     latest: dict[str, Any] | None = None
     base = workspace / ".factory" / "appforge"
-    for path in sorted(base.glob("*/appforge-design-receipt.json"))[:100]:
+    for path in receipts_by_age(base.glob("*/appforge-design-receipt.json"))[-100:]:
         try:
             value = read_receipt(workspace, path)
             expected = value.pop("receipt_sha256")
@@ -255,6 +255,16 @@ def _next_line(payload: dict[str, Any]) -> Iterator[str]:
         )
     elif step.get("stage") == "complete":
         yield "next: every AppForge stage has a current receipt"
+        yield (
+            "then: factory appforge mobile-evidence --help, and bind it with factory release-contract template"
+            " --stage appforge:mobile-evidence --evidence appforge:mobile-evidence=.factory/appforge/mobile-evidence.json"
+        )
+    dossier = payload.get("dossier_next") if isinstance(payload, dict) else None
+    if isinstance(dossier, dict) and dossier.get("argv"):
+        yield (
+            "next for the dossier (the supporting lane above stays open): "
+            + " ".join(dossier["argv"])
+        )
 
 
 def _compact_lines(payload: dict[str, Any]) -> Iterator[str]:
@@ -609,7 +619,7 @@ _NEXT_CHAIN: tuple[tuple[str, str, dict[str, str | None], bool], ...] = (
             "--contract": "kit:assurance_contract",
             "--app-review": "receipt:app_review",
             "--store-media": "receipt:store_media",
-            "--saas-proof": None,
+            "--saas-proof": "out:.factory/saas-proof/latest.json",
             "--quality-audit": "receipt:quality_audit",
             "--out": f"fresh:{_O}submission-assurance.json",
         },
@@ -626,6 +636,21 @@ _NEXT_CHAIN: tuple[tuple[str, str, dict[str, str | None], bool], ...] = (
         },
         False,
     ),
+)
+# Stages the dossier and the rehearsal consume. The others are supporting lanes: still open and still gated,
+# but `next` also names the next dossier stage so a project without that lane is not stuck (e.g. Expo, no Swift).
+_DOSSIER_STAGES = frozenset(
+    {
+        "init",
+        "design",
+        "evidence_kit",
+        "app_review",
+        "store_media",
+        "quality_audit",
+        "oracle_authority",
+        "submission_assurance",
+        "release_rehearsal",
+    }
 )
 _RECEIPT_ONLY = {
     "evidence_kit": "appforge-evidence-kit-receipt.json",
@@ -655,7 +680,7 @@ def _receipt_only_status(
 ) -> dict[str, Any]:
     current = [
         (path, value)
-        for path in sorted(receipt_paths(workspace, pattern, inventory))[:100]
+        for path in receipts_by_age(receipt_paths(workspace, pattern, inventory))[-100:]
         if (value := _sealed_receipt(workspace, path)) is not None
     ]
     if not current:
@@ -824,11 +849,21 @@ def appforge_next(
         "authority": "none",
         "runs_nothing": True,
     }
-    for name, command, flags, human in _NEXT_CHAIN:
-        if _stage_state(statuses[name]) != "done":
-            return result | _next_step(
+    open_stages = [
+        stage for stage in _NEXT_CHAIN if _stage_state(statuses[stage[0]]) != "done"
+    ]
+    if open_stages:
+        name, command, flags, human = open_stages[0]
+        step = result | _next_step(
+            workspace, name, command, flags, human, statuses[name], artifacts
+        )
+        dossier = [stage for stage in open_stages if stage[0] in _DOSSIER_STAGES]
+        if name not in _DOSSIER_STAGES and dossier:
+            name, command, flags, human = dossier[0]
+            step["dossier_next"] = _next_step(
                 workspace, name, command, flags, human, statuses[name], artifacts
             )
+        return step
     return result | {
         "stage": "complete",
         "state": "done",

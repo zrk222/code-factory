@@ -206,10 +206,12 @@ def _store_delivery_section(name: str, manifest: dict[str, Any]) -> str:
 ## Store delivery (AppForge)
 
 Commit the target to git first (AppForge records the exact build commit), then start the iOS evidence chain.
-Values come from `mobile/app.json`; replace `com.example` and the mission wording with the real ones:
+Add `.factory/ops/` to `.gitignore` so Code Factory's own records keep the checkout clean for `init`.
+Values come from `mobile/app.json`; replace `com.example`, the audience (who the app serves; the PRD's
+purpose is "{purpose}") and the mission wording with the real ones:
 
 ```bash
-factory appforge init --root . --out-dir .factory/appforge/init-{MOBILE_BUILD} --app-name "{_display_name(name)}" --bundle-identifier {_bundle_identifier(name)} --version {MOBILE_VERSION} --build-number {MOBILE_BUILD} --audience "{purpose}" --primary-job "Use {_display_name(name)}" --desired-emotion "confident" --json
+factory appforge init --root . --out-dir .factory/appforge/init-{MOBILE_BUILD} --app-name "{_display_name(name)}" --bundle-identifier {_bundle_identifier(name)} --version {MOBILE_VERSION} --build-number {MOBILE_BUILD} --audience "REPLACE_WITH_WHO_IT_SERVES" --primary-job "Use {_display_name(name)}" --desired-emotion "confident" --json
 factory appforge next --root .
 ```
 """
