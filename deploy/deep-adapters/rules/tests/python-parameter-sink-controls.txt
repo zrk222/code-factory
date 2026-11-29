@@ -133,3 +133,262 @@ def use_query_builder(conn, table, user):
     conn.execute(select(table).where(table.c.user == user))
     # ok: python.parameter-sql-text
     conn.execute(insert(table).values(user=user))
+
+import chevron
+
+def inspect_command_context_Review(values):
+    looked_up = {}
+    for key, value in values.items():
+        # ruleid: python.parameter-shell-command
+        if isinstance(value, str):
+            looked_up[key] = clean_text(value)
+        else:
+            looked_up[key] = value
+    return looked_up
+
+class BoundTemplateActionReview:
+    def run(self, commands, args=None):
+        for template in commands:
+            if template_ready:
+                safe_values = inspect_command_context_Review(args)
+                rendered = chevron.render(template, safe_values)
+            else:
+                rendered = template
+            try:
+                result = secure_popen(rendered)
+            except OSError as error:
+                report_error(error)
+            else:
+                collect_result(result)
+
+import chevron
+
+def inspect_command_context_Safe(values):
+    looked_up = {}
+    for key, value in values.items():
+        # ok: python.parameter-shell-command
+        if isinstance(value, str):
+            looked_up[key] = clean_text(value)
+        else:
+            looked_up[key] = clean_descendants(value)
+    return looked_up
+
+class BoundTemplateActionSafe:
+    def run(self, commands, args=None):
+        for template in commands:
+            if template_ready:
+                safe_values = inspect_command_context_Safe(args)
+                rendered = chevron.render(template, safe_values)
+            else:
+                rendered = template
+            try:
+                result = secure_popen(rendered)
+            except OSError as error:
+                report_error(error)
+            else:
+                collect_result(result)
+
+import re
+class BoundJsonBuilderReview(object):
+    def choose(self,key: str, op: str,value: str) -> tuple[str,list]:
+        "Build a query condition."
+        if op == "equals":
+            if isinstance(value,str):
+                # ruleid: python.parameter-sql-text
+                return (f"json_extract(value, '$.{key}') = '" + escape_value(value) + "'", [])
+        return "",[]
+
+import re
+def verify_json_binding_Guarded(key: str) -> None:
+    if not re.match(r"^[a-zA-Z0-9_.-]+$",key):
+        raise ValueError("invalid filter name")
+
+class BoundJsonBuilderGuarded(object):
+    def choose(self,key: str, op: str,value: str) -> tuple[str,list]:
+        "Build a query condition."
+        verify_json_binding_Guarded(key)
+        if op == "equals":
+            if isinstance(value,str):
+                # ok: python.parameter-sql-text
+                return (f"json_extract(value, '$.{key}') = '" + escape_value(value) + "'", [])
+        return "",[]
+
+class OperatorProgram:
+    def configure(self, handle):
+        connection = self.get_connection(handle)
+        # ruleid: python.parameter-shell-command
+        self.program = connection.extra_dejson.get("program", "worker")
+
+    def run(self, arguments):
+        command = [self.program, *arguments]
+        with subprocess.Popen(command) as process:
+            return process
+
+class EnvironmentProgram:
+    def configure(self, connection):
+        # ruleid: python.parameter-shell-command
+        self.program = os.environ.get("REVIEW_PROGRAM", "worker")
+
+    def run(self, arguments):
+        command = [self.program, *arguments]
+        with subprocess.Popen(command) as process:
+            return process
+
+class ConstantProgram:
+    def configure(self, connection):
+        # ok: python.parameter-shell-command
+        self.program = "worker"
+
+    def run(self, arguments):
+        command = [self.program, *arguments]
+        with subprocess.Popen(command) as process:
+            return process
+
+class ProgramArgument:
+    def configure(self, connection):
+        # ok: python.parameter-shell-command
+        self.program = os.getenv("REVIEW_OPTION")
+
+    def run(self, arguments):
+        command = ["worker", self.program, *arguments]
+        with subprocess.Popen(command) as process:
+            return process
+
+class ApprovedProgram:
+    def configure(self, connection):
+        # ok: python.parameter-shell-command
+        self.program = {"batch": "worker", "report": "reporter"}.get(os.getenv("REVIEW_MODE"), "worker")
+
+    def run(self, arguments):
+        command = [self.program, *arguments]
+        with subprocess.Popen(command) as process:
+            return process
+
+class OrdinaryMapping:
+    def configure(self, connection):
+        # ok: python.parameter-shell-command
+        self.program = connection.get("program", "worker")
+
+    def run(self, arguments):
+        command = [self.program, *arguments]
+        with subprocess.Popen(command) as process:
+            return process
+
+class OtherAttribute:
+    def configure(self, connection):
+        # ok: python.parameter-shell-command
+        self.program = os.getenv("REVIEW_PROGRAM")
+
+    def run(self, arguments):
+        command = [self.other_program, *arguments]
+        with subprocess.Popen(command) as process:
+            return process
+
+class AssignmentOnly:
+    def configure(self, connection):
+        # ok: python.parameter-shell-command
+        self.program = connection.extra_dejson.get("program")
+
+class LaunchOnly:
+    def run(self, arguments):
+        command = [self.program, *arguments]
+        with subprocess.Popen(command) as process:
+            return process
+
+class UnrelatedRecord:
+    def configure(self, connection):
+        # ok: python.parameter-shell-command
+        self.program = connection.extra_dejson.get("program")
+
+    def run(self, arguments):
+        command = [self.program, *arguments]
+        with subprocess.Popen(command) as process:
+            return process
+
+class ResetInSetter:
+    def configure(self, connection):
+        # ok: python.parameter-shell-command
+        self.program = os.getenv("REVIEW_SETTING")
+        self.program = "worker"
+
+    def run(self, arguments):
+        command = [self.program, *arguments]
+        with subprocess.Popen(command) as process:
+            return process
+
+class ResetBeforeLaunch:
+    def configure(self, connection):
+        # ok: python.parameter-shell-command
+        self.program = os.getenv("REVIEW_SETTING")
+
+    def run(self, arguments):
+        command = [self.program, *arguments]
+        command = ["worker", *arguments]
+        with subprocess.Popen(command) as process:
+            return process
+
+class ClearFieldBeforeLaunch:
+    def configure(self, connection):
+        # ok: python.parameter-shell-command
+        self.program = os.getenv("REVIEW_SETTING")
+
+    def run(self, arguments):
+        self.program = "worker"
+        command = [self.program, *arguments]
+        with subprocess.Popen(command) as process:
+            return process
+
+class OverwriteExecutableSlot:
+    def configure(self, connection):
+        # ok: python.parameter-shell-command
+        self.program = os.getenv("REVIEW_PROGRAM")
+
+    def run(self, arguments):
+        command = [self.program, *arguments]
+        command[0] = "approved-worker"
+        with subprocess.Popen(command) as process:
+            return process
+
+class ResetFieldAfterCapture:
+    def configure(self):
+        # ruleid: python.parameter-shell-command
+        self.program = os.getenv("REVIEW_PROGRAM")
+
+    def run(self, arguments):
+        command = [self.program, *arguments]
+        self.program = "worker"
+        with subprocess.Popen(command) as process:
+            return process
+
+class ResetArgvAfterLaunch:
+    def configure(self):
+        # ruleid: python.parameter-shell-command
+        self.program = os.getenv("REVIEW_PROGRAM")
+
+    def run(self, arguments):
+        command = [self.program, *arguments]
+        with subprocess.Popen(command, executable="worker") as fixed:
+            pass
+        with subprocess.Popen(command) as process:
+            pass
+        command = ["worker"]
+
+class FixedProgramOverride:
+    def configure(self):
+        # ok: python.parameter-shell-command
+        self.program = os.getenv("REVIEW_PROGRAM")
+
+    def run(self, arguments):
+        command = [self.program, *arguments]
+        with subprocess.Popen(command, executable="worker") as process:
+            return process
+
+class ExplicitShellFreeOverride:
+    def configure(self):
+        # ok: python.parameter-shell-command
+        self.program = os.getenv("REVIEW_PROGRAM")
+
+    def run(self, arguments):
+        command = [self.program, *arguments]
+        with subprocess.Popen(command, shell=False, executable="worker") as process:
+            return process
