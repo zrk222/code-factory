@@ -188,18 +188,25 @@ export function replayRegisteredCaptures(candidate, captureRoot, manifest, rules
       continue;
     }
     if (row.source_packets?.old?.length || row.source_packets?.fixed?.length) verified_capture_cases++;
-    try {
-      // Every capture has already been re-read and hashed. Resolve source paths per side.
-      const replay = replayCaseScore(root, inputs.get(row.ghsa), row, retained, rules, candidate.scope, pathPolicy, sarifCache);
-      const claimed = Object.fromEntries(Object.keys(replay).map(key => [key, row[key]]));
-      if (Object.hasOwn(row, 'anchored_trace_matches')) claimed.anchored_trace_matches = row.anchored_trace_matches;
-      if (caseDigest([replay]) !== caseDigest([claimed])) {
-        throw new Error('Case score differs from replay');
-      }
-    } catch { unreproduced.push(row.ghsa); }
+    if (!caseScoreReproduces(root, inputs.get(row.ghsa), row, retained, rules, candidate.scope, pathPolicy, sarifCache)) {
+      unreproduced.push(row.ghsa);
+    }
   }
   return { verified_capture_cases, replayed_case_scores: cases.length - invalid.length - unreproduced.length,
     invalid: invalid.sort(), unreproduced: unreproduced.sort() };
+}
+
+// Every capture has already been re-read and hashed. Resolve source paths per side and compare the
+// replayed case score with the claimed one; any error or difference means the case did not reproduce.
+function caseScoreReproduces(root, input, row, retained, rules, scope, pathPolicy, sarifCache) {
+  try {
+    const replay = replayCaseScore(root, input, row, retained, rules, scope, pathPolicy, sarifCache);
+    const claimed = Object.fromEntries(Object.keys(replay).map(key => [key, row[key]]));
+    if (Object.hasOwn(row, 'anchored_trace_matches')) claimed.anchored_trace_matches = row.anchored_trace_matches;
+    return caseDigest([replay]) === caseDigest([claimed]);
+  } catch {
+    return false;
+  }
 }
 
 function evidenceFrom(paths, captureRoot) {

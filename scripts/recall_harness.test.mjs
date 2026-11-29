@@ -9,7 +9,8 @@ import { pathToFileURL } from 'node:url';
 import { parseHunks, ruleFamilies, selectCases, wilson, profileArgv, sarifFindings, scoreCase, summarize, gate, gainRetention, controlFindingDeltas,
   familiesFor, isTestPath, caseDigest, priorExposure, sha256, scoreManifest, validateRecallManifest, checkpointArtifactsIntact,
   publishPreparedCase, checkpointable, controlGapDelta, controlIssue, writeCheckpoint, reviewCapturePath,
-  replayCaseScore, lineCoordinatesOnly, sarifTraceThreads, anchoredTraceMatches } from './recall_harness.mjs';
+  replayCaseScore, lineCoordinatesOnly, sarifTraceThreads, anchoredTraceMatches, requireRuleMetadata,
+  familiesByRule } from './recall_harness.mjs';
 import { changedFiles, coverageGapEntries, coverageGaps, engineCoverage, fileCoverage, parseEngineCoverage, sarifPath, scannerPath, summarizeCoverage } from './recall_coverage.mjs';
 import { compileScannerPathPolicy, completeFixedCoverage, engineTargetIgnores, readRuleMetadata, scannerPathPolicy } from './recall_coverage.mjs';
 import { replayRegisteredCaptures } from './verify_registered_recall.mjs';
@@ -278,6 +279,12 @@ test('rule families bind YAML metadata independent of key order and reject ambig
 `;
   assert.deepEqual(ruleFamilies(rules), { 'python.request-path-traversal': ['path'],
     'ruby.request-path-traversal': ['path'], 'c.unsafe-gets': [] });
+  // ruleFamilies is requireRuleMetadata (parse once, reuse) followed by familiesByRule (pure mapping).
+  const records = requireRuleMetadata(rules);
+  assert.deepEqual(records.map(({ id }) => id),
+    ['python.request-path-traversal', 'ruby.request-path-traversal', 'c.unsafe-gets']);
+  assert.deepEqual(familiesByRule(records), ruleFamilies(rules));
+  assert.throws(() => requireRuleMetadata('rules: [\n'), /parseable YAML/);
   const reordered = rules.replace('id: ruby.request-path-traversal', 'id: python.request-path-traversal');
   assert.throws(() => ruleFamilies(reordered), /unique ids/);
   assert.throws(() => ruleFamilies(rules + '  - id: malformed\n    metadata: [CWE-89]\n'), /parseable YAML/);
