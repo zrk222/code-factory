@@ -12,7 +12,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { anchoredTraceMatches, caseDigest, checkpointArtifactsIntact, sarifTraceThreads, lineCoordinatesOnly, familiesFor, isTestPath, outcomeOf, parseHunks, reviewCapturePath, sarifFindings, scopeExtensions,
   scoreCase, sha256, validateRecallManifest } from './recall_harness.mjs';
-import { changedFiles, completeFixedCoverage as completePatternCoverage, engineCoverage, sarifPath } from './recall_coverage.mjs';
+import { changedFiles, completeFixedCoverage as completePatternCoverage, parseEngineCoverage, sarifPath } from './recall_coverage.mjs';
 import { inputFingerprint } from './verify_registered_recall.mjs';
 
 const FORMAT = 'factory.recall-codeql-pairs.v1';
@@ -573,7 +573,7 @@ function scannableRoutes(pin, primary, cases, pattern) {
       const coverage = row.file_coverage?.[side] ?? [];
       const inventory = new Map(coverage.map(file => [file.path, file]));
       requireProof(inventory.size === coverage.length, 'Duplicate scannable coverage path');
-      const observed = engineCoverage(json(retained[side].native_report));
+      const observed = parseEngineCoverage(retained[side].native_report);
       requireProof(observed.timeouts === 0, 'Scannable coverage report contains a timeout');
       const parsed = (path, packet) => engineScanned(inventory.get(path), packet)
         && observed.scanned.has(path) && !observed.problems.has(path) && !observed.skipped.has(path);

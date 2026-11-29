@@ -10,7 +10,7 @@ import { parseHunks, ruleFamilies, selectCases, wilson, profileArgv, sarifFindin
   familiesFor, isTestPath, caseDigest, priorExposure, sha256, scoreManifest, validateRecallManifest, checkpointArtifactsIntact,
   publishPreparedCase, checkpointable, controlGapDelta, controlIssue, writeCheckpoint, reviewCapturePath,
   replayCaseScore, lineCoordinatesOnly, sarifTraceThreads, anchoredTraceMatches } from './recall_harness.mjs';
-import { changedFiles, coverageGapEntries, coverageGaps, engineCoverage, fileCoverage, sarifPath, scannerPath, summarizeCoverage } from './recall_coverage.mjs';
+import { changedFiles, coverageGapEntries, coverageGaps, engineCoverage, fileCoverage, parseEngineCoverage, sarifPath, scannerPath, summarizeCoverage } from './recall_coverage.mjs';
 import { compileScannerPathPolicy, completeFixedCoverage, engineTargetIgnores, readRuleMetadata, scannerPathPolicy } from './recall_coverage.mjs';
 import { replayRegisteredCaptures } from './verify_registered_recall.mjs';
 
@@ -763,6 +763,30 @@ test('changedFiles and engineCoverage distinguish source loss from analysis fail
   assert.deepEqual(summarizeCoverage([{ file_coverage }, {}]), {
     'partial:parse': 2, 'absent:added_in_fix': 1, 'excluded:no_scored_hunk': 1,
   });
+});
+
+test('native coverage accepts malformed UTF-8 only in display diagnostics', () => {
+  const withBadByte = value => Buffer.concat(value.split('!').flatMap((part, index) =>
+    index ? [Buffer.from([0x89]), Buffer.from(part)] : [Buffer.from(part)]));
+  const report = (scanned, skipped, errors = '[]') => withBadByte(
+    '{"paths":{"scanned":' + scanned + ',"skipped":' + skipped + '},"errors":' + errors + '}');
+  const skipped = '[{"path":"skip.py","reason":"too_large","details":"line ! and ! end"}]';
+  const errors = '[{"path":"naïve.py","type":"Syntax error","message":"diagnostic � !"}]';
+  const coverage = parseEngineCoverage(report('["naïve.py","encoded\\u00e9.py"]', skipped, errors));
+  assert.deepEqual([...coverage.scanned], ['naïve.py', 'encodedé.py']);
+  assert.deepEqual([...coverage.skipped], [['skip.py', 'too_large']]);
+  assert.deepEqual([...coverage.problems], [['naïve.py', 'parse']]);
+  assert.deepEqual([...parseEngineCoverage(report('["�.py"]', '[]')).scanned], ['�.py']);
+
+  for (const raw of [
+    report('["!.py"]', skipped),
+    report('["app.py"]', '[{"path":"!.py","reason":"too_large"}]'),
+    report('["app.py"]', '[{"path":"skip.py","reason":"!","details":"ordinary"}]'),
+    report('["app.py"]', '[{"!":"skip.py","reason":"too_large"}]'),
+    report('["app.py"]', '[{"path":"skip.py","details":"!","details":"overwritten"}]'),
+    report('["app.py"]', '[{"path":"skip.py","details":"!","details":"\\ufffd"}]'),
+    report('["app.py"]', skipped, '[{"path":"app.py","type":"Timeout !"}]'),
+  ]) assert.throws(() => parseEngineCoverage(raw), { code: 'ERR_ENCODING_INVALID_ENCODED_DATA' });
 });
 
 test('scanner paths preserve native Windows punctuation and resolve SARIF aliases through the source packets', () => {

@@ -35,7 +35,7 @@ import { availableParallelism, tmpdir } from 'node:os';
 import { basename, delimiter, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
-import { changedFiles, completeFixedCoverage, coverageGapEntries, coverageGaps, engineCoverage, fileCoverage, sarifPath, summarizeCoverage } from './recall_coverage.mjs';
+import { changedFiles, completeFixedCoverage, coverageGapEntries, coverageGaps, fileCoverage, parseEngineCoverage, sarifPath, summarizeCoverage } from './recall_coverage.mjs';
 import { engineTargetIgnores, PARSER_LANGUAGE, readRuleMetadata, scannerPathPolicy } from './recall_coverage.mjs';
 import { hunkAdjudicationIdentity, loadAdjudicatedLosses } from './recall_losses.mjs';
 
@@ -648,7 +648,7 @@ function readCoverage(path, notes) {
     const raw = readFileSync(path);
     notes.coverage_report_sha256 = sha256(raw);
     notes.coverage_report_bytes = raw.length;
-    return engineCoverage(JSON.parse(utf8(raw)));
+    return parseEngineCoverage(raw);
   } catch (error) {
     notes.coverage_report_issue = error.code === 'ENOENT' ? 'missing' : 'invalid';
     return null;
@@ -2565,7 +2565,7 @@ function replayCaseSide(row, side, retained, preparedSource, pathPolicy, sarifCa
   }
   const { hashes, findings, diagnostics } = capturedFindings(
     retained.sarif, row.source_packets[side], sarifCache, notes.report_sha256);
-  const coverage = retained.native_report ? engineCoverage(JSON.parse(utf8(retained.native_report))) : null;
+  const coverage = retained.native_report ? parseEngineCoverage(retained.native_report) : null;
   diagnostics.timeouts = Math.max(diagnostics.timeouts, coverage?.timeouts ?? 0);
   if (Object.entries(diagnostics).some(([key, value]) => value !== notes[key])) {
     throw new Error('Scan diagnostics differ from retained reports');
