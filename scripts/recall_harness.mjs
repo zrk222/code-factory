@@ -205,13 +205,13 @@ export function parseHunks(diff, extensions, editedLines = null) {
   return files;
 }
 
-function requireRuleMetadata(rules) {
+export function requireRuleMetadata(rules) {
   const records = readRuleMetadata(rules);
   if (!records?.length) throw new Error('Recall requires parseable YAML rules with unique ids. Check the rules and Code Factory Python runtime.');
   return records;
 }
 
-function familiesByRule(records) {
+export function familiesByRule(records) {
   return Object.fromEntries(records.map(({ id, cwes }) => [id,
     familiesFor(cwes.map(cwe => cwe.replace(/[-\s"']/g, '').replace(/^CWE/, 'CWE-')))]));
 }
