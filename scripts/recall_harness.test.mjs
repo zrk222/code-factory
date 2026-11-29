@@ -884,11 +884,12 @@ async function feederFixture(run, row = feederRow) {
       "const control = basename(process.cwd()) === 'control';",
       "const ruleText = readFileSync(rules, 'utf8');",
       "const ignore = process.argv.find(arg => arg.startsWith('--semgrepignore-filename='));",
-      "const plannedIgnores = ignore && !ruleText.includes('# plan-ignore-asymmetric') ?",
+      "const ignoreAll = process.argv.includes('--x-ignore-semgrepignore-files');",
+      "const plannedIgnores = ignore && !ignoreAll && !ruleText.includes('# plan-ignore-asymmetric') ?",
       "  readFileSync(ignore.split('=')[1], 'utf8').trim().split('\\n').map(path => path.slice(1)) : [];",
       "if (ruleText.includes('# assert-control-plan')) {",
       "  const planned = ignore && process.argv.includes('./unreported.py') && process.argv.includes('--timeout=31');",
-      "  if (Boolean(planned) !== control || process.argv.at(-1) !== '.') throw Error('Invalid control plan argv');",
+      "  if (Boolean(planned) !== control || ignoreAll === control || process.argv.at(-1) !== '.') throw Error('Invalid control plan argv');",
       "  if (control && basename(report).includes('-retry') && !process.argv.includes('--jobs=1')) throw Error('Unbounded retry');",
       "}",
       "if (old && ruleText.includes('# rules-drift')) appendFileSync(rules, '# drifted during scan\\n');",
@@ -1827,6 +1828,9 @@ test('declared control directories are excluded and unrelated missing paths rema
 
 test('registered control options preserve per-repo scope and retry and fail closed on drift', () => feederFixture(fixture => {
   const { root, workdir, profile, manifest, baseline, candidate } = fixture;
+  const inventoryProfile = JSON.parse(readFileSync(profile, 'utf8'));
+  inventoryProfile.commands[0].argv.splice(-1, 0, '--x-ignore-semgrepignore-files');
+  writeFileSync(profile, JSON.stringify(inventoryProfile));
   const control = join(root, 'control'), unaffected = join(root, 'unaffected');
   const out = join(root, 'planned.json'), plan = join(root, 'control-plan.json');
   const names = ['omitted.py', 'sample.py', 'unreported.py'];
@@ -1849,6 +1853,7 @@ test('registered control options preserve per-repo scope and retry and fail clos
       : ['--baseline', baseline, '--candidate', candidate, '--manifest', manifest, '--jobs', '1'];
     return spawnSync(process.execPath, ['scripts/recall_harness.mjs', command, ...rulesArgs, '--profile', profile,
       '--workdir', workdir, '--opengrep', process.execPath, '--dir', control, '--dir', unaffected,
+      '--candidate-extra-arg', '--x-ignore-semgrepignore-files',
       '--control-timeout', '15', '--control-plan', plan, '--checkpoint-dir', join(root, 'checkpoints'), '--out', out],
     { encoding: 'utf8', timeout: 20000 });
   };

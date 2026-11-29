@@ -1,0 +1,113 @@
+{
+  "baseline_sha256": "b09f3bd0c0faf4e14052025ba891a7512bed72f0731e1485b0953a95c2c64a87",
+  "candidate_sha256": "e13e2f3d319704bda2315172f9da8687f35f54d490791092eaccac86239b45a1",
+  "profile_sha256s": [
+    "7a291c423ff123241556d216fa9db3bc9f91b5fec120dd62e3c44e71c0eac869",
+    "7c83c25bb67c5b00c84bd3b2c06435ec580a936e471f5d86672b956938c71152"
+  ],
+  "engine": {
+    "executable": "opengrep",
+    "executable_sha256": "d6a68a84c01a3d8ee933f60847decf1b4d0fd7791a26833b32b95922baf28974",
+    "version": "2.1.0"
+  },
+  "historical_receipt_sha256": "68a8d8e2da9aad6c6e0ab8750deb07cc5625fe591fbae011d25dba91c75f1d05",
+  "verified_artifact_digests": 114,
+  "patched_inventory_check": {
+    "control": "jquery_jquery",
+    "matched_limited_profile_at_all_alert_spans": true,
+    "original_unapplied_exclusions": [
+      "dist/wrappers/jquery.bundler-require-wrapper.js",
+      "dist/wrappers/jquery.bundler-require-wrapper.slim.js"
+    ]
+  },
+  "recovered_primary_receipt": true,
+  "hugo_native_report_parse": "Invalid UTF-8 in paths.skipped[2].details on both arms",
+  "summary": {
+    "complete": 17,
+    "exact_complete": 16,
+    "before_alerts": 30,
+    "after_alerts": 30,
+    "added": 0,
+    "removed": 0,
+    "initial_timeouts": 0,
+    "final_timeouts": 0
+  },
+  "runs": [
+    {
+      "directory": "benign-controls-1795914385610136300",
+      "report_sha256": "c536397c2d5ba9ede23caeed5b315d6b556450164e54d6126d7580a7a729a2db",
+      "seconds": null,
+      "timeout_seconds": 15,
+      "parallel_workers": 1,
+      "profile_sha256": "7c83c25bb67c5b00c84bd3b2c06435ec580a936e471f5d86672b956938c71152",
+      "plan_sha256": "44a98230a55eabfa24e34b9b65293c3651d0784a7ada554a03952be78833a2a4"
+    },
+    {
+      "directory": "additional-control-pair-1795914613243943600",
+      "report_sha256": "583fda1de82c08802b977b670f00c58e4b94176abe3c19154a12d6b0d33ac1db",
+      "seconds": 47.0,
+      "timeout_seconds": 15,
+      "parallel_workers": 1,
+      "profile_sha256": "7c83c25bb67c5b00c84bd3b2c06435ec580a936e471f5d86672b956938c71152",
+      "plan_sha256": "c988fc33bb7d5f0393d75aa17de519996c99d89adb47aed0a96cca0c652da6bb"
+    },
+    {
+      "directory": "control-explicit-exclusions-1795914788348272300",
+      "report_sha256": "4f8f0ff19f5961a6a5316bd802d702e8e17603fa8492fa6b4a038ff2618eaa3c",
+      "seconds": 199.0,
+      "timeout_seconds": 15,
+      "parallel_workers": 1,
+      "profile_sha256": "7a291c423ff123241556d216fa9db3bc9f91b5fec120dd62e3c44e71c0eac869",
+      "plan_sha256": "4ca0a44ee971e0432539be9ca7d8e46e25a394f4e0bf37c07aa00894970d825b"
+    },
+    {
+      "directory": "patched-control-ignore-1795914925899837200",
+      "report_sha256": "24c16304b459bb26a73c451e418100c8b675f5ce929bd5ce356e54962f04c3df",
+      "seconds": 11.0,
+      "timeout_seconds": 15,
+      "parallel_workers": 1,
+      "profile_sha256": "7c83c25bb67c5b00c84bd3b2c06435ec580a936e471f5d86672b956938c71152",
+      "plan_sha256": "eb5204e2206aded1ebd864c4f4595bb3c1f7d26c8951b265c4d95a96cb5f698b"
+    },
+    {
+      "directory": "phpbb-control-retry-1795915178323037700",
+      "report_sha256": "7f9402e8cfaf8db43b0ba80c2a0eb7325160a7da855efbeb7441e47ceb6416ef",
+      "seconds": 112.0,
+      "timeout_seconds": 30,
+      "parallel_workers": null,
+      "profile_sha256": "7c83c25bb67c5b00c84bd3b2c06435ec580a936e471f5d86672b956938c71152",
+      "plan_sha256": "d858251e7fb7a20d67b3dac17262f19a280d9f7f4f81d02d405dc7c509376b3f"
+    }
+  ],
+  "scope": "Seventeen byte-matched historical source trees plus a separately pinned Mastodon variant.",
+  "additional_control_source": {
+    "name": "ctl-mastodon",
+    "archive": "ctl-mastodon.zip",
+    "archive_sha256": "bf1dcea84a61eb39668621f827217efdf699a2826b26fe2e0473f7ad1db0c46c",
+    "source_commit": "2c32e5016937aa1b2b5b5c2b3d210669e1bfb47f",
+    "source_sha256": "2e0d791d91855ba39b28e4e23514c6687a6e514bf11bd4c5ee57dacc4d0c6dab",
+    "scope": "Ruby files and root"
+  },
+  "recovered_primary_receipt_after_host_timeout_seconds": 670,
+  "full_proof_sha256": "f6e669e95205261ac287986b2bb13eb5ca870537a46029055eb790c279efc593",
+  "controls": [
+    {"added": 0, "after": 0, "before": 0, "error": null, "historical_pin_match": true, "initial_timeouts": 0, "removed": 0, "repository": "ZJONSSON_node-unzipper", "selected_run": "benign-controls-1795914385610136300", "source_tree": {"entries": 111, "sha256": "70741b358922f1df5fe1352e002db30d1893cb535fa978dd014bc719437caf5a"}, "timeouts": 0},
+    {"added": 0, "after": 0, "before": 0, "error": null, "historical_pin_match": true, "initial_timeouts": 0, "removed": 0, "repository": "apache_commons-compress", "selected_run": "benign-controls-1795914385610136300", "source_tree": {"entries": 1172, "sha256": "c1914653b30e4d820508b4608a3750fcb21571e431a78215eafacd998e365ec0"}, "timeouts": 0},
+    {"added": 0, "after": 1, "before": 1, "error": null, "historical_pin_match": true, "initial_timeouts": 0, "removed": 0, "repository": "caddyserver_caddy", "selected_run": "benign-controls-1795914385610136300", "source_tree": {"entries": 780, "sha256": "28cdd464c184c650045f4e5288ba48d361cfa608c0cc4565407422368e90b15e"}, "timeouts": 0},
+    {"added": 0, "after": 0, "before": 0, "error": null, "historical_pin_match": true, "initial_timeouts": 0, "removed": 0, "repository": "composer_composer", "selected_run": "benign-controls-1795914385610136300", "source_tree": {"entries": 1151, "sha256": "3d4722d12e8e741c75fb3b8227176e243d74cc82b9e0c38b1035dc8d278017ec"}, "timeouts": 0},
+    {"added": 0, "after": 0, "before": 0, "error": null, "historical_pin_match": true, "initial_timeouts": 0, "removed": 0, "repository": "cthackers_adm-zip", "selected_run": "benign-controls-1795914385610136300", "source_tree": {"entries": 82, "sha256": "4d5bcf94f4aefff069a7b1525be474bf10bad26523ee5acb8964cdd59f1c4937"}, "timeouts": 0},
+    {"added": 0, "after": 4, "before": 4, "error": null, "historical_pin_match": true, "initial_timeouts": 0, "removed": 0, "repository": "expressjs_express", "selected_run": "benign-controls-1795914385610136300", "source_tree": {"entries": 216, "sha256": "52ebaac07e67d2caa455849aa1851e1ba8ab8ff438b784378c7e8a73e79ccb90"}, "timeouts": 0},
+    {"added": 0, "after": 4, "before": 4, "error": null, "historical_pin_match": true, "initial_timeouts": 0, "removed": 0, "repository": "getgrav_grav", "selected_run": "benign-controls-1795914385610136300", "source_tree": {"entries": 1353, "sha256": "b92bcf2b4cd0efe1290435df8a6982e38aed8785182ce1acbc2b2ae1728598d1"}, "timeouts": 0},
+    {"added": null, "after": null, "before": null, "error": "Control scan incomplete", "historical_pin_match": true, "initial_timeouts": 0, "removed": null, "repository": "gohugoio_hugo", "selected_run": "benign-controls-1795914385610136300", "source_tree": {"entries": 2619, "sha256": "8ddd8cea09c810d2fd9e47c4907f6a1b8d16b49e5485a501aca5bf74faba375d"}, "timeouts": 0},
+    {"added": 0, "after": 0, "before": 0, "error": null, "historical_pin_match": true, "initial_timeouts": 0, "removed": 0, "repository": "jekyll_jekyll", "selected_run": "benign-controls-1795914385610136300", "source_tree": {"entries": 806, "sha256": "fb8903e34041560ea0afaaf42da1329bde93af493c3bb7bfc7214e00dc44bec0"}, "timeouts": 0},
+    {"added": 0, "after": 1, "before": 1, "error": null, "historical_pin_match": true, "initial_timeouts": 0, "removed": 0, "repository": "jquery_jquery", "selected_run": "patched-control-ignore-1795914925899837200", "source_tree": {"entries": 351, "sha256": "b5adf837963f086c837b59a9480c89f986ef726baae6d5c8e2a0ee96a0c9efca"}, "timeouts": 0},
+    {"added": 0, "after": 1, "before": 1, "error": null, "historical_pin_match": true, "initial_timeouts": 0, "removed": 0, "repository": "laravel_framework", "selected_run": "control-explicit-exclusions-1795914788348272300", "source_tree": {"entries": 3528, "sha256": "fc09874aa4d1c3bef971ffe7b01ea98cb6b792e13da62affff3f36278b9cbd99"}, "timeouts": 0},
+    {"added": 0, "after": 2, "before": 2, "error": null, "historical_pin_match": true, "initial_timeouts": 0, "removed": 0, "repository": "markedjs_marked", "selected_run": "benign-controls-1795914385610136300", "source_tree": {"entries": 706, "sha256": "3311f469e7f80073a15b6b7368fc3d6319d204008e518488a1e976849d3dc0b5"}, "timeouts": 0},
+    {"added": 0, "after": 1, "before": 1, "error": null, "historical_pin_match": true, "initial_timeouts": 0, "removed": 0, "repository": "mozilla_pdf.js", "selected_run": "control-explicit-exclusions-1795914788348272300", "source_tree": {"entries": 2754, "sha256": "a054c4d3cd1ea43460dc58bed82f13f39de4448584b5d6ceb1124bf3e0a1e834"}, "timeouts": 0},
+    {"added": 0, "after": 5, "before": 5, "error": null, "historical_pin_match": true, "initial_timeouts": 0, "removed": 0, "repository": "phpbb_phpbb", "selected_run": "phpbb-control-retry-1795915178323037700", "source_tree": {"entries": 3014, "sha256": "3d1b297fdb96266015fa28bd18630aa49c694fd243812761dbd89522a5b6224e"}, "timeouts": 0},
+    {"added": 0, "after": 3, "before": 3, "error": null, "historical_pin_match": true, "initial_timeouts": 0, "removed": 0, "repository": "rubygems_rubygems", "selected_run": "control-explicit-exclusions-1795914788348272300", "source_tree": {"entries": 2123, "sha256": "3cc49f9f3b4189255d351709ddd0b15fc1c68427fc8f3a33b6be4d6308eabbfb"}, "timeouts": 0},
+    {"added": 0, "after": 0, "before": 0, "error": null, "historical_pin_match": true, "initial_timeouts": 0, "removed": 0, "repository": "spring-projects_spring-petclinic", "selected_run": "benign-controls-1795914385610136300", "source_tree": {"entries": 132, "sha256": "b1667ed7ea72a6adfe159b6a0ca550d8b5c4be0c83bfe9eed926dcb8c756430f"}, "timeouts": 0},
+    {"added": 0, "after": 8, "before": 8, "error": null, "historical_pin_match": true, "initial_timeouts": 0, "removed": 0, "repository": "sveltejs_kit", "selected_run": "additional-control-pair-1795914613243943600", "source_tree": {"entries": 3302, "sha256": "ec932fea1cc1dab900465dc4079029891886566acff5d4ce1377b279c031bf47"}, "timeouts": 0},
+    {"added": 0, "after": 0, "before": 0, "error": null, "historical_pin_match": false, "initial_timeouts": 0, "removed": 0, "repository": "ctl-mastodon", "selected_run": "control-explicit-exclusions-1795914788348272300", "source_tree": {"entries": 3412, "sha256": "2e0d791d91855ba39b28e4e23514c6687a6e514bf11bd4c5ee57dacc4d0c6dab"}, "timeouts": 0}
+  ]
+}

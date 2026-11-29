@@ -2316,8 +2316,13 @@ async function controlDeltas_(opts, engine, controlSettings, plan = null) {
         // The checkpoint binds the bytes. Each native scan uses a private path.
         ignoreFile = join(mkdtempSync(join(scanRoot, 'scope-')), 'registered.ignore');
         writeFileSync(ignoreFile, ignoreContents, { flag: 'wx', mode: 0o600 });
+        // OpenGrep's inventory flag also disables an explicitly named ignore file.
+        const keep = arg => !/^--x-ignore-semgrepignore-files(?:=|$)/.test(arg);
+        const [command, ...remaining] = base.profile.commands;
+        const profile = { ...base.profile, commands: [{ ...command, argv: command.argv.filter(keep) }, ...remaining] };
         for (const arm of [effectiveBase, effectiveCandidate]) {
-          arm.extra = [...arm.extra, `--semgrepignore-filename=${ignoreFile}`];
+          arm.profile = profile;
+          arm.extra = [...arm.extra.filter(keep), `--semgrepignore-filename=${ignoreFile}`];
         }
         verifyInputs();
       }
