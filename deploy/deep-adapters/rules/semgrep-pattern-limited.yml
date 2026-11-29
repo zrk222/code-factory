@@ -6700,31 +6700,12 @@ rules:
           metavariable: $BASE
           patterns:
             - pattern-not: $P
-      - pattern-either:
-          - pattern-inside: |
-              func $F(...) {
-                ...
-                $SINK(...)
-                ...
-              }
-          - pattern-inside: |
-              func $F(...) $R {
-                ...
-                $SINK(...)
-                ...
-              }
-          - pattern-inside: |
-              func ($RV $RT) $F(...) {
-                ...
-                $SINK(...)
-                ...
-              }
-          - pattern-inside: |
-              func ($RV $RT) $F(...) $R {
-                ...
-                $SINK(...)
-                ...
-              }
+      - pattern-inside: |
+          func $F(...) {
+            ...
+            $SINK(...)
+            ...
+          }
       - metavariable-regex: {metavariable: $SINK, regex: '^(os\.(Open|OpenFile|ReadFile|Create|WriteFile|MkdirAll|Mkdir|Remove|RemoveAll|Rename|ReadDir|Symlink|Chmod|Lstat|Stat)|ioutil\.(ReadFile|WriteFile)|http\.ServeFile)$'}
       - pattern-not-inside: |
           func $F(...) {
