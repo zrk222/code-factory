@@ -6198,6 +6198,57 @@ def _codeql_result_record_args(tmp_path):
     }
 
 
+def test_codeql_query_execution_inspects_in_pairs_and_retains_rule_order(
+    tmp_path, monkeypatch
+):
+    from threading import Barrier
+
+    from factoryline import deep_audit_io
+
+    args = _codeql_result_record_args(tmp_path)
+    query_a = args["query_path"]
+    query_b = query_a.replace("A.ql", "B.ql")
+    inventory = {
+        "query_ids": {"rule/b": query_b, "rule/a": query_a},
+        "queries": {query_a: "a" * 64, query_b: "b" * 64},
+        "query_inventory_sha256": "c" * 64,
+        "suite_sha256": "d" * 64,
+    }
+    for rule_id, query in inventory["query_ids"].items():
+        result = (
+            args["scratch"] / "codeql-db" / deep_audit_io._codeql_result_path(query)
+        )
+        result.parent.mkdir(parents=True, exist_ok=True)
+        result.write_bytes(rule_id.encode())
+
+    barrier = Barrier(2, timeout=5)
+
+    def inspect(
+        _profile,
+        _source,
+        _scratch,
+        deadline,
+        rule_id,
+        query,
+        pin,
+        _path,
+        _artifact,
+        raw,
+    ):
+        assert deadline == args["deadline"]
+        assert pin == inventory["queries"][query]
+        assert raw == rule_id.encode()
+        barrier.wait()
+        return {"rule_id": rule_id}
+
+    monkeypatch.setattr(deep_audit_io, "verify_codeql_query_selection", lambda *_: None)
+    monkeypatch.setattr(deep_audit_io, "_codeql_query_result_record", inspect)
+    receipt = deep_audit_io._codeql_query_execution(
+        args["profile"], inventory, args["source"], args["scratch"], args["deadline"]
+    )
+    assert receipt["rules"] == [{"rule_id": "rule/a"}, {"rule_id": "rule/b"}]
+
+
 def test_codeql_query_result_record_accepts_zero_row_bqrs_info(tmp_path, monkeypatch):
     from factoryline.deep_audit_io import (
         _codeql_blob_bytes,
