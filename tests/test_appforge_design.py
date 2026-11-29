@@ -553,7 +553,7 @@ def test_status_brief_lines_and_receipt_candidate_filter(
         and brief["next"]["stage"] == "native-surface"
     )
     lines = list(appforge_status_lines(brief))
-    assert lines[-1].startswith("next: factory revenue appforge-native-surface")
+    assert lines[-1].startswith("next: factory appforge native-surface")
 
 
 def _sealed_quality_audit(path: Path, *, ok: bool) -> None:
@@ -643,7 +643,7 @@ def test_print_appforge_next_follows_an_appforge_producer(
     _af_workspace(tmp_path, monkeypatch)
     capsys.readouterr()
     _print_appforge_next("appforge-design", tmp_path)
-    assert capsys.readouterr().out.startswith("next: factory revenue ")
+    assert capsys.readouterr().out.startswith("next: factory appforge ")
     _print_appforge_next("validate", tmp_path)
     assert capsys.readouterr().out == ""
 
@@ -698,3 +698,38 @@ def test_command_appforge_advance_reports_a_blocked_stage(
     )
     assert result["marker"] == "APPFORGE_ADVANCE_BLOCKED" and result["ok"] is False
     assert real_next(tmp_path)["stage"] == "evidence-kit"
+
+
+def test_status_accepts_short_names_and_receipt_only_stages(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    from factoryline.appforge_design import (
+        _STAGE_ALIASES,
+        _command_argv,
+        _receipt_only_stage,
+    )
+    from factoryline.cli_revenue import _typed_command
+
+    _af_workspace(tmp_path, monkeypatch)
+    for stage in ("rehearse", "store-media", "evidence-kit", "kit"):
+        capsys.readouterr()
+        assert (
+            _cli("appforge", "status", "--root", ".", "--stage", stage, "--json") == 0
+        )
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["help_command"][:2] == ["factory", "appforge"]
+    assert _STAGE_ALIASES["rehearse"] == "release-rehearsal"
+    assert _command_argv("appforge-rehearse") == ["factory", "appforge", "rehearse"]
+    assert _command_argv("validate") == ["factory", "revenue", "validate"]
+    assert _receipt_only_stage(tmp_path, "evidence-kit")["status"]["current_count"] >= 1
+    import argparse
+
+    assert (
+        _typed_command(
+            argparse.Namespace(appforge_cmd="eas", revenue_cmd="appforge-eas")
+        )
+        == "appforge eas"
+    )
+    assert (
+        _typed_command(argparse.Namespace(revenue_cmd="validate")) == "revenue validate"
+    )

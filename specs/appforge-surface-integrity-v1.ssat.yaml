@@ -8,7 +8,7 @@ modules:
         args: [root, candidate_path, contract_path, evidence_path, out_path]
         returns: dict[str, Any]
   - name: appforge_surface_matrix
-    path: factoryline/appforge_surface_matrix.py
+    path: factoryline/appforge_native_surface.py
     functions:
       - name: create_surface_matrix
         args: [root, candidate_path, native_surface_path, out_path]

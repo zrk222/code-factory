@@ -39,9 +39,9 @@ Together they make the design path legible:
 ## Operating order
 
 ```powershell
-factory revenue appforge-native-surface --root . --candidate candidate.json --contract native-surface-contract.json --evidence native-surface-evidence.json --out .factory/appforge/native-surface.json --json
-factory revenue appforge-surface-matrix --root . --candidate candidate.json --native-surface .factory/appforge/native-surface.json --out .factory/appforge/surface-matrix.json --json
-factory revenue appforge-storefront-story --root . --candidate candidate.json --store-media .factory/appforge/store-media.json --contract storefront-story-contract.json --evidence storefront-story-evidence.json --out .factory/appforge/storefront-story.json --json
+factory appforge native-surface --root . --candidate candidate.json --contract native-surface-contract.json --evidence native-surface-evidence.json --out .factory/appforge/native-surface.json --json
+factory appforge surface-matrix --root . --candidate candidate.json --native-surface .factory/appforge/native-surface.json --out .factory/appforge/surface-matrix.json --json
+factory appforge storefront-story --root . --candidate candidate.json --store-media .factory/appforge/store-media.json --contract storefront-story-contract.json --evidence storefront-story-evidence.json --out .factory/appforge/storefront-story.json --json
 ```
 
 Read the same bounded state through local MCP or progressive WebMCP:

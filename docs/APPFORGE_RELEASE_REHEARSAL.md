@@ -179,7 +179,7 @@ captured separately.
 ## Create the rehearsal
 
 ```powershell
-factory revenue appforge-rehearse `
+factory appforge rehearse `
   --root . `
   --candidate .factory/appforge/candidate.json `
   --submission-assurance .factory/appforge/submission-assurance.json `
@@ -229,7 +229,7 @@ one.
 
 ## Read-only visibility
 
-Use `factory revenue appforge-status`, local MCP
+Use `factory appforge status`, local MCP
 `factory.appforge_release_rehearsal_status`, or the matching Graph Ops WebMCP
 tool to inspect a sealed rehearsal. Those surfaces cannot create, modify, or
 run a rehearsal or a provider action.
