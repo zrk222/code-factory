@@ -5967,6 +5967,10 @@ rules:
           - pattern-inside: String $BUILD($T $CONFIG) { ... }
           - pattern: '"jdbc:" + ... + "://" + $CONFIG.$HOST() + ...'
           - metavariable-regex: {metavariable: $HOST, regex: '^(?:get)?(?:Database|Server)?(?:Host|Address)$'}
+      - label: SQL_MAPPER_LIST
+        requires: __SOURCE__
+        exact: true
+        pattern: String.format("'%s'", String.join("','", $VALUES))
       - patterns:
           - pattern-either:
               - pattern-inside: $RET $M(..., $T $P, ...) { ... }
@@ -5985,6 +5989,17 @@ rules:
           # Validation, allow-list and quoting helpers return a value the caller has vetted.
           - metavariable-regex: {metavariable: $F, regex: '(?i)^\w*(valid|sanitiz|escape|quote|allow|whitelist)\w*$'}
     pattern-sinks:
+      # Track hand-quoted values into the mapper type declared by the MyBatis service.
+      - requires: SQL_MAPPER_LIST
+        patterns:
+          - pattern-inside: |
+              class $SERVICE extends com.baomidou.mybatisplus.extension.service.impl.ServiceImpl<$MAPPER, $ROW> {
+                ...
+                $MAPPER $DAO;
+                ...
+              }
+          - pattern: $DAO.$METHOD(..., $IN_LIST, ...)
+          - focus-metavariable: $IN_LIST
       # Parsing SQL does not establish that its table and field names are valid.
       - requires: SQL_GUARD_INPUT
         patterns:

@@ -208,3 +208,48 @@ class QueryIdentifierPolicy {
         return allowed;
     }
 }
+
+
+class MapperListService extends com.baomidou.mybatisplus.extension.service.impl.ServiceImpl<RowMapper, Row> {
+    private RowMapper mapper;
+    private ExportWriter writer;
+
+    int manualList(java.util.List<String> values) {
+        String packed = String.format("'%s'", String.join("','", values));
+        // ruleid: java.parameter-sql-text
+        return mapper.load(packed);
+    }
+
+    int inlineList(java.util.List<String> values) {
+        // ruleid: java.parameter-sql-text
+        return mapper.sync(7, String.format("'%s'", String.join("','", values)));
+    }
+
+    int boundCollection(java.util.List<String> values) {
+        // ok: java.parameter-sql-text
+        return mapper.load(values);
+    }
+
+    int constantCollection() {
+        // ok: java.parameter-sql-text
+        return mapper.load(String.format("'%s'", String.join("','", java.util.List.of("fixed"))));
+    }
+
+    int replacedList(java.util.List<String> values) {
+        String packed = String.format("'%s'", String.join("','", values));
+        packed = "fixed";
+        // ok: java.parameter-sql-text
+        return mapper.load(packed);
+    }
+
+    int filteredList(java.util.List<String> values) {
+        // ok: java.parameter-sql-text
+        return mapper.load(String.format("'%s'", String.join("','", sanitizeList(values))));
+    }
+
+    void nonMapperCall(java.util.List<String> values) {
+        String packed = String.format("'%s'", String.join("','", values));
+        // ok: java.parameter-sql-text
+        writer.write(packed);
+    }
+}
