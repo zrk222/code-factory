@@ -2208,3 +2208,71 @@ def test_heal_receipts_are_ingested_before_the_harness_check(tmp_path, monkeypat
     first = _ingest_heal_receipts(tmp_path, "f")
     assert len(first) == 1 and first[0].startswith("receipts/hsf-f-harness-heal-")
     assert _ingest_heal_receipts(tmp_path, "f") == []
+
+
+def test_dry_run_first_run_names_missing_bricks_inputs_and_one_next_step(tmp_path):
+    from factoryline.assembly import dry_run_first_run
+
+    stages = [
+        {
+            "module": "specline",
+            "stage": "strict",
+            "status": "skipped",
+            "reason": "specline not installed",
+        },
+        {
+            "module": "forgeline",
+            "stage": "architect",
+            "status": "would-run",
+            "cmd": "forge architect hello specs/hello.ssat.yaml",
+        },
+        {
+            "module": "forgeline",
+            "stage": "review",
+            "status": "would-run",
+            "cmd": "forge review hello specs/hello.ssat.yaml",
+        },
+    ]
+    guide = dry_run_first_run(tmp_path, "hello", stages)
+    assert guide["bricks_missing"] == ["specline"]
+    assert guide["inputs_missing"] == [
+        {"brick": "forgeline", "path": "specs/hello.ssat.yaml"}
+    ]
+    assert guide["next"].startswith(
+        'python -m pip install "factoryline-code-factory[factory]=='
+    )
+    assert dry_run_first_run(tmp_path, "hello", stages[1:])["next"] == (
+        "create specs/hello.ssat.yaml for forgeline"
+    )
+    (tmp_path / "specs").mkdir()
+    (tmp_path / "specs/hello.ssat.yaml").write_text("x", encoding="utf-8")
+    assert (
+        dry_run_first_run(tmp_path, "hello", stages[1:])["next"]
+        == "factory assemble hello"
+    )
+
+
+def test_init_prints_the_layout_and_the_first_run_steps(tmp_path, capsys):
+    from factoryline.contract import ensure_layout, print_layout_created
+
+    ensure_layout(tmp_path)
+    print_layout_created(tmp_path)
+    out = capsys.readouterr().out
+    assert "specs/" in out and "factory doctor" in out and "--dry-run" in out
+
+
+def test_mobile_after_ship_points_a_mobile_target_at_appforge(tmp_path):
+    from factoryline.assembly import _mobile_after_ship, dry_run_first_run
+
+    assert _mobile_after_ship(tmp_path) == {}
+    (tmp_path / "target_manifest.json").write_text(
+        json.dumps({"target_kind": "mobile"})
+    )
+    assert _mobile_after_ship(tmp_path) == {
+        "after_ship": "factory appforge next --root ."
+    }
+    assert dry_run_first_run(tmp_path, "x", [])["after_ship"].startswith(
+        "factory appforge next"
+    )
+    (tmp_path / "target_manifest.json").write_text(json.dumps({"target_kind": "web"}))
+    assert "after_ship" not in dry_run_first_run(tmp_path, "x", [])

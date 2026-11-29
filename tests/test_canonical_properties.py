@@ -201,7 +201,6 @@ def test_shared_canonical_preserves_bytes_errors_and_deletes_duplicate_bodies(
         ("appforge_storefront_story", "unicode", "value"),
         ("appforge_store_media", "unicode", "value"),
         ("appforge_submission_integrity", "unicode", "v"),
-        ("appforge_surface_matrix", "unicode", "value"),
         ("audit_taxonomy", "strict", "value"),
         ("capability_packs", "ascii", "value"),
         ("change_review", "unicode", "value"),

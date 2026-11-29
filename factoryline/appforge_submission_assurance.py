@@ -738,7 +738,7 @@ def verify_submission_assurance(
 def _assurance_blocked(detail: str) -> RevenueForgeError:
     return RevenueForgeError(
         "APPFORGE_ASSURANCE_PREREQUISITE_CHANGED",
-        f"{detail}. Restore the original evidence or rerun `factory revenue submission-assurance` with current evidence and fresh output paths.",
+        f"{detail}. Restore the original evidence or rerun `factory appforge submission-assurance` with current evidence and fresh output paths.",
     )
 
 

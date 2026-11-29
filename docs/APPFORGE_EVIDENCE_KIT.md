@@ -13,14 +13,14 @@ an explicit value must be the full 40-character SHA and is checked before
 anything is written:
 
 ```powershell
-factory revenue appforge-init --root . --out-dir .factory/appforge/init-42 `
+factory appforge init --root . --out-dir .factory/appforge/init-42 `
   --app-name "My app" --bundle-identifier com.example.app --version 2.4.0 `
   --build-number 42 --source-commit <40-character-commit-sha> --audience "Who it serves" `
   --primary-job "What they need to do" --desired-emotion "How it should feel" --json
 ```
 
 ```powershell
-factory revenue evidence-kit --root . `
+factory appforge kit --root . `
   --candidate .factory/appforge/init-42/release-candidate.json `
   --design-input .factory/appforge/init-42/user-design-input.md `
   --out-dir .factory/appforge/ios-2.4.0-42 `
@@ -45,7 +45,7 @@ The kit asks for ten distinct iPhone journeys and three distinct 13-inch iPad
 journeys. That is an AppForge product-quality bundle designed to make the
 submission story easy to review; it is not a claim about Apple’s global
 minimum screenshot count. The final dossier still requires all four real,
-hash-valid gate receipts for the same candidate.
+hash-valid gate receipts plus a current Oracle authority receipt for the same candidate.
 
 See [Submission Assurance](APPFORGE_SUBMISSION_ASSURANCE.md) for the final
 Markdown/PDF dossier command and its strict authority boundary.

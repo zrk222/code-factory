@@ -78,7 +78,7 @@ material hierarchy, and storyboard truth.
 ## Run
 
 ```powershell
-factory revenue appforge-native-surface `
+factory appforge native-surface `
   --root . `
   --candidate .factory/appforge/candidate.json `
   --contract appforge/native-surface-contract.json `
@@ -102,7 +102,7 @@ motion behavior for the supervised Device Reality gate.
 
 ## Use through controls
 
-Read the receipt with `factory revenue appforge-status`, local MCP tool
+Read the receipt with `factory appforge status`, local MCP tool
 `factory.appforge_native_surface_status`, or the matching Graph Ops WebMCP
 tool. All three are read-only.
 

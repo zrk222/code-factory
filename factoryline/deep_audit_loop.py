@@ -265,6 +265,7 @@ def _chain(item: dict, receipt: dict, relative: str) -> dict:
         "receipt_path": relative,
         "decision": receipt["decision"],
         "handoff": "human_review_required",
+        "flow": [item.get("rule_id"), item.get("report_tier"), item.get("flows")],
     }
 
 

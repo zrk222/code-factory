@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .revenue_evidence import read_receipt, receipt_paths
+from .revenue_evidence import read_receipt, receipt_paths, receipts_by_age
 
 from pathlib import Path
 from typing import Any
@@ -460,7 +460,9 @@ def app_review_gate_projection(
     current = 0
     invalid = 0
     latest: dict[str, Any] | None = None
-    for path in sorted(receipt_paths(workspace, "app-review*.json", inventory))[:100]:
+    for path in receipts_by_age(
+        receipt_paths(workspace, "app-review*.json", inventory)
+    )[-100:]:
         try:
             value = read_receipt(workspace, path)
             expected = value.pop("receipt_sha256")

@@ -102,6 +102,9 @@ def add_parser(sub: Any) -> None:
     )
     ops_otel.add_argument("--root", default=".")
     ops_otel.add_argument("--out", required=True)
+    ops_otel.add_argument(
+        "--endpoint", help="also POST spans to this OTLP/HTTP JSON collector"
+    )
     ops_otel.add_argument("--json", action="store_true")
     ops_sla = ops_sub.add_parser(
         "sla", help="evaluate seven evidence gates without activating an SLA"
@@ -110,6 +113,16 @@ def add_parser(sub: Any) -> None:
     ops_sla.add_argument("--manifest")
     ops_sla.add_argument("--out")
     ops_sla.add_argument("--json", action="store_true")
+    ops_ci = ops_sub.add_parser(
+        "ci-failure", help="sign one failed CI job log and recall verified repairs"
+    )
+    ops_ci.add_argument("--log", required=True)
+    ops_ci.add_argument("--workflow", required=True)
+    ops_ci.add_argument("--job", required=True)
+    ops_ci.add_argument("--step", default="")
+    ops_ci.add_argument("--index", default=".factory/ci-failures.jsonl")
+    ops_ci.add_argument("--remember", help="executed, passing fix-workflow receipt")
+    ops_ci.add_argument("--json", action="store_true")
     ops_policy = ops_sub.add_parser(
         "policy", help="compile explicit policy rules into deterministic checks"
     )
@@ -240,6 +253,7 @@ def _outcome_result(args: Any) -> Any:
         evaluate_sla,
         export_otel,
         outcome_summary,
+        push_otel,
         record_outcome,
     )
 
@@ -262,6 +276,8 @@ def _outcome_result(args: Any) -> Any:
     if args.ops_cmd == "summary":
         return _guard(lambda: outcome_summary(root))
     if args.ops_cmd == "otel":
+        if args.endpoint:
+            return _guard(lambda: push_otel(root, Path(args.out), args.endpoint))
         return _guard(lambda: export_otel(root, Path(args.out)))
     manifest = Path(args.manifest) if args.manifest else None
     output = Path(args.out) if args.out else None
@@ -324,7 +340,24 @@ def _dispatch(args: Any) -> Any:
         return _metadata_result(args)
     if args.ops_cmd == "receipts":
         return _receipt_result(args)
+    if args.ops_cmd == "ci-failure":
+        return _guard(lambda: _ci_failure_result(args))
     return _verify_result(args)
+
+
+def _ci_failure_result(args: Any) -> dict[str, Any]:
+    """Sign a failed job log; remember an executed passing repair or recall earlier ones."""
+    from .failure_guidance import ci_failure_signature, remember_ci_repair
+    from .failure_guidance import triage_ci_failure
+
+    log = Path(args.log).read_text(encoding="utf-8", errors="replace")
+    signature = ci_failure_signature(log, args.workflow, args.job, args.step)
+    if args.remember:
+        receipt = json.loads(Path(args.remember).read_text(encoding="utf-8"))
+        return remember_ci_repair(
+            Path(args.index), signature, receipt, receipt_path=args.remember
+        )
+    return triage_ci_failure(Path(args.index), signature)
 
 
 def _exit_code(command: str, result: dict[str, Any]) -> int:

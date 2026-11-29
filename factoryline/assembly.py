@@ -1809,7 +1809,64 @@ def _assemble_dry_run(
     )
     if release_contract_path is not None:
         report["release_contract_path"] = str(Path(release_contract_path))
+    report["first_run"] = dry_run_first_run(workspace, feature, report["stages"])
     return report
+
+
+_FIRST_RUN_INPUT_SUFFIXES = (".md", ".yaml", ".yml", ".ui", ".json")
+
+
+def dry_run_first_run(workspace: Path, feature: str, stages: list) -> dict[str, Any]:
+    """Summarise a dry run for a first-time user: missing bricks, missing inputs, one next step."""
+    missing_bricks = sorted(
+        {
+            row["module"]
+            for row in stages
+            if row.get("status") == "skipped"
+            and str(row.get("reason", "")).endswith("not installed")
+        }
+    )
+    missing_inputs = []
+    for row in stages:
+        for token in str(row.get("cmd", "")).split()[1:]:
+            entry = {"brick": row["module"], "path": token}
+            if (
+                token.endswith(_FIRST_RUN_INPUT_SUFFIXES)
+                and not (Path(workspace) / token).exists()
+                and entry not in missing_inputs
+            ):
+                missing_inputs.append(entry)
+    if missing_bricks:
+        from . import __version__
+        from .protocol import package_version
+
+        pin = package_version("factoryline-code-factory") or __version__
+        extra = f"factoryline-code-factory[factory]=={pin}"  # same pin as doctor
+        step = f'python -m pip install "{extra}" && factory doctor'
+    elif missing_inputs:
+        step = f"create {missing_inputs[0]['path']} for {missing_inputs[0]['brick']}"
+    else:
+        step = f"factory assemble {feature}"
+    return {
+        "bricks_missing": missing_bricks,
+        "inputs_missing": missing_inputs,
+        "next": step,
+        **_mobile_after_ship(workspace),
+        "authority": "dry run only; nothing was executed",
+    }
+
+
+def _mobile_after_ship(workspace: Path) -> dict[str, str]:
+    """A mobile target continues into AppForge after the core chain; say so in the first-run summary."""
+    try:
+        manifest = json.loads(
+            (Path(workspace) / "target_manifest.json").read_text("utf-8")
+        )
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(manifest, dict) or manifest.get("target_kind") != "mobile":
+        return {}
+    return {"after_ship": "factory appforge next --root ."}
 
 
 def _assemble_locked_state(

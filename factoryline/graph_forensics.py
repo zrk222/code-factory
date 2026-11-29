@@ -856,3 +856,36 @@ def _forensics_mermaid(
         lines.append(f'    C --> R{index}["{_label(node)}"]')
     lines.append('    D --> H["Human-reviewed recovery fork"]')
     return "\n".join(lines) + "\n"
+
+
+def _flow_steps(flows) -> list[dict]:
+    """Steps of the first flow whose steps all carry a path; malformed flows are skipped."""
+    for flow in flows if isinstance(flows, list) else []:
+        steps = flow if isinstance(flow, list) else []
+        if steps and all(
+            isinstance(s, dict) and isinstance(s.get("path"), str) for s in steps
+        ):
+            return steps
+    return []
+
+
+def _flow_point(steps: list[dict], kind: str) -> str:
+    """First step marked kind (last for sinks), else that end of the flow."""
+    marked = [step for step in steps if kind in (step.get("kinds") or [])]
+    point = (marked or steps)[0 if kind == "source" else -1]
+    return f"{point['path']}:{point.get('start_line', '?')}"
+
+
+def deep_audit_chain_label(chain: dict, kind: str) -> str:
+    """Graph Ops label for one deep-audit chain stage; the finding reads rule (lead): origin -> sink."""
+    if kind != "finding":
+        return str(chain.get(kind, chain["receipt_path"]))
+    rule, tier, flows = (list(chain.get("flow") or []) + [None] * 3)[:3]
+    steps = _flow_steps(flows)
+    if not steps:
+        return str(rule or chain["finding_id"])[:240]
+    tier = " (lead)" if tier == "lead" else ""
+    flow = _flow_point(steps, "source") + " -> " + _flow_point(steps, "sink")
+    # Trim the rule, never the locations, to stay within the 240-character label.
+    rule = str(rule or chain["finding_id"])[: max(16, 240 - len(tier) - len(flow) - 2)]
+    return f"{rule}{tier}: {flow}"[:240]

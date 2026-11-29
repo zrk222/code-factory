@@ -10,7 +10,7 @@ Oracle intent contract and named human supervision.
 
 from __future__ import annotations
 
-from .revenue_evidence import read_receipt, receipt_paths
+from .revenue_evidence import read_receipt, receipt_paths, receipts_by_age
 
 from .contract import write_atomic_json as _atomic_json
 
@@ -658,9 +658,9 @@ def device_reality_projection(
     invalid: list[str] = []
     base = workspace / ".factory" / "appforge"
     if base.exists():
-        for path in sorted(
+        for path in receipts_by_age(
             receipt_paths(workspace, "*device-reality*.json", inventory)
-        )[:100]:
+        )[-100:]:
             try:
                 value = read_receipt(workspace, path)
                 if _valid_hash_seal(value, RECEIPT_SCHEMA, "receipt_sha256"):

@@ -8,7 +8,7 @@ generate media, reach App Store Connect, or publish anything.
 
 from __future__ import annotations
 
-from .revenue_evidence import read_receipt, receipt_paths
+from .revenue_evidence import read_receipt, receipt_paths, receipts_by_age
 
 from .contract import write_atomic_json as _atomic
 
@@ -18,7 +18,7 @@ import re
 from typing import Any
 
 from .appforge_evidence_kit import _read_candidate
-from .appforge_surface_matrix import RECEIPT_SCHEMA as MATRIX_SCHEMA
+from .appforge_native_surface import MATRIX_RECEIPT_SCHEMA as MATRIX_SCHEMA
 from .appforge_storefront_story import RECEIPT_SCHEMA as STORY_SCHEMA
 from .revenueforge import _artifact_local, _artifact_json
 from .revenueforge import _artifact_receipt_sealed as _sealed
@@ -545,9 +545,9 @@ def fastlane_capture_projection(
     invalid: list[str] = []
     base = workspace / ".factory" / "appforge"
     if base.exists():
-        for path in sorted(
+        for path in receipts_by_age(
             receipt_paths(workspace, "*fastlane-capture*.json", inventory)
-        )[:100]:
+        )[-100:]:
             try:
                 value = read_receipt(workspace, path)
                 if _sealed(value, RECEIPT_SCHEMA, "APPFORGE_FASTLANE_CAPTURE_READY"):

@@ -13,7 +13,7 @@ from factoryline.appforge_fastlane_capture import (
     fastlane_capture_projection,
 )
 from factoryline.appforge_storefront_story import RECEIPT_SCHEMA as STORY_SCHEMA
-from factoryline.appforge_surface_matrix import RECEIPT_SCHEMA as MATRIX_SCHEMA
+from factoryline.appforge_native_surface import MATRIX_RECEIPT_SCHEMA as MATRIX_SCHEMA
 from factoryline.cli import main
 from factoryline.graph_ops import graph_ops_snapshot
 from factoryline.revenueforge import RevenueForgeError

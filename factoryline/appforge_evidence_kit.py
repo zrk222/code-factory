@@ -7,7 +7,7 @@ deliberately incomplete until a human supplies observed local evidence.
 
 from __future__ import annotations
 
-from .revenue_evidence import read_receipt, receipt_paths
+from .revenue_evidence import read_receipt, receipt_paths, receipts_by_age
 
 from pathlib import Path
 from typing import Any
@@ -95,9 +95,62 @@ def resolve_source_commit(root: Path, value: str | None) -> tuple[str, bool]:
     ):
         raise RevenueForgeError(
             "APPFORGE_INIT_COMMIT_REQUIRED",
-            "pass --source-commit, or run from a clean git checkout so HEAD can be used",
+            "pass --source-commit, or run from a clean git checkout so HEAD can be used"
+            + _dirty_hint(dirty),
         )
     return commit, True
+
+
+def _dirty_hint(dirty: object) -> str:
+    """Name what makes the checkout dirty; Code Factory's own output under .factory/ is the usual cause."""
+    porcelain = (
+        getattr(dirty, "stdout", "") if getattr(dirty, "returncode", 1) == 0 else ""
+    )
+    paths = [line[3:] for line in str(porcelain).splitlines() if line.strip()]
+    if not paths:
+        return ""
+    hint = f" (uncommitted: {', '.join(paths[:3])}{' ...' if len(paths) > 3 else ''})"
+    if all(path.startswith(".factory/") for path in paths):
+        hint += (
+            "; only Code Factory output is untracked: add .factory/ops/ (and .factory/appforge/ if you do"
+            " not commit receipts) to .gitignore, or pass --source-commit $(git rev-parse HEAD)"
+        )
+    return hint
+
+
+def _check_placeholders() -> list[dict[str, str]]:
+    """One row per quality check, in the shape the audit reads; every value is invalid until a person fills it."""
+    return [
+        {
+            "id": check,
+            "status": "REPLACE_WITH_passed_AFTER_REVIEW",
+            "artifact_path": "REPLACE_WITH_WORKSPACE_ARTIFACT_PATH",
+            "artifact_sha256": "REPLACE_WITH_ARTIFACT_SHA256",
+            "performed_by": "REPLACE_WITH_NAMED_REVIEWER",
+            "performed_at": "REPLACE_WITH_RFC3339_TIMESTAMP",
+        }
+        for check in (*DESIGN_CHECKS, *STACK_CHECKS, *CONDITIONAL_CHECKS)
+    ]
+
+
+def _capture_placeholders() -> list[dict[str, str]]:
+    """One row per required store journey; the screenshot path, hash and route stay for a person to record."""
+    return [
+        {
+            "id": f"{set_id}-{journey}",
+            "set_id": set_id,
+            "path": "REPLACE_WITH_SCREENSHOT_PATH",
+            "sha256": "REPLACE_WITH_SCREENSHOT_SHA256",
+            "route": "REPLACE_WITH_APP_ROUTE",
+            "journey": journey,
+            "capture_source": "physical_device",
+        }
+        for set_id, journeys in (
+            ("iphone", IPHONE_JOURNEYS),
+            ("ipad_13", IPAD_JOURNEYS),
+        )
+        for journey in journeys
+    ]
 
 
 def _read_candidate(root: Path, path: Path) -> tuple[dict[str, str], Path]:
@@ -160,10 +213,10 @@ def _write_readme(
         "1. Read `WORKLIST.md`. Replace every `REPLACE_WITH...` value only with an observed fact or a named human decision.",
         "2. Collect real iPhone and iPad captures. This product kit asks for 10 iPhone journeys and 3 iPad 13-inch journeys; this is a product-quality bundle, not Apple’s global screenshot minimum.",
         "3. Run the App Review, Store media, SaaS, and quality gates. A blocked receipt is useful: fix the named gap rather than editing the receipt.",
-        "4. Run `factory revenue appforge-eas` with the reviewed EAS profile to produce a credential-free handoff packet. It does not invoke EAS or Apple.",
+        "4. Run `factory appforge eas` with the reviewed EAS profile to produce a credential-free handoff packet. It does not invoke EAS or Apple.",
         "5. Seal the supervised Device Reality intent envelope before collecting physical-device evidence. Its exact candidate, design-input digest, journeys, forbidden outcomes, and permitted transport cannot be rewritten by the capture worker.",
-        "6. Review the local Oracle authority with `factory revenue appforge-oracle --help`, then run `factory revenue submission-assurance` after all required receipts are ready.",
-        "7. Read `factory revenue appforge-status --stage submission-assurance` to find dossier blockers before preparing a release rehearsal.",
+        "6. Review the local Oracle authority with `factory appforge oracle --help`, then run `factory appforge submission-assurance` after all required receipts are ready.",
+        "7. Read `factory appforge status --stage submission-assurance` to find dossier blockers before preparing a release rehearsal.",
         "",
         "## Authority boundary",
         "",
@@ -207,7 +260,7 @@ def _write_worklist(path: Path) -> None:
             "",
             "## Final dossier",
             "",
-            "- [ ] All four gate receipts are hash-valid and bound to the same candidate.",
+            "- [ ] All four gate receipts and the Oracle authority receipt are hash-valid and bound to the same candidate.",
             "- [ ] Named release owner has checked support, privacy, review notes, and reviewer-access packets.",
             "- [ ] Verify reviewed EAS build and iOS submit profile names without placing tokens or credential values in eas.json.",
             "- [ ] Generate Markdown/PDF dossier. This still does not submit to Apple.",
@@ -285,9 +338,9 @@ def initialize_appforge(
     next_file.write_text(
         "# AppForge Init — next safe actions\n\n"
         "1. Edit `user-design-input.md` with the user's actual constraints and approval notes.\n"
-        f"2. Compile the storyboard: `factory revenue appforge-design --root . --brief {here}/appforge-design-brief.json --out-dir .factory/appforge/design --json`.\n"
-        f"3. Create the evidence workspace: `factory revenue evidence-kit --root . --candidate {here}/release-candidate.json --design-input {here}/user-design-input.md --out-dir .factory/appforge/evidence --json`.\n"
-        "4. Validate the reviewed EAS profiles with `factory revenue appforge-eas`; do not put tokens or credential values in `eas.json`.\n"
+        f"2. Compile the storyboard: `factory appforge design --root . --brief {here}/appforge-design-brief.json --out-dir .factory/appforge/design --json`.\n"
+        f"3. Create the evidence workspace: `factory appforge kit --root . --candidate {here}/release-candidate.json --design-input {here}/user-design-input.md --out-dir .factory/appforge/evidence --json`.\n"
+        "4. Validate the reviewed EAS profiles with `factory appforge eas`; do not put tokens or credential values in `eas.json`.\n"
         "5. Collect real evidence. The kit is not a TestFlight upload or Apple submission action.\n",
         encoding="utf-8",
         newline="\n",
@@ -336,9 +389,9 @@ def appforge_init_projection(
     workspace = Path(root).resolve()
     current: list[dict[str, Any]] = []
     invalid: list[str] = []
-    for path in sorted(
+    for path in receipts_by_age(
         receipt_paths(workspace, "appforge-init-receipt.json", inventory)
-    )[:100]:
+    )[-100:]:
         try:
             value = read_receipt(workspace, path)
             supplied = value.pop("receipt_sha256", None)
@@ -477,7 +530,7 @@ def create_evidence_kit(
                 "storyboard_confirmed_by": "REPLACE_WITH_NAMED_REVIEWER",
                 "confirmed_at": "REPLACE_WITH_RFC3339_TIMESTAMP",
             },
-            "captures": [],
+            "captures": _capture_placeholders(),
         },
     )
     artifacts["quality_contract"] = write_json(
@@ -501,7 +554,7 @@ def create_evidence_kit(
                 "user_design_input_considered": False,
                 "storyboard_sha256": "REPLACE_WITH_REAL_STORYBOARD_SHA256",
             },
-            "checks": [],
+            "checks": _check_placeholders(),
         },
     )
     artifacts["oracle_authority"] = write_json(

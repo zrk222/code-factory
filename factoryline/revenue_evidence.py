@@ -56,6 +56,17 @@ def receipt_paths(
     return (path for path in found if is_receipt_candidate(path))
 
 
+def receipts_by_age(paths: Iterable[Path]) -> list[Path]:
+    """Oldest first by modification time, then path: `[-1]` is the newest receipt, never the lexically last name."""
+    ranked = []
+    for path in paths:
+        try:
+            ranked.append((path.stat().st_mtime_ns, path.as_posix(), path))
+        except OSError:  # unreadable entries rank oldest; the caller's read still reports them invalid
+            ranked.append((-1, path.as_posix(), path))
+    return [path for _mtime, _name, path in sorted(ranked, key=lambda row: row[:2])]
+
+
 def read_receipt(root: Path, path: Path) -> dict[str, Any]:
     """Read a workspace-contained receipt and require a JSON object."""
     try:

@@ -21,12 +21,12 @@ from .appforge_eas import appforge_eas_projection
 from .appforge_device_reality import device_reality_projection
 from .appforge_release_rehearsal import release_rehearsal_projection
 from .appforge_native_surface import native_surface_projection
-from .appforge_surface_matrix import surface_matrix_projection
+from .appforge_native_surface import surface_matrix_projection
 from .appforge_storefront_story import storefront_story_projection
 from .appforge_fastlane_capture import fastlane_capture_projection
 from .appforge_submission_integrity import submission_integrity_projection
 from .appforge_mobile_evidence import mobile_evidence_projection
-from .revenue_evidence import read_receipt, receipt_paths
+from .revenue_evidence import read_receipt, receipt_paths, receipts_by_age
 
 
 SCHEMA = "factory.appforge.design-director.v1"
@@ -64,7 +64,7 @@ def _design_status(workspace: Path) -> dict[str, Any]:
     invalid = 0
     latest: dict[str, Any] | None = None
     base = workspace / ".factory" / "appforge"
-    for path in sorted(base.glob("*/appforge-design-receipt.json"))[:100]:
+    for path in receipts_by_age(base.glob("*/appforge-design-receipt.json"))[-100:]:
         try:
             value = read_receipt(workspace, path)
             expected = value.pop("receipt_sha256")
@@ -104,6 +104,38 @@ def _design_status(workspace: Path) -> dict[str, Any]:
     }
 
 
+# `factory appforge status --stage` accepts the short command name as well as the stage name.
+_STAGE_ALIASES = {
+    "rehearse": "release-rehearsal",
+    "eas": "eas-preflight",
+    "oracle": "oracle-authority",
+    "device-reality": "device-reality",
+    "kit": "evidence-kit",
+}
+
+
+def _command_argv(command: str) -> list[str]:
+    """The one documented spelling: `factory appforge <short>` (`factory revenue <long>` still works)."""
+    from .cli_revenue import APPFORGE_SHORT_NAMES
+
+    short = {long: name for name, long in APPFORGE_SHORT_NAMES.items()}.get(command)
+    return ["factory", "appforge", short] if short else ["factory", "revenue", command]
+
+
+def _receipt_only_stage(workspace: Path, stage: str) -> dict[str, Any]:
+    """Status for the chain stages that have a receipt but no projection of their own (kit, store media)."""
+    status = _receipt_only_status(workspace, _RECEIPT_ONLY[stage.replace("-", "_")])
+    command = {"evidence-kit": "evidence-kit", "store-media": "store-media-gate"}[stage]
+    return {
+        "schema": "factory.appforge.stage-projection.v1",
+        "marker": "APPFORGE_STAGE_READ_ONLY",
+        "stage": stage,
+        "status": status,
+        "repair_messages": _focused_repair_messages(workspace, status),
+        "help_command": _command_argv(command) + ["--help"],
+    }
+
+
 _STAGES: dict[str, tuple[Callable[..., dict[str, Any]], str]] = {
     "init": (appforge_init_projection, "appforge-init"),
     "design": (_design_status, "appforge-design"),
@@ -132,6 +164,9 @@ def appforge_design_projection(
     """Inspect one AppForge stage or reuse one path inventory for full status."""
     workspace = Path(root).resolve()
     if stage is not None:
+        stage = _STAGE_ALIASES.get(stage, stage)
+        if stage.replace("-", "_") in _RECEIPT_ONLY:
+            return _receipt_only_stage(workspace, stage)
         selected = _STAGES.get(stage.replace("-", "_"))
         if selected is None:
             choices = ", ".join(name.replace("_", "-") for name in _STAGES)
@@ -147,7 +182,7 @@ def appforge_design_projection(
             "stage": stage.replace("_", "-"),
             "status": status,
             "repair_messages": _focused_repair_messages(workspace, status),
-            "help_command": ["factory", "revenue", command, "--help"],
+            "help_command": _command_argv(command) + ["--help"],
         }
     if inventory is None:
         inventory = tuple(receipt_paths(workspace, "*.json"))
@@ -255,6 +290,16 @@ def _next_line(payload: dict[str, Any]) -> Iterator[str]:
         )
     elif step.get("stage") == "complete":
         yield "next: every AppForge stage has a current receipt"
+        yield (
+            "then: factory appforge mobile-evidence --help, and bind it with factory release-contract template"
+            " --stage appforge:mobile-evidence --evidence appforge:mobile-evidence=.factory/appforge/mobile-evidence.json"
+        )
+    dossier = payload.get("dossier_next") if isinstance(payload, dict) else None
+    if isinstance(dossier, dict) and dossier.get("argv"):
+        yield (
+            "next for the dossier (the supporting lane above stays open): "
+            + " ".join(dossier["argv"])
+        )
 
 
 def _compact_lines(payload: dict[str, Any]) -> Iterator[str]:
@@ -274,7 +319,7 @@ def _full_status_lines(payload: dict[str, Any]) -> Iterator[str]:
             yield from _stage_status_lines(name.replace("_", "-"), status)
             yield from _repair_messages((status.get("latest") or {}).get("findings"))
     if not found:
-        yield "No local AppForge receipts. Start with factory revenue appforge-init --help."
+        yield "No local AppForge receipts. Start with factory appforge init --help."
     yield from _next_line(payload)
 
 
@@ -609,7 +654,7 @@ _NEXT_CHAIN: tuple[tuple[str, str, dict[str, str | None], bool], ...] = (
             "--contract": "kit:assurance_contract",
             "--app-review": "receipt:app_review",
             "--store-media": "receipt:store_media",
-            "--saas-proof": None,
+            "--saas-proof": "out:.factory/saas-proof/latest.json",
             "--quality-audit": "receipt:quality_audit",
             "--out": f"fresh:{_O}submission-assurance.json",
         },
@@ -626,6 +671,21 @@ _NEXT_CHAIN: tuple[tuple[str, str, dict[str, str | None], bool], ...] = (
         },
         False,
     ),
+)
+# Stages the dossier and the rehearsal consume. The others are supporting lanes: still open and still gated,
+# but `next` also names the next dossier stage so a project without that lane is not stuck (e.g. Expo, no Swift).
+_DOSSIER_STAGES = frozenset(
+    {
+        "init",
+        "design",
+        "evidence_kit",
+        "app_review",
+        "store_media",
+        "quality_audit",
+        "oracle_authority",
+        "submission_assurance",
+        "release_rehearsal",
+    }
 )
 _RECEIPT_ONLY = {
     "evidence_kit": "appforge-evidence-kit-receipt.json",
@@ -655,7 +715,7 @@ def _receipt_only_status(
 ) -> dict[str, Any]:
     current = [
         (path, value)
-        for path in sorted(receipt_paths(workspace, pattern, inventory))[:100]
+        for path in receipts_by_age(receipt_paths(workspace, pattern, inventory))[-100:]
         if (value := _sealed_receipt(workspace, path)) is not None
     ]
     if not current:
@@ -713,7 +773,7 @@ def _next_argv(
     flags: dict[str, str | None],
     artifacts: dict[str, dict[str, Any]],
 ):
-    argv, missing = ["factory", "revenue", command, "--root", "."], []
+    argv, missing = [*_command_argv(command), "--root", "."], []
     for flag, source in flags.items():
         value = _flag_value(workspace, source, artifacts)
         if value is None:
@@ -824,11 +884,21 @@ def appforge_next(
         "authority": "none",
         "runs_nothing": True,
     }
-    for name, command, flags, human in _NEXT_CHAIN:
-        if _stage_state(statuses[name]) != "done":
-            return result | _next_step(
+    open_stages = [
+        stage for stage in _NEXT_CHAIN if _stage_state(statuses[stage[0]]) != "done"
+    ]
+    if open_stages:
+        name, command, flags, human = open_stages[0]
+        step = result | _next_step(
+            workspace, name, command, flags, human, statuses[name], artifacts
+        )
+        dossier = [stage for stage in open_stages if stage[0] in _DOSSIER_STAGES]
+        if name not in _DOSSIER_STAGES and dossier:
+            name, command, flags, human = dossier[0]
+            step["dossier_next"] = _next_step(
                 workspace, name, command, flags, human, statuses[name], artifacts
             )
+        return step
     return result | {
         "stage": "complete",
         "state": "done",

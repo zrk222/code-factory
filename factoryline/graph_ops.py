@@ -20,7 +20,8 @@ from .product_missions import (
 )
 from .proof import verify_trace
 from .proof_reuse import verify_proof_receipt
-from .graph_forensics import graph_forensics, verify_graph_lineage
+from .graph_forensics import deep_audit_chain_label, graph_forensics
+from .graph_forensics import verify_graph_lineage
 from .proofsearch import verify_proofsearch_evaluation
 from .evidence_frontier import verify_evidence_frontier
 from .reality_check import RealityCheckError, validate_reality_check_receipt
@@ -3239,12 +3240,7 @@ def _append_deep_audit(state: dict[str, Any], root: Path, status: dict) -> dict:
             "handoff",
         ):
             node_id = prefix + ":" + kind
-            label = str(
-                chain.get(
-                    kind,
-                    chain["finding_id"] if kind == "finding" else chain["receipt_path"],
-                )
-            )
+            label = deep_audit_chain_label(chain, kind)
             _node(
                 state,
                 node_id=node_id,

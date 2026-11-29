@@ -71,6 +71,19 @@ and `prestige`. The core scan does not require those packages. For a source
 build of this repository, `python -m pip install ".[factory]"` selects the same
 companion versions.
 
+Then preview the five-brick chain without running anything:
+
+```powershell
+factory doctor
+factory init
+factory assemble <feature> --dry-run
+```
+
+`factory doctor` lists each brick and the install line for any that are missing.
+The dry run shows which brick runs each stage, and its `first_run` block names
+the missing bricks, the missing input files (for example
+`specs/<feature>.ssat.yaml` for ForgeLine), and the one next step.
+
 `factory doctor --strict --json` checks setup. `factory --help-all` lists advanced
 commands. In interactive terminals an optional version notice uses a daily PyPI
 check; set `FACTORY_DISABLE_UPDATE_CHECK=1` to disable it.

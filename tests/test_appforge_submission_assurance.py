@@ -28,7 +28,7 @@ from factoryline.oracle_firewall import capture_intent_handoff, seal_oracle_cont
 from factoryline.saas_proof import verify_saas_proof
 from factoryline.saas_proof import _sha as _receipt_sha
 from factoryline.appforge_native_surface import verify_native_surface
-from factoryline.appforge_surface_matrix import (
+from factoryline.appforge_native_surface import (
     create_surface_matrix,
     surface_matrix_projection,
 )
