@@ -1,0 +1,98 @@
+{
+  "scope": "Supplemental implementation evidence for a previously exposed advisory.",
+  "advisory": "GHSA-m3hq-3qj8-c5fm",
+  "family": "tls",
+  "advisory_source": "https://github.com/advisories/GHSA-m3hq-3qj8-c5fm",
+  "implementation_source": "https://github.com/fog/fog-kubevirt/commit/9603d79a239a0f68bedfc679cd1b65fbf6ec4753",
+  "registered": {
+    "manifest_sha256": "bb7a28c66c7062256851933a1e746c1fb33327021e53294d3a2e6e10d04deb60",
+    "fix": "8371e9ded99f9ec3e74caf2f283836109763e450",
+    "outcome": "miss",
+    "reason": "The registered diff only bumps the gem version. The advisory also links the earlier commit that removes the TLS validation override."
+  },
+  "implementation": {
+    "first_patched_version": "1.5.1",
+    "revisions": {
+      "old": "94cebe3257411649c06188bdfb2e7a07ce7e1411",
+      "fixed": "9603d79a239a0f68bedfc679cd1b65fbf6ec4753"
+    },
+    "ruleset_sha256": "e13e2f3d319704bda2315172f9da8687f35f54d490791092eaccac86239b45a1",
+    "manifest_sha256": "e6ac5e7211d9504b503ca0c5a508976efccc1e9ee2dca00acb8de158e0f102b8",
+    "manifest_cases_sha256": "0e7cd3a3ef3950dc9be1f6e9e245ac509c2dc8708abcf2bc6af59266f2088e8b",
+    "diff_sha256": "90aafa21f54174b7e0421c3f999fa2386d97ee999a17b3b785e7ca632fb446b3",
+    "source_packets": {
+      "old": {
+        "path": "lib/fog/kubevirt/compute/compute.rb",
+        "git_blob": "5bd13025d6849529216caa73cecab1b9c735f186",
+        "bytes": 15462,
+        "sha256": "867d8779a5c46f0b26da6675ea44225eecaf2662357ee24998e045472292ae1e"
+      },
+      "fixed": {
+        "path": "lib/fog/kubevirt/compute/compute.rb",
+        "git_blob": "2cf7136c72948409a030935a27901cbf7bc79150",
+        "bytes": 15082,
+        "sha256": "b53836739f8b421cb4ae00605dfb477173e2a0b6bf7007098f28cf77ce57cda7"
+      }
+    },
+    "old_hunk_findings": [
+      [
+        "ruby.disabled-tls-verification",
+        "lib/fog/kubevirt/compute/compute.rb",
+        353
+      ]
+    ],
+    "fixed_hunk_residuals": 0,
+    "engines": {
+      "1.15.0": {
+        "score_sha256": "6185d14ea7ec014690cde9accf203c07714d35817c578309e46c8480bb47d297",
+        "profile_sha256": "cb280cc9271d7fa70ec178bc6511128665c7dd1ad940cbeb7e6bfd5f3f8aff67",
+        "executable_sha256": "3f54f4f5c4cb6d10a513c0e7b1c15d40e45a4363d141d141480f7e9c82dd49c6",
+        "scan_targets": {
+          "old": 1,
+          "fixed": 1
+        },
+        "sarif_sha256": {
+          "old": "2e9394c0819cf9510fc34615d13e7781413c165c4d9027678cd39e099a30e1ba",
+          "fixed": "6e73406182c3f6d9184186321054215ad2f4a20d89b402fe425edf221e9a1188"
+        },
+        "native_coverage_sha256": {
+          "old": "d19eeae0a411d0b95d60417246d8d00170f12d7f7b89498a0d68ae1eb8afd86b",
+          "fixed": "43b8cf24b82c9a95f3b64c8c8a8580da8ab67cee88eb0849a3317cdae0ef05a6"
+        }
+      },
+      "2.1.0": {
+        "score_sha256": "e779538a66e2f7bfc6e6951b7663a1c4910a85915bf02fc6651dfee4f427c447",
+        "profile_sha256": "7c83c25bb67c5b00c84bd3b2c06435ec580a936e471f5d86672b956938c71152",
+        "executable_sha256": "d6a68a84c01a3d8ee933f60847decf1b4d0fd7791a26833b32b95922baf28974",
+        "scan_targets": {
+          "old": 1,
+          "fixed": 1
+        },
+        "sarif_sha256": {
+          "old": "202024ec8afe12faa1df00e57da94c83e1dc348bb3a5842ca2a92bba112fe80d",
+          "fixed": "b15efdf69411abfb90defb17e26395ca1764d5c1854b0ed47238b57f05285780"
+        },
+        "native_coverage_sha256": {
+          "old": "b419da8ca1939e0d057b32a8525f7645f7073b40f781f1f2e5a6eb6225dd46fb",
+          "fixed": "ed80a9d47020e31f36c53b312622b8375f42a9c0300103e5b1b18c77c6b8bbe2"
+        }
+      }
+    },
+    "pin_replay": {
+      "supplemental": {
+        "verified_capture_cases": 1,
+        "replayed_case_scores": 1,
+        "invalid": [],
+        "unreproduced": []
+      },
+      "original": {
+        "verified_capture_cases": 1,
+        "replayed_case_scores": 0,
+        "invalid": [],
+        "unreproduced": [
+          "GHSA-m3hq-3qj8-c5fm"
+        ]
+      }
+    }
+  }
+}
