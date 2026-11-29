@@ -357,7 +357,8 @@ test('scannable proof resolves exact cross-language routes without awarding stri
   const pair = { ...value.cases[0], old: capture('old', undefined, true, []) };
   const bundle = { ...value, cases: [pair] };
   const primary = { ...row, ...binding, status: 'scored', outcome: 'miss', hunk_hit: false,
-    file_hit: false, hunk_findings: [], fix_side_residual: [], ...patternCapturePins(binding.source_packets),
+    file_hit: false, hunk_findings: [], fix_side_residual: [], version_assignments_only: true,
+    ...patternCapturePins(binding.source_packets),
     file_coverage: scannedCoverage(binding.source_packets) };
   for (const side of ['old', 'fixed']) {
     primary.file_coverage[side].push({ path: sideFile.path, state: 'excluded', submitted: false,
@@ -393,11 +394,15 @@ test('scannable proof resolves exact cross-language routes without awarding stri
   }
   const score = { ...base, scope: 'scannable', cases: [supplemental] };
   const scannable = pinned('scannable.json', score);
+  const missing = run(bundle, baseline).pattern_join;
+  assert.equal(missing.follow_up[0].next, 'resolve_source_routes');
+  assert.equal(missing.follow_up[0].source_follow_up.length, 2);
   const result = run(bundle, { ...baseline, scannable }).pattern_join;
   const [evidence] = result.case_evidence;
   const routing = evidence.layers[1].source_routing;
   const verdict = evidence.layers.at(-1);
   assert.equal(result.combined_hunk_hits, 0);
+  assert.equal(verdict.next, 'resolve_source_routes');
   assert.equal(evidence.scannable_score_sha256, scannable.sha256);
   assert.equal(routing.old.scannable_capture.sarif_sha256, supplemental.captures.old.sarif.sha256);
   assert.deepEqual(routing.old.routes.find(r => r.path === sideFile.path),
@@ -415,6 +420,15 @@ test('scannable proof resolves exact cross-language routes without awarding stri
   write('scannable-old/' + sideFile.path, 'y();');
   assert.throws(() => run(bundle, { ...baseline, scannable }),
     /report or source bytes differ from the pinned captures/);
+  write('scannable-old/' + sideFile.path, 'x();');
+  const fixedCoverage = json('scannable-fixed.coverage.json', { paths: { scanned:
+    [binding.source_packets.fixed[0].path, sideFile.path] } });
+  supplemental.captures.fixed.native_report = fixedCoverage;
+  supplemental.scan_sides.fixed.coverage_report_sha256 = fixedCoverage.sha256;
+  const complete = run(bundle, { ...baseline, scannable: pinned('complete-scannable.json', score) }).pattern_join;
+  assert.equal(complete.follow_up[0].next, 'review_cross_language_change');
+  assert.deepEqual(complete.follow_up[0].source_follow_up, []);
+  assert.equal(complete.combined_hunk_hits, 0);
 });
 
 test('unlocated extraction or parse errors block complete coverage', t => {

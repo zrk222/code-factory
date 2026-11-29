@@ -708,8 +708,15 @@ function caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceC
       .filter(route => !['pattern_parsed', 'native_parsed', 'context_verified'].includes(route.state))
       .map(({ path, state, context_archives }) => ({ side, path, state,
         ...(context_archives ? { context_archives } : {}) })));
-    const next = pending?.next ?? (coverageGap ? 'resolve_pattern_coverage' : fixedReview)
+    let next = pending?.next ?? (coverageGap ? 'resolve_pattern_coverage' : fixedReview)
       ?? (source_follow_up.length ? 'resolve_source_routes' : null);
+    // A version-only hunk describes the registered language. Other changed source can carry the fix.
+    if (next === 'review_registered_fix') {
+      if (source_follow_up.some(route => route.state === 'cross_language')) next = 'resolve_source_routes';
+      else if (Object.values(source_routing).some(side => side.routes.some(route => route.scope === 'scannable'))) {
+        next = 'review_cross_language_change';
+      }
+    }
     const pins = {
       ...proofPins, advisory, input_sha256: referenceCases.get(advisory).input_sha256,
       diff_sha256: row.diff_sha256, changed_files_sha256: row.changed_files_sha256,
