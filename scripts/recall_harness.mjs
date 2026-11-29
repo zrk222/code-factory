@@ -343,17 +343,23 @@ export function sarifTraceThreads(result, resolvePath, includeSpans = false) {
       const path = resolvePath(location.artifactLocation);
       const line = location.region?.startLine;
       if (!Number.isSafeInteger(line) || line < 1) return { path, state: 'invalid_line' };
-      if (!includeSpans) return { path, line };
-      const span = regionSpan(location.region);
+      const span = includeSpans ? regionSpan(location.region) : null;
       return { path, line, ...(span ? { span } : {}),
         ...(!lineCoordinatesOnly(location.region) ? { mixed_coordinates: true } : {}) };
     })));
 }
 
-function verifiedTraceSteps(thread, path, line) {
+function disjointTraceSpans(a, b) {
+  if (!a || !b) return false;
+  return [a, b].some(([, lines, end], index, spans) =>
+    lines === 0 && end != null && spans[1 - index][0] != null && end <= spans[1 - index][0]);
+}
+
+function verifiedTraceSteps(thread, finding) {
   const steps = thread.filter(step => step.state !== 'nonphysical');
   const sink = steps.at(-1);
-  if (steps.length < 2 || sink?.path !== path || sink.line !== line
+  if (steps.length < 2 || sink.path !== finding.path || sink.line !== finding.line
+    || finding.mixed_coordinates || disjointTraceSpans(sink.span, finding.span)
     || steps.some(step => step.state || step.mixed_coordinates || !step.path
       || !Number.isSafeInteger(step.line) || step.line < 1)) {
     return null;
@@ -372,7 +378,7 @@ export function anchoredTraceMatches({ oldFindings, newFindings, hunks, families
     const { rule, path, line, span } = finding;
     if (hunks[path]?.old?.includes(line) || !rules[rule]?.some(family => wanted.has(family))) continue;
     for (const thread of (flows?.[index] ?? finding.threads ?? []).flat()) {
-      const steps = verifiedTraceSteps(thread, path, line);
+      const steps = verifiedTraceSteps(thread, finding);
       if (!steps) continue;
       const candidates = steps.slice(0, -1).filter(step => hunks[step.path]?.old?.includes(step.line));
       const anchor = (deletedLines && candidates.find(onDeletedLine)) ?? candidates[0];
@@ -404,9 +410,10 @@ export function sarifFindings(sarif, packetPaths, normalizeRuleId = id => id.spl
       const threads = retainThreads && result.codeFlows?.length ? sarifTraceThreads(result, artifact => {
         const path = resolveArtifact(artifact, run);
         return packetPaths?.has(path) ? path : null;
-      }) : [];
+      }, true) : [];
       out.push({ rule: normalizeRuleId(result.ruleId), path: clean(location),
         line: location.region.startLine, ...(span ? { span } : {}), trace,
+        ...(!lineCoordinatesOnly(location.region) ? { mixed_coordinates: true } : {}),
         ...(threads.length ? { threads } : {}), });
     }
   }

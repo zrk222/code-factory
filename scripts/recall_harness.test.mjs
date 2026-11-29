@@ -2554,20 +2554,20 @@ test('reviewCapturePath verifies that both literal and resolved files stay withi
 test('captured OpenGrep traces preserve precise off-hunk matches across source files', () => {
   const anchor = 'src/controller.ts', sink = 'src/operation.ts';
   const eligibleFiles = new Set([anchor, sink]);
-  const position = (path, line) => ({ location: { physicalLocation: {
-    artifactLocation: { uri: path }, region: { startLine: line },
+  const position = (path, line, fields = {}) => ({ location: { physicalLocation: {
+    artifactLocation: { uri: path }, region: { startLine: line, ...fields },
   } } });
-  const make = threads => ({ runs: [{ results: [{
+  const make = (threads, primary) => ({ runs: [{ results: [{
     ruleId: 'test.javascript.fixture',
-    locations: [position(sink, 9).location],
+    locations: [primary.location],
     codeFlows: [{ threadFlows: threads.map(locations => ({ locations })) }],
   }] }] });
   const hunks = {
     [anchor]: { old: [2, 3], new: [2, 3], new_path: anchor },
     [sink]: { old: [1], new: [1], new_path: 'src/moved.ts' },
   };
-  const score = (threads, newFindings = [], families = ['sql'], editedLines) => scoreCase({
-    hunks, families, oldFindings: sarifFindings(make(threads), eligibleFiles, undefined, undefined, true),
+  const score = (threads, newFindings = [], families = ['sql'], editedLines, primary = position(sink, 9)) => scoreCase({
+    hunks, families, oldFindings: sarifFindings(make(threads, primary), eligibleFiles, undefined, undefined, true),
     newFindings, editedLines, rules: { 'javascript.fixture': ['sql'] },
   });
   const source = position(anchor, 3), endpoint = position(sink, 9);
@@ -2577,6 +2577,16 @@ test('captured OpenGrep traces preserve precise off-hunk matches across source f
     rule: 'javascript.fixture', sink: { path: sink, line: 9 }, anchor: { path: anchor, line: 3 },
     source_paths: [anchor, sink], fixed_sink_residual: false,
   }]);
+  const columns = (path, startColumn, endColumn) => position(path, 9, { startColumn, endColumn });
+  const primary = columns(sink, 9, 13);
+  const at = (locations, result = primary) => score([locations], [], ['sql'], undefined, result);
+  assert.equal(at([source, columns(sink, 8, 12)]).anchored_trace_matches.length, 1);
+  assert.equal(at([source, columns(sink, 2, 9)]).anchored_trace_matches, undefined);
+  assert.equal(at([source, columns(sink, 13, 20)]).anchored_trace_matches, undefined);
+  assert.equal(at([source, columns(sink, 13, 2)]).anchored_trace_matches, undefined);
+  assert.equal(at([source, position(sink, 9, { charOffset: 8 })]).anchored_trace_matches, undefined);
+  assert.equal(at([position(anchor, 3, { byteOffset: 8 }), endpoint]).anchored_trace_matches, undefined);
+  assert.equal(at([source, endpoint], position(sink, 9, { byteLength: 1 })).anchored_trace_matches, undefined);
   const context = position(anchor, 2);
   const editedLines = { deleted: new Map([[anchor, new Set([3])]]), added: new Map() };
   const withEdit = score([[context, source, endpoint]], [], ['sql'], editedLines);
