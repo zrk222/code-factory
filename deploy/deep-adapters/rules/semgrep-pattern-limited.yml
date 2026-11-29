@@ -1483,6 +1483,10 @@ rules:
                 - pattern: (string) file_get_contents(...)
           - focus-metavariable: $VALUE
         exact: true
+      - pattern-either:
+        - pattern: strpos($PATH, "phar://")
+        - pattern: \strpos($PATH, "phar://")
+        exact: true
     pattern-sanitizers:
       - pattern: (int) $VALUE
       - pattern: (integer) $VALUE
@@ -1495,6 +1499,33 @@ rules:
               - pattern: 'unserialize(..., data: $VALUE, ...)'
               - pattern: '\unserialize(..., data: $VALUE, ...)'
           - focus-metavariable: $VALUE
+      - patterns:
+        - pattern-either:
+          - pattern: strpos($PATH, "phar://")
+          - pattern: \strpos($PATH, "phar://")
+        - pattern-either:
+          - pattern: if (0 === \strpos($PATH, 'phar://')) { ... }
+          - pattern: if (0 === strpos($PATH, 'phar://')) { ... }
+        - pattern-either:
+          - pattern-inside: 'if (0 === \strpos($PATH, ''phar://'')) { ... }
+
+              ...
+
+              if (\file_exists($PATH)) { ... }'
+          - pattern-inside: 'if (0 === strpos($PATH, ''phar://'')) { ... }
+
+              ...
+
+              if (file_exists($PATH)) { ... }'
+          - patterns:
+            - pattern-inside: 'if (0 === \strpos($PATH, ''phar://'')) { ... }
+
+                ...
+
+                if ($this->$CHECK($PATH)) { ... } elseif (...) { ... }'
+            - pattern-either:
+              - pattern-inside: class $CLASS { ... function $CHECK($INPUT) { ... return \file_exists($INPUT); } ... }
+              - pattern-inside: 'abstract class $CLASS implements $A, $B { ... protected function $CHECK(string $INPUT): bool { return \file_exists($INPUT); } ... }'
     paths:
       exclude: ["**/test/**", "**/tests/**", "**/__tests__/**", "**/testdata/**", "**/test_data/**", "**/test-data/**", "**/fixtures/**", "**/src/test/**", "**/*_test.go", "**/test_*.py", "**/*_test.py", "**/*.test.js", "**/*.test.ts", "**/*.spec.js", "**/*.spec.ts", "**/*Test.java", "**/*Tests.java", "**/*Test.cs", "**/*Tests.cs", "**/*_test.rs", "**/*_spec.rb", "**/exploits/**", "**/exploit/**", "**/poc/**", "**/pocs/**", "**/CVE-*/**", "**/cve-*/**", "**/*.generated.*", "**/*_generated.*", "**/generated/**", "**/__generated__/**", "**/*_pb2.py", "**/*.pb.go", "**/Lib/site-packages/**", "**/site-packages/**", "**/*venv*/**", "**/node_modules/**", "**/vendor/**", "**/third_party/**", "**/third-party/**", "**/bower_components/**", "**/.history/**", "**/*.min.js", "**/tests.rs", "**/test_utils.rs", "**/test_util.rs", "**/testutil/**", "**/testutils/**", "**/TestUtils/**", "**/Pods/**", "**/Carthage/**"]
     metadata:

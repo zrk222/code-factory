@@ -1,0 +1,23 @@
+{
+  "scope": "Registered exposed development cohort",
+  "manifest_sha256": "bb7a28c66c7062256851933a1e746c1fb33327021e53294d3a2e6e10d04deb60",
+  "ruleset_sha256": "28634d2c976bd86662d5c88bf4f06db8d4fb069c0921b3d227fcbf6d3d200e03",
+  "pattern_score_sha256": "95e27f55942977911bd4fc478985866ec9e74e2cf44f59757fa8b55a84badfb0",
+  "combined_score_sha256": "218b0e2fa464a175e1127952c685d8274853d625df9cddb6cef85352742db9ec",
+  "prior_combined_sha256": "2bbd882a43a96636afa2deac229de45065936018ba2ac103c23350a75abc7dc1",
+  "paired_native_extractions": 98,
+  "strict_exposed": {
+    "before": 110,
+    "after": 111
+  },
+  "distinct_strict_evidence_hits": 110,
+  "pattern_hunk_hits": {
+    "before": 108,
+    "after": 109
+  },
+  "retained_all_prior_strict_verdicts": true,
+  "fixed_side_pattern_alerts_each_arm": 13,
+  "affected_advisory": "GHSA-2fmj-p74r-3wjm",
+  "surface_receipt_sha256": "b118b3b86b67f40e09a8269590e052b5845c53133ad4d7280b5babccc9b21634",
+  "php_worker_receipt_sha256": "64d9be60184b9602ae09e5c458dbef45c12af01e1402e4cd65a6535fbe106971"
+}

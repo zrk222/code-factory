@@ -3,12 +3,12 @@
   "scope": "Exposed-161 Packagist native route",
   "engine": "OpenGrep",
   "tool_version": "2.0.0",
-  "image_id": "sha256:15db28f781441b777708d1aa09e2bfdc031c656593faecc34c23af7a8a2d21d2",
+  "image_id": "sha256:b7776da8727224bd2b729e555c0afa55b5ee276b77eca9c7cbb644990ceb8af4",
   "manifest_sha256": "bb7a28c66c7062256851933a1e746c1fb33327021e53294d3a2e6e10d04deb60",
   "source_score_sha256": "1c77e7a81ba7de673d2472f898bd4e3deeb54e76ab1642ab5e0d8102e2ed1267",
-  "profile_sha256": "09864122758c729d579de1a28cd57ac8bc67429cb9d0caff3ffced05c5d869be",
-  "worker_qualification_sha256": "8d816215de036eb59894d54b8ec30bb0a67127d82113f6216556c61ac410ddaa",
-  "ruleset_sha256": "bd87e3388ed1630bee20638864afce2df3ce93f2947aebaa84ce3948f16e8fce",
+  "profile_sha256": "cc7a016fffc9cbfddee34b7a04cc2540a1259fac639bba497c16a8d66ee3ac19",
+  "worker_qualification_sha256": "64d9be60184b9602ae09e5c458dbef45c12af01e1402e4cd65a6535fbe106971",
+  "ruleset_sha256": "adc2ef9ea409f7688c42a5dd9da3ee521edee3df0bcb178cba93f3b132635cf7",
   "cases": [
     {
       "advisory": "GHSA-2223-f22x-24cq",

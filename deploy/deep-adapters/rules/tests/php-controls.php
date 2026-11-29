@@ -250,3 +250,35 @@ function reused_index_remains_tainted() {
     // ruleid: php.request-command-injection
     exec("/usr/bin/report " . $selected . " " . $key);
 }
+
+// Static controls for case-sensitive scheme guards and their filesystem consumers.
+function archive_wrapper_guard_positive(string $path): bool {
+    // ruleid: php.request-unsafe-deserialization
+    if (0 === strpos($path, 'phar://')) {
+        return false;
+    }
+    if (file_exists($path)) {
+        return true;
+    }
+    return false;
+}
+function archive_wrapper_guard_casefolded(string $path): bool {
+    // ok: php.request-unsafe-deserialization
+    if (0 === stripos($path, 'phar://')) {
+        return false;
+    }
+    if (file_exists($path)) {
+        return true;
+    }
+    return false;
+}
+function archive_wrapper_guard_other_path(string $path, string $local): bool {
+    // ok: php.request-unsafe-deserialization
+    if (0 === strpos($path, 'phar://')) {
+        return false;
+    }
+    if (file_exists($local)) {
+        return true;
+    }
+    return false;
+}
