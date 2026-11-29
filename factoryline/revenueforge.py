@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from html import escape
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Any
 import json
 import os
@@ -76,7 +76,7 @@ def _local(root: Path, value: Path, *, exists: bool = True) -> Path:
 
 def _with_path(error: RevenueForgeError, path: object) -> RevenueForgeError:
     """Attach the path as the user typed it; the message itself stays byte-identical."""
-    error.path = str(path)
+    error.path = path.as_posix() if isinstance(path, PurePath) else str(path)
     return error
 
 

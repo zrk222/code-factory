@@ -403,13 +403,21 @@ def test_kit_pre_shapes_every_quality_check_and_store_capture(tmp_path: Path) ->
 def test_dirty_checkout_refusal_names_the_paths_and_the_factory_output_cause() -> None:
     from factoryline.appforge_evidence_kit import _dirty_hint
 
-    hint = _dirty_hint("?? .factory/ops/\n")
+    from types import SimpleNamespace
+
+    def porcelain(text: str) -> SimpleNamespace:
+        return SimpleNamespace(stdout=text, returncode=0)
+
+    hint = _dirty_hint(porcelain("?? .factory/ops/\n"))
     assert (
         ".factory/ops/" in hint and "--source-commit" in hint and ".gitignore" in hint
     )
-    other = _dirty_hint(" M app.py\n?? a\n?? b\n?? c\n")
+    other = _dirty_hint(porcelain(" M app.py\n?? a\n?? b\n?? c\n"))
     assert "app.py" in other and "..." in other and ".gitignore" not in other
-    assert _dirty_hint("") == ""
+    assert (
+        _dirty_hint(None) == ""
+        and _dirty_hint(SimpleNamespace(stdout="?? x", returncode=1)) == ""
+    )
 
 
 def test_refusals_name_the_offending_path(tmp_path: Path) -> None:

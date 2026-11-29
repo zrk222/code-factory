@@ -96,14 +96,17 @@ def resolve_source_commit(root: Path, value: str | None) -> tuple[str, bool]:
         raise RevenueForgeError(
             "APPFORGE_INIT_COMMIT_REQUIRED",
             "pass --source-commit, or run from a clean git checkout so HEAD can be used"
-            + _dirty_hint(dirty.stdout if dirty and dirty.returncode == 0 else ""),
+            + _dirty_hint(dirty),
         )
     return commit, True
 
 
-def _dirty_hint(porcelain: str) -> str:
+def _dirty_hint(dirty: object) -> str:
     """Name what makes the checkout dirty; Code Factory's own output under .factory/ is the usual cause."""
-    paths = [line[3:] for line in porcelain.splitlines() if line.strip()]
+    porcelain = (
+        getattr(dirty, "stdout", "") if getattr(dirty, "returncode", 1) == 0 else ""
+    )
+    paths = [line[3:] for line in str(porcelain).splitlines() if line.strip()]
     if not paths:
         return ""
     hint = f" (uncommitted: {', '.join(paths[:3])}{' ...' if len(paths) > 3 else ''})"

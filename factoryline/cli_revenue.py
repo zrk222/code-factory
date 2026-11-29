@@ -958,6 +958,7 @@ def _render_text_command(command: str, payload: dict, root: Path | None = None) 
 
 
 def _print_advance(payload: dict) -> None:
+    """One line per stage `advance` ran, then why it stopped."""
     for row in payload["steps"]:
         print(f"ran {row['stage']:<22} {row['marker']}  {row.get('path') or ''}")
     print(f"stopped     : {payload['stopped']}")
