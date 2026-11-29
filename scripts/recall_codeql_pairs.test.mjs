@@ -1003,6 +1003,9 @@ test('registered CodeQL plans reconcile the exact query set and keep absent case
   assert.deepEqual(extractionWithoutDetector.layers[2].native_detector_pairing,
     { paired_families: [], missing_families: ['tls'] });
   assert.equal(extractionWithoutDetector.layers.at(-1).next, 'native_family_unmapped');
+  assert.equal(noPairing.cases[0].disposition, 'native_family_unmapped');
+  assert.equal(noPairing.cases[0].arm_dispositions[0].disposition, 'native_family_unmapped');
+  assert.deepEqual(extractionWithoutDetector.layers[2].native_detector_inputs[0].family_queries, {});
   assert.throws(() => run({ ...cohort, bundles: [registered, { ...supplemental, sha256: 'a'.repeat(64) }] }),
     /Artifact fingerprint differs/);
   assert.throws(() => run({ ...cohort, bundles: [registered, json('other-cohort.json', value)] }),
@@ -1116,6 +1119,21 @@ test('native detector arms retain their own extraction and count one shared case
   assert.deepEqual(twoSignals.pattern_join.case_evidence[0].layers[2].native_detector_pairing,
     { paired_families: ['sql'], missing_families: [] });
   const [twoArmEvidence] = twoSignals.pattern_join.case_evidence;
+  const [receipt] = twoArmEvidence.layers[2].native_detector_inputs;
+  const completeNegative = twoSignals.cases[0].arms[1];
+  assert.equal(twoArmEvidence.layers[2].native_detector_inputs.length, 1);
+  assert.equal(receipt.bundle_sha256, negative.sha256);
+  assert.deepEqual(receipt.family_queries, { sql: ['test/negative'] });
+  for (const side of ['old', 'fixed']) {
+    const proof = completeNegative.fingerprints[side];
+    assert.deepEqual(receipt.sides[side], {
+      packet_list_sha256: proof.packet_list_sha256,
+      extraction_coverage_sha256: proof.extraction_coverage_sha256,
+      sarif_sha256: proof.sarif_sha256,
+      query_sha256: proof.query_sha256,
+      archive_sha256: proof.archive_sha256,
+    });
+  }
   assert.deepEqual(twoArmEvidence.native_arm_proofs, twoSignals.cases[0].arms.map(arm => ({
     bundle_sha256: arm.native_bundle_sha256, arm_sha256: caseDigest([arm]),
   })));

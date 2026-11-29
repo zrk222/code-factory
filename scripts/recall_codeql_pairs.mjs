@@ -430,7 +430,8 @@ function nativeSearchFollowUp(arms) {
 
 function unmatchedNativeDisposition(native, extractionComplete) {
   if (!extractionComplete) return 'native_extraction_unresolved';
-  return native.fixed_hunk_residuals ? 'fixed_side_residual' : 'native_miss';
+  if (native.fixed_hunk_residuals) return 'fixed_side_residual';
+  return native.native_family_alerts.matching_query_count ? 'native_miss' : 'native_family_unmapped';
 }
 
 function nativeDisposition(native, pattern, outcome, extractionComplete, coverageGap) {
@@ -703,6 +704,17 @@ function caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceC
     const pattern_captures = captureStates.get(advisory);
     const completeArms = arms.filter(arm => arm.native_coverage.old.complete && arm.native_coverage.fixed.complete);
     const pairedFamilies = new Set(completeArms.flatMap(arm => Object.keys(arm.detector_arm.case_family_queries)));
+    const detectorInputs = completeArms.map(arm => ({
+      bundle_sha256: arm.native_bundle_sha256,
+      family_queries: arm.detector_arm.case_family_queries,
+      sides: Object.fromEntries(Object.entries(arm.fingerprints).map(([side, proof]) => [side, {
+        packet_list_sha256: proof.packet_list_sha256,
+        extraction_coverage_sha256: proof.extraction_coverage_sha256,
+        sarif_sha256: proof.sarif_sha256,
+        query_sha256: proof.query_sha256,
+        archive_sha256: proof.archive_sha256,
+      }])),
+    }));
     const supplemental = scannable?.get(advisory);
     const source_routing = sourceRouting(row, arms, pattern_captures, supplemental);
     const cross_language_pattern_alerts = Object.fromEntries(Object.entries(supplemental ?? {})
@@ -751,7 +763,8 @@ function caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceC
         { stage: 'source_to_sink', native_detector_pairing: {
             paired_families: [...pairedFamilies].sort(),
             missing_families: familiesFor(row.cwes).filter(family => !pairedFamilies.has(family)),
-          }, same_family_pattern_alerts: row.captures?.old ? row.family_alerts_in_changed_files ?? null : null,
+          }, ...(detectorInputs.length ? { native_detector_inputs: detectorInputs } : {}),
+          same_family_pattern_alerts: row.captures?.old ? row.family_alerts_in_changed_files ?? null : null,
           ...(pattern_trace_evidence ? { pattern_trace_evidence } : {}),
           ...(Object.keys(cross_language_pattern_alerts).length ? { cross_language_pattern_alerts } : {}),
           ...(outside_family_alert_changes.length ? { outside_family_alert_changes } : {}),
@@ -897,7 +910,8 @@ function joinPatternScore(pin, manifestSha, casesSha, cases, referenceCases, obs
     const selected = evidence.find(item => item.disposition === 'eligible')
       ?? evidence.find(item => item.arm.hunk_hit && item.extraction_complete)
       ?? evidence.find(item => item.arm.hunk_hit)
-      ?? evidence.find(item => item.disposition === 'fixed_side_residual') ?? evidence[0];
+      ?? evidence.find(item => item.disposition === 'fixed_side_residual')
+      ?? evidence.find(item => item.disposition === 'native_miss') ?? evidence[0];
     const disposition = joinedDisposition(selected, native, evidence,
       outcome === 'miss' && !coverageGaps.get(native.advisory));
     const complete = selected.extraction_complete ? selected : evidence.find(item => item.extraction_complete);
