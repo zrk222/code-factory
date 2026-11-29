@@ -202,7 +202,7 @@ export const fixedReviewedFindingCounts = Object.freeze({
   'opt.factory.rules.php.request-html-injection': 4,
   'opt.factory.rules.php.request-path-traversal': 13,
   'opt.factory.rules.php.request-sql-injection': 19,
-  'opt.factory.rules.php.request-unsafe-deserialization': 5,
+  'opt.factory.rules.php.request-unsafe-deserialization': 6,
   'opt.factory.rules.python.archive-path-traversal': 4,
   'opt.factory.rules.python.disabled-tls-verification': 9,
   'opt.factory.rules.python.parameter-path-join-without-containment': 28,
@@ -282,6 +282,8 @@ export function javascriptControlManifest() {
       path: 'typescript-package-document-path.ts', line })),
     { rule: 'opt.factory.rules.javascript.request-html-injection',
       path: 'typescript-frame-url.ts', source_line: 6, line: 9 },
+    { rule: 'opt.factory.rules.javascript.request-html-injection',
+      path: 'typescript-frame-url.ts', line: 34 },
     { rule: 'opt.factory.rules.javascript.parameter-sql-text',
       path: 'typescript-document-filter.ts', line: 5 },
     // Joined request paths before a fail-closed containment check, prefix-only and
@@ -315,7 +317,7 @@ export function verifyJavascriptControlMatrix(manifest) {
 
 // Reviewed totals bind the enabled rule set and exact annotated finding count.
 const REVIEWED_RULES = 65;
-const REVIEWED_FINDINGS = 468;
+const REVIEWED_FINDINGS = 469;
 
 export function verifyFindingCountMatrix(manifest, ruleIds) {
   const expectedRuleIds = Object.keys(fixedReviewedFindingCounts).sort();
