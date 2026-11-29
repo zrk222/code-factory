@@ -505,7 +505,34 @@ function verifiedPatternOutcome(row) {
   return outcome;
 }
 
-function pendingEvidence(pattern, outcomes, coverageGaps, referenceCases, dispositions, observations, plans) {
+function registeredPhpPlan(pin, manifestSha, cases, referenceCases) {
+  if (!pin && manifestSha === 'bb7a28c66c7062256851933a1e746c1fb33327021e53294d3a2e6e10d04deb60') {
+    pin = { path: new URL('../docs/evidence/recall-exposed-php-interfile-plan.json', import.meta.url),
+      sha256: '3a1094e3288a675733bc3750faf63b91445614f2e29e49dd79fba236401461a7' };
+  }
+  if (!pin) return new Map();
+  const plan = json(readPinnedArtifact(pin.path, pin));
+  const profileBytes = readFileSync(new URL('../deploy/deep-adapters/profiles/semgrep-php-interfile.json', import.meta.url));
+  const profile = json(profileBytes);
+  requireProof(plan.schema === 'factory.recall-php-interfile-plan.v1'
+    && plan.manifest_sha256 === manifestSha && plan.profile_sha256 === sha256(profileBytes)
+    && plan.ruleset_sha256 === profile.ruleset_sha256 && plan.tool_version === profile.tool_version
+    && /^sha256:[0-9a-f]{64}$/.test(plan.image_id) && digest.test(plan.worker_qualification_sha256)
+    && Array.isArray(plan.cases) && plan.cases.length > 0, 'PHP native plan or worker profile differs');
+  const routes = new Map();
+  for (const row of plan.cases) {
+    const registered = cases.get(row.advisory);
+    requireProof(registered?.ecosystem === 'Packagist' && !routes.has(row.advisory)
+      && row.input_sha256 === referenceCases.get(row.advisory).input_sha256
+      && row.revisions?.fixed === registered.fix && revision.test(row.revisions.old)
+      && caseDigest([row.cwes]) === caseDigest([registered.cwes]) && digest.test(row.diff_sha256)
+      && digest.test(row.prepared_sha256), 'PHP native plan case differs for ' + row.advisory);
+    routes.set(row.advisory, pin.sha256);
+  }
+  return routes;
+}
+
+function pendingEvidence(pattern, outcomes, coverageGaps, referenceCases, dispositions, observations, plans, phpRoutes) {
   const native = new Map(dispositions.map(row => [row.advisory, row]));
   const byAdvisory = new Map(observations.map(row => [row.advisory, row]));
   return [...pattern].flatMap(([advisory, row]) => {
@@ -523,6 +550,7 @@ function pendingEvidence(pattern, outcomes, coverageGaps, referenceCases, dispos
     const attempted = new Set(arms.map(arm => arm.plan_sha256));
     const readyPlans = [...new Set(compatible.map(plan => plan.plan_sha256))]
       .filter(plan => !attempted.has(plan)).sort();
+    const phpPlan = phpRoutes.get(advisory);
     let next;
     if (outcome !== 'miss' || coverageGaps.get(advisory)) {
       next = 'resolve_pattern_coverage';
@@ -543,9 +571,11 @@ function pendingEvidence(pattern, outcomes, coverageGaps, referenceCases, dispos
       !arms.some(arm => arm.extraction_complete && Object.hasOwn(arm.case_family_queries, family)))) {
       next = 'native_family_unmapped';
     } else if (arms.length) next = nativeSearchFollowUp(arms);
+    else if (phpPlan) next = 'capture_registered_php_pair';
     else next = registered.length ? 'native_family_unmapped' : 'no_registered_native_plan';
     return [{ advisory, input_sha256: referenceCases.get(advisory).input_sha256,
-      pattern_outcome: outcome, next, plan_sha256s: next === 'capture_registered_pair' ? readyPlans : [] }];
+      pattern_outcome: outcome, next, plan_sha256s: next === 'capture_registered_pair' ? readyPlans
+        : next === 'capture_registered_php_pair' ? [phpPlan] : [] }];
   });
 }
 
@@ -943,7 +973,8 @@ function joinPatternScore(pin, manifestSha, casesSha, cases, referenceCases, obs
   const newFileHits = dispositions.filter(row => row.native_file_hit && !row.pattern_file_hit).length;
   const scannable = pin.scannable && scannableRoutes(pin.scannable, score, cases, pattern, patternProof?.ruleFamilies);
   const registeredEvidence = caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceCases, observations, dispositions,
-    pendingEvidence(pattern, outcomes, coverageGaps, referenceCases, dispositions, observations, plans ?? []),
+    pendingEvidence(pattern, outcomes, coverageGaps, referenceCases, dispositions, observations, plans ?? [],
+      registeredPhpPlan(pin.phpNativePlan, manifestSha, cases, referenceCases)),
     { ...cohortPins, pattern_score_sha256: pin.sha256, pattern_rules_sha256: score.ruleset_sha256,
       pattern_profile_sha256: score.profile_sha256, pattern_executable_sha256: score.engine.executable_sha256 },
     scannable, pin.scannable?.sha256, traceReplays);
@@ -1281,6 +1312,10 @@ export function scoreCodeqlPairs(bundlePath, patternPin = null) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const [bundle, out, ...extra] = process.argv.slice(2);
+    const phpArgs = extra.at(-4) === '--php-native-plan' ? extra.splice(-4) : null;
+    const phpNativePlan = phpArgs && { path: phpArgs[1], sha256: phpArgs[3] };
+    requireProof(!phpArgs || (phpArgs[2] === '--php-native-plan-sha256' && digest.test(phpNativePlan.sha256)
+      && extra.length), 'PHP native plan requires a SHA-256 and pattern score');
     const traceRules = extra.at(-2) === '--pattern-trace-rules' ? extra.splice(-2)[1] : null;
     const [flag, path, hashFlag, sha256, scannableFlag, scannablePath, scannableHashFlag, scannableSha256] = extra;
     const validScannable = extra.length === 8 && scannableFlag === '--scannable-score'
@@ -1288,10 +1323,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     requireProof(bundle && out && (!extra.length && !traceRules || ((extra.length === 4 || validScannable)
       && flag === '--pattern-score' && hashFlag === '--pattern-score-sha256')),
     'Usage: node scripts/recall_codeql_pairs.mjs BUNDLE OUTPUT [--pattern-score FILE --pattern-score-sha256 HEX'
-      + ' [--scannable-score FILE --scannable-score-sha256 HEX] [--pattern-trace-rules FILE]];'
+      + ' [--scannable-score FILE --scannable-score-sha256 HEX] [--pattern-trace-rules FILE] [--php-native-plan FILE --php-native-plan-sha256 HEX]];'
       + ' use pinned rules for trace replay and supplemental CWE attribution, and keep captures beside each score');
     const scannable = validScannable ? { path: scannablePath, sha256: scannableSha256 } : null;
-    const receipt = scoreCodeqlPairs(bundle, extra.length ? { path, sha256, scannable, traceRules } : null);
+    const receipt = scoreCodeqlPairs(bundle, extra.length ? { path, sha256, scannable, traceRules, phpNativePlan } : null);
     writeFileSync(out, JSON.stringify(receipt, null, 2) + '\n', { flag: 'wx' });
   } catch (error) {
     console.error(error.message);
