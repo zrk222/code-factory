@@ -2915,9 +2915,7 @@ def _dispatch_route_group_13(a, capture_command, p):
 def _dispatch_route_group_14(a, capture_command, p):
     if a.cmd == "init":
         _lazy_import("contract", "ensure_layout")(Path(a.root))
-        print(f"factory layout created under {Path(a.root).resolve()}")
-        for sub_name in _lazy_import("contract", "LAYOUT").values():
-            print(f"  {sub_name}/")
+        _lazy_import("contract", "print_layout_created")(Path(a.root))
         return 0
     return _UNHANDLED
 

@@ -448,6 +448,9 @@ def test_graph_has_six_non_authorizing_stages(tmp_path):
     }
     assert all(n["status"] == "unassessed" for n in nodes)
     assert result["deep_audit"]["authority"] == "none"
+    labels = {n["kind"]: n["label"] for n in nodes}
+    assert labels["deep_audit_source"] == "app.py"
+    assert labels["deep_audit_finding"].startswith("leak: app.py:1 -> app.py:")
 
 
 def test_projection_bound_and_stale_observation(tmp_path):
@@ -630,3 +633,58 @@ def test_imported_symbol_mismatch_does_not_create_contract_edge(tmp_path):
 
     assert not contexts[tmp_path / "base.py"].get("implementation_contract_lines")
     assert edges == []
+
+
+def test_flow_point_prefers_marked_steps_then_flow_ends():
+    from factoryline.graph_forensics import _flow_point
+
+    steps = [{"path": "a.py", "start_line": 1}, {"path": "b.py", "start_line": 2}]
+    assert _flow_point(steps, "source") == "a.py:1"
+    assert _flow_point(steps, "sink") == "b.py:2"
+    marked = [{**steps[0], "kinds": ["sink"]}, steps[1]]
+    assert _flow_point(marked, "sink") == "a.py:1"
+
+
+def test_flow_steps_skip_malformed_flows_and_keep_one_flow():
+    from factoryline.graph_forensics import _flow_steps
+
+    good = [{"path": "x.py", "start_line": 1}, {"path": "y.py", "start_line": 2}]
+    assert _flow_steps([["x"], [{"start_line": 3}], good, [{"path": "z.py"}]]) == good
+    assert _flow_steps("bad") == _flow_steps(None) == []
+
+
+def test_chain_labels_taint_source_and_sink_and_marks_leads():
+    from factoryline.deep_audit_loop import _chain
+    from factoryline.graph_forensics import deep_audit_chain_label
+
+    step = {"source_sha256": "a" * 64, "start_line": 1}
+    item = {
+        "finding_id": "f",
+        "rule_id": "py.sql",
+        "report_tier": "lead",
+        "trace_sha256": "b" * 64,
+        "locations": [{"path": "db.py", "start_line": 9, "source_sha256": "c" * 64}],
+        "flows": [
+            [
+                {**step, "path": "web.py", "start_line": 3, "kinds": ["source"]},
+                {**step, "path": "svc.py", "start_line": 5, "kinds": []},
+                {**step, "path": "db.py", "start_line": 9, "kinds": ["sink"]},
+            ]
+        ],
+    }
+    chain = _chain(item, {"decision": "REVIEW"}, "r.json")
+    assert chain["source"] == "db.py"  # the file source_sha256 binds
+    assert (
+        deep_audit_chain_label(chain, "finding") == "py.sql (lead): web.py:3 -> db.py:9"
+    )
+    assert deep_audit_chain_label(chain, "source") == "db.py"
+    assert deep_audit_chain_label(chain, "evidence") == "r.json"
+    bare = _chain({**item, "flows": [["x"]], "rule_id": None}, {"decision": "X"}, "r")
+    assert deep_audit_chain_label(bare, "finding") == "f"
+    long = _chain({**item, "rule_id": "r" * 400}, {"decision": "X"}, "r")
+    label = deep_audit_chain_label(long, "finding")
+    assert len(label) <= 240 and label.endswith(": web.py:3 -> db.py:9")
+    assert (
+        deep_audit_chain_label({"finding_id": "g", "receipt_path": "r"}, "finding")
+        == "g"
+    )

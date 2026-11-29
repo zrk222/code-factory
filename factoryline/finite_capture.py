@@ -4378,10 +4378,12 @@ def finite_provider_mutation_index(
 ):
     """Collect provider mutation facts from writes, reflective calls, captured assignments, passed aliases, and returned aliases."""
     nodes = tuple(nodes)
-    bindings = _provider_alias_bindings(nodes)
+    events, bindings = _local_provider_events(
+        nodes, parents, aliases, audit, capture_predicate, argument_predicate
+    )
     facts = set()
     _provider_mutation_facts(
-        nodes,
+        events,
         aliases,
         audit,
         parents,
@@ -4402,6 +4404,39 @@ def finite_provider_mutation_index(
         )
     )
     return facts
+
+
+_PROVIDER_EVENT_TYPES = (
+    ast.Call,
+    ast.Assign,
+    ast.AnnAssign,
+    ast.NamedExpr,
+    ast.Return,
+    ast.Yield,
+    ast.YieldFrom,
+)
+
+
+def _provider_events(nodes, parents):
+    """The nodes _provider_mutation_for_node can record from, in order; the rest are inert."""
+    return tuple(
+        node
+        for node in nodes
+        if isinstance(node, _PROVIDER_EVENT_TYPES)
+        or isinstance(node, (ast.Attribute, ast.Subscript))
+        and isinstance(node.ctx, (ast.Store, ast.Del))
+        or isinstance(node, (ast.Name, ast.Attribute))
+        and _provider_call_argument(node, parents)
+    )
+
+
+def _local_provider_events(nodes, parents, aliases, audit, capture=None, argument=None):
+    """Alias-reachable events and the bindings for one node tuple (see provider_reachable_events)."""
+    from .audit_action_refs import provider_reachable_events
+
+    return provider_reachable_events(
+        nodes, parents, aliases, audit, capture is not None, argument is not None
+    )
 
 
 def _foreign_provider_mutation_facts(
@@ -4507,6 +4542,15 @@ def _foreign_provider_source_mutations(
     nodes, bindings = _project_provider_inventory(
         nodes, foreign_aliases, parents, bindings, inventory_projector
     )
+    if inventory_projector is None:
+        nodes = _local_provider_events(
+            nodes,
+            parents,
+            foreign_aliases,
+            audit,
+            capture_predicate,
+            argument_predicate,
+        )[0]
     captures = ()
     if split_capture:
         assignment = (ast.Assign, ast.AnnAssign, ast.NamedExpr)
@@ -4590,27 +4634,8 @@ def _foreign_provider_inputs(module, data, source_hash, aliases):
     parents = {
         id(child): node for node in nodes for child in ast.iter_child_nodes(node)
     }
-    events = tuple(
-        node
-        for node in nodes
-        if isinstance(
-            node,
-            (
-                ast.Call,
-                ast.Assign,
-                ast.AnnAssign,
-                ast.NamedExpr,
-                ast.Return,
-                ast.Yield,
-                ast.YieldFrom,
-            ),
-        )
-        or isinstance(node, (ast.Attribute, ast.Subscript))
-        and isinstance(node.ctx, (ast.Store, ast.Del))
-        or isinstance(node, (ast.Name, ast.Attribute))
-        and _provider_call_argument(node, parents)
-    )
     # Keep source order and reevaluate every predicate; only inert nodes are omitted.
+    events = _provider_events(nodes, parents)
     result = (events, aliases(nodes), parents, _provider_alias_bindings(nodes))
     if isinstance(cache, dict) and len(cache) < 4096:
         cache[key] = result

@@ -372,3 +372,12 @@ def sha_of(path: Path) -> str:
         if Path(path).exists()
         else ""
     )
+
+
+def print_layout_created(root: Path) -> None:
+    """Report the created layout and the next first-run step for the five-brick chain."""
+    print(f"factory layout created under {Path(root).resolve()}")
+    for sub_name in LAYOUT.values():
+        print(f"  {sub_name}/")
+    print("next: factory doctor                      (which bricks are installed)")
+    print("      factory assemble <feature> --dry-run (which brick runs each stage)")
