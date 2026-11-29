@@ -213,10 +213,10 @@ def _write_readme(
         "1. Read `WORKLIST.md`. Replace every `REPLACE_WITH...` value only with an observed fact or a named human decision.",
         "2. Collect real iPhone and iPad captures. This product kit asks for 10 iPhone journeys and 3 iPad 13-inch journeys; this is a product-quality bundle, not Apple’s global screenshot minimum.",
         "3. Run the App Review, Store media, SaaS, and quality gates. A blocked receipt is useful: fix the named gap rather than editing the receipt.",
-        "4. Run `factory revenue appforge-eas` with the reviewed EAS profile to produce a credential-free handoff packet. It does not invoke EAS or Apple.",
+        "4. Run `factory appforge eas` with the reviewed EAS profile to produce a credential-free handoff packet. It does not invoke EAS or Apple.",
         "5. Seal the supervised Device Reality intent envelope before collecting physical-device evidence. Its exact candidate, design-input digest, journeys, forbidden outcomes, and permitted transport cannot be rewritten by the capture worker.",
-        "6. Review the local Oracle authority with `factory revenue appforge-oracle --help`, then run `factory revenue submission-assurance` after all required receipts are ready.",
-        "7. Read `factory revenue appforge-status --stage submission-assurance` to find dossier blockers before preparing a release rehearsal.",
+        "6. Review the local Oracle authority with `factory appforge oracle --help`, then run `factory appforge submission-assurance` after all required receipts are ready.",
+        "7. Read `factory appforge status --stage submission-assurance` to find dossier blockers before preparing a release rehearsal.",
         "",
         "## Authority boundary",
         "",
@@ -338,9 +338,9 @@ def initialize_appforge(
     next_file.write_text(
         "# AppForge Init — next safe actions\n\n"
         "1. Edit `user-design-input.md` with the user's actual constraints and approval notes.\n"
-        f"2. Compile the storyboard: `factory revenue appforge-design --root . --brief {here}/appforge-design-brief.json --out-dir .factory/appforge/design --json`.\n"
-        f"3. Create the evidence workspace: `factory revenue evidence-kit --root . --candidate {here}/release-candidate.json --design-input {here}/user-design-input.md --out-dir .factory/appforge/evidence --json`.\n"
-        "4. Validate the reviewed EAS profiles with `factory revenue appforge-eas`; do not put tokens or credential values in `eas.json`.\n"
+        f"2. Compile the storyboard: `factory appforge design --root . --brief {here}/appforge-design-brief.json --out-dir .factory/appforge/design --json`.\n"
+        f"3. Create the evidence workspace: `factory appforge kit --root . --candidate {here}/release-candidate.json --design-input {here}/user-design-input.md --out-dir .factory/appforge/evidence --json`.\n"
+        "4. Validate the reviewed EAS profiles with `factory appforge eas`; do not put tokens or credential values in `eas.json`.\n"
         "5. Collect real evidence. The kit is not a TestFlight upload or Apple submission action.\n",
         encoding="utf-8",
         newline="\n",

@@ -36,7 +36,7 @@ human-confirmed outcomes and negatives—placeholder values are deliberately
 invalid.
 
 ```powershell
-factory revenue device-reality-intent --root . `
+factory appforge device-reality-intent --root . `
   --oracle-authority .factory/appforge/oracle-authority.json `
   --design-input .factory/appforge/user-design-input.md `
   --journeys .factory/appforge/evidence/device-reality-journeys.json `
@@ -58,7 +58,7 @@ sealed journey. Each artifact must remain inside the workspace and match its
 SHA-256.
 
 ```powershell
-factory revenue device-reality-gate --root . `
+factory appforge device-reality --root . `
   --intent-envelope .factory/appforge/device-reality-intent.json `
   --evidence .factory/appforge/device-reality-evidence.json `
   --out .factory/appforge/device-reality.json --json

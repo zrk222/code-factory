@@ -171,7 +171,7 @@ def test_appforge_stage_status_is_actionable_and_does_not_scan_other_stages(
     assert summary["status"]["latest"]["ok"] is False
     assert summary["help_command"] == [
         "factory",
-        "revenue",
+        "appforge",
         "submission-assurance",
         "--help",
     ]
@@ -181,7 +181,7 @@ def test_appforge_stage_status_is_actionable_and_does_not_scan_other_stages(
     assert main(focus) == 0
     output = capsys.readouterr().out
     assert "Capture evidence is missing" in output
-    assert "factory revenue submission-assurance --help" in output
+    assert "factory appforge submission-assurance --help" in output
     assert "quality-audit" not in output
     assert path.read_bytes() == original
 
@@ -294,7 +294,7 @@ def test_every_command_in_next_md_runs_as_printed(
     assert main(_init_args(".factory/appforge/init-42")) == 0
     capsys.readouterr()
     text = (tmp_path / ".factory/appforge/init-42/NEXT.md").read_text(encoding="utf-8")
-    commands = re.findall(r"`factory (revenue [^`]+ --json)`", text)
+    commands = re.findall(r"`factory (appforge [^`]+ --json)`", text)
     assert len(commands) == 2
     for command in commands:
         assert main(shlex.split(command)) == 0, (command, capsys.readouterr())
@@ -308,7 +308,7 @@ def test_doc_example_blocks_run_in_order(tmp_path: Path, monkeypatch, capsys) ->
         Path(__file__).resolve().parents[1] / "docs" / "APPFORGE_EVIDENCE_KIT.md"
     ).read_text(encoding="utf-8")
     blocks = re.findall(
-        r"```powershell\n(factory revenue (?:appforge-init|evidence-kit).*?)```",
+        r"```powershell\n(factory appforge (?:init|kit) .*?)```",
         doc,
         flags=re.S,
     )

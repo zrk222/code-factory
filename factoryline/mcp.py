@@ -57,7 +57,7 @@ from .appforge_oracle import appforge_oracle_projection
 from .appforge_device_reality import device_reality_projection
 from .appforge_release_rehearsal import release_rehearsal_projection
 from .appforge_native_surface import native_surface_projection
-from .appforge_surface_matrix import surface_matrix_projection
+from .appforge_native_surface import surface_matrix_projection
 from .appforge_storefront_story import storefront_story_projection
 from .appforge_fastlane_capture import fastlane_capture_projection
 from .appforge_submission_integrity import submission_integrity_projection

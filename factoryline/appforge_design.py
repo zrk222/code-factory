@@ -21,7 +21,7 @@ from .appforge_eas import appforge_eas_projection
 from .appforge_device_reality import device_reality_projection
 from .appforge_release_rehearsal import release_rehearsal_projection
 from .appforge_native_surface import native_surface_projection
-from .appforge_surface_matrix import surface_matrix_projection
+from .appforge_native_surface import surface_matrix_projection
 from .appforge_storefront_story import storefront_story_projection
 from .appforge_fastlane_capture import fastlane_capture_projection
 from .appforge_submission_integrity import submission_integrity_projection
@@ -104,6 +104,38 @@ def _design_status(workspace: Path) -> dict[str, Any]:
     }
 
 
+# `factory appforge status --stage` accepts the short command name as well as the stage name.
+_STAGE_ALIASES = {
+    "rehearse": "release-rehearsal",
+    "eas": "eas-preflight",
+    "oracle": "oracle-authority",
+    "device-reality": "device-reality",
+    "kit": "evidence-kit",
+}
+
+
+def _command_argv(command: str) -> list[str]:
+    """The one documented spelling: `factory appforge <short>` (`factory revenue <long>` still works)."""
+    from .cli_revenue import APPFORGE_SHORT_NAMES
+
+    short = {long: name for name, long in APPFORGE_SHORT_NAMES.items()}.get(command)
+    return ["factory", "appforge", short] if short else ["factory", "revenue", command]
+
+
+def _receipt_only_stage(workspace: Path, stage: str) -> dict[str, Any]:
+    """Status for the chain stages that have a receipt but no projection of their own (kit, store media)."""
+    status = _receipt_only_status(workspace, _RECEIPT_ONLY[stage.replace("-", "_")])
+    command = {"evidence-kit": "evidence-kit", "store-media": "store-media-gate"}[stage]
+    return {
+        "schema": "factory.appforge.stage-projection.v1",
+        "marker": "APPFORGE_STAGE_READ_ONLY",
+        "stage": stage,
+        "status": status,
+        "repair_messages": _focused_repair_messages(workspace, status),
+        "help_command": _command_argv(command) + ["--help"],
+    }
+
+
 _STAGES: dict[str, tuple[Callable[..., dict[str, Any]], str]] = {
     "init": (appforge_init_projection, "appforge-init"),
     "design": (_design_status, "appforge-design"),
@@ -132,6 +164,9 @@ def appforge_design_projection(
     """Inspect one AppForge stage or reuse one path inventory for full status."""
     workspace = Path(root).resolve()
     if stage is not None:
+        stage = _STAGE_ALIASES.get(stage, stage)
+        if stage.replace("-", "_") in _RECEIPT_ONLY:
+            return _receipt_only_stage(workspace, stage)
         selected = _STAGES.get(stage.replace("-", "_"))
         if selected is None:
             choices = ", ".join(name.replace("_", "-") for name in _STAGES)
@@ -147,7 +182,7 @@ def appforge_design_projection(
             "stage": stage.replace("_", "-"),
             "status": status,
             "repair_messages": _focused_repair_messages(workspace, status),
-            "help_command": ["factory", "revenue", command, "--help"],
+            "help_command": _command_argv(command) + ["--help"],
         }
     if inventory is None:
         inventory = tuple(receipt_paths(workspace, "*.json"))
@@ -284,7 +319,7 @@ def _full_status_lines(payload: dict[str, Any]) -> Iterator[str]:
             yield from _stage_status_lines(name.replace("_", "-"), status)
             yield from _repair_messages((status.get("latest") or {}).get("findings"))
     if not found:
-        yield "No local AppForge receipts. Start with factory revenue appforge-init --help."
+        yield "No local AppForge receipts. Start with factory appforge init --help."
     yield from _next_line(payload)
 
 
@@ -738,7 +773,7 @@ def _next_argv(
     flags: dict[str, str | None],
     artifacts: dict[str, dict[str, Any]],
 ):
-    argv, missing = ["factory", "revenue", command, "--root", "."], []
+    argv, missing = [*_command_argv(command), "--root", "."], []
     for flag, source in flags.items():
         value = _flag_value(workspace, source, artifacts)
         if value is None:

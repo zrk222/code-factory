@@ -25,21 +25,21 @@ Apple approval.
 ## Commands
 
 ```bash
-factory revenue store-media-gate \
+factory appforge store-media \
   --root . \
   --contract appforge/store-media-contract.json \
   --evidence appforge/store-media-evidence.json \
   --out .factory/appforge/store-media.json \
   --json
 
-factory revenue quality-audit \
+factory appforge quality-audit \
   --root . \
   --contract appforge/quality-contract.json \
   --evidence appforge/quality-evidence.json \
   --out .factory/appforge/quality-audit.json \
   --json
 
-factory revenue submission-assurance \
+factory appforge submission-assurance \
   --root . \
   --contract appforge/submission-assurance-contract.json \
   --app-review .factory/appforge/app-review.json \
@@ -57,11 +57,11 @@ SHA-256 digests. If rendering fails, correct the error and retry the same
 command and paths. If a gate returns a blocked receipt, fix the listed evidence
 and rerun with a fresh `--out` path.
 
-`factory revenue appforge-status --root . --json` identifies any prerequisite
+`factory appforge status --root . --json` identifies any prerequisite
 that has changed since a ready receipt was written. Restore the exact evidence
 or issue a fresh dossier in a new output path and report directory.
 
-Use `factory revenue appforge-status --stage submission-assurance` to inspect
+Use `factory appforge status --stage submission-assurance` to inspect
 just the dossier and see its blocker or current receipt. Add `--json` for the
 stage payload and matching CLI help command. Status exits zero after a
 successful inspection, including when the inspected evidence is blocked.
