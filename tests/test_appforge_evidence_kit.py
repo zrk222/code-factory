@@ -370,3 +370,66 @@ def test_source_commit_defaults_to_head_of_a_clean_checkout(
     with pytest.raises(RevenueForgeError) as dirty:
         resolve_source_commit(tmp_path, None)
     assert dirty.value.code == "APPFORGE_INIT_COMMIT_REQUIRED"
+
+
+def test_kit_pre_shapes_every_quality_check_and_store_capture(tmp_path: Path) -> None:
+    from factoryline.appforge_evidence_kit import (
+        IPAD_JOURNEYS,
+        IPHONE_JOURNEYS,
+        _capture_placeholders,
+        _check_placeholders,
+    )
+    from factoryline.appforge_quality_audit import (
+        CONDITIONAL_CHECKS,
+        DESIGN_CHECKS,
+        STACK_CHECKS,
+    )
+
+    checks = _check_placeholders()
+    assert [row["id"] for row in checks] == [
+        *DESIGN_CHECKS,
+        *STACK_CHECKS,
+        *CONDITIONAL_CHECKS,
+    ]
+    assert all(
+        row["status"] != "passed" and "REPLACE_WITH" in row["artifact_sha256"]
+        for row in checks
+    )
+    captures = _capture_placeholders()
+    assert len(captures) == len(IPHONE_JOURNEYS) + len(IPAD_JOURNEYS)
+    assert all(row["sha256"].startswith("REPLACE_WITH") for row in captures)
+
+
+def test_dirty_checkout_refusal_names_the_paths_and_the_factory_output_cause() -> None:
+    from factoryline.appforge_evidence_kit import _dirty_hint
+
+    from types import SimpleNamespace
+
+    def porcelain(text: str) -> SimpleNamespace:
+        return SimpleNamespace(stdout=text, returncode=0)
+
+    hint = _dirty_hint(porcelain("?? .factory/ops/\n"))
+    assert (
+        ".factory/ops/" in hint and "--source-commit" in hint and ".gitignore" in hint
+    )
+    other = _dirty_hint(porcelain(" M app.py\n?? a\n?? b\n?? c\n"))
+    assert "app.py" in other and "..." in other and ".gitignore" not in other
+    assert (
+        _dirty_hint(None) == ""
+        and _dirty_hint(SimpleNamespace(stdout="?? x", returncode=1)) == ""
+    )
+
+
+def test_refusals_name_the_offending_path(tmp_path: Path) -> None:
+    from factoryline.revenueforge import _artifact_local, _local, _with_path
+
+    with pytest.raises(RevenueForgeError) as missing:
+        _artifact_local(tmp_path, Path("eas.json"), "APPFORGE_EAS")
+    assert (
+        missing.value.path == "eas.json"
+        and str(missing.value) == "input must be a regular workspace file"
+    )
+    with pytest.raises(RevenueForgeError) as outside:
+        _local(tmp_path, Path("../x.json"))
+    assert outside.value.path == "../x.json"
+    assert _with_path(RevenueForgeError("C", "m"), "p").path == "p"

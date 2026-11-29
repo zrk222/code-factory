@@ -7,7 +7,7 @@ deliberately incomplete until a human supplies observed local evidence.
 
 from __future__ import annotations
 
-from .revenue_evidence import read_receipt, receipt_paths
+from .revenue_evidence import read_receipt, receipt_paths, receipts_by_age
 
 from pathlib import Path
 from typing import Any
@@ -95,9 +95,62 @@ def resolve_source_commit(root: Path, value: str | None) -> tuple[str, bool]:
     ):
         raise RevenueForgeError(
             "APPFORGE_INIT_COMMIT_REQUIRED",
-            "pass --source-commit, or run from a clean git checkout so HEAD can be used",
+            "pass --source-commit, or run from a clean git checkout so HEAD can be used"
+            + _dirty_hint(dirty),
         )
     return commit, True
+
+
+def _dirty_hint(dirty: object) -> str:
+    """Name what makes the checkout dirty; Code Factory's own output under .factory/ is the usual cause."""
+    porcelain = (
+        getattr(dirty, "stdout", "") if getattr(dirty, "returncode", 1) == 0 else ""
+    )
+    paths = [line[3:] for line in str(porcelain).splitlines() if line.strip()]
+    if not paths:
+        return ""
+    hint = f" (uncommitted: {', '.join(paths[:3])}{' ...' if len(paths) > 3 else ''})"
+    if all(path.startswith(".factory/") for path in paths):
+        hint += (
+            "; only Code Factory output is untracked: add .factory/ops/ (and .factory/appforge/ if you do"
+            " not commit receipts) to .gitignore, or pass --source-commit $(git rev-parse HEAD)"
+        )
+    return hint
+
+
+def _check_placeholders() -> list[dict[str, str]]:
+    """One row per quality check, in the shape the audit reads; every value is invalid until a person fills it."""
+    return [
+        {
+            "id": check,
+            "status": "REPLACE_WITH_passed_AFTER_REVIEW",
+            "artifact_path": "REPLACE_WITH_WORKSPACE_ARTIFACT_PATH",
+            "artifact_sha256": "REPLACE_WITH_ARTIFACT_SHA256",
+            "performed_by": "REPLACE_WITH_NAMED_REVIEWER",
+            "performed_at": "REPLACE_WITH_RFC3339_TIMESTAMP",
+        }
+        for check in (*DESIGN_CHECKS, *STACK_CHECKS, *CONDITIONAL_CHECKS)
+    ]
+
+
+def _capture_placeholders() -> list[dict[str, str]]:
+    """One row per required store journey; the screenshot path, hash and route stay for a person to record."""
+    return [
+        {
+            "id": f"{set_id}-{journey}",
+            "set_id": set_id,
+            "path": "REPLACE_WITH_SCREENSHOT_PATH",
+            "sha256": "REPLACE_WITH_SCREENSHOT_SHA256",
+            "route": "REPLACE_WITH_APP_ROUTE",
+            "journey": journey,
+            "capture_source": "physical_device",
+        }
+        for set_id, journeys in (
+            ("iphone", IPHONE_JOURNEYS),
+            ("ipad_13", IPAD_JOURNEYS),
+        )
+        for journey in journeys
+    ]
 
 
 def _read_candidate(root: Path, path: Path) -> tuple[dict[str, str], Path]:
@@ -207,7 +260,7 @@ def _write_worklist(path: Path) -> None:
             "",
             "## Final dossier",
             "",
-            "- [ ] All four gate receipts are hash-valid and bound to the same candidate.",
+            "- [ ] All four gate receipts and the Oracle authority receipt are hash-valid and bound to the same candidate.",
             "- [ ] Named release owner has checked support, privacy, review notes, and reviewer-access packets.",
             "- [ ] Verify reviewed EAS build and iOS submit profile names without placing tokens or credential values in eas.json.",
             "- [ ] Generate Markdown/PDF dossier. This still does not submit to Apple.",
@@ -336,9 +389,9 @@ def appforge_init_projection(
     workspace = Path(root).resolve()
     current: list[dict[str, Any]] = []
     invalid: list[str] = []
-    for path in sorted(
+    for path in receipts_by_age(
         receipt_paths(workspace, "appforge-init-receipt.json", inventory)
-    )[:100]:
+    )[-100:]:
         try:
             value = read_receipt(workspace, path)
             supplied = value.pop("receipt_sha256", None)
@@ -477,7 +530,7 @@ def create_evidence_kit(
                 "storyboard_confirmed_by": "REPLACE_WITH_NAMED_REVIEWER",
                 "confirmed_at": "REPLACE_WITH_RFC3339_TIMESTAMP",
             },
-            "captures": [],
+            "captures": _capture_placeholders(),
         },
     )
     artifacts["quality_contract"] = write_json(
@@ -501,7 +554,7 @@ def create_evidence_kit(
                 "user_design_input_considered": False,
                 "storyboard_sha256": "REPLACE_WITH_REAL_STORYBOARD_SHA256",
             },
-            "checks": [],
+            "checks": _check_placeholders(),
         },
     )
     artifacts["oracle_authority"] = write_json(

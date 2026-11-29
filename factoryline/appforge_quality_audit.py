@@ -8,7 +8,7 @@ and runtime lane. Unknown or not-applicable-without-review blocks the receipt.
 
 from __future__ import annotations
 
-from .revenue_evidence import read_receipt, receipt_paths
+from .revenue_evidence import read_receipt, receipt_paths, receipts_by_age
 
 from .contract import write_atomic_json
 
@@ -426,9 +426,9 @@ def quality_audit_projection(
     workspace = Path(root).resolve()
     current: list[dict[str, Any]] = []
     invalid: list[str] = []
-    for path in sorted(receipt_paths(workspace, "quality-audit*.json", inventory))[
-        :100
-    ]:
+    for path in receipts_by_age(
+        receipt_paths(workspace, "quality-audit*.json", inventory)
+    )[-100:]:
         try:
             value = read_receipt(workspace, path)
             supplied = value.pop("receipt_sha256", None)

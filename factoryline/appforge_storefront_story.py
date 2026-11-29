@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .revenue_evidence import read_receipt, receipt_paths
+from .revenue_evidence import read_receipt, receipt_paths, receipts_by_age
 
 from .contract import write_atomic_json
 
@@ -357,9 +357,9 @@ def storefront_story_projection(
     workspace = Path(root).resolve()
     current: list[dict[str, Any]] = []
     invalid: list[str] = []
-    for path in sorted(receipt_paths(workspace, "*storefront-story*.json", inventory))[
-        :100
-    ]:
+    for path in receipts_by_age(
+        receipt_paths(workspace, "*storefront-story*.json", inventory)
+    )[-100:]:
         try:
             value = read_receipt(workspace, path)
         except (OSError, ValueError):

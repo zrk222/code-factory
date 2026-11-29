@@ -2259,3 +2259,20 @@ def test_init_prints_the_layout_and_the_first_run_steps(tmp_path, capsys):
     print_layout_created(tmp_path)
     out = capsys.readouterr().out
     assert "specs/" in out and "factory doctor" in out and "--dry-run" in out
+
+
+def test_mobile_after_ship_points_a_mobile_target_at_appforge(tmp_path):
+    from factoryline.assembly import _mobile_after_ship, dry_run_first_run
+
+    assert _mobile_after_ship(tmp_path) == {}
+    (tmp_path / "target_manifest.json").write_text(
+        json.dumps({"target_kind": "mobile"})
+    )
+    assert _mobile_after_ship(tmp_path) == {
+        "after_ship": "factory appforge next --root ."
+    }
+    assert dry_run_first_run(tmp_path, "x", [])["after_ship"].startswith(
+        "factory appforge next"
+    )
+    (tmp_path / "target_manifest.json").write_text(json.dumps({"target_kind": "web"}))
+    assert "after_ship" not in dry_run_first_run(tmp_path, "x", [])

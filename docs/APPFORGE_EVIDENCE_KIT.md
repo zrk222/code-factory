@@ -45,7 +45,7 @@ The kit asks for ten distinct iPhone journeys and three distinct 13-inch iPad
 journeys. That is an AppForge product-quality bundle designed to make the
 submission story easy to review; it is not a claim about Apple’s global
 minimum screenshot count. The final dossier still requires all four real,
-hash-valid gate receipts for the same candidate.
+hash-valid gate receipts plus a current Oracle authority receipt for the same candidate.
 
 See [Submission Assurance](APPFORGE_SUBMISSION_ASSURANCE.md) for the final
 Markdown/PDF dossier command and its strict authority boundary.

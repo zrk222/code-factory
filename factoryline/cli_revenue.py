@@ -227,7 +227,8 @@ def add_parser(sub: Any) -> None:
     revenue_submission_assurance.add_argument("--quality-audit", required=True)
     revenue_submission_assurance.add_argument(
         "--oracle-authority",
-        help="optional source-bound AppForge Oracle authority file; required when contract marks it required",
+        help="source-bound AppForge Oracle authority receipt (the fifth lane; the dossier blocks without a "
+        "current one for this candidate)",
     )
     revenue_submission_assurance.add_argument(
         "--out", default=".factory/appforge/submission-assurance.json"
@@ -381,6 +382,17 @@ def add_parser(sub: Any) -> None:
     )
     revenue_next.add_argument("--root", default=".")
     revenue_next.add_argument("--json", action="store_true")
+    revenue_advance = revenue_sub.add_parser(
+        "appforge-advance",
+        help="run the stages `next` names, in order, until a missing input, a person's step or a blocked gate",
+    )
+    revenue_advance.add_argument("--root", default=".")
+    revenue_advance.add_argument("--json", action="store_true")
+    revenue_advance.add_argument(
+        "--through-evidence-gates",
+        action="store_true",
+        help="also run stages that judge human-recorded evidence once every input exists (default: stop there)",
+    )
     _default_stage_inputs(revenue_sub)
     _add_appforge_group(sub, revenue_sub)
 
@@ -390,6 +402,7 @@ _STAGE_INPUT_DEFAULTS = {
     ("submission-assurance", "--app-review"): ".factory/appforge/app-review.json",
     ("submission-assurance", "--store-media"): ".factory/appforge/store-media.json",
     ("submission-assurance", "--quality-audit"): ".factory/appforge/quality-audit.json",
+    ("submission-assurance", "--saas-proof"): ".factory/saas-proof/latest.json",
     (
         "appforge-rehearse",
         "--submission-assurance",
@@ -418,6 +431,7 @@ APPFORGE_SHORT_NAMES = {
     "kit": "evidence-kit",
     "status": "appforge-status",
     "next": "appforge-next",
+    "advance": "appforge-advance",
     "native-surface": "appforge-native-surface",
     "surface-matrix": "appforge-surface-matrix",
     "app-review": "app-review-gate",
@@ -434,6 +448,7 @@ APPFORGE_SHORT_NAMES = {
     "rehearse": "appforge-rehearse",
     "mobile-evidence": "appforge-mobile-evidence",
 }
+_APPFORGE_COMMANDS = frozenset(APPFORGE_SHORT_NAMES.values())
 
 
 def _default_stage_inputs(revenue_sub: Any) -> None:
@@ -827,6 +842,59 @@ def _command_appforge_design(args: Any, root: Path) -> dict:
     return payload
 
 
+def _advance_stop(step: dict, through_evidence_gates: bool) -> str | None:
+    """Why `advance` must not run the stage `next` names; None when it may run it."""
+    if not step.get("argv"):
+        return "complete" if step.get("stage") == "complete" else "no runnable command"
+    if step.get("inputs_missing"):
+        return f"{step['stage']} needs {' '.join(step['inputs_missing'])}"
+    if step.get("human_required") and not through_evidence_gates:
+        return f"{step['stage']} judges human-recorded evidence; fill it, then rerun with --through-evidence-gates"
+    return None
+
+
+def _command_appforge_advance(args: Any, root: Path) -> dict:
+    """Run what `next` names with the same handlers a person would call. Adds no authority and skips nothing."""
+    import argparse
+
+    from .appforge_design import _NEXT_CHAIN, appforge_next
+
+    parser = argparse.ArgumentParser(prog="factory", add_help=False)
+    add_parser(parser.add_subparsers(dest="cmd"))
+    steps: list[dict] = []
+    stop = "step limit reached"
+    for _ in range(len(_NEXT_CHAIN)):
+        step = appforge_next(root)
+        stop = _advance_stop(step, args.through_evidence_gates) or ""
+        if stop:
+            break
+        stage_args = parser.parse_args(step["argv"][1:])
+        payload = _COMMANDS[stage_args.revenue_cmd](stage_args, root)
+        steps.append(
+            {
+                "stage": step["stage"],
+                "marker": payload.get("marker"),
+                "ok": payload.get("ok", True),
+                "path": payload.get("path"),
+            }
+        )
+        if payload.get("ok") is False:
+            stop = f"{step['stage']} blocked: rerun `factory appforge status --stage {step['stage']}`"
+            break
+    blocked = bool(steps) and steps[-1]["ok"] is False
+    return {
+        "schema": "factory.appforge.advance.v1",
+        "marker": "APPFORGE_ADVANCE_BLOCKED" if blocked else "APPFORGE_ADVANCE_STOPPED",
+        "ok": not blocked,
+        "steps": steps,
+        "stopped": stop,
+        "authority": "runs local AppForge verifiers only; " + _AUTHORITY_LINE,
+    }
+
+
+_AUTHORITY_LINE = "no App Store write, offer send, experiment promotion, review publication, deployment, or credential access"
+
+
 _COMMANDS = {
     "validate": _command_validate,
     "build": _command_build,
@@ -860,14 +928,17 @@ _COMMANDS = {
     "appforge-init": _command_appforge_init,
     "appforge-status": _command_appforge_status,
     "appforge-next": _command_appforge_next,
+    "appforge-advance": _command_appforge_advance,
     "appforge-design": _command_appforge_design,
 }
 
 
-def _render_text_command(command: str, payload: dict) -> None:
+def _render_text_command(command: str, payload: dict, root: Path | None = None) -> None:
     print(payload.get("marker", "REVENUEFORGE_OK"))
     if payload.get("receipt_sha256"):
         print(f"receipt     : {payload['receipt_sha256']}")
+    if command == "appforge-advance":
+        _print_advance(payload)
     if command in {"appforge-status", "appforge-next"}:
         from .appforge_design import appforge_status_lines
 
@@ -879,9 +950,45 @@ def _render_text_command(command: str, payload: dict) -> None:
         print(
             "Fix the listed gates and rerun submission-assurance with a fresh --out path."
         )
-    print(
-        "authority   : no App Store write, offer send, experiment promotion, review publication, deployment, or credential access"
-    )
+    elif payload.get("ok") is False:
+        _print_blocked_reasons(payload)
+    print(f"authority   : {_AUTHORITY_LINE}")
+    if root is not None and command not in {"appforge-status", "appforge-next"}:
+        _print_appforge_next(command, root)
+
+
+def _print_advance(payload: dict) -> None:
+    """One line per stage `advance` ran, then why it stopped."""
+    for row in payload["steps"]:
+        print(f"ran {row['stage']:<22} {row['marker']}  {row.get('path') or ''}")
+    print(f"stopped     : {payload['stopped']}")
+
+
+def _print_blocked_reasons(payload: dict) -> None:
+    """A blocked gate says why on screen, not only inside its receipt."""
+    from .appforge_design import _repair_messages
+
+    for message in dict.fromkeys(_repair_messages(payload.get("findings"))):
+        print(f"  - {message}")
+    if payload.get("path"):
+        print(f"receipt path: {payload['path']}")
+
+
+def _print_appforge_next(command: str, root: Path) -> None:
+    """After an AppForge producer, print the chain's next step so `next` need not be run separately."""
+    if command not in _APPFORGE_COMMANDS:
+        return
+    from .appforge_design import _next_line, appforge_next
+
+    try:
+        lines = list(_next_line(appforge_next(root)))
+    except (
+        OSError,
+        ValueError,
+    ):  # a hint must never turn a finished command into a failure
+        return
+    for line in lines:
+        print(line)
 
 
 def run(args: Any) -> int:
@@ -908,16 +1015,18 @@ def run(args: Any) -> int:
             "marker": "REVENUEFORGE_REFUSED",
             "code": getattr(exc, "code", "REVENUEFORGE_INPUT_INVALID"),
             "message": str(exc),
+            **({"path": exc.path} if getattr(exc, "path", None) else {}),
         }
         print(
             json.dumps(error, indent=2, sort_keys=True)
             if args.json
-            else f"revenue {args.revenue_cmd} refused: {error['code']}: {exc}",
+            else f"revenue {args.revenue_cmd} refused: {error['code']}: {exc}"
+            + (f" ({error['path']})" if "path" in error else ""),
             file=sys.stderr,
         )
         return 2
     if args.json:
         print(json.dumps(payload, indent=2, sort_keys=True))
     else:
-        _render_text_command(args.revenue_cmd, payload)
+        _render_text_command(args.revenue_cmd, payload, root)
     return 0 if payload.get("ok", True) else 1

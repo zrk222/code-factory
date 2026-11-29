@@ -4,7 +4,7 @@
 
 AppForge Submission Assurance is a local, fail-closed release dossier. It only
 creates the final Markdown checklist and PDF when the same bundle identifier,
-version, build number, and source commit have passed all four evidence lanes:
+version, build number, and source commit have passed all five evidence lanes:
 
 1. App Review readiness: required and conditionally applicable review risks.
 2. Store media truth: authentic, hash-bound screenshots with accepted
@@ -14,6 +14,9 @@ version, build number, and source commit have passed all four evidence lanes:
    revocation observations bound to the same release candidate.
 4. Strict quality audit: confirmed user design input, visual/UX review,
    accessibility common-task matrix, and full-stack operational artifacts.
+5. Oracle authority: a current, candidate-bound AppForge Oracle authority
+   receipt (`factory appforge oracle --authority <contract>`). The dossier
+   blocks without it.
 
 It is an evidence gate, not a submission bot. It does not upload a binary,
 contact App Store Connect, create TestFlight testers, submit an app, or claim
@@ -43,6 +46,7 @@ factory revenue submission-assurance \
   --store-media .factory/appforge/store-media.json \
   --saas-proof .factory/saas-proof/latest.json \
   --quality-audit .factory/appforge/quality-audit.json \
+  --oracle-authority .factory/appforge/oracle-authority.json \
   --out .factory/appforge/submission-assurance.json \
   --report-dir .factory/appforge/reports \
   --json
