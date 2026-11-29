@@ -1,0 +1,55 @@
+{
+  "scope": "Registered exposed development cohort. Paired native extraction and exact detector handoff.",
+  "case_count": 161,
+  "manifest_sha256": "bb7a28c66c7062256851933a1e746c1fb33327021e53294d3a2e6e10d04deb60",
+  "scorer_sha256": "aa7c573586aec7f1881ecea5765aaf447959ac091e1287f727c37fbec471dfa6",
+  "native_cohort_sha256": "57bdead4c0a1667aa9522fbcbf94b14e37e0bff245df72e668355644d2de820b",
+  "pattern_score_sha256": "63a9f6f866bbf1fd2b7e1303d1a06a71980aa2f0ea1217d1ceba0122649d73dc",
+  "baseline_joined_sha256": "772b56a7ffa5cc667a3694a7cd1c6634a025d3560bf92dae2f646cd40ce49b93",
+  "candidate_joined_sha256": "78704e89c98c2949740c990398bc83866df6a18d6fee23777fb4b11cc3b57c5a",
+  "byte_identical_local_replay": true,
+  "verified_complete_extractions": {
+    "baseline": 94,
+    "candidate": 95
+  },
+  "combined_strict_advisory_hits": 110,
+  "distinct_strict_evidence_hits": 109,
+  "priority": {
+    "cases": 33,
+    "strict": 22
+  },
+  "added_pairs": [
+    {
+      "advisory": "GHSA-f3f2-mcxc-pwjx",
+      "evidence_sha256": "c3611cac21e04901d70249404993565fc10a141ad038c49e012f27db9197894b",
+      "detector_inputs": [
+        {
+          "bundle_sha256": "2bbd1aa1cbeaedbd76230c9c3c3f68132c181a25ded3cfaea2b03705a4bd5efe",
+          "family_queries": {
+            "sql": [
+              "js/sql-injection"
+            ]
+          },
+          "sides": {
+            "old": {
+              "packet_list_sha256": "d1df2f842e6f78e9164187ad369a9392fc602b6bb1d71869afa784f39c7d3ccf",
+              "extraction_coverage_sha256": "9b0410db3a4d23eff5810455acc905f7b558244c97704133c4c372ea06f3d1e9",
+              "sarif_sha256": "cc33e0a377f2cfb330b7051678f0896c1bb997af6a1e59fe5a6548b109b6fd2c",
+              "query_sha256": "a995d9c78948ca3a85f9d2440e2c3f2d62cf4a344d1f5cd5670aead08b19d195",
+              "archive_sha256": "2f8108e7c011a17267ebe95e2cc07c656f65b941b367842e95567e19841d752f"
+            },
+            "fixed": {
+              "packet_list_sha256": "158fa4ab05cea65503adb0dd8d55d83c413e9de40abc3b03874b4bf445e640fa",
+              "extraction_coverage_sha256": "9b0410db3a4d23eff5810455acc905f7b558244c97704133c4c372ea06f3d1e9",
+              "sarif_sha256": "e81e237c03f5f99486229fa36e12610615520592b8567a7376dabd5963ad0e5b",
+              "query_sha256": "a995d9c78948ca3a85f9d2440e2c3f2d62cf4a344d1f5cd5670aead08b19d195",
+              "archive_sha256": "8e51b15c23c0ee62375f8db40b27bf3d4f425f30504a7ffef19b85c1b4f3d9b9"
+            }
+          }
+        }
+      ],
+      "next": null,
+      "counted_in_strict_recall": true
+    }
+  ]
+}
