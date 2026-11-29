@@ -1,0 +1,57 @@
+{
+  "scope": "Registered exposed development cohort, paired native coverage",
+  "case_count": 161,
+  "baseline_joined_sha256": "9d010f0ff4464308b1500accaceddc392dec394dd53b49d4aaab3c91eba88031",
+  "candidate_joined_sha256": "d834e98e28bcca143ac0a8ad923c2f576f8437fe4ba08043b1c46464da37612f",
+  "byte_identical_local_replay": true,
+  "native_cohort_sha256": "13ddd7052721b8f3fd764df7ed5d0f18357519690af2f851dafec2a9f54cf7c2",
+  "verified_complete_extractions": {
+    "baseline": 91,
+    "candidate": 92
+  },
+  "combined_strict_advisory_hits": 110,
+  "distinct_strict_evidence_hits": 109,
+  "priority": {
+    "cases": 33,
+    "strict": 22
+  },
+  "added_pairs": [
+    {
+      "advisory": "GHSA-mw36-7c6c-q4q2",
+      "native_hunk_hit": false,
+      "native_alerts": {
+        "old": 0,
+        "fixed": 0
+      },
+      "source_to_sink_receipt": {
+        "bundle_sha256": "b9b69f38adf222bb56b1213fbf27707a4d3c36d5923c0c1b5ee60b359edfeefc",
+        "family_queries": {
+          "cmd": [
+            "java/command-line-injection",
+            "java/concatenated-command-line",
+            "java/exec-tainted-environment",
+            "java/relative-path-command"
+          ]
+        },
+        "sides": {
+          "old": {
+            "packet_list_sha256": "58c8728bfbbd56313b4b8082db7ed34e1f7cbd5d1b691d11d4b4d6c251c19f65",
+            "extraction_coverage_sha256": "74fa551de57ac6049472ba23437e939b5711053293cfcf248ecf5ad949b4736a",
+            "sarif_sha256": "8ede53b1dea7c284260faa8ad733d8df62d9a813250c19f2233ec28305c42e4a",
+            "query_sha256": "d1a8ca11c0ee590b5ade12601805d8d91d8f1a28bfbab66fe797ea30e0ffd98b",
+            "archive_sha256": "6ca1bf1360484a88adbd0c83464664537d87f71f346e56686db3023008b3b97b"
+          },
+          "fixed": {
+            "packet_list_sha256": "4d9d2d1a6f4b6102c77d64b62250b95238408ae82a4a8bd44d12a334a53b0505",
+            "extraction_coverage_sha256": "74fa551de57ac6049472ba23437e939b5711053293cfcf248ecf5ad949b4736a",
+            "sarif_sha256": "c9a6d7da12a68b31d87d9640f59fbebf9b4f10554fefcd453055328f3af69a44",
+            "query_sha256": "d1a8ca11c0ee590b5ade12601805d8d91d8f1a28bfbab66fe797ea30e0ffd98b",
+            "archive_sha256": "31511a9565b04f4b67fe57f3a3df49374ac33260905bdf22b65d508f83ed633e"
+          }
+        }
+      },
+      "evidence_sha256": "a1619593b90be97cf15e893d4ebc6871b37143ab0fb6004c3f53297cfbd80825",
+      "follow_up": "resolve_source_routes"
+    }
+  ]
+}

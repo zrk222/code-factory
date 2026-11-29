@@ -1,0 +1,78 @@
+{
+  "scope": "Registered exposed development only. Paired C# certificate revocation polarity evidence.",
+  "baseline_joined_sha256": "b52b2522ee06a271f169d843e29fe49f0306f32671594c3f953c5432dec51c7d",
+  "candidate_joined_sha256": "9d010f0ff4464308b1500accaceddc392dec394dd53b49d4aaab3c91eba88031",
+  "byte_identical_local_replay": true,
+  "native_cohort_sha256": "ba62de8ae7764d2cd4dfa44749400b19b1d797f0b64617acbcae491fb62e68f5",
+  "scorer_sha256": "4c0e1174be921de40233b325474d9d252b41417d85dbc39b1adad845e9dc7c83",
+  "query_id": "factory/cs/revocation-flag-polarity",
+  "query_sha256": "aa18eeecd997faca6709fe86657a95f9d0dea1a91100e45aab02c0f0404dfd4f",
+  "profile_sha256": "1fc1ad26dc70dfaf13641d073c07d9a7e976cd4882afa397d7a03ead7d3fdf71",
+  "registry_cases": 161,
+  "native_complete_pairs": 91,
+  "strict_before": 109,
+  "strict_after": 110,
+  "distinct_strict_after": 109,
+  "priority": {
+    "cases": 33,
+    "strict": 22
+  },
+  "control": {
+    "annotated_positive": 1,
+    "annotated_negative": 3,
+    "observed_positive": 1,
+    "observed_negative": 0,
+    "sarif_sha256": "197821fc13e4040bf9330a0e44976a010af3ed98ffb0551e2d5f8be794c1178a",
+    "source_sha256": "f227b2a7cfdc753eb5b8f8506d1adfa8750d074bf7bf2061aef3c18d21be0064"
+  },
+  "case": {
+    "advisory": "GHSA-hwcc-4cv8-cf3h",
+    "bundle_sha256": "873ff004a84d80e0ba3ce266dc367e87818de03ecfcc7d466d1fe2c7238c8313",
+    "evidence_sha256": "237478c57c499af819dd8d8e38f686aa731f57654e06fcecb9e13a8024e02dfd",
+    "old_alerts": 1,
+    "fixed_alerts": 0,
+    "source_to_sink_receipt": {
+      "bundle_sha256": "873ff004a84d80e0ba3ce266dc367e87818de03ecfcc7d466d1fe2c7238c8313",
+      "family_queries": {
+        "tls": [
+          "factory/cs/revocation-flag-polarity"
+        ]
+      },
+      "sides": {
+        "old": {
+          "packet_list_sha256": "b5ffb879ed27a0d06bb78f3e7aabdc6834ab3700326f2fd82fc5753ff3169061",
+          "extraction_coverage_sha256": "04be83edf6b8952e45a46ca6c27055185f3cb338079d0f25d43c246a904afed8",
+          "sarif_sha256": "326c55034e339387644f3ed0f3e7c97cfa0f0564ffca539827d0e4ce219bffd0",
+          "query_sha256": "c173e18a7f45071d0c90f04367f90e03a46d1d9c6e715585958746dcd51dd403",
+          "archive_sha256": "3d3182448b69768154a301216bdef33c06df5f5f879d03e1c83f8595d0c98a50"
+        },
+        "fixed": {
+          "packet_list_sha256": "892a12abae4749d2f289b1c0a865c1a05d979583f0d9d90f8cd46c4d65f583d7",
+          "extraction_coverage_sha256": "04be83edf6b8952e45a46ca6c27055185f3cb338079d0f25d43c246a904afed8",
+          "sarif_sha256": "9c943997479fdf2b52fe9f534b961c7130b7c1c44b495acb51a324f0b3447d64",
+          "query_sha256": "c173e18a7f45071d0c90f04367f90e03a46d1d9c6e715585958746dcd51dd403",
+          "archive_sha256": "8d7b5b36e10e32202088a4e476db55d2001842765a6cf857045392c9354233ae"
+        }
+      }
+    }
+  },
+  "worker_control": {
+    "state": "PASS",
+    "image_id": "sha256:5a430886318a2729370bab0ae8ec0357bd3dfb1eadb34266c1d11d6b5df59efe",
+    "receipt_sha256": "416a494771fab439e7365e55877dee6a9e2ca91f3d36d8109b18595f1e494fda",
+    "queries": 71,
+    "existing_queries_retained": 70,
+    "runs": [
+      {
+        "bundle_sha256": "540570541ff0829b30fb30aa7449ed6ba7c8480736cee01c73b7e3db3f6701e8",
+        "inventory_sha256": "f360c2277a52f3c36ad2b3d04ea9eb4cdea5f10436238fde33ee08fef1af1d2c",
+        "query_precompiled": true
+      },
+      {
+        "bundle_sha256": "2bb3cd57ad50ccb943c3a0ba4a3d3e99b376e9f9e559b41ca709b6a54576ffbe",
+        "inventory_sha256": "f360c2277a52f3c36ad2b3d04ea9eb4cdea5f10436238fde33ee08fef1af1d2c",
+        "query_precompiled": true
+      }
+    ]
+  }
+}

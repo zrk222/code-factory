@@ -15,6 +15,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 from . import PrefixedCodedError
 
+FACTORY_CSHARP_REVOCATION_QUERY = "factory/csharp-revocation/0.0.1/RevocationFlagPolarity.ql"
 MAX_ARTIFACT_BYTES = 1_048_576
 MAX_SECURITY_SOURCE_FILES = 2000
 MAX_CHALLENGE_FILES = 64

@@ -6086,6 +6086,10 @@ def test_codeql_result_path_maps_exact_versioned_inventory_path():
         == "results/codeql/python-queries/Security/A.bqrs"
     )
     assert (
+        _codeql_result_path("factory/csharp-revocation/0.0.1/RevocationFlagPolarity.ql")
+        == "results/factory/csharp-revocation/RevocationFlagPolarity.bqrs"
+    )
+    assert (
         _codeql_result_path("codeql/actions-queries/0.6.36/Security/A.ql")
         == "results/codeql/actions-queries/Security/A.bqrs"
     )
@@ -6100,6 +6104,8 @@ def test_codeql_result_path_maps_exact_versioned_inventory_path():
 @pytest.mark.parametrize(
     "query_path",
     [
+        "factory/csharp-revocation/0.0.1/Other.ql",
+        "factory/csharp-revocation/0.0.2/RevocationFlagPolarity.ql",
         "codeql/unknown-queries/2.4.6/Security/A.ql",
         "codeql/javascript-queries/not-a-version/Security/A.ql",
         "codeql/javascript-queries/2.4.6/../A.ql",
