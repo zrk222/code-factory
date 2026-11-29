@@ -201,6 +201,19 @@ test('hunk content cannot overwrite paths and file headers retain spaces', () =>
   } });
 });
 
+test('Git-quoted paths preserve Unicode bytes and escaped control characters', () => {
+  const diff = [
+    '--- "a/caf\\303\\251\\a\\v.py"', '+++ "b/caf\\303\\251\\a\\v.py"',
+    '@@ -3 +3 @@', '-before', '+after',
+  ].join('\n');
+  const path = 'café\x07\x0b.py';
+  assert.deepEqual(parseHunks(diff, ['py']), { [path]: { old: [3], new: [3], new_path: path } });
+  const literal = diff.replaceAll('caf\\303\\251\\a\\v.py', 'caf\\\\303.py');
+  const literalPath = 'caf\\303.py';
+  assert.equal(parseHunks(literal, ['py'])[literalPath].new_path, literalPath);
+  assert.throws(() => parseHunks(diff.replaceAll('\\303\\251', '\\377'), ['py']), TypeError);
+});
+
 test('edited lines distinguish deleted anchors and fixed-side context without changing hunk scoring', () => {
   const editedLines = {};
   const diff = DIFF.replace('-b', '--- content').replace('+b2', '+++ content').replace('+b3', '+b3\n\\ No newline at end of file');
@@ -2158,10 +2171,10 @@ test('local Git source bytes survive preparation, scanning, and the reported pac
     writeFileSync(manifest, JSON.stringify({ cases: [current], cases_sha256: caseDigest([current]) }));
     const out = join(root, 'score.json');
     const override = 'url.' + pathToFileURL(repository).href + '.insteadOf';
-    const score = (workdir, output, config, diffOptions) => {
+    const score = (workdir, output, config, overrides = {}) => {
       const entries = Object.entries({ [override]: 'https://github.com/example/label-demo.git', ...config });
       const env = { ...process.env, GIT_CONFIG_COUNT: String(entries.length),
-        GIT_ALLOW_PROTOCOL: 'file', GIT_DIFF_OPTS: diffOptions };
+        GIT_ALLOW_PROTOCOL: 'file', GIT_DIFF_OPTS: '', ...overrides };
       for (const [index, [key, value]] of entries.entries()) {
         env[`GIT_CONFIG_KEY_${index}`] = key;
         env[`GIT_CONFIG_VALUE_${index}`] = value;
@@ -2171,7 +2184,7 @@ test('local Git source bytes survive preparation, scanning, and the reported pac
         '--jobs', '1', '--out', output], { encoding: 'utf8', timeout: 20000, env });
       assert.equal(result.status, 0, result.stderr);
     };
-    score(scanWorkdir, out, {}, '');
+    score(scanWorkdir, out, {});
     const scored = JSON.parse(readFileSync(out, 'utf8'));
     const captured = scored.cases[0];
     const directory = join(scanWorkdir, 'cases-v4', caseDigest([current]));
@@ -2203,7 +2216,9 @@ test('local Git source bytes survive preparation, scanning, and the reported pac
     const alternateOut = join(root, 'alternate-score.json');
     score(alternate, alternateOut, { 'diff.noprefix': 'true', 'diff.renames': 'false',
       'diff.algorithm': 'histogram', 'diff.indentHeuristic': 'false', 'diff.interHunkContext': '40',
-      'diff.suppressBlankEmpty': 'true', 'color.ui': 'always' }, '--unified=0');
+      'diff.suppressBlankEmpty': 'true', 'color.ui': 'always' }, {
+      GIT_DIFF_OPTS: '--unified=0', GIT_LITERAL_PATHSPECS: '1',
+    });
     const [alternateCase] = JSON.parse(readFileSync(alternateOut, 'utf8')).cases;
     const alternateDirectory = join(alternate, 'cases-v4', caseDigest([current]));
     assert.equal(alternateCase.hunk_hit, captured.hunk_hit);

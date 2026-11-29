@@ -98,9 +98,20 @@ function appendHunk(files, match, oldPath, newPath, keep) {
   }
 }
 
+const gitPathUtf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
 function diffPath(header, prefix) {
   const raw = header.slice(4).replace(/\t$/, '');
-  const path = raw.startsWith('"') ? JSON.parse(raw) : raw;
+  // Git also quotes UTF-8 bytes as octal and uses two C escapes that JSON lacks.
+  const path = raw.startsWith('"') ? JSON.parse(raw.replace(/((?:\\[0-3][0-7]{2})+)|\\([av])|\\./g,
+    (token, octal, control) => {
+      if (octal) {
+        const bytes = Buffer.from(octal.slice(1).split('\\').map(byte => Number.parseInt(byte, 8)));
+        return JSON.stringify(gitPathUtf8.decode(bytes)).slice(1, -1);
+      }
+      if (control) return control === 'a' ? '\\u0007' : '\\u000b';
+      return token;
+    })) : raw;
   return path.startsWith(prefix) ? path.slice(prefix.length) : null;
 }
 
@@ -530,7 +541,8 @@ function runProcess(command, args, { cwd, env, timeout = SCAN_PROCESS_TIMEOUT_MS
 const git = (dir, ...args) => runProcess('git', ['-C', dir, ...args], { timeout: 900000 });
 
 const gitBytes = (dir, ...args) => runProcess('git', ['-C', dir, ...args], {
-  timeout: 900000, bytes: true, env: { GIT_DIFF_OPTS: '' },
+  timeout: 900000, bytes: true, env: { GIT_DIFF_OPTS: '',
+    GIT_LITERAL_PATHSPECS: '0', GIT_GLOB_PATHSPECS: '0', GIT_NOGLOB_PATHSPECS: '0', GIT_ICASE_PATHSPECS: '0' },
 });
 const byPath = (a, b) => a.path < b.path ? -1 : a.path === b.path ? 0 : 1;
 const utf8 = raw => new TextDecoder('utf-8', { fatal: true }).decode(raw);
