@@ -6980,11 +6980,37 @@ rules:
       cwe: ["CWE-22"]
       scope: Function parameters joined under a base path in a function that calls fs and has no containment check; callers are not checked.
   - id: javascript.html-template-unescaped-interpolation
-    message: A value is interpolated into an HTML tag name or quoted attribute of a template string without an escaper; escape it for the attribute context or build the element with DOM APIs.
+    message: HTML markup includes a value without proven context-appropriate encoding. Validate the value type and encode it for the output context.
     severity: INFO
     languages: [javascript, typescript]
     patterns:
       - pattern-either:
+          # Legacy XmlEntities expects a primitive string before HTML substitution.
+          - patterns:
+              - pattern-either:
+                  - pattern: $TEMPLATE.replace(..., $ENCODER.encode($VALUES[$KEY]))
+                  - pattern: $TEMPLATE.replace(...).replace(..., $ENCODER.encode($VALUES[$KEY]))
+              - pattern-inside: |
+                  var $CLASS = require("html-entities").XmlEntities;
+                  ...
+                  var $ENCODER = new $CLASS(...);
+                  ...
+                  var $TEMPLATE = $MARKUP;
+                  ...
+              - metavariable-regex:
+                  metavariable: $MARKUP
+                  regex: '^[\x22\x27]\s*<(?:input|option|textarea)\b'
+              - pattern-either:
+                  - pattern-inside: Object.keys($VALUES).forEach(function ($KEY) { ... })
+                  - pattern-inside: Object.keys($VALUES).forEach(($KEY) => { ... })
+              - pattern-either:
+                  - pattern-inside: function (..., $VALUES, ...) { ... }
+                  - pattern-inside: function $HANDLER(..., $VALUES, ...) { ... }
+              - pattern-not-inside: |
+                  if (typeof $VALUES[$KEY] === "string") { ... }
+              - pattern-not-inside: |
+                  if (typeof $VALUES[$KEY] !== "string") { return ...; }
+                  ...
           - patterns:
               - pattern: '`...${$X}...`'
               - metavariable-pattern:

@@ -33,3 +33,48 @@ export function textOnly(item: { name: string }) {
   // ok: javascript.html-template-unescaped-interpolation
   return `<span class="name" title="Name">${item.name}</span>`;
 }
+
+const Encoder = require("html-entities").XmlEntities;
+const encoder = new Encoder();
+const itemForm = '<input value="{VALUE}">';
+
+function renderUntyped(values) {
+  return Object.keys(values).forEach(function (key) {
+    // ruleid: javascript.html-template-unescaped-interpolation
+    itemForm.replace("{VALUE}", encoder.encode(values[key]));
+  });
+}
+function renderChecked(values) {
+  return Object.keys(values).forEach(function (key) {
+    if (typeof values[key] === "string") {
+      // ok: javascript.html-template-unescaped-interpolation
+      itemForm.replace("{VALUE}", encoder.encode(values[key]));
+    }
+  });
+}
+function renderCoerced(values) {
+  return Object.keys(values).forEach(function (key) {
+    // ok: javascript.html-template-unescaped-interpolation
+    itemForm.replace("{VALUE}", encoder.encode(String(values[key])));
+  });
+}
+function renderArrow(values) {
+  return Object.keys(values).forEach((key) => {
+    // ruleid: javascript.html-template-unescaped-interpolation
+    itemForm.replace("{VALUE}", encoder.encode(values[key]));
+  });
+}
+function renderOrdinary(values) {
+  const plainText = "ordinary text";
+  return Object.keys(values).forEach(function (key) {
+    // ok: javascript.html-template-unescaped-interpolation
+    plainText.replace("text", encoder.encode(values[key]));
+  });
+}
+function renderAfterRejection(values) {
+  return Object.keys(values).forEach(function (key) {
+    if (typeof values[key] !== "string") { return; }
+    // ok: javascript.html-template-unescaped-interpolation
+    itemForm.replace("{VALUE}", encoder.encode(values[key]));
+  });
+}
