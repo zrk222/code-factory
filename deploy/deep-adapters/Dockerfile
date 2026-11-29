@@ -115,6 +115,10 @@ RUN mkdir /opt/dotnet && tar --no-same-owner -xzf /tmp/dotnet-sdk.tar.gz -C /opt
     && /opt/factory/bin/codeql-check-suite csharp 1.10.0
 ENV PATH=/opt/dotnet:$PATH DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1
 COPY --chmod=0555 deploy/deep-adapters/bin/codeql-csharp /opt/factory/bin/codeql-csharp
+COPY deploy/deep-adapters/rules/codeql-models/csharp-revocation/ /opt/codeql/codeql/qlpacks/factory/csharp-revocation/0.0.1/
+RUN /opt/codeql/codeql/codeql pack create --threads=1 --ram=2048 --output=/tmp/csharp-pack /opt/codeql/codeql/qlpacks/factory/csharp-revocation/0.0.1 \
+ && cp /tmp/csharp-pack/factory/csharp-revocation/0.0.1/RevocationFlagPolarity.qlx /opt/codeql/codeql/qlpacks/factory/csharp-revocation/0.0.1/ \
+ && rm -r /tmp/csharp-pack
 COPY --chown=1000:1000 deploy/deep-adapters/profiles/codeql-csharp-full.json /opt/factory/adapter-profile.json
 USER 1000:1000
 RUN dotnet --version | grep -Fx 10.0.404

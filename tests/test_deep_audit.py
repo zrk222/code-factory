@@ -1108,6 +1108,30 @@ def test_semgrep_signed_mutation_preserves_every_other_rule(tmp_path, shard):
             _semgrep_disable_rule(baseline, "unknown-detector")
 
 
+def test_semgrep_signed_inventory_accepts_bundled_rules_and_bounds_growth():
+    import yaml
+    from factoryline.deep_audit_attestation import _semgrep_rule_inventory
+
+    baseline = Path(
+        "deploy/deep-adapters/rules/semgrep-pattern-limited.yml"
+    ).read_bytes()
+    rules = yaml.safe_load(baseline)["rules"]
+    ids = sorted(rule["id"] for rule in rules)
+    lane = {"ruleset_sha256": sha256_bytes(baseline), "rule_ids": ids}
+    _, inventory = _semgrep_rule_inventory(baseline, lane)
+    assert inventory["rule_ids"] == ids
+
+    larger = yaml.safe_dump({"rules": [*rules, {"id": "extra-control"}]}).encode()
+    with pytest.raises(RuntimeAuditError, match="bounded Semgrep rules"):
+        _semgrep_rule_inventory(
+            larger,
+            {
+                "ruleset_sha256": sha256_bytes(larger),
+                "rule_ids": sorted([*ids, "extra-control"]),
+            },
+        )
+
+
 def test_inventory_scanner_binds_scope_to_signed_mode():
     from factoryline.deep_audit_attestation import _semgrep_rule_prefix
     from factoryline.deep_audit_contract import _validate_lane_mode
@@ -6062,6 +6086,10 @@ def test_codeql_result_path_maps_exact_versioned_inventory_path():
         == "results/codeql/python-queries/Security/A.bqrs"
     )
     assert (
+        _codeql_result_path("factory/csharp-revocation/0.0.1/RevocationFlagPolarity.ql")
+        == "results/factory/csharp-revocation/RevocationFlagPolarity.bqrs"
+    )
+    assert (
         _codeql_result_path("codeql/actions-queries/0.6.36/Security/A.ql")
         == "results/codeql/actions-queries/Security/A.bqrs"
     )
@@ -6076,6 +6104,8 @@ def test_codeql_result_path_maps_exact_versioned_inventory_path():
 @pytest.mark.parametrize(
     "query_path",
     [
+        "factory/csharp-revocation/0.0.1/Other.ql",
+        "factory/csharp-revocation/0.0.2/RevocationFlagPolarity.ql",
         "codeql/unknown-queries/2.4.6/Security/A.ql",
         "codeql/javascript-queries/not-a-version/Security/A.ql",
         "codeql/javascript-queries/2.4.6/../A.ql",
@@ -6172,6 +6202,57 @@ def _codeql_result_record_args(tmp_path):
         "artifact": artifact,
         "raw": raw,
     }
+
+
+def test_codeql_query_execution_inspects_in_pairs_and_retains_rule_order(
+    tmp_path, monkeypatch
+):
+    from threading import Barrier
+
+    from factoryline import deep_audit_io
+
+    args = _codeql_result_record_args(tmp_path)
+    query_a = args["query_path"]
+    query_b = query_a.replace("A.ql", "B.ql")
+    inventory = {
+        "query_ids": {"rule/b": query_b, "rule/a": query_a},
+        "queries": {query_a: "a" * 64, query_b: "b" * 64},
+        "query_inventory_sha256": "c" * 64,
+        "suite_sha256": "d" * 64,
+    }
+    for rule_id, query in inventory["query_ids"].items():
+        result = (
+            args["scratch"] / "codeql-db" / deep_audit_io._codeql_result_path(query)
+        )
+        result.parent.mkdir(parents=True, exist_ok=True)
+        result.write_bytes(rule_id.encode())
+
+    barrier = Barrier(2, timeout=5)
+
+    def inspect(
+        _profile,
+        _source,
+        _scratch,
+        deadline,
+        rule_id,
+        query,
+        pin,
+        _path,
+        _artifact,
+        raw,
+    ):
+        assert deadline == args["deadline"]
+        assert pin == inventory["queries"][query]
+        assert raw == rule_id.encode()
+        barrier.wait()
+        return {"rule_id": rule_id}
+
+    monkeypatch.setattr(deep_audit_io, "verify_codeql_query_selection", lambda *_: None)
+    monkeypatch.setattr(deep_audit_io, "_codeql_query_result_record", inspect)
+    receipt = deep_audit_io._codeql_query_execution(
+        args["profile"], inventory, args["source"], args["scratch"], args["deadline"]
+    )
+    assert receipt["rules"] == [{"rule_id": "rule/a"}, {"rule_id": "rule/b"}]
 
 
 def test_codeql_query_result_record_accepts_zero_row_bqrs_info(tmp_path, monkeypatch):

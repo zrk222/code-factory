@@ -4,7 +4,8 @@ import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { completeFixedCoverage, scannerPathPolicy } from './recall_coverage.mjs';
-import { caseDigest, checkpointArtifactsIntact, outcomeOf, replayCaseScore, ruleFamilies, sha256, sortKeys, validateRecallManifest } from './recall_harness.mjs';
+import { caseDigest, checkpointArtifactsIntact, familiesByRule, outcomeOf, replayCaseScore,
+  requireRuleMetadata, sha256, sortKeys, validateRecallManifest } from './recall_harness.mjs';
 
 const referenceSha256 = '0e77620476c68c5de799c7b95e357667ad3bd48a9f16fd1c2cdfc6e575b8dcaf';
 const protectedSha256 = '6d0de3bbebeebb3999516807bbb6e3699137bcda88dbc5e3470bbd38fe541e0c';
@@ -168,12 +169,13 @@ export function verifyRegisteredRecall(reference, candidate, candidateRulesSha25
   return { decision: failures.length ? 'REJECT' : 'ACCEPT', summary, ...changes, failures };
 }
 
-export function replayRegisteredCaptures(candidate, captureRoot, manifest, rulesText) {
+export function replayRegisteredCaptures(candidate, captureRoot, manifest, rulesText,
+  metadata = requireRuleMetadata(rulesText)) {
   const root = realpathSync(captureRoot);
   const inputs = new Map(manifest.cases.map(row => [row.ghsa, row]));
-  const rules = ruleFamilies(rulesText);
+  const rules = familiesByRule(metadata);
   const pathPolicy = candidate.scanner_path_policy === undefined ? null
-    : scannerPathPolicy({ engine: 'semgrep', tool_version: candidate.engine?.version }, rulesText);
+    : scannerPathPolicy({ engine: 'semgrep', tool_version: candidate.engine?.version }, metadata);
   if (pathPolicy?.proof !== candidate.scanner_path_policy) throw new Error('Replay scanner path policy differs from the engine');
   const cases = Array.isArray(candidate?.cases) ? candidate.cases : [];
   const invalid = [], unreproduced = [];
@@ -186,16 +188,25 @@ export function replayRegisteredCaptures(candidate, captureRoot, manifest, rules
       continue;
     }
     if (row.source_packets?.old?.length || row.source_packets?.fixed?.length) verified_capture_cases++;
-    try {
-      // Every capture has already been re-read and hashed. Resolve source paths per side.
-      const replay = replayCaseScore(root, inputs.get(row.ghsa), row, retained, rules, candidate.scope, pathPolicy, sarifCache);
-      if (caseDigest([replay]) !== caseDigest([Object.fromEntries(Object.keys(replay).map(key => [key, row[key]]))])) {
-        throw new Error('Case score differs from replay');
-      }
-    } catch { unreproduced.push(row.ghsa); }
+    if (!caseScoreReproduces(root, inputs.get(row.ghsa), row, retained, rules, candidate.scope, pathPolicy, sarifCache)) {
+      unreproduced.push(row.ghsa);
+    }
   }
   return { verified_capture_cases, replayed_case_scores: cases.length - invalid.length - unreproduced.length,
     invalid: invalid.sort(), unreproduced: unreproduced.sort() };
+}
+
+// Every capture has already been re-read and hashed. Resolve source paths per side and compare the
+// replayed case score with the claimed one; any error or difference means the case did not reproduce.
+function caseScoreReproduces(root, input, row, retained, rules, scope, pathPolicy, sarifCache) {
+  try {
+    const replay = replayCaseScore(root, input, row, retained, rules, scope, pathPolicy, sarifCache);
+    const claimed = Object.fromEntries(Object.keys(replay).map(key => [key, row[key]]));
+    if (Object.hasOwn(row, 'anchored_trace_matches')) claimed.anchored_trace_matches = row.anchored_trace_matches;
+    return caseDigest([replay]) === caseDigest([claimed]);
+  } catch {
+    return false;
+  }
 }
 
 function evidenceFrom(paths, captureRoot) {

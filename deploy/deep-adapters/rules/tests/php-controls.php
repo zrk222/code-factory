@@ -198,3 +198,87 @@ function join_guarded_normalized_path(string $root, string $candidate): string {
     // ok: php.request-path-traversal
     return $root . DIRECTORY_SEPARATOR . $candidate;
 }
+
+function render_fixed() {
+  $exe = "/usr/bin/render";
+  $command = "{$exe} -t " . escapeshellarg($_POST["format"]) . " 2>&1";
+  // ok: php.request-command-injection
+  exec($command);
+}
+function render_untrusted_program() {
+  $exe = $_GET["program"];
+  $command = "{$exe} -t " . escapeshellarg($_POST["format"]) . " 2>&1";
+  // ruleid: php.request-command-injection
+  exec($command);
+}
+function render_untrusted_tail() {
+  $exe = "/usr/bin/render";
+  $command = "{$exe} -t " . escapeshellarg($_POST["format"]) . $_POST["tail"];
+  // ruleid: php.request-command-injection
+  exec($command);
+}
+
+function safe_lookup() {
+    $names = array("json" => "json", "text" => "text");
+    $selected = $names[$_GET["format"]];
+    // ok: php.request-command-injection
+    exec("/usr/bin/report " . $selected);
+}
+function dynamic_map() {
+    $names = $_POST["list"];
+    $selected = $names["format"];
+    // ruleid: php.request-command-injection
+    exec("/usr/bin/report " . $selected);
+}
+function mutated_map() {
+    $names = array("json" => "json", "text" => "text");
+    $names["json"] = $_POST["format"];
+    $selected = $names[$_GET["mode"]];
+    // ruleid: php.request-command-injection
+    exec("/usr/bin/report " . $selected);
+}
+function direct_indexed_request() {
+    $key = $_GET["mode"];
+    $selected = $_POST[$key];
+    // ruleid: php.request-command-injection
+    exec("/usr/bin/report " . $selected);
+}
+function reused_index_remains_tainted() {
+    $names = array("json" => "json", "text" => "text");
+    $key = $_GET["format"];
+    $selected = $names[$key];
+    // ruleid: php.request-command-injection
+    exec("/usr/bin/report " . $selected . " " . $key);
+}
+
+// Static controls for case-sensitive scheme guards and their filesystem consumers.
+function archive_wrapper_guard_positive(string $path): bool {
+    // ruleid: php.request-unsafe-deserialization
+    if (0 === strpos($path, 'phar://')) {
+        return false;
+    }
+    if (file_exists($path)) {
+        return true;
+    }
+    return false;
+}
+function archive_wrapper_guard_casefolded(string $path): bool {
+    // ok: php.request-unsafe-deserialization
+    if (0 === stripos($path, 'phar://')) {
+        return false;
+    }
+    if (file_exists($path)) {
+        return true;
+    }
+    return false;
+}
+function archive_wrapper_guard_other_path(string $path, string $local): bool {
+    // ok: php.request-unsafe-deserialization
+    if (0 === strpos($path, 'phar://')) {
+        return false;
+    }
+    if (file_exists($local)) {
+        return true;
+    }
+    return false;
+}

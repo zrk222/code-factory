@@ -1,0 +1,68 @@
+{
+  "advisory": "GHSA-vp4f-wxgw-7x8x",
+  "trace": {
+    "paired_replay_verified": true,
+    "trace_sha256": "f1eddf92ef72009c69e08daeef3ba9e73a8784665858846ec46231e48e6ebc8c",
+    "old_sarif_sha256": "bda2c4e170156039f1f45095a789f1b975162bb28072dfd64255424aaf8c1776",
+    "fixed_sarif_sha256": "b15efdf69411abfb90defb17e26395ca1764d5c1854b0ed47238b57f05285780",
+    "candidates": [
+      {
+        "rule": "javascript.request-html-injection",
+        "sink": {
+          "path": "packages/lib/src/SingleSignOn.ts",
+          "line": 40,
+          "span": [
+            16,
+            0,
+            19
+          ]
+        },
+        "anchor": {
+          "path": "packages/lib/src/SingleSignOn.ts",
+          "line": 33,
+          "on_deleted_line": true
+        },
+        "source_paths": [
+          "packages/lib/src/SingleSignOn.ts"
+        ],
+        "fixed_sink_residual": false,
+        "old_sources": [
+          {
+            "path": "packages/lib/src/SingleSignOn.ts",
+            "sha256": "067b44b686f9467fa7fb8b066faf30fdaa14efcdf7dafc9a3cbc6b56cc349529"
+          }
+        ]
+      }
+    ]
+  },
+  "trace_packet_sha256": "0958e58fb11cb5d296d28757eb9dcc11fef7dc4d436c374766bff5af2b851b7d",
+  "case_evidence_sha256": "c1613835bfb47a5e691da7a854fb725323295d5cdf0d325cd236fbf12ab3d57d",
+  "pattern_score_sha256": "a6a0cd40d2147e4ac524d16633c4f572751d49c77a7135aab23a201ac95bf4ef",
+  "ruleset_sha256": "e13e2f3d319704bda2315172f9da8687f35f54d490791092eaccac86239b45a1",
+  "verified_local_input_files": 45,
+  "scope": "Exposed development, registered priority trace replay",
+  "registered_score": {
+    "pattern_strict": 107,
+    "combined_advisory_hunk_hits": 108,
+    "distinct_strict_evidence_hits": 107,
+    "total": 161
+  },
+  "priority_score": {
+    "strict": 21,
+    "total": 33
+  },
+  "replay": {
+    "replayed_cases": 3,
+    "off_hunk_advisories": [
+      "GHSA-vp4f-wxgw-7x8x"
+    ]
+  },
+  "tampered_span_rejected": true,
+  "native_extraction_complete_pairs": 86,
+  "paired_elapsed_ms": {
+    "before": 5842,
+    "after": 6560
+  },
+  "output_sha256": "b6910ca63f3d9c4c4f60454d8b0593891700649e6981d69e75b23fed6e50743b",
+  "baseline_sha256": "fc84b9575ce18f89abd5b1151553c9acae76f72707db7167003eb2e289eba258"
+}

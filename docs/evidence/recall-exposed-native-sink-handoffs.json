@@ -1,0 +1,193 @@
+{
+  "scope": "Four newly complete extraction pairs on the registered exposed cohort",
+  "extraction": 90,
+  "strict": 109,
+  "distinct_strict": 108,
+  "priority_strict": 22,
+  "score_sha256": "ad90a8e216e86695445b684edcf820b5ab3d24903f1fe89ed6d503af0046b77b",
+  "repeat_sha256": "ad90a8e216e86695445b684edcf820b5ab3d24903f1fe89ed6d503af0046b77b",
+  "cohort_sha256": "1a1047c828e8e0797c6dce68563358ceef4f11bef7a9d2841bbc5532fcca47a1",
+  "scorer_sha256": "4c0e1174be921de40233b325474d9d252b41417d85dbc39b1adad845e9dc7c83",
+  "cases": [
+    {
+      "advisory": "GHSA-gr4j-r575-g665",
+      "disposition": "overlap",
+      "source_to_sink_receipt": {
+        "bundle_sha256": "342be14d138a191e1538134accd2393778bb8af0a46d9cf8902a875ce4dd02d3",
+        "family_queries": {
+          "xss": [
+            "js/angular/disabling-sce",
+            "js/bad-code-sanitization",
+            "js/bad-tag-filter",
+            "js/client-side-unvalidated-url-redirection",
+            "js/code-injection",
+            "js/disabling-electron-websecurity",
+            "js/double-escaping",
+            "js/html-constructed-from-input",
+            "js/identity-replacement",
+            "js/incomplete-html-attribute-sanitization",
+            "js/incomplete-multi-character-sanitization",
+            "js/incomplete-sanitization",
+            "js/prototype-polluting-assignment",
+            "js/prototype-pollution",
+            "js/prototype-pollution-utility",
+            "js/reflected-xss",
+            "js/stored-xss",
+            "js/unsafe-code-construction",
+            "js/unsafe-html-expansion",
+            "js/unsafe-jquery-plugin",
+            "js/xss",
+            "js/xss-through-dom",
+            "js/xss-through-exception"
+          ]
+        },
+        "sides": {
+          "old": {
+            "packet_list_sha256": "44953d98d059cfc400d239b1d04bd2802431847194a263605b5901d8d75f3e57",
+            "extraction_coverage_sha256": "0b552607d2390098f19f4fce39982a4b5258037e3939131efd9c76ae2cb48af5",
+            "sarif_sha256": "ecea3b55cb647db9a1973db7531cf56a19a17abae5618a15bad6ecf806e82ee9",
+            "query_sha256": "b1b906864b622f4b215ed6de0d2983ff2bdf9b9d21fc7a6534c3a907037e4f7f",
+            "archive_sha256": "25eaee402621e73c2fe9e795b90b7fbcf8053106ddbb4a1119333509985bda29"
+          },
+          "fixed": {
+            "packet_list_sha256": "c9de04de79c94c4b7f1b6b3edcd207c862d166ca0c723ecf0c404bfa84774579",
+            "extraction_coverage_sha256": "0b552607d2390098f19f4fce39982a4b5258037e3939131efd9c76ae2cb48af5",
+            "sarif_sha256": "a9fb9023e471cd254f0add638781178de5c2cda5672aae46d792d48c1ebb20e1",
+            "query_sha256": "b1b906864b622f4b215ed6de0d2983ff2bdf9b9d21fc7a6534c3a907037e4f7f",
+            "archive_sha256": "76c44cc37bc97240f4f9196b52a16030edaf2f0db806d5d2d6a0b93d0e524bc3"
+          }
+        }
+      },
+      "native_alerts": {
+        "old": 80,
+        "fixed": 80
+      },
+      "fixed_hunk_residuals": 1,
+      "evidence_sha256": "4f6ce3a63841b25a7f40c962771ff25436946a698c93087e31d61697f6ad0e86",
+      "follow_up": "review_fixed_side_path"
+    },
+    {
+      "advisory": "GHSA-h6r4-xvw6-jc5h",
+      "disposition": "native_miss",
+      "source_to_sink_receipt": {
+        "bundle_sha256": "fb5408411d84d4d2bc8426c91f239ab01a18699ff45768aa26c78fb6c374c04e",
+        "family_queries": {
+          "xss": [
+            "js/angular/disabling-sce",
+            "js/bad-code-sanitization",
+            "js/bad-tag-filter",
+            "js/client-side-unvalidated-url-redirection",
+            "js/code-injection",
+            "js/disabling-electron-websecurity",
+            "js/double-escaping",
+            "js/html-constructed-from-input",
+            "js/identity-replacement",
+            "js/incomplete-html-attribute-sanitization",
+            "js/incomplete-multi-character-sanitization",
+            "js/incomplete-sanitization",
+            "js/prototype-polluting-assignment",
+            "js/prototype-pollution",
+            "js/prototype-pollution-utility",
+            "js/reflected-xss",
+            "js/stored-xss",
+            "js/unsafe-code-construction",
+            "js/unsafe-html-expansion",
+            "js/unsafe-jquery-plugin",
+            "js/xss",
+            "js/xss-through-dom",
+            "js/xss-through-exception"
+          ]
+        },
+        "sides": {
+          "old": {
+            "packet_list_sha256": "7f313765b1bc5471026478ffe0b226919f220a7399200c98b4e5b11841738fdc",
+            "extraction_coverage_sha256": "eaf555f55fe0c7685d061ec405a9533afc24599672ac00461858e2c435e062ed",
+            "sarif_sha256": "3f8cfca4676901d612cf6da70c5f9f6422d52f3795a2afd6a77863485c362704",
+            "query_sha256": "b1b906864b622f4b215ed6de0d2983ff2bdf9b9d21fc7a6534c3a907037e4f7f",
+            "archive_sha256": "24fb02044773681cd33ff301333d6e1b6a57c9d4123d1f3b6244b7757fe8fa89"
+          },
+          "fixed": {
+            "packet_list_sha256": "06faca88f2348f01daa4b48bfec39cc1b6d8298319801fb6e2b2fd6488ce6734",
+            "extraction_coverage_sha256": "eaf555f55fe0c7685d061ec405a9533afc24599672ac00461858e2c435e062ed",
+            "sarif_sha256": "92dfed04360eb2c8f8f6a8b40f846785ec96f82406f1d24dc5ad61de8b10d434",
+            "query_sha256": "b1b906864b622f4b215ed6de0d2983ff2bdf9b9d21fc7a6534c3a907037e4f7f",
+            "archive_sha256": "4f84e234b26e3dfc77bda03950a7f3d8f9db311f06f7834292c1b59e7e4a8238"
+          }
+        }
+      },
+      "native_alerts": {
+        "old": 19,
+        "fixed": 19
+      },
+      "fixed_hunk_residuals": 0,
+      "evidence_sha256": "69886e296c17595260ec3ecf68eea8c6a1a5b1298ebb1f7e624ee64ef3256be7",
+      "follow_up": null
+    },
+    {
+      "advisory": "GHSA-hwcc-4cv8-cf3h",
+      "disposition": "native_family_unmapped",
+      "source_to_sink_receipt": {
+        "bundle_sha256": "155761775e9f2dcbbc096ce9c49240f4fef15ef28fd225aa503ab44f339a52ad",
+        "family_queries": {},
+        "sides": {
+          "old": {
+            "packet_list_sha256": "b5ffb879ed27a0d06bb78f3e7aabdc6834ab3700326f2fd82fc5753ff3169061",
+            "extraction_coverage_sha256": "04be83edf6b8952e45a46ca6c27055185f3cb338079d0f25d43c246a904afed8",
+            "sarif_sha256": "ee230a0766b1fa78b400e8682bbb433920cf2f52cecd2f23fe7539ffb8c8b596",
+            "query_sha256": "0a212666c60779db1f7c9406b3675f80e06682695856d00bd305d52c227b1093",
+            "archive_sha256": "1af4c5c943b8ab152424e8916d301c43296f998141a84b0af36a50143c6af647"
+          },
+          "fixed": {
+            "packet_list_sha256": "892a12abae4749d2f289b1c0a865c1a05d979583f0d9d90f8cd46c4d65f583d7",
+            "extraction_coverage_sha256": "04be83edf6b8952e45a46ca6c27055185f3cb338079d0f25d43c246a904afed8",
+            "sarif_sha256": "fdeb6964ebe9d6490c5a02cc357a11dc08386ac97d44892dceb9955e6351c246",
+            "query_sha256": "0a212666c60779db1f7c9406b3675f80e06682695856d00bd305d52c227b1093",
+            "archive_sha256": "67a197c1b33358d4643e3fda4e499a978a7f75819a815f6ce494da36e200c2e7"
+          }
+        }
+      },
+      "native_alerts": {
+        "old": 0,
+        "fixed": 0
+      },
+      "fixed_hunk_residuals": 0,
+      "evidence_sha256": "db2181a0a6dd24a69f776ac07ed85828093b34a3bda89d78263673fb90c8d0be",
+      "follow_up": "native_family_unmapped"
+    },
+    {
+      "advisory": "GHSA-mc7w-4cjf-c973",
+      "disposition": "overlap",
+      "source_to_sink_receipt": {
+        "bundle_sha256": "37ec92be6c0d3d0f5cc910c1ff8663599ffdec365a0c3dbfb7d9a0cb9030cd25",
+        "family_queries": {
+          "cmd": [
+            "js/indirect-command-line-injection"
+          ]
+        },
+        "sides": {
+          "old": {
+            "packet_list_sha256": "eba18a39c6b1c1ff4f69cc490dcc3e1efbf402a6bd9b34293fabd202ee667b43",
+            "extraction_coverage_sha256": "2c6b82294ed3f28247ade6e86e3574c4ab2c90aaf085678ecc9d8dc54a96b3f8",
+            "sarif_sha256": "8c0867ec3837a3aab4414eb3e2d5799eb293e71720a940f5c18419b5b827ebeb",
+            "query_sha256": "71725c26fb185ffcd0e9a1b0795b55a3a0163aa933866f442c994ca7aa0e350c",
+            "archive_sha256": "ce00ea1c56e2e2faff0146fd0e5ac40d7fc43f9f56d54fa6e52e5a9f4c70b0f9"
+          },
+          "fixed": {
+            "packet_list_sha256": "ae2ab5e68230a86c9e043f23f8aa5fe6bbdda4c6a461f89110f29084e53e912e",
+            "extraction_coverage_sha256": "2c6b82294ed3f28247ade6e86e3574c4ab2c90aaf085678ecc9d8dc54a96b3f8",
+            "sarif_sha256": "3ca5c7437ee8b726881e40eb82f2a3802f86cf03c01252f91fb16f6b0b40ac69",
+            "query_sha256": "71725c26fb185ffcd0e9a1b0795b55a3a0163aa933866f442c994ca7aa0e350c",
+            "archive_sha256": "1f90dce8daba3e9208568a29d69de654541766172999361bc92d60e9ec96f3bc"
+          }
+        }
+      },
+      "native_alerts": {
+        "old": 1,
+        "fixed": 0
+      },
+      "fixed_hunk_residuals": 0,
+      "evidence_sha256": "17a360d14b47cda895bf432dfa525df546de254e0aff1faaaf9bd85d58e3522e",
+      "follow_up": null
+    }
+  ]
+}

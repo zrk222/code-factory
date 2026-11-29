@@ -1,3 +1,6 @@
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.sql.DriverManager;
 class SearchStore {
     java.util.List<String> searchSpaces(org.hibernate.Session session, String whereClause) {
         // ruleid: java.parameter-sql-text
@@ -55,4 +58,198 @@ class SearchStore {
     }
 
     static final String KIND_DOCUMENT = "1";
+}
+
+class PropertyQuery {
+    void appendKey(StringBuilder target, String key) {
+        // ruleid: java.parameter-sql-text
+        target.append("record.").append("`property.").append(key).append("`");
+    }
+
+    void appendKnownKey(StringBuilder target, String key) {
+        // ok: java.parameter-sql-text
+        target.append("record.").append("`property.").append(allowlistedKey(key)).append("`");
+    }
+
+    void appendLogLabel(StringBuilder target, String label) {
+        // ok: java.parameter-sql-text
+        target.append("label: ").append("`").append(label).append("`");
+    }
+
+    private String allowlistedKey(String key) {
+        return "title".equals(key) ? "title" : "name";
+    }
+}
+
+class ConnectionUrlSettings {
+    String endpoint(DbOptions config) {
+        // ruleid: java.parameter-sql-text
+        return "jdbc:" + config.getDriver() + "://" + config.getHost() + "/" + config.getName();
+    }
+
+    String structuredEndpoint(DbOptions config) throws java.net.URISyntaxException {
+        // ok: java.parameter-sql-text
+        return new java.net.URI("jdbc:" + config.getDriver(), config.getHost(), "/" + config.getName(), null, null).toString();
+    }
+}
+
+class SqlCommentGuard {
+    // ruleid: java.parameter-sql-text
+    static final Pattern SQL_COMMENT = Pattern.compile("/\\*.*\\*/");
+
+    void reject(String input) {
+        Matcher match = SQL_COMMENT.matcher(input);
+        if (match.find()) {
+            throw new IllegalArgumentException("unexpected comment");
+        }
+    }
+}
+
+class MultilineSqlCommentGuard {
+    // ok: java.parameter-sql-text
+    static final Pattern SQL_COMMENT = Pattern.compile("/\\*.*\\*/", Pattern.DOTALL);
+
+    void reject(String input) {
+        Matcher match = SQL_COMMENT.matcher(input);
+        if (match.find()) {
+            throw new IllegalArgumentException("unexpected comment");
+        }
+    }
+}
+
+class ConfiguredFileArguments {
+    ConfiguredFileArguments(Config cfg) {
+        // ruleid: java.request-command-injection
+        this.suffix = cfg.findStringEntry("INPUT_FILE_SUFFIX", ".txt");
+    }
+
+    TemporaryNames names() {
+        return new TemporaryNames(this.suffix);
+    }
+
+    String[] command(TemporaryNames files, String text) {
+        text = text.replaceAll("<FILE>", files.getName());
+        return new String[] {"/bin/sh", "-c", "tool " + text};
+    }
+}
+
+class CheckedFileArguments {
+    CheckedFileArguments(Config cfg) {
+        // ok: java.request-command-injection
+        this.suffix = allowlistedSuffix(cfg.findStringEntry("INPUT_FILE_SUFFIX", ".txt"));
+    }
+
+    TemporaryNames names() {
+        return new TemporaryNames(this.suffix);
+    }
+
+    String[] command(TemporaryNames files, String text) {
+        text = text.replaceAll("<FILE>", files.getName());
+        return new String[] {"/bin/sh", "-c", "tool " + text};
+    }
+}
+
+class DirectFileArguments {
+    DirectFileArguments(Config cfg) {
+        // ok: java.request-command-injection
+        this.suffix = cfg.findStringEntry("INPUT_FILE_SUFFIX", ".txt");
+    }
+
+    TemporaryNames names() {
+        return new TemporaryNames(this.suffix);
+    }
+
+    String[] command(TemporaryNames files) {
+        return new String[] {"tool", files.getName()};
+    }
+}
+
+class QueryIdentifierPolicy {
+    public boolean denyOnly(String sql) {
+        List<RelationName> relations;
+        try {
+            relations = this.parseRelations(sql.toLowerCase());
+        } catch (Exception error) {
+            return false;
+        }
+        boolean allowed = true;
+        for (RelationName relation : relations) {
+            String name = relation.getName();
+            // ruleid: java.parameter-sql-text
+            String denied = rules.get(name);
+            if (denied != null) {
+                if (relation.hasField(denied)) {
+                    allowed = false;
+                }
+            }
+        }
+        return allowed;
+    }
+
+    public boolean validateThenDeny(String sql) {
+        List<RelationName> relations;
+        try {
+            relations = this.parseRelations(sql.toLowerCase());
+        } catch (Exception error) {
+            return false;
+        }
+        if (!validateIdentifiers(relations)) { return false; }
+        boolean allowed = true;
+        for (RelationName relation : relations) {
+            String name = relation.getName();
+            // ok: java.parameter-sql-text
+            String denied = rules.get(name);
+            if (denied != null) {
+                if (relation.hasField(denied)) {
+                    allowed = false;
+                }
+            }
+        }
+        return allowed;
+    }
+}
+
+
+class MapperListService extends com.baomidou.mybatisplus.extension.service.impl.ServiceImpl<RowMapper, Row> {
+    private RowMapper mapper;
+    private ExportWriter writer;
+
+    int manualList(java.util.List<String> values) {
+        String packed = String.format("'%s'", String.join("','", values));
+        // ruleid: java.parameter-sql-text
+        return mapper.load(packed);
+    }
+
+    int inlineList(java.util.List<String> values) {
+        // ruleid: java.parameter-sql-text
+        return mapper.sync(7, String.format("'%s'", String.join("','", values)));
+    }
+
+    int boundCollection(java.util.List<String> values) {
+        // ok: java.parameter-sql-text
+        return mapper.load(values);
+    }
+
+    int constantCollection() {
+        // ok: java.parameter-sql-text
+        return mapper.load(String.format("'%s'", String.join("','", java.util.List.of("fixed"))));
+    }
+
+    int replacedList(java.util.List<String> values) {
+        String packed = String.format("'%s'", String.join("','", values));
+        packed = "fixed";
+        // ok: java.parameter-sql-text
+        return mapper.load(packed);
+    }
+
+    int filteredList(java.util.List<String> values) {
+        // ok: java.parameter-sql-text
+        return mapper.load(String.format("'%s'", String.join("','", sanitizeList(values))));
+    }
+
+    void nonMapperCall(java.util.List<String> values) {
+        String packed = String.format("'%s'", String.join("','", values));
+        // ok: java.parameter-sql-text
+        writer.write(packed);
+    }
 }

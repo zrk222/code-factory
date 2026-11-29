@@ -1,0 +1,66 @@
+{
+  "scope": "Offline paired replay of the historical Hugo control after the diagnostic reader repair",
+  "rules_sha256": {
+    "baseline": "b09f3bd0c0faf4e14052025ba891a7512bed72f0731e1485b0953a95c2c64a87",
+    "candidate": "e13e2f3d319704bda2315172f9da8687f35f54d490791092eaccac86239b45a1"
+  },
+  "source_tree": {
+    "sha256": "8ddd8cea09c810d2fd9e47c4907f6a1b8d16b49e5485a501aca5bf74faba375d",
+    "entries": 2619
+  },
+  "plan_sha256": "a1c7d4aaf34f3b25465afc36d0211a6e1ab78a29a15abcc596ba20116ed34bd0",
+  "original_paired_controls_sha256": "f618a697e9d0f683f376dff7faf74ca002397f5cedf32cfccfa33efa4cd9fd17",
+  "retry_report_sha256": "f381de0510bf0c05a74e6d5c0902fb514a4258f501f2f683ee19296dc1c46247",
+  "hugo": {
+    "scope_sha256": "e090e795cfad878ef1cadbf4cd5ac5fdcf88bbf64348d15c2e6586521e90c360",
+    "wall_seconds": 49.0,
+    "baseline_alerts": 1,
+    "candidate_alerts": 1,
+    "added": 0,
+    "removed": 0,
+    "sides": {
+      "before": {
+        "duration_ms": 22530,
+        "eligible_files": 545,
+        "verified_files": 545,
+        "timeouts": 0,
+        "parse_diagnostics": 1,
+        "sarif_sha256": "537c6cc07652385775cc4700f947c58d4dc27827de625418c2650f3a6b7ee15b",
+        "native_report_sha256": "e45e327b7026f6e5864252e0f8655f8951b8dc4c7cc38611ea8bd888c6428a57",
+        "malformed_native_bytes_in_skip_details": 1
+      },
+      "after": {
+        "duration_ms": 24096,
+        "eligible_files": 545,
+        "verified_files": 545,
+        "timeouts": 0,
+        "parse_diagnostics": 1,
+        "sarif_sha256": "f3084b88b5b4b27e3d086d5a71367cc30020d3ccce0b8118c900f20dfaa9d45f",
+        "native_report_sha256": "7f7469c726e7c95aade1a767ada987f229d8f422c5aefb1436c9cb700df3d44e",
+        "malformed_native_bytes_in_skip_details": 1
+      }
+    }
+  },
+  "combined": {
+    "historical_exact_controls": 17,
+    "separately_pinned_controls": 1,
+    "complete": 18,
+    "baseline_alerts": 31,
+    "candidate_alerts": 31,
+    "added": 0,
+    "removed": 0
+  },
+  "registered_replay": {
+    "verified_capture_cases": 160,
+    "replayed_case_scores": 161,
+    "invalid": [],
+    "unreproduced": [],
+    "exposed_strict": 107,
+    "priority_strict": 21,
+    "wall_ms": 941,
+    "reference_score_sha256": "a6a0cd40d2147e4ac524d16633c4f572751d49c77a7135aab23a201ac95bf4ef",
+    "manifest_sha256": "bb7a28c66c7062256851933a1e746c1fb33327021e53294d3a2e6e10d04deb60",
+    "coverage_reader_sha256": "adc4d63a2252d45139d9193c829a9efa39fe444565c830b53a6e9ef583327f7b"
+  },
+  "native_join_sha256": "fc84b9575ce18f89abd5b1151553c9acae76f72707db7167003eb2e289eba258"
+}

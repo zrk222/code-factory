@@ -136,3 +136,109 @@ def guarded_recursive_identifier(attrs, default_name = table_name, top_level = t
   end.join(' AND ')
   finalize(built)
 end
+
+module ActiveRecord
+  class ReviewCommentAdapter
+    def escape_sql_comment(text)
+      # ruleid: ruby.parameter-sql-text
+      text.to_s.gsub(%r{ /\* | \*/ }x, "")
+      # ruleid: ruby.parameter-sql-text
+      text.gsub!(%r{ /\* | \*/ }x, "")
+    end
+
+    def sanitize_as_sql_comment(text)
+      # ok: ruby.parameter-sql-text
+      text.to_s.gsub(%r{\A/\*|\*/\z}, "")
+      # ok: ruby.parameter-sql-text
+      text.to_s.gsub(%r{ /\* | \*/ }x, " ")
+    end
+
+    def display_label(text)
+      # ok: ruby.parameter-sql-text
+      text.to_s.gsub(%r{ /\* | \*/ }x, "")
+    end
+  end
+end
+
+class BinaryAdapter < ActiveModel::Type::Binary
+  def serialize(value)
+    # ruleid: ruby.parameter-sql-text
+    Bytes.new(normalize(value))
+  end
+
+  class Bytes < ActiveModel::Type::Binary::Data
+    def initialize(value)
+      @data = value
+    end
+
+    def hex
+      @data
+    end
+  end
+
+  def normalize(value)
+    value.delete("-")
+  end
+end
+
+class CheckedBinaryAdapter < ActiveModel::Type::Binary
+  def serialize(value)
+    text = normalize(value)
+    raise ArgumentError unless text.match?(/\A[[:xdigit:]]{32}\z/)
+    # ok: ruby.parameter-sql-text
+    Bytes.new(text)
+  end
+
+  class Bytes < ActiveModel::Type::Binary::Data
+    def initialize(value)
+      @data = value
+    end
+
+    def hex
+      @data
+    end
+  end
+
+  def normalize(value)
+    value.delete("-")
+  end
+end
+
+class ImageSortController < ApplicationController
+  def index
+    if params[:order]
+      params[:order] = 'image asc'
+    else
+      # ruleid: ruby.parameter-sql-text
+      params[:order] = "#{params[:sort_by]} #{direction(params[:sort_order])}"
+    end
+    sorted_images
+  end
+
+  def sorted_images
+    Image.all.order(params[:order])
+  end
+end
+
+class CheckedImageSortController < ApplicationController
+  def index
+    params[:sort_by] = allowed_column(params[:sort_by])
+    if params[:order]
+      params[:order] = 'image asc'
+    else
+      # ok: ruby.parameter-sql-text
+      params[:order] = "#{params[:sort_by]} #{direction(params[:sort_order])}"
+    end
+    sorted_images
+  end
+
+  COLUMNS = %w[image size].freeze
+
+  def allowed_column(column)
+    COLUMNS.include?(column) ? column : 'image'
+  end
+
+  def sorted_images
+    Image.all.order(params[:order])
+  end
+end

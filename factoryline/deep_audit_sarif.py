@@ -10,12 +10,14 @@ from . import deep_audit_io as _deep_audit_io
 from pathlib import Path
 from pathlib import PureWindowsPath, PurePosixPath
 from urllib.parse import urlsplit, unquote
+from collections.abc import Iterable, Iterator
 from copy import deepcopy
 from typing import Any, cast
 import re
 
 from .deep_audit_io import bound_bytes, digest, relative_path, sha256_bytes, strict_json
 from .runtime_audit_common import (
+    CSHARP_REVOCATION_QUERY,
     RuntimeAuditError,
     canonical_bytes,
     require_digest,
@@ -4596,7 +4598,7 @@ def _codeql_result_path(query_path):
         raise _deep_audit_io.RuntimeAuditError(
             "E_CODEQL_EXECUTION", "relative query path required"
         ) from error
-    if (
+    if query_path != CSHARP_REVOCATION_QUERY and (
         len(parts) < 4
         or parts[0] != "codeql"
         or parts[1]
@@ -5270,3 +5272,15 @@ sys.settrace(trace)
 threading.settrace(trace)
 runpy.run_path(script, run_name="__main__")
 """
+
+
+MAX_MAPPER_SOURCE_BYTES = 512 * 1024
+
+
+def mapper_file_bindings(
+    path: str, java_source: bytes, xml_sources: Iterable[tuple[str, bytes]]
+) -> Iterator[dict]:
+    """Report source-bound mapper statements from Java and candidate XML bytes."""
+    from .external_evidence import mapper_file_bindings as bind_mapper
+
+    return bind_mapper(path, java_source, xml_sources, limit=MAX_MAPPER_SOURCE_BYTES)

@@ -102,7 +102,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: zrk222/code-factory-2-forge
-          ref: 48cd58357391fd528c9fa3dda86f63bd077c907b
+          ref: 06a1d6cc21a00d580bc631a04f7b4d4a41c1d859
           path: .integration/forge
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
@@ -342,7 +342,7 @@ jobs:
           node-version: "22"
       - name: Install fixed audit and TypeScript parser versions
         run: |
-          python -m pip install "code-factory-2-forge @ git+https://github.com/zrk222/code-factory-2-forge.git@48cd58357391fd528c9fa3dda86f63bd077c907b"
+          python -m pip install "code-factory-2-forge @ git+https://github.com/zrk222/code-factory-2-forge.git@06a1d6cc21a00d580bc631a04f7b4d4a41c1d859"
           npm install --no-save --no-package-lock typescript@5.9.3
       - name: Require A grade at 97.9, 99.85% attribution and the strict 464 Python file ceiling
         run: |

@@ -1,0 +1,44 @@
+import isURL from "validator/lib/isURL";
+
+type UrlOptions = { protocols?: string[]; require_protocol?: boolean };
+const policy: UrlOptions = { protocols: ["https"], require_protocol: true };
+
+export function mountFrame(target: string) {
+  const frame = document.createElement("iframe");
+  // ruleid: javascript.request-html-injection
+  frame.src = target;
+  document.body.appendChild(frame);
+}
+
+export function mountHttpsFrame(target: string, options: UrlOptions = {}) {
+  if (!isURL(target, { ...policy, ...options })) { throw new Error("invalid URL"); }
+  const frame = document.createElement("iframe");
+  // ok: javascript.request-html-injection
+  frame.src = target;
+  document.body.appendChild(frame);
+}
+
+export function mountFixedFrame() {
+  const frame = document.createElement("iframe");
+  // ok: javascript.request-html-injection
+  frame.src = "https://example.invalid/";
+  document.body.appendChild(frame);
+}
+
+const frameAllowlist = new Set(["https://example.invalid/"]);
+
+export function mountFrameAfterLookup(target: string) {
+  frameAllowlist.has(target);
+  const frame = document.createElement("iframe");
+  // ruleid: javascript.request-html-injection
+  frame.src = target;
+  document.body.appendChild(frame);
+}
+
+export function mountFrameAfterGuard(target: string) {
+  if (!frameAllowlist.has(target)) return;
+  const frame = document.createElement("iframe");
+  // ok: javascript.request-html-injection
+  frame.src = target;
+  document.body.appendChild(frame);
+}

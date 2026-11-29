@@ -1,0 +1,65 @@
+{
+  "scope": "Registered exposed development cohort, paired native coverage",
+  "case_count": 161,
+  "manifest_sha256": "bb7a28c66c7062256851933a1e746c1fb33327021e53294d3a2e6e10d04deb60",
+  "scorer_sha256": "c7b952f378ceb4ae766b828ada4d59271f8d9abf5d00a4d71c64ab0910d3b07b",
+  "pattern_score_sha256": "63a9f6f866bbf1fd2b7e1303d1a06a71980aa2f0ea1217d1ceba0122649d73dc",
+  "baseline_joined_sha256": "a4ca4521515d2c06e39cf8112292098827bfdc7f653c3b2c4d3451be198380aa",
+  "candidate_joined_sha256": "6b65a84ddbe7a9b8746281827b41a3d7b69bc8dfe94a8d63804031032c14b65e",
+  "byte_identical_local_replay": true,
+  "native_cohort_sha256": "e1b93f35fe2070ba7d1c8cd84f49cf29c9a5c0e2d50abd0a6780fd88e716865d",
+  "verified_complete_extractions": {
+    "baseline": 88,
+    "candidate": 89
+  },
+  "combined_strict_advisory_hits": 109,
+  "distinct_strict_evidence_hits": 108,
+  "priority": {
+    "cases": 33,
+    "strict": 22
+  },
+  "added_pairs": [
+    {
+      "advisory": "GHSA-hwcc-4cv8-cf3h",
+      "native_hunk_hit": false,
+      "disposition": "native_miss",
+      "case_evidence_sha256": "4d8275ca1b5e4a6c53e93058cca569c04fc3f4ba789c2ccaeb69450e2e921ce5",
+      "pair_bundle_sha256": "155761775e9f2dcbbc096ce9c49240f4fef15ef28fd225aa503ab44f339a52ad",
+      "generated_input": {
+        "kind": "nuget-sdk-generated-source",
+        "package": "microsoft.net.test.sdk.17.7.1.nupkg",
+        "package_content_sha512": "a2dU/a2i4uTwk9OS+MPa0Z67hm3fvsvt+PgbY36jp08Z9Uc8IRaADho5ISaYY/P0nCdKuFG4NTPL3DrQE8/4rw==",
+        "source_member": "build/netcoreapp3.1/Microsoft.NET.Test.Sdk.Program.cs",
+        "added_path": "Snowflake.Data.Tests/Microsoft.NET.Test.Sdk.Program.cs",
+        "source_sha256": "d66f12f9433816a8c7dc1b2acb9e1010f5418f5eeb51e80f1df57aa1dcab8d8a",
+        "targets_sha256": "2bc2e0e7d2d0b7e0223abd25ddfe38ad85866b34b03a99679dfcdd77bbbc4ccb"
+      },
+      "source_and_report": {
+        "old": {
+          "revision": "3ccdab378386f2df975b1c3cc9988e9a15024d6d",
+          "query_sha256": "0a212666c60779db1f7c9406b3675f80e06682695856d00bd305d52c227b1093",
+          "packet_list_sha256": "b5ffb879ed27a0d06bb78f3e7aabdc6834ab3700326f2fd82fc5753ff3169061",
+          "sarif_sha256": "ee230a0766b1fa78b400e8682bbb433920cf2f52cecd2f23fe7539ffb8c8b596",
+          "archive_sha256": "1af4c5c943b8ab152424e8916d301c43296f998141a84b0af36a50143c6af647",
+          "extraction_coverage_sha256": "04be83edf6b8952e45a46ca6c27055185f3cb338079d0f25d43c246a904afed8",
+          "compiler_diagnostics_before_unique": 95,
+          "compiler_diagnostics_after": 0,
+          "generated_archive_member_sha256": "476573e193e67dcf84b1e5be32ef1613f0241b557a0678bd8ee33c349637bb0f",
+          "generated_archive_omitted_utf8_bom": true
+        },
+        "fixed": {
+          "revision": "49cb77ddd6e18c110eca35aa580e89d73c46cc33",
+          "query_sha256": "0a212666c60779db1f7c9406b3675f80e06682695856d00bd305d52c227b1093",
+          "packet_list_sha256": "892a12abae4749d2f289b1c0a865c1a05d979583f0d9d90f8cd46c4d65f583d7",
+          "sarif_sha256": "fdeb6964ebe9d6490c5a02cc357a11dc08386ac97d44892dceb9955e6351c246",
+          "archive_sha256": "67a197c1b33358d4643e3fda4e499a978a7f75819a815f6ce494da36e200c2e7",
+          "extraction_coverage_sha256": "04be83edf6b8952e45a46ca6c27055185f3cb338079d0f25d43c246a904afed8",
+          "compiler_diagnostics_before_unique": 95,
+          "compiler_diagnostics_after": 0,
+          "generated_archive_member_sha256": "476573e193e67dcf84b1e5be32ef1613f0241b557a0678bd8ee33c349637bb0f",
+          "generated_archive_omitted_utf8_bom": true
+        }
+      }
+    }
+  ]
+}

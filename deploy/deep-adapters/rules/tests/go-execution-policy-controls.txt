@@ -1,0 +1,33 @@
+package boundaries
+type Policy struct {
+    AllowedExecutables []string
+    Enabled bool
+}
+type Config struct { Security Policy }
+type Environment struct { ExecutionPolicy Policy }
+type OptionalModule struct { Enabled bool }
+type ModuleSettings struct { Security OptionalModule }
+func loadConfig() (*Config, error) {
+    // ruleid: go.disabled-default-execution-policy
+    return &Config{Security: Policy{Enabled: false}}, nil
+}
+func BuildSettings() (*Environment, error) {
+    // ruleid: go.disabled-default-execution-policy
+    value := &Environment{ExecutionPolicy: Policy{Enabled: false}}
+    return value, nil
+}
+func defaultConfig() (*Config, error) {
+    // ok: go.disabled-default-execution-policy
+    return &Config{Security: Policy{Enabled: true}}, nil
+}
+func LoadConfig(optedIn bool) (*Config, error) {
+    if optedIn {
+        // ok: go.disabled-default-execution-policy
+        return &Config{Security: Policy{Enabled: false}}, nil
+    }
+    return &Config{Security: Policy{Enabled: true}}, nil
+}
+func newModuleSettings() (*ModuleSettings, error) {
+    // ok: go.disabled-default-execution-policy
+    return &ModuleSettings{Security: OptionalModule{Enabled: false}}, nil
+}

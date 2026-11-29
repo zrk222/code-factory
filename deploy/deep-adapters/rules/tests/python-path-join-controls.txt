@@ -311,3 +311,78 @@ class CollectionStorageGuarded:
                 if exists(target):
                     # ok: python.parameter-path-join-without-containment
                     shutil.rmtree(target)
+
+import os
+from pathlib import Path
+
+def upload_attachment(path: str):
+    if not os.path.isabs(path):
+        # ruleid: python.parameter-path-join-without-containment
+        path = os.path.abspath(path)
+    with open(path, "rb") as handle:
+        return handle.read()
+
+def upload_checked(path: str, root: str):
+    if not os.path.isabs(path):
+        # ok: python.parameter-path-join-without-containment
+        path = os.path.abspath(path)
+    if not Path(path).resolve().is_relative_to(Path(root).resolve()):
+        return None
+    with open(path, "rb") as handle:
+        return handle.read()
+
+def upload_different(path: str, approved: str):
+    if not os.path.isabs(path):
+        # ok: python.parameter-path-join-without-containment
+        path = os.path.abspath(path)
+    with open(approved, "rb") as handle:
+        return handle.read()
+
+def upload_walk(path: str, root: str):
+    if not os.path.isabs(path):
+        # ok: python.parameter-path-join-without-containment
+        path = os.path.abspath(path)
+    Path(path).resolve().relative_to(Path(root).resolve())
+    with open(path, "rb") as handle:
+        return handle.read()
+
+def upload_rebound(path: str, approved: str):
+    if not os.path.isabs(path):
+        # ok: python.parameter-path-join-without-containment
+        path = os.path.abspath(path)
+    path = approved
+    with open(path, "rb") as handle:
+        return handle.read()
+
+class WorkspaceIncludeControls:
+    def read_manifest(self):
+        names = []
+        manifest = os.path.join(self.root, 'includes.txt')
+        if os.path.exists(manifest):
+            with open(manifest, 'r') as entries:
+                names.extend(line.strip() for line in entries if line.strip())
+        return names, True
+
+    def collect(self):
+        self.names, everything = self.read_manifest()
+        def walk_tree(path):
+            if os.path.isdir(path):
+                for root, dirs, files in os.walk(path):
+                    self.found.extend(files)
+        for name in self.names:
+            # ruleid: python.parameter-path-join-without-containment
+            selected = os.path.join(self.root, name)
+            walk_tree(selected)
+        for name in self.names:
+            # ok: python.parameter-path-join-without-containment
+            selected = os.path.join(self.root, name)
+            if os.path.commonpath([os.path.realpath(self.root), os.path.realpath(selected)]) != os.path.realpath(self.root):
+                continue
+            walk_tree(selected)
+
+        for name in self.names:
+            # ruleid: python.parameter-path-join-without-containment
+            selected = os.path.join(self.root, name)
+            walk_tree(selected)
+            if os.path.commonpath([os.path.realpath(self.root), os.path.realpath(selected)]) != os.path.realpath(self.root):
+                continue

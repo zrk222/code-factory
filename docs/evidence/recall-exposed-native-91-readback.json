@@ -1,0 +1,60 @@
+{
+  "scope": "Registered exposed development cohort, paired native coverage",
+  "case_count": 161,
+  "manifest_sha256": "bb7a28c66c7062256851933a1e746c1fb33327021e53294d3a2e6e10d04deb60",
+  "scorer_sha256": "4c0e1174be921de40233b325474d9d252b41417d85dbc39b1adad845e9dc7c83",
+  "pattern_score_sha256": "63a9f6f866bbf1fd2b7e1303d1a06a71980aa2f0ea1217d1ceba0122649d73dc",
+  "baseline_joined_sha256": "ad90a8e216e86695445b684edcf820b5ab3d24903f1fe89ed6d503af0046b77b",
+  "candidate_joined_sha256": "b52b2522ee06a271f169d843e29fe49f0306f32671594c3f953c5432dec51c7d",
+  "byte_identical_local_replay": true,
+  "native_cohort_sha256": "87609f732457145a26d99ab458fed461c0294881bc964456d49dba45f6cd9055",
+  "verified_complete_extractions": {
+    "baseline": 90,
+    "candidate": 91
+  },
+  "combined_strict_advisory_hits": 109,
+  "distinct_strict_evidence_hits": 108,
+  "priority": {
+    "cases": 33,
+    "strict": 22
+  },
+  "added_pairs": [
+    {
+      "advisory": "GHSA-vj3g-5px3-gr46",
+      "native_hunk_hit": false,
+      "native_alerts": {
+        "old": 28,
+        "fixed": 28
+      },
+      "fixed_hunk_residuals": 0,
+      "evidence_sha256": "19c0a336f1e0538ac5fd9b8fcf7f6e69572fee6c5fce27352a98d046d5ae5e8d",
+      "source_to_sink_receipt": {
+        "bundle_sha256": "caa87b7d345a7ff56d78bfc30825238574b47ad1d34df9a035f0de8f20c00017",
+        "family_queries": {
+          "path": [
+            "js/path-injection",
+            "js/template-object-injection",
+            "js/zipslip"
+          ]
+        },
+        "sides": {
+          "old": {
+            "packet_list_sha256": "ee057ef0fc5738e79ffbb18f2f61134b460e369573f0268d7658cea5d9c35d98",
+            "extraction_coverage_sha256": "968f0f765d598a05b621ad05dd6ebf4d54f6e80a2cb5404ce85a90634ba409b3",
+            "sarif_sha256": "07e446c0b8c2cc5c1425b2e509079d7346ecfcf42c6e0b74c3903614f0bab63e",
+            "query_sha256": "b1b906864b622f4b215ed6de0d2983ff2bdf9b9d21fc7a6534c3a907037e4f7f",
+            "archive_sha256": "5df677749bd04686fe26ba8cd06c6129a510fa8e31f68a4b3f158e8379a995b9"
+          },
+          "fixed": {
+            "packet_list_sha256": "a51775428bc9e4247abf54ef754f2d94a2f5301d7adf34c741da16a8493db8ce",
+            "extraction_coverage_sha256": "968f0f765d598a05b621ad05dd6ebf4d54f6e80a2cb5404ce85a90634ba409b3",
+            "sarif_sha256": "73d1fb810d9c029c0fd6899ea3f581d09e64feacb9f7a705fcd9296feca7e500",
+            "query_sha256": "b1b906864b622f4b215ed6de0d2983ff2bdf9b9d21fc7a6534c3a907037e4f7f",
+            "archive_sha256": "778e86f17fde4b63a720308544ccb68aef1a4a93abe570bab903324141be803e"
+          }
+        }
+      },
+      "follow_up": null
+    }
+  ]
+}

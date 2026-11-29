@@ -52,6 +52,26 @@ function engineSkippedPaths(entries) {
   return skipped;
 }
 
+export function parseEngineCoverage(raw) {
+  let text;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(raw);
+  } catch (error) {
+    text = new TextDecoder().decode(raw);
+    // OpenGrep can copy raw source bytes into display-only diagnostics.
+    // Account for every replacement, rejecting escapes that could mask one.
+    if (/\\ufffd/i.test(text)) throw error;
+    const report = JSON.parse(text), skipped = report?.paths?.skipped ?? [], errors = report?.errors ?? [];
+    if (!Array.isArray(skipped) || !Array.isArray(errors)) throw error;
+    const replacements = value => typeof value === 'string' ? value.split('\uFFFD').length - 1 : 0;
+    const inDetails = skipped.reduce((count, entry) => count + replacements(entry?.details), 0);
+    const inMessages = errors.reduce((count, entry) => count + replacements(entry?.message), 0);
+    if (inDetails + inMessages !== replacements(text)) throw error;
+    return engineCoverage(report);
+  }
+  return engineCoverage(JSON.parse(text));
+}
+
 export function engineCoverage(report) {
   if (!Array.isArray(report?.paths?.scanned)) throw new Error('Missing engine scan paths');
   const scanned = new Set(report.paths.scanned.map(path => scannerPath(path)).filter(Boolean));

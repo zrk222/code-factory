@@ -1,0 +1,36 @@
+{
+  "scope": "Local source-to-sink trace verification on exposed development data",
+  "manifest_sha256": "bb7a28c66c7062256851933a1e746c1fb33327021e53294d3a2e6e10d04deb60",
+  "ruleset_sha256": "af31825f5f5110defa6da8dcad270898e538d9e378987aebc417fc2f881268f0",
+  "strict_score": {
+    "exposed": 108,
+    "exposed_cases": 161,
+    "priority": 22,
+    "priority_cases": 33,
+    "changed_case_outcomes": 0,
+    "fixed_side_residual_alerts": 13,
+    "timeouts": 0
+  },
+  "verified_traces": {
+    "GHSA-4h97-wpxp-3757": 10,
+    "GHSA-f3f2-mcxc-pwjx": 1,
+    "GHSA-vp4f-wxgw-7x8x": 1
+  },
+  "distinct_priority_off_hunk_advisories": [
+    "GHSA-vp4f-wxgw-7x8x"
+  ],
+  "disjoint_same_line_report_rejected": true,
+  "raw_report_hashes_matched": true,
+  "timing": {
+    "baseline_wall_seconds": 153.0,
+    "candidate_wall_seconds": 155.0,
+    "retained_replay_ms": 947
+  },
+  "artifacts_sha256": {
+    "engine-hash-window-release-score.json": "620c312f0be65ca74b778848e675b2b91c7664575b24c6fab22f6b799d729619",
+    "bound-trace-geometry-release-score.json": "16d8854d3b5e6698246e81295f190791dfc93af503db670d84666b62bc222ccf",
+    "proof.json": "8f2e36b2170c7176eaf0c48744dfee7acd99880b8b09d8ddd88847145467d222",
+    "result.json": "634a8bee025d632e828ee53f3b53ae96d81976d7df6928629d23b829ef5ab2e2",
+    "tampered-span.log": "e80f44a599cb012aae9cac3a8235252ae9911772051469c9775a50d18ecf4b2a"
+  }
+}

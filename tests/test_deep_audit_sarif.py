@@ -4,7 +4,7 @@ import json
 import pytest
 
 from factoryline.deep_audit_io import digest, relative_path, strict_json
-from factoryline.deep_audit_sarif import normalize_sarif
+from factoryline.deep_audit_sarif import mapper_file_bindings, normalize_sarif
 from factoryline.runtime_audit_common import (
     RuntimeAuditError,
     canonical_bytes,
@@ -4044,3 +4044,52 @@ def test_report_tier_marks_low_confidence_rules_as_leads(tags, tier):
         [finding], [dict(saved, source_sha256="b" * 64)]
     )
     assert not matches_recorded_findings([finding], [])
+
+
+MAPPER_JAVA = b"""package example;
+import org.apache.ibatis.annotations.Param;
+interface Records { int read(@Param("ids") String ids); }
+"""
+MAPPER_RAW = (
+    b'<mapper namespace="example.Records"><select id="read">'
+    b"SELECT id FROM records WHERE id IN (${ids})</select></mapper>"
+)
+MAPPER_BOUND = (
+    b'<mapper namespace="example.Records"><select id="read">'
+    b"SELECT id FROM records WHERE id IN "
+    b'<foreach collection="ids" item="id" open="(" close=")">'
+    b"#{id}</foreach></select></mapper>"
+)
+
+
+def test_mapper_detector_uses_raw_source_bytes_and_reports_exact_sink():
+    def detect(xml):
+        return list(
+            mapper_file_bindings(
+                "Records.java", MAPPER_JAVA, [("maps/custom.xml", xml)]
+            )
+        )
+
+    [old] = detect(MAPPER_RAW)
+    [fixed] = detect(MAPPER_BOUND)
+    assert old["binding"] == "raw_in_list"
+    assert fixed["binding"] == "bound_collection"
+    assert old["mapper"]["sha256"] == sha256_bytes(MAPPER_RAW)
+    sink = old["substitution"]
+    assert sink["byte_offset"] == MAPPER_RAW.index(b"${ids}")
+    assert sink["sha256"] == sha256_bytes(b"${ids}")
+
+
+def test_mapper_detector_rejects_ambiguous_namespace_and_untrusted_paths():
+    assert not list(
+        mapper_file_bindings(
+            "Records.java",
+            MAPPER_JAVA,
+            [("one.xml", MAPPER_RAW), ("two.xml", MAPPER_RAW)],
+        )
+    )
+    assert not list(
+        mapper_file_bindings(
+            "Records.java", MAPPER_JAVA, [("../outside.xml", MAPPER_RAW)]
+        )
+    )

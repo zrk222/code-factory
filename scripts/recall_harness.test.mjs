@@ -9,8 +9,9 @@ import { pathToFileURL } from 'node:url';
 import { parseHunks, ruleFamilies, selectCases, wilson, profileArgv, sarifFindings, scoreCase, summarize, gate, gainRetention, controlFindingDeltas,
   familiesFor, isTestPath, caseDigest, priorExposure, sha256, scoreManifest, validateRecallManifest, checkpointArtifactsIntact,
   publishPreparedCase, checkpointable, controlGapDelta, controlIssue, writeCheckpoint, reviewCapturePath,
-  replayCaseScore, lineCoordinatesOnly, sarifTraceThreads, anchoredTraceMatches } from './recall_harness.mjs';
-import { changedFiles, coverageGapEntries, coverageGaps, engineCoverage, fileCoverage, sarifPath, scannerPath, summarizeCoverage } from './recall_coverage.mjs';
+  replayCaseScore, lineCoordinatesOnly, sarifTraceThreads, anchoredTraceMatches, requireRuleMetadata,
+  familiesByRule } from './recall_harness.mjs';
+import { changedFiles, coverageGapEntries, coverageGaps, engineCoverage, fileCoverage, parseEngineCoverage, sarifPath, scannerPath, summarizeCoverage } from './recall_coverage.mjs';
 import { compileScannerPathPolicy, completeFixedCoverage, engineTargetIgnores, readRuleMetadata, scannerPathPolicy } from './recall_coverage.mjs';
 import { replayRegisteredCaptures } from './verify_registered_recall.mjs';
 
@@ -172,6 +173,25 @@ test('hunks keep in-language non-test files with old and new sides', () => {
   assert.ok(isTestPath('pkg/__tests__/a.ts') && isTestPath('a_test.go') && !isTestPath('src/contest.py'));
 });
 
+test('version-assignment diagnostic applies only to paired in-language assignments', () => {
+  const change = (path, removed, added) => [
+    'diff --git a/' + path + ' b/' + path, '--- a/' + path, '+++ b/' + path,
+    '@@ -1 +1 @@', '-' + removed, '+' + added,
+  ].join('\n') + '\n';
+  const release = change('lib/version.rb', 'VERSION = "1.5.0"', 'VERSION = "1.5.1"');
+  const outside = change('web/tool.php', 'old()', 'fixed()');
+  const behavior = change('lib/tool.rb', 'old()', 'fixed()');
+  const diagnostic = patch => {
+    const edits = {};
+    parseHunks(patch, ['rb'], edits);
+    return edits.version_assignments_only;
+  };
+  assert.equal(diagnostic(release + outside), true);
+  assert.equal(diagnostic(release + behavior), undefined);
+  assert.equal(diagnostic(release.replace('VERSION = "1.5.1"', 'OTHER = "1.5.1"')), undefined);
+  assert.equal(diagnostic(release.slice(0, release.indexOf('\n+VERSION'))), undefined);
+});
+
 test('hunk content cannot overwrite paths and file headers retain spaces', () => {
   const diff = [
     'diff --git a/café file.py b/café file.py', '--- a/café file.py\t', '+++ b/café file.py\t',
@@ -180,6 +200,19 @@ test('hunk content cannot overwrite paths and file headers retain spaces', () =>
   assert.deepEqual(parseHunks(diff, ['py']), { 'café file.py': {
     old: [1, 8], new: [1, 8], new_path: 'café file.py',
   } });
+});
+
+test('Git-quoted paths preserve Unicode bytes and escaped control characters', () => {
+  const diff = [
+    '--- "a/caf\\303\\251\\a\\v.py"', '+++ "b/caf\\303\\251\\a\\v.py"',
+    '@@ -3 +3 @@', '-before', '+after',
+  ].join('\n');
+  const path = 'café\x07\x0b.py';
+  assert.deepEqual(parseHunks(diff, ['py']), { [path]: { old: [3], new: [3], new_path: path } });
+  const literal = diff.replaceAll('caf\\303\\251\\a\\v.py', 'caf\\\\303.py');
+  const literalPath = 'caf\\303.py';
+  assert.equal(parseHunks(literal, ['py'])[literalPath].new_path, literalPath);
+  assert.throws(() => parseHunks(diff.replaceAll('\\303\\251', '\\377'), ['py']), TypeError);
 });
 
 test('edited lines distinguish deleted anchors and fixed-side context without changing hunk scoring', () => {
@@ -246,12 +279,18 @@ test('rule families bind YAML metadata independent of key order and reject ambig
 `;
   assert.deepEqual(ruleFamilies(rules), { 'python.request-path-traversal': ['path'],
     'ruby.request-path-traversal': ['path'], 'c.unsafe-gets': [] });
+  // ruleFamilies is requireRuleMetadata (parse once, reuse) followed by familiesByRule (pure mapping).
+  const records = requireRuleMetadata(rules);
+  assert.deepEqual(records.map(({ id }) => id),
+    ['python.request-path-traversal', 'ruby.request-path-traversal', 'c.unsafe-gets']);
+  assert.deepEqual(familiesByRule(records), ruleFamilies(rules));
+  assert.throws(() => requireRuleMetadata('rules: [\n'), /parseable YAML/);
   const reordered = rules.replace('id: ruby.request-path-traversal', 'id: python.request-path-traversal');
   assert.throws(() => ruleFamilies(reordered), /unique ids/);
   assert.throws(() => ruleFamilies(rules + '  - id: malformed\n    metadata: [CWE-89]\n'), /parseable YAML/);
   const shipped = ruleFamilies(readFileSync('deploy/deep-adapters/rules/semgrep-pattern-limited.yml', 'utf8'));
   const shippedRuleCount = Object.keys(shipped).length;
-  assert.ok(shippedRuleCount > 0 && shippedRuleCount <= 64, `shipped rules must stay within the 64-rule ceiling (${shippedRuleCount})`);
+  assert.ok(shippedRuleCount > 0 && shippedRuleCount <= 65, `shipped rules must stay within the 65-rule ceiling (${shippedRuleCount})`);
   assert.deepEqual(shipped['php.archive-path-traversal'], ['path']);
 });
 
@@ -733,6 +772,30 @@ test('changedFiles and engineCoverage distinguish source loss from analysis fail
   });
 });
 
+test('native coverage accepts malformed UTF-8 only in display diagnostics', () => {
+  const withBadByte = value => Buffer.concat(value.split('!').flatMap((part, index) =>
+    index ? [Buffer.from([0x89]), Buffer.from(part)] : [Buffer.from(part)]));
+  const report = (scanned, skipped, errors = '[]') => withBadByte(
+    '{"paths":{"scanned":' + scanned + ',"skipped":' + skipped + '},"errors":' + errors + '}');
+  const skipped = '[{"path":"skip.py","reason":"too_large","details":"line ! and ! end"}]';
+  const errors = '[{"path":"naïve.py","type":"Syntax error","message":"diagnostic � !"}]';
+  const coverage = parseEngineCoverage(report('["naïve.py","encoded\\u00e9.py"]', skipped, errors));
+  assert.deepEqual([...coverage.scanned], ['naïve.py', 'encodedé.py']);
+  assert.deepEqual([...coverage.skipped], [['skip.py', 'too_large']]);
+  assert.deepEqual([...coverage.problems], [['naïve.py', 'parse']]);
+  assert.deepEqual([...parseEngineCoverage(report('["�.py"]', '[]')).scanned], ['�.py']);
+
+  for (const raw of [
+    report('["!.py"]', skipped),
+    report('["app.py"]', '[{"path":"!.py","reason":"too_large"}]'),
+    report('["app.py"]', '[{"path":"skip.py","reason":"!","details":"ordinary"}]'),
+    report('["app.py"]', '[{"!":"skip.py","reason":"too_large"}]'),
+    report('["app.py"]', '[{"path":"skip.py","details":"!","details":"overwritten"}]'),
+    report('["app.py"]', '[{"path":"skip.py","details":"!","details":"\\ufffd"}]'),
+    report('["app.py"]', skipped, '[{"path":"app.py","type":"Timeout !"}]'),
+  ]) assert.throws(() => parseEngineCoverage(raw), { code: 'ERR_ENCODING_INVALID_ENCODED_DATA' });
+});
+
 test('scanner paths preserve native Windows punctuation and resolve SARIF aliases through the source packets', () => {
   const path = 'nested folder/naïve% name.py';
   assert.equal(scannerPath(String.raw`.\nested folder\naïve% name.py`, true), path);
@@ -852,11 +915,12 @@ async function feederFixture(run, row = feederRow) {
       "const control = basename(process.cwd()) === 'control';",
       "const ruleText = readFileSync(rules, 'utf8');",
       "const ignore = process.argv.find(arg => arg.startsWith('--semgrepignore-filename='));",
-      "const plannedIgnores = ignore && !ruleText.includes('# plan-ignore-asymmetric') ?",
+      "const ignoreAll = process.argv.includes('--x-ignore-semgrepignore-files');",
+      "const plannedIgnores = ignore && !ignoreAll && !ruleText.includes('# plan-ignore-asymmetric') ?",
       "  readFileSync(ignore.split('=')[1], 'utf8').trim().split('\\n').map(path => path.slice(1)) : [];",
       "if (ruleText.includes('# assert-control-plan')) {",
       "  const planned = ignore && process.argv.includes('./unreported.py') && process.argv.includes('--timeout=31');",
-      "  if (Boolean(planned) !== control || process.argv.at(-1) !== '.') throw Error('Invalid control plan argv');",
+      "  if (Boolean(planned) !== control || ignoreAll === control || process.argv.at(-1) !== '.') throw Error('Invalid control plan argv');",
       "  if (control && basename(report).includes('-retry') && !process.argv.includes('--jobs=1')) throw Error('Unbounded retry');",
       "}",
       "if (old && ruleText.includes('# rules-drift')) appendFileSync(rules, '# drifted during scan\\n');",
@@ -1129,8 +1193,25 @@ test('replayCaseScore and fixed review recompute exact same-line residual spans 
   const scanner = join(root, 'scanner.mjs');
   const stub = readFileSync(scanner, 'utf8');
   assert.ok(stub.includes('const results = old &&'));
-  writeFileSync(scanner, stub.replace('const results = old &&', "const results = (old || basename(process.cwd()) === 'new') &&"));
+  writeFileSync(scanner, stub.replace('const results = old &&', "const results = (old || basename(process.cwd()) === 'new') &&")
+    .replace('results.splice(0, 1, span(1, 4), span(6, 9));', `results.splice(0, 1, span(1, 4), span(6, 9));
+      if (!old) {
+        const offHunk = span(2, 5);
+        offHunk.locations[0].physicalLocation.region.startLine = 2;
+        results.push(offHunk);
+      }`));
   writeFileSync(baseline, readFileSync(baseline, 'utf8') + '# hunk-spans\n');
+  const inputs = JSON.parse(readFileSync(manifest, 'utf8'));
+  const prepared = join(workdir, 'cases-v4', caseDigest(inputs.cases));
+  const preparedRecord = join(prepared, 'case.json');
+  const record = JSON.parse(readFileSync(preparedRecord, 'utf8'));
+  for (const [side, dir] of [['old', 'old'], ['fixed', 'new']]) {
+    const source = join(prepared, dir, 'sample.py');
+    writeFileSync(source, 'value = 1\n', { flag: 'a' });
+    const bytes = readFileSync(source);
+    record.source_packets[side][0] = { path: 'sample.py', bytes: bytes.length, sha256: sha256(bytes) };
+  }
+  writeFileSync(preparedRecord, JSON.stringify(record));
   const saved = join(root, 'score.json'), output = join(root, 'fixed-alerts.json');
   const script = 'scripts/recall_harness.mjs';
   const scored = spawnSync(process.execPath, [script, 'score', '--manifest', manifest, '--rules', baseline,
@@ -1140,7 +1221,6 @@ test('replayCaseScore and fixed review recompute exact same-line residual spans 
   const [row] = score.cases;
   const expected = [[1, 0, 4], [6, 0, 9]];
   assert.deepEqual(row.fix_side_residual_spans, expected);
-  const inputs = JSON.parse(readFileSync(manifest, 'utf8'));
   const retained = {};
   assert.equal(checkpointArtifactsIntact(workdir, row, retained), true);
   const recomputed = replayCaseScore(realpathSync(workdir), inputs.cases[0], row, retained,
@@ -1148,13 +1228,17 @@ test('replayCaseScore and fixed review recompute exact same-line residual spans 
   assert.deepEqual(recomputed.fix_side_residual_spans, expected);
   const replay = () => replayRegisteredCaptures(score, workdir, inputs, readFileSync(baseline, 'utf8'));
   assert.deepEqual(replay(), { verified_capture_cases: 1, replayed_case_scores: 1, invalid: [], unreproduced: [] });
+  row.anchored_trace_matches = [{ rule: 'python.demo', anchor: { path: 'sample.py', line: 1, on_deleted_line: true },
+    sink: { path: 'sample.py', line: 2 }, source_paths: ['sample.py'], fixed_sink_residual: false }];
+  assert.deepEqual(replay().unreproduced, [row.ghsa]);
+  delete row.anchored_trace_matches;
   const oldCoverage = row.file_coverage.old[0].state;
   row.file_coverage.old[0].state = 'unreported';
   assert.deepEqual(replay().unreproduced, [row.ghsa]);
   row.file_coverage.old[0].state = oldCoverage;
-  const run = (rules = baseline, destination = output) => spawnSync(process.execPath, [script, 'review-alerts', '--score', saved,
+  const run = (rules = baseline, destination = output, ...extra) => spawnSync(process.execPath, [script, 'review-alerts', '--score', saved,
     '--score-sha256', sha256(readFileSync(saved)), '--workdir', workdir, '--out', destination,
-    '--side', 'fixed', '--rules', rules], { encoding: 'utf8' });
+    '--side', 'fixed', '--rules', rules, ...extra], { encoding: 'utf8' });
   const exported = run();
   assert.equal(exported.status, 0, exported.stderr);
   assert.deepEqual(JSON.parse(exported.stdout), { alerts: 2, scored_cases: 1, omitted_cases: 0 });
@@ -1162,6 +1246,12 @@ test('replayCaseScore and fixed review recompute exact same-line residual spans 
   assert.deepEqual(records.map(alert => alert.span), expected);
   assert.ok(records.every(alert => alert.side === 'fixed' && alert.on_fix_hunk
     && alert.source_sha256 === row.source_packets.fixed[0].sha256));
+  const expanded = run(baseline, output, '--include-off-hunk', 'true');
+  assert.equal(expanded.status, 0, expanded.stderr);
+  const all = JSON.parse(readFileSync(output, 'utf8'));
+  assert.deepEqual(all.slice(0, 2), records);
+  assert.equal(all.length, 3);
+  assert.deepEqual(all[2], { ...records[0], line: 2, span: [2, 0, 5], on_fix_hunk: false });
   rmSync(output);
   const pinnedRules = readFileSync(baseline);
   const rulesAlias = join(root, 'rules-alias.yml');
@@ -1177,6 +1267,7 @@ test('replayCaseScore and fixed review recompute exact same-line residual spans 
   assert.deepEqual(replay().unreproduced, [row.ghsa]);
   writeFileSync(saved, JSON.stringify(score));
   assert.match(run().stderr, /positions or spans differ/);
+  assert.match(run(baseline, output, '--include-off-hunk', 'true').stderr, /positions or spans differ/);
   writeFileSync(saved, pinned);
   const wrong = join(root, 'wrong.yml');
   writeFileSync(wrong, '# different rules\n');
@@ -1768,6 +1859,9 @@ test('declared control directories are excluded and unrelated missing paths rema
 
 test('registered control options preserve per-repo scope and retry and fail closed on drift', () => feederFixture(fixture => {
   const { root, workdir, profile, manifest, baseline, candidate } = fixture;
+  const inventoryProfile = JSON.parse(readFileSync(profile, 'utf8'));
+  inventoryProfile.commands[0].argv.splice(-1, 0, '--x-ignore-semgrepignore-files');
+  writeFileSync(profile, JSON.stringify(inventoryProfile));
   const control = join(root, 'control'), unaffected = join(root, 'unaffected');
   const out = join(root, 'planned.json'), plan = join(root, 'control-plan.json');
   const names = ['omitted.py', 'sample.py', 'unreported.py'];
@@ -1790,6 +1884,7 @@ test('registered control options preserve per-repo scope and retry and fail clos
       : ['--baseline', baseline, '--candidate', candidate, '--manifest', manifest, '--jobs', '1'];
     return spawnSync(process.execPath, ['scripts/recall_harness.mjs', command, ...rulesArgs, '--profile', profile,
       '--workdir', workdir, '--opengrep', process.execPath, '--dir', control, '--dir', unaffected,
+      '--candidate-extra-arg', '--x-ignore-semgrepignore-files',
       '--control-timeout', '15', '--control-plan', plan, '--checkpoint-dir', join(root, 'checkpoints'), '--out', out],
     { encoding: 'utf8', timeout: 20000 });
   };
@@ -2085,6 +2180,8 @@ test('local Git source bytes survive preparation, scanning, and the reported pac
     const source = join(repository, 'sample.py');
     writeFileSync(source, beforeBytes);
     writeFileSync(join(repository, 'long file.py'), longBefore);
+    const renamed = Array.from({ length: 30 }, (_, i) => `line_${i} = ${i}\n`);
+    writeFileSync(join(repository, 'rename before.py'), renamed.join(''));
     writeFileSync(join(repository, 'empty after.py'), 'before\n');
     for (const file of ['retired.py', 'clean file.py', 'View.vue', 'skipped.py', 'partial.py', 'unreported.py']) {
       writeFileSync(join(repository, file), 'before\n');
@@ -2094,6 +2191,10 @@ test('local Git source bytes survive preparation, scanning, and the reported pac
     const parent = git('rev-parse', 'HEAD');
     writeFileSync(source, afterBytes);
     writeFileSync(join(repository, 'long file.py'), longAfter);
+    git('mv', 'rename before.py', 'rename after.py');
+    renamed[1] = 'line_1 = 101\n';
+    renamed[22] = 'line_22 = 122\n';
+    writeFileSync(join(repository, 'rename after.py'), renamed.join(''));
     writeFileSync(join(repository, 'empty after.py'), '');
     for (const file of ['new.py', 'clean file.py', 'View.vue', 'skipped.py', 'partial.py', 'unreported.py']) {
       writeFileSync(join(repository, file), 'after\n');
@@ -2106,12 +2207,20 @@ test('local Git source bytes survive preparation, scanning, and the reported pac
     writeFileSync(manifest, JSON.stringify({ cases: [current], cases_sha256: caseDigest([current]) }));
     const out = join(root, 'score.json');
     const override = 'url.' + pathToFileURL(repository).href + '.insteadOf';
-    const result = spawnSync(process.execPath, ['scripts/recall_harness.mjs', 'score', '--manifest', manifest,
-      '--rules', baseline, '--profile', profile, '--workdir', scanWorkdir, '--opengrep', process.execPath,
-      '--jobs', '1', '--out', out], { encoding: 'utf8', timeout: 20000, env: { ...process.env,
-        GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: override,
-        GIT_CONFIG_VALUE_0: 'https://github.com/example/label-demo.git', GIT_ALLOW_PROTOCOL: 'file' } });
-    assert.equal(result.status, 0, result.stderr);
+    const score = (workdir, output, config, overrides = {}) => {
+      const entries = Object.entries({ [override]: 'https://github.com/example/label-demo.git', ...config });
+      const env = { ...process.env, GIT_CONFIG_COUNT: String(entries.length),
+        GIT_ALLOW_PROTOCOL: 'file', GIT_DIFF_OPTS: '', ...overrides };
+      for (const [index, [key, value]] of entries.entries()) {
+        env[`GIT_CONFIG_KEY_${index}`] = key;
+        env[`GIT_CONFIG_VALUE_${index}`] = value;
+      }
+      const result = spawnSync(process.execPath, ['scripts/recall_harness.mjs', 'score', '--manifest', manifest,
+        '--rules', baseline, '--profile', profile, '--workdir', workdir, '--opengrep', process.execPath,
+        '--jobs', '1', '--out', output], { encoding: 'utf8', timeout: 20000, env });
+      assert.equal(result.status, 0, result.stderr);
+    };
+    score(scanWorkdir, out, {});
     const scored = JSON.parse(readFileSync(out, 'utf8'));
     const captured = scored.cases[0];
     const directory = join(scanWorkdir, 'cases-v4', caseDigest([current]));
@@ -2139,6 +2248,20 @@ test('local Git source bytes survive preparation, scanning, and the reported pac
     assert.equal(coverage('old', 'skipped.py').reason, 'exceeded_size_limit');
     assert.equal(coverage('old', 'partial.py').state, 'partial');
     assert.equal(coverage('old', 'unreported.py').state, 'unreported');
+    const alternate = join(root, 'alternate');
+    const alternateOut = join(root, 'alternate-score.json');
+    score(alternate, alternateOut, { 'diff.noprefix': 'true', 'diff.renames': 'false',
+      'diff.algorithm': 'histogram', 'diff.indentHeuristic': 'false', 'diff.interHunkContext': '40',
+      'diff.suppressBlankEmpty': 'true', 'color.ui': 'always' }, {
+      GIT_DIFF_OPTS: '--unified=0', GIT_LITERAL_PATHSPECS: '1',
+    });
+    const [alternateCase] = JSON.parse(readFileSync(alternateOut, 'utf8')).cases;
+    const alternateDirectory = join(alternate, 'cases-v4', caseDigest([current]));
+    assert.equal(alternateCase.hunk_hit, captured.hunk_hit);
+    assert.deepEqual(alternateCase.source_packets, captured.source_packets);
+    for (const artifact of ['diff.patch', 'changes.z']) {
+      assert.deepEqual(readFileSync(join(alternateDirectory, artifact)), readFileSync(join(directory, artifact)));
+    }
   }));
 
 test('parse warnings stay diagnostics; timeouts and failed scans make a case incomplete', async () => {
@@ -2168,7 +2291,7 @@ test('a control incomplete on both rulesets is rejected even with matching count
 });
 
 test('a resumed score reuses only exactly matching completed cases', () => feederFixture(async fixture => {
-  const { root, manifest, baseline, opts } = fixture;
+  const { root, workdir, manifest, baseline, opts } = fixture;
   const checkpointDir = join(root, 'checkpoints');
   const resumable = { ...opts, 'checkpoint-dir': checkpointDir };
   const fresh = await scoreManifest(manifest, baseline, resumable);
@@ -2200,10 +2323,12 @@ test('a resumed score reuses only exactly matching completed cases', () => feede
   assert.equal(recoveredCase.outcome, 'hit');
   assert.equal(recoveredCase.initial_scan_sides.old.timeouts, 1);
   assert.equal(readdirSync(checkpointDir).length, before + 1);
+  const existingScanDirectories = readdirSync(workdir).filter(name => name.startsWith('scan-')).sort();
   const resumedRetry = await scoreManifest(manifest, timeouts, retrySettings);
   assert.deepEqual(resumedRetry.resumed_cases, [feederRow.ghsa]);
   assert.deepEqual(resumedRetry.cases, recovered.cases);
-  assert.deepEqual(readdirSync(join(fixture.workdir, resumedRetry.scan_directory)), []);
+  assert.equal(resumedRetry.scan_directory, null);
+  assert.deepEqual(readdirSync(workdir).filter(name => name.startsWith('scan-')).sort(), existingScanDirectories);
   const noReports = structuredClone(recoveredCase);
   const watchdog = { watchdog_timeout: true, failed_exit: true, timeouts: 1 };
   noReports.initial_captures.old = null;
@@ -2223,7 +2348,8 @@ test('a resumed score reuses only exactly matching completed cases', () => feede
   const resumedWatchdog = await scoreManifest(manifest, timeouts, retrySettings);
   assert.deepEqual(resumedWatchdog.resumed_cases, [feederRow.ghsa]);
   assert.deepEqual(resumedWatchdog.cases, [noReports]);
-  assert.deepEqual(readdirSync(join(fixture.workdir, resumedWatchdog.scan_directory)), []);
+  assert.equal(resumedWatchdog.scan_directory, null);
+  assert.deepEqual(readdirSync(workdir).filter(name => name.startsWith('scan-')).sort(), existingScanDirectories);
   writeCheckpoint(checkpointDir, inputs, recoveredCase);
   const initialReport = join(fixture.workdir, recoveredCase.initial_captures.old.native_report.path);
   writeFileSync(initialReport, '{}');
@@ -2438,21 +2564,21 @@ test('reviewCapturePath verifies that both literal and resolved files stay withi
 test('captured OpenGrep traces preserve precise off-hunk matches across source files', () => {
   const anchor = 'src/controller.ts', sink = 'src/operation.ts';
   const eligibleFiles = new Set([anchor, sink]);
-  const position = (path, line) => ({ location: { physicalLocation: {
-    artifactLocation: { uri: path }, region: { startLine: line },
+  const position = (path, line, fields = {}) => ({ location: { physicalLocation: {
+    artifactLocation: { uri: path }, region: { startLine: line, ...fields },
   } } });
-  const make = threads => ({ runs: [{ results: [{
+  const make = (threads, primary) => ({ runs: [{ results: [{
     ruleId: 'test.javascript.fixture',
-    locations: [position(sink, 9).location],
+    locations: [primary.location],
     codeFlows: [{ threadFlows: threads.map(locations => ({ locations })) }],
   }] }] });
   const hunks = {
-    [anchor]: { old: [3], new: [3], new_path: anchor },
+    [anchor]: { old: [2, 3], new: [2, 3], new_path: anchor },
     [sink]: { old: [1], new: [1], new_path: 'src/moved.ts' },
   };
-  const score = (threads, newFindings = [], families = ['sql']) => scoreCase({
-    hunks, families, oldFindings: sarifFindings(make(threads), eligibleFiles, undefined, undefined, true),
-    newFindings, rules: { 'javascript.fixture': ['sql'] },
+  const score = (threads, newFindings = [], families = ['sql'], editedLines, primary = position(sink, 9)) => scoreCase({
+    hunks, families, oldFindings: sarifFindings(make(threads, primary), eligibleFiles, undefined, undefined, true),
+    newFindings, editedLines, rules: { 'javascript.fixture': ['sql'] },
   });
   const source = position(anchor, 3), endpoint = position(sink, 9);
   const positive = score([[source, endpoint], [source, endpoint]]);
@@ -2461,6 +2587,23 @@ test('captured OpenGrep traces preserve precise off-hunk matches across source f
     rule: 'javascript.fixture', sink: { path: sink, line: 9 }, anchor: { path: anchor, line: 3 },
     source_paths: [anchor, sink], fixed_sink_residual: false,
   }]);
+  const columns = (path, startColumn, endColumn) => position(path, 9, { startColumn, endColumn });
+  const primary = columns(sink, 9, 13);
+  const at = (locations, result = primary) => score([locations], [], ['sql'], undefined, result);
+  assert.equal(at([source, columns(sink, 8, 12)]).anchored_trace_matches.length, 1);
+  assert.equal(at([source, columns(sink, 2, 9)]).anchored_trace_matches, undefined);
+  assert.equal(at([source, columns(sink, 13, 20)]).anchored_trace_matches, undefined);
+  assert.equal(at([source, columns(sink, 13, 2)]).anchored_trace_matches, undefined);
+  assert.equal(at([source, position(sink, 9, { charOffset: 8 })]).anchored_trace_matches, undefined);
+  assert.equal(at([position(anchor, 3, { byteOffset: 8 }), endpoint]).anchored_trace_matches, undefined);
+  assert.equal(at([source, endpoint], position(sink, 9, { byteLength: 1 })).anchored_trace_matches, undefined);
+  const context = position(anchor, 2);
+  const editedLines = { deleted: new Map([[anchor, new Set([3])]]), added: new Map() };
+  const withEdit = score([[context, source, endpoint]], [], ['sql'], editedLines);
+  assert.equal(withEdit.hunk_hit, false);
+  assert.deepEqual(withEdit.anchored_trace_matches[0].anchor, { path: anchor, line: 3, on_deleted_line: true });
+  assert.deepEqual(score([[context, endpoint]], [], ['sql'], editedLines).anchored_trace_matches[0].anchor,
+    { path: anchor, line: 2, on_deleted_line: false });
   const fixed = [{ rule: 'javascript.fixture', path: 'src/moved.ts', line: 15 }];
   assert.equal(score([[source, endpoint]], fixed).anchored_trace_matches[0].fixed_sink_residual, true);
   assert.equal(score([[source, endpoint]], [], ['cmd']).anchored_trace_matches, undefined);

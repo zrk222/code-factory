@@ -2232,6 +2232,7 @@ def _trivy_evidence_inputs(evidence, lane, sources, disabled_rule_id):
 
 def _semgrep_rule_inventory(config, lane):
     import yaml
+    from .deep_audit_contract import _semgrep_inventory_ids
 
     if _deep_audit_io.sha256_bytes(config) != lane["ruleset_sha256"]:
         raise _deep_audit_io.RuntimeAuditError(
@@ -2243,26 +2244,15 @@ def _semgrep_rule_inventory(config, lane):
         raise _deep_audit_io.RuntimeAuditError(
             "E_SEMGREP_RULESET", "invalid Semgrep rules"
         ) from exc
-    if not isinstance(rules, list) or not 1 <= len(rules) <= 64:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_SEMGREP_RULESET", "bounded rules required"
-        )
-    if any(not isinstance(rule, dict) for rule in rules):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_SEMGREP_RULESET", "rule objects required"
-        )
-    ids = [
-        _deep_audit_io.require_str(rule.get("id"), "rule id", maximum=256)
-        for rule in rules
-    ]
-    if len(set(ids)) != len(ids) or sorted(ids) != lane.get("rule_ids"):
+    ids = _semgrep_inventory_ids(rules)
+    if ids != lane.get("rule_ids"):
         raise _deep_audit_io.RuntimeAuditError(
             "E_SEMGREP_RULESET", "signed rule inventory differs"
         )
-    inventory = {"ruleset_sha256": lane["ruleset_sha256"], "rule_ids": sorted(ids)}
+    inventory = {"ruleset_sha256": lane["ruleset_sha256"], "rule_ids": ids}
     return sorted(rules, key=lambda rule: rule["id"]), {
         "state": "VERIFIED",
-        "rule_ids": sorted(ids),
+        "rule_ids": ids,
         "sha256": _deep_audit_io.digest(inventory),
     }
 
@@ -3413,33 +3403,41 @@ def _codeql_archived_sources(source, scratch, required):
 
 
 def _codeql_query_execution(profile, inventory, source, scratch, deadline):
+    from concurrent.futures import ThreadPoolExecutor
+
     _deep_audit_io.verify_codeql_query_selection(inventory)
     records, total_bytes = [], 0
     database = scratch / "codeql-db"
-    for rule_id, query_path in sorted(inventory["query_ids"].items()):
-        result_path = _deep_audit_io._codeql_result_path(query_path)
-        artifact = _deep_audit_io.local_file(database, result_path)
-        with artifact.open("rb") as stream:
-            raw = stream.read(67_108_865)
-        total_bytes += len(raw)
-        if not raw or len(raw) > 67_108_864 or total_bytes > 536_870_912:
-            raise _deep_audit_io.RuntimeAuditError(
-                "E_CODEQL_EXECUTION", "result artifact budget exceeded"
-            )
-        records.append(
-            _deep_audit_io._codeql_query_result_record(
-                profile,
-                source,
-                scratch,
-                deadline,
-                rule_id,
-                query_path,
-                inventory["queries"][query_path],
-                result_path,
-                artifact,
-                raw,
-            )
-        )
+    ordered = sorted(inventory["query_ids"].items())
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        for start in range(0, len(ordered), 2):
+            batch = []
+            for rule_id, query_path in ordered[start : start + 2]:
+                result_path = _deep_audit_io._codeql_result_path(query_path)
+                artifact = _deep_audit_io.local_file(database, result_path)
+                with artifact.open("rb") as stream:
+                    raw = stream.read(67_108_865)
+                total_bytes += len(raw)
+                if not raw or len(raw) > 67_108_864 or total_bytes > 536_870_912:
+                    raise _deep_audit_io.RuntimeAuditError(
+                        "E_CODEQL_EXECUTION", "result artifact budget exceeded"
+                    )
+                batch.append(
+                    pool.submit(
+                        _deep_audit_io._codeql_query_result_record,
+                        profile,
+                        source,
+                        scratch,
+                        deadline,
+                        rule_id,
+                        query_path,
+                        inventory["queries"][query_path],
+                        result_path,
+                        artifact,
+                        raw,
+                    )
+                )
+            records.extend(result.result() for result in batch)
     return {
         "schema": "factory.codeql-query-execution.v1",
         "ruleset_sha256": profile["ruleset_sha256"],

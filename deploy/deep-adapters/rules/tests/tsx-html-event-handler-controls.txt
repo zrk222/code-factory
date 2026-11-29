@@ -33,3 +33,91 @@ export function textOnly(item: { name: string }) {
   // ok: javascript.html-template-unescaped-interpolation
   return `<span class="name" title="Name">${item.name}</span>`;
 }
+
+const Encoder = require("html-entities").XmlEntities;
+const encoder = new Encoder();
+const itemForm = '<input value="{VALUE}">';
+
+function renderUntyped(values) {
+  return Object.keys(values).forEach(function (key) {
+    // ruleid: javascript.html-template-unescaped-interpolation
+    itemForm.replace("{VALUE}", encoder.encode(values[key]));
+  });
+}
+function renderChecked(values) {
+  return Object.keys(values).forEach(function (key) {
+    if (typeof values[key] === "string") {
+      // ok: javascript.html-template-unescaped-interpolation
+      itemForm.replace("{VALUE}", encoder.encode(values[key]));
+    }
+  });
+}
+function renderCoerced(values) {
+  return Object.keys(values).forEach(function (key) {
+    // ok: javascript.html-template-unescaped-interpolation
+    itemForm.replace("{VALUE}", encoder.encode(String(values[key])));
+  });
+}
+function renderArrow(values) {
+  return Object.keys(values).forEach((key) => {
+    // ruleid: javascript.html-template-unescaped-interpolation
+    itemForm.replace("{VALUE}", encoder.encode(values[key]));
+  });
+}
+function renderOrdinary(values) {
+  const plainText = "ordinary text";
+  return Object.keys(values).forEach(function (key) {
+    // ok: javascript.html-template-unescaped-interpolation
+    plainText.replace("text", encoder.encode(values[key]));
+  });
+}
+function renderAfterRejection(values) {
+  return Object.keys(values).forEach(function (key) {
+    if (typeof values[key] !== "string") { return; }
+    // ok: javascript.html-template-unescaped-interpolation
+    itemForm.replace("{VALUE}", encoder.encode(values[key]));
+  });
+}
+
+function compileView(labels, key) {
+  var body = "var output = '';";
+  var label = labels[key];
+  if (label != null)
+    // ruleid: javascript.html-template-unescaped-interpolation
+    body += "output += " + "'" + (label + '').replace(/'/g, "\\'") + "'";
+  var program = "(function(){" + body + ";return output;})";
+  try { program = eval(program); } catch (error) { throw error; }
+  return program;
+}
+
+function compileEncodedView(labels, key) {
+  var body = "var output = '';";
+  var label = labels[key];
+  if (label != null)
+    // ok: javascript.html-template-unescaped-interpolation
+    body += "output += " + "'" + encodeHtml(label + '').replace(/'/g, "\\'") + "'";
+  var program = "(function(){" + body + ";return output;})";
+  try { program = eval(program); } catch (error) { throw error; }
+  return program;
+}
+
+function collectViewLabels(labels, key) {
+  var body = '';
+  var label = labels[key];
+  if (label != null)
+    // ok: javascript.html-template-unescaped-interpolation
+    body += "label: " + "'" + (label + '').replace(/'/g, "\\'") + "'";
+  return body;
+}
+
+function compileReassignedView(labels, key) {
+  var body = "var output = '';";
+  var label = labels[key];
+  label = encodeHtml(label);
+  if (label != null)
+    // ok: javascript.html-template-unescaped-interpolation
+    body += "output += " + "'" + (label + '').replace(/'/g, "\\'") + "'";
+  var program = "(function(){" + body + ";return output;})";
+  try { program = eval(program); } catch (error) { throw error; }
+  return program;
+}

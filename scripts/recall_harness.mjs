@@ -18,7 +18,7 @@
 //            [--labels labels.json] [--require-reviewed-controls true]
 //   observe  --controls deltas.json --labels labels.json   (queue emitted control alerts for review)
 //   review-alerts --score result.json --score-sha256 HEX --workdir DIR --out alerts.json
-//                 [--side fixed --rules ruleset.yml]
+//                 [--side fixed --rules ruleset.yml [--include-off-hunk true]]
 //   compare  before.json after.json
 //
 // Scoring runs the production profile argv (deploy/deep-adapters/profiles),
@@ -35,7 +35,7 @@ import { availableParallelism, tmpdir } from 'node:os';
 import { basename, delimiter, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
-import { changedFiles, completeFixedCoverage, coverageGapEntries, coverageGaps, engineCoverage, fileCoverage, sarifPath, summarizeCoverage } from './recall_coverage.mjs';
+import { changedFiles, completeFixedCoverage, coverageGapEntries, coverageGaps, fileCoverage, parseEngineCoverage, sarifPath, summarizeCoverage } from './recall_coverage.mjs';
 import { engineTargetIgnores, PARSER_LANGUAGE, readRuleMetadata, scannerPathPolicy } from './recall_coverage.mjs';
 import { hunkAdjudicationIdentity, loadAdjudicatedLosses } from './recall_losses.mjs';
 
@@ -98,9 +98,20 @@ function appendHunk(files, match, oldPath, newPath, keep) {
   }
 }
 
+const gitPathUtf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
 function diffPath(header, prefix) {
   const raw = header.slice(4).replace(/\t$/, '');
-  const path = raw.startsWith('"') ? JSON.parse(raw) : raw;
+  // Git also quotes UTF-8 bytes as octal and uses two C escapes that JSON lacks.
+  const path = raw.startsWith('"') ? JSON.parse(raw.replace(/((?:\\[0-3][0-7]{2})+)|\\([av])|\\./g,
+    (token, octal, control) => {
+      if (octal) {
+        const bytes = Buffer.from(octal.slice(1).split('\\').map(byte => Number.parseInt(byte, 8)));
+        return JSON.stringify(gitPathUtf8.decode(bytes)).slice(1, -1);
+      }
+      if (control) return control === 'a' ? '\\u0007' : '\\u000b';
+      return token;
+    })) : raw;
   return path.startsWith(prefix) ? path.slice(prefix.length) : null;
 }
 
@@ -126,9 +137,23 @@ function readEditLine(cursor, line) {
   return true;
 }
 
-function editRecorder() {
+const versionAssignment = /^\s*(VERSION|__version__)\s*=\s*(['"])\d+(?:\.\d+){1,3}(?:[-+][0-9A-Za-z.-]+)?\2\s*;?\s*$/;
+
+function editRecorder(keep) {
   const deleted = new Map(), added = new Map();
-  let cursor = null, valid = true;
+  const versionLines = { '-': new Set(), '+': new Set() };
+  let cursor = null, valid = true, versionsOnly = true;
+  function recordVersion(line) {
+    const side = line[0];
+    const hits = versionLines[side];
+    if (!hits || !versionsOnly) return;
+    const { path } = cursor[side === '-' ? 'old' : 'fixed'];
+    if (!keep(path)) return;
+    const match = versionAssignment.exec(line.slice(1));
+    const key = match && JSON.stringify([path, match[1]]);
+    if (!key || hits.has(key)) versionsOnly = false;
+    else hits.add(key);
+  }
   return {
     start(match, oldPath, newPath) {
       const [oldStart, oldCount, newStart, newCount] = [match[1], match[2] ?? '1', match[3], match[4] ?? '1'].map(Number);
@@ -139,23 +164,32 @@ function editRecorder() {
     },
     consume(line) {
       if (!hunkHasLines(cursor)) return false;
-      if (readEditLine(cursor, line)) return true;
+      if (readEditLine(cursor, line)) {
+        recordVersion(line);
+        return true;
+      }
       cursor = null;
       valid = false;
       return false;
     },
     finish(editedLines) {
-      if (valid && !hunkHasLines(cursor)) Object.assign(editedLines, { deleted, added });
+      if (!valid || hunkHasLines(cursor)) return;
+      Object.assign(editedLines, { deleted, added });
+      const removed = versionLines['-'], inserted = versionLines['+'];
+      if (versionsOnly && removed.size && removed.size === inserted.size && [...removed].every(key => inserted.has(key))) {
+        editedLines.version_assignments_only = true;
+      }
     },
   };
 }
 
 // Old- and new-side line sets of every in-language, non-test file in a -U5 diff.
 export function parseHunks(diff, extensions, editedLines = null) {
-  const files = {}, edits = editedLines ? editRecorder() : null;
+  const files = {};
   let oldPath = null, newPath = null;
   let inHunks = false;
   const keep = path => path && extensions.some(ext => path.endsWith(`.${ext}`)) && !isTestPath(path);
+  const edits = editedLines ? editRecorder(keep) : null;
   for (const line of diff.replace(/\n$/, '').split('\n')) {
     if (edits?.consume(line)) continue;
     if (line.startsWith('diff --git ')) { oldPath = newPath = null; inHunks = false; continue; }
@@ -171,13 +205,13 @@ export function parseHunks(diff, extensions, editedLines = null) {
   return files;
 }
 
-function requireRuleMetadata(rules) {
+export function requireRuleMetadata(rules) {
   const records = readRuleMetadata(rules);
   if (!records?.length) throw new Error('Recall requires parseable YAML rules with unique ids. Check the rules and Code Factory Python runtime.');
   return records;
 }
 
-function familiesByRule(records) {
+export function familiesByRule(records) {
   return Object.fromEntries(records.map(({ id, cwes }) => [id,
     familiesFor(cwes.map(cwe => cwe.replace(/[-\s"']/g, '').replace(/^CWE/, 'CWE-')))]));
 }
@@ -309,17 +343,23 @@ export function sarifTraceThreads(result, resolvePath, includeSpans = false) {
       const path = resolvePath(location.artifactLocation);
       const line = location.region?.startLine;
       if (!Number.isSafeInteger(line) || line < 1) return { path, state: 'invalid_line' };
-      if (!includeSpans) return { path, line };
-      const span = regionSpan(location.region);
+      const span = includeSpans ? regionSpan(location.region) : null;
       return { path, line, ...(span ? { span } : {}),
         ...(!lineCoordinatesOnly(location.region) ? { mixed_coordinates: true } : {}) };
     })));
 }
 
-function verifiedTraceSteps(thread, path, line) {
+function disjointTraceSpans(a, b) {
+  if (!a || !b) return false;
+  return [a, b].some(([, lines, end], index, spans) =>
+    lines === 0 && end != null && spans[1 - index][0] != null && end <= spans[1 - index][0]);
+}
+
+function verifiedTraceSteps(thread, finding) {
   const steps = thread.filter(step => step.state !== 'nonphysical');
   const sink = steps.at(-1);
-  if (steps.length < 2 || sink?.path !== path || sink.line !== line
+  if (steps.length < 2 || sink.path !== finding.path || sink.line !== finding.line
+    || finding.mixed_coordinates || disjointTraceSpans(sink.span, finding.span)
     || steps.some(step => step.state || step.mixed_coordinates || !step.path
       || !Number.isSafeInteger(step.line) || step.line < 1)) {
     return null;
@@ -328,21 +368,24 @@ function verifiedTraceSteps(thread, path, line) {
 }
 
 // Match a complete, source-bound flow to a changed line while keeping its actual endpoint.
-export function anchoredTraceMatches({ oldFindings, newFindings, hunks, families, rules, flows }) {
+export function anchoredTraceMatches({ oldFindings, newFindings, hunks, families, rules, flows, deletedLines }) {
   const wanted = new Set(families);
   const sinkKey = (rule, path) => JSON.stringify([rule, path]);
   const fixedSinks = new Set(newFindings.map(({ rule, path }) => sinkKey(rule, path)));
   const matches = new Map();
+  const onDeletedLine = ({ path, line }) => deletedLines?.get(path)?.has(line) === true;
   for (const [index, finding] of oldFindings.entries()) {
     const { rule, path, line, span } = finding;
     if (hunks[path]?.old?.includes(line) || !rules[rule]?.some(family => wanted.has(family))) continue;
     for (const thread of (flows?.[index] ?? finding.threads ?? []).flat()) {
-      const steps = verifiedTraceSteps(thread, path, line);
+      const steps = verifiedTraceSteps(thread, finding);
       if (!steps) continue;
-      const anchor = steps.slice(0, -1).find(step => hunks[step.path]?.old?.includes(step.line));
+      const candidates = steps.slice(0, -1).filter(step => hunks[step.path]?.old?.includes(step.line));
+      const anchor = (deletedLines && candidates.find(onDeletedLine)) ?? candidates[0];
       if (!anchor) continue;
       const match = {
-        rule, sink: { path, line, ...(span ? { span } : {}) }, anchor: { path: anchor.path, line: anchor.line },
+        rule, sink: { path, line, ...(span ? { span } : {}) },
+        anchor: { path: anchor.path, line: anchor.line, ...(deletedLines && { on_deleted_line: onDeletedLine(anchor) }) },
         source_paths: [...new Set(steps.map(step => step.path))].sort(),
         fixed_sink_residual: fixedSinks.has(sinkKey(rule, hunks[path]?.new_path ?? path)),
       };
@@ -367,9 +410,10 @@ export function sarifFindings(sarif, packetPaths, normalizeRuleId = id => id.spl
       const threads = retainThreads && result.codeFlows?.length ? sarifTraceThreads(result, artifact => {
         const path = resolveArtifact(artifact, run);
         return packetPaths?.has(path) ? path : null;
-      }) : [];
+      }, true) : [];
       out.push({ rule: normalizeRuleId(result.ruleId), path: clean(location),
         line: location.region.startLine, ...(span ? { span } : {}), trace,
+        ...(!lineCoordinatesOnly(location.region) ? { mixed_coordinates: true } : {}),
         ...(threads.length ? { threads } : {}), });
     }
   }
@@ -396,7 +440,7 @@ export function scoreCase({ families, hunks, editedLines, oldFindings, newFindin
     added_line_residuals: residual.filter(f => editedLines.added.get(f.path)?.has(f.line)).map(f => [f.rule, f.path, f.line]),
   };
   const anchored = oldFindings.some(f => f.threads?.length)
-    ? anchoredTraceMatches({ oldFindings, newFindings, hunks, families, rules }) : [];
+    ? anchoredTraceMatches({ oldFindings, newFindings, hunks, families, rules, deletedLines: editedLines?.deleted }) : [];
   return { ...(anchored.length ? { anchored_trace_matches: anchored } : {}), hunk_hit: hunkHits.length > 0, trace_hit: traceHits.length > 0, file_hit: oldHits.length > 0,
     hunk_findings: hunkHits.map(f => [f.rule, f.path, f.line]),
     ...(hunkSpans.some(Boolean) ? { hunk_spans: hunkSpans } : {}), matched_hunk_families: matchedFamilies,
@@ -503,7 +547,10 @@ function runProcess(command, args, { cwd, env, timeout = SCAN_PROCESS_TIMEOUT_MS
 
 const git = (dir, ...args) => runProcess('git', ['-C', dir, ...args], { timeout: 900000 });
 
-const gitBytes = (dir, ...args) => runProcess('git', ['-C', dir, ...args], { timeout: 900000, bytes: true });
+const gitBytes = (dir, ...args) => runProcess('git', ['-C', dir, ...args], {
+  timeout: 900000, bytes: true, env: { GIT_DIFF_OPTS: '',
+    GIT_LITERAL_PATHSPECS: '0', GIT_GLOB_PATHSPECS: '0', GIT_NOGLOB_PATHSPECS: '0', GIT_ICASE_PATHSPECS: '0' },
+});
 const byPath = (a, b) => a.path < b.path ? -1 : a.path === b.path ? 0 : 1;
 const utf8 = raw => new TextDecoder('utf-8', { fatal: true }).decode(raw);
 const packet = (path, raw) => ({ path, bytes: raw.length, sha256: sha256(raw) });
@@ -523,13 +570,20 @@ async function readBatchBlob(stream, path) {
   const header = end >= 0 && end <= 128 && stream.pending.toString('ascii', 0, end).match(/^blob (0|[1-9]\d*)$/);
   if (!header) throw new Error('Prepared source could not be read: ' + path);
   stream.pending = stream.pending.subarray(end + 1);
-  const raw = Buffer.allocUnsafe(Number(header[1]));
-  for (let offset = 0; offset < raw.length;) {
-    if (!stream.pending.length) stream.pending = await nextBlobChunk(stream.reader, path);
-    const bytes = Math.min(raw.length - offset, stream.pending.length);
-    stream.pending.copy(raw, offset, 0, bytes);
-    stream.pending = stream.pending.subarray(bytes);
-    offset += bytes;
+  const size = Number(header[1]);
+  let raw = stream.pending.subarray(0, size);
+  stream.pending = stream.pending.subarray(raw.length);
+  if (raw.length < size) {
+    const first = raw;
+    raw = Buffer.allocUnsafe(size);
+    first.copy(raw);
+    for (let offset = first.length; offset < size;) {
+      if (!stream.pending.length) stream.pending = await nextBlobChunk(stream.reader, path);
+      const bytes = Math.min(size - offset, stream.pending.length);
+      stream.pending.copy(raw, offset, 0, bytes);
+      stream.pending = stream.pending.subarray(bytes);
+      offset += bytes;
+    }
   }
   if (!stream.pending.length) stream.pending = await nextBlobChunk(stream.reader, path);
   if (stream.pending[0] !== 10) throw new Error('Invalid prepared source framing: ' + path);
@@ -556,10 +610,15 @@ async function materialize(repo, sources) {
     for (const [index, { paths, target }] of sources.entries()) {
       if (!paths.length) continue;
       timer.refresh();
+      const directories = new Set();
       for (const path of paths) {
         const raw = await readBatchBlob(stream, path);
         const location = join(target, path);
-        mkdirSync(dirname(location), { recursive: true });
+        const directory = dirname(location);
+        if (!directories.has(directory)) {
+          mkdirSync(directory, { recursive: true });
+          directories.add(directory);
+        }
         writeFileSync(location, raw);
         packets[index].push(packet(path, raw));
       }
@@ -596,7 +655,7 @@ function readCoverage(path, notes) {
     const raw = readFileSync(path);
     notes.coverage_report_sha256 = sha256(raw);
     notes.coverage_report_bytes = raw.length;
-    return engineCoverage(JSON.parse(utf8(raw)));
+    return parseEngineCoverage(raw);
   } catch (error) {
     notes.coverage_report_issue = error.code === 'ENOENT' ? 'missing' : 'invalid';
     return null;
@@ -701,9 +760,13 @@ function bindPreparedCase(directory, record, key, row, scope) {
 }
 
 async function prepareChanges(repo, dir, parent, fix, extensions) {
+  // The byte-pinned evidence uses Git's standard paths and hunk context.
+  const diffOptions = ['--no-color', '--no-ext-diff', '--no-textconv', '-O/dev/null'];
   const [inventory, diff] = await Promise.all([
-    gitBytes(repo, 'diff', '--name-status', '--no-renames', '-z', parent, fix, '--'),
-    gitBytes(repo, '-c', 'core.quotePath=false', 'diff', '-U5', parent, fix, '--',
+    gitBytes(repo, 'diff', ...diffOptions, '--name-status', '--no-renames', '-z', parent, fix, '--'),
+    gitBytes(repo, '-c', 'core.quotePath=false', '-c', 'diff.suppressBlankEmpty=false', 'diff', ...diffOptions,
+      '--src-prefix=a/', '--dst-prefix=b/', '--diff-algorithm=myers', '--indent-heuristic',
+      '--find-renames=50%', '-l1000', '--inter-hunk-context=0', '-U5', parent, fix, '--',
       ...extensions.map(ext => '*.' + ext)),
   ]);
   if (inventory.status !== 0) throw new Error('Prepared changed-file inventory could not be read');
@@ -914,19 +977,20 @@ function classifyCaseScore(result, old, fixed) {
   return { status: ['error', 'timeout', 'coverage_incomplete'].includes(outcome) ? 'incomplete' : status, outcome };
 }
 
-async function scoreOne(context, row) {
+async function scoreOne(context, row, scanRoot) {
   const prepared = await prepareCase(context.workdir, row, context.scope);
   if (prepared.status !== 'ready') return { status: prepared.status };
-  const reports = join(context.scanRoot, row.ghsa);
+  const reports = prepared.old || prepared.new ? join(scanRoot(), row.ghsa) : null;
   const { old: oldPackets, fixed: fixedPackets } = prepared.source_packets;
-  const old = await observeSide(context, prepared.old, join(reports, 'old.sarif'), oldPackets);
-  const fixed = await observeSide(context, prepared.new, join(reports, 'new.sarif'), fixedPackets);
+  const old = await observeSide(context, prepared.old, reports && join(reports, 'old.sarif'), oldPackets);
+  const fixed = await observeSide(context, prepared.new, reports && join(reports, 'new.sarif'), fixedPackets);
   const families = familiesFor(row.cwes);
   const result = scoreCase({ families, hunks: prepared.hunks, editedLines: prepared.editedLines, oldFindings: old.findings,
     newFindings: fixed.findings, rules: context.ruleMap });
   const coverage = fileCoverage(prepared.changes, { packets: prepared.source_packets,
     scans: { old, fixed }, extensions: scopeExtensions(row.ecosystem, context.scope), isTestPath });
   const rowResult = { families, changed_files: Object.keys(prepared.hunks).sort(),
+    ...(prepared.editedLines.version_assignments_only ? { version_assignments_only: true } : {}),
     revisions: prepared.revisions, source_packets: prepared.source_packets, diff_sha256: prepared.diff_sha256,
     changed_files_sha256: prepared.changed_files_sha256, file_coverage: coverage,
     scan_notes: old.diagnostics, scan_sides: { old: old.diagnostics, fixed: fixed.diagnostics },
@@ -1159,9 +1223,10 @@ async function scorePreparedManifest(manifest, opts, context) {
   };
   await verifyPins('case scoring');
   mkdirSync(context.workdir, { recursive: true });
-  context.scanRoot = mkdtempSync(join(context.workdir, 'scan-'));
-  const one = async (row, scanContext = context) => {
-    try { return { ...row, ...(await scoreOne(scanContext, row)) }; }
+  let scanDirectory;
+  const scanRoot = () => scanDirectory ??= mkdtempSync(join(context.workdir, 'scan-'));
+  const one = async (row, reports = scanRoot) => {
+    try { return { ...row, ...(await scoreOne(context, row, reports)) }; }
     catch (error) {
       if (error instanceof RecallInputDrift) throw error;
       return { ...row, status: 'error', detail: String(error.message).slice(-300) };
@@ -1214,9 +1279,8 @@ async function scorePreparedManifest(manifest, opts, context) {
     if (rows[index].outcome !== 'timeout') continue;
     retried = true;
     const initial = rows[index];
-    const serial = { ...context, scanRoot: join(context.scanRoot, 'serial') };
     const row = manifest.cases[index];
-    const recovered = { ...(await one(row, serial)), retried_serially: true,
+    const recovered = { ...(await one(row, () => join(scanRoot(), 'serial'))), retried_serially: true,
       initial_scan_sides: initial.scan_sides, initial_captures: initial.captures };
     rows[index] = recovered;
     if (checkpoints && checkpointable(recovered) && checkpointScoreIntact(context.workdir, recovered, row, context.scope)) {
@@ -1229,7 +1293,7 @@ async function scorePreparedManifest(manifest, opts, context) {
     manifest_sha256: manifest.sha256, ruleset_sha256: context.rulesSha256, profile_sha256: context.profileSha256,
     scope: context.scope, engine_args: context.extra, case_workers: jobs,
     ...(context.pathPolicy ? { scanner_path_policy: context.pathPolicy.proof } : {}),
-    scan_directory: basename(context.scanRoot),
+    scan_directory: scanDirectory ? basename(scanDirectory) : null,
     ...(checkpoints ? { resumed_cases: resumed.sort() } : {}),
     argv: profileArgv(context.profile, { bin: context.bin, rules: '{rules}', report: '{report}', source: '{source}', extra: context.extra }),
     summary: summarize(rows), cases: rows };
@@ -1557,15 +1621,17 @@ function executablePath(command) {
   throw new Error('Recall engine executable could not be resolved');
 }
 
-async function fileFingerprint(path) {
+const ENGINE_HASH_READ_BYTES = 1024 * 1024;
+
+async function fileFingerprint(path, highWaterMark) {
   const digest = createHash('sha256');
-  for await (const bytes of createReadStream(path)) digest.update(bytes);
+  for await (const bytes of createReadStream(path, { highWaterMark })) digest.update(bytes);
   return digest.digest('hex');
 }
 
 async function bindRecallEngine(profile, command) {
   const path = executablePath(command);
-  const executable_sha256 = await fileFingerprint(path);
+  const executable_sha256 = await fileFingerprint(path, ENGINE_HASH_READ_BYTES);
   const args = profile.version_argv?.slice(1) ?? ['--version'];
   const probe = await runProcess(path, args, { timeout: 30000 });
   const version = probe.stdout.trim();
@@ -1575,7 +1641,7 @@ async function bindRecallEngine(profile, command) {
 }
 
 async function verifyBoundEngine(engine, operation) {
-  if (await fileFingerprint(engine.path) !== engine.receipt.executable_sha256) {
+  if (await fileFingerprint(engine.path, ENGINE_HASH_READ_BYTES) !== engine.receipt.executable_sha256) {
     throw new RecallInputDrift(`Recall engine executable bytes changed during ${operation}`);
   }
 }
@@ -2259,8 +2325,13 @@ async function controlDeltas_(opts, engine, controlSettings, plan = null) {
         // The checkpoint binds the bytes. Each native scan uses a private path.
         ignoreFile = join(mkdtempSync(join(scanRoot, 'scope-')), 'registered.ignore');
         writeFileSync(ignoreFile, ignoreContents, { flag: 'wx', mode: 0o600 });
+        // OpenGrep's inventory flag also disables an explicitly named ignore file.
+        const keep = arg => !/^--x-ignore-semgrepignore-files(?:=|$)/.test(arg);
+        const [command, ...remaining] = base.profile.commands;
+        const profile = { ...base.profile, commands: [{ ...command, argv: command.argv.filter(keep) }, ...remaining] };
         for (const arm of [effectiveBase, effectiveCandidate]) {
-          arm.extra = [...arm.extra, `--semgrepignore-filename=${ignoreFile}`];
+          arm.profile = profile;
+          arm.extra = [...arm.extra.filter(keep), `--semgrepignore-filename=${ignoreFile}`];
         }
         verifyInputs();
       }
@@ -2503,7 +2574,7 @@ function replayCaseSide(row, side, retained, preparedSource, pathPolicy, sarifCa
   }
   const { hashes, findings, diagnostics } = capturedFindings(
     retained.sarif, row.source_packets[side], sarifCache, notes.report_sha256);
-  const coverage = retained.native_report ? engineCoverage(JSON.parse(utf8(retained.native_report))) : null;
+  const coverage = retained.native_report ? parseEngineCoverage(retained.native_report) : null;
   diagnostics.timeouts = Math.max(diagnostics.timeouts, coverage?.timeouts ?? 0);
   if (Object.entries(diagnostics).some(([key, value]) => value !== notes[key])) {
     throw new Error('Scan diagnostics differ from retained reports');
@@ -2542,7 +2613,8 @@ export function replayCaseScore(root, input, row, retained, rules, scope, pathPo
     scan_sides: { old: row.scan_sides?.old, fixed: row.scan_sides?.fixed } },
   prepared.source_packets.old, prepared.source_packets.fixed);
   return { ...scored, hunk_spans: scored.hunk_spans, fix_side_residual_spans: scored.fix_side_residual_spans,
-    ...classification, families, file_coverage, changed_files: Object.keys(prepared.hunks).sort() };
+    ...classification, families, file_coverage, changed_files: Object.keys(prepared.hunks).sort(),
+    ...(Object.hasOwn(row, 'version_assignments_only') ? { version_assignments_only: prepared.editedLines.version_assignments_only } : {}) };
 }
 
 function oldReviewAlerts(root, row, rulesSha256) {
@@ -2572,7 +2644,7 @@ function oldReviewAlerts(root, row, rulesSha256) {
   return alerts;
 }
 
-function fixedReviewAlerts(root, row, rulesSha256, rules, scope) {
+function fixedReviewAlerts(root, row, rulesSha256, rules, scope, includeOffHunk) {
   const packets = row.source_packets?.fixed;
   if (!Array.isArray(packets) || !Array.isArray(row.fix_side_residual)) {
     throw new Error('Review score has no fixed-side packet or residual evidence');
@@ -2589,11 +2661,16 @@ function fixedReviewAlerts(root, row, rulesSha256, rules, scope) {
     || (row.fix_side_residual_spans && caseDigest(row.fix_side_residual_spans) !== caseDigest(spans ?? []))) {
     throw new Error('Review fixed-side hunk positions or spans differ from score capture');
   }
-  return computed.fix_side_residual.map(([rule, path, line], index) => {
-    const span = spans?.[index];
-    return { case: row.ghsa, root: source, path, line, rule, ...(span ? { span } : {}),
-      source_sha256: hashes.get(path), rules_sha256: rulesSha256, on_fix_hunk: true, side: 'fixed' };
+  const alert = (rule, path, line, span, onFixHunk) => ({
+    case: row.ghsa, root: source, path, line, rule, ...(span ? { span } : {}),
+    source_sha256: hashes.get(path), rules_sha256: rulesSha256, on_fix_hunk: onFixHunk, side: 'fixed',
   });
+  const residuals = computed.fix_side_residual;
+  if (!includeOffHunk) return residuals.map(([rule, path, line], index) => alert(rule, path, line, spans?.[index], true));
+  const identity = (location, span) => JSON.stringify([...location, span ?? null]);
+  const onHunk = new Set(residuals.map((location, index) => identity(location, spans?.[index])));
+  return findings.map(({ rule, path, line, span }) =>
+    alert(rule, path, line, span, onHunk.has(identity([rule, path, line], span))));
 }
 
 function requireDistinctOutput(real, output, input, label) {
@@ -2629,6 +2706,10 @@ function reviewAlerts(opts) {
   const side = opts.side ?? 'old';
   if (!['old', 'fixed'].includes(side)) throw new Error('Review --side must be old or fixed');
   if (side === 'fixed' && typeof opts.rules !== 'string') throw new Error('Fixed-side review requires --rules');
+  const includeOffHunk = opts['include-off-hunk'];
+  if (Object.hasOwn(opts, 'include-off-hunk') && (side !== 'fixed' || !['true', 'false'].includes(includeOffHunk))) {
+    throw new Error('Review --include-off-hunk must be true or false and requires --side fixed');
+  }
   assertReviewOutput(opts.out, opts.score, root, side === 'fixed' ? opts.rules : undefined);
   let rules;
   if (side === 'fixed') {
@@ -2638,7 +2719,7 @@ function reviewAlerts(opts) {
   }
   const cases = saved.cases.filter(row => scoredCase(row) && (side === 'old' || checkpointable(row)));
   const alerts = cases.flatMap(row => side === 'old' ? oldReviewAlerts(root, row, saved.ruleset_sha256)
-    : fixedReviewAlerts(root, row, saved.ruleset_sha256, rules, saved.scope));
+    : fixedReviewAlerts(root, row, saved.ruleset_sha256, rules, saved.scope, includeOffHunk === 'true'));
   writeFileSync(opts.out, `${JSON.stringify(alerts, null, 1)}\n`);
   console.log(JSON.stringify({ alerts: alerts.length, scored_cases: cases.length, omitted_cases: saved.cases.length - cases.length }));
 }

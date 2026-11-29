@@ -1,0 +1,40 @@
+{
+  "advisory": "GHSA-j6cv-98jx-mrwr",
+  "scope": "Verified supplemental cross-language alerts on the exposed development set",
+  "registered_families": [
+    "sql"
+  ],
+  "registered_outcome": "miss",
+  "alert_proof": {
+    "old": {
+      "sarif_sha256": "a11c0db6b8f7f9bd707dac0600452dc13c9ca87bd581cd52106c991ea0b770fb",
+      "alert_families": {
+        "path": 8,
+        "cmd": 2
+      }
+    },
+    "fixed": {
+      "sarif_sha256": "5daf9993c041675f414e9fc1d07e7f53bf3f0c138ea3a8faafb6ea59fb62d604",
+      "alert_families": {
+        "path": 8,
+        "cmd": 1
+      }
+    }
+  },
+  "scannable_score_sha256": "5497c486e682d6e11e44426068ab6d14f030af1dc1096d25ea056b2f89b77589",
+  "pattern_score_sha256": "5aeaa91a42f4c1188abab7b5d7858a929c0efc4f8f92e3dad9fc6796df2e91e3",
+  "ruleset_sha256": "4acc59c49def910baed12e9da96076e278c81c6b56bfc4d02c6df0a6a4fa6e36",
+  "source_to_sink_sha256": "6a472b7d92867d86fde7ff416b1e92e5dfcb0633bc12ee011f24ddcf8d397c3e",
+  "case_evidence_sha256": "ccfdd3770fadd7b9c18d2fcc85c9478f347a014dd096c3d079984314b295576b",
+  "exposed_strict_distinct_hits": 108,
+  "combined_advisory_hunk_hits": 109,
+  "priority_strict_hits": 22,
+  "replayed_trace_cases": 3,
+  "rejected_modified_trace": true,
+  "baseline_join_sha256": "93dd664a0d0fb9ca51a4d162ff3990922ca012284f44238efebb3b6ddebcf415",
+  "candidate_join_sha256": "0430df62ba8c427e3f74b02ddf4a79abb262ee4b321c98f75ee2d68892b3411e",
+  "local_paired_elapsed_ms": {
+    "before": 17179,
+    "after": 7475
+  }
+}

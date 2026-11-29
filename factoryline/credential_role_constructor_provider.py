@@ -8,6 +8,7 @@ from pathlib import Path
 from types import FunctionType, MethodType, SimpleNamespace
 from contextlib import contextmanager
 from .finite_capture import finite_provider_mutation_index
+from .provenance import _ast_matches_source
 from .review_audits import _resolved_ast_name
 from .review_integrity import bind_source_call
 from urllib.parse import urlsplit
@@ -2133,16 +2134,6 @@ def _current_cache_epoch(state, key, helper_epoch, before):
         return prior[1]
     state.helper_epoch[key] = (helper_epoch, None)
     return before
-
-
-def _ast_matches_source(raw, tree):
-    try:
-        parsed = ast.parse(raw)
-        return ast.dump(parsed, include_attributes=True) == ast.dump(
-            tree, include_attributes=True
-        )
-    except (SyntaxError, ValueError, TypeError, RecursionError, MemoryError):
-        return False
 
 
 def _helper_snapshot(helper_epoch):

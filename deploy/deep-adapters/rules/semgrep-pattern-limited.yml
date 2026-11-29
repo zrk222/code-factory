@@ -241,6 +241,9 @@ rules:
               - pattern: ssl._create_unverified_context(...)
               - patterns:
                   - pattern: $CTX.check_hostname = False
+                  - pattern-not-inside: |
+                      if $CONDITION:
+                        ...
                   # Reported once per context, at verify_mode, when both checks are disabled.
                   - pattern-not-inside: |
                       $CTX.check_hostname = False
@@ -248,10 +251,20 @@ rules:
                       $CTX.verify_mode = ssl.CERT_NONE
               - pattern: $CTX.verify_mode = ssl.CERT_NONE
               - pattern: 'ssl.wrap_socket(..., cert_reqs=ssl.CERT_NONE, ...)'
-              - pattern: urllib3.disable_warnings(...)
-          - pattern-not-inside: |
-              if $OPTIN:
-                ...
+              - patterns:
+                  - pattern: urllib3.disable_warnings(...)
+                  - pattern-not-inside: |
+                      if $CONDITION:
+                        ...
+          - pattern-not-inside:
+              patterns:
+                - pattern-inside: |
+                    if $OPTIN:
+                      $...THEN
+                - focus-metavariable: $...THEN
+                - metavariable-regex:
+                    metavariable: $OPTIN
+                    regex: '(?i)^(?:[A-Za-z_]\w*\.)*(?:insecure|skip_verify|no_verify|allow_invalid_(?:certs|certificates)|unsafe_tls)$'
           # An explicit verification setting chooses the verified branch.
           - pattern-not-inside:
               patterns:
@@ -368,16 +381,30 @@ rules:
     languages: [javascript, typescript]
     mode: taint
     pattern-sources:
-      - pattern: '$REQ.query'
-      - pattern: '$REQ.body'
-      - pattern: '$REQ.params'
-      - patterns:
+      - label: HTML_INPUT
+        pattern: '$REQ.query'
+      - label: HTML_INPUT
+        pattern: '$REQ.body'
+      - label: HTML_INPUT
+        pattern: '$REQ.params'
+      - label: HTML_INPUT
+        patterns:
           - pattern-either:
               - pattern-inside: |
                   $MD.renderer.rules.$RULE = ($TOKENS, ...) => { ... }
               - pattern-inside: |
                   $MD.renderer.rules.$RULE = function ($TOKENS, ...) { ... }
           - pattern: $TOKENS[$INDEX]
+      - label: FRAME_URL
+        exact: true
+        patterns:
+          - pattern-inside: |
+              function $F(..., $URL, ...) {
+                ...
+                const $FRAME = document.createElement("iframe");
+                ...
+              }
+          - focus-metavariable: $URL
     options:
       symbolic_propagation: true
     pattern-sanitizers:
@@ -397,11 +424,22 @@ rules:
           - metavariable-regex:
               metavariable: $CHECK
               regex: ^(is_?[Vv]alid|[Vv]alidate|has|includes)[A-Za-z0-9_]*$
+          - pattern-not-inside: |
+              function $F(..., $X, ...) {
+                ...
+                $OBJ.$CHECK($X);
+                ...
+                const $FRAME = document.createElement("iframe");
+                ...
+                $FRAME.src = $X;
+                ...
+              }
           - focus-metavariable: $X
     pattern-sinks:
       # Only string-building or direct request values can become HTML markup.
       # Objects (JSON), buffers and helper results need review in other lanes.
-      - patterns:
+      - requires: HTML_INPUT
+        patterns:
           - pattern-either:
               - pattern: '$RES.send(`...`)'
               - pattern: '$RES.send("..." + $X)'
@@ -410,7 +448,8 @@ rules:
               - pattern: '$RES.send($REQ.$SOURCE[$FIELD])'
           - pattern: '$RES.send($HTML)'
           - focus-metavariable: $HTML
-      - patterns:
+      - requires: HTML_INPUT
+        patterns:
           - pattern-either:
               - pattern-inside: |
                   const $TOKEN = new $TOKEN_TYPE($KIND, ...);
@@ -423,6 +462,38 @@ rules:
               regex: ^["']html_(inline|block)["']$
           - pattern: $TOKEN.content = $HTML
           - focus-metavariable: $HTML
+      # A caller-controlled frame URL is active content when the iframe is attached.
+      - requires: FRAME_URL
+        patterns:
+          - pattern: $FRAME.src = $URL
+          - pattern-inside: |
+              function $F(..., $URL, ...) {
+                ...
+                const $FRAME = document.createElement("iframe");
+                ...
+                $FRAME.src = $URL;
+                ...
+                document.body.appendChild($FRAME);
+                ...
+              }
+          - pattern-not-inside:
+              patterns:
+                - pattern-inside: |
+                    import $VALIDATE from "validator/lib/isURL";
+                    ...
+                    const $POLICY: $TYPE = { ..., protocols: ["https"], require_protocol: true, ... };
+                    ...
+                - pattern: |
+                    function $F(..., $URL, ...) {
+                      ...
+                      if (!$VALIDATE($URL, {...$POLICY, ...$OPTIONS})) { throw ...; }
+                      ...
+                      const $FRAME = document.createElement("iframe");
+                      ...
+                      $FRAME.src = $URL;
+                      ...
+                    }
+          - focus-metavariable: $URL
     paths:
       exclude: ["**/test/**", "**/tests/**", "**/__tests__/**", "**/testdata/**", "**/test_data/**", "**/test-data/**", "**/fixtures/**", "**/src/test/**", "**/*_test.go", "**/test_*.py", "**/*_test.py", "**/*.test.js", "**/*.test.ts", "**/*.spec.js", "**/*.spec.ts", "**/*Test.java", "**/*Tests.java", "**/*Test.cs", "**/*Tests.cs", "**/*_test.rs", "**/*_spec.rb", "**/exploits/**", "**/exploit/**", "**/poc/**", "**/pocs/**", "**/CVE-*/**", "**/cve-*/**", "**/*.generated.*", "**/*_generated.*", "**/generated/**", "**/__generated__/**", "**/*_pb2.py", "**/*.pb.go", "**/Lib/site-packages/**", "**/site-packages/**", "**/*venv*/**", "**/node_modules/**", "**/vendor/**", "**/third_party/**", "**/third-party/**", "**/bower_components/**", "**/.history/**", "**/*.min.js", "**/tests.rs", "**/test_utils.rs", "**/test_util.rs", "**/testutil/**", "**/testutils/**", "**/TestUtils/**", "**/Pods/**", "**/Carthage/**"]
     metadata:
@@ -1074,6 +1145,28 @@ rules:
       - pattern: (int) $VALUE
       - pattern: (integer) $VALUE
       - pattern: intval(...)
+      # Recognize an escaped argument only in a bounded command template.
+      - exact: true
+        patterns:
+          - pattern: escapeshellarg($ARG)
+          - pattern-inside: $COMMAND = $PREFIX . escapeshellarg($ARG) . $SUFFIX
+          - metavariable-regex:
+              metavariable: $PREFIX
+              regex: ^"(?:[\w/\-.~]+|\{\$\w+\}) -[a-zA-Z0-9-]+ "$
+          - metavariable-regex:
+              metavariable: $SUFFIX
+              regex: ^" 2>&1"$
+      # Preserve taint on table values while treating a request key as a selection.
+      - exact: true
+        patterns:
+          - pattern: $TABLE[$INDEX]
+          - pattern-inside: |-
+              $TABLE = $LITERAL;
+              ...
+          - metavariable-regex:
+              metavariable: $LITERAL
+              regex: ^(?:array\s*)?\(\s*(?:"[A-Za-z0-9_.-]+"\s*=>\s*"[A-Za-z0-9_][A-Za-z0-9_.,:=\-]*"\s*,\s*)*(?:"[A-Za-z0-9_.-]+"\s*=>\s*"[A-Za-z0-9_][A-Za-z0-9_.,:=\-]*")?\s*\)$
+          - focus-metavariable: $INDEX
     pattern-sinks:
       - patterns:
           - pattern-either:
@@ -1390,6 +1483,10 @@ rules:
                 - pattern: (string) file_get_contents(...)
           - focus-metavariable: $VALUE
         exact: true
+      - pattern-either:
+        - pattern: strpos($PATH, "phar://")
+        - pattern: \strpos($PATH, "phar://")
+        exact: true
     pattern-sanitizers:
       - pattern: (int) $VALUE
       - pattern: (integer) $VALUE
@@ -1402,6 +1499,33 @@ rules:
               - pattern: 'unserialize(..., data: $VALUE, ...)'
               - pattern: '\unserialize(..., data: $VALUE, ...)'
           - focus-metavariable: $VALUE
+      - patterns:
+        - pattern-either:
+          - pattern: strpos($PATH, "phar://")
+          - pattern: \strpos($PATH, "phar://")
+        - pattern-either:
+          - pattern: if (0 === \strpos($PATH, 'phar://')) { ... }
+          - pattern: if (0 === strpos($PATH, 'phar://')) { ... }
+        - pattern-either:
+          - pattern-inside: 'if (0 === \strpos($PATH, ''phar://'')) { ... }
+
+              ...
+
+              if (\file_exists($PATH)) { ... }'
+          - pattern-inside: 'if (0 === strpos($PATH, ''phar://'')) { ... }
+
+              ...
+
+              if (file_exists($PATH)) { ... }'
+          - patterns:
+            - pattern-inside: 'if (0 === \strpos($PATH, ''phar://'')) { ... }
+
+                ...
+
+                if ($this->$CHECK($PATH)) { ... } elseif (...) { ... }'
+            - pattern-either:
+              - pattern-inside: class $CLASS { ... function $CHECK($INPUT) { ... return \file_exists($INPUT); } ... }
+              - pattern-inside: 'abstract class $CLASS implements $A, $B { ... protected function $CHECK(string $INPUT): bool { return \file_exists($INPUT); } ... }'
     paths:
       exclude: ["**/test/**", "**/tests/**", "**/__tests__/**", "**/testdata/**", "**/test_data/**", "**/test-data/**", "**/fixtures/**", "**/src/test/**", "**/*_test.go", "**/test_*.py", "**/*_test.py", "**/*.test.js", "**/*.test.ts", "**/*.spec.js", "**/*.spec.ts", "**/*Test.java", "**/*Tests.java", "**/*Test.cs", "**/*Tests.cs", "**/*_test.rs", "**/*_spec.rb", "**/exploits/**", "**/exploit/**", "**/poc/**", "**/pocs/**", "**/CVE-*/**", "**/cve-*/**", "**/*.generated.*", "**/*_generated.*", "**/generated/**", "**/__generated__/**", "**/*_pb2.py", "**/*.pb.go", "**/Lib/site-packages/**", "**/site-packages/**", "**/*venv*/**", "**/node_modules/**", "**/vendor/**", "**/third_party/**", "**/third-party/**", "**/bower_components/**", "**/.history/**", "**/*.min.js", "**/tests.rs", "**/test_utils.rs", "**/test_util.rs", "**/testutil/**", "**/testutils/**", "**/TestUtils/**", "**/Pods/**", "**/Carthage/**"]
     metadata:
@@ -1492,6 +1616,11 @@ rules:
               language: generic
               patterns:
                 - pattern-regex: (?i)(authorization|bearer|\w*token\b|\w*secret\b|\bpassword\b|\bpwd\b|api[_-]?key|cookie|credential|\w*user_?id\b|\bidentity\b|\bsession\w*|\baccount_?id\b)
+      # An insecure opt-in must not invert the matching invalid-peer flag.
+      - patterns:
+          - pattern: if $KEY == "tlsinsecure" { !$FLAG } else { $FLAG }
+          - pattern-inside: let $ALLOW = $EXPR;
+          - metavariable-regex: {metavariable: $ALLOW, regex: '^allow_invalid_(?:certificates|hostnames)$'}
       # BoringSSL verification setters take a positive verify flag.
       - patterns:
           - pattern-either:
@@ -1600,6 +1729,67 @@ rules:
     severity: INFO
     languages: [ruby]
     pattern-either:
+      # A custom EventMachine connection must perform both peer chain and hostname checks.
+      - patterns:
+          - pattern: $CONN.start_tls($OPTIONS)
+          - pattern-inside: |
+              module EventMachine
+                ...
+                class $WRAPPER < Connection
+                  ...
+                  def connection_completed
+                    $OWNER.connection_completed
+                  end
+                  ...
+                end
+                ...
+                class $CLIENT
+                  ...
+                  def $START(...)
+                    ...
+                    EventMachine.bind_connect(..., $WRAPPER) do |$CALLBACK|
+                      ...
+                    end
+                    ...
+                  end
+                  ...
+                  def $SECURE(...)
+                    ...
+                    <... $CONN.start_tls($OPTIONS) ...>
+                    ...
+                  end
+                  ...
+                end
+                ...
+              end
+          - pattern-not-inside: |
+              module EventMachine
+                ...
+                class $WRAPPER < Connection
+                  ...
+                  def ssl_verify_peer(...)
+                    ...
+                    if $STORE.verify(...)
+                      ...
+                    else
+                      ...
+                    end
+                    ...
+                  end
+                  ...
+                  def ssl_handshake_completed
+                    ...
+                    unless OpenSSL::SSL.verify_certificate_identity(...)
+                      ...
+                    else
+                      ...
+                    end
+                    ...
+                  end
+                  ...
+                end
+                ...
+              end
       - pattern: $CTX.verify_mode = OpenSSL::SSL::VERIFY_NONE
       - pattern: "$F(..., verify_mode: OpenSSL::SSL::VERIFY_NONE, ...)"
       - pattern: "$F(..., ssl_verify_mode: OpenSSL::SSL::VERIFY_NONE, ...)"
@@ -1630,6 +1820,41 @@ rules:
                     metavariable: $OPTIN
                     regex: >-
                       (?x)\A\s*(?:(?:\w+\.)*(?:insecure|skip_tls_verify|allow_invalid)\??|\w+\[\s*(?::|["'])(?:insecure|skip_tls_verify|allow_invalid|insecure-skip-tls-verify)["']?\s*\])(?:\s*==\s*true)?\s*\z
+                - focus-metavariable: $ASSIGN
+      # Bind TLS options to a Kubeclient constructor and preserve explicit opt-ins.
+      - patterns:
+          - pattern: OpenSSL::SSL::VERIFY_NONE
+          - pattern-inside: |-
+              def $METHOD(...)
+                ...
+                $OPTIONS = {..., :ssl_options => {..., :verify_ssl => OpenSSL::SSL::VERIFY_NONE, ...}, ...}
+                ...
+                $CLIENT = Kubeclient::Client.new(..., **$OPTIONS)
+                ...
+              end
+          - pattern-not-inside:
+              patterns:
+                - pattern-either:
+                    - pattern: |-
+                        if $OPTIN
+                          ...
+                          $ASSIGN
+                          ...
+                        end
+                    - pattern: |-
+                        if $OPTIN
+                          ...
+                          $ASSIGN
+                          ...
+                        else
+                          ...
+                        end
+                - metavariable-regex:
+                    metavariable: $OPTIN
+                    regex: ^\s*(?:allow_insecure|insecure|skip_tls_verify|allow_invalid)(?:\s*==\s*true)?\s*$
+                - metavariable-pattern:
+                    metavariable: $ASSIGN
+                    pattern: $OPT = {..., :ssl_options => {..., :verify_ssl => OpenSSL::SSL::VERIFY_NONE, ...}, ...}
                 - focus-metavariable: $ASSIGN
     paths:
       exclude: ["**/test/**", "**/tests/**", "**/__tests__/**", "**/testdata/**", "**/test_data/**", "**/test-data/**", "**/fixtures/**", "**/src/test/**", "**/*_test.go", "**/test_*.py", "**/*_test.py", "**/*.test.js", "**/*.test.ts", "**/*.spec.js", "**/*.spec.ts", "**/*Test.java", "**/*Tests.java", "**/*Test.cs", "**/*Tests.cs", "**/*_test.rs", "**/*_spec.rb", "**/exploits/**", "**/exploit/**", "**/poc/**", "**/pocs/**", "**/CVE-*/**", "**/cve-*/**", "**/*.generated.*", "**/*_generated.*", "**/generated/**", "**/__generated__/**", "**/*_pb2.py", "**/*.pb.go", "**/Lib/site-packages/**", "**/site-packages/**", "**/*venv*/**", "**/node_modules/**", "**/vendor/**", "**/third_party/**", "**/third-party/**", "**/bower_components/**", "**/.history/**", "**/*.min.js", "**/tests.rs", "**/test_utils.rs", "**/test_util.rs", "**/testutil/**", "**/testutils/**", "**/TestUtils/**", "**/Pods/**", "**/Carthage/**"]
@@ -1842,11 +2067,14 @@ rules:
       cwe: ["CWE-89"]
       scope: Typed/framework-constrained local taint candidate; no interprocedural or sanitizer guarantee.
   - id: java.request-command-injection
-    message: Review request-controlled command operands or public script evaluators using Nashorn with Java access enabled.
+    message: Review unvalidated input in command construction or a public Nashorn evaluator with Java access enabled.
     severity: INFO
     languages: [java]
     mode: taint
     pattern-sources:
+      - label: UNCHECKED_SUFFIX
+        exact: true
+        pattern: this.$FIELD = $CONFIG.findStringEntry("$ENTRY", ...)
       - patterns:
           - pattern-either:
               - pattern-inside: "$RET $F(..., javax.servlet.http.HttpServletRequest $REQ, ...) { ... }"
@@ -1865,6 +2093,26 @@ rules:
       - pattern: new javax.script.ScriptEngineManager().getEngineByName("Nashorn")
         exact: true
     pattern-sinks:
+      - requires: UNCHECKED_SUFFIX
+        patterns:
+          - pattern: this.$FIELD = $CONFIG.findStringEntry("$ENTRY", ...)
+          - metavariable-regex: {metavariable: $ENTRY, regex: '^(?:IN|OUT|INPUT|OUTPUT)_FILE_(?:ENDING|SUFFIX|EXTENSION)$'}
+          - pattern-inside: |
+              class $CLASS {
+                ...
+                $TYPE $NAMES(...) {
+                  ...
+                  return new $TYPE(..., this.$FIELD, ...);
+                }
+                ...
+                String[] $MAKE(..., $TYPE $FILES, ...) {
+                  ...
+                  $COMMAND = $COMMAND.replaceAll("$SLOT", $FILES.$ACCESSOR());
+                  ...
+                  return new String[] {"/bin/sh", "-c", $PREFIX + $COMMAND};
+                }
+                ...
+              }
       - patterns:
           - pattern-either:
               - patterns:
@@ -2264,6 +2512,9 @@ rules:
               - pattern: spawn($VALUE)
               - pattern: IO.popen($VALUE, ...)
               - pattern: Open3.$POPEN($VALUE, ...)
+              - patterns:
+                  - pattern: $MODEL.searchlogic($VALUE)
+                  - metavariable-regex: {metavariable: $MODEL, regex: '^(?:[A-Z]\w*::)*[A-Z]\w*$'}
           - focus-metavariable: $VALUE
     paths:
       exclude: ["**/test/**", "**/tests/**", "**/__tests__/**", "**/testdata/**", "**/test_data/**", "**/test-data/**", "**/fixtures/**", "**/src/test/**", "**/*_test.go", "**/test_*.py", "**/*_test.py", "**/*.test.js", "**/*.test.ts", "**/*.spec.js", "**/*.spec.ts", "**/*Test.java", "**/*Tests.java", "**/*Test.cs", "**/*Tests.cs", "**/*_test.rs", "**/*_spec.rb", "**/exploits/**", "**/exploit/**", "**/poc/**", "**/pocs/**", "**/CVE-*/**", "**/cve-*/**", "**/*.generated.*", "**/*_generated.*", "**/generated/**", "**/__generated__/**", "**/*_pb2.py", "**/*.pb.go", "**/Lib/site-packages/**", "**/site-packages/**", "**/*venv*/**", "**/node_modules/**", "**/vendor/**", "**/third_party/**", "**/third-party/**", "**/bower_components/**", "**/.history/**", "**/*.min.js", "**/tests.rs", "**/test_utils.rs", "**/test_util.rs", "**/testutil/**", "**/testutils/**", "**/TestUtils/**", "**/Pods/**", "**/Carthage/**"]
@@ -4134,180 +4385,259 @@ rules:
       cwe: ["CWE-79"]
       scope: Typed servlet request values written to the response writer or stream.
   - id: python.parameter-shell-command
-    message: External values select the executable or enter shell command text. Use an approved executable and validate command inputs.
+    message: Review external values that select an executable, enter shell command text, or become template source in an unrestricted Jinja environment.
     severity: INFO
     languages: [python]
-    mode: taint
-    pattern-sources:
-      # Report the configuration binding only when this receiver supplies argv[0].
-      - label: CONFIGURED_EXECUTABLE
-        exact: true
-        patterns:
-          - pattern-inside: |
-              class $C(...):
-                ...
+    taint:
+      sources:
+        # Match the lookup and launch before checking cross-method resets in this class.
+        - label: CONFIGURED_EXECUTABLE
+          exact: true
+          all:
+            - inside:
+                pattern: |
+                  class $C(...):
+                    ...
+                    def $LAUNCH(self, ...):
+                      ...
+                      $ARGV = [self.$FIELD, ...]
+                      ...
+                      with subprocess.Popen($ARGV, ...) as $PROC:
+                        ...
+                      ...
+                    ...
+                as: $CLASS_CONTEXT
+            - any:
+                - all:
+                    - inside: |
+                        def $SET(self, ...):
+                          ...
+                          $CONNECTION = self.get_connection(...)
+                          ...
+                    - pattern: $CONNECTION.extra_dejson.get(...)
+                      as: $SETTING
+                - pattern: os.environ.get(...)
+                  as: $SETTING
+                - pattern: os.getenv(...)
+                  as: $SETTING
+            - inside: |
                 def $SET(self, ...):
                   ...
                   self.$FIELD = $SETTING
                   ...
-                ...
-                def $LAUNCH(self, ...):
-                  ...
-                  $ARGV = [self.$FIELD, ...]
-                  ...
-                  with $CALL as $PROC:
-                    ...
-                  ...
-                ...
-          - metavariable-pattern:
-              metavariable: $CALL
-              pattern-either:
-                - patterns:
-                    - pattern: subprocess.Popen($ARGV, ...)
-                    - pattern-not: subprocess.Popen(..., executable="...", ...)
-                - patterns:
-                    - pattern-either:
-                        - pattern: subprocess.Popen($ARGV, ..., shell=$SHELL, ...)
-                        - pattern: subprocess.Popen($ARGV, ..., **$OPTIONS)
-                    - pattern-not: subprocess.Popen(..., shell=False, ...)
-          - pattern-not-inside: |
-              def $SET(self, ...):
-                ...
-                self.$FIELD = $SETTING
-                ...
-                self.$FIELD = ...
-                ...
-          - pattern-not-inside: |
-              class $C(...):
-                ...
-                def $LAUNCH(self, ...):
-                  ...
-                  self.$FIELD = ...
-                  ...
-                  $ARGV = [self.$FIELD, ...]
-                  ...
-                  with $CALL as $PROC:
-                    ...
-                  ...
-                ...
-          - pattern-not-inside: |
-              class $C(...):
-                ...
-                def $LAUNCH(self, ...):
-                  ...
-                  $ARGV = [self.$FIELD, ...]
-                  ...
-                  $ARGV = ...
-                  ...
-                  with $CALL as $PROC:
-                    ...
-                  ...
-                ...
-          - pattern-not-inside: |
-              class $C(...):
-                ...
-                def $LAUNCH(self, ...):
-                  ...
-                  $ARGV = [self.$FIELD, ...]
-                  ...
-                  $ARGV[0] = ...
-                  ...
-                  with $CALL as $PROC:
-                    ...
-                  ...
-                ...
-          - pattern: $SETTING
-          - pattern-either:
-              - patterns:
-                  - pattern-inside: |
+          where:
+            - metavariable: $CLASS_CONTEXT
+              all:
+                - pattern: |
+                    class $C(...):
+                      ...
+                - not:
+                    inside: |
+                      class $C(...):
+                        ...
+                        def $SET(self, ...):
+                          ...
+                          self.$FIELD = $SETTING
+                          ...
+                          self.$FIELD = ...
+                          ...
+                        ...
+            - metavariable: $CLASS_CONTEXT
+              all:
+                - pattern: |
+                    class $C(...):
+                      ...
                       def $SET(self, ...):
                         ...
-                        $CONNECTION = self.get_connection(...)
+                        self.$FIELD = $SETTING
                         ...
-                  - pattern: $CONNECTION.extra_dejson.get(...)
-              - pattern: os.environ.get(...)
-              - pattern: os.getenv(...)
-      # Bind the shallow context helper to the same dictionary, renderer and shell sink.
-      - label: SHALLOW_COMMAND_CONTEXT
-        exact: true
-        patterns:
-          - pattern-inside: |
-              def $SANITIZE($DICT):
-                ...
-                $RESULT = {}
-                for $K, $V in $DICT.items():
-                  if isinstance($V, str):
-                    ...
-                  else:
-                    $RESULT[$K] = $V
-                return $RESULT
-              ...
-              class $CLASS:
-                ...
-                def $RUN(..., $VALUES=None, ...):
+                      ...
+                      def $LAUNCH(self, ...):
+                        ...
+                        $ARGV = [self.$FIELD, ...]
+                        ...
+                        with $CALL as $PROC:
+                          ...
+                        ...
+                      ...
+                - not:
+                    inside: |
+                      class $C(...):
+                        ...
+                        def $LAUNCH(self, ...):
+                          ...
+                          self.$FIELD = ...
+                          ...
+                          $ARGV = [self.$FIELD, ...]
+                          ...
+                          with $CALL as $PROC:
+                            ...
+                          ...
+                        ...
+                - not:
+                    inside: |
+                      class $C(...):
+                        ...
+                        def $LAUNCH(self, ...):
+                          ...
+                          $ARGV = [self.$FIELD, ...]
+                          ...
+                          $ARGV = ...
+                          ...
+                          with $CALL as $PROC:
+                            ...
+                          ...
+                        ...
+                - not:
+                    inside: |
+                      class $C(...):
+                        ...
+                        def $LAUNCH(self, ...):
+                          ...
+                          $ARGV = [self.$FIELD, ...]
+                          ...
+                          $ARGV[0] = ...
+                          ...
+                          with $CALL as $PROC:
+                            ...
+                          ...
+                        ...
+              where:
+                - metavariable: $CALL
+                  any:
+                    - all:
+                        - pattern: subprocess.Popen($ARGV, ...)
+                        - not: subprocess.Popen(..., executable="...", ...)
+                    - all:
+                        - any:
+                            - pattern: subprocess.Popen($ARGV, ..., shell=$SHELL, ...)
+                            - pattern: subprocess.Popen($ARGV, ..., **$OPTIONS)
+                        - not: subprocess.Popen(..., shell=False, ...)
+        # Bind the helper to the same dictionary, renderer and shell sink.
+        - label: SHALLOW_COMMAND_CONTEXT
+          exact: true
+          all:
+            - inside: |
+                def $SANITIZE($DICT):
                   ...
-                  for $COMMAND in $COMMANDS:
-                    ...
-                    if $SHOULD_RENDER:
-                      $CLEANED = $SANITIZE($VALUES)
-                      $TEXT = chevron.render($COMMAND, $CLEANED)
-                    else:
-                      $TEXT = $COMMAND
-                    ...
-                    try:
-                      $RET = secure_popen($TEXT, ...)
-                    except $T as $ERR:
+                  $RESULT = {}
+                  for $K, $V in $DICT.items():
+                    if isinstance($V, str):
                       ...
                     else:
+                      $RESULT[$K] = $V
+                  return $RESULT
+                ...
+                class $CLASS:
+                  ...
+                  def $RUN(..., $VALUES=None, ...):
+                    ...
+                    for $COMMAND in $COMMANDS:
+                      ...
+                      if $SHOULD_RENDER:
+                        $CLEANED = $SANITIZE($VALUES)
+                        $TEXT = chevron.render($COMMAND, $CLEANED)
+                      else:
+                        $TEXT = $COMMAND
+                      ...
+                      try:
+                        $RET = secure_popen($TEXT, ...)
+                      except $T as $ERR:
+                        ...
+                      else:
+                        ...
                       ...
                     ...
                   ...
-                ...
-          - pattern: isinstance($V, str)
-      - patterns:
-          - pattern-inside: |
-              def $F(..., $P, ...):
-                ...
-          - focus-metavariable: $P
-          - metavariable-regex: {metavariable: $P, regex: '^(?!(?i:req|request|r|ctx|c|context|w|writer|response|res|resp|self|cls|cmd|cmds|command|commands|cmdline|cmd_line|shell_cmd|script|argv|args)$)\w+$'}
-    pattern-sanitizers:
-      - pattern: shlex.quote(...)
-      - pattern: pipes.quote(...)
-      - pattern: int(...)
-      - pattern: str(int(...))
-    pattern-sinks:
-      - requires: CONFIGURED_EXECUTABLE
-        pattern-either:
-          - pattern: $CONNECTION.extra_dejson.get(...)
-          - pattern: os.environ.get(...)
-          - pattern: os.getenv(...)
-      - requires: SHALLOW_COMMAND_CONTEXT
-        pattern: isinstance($V, str)
-      - patterns:
-          - pattern-either:
-              - pattern: subprocess.$FN($CMD, ..., shell=True, ...)
-              - pattern: Popen($CMD, ..., shell=True, ...)
-              - pattern: os.system($CMD)
-              - pattern: os.popen($CMD, ...)
-              - pattern: subprocess.getoutput($CMD)
-              - pattern: subprocess.getstatusoutput($CMD)
-              - pattern: asyncio.create_subprocess_shell($CMD, ...)
-          - focus-metavariable: $CMD
-      # Command strings handed to a shell wrapper (secure_popen, run_command...).
-      - patterns:
-          - pattern: $RUN($CMD, ...)
-          - metavariable-regex:
-              metavariable: $RUN
+            - pattern: isinstance($V, str)
+        - all:
+            - inside: |
+                def $F(..., $P, ...):
+                  ...
+          where:
+            - focus: $P
+            - metavariable: $P
+              regex: ^(?!(?i:req|request|r|ctx|c|context|w|writer|response|res|resp|self|cls|cmd|cmds|command|commands|cmdline|cmd_line|shell_cmd|script|argv|args)$)\w+$
+      sanitizers:
+        - pattern: shlex.quote(...)
+        - pattern: pipes.quote(...)
+        - pattern: int(...)
+        - pattern: str(int(...))
+      sinks:
+        - requires: CONFIGURED_EXECUTABLE
+          any:
+            - pattern: $CONNECTION.extra_dejson.get(...)
+            - pattern: os.environ.get(...)
+            - pattern: os.getenv(...)
+        - requires: SHALLOW_COMMAND_CONTEXT
+          pattern: isinstance($V, str)
+        - all:
+            - any:
+                - pattern: subprocess.$FN($CMD, ..., shell=True, ...)
+                - pattern: Popen($CMD, ..., shell=True, ...)
+                - pattern: os.system($CMD)
+                - pattern: os.popen($CMD, ...)
+                - pattern: subprocess.getoutput($CMD)
+                - pattern: subprocess.getstatusoutput($CMD)
+                - pattern: asyncio.create_subprocess_shell($CMD, ...)
+          where:
+            - focus: $CMD
+        - all:
+            # Match shell wrappers by name.
+            - pattern: $RUN($CMD, ...)
+          where:
+            - metavariable: $RUN
               regex: ^(\w*popen|run_command|run_cmd|run_shell|shell_exec|exec_command|execute_command)$
-          - focus-metavariable: $CMD
+            - focus: $CMD
+        - all:
+            # Compile parameter-derived template text in an unrestricted Jinja environment.
+            - pattern: $ENV.from_string($TEMPLATE).render(...)
+            - inside: |
+                def $RENDER(..., $TEMPLATE, ...):
+                  ...
+            - any:
+                - inside: |
+                    from jinja2 import Environment
+                    ...
+                    $ENV = Environment(...)
+                    ...
+                - inside: |
+                    import jinja2
+                    ...
+                    $ENV = jinja2.Environment(...)
+                    ...
+                - inside: |
+                    try:
+                      ...
+                      from jinja2 import Environment
+                      ...
+                      $ENV = Environment(...)
+                      ...
+                    except ImportError:
+                      ...
+                    ...
+                - inside: |
+                    try:
+                      ...
+                      import jinja2
+                      ...
+                      $ENV = jinja2.Environment(...)
+                      ...
+                    except ImportError:
+                      ...
+                    ...
+            - not: $ENV.from_string("...").render(...)
+          where:
+            - focus: $TEMPLATE
     paths:
       exclude: ["**/test/**", "**/__tests__/**", "**/testdata/**", "**/test_data/**", "**/test-data/**", "**/fixtures/**", "**/src/test/**", "**/*_test.go", "**/*_test.py", "**/*.test.js", "**/*.test.ts", "**/*.spec.js", "**/*.spec.ts", "**/*Test.java", "**/*Tests.java", "**/*Test.cs", "**/*Tests.cs", "**/*_test.rs", "**/*_spec.rb", "**/exploits/**", "**/exploit/**", "**/poc/**", "**/pocs/**", "**/CVE-*/**", "**/cve-*/**", "**/*.generated.*", "**/*_generated.*", "**/generated/**", "**/__generated__/**", "**/*_pb2.py", "**/*.pb.go", "**/Lib/site-packages/**", "**/site-packages/**", "**/*venv*/**", "**/node_modules/**", "**/vendor/**", "**/third_party/**", "**/third-party/**", "**/bower_components/**", "**/.history/**", "**/*.min.js", "**/tests.rs", "**/test_utils.rs", "**/test_util.rs", "**/testutil/**", "**/testutils/**", "**/TestUtils/**", "**/Pods/**", "**/Carthage/**", "**/spec/**", "**/migrations/**", "**/tests.py"]
     metadata:
       tier: review
       category: security
       confidence: LOW
-      cwe: ["CWE-78"]
-      scope: Function parameters to shell text and configuration used to select the program in an argument vector.
+      cwe: ["CWE-78", "CWE-1336"]
+      scope: Parameters entering shell text or unrestricted Jinja template source, and configuration used to select the program in an argument vector.
+
   - id: javascript.parameter-shell-command
     message: A function parameter is built into a shell command; use execFile or spawn with an argument array instead of shell text.
     severity: INFO
@@ -4647,6 +4977,20 @@ rules:
               - pattern: Open3.$FN($CMD, {...})
               - pattern: '`...`'
           - pattern-not: Open3.$FN(*$X, ...)
+          - pattern-not-inside:
+              patterns:
+              - pattern: '$CMD = $ARGV(...)
+
+                  IO.popen($CMD, ...)'
+              - pattern-inside: "class $C\n  ...\n  private\n  ...\n  def $ARGV(...)\n    [$EXE,\
+                  \ ...].concat($TAIL.split).reject { |$ITEM| $ITEM.nil? || $ITEM == '' }\n\
+                  \  end\n  ...\nend"
+              - metavariable-regex:
+                  metavariable: $EXE
+                  regex: \A(?:(?:'[A-Za-z0-9_./:-]+'|"[A-Za-z0-9_./:-]+")|@\w+\s*\?\s*(?:'[A-Za-z0-9_./:-]+'|"[A-Za-z0-9_./:-]+")\s*:\s*(?:'[A-Za-z0-9_./:-]+'|"[A-Za-z0-9_./:-]+"))\z
+              - pattern-not-inside: "class $C\n  ...\n  def $ARGV(...)\n    ...\n  end\n  ...\n\
+                  \  def $ARGV(...)\n    ...\n  end\n  ...\nend"
+              - pattern-not-inside: "class $C\n  ...\nend\n...\nclass $C\n  ...\nend"
           - metavariable-pattern:
               metavariable: $CMD
               patterns:
@@ -5086,11 +5430,24 @@ rules:
       cwe: ["CWE-89"]
       scope: Function parameters to query text and untyped fields appended to numeric SQL updates.
   - id: go.parameter-sql-text
-    message: A caller-provided value reaches SQL text or a template with SQL helpers. Use bound SQL parameters and restrict template helpers.
+    message: Review caller-supplied SQL and query framing. Bind SQL parameters, restrict template helpers, and check lengths before writing protocol fields.
     severity: INFO
     languages: [go]
     mode: taint
     pattern-sources:
+    - label: CONNECTION_POLICY
+      exact: true
+      pattern: sqlite.Limit($CONN, $LIMIT, 0)
+    # SQL NULL output identifies a literal serializer. An immediate decimal append
+    # in the adjacent integer case has no delimiter or sign guard.
+    - label: SQL_NUMERIC
+      exact: true
+      patterns:
+      - pattern-inside: func $F(..., $B []byte, ...) ([]byte, error) { ... }
+      - pattern-inside: 'switch $V := $ARG.(type) { case ...: ... }'
+      - pattern-regex: '(?m)^[\t ]*case\s+nil\s*:\s+return\s+append\((\w+),\s*"NULL"\.\.\.\),\s*nil\r?\n(?:[\t ]*(?://[^\r\n]*)?\r?\n)*[\t ]*case\s+int64\s*:\r?\n(?:[\t ]*(?://[^\r\n]*)?\r?\n)*[\t ]*return\s+strconv\.AppendInt\(\1,\s*\w+,\s*10\)'
+      - pattern: strconv.AppendInt($B, $V, 10)
+      - focus-metavariable: $V
     # Bind the registered SQL helpers, caller text and executed template to the same renderer.
     - label: SQL_TEMPLATE
       exact: true
@@ -5137,6 +5494,43 @@ rules:
           - pattern: $V
           - pattern-not: '"..."'
       - focus-metavariable: $X
+    # Bind length narrowing to the SQL string actually appended to this query frame.
+    - label: SQL_FRAME_LENGTH
+      exact: true
+      patterns:
+      - pattern: pgio.AppendInt32($DST, int32(4 + len($MSG.$SQL) + 1))
+      - pattern-inside: |-
+          func ($MSG *$TYPE) $ENCODE($DST []byte) []byte {
+            ...
+            $DST = append($DST, $TAG)
+            ...
+            $DST = pgio.AppendInt32($DST, int32(4 + len($MSG.$SQL) + 1))
+            ...
+            $DST = append($DST, $MSG.$SQL...)
+            $DST = append($DST, 0)
+            ...
+            return $DST
+          }
+      - pattern-not-inside: |-
+          func ($MSG *$TYPE) $ENCODE($DST []byte) []byte {
+            ...
+            if len($MSG.$SQL) > math.MaxInt32 - 5 {
+              ...
+              return nil
+            }
+            ...
+            $DST = pgio.AppendInt32($DST, int32(4 + len($MSG.$SQL) + 1))
+            ...
+            $DST = append($DST, $MSG.$SQL...)
+            $DST = append($DST, 0)
+            ...
+            return $DST
+          }
+      - metavariable-regex:
+          metavariable: "$TAG"
+          regex: "^'Q'$"
+      - pattern: pgio.AppendInt32($DST, $LENGTH)
+      - focus-metavariable: $LENGTH
     pattern-sanitizers:
       - pattern: strconv.Itoa(...)
       - pattern: strconv.FormatInt(...)
@@ -5154,6 +5548,42 @@ rules:
           - pattern-not: sqlbuilder.Escape(...)
           - pattern-not: sqlbuilder.EscapeAll(...)
     pattern-sinks:
+    # Initialize the SQLite connection policy on each connection used by the pool.
+    - requires: CONNECTION_POLICY
+      patterns:
+      - pattern: sqlite.Limit($CONN, $LIMIT, 0)
+      - metavariable-regex: {metavariable: $LIMIT, regex: '(?i)^(?:sqlite(?:3)?\.)?(?:sqlite|sqlite3)?_?limit_?attached$'}
+      - pattern-inside: |
+          func $SETUP($POOL *sql.DB) error {
+            ...
+            $CONN, $ACQUIRE := $POOL.Conn(...)
+            ...
+          }
+      - pattern-inside: |
+          func $OPEN(...) (*$WRAP, error) {
+            ...
+            $DB, $OPENERR := sql.Open("sqlite", ...)
+            ...
+            if $CHECK := $SETUP($DB); $CHECK != nil { ... }
+            ...
+            return &$WRAP{$INITFIELD: $DB, ...}, nil
+          }
+          ...
+          func $SETUP($POOL *sql.DB) error { ... }
+      - pattern-inside: |
+          func $SETUP($POOL *sql.DB) error { ... }
+          ...
+          func ($RECV *$EXECWRAP) $EXEC(...) (int64, error) {
+            ...
+            $RESULT, $ERR := $RECV.$USEFIELD.Exec(...)
+            ...
+          }
+      - metavariable-comparison: {comparison: 'str($WRAP) == str($EXECWRAP)'}
+      - metavariable-comparison: {comparison: 'str($INITFIELD) == str($USEFIELD)'}
+    - requires: SQL_NUMERIC
+      patterns:
+      - pattern: strconv.AppendInt($B, $V, 10)
+      - focus-metavariable: $V
     - requires: SQL_TEMPLATE
       pattern: $LIB.SQLTemplateFuncs(&$MAP)
     - requires: PARAM
@@ -5228,6 +5658,11 @@ rules:
           metavariable: $Q
           pattern: fmt.Sprintf(...)
       - focus-metavariable: $Q
+    # Report the 32-bit frame length written before an upper-bound check.
+    - requires: SQL_FRAME_LENGTH
+      patterns:
+      - pattern: pgio.AppendInt32($DST, $LENGTH)
+      - focus-metavariable: $LENGTH
     paths:
       exclude: ["**/test/**", "**/tests/**", "**/__tests__/**", "**/testdata/**", "**/test_data/**", "**/test-data/**", "**/fixtures/**", "**/src/test/**", "**/*_test.go", "**/test_*.py", "**/*_test.py", "**/*.test.js", "**/*.test.ts", "**/*.spec.js", "**/*.spec.ts", "**/*Test.java", "**/*Tests.java", "**/*Test.cs", "**/*Tests.cs", "**/*_test.rs", "**/*_spec.rb", "**/exploits/**", "**/exploit/**", "**/poc/**", "**/pocs/**", "**/CVE-*/**", "**/cve-*/**", "**/*.generated.*", "**/*_generated.*", "**/generated/**", "**/__generated__/**", "**/*_pb2.py", "**/*.pb.go", "**/Lib/site-packages/**", "**/site-packages/**", "**/*venv*/**", "**/node_modules/**", "**/vendor/**", "**/third_party/**", "**/third-party/**", "**/bower_components/**", "**/.history/**", "**/*.min.js", "**/tests.rs", "**/test_utils.rs", "**/test_util.rs", "**/testutil/**", "**/testutils/**", "**/TestUtils/**", "**/Pods/**", "**/Carthage/**", "**/spec/**", "**/migrations/**", "**/tests.py"]
     metadata:
@@ -5235,13 +5670,16 @@ rules:
       category: security
       confidence: LOW
       cwe: ["CWE-89"]
-      scope: Function parameters in database query text or executed templates with SQL helpers in the same function.
+      scope: Function parameters in SQL text or executed SQL templates, and unchecked signed-length conversions when encoding PostgreSQL query frames.
   - id: javascript.parameter-sql-text
-    message: A function parameter is interpolated into SQL text; use a placeholder and pass the value in the parameters array.
+    message: A caller-supplied value reaches query construction. Bind SQL parameters or allowlist document-filter keys.
     severity: INFO
     languages: [javascript, typescript]
     mode: taint
     pattern-sources:
+      - label: DOCUMENT_FILTER
+        exact: true
+        pattern: Object.keys($FILTER)
       # Seed taint at the binding and let the engine follow its uses.
       - patterns:
           - pattern-either:
@@ -5301,6 +5739,47 @@ rules:
           - pattern: $QA.map((...) => $QT)
           - metavariable-regex: {metavariable: $QT, regex: '\A(?:([''"`])[(), ]*\?[?(), ]*\1|`[$@]\$\{[^`]*\}`|[''"][$@][''"]\s*\+[^,]*)\z'}
     pattern-sinks:
+      - requires: DOCUMENT_FILTER
+        patterns:
+          - pattern: Object.keys($FILTER)
+          - pattern-inside: |
+              $TYPE.prototype.$METHOD = function (..., $FILTER, ...) {
+                ...
+                Object.keys($FILTER).forEach(function ($KEY) {
+                  ...
+                  var $COND = $FILTER[$KEY];
+                  ...
+                  $KEY = $OBJ.getDatabaseColumnName($MODEL, $KEY);
+                  ...
+                  <... $QUERY[$KEY] = $COND ...>
+                  ...
+                });
+                ...
+                return $QUERY;
+              };
+          - pattern-not-inside: |
+              $TYPE.prototype.$METHOD = function (..., $FILTER, ...) {
+                ...
+                $FILTER = $SANITIZE($FILTER, ...);
+                ...
+                Object.keys($FILTER).forEach(...);
+                ...
+              };
+              ...
+              function $SANITIZE($INPUT, ...) {
+                ...
+                for (const $PROP in $INPUT) {
+                  ...
+                  if ($PROP === "$where" || $PROP === "mapReduce") {
+                    ...
+                    delete $INPUT[$PROP];
+                    ...
+                  }
+                  ...
+                }
+                ...
+                return $INPUT;
+              }
       - patterns:
           - pattern-either:
               - pattern: $DB.query($Q, ...)
@@ -5370,7 +5849,7 @@ rules:
       tier: review
       category: security
       confidence: LOW
-      cwe: ["CWE-89"]
+      cwe: ["CWE-89", "CWE-943"]
       scope: Function parameters interpolated into template or concatenated SQL passed to a driver call in the same function.
   - id: ruby.parameter-sql-text
     message: Review values interpolated into SQL and qualified keys reinterpreted inside nested conditions.
@@ -5378,6 +5857,85 @@ rules:
     languages: [ruby]
     patterns:
       - pattern-either:
+          # The adapter uses the binary data object's hex output as SQL literal text.
+          - patterns:
+              - pattern: $DATA.new($STRIP($VALUE))
+              - pattern-inside: |
+                  class $TYPE < ActiveModel::Type::Binary
+                    ...
+                    def serialize($VALUE)
+                      ...
+                      $DATA.new($STRIP($VALUE))
+                      ...
+                    end
+                    ...
+                    class $DATA < ActiveModel::Type::Binary::Data
+                      ...
+                      def initialize($RAW)
+                        $FIELD = $RAW
+                      end
+                      ...
+                      def hex
+                        $FIELD
+                      end
+                      ...
+                    end
+                    ...
+                    def $STRIP($ARG)
+                      $ARG.delete("-")
+                    end
+                    ...
+                  end
+          # Bind an interpolated request sort column to the ORM order sink.
+          - patterns:
+              - pattern: params[:order] = $VALUE
+              - pattern-inside: |
+                  class $C < $P
+                    ...
+                    def $ENTRY(...)
+                      ...
+                      if params[:order]
+                        ...
+                      else
+                        params[:order] = $VALUE
+                        ...
+                      end
+                      ...
+                      <... $QUERY(...) ...>
+                      ...
+                    end
+                    ...
+                    def $QUERY(...)
+                      ...
+                      <... $REL.order(params[:order]) ...>
+                      ...
+                    end
+                    ...
+                  end
+              - metavariable-regex:
+                  metavariable: $VALUE
+                  regex: '^"#\{\s*params\[:sort_by\]\s*\}\s+#\{'
+              - pattern-not-inside: |
+                  class $CONTROLLER < $PARENT
+                    ...
+                    def $GUARDED(...)
+                      ...
+                      params[:sort_by] = $VALIDATE(params[:sort_by])
+                      ...
+                      if params[:order]
+                        ...
+                      else
+                        params[:order] = ...
+                        ...
+                      end
+                      ...
+                    end
+                    ...
+                    def $VALIDATE($COLUMN)
+                      $ALLOW.include?($COLUMN) ? $COLUMN : "..."
+                    end
+                    ...
+                  end
           # Bind nested condition keys to their caller and their SQL identifier.
           - patterns:
               - pattern-inside: |
@@ -5406,6 +5964,25 @@ rules:
           - pattern-regex: '"(?:[^"\\\n]|\\.)*?(?<![\w.])(?:(?i:select\s[^"\n]*?\bfrom|insert\s+into|update\s+[\w.`]+\s+set|delete\s+from)|WHERE|LIMIT|OFFSET|ORDER\s+BY|GROUP\s+BY|HAVING|AND|OR)\b(?:[^"\\\n]|\\.)*?(?<!`)(?<!\\")#\{(?!\s*(?:[\w:]+\.)*(?:quote\w*|quoted_\w+|sanitize\w*|table_name|quote_table_name|quote_column_name|connection\.quote\w*)\b)(?![^}\n]*\.(?:to_[if]|to_sql|id)\s*\})[^}\n]*\}'
           # ActiveRecord query methods given an interpolated string.
           - pattern-regex: '\.(?:where|order|reorder|group|having|joins|select|pluck|from|find_by_sql|lock|count_by_sql)\(\s*(?:Arel\.sql\(\s*)?"[^"\n]*(?<!`)(?<!\\")#\{(?!\s*(?:[\w:]+\.)*(?:quote\w*|quoted_\w+|sanitize\w*|table_name|quote_table_name|quote_column_name)\b)(?![^}\n]*\.(?:to_[if]|to_sql|id)\s*\})[^}\n]*\}'
+          # Deleting interior SQL-comment delimiters can rejoin their surrounding text.
+          - patterns:
+              - pattern-inside: |
+                  module ActiveRecord
+                    ...
+                  end
+              - pattern-inside: |
+                  def $ESCAPER(...)
+                    ...
+                  end
+              - metavariable-regex:
+                  metavariable: $ESCAPER
+                  regex: '^(?:sanitize_as_sql_comment|escape_sql_comment)$'
+              - pattern-either:
+                  - pattern: $TEXT.gsub($DELIMITERS, "")
+                  - pattern: $TEXT.gsub!($DELIMITERS, "")
+              - metavariable-regex:
+                  metavariable: $DELIMITERS
+                  regex: '(?s)\A%r\{(?!.*\\A.*\\[zZ])(?=.*/.{0,48}\\\*)(?=.*\\\*.{0,48}/).*\}[imxounes]*\z'
           # Match the same validated value on both sides using the portable regex frontend.
           - patterns:
               - pattern-regex: '(?m)^[ \t]*case[ \t]+(?P<VALUE>[A-Za-z_]\w*)[ \t]*\r?$(?:\n[ \t]*(?:when[ \t]+[^\r\n]*|#[^\r\n]*)?\r?$)+'
@@ -5420,11 +5997,34 @@ rules:
       confidence: LOW
       cwe: [CWE-89]
   - id: java.parameter-sql-text
-    message: A method parameter is concatenated or formatted into SQL text; use a PreparedStatement placeholder or a bound query parameter instead.
+    message: Review unvalidated SQL text, JDBC endpoint construction, or incomplete SQL comment or identifier validation.
     severity: INFO
     languages: [java]
     mode: taint
     pattern-sources:
+      - label: SQL_GUARD_INPUT
+        exact: true
+        patterns:
+          - pattern-inside: public boolean $CHECK(String $SQL) { ... }
+          - metavariable-regex: {metavariable: $SQL, regex: '(?i)^(?:sql|query|statement)(?:Text)?$'}
+          - focus-metavariable: $SQL
+      - label: SQL_COMMENT_RE
+        exact: true
+        pattern: Pattern.compile($TEXT)
+      # A configuration getter supplies the network endpoint in raw JDBC URL concatenation.
+      - label: JDBC_ENDPOINT
+        exact: true
+        patterns:
+          - pattern-inside: |
+              import java.sql.DriverManager;
+              ...
+          - pattern-inside: String $BUILD($T $CONFIG) { ... }
+          - pattern: '"jdbc:" + ... + "://" + $CONFIG.$HOST() + ...'
+          - metavariable-regex: {metavariable: $HOST, regex: '^(?:get)?(?:Database|Server)?(?:Host|Address)$'}
+      - label: SQL_MAPPER_LIST
+        requires: __SOURCE__
+        exact: true
+        pattern: String.format("'%s'", String.join("','", $VALUES))
       - patterns:
           - pattern-either:
               - pattern-inside: $RET $M(..., $T $P, ...) { ... }
@@ -5443,6 +6043,98 @@ rules:
           # Validation, allow-list and quoting helpers return a value the caller has vetted.
           - metavariable-regex: {metavariable: $F, regex: '(?i)^\w*(valid|sanitiz|escape|quote|allow|whitelist)\w*$'}
     pattern-sinks:
+      # Track hand-quoted values into the mapper type declared by the MyBatis service.
+      - requires: SQL_MAPPER_LIST
+        patterns:
+          - pattern-inside: |
+              class $SERVICE extends com.baomidou.mybatisplus.extension.service.impl.ServiceImpl<$MAPPER, $ROW> {
+                ...
+                $MAPPER $DAO;
+                ...
+              }
+          - pattern: $DAO.$METHOD(..., $IN_LIST, ...)
+          - focus-metavariable: $IN_LIST
+      # Parsing SQL does not establish that its table and field names are valid.
+      - requires: SQL_GUARD_INPUT
+        patterns:
+          - pattern: $RULES.get($NAME)
+          - pattern-inside: |
+              public boolean $CHECK(String $SQL) {
+                ...
+                try {
+                  $ITEMS = this.$PARSE($SQL.toLowerCase());
+                  ...
+                } catch (Exception $ERROR) { ... }
+                ...
+                boolean $ALLOW = true;
+                ...
+                for ($TYPE $ITEM : $ITEMS) {
+                  String $NAME = $ITEM.getName();
+                  String $FIELDS = $RULES.get($NAME);
+                  ...
+                  if ($FIELDS != null) {
+                    if ($PREDICATE) {
+                      ...
+                      $ALLOW = false;
+                      ...
+                    }
+                    ...
+                  }
+                  ...
+                }
+                ...
+                return $ALLOW;
+              }
+          - pattern-not-inside:
+              patterns:
+                - pattern: |
+                    public boolean $CHECK(String $SQL) {
+                      ...
+                      if (!$VALIDATE($ITEMS)) { return false; }
+                      ...
+                      boolean $ALLOW = true;
+                      ...
+                    }
+                - metavariable-regex:
+                    metavariable: $VALIDATE
+                    regex: '(?i)^(?:validate|check|valid|areValid|isValid|allow)\w*(?:Identifier|Column|TableAndField)\w*$'
+          - focus-metavariable: $NAME
+      - requires: SQL_COMMENT_RE
+        patterns:
+          - pattern: Pattern.compile($TEXT)
+          - metavariable-regex: {metavariable: $TEXT, regex: '^"/\\\\\*\.\*\\\\\*/"$'}
+          - metavariable-regex: {metavariable: $GUARD, regex: '(?i)^.*sql.*(?:annotation|comment).*$'}
+          - pattern-inside: |
+              class $CLASS {
+                ...
+                static final Pattern $GUARD = Pattern.compile($TEXT);
+                ...
+                $RET $CHECK(..., String $VALUE, ...) {
+                  ...
+                  Matcher $MATCH = $GUARD.matcher($VALUE);
+                  ...
+                  if ($MATCH.find()) {
+                    ...
+                    throw new $EXCEPTION(...);
+                  }
+                  ...
+                }
+                ...
+              }
+      - requires: JDBC_ENDPOINT
+        patterns:
+          - pattern-inside: |
+              import java.sql.DriverManager;
+              ...
+          - pattern-inside: String $BUILD($T $CONFIG) { ... }
+          - pattern: '"jdbc:" + ... + "://" + $CONFIG.$HOST() + ...'
+          - metavariable-regex: {metavariable: $HOST, regex: '^(?:get)?(?:Database|Server)?(?:Host|Address)$'}
+      - patterns:
+          - pattern: $BUILDER.append("$PROPERTY").append("$PREFIX").append($X).append("`")
+          - pattern-inside: $R $F(..., StringBuilder $BUILDER, ...) { ... }
+          - metavariable-regex: {metavariable: $PROPERTY, regex: '^\w+\.$'}
+          - metavariable-regex: {metavariable: $PREFIX, regex: '^`[A-Za-z_]\w*\.$'}
+          - focus-metavariable: $X
       - patterns:
           - pattern-either:
               - pattern: '"$SQL" + $X'
@@ -5478,6 +6170,71 @@ rules:
     languages: [python]
     patterns:
       - pattern-either:
+          # A model file is read by a JVM tool after crossing an instance field.
+          - patterns:
+              - pattern: self.$FIELD = $MODEL
+              - pattern-inside: |
+                  class $C(...):
+                    ...
+                    def __init__(self, ..., $MODEL, ...):
+                      ...
+                      self.$FIELD = $MODEL
+                      ...
+                    ...
+                    def $USE(self, ...):
+                      ...
+                      $CMD = [..., "-l", self.$FIELD, ...] + $OPTIONS
+                      ...
+                      $OUT, $ERR = java($CMD, ..., classpath=$CLASSPATH, ...)
+                      ...
+                    ...
+              - pattern-not-inside: |
+                  def __init__(self, ..., $MODEL, ...):
+                    ...
+                    validate_tool_path($MODEL, ...)
+                    ...
+                    self.$FIELD = $MODEL
+                    ...
+          # A file path forwarded to an attachment reader needs confinement before the read.
+          - patterns:
+              - pattern-inside: |
+                  def $UPLOAD(..., $P, ...):
+                    ...
+              - metavariable-regex:
+                  metavariable: $UPLOAD
+                  regex: '^(?:upload(_\w+)?|\w+_upload)$'
+              - pattern-inside: |
+                  if not os.path.isabs($P):
+                    $P = os.path.abspath($P)
+                  ...
+                  with open($P, "rb") as $INPUT:
+                    ...
+              - pattern: $P = os.path.abspath($P)
+              - pattern-not-inside: |
+                  if not os.path.isabs($P):
+                    $P = os.path.abspath($P)
+                  ...
+                  Path($P).resolve().relative_to(Path($ROOT).resolve())
+                  ...
+                  with open($P, "rb") as $INPUT:
+                    ...
+              - pattern-not-inside: |
+                  if not os.path.isabs($P):
+                    $P = os.path.abspath($P)
+                  ...
+                  if not Path($P).resolve().is_relative_to(Path($ROOT).resolve()):
+                    return ...
+                  ...
+                  with open($P, "rb") as $INPUT:
+                    ...
+              - pattern-not-inside: |
+                  if not os.path.isabs($P):
+                    $P = os.path.abspath($P)
+                  ...
+                  $P = $REBOUND
+                  ...
+                  with open($P, "rb") as $INPUT:
+                    ...
           - patterns:
               # Every positive match is inside a function. Skip function-free modules before matching.
               - pattern-regex: '(?s)\A(?=.*\bdef\b).*'
@@ -5908,6 +6665,62 @@ rules:
                           ...
                       ...
                       $VALIDATE = $OTHER
+          # Apply a workspace manifest entry only after bounding the selected tree.
+          - patterns:
+              - pattern: os.path.join(self.$ROOT, $ITEM)
+              - pattern-inside: |-
+                  for $ITEM in self.$ENTRIES:
+                    ...
+                    $FULL = os.path.join(self.$ROOT, $ITEM)
+                    ...
+                    $VISIT($FULL)
+                    ...
+              - pattern-inside: |-
+                  def $COLLECT(self, ...):
+                      ...
+                      self.$ENTRIES, $INCLUDE_ALL = self.$LOAD()
+                      ...
+                      def $VISIT($PATH):
+                          ...
+                          if os.path.isdir($PATH):
+                              ...
+                              for $DIR, $DIRS, $FILES in os.walk($PATH):
+                                  ...
+                              ...
+                          ...
+                      ...
+              - pattern-inside: |-
+                  class $CLASS:
+                    ...
+                    def $LOAD(self, ...):
+                      ...
+                      $MANIFEST = os.path.join(self.$ROOT, $INCLUDE)
+                      if os.path.exists($MANIFEST):
+                        ...
+                        with open($MANIFEST, ...) as $FILE:
+                          ...
+                          $OUTPUT.extend($LINE.strip() for $LINE in $FILE if ...)
+                          ...
+                        ...
+                      ...
+                      return $OUTPUT, $ALL
+                    ...
+                    def $COLLECT(self, ...):
+                      ...
+                      self.$ENTRIES, $INCLUDE_ALL = self.$LOAD()
+                      ...
+                    ...
+              - pattern-not-inside: |-
+                  for $ITEM in self.$ENTRIES:
+                    ...
+                    $FULL = os.path.join(self.$ROOT, $ITEM)
+                    ...
+                    if os.path.commonpath([os.path.realpath(self.$ROOT), os.path.realpath($FULL)]) != os.path.realpath(self.$ROOT):
+                      ...
+                      continue
+                    ...
+                    $VISIT($FULL)
+                    ...
     paths:
       exclude: ["**/test/**", "**/__tests__/**", "**/testdata/**", "**/test_data/**", "**/test-data/**", "**/fixtures/**", "**/src/test/**", "**/*_test.go", "**/*_test.py", "**/*.test.js", "**/*.test.ts", "**/*.spec.js", "**/*.spec.ts", "**/*Test.java", "**/*Tests.java", "**/*Test.cs", "**/*Tests.cs", "**/*_test.rs", "**/*_spec.rb", "**/exploits/**", "**/exploit/**", "**/poc/**", "**/pocs/**", "**/CVE-*/**", "**/cve-*/**", "**/*.generated.*", "**/*_generated.*", "**/generated/**", "**/__generated__/**", "**/*_pb2.py", "**/*.pb.go", "**/Lib/site-packages/**", "**/site-packages/**", "**/*venv*/**", "**/node_modules/**", "**/vendor/**", "**/third_party/**", "**/third-party/**", "**/bower_components/**", "**/.history/**", "**/*.min.js", "**/tests.rs", "**/test_utils.rs", "**/test_util.rs", "**/testutil/**", "**/testutils/**", "**/TestUtils/**", "**/Pods/**", "**/Carthage/**", "**/spec/**", "**/migrations/**", "**/tests.py"]
     metadata:
@@ -5915,7 +6728,7 @@ rules:
       category: security
       confidence: LOW
       cwe: ["CWE-22"]
-      scope: Function parameters joined under a base path in a function that touches the filesystem and has no containment check; callers are not checked.
+      scope: Function parameters or workspace manifest entries joined under a base path before filesystem access without a bound containment check.
   - id: go.parameter-path-join-without-containment
     message: A function parameter is joined under a base directory and used for file access with no containment check; reject names that escape the base (filepath.IsLocal, or Rel/HasPrefix on the cleaned result).
     severity: INFO
@@ -5931,31 +6744,12 @@ rules:
           metavariable: $BASE
           patterns:
             - pattern-not: $P
-      - pattern-either:
-          - pattern-inside: |
-              func $F(...) {
-                ...
-                $SINK(...)
-                ...
-              }
-          - pattern-inside: |
-              func $F(...) $R {
-                ...
-                $SINK(...)
-                ...
-              }
-          - pattern-inside: |
-              func ($RV $RT) $F(...) {
-                ...
-                $SINK(...)
-                ...
-              }
-          - pattern-inside: |
-              func ($RV $RT) $F(...) $R {
-                ...
-                $SINK(...)
-                ...
-              }
+      - pattern-inside: |
+          func $F(...) {
+            ...
+            $SINK(...)
+            ...
+          }
       - metavariable-regex: {metavariable: $SINK, regex: '^(os\.(Open|OpenFile|ReadFile|Create|WriteFile|MkdirAll|Mkdir|Remove|RemoveAll|Rename|ReadDir|Symlink|Chmod|Lstat|Stat)|ioutil\.(ReadFile|WriteFile)|http\.ServeFile)$'}
       - pattern-not-inside: |
           func $F(...) {
@@ -6049,10 +6843,42 @@ rules:
       cwe: ["CWE-22"]
       scope: String parameters joined under a base path in a function that touches the filesystem and has no containment check; callers are not checked.
   - id: javascript.parameter-path-join-without-containment
-    message: A function parameter is joined under a base directory and used for file access with no containment check; resolve the result and require it to stay under the base.
+    message: A caller-controlled path can reach filesystem access without a root boundary. Confine the path or keep external file access opt-in.
     severity: INFO
     languages: [javascript, typescript]
     pattern-either:
+      # Package-relative bin directories must be confined before globbing through a helper.
+      - patterns:
+          - pattern: path.join($BASE, $MANIFEST.directories.bin)
+          - pattern-inside: |
+              async function $F(...) {
+                ...
+                const $DIR = path.join($BASE, $MANIFEST.directories.bin);
+                ...
+                const $LIST = await $READ($DIR);
+                ...
+              }
+              ...
+              async function $READ($ARG: $TYPE): $RESULT {
+                ...
+                <... glob(..., {..., cwd: $ARG, ...}, ...) ...>
+                ...
+              }
+          - pattern-not-inside: |
+              const $DIR = path.join($BASE, $MANIFEST.directories.bin);
+              ...
+              if (!isSubdir($BASE, $DIR)) { return ...; }
+              ...
+              const $LIST = await $READ($DIR);
+      # Default document-conversion settings must not opt in to filesystem references.
+      - patterns:
+          - pattern: '{..., externalFileAccess: true, transformDocument: $TRANSFORM, ...}'
+          - pattern-either:
+              - pattern-inside: var $DEFAULT = $OBJECT;
+              - pattern-inside: const $DEFAULT = $OBJECT;
+              - pattern-inside: var $DEFAULT = $EXPORT = $OBJECT;
+              - pattern-inside: const $DEFAULT = $EXPORT = $OBJECT;
+          - metavariable-regex: {metavariable: $DEFAULT, regex: '(?i)^(?:default|standard)\w*(?:options|settings|config)$'}
       # A parameter joined under a base directory with path.join/resolve.
       - patterns:
           - pattern-either:
@@ -6255,11 +7081,60 @@ rules:
       cwe: ["CWE-22"]
       scope: Function parameters joined under a base path in a function that calls fs and has no containment check; callers are not checked.
   - id: javascript.html-template-unescaped-interpolation
-    message: A value is interpolated into an HTML tag name or quoted attribute of a template string without an escaper; escape it for the attribute context or build the element with DOM APIs.
+    message: HTML markup includes a value without proven context-appropriate encoding. Validate the value type and encode it for the output context.
     severity: INFO
     languages: [javascript, typescript]
     patterns:
       - pattern-either:
+          # Escaping the source string delimiter alone leaves markup unencoded.
+          - patterns:
+              - pattern: $BUFFER += $PREFIX + $QUOTE + ($VALUE + $EMPTY).replace($SEARCH, $ESCAPE) + $QUOTE
+              - pattern-inside: |
+                  var $VALUE = $VALUES[$KEY];
+                  if ($VALUE != null)
+                    $BUFFER += $PREFIX + $QUOTE + ($VALUE + $EMPTY).replace($SEARCH, $ESCAPE) + $QUOTE;
+              - pattern-inside: |
+                  function $VIEW(...) {
+                    ...
+                    var $PROGRAM = $HEAD + $BUFFER + $TAIL;
+                    ...
+                    try {
+                      $PROGRAM = eval($PROGRAM);
+                      ...
+                    } catch ($ERROR) { ... }
+                    ...
+                    return $PROGRAM;
+                  }
+              - metavariable-regex: {metavariable: $EMPTY, regex: '^([\x22\x27])\1$'}
+              - metavariable-regex: {metavariable: $SEARCH, regex: '^/[\x22\x27]/[gimuysd]*$'}
+              - metavariable-regex: {metavariable: $TAIL, regex: '^[\x22\x27];\s*return\s+[$\w]+;?\s*\}\)'}
+              - metavariable-regex: {metavariable: $VIEW, regex: '(?i)^\w*(?:view|render|html|template|markup)\w*$'}
+          # Legacy XmlEntities expects a primitive string before HTML substitution.
+          - patterns:
+              - pattern-either:
+                  - pattern: $TEMPLATE.replace(..., $ENCODER.encode($VALUES[$KEY]))
+                  - pattern: $TEMPLATE.replace(...).replace(..., $ENCODER.encode($VALUES[$KEY]))
+              - pattern-inside: |
+                  var $CLASS = require("html-entities").XmlEntities;
+                  ...
+                  var $ENCODER = new $CLASS(...);
+                  ...
+                  var $TEMPLATE = $MARKUP;
+                  ...
+              - metavariable-regex:
+                  metavariable: $MARKUP
+                  regex: '^[\x22\x27]\s*<(?:input|option|textarea)\b'
+              - pattern-either:
+                  - pattern-inside: Object.keys($VALUES).forEach(function ($KEY) { ... })
+                  - pattern-inside: Object.keys($VALUES).forEach(($KEY) => { ... })
+              - pattern-either:
+                  - pattern-inside: function (..., $VALUES, ...) { ... }
+                  - pattern-inside: function $HANDLER(..., $VALUES, ...) { ... }
+              - pattern-not-inside: |
+                  if (typeof $VALUES[$KEY] === "string") { ... }
+              - pattern-not-inside: |
+                  if (typeof $VALUES[$KEY] !== "string") { return ...; }
+                  ...
           - patterns:
               - pattern: '`...${$X}...`'
               - metavariable-pattern:
@@ -6381,7 +7256,7 @@ rules:
     paths:
       exclude: ["**/test/**", "**/tests/**", "**/__tests__/**", "**/*.test.*", "**/*.spec.*", "**/examples/**", "**/docs/**", "**/scripts/**", "**/build/**", "**/dist/**", "**/gulpfile*", "**/node_modules/**", "**/*.min.js", "**/compiled/**", "**/*.development.js", "**/*.production.js"]
   - id: javascript.dom-innerhtml-from-variable
-    message: Review dynamic HTML, incomplete foreign-node sanitization, or a parameter URL opened without an opener policy.
+    message: Review dynamic HTML, incomplete foreign-node sanitization, or a caller-supplied URL used without a browser policy.
     severity: INFO
     languages: [javascript, typescript]
     patterns:
@@ -6565,10 +7440,133 @@ rules:
       cwe: ["CWE-295"]
       scope: tls.Config ClientAuth set to a mode that requests or requires client certificates without chain verification.
   - id: go.tls-peer-not-verified
-    message: The TLS peer is not verified; a gRPC client dials without transport security, or a handler trusts a peer certificate without checking VerifiedChains. Configure TLS credentials, or require len(r.TLS.VerifiedChains) > 0 first.
+    message: Review peer authentication. Verify TLS peers, check certificate validity before signature verification, and reject empty decoded WireGuard key material, and account for direct TLS when setting secure cookies.
     severity: INFO
     languages: [go]
     pattern-either:
+      # Check validity before using a parsed PEM certificate for signature verification.
+      - patterns:
+          - pattern: return $CERT.PublicKey.(*rsa.PublicKey), nil
+          - pattern-inside: |
+              func $KEY(..., $PEM string, ...) (*rsa.PublicKey, error) {
+                  ...
+                  $BLOCK, $REST := pem.Decode([]byte($PEM))
+                  ...
+                  $CERT, $PARSE := x509.ParseCertificate($BLOCK.Bytes)
+                  ...
+                  return $CERT.PublicKey.(*rsa.PublicKey), nil
+              }
+          - pattern-inside: |
+              func ($RECV *$TYPE) $VERIFY(...) error {
+                  ...
+                  $PUB, $ERR := $KEY(..., $RECV.$FIELD, ...)
+                  ...
+                  $ERR = rsa.VerifyPKCS1v15($PUB, ...)
+                  ...
+              }
+              ...
+              func $KEY(...) (*rsa.PublicKey, error) { ... }
+          - pattern-not-inside: |
+              func $KEY(...) (*rsa.PublicKey, error) {
+                  ...
+                  $CERT, $PARSE := x509.ParseCertificate(...)
+                  ...
+                  if time.Now().Before($CERT.NotBefore) || time.Now().After($CERT.NotAfter) { return nil, ... }
+                  ...
+                  return $CERT.PublicKey.(*rsa.PublicKey), nil
+              }
+      # Bind base64 key material to derivation and subsequent WireGuard peer setup.
+      - patterns:
+          - pattern: $KEY, $ERR = $KDF.DeriveKey($KEY, $BYTES)
+          - pattern-inside: |
+              func $F(...) {
+                ...
+                if $ENABLED {
+                  ...
+                  if $FETCH_ERR != nil {
+                    ...
+                  } else {
+                    ...
+                    $BYTES, $ERR := base64.StdEncoding.DecodeString($ENCODED)
+                    if $ERR != nil {
+                      ...
+                    } else {
+                      ...
+                      $KEY, $ERR = $KDF.DeriveKey($KEY, $BYTES)
+                      ...
+                    }
+                    ...
+                  }
+                  ...
+                }
+                ...
+              }
+          - pattern-inside: |
+              func $F(..., $PEER *$WG.WireGuardHandler, ...) {
+                ...
+                if $ERR2 := $PEER.SetKey(..., $KEY); $ERR2 != nil {
+                  ...
+                }
+                ...
+              }
+          - pattern-not-inside: |
+              if $ERR != nil {
+                ...
+              } else {
+                ...
+                if len($BYTES) == 0 {
+                  ...
+                  return
+                }
+                ...
+                $KEY, $ERR = $KDF.DeriveKey($KEY, $BYTES)
+                ...
+              }
+      # Tie the request scheme to the Secure flag on the cookie actually issued.
+      - patterns:
+          - pattern: $REQ.Header.Get($PROTO) == "https"
+          - pattern-inside: |-
+              func $FUNC(..., $REQ *http.Request, ...) string {
+                  ...
+                  if $REQ.Header.Get($PROTO) == "https" {
+                      return "https"
+                  } else {
+                      return "http"
+                  }
+                  ...
+              }
+          - pattern-inside: |-
+              func $LOGIN(..., $R *http.Request, ...) ($RESULT, $ERROR) {
+                  ...
+                  $SECURE := false
+                  if $FUNC($R) == "https" {
+                      $SECURE = true
+                  }
+                  ...
+                  $COOKIE := &http.Cookie{..., Secure: $SECURE, ...}
+                  ...
+                  http.SetCookie($WRITER, $COOKIE)
+                  ...
+              }
+              ...
+              func $FUNC(..., $REQ *http.Request, ...) string { ... }
+          - pattern-not-inside: |-
+              func $FUNC(..., $REQ *http.Request, ...) string {
+                  ...
+                  if $REQ.TLS != nil {
+                      return "https"
+                  }
+                  ...
+                  if $REQ.Header.Get($PROTO) == "https" {
+                      return "https"
+                  } else {
+                      return "http"
+                  }
+                  ...
+              }
+          - metavariable-regex:
+              metavariable: "$PROTO"
+              regex: "^(?:\"X-Forwarded-Proto\"|(?:[A-Za-z_]\\w*\\.)?HEADER_FORWARDED_PROTO)$"
       # A peer certificate read under a length check without VerifiedChains.
       - patterns:
           - pattern-either:
@@ -6604,7 +7602,7 @@ rules:
       category: security
       confidence: LOW
       cwe: ["CWE-295", "CWE-319"]
-      scope: Handlers that read the first peer certificate under a length check without consulting VerifiedChains, and unconditional insecure gRPC dial options.
+      scope: Unverified TLS peer certificates, unconditional insecure gRPC dial options, PEM certificates used without a validity check, decoded WireGuard key material used without a nonempty check, and cookie Secure flags derived without checking direct TLS.
   - id: javascript.tls-reject-unauthorized-disabled
     message: Certificate verification is disabled for a TLS connection; remove rejectUnauthorized false and trust the needed CA instead.
     severity: INFO
@@ -6625,3 +7623,32 @@ rules:
       confidence: LOW
       cwe: ["CWE-295"]
       scope: Unconditional rejectUnauthorized false or NODE_TLS_REJECT_UNAUTHORIZED=0; option-guarded branches are excluded.
+  - id: go.disabled-default-execution-policy
+    message: Executable policy starts disabled. Use secure defaults and require explicit
+      operator opt-in before disabling checks.
+    languages:
+    - go
+    severity: WARNING
+    metadata:
+      cwe:
+      - CWE-78
+      category: security
+      confidence: MEDIUM
+    patterns:
+    - pattern: '&$CONFIG{..., $FIELD: $POLICY{..., Enabled: $FLAG, ...}, ...}'
+    - pattern-inside: func $F(...) (*$CONFIG, error) { ... }
+    - pattern-inside: "type $POLICY struct {\n ...\n AllowedExecutables []string\n ...\n\
+        }\n...\nfunc $F(...) (*$CONFIG, error) { ... }"
+    - metavariable-regex:
+        metavariable: $F
+        regex: (?i)^(?:load|new|default|build|init)\w*(?:config|settings)$
+    - metavariable-regex:
+        metavariable: $FIELD
+        regex: ^(?:Security|ExecutionPolicy|Sandbox)$
+    - metavariable-pattern:
+        metavariable: $FLAG
+        pattern: 'false'
+    - pattern-not-inside: if $OPTIN { ... }
+    - focus-metavariable: $FLAG
+    paths:
+      exclude: ["**/test/**", "**/tests/**", "**/__tests__/**", "**/testdata/**", "**/test_data/**", "**/test-data/**", "**/fixtures/**", "**/src/test/**", "**/*_test.go", "**/test_*.py", "**/*_test.py", "**/*.test.js", "**/*.test.ts", "**/*.spec.js", "**/*.spec.ts", "**/*Test.java", "**/*Tests.java", "**/*Test.cs", "**/*Tests.cs", "**/*_test.rs", "**/*_spec.rb", "**/exploits/**", "**/exploit/**", "**/poc/**", "**/pocs/**", "**/CVE-*/**", "**/cve-*/**", "**/*.generated.*", "**/*_generated.*", "**/generated/**", "**/__generated__/**", "**/*_pb2.py", "**/*.pb.go", "**/Lib/site-packages/**", "**/site-packages/**", "**/*venv*/**", "**/node_modules/**", "**/vendor/**", "**/third_party/**", "**/third-party/**", "**/bower_components/**", "**/.history/**", "**/*.min.js", "**/tests.rs", "**/test_utils.rs", "**/test_util.rs", "**/testutil/**", "**/testutils/**", "**/TestUtils/**", "**/Pods/**", "**/Carthage/**"]

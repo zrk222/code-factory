@@ -1,0 +1,5 @@
+name: factory/csharp-revocation
+version: 0.0.1
+extractor: csharp
+dependencies:
+  codeql/csharp-all: 7.3.1

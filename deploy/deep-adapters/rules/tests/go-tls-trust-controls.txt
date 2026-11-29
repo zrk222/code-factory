@@ -1,6 +1,13 @@
 package controls
 
 import (
+	"encoding/base64"
+	"crypto"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/pem"
+	"errors"
+	"time"
 	"crypto/tls"
 	"net/http"
 
@@ -45,4 +52,179 @@ func dialOpt(addr string, plaintext bool) (*grpc.ClientConn, error) {
 		opts = append(opts, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	}
 	return grpc.Dial(addr, opts...)
+}
+
+type signatureCheck struct {
+  certificate string
+}
+
+func (s *signatureCheck) validate(digest, signature []byte) error {
+  key, err := signingKey(s.certificate)
+  if err != nil {
+    return err
+  }
+  err = rsa.VerifyPKCS1v15(key, crypto.SHA256, digest, signature)
+  return err
+}
+
+func signingKey(certificate string) (*rsa.PublicKey, error) {
+  block, _ := pem.Decode([]byte(certificate))
+  if block == nil {
+    return nil, errors.New("invalid PEM")
+  }
+  cert, err := x509.ParseCertificate(block.Bytes)
+  if err != nil {
+    return nil, err
+  }
+  // ruleid: go.tls-peer-not-verified
+  return cert.PublicKey.(*rsa.PublicKey), nil
+}
+
+func (s *signatureCheck) validateDated(digest, signature []byte) error {
+  key, err := datedSigningKey(s.certificate)
+  if err != nil {
+    return err
+  }
+  err = rsa.VerifyPKCS1v15(key, crypto.SHA256, digest, signature)
+  return err
+}
+
+func datedSigningKey(certificate string) (*rsa.PublicKey, error) {
+  block, _ := pem.Decode([]byte(certificate))
+  if block == nil {
+    return nil, errors.New("invalid PEM")
+  }
+  cert, err := x509.ParseCertificate(block.Bytes)
+  if err != nil {
+    return nil, err
+  }
+  if time.Now().Before(cert.NotBefore) || time.Now().After(cert.NotAfter) {
+    return nil, errors.New("certificate outside validity window")
+  }
+  // ok: go.tls-peer-not-verified
+  return cert.PublicKey.(*rsa.PublicKey), nil
+}
+
+func configurePeerFromDecodedSecret(peer *wg.WireGuardHandler, enabled bool, name string, key string) {
+  if enabled {
+    encoded, err := readKey(name)
+    if err != nil {
+      return
+    } else {
+      decoded, err := base64.StdEncoding.DecodeString(encoded)
+      if err != nil {
+        return
+      } else {
+        // ruleid: go.tls-peer-not-verified
+        key, err = kdf.DeriveKey(key, decoded)
+        if err != nil {
+          return
+        }
+      }
+    }
+  }
+  if err := peer.SetKey(name, key); err != nil {
+    return
+  }
+}
+
+func configurePeerWithDecodeGuard(peer *wg.WireGuardHandler, enabled bool, name string, key string) {
+  if enabled {
+    encoded, err := readKey(name)
+    if err != nil {
+      return
+    } else {
+      decoded, err := base64.StdEncoding.DecodeString(encoded)
+      if err != nil {
+        return
+      } else if len(decoded) == 0 {
+        return
+      } else {
+        // ok: go.tls-peer-not-verified
+        key, err = kdf.DeriveKey(key, decoded)
+        if err != nil {
+          return
+        }
+      }
+    }
+  }
+  if err := peer.SetKey(name, key); err != nil {
+    return
+  }
+}
+
+func configurePeerWithPrecondition(peer *wg.WireGuardHandler, enabled bool, name string, key string) {
+  if enabled {
+    encoded, err := readKey(name)
+    if err != nil {
+      return
+    } else {
+      decoded, err := base64.StdEncoding.DecodeString(encoded)
+      if err != nil {
+        return
+      } else {
+        if len(decoded) == 0 {
+          return
+        }
+        // ok: go.tls-peer-not-verified
+        key, err = kdf.DeriveKey(key, decoded)
+        if err != nil {
+          return
+        }
+      }
+    }
+  }
+  if err := peer.SetKey(name, key); err != nil {
+    return
+  }
+}
+
+func persistSession(w http.ResponseWriter, r *http.Request) (bool, error) {
+    secure := false
+    if legacyProtocol(r) == "https" {
+        secure = true
+    }
+    cookie := &http.Cookie{Name: "session", Secure: secure}
+    http.SetCookie(w, cookie)
+    return true, nil
+}
+
+func legacyProtocol(r *http.Request) string {
+    // ruleid: go.tls-peer-not-verified
+    if r.Header.Get("X-Forwarded-Proto") == "https" {
+        return "https"
+    } else {
+        return "http"
+    }
+}
+
+func persistCheckedSession(w http.ResponseWriter, r *http.Request) (bool, error) {
+    secure := false
+    if verifiedProtocol(r) == "https" {
+        secure = true
+    }
+    cookie := &http.Cookie{Name: "session", Secure: secure}
+    http.SetCookie(w, cookie)
+    return true, nil
+}
+
+func verifiedProtocol(r *http.Request) string {
+    if r.TLS != nil {
+        return "https"
+    }
+    // ok: go.tls-peer-not-verified
+    if r.Header.Get("X-Forwarded-Proto") == "https" {
+        return "https"
+    } else {
+        return "http"
+    }
+}
+
+func proxyTelemetry(r *http.Request) string {
+    // ok: go.tls-peer-not-verified
+    if r.Header.Get("X-Forwarded-Proto") == "https" {
+        return "https"
+    } else {
+        return "http"
+    }
 }

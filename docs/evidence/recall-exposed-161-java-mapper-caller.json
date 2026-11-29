@@ -1,0 +1,215 @@
+{
+  "scope": "Registered exposed-development detector change and paired static controls",
+  "advisory": "GHSA-25gv-mvm7-5h3h",
+  "ruleset_sha256": "4acc59c49def910baed12e9da96076e278c81c6b56bfc4d02c6df0a6a4fa6e36",
+  "manifest_sha256": "bb7a28c66c7062256851933a1e746c1fb33327021e53294d3a2e6e10d04deb60",
+  "strict_cases": 161,
+  "baseline_strict_hits": 107,
+  "candidate_strict_hits": 108,
+  "priority_cases": 33,
+  "priority_before": 21,
+  "priority_after": 22,
+  "gained": [
+    "GHSA-25gv-mvm7-5h3h"
+  ],
+  "lost": [],
+  "fixed_residual_alerts": 13,
+  "timeouts": 0,
+  "source_evidence": {
+    "revisions": {
+      "old": "ff77973a6ccbe0423f85f0861e1632a230186fd4",
+      "fixed": "51e2227bfe54f5d67b09411ee9a336750164e73d"
+    },
+    "diff_sha256": "c91bb19fb801cc6af33e57882eb4e4ce62c875a76854e64ad580a7bdeff6b66e",
+    "old_source_sha256": "5f5cfd81fe5e05f907da49470e8015a4ac4c32a5697b892b14bd54c33715d3bd",
+    "fixed_source_sha256": "b37424999efc5cc19cc2be855eb7a044e1d7f565154e133770d3c54ae0f9652c",
+    "hunk_spans": [
+      [
+        40,
+        0,
+        43
+      ],
+      [
+        44,
+        0,
+        47
+      ]
+    ],
+    "hunk_findings": [
+      [
+        "java.parameter-sql-text",
+        "jeecg-module-system/jeecg-system-biz/src/main/java/org/jeecg/modules/system/service/impl/SysUserServiceImpl.java",
+        463
+      ],
+      [
+        "java.parameter-sql-text",
+        "jeecg-module-system/jeecg-system-biz/src/main/java/org/jeecg/modules/system/service/impl/SysUserServiceImpl.java",
+        471
+      ]
+    ],
+    "stable_legacy_pair": {
+      "baseline_old": {
+        "report_sha256": "ffe08fc4c8c7617cd04756c1440f94e4e48ed3f9e27920c9c3109d2460c069ea",
+        "findings": []
+      },
+      "baseline_fixed": {
+        "report_sha256": "ffe08fc4c8c7617cd04756c1440f94e4e48ed3f9e27920c9c3109d2460c069ea",
+        "findings": []
+      },
+      "candidate_old": {
+        "report_sha256": "92f5493816ee573ce45f12b57feeddd8bdab1fa7ba1a30f3b6fcdc1a7959abbf",
+        "findings": [
+          [
+            "SysUserServiceImpl.java",
+            463,
+            40,
+            463,
+            43
+          ],
+          [
+            "SysUserServiceImpl.java",
+            471,
+            44,
+            471,
+            47
+          ]
+        ]
+      },
+      "candidate_fixed": {
+        "report_sha256": "ffe08fc4c8c7617cd04756c1440f94e4e48ed3f9e27920c9c3109d2460c069ea",
+        "findings": []
+      }
+    },
+    "mapper_bindings": [
+      {
+        "old": {
+          "binding": "raw_in_list",
+          "interface": {
+            "path": "jeecg-module-system/jeecg-system-biz/src/main/java/org/jeecg/modules/system/mapper/SysUserMapper.java",
+            "sha256": "3a2db899886bbb2bf4396b13a70131c4363f5afbe88117df008e6a670364c059",
+            "line": 136,
+            "on_edited_line": true
+          },
+          "mapper": {
+            "path": "jeecg-module-system/jeecg-system-biz/src/main/java/org/jeecg/modules/system/mapper/xml/SysUserMapper.xml",
+            "sha256": "86505924a4e2132ef56bbdaf744f2380952fe23a09ef19acb6714f3482439e18",
+            "line": 135,
+            "byte_offset": 4892
+          }
+        },
+        "fixed": {
+          "binding": "bound_collection",
+          "interface": {
+            "path": "jeecg-module-system/jeecg-system-biz/src/main/java/org/jeecg/modules/system/mapper/SysUserMapper.java",
+            "sha256": "0531d34296f93f1bc42445341798ccc88ed0acf13712937d00f4ac042e736e0a",
+            "line": 136,
+            "on_edited_line": true
+          },
+          "mapper": {
+            "path": "jeecg-module-system/jeecg-system-biz/src/main/java/org/jeecg/modules/system/mapper/xml/SysUserMapper.xml",
+            "sha256": "c083a0ecbd02fe2986a55587d3e3906dd2f25f133668b2a3dd83daa4d438a676",
+            "line": 137,
+            "byte_offset": 4950
+          }
+        }
+      },
+      {
+        "old": {
+          "binding": "raw_in_list",
+          "interface": {
+            "path": "jeecg-module-system/jeecg-system-biz/src/main/java/org/jeecg/modules/system/mapper/SysUserMapper.java",
+            "sha256": "3a2db899886bbb2bf4396b13a70131c4363f5afbe88117df008e6a670364c059",
+            "line": 143,
+            "on_edited_line": true
+          },
+          "mapper": {
+            "path": "jeecg-module-system/jeecg-system-biz/src/main/java/org/jeecg/modules/system/mapper/xml/SysUserMapper.xml",
+            "sha256": "86505924a4e2132ef56bbdaf744f2380952fe23a09ef19acb6714f3482439e18",
+            "line": 148,
+            "byte_offset": 5152
+          }
+        },
+        "fixed": {
+          "binding": "bound_collection",
+          "interface": {
+            "path": "jeecg-module-system/jeecg-system-biz/src/main/java/org/jeecg/modules/system/mapper/SysUserMapper.java",
+            "sha256": "0531d34296f93f1bc42445341798ccc88ed0acf13712937d00f4ac042e736e0a",
+            "line": 143,
+            "on_edited_line": true
+          },
+          "mapper": {
+            "path": "jeecg-module-system/jeecg-system-biz/src/main/java/org/jeecg/modules/system/mapper/xml/SysUserMapper.xml",
+            "sha256": "c083a0ecbd02fe2986a55587d3e3906dd2f25f133668b2a3dd83daa4d438a676",
+            "line": 153,
+            "byte_offset": 5307
+          }
+        }
+      }
+    ]
+  },
+  "controls": {
+    "preserved_fixture_findings_per_engine": 462,
+    "added_fixture_findings_per_engine": 2,
+    "engines": {
+      "2.1.0": {
+        "report_sha256": "5723bbf1649934075f09a730c3e66e570b5e74ce1497d68ad35cac95212f4947",
+        "wall_seconds": 12.237
+      },
+      "1.15.0": {
+        "report_sha256": "acdcc9465187e327133908f1205a77dfa38938bd27d7c3bdae7f77fd82c1d7cc",
+        "wall_seconds": 13.238
+      }
+    },
+    "targeted_benign_controls": {
+      "apache_commons-compress": {
+        "source_tree": {
+          "sha256": "c1914653b30e4d820508b4608a3750fcb21571e431a78215eafacd998e365ec0",
+          "entries": 1172
+        },
+        "alerts_before": 0,
+        "alerts_after": 0,
+        "coverage": {
+          "before": {
+            "expected": 425,
+            "reported": 425
+          },
+          "after": {
+            "expected": 425,
+            "reported": 425
+          }
+        }
+      },
+      "spring-projects_spring-petclinic": {
+        "source_tree": {
+          "sha256": "b1667ed7ea72a6adfe159b6a0ca550d8b5c4be0c83bfe9eed926dcb8c756430f",
+          "entries": 132
+        },
+        "alerts_before": 0,
+        "alerts_after": 0,
+        "coverage": {
+          "before": {
+            "expected": 30,
+            "reported": 30
+          },
+          "after": {
+            "expected": 30,
+            "reported": 30
+          }
+        }
+      }
+    }
+  },
+  "local_wall_seconds": {
+    "baseline": 152.0,
+    "candidate": 143.0
+  },
+  "artifacts_sha256": {
+    "java-identifier-policy-release-score.json": "a6a0cd40d2147e4ac524d16633c4f572751d49c77a7135aab23a201ac95bf4ef",
+    "java-mapper-caller-final-release-score.json": "5aeaa91a42f4c1188abab7b5d7858a929c0efc4f8f92e3dad9fc6796df2e91e3",
+    "java-mapper-caller-final-joined.json": "93dd664a0d0fb9ca51a4d162ff3990922ca012284f44238efebb3b6ddebcf415",
+    "original-33-java-mapper-caller-final.json": "5b2206799d126fe27ffde03cc87670ee9b815a5aee97a012e0757ec968b24e61",
+    "receipt.json": "ccd0f8e800b9683ca73c0d1ae18f756eb19d6284e48a22ab359885f2bd928a94",
+    "deltas.json": "ec1e6444b3f6bb9842b6bc3f6c126f2f95e5dacf6b8000a2eccf27201a40122b",
+    "java-mapper-caller-release-score.json": "e7e48e2640f88d1e74b17ead8cf6501357f83cf4f53b1a9784368d878d4b1cc0"
+  }
+}

@@ -1,0 +1,75 @@
+{
+  "scope": "Compact Go path sink scope on registered exposed data and pinned controls",
+  "candidate_ruleset_sha256": "9c791e7538524d8bfda6ab97cf1258cdcd7a7620b64e3308b3403a3e60966226",
+  "baseline_ruleset_sha256": "af31825f5f5110defa6da8dcad270898e538d9e378987aebc417fc2f881268f0",
+  "manifest_sha256": "bb7a28c66c7062256851933a1e746c1fb33327021e53294d3a2e6e10d04deb60",
+  "rules_lines_removed": 19,
+  "fixture_proof": {
+    "rules_sha256": "9c791e7538524d8bfda6ab97cf1258cdcd7a7620b64e3308b3403a3e60966226",
+    "fixture_packet_sha256": "69ec53fff79c0b29eb17a8b6df6d0010cda2036e6ca67ef8e86fb1e1978e3101",
+    "engines": {
+      "2.1.0": {
+        "exact_matching_findings": 465,
+        "baseline_report_sha256": "562afe54e8831d2eefb123751084320e27c6faf0d1756fdc7157aaa665849d75",
+        "candidate_report_sha256": "3045b6c3eca61ffd175c2fc09931640e81ff0773c41f768ac0e6aa2b6a8102c2"
+      },
+      "1.15.0": {
+        "exact_matching_findings": 465,
+        "baseline_report_sha256": "c39750a5779274e7dbd20ae2cfe17955c75c6acd764085c9a0e7240e3f79d12c",
+        "candidate_report_sha256": "463491fa16ca1af5b81c70356f92f53e6b0d0e8991fb5edd85ff3198b04bb75d"
+      }
+    }
+  },
+  "rejected_wider_candidate": {
+    "ruleset_sha256": "d8278ffe8429afdff4de1901837dbbae55389ed428b851ed476dc7f54d2df6f6",
+    "report_comparison_sha256": "e08c3d7b59508d5b27106fc2e4f67c4749bd867f28d56f3951ab43ec8534f6f6",
+    "reason": "Shell detector changed five SARIF finding fingerprints and SQL report bindings lost return and receiver metadata."
+  },
+  "benign_controls": {
+    "caddyserver_caddy": {
+      "alerts": 1,
+      "tree": {
+        "sha256": "28cdd464c184c650045f4e5288ba48d361cfa608c0cc4565407422368e90b15e",
+        "entries": 780
+      }
+    },
+    "gohugoio_hugo": {
+      "alerts": 1,
+      "tree": {
+        "sha256": "8ddd8cea09c810d2fd9e47c4907f6a1b8d16b49e5485a501aca5bf74faba375d",
+        "entries": 2619
+      }
+    }
+  },
+  "local_go_batch": {
+    "scope": "Isolated Go path rule across 255 staged files. Neither arm emitted an alert in this timing run.",
+    "files": 255,
+    "bytes": 6581978,
+    "scanned_files": 243,
+    "matched_alerts": 0,
+    "identical_output_sha256": "f47eaf68c3bb8804429ac76b963ad735ded3ea8e034fcd0234caa71601593139",
+    "source_inventory_sha256": "c20c1b41db66500155798b27b2c1ba246fa038d4e1b2f7fcfa354fb3bfe1c28f",
+    "paired_runs": 5,
+    "median_ms": {
+      "baseline": 1753.061,
+      "candidate": 1314.164
+    },
+    "trial_sha256": "ccac1fbb2e741d7c72ba351dfaa33ca4444f2291cc1bd312d6cf41db52c127f5"
+  },
+  "fresh": {
+    "baseline_wall_seconds": 147.0,
+    "candidate_wall_seconds": 179.0,
+    "strict_hits": 108,
+    "registered_cases": 161,
+    "priority_strict_hits": 22,
+    "priority_cases": 33,
+    "fixed_residual_alerts": 13,
+    "timeouts": 0,
+    "report_hashes_matched": true,
+    "baseline_sha256": "e3e1edaf34066ef1886ff5230e1def51980f6ad9aad15f9014ca937e269382ec",
+    "candidate_sha256": "6cb7d30b64d620d5ced320489b55228a1f45b5e87287800f3bd67d91d9558dfe",
+    "replay_sha256": "650bad3606097d22a3856c2b900af1f8ab30462fe989bde3e0696405e73afc54",
+    "joined_sha256": "6c70c499df91bbe7484ebe1f6055e9089d856ecc3fe0da66825954b76853163b",
+    "ledger_sha256": "f2702ce3fb79c775c59a97b674705215247eebf76d4683b1024853e8c9900fd9"
+  }
+}

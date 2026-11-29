@@ -1,5 +1,8 @@
 import shlex
 
+import jinja2
+from jinja2.sandbox import SandboxedEnvironment
+
 
 def run_action(command_template, values):
     command = command_template.format(**values)
@@ -11,3 +14,18 @@ def run_action_quoted(values):
     command = "notify-send " + shlex.quote(values["title"])
     # ok: python.parameter-shell-command
     return secure_popen(command)
+
+plain = jinja2.Environment(autoescape=True)
+restricted = SandboxedEnvironment(autoescape=True)
+
+def dynamic_form(source, context):
+    # ruleid: python.parameter-shell-command
+    return plain.from_string(source).render(**context)
+
+def sandboxed_form(source, context):
+    # ok: python.parameter-shell-command
+    return restricted.from_string(source).render(**context)
+
+def status_page(context):
+    # ok: python.parameter-shell-command
+    return plain.from_string("<p>status</p>").render(**context)

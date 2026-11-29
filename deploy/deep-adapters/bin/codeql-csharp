@@ -2,6 +2,8 @@
 set -eu
 export DOTNET_ROOT=/opt/dotnet
 export DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 DOTNET_CLI_HOME="$HOME"
+# CodeQL sets a named locale for dotnet restore, even in the ICU-free worker.
+export DOTNET_SYSTEM_GLOBALIZATION_PREDEFINED_CULTURES_ONLY=false
 export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 NUGET_CERT_REVOCATION_MODE=offline
 export NUGET_PACKAGES="$HOME/.nuget/packages"
 exec /opt/codeql/codeql/codeql "$@"

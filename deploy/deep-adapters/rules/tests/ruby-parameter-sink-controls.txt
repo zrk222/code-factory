@@ -110,3 +110,111 @@ class ListingControls
     `#{command}`
   end
 end
+
+class LegacyQueryController < ApplicationController
+  def index
+    # ruleid: ruby.request-command-injection
+    Inventory.searchlogic(params[:criteria])
+    # ok: ruby.request-command-injection
+    Inventory.searchlogic({active: true})
+    # ok: ruby.request-command-injection
+    Inventory.search(params[:criteria])
+    # ok: ruby.request-command-injection
+    client.searchlogic(params[:criteria])
+  end
+end
+
+module EventMachine
+  class UncheckedHandshake < Connection
+    def connection_completed
+      @owner.connection_completed
+    end
+  end
+
+  class AsyncConnection
+    def connect
+      EventMachine.bind_connect(@local, @host, @port, UncheckedHandshake) do |stream|
+        @stream = stream
+      end
+    end
+
+    def negotiate
+      # ruleid: ruby.disabled-tls-verification
+      @stream.start_tls(@options)
+    end
+  end
+end
+
+module EventMachine
+  class CheckedHandshake < Connection
+    def connection_completed
+      @owner.connection_completed
+    end
+
+    def ssl_verify_peer(certificate)
+      if @store.verify(certificate)
+        true
+      else
+        raise OpenSSL::SSL::SSLError
+      end
+    end
+
+    def ssl_handshake_completed
+      unless OpenSSL::SSL.verify_certificate_identity(@certificate, @host)
+        raise OpenSSL::SSL::SSLError
+      else
+        true
+      end
+    end
+  end
+
+  class CheckedAsyncConnection
+    def connect
+      EventMachine.bind_connect(@local, @host, @port, CheckedHandshake) do |stream|
+        @stream = stream
+      end
+    end
+
+    def negotiate
+      # ok: ruby.disabled-tls-verification
+      @stream.start_tls(@options)
+    end
+  end
+end
+
+class ClientOptions
+  def implicit_unverified(url)
+    # ruleid: ruby.disabled-tls-verification
+    @options = { ssl_options: { verify_ssl: OpenSSL::SSL::VERIFY_NONE } }
+    client = Kubeclient::Client.new(url, **@options)
+    client
+  end
+
+  def verified(url)
+    # ok: ruby.disabled-tls-verification
+    @options = { ssl_options: { verify_ssl: OpenSSL::SSL::VERIFY_PEER } }
+    client = Kubeclient::Client.new(url, **@options)
+    client
+  end
+
+  def explicit_opt_in(url, allow_insecure)
+    if allow_insecure
+      # ok: ruby.disabled-tls-verification
+      @options = { ssl_options: { verify_ssl: OpenSSL::SSL::VERIFY_NONE } }
+    else
+      @options = { ssl_options: { verify_ssl: OpenSSL::SSL::VERIFY_PEER } }
+    end
+    client = Kubeclient::Client.new(url, **@options)
+    client
+  end
+  def default_unverified(url, allow_insecure)
+    if allow_insecure
+      @options = { ssl_options: { verify_ssl: OpenSSL::SSL::VERIFY_PEER } }
+    else
+      # ruleid: ruby.disabled-tls-verification
+      @options = { ssl_options: { verify_ssl: OpenSSL::SSL::VERIFY_NONE } }
+    end
+    client = Kubeclient::Client.new(url, **@options)
+    client
+  end
+end
