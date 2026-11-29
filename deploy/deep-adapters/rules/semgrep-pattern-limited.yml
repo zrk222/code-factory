@@ -6985,6 +6985,29 @@ rules:
     languages: [javascript, typescript]
     patterns:
       - pattern-either:
+          # Escaping the source string delimiter alone leaves markup unencoded.
+          - patterns:
+              - pattern: $BUFFER += $PREFIX + $QUOTE + ($VALUE + $EMPTY).replace($SEARCH, $ESCAPE) + $QUOTE
+              - pattern-inside: |
+                  var $VALUE = $VALUES[$KEY];
+                  if ($VALUE != null)
+                    $BUFFER += $PREFIX + $QUOTE + ($VALUE + $EMPTY).replace($SEARCH, $ESCAPE) + $QUOTE;
+              - pattern-inside: |
+                  function $VIEW(...) {
+                    ...
+                    var $PROGRAM = $HEAD + $BUFFER + $TAIL;
+                    ...
+                    try {
+                      $PROGRAM = eval($PROGRAM);
+                      ...
+                    } catch ($ERROR) { ... }
+                    ...
+                    return $PROGRAM;
+                  }
+              - metavariable-regex: {metavariable: $EMPTY, regex: '^([\x22\x27])\1$'}
+              - metavariable-regex: {metavariable: $SEARCH, regex: '^/[\x22\x27]/[gimuysd]*$'}
+              - metavariable-regex: {metavariable: $TAIL, regex: '^[\x22\x27];\s*return\s+[$\w]+;?\s*\}\)'}
+              - metavariable-regex: {metavariable: $VIEW, regex: '(?i)^\w*(?:view|render|html|template|markup)\w*$'}
           # Legacy XmlEntities expects a primitive string before HTML substitution.
           - patterns:
               - pattern-either:

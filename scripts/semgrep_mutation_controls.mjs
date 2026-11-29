@@ -185,7 +185,7 @@ export const fixedReviewedFindingCounts = Object.freeze({
   'opt.factory.rules.java.request-sql-injection': 7,
   'opt.factory.rules.javascript.archive-path-traversal': 3,
   'opt.factory.rules.javascript.dom-innerhtml-from-variable': 8,
-  'opt.factory.rules.javascript.html-template-unescaped-interpolation': 8,
+  'opt.factory.rules.javascript.html-template-unescaped-interpolation': 9,
   'opt.factory.rules.javascript.parameter-path-join-without-containment': 5,
   'opt.factory.rules.javascript.parameter-shell-command': 9,
   'opt.factory.rules.javascript.parameter-sql-text': 12,
@@ -291,8 +291,8 @@ export function javascriptControlManifest() {
     ...[[98, 100], [107, 109]].map(([source_line, line]) => ({
       rule: 'opt.factory.rules.javascript.request-path-traversal', path: 'typescript-path-guard.ts', source_line, line,
     })),
-    // Values inside inline event-handler attributes.
-    ...[4, 9, 44, 64].map(line => ({ rule: 'opt.factory.rules.javascript.html-template-unescaped-interpolation',
+    // Event handlers, legacy form encoders and compiled views.
+    ...[4, 9, 44, 64, 87].map(line => ({ rule: 'opt.factory.rules.javascript.html-template-unescaped-interpolation',
       path: 'typescript-html-event-handler.ts', line })),
     // A transparent helper and the raw parameter both retain dataflow.
     ...[6, 11].map(line => ({ rule, path: 'typescript-shell-sanitizer.ts', line })),
@@ -315,7 +315,7 @@ export function verifyJavascriptControlMatrix(manifest) {
 
 // Reviewed totals bind the enabled rule set and exact annotated finding count.
 const REVIEWED_RULES = 65;
-const REVIEWED_FINDINGS = 460;
+const REVIEWED_FINDINGS = 461;
 
 export function verifyFindingCountMatrix(manifest, ruleIds) {
   const expectedRuleIds = Object.keys(fixedReviewedFindingCounts).sort();

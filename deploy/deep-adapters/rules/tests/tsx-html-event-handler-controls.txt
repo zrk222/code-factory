@@ -78,3 +78,46 @@ function renderAfterRejection(values) {
     itemForm.replace("{VALUE}", encoder.encode(values[key]));
   });
 }
+
+function compileView(labels, key) {
+  var body = "var output = '';";
+  var label = labels[key];
+  if (label != null)
+    // ruleid: javascript.html-template-unescaped-interpolation
+    body += "output += " + "'" + (label + '').replace(/'/g, "\\'") + "'";
+  var program = "(function(){" + body + ";return output;})";
+  try { program = eval(program); } catch (error) { throw error; }
+  return program;
+}
+
+function compileEncodedView(labels, key) {
+  var body = "var output = '';";
+  var label = labels[key];
+  if (label != null)
+    // ok: javascript.html-template-unescaped-interpolation
+    body += "output += " + "'" + encodeHtml(label + '').replace(/'/g, "\\'") + "'";
+  var program = "(function(){" + body + ";return output;})";
+  try { program = eval(program); } catch (error) { throw error; }
+  return program;
+}
+
+function collectViewLabels(labels, key) {
+  var body = '';
+  var label = labels[key];
+  if (label != null)
+    // ok: javascript.html-template-unescaped-interpolation
+    body += "label: " + "'" + (label + '').replace(/'/g, "\\'") + "'";
+  return body;
+}
+
+function compileReassignedView(labels, key) {
+  var body = "var output = '';";
+  var label = labels[key];
+  label = encodeHtml(label);
+  if (label != null)
+    // ok: javascript.html-template-unescaped-interpolation
+    body += "output += " + "'" + (label + '').replace(/'/g, "\\'") + "'";
+  var program = "(function(){" + body + ";return output;})";
+  try { program = eval(program); } catch (error) { throw error; }
+  return program;
+}
