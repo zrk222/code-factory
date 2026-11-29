@@ -1,0 +1,75 @@
+{
+  "scope": "Registered exposed development cohort, paired native coverage",
+  "case_count": 161,
+  "manifest_sha256": "bb7a28c66c7062256851933a1e746c1fb33327021e53294d3a2e6e10d04deb60",
+  "scorer_sha256": "c7b952f378ceb4ae766b828ada4d59271f8d9abf5d00a4d71c64ab0910d3b07b",
+  "pattern_score_sha256": "63a9f6f866bbf1fd2b7e1303d1a06a71980aa2f0ea1217d1ceba0122649d73dc",
+  "baseline_joined_sha256": "bea2ab4b83dcaa10e01d3391d061ba8691a4cb6448c5f798e8b461a99394e39b",
+  "candidate_joined_sha256": "a4ca4521515d2c06e39cf8112292098827bfdc7f653c3b2c4d3451be198380aa",
+  "independent_replay_matches": true,
+  "native_cohort_sha256": "0808b924d266bb98b26e9b9ddb4340752911c547b27d7b60125de344badb9919",
+  "verified_complete_extractions": {
+    "baseline": 86,
+    "candidate": 88
+  },
+  "combined_strict_advisory_hits": 109,
+  "distinct_strict_evidence_hits": 108,
+  "priority": {
+    "cases": 33,
+    "strict": 22
+  },
+  "added_pairs": [
+    {
+      "advisory": "GHSA-gr4j-r575-g665",
+      "native_hunk_hit": true,
+      "pattern_outcome": "hit",
+      "disposition": "overlap",
+      "case_evidence_sha256": "42ea38f7eb82a8cba2e9c602d10f04d10852cdf7a13db5bfe4fbee2f70f2219d",
+      "pair_bundle_sha256": "342be14d138a191e1538134accd2393778bb8af0a46d9cf8902a875ce4dd02d3",
+      "source_and_report": {
+        "old": {
+          "revision": "d8237eaa4bfa0492a4a3cc59783c10336f75fe0c",
+          "query_sha256": "b1b906864b622f4b215ed6de0d2983ff2bdf9b9d21fc7a6534c3a907037e4f7f",
+          "packet_list_sha256": "44953d98d059cfc400d239b1d04bd2802431847194a263605b5901d8d75f3e57",
+          "sarif_sha256": "ecea3b55cb647db9a1973db7531cf56a19a17abae5618a15bad6ecf806e82ee9",
+          "archive_sha256": "25eaee402621e73c2fe9e795b90b7fbcf8053106ddbb4a1119333509985bda29",
+          "extraction_coverage_sha256": "0b552607d2390098f19f4fce39982a4b5258037e3939131efd9c76ae2cb48af5"
+        },
+        "fixed": {
+          "revision": "55c39dd55f12ce8dfab84f8ec13ad81423bee9f5",
+          "query_sha256": "b1b906864b622f4b215ed6de0d2983ff2bdf9b9d21fc7a6534c3a907037e4f7f",
+          "packet_list_sha256": "c9de04de79c94c4b7f1b6b3edcd207c862d166ca0c723ecf0c404bfa84774579",
+          "sarif_sha256": "a9fb9023e471cd254f0add638781178de5c2cda5672aae46d792d48c1ebb20e1",
+          "archive_sha256": "76c44cc37bc97240f4f9196b52a16030edaf2f0db806d5d2d6a0b93d0e524bc3",
+          "extraction_coverage_sha256": "0b552607d2390098f19f4fce39982a4b5258037e3939131efd9c76ae2cb48af5"
+        }
+      }
+    },
+    {
+      "advisory": "GHSA-h6r4-xvw6-jc5h",
+      "native_hunk_hit": false,
+      "pattern_outcome": "hit",
+      "disposition": "native_miss",
+      "case_evidence_sha256": "e5b82fc53c93d5906e259b0bbffa6aa1369015a0f62030956feadf36509be8c4",
+      "pair_bundle_sha256": "fb5408411d84d4d2bc8426c91f239ab01a18699ff45768aa26c78fb6c374c04e",
+      "source_and_report": {
+        "old": {
+          "revision": "b346569a26b38c7270a705c625db13b22b1dabf7",
+          "query_sha256": "b1b906864b622f4b215ed6de0d2983ff2bdf9b9d21fc7a6534c3a907037e4f7f",
+          "packet_list_sha256": "7f313765b1bc5471026478ffe0b226919f220a7399200c98b4e5b11841738fdc",
+          "sarif_sha256": "3f8cfca4676901d612cf6da70c5f9f6422d52f3795a2afd6a77863485c362704",
+          "archive_sha256": "24fb02044773681cd33ff301333d6e1b6a57c9d4123d1f3b6244b7757fe8fa89",
+          "extraction_coverage_sha256": "eaf555f55fe0c7685d061ec405a9533afc24599672ac00461858e2c435e062ed"
+        },
+        "fixed": {
+          "revision": "7f58ce3726dfec71537d8b80474a0f95a48a1574",
+          "query_sha256": "b1b906864b622f4b215ed6de0d2983ff2bdf9b9d21fc7a6534c3a907037e4f7f",
+          "packet_list_sha256": "06faca88f2348f01daa4b48bfec39cc1b6d8298319801fb6e2b2fd6488ce6734",
+          "sarif_sha256": "92dfed04360eb2c8f8f6a8b40f846785ec96f82406f1d24dc5ad61de8b10d434",
+          "archive_sha256": "4f84e234b26e3dfc77bda03950a7f3d8f9db311f06f7834292c1b59e7e4a8238",
+          "extraction_coverage_sha256": "eaf555f55fe0c7685d061ec405a9533afc24599672ac00461858e2c435e062ed"
+        }
+      }
+    }
+  ]
+}
