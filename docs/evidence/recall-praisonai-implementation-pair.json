@@ -1,0 +1,103 @@
+{
+  "scope": "Supplemental implementation evidence for a previously exposed advisory.",
+  "advisory": "GHSA-q7m5-3jmv-vm48",
+  "family": "path",
+  "advisory_source": "https://github.com/advisories/GHSA-q7m5-3jmv-vm48",
+  "implementation_source": "https://github.com/MervinPraison/PraisonAI/commit/393de394087e3badc79acfec490323bcc99638bd",
+  "registered": {
+    "manifest_sha256": "bb7a28c66c7062256851933a1e746c1fb33327021e53294d3a2e6e10d04deb60",
+    "fix": "1620b49f36945d8cc8ee5635b906c960df5097a0",
+    "outcome": "miss",
+    "reason": "The registered diff removes a legacy handler and backup file. It omits the changed context loader."
+  },
+  "implementation": {
+    "first_patched_version": "4.6.78",
+    "revisions": {
+      "old": "f47a4f97ec5762699e70e9a7af79fdb15fde7988",
+      "fixed": "393de394087e3badc79acfec490323bcc99638bd"
+    },
+    "ruleset_sha256": "e13e2f3d319704bda2315172f9da8687f35f54d490791092eaccac86239b45a1",
+    "manifest_sha256": "7e78f52aa80661324b1b231203139dfbff0368c55b80609109d6c78c7726403b",
+    "manifest_cases_sha256": "62344fedb91b1c7f28d26cd2e2068b8da7d40740684bbad2d070ce861d56cfaa",
+    "diff_sha256": "962fccd3e767370986f19a8dc60d9ffaa9c124b868e43cd168ae776673605d6f",
+    "source_packets": {
+      "old": {
+        "path": "src/praisonai/praisonai/ui/context.py",
+        "git_blob": "890f7f0166aba6a9919b68cfd04df97a94aa894b",
+        "bytes": 11881,
+        "sha256": "d19f240a3c6e4aabd99d46eb809ce1cdab91a8e5eee226541f0193df426277b3"
+      },
+      "fixed": {
+        "path": "src/praisonai/praisonai/ui/context.py",
+        "git_blob": "fc0ac057495a09b431ae93ddae273ed7222cf444",
+        "bytes": 12771,
+        "sha256": "279efb0e8f45ec0e329e5ad0ce1c4e4d1a53674a05787015763e8e679d1c4eb6"
+      }
+    },
+    "old_hunk_findings": [
+      [
+        "python.parameter-path-join-without-containment",
+        "src/praisonai/praisonai/ui/context.py",
+        211
+      ],
+      [
+        "python.parameter-path-join-without-containment",
+        "src/praisonai/praisonai/ui/context.py",
+        216
+      ]
+    ],
+    "fixed_hunk_residuals": 0,
+    "engines": {
+      "1.15.0": {
+        "score_sha256": "a4d30d12630c254787d25d71bd528c2eb01852aa66876f778852fd70b809612e",
+        "profile_sha256": "1c4bc6b58344c518b616ff5949a9fb90ff6fe1edf8601a2b9ff8d7a4dfac431f",
+        "executable_sha256": "3f54f4f5c4cb6d10a513c0e7b1c15d40e45a4363d141d141480f7e9c82dd49c6",
+        "scan_targets": {
+          "old": 25,
+          "fixed": 26
+        },
+        "sarif_sha256": {
+          "old": "f3c4768028bd4358028ab1e1a1ca138ba30bab1227f470ca83de2878c3ec0347",
+          "fixed": "82f26d3dd3c79a376cbf43267d912089ccd56d15feacebbc696152229934c584"
+        },
+        "native_coverage_sha256": {
+          "old": "39d8b470c18a1739b94e6cd8ca759bbae2c821ce607b5631029b147ffb990462",
+          "fixed": "7a7f2416b551c7dede463b7966880e53c28cf1e5c28a3d0f438979203f177e7b"
+        }
+      },
+      "2.1.0": {
+        "score_sha256": "f75f59a48953aa5377046c540795bcd3bbd71d071b7d5b51ce1c00db35328040",
+        "profile_sha256": "7c83c25bb67c5b00c84bd3b2c06435ec580a936e471f5d86672b956938c71152",
+        "executable_sha256": "d6a68a84c01a3d8ee933f60847decf1b4d0fd7791a26833b32b95922baf28974",
+        "scan_targets": {
+          "old": 25,
+          "fixed": 26
+        },
+        "sarif_sha256": {
+          "old": "7b9a7e3bf898e85e2b7bcad8fd6039fbe0ddff598b014b0175ba506f3a21033f",
+          "fixed": "efd12ae8a8cda851914ca9840e9c669af6230e499dda4859199bece276a30218"
+        },
+        "native_coverage_sha256": {
+          "old": "32fc2ddd21e4baf11b4da1f99d5770dcc9cda9f7a5bb660f419bad4644a66578",
+          "fixed": "46fe881457de7a8d2860ecf86b01149726a83871e7d6398ef93c62fefc70b3be"
+        }
+      }
+    },
+    "pin_replay": {
+      "supplemental": {
+        "verified_capture_cases": 1,
+        "replayed_case_scores": 1,
+        "invalid": [],
+        "unreproduced": []
+      },
+      "original": {
+        "verified_capture_cases": 1,
+        "replayed_case_scores": 0,
+        "invalid": [],
+        "unreproduced": [
+          "GHSA-q7m5-3jmv-vm48"
+        ]
+      }
+    }
+  }
+}
