@@ -437,6 +437,30 @@ test('scannable proof resolves exact cross-language routes without awarding stri
   assert.equal(complete.follow_up[0].next, 'review_cross_language_change');
   assert.deepEqual(complete.follow_up[0].source_follow_up, []);
   assert.equal(complete.combined_hunk_hits, 0);
+
+  const qualify = (rules, name) => {
+    const traceRules = join(root, name + '.yml');
+    writeFileSync(traceRules, rules);
+    const ruleset_sha256 = sha256(rules);
+    return run(bundle, {
+      ...pinned(name + '-primary.json', { ...base, ruleset_sha256 }),
+      scannable: pinned(name + '-scannable.json', { ...score, ruleset_sha256 }),
+      traceRules,
+    }).pattern_join;
+  };
+  const rule = cwe => 'rules:\n- id: javascript.review\n  metadata:\n    cwe: ["' + cwe + '"]\n';
+  for (const [cwe, families, match] of [['CWE-89', ['sql'], true], ['CWE-78', ['cmd'], false],
+    ['CWE-000', [], null]]) {
+    const labeled = qualify(rule(cwe), cwe);
+    const proof = labeled.follow_up[0].cross_language_pattern_alerts;
+    for (const side of ['old', 'fixed']) {
+      const alert = proof[side].alerts[0];
+      assert.deepEqual(alert.families, families);
+      assert.equal(alert.registered_family_match, match);
+      assert.equal(alert.source_sha256, sideFile.sha256);
+    }
+    assert.equal(labeled.combined_hunk_hits, 0);
+  }
 });
 
 test('unlocated extraction or parse errors block complete coverage', t => {

@@ -169,10 +169,10 @@ export function verifyRegisteredRecall(reference, candidate, candidateRulesSha25
   return { decision: failures.length ? 'REJECT' : 'ACCEPT', summary, ...changes, failures };
 }
 
-export function replayRegisteredCaptures(candidate, captureRoot, manifest, rulesText) {
+export function replayRegisteredCaptures(candidate, captureRoot, manifest, rulesText,
+  metadata = requireRuleMetadata(rulesText)) {
   const root = realpathSync(captureRoot);
   const inputs = new Map(manifest.cases.map(row => [row.ghsa, row]));
-  const metadata = requireRuleMetadata(rulesText);
   const rules = familiesByRule(metadata);
   const pathPolicy = candidate.scanner_path_policy === undefined ? null
     : scannerPathPolicy({ engine: 'semgrep', tool_version: candidate.engine?.version }, metadata);

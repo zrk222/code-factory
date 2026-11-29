@@ -10,8 +10,8 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { anchoredTraceMatches, caseDigest, checkpointArtifactsIntact, sarifTraceThreads, lineCoordinatesOnly, familiesFor, isTestPath, outcomeOf, parseHunks, reviewCapturePath, sarifFindings, scopeExtensions,
-  scoreCase, sha256, validateRecallManifest } from './recall_harness.mjs';
+import { anchoredTraceMatches, caseDigest, checkpointArtifactsIntact, sarifTraceThreads, lineCoordinatesOnly, familiesByRule, familiesFor, isTestPath, outcomeOf, parseHunks, reviewCapturePath, sarifFindings, scopeExtensions,
+  requireRuleMetadata, scoreCase, sha256, validateRecallManifest } from './recall_harness.mjs';
 import { changedFiles, completeFixedCoverage as completePatternCoverage, parseEngineCoverage, sarifPath } from './recall_coverage.mjs';
 import { inputFingerprint, replayRegisteredCaptures } from './verify_registered_recall.mjs';
 
@@ -540,7 +540,7 @@ function engineScanned(file, packet) {
     && file.state === 'reported_scanned' && file.reason === 'engine_scan_paths';
 }
 
-function scannableRoutes(pin, primary, cases, pattern) {
+function scannableRoutes(pin, primary, cases, pattern, ruleFamilies) {
   const bytes = readFileSync(pin.path);
   requireProof(sha256(bytes) === pin.sha256, 'Scannable score digest mismatch');
   const score = json(bytes);
@@ -558,6 +558,7 @@ function scannableRoutes(pin, primary, cases, pattern) {
       && caseDigest([registered]) === caseDigest([Object.fromEntries(Object.keys(registered).map(key => [key, row[key]]))])
       && caseDigest([row.revisions, row.changed_files_sha256]) === caseDigest([original.revisions, original.changed_files_sha256]),
     'Scannable case differs from the registered revisions or changed inventory');
+    const wanted = new Set(familiesFor(registered.cwes));
     const retained = {};
     requireProof(checkpointArtifactsIntact(workdir, row, retained),
       'Scannable report or source bytes differ from the pinned captures');
@@ -583,8 +584,12 @@ function scannableRoutes(pin, primary, cases, pattern) {
       // Supplemental findings are evidence for review. Registered verdicts use the ecosystem score.
       const alerts = outside.size ? sarifFindings(json(retained[side].sarif), new Set(byPath.keys()))
         .filter(({ path, line }) => outside.has(path) && Number.isSafeInteger(line) && line > 0)
-        .map(({ rule, path, line, span }) =>
-          ({ rule, path, line, ...(span ? { span } : {}), source_sha256: paths.get(path).sha256 })) : [];
+        .map(({ rule, path, line, span }) => {
+          const families = ruleFamilies && Object.hasOwn(ruleFamilies, rule) ? ruleFamilies[rule] : [];
+          return { rule, path, line, ...(span ? { span } : {}), source_sha256: paths.get(path).sha256,
+            ...(ruleFamilies ? { families, registered_family_match: families.length
+              ? families.some(family => wanted.has(family)) : null } : {}) };
+        }) : [];
       return [side, { paths, alerts,
         sarif_sha256: row.captures[side].sarif.sha256, coverage_sha256: row.captures[side].native_report.sha256 }];
     })));
@@ -832,13 +837,14 @@ function replayPatternTraces(pin, score, cases) {
   if (!pin.traceRules) return null;
   const rules = readFileSync(pin.traceRules);
   requireProof(sha256(rules) === score.ruleset_sha256, 'Pattern trace rules digest mismatch');
+  const rulesText = rules.toString('utf8'), metadata = requireRuleMetadata(rulesText);
   // Rebuild every submitted trace from its paired reports, source bytes and Git diff.
   const traced = score.cases.filter(row => row.anchored_trace_matches?.length);
   const replay = replayRegisteredCaptures({ ...score, cases: traced }, dirname(realpathSync(pin.path)),
-    { cases: [...cases.values()] }, rules.toString('utf8'));
+    { cases: [...cases.values()] }, rulesText, metadata);
   requireProof(replay.replayed_case_scores === traced.length && replay.verified_capture_cases === traced.length,
     'Pattern traces did not replay: ' + [...replay.invalid, ...replay.unreproduced].join(', '));
-  return new Set(traced.map(row => row.ghsa));
+  return { traced: new Set(traced.map(row => row.ghsa)), ruleFamilies: familiesByRule(metadata) };
 }
 
 function joinPatternScore(pin, manifestSha, casesSha, cases, referenceCases, observations, plans, cohortPins) {
@@ -872,7 +878,8 @@ function joinPatternScore(pin, manifestSha, casesSha, cases, referenceCases, obs
   const fileHits = [...pattern].filter(([id, row]) => searchedFileHit(row, outcomes.get(id))).length;
   requireProof(score.summary.hunk_hits === hunkHits && score.summary.file_hits === fileHits,
     'Pattern hit count differs');
-  const traceReplays = replayPatternTraces(pin, score, cases);
+  const patternProof = replayPatternTraces(pin, score, cases);
+  const traceReplays = patternProof?.traced;
   const dispositions = observations.map(native => {
     const row = pattern.get(native.advisory), outcome = outcomes.get(native.advisory);
     const evidence = (native.arms ?? [native]).map(arm => {
@@ -900,7 +907,7 @@ function joinPatternScore(pin, manifestSha, casesSha, cases, referenceCases, obs
   const repeatedEvidence = shared_strict_evidence.reduce((sum, group) => sum + group.advisories.length - 1, 0);
   const newHunkHits = dispositions.filter(row => row.native_hunk_hit && row.pattern_outcome !== 'hit').length;
   const newFileHits = dispositions.filter(row => row.native_file_hit && !row.pattern_file_hit).length;
-  const scannable = pin.scannable && scannableRoutes(pin.scannable, score, cases, pattern);
+  const scannable = pin.scannable && scannableRoutes(pin.scannable, score, cases, pattern, patternProof?.ruleFamilies);
   const registeredEvidence = caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceCases, observations, dispositions,
     pendingEvidence(pattern, outcomes, coverageGaps, referenceCases, dispositions, observations, plans ?? []),
     { ...cohortPins, pattern_score_sha256: pin.sha256, pattern_rules_sha256: score.ruleset_sha256,
@@ -1248,7 +1255,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       && flag === '--pattern-score' && hashFlag === '--pattern-score-sha256')),
     'Usage: node scripts/recall_codeql_pairs.mjs BUNDLE OUTPUT [--pattern-score FILE --pattern-score-sha256 HEX'
       + ' [--scannable-score FILE --scannable-score-sha256 HEX] [--pattern-trace-rules FILE]];'
-      + ' keep retained captures beside the corresponding score');
+      + ' use pinned rules for trace replay and supplemental CWE attribution, and keep captures beside each score');
     const scannable = validScannable ? { path: scannablePath, sha256: scannableSha256 } : null;
     const receipt = scoreCodeqlPairs(bundle, extra.length ? { path, sha256, scannable, traceRules } : null);
     writeFileSync(out, JSON.stringify(receipt, null, 2) + '\n', { flag: 'wx' });
