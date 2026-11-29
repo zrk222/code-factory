@@ -108,7 +108,9 @@ test('C# archive proof reconstructs only an omitted UTF-8 BOM and binds both byt
   const old = capture('old', [{ executionSuccessful: true, toolExecutionNotifications: [{
     descriptor: { id: 'cs/diagnostics/extraction-errors' }, level: 'error',
   }] }]);
-  assert.throws(() => run({ ...value, cases: [{ ...value.cases[0], old }] }), /Unqualified CodeQL report/);
+  const [incomplete] = run({ ...value, cases: [{ ...value.cases[0], old }] }).cases;
+  assert.equal(incomplete.native_coverage.old.unlocated_extraction_errors, 1);
+  assert.equal(incomplete.native_coverage.old.complete, false);
 });
 
 test('archive proof rejects BOM-sized differences outside the pinned C# normalization', t => {
@@ -479,6 +481,27 @@ test('unlocated extraction or parse errors block complete coverage', t => {
     assert.equal(scored.native_coverage.fixed.unlocated_extraction_errors, 1, ecosystem);
     assert.equal(scored.native_coverage.fixed.complete, false, ecosystem);
   }
+});
+
+test('C# compiler errors are scoped to bound files and unknown engine errors stay fatal', t => {
+  const { value, capture, run } = stagedPair(t, 'src', 'NuGet');
+  const [uri, extractionId] = nativeFixtures.NuGet;
+  const at = path => [{ physicalLocation: { artifactLocation: { uri: path, uriBaseId: '%SRCROOT%' } } }];
+  const error = 'cs/diagnostics/extraction-errors';
+  const score = (id, path, executionSuccessful = true) => {
+    const fixed = capture('fixed', [{ executionSuccessful, toolExecutionNotifications: [
+      { descriptor: { id: extractionId }, locations: at(uri) },
+      { descriptor: { id }, level: 'error', ...(path ? { locations: at(path) } : {}) },
+    ] }]);
+    return run({ ...value, cases: [{ ...value.cases[0], fixed }] }).cases[0].native_coverage.fixed;
+  };
+  assert.deepEqual(score(error, uri).parse_failed, [uri]);
+  assert.equal(score(error, uri).complete, false);
+  assert.equal(score(error, 'other.cs').complete, true);
+  assert.equal(score(error).unlocated_extraction_errors, 1);
+  assert.equal(score(error).complete, false);
+  assert.throws(() => score('cli/query-failed', uri), /Unqualified CodeQL report/);
+  assert.throws(() => score(error, 'other.cs', false), /Unqualified CodeQL report/);
 });
 
 test('Rust semantic extraction warnings block coverage even when both sides report extracted files', t => {

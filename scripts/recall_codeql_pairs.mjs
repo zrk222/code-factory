@@ -300,11 +300,15 @@ function nativeCapture(root, capture, side, input, engineVersion, policy, extrac
   const report = json(artifact(root, capture.sarif));
   const run = report.runs?.[0];
   const driver = run?.tool?.driver;
+  // C# emits per-file compiler diagnostics at error level on successful analyses.
+  // Let coverage account for those locations and fail closed on unlocated errors.
+  const fatalNotification = note => note.level === 'error'
+    && !(extractionId === extractionDiagnostics.get('NuGet') && note.descriptor?.id === 'cs/diagnostics/extraction-errors');
   requireProof(report.version === '2.1.0' && report.runs?.length === 1
     && driver?.name === 'CodeQL' && (driver.semanticVersion ?? driver.version) === engineVersion
     && Array.isArray(run.results) && Array.isArray(run.invocations) && run.invocations.length > 0
     && run.invocations.every(call => call.executionSuccessful === true
-      && !call.toolExecutionNotifications?.some(note => note.level === 'error')), 'Unqualified CodeQL report for ' + side);
+      && !call.toolExecutionNotifications?.some(fatalNotification)), 'Unqualified CodeQL report for ' + side);
   requireProof(!run.invocations.some(call => call.toolExecutionNotifications?.some(note =>
     note.descriptor?.id === 'java/autobuilder/buildless/classpath-from-tool-failed')),
     'Unqualified CodeQL Java classpath for ' + side);
