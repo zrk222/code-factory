@@ -1614,15 +1614,17 @@ function executablePath(command) {
   throw new Error('Recall engine executable could not be resolved');
 }
 
-async function fileFingerprint(path) {
+const ENGINE_HASH_READ_BYTES = 1024 * 1024;
+
+async function fileFingerprint(path, highWaterMark) {
   const digest = createHash('sha256');
-  for await (const bytes of createReadStream(path)) digest.update(bytes);
+  for await (const bytes of createReadStream(path, { highWaterMark })) digest.update(bytes);
   return digest.digest('hex');
 }
 
 async function bindRecallEngine(profile, command) {
   const path = executablePath(command);
-  const executable_sha256 = await fileFingerprint(path);
+  const executable_sha256 = await fileFingerprint(path, ENGINE_HASH_READ_BYTES);
   const args = profile.version_argv?.slice(1) ?? ['--version'];
   const probe = await runProcess(path, args, { timeout: 30000 });
   const version = probe.stdout.trim();
@@ -1632,7 +1634,7 @@ async function bindRecallEngine(profile, command) {
 }
 
 async function verifyBoundEngine(engine, operation) {
-  if (await fileFingerprint(engine.path) !== engine.receipt.executable_sha256) {
+  if (await fileFingerprint(engine.path, ENGINE_HASH_READ_BYTES) !== engine.receipt.executable_sha256) {
     throw new RecallInputDrift(`Recall engine executable bytes changed during ${operation}`);
   }
 }

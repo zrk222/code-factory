@@ -1,0 +1,57 @@
+{
+  "scope": "Local executable rehashing and checkpoint verification on the registered exposed cohort",
+  "method": "Alternating read sizes for full executable SHA-256 and alternating complete checkpointed scoring runs. OS filesystem caches were not flushed.",
+  "baseline_scorer_sha256": "914fe52a2decb2b4e9d9d8fabe0bcb97c2e7621be4b51b4a4130a45920db121b",
+  "candidate_scorer_sha256": "481eb2d9d8b4a2b598ddb9fe28495af9b09df2ebf5c780e56a77b5780e2491f9",
+  "ruleset_sha256": "af31825f5f5110defa6da8dcad270898e538d9e378987aebc417fc2f881268f0",
+  "profile_sha256": "0c5d602f6697fabf3cf4563dcba9b2dd55a3e867f378cadc10916c8e443afc33",
+  "manifest_sha256": "bb7a28c66c7062256851933a1e746c1fb33327021e53294d3a2e6e10d04deb60",
+  "executable_hash": {
+    "linux": {
+      "engine_sha256": "d6a68a84c01a3d8ee933f60847decf1b4d0fd7791a26833b32b95922baf28974",
+      "engine_bytes": 161695104,
+      "node": "v22.23.5",
+      "trials_per_window": 9,
+      "median_ms": {
+        "65536": 159.178,
+        "262144": 119.364,
+        "1048576": 113.051
+      },
+      "observations_sha256": "2ea1ed243bbb1af5e29ef04d1151c38a1b1aa6d56dc0200896bcc47036bf8ec4"
+    },
+    "windows": {
+      "engine_sha256": "3f54f4f5c4cb6d10a513c0e7b1c15d40e45a4363d141d141480f7e9c82dd49c6",
+      "engine_bytes": 48638976,
+      "node": "v22.23.4",
+      "trials_per_window": 9,
+      "median_ms": {
+        "65536": 68.723,
+        "262144": 51.657,
+        "1048576": 44.08
+      },
+      "observations_sha256": "9964aa0dacb496ce44767573d76eb5fdb58fa0ef39844f652d3b9b5ed9a4b780"
+    }
+  },
+  "warm_score": {
+    "pairs": 8,
+    "resumed_per_arm": 161,
+    "cases": 161,
+    "median_ms": {
+      "baseline": 1349.13,
+      "candidate": 1019.38
+    },
+    "samples_sha256": "31249bc89553c266bf3fae1eec1b41a44a81bf182e0aa8da0ec443c2e2c259e2",
+    "reproduced_score_and_checkpoints": true
+  },
+  "fresh_score": {
+    "baseline_wall_seconds": 153.0,
+    "candidate_wall_seconds": 153.0,
+    "distinct_strict_hits": 108,
+    "priority_strict_hits": 22,
+    "fixed_residual_alerts": 13,
+    "timeouts": 0,
+    "baseline_score_sha256": "26c40349b022bc53b3a20e01749ae58d1b4c61c3f37a9b44706390ca7b6692d7",
+    "candidate_score_sha256": "620c312f0be65ca74b778848e675b2b91c7664575b24c6fab22f6b799d729619",
+    "replay_sha256": "f2cdf62f65f4c9e4229c773c9cd28f8262304a6cba6afb7c8fecf811e3463902"
+  }
+}
