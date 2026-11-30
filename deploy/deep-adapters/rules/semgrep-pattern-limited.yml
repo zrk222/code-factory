@@ -5178,6 +5178,17 @@ rules:
               def $F(..., $P, ...):
                 ...
           - focus-metavariable: $P
+          # A numeric annotation declares a value that is not SQL text.
+          - pattern-not-inside:
+              patterns:
+                - pattern-either:
+                    - pattern-inside: |
+                        def $F(..., $P: $NUM, ...):
+                          ...
+                    - pattern-inside: |
+                        def $F(..., $P: $NUM = $D, ...):
+                          ...
+                - metavariable-regex: {metavariable: $NUM, regex: '^(int|float|bool|Optional\[(int|float|bool)\])$'}
           - metavariable-regex: {metavariable: $P, regex: '^(?!(?i:req|request|r|ctx|c|context|w|writer|response|res|resp|self|cls|sql|query|stmt|statement|clause|where|fragment|expr|expression|condition|q|raw|raw_sql|apps|schema_editor)$)\w+$'}
       - label: BOUND_JSON_PATH_KEY
         patterns:
@@ -5290,6 +5301,16 @@ rules:
       - pattern: $X.quote_ident(...)
       - pattern: $X.escape_string(...)
       - pattern: $X.literal(...)
+      - pattern: len(...)
+      # SQLAlchemy Core statements bind their operands unless they embed text().
+      - patterns:
+          - pattern-either:
+              - pattern: $CORE(...)
+              - pattern: $CORE(...).$M1(...)
+              - pattern: $CORE(...).$M1(...).$M2(...)
+              - pattern: $CORE(...).$M1(...).$M2(...).$M3(...)
+          - metavariable-regex: {metavariable: $CORE, regex: '^(select|insert|update|delete)$'}
+          - pattern-not-regex: '\b(text|literal_column)\s*\('
       # A quoted SQL identifier in an f-string (FROM "{table}", `{column}`): a double quote
       # after a keyword, name, '.', ',' or '(' (never a comparison or LIKE), or a backtick.
       - pattern-regex: '(?i)(?:\b(?!i?like\b)[a-z_]\w*|[.,(])\s*\\?"\{[^{}"\\\n]*\}\\?"'
@@ -5704,6 +5725,10 @@ rules:
       - pattern: pq.QuoteLiteral(...)
       # sqlx.In over a constant statement only expands IN (?) and binds the arguments.
       - pattern: sqlx.In("...", ...)
+      # A format with only numeric verbs cannot carry SQL syntax.
+      - patterns:
+          - pattern: fmt.Sprintf($FMT, ...)
+          - metavariable-regex: {metavariable: $FMT, regex: '\A"(?:[^"%\\]|\\.|%%|%[-+# 0]*\d*(?:\.\d+)?[dfgeExX])*"\z'}
       - patterns:
           - pattern-either:
               - pattern: $F(...)
