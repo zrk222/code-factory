@@ -427,3 +427,8 @@ class RootJoinControls:
     def literal(self):
         # ok: python.parameter-path-join-without-containment
         return os.path.join(self.root_dir, "settings.toml")
+
+    def validated(self, fname):
+        _reject_unsafe_path_component(fname)
+        # ok: python.parameter-path-join-without-containment
+        return os.path.join(self.corpus_dir, fname)
