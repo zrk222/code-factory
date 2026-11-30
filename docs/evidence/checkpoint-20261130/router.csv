@@ -1,0 +1,9 @@
+policy,set,finding_alerts,tp,fp,precision_pct,ci_low,ci_high,tp_fix_cases,tp_fix_cases_total
+Today (rule tier only),Fitted sets,131,89,31,74.2,65.7,81.2,47,134
+Today (rule tier only),Check set,24,13,10,56.5,36.8,74.4,4,15
+Router (Haiku pass 1),Fitted sets,294,195,87,69.1,63.5,74.3,99,134
+Router (Haiku pass 1),Check set,61,34,24,58.6,45.8,70.4,12,15
+Router (Haiku pass 2),Fitted sets,327,209,105,66.6,61.2,71.6,99,134
+Router (Haiku pass 2),Check set,46,32,12,72.7,58.2,83.7,12,15
+Router (TP in both passes),Fitted sets,269,182,75,70.8,65.0,76.0,92,134
+Router (TP in both passes),Check set,43,29,12,70.7,55.5,82.4,12,15
