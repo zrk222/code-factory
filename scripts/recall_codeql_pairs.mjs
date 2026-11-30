@@ -507,6 +507,7 @@ function verifiedPatternOutcome(row) {
 }
 
 function registeredPhpPlan(pin, manifestSha, cases, referenceCases) {
+  const explicit = Boolean(pin);
   if (!pin && manifestSha === 'bb7a28c66c7062256851933a1e746c1fb33327021e53294d3a2e6e10d04deb60') {
     pin = { path: new URL('../docs/evidence/recall-exposed-php-interfile-plan.json', import.meta.url),
       sha256: '98a21f8284209b48f6a748d0e1faee39cc46407b0fb0b5c64ca035291cfb8d44' };
@@ -515,9 +516,10 @@ function registeredPhpPlan(pin, manifestSha, cases, referenceCases) {
   const plan = json(readPinnedArtifact(pin.path, pin));
   const profileBytes = readFileSync(new URL('../deploy/deep-adapters/profiles/semgrep-php-interfile.json', import.meta.url));
   const profile = json(profileBytes);
+  const profileMatches = plan.profile_sha256 === sha256(profileBytes)
+    && plan.ruleset_sha256 === profile.ruleset_sha256 && plan.tool_version === profile.tool_version;
   requireProof(plan.schema === 'factory.recall-php-interfile-plan.v1'
-    && plan.manifest_sha256 === manifestSha && plan.profile_sha256 === sha256(profileBytes)
-    && plan.ruleset_sha256 === profile.ruleset_sha256 && plan.tool_version === profile.tool_version
+    && plan.manifest_sha256 === manifestSha && (!explicit || profileMatches)
     && /^sha256:[0-9a-f]{64}$/.test(plan.image_id) && digest.test(plan.worker_qualification_sha256)
     && Array.isArray(plan.cases) && plan.cases.length > 0, 'PHP native plan or worker profile differs');
   const routes = new Map();
@@ -528,7 +530,7 @@ function registeredPhpPlan(pin, manifestSha, cases, referenceCases) {
       && row.revisions?.fixed === registered.fix && revision.test(row.revisions.old)
       && caseDigest([row.cwes]) === caseDigest([registered.cwes]) && digest.test(row.diff_sha256)
       && digest.test(row.prepared_sha256), 'PHP native plan case differs for ' + row.advisory);
-    routes.set(row.advisory, pin.sha256);
+    routes.set(row.advisory, { sha256: pin.sha256, profileMatches });
   }
   return routes;
 }
@@ -575,11 +577,11 @@ function pendingEvidence(pattern, outcomes, coverageGaps, referenceCases, dispos
       !arms.some(arm => arm.extraction_complete && Object.hasOwn(arm.case_family_queries, family)))) {
       next = 'native_family_unmapped';
     } else if (arms.length) next = nativeSearchFollowUp(arms);
-    else if (phpPlan) next = 'capture_registered_php_pair';
+    else if (phpPlan) next = phpPlan.profileMatches ? 'capture_registered_php_pair' : 'refresh_registered_php_plan';
     else next = registered.length ? 'native_family_unmapped' : 'no_registered_native_plan';
     return [{ advisory, input_sha256: referenceCases.get(advisory).input_sha256,
       pattern_outcome: outcome, next, plan_sha256s: next === 'capture_registered_pair' ? readyPlans
-        : next === 'capture_registered_php_pair' ? [phpPlan] : [] }];
+        : next === 'capture_registered_php_pair' ? [phpPlan.sha256] : [] }];
   });
 }
 
