@@ -157,3 +157,21 @@ func trusted(w http.ResponseWriter, r *http.Request) template.HTML {
 	// ruleid: go.request-html-injection
 	return template.HTML(r.FormValue("bio"))
 }
+
+func extractChecked(r io.Reader, destDir string) error {
+	tarReader := tar.NewReader(r)
+	for {
+		header, err := tarReader.Next()
+		if err != nil {
+			return err
+		}
+		targetPath := filepath.Clean(filepath.Join(destDir, header.Name))
+		if !pathInsideDest(destDir, targetPath) {
+			return fmt.Errorf("illegal file path: %s", targetPath)
+		}
+		// ok: go.archive-path-traversal
+		if err := os.MkdirAll(targetPath, 0o755); err != nil {
+			return err
+		}
+	}
+}

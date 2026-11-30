@@ -64,3 +64,8 @@ def later_validate_hostname(context, manual_validation):
         # ok: python.disabled-tls-verification
         context.check_hostname = False
     return context
+
+
+def quiet_warnings():
+    # ok: python.disabled-tls-verification
+    urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
