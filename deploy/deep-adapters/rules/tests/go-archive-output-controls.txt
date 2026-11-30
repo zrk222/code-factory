@@ -153,6 +153,11 @@ func greetJSON(w http.ResponseWriter, r *http.Request) {
 	w.Write([]byte(r.FormValue("name") + model.MapToJson(nil)))
 }
 
+func etag(w http.ResponseWriter, r *http.Request, hasher io.Writer) {
+	// ok: go.request-html-injection
+	hasher.Write([]byte(r.FormValue("path")))
+}
+
 func trusted(w http.ResponseWriter, r *http.Request) template.HTML {
 	// ruleid: go.request-html-injection
 	return template.HTML(r.FormValue("bio"))
