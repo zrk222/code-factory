@@ -1,0 +1,6 @@
+lane,scope,cases,fix_file_reviewed,fix_hunk_hit_cases,tp_backed_hit_cases,findings,tp,fp,unclear,precision_pct,ci_low,ci_high
+Rules only,changed files,20,,5,,,,,,,,
+Sonnet review,changed files,106,106,68,49,,,,,67.4,,
+Sonnet review,full repo 10k lines,20,10,6,4,99,48,22,29,68.6,57.0,78.0
+Sonnet review,full repo 50k lines,20,16,9,7,381,138,146,97,48.6,,
+Sonnet review,full repo 50k lines top-1 per extra chunk (post hoc),20,16,9,7,172,82,44,46,65.1,,
