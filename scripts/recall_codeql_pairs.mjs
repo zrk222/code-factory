@@ -355,6 +355,7 @@ function nativeCapture(root, capture, side, input, engineVersion, policy, extrac
 const pendingFamilyAlerts = Symbol('pendingFamilyAlerts');
 const pendingTraceSinks = Symbol('pendingTraceSinks');
 const pendingMapperEdits = Symbol('pendingMapperEdits');
+const scheduledQueryIds = Symbol('scheduledQueryIds');
 
 function collectFamilyAlerts(old, fixed, families, rules, changes) {
   const wanted = new Set(families);
@@ -548,8 +549,11 @@ function pendingEvidence(pattern, outcomes, coverageGaps, referenceCases, dispos
       gap => gap.advisory === advisory && families.every(family => gap.families.includes(family))));
     const arms = result?.arm_dispositions.filter(arm => arm.families.some(family => families.includes(family))) ?? [];
     const attempted = new Set(arms.map(arm => arm.plan_sha256));
-    const readyPlans = [...new Set(compatible.map(plan => plan.plan_sha256))]
-      .filter(plan => !attempted.has(plan)).sort();
+    const capturedQueries = new Set(result?.arm_dispositions.flatMap(arm => arm.query_ids));
+    // A follow-up arm must satisfy the same disjoint-query rule as the cohort join.
+    const readyPlans = [...new Set(compatible.filter(plan => !attempted.has(plan.plan_sha256)
+      && !plan[scheduledQueryIds].get(row.ecosystem).some(id => capturedQueries.has(id)))
+      .map(plan => plan.plan_sha256))].sort();
     const phpPlan = phpRoutes.get(advisory);
     let next;
     if (outcome !== 'miss' || coverageGaps.get(advisory)) {
@@ -1191,6 +1195,9 @@ function scheduledCoverage(plan, policies, manifest, observations) {
     const observed = new Set(observations.map(row => row.advisory));
     const eligible = manifest.cases.filter(row => policies.has(row.ecosystem));
     cohortCoverage.plan_sha256 = plan.sha256;
+    Object.defineProperty(cohortCoverage, scheduledQueryIds, {
+      value: new Map([...policies].map(([ecosystem, policy]) => [ecosystem, policy.queries.map(query => query.id)])),
+    });
     cohortCoverage.planned_cases = eligible.length;
     cohortCoverage.unobserved_advisories = eligible.filter(row => !observed.has(row.ghsa)).map(row => row.ghsa);
     cohortCoverage.unsupported_advisories = manifest.cases.filter(row => !policies.has(row.ecosystem)).map(row => row.ghsa);
