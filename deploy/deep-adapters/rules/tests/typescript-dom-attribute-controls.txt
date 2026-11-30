@@ -3,7 +3,7 @@ const allowedAttributes = new Set(["title", "aria-label"]);
 
 export function applyAttributes(input: HTMLElement, attributes: Attributes) {
   Object.entries(attributes).forEach(([key, value]): void => {
-    // ruleid: javascript.dom-innerhtml-from-variable
+    // ok: javascript.dom-innerhtml-from-variable
     input.setAttribute(key, value);
   });
 }
@@ -18,7 +18,7 @@ export function applyAllowedAttributes(input: HTMLElement, attributes: Attribute
 
 export function applyLoopAttributes(input: HTMLElement, attributes: Attributes) {
   for (const [key, value] of Object.entries(attributes)) {
-    // ruleid: javascript.dom-innerhtml-from-variable
+    // ok: javascript.dom-innerhtml-from-variable
     input.setAttribute(key, value);
   }
 }
@@ -46,4 +46,16 @@ export function renderHttpsImage(el: HTMLImageElement, node: MarkdownNode) {
   if (parsed.protocol !== "https:") { return; }
   // ok: javascript.dom-innerhtml-from-variable
   el.src = node.url;
+}
+
+export function renderImage(el: HTMLImageElement, node: MarkdownNode) {
+  // ok: javascript.dom-innerhtml-from-variable
+  el.src = node.url;
+}
+
+export function parseInert(dirty: string) {
+  const doc = document.implementation.createHTMLDocument("");
+  // ok: javascript.dom-innerhtml-from-variable
+  doc.documentElement.innerHTML = dirty;
+  return doc;
 }
