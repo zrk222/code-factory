@@ -63,6 +63,8 @@ Precision falls with the larger budget because each extra 10,000-line chunk stil
 
 **Fresh-case test (written down before running).** On 20 other cases from the same cohort, the rule gained 2 hit cases over the 10,000-line baseline (3 to 5; 1 to 3 backed by a TP label), which met the recall bar. Precision was 36.7% (28–47%) against a bar of 55%, so the test did not pass. The extra top findings were not the cause: they scored 43.2%, above the 10,000-line findings on the same cases (32.8%). Precision of the first 10,000 lines did not replicate from the first 20 cases (68.6%). One confound: the reviewer prompt for these runs was rewritten, because the prompt used for the first 10,000-line run was not saved.
 
+**Haiku confirmation pass (written down before running).** Haiku, using the Arm R verifier prompt, read the same blinded items as the labelers, and only findings it called TP were kept. On the fresh 128 findings, kept precision rose from 36.7% to 64.1% (48–77%), but none of the 3 TP-backed fix-hunk findings survived: Haiku labeled one FP and two UNCLEAR, because the shown code did not reveal where the data came from. The test failed on the pre-registered rule of keeping at least 2 of 3. Exploratory softer rules make the trade-off plain: dropping only high-confidence FPs keeps all 3 at 40.0% precision; dropping every FP keeps 2 at 47.1%. A verifier that sees only a short snippet cannot both raise precision and keep the real fixes.
+
 ## Limits
 
 - The labels come from blinded model reviewers (Opus and Sonnet, with Fable adjudicating) reading short code context, not from maintainers. The router numbers measure agreement with those labels. Sonnet labeled every item, so no unbiased Sonnet escalation stage could be measured.
