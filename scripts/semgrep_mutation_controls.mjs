@@ -184,7 +184,7 @@ export const fixedReviewedFindingCounts = Object.freeze({
   'opt.factory.rules.java.request-path-traversal': 1,
   'opt.factory.rules.java.request-sql-injection': 7,
   'opt.factory.rules.javascript.archive-path-traversal': 3,
-  'opt.factory.rules.javascript.dom-innerhtml-from-variable': 8,
+  'opt.factory.rules.javascript.dom-innerhtml-from-variable': 11,
   'opt.factory.rules.javascript.html-template-unescaped-interpolation': 9,
   'opt.factory.rules.javascript.parameter-path-join-without-containment': 5,
   'opt.factory.rules.javascript.parameter-shell-command': 9,
@@ -286,6 +286,9 @@ export function javascriptControlManifest() {
       path: 'typescript-frame-url.ts', line: 34 },
     { rule: 'opt.factory.rules.javascript.parameter-sql-text',
       path: 'typescript-document-filter.ts', line: 5 },
+    // Attribute names from object entries and data URLs assigned without a scheme check.
+    ...[7, 22, 35].map(line => ({ rule: 'opt.factory.rules.javascript.dom-innerhtml-from-variable',
+      path: 'typescript-dom-attribute.ts', line })),
     // Joined request paths before a fail-closed containment check, prefix-only and
     // non-exiting checks, raw concatenations, and reads that precede the check.
     ...[21, 39, 44, 48, 50, 58, 63, 67, 72, 81, 90].map(line => ({ rule: 'opt.factory.rules.javascript.request-path-traversal',
@@ -317,7 +320,7 @@ export function verifyJavascriptControlMatrix(manifest) {
 
 // Reviewed totals bind the enabled rule set and exact annotated finding count.
 const REVIEWED_RULES = 65;
-const REVIEWED_FINDINGS = 482;
+const REVIEWED_FINDINGS = 485;
 
 export function verifyFindingCountMatrix(manifest, ruleIds) {
   const expectedRuleIds = Object.keys(fixedReviewedFindingCounts).sort();
@@ -391,6 +394,7 @@ export const extensionControlFiles = Object.freeze([
   ['ts', 'tsx-path-guard-controls.txt', 'typescript-path-guard.ts'],
   ['ts', 'typescript-package-document-path-controls.txt', 'typescript-package-document-path.ts'],
   ['ts', 'typescript-frame-url-controls.txt', 'typescript-frame-url.ts'],
+  ['ts', 'typescript-dom-attribute-controls.txt', 'typescript-dom-attribute.ts'],
   ['ts', 'typescript-document-filter-controls.txt', 'typescript-document-filter.ts'],
   ['ts', 'tsx-html-event-handler-controls.txt', 'typescript-html-event-handler.ts'],
   ['ts', 'tsx-shell-sanitizer-controls.txt', 'typescript-shell-sanitizer.ts'],
