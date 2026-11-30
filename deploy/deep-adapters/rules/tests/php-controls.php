@@ -282,3 +282,36 @@ function archive_wrapper_guard_other_path(string $path, string $local): bool {
     }
     return false;
 }
+class XmlDecodeControls {
+    public function decode($data, $format) {
+        // ruleid: php.request-unsafe-deserialization
+        return simplexml_load_string($data);
+    }
+    public function loadXml($dom, $data) {
+        // ruleid: php.request-unsafe-deserialization
+        return $dom->loadXML($data);
+    }
+    public function parse($xml) {
+        $previous = libxml_disable_entity_loader(true);
+        // ok: php.request-unsafe-deserialization
+        $doc = simplexml_load_string($xml);
+        libxml_disable_entity_loader($previous);
+        return $doc;
+    }
+    public function render($data) {
+        // ok: php.request-unsafe-deserialization
+        return simplexml_load_string($data);
+    }
+    public function deserialize($data) {
+        // ok: php.request-unsafe-deserialization
+        return simplexml_load_string('<root/>');
+    }
+    public function encode($payload) {
+        // ruleid: php.request-unsafe-deserialization
+        return simplexml_load_string($payload, 'SimpleXMLElement', LIBXML_NOENT | LIBXML_NOCDATA);
+    }
+    public function toXml($dom, $data) {
+        // ok: php.request-unsafe-deserialization
+        return $dom->loadXML($data);
+    }
+}

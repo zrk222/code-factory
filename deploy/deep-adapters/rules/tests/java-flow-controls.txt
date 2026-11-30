@@ -83,3 +83,44 @@ class TypedQuerySinkControls {
     jdbc.queryForList("SELECT id FROM records WHERE name = ?", text);
   }
 }
+class GitRemoteControls {
+  String headRev(String url) {
+    ArgumentListBuilder args = new ArgumentListBuilder("ls-remote");
+    args.add("-h");
+    // ruleid: java.request-command-injection
+    args.add(url);
+    return launch(args);
+  }
+  String tags() {
+    ArgumentListBuilder args = new ArgumentListBuilder();
+    args.add("ls-remote", "--tags");
+    // ruleid: java.request-command-injection
+    args.add(getRemoteUrl("origin"));
+    return launch(args);
+  }
+  String push(String remoteUrl) {
+    ArgumentListBuilder args = new ArgumentListBuilder();
+    // ruleid: java.request-command-injection
+    args.add("push", remoteUrl);
+    return launch(args);
+  }
+  String checked(String url) {
+    ArgumentListBuilder args = new ArgumentListBuilder("ls-remote");
+    args.add("--");
+    // ok: java.request-command-injection
+    args.add(url);
+    return launch(args);
+  }
+  String status(String url) {
+    ArgumentListBuilder args = new ArgumentListBuilder("status");
+    // ok: java.request-command-injection
+    args.add(url);
+    return launch(args);
+  }
+  String branch(String url, String branchName) {
+    ArgumentListBuilder args = new ArgumentListBuilder("fetch");
+    // ok: java.request-command-injection
+    args.add(branchName);
+    return launch(args);
+  }
+}

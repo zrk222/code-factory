@@ -367,3 +367,35 @@ func (m *encodedStatement) encodeOther(b []byte) []byte {
   b = append(b, 0)
   return b
 }
+
+func regoHealthControls(w http.ResponseWriter, r *http.Request) {
+	// source: go.request-command-injection
+	vars := mux.Vars(r)
+	path := "/system/health/" + vars["path"]
+	// ruleid: go.request-command-injection
+	rego.New(rego.Query(path), rego.Store(store))
+	// ok: go.request-command-injection
+	rego.New(rego.Query("data.system.health"), rego.Input(vars["path"]))
+	// ok: go.request-command-injection
+	rego.New(rego.ParsedQuery(parsed), rego.Input(path))
+}
+
+func sshEnvControls(ctx context.Context, cfg *Config) error {
+	envs := []string{"REPO=fixed"}
+	s := sshutils.SessionFromContext(ctx)
+	// ruleid: go.request-command-injection
+	envs = append(envs, s.Environ()...)
+	// ok: go.request-command-injection
+	envs = append(envs, cfg.Environ()...)
+	scmd := ServiceCommand{Env: envs, Dir: "/srv"}
+	return run(scmd)
+}
+
+func sshSessionHandler(s ssh.Session) error {
+	cmd := exec.Command("git-upload-pack", "/srv/repo")
+	// ruleid: go.request-command-injection
+	cmd.Env = append(cmd.Env, s.Environ()...)
+	// ok: go.request-command-injection
+	log.Print(s.Environ())
+	return cmd.Run()
+}
