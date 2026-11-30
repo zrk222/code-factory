@@ -386,3 +386,44 @@ class WorkspaceIncludeControls:
             walk_tree(selected)
             if os.path.commonpath([os.path.realpath(self.root), os.path.realpath(selected)]) != os.path.realpath(self.root):
                 continue
+
+
+class RootJoinControls:
+    def remote_path(self, source_object):
+        # ruleid: python.parameter-path-join-without-containment
+        return os.path.join(self.destination_path, source_object)
+
+    def include(self, source_file, relpath):
+        # ruleid: python.parameter-path-join-without-containment
+        dest = os.path.join(os.path.dirname(source_file), relpath)
+        with open(dest, "rb") as f:
+            return f.read()
+
+    def schema(self, schema_location):
+        # ruleid: python.parameter-path-join-without-containment
+        return (self.schema_dir / schema_location).resolve()
+
+    def local_base(self, source_dir, schema_location):
+        # ok: python.parameter-path-join-without-containment
+        return (source_dir / schema_location).resolve()
+
+    def contained(self, relpath):
+        dest = os.path.realpath(os.path.join(self.root_dir, relpath))
+        if os.path.commonpath([dest, self.root_dir]) != self.root_dir:
+            raise ValueError(relpath)
+        # ok: python.parameter-path-join-without-containment
+        return os.path.join(self.root_dir, relpath)
+
+    def relative(self, name):
+        candidate = (self.registry_root / name).resolve()
+        candidate.relative_to(self.registry_root)
+        # ok: python.parameter-path-join-without-containment
+        return self.registry_root / name
+
+    def cache(self, u):
+        # ok: python.parameter-path-join-without-containment
+        return self.cache_dir / u.hostname
+
+    def literal(self):
+        # ok: python.parameter-path-join-without-containment
+        return os.path.join(self.root_dir, "settings.toml")
