@@ -1,0 +1,49 @@
+{
+ "schema": "factory.precision-arm-prereg.v1",
+ "date": "2026-11-30",
+ "arm": "R (Haiku promotion router)",
+ "status": "Secondary arm, registered as an amendment beside precision-tier-prereg-20261129. Arm G stays the only confirmatory arm. This record changes none of Arm G's files, lock, definition, decision rule, labels or population, and Arm R cannot rescue or qualify an Arm G result. No multiplicity claim.",
+ "validity": "Arm R counts as registered for a cohort only if this record is on main before that cohort's Arm G packet (packet.json) is built. Otherwise it is reported as exploratory for that cohort.",
+ "population": "The Arm G run of the cohort (reserve, and Q4 separately): every item in its packet.json, with the rule tier and fix-hunk flag in its sealed key.json.",
+ "definition": "finding = an alert whose rule tier is finding (rule metadata.confidence HIGH or MEDIUM at the run-lock rules), or an alert the verifier labels TP. Every other alert is a lead and stays listed.",
+ "verifier": {
+  "model": "claude-haiku-5-5, one fresh agent per part, one verdict per item",
+  "parts": "python scripts/arm_r.py parts RUN, after packet.json exists: the packet's items in packet order, at most 64 per part, with the packet's instructions (context, context_wide and file imports)",
+  "prompt": "verifier_prompt.txt with {PART} the part path, {REVIEWER} haiku, {N} the part number, {OUT} RUN/arm-r/verifier-R<N>.json, {PACKET_SHA256} the packet digest and {RUN_DIR} a fresh scratch directory",
+  "failures": "A part whose output is missing, invalid JSON, for another packet, not covering exactly its items, or with an invalid verdict or empty reason is retried once with a fresh agent. If it still fails, its items are not promoted (counted in verifier_missing).",
+  "conduct": "Out-of-scope tool calls by a verifier agent are recorded in the receipt. Its verdicts stand unless it read a file other than its part.",
+  "blinding": "The verifier sees only its part. Labelers and adjudicators never see verifier output, and the verifier never labels."
+ },
+ "labels": "The Arm G census labels of the same run (Opus and Fable, adjudicated per Arm G). UNCLEAR is excluded from decided n.",
+ "endpoints": {
+  "primary": [
+   "finding-tier precision = TP/(TP+FP), Wilson 95% interval, for the router and for rule tiers alone",
+   "finding-tier recall = scored cases with a fix-hunk alert in the finding tier / scored cases, for both"
+  ],
+  "secondary": [
+   "cases with a labeled TP on the fix hunk in the finding tier",
+   "router precision with UNCLEAR counted as FP",
+   "all-alert precision",
+   "verifier_missing"
+  ]
+ },
+ "decision_rule": {
+  "inconclusive": "rule tiers alone have fewer than 2 finding-tier hit cases, or the router has fewer than 5 decided findings",
+  "met": "router finding-tier hit cases >= 1.5 x those of rule tiers alone and at least 3 more, and router finding-tier precision >= rule-tier finding precision minus 10 percentage points (point estimates)",
+  "not_met": "otherwise",
+  "implementation": "scripts/arm_r.py decide()"
+ },
+ "run": "After Arm G's adjudication: python scripts/arm_r.py score RUN SCORE KEY_SHA256, with the same score file and key digest as Arm G's score step. Single run; no re-run after reading.",
+ "development": {
+  "evidence": "docs/evidence/checkpoint-20261130 (router.csv)",
+  "summary": "797 labeled current-main alerts on the exposed, Sep-Oct + overflow, Q2 and 20261123 development cohorts, two Haiku passes. On 20261123: rule tiers 4/15 TP-backed fix cases at 56.5%, router 12/15 at 58.6% and 72.7%.",
+  "differences": "Development used short context only and labels that included a Sonnet labeler. The reserve verifier sees the Arm G items, including context_wide and imports, and the reserve labels exclude Sonnet and Haiku."
+ },
+ "files_sha256": {
+  "verifier_prompt.txt": "5320f32b1f338334cb9817fd0be87b86089515a665bac2c110601533821d9aa3",
+  "scripts/arm_r.py": "63986f5fdeebf53918717fa5488f711206d0a987a06025711115bd33de3e40e9",
+  "docs/evidence/precision-tier-prereg-20261129/prereg.json": "8c8345183ca4000ee63eaf6a5e89c7d2e20ad18c1dc80cc4b08745fc6fc47f46",
+  "docs/evidence/precision-tier-prereg-20261129/run-lock.json": "23f27f8f6e4d32ac29fc4b059938ba9be4fd26120f5cd9037ca506a6624e1cea",
+  "docs/evidence/checkpoint-20261130/router.csv": "a03151a3fd987dea3b10bdb78ba56f4a7f3cb525d7ad29f0557404408fdaf27e"
+ }
+}
