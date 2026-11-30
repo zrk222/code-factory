@@ -53,7 +53,8 @@ ENTRYPOINT ["/usr/local/bin/python", "-I", "-m", "factoryline.deep_audit_io"]
 
 FROM sdk-yaml AS php-interfile-worker
 ADD --checksum=sha256:37e93f4da5fd04a18c5c1febbdd12f7e98dfccd4d0c9cf2593bcb25eeb462da0 --chmod=0555 https://github.com/opengrep/opengrep/releases/download/v2.0.0/opengrep_linux_x86 /usr/bin/opengrep
-COPY --chown=1000:1000 deploy/deep-adapters/profiles/semgrep-php-interfile.json /opt/factory/adapter-profile.json
+ARG PHP_INTERFILE_PROFILE=semgrep-php-interfile.json
+COPY --chown=1000:1000 deploy/deep-adapters/profiles/${PHP_INTERFILE_PROFILE} /opt/factory/adapter-profile.json
 RUN --mount=type=bind,source=deploy/deep-adapters/rules/semgrep-pattern-limited.yml,target=/tmp/baseline-rules.yml,readonly \
     python -I -c 'import sys; from factoryline.deep_audit_attestation import _build_php_interfile_rules; _build_php_interfile_rules(*sys.argv[1:])' \
     /tmp/baseline-rules.yml /opt/factory/adapter-profile.json /opt/factory/rules/semgrep-pattern-limited.yml

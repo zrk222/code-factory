@@ -5,11 +5,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { docker } from './verify_worker_cves.mjs';
 
-const [image, output] = process.argv.slice(2);
-if (!image || !output) throw new Error('Usage: verify_php_interfile.mjs IMAGE RECEIPT');
+const [image, output, variant, ...extra] = process.argv.slice(2);
+if (!image || !output || extra.length || (variant && variant !== '--extended')) {
+  throw new Error('Usage: verify_php_interfile.mjs IMAGE RECEIPT [--extended]');
+}
 const hash = value => createHash('sha256').update(value).digest('hex');
 const root = mkdtempSync(join(tmpdir(), 'cf-php-interfile-'));
-const profileBytes = readFileSync('deploy/deep-adapters/profiles/semgrep-php-interfile.json');
+const profileBytes = readFileSync(variant
+  ? 'deploy/deep-adapters/profiles/semgrep-php-interfile-extended.json'
+  : 'deploy/deep-adapters/profiles/semgrep-php-interfile.json');
 const profile = JSON.parse(profileBytes);
 const receipt = {
   schema: 'factory.php-interfile-verification.v1', state: 'BLOCKED',
@@ -21,7 +25,7 @@ try {
   assert.match(id, /^sha256:[a-f0-9]{64}$/);
   receipt.image_id = id;
   const isolation = ['run', '--rm', '--pull=never', '--network=none', '--read-only', '--user=1000:1000',
-    '--cap-drop=ALL', '--security-opt=no-new-privileges=true', '--pids-limit=64', '--memory=768m',
+    '--cap-drop=ALL', '--security-opt=no-new-privileges=true', '--pids-limit=64', variant ? '--memory=2200m' : '--memory=768m',
     '--cpus=1', '--tmpfs', '/tmp:rw,nosuid,nodev,size=128m,mode=1777',
     '--tmpfs', '/out:rw,nosuid,nodev,noexec,size=32m,mode=1777'];
   const fromImage = path => docker([...isolation, '--entrypoint', '/bin/cat', id, path]).stdout;
@@ -44,8 +48,8 @@ try {
   const template = '<p>{{ $message }}</p>\n';
   writeFileSync(join(mixed, 'view.blade.php'), template);
   const files = Object.entries(fixture).map(([path, text]) => ({ path, language: 'php', sha256: hash(text) }));
-  const lane = { id: 'php-control', family: 'static', languages: ['php'], timeout_seconds: 90,
-    memory_mib: 768, native_artifact_roles: ['rule_inventory', 'sarif_report'], rule_ids: ruleIds,
+  const lane = { id: 'php-control', family: 'static', languages: ['php'], timeout_seconds: variant ? 240 : 90,
+    memory_mib: variant ? 2200 : 768, native_artifact_roles: ['rule_inventory', 'sarif_report'], rule_ids: ruleIds,
     report: 'native.json', coverage: 'coverage.json', challenge_report: 'challenges.json' };
   for (const key of ['engine', 'mode', 'tool_version', 'ruleset_sha256']) lane[key] = profile[key];
   const contract = join(root, 'contract.json');

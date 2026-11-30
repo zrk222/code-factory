@@ -66,7 +66,7 @@ def _execution_document(
     *,
     return_envelope_sha256: bool = False,
 ) -> dict | tuple[dict, str]:
-    """Authenticate exact locally trusted identities; no implied provider endorsement."""
+    """Authenticate local signer identities."""
     raw, trust = _execution_bytes(path), _execution_bytes(trust_root)
     if sha256_bytes(trust) != trust_pin:
         raise RuntimeAuditError("E_TRUST_ROOT_PIN", "trust root changed")
@@ -308,7 +308,7 @@ def verify_execution_authorization(
     *,
     return_envelope_sha256: bool = False,
 ) -> dict | tuple[dict, str]:
-    """Verify coordinator authorization over the exact pinned execution contract."""
+    """Verify the pinned execution contract."""
     if plan["trust_root_sha256"] != trust_root_sha256:
         raise RuntimeAuditError(
             "E_TRUST_ROOT_PIN", "operator trust pin differs from the manifest"
@@ -356,7 +356,7 @@ def verify_execution_authorization(
 
 
 def _local_tool_file(root, row):
-    """Stream pinned executable/resource bytes without loading tool bundles into memory."""
+    """Stream executable and resource hashes."""
     from .deep_audit_contract import _keys
 
     _keys(row, "path sha256 bytes role")
@@ -415,7 +415,7 @@ def _local_tool_inventory(root, manifest_name, names):
 
 
 def _local_tool_rows(root, rows):
-    """Validate bounded file roles while retaining each streamed identity."""
+    """Validate bounded file roles and hashes."""
     from .deep_audit_contract import _keys
 
     names, roles, total, signatures = set(), {}, 0, {}
@@ -445,7 +445,7 @@ def _local_tool_rows(root, rows):
 
 
 def verify_local_tool_manifest(binding, *, candidate_root=None):
-    """Verify operator-pinned bytes, not upstream signer identity or execution isolation."""
+    """Verify operator-pinned bytes."""
     from .deep_audit_contract import _keys
 
     locator = binding["tool_manifest"]
@@ -713,7 +713,7 @@ def verify_execution_review(
     trust_root: Path,
     trust_root_sha256: str,
 ) -> dict:
-    """Require separate specialty-review and coordinator signatures over exact evidence."""
+    """Verify separate review and coordinator signatures."""
     directory = run_directory(root, run_id)
     evidence = read_run_json(directory, "evidence.json")
     plan = read_run_json(directory, "manifest.json")
@@ -1020,7 +1020,7 @@ def verify_deep_audit_attestation(
     now: datetime | None = None,
     max_age_seconds: int = DEFAULT_MAX_AGE_SECONDS,
 ) -> dict[str, Any]:
-    """Verify one fresh independent DSSE attestation without executing or authorizing anything."""
+    """Verify one fresh independent DSSE attestation."""
     root = Path(root).resolve()
     attestation = _file(root, attestation_path, "attestation")
     trust_root = _file(root, trust_root_path, "trust_root")
@@ -1511,7 +1511,7 @@ def _atheris_challenge_retained_budget(observations):
 def verify_fuzz_retained_evidence(
     challenges, obligations, lane, sources, candidate_sha256, coverage
 ):
-    """Validate retained signed Atheris controls without granting coverage."""
+    """Verify signed Atheris controls."""
     try:
         _deep_audit_io._fuzz_retained_bundle_shape(challenges)
         candidate_sha256 = _deep_audit_io.require_digest(
@@ -1962,7 +1962,7 @@ def _osv_source_root_prefix(source_root):
 
 
 def verify_osv_retained_challenge(observation, lane, bound, obligation, kind):
-    """Validate bounded retained OSV control artifacts against approved bindings."""
+    """Verify pinned OSV control artifacts."""
     from .deep_audit_sarif import _osv_challenge_rows
 
     try:
@@ -1998,7 +1998,7 @@ def verify_osv_retained_challenge(observation, lane, bound, obligation, kind):
 def verify_osv_retained_evidence(
     coverage, lane, required, report, challenges, obligations
 ):
-    """Validate primary and control artifacts without granting replay authority."""
+    """Verify primary and control artifacts."""
     try:
         accounting = _deep_audit_io._osv_primary_retained(
             coverage, lane, required, report
@@ -2279,14 +2279,20 @@ def _build_php_interfile_rules(baseline, profile_path, output):
 
 
 _OPENGREP_VERSIONS = frozenset({"1.15.0", "2.0.0", "2.1.0"})
-_PHP_INTERFILE_FLAGS = (
-    "--enable-interfile",
-    "--interfile-depth=3",
-    "--interfile-timeout=30",
-    "--max-memory=512",
-    "--jobs=1",
-    "--exclude=*.blade.php",
-)
+
+
+def _php_interfile_flags(mode):
+    depth, timeout, memory = (
+        (6, 55, 1280) if mode == "pattern-php-interfile-extended" else (3, 30, 512)
+    )
+    return (
+        "--enable-interfile",
+        f"--interfile-depth={depth}",
+        f"--interfile-timeout={timeout}",
+        f"--max-memory={memory}",
+        "--jobs=1",
+        "--exclude=*.blade.php",
+    )
 
 
 def _semgrep_rule_prefix(tool_version, *, mode=None):
@@ -2308,7 +2314,7 @@ def _semgrep_rule_prefix(tool_version, *, mode=None):
     if mode == "pattern-inventory":
         argv.insert(argv.index("--config"), "--x-ignore-semgrepignore-files")
     if tool_version == "2.0.0":
-        argv[-1:-1] = _PHP_INTERFILE_FLAGS
+        argv[-1:-1] = _php_interfile_flags(mode)
     return argv
 
 

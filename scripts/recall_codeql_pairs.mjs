@@ -514,10 +514,12 @@ function registeredPhpPlan(pin, manifestSha, cases, referenceCases) {
   }
   if (!pin) return new Map();
   const plan = json(readPinnedArtifact(pin.path, pin));
-  const profileBytes = readFileSync(new URL('../deploy/deep-adapters/profiles/semgrep-php-interfile.json', import.meta.url));
-  const profile = json(profileBytes);
-  const profileMatches = plan.profile_sha256 === sha256(profileBytes)
-    && plan.ruleset_sha256 === profile.ruleset_sha256 && plan.tool_version === profile.tool_version;
+  const profiles = ['semgrep-php-interfile.json', 'semgrep-php-interfile-extended.json'];
+  const profileBytes = profiles.map(name => readFileSync(new URL(
+    '../deploy/deep-adapters/profiles/' + name, import.meta.url))).find(bytes => sha256(bytes) === plan.profile_sha256);
+  const profile = profileBytes && json(profileBytes);
+  const profileMatches = Boolean(profile && plan.ruleset_sha256 === profile.ruleset_sha256
+    && plan.tool_version === profile.tool_version);
   requireProof(plan.schema === 'factory.recall-php-interfile-plan.v1'
     && plan.manifest_sha256 === manifestSha && (!explicit || profileMatches)
     && /^sha256:[0-9a-f]{64}$/.test(plan.image_id) && digest.test(plan.worker_qualification_sha256)
@@ -530,7 +532,8 @@ function registeredPhpPlan(pin, manifestSha, cases, referenceCases) {
       && row.revisions?.fixed === registered.fix && revision.test(row.revisions.old)
       && caseDigest([row.cwes]) === caseDigest([registered.cwes]) && digest.test(row.diff_sha256)
       && digest.test(row.prepared_sha256), 'PHP native plan case differs for ' + row.advisory);
-    routes.set(row.advisory, { sha256: pin.sha256, profileMatches, imageId: plan.image_id, qualificationSha256: plan.worker_qualification_sha256 });
+    routes.set(row.advisory, { sha256: pin.sha256, profileMatches, profile, profileSha256: plan.profile_sha256,
+      imageId: plan.image_id, qualificationSha256: plan.worker_qualification_sha256 });
   }
   return routes;
 }
@@ -540,21 +543,22 @@ function verifiedPhpExtraction(pin, score, routes, pattern, reference) {
   const path = realpathSync(pin.path);
   const root = dirname(path);
   const bundle = json(readPinnedArtifact(path, pin));
-  const profileBytes = readFileSync(new URL('../deploy/deep-adapters/profiles/semgrep-php-interfile.json', import.meta.url));
   const worker = json(artifact(root, bundle.worker));
   requireProof(bundle.schema === 'factory.recall-php-extraction.v1' && bundle.score_sha256 === score.sha256
     && worker.schema === 'factory.php-interfile-verification.v1' && worker.state === 'PASS'
-    && worker.profile_sha256 === sha256(profileBytes) && /^sha256:[0-9a-f]{64}$/.test(worker.image_id)
+    && digest.test(worker.profile_sha256) && /^sha256:[0-9a-f]{64}$/.test(worker.image_id)
     && Array.isArray(bundle.cases) && bundle.cases.length > 0 && bundle.cases.length <= routes.size,
   'Invalid PHP extraction bundle or worker qualification');
   const seen = new Set();
+  let profile;
   const cases = bundle.cases.map(row => {
     const entry = pattern.get(row.advisory);
     const route = routes.get(row.advisory);
-    requireProof(route?.profileMatches && route.imageId === worker.image_id
+    requireProof(route?.profileMatches && route.profileSha256 === worker.profile_sha256 && route.imageId === worker.image_id
       && route.qualificationSha256 === bundle.worker.sha256 && entry && !seen.has(row.advisory)
       && row.input_sha256 === reference.get(row.advisory).input_sha256, 'PHP extraction case differs');
     seen.add(row.advisory);
+    profile = route.profile;
     const sides = Object.fromEntries(['old', 'fixed'].map(side => {
       const capture = row[side];
       requireProof(capture.revision === entry.revisions[side] && entry.source_packets[side].length > 0,
@@ -600,7 +604,7 @@ for case in request["cases"]:
     rows.append({"advisory": case["advisory"], "sides": sides})
 print(json.dumps(rows))
 `, fileURLToPath(new URL('..', import.meta.url))], {
-    input: JSON.stringify({ profile: json(profileBytes), cases }), encoding: 'utf8', windowsHide: true,
+    input: JSON.stringify({ profile, cases }), encoding: 'utf8', windowsHide: true,
     timeout: 60000, maxBuffer: 1024 * 1024,
   });
   requireProof(replay.status === 0, 'PHP extraction evidence replay failed: ' + (replay.stderr?.trim().split('\n').at(-1) || replay.error?.message || replay.status));
