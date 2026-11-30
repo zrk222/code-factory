@@ -5334,7 +5334,7 @@ rules:
       cwe: ["CWE-89"]
       scope: Function parameters to execute/raw/text SQL text in the same function; bound parameters in the second argument are not sinks.
   - id: php.parameter-sql-text
-    message: A function parameter is concatenated or formatted into SQL text; bind it as a prepared-statement parameter instead.
+    message: A function parameter enters SQL text. Bind values as prepared-statement parameters and allowlist dynamic identifiers.
     severity: INFO
     languages: [php]
     mode: taint
@@ -5433,6 +5433,40 @@ rules:
     - pattern: array_map('intval', ...)
       exact: true
     pattern-sinks:
+    - requires: PARAM
+      patterns:
+      - pattern-inside: |
+          function $FUNCTION(...) {
+            ...
+            $CLAUSE = implode(..., $PARTS);
+            ...
+            return $CONDITION ? $PREFIX . $CLAUSE : $DEFAULT;
+          }
+      - metavariable-regex:
+          metavariable: $PREFIX
+          regex: '(?i)^[\x22\x27]\s*ORDER\s+BY\s*[\x22\x27]$'
+      - pattern-either:
+          - pattern-inside: |
+              foreach ($INPUT as $IDENTIFIER) { ... }
+          - pattern-inside: |
+              foreach ($INPUT as $INDEX => $IDENTIFIER) { ... }
+      - pattern-inside: |
+          if (false === strpos($IDENTIFIER, $FIRST) && false === strpos($IDENTIFIER, $SECOND)) { ... }
+      - metavariable-regex:
+          metavariable: $FIRST
+          regex: '^[\x22\x27][^\w\s][\x22\x27]$'
+      - metavariable-regex:
+          metavariable: $SECOND
+          regex: '^[\x22\x27][^\w\s][\x22\x27]$'
+      - pattern-not-inside: |
+          if (preg_match($ALLOW, $IDENTIFIER)) { ... }
+      - pattern-not-inside: |
+          if (in_array($IDENTIFIER, $ALLOW, true)) { ... }
+      - pattern: $PARTS[] = $FORMATTER->$FORMAT($IDENTIFIER);
+      - metavariable-regex:
+          metavariable: $FORMAT
+          regex: '(?i)^(?!\w*(?:escape|quote|sanitize|allowlist|whitelist))\w+$'
+      - focus-metavariable: $IDENTIFIER
     - requires: RAW_OBJECT_SQL_PROPERTY
       patterns:
       - pattern: $SQL .= $ASSIGN . $VALUE;
@@ -5559,7 +5593,7 @@ rules:
       category: security
       confidence: LOW
       cwe: ["CWE-89"]
-      scope: Function parameters to query text and untyped fields appended to numeric SQL updates.
+      scope: Function parameters to query text, weakly validated ORDER BY identifiers, and untyped fields appended to numeric SQL updates.
   - id: go.parameter-sql-text
     message: Review caller-supplied SQL and query framing. Bind SQL parameters, restrict template helpers, and check lengths before writing protocol fields.
     severity: INFO
