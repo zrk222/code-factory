@@ -2289,6 +2289,19 @@ _PHP_INTERFILE_FLAGS = (
 )
 
 
+def _php_interfile_flags(mode):
+    if mode == "pattern-php-interfile-extended":
+        return (
+            "--enable-interfile",
+            "--interfile-depth=6",
+            "--interfile-timeout=55",
+            "--max-memory=1280",
+            "--jobs=1",
+            "--exclude=*.blade.php",
+        )
+    return _PHP_INTERFILE_FLAGS
+
+
 def _semgrep_rule_prefix(tool_version, *, mode=None):
     argv = [
         "/usr/bin/semgrep",
@@ -2308,7 +2321,7 @@ def _semgrep_rule_prefix(tool_version, *, mode=None):
     if mode == "pattern-inventory":
         argv.insert(argv.index("--config"), "--x-ignore-semgrepignore-files")
     if tool_version == "2.0.0":
-        argv[-1:-1] = _PHP_INTERFILE_FLAGS
+        argv[-1:-1] = _php_interfile_flags(mode)
     return argv
 
 

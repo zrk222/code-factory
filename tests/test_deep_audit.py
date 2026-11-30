@@ -1227,21 +1227,29 @@ def test_native_opengrep_preserves_multiple_bindings_without_relaxing_proof_json
         _semgrep_rule_json(wrong, "2.1.0")
 
 
-def test_php_interfile_profile_keeps_bounded_flags_in_challenge_and_rule_execution():
+@pytest.mark.parametrize(
+    ("variant", "depth", "timeout", "memory"),
+    [("", 3, 30, 512), ("-extended", 6, 55, 1280)],
+)
+def test_php_interfile_profile_keeps_bounded_flags_in_challenge_and_rule_execution(
+    variant, depth, timeout, memory
+):
     from factoryline.deep_audit_attestation import _semgrep_rule_prefix
     from factoryline.deep_audit_io import _semgrep_challenge_command
 
     profiles = Path("deploy/deep-adapters/profiles")
-    profile = json.loads((profiles / "semgrep-php-interfile.json").read_text())
+    profile = json.loads(
+        (profiles / f"semgrep-php-interfile{variant}.json").read_text()
+    )
     baseline = json.loads((profiles / "semgrep-pattern-limited.json").read_text())
     assert "--enable-interfile" not in _semgrep_challenge_command(baseline)["argv"]
     challenge = _semgrep_challenge_command(profile)["argv"]
-    per_rule = _semgrep_rule_prefix(profile["tool_version"])
+    per_rule = _semgrep_rule_prefix(profile["tool_version"], mode=profile["mode"])
     for flag in (
         "--enable-interfile",
-        "--interfile-depth=3",
-        "--interfile-timeout=30",
-        "--max-memory=512",
+        f"--interfile-depth={depth}",
+        f"--interfile-timeout={timeout}",
+        f"--max-memory={memory}",
         "--jobs=1",
         "--exclude=*.blade.php",
     ):

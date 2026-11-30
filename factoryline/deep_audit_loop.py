@@ -3911,7 +3911,7 @@ def _semgrep_challenge_result(
 
 
 def _semgrep_challenge_command(profile, *, execution_context=None):
-    from .deep_audit_attestation import _OPENGREP_VERSIONS, _PHP_INTERFILE_FLAGS
+    from .deep_audit_attestation import _OPENGREP_VERSIONS, _php_interfile_flags
 
     if profile.get("engine") != "semgrep" or len(profile.get("commands", [])) != 1:
         raise _deep_audit_io.RuntimeAuditError(
@@ -3940,7 +3940,7 @@ def _semgrep_challenge_command(profile, *, execution_context=None):
         expected.insert(expected.index("--config"), "--x-ignore-semgrepignore-files")
     if tool_version == "2.0.0":
         config_index = expected.index("--config")
-        expected[config_index:config_index] = _PHP_INTERFILE_FLAGS
+        expected[config_index:config_index] = _php_interfile_flags(profile.get("mode"))
     if execution_context:
         expected[0] = execution_context["executable"]
         expected[expected.index("--config") + 1] = execution_context["rules_path"]
