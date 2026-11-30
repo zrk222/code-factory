@@ -1,0 +1,5 @@
+cohort,role,precision_before_pct,precision_now_pct,ci_low_now,ci_high_now,hits_before,hits_now
+Exposed,development,47.8,48.0,42.7,53.2,114,114
+Sep–Oct + overflow,fitted,44.8,52.6,42.7,62.2,39,37
+Q2,fitted,37.7,44.9,38.3,51.7,30,29
+20261123,check,36.9,38.1,29.9,47.1,23,22
