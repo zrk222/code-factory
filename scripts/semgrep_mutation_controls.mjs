@@ -205,7 +205,7 @@ export const fixedReviewedFindingCounts = Object.freeze({
   'opt.factory.rules.php.request-unsafe-deserialization': 9,
   'opt.factory.rules.python.archive-path-traversal': 4,
   'opt.factory.rules.python.disabled-tls-verification': 9,
-  'opt.factory.rules.python.parameter-path-join-without-containment': 28,
+  'opt.factory.rules.python.parameter-path-join-without-containment': 31,
   'opt.factory.rules.python.parameter-shell-command': 13,
   'opt.factory.rules.python.parameter-sql-text': 4,
   'opt.factory.rules.python.request-command-injection': 2,
@@ -317,7 +317,7 @@ export function verifyJavascriptControlMatrix(manifest) {
 
 // Reviewed totals bind the enabled rule set and exact annotated finding count.
 const REVIEWED_RULES = 65;
-const REVIEWED_FINDINGS = 479;
+const REVIEWED_FINDINGS = 482;
 
 export function verifyFindingCountMatrix(manifest, ruleIds) {
   const expectedRuleIds = Object.keys(fixedReviewedFindingCounts).sort();

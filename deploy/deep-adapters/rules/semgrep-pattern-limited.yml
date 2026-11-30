@@ -6886,6 +6886,51 @@ rules:
                     ...
                     $VISIT($FULL)
                     ...
+          # A variable path component joined under a root-like base, with no containment check in the function.
+          - patterns:
+              - pattern-inside: |
+                  def $F(...):
+                    ...
+              - pattern-either:
+                  - pattern: os.path.join($BASE, ..., $P)
+                  - pattern: os.path.join($BASE, ..., *$P)
+                  - pattern: $BASE / $P
+              - metavariable-regex:
+                  metavariable: $BASE
+                  regex: (?i)^self\.[\w.]*(root|dir|base|dest|destination|output|out|temp|tmp|upload|storage|cache|data|static|registry|workspace|folder)\w*$|^os\.path\.dirname\(.*\)$
+              - metavariable-regex:
+                  metavariable: $P
+                  regex: (?i)^(?!self\.)(?:.*\.)?(?!\w*host)(\w*(name|path|file|key|location|object|member|entry)|rel\w*|include\w*|target\w*|payload\w*)$
+              - pattern-not-inside: |
+                  def $F(...):
+                    ...
+                    <... os.path.commonpath(...) ...>
+                    ...
+              - pattern-not-inside: |
+                  def $F(...):
+                    ...
+                    <... $X.is_relative_to(...) ...>
+                    ...
+              - pattern-not-inside: |
+                  def $F(...):
+                    ...
+                    <... $X.relative_to(...) ...>
+                    ...
+              - pattern-not-inside: |
+                  def $F(...):
+                    ...
+                    <... $X.startswith(...) ...>
+                    ...
+              - pattern-not-inside: |
+                  def $F(...):
+                    ...
+                    <... os.path.basename(...) ...>
+                    ...
+              - pattern-not-inside: |
+                  def $F(...):
+                    ...
+                    <... secure_filename(...) ...>
+                    ...
     paths:
       exclude: ["**/test/**", "**/__tests__/**", "**/testdata/**", "**/test_data/**", "**/test-data/**", "**/fixtures/**", "**/src/test/**", "**/*_test.go", "**/*_test.py", "**/*.test.js", "**/*.test.ts", "**/*.spec.js", "**/*.spec.ts", "**/*Test.java", "**/*Tests.java", "**/*Test.cs", "**/*Tests.cs", "**/*_test.rs", "**/*_spec.rb", "**/exploits/**", "**/exploit/**", "**/poc/**", "**/pocs/**", "**/CVE-*/**", "**/cve-*/**", "**/*.generated.*", "**/*_generated.*", "**/generated/**", "**/__generated__/**", "**/*_pb2.py", "**/*.pb.go", "**/Lib/site-packages/**", "**/site-packages/**", "**/*venv*/**", "**/node_modules/**", "**/vendor/**", "**/third_party/**", "**/third-party/**", "**/bower_components/**", "**/.history/**", "**/*.min.js", "**/tests.rs", "**/test_utils.rs", "**/test_util.rs", "**/testutil/**", "**/testutils/**", "**/TestUtils/**", "**/Pods/**", "**/Carthage/**", "**/spec/**", "**/migrations/**", "**/tests.py"]
     metadata:
@@ -6893,7 +6938,7 @@ rules:
       category: security
       confidence: LOW
       cwe: ["CWE-22"]
-      scope: Function parameters or workspace manifest entries joined under a base path before filesystem access without a bound containment check.
+      scope: Function parameters, variable path components or workspace manifest entries joined under a base path before filesystem access without a bound containment check.
   - id: go.parameter-path-join-without-containment
     message: A function parameter is joined under a base directory and used for file access with no containment check; reject names that escape the base (filepath.IsLocal, or Rel/HasPrefix on the cleaned result).
     severity: INFO
