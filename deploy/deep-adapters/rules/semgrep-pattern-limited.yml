@@ -2153,6 +2153,9 @@ rules:
       - label: GIT_REMOTE_OPERAND
         exact: true
         patterns:
+          - pattern-inside: |
+              ArgumentListBuilder $ARGS = new ArgumentListBuilder(...);
+              ...
           - pattern-either:
               - pattern: $ARGS.add($URL)
               - pattern: $ARGS.add($SUB, $URL)
@@ -2197,6 +2200,9 @@ rules:
     pattern-sinks:
       - requires: GIT_REMOTE_OPERAND
         patterns:
+          - pattern-inside: |
+              ArgumentListBuilder $ARGS = new ArgumentListBuilder(...);
+              ...
           - pattern-either:
               - pattern: $ARGS.add($URL)
               - pattern: $ARGS.add($SUB, $URL)

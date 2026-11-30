@@ -369,7 +369,6 @@ func (m *encodedStatement) encodeOther(b []byte) []byte {
 }
 
 func regoHealthControls(w http.ResponseWriter, r *http.Request) {
-	// source: go.request-command-injection
 	vars := mux.Vars(r)
 	path := "/system/health/" + vars["path"]
 	// ruleid: go.request-command-injection
