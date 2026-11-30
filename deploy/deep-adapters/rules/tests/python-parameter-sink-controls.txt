@@ -392,3 +392,21 @@ class ExplicitShellFreeOverride:
         command = [self.program, *arguments]
         with subprocess.Popen(command, shell=False, executable="worker") as process:
             return process
+
+
+def follow_user(db, current_user, target_user_id):
+    stmt = insert(follows).values(follower_id=current_user.id, following_id=target_user_id)
+    # ok: python.parameter-sql-text
+    db.execute(stmt)
+    stmt = update(Message).where(Message.sender_id == target_user_id).values(read=True)
+    # ok: python.parameter-sql-text
+    db.execute(stmt)
+
+
+def page_messages(self, cur, session_id, ids, limit: Optional[int] = None):
+    limit_clause = f"LIMIT {limit}" if limit else ""
+    # ok: python.parameter-sql-text
+    cur.execute(f"SELECT * FROM {self.table} WHERE session_id = ? {limit_clause}", [session_id])
+    placeholders = ",".join(["?"] * len(ids))
+    # ok: python.parameter-sql-text
+    cur.execute(f"DELETE FROM {self.table} WHERE id IN ({placeholders})", ids)

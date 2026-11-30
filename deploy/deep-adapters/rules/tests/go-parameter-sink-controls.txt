@@ -398,3 +398,14 @@ func sshSessionHandler(s ssh.Session) error {
 	log.Print(s.Environ())
 	return cmd.Run()
 }
+
+func cacheSettingsControls(db *sql.DB, maxBlocks int, ttlMs int64) error {
+	// ok: go.parameter-sql-text
+	if _, err := db.Exec(fmt.Sprintf("SET GLOBAL cache_block_count=%d", maxBlocks)); err != nil {
+		return err
+	}
+	timeout := fmt.Sprintf("SET GLOBAL cache_timeout_ms=%d", ttlMs)
+	// ok: go.parameter-sql-text
+	_, err := db.Exec(timeout)
+	return err
+}
