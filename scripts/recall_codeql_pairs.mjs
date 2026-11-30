@@ -530,9 +530,81 @@ function registeredPhpPlan(pin, manifestSha, cases, referenceCases) {
       && row.revisions?.fixed === registered.fix && revision.test(row.revisions.old)
       && caseDigest([row.cwes]) === caseDigest([registered.cwes]) && digest.test(row.diff_sha256)
       && digest.test(row.prepared_sha256), 'PHP native plan case differs for ' + row.advisory);
-    routes.set(row.advisory, { sha256: pin.sha256, profileMatches });
+    routes.set(row.advisory, { sha256: pin.sha256, profileMatches, imageId: plan.image_id, qualificationSha256: plan.worker_qualification_sha256 });
   }
   return routes;
+}
+
+// Source accounting can be replayed without giving the PHP detector recall credit.
+function verifiedPhpExtraction(pin, score, routes, pattern, reference) {
+  const path = realpathSync(pin.path);
+  const root = dirname(path);
+  const bundle = json(readPinnedArtifact(path, pin));
+  const profileBytes = readFileSync(new URL('../deploy/deep-adapters/profiles/semgrep-php-interfile.json', import.meta.url));
+  const worker = json(artifact(root, bundle.worker));
+  requireProof(bundle.schema === 'factory.recall-php-extraction.v1' && bundle.score_sha256 === score.sha256
+    && worker.schema === 'factory.php-interfile-verification.v1' && worker.state === 'PASS'
+    && worker.profile_sha256 === sha256(profileBytes) && /^sha256:[0-9a-f]{64}$/.test(worker.image_id)
+    && Array.isArray(bundle.cases) && bundle.cases.length > 0 && bundle.cases.length <= routes.size,
+  'Invalid PHP extraction bundle or worker qualification');
+  const seen = new Set();
+  const cases = bundle.cases.map(row => {
+    const entry = pattern.get(row.advisory);
+    const route = routes.get(row.advisory);
+    requireProof(route?.profileMatches && route.imageId === worker.image_id
+      && route.qualificationSha256 === bundle.worker.sha256 && entry && !seen.has(row.advisory)
+      && row.input_sha256 === reference.get(row.advisory).input_sha256, 'PHP extraction case differs');
+    seen.add(row.advisory);
+    const sides = Object.fromEntries(['old', 'fixed'].map(side => {
+      const capture = row[side];
+      requireProof(capture.revision === entry.revisions[side] && entry.source_packets[side].length > 0,
+        'PHP extraction revision or packet list differs');
+      return [side, { packets: entry.source_packets[side],
+        contract: json(artifact(root, capture.contract)), adapter: json(artifact(root, capture.adapter)) }];
+    }));
+    return { advisory: row.advisory, sides };
+  });
+  const replay = spawnSync(process.env.CF_RECALL_PYTHON ?? 'python', ['-I', '-c', `
+import json, sys
+sys.path.insert(0, sys.argv[1])
+from factoryline.deep_audit_attestation import _semgrep_source_accounting
+from factoryline.deep_audit_io import digest
+request = json.load(sys.stdin)
+profile = request["profile"]
+rows = []
+for case in request["cases"]:
+    sides = {}
+    for side, item in case["sides"].items():
+        c, adapter = item["contract"], item["adapter"]
+        coverage = adapter["artifacts"]["coverage.json"]
+        lane, inventory = c["lane"], c["inventory"]
+        if (c["schema"] != "factory.deep-adapter-input.v1"
+                or adapter["run_id"] != c["run_id"]
+                or adapter["candidate_sha256"] != inventory["candidate_sha256"]
+                or any(lane[k] != profile[k] for k in ("engine", "mode", "tool_version", "ruleset_sha256"))
+                or coverage["profile_sha256"] != digest(profile)):
+            raise ValueError("PHP adapter identity differs")
+        bound = {f["path"]: f["sha256"] for f in inventory["files"]}
+        if len(bound) != len(inventory["files"]) or bound != coverage["sources"]:
+            raise ValueError("PHP inventory differs")
+        raw = adapter["artifacts"]["native.json"]
+        accounting = _semgrep_source_accounting(
+            {"semgrep_rule_execution": coverage["semgrep_rule_execution"], "raw_report": raw}, inventory, lane)
+        if accounting != coverage["source_accounting"] or accounting["state"] != "COMPLETE":
+            raise ValueError("PHP source accounting is incomplete")
+        scanned = set(accounting["measured_paths"])
+        if any(p["path"] not in scanned or bound.get(p["path"]) != p["sha256"] for p in item["packets"]):
+            raise ValueError("PHP registered source packets differ")
+        sides[side] = {"registered_packets": len(item["packets"]), "scanned_files": len(scanned),
+                       "rule_execution_sha256": accounting["rule_execution_sha256"]}
+    rows.append({"advisory": case["advisory"], "sides": sides})
+print(json.dumps(rows))
+`, fileURLToPath(new URL('..', import.meta.url))], {
+    input: JSON.stringify({ profile: json(profileBytes), cases }), encoding: 'utf8', windowsHide: true,
+    timeout: 60000, maxBuffer: 1024 * 1024,
+  });
+  requireProof(replay.status === 0, 'PHP extraction evidence replay failed: ' + (replay.stderr?.trim().split('\n').at(-1) || replay.error?.message || replay.status));
+  return { bundle_sha256: pin.sha256, verified_pairs: cases.length, cases: JSON.parse(replay.stdout) };
 }
 
 function pendingEvidence(pattern, outcomes, coverageGaps, referenceCases, dispositions, observations, plans, phpRoutes) {
@@ -978,9 +1050,11 @@ function joinPatternScore(pin, manifestSha, casesSha, cases, referenceCases, obs
   const newHunkHits = dispositions.filter(row => row.native_hunk_hit && row.pattern_outcome !== 'hit').length;
   const newFileHits = dispositions.filter(row => row.native_file_hit && !row.pattern_file_hit).length;
   const scannable = pin.scannable && scannableRoutes(pin.scannable, score, cases, pattern, patternProof?.ruleFamilies);
+  const phpRoutes = registeredPhpPlan(pin.phpNativePlan, manifestSha, cases, referenceCases);
+  const phpExtraction = pin.phpExtraction && verifiedPhpExtraction(pin.phpExtraction, pin, phpRoutes, pattern, referenceCases);
   const registeredEvidence = caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceCases, observations, dispositions,
     pendingEvidence(pattern, outcomes, coverageGaps, referenceCases, dispositions, observations, plans ?? [],
-      registeredPhpPlan(pin.phpNativePlan, manifestSha, cases, referenceCases)),
+      phpRoutes),
     { ...cohortPins, pattern_score_sha256: pin.sha256, pattern_rules_sha256: score.ruleset_sha256,
       pattern_profile_sha256: score.profile_sha256, pattern_executable_sha256: score.engine.executable_sha256 },
     scannable, pin.scannable?.sha256, traceReplays);
@@ -991,6 +1065,7 @@ function joinPatternScore(pin, manifestSha, casesSha, cases, referenceCases, obs
       && row.layers[3].pattern_hunk_residuals === 0).map(row => row.advisory);
   return { scope: 'supplemental paired comparison', pattern_score_sha256: pin.sha256,
     ...(traceReplays ? { pattern_trace_replay: { replayed_cases: traceReplays.size, off_hunk_advisories: traceOnly } } : {}),
+    ...(phpExtraction ? { php_source_extraction: phpExtraction } : {}),
     pattern_hunk_hits: hunkHits, pattern_file_hits: fileHits,
     verified_pattern_cases: pattern.size, verified_native_pairs: dispositions.length,
     native_extraction_complete_pairs: dispositions.filter(row => row.native_extraction_complete).length,
@@ -1321,6 +1396,10 @@ export function scoreCodeqlPairs(bundlePath, patternPin = null) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const [bundle, out, ...extra] = process.argv.slice(2);
+    const extractionArgs = extra.at(-4) === '--php-extraction' ? extra.splice(-4) : null;
+    const phpExtraction = extractionArgs && { path: extractionArgs[1], sha256: extractionArgs[3] };
+    requireProof(!extractionArgs || (extractionArgs[2] === '--php-extraction-sha256' && digest.test(phpExtraction.sha256)
+      && extra.length), 'PHP extraction bundle requires a SHA-256 and pattern score');
     const phpArgs = extra.at(-4) === '--php-native-plan' ? extra.splice(-4) : null;
     const phpNativePlan = phpArgs && { path: phpArgs[1], sha256: phpArgs[3] };
     requireProof(!phpArgs || (phpArgs[2] === '--php-native-plan-sha256' && digest.test(phpNativePlan.sha256)
@@ -1332,10 +1411,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     requireProof(bundle && out && (!extra.length && !traceRules || ((extra.length === 4 || validScannable)
       && flag === '--pattern-score' && hashFlag === '--pattern-score-sha256')),
     'Usage: node scripts/recall_codeql_pairs.mjs BUNDLE OUTPUT [--pattern-score FILE --pattern-score-sha256 HEX'
-      + ' [--scannable-score FILE --scannable-score-sha256 HEX] [--pattern-trace-rules FILE] [--php-native-plan FILE --php-native-plan-sha256 HEX]];'
+      + ' [--scannable-score FILE --scannable-score-sha256 HEX] [--pattern-trace-rules FILE] [--php-native-plan FILE --php-native-plan-sha256 HEX] [--php-extraction FILE --php-extraction-sha256 HEX]];'
       + ' use pinned rules for trace replay and supplemental CWE attribution, and keep captures beside each score');
     const scannable = validScannable ? { path: scannablePath, sha256: scannableSha256 } : null;
-    const receipt = scoreCodeqlPairs(bundle, extra.length ? { path, sha256, scannable, traceRules, phpNativePlan } : null);
+    const receipt = scoreCodeqlPairs(bundle, extra.length ? { path, sha256, scannable, traceRules, phpNativePlan, phpExtraction } : null);
     writeFileSync(out, JSON.stringify(receipt, null, 2) + '\n', { flag: 'wx' });
   } catch (error) {
     console.error(error.message);
