@@ -2252,6 +2252,45 @@ def test_dry_run_first_run_names_missing_bricks_inputs_and_one_next_step(tmp_pat
     )
 
 
+def test_dry_run_first_run_preserves_structured_path_boundaries(tmp_path):
+    from unittest.mock import Mock
+
+    from factoryline.assembly import (
+        _AssemblyStage,
+        _assembly_dry_run,
+        dry_run_first_run,
+    )
+
+    input_path = "specs/review contract.ssat.yaml"
+    report = {"stages": []}
+    activity = Mock()
+    for name in ("architect", "review"):
+        stage = _AssemblyStage(
+            "forgeline",
+            "forge",
+            [name, "feature", input_path],
+            name,
+            f"forgeline:{name}",
+            False,
+            True,
+        )
+        _assembly_dry_run(stage, report, activity)
+
+    stages = report["stages"]
+    assert stages[0]["argv"] == ["forge", "architect", "feature", input_path]
+    guide = dry_run_first_run(tmp_path, "feature", stages)
+    assert guide["inputs_missing"] == [{"brick": "forgeline", "path": input_path}]
+    assert guide["next"] == f"create {input_path} for forgeline"
+
+    (tmp_path / "specs").mkdir()
+    (tmp_path / input_path).touch()
+    assert dry_run_first_run(tmp_path, "feature", stages)["inputs_missing"] == []
+    (tmp_path / input_path).unlink()
+    assert dry_run_first_run(tmp_path, "feature", stages)["inputs_missing"] == [
+        {"brick": "forgeline", "path": input_path}
+    ]
+
+
 def test_init_prints_the_layout_and_the_first_run_steps(tmp_path, capsys):
     from factoryline.contract import ensure_layout, print_layout_created
 
