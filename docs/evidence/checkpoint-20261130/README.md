@@ -59,7 +59,9 @@ A Sonnet reviewer reads source files with no advisory, CWE or rule output, and r
 
 At full repository scope, choosing which files to review is the bottleneck, not the review. When the fixed file was reviewed, the model found the fix as often as in the changed-files run (6 of 10 versus 5 of 10). Rule-alert seeding and five lexical ranking variants did not pick the fixed file more often on a 40-case tuning set or the 50-case check set. Only a larger budget did: 10 to 16 of 20 at 50,000 lines, at about five times the cost.
 
-Precision falls with the larger budget because each extra 10,000-line chunk still yields up to 5 findings, and code lower in the ranking has fewer real bugs. Precision of extra-chunk findings by within-chunk rank was 61%, 46%, 28%, 35% and 27%. All 3 new hits were rank 1. Keeping every finding from the first 10,000 lines and only the top finding of each extra chunk would give 65.1% precision with all 9 hits; this rule was chosen after seeing the data and is being tested on fresh cases.
+Precision falls with the larger budget because each extra 10,000-line chunk still yields up to 5 findings, and code lower in the ranking has fewer real bugs. Precision of extra-chunk findings by within-chunk rank was 61%, 46%, 28%, 35% and 27%. All 3 new hits were rank 1. Keeping every finding from the first 10,000 lines and only the top finding of each extra chunk would give 65.1% precision with all 9 hits; this rule was chosen after seeing the data.
+
+**Fresh-case test (written down before running).** On 20 other cases from the same cohort, the rule gained 2 hit cases over the 10,000-line baseline (3 to 5; 1 to 3 backed by a TP label), which met the recall bar. Precision was 36.7% (28–47%) against a bar of 55%, so the test did not pass. The extra top findings were not the cause: they scored 43.2%, above the 10,000-line findings on the same cases (32.8%). Precision of the first 10,000 lines did not replicate from the first 20 cases (68.6%). One confound: the reviewer prompt for these runs was rewritten, because the prompt used for the first 10,000-line run was not saved.
 
 ## Limits
 

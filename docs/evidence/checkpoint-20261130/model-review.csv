@@ -4,3 +4,5 @@ Sonnet review,changed files,106,106,68,49,,,,,67.4,,
 Sonnet review,full repo 10k lines,20,10,6,4,99,48,22,29,68.6,57.0,78.0
 Sonnet review,full repo 50k lines,20,16,9,7,381,138,146,97,48.6,,
 Sonnet review,full repo 50k lines top-1 per extra chunk (post hoc),20,16,9,7,172,82,44,46,65.1,,
+Sonnet review,fresh 20: full repo 10k lines,20,10,3,1,75,20,41,14,32.8,22.0,45.0
+Sonnet review,fresh 20: 10k + top-1 per extra chunk to 50k (prereg rule),20,13,5,3,128,36,62,30,36.7,28.0,47.0
