@@ -5507,9 +5507,10 @@ rules:
         - pattern: $DB->get_results($Q, ...)
         - pattern: $DB->get_row($Q, ...)
         - pattern: $DB->get_var($Q, ...)
+      # A DNS resolver query takes a host name, not SQL.
       - metavariable-regex:
           metavariable: $DB
-          regex: ^\$
+          regex: ^\$(?!\w*(?i:resolver|dns)\w*$)
       - metavariable-regex:
           metavariable: $Q
           regex: ^[^\[]
@@ -6926,7 +6927,7 @@ rules:
                   regex: (?i)^self\.[\w.]*(root|dir|base|dest|destination|output|out|temp|tmp|upload|storage|cache|data|static|registry|workspace|folder)\w*$|^os\.path\.dirname\(.*\)$
               - metavariable-regex:
                   metavariable: $P
-                  regex: (?i)^(?!self\.)(?:.*\.)?(?!\w*host)(\w*(name|path|file|key|location|object|member|entry)|rel\w*|include\w*|target\w*|payload\w*)$
+                  regex: ^(?!self\.)(?!(?:\w+\.)*[A-Z][A-Z0-9_]*$)(?i:(?:.*\.)?(?!\w*host)(\w*(name|path|file|key|location|object|member|entry)|rel\w*|include\w*|target\w*|payload\w*))$
               - pattern-not-inside: |
                   def $F(...):
                     ...
@@ -6967,6 +6968,13 @@ rules:
                     - metavariable-regex:
                         metavariable: $CHK
                         regex: (?i)^([\w.]+\.)?_*(reject|validate|ensure|check|assert|verify|guard)\w*(path|component|name|segment|safe|within|inside|contain|travers)\w*$
+              # A local fixed to a literal or to the process id names no caller input.
+              - pattern-not-inside: |
+                  $P = "..."
+                  ...
+              - pattern-not-inside: |
+                  $P = "..." % os.getpid()
+                  ...
     paths:
       exclude: ["**/test/**", "**/__tests__/**", "**/testdata/**", "**/test_data/**", "**/test-data/**", "**/fixtures/**", "**/src/test/**", "**/*_test.go", "**/*_test.py", "**/*.test.js", "**/*.test.ts", "**/*.spec.js", "**/*.spec.ts", "**/*Test.java", "**/*Tests.java", "**/*Test.cs", "**/*Tests.cs", "**/*_test.rs", "**/*_spec.rb", "**/exploits/**", "**/exploit/**", "**/poc/**", "**/pocs/**", "**/CVE-*/**", "**/cve-*/**", "**/*.generated.*", "**/*_generated.*", "**/generated/**", "**/__generated__/**", "**/*_pb2.py", "**/*.pb.go", "**/Lib/site-packages/**", "**/site-packages/**", "**/*venv*/**", "**/node_modules/**", "**/vendor/**", "**/third_party/**", "**/third-party/**", "**/bower_components/**", "**/.history/**", "**/*.min.js", "**/tests.rs", "**/test_utils.rs", "**/test_util.rs", "**/testutil/**", "**/testutils/**", "**/TestUtils/**", "**/Pods/**", "**/Carthage/**", "**/spec/**", "**/migrations/**", "**/tests.py"]
     metadata:
@@ -7491,8 +7499,10 @@ rules:
       - pattern-not-inside: new RegExp(...)
       - pattern-not-inside: RegExp(...)
       - pattern-not-inside: console.$LOG(...)
-      - pattern-not-inside: warning(...)
-      - pattern-not-inside: invariant(...)
+      - pattern-not-inside:
+          patterns:
+            - pattern-inside: $DIAG(...)
+            - metavariable-regex: {metavariable: $DIAG, regex: '^(?:warning|warningOnce|warnOnce|invariant)$'}
     metadata:
       tier: review
       category: security

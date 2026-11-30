@@ -64,3 +64,12 @@ export function entryWrapper(entryDomId: string, body: string) {
   // ok: javascript.html-template-unescaped-interpolation
   return `<div class="user-message" id="${entryDomId}">${body}</div>`;
 }
+
+export function checkParentRoute(parentPathname: string, parentPath: string) {
+  warningOnce(
+    parentPathname,
+    parentPath.endsWith("*"),
+    // ok: javascript.html-template-unescaped-interpolation
+    `Change the parent <Route path="${parentPath}"> to end with *.`,
+  );
+}

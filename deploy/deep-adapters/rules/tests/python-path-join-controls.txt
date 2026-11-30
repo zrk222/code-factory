@@ -432,3 +432,19 @@ class RootJoinControls:
         _reject_unsafe_path_component(fname)
         # ok: python.parameter-path-join-without-containment
         return os.path.join(self.corpus_dir, fname)
+
+    def info_file(self):
+        info_file = "jpserver-%s.json" % os.getpid()
+        # ok: python.parameter-path-join-without-containment
+        return os.path.join(self.runtime_dir, info_file)
+
+    def write_csv(self, text):
+        filename = "data.csv"
+        # ok: python.parameter-path-join-without-containment
+        filepath = os.path.join(self.WORKING_DIRECTORY, filename)
+        with open(filepath, "w") as f:
+            f.write(text)
+
+    def trash(self):
+        # ok: python.parameter-path-join-without-containment
+        return os.path.join(self.root_directory, FileStore.TRASH_FOLDER_NAME)

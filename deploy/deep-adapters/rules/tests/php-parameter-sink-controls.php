@@ -263,3 +263,9 @@ class LocaleLoaderControls
         include $locale;
     }
 }
+
+function resolveHostControls($resolver, $host)
+{
+    // ok: php.parameter-sql-text
+    return $resolver->query($host, 'A')->answer;
+}
