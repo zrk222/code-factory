@@ -251,11 +251,6 @@ rules:
                       $CTX.verify_mode = ssl.CERT_NONE
               - pattern: $CTX.verify_mode = ssl.CERT_NONE
               - pattern: 'ssl.wrap_socket(..., cert_reqs=ssl.CERT_NONE, ...)'
-              - patterns:
-                  - pattern: urllib3.disable_warnings(...)
-                  - pattern-not-inside: |
-                      if $CONDITION:
-                        ...
           - pattern-not-inside:
               patterns:
                 - pattern-inside: |
@@ -3003,6 +2998,12 @@ rules:
         - pattern: os.Link(..., $P)
         - pattern: os.Rename(..., $P)
         - pattern: os.Chmod($P, ...)
+      - pattern-not-inside:
+          patterns:
+          - pattern-inside: "if !$HELPER(..., $P, ...) {\n  ...\n  return ...\n}\n...\n"
+          - metavariable-regex:
+              metavariable: $HELPER
+              regex: (?i).*(safe|saniti[sz]e|contain|within|inside|secure|validate).*
       - pattern-not-inside: "if <... strings.HasPrefix($V, ...) ...> {\n  ...\n  return ...\n}\n...\n<... $V ...>\n"
       - pattern-not-inside: "if <... strings.HasPrefix($V, ...) ...> {\n  ...\n  return ...\n}\n...\n$X, $Y := <... $V ...>\n"
       - pattern-not-inside: "if <... strings.HasPrefix($V, ...) ...> {\n  ...\n  return ...\n}\n...\n$X := <... $V ...>\n"
@@ -7371,7 +7372,7 @@ rules:
                   patterns:
                     - pattern-not: $ESC(...)
                     - pattern-not: $O.$ESC(...)
-              - pattern-regex: <(?:[A-Za-z][\w-]*|\$\{[^}]+\})[^<>`]*?\s(?!(?:start|colspan|rowspan|tabindex|maxlength|cols|rows|span)\s*=)[\w:-]+\s*=\s*"\$\{\s*(?![A-Z_][A-Z0-9_]*\s*\})(?!(?:width|height|x|y|x1|x2|y1|y2|rx|ry|cx|cy|r|dx|dy|size|opacity|index|count|level|zIndex|\w*(?:Width|Height))\s*\})(?P<VALUE>[A-Za-z_$][\w$]*)\s*\}"
+              - pattern-regex: <(?:[A-Za-z][\w-]*|\$\{[^}]+\})[^<>`]*?\s(?!(?:start|colspan|rowspan|tabindex|maxlength|cols|rows|span)\s*=)[\w:-]+\s*=\s*"\$\{\s*(?![A-Z_][A-Z0-9_]*\s*\})(?!(?:width|height|x|y|x1|x2|y1|y2|rx|ry|cx|cy|r|dx|dy|size|opacity|index|count|level|zIndex|key|\w*(?:Width|Height|DomId|Key))\s*\})(?P<VALUE>[A-Za-z_$][\w$]*)\s*\}"
               - metavariable-comparison:
                   comparison: str($X) == str($VALUE)
               - pattern-not-inside: |

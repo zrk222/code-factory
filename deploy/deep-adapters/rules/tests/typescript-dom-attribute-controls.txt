@@ -59,3 +59,8 @@ export function parseInert(dirty: string) {
   doc.documentElement.innerHTML = dirty;
   return doc;
 }
+
+export function entryWrapper(entryDomId: string, body: string) {
+  // ok: javascript.html-template-unescaped-interpolation
+  return `<div class="user-message" id="${entryDomId}">${body}</div>`;
+}
