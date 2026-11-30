@@ -1,0 +1,49 @@
+type Attributes = Record<string, string>;
+const allowedAttributes = new Set(["title", "aria-label"]);
+
+export function applyAttributes(input: HTMLElement, attributes: Attributes) {
+  Object.entries(attributes).forEach(([key, value]): void => {
+    // ruleid: javascript.dom-innerhtml-from-variable
+    input.setAttribute(key, value);
+  });
+}
+
+export function applyAllowedAttributes(input: HTMLElement, attributes: Attributes) {
+  Object.entries(attributes).forEach(([key, value]): void => {
+    if (!allowedAttributes.has(key)) return;
+    // ok: javascript.dom-innerhtml-from-variable
+    input.setAttribute(key, value);
+  });
+}
+
+export function applyLoopAttributes(input: HTMLElement, attributes: Attributes) {
+  for (const [key, value] of Object.entries(attributes)) {
+    // ruleid: javascript.dom-innerhtml-from-variable
+    input.setAttribute(key, value);
+  }
+}
+
+export function applyFixedAttribute(input: HTMLElement, value: string) {
+  // ok: javascript.dom-innerhtml-from-variable
+  input.setAttribute("title", value);
+}
+
+type MarkdownNode = { type: string; url?: string };
+
+export function renderLink(el: HTMLAnchorElement, node: MarkdownNode) {
+  // ruleid: javascript.dom-innerhtml-from-variable
+  if (node.url && node.type === "a") el.href = node.url;
+}
+
+export function renderSafeLink(el: HTMLAnchorElement, node: MarkdownNode) {
+  if (!isSafeUrl(node.url)) return;
+  // ok: javascript.dom-innerhtml-from-variable
+  el.href = node.url;
+}
+
+export function renderHttpsImage(el: HTMLImageElement, node: MarkdownNode) {
+  const parsed = new URL(node.url ?? "", "https://example.invalid/");
+  if (parsed.protocol !== "https:") { return; }
+  // ok: javascript.dom-innerhtml-from-variable
+  el.src = node.url;
+}

@@ -7466,7 +7466,7 @@ rules:
     paths:
       exclude: ["**/test/**", "**/tests/**", "**/__tests__/**", "**/*.test.*", "**/*.spec.*", "**/examples/**", "**/docs/**", "**/scripts/**", "**/build/**", "**/dist/**", "**/gulpfile*", "**/node_modules/**", "**/*.min.js", "**/compiled/**", "**/*.development.js", "**/*.production.js"]
   - id: javascript.dom-innerhtml-from-variable
-    message: Review dynamic HTML, incomplete foreign-node sanitization, or a caller-supplied URL used without a browser policy.
+    message: Review dynamic HTML, dynamic attribute names, incomplete foreign-node sanitization, or a caller-supplied URL used without a browser policy or scheme check.
     severity: INFO
     languages: [javascript, typescript]
     patterns:
@@ -7619,6 +7619,55 @@ rules:
               - pattern-not-inside: |
                   const document = new DOMParser().parseFromString(...);
                   ...
+          # An attribute name taken from a caller-supplied object can install an event handler.
+          - patterns:
+              - pattern: $EL.setAttribute($K, $V)
+              - pattern-either:
+                  - pattern-inside: Object.entries($O).forEach(([$K, $V]) => {...})
+                  - pattern-inside: 'Object.entries($O).forEach(([$K, $V]): $T => {...})'
+                  - pattern-inside: for (const [$K, $V] of Object.entries($O)) {...}
+                  - pattern-inside: for (let [$K, $V] of Object.entries($O)) {...}
+                  - pattern-inside: for (const $K in $O) {...}
+                  - pattern-inside: for (const $K of $KEYS) {...}
+                  - pattern-inside: Object.keys($O).forEach(($K) => {...})
+              - pattern-not-inside: if (<... $K ...>) {...}
+              - pattern-not-inside: |
+                  if (<... $K ...>) return;
+                  ...
+              - pattern-not-inside: |
+                  if (<... $K ...>) continue;
+                  ...
+              - pattern-not-inside: |
+                  if (<... $K ...>) { ... return; }
+                  ...
+              - pattern-not-inside: |
+                  if (<... $K ...>) { ... continue; }
+                  ...
+          # A data-provided URL becomes a link, image or navigation target without a scheme check.
+          - patterns:
+              - pattern-either:
+                  - pattern: $EL.href = $X.$U
+                  - pattern: $EL.src = $X.$U
+                  - pattern: $EL.setAttribute("href", $X.$U)
+                  - pattern: $EL.setAttribute("src", $X.$U)
+              - metavariable-regex:
+                  metavariable: $U
+                  regex: (?i)^\w*(url|href|src|link|redirect)$
+              - pattern-not-inside: |
+                  if (<... $Z.protocol ...>) { ... }
+                  ...
+              - pattern-not-inside:
+                  patterns:
+                    - pattern-either:
+                        - pattern-inside: |
+                            if (<... $CHK(...) ...>) { ... }
+                            ...
+                        - pattern-inside: |
+                            if (<... $CHK(...) ...>) $STMT;
+                            ...
+                    - metavariable-regex:
+                        metavariable: $CHK
+                        regex: (?i)^([\w$]+\.)*[\w$]*(safe|valid|sanitiz|allowed|trusted|isurl|ishttp)[\w$]*$
     paths:
       exclude: ["**/test/**", "**/tests/**", "**/__tests__/**", "**/testdata/**", "**/test_data/**", "**/test-data/**", "**/fixtures/**", "**/src/test/**", "**/*_test.go", "**/test_*.py", "**/*_test.py", "**/*.test.js", "**/*.test.ts", "**/*.spec.js", "**/*.spec.ts", "**/*Test.java", "**/*Tests.java", "**/*Test.cs", "**/*Tests.cs", "**/*_test.rs", "**/*_spec.rb", "**/exploits/**", "**/exploit/**", "**/poc/**", "**/pocs/**", "**/CVE-*/**", "**/cve-*/**", "**/*.generated.*", "**/*_generated.*", "**/generated/**", "**/__generated__/**", "**/*_pb2.py", "**/*.pb.go", "**/Lib/site-packages/**", "**/site-packages/**", "**/*venv*/**", "**/node_modules/**", "**/vendor/**", "**/third_party/**", "**/third-party/**", "**/bower_components/**", "**/.history/**", "**/*.min.js", "**/tests.rs", "**/test_utils.rs", "**/test_util.rs", "**/testutil/**", "**/testutils/**", "**/TestUtils/**", "**/Pods/**", "**/Carthage/**"]
     metadata:
@@ -7626,7 +7675,7 @@ rules:
       category: security
       confidence: LOW
       cwe: ["CWE-79"]
-      scope: Dynamic HTML, foreign-node sanitizer guard coverage, or a parameter URL opened without an opener policy.
+      scope: Dynamic HTML, attribute names from object entries without a name check, data URLs assigned to href/src without a scheme check, foreign-node sanitizer guard coverage, or a parameter URL opened without an opener policy.
   - id: go.tls-client-cert-requested-not-verified
     message: Client certificates are requested but not verified against a CA; any self-signed certificate is accepted. Use tls.VerifyClientCertIfGiven or tls.RequireAndVerifyClientCert with ClientCAs.
     severity: WARNING
