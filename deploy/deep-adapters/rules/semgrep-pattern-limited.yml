@@ -1456,7 +1456,7 @@ rules:
       cwe: ["CWE-98"]
       scope: PHP .php local request taint only; callee provider identity unresolved, no framework or interprocedural guarantee.
   - id: php.request-unsafe-deserialization
-    message: Review unsafe deserialization and ignored class-filter options. Prefer a non-executable format with schema validation.
+    message: Review unsafe deserialization, ignored class-filter options and XML decoders that load external entities. Prefer a non-executable format with schema validation.
     severity: WARNING
     languages: [php]
     mode: taint
@@ -1486,6 +1486,26 @@ rules:
       - pattern-either:
         - pattern: strpos($PATH, "phar://")
         - pattern: \strpos($PATH, "phar://")
+        exact: true
+      - patterns:
+          - pattern-either:
+              - pattern: simplexml_load_string($DATA, ...)
+              - pattern: \simplexml_load_string($DATA, ...)
+              - pattern: $DOC->loadXML($DATA, ...)
+          - pattern-either:
+              - patterns:
+                  - pattern-inside: function $DECODE(..., $DATA, ...) { ... }
+                  - metavariable-regex:
+                      metavariable: $DECODE
+                      regex: (?i)^(decode|deserialize|unserialize|denormalize|parse(xml)?|from_?xml|load_?xml)$
+                  - pattern-not-inside: function $DECODE(...) { ... libxml_disable_entity_loader(true); ... }
+                  - pattern-not-inside: function $DECODE(...) { ... $PREV = libxml_disable_entity_loader(true); ... }
+              - pattern: $LOAD(..., LIBXML_NOENT, ...)
+              - pattern: $LOAD(..., $A | LIBXML_NOENT, ...)
+              - pattern: $LOAD(..., LIBXML_NOENT | $B, ...)
+              - pattern: $DOC->$LOAD(..., LIBXML_NOENT, ...)
+              - pattern: $DOC->$LOAD(..., $A | LIBXML_NOENT, ...)
+              - pattern: $DOC->$LOAD(..., LIBXML_NOENT | $B, ...)
         exact: true
     pattern-sanitizers:
       - pattern: (int) $VALUE
@@ -1526,13 +1546,32 @@ rules:
             - pattern-either:
               - pattern-inside: class $CLASS { ... function $CHECK($INPUT) { ... return \file_exists($INPUT); } ... }
               - pattern-inside: 'abstract class $CLASS implements $A, $B { ... protected function $CHECK(string $INPUT): bool { return \file_exists($INPUT); } ... }'
+      - patterns:
+          - pattern-either:
+              - pattern: simplexml_load_string($DATA, ...)
+              - pattern: \simplexml_load_string($DATA, ...)
+              - pattern: $DOC->loadXML($DATA, ...)
+          - pattern-either:
+              - patterns:
+                  - pattern-inside: function $DECODE(..., $DATA, ...) { ... }
+                  - metavariable-regex:
+                      metavariable: $DECODE
+                      regex: (?i)^(decode|deserialize|unserialize|denormalize|parse(xml)?|from_?xml|load_?xml)$
+                  - pattern-not-inside: function $DECODE(...) { ... libxml_disable_entity_loader(true); ... }
+                  - pattern-not-inside: function $DECODE(...) { ... $PREV = libxml_disable_entity_loader(true); ... }
+              - pattern: $LOAD(..., LIBXML_NOENT, ...)
+              - pattern: $LOAD(..., $A | LIBXML_NOENT, ...)
+              - pattern: $LOAD(..., LIBXML_NOENT | $B, ...)
+              - pattern: $DOC->$LOAD(..., LIBXML_NOENT, ...)
+              - pattern: $DOC->$LOAD(..., $A | LIBXML_NOENT, ...)
+              - pattern: $DOC->$LOAD(..., LIBXML_NOENT | $B, ...)
     paths:
       exclude: ["**/test/**", "**/tests/**", "**/__tests__/**", "**/testdata/**", "**/test_data/**", "**/test-data/**", "**/fixtures/**", "**/src/test/**", "**/*_test.go", "**/test_*.py", "**/*_test.py", "**/*.test.js", "**/*.test.ts", "**/*.spec.js", "**/*.spec.ts", "**/*Test.java", "**/*Tests.java", "**/*Test.cs", "**/*Tests.cs", "**/*_test.rs", "**/*_spec.rb", "**/exploits/**", "**/exploit/**", "**/poc/**", "**/pocs/**", "**/CVE-*/**", "**/cve-*/**", "**/*.generated.*", "**/*_generated.*", "**/generated/**", "**/__generated__/**", "**/*_pb2.py", "**/*.pb.go", "**/Lib/site-packages/**", "**/site-packages/**", "**/*venv*/**", "**/node_modules/**", "**/vendor/**", "**/third_party/**", "**/third-party/**", "**/bower_components/**", "**/.history/**", "**/*.min.js", "**/tests.rs", "**/test_utils.rs", "**/test_util.rs", "**/testutil/**", "**/testutils/**", "**/TestUtils/**", "**/Pods/**", "**/Carthage/**"]
     metadata:
       category: security
       confidence: MEDIUM
       cwe: ["CWE-502"]
-      scope: Local PHP request taint and a file-backed call with a misspelled class filter; no interprocedural guarantees.
+      scope: Local PHP request taint, a file-backed call with a misspelled class filter, and XML decode entry points that parse caller data with the entity loader enabled or LIBXML_NOENT; no interprocedural guarantees.
   - id: go.disabled-tls-verification
     message: "Explicit unsafe API or trust configuration candidate; review context and use validated safe alternatives."
     severity: INFO
@@ -1894,11 +1933,29 @@ rules:
       cwe: ["CWE-295"]
       scope: "Pattern-limited explicit API/configuration candidate; no interprocedural or precision guarantee."
   - id: go.request-command-injection
-    message: Request data reaches a command operand; review this local source-to-sink candidate.
+    message: Request data reaches a command or policy-query operand, or an SSH client environment reaches a subprocess; review this local source-to-sink candidate.
     severity: INFO
     languages: [go]
     mode: taint
     pattern-sources:
+      - label: SSH_SESSION_ENV
+        exact: true
+        patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  $S := sshutils.SessionFromContext(...)
+                  ...
+              - pattern-inside: func $F(..., $S ssh.Session, ...) { ... }
+              - pattern-inside: func ($R $RT) $F(..., $S ssh.Session, ...) { ... }
+          - pattern-either:
+              - patterns:
+                  - pattern-inside: |
+                      $E = append($E, $S.Environ()...)
+                      ...
+                      $X := $T{..., Env: $E, ...}
+                  - pattern: $E = append($E, $S.Environ()...)
+              - pattern: $C.Env = append($C.Env, $S.Environ()...)
+              - pattern: $C.Env = $S.Environ()
       - patterns:
           - pattern-either:
               - pattern-inside: "func $F(..., $REQ *http.Request, ...) { ... }"
@@ -1908,6 +1965,7 @@ rules:
               - pattern: "$REQ.PostFormValue(...)"
               - pattern: "$REQ.URL.Query().Get(...)"
               - pattern: "mux.Vars($REQ)[...]"
+              - pattern: "mux.Vars($REQ)"
         exact: true
       - patterns:
           - pattern-either:
@@ -1930,6 +1988,23 @@ rules:
           - pattern: strconv.ParseUint(...)
           - pattern: strconv.ParseFloat(...)
     pattern-sinks:
+      - requires: SSH_SESSION_ENV
+        patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  $S := sshutils.SessionFromContext(...)
+                  ...
+              - pattern-inside: func $F(..., $S ssh.Session, ...) { ... }
+              - pattern-inside: func ($R $RT) $F(..., $S ssh.Session, ...) { ... }
+          - pattern-either:
+              - patterns:
+                  - pattern-inside: |
+                      $E = append($E, $S.Environ()...)
+                      ...
+                      $X := $T{..., Env: $E, ...}
+                  - pattern: $E = append($E, $S.Environ()...)
+              - pattern: $C.Env = append($C.Env, $S.Environ()...)
+              - pattern: $C.Env = $S.Environ()
       - patterns:
           - pattern-either:
               - pattern: "exec.Command($SHELL, $FLAG, $VALUE, ...)"
@@ -1957,6 +2032,9 @@ rules:
               metavariable: $SHELL
               regex: ^"(sh|ash)"$
           - focus-metavariable: $VALUE
+      - patterns:
+          - pattern: "rego.Query($VALUE)"
+          - focus-metavariable: $VALUE
     paths:
       exclude: ["**/test/**", "**/tests/**", "**/__tests__/**", "**/testdata/**", "**/test_data/**", "**/test-data/**", "**/fixtures/**", "**/src/test/**", "**/*_test.go", "**/test_*.py", "**/*_test.py", "**/*.test.js", "**/*.test.ts", "**/*.spec.js", "**/*.spec.ts", "**/*Test.java", "**/*Tests.java", "**/*Test.cs", "**/*Tests.cs", "**/*_test.rs", "**/*_spec.rb", "**/exploits/**", "**/exploit/**", "**/poc/**", "**/pocs/**", "**/CVE-*/**", "**/cve-*/**", "**/*.generated.*", "**/*_generated.*", "**/generated/**", "**/__generated__/**", "**/*_pb2.py", "**/*.pb.go", "**/Lib/site-packages/**", "**/site-packages/**", "**/*venv*/**", "**/node_modules/**", "**/vendor/**", "**/third_party/**", "**/third-party/**", "**/bower_components/**", "**/.history/**", "**/*.min.js", "**/tests.rs", "**/test_utils.rs", "**/test_util.rs", "**/testutil/**", "**/testutils/**", "**/TestUtils/**", "**/Pods/**", "**/Carthage/**"]
     metadata:
@@ -1964,7 +2042,7 @@ rules:
       category: security
       confidence: MEDIUM
       cwe: ["CWE-78"]
-      scope: Typed/framework-constrained local taint candidate; no interprocedural or sanitizer guarantee.
+      scope: Typed/framework-constrained local taint candidate, or an SSH session environment appended to a subprocess environment; no interprocedural or sanitizer guarantee.
   - id: go.request-sql-injection
     message: Request data reaches a sql operand; review this local source-to-sink candidate.
     severity: INFO
@@ -2067,11 +2145,38 @@ rules:
       cwe: ["CWE-89"]
       scope: Typed/framework-constrained local taint candidate; no interprocedural or sanitizer guarantee.
   - id: java.request-command-injection
-    message: Review unvalidated input in command construction or a public Nashorn evaluator with Java access enabled.
+    message: Review unvalidated input in command construction, git remote URLs added without an end-of-options marker, or a public Nashorn evaluator with Java access enabled.
     severity: INFO
     languages: [java]
     mode: taint
     pattern-sources:
+      - label: GIT_REMOTE_OPERAND
+        exact: true
+        patterns:
+          - pattern-inside: |
+              ArgumentListBuilder $ARGS = new ArgumentListBuilder(...);
+              ...
+          - pattern-either:
+              - pattern: $ARGS.add($URL)
+              - pattern: $ARGS.add($SUB, $URL)
+          - metavariable-regex:
+              metavariable: $URL
+              regex: (?i)^[\w.]*(url|uri)\w*(\(.*\))?$
+          - pattern-either:
+              - pattern-inside: |
+                  ArgumentListBuilder $ARGS = new ArgumentListBuilder($SUB);
+                  ...
+              - pattern-inside: |
+                  $ARGS.add($SUB, ...);
+                  ...
+              - pattern: $ARGS.add($SUB, $URL)
+          - metavariable-regex:
+              metavariable: $SUB
+              regex: ^"(ls-remote|fetch|push|pull|clone|archive)"$
+          - pattern-not-inside: |
+              $ARGS.add("--");
+              ...
+          - focus-metavariable: $URL
       - label: UNCHECKED_SUFFIX
         exact: true
         pattern: this.$FIELD = $CONFIG.findStringEntry("$ENTRY", ...)
@@ -2093,6 +2198,32 @@ rules:
       - pattern: new javax.script.ScriptEngineManager().getEngineByName("Nashorn")
         exact: true
     pattern-sinks:
+      - requires: GIT_REMOTE_OPERAND
+        patterns:
+          - pattern-inside: |
+              ArgumentListBuilder $ARGS = new ArgumentListBuilder(...);
+              ...
+          - pattern-either:
+              - pattern: $ARGS.add($URL)
+              - pattern: $ARGS.add($SUB, $URL)
+          - metavariable-regex:
+              metavariable: $URL
+              regex: (?i)^[\w.]*(url|uri)\w*(\(.*\))?$
+          - pattern-either:
+              - pattern-inside: |
+                  ArgumentListBuilder $ARGS = new ArgumentListBuilder($SUB);
+                  ...
+              - pattern-inside: |
+                  $ARGS.add($SUB, ...);
+                  ...
+              - pattern: $ARGS.add($SUB, $URL)
+          - metavariable-regex:
+              metavariable: $SUB
+              regex: ^"(ls-remote|fetch|push|pull|clone|archive)"$
+          - pattern-not-inside: |
+              $ARGS.add("--");
+              ...
+          - focus-metavariable: $URL
       - requires: UNCHECKED_SUFFIX
         patterns:
           - pattern: this.$FIELD = $CONFIG.findStringEntry("$ENTRY", ...)
@@ -2150,7 +2281,7 @@ rules:
       category: security
       confidence: MEDIUM
       cwe: ["CWE-78"]
-      scope: Local request taint to command operands, or a class-bound Nashorn initializer used by a public script evaluator.
+      scope: Local request taint to command operands, URL operands added to git remote subcommands before any "--" marker, or a class-bound Nashorn initializer used by a public script evaluator.
   - id: java.request-sql-injection
     message: Request data reaches a sql operand; review this local source-to-sink candidate.
     severity: INFO
@@ -5203,7 +5334,7 @@ rules:
       cwe: ["CWE-89"]
       scope: Function parameters to execute/raw/text SQL text in the same function; bound parameters in the second argument are not sinks.
   - id: php.parameter-sql-text
-    message: A function parameter is concatenated or formatted into SQL text; bind it as a prepared-statement parameter instead.
+    message: A function parameter enters SQL text. Bind values as prepared-statement parameters and allowlist dynamic identifiers.
     severity: INFO
     languages: [php]
     mode: taint
@@ -5302,6 +5433,40 @@ rules:
     - pattern: array_map('intval', ...)
       exact: true
     pattern-sinks:
+    - requires: PARAM
+      patterns:
+      - pattern-inside: |
+          function $FUNCTION(...) {
+            ...
+            $CLAUSE = implode(..., $PARTS);
+            ...
+            return $CONDITION ? $PREFIX . $CLAUSE : $DEFAULT;
+          }
+      - metavariable-regex:
+          metavariable: $PREFIX
+          regex: '(?i)^[\x22\x27]\s*ORDER\s+BY\s*[\x22\x27]$'
+      - pattern-either:
+          - pattern-inside: |
+              foreach ($INPUT as $IDENTIFIER) { ... }
+          - pattern-inside: |
+              foreach ($INPUT as $INDEX => $IDENTIFIER) { ... }
+      - pattern-inside: |
+          if (false === strpos($IDENTIFIER, $FIRST) && false === strpos($IDENTIFIER, $SECOND)) { ... }
+      - metavariable-regex:
+          metavariable: $FIRST
+          regex: '^[\x22\x27][^\w\s][\x22\x27]$'
+      - metavariable-regex:
+          metavariable: $SECOND
+          regex: '^[\x22\x27][^\w\s][\x22\x27]$'
+      - pattern-not-inside: |
+          if (preg_match($ALLOW, $IDENTIFIER)) { ... }
+      - pattern-not-inside: |
+          if (in_array($IDENTIFIER, $ALLOW, true)) { ... }
+      - pattern: $PARTS[] = $FORMATTER->$FORMAT($IDENTIFIER);
+      - metavariable-regex:
+          metavariable: $FORMAT
+          regex: '(?i)^(?!\w*(?:escape|quote|sanitize|allowlist|whitelist))\w+$'
+      - focus-metavariable: $IDENTIFIER
     - requires: RAW_OBJECT_SQL_PROPERTY
       patterns:
       - pattern: $SQL .= $ASSIGN . $VALUE;
@@ -5428,7 +5593,7 @@ rules:
       category: security
       confidence: LOW
       cwe: ["CWE-89"]
-      scope: Function parameters to query text and untyped fields appended to numeric SQL updates.
+      scope: Function parameters to query text, weakly validated ORDER BY identifiers, and untyped fields appended to numeric SQL updates.
   - id: go.parameter-sql-text
     message: Review caller-supplied SQL and query framing. Bind SQL parameters, restrict template helpers, and check lengths before writing protocol fields.
     severity: INFO

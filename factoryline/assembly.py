@@ -1345,6 +1345,7 @@ def _assembly_dry_run(
             "stage": stage.name,
             "status": "would-run",
             "cmd": f"{stage.cli} {' '.join(stage.args)}",
+            "argv": [stage.cli, *stage.args],
         }
     )
     activity.stage_finished(stage.module, stage.name, "would-run")
@@ -1816,6 +1817,14 @@ def _assemble_dry_run(
 _FIRST_RUN_INPUT_SUFFIXES = (".md", ".yaml", ".yml", ".ui", ".json")
 
 
+def _first_run_input_paths(row: dict[str, Any]):
+    argv = row.get("argv")
+    if argv is None:
+        # Older dry-run reports carried only the display command.
+        argv = str(row.get("cmd", "")).split()
+    return (path for path in argv[1:] if path.endswith(_FIRST_RUN_INPUT_SUFFIXES))
+
+
 def dry_run_first_run(workspace: Path, feature: str, stages: list) -> dict[str, Any]:
     """Summarise a dry run for a first-time user: missing bricks, missing inputs, one next step."""
     missing_bricks = sorted(
@@ -1826,16 +1835,15 @@ def dry_run_first_run(workspace: Path, feature: str, stages: list) -> dict[str, 
             and str(row.get("reason", "")).endswith("not installed")
         }
     )
-    missing_inputs = []
-    for row in stages:
-        for token in str(row.get("cmd", "")).split()[1:]:
-            entry = {"brick": row["module"], "path": token}
-            if (
-                token.endswith(_FIRST_RUN_INPUT_SUFFIXES)
-                and not (Path(workspace) / token).exists()
-                and entry not in missing_inputs
-            ):
-                missing_inputs.append(entry)
+    workspace = Path(workspace)
+    inputs = dict.fromkeys(
+        (row["module"], path) for row in stages for path in _first_run_input_paths(row)
+    )
+    missing_inputs = [
+        {"brick": brick, "path": path}
+        for brick, path in inputs
+        if not (workspace / path).exists()
+    ]
     if missing_bricks:
         from . import __version__
         from .protocol import package_version
