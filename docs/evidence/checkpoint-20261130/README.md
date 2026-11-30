@@ -47,10 +47,29 @@ The fitted sets are exposed, Sep–Oct + overflow and Q2. A confirmed fix case i
 
 Using the verifier to demote alerts worked worse. Demoting every alert Haiku labels FP took 49 true positives and 25 of 134 fitted fix cases out of the finding tier.
 
+## Model review lane (exploratory)
+
+A Sonnet reviewer reads source files with no advisory, CWE or rule output, and reports at most 5 findings per review. A hit is a finding inside an old-side fix hunk. Findings were labeled by blinded Opus and Fable reviewers; a verdict counts only when both agree, otherwise it is UNCLEAR. Data: [model-review.csv](model-review.csv).
+
+| Scope | Cases | Fixed file reviewed | Fix-hunk hits | Findings | Precision |
+|---|---|---|---|---|---|
+| Changed files (20261123 check set) | 106 | 106 | 68 (rules: 22) | — | 67.4% |
+| Full repository, 10,000 lines | 20 | 10 | 6 (rules: 5, changed files: 11) | 99 | 68.6% (57–78%) |
+| Full repository, 50,000 lines | 20 | 16 | 9 | 381 | 48.6% |
+
+At full repository scope, choosing which files to review is the bottleneck, not the review. When the fixed file was reviewed, the model found the fix as often as in the changed-files run (6 of 10 versus 5 of 10). Rule-alert seeding and five lexical ranking variants did not pick the fixed file more often on a 40-case tuning set or the 50-case check set. Only a larger budget did: 10 to 16 of 20 at 50,000 lines, at about five times the cost.
+
+Precision falls with the larger budget because each extra 10,000-line chunk still yields up to 5 findings, and code lower in the ranking has fewer real bugs. Precision of extra-chunk findings by within-chunk rank was 61%, 46%, 28%, 35% and 27%. All 3 new hits were rank 1. Keeping every finding from the first 10,000 lines and only the top finding of each extra chunk would give 65.1% precision with all 9 hits; this rule was chosen after seeing the data.
+
+**Fresh-case test (written down before running).** On 20 other cases from the same cohort, the rule gained 2 hit cases over the 10,000-line baseline (3 to 5; 1 to 3 backed by a TP label), which met the recall bar. Precision was 36.7% (28–47%) against a bar of 55%, so the test did not pass. The extra top findings were not the cause: they scored 43.2%, above the 10,000-line findings on the same cases (32.8%). Precision of the first 10,000 lines did not replicate from the first 20 cases (68.6%). One confound: the reviewer prompt for these runs was rewritten, because the prompt used for the first 10,000-line run was not saved.
+
+**Haiku confirmation pass (written down before running).** Haiku, using the Arm R verifier prompt, read the same blinded items as the labelers, and only findings it called TP were kept. On the fresh 128 findings, kept precision rose from 36.7% to 64.1% (48–77%), but none of the 3 TP-backed fix-hunk findings survived: Haiku labeled one FP and two UNCLEAR, because the shown code did not reveal where the data came from. The test failed on the pre-registered rule of keeping at least 2 of 3. Exploratory softer rules make the trade-off plain: dropping only high-confidence FPs keeps all 3 at 40.0% precision; dropping every FP keeps 2 at 47.1%. A verifier that sees only a short snippet cannot both raise precision and keep the real fixes.
+
 ## Limits
 
 - The labels come from blinded model reviewers (Opus and Sonnet, with Fable adjudicating) reading short code context, not from maintainers. The router numbers measure agreement with those labels. Sonnet labeled every item, so no unbiased Sonnet escalation stage could be measured.
 - The 20261123 check set is small: 129 alerts and 15 confirmed fix cases. Its labels have now been seen, so it no longer counts as a hold-out.
 - The two Haiku passes agree on 71% of verdicts. They give the same fix-case coverage, but their precision differs.
 - Precision in the rule-change table covers all alerts. The registered endpoint is finding-tier precision.
-- The router is not a registered arm.
+- The router is not a registered arm (Arm R was registered in PR #469, after the reserve packet was built, so it is exploratory there).
+- The model review lane needs an API key at scan time; the pipeline is keyless today. Full-repository numbers come from 20 cases.
