@@ -6,10 +6,11 @@ import { basename, dirname, join, resolve } from 'node:path';
 
 const [image, output = '.factory/codeql-cross-file-verification.json'] = process.argv.slice(2);
 const variant = process.argv[4] ?? 'javascript';
-if (!['javascript', 'actions', 'python', 'ruby', 'python-clickhouse'].includes(variant)) throw new Error('Unknown CodeQL control variant');
+if (!['javascript', 'typescript', 'actions', 'python', 'ruby', 'python-clickhouse'].includes(variant)) throw new Error('Unknown CodeQL control variant');
 if (!image) throw new Error('Usage: node scripts/verify_codeql_cross_file.mjs IMAGE OUTPUT');
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
-const profilePath = `deploy/deep-adapters/profiles/codeql-${variant}-full.json`;
+const profileVariant = variant === 'typescript' ? 'javascript' : variant;
+const profilePath = `deploy/deep-adapters/profiles/codeql-${profileVariant}-full.json`;
 const fixtureRoot = 'deploy/deep-adapters/rules/tests/codeql-cross-file';
 const receipt = { schema: 'factory.codeql-cross-file-controls.v1', state: 'BLOCKED',
   observed_at: new Date().toISOString(), image, source: {}, controls: [], executions: [],
@@ -56,6 +57,7 @@ try {
     python: { 'python-route.fixture': 'route.py', 'python-service.fixture': 'service.py' },
     ruby: { 'ruby-application.fixture': 'app/controllers/application_controller.rb', 'ruby-controller.fixture': 'app/controllers/reports_controller.rb', 'ruby-exporter.fixture': 'lib/exporter.rb' },
     javascript: { 'route.js': 'route.js', 'service.fixture': 'service.js' },
+    typescript: { 'route.js': 'route.ts', 'service.fixture': 'service.ts' },
   }[variant];
   const fixtures = Object.keys(targets);
   const vulnerableCall = ['child_process.', 'exec', '(alias)'].join('');
@@ -80,9 +82,10 @@ try {
         if (content.split(unsafe).length !== 2) throw new Error('Expected exactly one Python SQL control replacement');
         if (!positive) content = content.replace(unsafe, 'connection.execute("SELECT name FROM users WHERE name = ?", (name,))');
       }
-      if (!positive && name === 'service.fixture') {
+      if (name === 'service.fixture') {
+        if (content.split(vulnerableCall).length !== 2) throw new Error('Expected exactly one JavaScript command control replacement');
         const safeCall = ["child_process.", "execFile('/usr/bin/printf', ['%s', alias])"].join('');
-        content = content.replace(vulnerableCall, safeCall);
+        if (!positive) content = content.replace(vulnerableCall, safeCall);
       }
       if (!positive && variant === 'actions') {
         content = content.replace('        run: echo "${{ github.event.pull_request.title }}"',
@@ -93,13 +96,14 @@ try {
         if (content.split(unsafe).length !== 2) throw new Error('Expected exactly one Ruby command control replacement');
         if (!positive) content = content.replace(unsafe, 'system("report-tool", "--format", format)');
       }
+      if (variant === 'typescript') content = 'type FixtureLabel = string;\n' + content;
       const target = targets[name];
       mkdirSync(dirname(join(source, target)), { recursive: true });
       writeFileSync(join(source, target), content);
       files.push({ path: target, sha256: hash(Buffer.from(content)), language: variant === 'actions' ? 'configuration' : variant });
     }
     const candidate = hash(Buffer.from(JSON.stringify(files)));
-    const lane = { id: 'codeql-cross-file-control', family: 'static', languages: variant === 'actions' ? ['configuration'] : variant === 'javascript' ? ['javascript', 'typescript'] : [variant],
+    const lane = { id: 'codeql-cross-file-control', family: 'static', languages: variant === 'actions' ? ['configuration'] : profileVariant === 'javascript' ? ['javascript', 'typescript'] : [variant],
       timeout_seconds: 900, memory_mib: 3072, report: 'native.json', coverage: 'coverage.json', challenge_report: 'challenges.json' };
     for (const key of ['engine', 'mode', 'tool_version', 'ruleset_sha256']) lane[key] = profile[key];
     const contract = { schema: 'factory.deep-adapter-input.v1', run_id: 'codeql-cross-file-control', manifest_sha256: 'b'.repeat(64),
@@ -114,21 +118,29 @@ try {
     const bundle = JSON.parse(raw);
     const artifact = bundle.artifacts?.['native.json'];
     if (bundle.candidate_sha256 !== candidate || !artifact?.runs?.length) throw new Error('Candidate binding or native report missing');
+    const accounting = bundle.artifacts?.['coverage.json']?.source_accounting;
+    if (variant === 'typescript' && (accounting?.state !== 'COMPLETE'
+      || Object.keys(accounting.checks ?? {}).length !== files.length
+      || files.some(({ path, sha256 }) => accounting.checks[path]?.sha256 !== sha256
+        || accounting.checks[path]?.state !== 'EXTRACTED'))) {
+      throw new Error('TypeScript native source accounting does not match the staged inputs');
+    }
     const findings = artifact.runs.flatMap(run => run.results ?? []);
     const commands = findings.filter(result => variant === 'actions'
       ? result.ruleId?.startsWith('actions/code-injection/') : result.ruleId === {
         python: 'py/sql-injection', ruby: 'rb/command-line-injection', javascript: 'js/command-line-injection',
-      }[variant]);
+      }[profileVariant]);
     const flows = commands.flatMap(result => (result.codeFlows ?? []).flatMap(flow => flow.threadFlows ?? []));
     const orderedFlows = flows.map(flow => (flow.locations ?? []).map(step => step.location?.physicalLocation?.artifactLocation?.uri));
     const paths = new Set(orderedFlows.flat());
     const crossFileFlow = orderedFlows.some(flow => {
       const [from, to] = variant === 'ruby' ? ['app/controllers/reports_controller.rb', 'lib/exporter.rb']
-        : variant === 'python' ? ['route.py', 'service.py'] : ['route.js', 'service.js'];
+        : Object.values(targets);
       const sourceIndex = flow.indexOf(from);
       return sourceIndex >= 0 && flow.slice(sourceIndex + 1).includes(to);
     });
     const record = { positive, state: 'BLOCKED', candidate_sha256: candidate, source_bindings: files,
+      ...(variant === 'typescript' ? { source_accounting_sha256: hash(Buffer.from(JSON.stringify(accounting))) } : {}),
       findings: findings.length, target_rule_findings: commands.length,
       ...(variant === 'python' ? {} : { command_injection_findings: commands.length }),
       flow_paths: [...paths].filter(Boolean).sort(),

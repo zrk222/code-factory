@@ -213,8 +213,9 @@ test(`manual ${target} selection cannot narrow a PR or push matrix`, () => {
 });
 }
 
-for (const variant of ['python', 'ruby']) {
-for (const scenario of ['pass', 'missing-finding', 'reverse-flow', 'wrong-rule', 'safe-finding', 'wrong-candidate', 'profile-mismatch', 'missing-mutation', 'duplicate-mutation', 'malformed-json', 'nonzero-exit', 'timeout', 'missing-report']) {
+for (const variant of ['python', 'ruby', 'typescript']) {
+for (const scenario of ['pass', 'missing-finding', 'reverse-flow', 'wrong-rule', 'safe-finding', 'wrong-candidate', 'profile-mismatch', 'missing-mutation', 'duplicate-mutation', 'malformed-json', 'nonzero-exit', 'timeout', 'missing-report',
+  ...(variant === 'typescript' ? ['incomplete-accounting', 'wrong-source-hash'] : [])]) {
   test(`${variant} cross-file verifier wiring with MOCKED Docker: ${scenario}`, () => {
     const directory = mkdtempSync(join(tmpdir(), 'factory-python-codeql-wiring-'));
     const output = join(directory, 'receipt.json');
@@ -229,15 +230,20 @@ for (const scenario of ['pass', 'missing-finding', 'reverse-flow', 'wrong-rule',
       import {pathToFileURL} from 'node:url';
       const [program, output, scenario, variant] = process.argv.slice(1);
       const ruby = variant === 'ruby';
-      const fixture = ruby ? 'ruby-exporter.fixture' : 'python-service.fixture';
-      const filenames = ruby ? ['app/controllers/application_controller.rb','app/controllers/reports_controller.rb','lib/exporter.rb'] : ['route.py','service.py'];
-      const rule = ruby ? 'rb/command-line-injection' : 'py/sql-injection';
+      const typescript = variant === 'typescript';
+      const fixture = ruby ? 'ruby-exporter.fixture' : typescript ? 'service.fixture' : 'python-service.fixture';
+      const filenames = ruby ? ['app/controllers/application_controller.rb','app/controllers/reports_controller.rb','lib/exporter.rb']
+        : typescript ? ['route.ts','service.ts'] : ['route.py','service.py'];
+      const rule = ruby ? 'rb/command-line-injection' : typescript ? 'js/command-line-injection' : 'py/sql-injection';
+      const positiveCode = ruby ? '#{format}' : typescript ? 'exec(alias)' : '+ name +';
+      const safeCode = ruby ? 'system("report-tool", "--format", format)'
+        : typescript ? 'execFile(' : 'WHERE name = ?", (name,)';
       const read = fs.readFileSync;
       fs.readFileSync = (path, ...options) => {
         const value = read(path, ...options);
         if (!String(path).endsWith(fixture)) return value;
         let text = value.toString();
-        if (scenario === 'missing-mutation') text = text.replace(ruby ? 'system(' : 'connection.execute', 'missing(');
+        if (scenario === 'missing-mutation') text = text.replace(ruby ? 'system(' : typescript ? 'exec(alias)' : 'connection.execute', 'missing(');
         if (scenario === 'duplicate-mutation') text += text;
         return Buffer.isBuffer(value) ? Buffer.from(text) : text;
       };
@@ -247,18 +253,20 @@ for (const scenario of ['pass', 'missing-finding', 'reverse-flow', 'wrong-rule',
         if (args[0] === 'image') return {status:0,stdout:'sha256:'+'a'.repeat(64),stderr:''};
         assert.ok(args.includes('--pull=never') && args.includes('--network=none') && args.includes('--read-only'));
         if (args.includes('/bin/cat')) {
-          const profile = JSON.parse(read('deploy/deep-adapters/profiles/codeql-'+variant+'-full.json'));
+          const profile = JSON.parse(read('deploy/deep-adapters/profiles/codeql-'+(typescript ? 'javascript' : variant)+'-full.json'));
           if (scenario === 'profile-mismatch') profile.mode = 'wrong';
           return result(profile);
         }
         const mount = target => args.find(x => x.startsWith('type=bind,source=') && x.endsWith(',target='+target+',readonly'))
           .slice('type=bind,source='.length).split(',target=')[0];
         const contract = JSON.parse(read(mount('/factory-contract.json')));
-        assert.deepEqual(contract.lane.languages, [variant]);
+        assert.deepEqual(contract.lane.languages, typescript ? ['javascript','typescript'] : [variant]);
         assert.deepEqual(contract.inventory.files.map(x=>x.path), filenames);
+        assert.ok(contract.inventory.files.every(x=>x.language === variant));
         const source = read(mount('/src')+'/'+filenames.at(-1),'utf8');
-        const positive = source.includes(ruby ? '#{format}' : '+ name +');
-        if (!positive) assert.ok(source.includes(ruby ? 'system("report-tool", "--format", format)' : 'WHERE name = ?", (name,)'));
+        if (typescript) assert.ok(source.startsWith('type FixtureLabel = string;'));
+        const positive = source.includes(positiveCode);
+        if (!positive) assert.ok(source.includes(safeCode));
         if (scenario === 'nonzero-exit') return {status:2,stdout:'partial native output',stderr:'native failure diagnostics'};
         if (scenario === 'timeout') return {status:null,signal:'SIGTERM',stdout:'partial timeout output',stderr:'timeout diagnostics',error:Object.assign(new Error('native timeout'),{code:'ETIMEDOUT'})};
         if (scenario === 'malformed-json') return {status:0,stdout:'NOT_JSON preserved native output',stderr:''};
@@ -267,8 +275,11 @@ for (const scenario of ['pass', 'missing-finding', 'reverse-flow', 'wrong-rule',
         if (scenario === 'reverse-flow') paths.reverse();
         const results = report ? [{ruleId:scenario === 'wrong-rule' ? 'unrelated' : rule,
           codeFlows:[{threadFlows:[{locations:paths.map(uri=>({location:{physicalLocation:{artifactLocation:{uri}}}}))}]}]}] : [];
+        const checks = Object.fromEntries(contract.inventory.files.map(({path,sha256}) =>
+          [path,{state:'EXTRACTED',sha256:scenario === 'wrong-source-hash' ? '0'.repeat(64) : sha256}]));
+        const accounting = {state:scenario === 'incomplete-accounting' ? 'INCOMPLETE' : 'COMPLETE', checks};
         return result({candidate_sha256:scenario === 'wrong-candidate' ? '0'.repeat(64) : contract.inventory.candidate_sha256,
-          artifacts:scenario === 'missing-report' ? {} : {'native.json':{runs:[{results}]}}});
+          artifacts:scenario === 'missing-report' ? {} : {'native.json':{runs:[{results}]},'coverage.json':{source_accounting:accounting}}});
       };
       syncBuiltinESMExports();
       process.argv = [process.execPath, program, 'factory-codeql:test', output, variant];
@@ -285,6 +296,7 @@ for (const scenario of ['pass', 'missing-finding', 'reverse-flow', 'wrong-rule',
         assert.equal(receipt.controls[0].target_rule_findings, 1);
         assert.equal(receipt.controls[0].cross_file_flow_observed, true);
         assert.equal(receipt.controls[1].findings, 0);
+        if (variant === 'typescript') assert.match(receipt.controls[0].source_accounting_sha256, /^[a-f0-9]{64}$/);
         if (variant === 'python') assert.ok(!('command_injection_findings' in receipt.controls[0]));
         else assert.equal(receipt.controls[0].command_injection_findings, 1);
       } else assert.ok(receipt.error);
