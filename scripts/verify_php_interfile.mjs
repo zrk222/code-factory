@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { docker } from './verify_worker_cves.mjs';
 
 const [image, output, variant, ...extra] = process.argv.slice(2);
@@ -40,10 +40,14 @@ try {
     'helper.php': '<?php\nfunction store_fixture_output($value) { return record_test_marker($value); }\n',
     'main.php': "<?php\nrequire_once __DIR__ . '/helper.php';\nstore_fixture_output(marker_from_fixture());\n",
   };
+  if (variant === '--wide') fixture['migrations/label.php'] = "<?php\nconst MIGRATION_LABEL = 'fixture';\n";
+  const scannedPaths = Object.keys(fixture).sort();
   for (const dir of [source, safe, mixed]) {
     mkdirSync(dir);
     for (const [name, text] of Object.entries(fixture)) {
-      writeFileSync(join(dir, name), dir === safe ? text.replace('marker_from_fixture()', "'fixed'") : text);
+      const path = join(dir, name);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, dir === safe ? text.replace('marker_from_fixture()', "'fixed'") : text);
     }
   }
   const template = '<p>{{ $message }}</p>\n';
@@ -74,7 +78,7 @@ try {
   assert.deepEqual(observations.map(row => row.rule_id), ruleIds);
   for (const observation of observations) {
     assert.deepEqual(observation.native_report.paths.scanned.map(path => path.replace(/^\/src\//, '')).sort(),
-      ['helper.php', 'main.php'], 'Each pinned rule must scan both PHP sources');
+      scannedPaths, 'Each pinned rule must scan every PHP source');
   }
   receipt.adapter_sha256 = hash(adapter.stdout);
   receipt.source_bindings = files;
@@ -86,7 +90,7 @@ try {
   assert.equal(mixedCoverage.complete, false);
   assert.ok(mixedCoverage.errors.includes('NATIVE_SOURCE_ACCOUNTING_REQUIRED'));
   assert.equal(accounting.state, 'INCOMPLETE');
-  assert.deepEqual(accounting.measured_paths, ['helper.php', 'main.php']);
+  assert.deepEqual(accounting.measured_paths, scannedPaths);
   assert.deepEqual(accounting.missing_paths, ['view.blade.php']);
   receipt.blade_scope = { state: accounting.state, missing_paths: accounting.missing_paths,
     retained_php_paths: accounting.measured_paths, sha256: hash(unsupported.stdout) };
