@@ -67,6 +67,15 @@ Precision falls with the larger budget because each extra 10,000-line chunk stil
 
 **Haiku confirmation pass with function and caller context (written down before running).** The same 128 fresh findings were rerun with the whole enclosing function and up to 3 call sites found by name search (found for 84 of 128). Keeping only findings Haiku calls TP gave 59.5% precision (44–73%, 58 kept) and kept all 3 TP-backed fix findings, so the test passed. With the short snippet the same rule reached 64.1% but kept none of the 3. Caveats: only 3 fix findings decide the recall bar, and the reference labels came from labelers who saw the short snippet, not the extra context.
 
+**Fresh replication with full-context labels (pre-registered in [fresh2-prereg.md](fresh2-prereg.md)).** On 20 more unused cases from the check cohort, the same pipeline ran end to end: full-repository review (all findings from the first 10,000 lines, the top finding of each later chunk up to 50,000), Haiku confirmation with the enclosing function and call sites, and Opus and Fable labels on that same context (agreement 102/124).
+
+| On the 20 new cases | Findings | Precision | TP-backed fix findings (cases) |
+|---|---|---|---|
+| All kept findings | 124 | 57.0% (47–66%) | 10 (6) |
+| Haiku-confirmed | 57 | **87.2%** (75–94%) | **8 (5)** |
+
+The test passed: precision ≥ 55% and at least 7 of 10 TP-backed fix findings kept. The one case lost had a fix finding Haiku marked UNCLEAR. Fix-hunk hit cases were 7 of 20 for the model review (13 for the changed-files review, 2 for the rules); the chunks past 10,000 lines added none on this set.
+
 ## Limits
 
 - The labels come from blinded model reviewers (Opus and Sonnet, with Fable adjudicating) reading short code context, not from maintainers. The router numbers measure agreement with those labels. Sonnet labeled every item, so no unbiased Sonnet escalation stage could be measured.
