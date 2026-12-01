@@ -75,6 +75,16 @@ Precision falls with the larger budget because each extra 10,000-line chunk stil
 | Haiku-confirmed | 57 | **87.2%** (75–94%) | **8 (5)** |
 
 The test passed: precision ≥ 55% and at least 7 of 10 TP-backed fix findings kept. The one case lost had a fix finding Haiku marked UNCLEAR. Fix-hunk hit cases were 7 of 20 for the model review (13 for the changed-files review, 2 for the rules); the chunks past 10,000 lines added none on this set.
+**Haiku file-selection skim (pre-registered in [skim-prereg.md](skim-prereg.md)).** Haiku read a compressed outline of each repository (up to 400 candidate files, each with its path, length and up to 6 lines touching risky operations; about 18,000 tokens per repository) and ranked up to 40 files. Its picks fill the 10,000-line review budget first, then the lexical order. No advisory, fix or rule output was shown, and case ids were neutral.
+
+| Fixed file inside the review budget | Lexical | Haiku skim |
+|---|---|---|
+| 40 tuning cases, 10,000 lines | 21 | 24 |
+| **50 check cases, 10,000 lines (confirmation)** | **24** | **33** |
+| 50 check cases, 20,000 lines | 31 | 36 |
+| 20 full-repository review cases, 10,000 lines | 10 | 13 |
+
+The confirmation passed (+9 against a bar of +5). On the check cases, a 10,000-line review after the skim covers more fixed files than a 20,000-line lexical review (33 against 31), for one cheap Haiku call per repository. Not yet measured: whether the review then finds the fix in those extra files.
 
 ## Limits
 
