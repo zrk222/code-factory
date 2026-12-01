@@ -158,6 +158,20 @@ All three gates passed:
 
 The second pass found 95 more true positives at the first pass's precision, for one extra Sonnet review per case. It is the first change in this checkpoint that raised recall without lowering precision. One TP-backed fix finding was Haiku FP here, the first in any set, so the demoted leads are not fix-free. These labels have been seen; the held-out test is cohort B.
 
+**Why the model lane misses: one record per case ([model-lane-misses.csv](model-lane-misses.csv)).** Each of the 56 cases is placed at the furthest stage it reached. This is the model-lane half of a shared miss record. The rule lane can add its own stages (missing family, parser coverage) keyed by the same advisory.
+
+| Furthest stage reached | First pass | Both passes |
+|---|---|---|
+| Fixed file never selected for review | 13 | 13 |
+| Fixed file reviewed, no finding in it | 22 | 13 |
+| Finding in the fixed file, off the fix lines | 6 | 8 |
+| Fix-line finding, not an agreed TP | 2 | 5 |
+| TP fix-line finding demoted (Haiku FP) | 0 | 1 |
+| TP fix-line finding in the main tier (Haiku UNCLEAR) | 2 | 2 |
+| TP fix-line finding confirmed (Haiku TP) | 11 | 14 |
+
+The second pass mostly converted "reviewed, no finding" cases: 22 fell to 13. The largest remaining group is selection. In 13 cases, the fixed file never entered the 10,000-line budget, and those repositories have a median of about 236,000 in-scope lines. In the 13 reviewed-but-missed cases, the fixed file sat at a median position of 5 of 35 files. The next recall work is selection in very large repositories and depth on files already reviewed.
+
 ## Limits
 
 - The labels come from blinded model reviewers (Opus and Sonnet, with Fable adjudicating) reading short code context, not from maintainers. The router numbers measure agreement with those labels. Sonnet labeled every item, so no unbiased Sonnet escalation stage could be measured.
