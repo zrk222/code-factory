@@ -283,6 +283,75 @@ test('static Requests TLS facts decide both polarities and retain unresolved pro
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
+test('an advisory operation must share pinned source with its original alert', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'jev-operation-reference-'));
+  try {
+    const item = await informedFixture(root);
+    const evidence = item.state.evidence;
+    const artifact = evidence.artifacts[0];
+    evidence.location.start_line = evidence.location.end_line = 2;
+    evidence.operation = { path: artifact.path, sha256: artifact.sha256, start_line: 3, end_line: 3 };
+    let sent = 0;
+    const options = { live: true, apiKey: 'mock', profile: 'security_actionability', sourceRoot: root,
+      fetchImpl: async (_url, request) => {
+        sent++;
+        const outbound = JSON.parse(request.body).state.evidence;
+        assert.deepEqual(outbound.location, evidence.location);
+        assert.deepEqual(outbound.operation, evidence.operation);
+        return answer(0.98);
+      } };
+    const result = await evaluateCases([item], rubric, options);
+    assert.equal(result.results[0].source_verification, 'VERIFIED_CURRENT');
+    const callLine = artifact.content.split('\r\n')[1] + '\r\n';
+    const spanOnly = { ...artifact, content: callLine,
+      sha256: createHash('sha256').update(callLine).digest('hex'),
+      source_binding: { ...artifact.source_binding, start_line: 3 } };
+    for (const update of [{ path: 'helper.py' }, { sha256: 'a'.repeat(64) }, { start_line: 4, end_line: 4 },
+      { sha256: spanOnly.sha256 }]) {
+      const invalid = structuredClone(item);
+      invalid.state.evidence.artifacts.push(spanOnly);
+      Object.assign(invalid.state.evidence.operation, update);
+      await assert.rejects(evaluateCases([invalid], rubric, options), /invalid_review_operation/);
+    }
+    await writeFile(join(root, artifact.path), '# stale source\n');
+    const stale = await evaluateCases([item], rubric, options);
+    assert.equal(stale.results[0].error, 'source_binding_stale');
+    assert.equal(sent, 1);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('path guard fact review refutes a missing local guard or leaves the review open', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'jev-path-guard-facts-'));
+  try {
+    const item = await informedFixture(root);
+    item.state.requirement = 'missing_local_resolved_path_guard';
+    const keys = ['operation', 'resolved', 'branch', 'same_path'];
+    const fetchImpl = branch => async (_url, request) => {
+      const body = JSON.parse(request.body);
+      assert.deepEqual(Object.keys(body.questions), keys);
+      assert.equal(body.state.review_anchor, 3);
+      assert.equal(body.state.enclosing_source.start_line, 2);
+      assert.equal(body.state.syntax_locations.file_operation[0].start_line, 3);
+      return answer(0, { answers: Object.fromEntries(keys.map(key =>
+        [key, { type: 'boolean', probability: key === 'branch' ? branch : 0.94 }])) });
+    };
+    const options = { live: true, apiKey: 'mock', profile: 'security_actionability',
+      sourceRoot: root, trueThreshold: 0.85, falseThreshold: 0.15 };
+    await assert.rejects(evaluateCases([item], rubric, { ...options, fetchImpl: fetchImpl(0.96) }),
+      /missing_path_guard_operation/);
+    const artifact = item.state.evidence.artifacts[0];
+    item.state.evidence.operation = { path: artifact.path, sha256: artifact.sha256, start_line: 3, end_line: 3 };
+    const confirmed = await evaluateCases([item], rubric, { ...options, fetchImpl: fetchImpl(0.85) });
+    assert.equal(confirmed.results[0].prediction, false);
+    assert.equal(confirmed.results[0].evidence_probability, 0.85);
+    const open = await evaluateCases([item], rubric, { ...options, fetchImpl: fetchImpl(0.05) });
+    assert.equal(open.results[0].prediction, null);
+    const lowThreshold = await evaluateCases([item], rubric, { ...options,
+      trueThreshold: 0.4, falseThreshold: 0.2, fetchImpl: fetchImpl(0.5) });
+    assert.equal(lowThreshold.results[0].prediction, null);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
 async function evaluateCases(corpus, question, options = {}) {
   const supplied = options.live && options.budgetPolicy === undefined
     ? { ...options, budgetPolicy: fixtureBudget(corpus, question) } : options;
