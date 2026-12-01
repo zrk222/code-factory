@@ -192,8 +192,9 @@ LANGUAGES = {
     "data": ".md .rst .txt .adoc .csv .tsv .png .jpg .jpeg .gif .ico .webp .pdf .woff .woff2 .ttf .mp4 .wav .mp3",
     "document-code": ".svg",
 }
-
-
+LANGUAGE_BY_SUFFIX = {
+    ext: lang for lang, group in LANGUAGES.items() for ext in group.split()
+}
 DEPENDENCY_BASENAMES = frozenset(
     "requirements.txt poetry.lock uv.lock package-lock.json yarn.lock go.mod go.sum cargo.lock".split()
 )
@@ -267,9 +268,6 @@ def source_language(name: str, raw: bytes) -> str:
             if marker in first.replace(b"/", b" ").split():
                 return marker.decode()
         return "unknown"
-    for language, suffixes in LANGUAGES.items():
-        if suffix in suffixes.split():
-            return language
     if base in {
         "license",
         "notice",
@@ -281,7 +279,7 @@ def source_language(name: str, raw: bytes) -> str:
         ".editorconfig",
     }:
         return "data"
-    return "ruby" if base == "gemfile" else "unknown"
+    return LANGUAGE_BY_SUFFIX.get(suffix, "ruby" if base == "gemfile" else "unknown")
 
 
 def _source_bytes(root: Path, name: str) -> tuple[bytes, int]:
