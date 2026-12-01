@@ -2494,7 +2494,8 @@ def _semgrep_rule_sources(rule, sources):
         path
         for path in sources
         if _deep_audit_io.source_language(path, b"") in languages
-        and not ("php" in languages and path.lower().endswith(".blade.php"))
+        and not path.lower().endswith((".blade.php", ".erb", ".gemspec"))
+        and Path(path).name.lower() != "gemfile"
     }
 
 
