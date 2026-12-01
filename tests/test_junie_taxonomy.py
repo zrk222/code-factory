@@ -1161,7 +1161,9 @@ def test_shared_six_lane_contract_reaches_junie_manifest_and_guidance(tmp_path):
 
     for content in (_guidance(), _junie_proof_agent_bytes()):
         text = content.decode("utf-8")
-        assert "ten local Python/JS/TS rules" in text
+        assert "For Go and Ruby use their configured CodeQL workers" in text
+        assert "PHP interfile worker" in text
+        assert "unsupported templates visible" in text
         assert "scripts/evaluate_jev.mjs" in text
         assert "Missing evidence is unresolved" in text
         assert "Model agreement cannot clear deterministic findings" in text

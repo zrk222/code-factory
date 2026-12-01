@@ -30,17 +30,12 @@ def test_preview_separates_candidate_regressions_from_accuracy_and_review() -> N
     assert "not a hosted repository scanner" in page
     assert "The default static scan analyzes Python" in page
     assert "Other native analysis requires configured workers" in page
-    assert "Core 0.50.1 addresses Stripe credential and MD5 detection" in page
-    assert "VS Marketplace lists the 1.3.6 VSIX" in page
-    assert "JetBrains accepted the 1.3.6 submission for review" in page
-    assert "Six languages had insufficient precision samples" in page
+    assert "541 annotated fixtures and checked 65 detector removals" in page
+    assert "exposed-development replay recorded 114 of 161 strict pattern hits" in page
     assert (
-        "AI labels are not twelve-language accuracy or independent human validation"
-        in page
+        "polyglot-readiness-round7.json" in page
+        and "Advisory recall: 0/161" not in page
     )
-    assert "38/40 decided default-tier alerts (95%; Wilson 83.5–98.6%)" in page
-    assert "12 additional unclear" in page
-    assert "23/40 (57.5%), plus 3 unclear" in page and "Advisory recall: 0/161" in page
     assert f"Code Factory {__version__} · Static workflow overview" in page
     assert "Provider availability tracked separately" in page
     assert all(name in page for name in ("FactoryLine", "ForgeLine", "SpecLine"))

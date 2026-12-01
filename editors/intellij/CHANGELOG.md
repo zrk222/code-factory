@@ -1,5 +1,10 @@
 # FactoryLine for IntelliJ Changelog
 
+## 1.4.0 - Release candidate
+
+- Pair with Code Factory CLI 0.51.0 and its updated opt-in Junie guidance.
+- Show how to review configured TypeScript, Ruby, Go and PHP audit evidence.
+
 ## 1.3.7 - 2026-11-23
 
 - Pair with Code Factory core 0.50.1 for the Stripe credential and MD5 detector fixes.

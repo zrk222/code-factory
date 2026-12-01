@@ -271,6 +271,15 @@ observation.
 node scripts/recall_observer.mjs SCORE SHA256 OUT [PRIOR PRIOR_SHA256]
 ```
 
+The Python wheel also installs this command under the active interpreter's data
+directory. With Node.js 22, resolve it using the interpreter where Code Factory
+is installed.
+
+```powershell
+$observer = python -c "import sysconfig; from pathlib import Path; print(Path(sysconfig.get_path('data')) / 'share/code-factory/recall/recall_observer.mjs')"
+node $observer SCORE SHA256 OUT
+```
+
 Each unresolved case retains its next route, ranked byte-bound source
 references, changed-file candidates and fixed-side evidence. The output
 records strict hits from the input score without recomputing or adding hits.

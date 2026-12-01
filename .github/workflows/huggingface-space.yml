@@ -2,6 +2,11 @@ name: Publish Hugging Face Space
 
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Published core release to mirror as a downloadable wheel
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -36,13 +41,42 @@ jobs:
         run: python scripts/huggingface_space_metadata.py --readme deploy/huggingface/README.md --json
       - name: Install Hugging Face CLI
         run: python -m pip install --disable-pip-version-check "huggingface_hub>=0.29,<2"
+      - name: Stage the released wheel with matching PyPI bytes
+        if: inputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          git fetch --no-tags origin "refs/tags/$RELEASE_TAG"
+          test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$GITHUB_SHA"
+          test "$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)" = false
+          wheel="factoryline_code_factory-${RELEASE_TAG#v}-py3-none-any.whl"
+          mkdir -p deploy/huggingface/downloads
+          gh release download "$RELEASE_TAG" --pattern "$wheel" --dir deploy/huggingface/downloads
+          python - <<'PY'
+          from hashlib import sha256
+          from pathlib import Path
+          from urllib.request import urlopen
+          import json, os
+
+          version = os.environ["RELEASE_TAG"][1:]
+          with urlopen(f"https://pypi.org/pypi/factoryline-code-factory/{version}/json", timeout=30) as response:
+              release = json.load(response)
+          wheel = Path(f"deploy/huggingface/downloads/factoryline_code_factory-{version}-py3-none-any.whl")
+          matches = [row["digests"]["sha256"] for row in release["urls"] if row["filename"] == wheel.name]
+          assert matches == [sha256(wheel.read_bytes()).hexdigest()], "Wheel differs from PyPI"
+          PY
       - name: Publish static Space
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
           python - <<'PY'
           import os
-          from huggingface_hub import HfApi
+          from hashlib import sha256
+          from pathlib import Path
+          from huggingface_hub import HfApi, hf_hub_download
 
           api = HfApi(token=os.environ["HF_TOKEN"])
           info = api.upload_folder(
@@ -55,4 +89,9 @@ jobs:
           print(f"HF_SPACE_UPLOAD_COMMIT={getattr(info, 'oid', '')}")
           readback = api.repo_info(repo_id="zrk222/code-factory", repo_type="space")
           print(f"HF_SPACE_READBACK_SHA={getattr(readback, 'sha', '')}")
+          for wheel in Path("deploy/huggingface/downloads").glob("*.whl"):
+              published = hf_hub_download("zrk222/code-factory", f"downloads/{wheel.name}",
+                                          repo_type="space", revision=readback.sha, token=api.token)
+              assert sha256(Path(published).read_bytes()).digest() == sha256(wheel.read_bytes()).digest()
+              print(f"HF_WHEEL_SHA256={sha256(wheel.read_bytes()).hexdigest()}")
           PY
