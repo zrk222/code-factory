@@ -415,13 +415,13 @@ def test_vscode_supply_chain_is_patched_and_audited_before_tests():
     assert "--omit" not in auditor
     assert package["overrides"] == {
         "brace-expansion": "5.0.12",
-        "minimatch": "11.0.1",
+        "minimatch": "11.0.5",
         "@azure/msal-node": "7.1.1",
         "tinyglobby": "$tinyglobby",
     }
-    assert lock["packages"]["node_modules/minimatch"]["version"] == "11.0.1"
+    assert lock["packages"]["node_modules/minimatch"]["version"] == "11.0.5"
     assert all(
-        package["version"] == "11.0.1"
+        package["version"] == "11.0.5"
         for path, package in lock["packages"].items()
         if path.endswith("node_modules/minimatch")
     )
@@ -432,7 +432,7 @@ def test_vscode_supply_chain_is_patched_and_audited_before_tests():
     assert (
         lock["packages"]["node_modules/tinyglobby"]["name"] == "@factoryline/vsce-glob"
     )
-    assert lock["packages"]["node_modules/glob"]["version"] == "14.0.2"
+    assert lock["packages"]["node_modules/glob"]["version"] == "14.0.6"
     assert not any(path.endswith("/picomatch") for path in lock["packages"])
     assert (ROOT / "editors/vscode/.npmrc").read_text().strip() == "install-links=true"
     assert "node_modules/braces" not in lock["packages"]
