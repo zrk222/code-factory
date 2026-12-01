@@ -4,6 +4,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { assertStructuralParity, verifyStructuralBundle } from './verify_codeql_structural.mjs';
+import { verifyRuleMutation } from './semgrep_mutation_controls.mjs';
 
 const hash = value => createHash('sha256').update(value).digest('hex');
 const jsonHash = value => hash(JSON.stringify(value));
@@ -162,14 +163,14 @@ function patternControls(receipt, load) {
   assert.equal(verified.state, 'VERIFIED');
   assert.equal(verified.findings, receipt.native_findings);
   assert.deepEqual(verified, receipt.native_rule_execution);
-  const mutationRules = receipt.detector_mutations.map(control => {
-    assert.equal(control.state, 'PASS');
-    assert.ok(control.removed_findings > 0 && control.retained_findings + control.removed_findings === verified.findings);
-    return control.disabled_rule_id;
-  });
-  assert.deepEqual(mutationRules, receipt.native_rule_ids);
-  const { runs } = load('.sarif', receipt.native_sarif_sha256);
-  const findings = runs.flatMap(run => {
+  const baseline = load('.sarif', receipt.native_sarif_sha256);
+  assert.deepEqual(receipt.detector_mutations.map(control => control.disabled_rule_id), receipt.native_rule_ids);
+  for (const [index, control] of receipt.detector_mutations.entries()) {
+    const mutated = load(`.mutation-${index}.sarif`, control.native_sarif_sha256);
+    const checked = verifyRuleMutation(baseline, mutated, control.disabled_rule_id);
+    assert.deepEqual(checked, Object.fromEntries(Object.keys(checked).map(key => [key, control[key]])));
+  }
+  const findings = baseline.runs.flatMap(run => {
     assert.match(run.tool.driver.name, /^Opengrep(?: OSS)?$/);
     assert.equal(run.tool.driver.semanticVersion, profile.tool_version);
     return run.results;
@@ -204,7 +205,7 @@ function patternControls(receipt, load) {
     .map(path => [path, validatePath(path)]));
   assert.equal(Object.values(tsx).reduce((count, path) => count + path.annotated_findings, 0),
     receipt.tsx_qualification.expected_tsx_findings);
-  return { formats, tsx, detector_removal_controls: mutationRules.length,
+  return { formats, tsx, detector_removal_controls: receipt.detector_mutations.length,
     ruby: validatePath('semgrep-pattern-limited.rb'), go: validatePath('semgrep-pattern-limited.go') };
 }
 

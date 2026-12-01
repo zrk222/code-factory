@@ -210,6 +210,7 @@ jobs:
             semgrep-surface-verification.json.suppression-enabled.sarif
             semgrep-surface-verification.json.normalized.json
             semgrep-surface-verification.json.rule-execution.json
+            semgrep-surface-verification.json.mutation-*.sarif
           if-no-files-found: error
       - name: Bind successful OpenGrep evidence to this attempt
         if: github.repository == 'zrk222/code-factory' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref_protected
