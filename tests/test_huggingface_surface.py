@@ -30,7 +30,7 @@ def test_preview_separates_candidate_regressions_from_accuracy_and_review() -> N
     assert "not a hosted repository scanner" in page
     assert "The default static scan analyzes Python" in page
     assert "Other native analysis requires configured workers" in page
-    assert "541 annotated fixtures and checked 65 detector removals" in page
+    assert "541 annotated fixture findings and checked 65 detector removals" in page
     assert "exposed-development replay recorded 114 of 161 strict pattern hits" in page
     assert (
         "polyglot-readiness-round7.json" in page
