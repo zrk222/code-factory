@@ -260,6 +260,25 @@ and does not change the case-level qualification gate.
 A held-out manifest is scored once per ruleset; any later scoring of it is a
 development run and is reported as such.
 
+## Observation-guided recall review
+
+Run the local investigator on an exact paired scoring receipt. The optional
+prior receipt is scoped to the same policy, input and case evidence. The
+investigator independently checks the evidence chain before reusing an
+observation.
+
+```text
+node scripts/recall_observer.mjs SCORE SHA256 OUT [PRIOR PRIOR_SHA256]
+```
+
+Each unresolved case retains its next route, ranked byte-bound source
+references, changed-file candidates and fixed-side evidence. The output
+records strict hits from the input score without recomputing or adding hits.
+The reflection groups unresolved cases by next route so they can be worked
+in batches. Jev's existing actionability review can check a candidate after
+its full source and excerpts have been bound to the same revision. A Jev
+abstention leaves the case open for additional context or manual review.
+
 ## What a release claim needs
 
 1. **A new frozen advisory set.** The 113 set has been used to design rules,
