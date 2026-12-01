@@ -355,6 +355,18 @@ try {
     throw new Error('Missing or invalid rule controls');
   }
   receipt.controls_sha256 = hash(Buffer.from(controls));
+  // The test runner associates annotations by basename. Add alternate formats
+  // after it finishes so the native scan, normalizer and rule ledger prove them.
+  const formatInputs = {
+    'format.mts': 'typescript-dom-attribute-controls.txt',
+    'format.cts': 'typescript-dom-attribute-controls.txt',
+    'format.phtml': 'php-controls.php',
+  };
+  for (const [target, source] of Object.entries(formatInputs)) {
+    const input = readFileSync(join('deploy/deep-adapters/rules/tests', source), 'utf8');
+    writeFileSync(join(temp, target), input);
+    fixtureManifest.push(...fixtureExpectations(target, input));
+  }
   // Exercise suppression only after annotation testing: Semgrep's test runner
   // interprets nosemgrep comments differently from production scan output.
   const annotated = [];
@@ -486,6 +498,16 @@ with tempfile.TemporaryDirectory(prefix='factory-native-') as scratch:
       nativeExecution.verified.rules.length !== expectedRules.length) throw new Error('Native per-rule transport differs');
   receipt.native_rule_execution_sha256 = hash(Buffer.from(execution));
   receipt.native_rule_execution = nativeExecution.verified;
+  receipt.format_qualification = Object.fromEntries(Object.keys(formatInputs).map(path => {
+    const expected = fixtureManifest.filter(item => item.path === path);
+    const executed = new Set(nativeExecution.verified.rules
+      .filter(row => row.executed_sources.includes(path)).map(row => `opt.factory.rules.${row.rule_id}`));
+    if (!expected.length || expected.some(item => !executed.has(item.rule))) {
+      throw new Error(`Missing native pattern execution for ${path}`);
+    }
+    return [path, { source_sha256: sourceHashes[path], annotated_findings: expected.length,
+      executed_rule_count: executed.size }];
+  }));
   writeFileSync(`${output}.rule-execution.json`, execution);
   receipt.native_findings = findings.length;
   receipt.native_logical_controls = disabledKeys.length;

@@ -6,9 +6,12 @@ import hashlib
 import base64
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any
+
+from .runtime_audit_common import RuntimeAuditError
 
 COMMAND_GROUP = "deep-audit"
 OWNER = "senior-audit-maintainers"
@@ -1124,10 +1127,15 @@ def add_parser(sub: Any) -> None:
     coordinator.add_argument("--session-nonce", required=True)
     coordinator.add_argument("--lease-seconds", type=int, default=300)
     blade = deep_sub.add_parser(
-        "blade-structure", help="account for Blade echo expression spans"
+        "blade-structure", help="account for Blade expression spans and view references"
     )
     blade.add_argument("source", type=Path)
     blade.add_argument("--grammar-dir", type=Path, required=True)
+    blade.add_argument(
+        "--views-root",
+        type=Path,
+        help="trace literal includes and layouts within this directory",
+    )
     blade.add_argument("--json", action="store_true")
     _add_execution_parsers(deep_sub)
     for action in ("evaluate", "status", "compare", "attestation"):
@@ -1525,15 +1533,380 @@ def _deep_evaluate(args: Any, root: Path, execute: Any) -> tuple[dict[str, Any],
     return result, code
 
 
+_BLADE_GRAMMARS = {
+    "win32": (
+        "tree_sitter_{}.dll",
+        {
+            "blade": "c44425f281da96827394caa2a0e6ffd8c92f0c2725b814c42da20802201b4987",
+            "php": "a16ce607cd36da597e13b734f44aab31ac829b6c6d9dd20247cc77fdfe66df28",
+        },
+    ),
+    "linux": (
+        "libtree_sitter_{}.so",
+        {
+            "blade": "d5432387e8554aec42d032eb86c7d49bd61cd892a5877407aa4f6a8c72fe44e2",
+            "php": "efe4a8875a59ca7933e24bb70355de5c0679282686fbdc5628edde284a320768",
+        },
+    ),
+}
+
+
+def _read_blade_input(path: Path, limit: int) -> bytes:
+    if not path.is_file():
+        raise RuntimeAuditError(
+            "E_BLADE_INPUT", f"Expected a regular file: {path.name}"
+        )
+    with path.open("rb") as stream:
+        raw = stream.read(limit + 1)
+    if len(raw) > limit:
+        raise RuntimeAuditError(
+            "E_BLADE_INPUT", f"File exceeds its byte limit: {path.name}"
+        )
+    return raw
+
+
+def _stage_blade_grammars(grammar_dir, sandbox, host, grammar_limit):
+    names, identities = _BLADE_GRAMMARS[host]
+    for kind, expected in identities.items():
+        name = names.format(kind)
+        observed = _read_blade_input(grammar_dir / name, grammar_limit)
+        if hashlib.sha256(observed).hexdigest() != expected:
+            raise RuntimeAuditError("E_BLADE_GRAMMAR", f"{kind} parser digest differs")
+        if host == "win32":
+            (sandbox / name).write_bytes(observed)
+    return identities
+
+
+def _blade_runtime() -> str:
+    import sys
+    from importlib.metadata import PackageNotFoundError, version
+    from platform import machine
+
+    if sys.platform not in _BLADE_GRAMMARS or machine().lower() not in {
+        "amd64",
+        "x86_64",
+    }:
+        raise RuntimeAuditError(
+            "E_BLADE_PLATFORM", "Blade parser supports Windows and Linux x86-64"
+        )
+    try:
+        runtime = version("tree-sitter")
+    except PackageNotFoundError:
+        runtime = None
+    if runtime != "0.27.0":
+        raise RuntimeAuditError(
+            "E_BLADE_RUNTIME",
+            "Install the Blade extra for tree-sitter 0.27.0 on Python 3.11 or later",
+        )
+    return runtime
+
+
+def blade_structure(source: Path, grammar_dir: Path) -> dict:
+    """Analyze a bounded source snapshot in a fresh parser process."""
+    import sys
+    from tempfile import TemporaryDirectory
+
+    from .deep_audit_contract import _adapter_command_failed
+    from .deep_audit_io import strict_json
+    from .runtime_audit_process import run_bounded_command
+
+    if not source.name.lower().endswith(".blade.php"):
+        raise RuntimeAuditError("E_BLADE_INPUT", "Expected a .blade.php template")
+    runtime = _blade_runtime()
+    size_limit = 1024 * 1024
+    raw = _read_blade_input(source, size_limit)
+    try:
+        raw.decode("utf-8", errors="strict")
+    except UnicodeDecodeError as error:
+        raise RuntimeAuditError(
+            "E_BLADE_ENCODING",
+            f"Save {source.name} as UTF-8. Invalid byte at offset {error.start}.",
+        ) from error
+    source_digest = hashlib.sha256(raw).hexdigest()
+    grammar_dir = grammar_dir.resolve()
+    with TemporaryDirectory(prefix="factory-blade-") as temporary:
+        sandbox = Path(temporary)
+        (sandbox / "source").write_bytes(raw)
+        identities = _stage_blade_grammars(
+            grammar_dir, sandbox, sys.platform, 8 * size_limit
+        )
+        output = sandbox / "report.json"
+        command = [
+            sys.executable,
+            "-I",
+            "-c",
+            "import sys; sys.path.insert(0, sys.argv[1]); "
+            "from factoryline.cli_deep_audit import _run_blade_parser; _run_blade_parser(sys.argv[2])",
+            str(Path(__file__).resolve().parent.parent),
+            str(sandbox if sys.platform == "win32" else grammar_dir),
+        ]
+        facts = run_bounded_command(command, sandbox, 15, sandbox, stdout_path=output)
+        if _adapter_command_failed(facts, [0], float("inf")):
+            raise RuntimeAuditError(
+                "E_BLADE_PARSE", "Bounded Blade parser process failed"
+            )
+        result = strict_json(_read_blade_input(output, size_limit))
+    if (
+        result.get("source_sha256") != source_digest
+        or _read_blade_input(source, size_limit) != raw
+    ):
+        raise RuntimeAuditError(
+            "E_BLADE_SOURCE_DRIFT", "Template bytes changed during analysis"
+        )
+    return {**result, "grammar_sha256": identities, "tree_sitter_version": runtime}
+
+
+def _blade_php_expression(parser, raw: bytes) -> bool:
+    program = parser.parse(b"<?= " + raw + b" ?>").root_node
+    nodes = [node for node in program.named_children if node.type != "comment"]
+    if program.has_error or [node.type for node in nodes] != [
+        "php_tag",
+        "expression_statement",
+        "text_interpolation",
+    ]:
+        return False
+    statement, closing = nodes[1:]
+    return (
+        closing.start_byte == len(raw) + 5
+        and [node.type for node in closing.named_children] == ["php_end_tag"]
+        and all(node.type != ";" for node in statement.children)
+    )
+
+
+def blade_view_graph(source: Path, views_root: Path, grammar_dir: Path) -> dict:
+    """Follow literal Blade view dependencies within an explicitly supplied root."""
+    from collections import deque
+
+    from .deep_audit_io import digest, local_file
+
+    root = views_root.resolve(strict=True)
+    entry = source.absolute().relative_to(root).as_posix()
+    local_file(root, entry)
+    pending = deque([entry])
+    queued = {entry}
+    templates = {}
+    unresolved = []
+    while pending:
+        relative = pending.popleft()
+        try:
+            path = local_file(root, relative)
+            parsed = blade_structure(path, grammar_dir)
+        except (OSError, RuntimeAuditError) as error:
+            unresolved.append(
+                {"path": relative, "reason": getattr(error, "code", "E_BLADE_INPUT")}
+            )
+            continue
+        templates[relative] = parsed
+        unresolved.extend(
+            _queue_blade_views(relative, parsed["references"], pending, queued)
+        )
+    for relative, parsed in templates.items():
+        current = local_file(root, relative)
+        if (
+            hashlib.sha256(_read_blade_input(current, 1024 * 1024)).hexdigest()
+            != parsed["source_sha256"]
+        ):
+            raise RuntimeAuditError(
+                "E_BLADE_SOURCE_DRIFT", f"{relative} changed during analysis"
+            )
+    complete = not unresolved and all(
+        parsed["state"] == "STRUCTURE_OBSERVED" for parsed in templates.values()
+    )
+    result = {
+        "schema": "factory.blade-view-graph.v1",
+        "state": "STRUCTURE_OBSERVED" if complete else "INCOMPLETE",
+        "scope": "Blade syntax and literal include/extends dependencies under the supplied view root",
+        "authority": "none",
+        "entry": entry,
+        "templates": templates,
+        "unresolved": unresolved,
+    }
+    return {**result, "graph_sha256": digest(result)}
+
+
+def _queue_blade_views(relative, references, pending, queued):
+    for reference in references:
+        target = reference["target"]
+        if target in queued:
+            continue
+        if target is not None and len(queued) < 128:
+            queued.add(target)
+            pending.append(target)
+            continue
+        yield {
+            "path": relative,
+            "start_byte": reference["start_byte"],
+            "reason": "UNRESOLVED_VIEW" if target is None else "VIEW_GRAPH_LIMIT",
+        }
+
+
+def _blade_view_reference(node, raw, parser):
+    directive = raw[node.start_byte : node.end_byte]
+    if directive not in {
+        b"@include",
+        b"@includeIf",
+        b"@includeWhen",
+        b"@includeUnless",
+        b"@includeFirst",
+        b"@extends",
+        b"@component",
+        b"@each",
+    }:
+        return None
+    target = None
+    end = node.end_byte
+    parameter = node.next_named_sibling
+    if (
+        parameter is not None
+        and parameter.type == "parameter"
+        and raw[end : parameter.start_byte].lstrip() == b"("
+    ):
+        end = parameter.end_byte
+        if directive in {b"@include", b"@extends"}:
+            arguments = raw[parameter.start_byte : end]
+            match = re.match(
+                rb"""\s*(['"])([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)\1(?=\s*(?:,|$))""",
+                arguments,
+            )
+            if match and _blade_php_expression(parser, b"[" + arguments + b"]"):
+                target = match[2].decode("ascii").replace(".", "/") + ".blade.php"
+    return {
+        "directive": directive.decode("ascii"),
+        "target": target,
+        "start_byte": node.start_byte,
+        "end_byte": end,
+        "line": node.start_point.row + 1,
+        "reference_sha256": hashlib.sha256(raw[node.start_byte : end]).hexdigest(),
+    }
+
+
+def _run_blade_parser(grammar_dir: str) -> None:
+    import ctypes
+    import sys
+    from contextlib import ExitStack
+    from tree_sitter import Language, Parser
+
+    names, identities = _BLADE_GRAMMARS[sys.platform]
+    libraries = {}
+    # Keep both descriptor numbers live until both libraries are loaded.
+    with ExitStack() as assets:
+        for kind, expected in identities.items():
+            path = Path(grammar_dir) / names.format(kind)
+            stream = assets.enter_context(path.open("rb"))
+            if hashlib.sha256(stream.read(8 * 1024 * 1024 + 1)).hexdigest() != expected:
+                raise RuntimeAuditError(
+                    "E_BLADE_GRAMMAR", f"{kind} parser digest differs"
+                )
+            # On Linux the descriptor keeps the verified file identity across
+            # path replacements and honors the tool volume's execute policy.
+            library_path = (
+                f"/proc/self/fd/{stream.fileno()}"
+                if sys.platform == "linux"
+                else str(path)
+            )
+            libraries[kind] = ctypes.CDLL(library_path)
+    capsule = ctypes.pythonapi.PyCapsule_New
+    capsule.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_void_p]
+    capsule.restype = ctypes.py_object
+    parsers = {}
+    for kind, library in libraries.items():
+        symbol = getattr(library, f"tree_sitter_{kind}")
+        symbol.argtypes, symbol.restype = [], ctypes.c_void_p
+        parsers[kind] = Parser(
+            Language(capsule(symbol(), b"tree_sitter.Language", None))
+        )
+    raw = Path("source").read_bytes()
+    tree = parsers["blade"].parse(raw)
+    issues = [{"reason": "BLADE_PARSE_ERROR"}] if tree.root_node.has_error else []
+    pending = [tree.root_node]
+    echoes = []
+    references = []
+    while pending:
+        node = pending.pop()
+        if node.type in {"comment", "verbatim"}:
+            continue
+        if node.type == "php_statement":
+            _record_blade_echo(node, raw, parsers["php"], echoes, issues)
+        elif node.type == "directive":
+            reference = _blade_view_reference(node, raw, parsers["php"])
+            if reference is not None:
+                references.append(reference)
+        else:
+            pending.extend(reversed(node.named_children))
+        if len(echoes) + len(references) + len(issues) >= 4000:
+            raise RuntimeAuditError("E_BLADE_LIMIT", "Blade element limit exceeded")
+    print(
+        json.dumps(
+            {
+                "schema": "factory.blade-structure.v1",
+                "state": "INCOMPLETE" if issues else "STRUCTURE_OBSERVED",
+                "scope": "Blade template syntax and active echo expression spans",
+                "source_sha256": hashlib.sha256(raw).hexdigest(),
+                "echoes": echoes,
+                "references": references,
+                "issues": issues,
+                "authority": "none",
+            }
+        )
+    )
+
+
+def _record_blade_echo(node, raw, parser, echoes, issues):
+    segment = raw[node.start_byte : node.end_byte]
+    opener = next((mark for mark in (b"{{", b"{!!") if segment.startswith(mark)), None)
+    if opener is None:
+        issues.append(
+            {"reason": "UNMODELED_PHP_STATEMENT", "start_byte": node.start_byte}
+        )
+        return
+    closer = b"}}" if opener == b"{{" else b"!!}"
+    if not segment.endswith(closer) or len(segment) < len(opener) + len(closer):
+        issues.append(
+            {"reason": "UNBOUND_PHP_EXPRESSION", "start_byte": node.start_byte}
+        )
+        return
+    interior = segment[len(opener) : -len(closer)]
+    leading = len(interior) - len(interior.lstrip())
+    start = node.start_byte + len(opener) + leading
+    end = node.start_byte + len(opener) + len(interior.rstrip())
+    fragments = [child for child in node.named_children if child.type == "php_only"]
+    if len(fragments) != 1:
+        issues.append({"reason": "UNBOUND_PHP_EXPRESSION", "start_byte": start})
+        return
+    fragment = fragments[0]
+    chunk = raw[fragment.start_byte : fragment.end_byte]
+    if (
+        fragment.start_byte + len(chunk) - len(chunk.lstrip()),
+        fragment.start_byte + len(chunk.rstrip()),
+    ) != (start, end):
+        issues.append({"reason": "UNBOUND_PHP_EXPRESSION", "start_byte": start})
+        return
+    if not _blade_php_expression(parser, raw[start:end]):
+        issues.append(
+            {"reason": "PHP_EXPRESSION_ERROR", "start_byte": start, "end_byte": end}
+        )
+        return
+    echoes.append(
+        {
+            "mode": "escaped" if opener == b"{{" else "raw",
+            "start_byte": start,
+            "end_byte": end,
+            "line": node.start_point.row + interior.count(b"\n", 0, leading) + 1,
+            "expression_sha256": hashlib.sha256(raw[start:end]).hexdigest(),
+        }
+    )
+
+
 def _run_deep(args: Any) -> int:
     if args.deep_cmd == "coordinator":
         return _run_coordinator(args)
     if args.deep_cmd == "blade-structure":
-        from .deep_audit_contract import blade_structure
-        from .runtime_audit_common import RuntimeAuditError
-
         try:
-            result = blade_structure(args.source, args.grammar_dir)
+            result = (
+                blade_structure(args.source, args.grammar_dir)
+                if args.views_root is None
+                else blade_view_graph(args.source, args.views_root, args.grammar_dir)
+            )
         except (OSError, ValueError, RuntimeAuditError) as exc:
             return _emit(
                 {
@@ -1562,7 +1935,6 @@ def _run_deep(args: Any) -> int:
         verify_deep_audit_attestation,
     )
     from .repair_loop import compare_deep_audit_repairs
-    from .runtime_audit_common import RuntimeAuditError
 
     try:
         root = Path(args.root).resolve()
@@ -1623,7 +1995,6 @@ def _run_runtime(args: Any) -> int:
     if args.runtime_audit_cmd == "mutation-diff":
         return _run_mutation_diff(args)
     from .runtime_audit import execute_runtime_audit, runtime_audit_status
-    from .runtime_audit_common import RuntimeAuditError
     from .runtime_audit_contract import verify_runtime_audit_plan
 
     root = Path(args.root).resolve()
@@ -1676,7 +2047,6 @@ def _run_runtime(args: Any) -> int:
 
 
 def _run_mutation_diff(args: Any) -> int:
-    from .runtime_audit_common import RuntimeAuditError
     from .runtime_attestation import inspect_local_mutation_diff
 
     try:

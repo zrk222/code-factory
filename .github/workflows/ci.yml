@@ -421,7 +421,8 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
         python: ["3.10", "3.11", "3.12"]
-    runs-on: ${{ matrix.os }}
+    # Preserve the required check name while using a separate ARM64 runner image.
+    runs-on: ${{ matrix.os == 'macos-latest' && matrix.python == '3.12' && 'macos-15' || matrix.os }}
     timeout-minutes: >-
       ${{ matrix.os == 'ubuntu-latest' && matrix.python == '3.11' && 40
       || matrix.os == 'macos-latest' && matrix.python == '3.10' && 35

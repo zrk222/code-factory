@@ -452,9 +452,12 @@ factory deep-audit blade-structure resources/views/example.blade.php --grammar-d
 ```
 
 The command checks the platform-specific file hashes and runs the parser over
-a private source snapshot. This report covers structural syntax and echo
-spans. Custom directives, component evaluation, and signed scanner coverage
-require their own evidence.
+a private source snapshot. Pass `--views-root resources/views` to follow
+literal `@include` and `@extends` references from the entry template. The
+graph records each target's source digest and each reference's byte span and
+digest. Missing, dynamic, or unsupported view references produce an incomplete
+graph. Custom directives, component evaluation, cross-file dataflow, and
+signed scanner coverage require their own evidence.
 
 Native fixture preparation: copy `rules/tests/php-controls.php` as
 `semgrep-pattern-limited.php` alongside the matching rules YAML, then run the
