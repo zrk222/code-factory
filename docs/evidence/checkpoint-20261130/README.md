@@ -75,6 +75,7 @@ Precision falls with the larger budget because each extra 10,000-line chunk stil
 | Haiku-confirmed | 57 | **87.2%** (75–94%) | **8 (5)** |
 
 The test passed: precision ≥ 55% and at least 7 of 10 TP-backed fix findings kept. The one case lost had a fix finding Haiku marked UNCLEAR. Fix-hunk hit cases were 7 of 20 for the model review (13 for the changed-files review, 2 for the rules); the chunks past 10,000 lines added none on this set.
+
 **Haiku file-selection skim (pre-registered in [skim-prereg.md](skim-prereg.md)).** Haiku read a compressed outline of each repository (up to 400 candidate files, each with its path, length and up to 6 lines touching risky operations; about 18,000 tokens per repository) and ranked up to 40 files. Its picks fill the 10,000-line review budget first, then the lexical order. No advisory, fix or rule output was shown, and case ids were neutral.
 
 | Fixed file inside the review budget | Lexical | Haiku skim |
@@ -85,6 +86,57 @@ The test passed: precision ≥ 55% and at least 7 of 10 TP-backed fix findings k
 | 20 full-repository review cases, 10,000 lines | 10 | 13 |
 
 The confirmation passed (+9 against a bar of +5). On the check cases, a 10,000-line review after the skim covers more fixed files than a 20,000-line lexical review (33 against 31), for one cheap Haiku call per repository. Not yet measured: whether the review then finds the fix in those extra files.
+
+**Step router, end to end (pre-registered in [router-prereg.md](router-prereg.md)).** The router chooses a model and setting per step:
+1. Skim with Haiku only when a repository has more than 10,000 in-scope lines.
+2. Run one Sonnet review.
+3. Confirm with Haiku using the enclosing function and its call sites.
+4. Keep Haiku-TP findings as confirmed; everything else stays a lead.
+
+A fourth step would have sent Haiku-UNCLEAR findings to Sonnet. On the fresh2 items it was tuned on, 10 of the 23 Sonnet confirmed were TP (43.5%), short of the 50% gate, so it was switched off before any e2e result existed. On 20 more unused cases, both arms were reviewed and all 147 findings were labeled on one context packet (Opus and Fable agreement 123/147).
+
+| On the 20 e2e cases | Findings | Precision, agreed labels | Precision, UNCLEAR as not TP | TP-backed fix findings (cases) |
+|---|---|---|---|---|
+| Lexical review, all findings (baseline) | 86 | 59.5% (48–70%) | 51.2% | 7 (4) |
+| Skim review, all findings | 92 | 70.5% (60–80%) | 59.8% | 7 (4) |
+| **Router: skim + Haiku-confirmed** | **45** | **92.3%** (80–97%) | **80.0%** (66–89%) | **3 (3)** |
+
+The router check failed. It passed three gates:
+- recall not worse: 5 hit cases against 5;
+- confirmed precision at least 70%: 80.0%;
+- at least 15 points above the baseline: +28.8.
+
+It failed the fourth: it kept 3 of the 7 TP-backed fix findings, and the bar was 5. All four dropped findings were Haiku UNCLEAR. The skim reached the fixed file in 11 of 20 cases, the same as lexical order, so the end-to-end skim gate (+2 hit cases) also failed on this set. Measured after the fact, so not a result: Haiku FP findings were 16 FP, 0 TP and 4 UNCLEAR here, and no TP-backed fix finding was Haiku FP on fresh2 or here. Demoting only Haiku-FP findings would have kept all 7 at 88.7% (76.4% counting UNCLEAR as not TP). That rule is pre-registered for the 16 cases left in the cohort in [router-v2-prereg.md](router-v2-prereg.md). For rule alerts with a short snippet, the same demotion lost fix cases (see the router section above), so the result may not carry over.
+
+**Router v2: demote only Haiku false alarms (pre-registered in [router-v2-prereg.md](router-v2-prereg.md)).**
+- **What changed:** steps 1–3 stay the same. Findings Haiku calls TP or UNCLEAR form the main tier. Findings Haiku calls FP are demoted to leads and kept.
+- **Cases:** the 16 cases left in the cohort, none reviewed before. The skim put the fixed file in the budget for 15 of them, against 12 for lexical order.
+- **Labels:** blind Opus and Fable labels on the same context, agreeing on 60 of 72.
+
+| On the 16 fresh cases | Findings | Precision, agreed labels | Precision, UNCLEAR as not TP | TP-backed fix findings kept |
+|---|---|---|---|---|
+| All findings | 72 | 81.0% (69–89%) | 65.3% (54–75%) | 6 of 6 (4 cases) |
+| **Main tier (Haiku TP or UNCLEAR)** | **59** | **91.7%** (80–97%) | **74.6%** (62–84%) | **6 of 6** |
+| Confirmed sub-tier (Haiku TP) | 43 | 92.3% (80–97%) | 83.7% (70–92%) | 6 of 6 |
+| Demoted leads (Haiku FP) | 13 | 30.0% | 23.1% | 0 |
+
+All three gates passed:
+- the main tier kept every TP-backed fix finding;
+- it beat all findings by 9.3 points, against a bar of 8;
+- 3 of the 13 demoted leads were TP, against a ceiling of 25%.
+
+The second and third margins are thin, and the set is small: 16 cases, 72 findings and 6 fix findings. Fix-hunk hit cases were 5 of 16. Across the three context-labeled sets (fresh2, e2e, these 16), 9 of 80 Haiku-FP findings were TP by agreed labels, and none was a TP-backed fix finding.
+
+**Router v2 replication on 40 Sep–Oct and overflow cases (pre-registered in [router-v2-sepoct-prereg.md](router-v2-sepoct-prereg.md); exploratory).** The rule lane was fitted on this pool, but no case in it had been model-reviewed. Cohort A is the first 40 usable cases in a seeded order. Cohort B, the next 40, is reserved for a later held-out Jev test. The pipeline was unchanged. The gates were the same, except that the fix-retention allowance scales with the number of fix findings. Opus and Fable agreed on 141 of 165 findings.
+
+| On 40 Sep–Oct/overflow cases | Findings | Precision, agreed labels | Precision, UNCLEAR as not TP | TP-backed fix findings kept |
+|---|---|---|---|---|
+| All findings | 165 | 74.3% (67–81%) | 63.0% (55–70%) | 9 of 9 (9 cases) |
+| Main tier (Haiku TP or UNCLEAR) | 145 | 81.1% (73–87%) | 68.3% (60–75%) | 9 of 9 |
+| Confirmed sub-tier (Haiku TP) | 88 | 85.9% (77–92%) | 76.1% (66–84%) | 7 of 9 |
+| Demoted leads (Haiku FP) | 20 | 27.8% | 25.0% | 0 |
+
+The replication failed. The main tier again kept every TP-backed fix finding, and the demoted leads stayed at the 25% TP ceiling. The precision gain was 5.3 points, short of the 8-point bar. On both sets, demoting only Haiku false alarms never lost a fix finding, but it bought only 5 to 9 points of precision. The confirmed sub-tier is more precise (76.1% here, 83.7% on the 16 fresh cases) but kept 7 of 9 fix findings here. The skim put the fixed file in the budget for 28 of 40 cases, against 25 for lexical order. Fix-hunk hit cases were 10 of 40.
 
 ## Limits
 

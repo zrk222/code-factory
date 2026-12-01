@@ -5758,6 +5758,7 @@ def _informed_sink_native_capture(
         ),
         "native_ledger": native,
     }
+    result["excerpts"].append(_informed_excerpt(index, path, sink, "sink"))
     capture = {
         "dependencies": {path: digest},
         "max_sources": max_sources,
@@ -5857,6 +5858,13 @@ def _informed_actionability_item(
     classification_error,
 ):
     """Build the bounded review envelope and enforce evidence and size limits."""
+    from .audit_rule_search import _actionability_source_refs
+
+    location = {
+        "path": candidate["path"],
+        "start_line": finding["line"],
+        "end_line": finding.get("end_line", finding["line"]),
+    }
     item = {
         "id": "sink-"
         + digest(
@@ -5877,24 +5885,11 @@ def _informed_actionability_item(
             "requirement": requirement,
             "candidate": candidate,
             "evidence": {
-                "location": {
-                    "path": candidate["path"],
-                    "start_line": finding["line"],
-                    "end_line": finding.get("end_line", finding["line"]),
-                },
+                "location": location,
                 "artifacts": artifacts,
                 "dependencies": context["dependency_sources"],
                 "actionability": {
-                    **{
-                        name: {"status": "unknown", "artifacts": []}
-                        for name in (
-                            "input_origin",
-                            "sink_behavior",
-                            "callers",
-                            "trust_boundary",
-                            "counterevidence",
-                        )
-                    },
+                    **_actionability_source_refs(context, artifacts, location),
                     "unknowns": [
                         "Native source capture does not establish complete callers, authority or opaque object effects."
                     ],

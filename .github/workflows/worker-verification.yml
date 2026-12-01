@@ -150,7 +150,7 @@ jobs:
         run: >-
           node --test scripts/select_worker_targets.test.mjs scripts/verify_worker_cves.test.mjs
           scripts/verify_osv_worker.test.mjs scripts/semgrep_mutation_controls.test.mjs
-          scripts/recall_harness.test.mjs scripts/recall_codeql_pairs.test.mjs
+          scripts/recall_harness.test.mjs scripts/recall_codeql_pairs.test.mjs scripts/recall_observer.test.mjs
   blade-structure:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -327,10 +327,15 @@ jobs:
       - name: Verify the PHP interfile worker and its pinned source accounting
         if: matrix.target == 'php-interfile-worker'
         run: node scripts/verify_php_interfile.mjs factory-worker:candidate php-interfile.json
+      - name: Verify widened PHP interfile detector
+        if: matrix.target == 'php-interfile-worker'
+        run: |
+          docker build --target php-interfile-worker --build-arg PHP_INTERFILE_PROFILE=semgrep-php-interfile-wide.json --tag factory-worker:php-wide --file deploy/deep-adapters/Dockerfile .
+          node scripts/verify_php_interfile.mjs factory-worker:php-wide php-interfile-wide.json --wide
       - name: Retain PHP interfile evidence
         if: always() && matrix.target == 'php-interfile-worker'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: php-interfile-verification
-          path: php-interfile.json*
+          path: php-interfile*.json*
           if-no-files-found: error

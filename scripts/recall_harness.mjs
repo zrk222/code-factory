@@ -6,7 +6,7 @@
 //            [--exclude-dir docs/evidence] [--per-repo 3] [--per-ecosystem N]
 //   score    --manifest manifest.json --rules ruleset.yml --out results.json
 //            [--opengrep BIN] [--profile profile.json] [--workdir DIR] [--jobs 6] [--extra-arg ARG]...
-//            [--scanner-path-policy true]
+//            [--scanner-path-policy true] [--scannable-follow-up-out FILE]
 //   controls --rules old.yml --rules new.yml --dir DIR [--dir DIR]... [--control-timeout SECONDS]
 //            [--parallel-controls WORKERS_PER_ARM] [--control-plan plan.json] --out deltas.json
 //   evaluate --baseline base.yml --candidate new.yml --manifest dev.json [--manifest ...] [--dir CONTROL]...
@@ -1028,7 +1028,7 @@ function options(argv) {
 
 
 const scoreOptions = new Set(['manifest', 'rules', 'out', 'opengrep', 'profile', 'workdir', 'jobs',
-  'extra-arg', 'checkpoint-dir', 'scope', 'scanner-path-policy']);
+  'extra-arg', 'checkpoint-dir', 'scope', 'scanner-path-policy', 'scannable-follow-up-out']);
 
 function scoreWorkers(opts) {
   const jobs = Number(opts.jobs ?? 6);
@@ -1055,6 +1055,12 @@ function verifyScoreOptions(opts) {
   }
   if (opts.scope && !['ecosystem', 'scannable'].includes(opts.scope)) {
     throw new Error('--scope must be ecosystem or scannable');
+  }
+  const followUp = opts['scannable-follow-up-out'];
+  if (followUp && (opts.scope === 'scannable' || resolve(followUp) === resolve(opts.out)
+    || resolve(followUp + '.manifest.json') === resolve(opts.out)
+    || [resolve(followUp), resolve(followUp + '.manifest.json')].includes(resolve(opts.manifest)))) {
+    throw new Error('Scannable follow-up requires an ecosystem score and separate output paths');
   }
   scoreWorkers(opts);
 }
@@ -1299,6 +1305,12 @@ async function scorePreparedManifest(manifest, opts, context) {
     summary: summarize(rows), cases: rows };
 }
 
+function needsScannableFollowUp(row) {
+  return outcomeOf(row) !== 'hit' && Object.values(row.file_coverage ?? {}).some(files =>
+    files.some(file => file.reason === 'outside_ecosystem_language' && !isTestPath(file.path)
+      && SCANNABLE_EXTENSIONS.includes(extname(file.path).slice(1))));
+}
+
 async function score(opts) {
   verifyScoreOptions(opts);
   const manifest = readScoringManifest(opts.manifest);
@@ -1310,6 +1322,24 @@ async function score(opts) {
   verifyEvaluationManifests([manifest], 'Score');
   writeFileSync(opts.out, `${JSON.stringify({ ...out, engine: engine.receipt }, null, 1)}\n`);
   console.log(JSON.stringify(out.summary, null, 1));
+  const followUp = opts['scannable-follow-up-out'];
+  if (!followUp) return;
+  const selected = new Set(out.cases.filter(needsScannableFollowUp).map(row => row.ghsa));
+  if (selected.size === 0) {
+    console.log('Scannable follow-up has no eligible unresolved cases');
+    return;
+  }
+  const cases = manifest.cases.filter(row => selected.has(row.ghsa));
+  const path = followUp + '.manifest.json';
+  const bytes = Buffer.from(`${JSON.stringify({ schema: 'factory.recall-scannable-follow-up.v1',
+    parent_manifest_sha256: manifest.sha256, cases_sha256: caseDigest(cases), cases }, null, 1)}\n`);
+  if (!existsSync(path)) writeFileSync(path, bytes, { flag: 'wx' });
+  const subset = readScoringManifest(path);
+  if (subset.sha256 !== sha256(bytes)) throw new Error('Scannable follow-up manifest differs from the selected cases');
+  const secondary = await scorePreparedManifest(subset, opts, { ...context, scope: 'scannable' });
+  verifyEvaluationManifests([manifest, subset], 'Scannable follow-up');
+  writeFileSync(followUp, `${JSON.stringify({ ...secondary, engine: engine.receipt }, null, 1)}\n`, { flag: 'wx' });
+  console.log(JSON.stringify({ scannable_follow_up: secondary.summary }, null, 1));
 }
 
 // Accept/reject gates for one candidate ruleset against a baseline.

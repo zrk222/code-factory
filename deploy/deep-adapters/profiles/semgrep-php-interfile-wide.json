@@ -1,0 +1,19 @@
+{
+  "schema": "factory.native-profile.v1",
+  "engine": "semgrep",
+  "mode": "pattern-php-interfile-wide",
+  "tool_version": "2.0.0",
+  "ruleset_sha256": "e43c707a7c8323d69ecbc86f045d8d92c258bcb6aba44e61c72a5d0bb8b9c911",
+  "commands": [{
+    "argv": [
+      "/usr/bin/opengrep", "scan", "--disable-version-check", "--no-git-ignore",
+      "--disable-nosem", "--dataflow-traces", "--enable-interfile",
+      "--interfile-depth=8", "--interfile-timeout=55", "--max-memory=1280", "--jobs=1",
+      "--exclude=*.blade.php", "--config", "/opt/factory/rules/semgrep-pattern-limited.yml",
+      "--sarif-output", "{report}", "{source}"
+    ],
+    "accepted_exit_codes": [0, 1]
+  }],
+  "version_argv": ["/usr/bin/opengrep", "--version", "--disable-version-check"],
+  "report_format": "sarif"
+}

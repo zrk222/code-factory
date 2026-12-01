@@ -211,6 +211,10 @@ def _jev_review_command(args, root):
         "security_actionability",
         "--out",
         str(output),
+        "--true-threshold",
+        "0.85",
+        "--false-threshold",
+        "0.15",
         "--timeout-ms",
         str(args.timeout_ms),
     ]
@@ -251,7 +255,16 @@ def _run_actionability(args: Any) -> int:
         result = _run_cli_bounded(
             command["node"], command["argv"], root, timeout=command["deadline_seconds"]
         )
-        print(result["stdout"].decode("utf-8", errors="replace"), end="")
+        stdout = result["stdout"].decode("utf-8", errors="replace")
+        print(stdout, end="")
+        if not result["ok"] and result.get("exit_code") == 2 and stdout:
+            report = json.loads(stdout)
+            if (
+                isinstance(report, dict)
+                and report.get("schema") == "factory.jev-experimental-trial.v1"
+                and report.get("state") == "INCOMPLETE"
+            ):
+                return 2
         if not result["ok"]:
             print(
                 json.dumps(

@@ -2,18 +2,17 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { docker } from './verify_worker_cves.mjs';
 
 const [image, output, variant, ...extra] = process.argv.slice(2);
-if (!image || !output || extra.length || (variant && variant !== '--extended')) {
-  throw new Error('Usage: verify_php_interfile.mjs IMAGE RECEIPT [--extended]');
+if (!image || !output || extra.length || (variant && !['--extended', '--wide'].includes(variant))) {
+  throw new Error('Usage: verify_php_interfile.mjs IMAGE RECEIPT [--extended|--wide]');
 }
 const hash = value => createHash('sha256').update(value).digest('hex');
 const root = mkdtempSync(join(tmpdir(), 'cf-php-interfile-'));
-const profileBytes = readFileSync(variant
-  ? 'deploy/deep-adapters/profiles/semgrep-php-interfile-extended.json'
-  : 'deploy/deep-adapters/profiles/semgrep-php-interfile.json');
+const suffix = variant ? variant.slice(1) : '';
+const profileBytes = readFileSync(`deploy/deep-adapters/profiles/semgrep-php-interfile${suffix}.json`);
 const profile = JSON.parse(profileBytes);
 const receipt = {
   schema: 'factory.php-interfile-verification.v1', state: 'BLOCKED',
@@ -33,16 +32,22 @@ try {
   const rules = fromImage('/opt/factory/rules/semgrep-pattern-limited.yml');
   assert.equal(hash(rules), profile.ruleset_sha256);
   const ruleIds = JSON.parse(rules).rules.map(rule => rule.id).sort();
-  assert.equal(ruleIds.length, 5);
+  const addedRules = ['php.archive-path-traversal', 'php.parameter-shell-command'];
+  assert.equal(ruleIds.length, variant === '--wide' ? addedRules.length : 5);
+  assert.equal(addedRules.every(rule => ruleIds.includes(rule)), variant === '--wide');
   const source = join(root, 'source'), safe = join(root, 'safe'), mixed = join(root, 'mixed');
   const fixture = {
     'helper.php': '<?php\nfunction store_fixture_output($value) { return record_test_marker($value); }\n',
     'main.php': "<?php\nrequire_once __DIR__ . '/helper.php';\nstore_fixture_output(marker_from_fixture());\n",
   };
+  if (variant === '--wide') fixture['migrations/label.php'] = "<?php\nconst MIGRATION_LABEL = 'fixture';\n";
+  const scannedPaths = Object.keys(fixture).sort();
   for (const dir of [source, safe, mixed]) {
     mkdirSync(dir);
     for (const [name, text] of Object.entries(fixture)) {
-      writeFileSync(join(dir, name), dir === safe ? text.replace('marker_from_fixture()', "'fixed'") : text);
+      const path = join(dir, name);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, dir === safe ? text.replace('marker_from_fixture()', "'fixed'") : text);
     }
   }
   const template = '<p>{{ $message }}</p>\n';
@@ -73,7 +78,7 @@ try {
   assert.deepEqual(observations.map(row => row.rule_id), ruleIds);
   for (const observation of observations) {
     assert.deepEqual(observation.native_report.paths.scanned.map(path => path.replace(/^\/src\//, '')).sort(),
-      ['helper.php', 'main.php'], 'Each pinned rule must scan both PHP sources');
+      scannedPaths, 'Each pinned rule must scan every PHP source');
   }
   receipt.adapter_sha256 = hash(adapter.stdout);
   receipt.source_bindings = files;
@@ -85,7 +90,7 @@ try {
   assert.equal(mixedCoverage.complete, false);
   assert.ok(mixedCoverage.errors.includes('NATIVE_SOURCE_ACCOUNTING_REQUIRED'));
   assert.equal(accounting.state, 'INCOMPLETE');
-  assert.deepEqual(accounting.measured_paths, ['helper.php', 'main.php']);
+  assert.deepEqual(accounting.measured_paths, scannedPaths);
   assert.deepEqual(accounting.missing_paths, ['view.blade.php']);
   receipt.blade_scope = { state: accounting.state, missing_paths: accounting.missing_paths,
     retained_php_paths: accounting.measured_paths, sha256: hash(unsupported.stdout) };
@@ -97,14 +102,15 @@ try {
     'pattern-sinks': [{ pattern: 'record_test_marker(...)' }],
   }] }));
   const fixed = profile.commands[0].argv.slice(2, profile.commands[0].argv.indexOf('--config'));
+  const scan = (dir, config, flags, mounts = []) => docker([...isolation, ...mount(dir, '/src'), ...mounts,
+    '--entrypoint', '/usr/bin/opengrep', id, 'scan', ...flags, '--strict', '--quiet',
+    '--no-rewrite-rule-ids', '--config', config, '--json', '/src']).stdout;
   receipt.controls = {};
   for (const [name, dir, flags] of [
     ['interfile', source, fixed], ['disabled', source, fixed.filter(flag => flag !== '--enable-interfile')],
     ['safe', safe, fixed],
   ]) {
-    const raw = docker([...isolation, ...mount(dir, '/src'), ...mount(marker, '/proof/marker.json'),
-      '--entrypoint', '/usr/bin/opengrep', id, 'scan', ...flags, '--strict', '--quiet',
-      '--no-rewrite-rule-ids', '--config', '/proof/marker.json', '--json', '/src']).stdout;
+    const raw = scan(dir, '/proof/marker.json', flags, mount(marker, '/proof/marker.json'));
     writeFileSync(`${output}.${name}.json`, raw);
     const native = JSON.parse(raw);
     assert.deepEqual(native.errors, []);
@@ -115,6 +121,32 @@ try {
       assert.match(origin.location.path, /(?:^|\/)main\.php$/);
     }
     receipt.controls[name] = { findings: native.results.length, sha256: hash(raw) };
+  }
+  if (variant === '--wide') {
+    // These PHP files are static scanner inputs. The verifier never executes them.
+    for (const [name, dir, guarded] of [['wide-positive', source, false], ['wide-guarded', safe, true]]) {
+      const commandValue = guarded ? 'escapeshellarg($value)' : '$value';
+      const archiveName = 'archive_fixture_name($archive)';
+      const fileName = guarded ? `basename(${archiveName})` : archiveName;
+      const helper = `<?php\nfunction format_fixture_value($value) { return ${commandValue}; }\n`
+        + 'function archive_fixture_name($archive) { return $archive->getNameIndex(0); }\n';
+      const main = "<?php\nrequire_once __DIR__ . '/helper.php';\n"
+        + "function render_fixture($label) { return system('echo ' . format_fixture_value($label)); }\n"
+        + `function store_fixture_name($archive) { return file_put_contents('/work/' . ${fileName}, 'fixture'); }\n`;
+      writeFileSync(join(dir, 'helper.php'), helper);
+      writeFileSync(join(dir, 'main.php'), main);
+      const raw = scan(dir, '/opt/factory/rules/semgrep-pattern-limited.yml', fixed);
+      const { results, errors } = JSON.parse(raw);
+      assert.deepEqual(errors, []);
+      assert.deepEqual(results.map(result => result.check_id).sort(), guarded ? [] : addedRules);
+      for (const result of results) {
+        assert.match(result.path, /(?:^|\/)main\.php$/);
+        assert.ok(result.extra.dataflow_trace.some(step => step.kind === 'source_in_call'));
+      }
+      writeFileSync(`${output}.${name}.json`, raw);
+      receipt.controls[name] = { findings: results.length, sha256: hash(raw),
+        sources: { 'helper.php': hash(helper), 'main.php': hash(main) } };
+    }
   }
   receipt.state = 'PASS';
 } catch (error) {

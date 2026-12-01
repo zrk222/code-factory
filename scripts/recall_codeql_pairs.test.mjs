@@ -6,7 +6,24 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { caseDigest, sha256, sortKeys } from './recall_harness.mjs';
-import { scoreCodeqlPairs } from './recall_codeql_pairs.mjs';
+import { scoreCodeqlPairs, scoreVerifiedPhpFindings } from './recall_codeql_pairs.mjs';
+
+test('PHP paired scoring keeps family localization and fixed-side residuals separate', () => {
+  const diff = Buffer.from('diff --git a/sample.php b/sample.php\n--- a/sample.php\n+++ b/sample.php\n@@ -2 +2 @@\n-old\n+new\n');
+  const row = { ecosystem: 'Packagist', cwes: ['CWE-89'], diff_sha256: sha256(diff) };
+  const hit = { rule: 'test.sql', path: 'sample.php', line: 2 };
+  const offHunk = { ...hit, line: 5 };
+  const wrongFamily = { ...hit, rule: 'test.tls' };
+  const rules = { 'test.sql': ['sql'], 'test.tls': ['tls'] };
+  const detected = scoreVerifiedPhpFindings(row, diff, [hit, wrongFamily], [hit], rules);
+  assert.deepEqual(detected.hunk_findings, [['test.sql', 'sample.php', 2]]);
+  assert.deepEqual(detected.fixed_hunk_residuals, detected.hunk_findings);
+  assert.deepEqual(detected.matched_hunk_families, ['sql']);
+  const offHunkOnly = scoreVerifiedPhpFindings(row, diff, [offHunk, wrongFamily], [], rules);
+  assert.equal(offHunkOnly.file_hit, true);
+  assert.equal(offHunkOnly.hunk_hit, false);
+  assert.throws(() => scoreVerifiedPhpFindings(row, Buffer.from('wrong'), [], [], rules), /diff digest/);
+});
 
 const nativeFixtures = {
   Go: ['sample.go', 'go/diagnostics/successfully-extracted-files'],
@@ -1262,6 +1279,14 @@ test('native detector arms retain their own extraction and count one shared case
   assert.equal(anchored.cross_file_trace_hits, 0);
   assert.equal(anchored.pattern_join.eligible_native_additions, 0);
   assert.equal(anchored.pattern_join.follow_up[0].next, 'review_bound_path');
+  const [changedFile] = anchored.pattern_join.follow_up[0].changed_file_family_alerts;
+  assert.deepEqual(anchored.pattern_join.case_evidence[0].layers[2].changed_file_family_alerts, [changedFile]);
+  assert.deepEqual(changedFile.fixed, { alerts: [], unverified: 0 });
+  assert.equal(changedFile.old.unverified, 0);
+  assert.equal(changedFile.old.alerts.length, 1);
+  assert.equal(changedFile.old.alerts[0].path, 'sample.py');
+  assert.equal(changedFile.old.alerts[0].line, 2);
+  assert.equal(changedFile.old.alerts[0].source_sha256, binding.source_packets.old[0].sha256);
   assert.deepEqual(anchored.cases[0].anchored_trace_matches, [{
     rule: 'test/off-hunk', sink: { path: 'sample.py', line: 2 }, anchor: { path: 'sample.py', line: 1 },
     source_paths: ['sample.py'], fixed_sink_residual: false,

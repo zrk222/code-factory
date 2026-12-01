@@ -118,6 +118,56 @@ def _native_observation_delivery(payload, finding):
         raise JevClassificationError("NATIVE_OBSERVATION_TRANSPORT_INVALID") from error
 
 
+def _actionability_source_refs(context, artifacts, location):
+    """Index relevant source for the judge while preserving unresolved semantics."""
+    from collections import Counter
+
+    excerpts = artifacts[:-1]
+    identities = Counter((row["path"], row["sha256"]) for row in excerpts)
+    roles = {
+        (row["path"], row["start_line"], row["end_line"]): row["kind"]
+        for row in reversed(context["excerpts"])
+    }
+    slots = {
+        name: {"status": "unknown", "artifacts": []}
+        for name in (
+            "input_origin",
+            "sink_behavior",
+            "callers",
+            "trust_boundary",
+            "counterevidence",
+        )
+    }
+    for artifact in excerpts:
+        bounds = artifact["source_binding"]
+        path, first, last = (bounds[key] for key in ("path", "start_line", "end_line"))
+        if (
+            identities[(path, artifact["sha256"])] != 1
+            or not artifact["content"].strip()
+        ):
+            continue
+        span = (first, last)
+        ref = {
+            "path": path,
+            "sha256": artifact["sha256"],
+            "start_line": first,
+            "end_line": last,
+        }
+        kind = roles[(path, *span)]
+        if (
+            kind != "retrieval_hint"
+            and path == location["path"]
+            and first <= location["start_line"] <= location["end_line"] <= last
+        ):
+            slots["sink_behavior"]["artifacts"].append(ref)
+        if kind == "caller":
+            slots["callers"]["artifacts"].append(ref)
+        if kind in {"body", "helper", "caller"}:
+            slots["input_origin"]["artifacts"].append(ref)
+            slots["counterevidence"]["artifacts"].append(ref)
+    return slots
+
+
 def build_retrieval_context(finding, index, requirement, retriever):
     """Carry every supported source location into secondary review, with gaps explicit."""
     from .context_efficiency import build_informed_sink_context, _informed_failure

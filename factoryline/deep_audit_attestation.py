@@ -66,7 +66,6 @@ def _execution_document(
     *,
     return_envelope_sha256: bool = False,
 ) -> dict | tuple[dict, str]:
-    """Authenticate local signer identities."""
     raw, trust = _execution_bytes(path), _execution_bytes(trust_root)
     if sha256_bytes(trust) != trust_pin:
         raise RuntimeAuditError("E_TRUST_ROOT_PIN", "trust root changed")
@@ -85,7 +84,6 @@ def _execution_document(
         )
     _execution_freshness(parsed)
     if return_envelope_sha256:
-        # Run artifacts add a self-integrity field outside the signed envelope.
         return parsed, digest(
             {key: value for key, value in envelope.items() if key != "sha256"}
         )
@@ -356,7 +354,6 @@ def verify_execution_authorization(
 
 
 def _local_tool_file(root, row):
-    """Stream executable and resource hashes."""
     from .deep_audit_contract import _keys
 
     _keys(row, "path sha256 bytes role")
@@ -450,7 +447,6 @@ def verify_local_tool_manifest(binding, *, candidate_root=None):
 
     locator = binding["tool_manifest"]
     path = Path(locator["path"])
-    # Start at the filesystem anchor so linked operator-root ancestors are refused too.
     local_file(Path(path.anchor), path.relative_to(path.anchor).as_posix())
     root = path.parent
     signatures = {path.name: _deep_audit_io._zap_file_signature(path.stat())}
@@ -1431,7 +1427,7 @@ def _gitleaks_scanned_bytes(stderr: bytes, tool_version: str) -> int:
 
 
 def _native_runtime_accounting(report: dict, inventory: dict, lane: dict) -> dict:
-    """Expose actual observed source accounting separately from requested inventory."""
+    """Report observed source accounting."""
     required = {
         item["path"]: item["sha256"]
         for item in inventory["files"]
@@ -2111,7 +2107,7 @@ def _osv_retained_controls_match(observed, obligations):
 def verify_trivy_rule_execution(
     evidence, lane, sources, report, *, disabled_rule_id=None
 ):
-    """Re-derive Trivy applicability and outcomes from paired native JSON/SARIF bytes."""
+    """Replay Trivy applicability and outcomes from JSON and SARIF."""
     from .runtime_audit_common import _validate_runner_facts
 
     config, ignore, observations = _deep_audit_io._trivy_evidence_inputs(
@@ -2262,7 +2258,10 @@ def _build_php_interfile_rules(baseline, profile_path, output):
 
     from .audit_taxonomy import _NATIVE_WORKERS
 
-    rule_ids = _NATIVE_WORKERS["semgrep"]["php_rule_ids"]
+    profile = strict_json(Path(profile_path).read_bytes())
+    rule_ids = set(_NATIVE_WORKERS["semgrep"]["php_rule_ids"])
+    if profile["mode"] == "pattern-php-interfile-wide":
+        rule_ids = {"php.archive-path-traversal", "php.parameter-shell-command"}
     rules = [
         rule
         for rule in yaml.safe_load(Path(baseline).read_bytes())["rules"]
@@ -2271,9 +2270,10 @@ def _build_php_interfile_rules(baseline, profile_path, output):
     for rule in rules:
         if rule["languages"] != ["php"] or rule.get("mode") != "taint":
             raise RuntimeAuditError("E_SEMGREP_RULESET", "expected PHP taint rule")
+        if rule["id"] == "php.parameter-shell-command":
+            rule["paths"]["exclude"].remove("**/migrations/**")
         rule.setdefault("options", {})["taint_interfile"] = True
     raw = _deep_audit_io.canonical_bytes({"rules": rules})
-    profile = strict_json(Path(profile_path).read_bytes())
     _semgrep_rule_inventory(raw, {**profile, "rule_ids": sorted(rule_ids)})
     Path(output).write_bytes(raw)
 
@@ -2282,9 +2282,10 @@ _OPENGREP_VERSIONS = frozenset({"1.15.0", "2.0.0", "2.1.0"})
 
 
 def _php_interfile_flags(mode):
-    depth, timeout, memory = (
-        (6, 55, 1280) if mode == "pattern-php-interfile-extended" else (3, 30, 512)
-    )
+    depth, timeout, memory = {
+        "pattern-php-interfile-extended": (6, 55, 1280),
+        "pattern-php-interfile-wide": (8, 55, 1280),
+    }.get(mode, (3, 30, 512))
     return (
         "--enable-interfile",
         f"--interfile-depth={depth}",
@@ -2509,7 +2510,7 @@ def _verify_semgrep_execution_facts(facts, timeout_seconds):
 def verify_semgrep_rule_execution(
     evidence, lane, sources, report, *, execution_context=None
 ):
-    """Re-derive execution and findings from exact pinned rules plus per-rule native JSON."""
+    """Replay findings from pinned rules and per-rule JSON."""
     from .deep_audit_sarif import _local_execution_context, _local_semgrep_report
 
     execution_context = _local_execution_context(execution_context, lane)
@@ -2980,7 +2981,7 @@ def _codeql_blob_bytes(blob, maximum=67_108_864):
 
 
 def verify_codeql_retained_evidence(coverage, lane, required):
-    """Verify retained native bytes; opaque BQRS still requires independent replay."""
+    """Verify native bytes. Replay opaque BQRS independently."""
     try:
         inventory, records = _deep_audit_io._codeql_retained_inventory(coverage, lane)
         seen, total = set(), 0
@@ -3260,7 +3261,6 @@ def _codeql_source_measurement(profile, source, scratch, inventory, lane, deadli
         import io
         import zipfile
 
-        # Keep the native ZIP's fingerprint and retain only exact candidate members.
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w") as retained:
             bindings = _codeql_retained_archive(

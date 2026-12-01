@@ -318,10 +318,35 @@ def test_jev_actionability_cli_reuses_bounded_gateway_runner(
     node, arguments, cwd, options = calls[0]
     assert node == "node" and cwd == tmp_path
     assert arguments[arguments.index("--profile") + 1] == "security_actionability"
+    assert arguments[arguments.index("--true-threshold") + 1] == "0.85"
+    assert arguments[arguments.index("--false-threshold") + 1] == "0.15"
     assert ("--live" in arguments) is live
     assert "test-key-never-in-argv" not in repr(arguments)
     assert options["timeout"] <= 45
     assert json.loads(capsys.readouterr().out)["state"] == "advisory"
+
+
+def test_jev_actionability_cli_keeps_completed_abstention_report(
+    tmp_path, monkeypatch, capsys
+):
+    from factoryline import cli, cli_audit
+
+    (tmp_path / "cases.json").write_text("[]", encoding="utf-8")
+    monkeypatch.setattr(cli_audit, "_jev_node", lambda: "node")
+    report = {"schema": "factory.jev-experimental-trial.v1", "state": "INCOMPLETE"}
+    monkeypatch.setattr(
+        cli,
+        "_run_cli_bounded",
+        lambda *a, **kw: {
+            "ok": False,
+            "exit_code": 2,
+            "stdout": json.dumps(report).encode(),
+        },
+    )
+    assert cli_audit._run_actionability(_actionability_args(tmp_path)) == 2
+    captured = capsys.readouterr()
+    assert json.loads(captured.out) == report
+    assert captured.err == ""
 
 
 @pytest.mark.parametrize(

@@ -745,7 +745,8 @@ def _validate_lane_mode(lane: dict) -> None:
         and (
             lane["mode"] == "pattern-limited"
             or (
-                lane["mode"] == "pattern-php-interfile-extended"
+                lane["mode"]
+                in {"pattern-php-interfile-extended", "pattern-php-interfile-wide"}
                 and lane.get("tool_version") == "2.0.0"
                 and lane.get("languages") == ["php"]
             )
