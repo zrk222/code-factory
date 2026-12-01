@@ -69,25 +69,37 @@ function observe(row) {
     candidates, fixed_side_alerts: alerts.fixed };
 }
 
-export function investigateRecall(receipt, investigatorSha, prior = null) {
+function verifyRecallReceipt(receipt, investigatorSha) {
   const join = receipt.pattern_join;
   requireProof(['factory.recall-codeql-cohort-score.v1', 'factory.recall-codeql-cohort-score.v2',
     'factory.recall-codeql-pair-score.v1'].includes(receipt.schema) && hex.test(receipt.manifest_sha256)
     && hex.test(investigatorSha) && Number.isSafeInteger(join?.verified_pattern_cases)
     && join?.case_evidence?.length === join?.verified_pattern_cases, 'Expected a pinned paired recall receipt');
-  requireProof(!prior || (prior.schema === schema && Array.isArray(prior.observations)),
-    'Invalid prior observations');
+  return join;
+}
 
-  const policy = caseDigest([manifest, investigatorSha]);
-  const sameScope = prior?.manifest_sha256 === receipt.manifest_sha256 && prior?.policy_sha256 === policy;
-  const cache = new Map(sameScope ? prior.observations.map(row => [row.advisory, row]) : []);
+function observationCache(prior, manifestSha, policy) {
+  if (!prior) return new Map();
+  requireProof(prior.schema === schema && Array.isArray(prior.observations), 'Invalid prior observations');
+  const sameScope = prior.manifest_sha256 === manifestSha && prior.policy_sha256 === policy;
+  return new Map(sameScope ? prior.observations.map(row => [row.advisory, row]) : []);
+}
+
+function sameObservation(previous, pin, observationSha) {
+  return previous && previous.input_sha256 === pin.input_sha256
+    && previous.evidence_sha256 === pin.evidence_sha256
+    && previous.observation_sha256 === observationSha
+    && caseDigest([pin, previous.evidence ?? null]) === observationSha;
+}
+
+function collectObservations(rows, manifestSha, cache) {
   const seen = new Set();
   const observations = [];
   let strict = 0, reused = 0;
-  for (const row of join.case_evidence) {
+  for (const row of rows) {
     verifyCase(row);
     const verdict = row.layers.at(-1);
-    requireProof(row.manifest_sha256 === receipt.manifest_sha256 && !seen.has(row.advisory)
+    requireProof(row.manifest_sha256 === manifestSha && !seen.has(row.advisory)
       && typeof verdict.counted_in_strict_recall === 'boolean', 'Case roster or verdict differs');
     seen.add(row.advisory);
     if (verdict.counted_in_strict_recall) {
@@ -96,16 +108,20 @@ export function investigateRecall(receipt, investigatorSha, prior = null) {
     }
     requireProof(typeof verdict.next === 'string' && verdict.next, 'Unresolved case lacks a route');
     const pin = { advisory: row.advisory, input_sha256: row.input_sha256, evidence_sha256: row.evidence_sha256 };
-    const previous = cache.get(row.advisory);
-    const reuse = previous && previous.input_sha256 === pin.input_sha256
-      && previous.evidence_sha256 === pin.evidence_sha256;
-    // Prior observations can identify a resumed case but cannot replace its raw evidence.
+    // Recompute the observation from verified case evidence before revalidating memory.
     const evidence = observe(row);
     const observationSha = caseDigest([pin, evidence]);
-    if (reuse && previous.observation_sha256 === observationSha
-      && caseDigest([pin, previous.evidence ?? null]) === observationSha) reused++;
+    if (sameObservation(cache.get(row.advisory), pin, observationSha)) reused++;
     observations.push({ ...pin, evidence, observation_sha256: observationSha });
   }
+  return { observations, strict, reused };
+}
+
+export function investigateRecall(receipt, investigatorSha, prior = null) {
+  const join = verifyRecallReceipt(receipt, investigatorSha);
+  const policy = caseDigest([manifest, investigatorSha]);
+  const cache = observationCache(prior, receipt.manifest_sha256, policy);
+  const { observations, strict, reused } = collectObservations(join.case_evidence, receipt.manifest_sha256, cache);
   requireProof(strict === join.combined_hunk_hits, 'Strict case total differs');
   const routes = Map.groupBy(observations, row => row.evidence.next);
   const reflection = [...routes].map(([route, rows]) => ({ route, cases: rows.length,

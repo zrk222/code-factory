@@ -2767,3 +2767,28 @@ def test_md5_compatibility_keyword_expansion_is_definite(
     result = run_repo_scan(tmp_path)
     codes = [row["code"] for row in result["static_security"]["findings"]]
     assert ("SECURITY_WEAK_HASH" in codes) is expected_warning
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "compatibility"),
+    [
+        ("", False),
+        (", usedforsecurity=False", True),
+        (", **{'usedforsecurity': False}", True),
+        (", **options", False),
+    ],
+)
+def test_configured_call_finding_respects_definite_compatibility_checksum(
+    kwargs, compatibility
+):
+    import ast
+
+    from factoryline.captured_security_audit import configured_call_finding
+    from factoryline.semantic_credential_sensor import definite_compatibility_checksum
+
+    call = ast.parse(f"hashlib.md5(value{kwargs})", mode="eval").body
+    assert definite_compatibility_checksum(call) is compatibility
+    finding = configured_call_finding(
+        "hashlib.md5", "sample.py", call, {"hashlib": "hashlib"}
+    )
+    assert (finding is None) is compatibility
