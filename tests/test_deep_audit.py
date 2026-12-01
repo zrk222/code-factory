@@ -11361,7 +11361,7 @@ def test_deep_audit_io_moved_exports_keep_monkeypatch_seams(monkeypatch, tmp_pat
 
 
 @pytest.mark.parametrize(
-    "name", ["view.phtml", "library.inc", "view.blade.php", "view.twig", "app.py"]
+    "name", ["library.inc", "view.blade.php", "view.twig", "app.py"]
 )
 def test_php_semgrep_unsupported_formats_not_counted_as_execution(name):
     from factoryline.deep_audit_io import _semgrep_rule_sources
@@ -11379,6 +11379,7 @@ def test_php_semgrep_unsupported_formats_not_counted_as_execution(name):
         ("cpp", "app.cpp"),
         ("csharp", "App.cs"),
         ("ruby", "app.rb"),
+        ("php", "view.phtml"),
         ("swift", "app.swift"),
     ],
 )
@@ -11387,6 +11388,34 @@ def test_polyglot_semgrep_native_sources_are_language_bound(language, source):
 
     sources = {source: "a" * 64, "unrelated.py": "b" * 64}
     assert _semgrep_rule_sources({"languages": [language]}, sources) == {source}
+
+
+@pytest.mark.parametrize(
+    "name,source,language,pattern_supported",
+    [
+        ("Gemfile", b"", "ruby", False),
+        ("pkg.gemspec", b"", "ruby", False),
+        ("views/show.erb", b"", "ruby", False),
+        ("Gemfile.lock", b"", "dependency", False),
+        ("nested/go.mod", b"module example.test/native\n", "dependency", False),
+        ("Rakefile", b"", "unknown", False),
+        ("launch.rb", b"#!/usr/bin/env ruby\n", "ruby", True),
+        ("launch.php", b"#!/usr/bin/php\n", "php", True),
+        ("launch.php", b"#!/usr/bin/env python\n", "python", True),
+        ("bin/inspect", b"#!/usr/bin/env ruby\n", "ruby", False),
+    ],
+)
+def test_native_inventory_preserves_language_and_pattern_scope(
+    name, source, language, pattern_supported
+):
+    from factoryline.deep_audit_io import _semgrep_rule_sources, source_language
+
+    assert source_language(name, source) == language
+    if language in {"ruby", "php"}:
+        assert (
+            bool(_semgrep_rule_sources({"languages": [language]}, {name: "a" * 64}))
+            is pattern_supported
+        )
 
 
 @pytest.mark.parametrize("languages", [["generic"], ["unknown"], [None], []])

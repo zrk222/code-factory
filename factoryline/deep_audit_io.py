@@ -181,8 +181,8 @@ LANGUAGES = {
     "c": ".c .h",
     "cpp": ".cpp .cc .cxx .hpp",
     "csharp": ".cs",
-    "ruby": ".rb",
-    "php": ".php",
+    "ruby": ".rb .erb .gemspec",
+    "php": ".php .phtml",
     "shell": ".sh .bash .zsh",
     "powershell": ".ps1 .psm1 .psd1",
     "web": ".html .htm .vue .svelte .css .scss",
@@ -192,8 +192,12 @@ LANGUAGES = {
     "data": ".md .rst .txt .adoc .csv .tsv .png .jpg .jpeg .gif .ico .webp .pdf .woff .woff2 .ttf .mp4 .wav .mp3",
     "document-code": ".svg",
 }
-
-
+LANGUAGE_BY_SUFFIX = {
+    ext: lang for lang, group in LANGUAGES.items() for ext in group.split()
+}
+DEPENDENCY_BASENAMES = frozenset(
+    "requirements.txt poetry.lock uv.lock package-lock.json yarn.lock go.mod go.sum cargo.lock".split()
+)
 # Exact native grammar to inventory identities; these are pattern-limited capabilities.
 SEMGREP_SOURCE_LANGUAGES = frozenset(
     {
@@ -244,20 +248,12 @@ def _git_paths(root: Path) -> list[str]:
 
 
 def source_language(name: str, raw: bytes) -> str:
-    """Classify inputs without treating unknown executable formats as covered."""
-    suffix = Path(name).suffix.lower()
-    base = Path(name).name.lower()
+    """Classify source paths and interpreter markers."""
+    path = Path(name)
+    suffix, base = path.suffix.lower(), path.name.lower()
     if base in {"dockerfile", "makefile", "justfile", "procfile"}:
         return "configuration"
-    if base in {
-        "requirements.txt",
-        "poetry.lock",
-        "uv.lock",
-        "package-lock.json",
-        "yarn.lock",
-        "go.sum",
-        "cargo.lock",
-    }:
+    if base in DEPENDENCY_BASENAMES:
         return "dependency"
     if raw.startswith(b"#!"):
         first = raw.split(b"\n", 1)[0].lower()
@@ -268,10 +264,10 @@ def source_language(name: str, raw: bytes) -> str:
         ):
             if marker in first:
                 return language
+        for marker in (b"ruby", b"php"):
+            if marker in first.replace(b"/", b" ").split():
+                return marker.decode()
         return "unknown"
-    for language, suffixes in LANGUAGES.items():
-        if suffix in suffixes.split():
-            return language
     if base in {
         "license",
         "notice",
@@ -283,7 +279,7 @@ def source_language(name: str, raw: bytes) -> str:
         ".editorconfig",
     }:
         return "data"
-    return "unknown"
+    return LANGUAGE_BY_SUFFIX.get(suffix, "ruby" if base == "gemfile" else "unknown")
 
 
 def _source_bytes(root: Path, name: str) -> tuple[bytes, int]:
