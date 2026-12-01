@@ -276,8 +276,16 @@ references, changed-file candidates and fixed-side evidence. The output
 records strict hits from the input score without recomputing or adding hits.
 The reflection groups unresolved cases by next route so they can be worked
 in batches. Jev's existing actionability review can check a candidate after
-its full source and excerpts have been bound to the same revision. A Jev
-abstention leaves the case open for additional context or manual review.
+its full source and excerpts have been bound to the same revision. When the
+operation being reviewed is separate from the alert, set `state.evidence.operation`
+with the operation's `path`, `start_line`, `end_line`, and the `sha256` of the source
+artifact containing both spans. `state.evidence.location` remains the original
+alert location. An abstention leaves the case open for additional context or
+manual review. The `missing_local_resolved_path_guard` criterion requires an
+operation reference. It can refute a missing local guard when the supplied
+source shows the containment check controls that exact operation. Otherwise
+the result remains open. This test does not establish caller, deployment, or
+runtime filesystem behavior.
 
 ## What a release claim needs
 

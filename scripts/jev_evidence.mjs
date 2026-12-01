@@ -124,13 +124,29 @@ function sourceSpanBound(dependencies, ref, artifacts) {
     && lines.slice(ref.start_line - first, ref.end_line - first + 1).join('\n').trim().length > 0;
 }
 
+function validateOperationReference(dependencies, state) {
+  const { requireValue, object } = dependencies;
+  const { operation, location, artifacts } = state.evidence;
+  if (operation === undefined) return;
+  requireValue(object(operation) && Object.keys(operation).every(key =>
+    ['path', 'sha256', 'start_line', 'end_line'].includes(key))
+    && operation.path === state.candidate.path && HASH.test(operation.sha256),
+  'invalid_review_operation');
+  const source = artifacts.find(row => row.path === operation.path && row.sha256 === operation.sha256);
+  const sourceBinding = source?.kind === 'source' ? source : source?.source_binding;
+  requireValue(sourceBinding?.path === operation.path && sourceBinding.sha256 === state.candidate.sha256
+    && sourceSpanBound(dependencies, operation, artifacts)
+    && sourceSpanBound(dependencies, { ...location, sha256: operation.sha256 }, artifacts),
+  'invalid_review_operation_binding');
+}
+
 function validateActionabilityState(dependencies, state) {
   const { requireValue, object } = dependencies;
   requireValue(Object.keys(state).every(key => ['requirement', 'candidate', 'evidence'].includes(key)),
     'invalid_actionability_state');
   const evidence = state.evidence, context = evidence.actionability;
   requireValue(Object.keys(state.candidate).every(key => ['commit', 'path', 'sha256'].includes(key))
-    && Object.keys(evidence).every(key => ['location', 'artifacts', 'actionability', 'dependencies'].includes(key))
+    && Object.keys(evidence).every(key => ['location', 'operation', 'artifacts', 'actionability', 'dependencies'].includes(key))
     && Object.keys(evidence.location).every(key => ['path', 'start_line', 'end_line'].includes(key))
     && evidence.artifacts.every(artifact => Object.keys(artifact).every(key =>
       ['kind', 'path', 'content', 'sha256', 'candidate_commit', 'candidate_sha256', 'source_binding'].includes(key))),
@@ -140,6 +156,7 @@ function validateActionabilityState(dependencies, state) {
       && Object.keys(dependency).length === 2 && SAFE_RELPATH.test(dependency.path) && HASH.test(dependency.sha256))),
   'invalid_source_dependencies');
   validateOutboundStrings(dependencies, state);
+  validateOperationReference(dependencies, state);
   validateRetrievalTransport(dependencies, state);
   if (context === undefined) return; // Missing semantics remain a review question.
   requireValue(object(context) && Object.keys(context).every(key => Object.hasOwn(ACTIONABILITY_SLOTS, key) || key === 'unknowns')
