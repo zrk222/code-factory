@@ -108,6 +108,25 @@ The router check failed. It passed three gates:
 
 It failed the fourth: it kept 3 of the 7 TP-backed fix findings, and the bar was 5. All four dropped findings were Haiku UNCLEAR. The skim reached the fixed file in 11 of 20 cases, the same as lexical order, so the end-to-end skim gate (+2 hit cases) also failed on this set. Measured after the fact, so not a result: Haiku FP findings were 16 FP, 0 TP and 4 UNCLEAR here, and no TP-backed fix finding was Haiku FP on fresh2 or here. Demoting only Haiku-FP findings would have kept all 7 at 88.7% (76.4% counting UNCLEAR as not TP). That rule is pre-registered for the 16 cases left in the cohort in [router-v2-prereg.md](router-v2-prereg.md). For rule alerts with a short snippet, the same demotion lost fix cases (see the router section above), so the result may not carry over.
 
+**Router v2: demote only Haiku false alarms (pre-registered in [router-v2-prereg.md](router-v2-prereg.md)).**
+- **What changed:** steps 1–3 stay the same. Findings Haiku calls TP or UNCLEAR form the main tier. Findings Haiku calls FP are demoted to leads and kept.
+- **Cases:** the 16 cases left in the cohort, none reviewed before. The skim put the fixed file in the budget for 15 of them, against 12 for lexical order.
+- **Labels:** blind Opus and Fable labels on the same context, agreeing on 60 of 72.
+
+| On the 16 fresh cases | Findings | Precision, agreed labels | Precision, UNCLEAR as not TP | TP-backed fix findings kept |
+|---|---|---|---|---|
+| All findings | 72 | 81.0% (69–89%) | 65.3% (54–75%) | 6 of 6 (4 cases) |
+| **Main tier (Haiku TP or UNCLEAR)** | **59** | **91.7%** (80–97%) | **74.6%** (62–84%) | **6 of 6** |
+| Confirmed sub-tier (Haiku TP) | 43 | 92.3% (80–97%) | 83.7% (70–92%) | 6 of 6 |
+| Demoted leads (Haiku FP) | 13 | 30.0% | 23.1% | 0 |
+
+All three gates passed:
+- the main tier kept every TP-backed fix finding;
+- it beat all findings by 9.3 points, against a bar of 8;
+- 3 of the 13 demoted leads were TP, against a ceiling of 25%.
+
+The second and third margins are thin, and the set is small: 16 cases, 72 findings and 6 fix findings. Fix-hunk hit cases were 5 of 16. Across the three context-labeled sets (fresh2, e2e, these 16), 9 of 80 Haiku-FP findings were TP by agreed labels, and none was a TP-backed fix finding.
+
 ## Limits
 
 - The labels come from blinded model reviewers (Opus and Sonnet, with Fable adjudicating) reading short code context, not from maintainers. The router numbers measure agreement with those labels. Sonnet labeled every item, so no unbiased Sonnet escalation stage could be measured.
