@@ -417,13 +417,13 @@ def test_vscode_supply_chain_is_patched_and_audited_before_tests():
     assert "--omit" not in auditor
     assert package["overrides"] == {
         "brace-expansion": "5.0.12",
-        "minimatch": "11.0.5",
+        "minimatch": "11.0.8",
         "@azure/msal-node": "7.1.1",
         "tinyglobby": "$tinyglobby",
     }
-    assert lock["packages"]["node_modules/minimatch"]["version"] == "11.0.5"
+    assert lock["packages"]["node_modules/minimatch"]["version"] == "11.0.8"
     assert all(
-        package["version"] == "11.0.5"
+        package["version"] == "11.0.8"
         for path, package in lock["packages"].items()
         if path.endswith("node_modules/minimatch")
     )
