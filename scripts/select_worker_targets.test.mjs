@@ -181,14 +181,24 @@ test('trusted planner admits the compiled matrix for a verifier-only diff', () =
     git('add', 'scripts');
     commit('verifier-only change');
     const after = git('rev-parse', 'HEAD');
-    const result = spawnSync(process.execPath, ['--input-type=module', '-e', trustedWorkflowProgram()], {
-      cwd: directory, encoding: 'utf8', env: { ...process.env, RUNNER_TEMP: directory, GITHUB_OUTPUT: output,
-        GITHUB_EVENT_NAME: 'push', GITHUB_EVENT_JSON: JSON.stringify({ before, after }) },
-    });
-    assert.equal(result.status, 0, result.stderr);
-    const expected = ['codeql-java-worker', 'codeql-csharp-worker', 'codeql-go-worker', 'codeql-rust-worker'];
-    assert.deepEqual(readFileSync(output, 'utf8').trim().split('\n'),
-      ['sdk=true', 'matrix=' + JSON.stringify(expected), 'reason=compiled-codeql-only']);
+    const program = trustedWorkflowProgram();
+    const compiled = ['codeql-java-worker', 'codeql-csharp-worker', 'codeql-go-worker', 'codeql-rust-worker'];
+    const qualified = [...compiled, 'codeql-javascript-worker', 'codeql-ruby-worker', 'php-interfile-worker'];
+    for (const [ref, protectedRef, matrix, reason] of [
+      ['refs/heads/main', 'false', compiled, 'compiled-codeql-only'],
+      ['refs/heads/candidate', 'true', compiled, 'compiled-codeql-only'],
+      ['refs/heads/main', 'true', qualified, 'protected-main-qualification'],
+    ]) {
+      writeFileSync(output, '');
+      const result = spawnSync(process.execPath, ['--input-type=module', '-e', program], {
+        cwd: directory, encoding: 'utf8', env: { ...process.env, RUNNER_TEMP: directory, GITHUB_OUTPUT: output,
+          GITHUB_EVENT_NAME: 'push', GITHUB_EVENT_JSON: JSON.stringify({ before, after }),
+          GITHUB_REF: ref, GITHUB_REF_PROTECTED: protectedRef, GITHUB_REPOSITORY: 'zrk222/code-factory' },
+      });
+      assert.equal(result.status, 0, result.stderr);
+      assert.deepEqual(readFileSync(output, 'utf8').trim().split('\n'),
+        ['sdk=true', 'matrix=' + JSON.stringify(matrix), 'reason=' + reason]);
+    }
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
 

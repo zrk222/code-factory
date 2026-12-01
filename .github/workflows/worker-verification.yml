@@ -389,7 +389,10 @@ jobs:
           if-no-files-found: error
   prepare-polyglot-qualification:
     # Unrelated matrix failures cannot substitute for, or invalidate, a qualified producer.
-    if: ${{ !cancelled() && github.repository == 'zrk222/code-factory' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref_protected }}
+    if: >-
+      ${{ !cancelled() && github.repository == 'zrk222/code-factory' &&
+          github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref_protected &&
+          needs.sdk-workers.result != 'skipped' && needs.semgrep-surface.result == 'success' }}
     needs: [sdk-workers, semgrep-surface]
     runs-on: ubuntu-latest
     timeout-minutes: 5
