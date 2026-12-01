@@ -54,7 +54,7 @@ export const LANGUAGES = Object.freeze({
 // receives (deep_audit_io.SEMGREP_SOURCE_LANGUAGES), whatever the advisory's
 // ecosystem. The primary score keeps the ecosystem-language scope.
 export const SCANNABLE_EXTENSIONS = Object.freeze(['py', 'pyi', 'js', 'jsx', 'mjs', 'cjs', 'ts', 'tsx', 'mts', 'cts',
-  'php', 'go', 'rs', 'java', 'c', 'h', 'cpp', 'cc', 'cxx', 'hpp', 'cs', 'rb', 'swift']);
+  'php', 'phtml', 'go', 'rs', 'java', 'c', 'h', 'cpp', 'cc', 'cxx', 'hpp', 'cs', 'rb', 'swift']);
 export const scopeExtensions = (ecosystem, scope = 'ecosystem') =>
   scope === 'scannable' ? SCANNABLE_EXTENSIONS : LANGUAGES[ecosystem];
 
