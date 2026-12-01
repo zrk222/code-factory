@@ -1262,6 +1262,14 @@ test('native detector arms retain their own extraction and count one shared case
   assert.equal(anchored.cross_file_trace_hits, 0);
   assert.equal(anchored.pattern_join.eligible_native_additions, 0);
   assert.equal(anchored.pattern_join.follow_up[0].next, 'review_bound_path');
+  const [changedFile] = anchored.pattern_join.follow_up[0].changed_file_family_alerts;
+  assert.deepEqual(anchored.pattern_join.case_evidence[0].layers[2].changed_file_family_alerts, [changedFile]);
+  assert.deepEqual(changedFile.fixed, { alerts: [], unverified: 0 });
+  assert.equal(changedFile.old.unverified, 0);
+  assert.equal(changedFile.old.alerts.length, 1);
+  assert.equal(changedFile.old.alerts[0].path, 'sample.py');
+  assert.equal(changedFile.old.alerts[0].line, 2);
+  assert.equal(changedFile.old.alerts[0].source_sha256, binding.source_packets.old[0].sha256);
   assert.deepEqual(anchored.cases[0].anchored_trace_matches, [{
     rule: 'test/off-hunk', sink: { path: 'sample.py', line: 2 }, anchor: { path: 'sample.py', line: 1 },
     source_paths: ['sample.py'], fixed_sink_residual: false,

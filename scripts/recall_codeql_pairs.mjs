@@ -361,22 +361,23 @@ function collectFamilyAlerts(old, fixed, families, rules, changes) {
   const wanted = new Set(families);
   const selected = new Set(Object.keys(rules).filter(rule => rules[rule].some(family => wanted.has(family))));
   if (!selected.size) {
-    const empty = { total: 0, outside: [], unresolved: 0 };
+    const empty = { total: 0, changed: [], outside: [], unresolved: 0 };
     return { matching_query_count: 0, old: empty, fixed: empty };
   }
   const oldPaths = new Set(changes.filter(change => change.status !== 'A').map(change => change.path));
   const fixedPaths = new Set(changes.filter(change => change.status !== 'D').map(change => change.path));
   const side = (capture, changed) => {
-    const outside = [];
+    const inChangedFiles = [], outside = [];
     let total = 0, unresolved = 0;
     for (const [index, row] of capture.findings.entries()) {
       if (!selected.has(row.rule)) continue;
       total++;
       const locationsUnresolved = capture.locationsUnresolved[index];
       if (locationsUnresolved) unresolved++;
-      if (!changed(row.path)) outside.push({ row, flows: capture.flows[index], locationsUnresolved });
+      const alerts = changed(row.path) ? inChangedFiles : outside;
+      alerts.push({ row, flows: capture.flows[index], locationsUnresolved });
     }
-    return { total, outside, unresolved };
+    return { total, changed: inChangedFiles, outside, unresolved };
   };
   return { matching_query_count: selected.size, old: side(old, path => oldPaths.has(path)),
     fixed: side(fixed, path => fixedPaths.has(path)) };
@@ -416,9 +417,16 @@ function summarizeFamilyAlerts(input, sources) {
   }).sort((a, b) => a.alert_sha256.localeCompare(b.alert_sha256));
   const oldSummary = side(input.old, old), fixedSummary = side(input.fixed, fixed);
   const changed = Math.max(oldSummary.byte_verified_outside, fixedSummary.byte_verified_outside) > retained;
+  const changedFiles = Object.fromEntries(['old', 'fixed'].map(side => {
+    const alerts = keys(input[side].changed, sources[side]);
+    return [side, { alerts: difference(alerts, new Map()),
+      unverified: input[side].changed.length - [...alerts.values()].reduce((sum, count) => sum + count, 0) }];
+  }));
+  const hasChangedFileAlerts = input.old.changed.length || input.fixed.changed.length;
   return { matching_query_count: input.matching_query_count,
     unresolved_locations: input.old.unresolved + input.fixed.unresolved,
     old: oldSummary, fixed: fixedSummary, retained_outside: retained,
+    ...(hasChangedFileAlerts ? { changed_file_evidence: changedFiles } : {}),
     ...(changed ? { outside_fingerprint_deltas: { old: difference(old, fixed), fixed: difference(fixed, old) } } : {}) };
 }
 
@@ -845,6 +853,11 @@ function caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceC
       .filter(([, proof]) => proof.alerts?.length).map(([side, proof]) =>
         [side, { sarif_sha256: proof.sarif_sha256, alerts: proof.alerts }]));
     const pattern_trace_evidence = patternTraceEvidence(row, pattern_captures, coverageGap, traceReplays?.has(advisory));
+    const changed_file_family_alerts = arms.flatMap(arm => {
+      const evidence = arm.native_family_alerts.changed_file_evidence;
+      return evidence ? [{ bundle_sha256: arm.native_bundle_sha256, old_sarif_sha256: arm.fingerprints.old.sarif_sha256,
+        fixed_sarif_sha256: arm.fingerprints.fixed.sarif_sha256, ...evidence }] : [];
+    });
     const outside_family_alert_changes = arms.flatMap(arm => {
       const changes = arm.native_family_alerts.outside_fingerprint_deltas;
       return changes ? [{ bundle_sha256: arm.native_bundle_sha256, old_sarif_sha256: arm.fingerprints.old.sarif_sha256,
@@ -892,6 +905,7 @@ function caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceC
           ...(pattern_trace_evidence ? { pattern_trace_evidence } : {}),
           ...(Object.keys(cross_language_pattern_alerts).length ? { cross_language_pattern_alerts } : {}),
           ...(outside_family_alert_changes.length ? { outside_family_alert_changes } : {}),
+          ...(changed_file_family_alerts.length ? { changed_file_family_alerts } : {}),
           archive_bound_trace_anchors: native ? (native.anchored_trace_matches?.length ?? 0) : null,
           bound_native_traces: arms.filter(arm => arm.anchored_trace_matches?.length).map(arm =>
             ({ bundle_sha256: arm.native_bundle_sha256, trace_sha256: caseDigest(arm.anchored_trace_matches),
@@ -925,12 +939,13 @@ function registerUnresolvedCases(caseEvidence, outcomes) {
     const verdict = layers.at(-1);
     if (!verdict.next) return [];
     const { bound_native_traces, pattern_trace_evidence, sql_mapper_handoffs, outside_family_alert_changes,
-      cross_language_pattern_alerts } = layers.find(layer => layer.stage === 'source_to_sink');
+      cross_language_pattern_alerts, changed_file_family_alerts } = layers.find(layer => layer.stage === 'source_to_sink');
     return [{ advisory, input_sha256, evidence_sha256, pattern_outcome: outcomes.get(advisory),
       next: verdict.next, plan_sha256s: verdict.next_plan_sha256s, source_follow_up: verdict.source_follow_up,
       ...(bound_native_traces.length ? { bound_native_traces } : {}),
       ...(pattern_trace_evidence ? { pattern_trace_evidence } : {}),
       ...(outside_family_alert_changes ? { outside_family_alert_changes } : {}),
+      ...(changed_file_family_alerts ? { changed_file_family_alerts } : {}),
       ...(cross_language_pattern_alerts ? { cross_language_pattern_alerts } : {}),
       ...(sql_mapper_handoffs?.length ? { sql_mapper_handoffs } : {}) }];
   });
