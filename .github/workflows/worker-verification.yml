@@ -21,6 +21,7 @@ on:
       - scripts/verify_worker_cves*.mjs
       - scripts/verify_semgrep_surface.mjs
       - scripts/verify_php_interfile.mjs
+      - scripts/verify_polyglot_qualification.mjs
       - scripts/semgrep_mutation_controls*.mjs
       - scripts/recall_*.mjs
       - scripts/verify_codeql_cross_file.mjs
@@ -49,6 +50,7 @@ on:
       - scripts/verify_worker_cves*.mjs
       - scripts/verify_semgrep_surface.mjs
       - scripts/verify_php_interfile.mjs
+      - scripts/verify_polyglot_qualification.mjs
       - scripts/semgrep_mutation_controls*.mjs
       - scripts/recall_*.mjs
       - scripts/verify_codeql_cross_file.mjs
@@ -130,6 +132,13 @@ jobs:
           } finally {
             if (temporary) rmSync(temporary, { recursive: true, force: true });
           }
+          if (process.env.GITHUB_EVENT_NAME === 'push' && process.env.GITHUB_REF === 'refs/heads/main'
+              && process.env.GITHUB_REF_PROTECTED === 'true' && process.env.GITHUB_REPOSITORY === 'zrk222/code-factory') {
+            const qualification = ['codeql-javascript-worker', 'codeql-ruby-worker', 'codeql-go-worker', 'php-interfile-worker'];
+            const selected = result.sdk === 'true' ? JSON.parse(result.matrix) : [];
+            result = { sdk: 'true', matrix: JSON.stringify([...new Set([...selected, ...qualification])]),
+              reason: 'protected-main-qualification' };
+          }
           appendFileSync(process.env.GITHUB_OUTPUT, `sdk=${result.sdk}\nmatrix=${result.matrix}\nreason=${result.reason}\n`);
           NODE
   selector-controls:
@@ -201,6 +210,15 @@ jobs:
             semgrep-surface-verification.json.suppression-enabled.sarif
             semgrep-surface-verification.json.normalized.json
             semgrep-surface-verification.json.rule-execution.json
+          if-no-files-found: error
+      - name: Bind successful OpenGrep evidence to this attempt
+        if: github.repository == 'zrk222/code-factory' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref_protected
+        run: node scripts/verify_polyglot_qualification.mjs --seal patterns
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: github.repository == 'zrk222/code-factory' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref_protected
+        with:
+          name: polyglot-producer-patterns-${{ github.run_attempt }}
+          path: polyglot-producer.json
           if-no-files-found: error
   sdk-workers:
     needs: [plan-worker-targets, selector-controls]
@@ -344,4 +362,91 @@ jobs:
         with:
           name: php-interfile-verification
           path: php-interfile*.json*
+          if-no-files-found: error
+      - name: Bind successful SDK evidence to this attempt
+        if: >-
+          github.repository == 'zrk222/code-factory' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+          && github.ref_protected && contains(fromJSON('["codeql-javascript-worker", "codeql-ruby-worker", "codeql-go-worker", "php-interfile-worker"]'), matrix.target)
+        id: polyglot
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          case "$TARGET" in
+            codeql-javascript-worker) lane=typescript ;;
+            codeql-ruby-worker) lane=ruby ;;
+            codeql-go-worker) lane=go ;;
+            php-interfile-worker) lane=php ;;
+            *) exit 1 ;;
+          esac
+          node scripts/verify_polyglot_qualification.mjs --seal "$lane"
+          printf 'lane=%s\n' "$lane" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: steps.polyglot.outcome == 'success'
+        with:
+          name: polyglot-producer-${{ steps.polyglot.outputs.lane }}-${{ github.run_attempt }}
+          path: polyglot-producer.json
+          if-no-files-found: error
+  prepare-polyglot-qualification:
+    # Unrelated matrix failures cannot substitute for, or invalidate, a qualified producer.
+    if: ${{ !cancelled() && github.repository == 'zrk222/code-factory' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref_protected }}
+    needs: [sdk-workers, semgrep-surface]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      payload-sha256: ${{ steps.validate.outputs.sha256 }}
+      payload-artifact-id: ${{ steps.payload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      # With no repository, token or run-id inputs, downloads are scoped to this workflow run.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: '{codeql-cross-file-verification,codeql-ruby-verification,compiled-codeql-codeql-go-worker,php-interfile-verification,semgrep-surface-verification,polyglot-producer-*-${{ github.run_attempt }}}'
+          path: ${{ runner.temp }}/polyglot-evidence
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: "22"
+      - name: Validate native artifacts and hash the bounded qualification
+        id: validate
+        run: |
+          node scripts/verify_polyglot_qualification.mjs "$RUNNER_TEMP/polyglot-evidence" polyglot-qualification.json
+          printf 'sha256=%s\n' "$(sha256sum polyglot-qualification.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        id: payload
+        with:
+          name: polyglot-qualification-payload-${{ github.run_attempt }}
+          path: polyglot-qualification.json
+          if-no-files-found: error
+  sign-polyglot-qualification:
+    if: github.repository == 'zrk222/code-factory' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref_protected
+    needs: prepare-polyglot-qualification
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.prepare-polyglot-qualification.outputs.payload-artifact-id }}
+      - name: Confirm the validated payload bytes
+        env:
+          PAYLOAD_SHA256: ${{ needs.prepare-polyglot-qualification.outputs.payload-sha256 }}
+        run: |
+          [[ "$PAYLOAD_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s  polyglot-qualification.json\n' "$PAYLOAD_SHA256" | sha256sum --check --strict
+      - uses: sigstore/gh-action-sigstore-python@a5caf349bc536fbef3668a10ed7f5cd309a4b53d
+        with:
+          inputs: polyglot-qualification.json
+          verify: true
+          verify-cert-identity: https://github.com/zrk222/code-factory/.github/workflows/worker-verification.yml@refs/heads/main
+          verify-oidc-issuer: https://token.actions.githubusercontent.com
+          release-signing-artifacts: false
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: signed-polyglot-qualification-${{ github.run_attempt }}
+          path: |
+            polyglot-qualification.json
+            polyglot-qualification.json.sigstore.json
           if-no-files-found: error
