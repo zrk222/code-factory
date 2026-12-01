@@ -6,3 +6,5 @@ Sonnet review,full repo 50k lines,20,16,9,7,381,138,146,97,48.6,,
 Sonnet review,full repo 50k lines top-1 per extra chunk (post hoc),20,16,9,7,172,82,44,46,65.1,,
 Sonnet review,fresh 20: full repo 10k lines,20,10,3,1,75,20,41,14,32.8,22.0,45.0
 Sonnet review,fresh 20: 10k + top-1 per extra chunk to 50k (prereg rule),20,13,5,3,128,36,62,30,36.7,28.0,47.0
+Haiku confirmation (short snippet),fresh 20,20,13,0,0,49,25,14,10,64.1,48.0,77.0
+Haiku confirmation (function + callers; prereg),fresh 20,20,13,3,3,58,25,17,16,59.5,44.0,73.0

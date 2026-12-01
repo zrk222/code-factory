@@ -65,6 +65,8 @@ Precision falls with the larger budget because each extra 10,000-line chunk stil
 
 **Haiku confirmation pass (written down before running).** Haiku, using the Arm R verifier prompt, read the same blinded items as the labelers, and only findings it called TP were kept. On the fresh 128 findings, kept precision rose from 36.7% to 64.1% (48–77%), but none of the 3 TP-backed fix-hunk findings survived: Haiku labeled one FP and two UNCLEAR, because the shown code did not reveal where the data came from. The test failed on the pre-registered rule of keeping at least 2 of 3. Exploratory softer rules make the trade-off plain: dropping only high-confidence FPs keeps all 3 at 40.0% precision; dropping every FP keeps 2 at 47.1%. A verifier that sees only a short snippet cannot both raise precision and keep the real fixes.
 
+**Haiku confirmation pass with function and caller context (written down before running).** The same 128 fresh findings were rerun with the whole enclosing function and up to 3 call sites found by name search (found for 84 of 128). Keeping only findings Haiku calls TP gave 59.5% precision (44–73%, 58 kept) and kept all 3 TP-backed fix findings, so the test passed. With the short snippet the same rule reached 64.1% but kept none of the 3. Caveats: only 3 fix findings decide the recall bar, and the reference labels came from labelers who saw the short snippet, not the extra context.
+
 ## Limits
 
 - The labels come from blinded model reviewers (Opus and Sonnet, with Fable adjudicating) reading short code context, not from maintainers. The router numbers measure agreement with those labels. Sonnet labeled every item, so no unbiased Sonnet escalation stage could be measured.
