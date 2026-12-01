@@ -76,7 +76,11 @@ COPY --chown=1000:1000 deploy/deep-adapters/profiles/codeql-python-full.json /op
 USER 1000:1000
 LABEL io.code-factory.configured="true" io.code-factory.analysis-depth="interprocedural-full" io.code-factory.language="python"
 
+FROM node:22.23.5-bookworm@sha256:7c400d78797d8cbe3f6bb21d2227b86af4cd24b0014cc9f62ff989cc16de988e AS codeql-node-source
 FROM codeql-bundle AS codeql-javascript-worker
+COPY --from=codeql-node-source /usr/local/bin/node /usr/local/bin/node
+COPY --from=codeql-node-source /usr/local/LICENSE /usr/local/share/licenses/node/LICENSE
+RUN test "$(node --version)" = v22.23.5
 RUN chmod -R a+rX /opt/codeql/codeql/qlpacks/codeql/javascript-queries/2.4.6
 RUN /opt/codeql/codeql/codeql resolve queries --format=json /opt/codeql/codeql/qlpacks/codeql/javascript-queries/2.4.6/codeql-suites/javascript-security-extended.qls > /tmp/native-queries.json && python -c 'import json,pathlib; q=json.load(open("/tmp/native-queries.json")); assert q and all(pathlib.Path(p).with_suffix(".qlx").is_file() for p in q); print("Verified bundled compiled queries:",len(q))' && rm /tmp/native-queries.json
 COPY --chown=1000:1000 deploy/deep-adapters/profiles/codeql-javascript-full.json /opt/factory/adapter-profile.json
