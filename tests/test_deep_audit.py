@@ -1370,6 +1370,64 @@ def test_blade_structure_pinned_grammar_source_binding(tmp_path):
     print(json.dumps({"valid": valid, "malformed": malformed}, sort_keys=True))
 
 
+def test_blade_view_graph_follows_literal_dependencies_with_pinned_grammars(tmp_path):
+    from hashlib import sha256
+    from os import environ
+
+    from factoryline.deep_audit_contract import blade_view_graph
+    from factoryline.deep_audit_io import digest
+
+    grammar_dir = environ.get("BLADE_GRAMMAR_DIR")
+    if not grammar_dir:
+        pytest.skip("This acceptance fixture needs the pinned Blade and PHP grammars")
+
+    entry = tmp_path / "entry.blade.php"
+    layout = tmp_path / "layout.blade.php"
+    part = tmp_path / "parts" / "label.blade.php"
+    part.parent.mkdir()
+    entry_bytes = (
+        b"@extends('layout')\n"
+        b"@include('parts.label', ['value' => 'hello'])\n"
+        b"{{-- @include('unreachable') --}}\n"
+        b"@verbatim @include('unreachable') @endverbatim\n"
+    )
+    entry.write_bytes(entry_bytes)
+    layout.write_bytes(b"@include('parts.label')\n")
+    part.write_bytes(b"<b>{{ 'hello' }}</b>\n")
+
+    report = blade_view_graph(entry, tmp_path, Path(grammar_dir))
+    assert report["state"] == "STRUCTURE_OBSERVED"
+    assert report["authority"] == "none" and report["unresolved"] == []
+    assert report.pop("graph_sha256") == digest(report)
+    assert list(report["templates"]) == [
+        "entry.blade.php",
+        "layout.blade.php",
+        "parts/label.blade.php",
+    ]
+    entry_proof = report["templates"]["entry.blade.php"]
+    assert entry_proof["source_sha256"] == sha256(entry_bytes).hexdigest()
+    for reference, target in zip(
+        entry_proof["references"],
+        ("layout.blade.php", "parts/label.blade.php"),
+        strict=True,
+    ):
+        assert reference["target"] == target
+        raw = entry_bytes[reference["start_byte"] : reference["end_byte"]]
+        assert reference["reference_sha256"] == sha256(raw).hexdigest()
+
+    entry.write_bytes(
+        b"@include('missing')\n@include($chosen)\n@include('../outside')\n"
+    )
+    report = blade_view_graph(entry, tmp_path, Path(grammar_dir))
+    assert report["state"] == "INCOMPLETE"
+    assert list(report["templates"]) == ["entry.blade.php"]
+    assert [item["reason"] for item in report["unresolved"]] == [
+        "UNRESOLVED_VIEW",
+        "UNRESOLVED_VIEW",
+        "E_SOURCE_MISSING",
+    ]
+
+
 def adapter_inputs(tmp_path):
     import sys
 

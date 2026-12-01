@@ -579,6 +579,111 @@ def _blade_php_expression(parser, raw: bytes) -> bool:
     )
 
 
+def blade_view_graph(source: Path, views_root: Path, grammar_dir: Path) -> dict:
+    """Follow literal Blade view dependencies within an explicitly supplied root."""
+    from collections import deque
+
+    root = views_root.resolve(strict=True)
+    entry = source.absolute().relative_to(root).as_posix()
+    _deep_audit_io.local_file(root, entry)
+    pending = deque([entry])
+    queued = {entry}
+    templates = {}
+    unresolved = []
+    while pending:
+        relative = pending.popleft()
+        try:
+            path = _deep_audit_io.local_file(root, relative)
+            parsed = blade_structure(path, grammar_dir)
+        except (OSError, RuntimeAuditError) as error:
+            unresolved.append(
+                {"path": relative, "reason": getattr(error, "code", "E_BLADE_INPUT")}
+            )
+            continue
+        templates[relative] = parsed
+        unresolved.extend(
+            _queue_blade_views(relative, parsed["references"], pending, queued)
+        )
+    for relative, parsed in templates.items():
+        current = _deep_audit_io.local_file(root, relative)
+        if (
+            sha256(_read_blade_input(current, 1024 * 1024)).hexdigest()
+            != parsed["source_sha256"]
+        ):
+            raise RuntimeAuditError(
+                "E_BLADE_SOURCE_DRIFT", f"{relative} changed during analysis"
+            )
+    complete = not unresolved and all(
+        parsed["state"] == "STRUCTURE_OBSERVED" for parsed in templates.values()
+    )
+    result = {
+        "schema": "factory.blade-view-graph.v1",
+        "state": "STRUCTURE_OBSERVED" if complete else "INCOMPLETE",
+        "scope": "Blade syntax and literal include/extends dependencies under the supplied view root",
+        "authority": "none",
+        "entry": entry,
+        "templates": templates,
+        "unresolved": unresolved,
+    }
+    return {**result, "graph_sha256": digest(result)}
+
+
+def _queue_blade_views(relative, references, pending, queued):
+    for reference in references:
+        target = reference["target"]
+        if target in queued:
+            continue
+        if target is not None and len(queued) < 128:
+            queued.add(target)
+            pending.append(target)
+            continue
+        yield {
+            "path": relative,
+            "start_byte": reference["start_byte"],
+            "reason": "UNRESOLVED_VIEW" if target is None else "VIEW_GRAPH_LIMIT",
+        }
+
+
+def _blade_view_reference(node, raw, parser):
+    directive = raw[node.start_byte : node.end_byte]
+    if directive not in {
+        b"@include",
+        b"@includeIf",
+        b"@includeWhen",
+        b"@includeUnless",
+        b"@includeFirst",
+        b"@extends",
+        b"@component",
+        b"@each",
+    }:
+        return None
+    target = None
+    end = node.end_byte
+    parameter = node.next_named_sibling
+    if (
+        parameter is not None
+        and parameter.type == "parameter"
+        and raw[end : parameter.start_byte].lstrip() == b"("
+    ):
+        end = parameter.end_byte
+        if directive in {b"@include", b"@extends"}:
+            arguments = raw[parameter.start_byte : end]
+            match = re.match(
+                rb"""\s*(['"])([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)\1(?=\s*(?:,|$))""",
+                arguments,
+            )
+            if match and _blade_php_expression(parser, b"[" + arguments + b"]"):
+                target = match[2].decode("ascii").replace(".", "/") + ".blade.php"
+    return {
+        "directive": directive.decode("ascii"),
+        "target": target,
+        "start_byte": node.start_byte,
+        "end_byte": end,
+        "line": node.start_point.row + 1,
+        "reference_sha256": sha256(raw[node.start_byte : end]).hexdigest(),
+    }
+
+
 def _run_blade_parser(grammar_dir: str) -> None:
     import ctypes
     import sys
@@ -619,15 +724,20 @@ def _run_blade_parser(grammar_dir: str) -> None:
     issues = [{"reason": "BLADE_PARSE_ERROR"}] if tree.root_node.has_error else []
     pending = [tree.root_node]
     echoes = []
+    references = []
     while pending:
         node = pending.pop()
         if node.type in {"comment", "verbatim"}:
             continue
-        if node.type != "php_statement":
+        if node.type == "php_statement":
+            _record_blade_echo(node, raw, parsers["php"], echoes, issues)
+        elif node.type == "directive":
+            reference = _blade_view_reference(node, raw, parsers["php"])
+            if reference is not None:
+                references.append(reference)
+        else:
             pending.extend(reversed(node.named_children))
-            continue
-        _record_blade_echo(node, raw, parsers["php"], echoes, issues)
-        if len(echoes) + len(issues) >= 4000:
+        if len(echoes) + len(references) + len(issues) >= 4000:
             raise RuntimeAuditError("E_BLADE_LIMIT", "Blade element limit exceeded")
     print(
         json.dumps(
@@ -637,6 +747,7 @@ def _run_blade_parser(grammar_dir: str) -> None:
                 "scope": "Blade template syntax and active echo expression spans",
                 "source_sha256": sha256(raw).hexdigest(),
                 "echoes": echoes,
+                "references": references,
                 "issues": issues,
                 "authority": "none",
             }

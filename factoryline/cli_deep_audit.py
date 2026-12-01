@@ -1124,10 +1124,15 @@ def add_parser(sub: Any) -> None:
     coordinator.add_argument("--session-nonce", required=True)
     coordinator.add_argument("--lease-seconds", type=int, default=300)
     blade = deep_sub.add_parser(
-        "blade-structure", help="account for Blade echo expression spans"
+        "blade-structure", help="account for Blade expression spans and view references"
     )
     blade.add_argument("source", type=Path)
     blade.add_argument("--grammar-dir", type=Path, required=True)
+    blade.add_argument(
+        "--views-root",
+        type=Path,
+        help="trace literal includes and layouts within this directory",
+    )
     blade.add_argument("--json", action="store_true")
     _add_execution_parsers(deep_sub)
     for action in ("evaluate", "status", "compare", "attestation"):
@@ -1529,11 +1534,15 @@ def _run_deep(args: Any) -> int:
     if args.deep_cmd == "coordinator":
         return _run_coordinator(args)
     if args.deep_cmd == "blade-structure":
-        from .deep_audit_contract import blade_structure
+        from .deep_audit_contract import blade_structure, blade_view_graph
         from .runtime_audit_common import RuntimeAuditError
 
         try:
-            result = blade_structure(args.source, args.grammar_dir)
+            result = (
+                blade_structure(args.source, args.grammar_dir)
+                if args.views_root is None
+                else blade_view_graph(args.source, args.views_root, args.grammar_dir)
+            )
         except (OSError, ValueError, RuntimeAuditError) as exc:
             return _emit(
                 {
