@@ -195,7 +195,7 @@ LANGUAGES = {
 
 
 DEPENDENCY_BASENAMES = frozenset(
-    "requirements.txt poetry.lock uv.lock package-lock.json yarn.lock go.sum cargo.lock".split()
+    "requirements.txt poetry.lock uv.lock package-lock.json yarn.lock go.mod go.sum cargo.lock".split()
 )
 # Exact native grammar to inventory identities; these are pattern-limited capabilities.
 SEMGREP_SOURCE_LANGUAGES = frozenset(

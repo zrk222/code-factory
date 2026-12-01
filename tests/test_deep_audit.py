@@ -11397,6 +11397,7 @@ def test_polyglot_semgrep_native_sources_are_language_bound(language, source):
         ("pkg.gemspec", b"", "ruby", False),
         ("views/show.erb", b"", "ruby", False),
         ("Gemfile.lock", b"", "dependency", False),
+        ("nested/go.mod", b"module example.test/native\n", "dependency", False),
         ("Rakefile", b"", "unknown", False),
         ("launch.rb", b"#!/usr/bin/env ruby\n", "ruby", True),
         ("launch.php", b"#!/usr/bin/php\n", "php", True),
