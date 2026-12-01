@@ -17,3 +17,6 @@ Lexical review + Haiku confirmation,e2e 20 full-context labels,20,11,3,3,41,29,1
 Sonnet review 10k after Haiku skim (all findings),fresh3 16 full-context labels,16,15,5,4,72,47,11,14,81.0,69.1,89.1
 Router v2 main tier: Haiku TP or UNCLEAR (prereg),fresh3 16 full-context labels,16,15,5,4,59,44,4,11,91.7,80.4,96.7
 Router v2 confirmed sub-tier: Haiku TP,fresh3 16 full-context labels,16,15,5,4,43,36,3,4,92.3,79.7,97.3
+Sonnet review 10k after Haiku skim (all findings),sepoct A 40 full-context labels (exploratory),40,28,10,9,165,104,36,25,74.3,66.5,80.8
+Router v2 main tier: Haiku TP or UNCLEAR (prereg),sepoct A 40 full-context labels (exploratory),40,28,10,9,145,99,23,23,81.1,73.3,87.1
+Router v2 confirmed sub-tier: Haiku TP,sepoct A 40 full-context labels (exploratory),40,28,10,7,88,67,11,10,85.9,76.5,91.9

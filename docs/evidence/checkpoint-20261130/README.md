@@ -127,6 +127,17 @@ All three gates passed:
 
 The second and third margins are thin, and the set is small: 16 cases, 72 findings and 6 fix findings. Fix-hunk hit cases were 5 of 16. Across the three context-labeled sets (fresh2, e2e, these 16), 9 of 80 Haiku-FP findings were TP by agreed labels, and none was a TP-backed fix finding.
 
+**Router v2 replication on 40 Sep–Oct and overflow cases (pre-registered in [router-v2-sepoct-prereg.md](router-v2-sepoct-prereg.md); exploratory).** The rule lane was fitted on this pool, but no case in it had been model-reviewed. Cohort A is the first 40 usable cases in a seeded order. Cohort B, the next 40, is reserved for a later held-out Jev test. The pipeline was unchanged. The gates were the same, except that the fix-retention allowance scales with the number of fix findings. Opus and Fable agreed on 141 of 165 findings.
+
+| On 40 Sep–Oct/overflow cases | Findings | Precision, agreed labels | Precision, UNCLEAR as not TP | TP-backed fix findings kept |
+|---|---|---|---|---|
+| All findings | 165 | 74.3% (67–81%) | 63.0% (55–70%) | 9 of 9 (9 cases) |
+| Main tier (Haiku TP or UNCLEAR) | 145 | 81.1% (73–87%) | 68.3% (60–75%) | 9 of 9 |
+| Confirmed sub-tier (Haiku TP) | 88 | 85.9% (77–92%) | 76.1% (66–84%) | 7 of 9 |
+| Demoted leads (Haiku FP) | 20 | 27.8% | 25.0% | 0 |
+
+The replication failed. The main tier again kept every TP-backed fix finding, and the demoted leads stayed at the 25% TP ceiling. The precision gain was 5.3 points, short of the 8-point bar. On both sets, demoting only Haiku false alarms never lost a fix finding, but it bought only 5 to 9 points of precision. The confirmed sub-tier is more precise (76.1% here, 83.7% on the 16 fresh cases) but kept 7 of 9 fix findings here. The skim put the fixed file in the budget for 28 of 40 cases, against 25 for lexical order. Fix-hunk hit cases were 10 of 40.
+
 ## Limits
 
 - The labels come from blinded model reviewers (Opus and Sonnet, with Fable adjudicating) reading short code context, not from maintainers. The router numbers measure agreement with those labels. Sonnet labeled every item, so no unbiased Sonnet escalation stage could be measured.
