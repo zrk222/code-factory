@@ -138,6 +138,40 @@ The second and third margins are thin, and the set is small: 16 cases, 72 findin
 
 The replication failed. The main tier again kept every TP-backed fix finding, and the demoted leads stayed at the 25% TP ceiling. The precision gain was 5.3 points, short of the 8-point bar. On both sets, demoting only Haiku false alarms never lost a fix finding, but it bought only 5 to 9 points of precision. The confirmed sub-tier is more precise (76.1% here, 83.7% on the 16 fresh cases) but kept 7 of 9 fix findings here. The skim put the fixed file in the budget for 28 of 40 cases, against 25 for lexical order. Fix-hunk hit cases were 10 of 40.
 
+**Second review pass in reversed file order (pre-registered in [second-pass-prereg.md](second-pass-prereg.md); development evidence).**
+- **Where the misses were:** on the 56 cases above (16 fresh, plus Sep–Oct cohort A), the fixed file was in the review set in 43 cases, but the review hit the fix in only 15. In hits, the fixed file sat at a median position of 2.5 in the review set. In misses, it sat at a median of 9, only about 2,700 lines in.
+- **The second pass:** one more Sonnet review over the same files, in reversed order, so the files the first pass read last are read first.
+- **Labels:** findings at a new line got the same context, Haiku confirmation and blind Opus and Fable labels, which agreed on 128 of 150.
+
+| On the 56 cases | Findings | Precision, agreed labels | Precision, UNCLEAR as not TP | Hit cases | Cases with a TP-backed fix finding |
+|---|---|---|---|---|---|
+| First pass, all findings | 237 | 76.3% | 63.7% (57–70%) | 15 | 13 |
+| Second pass, new findings | 150 | 74.2% | 63.3% (55–71%) | | |
+| **Both passes, all findings** | **387** | 75.5% | 63.6% (59–68%) | **22** | **17** |
+| Both passes, main tier (Haiku TP or UNCLEAR) | 320 | 84.8% | 71.2% (66–76%) | | 22 of 23 fix findings kept |
+| Both passes, confirmed sub-tier (Haiku TP) | 211 | 89.5% | 81.0% (75–86%) | | 20 of 23 kept |
+
+All three gates passed:
+- hit cases rose by 7, against a bar of 4;
+- new findings were 63.3% TP, against a bar of 50%;
+- the main tier kept 22 of 23 fix findings at 71.2%, against a floor of 60.7%.
+
+The second pass found 95 more true positives at the first pass's precision, for one extra Sonnet review per case. It is the first change in this checkpoint that raised recall without lowering precision. One TP-backed fix finding was Haiku FP here, the first in any set, so the demoted leads are not fix-free. These labels have been seen; the held-out test is cohort B.
+
+**Why the model lane misses: one record per case ([model-lane-misses.csv](model-lane-misses.csv)).** Each of the 56 cases is placed at the furthest stage it reached. This is the model-lane half of a shared miss record. The rule lane can add its own stages (missing family, parser coverage) keyed by the same advisory.
+
+| Furthest stage reached | First pass | Both passes |
+|---|---|---|
+| Fixed file never selected for review | 13 | 13 |
+| Fixed file reviewed, no finding in it | 22 | 13 |
+| Finding in the fixed file, off the fix lines | 6 | 8 |
+| Fix-line finding, not an agreed TP | 2 | 5 |
+| TP fix-line finding demoted (Haiku FP) | 0 | 1 |
+| TP fix-line finding in the main tier (Haiku UNCLEAR) | 2 | 2 |
+| TP fix-line finding confirmed (Haiku TP) | 11 | 14 |
+
+The second pass mostly converted "reviewed, no finding" cases: 22 fell to 13. The largest remaining group is selection. In 13 cases, the fixed file never entered the 10,000-line budget, and those repositories have a median of about 236,000 in-scope lines. In the 13 reviewed-but-missed cases, the fixed file sat at a median position of 5 of 35 files. The next recall work is selection in very large repositories and depth on files already reviewed.
+
 ## Limits
 
 - The labels come from blinded model reviewers (Opus and Sonnet, with Fable adjudicating) reading short code context, not from maintainers. The router numbers measure agreement with those labels. Sonnet labeled every item, so no unbiased Sonnet escalation stage could be measured.
