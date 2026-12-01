@@ -118,6 +118,13 @@ try {
     const bundle = JSON.parse(raw);
     const artifact = bundle.artifacts?.['native.json'];
     if (bundle.candidate_sha256 !== candidate || !artifact?.runs?.length) throw new Error('Candidate binding or native report missing');
+    const accounting = bundle.artifacts?.['coverage.json']?.source_accounting;
+    if (variant === 'typescript' && (accounting?.state !== 'COMPLETE'
+      || Object.keys(accounting.checks ?? {}).length !== files.length
+      || files.some(({ path, sha256 }) => accounting.checks[path]?.sha256 !== sha256
+        || accounting.checks[path]?.state !== 'EXTRACTED'))) {
+      throw new Error('TypeScript native source accounting does not match the staged inputs');
+    }
     const findings = artifact.runs.flatMap(run => run.results ?? []);
     const commands = findings.filter(result => variant === 'actions'
       ? result.ruleId?.startsWith('actions/code-injection/') : result.ruleId === {
@@ -133,6 +140,7 @@ try {
       return sourceIndex >= 0 && flow.slice(sourceIndex + 1).includes(to);
     });
     const record = { positive, state: 'BLOCKED', candidate_sha256: candidate, source_bindings: files,
+      ...(variant === 'typescript' ? { source_accounting_sha256: hash(Buffer.from(JSON.stringify(accounting))) } : {}),
       findings: findings.length, target_rule_findings: commands.length,
       ...(variant === 'python' ? {} : { command_injection_findings: commands.length }),
       flow_paths: [...paths].filter(Boolean).sort(),

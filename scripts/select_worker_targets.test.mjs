@@ -214,7 +214,8 @@ test(`manual ${target} selection cannot narrow a PR or push matrix`, () => {
 }
 
 for (const variant of ['python', 'ruby', 'typescript']) {
-for (const scenario of ['pass', 'missing-finding', 'reverse-flow', 'wrong-rule', 'safe-finding', 'wrong-candidate', 'profile-mismatch', 'missing-mutation', 'duplicate-mutation', 'malformed-json', 'nonzero-exit', 'timeout', 'missing-report']) {
+for (const scenario of ['pass', 'missing-finding', 'reverse-flow', 'wrong-rule', 'safe-finding', 'wrong-candidate', 'profile-mismatch', 'missing-mutation', 'duplicate-mutation', 'malformed-json', 'nonzero-exit', 'timeout', 'missing-report',
+  ...(variant === 'typescript' ? ['incomplete-accounting', 'wrong-source-hash'] : [])]) {
   test(`${variant} cross-file verifier wiring with MOCKED Docker: ${scenario}`, () => {
     const directory = mkdtempSync(join(tmpdir(), 'factory-python-codeql-wiring-'));
     const output = join(directory, 'receipt.json');
@@ -274,8 +275,11 @@ for (const scenario of ['pass', 'missing-finding', 'reverse-flow', 'wrong-rule',
         if (scenario === 'reverse-flow') paths.reverse();
         const results = report ? [{ruleId:scenario === 'wrong-rule' ? 'unrelated' : rule,
           codeFlows:[{threadFlows:[{locations:paths.map(uri=>({location:{physicalLocation:{artifactLocation:{uri}}}}))}]}]}] : [];
+        const checks = Object.fromEntries(contract.inventory.files.map(({path,sha256}) =>
+          [path,{state:'EXTRACTED',sha256:scenario === 'wrong-source-hash' ? '0'.repeat(64) : sha256}]));
+        const accounting = {state:scenario === 'incomplete-accounting' ? 'INCOMPLETE' : 'COMPLETE', checks};
         return result({candidate_sha256:scenario === 'wrong-candidate' ? '0'.repeat(64) : contract.inventory.candidate_sha256,
-          artifacts:scenario === 'missing-report' ? {} : {'native.json':{runs:[{results}]}}});
+          artifacts:scenario === 'missing-report' ? {} : {'native.json':{runs:[{results}]},'coverage.json':{source_accounting:accounting}}});
       };
       syncBuiltinESMExports();
       process.argv = [process.execPath, program, 'factory-codeql:test', output, variant];
@@ -292,6 +296,7 @@ for (const scenario of ['pass', 'missing-finding', 'reverse-flow', 'wrong-rule',
         assert.equal(receipt.controls[0].target_rule_findings, 1);
         assert.equal(receipt.controls[0].cross_file_flow_observed, true);
         assert.equal(receipt.controls[1].findings, 0);
+        if (variant === 'typescript') assert.match(receipt.controls[0].source_accounting_sha256, /^[a-f0-9]{64}$/);
         if (variant === 'python') assert.ok(!('command_injection_findings' in receipt.controls[0]));
         else assert.equal(receipt.controls[0].command_injection_findings, 1);
       } else assert.ok(receipt.error);
