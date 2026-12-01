@@ -253,6 +253,36 @@ test('sufficiency-only dispatch preserves unknowns and cannot produce actionabil
     assert.equal(parseArgs(['--cases', 'a', '--rubric', 'b', '--profile', 'security_actionability', '--evidence-sufficiency-only']).evidenceSufficiencyOnly, true);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+test('static Requests TLS facts decide both polarities and retain unresolved provider or conflicting facts', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'jev-static-tls-'));
+  try {
+    const item = await informedFixture(root);
+    item.state.requirement = 'requests_literal_tls_verification_disabled';
+    const keys = ['client', 'https', 'verification_disabled', 'verification_enabled'];
+    const controls = [
+      ['disabled', [0.96, 0.95, 0.85, 0.15], true],
+      ['enabled', [0.96, 0.95, 0.15, 0.85], false],
+      ['opaque', [0.07, 0.95, 0.97, 0.02], null],
+      ['conflicting', [0.96, 0.95, 0.97, 0.96], null],
+    ];
+    const cases = controls.map(([id]) => ({ ...item, id }));
+    const fetchImpl = async (_url, request) => {
+      const body = JSON.parse(request.body);
+      assert.deepEqual(Object.keys(body.questions), keys);
+      assert.equal(Object.hasOwn(body.state, 'expected'), false);
+      const [, probabilities] = controls.shift();
+      return answer(0, { answers: Object.fromEntries(keys.map((key, index) =>
+        [key, { type: 'boolean', probability: probabilities[index] }])) });
+    };
+    const predictions = controls.map(([, , prediction]) => prediction);
+    const report = await evaluateCases(cases, rubric, { live: true, apiKey: 'mock',
+      profile: 'security_actionability', sourceRoot: root, fetchImpl, trueThreshold: 0.85, falseThreshold: 0.15 });
+    assert.deepEqual(report.results.map(row => row.prediction), predictions);
+    assert.deepEqual(report.results.map(row => row.provider_verified), [true, true, true, true]);
+    assert.equal(report.results[1].fact_probabilities.verification_enabled, 0.85);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
 async function evaluateCases(corpus, question, options = {}) {
   const supplied = options.live && options.budgetPolicy === undefined
     ? { ...options, budgetPolicy: fixtureBudget(corpus, question) } : options;

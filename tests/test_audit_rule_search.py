@@ -1682,6 +1682,7 @@ def test_informed_cross_file_helper_exact_excerpts_and_edges(
 
 def test_informed_caller_actual_formal_return_and_opaque_receiver(tmp_path):
     from factoryline.analysis_evidence import build_informed_sink_context
+    from factoryline.jev_classifier import build_informed_actionability_case
 
     index, finding = _informed_fixture(
         tmp_path,
@@ -1702,6 +1703,24 @@ def test_informed_caller_actual_formal_return_and_opaque_receiver(tmp_path):
     assert any(x["kind"] == "return_to_call" for x in result["edges"])
     assert any("caller_completeness" in x["reason"] for x in result["unknowns"])
     assert any("receiver" in x["reason"] for x in result["unknowns"])
+
+    case = build_informed_actionability_case(
+        finding, index, candidate_commit="a" * 40, requirement="Review caller scope"
+    )
+    evidence = case["state"]["evidence"]
+    callers = evidence["actionability"]["callers"]
+    assert callers["status"] == "unknown"
+    assert [ref["path"] for ref in callers["artifacts"]] == ["entry.py"]
+    assert set(evidence["actionability"]["input_origin"]["artifacts"][0]) == {
+        "path",
+        "sha256",
+        "start_line",
+        "end_line",
+    }
+    assert all(
+        ref["sha256"] in {row["sha256"] for row in evidence["artifacts"]}
+        for ref in callers["artifacts"]
+    )
 
 
 @pytest.mark.parametrize("replacement", ["", "\nprepare = other\n"])
@@ -3380,6 +3399,10 @@ def test_contextual_evidence_public_source_intake_to_pending_review(
         candidate_commit="a" * 40,
         requirement="Synthetic source review contract",
     )
+    actionability = case["state"]["evidence"]["actionability"]
+    assert actionability["sink_behavior"]["status"] == "unknown"
+    assert actionability["sink_behavior"]["artifacts"][0]["path"] == "sink.py"
+    assert actionability["trust_boundary"]["artifacts"] == []
     data = "Demonstration configuration.\n"
     (tmp_path / "README.md").write_bytes(data.encode())
     candidate = case["state"]["candidate"]
