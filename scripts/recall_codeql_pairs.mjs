@@ -8,7 +8,7 @@
 // Artifact paths are relative to the bundle, and archive prefixes identify source roots.
 import { spawnSync } from 'node:child_process';
 import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { anchoredTraceMatches, caseDigest, checkpointArtifactsIntact, sarifTraceThreads, lineCoordinatesOnly, familiesByRule, familiesFor, isTestPath, outcomeOf, parseHunks, reviewCapturePath, sarifFindings, scopeExtensions,
   requireRuleMetadata, scoreCase, sha256, validateRecallManifest } from './recall_harness.mjs';
@@ -541,12 +541,23 @@ function registeredPhpPlan(pin, manifestSha, cases, referenceCases) {
       && caseDigest([row.cwes]) === caseDigest([registered.cwes]) && digest.test(row.diff_sha256)
       && digest.test(row.prepared_sha256), 'PHP native plan case differs for ' + row.advisory);
     routes.set(row.advisory, { sha256: pin.sha256, profileMatches, profile, profileSha256: plan.profile_sha256,
-      imageId: plan.image_id, qualificationSha256: plan.worker_qualification_sha256 });
+      imageId: plan.image_id, qualificationSha256: plan.worker_qualification_sha256, casePin: row });
   }
   return routes;
 }
 
-// Source accounting can be replayed without giving the PHP detector recall credit.
+// Measure a supplemental PHP arm without promoting source coverage or off-hunk
+// alerts to confirmed recall.
+export function scoreVerifiedPhpFindings(row, diff, oldFindings, newFindings, rules) {
+  requireProof(sha256(diff) === row.diff_sha256, 'PHP paired diff digest differs');
+  const hunks = parseHunks(diff.toString('utf8'), scopeExtensions(row.ecosystem, 'ecosystem'));
+  const score = scoreCase({ families: familiesFor(row.cwes), hunks, oldFindings, newFindings, rules });
+  return { hunk_hit: score.hunk_hit, file_hit: score.file_hit, hunk_findings: score.hunk_findings,
+    matched_hunk_families: score.matched_hunk_families, fixed_hunk_residuals: score.fix_side_residual,
+    fixed_hunk_residual_spans: score.fix_side_residual_spans ?? [],
+    hunk_spans: score.hunk_spans ?? [] };
+}
+
 function verifiedPhpExtraction(pin, score, routes, pattern, reference) {
   const path = realpathSync(pin.path);
   const root = dirname(path);
@@ -567,6 +578,9 @@ function verifiedPhpExtraction(pin, score, routes, pattern, reference) {
       && row.input_sha256 === reference.get(row.advisory).input_sha256, 'PHP extraction case differs');
     seen.add(row.advisory);
     profile = route.profile;
+    requireProof(route.casePin.diff_sha256 === entry.diff_sha256
+      && ['old', 'fixed'].every(side => route.casePin.revisions[side] === entry.revisions[side]),
+    'PHP plan revision or diff differs from registered capture');
     const sides = Object.fromEntries(['old', 'fixed'].map(side => {
       const capture = row[side];
       requireProof(capture.revision === entry.revisions[side] && entry.source_packets[side].length > 0,
@@ -581,11 +595,12 @@ import json, sys
 sys.path.insert(0, sys.argv[1])
 from factoryline.deep_audit_attestation import _semgrep_source_accounting
 from factoryline.deep_audit_io import digest
+from factoryline.deep_audit_sarif import _semgrep_sarif_findings
 request = json.load(sys.stdin)
 profile = request["profile"]
 rows = []
 for case in request["cases"]:
-    sides = {}
+    sides, findings, rule_ids = {}, {}, {}
     for side, item in case["sides"].items():
         c, adapter = item["contract"], item["adapter"]
         coverage = adapter["artifacts"]["coverage.json"]
@@ -607,19 +622,47 @@ for case in request["cases"]:
         scanned = set(accounting["measured_paths"])
         if any(p["path"] not in scanned or bound.get(p["path"]) != p["sha256"] for p in item["packets"]):
             raise ValueError("PHP registered source packets differ")
+        findings[side] = _semgrep_sarif_findings(raw, lane["rule_ids"], bound)
+        rule_ids[side] = lane["rule_ids"]
         sides[side] = {"registered_packets": len(item["packets"]), "scanned_files": len(scanned),
+                       "packet_list_sha256": digest(item["packets"]), "sarif_sha256": digest(raw),
                        "rule_execution_sha256": accounting["rule_execution_sha256"]}
-    rows.append({"advisory": case["advisory"], "sides": sides})
+    rows.append({"advisory": case["advisory"], "sides": sides, "findings": findings, "rule_ids": rule_ids})
 print(json.dumps(rows))
 `, fileURLToPath(new URL('..', import.meta.url))], {
     input: JSON.stringify({ profile, cases }), encoding: 'utf8', windowsHide: true,
     timeout: 60000, maxBuffer: 1024 * 1024,
   });
   requireProof(replay.status === 0, 'PHP extraction evidence replay failed: ' + (replay.stderr?.trim().split('\n').at(-1) || replay.error?.message || replay.status));
-  return { bundle_sha256: pin.sha256, verified_pairs: cases.length, cases: JSON.parse(replay.stdout) };
+  const replayed = JSON.parse(replay.stdout);
+  const ruleset = Buffer.from(cases[0].sides.old.adapter.artifacts['coverage.json'].semgrep_rule_execution.ruleset_base64, 'base64');
+  requireProof(sha256(ruleset) === profile.ruleset_sha256, 'PHP scoring rules digest differs');
+  const rules = familiesByRule(requireRuleMetadata(ruleset.toString('utf8')));
+  const work = dirname(realpathSync(score.path));
+  const asFindings = rows => rows.map(([rule, path, line, start, endLine, end]) => ({
+    rule, path, line, ...(start === undefined ? {} : { span: [start, endLine - line, end] }),
+  }));
+  const detection = replayed.map(({ advisory, findings, rule_ids }) => {
+    const entry = pattern.get(advisory);
+    const fixedRules = new Set(rule_ids.fixed);
+    const pairedRules = rule_ids.old.filter(rule => fixedRules.has(rule));
+    const families = new Set(familiesFor(entry.cwes));
+    const paired_families = [...new Set(pairedRules.flatMap(rule => rules[rule] ?? []))]
+      .filter(family => families.has(family)).sort();
+    const source = reviewCapturePath(work, entry.captures?.old?.source_root);
+    const patch = reviewCapturePath(work, relative(work, join(dirname(source), 'diff.patch')));
+    return { advisory, paired_families, ...scoreVerifiedPhpFindings(entry, readFileSync(patch),
+      asFindings(findings.old), asFindings(findings.fixed), rules) };
+  });
+  return { bundle_sha256: pin.sha256, verified_pairs: cases.length,
+    cases: replayed.map(({ advisory, sides }) => ({ advisory, sides })),
+    detection: { scope: 'supplemental PHP paired replay', profile_sha256: worker.profile_sha256,
+      hunk_hits: detection.filter(row => row.hunk_hit).length,
+      hunk_hits_without_fixed_residual: detection.filter(row => row.hunk_hit && !row.fixed_hunk_residuals.length).length,
+      cases: detection } };
 }
 
-function pendingEvidence(pattern, outcomes, coverageGaps, referenceCases, dispositions, observations, plans, phpRoutes) {
+function pendingEvidence(pattern, outcomes, coverageGaps, referenceCases, dispositions, observations, plans, phpRoutes, phpCases) {
   const native = new Map(dispositions.map(row => [row.advisory, row]));
   const byAdvisory = new Map(observations.map(row => [row.advisory, row]));
   return [...pattern].flatMap(([advisory, row]) => {
@@ -641,6 +684,7 @@ function pendingEvidence(pattern, outcomes, coverageGaps, referenceCases, dispos
       && !plan[scheduledQueryIds].get(row.ecosystem).some(id => capturedQueries.has(id)))
       .map(plan => plan.plan_sha256))].sort();
     const phpPlan = phpRoutes.get(advisory);
+    const php = phpCases.get(advisory)?.detection;
     let next;
     if (outcome !== 'miss' || coverageGaps.get(advisory)) {
       next = 'resolve_pattern_coverage';
@@ -661,7 +705,10 @@ function pendingEvidence(pattern, outcomes, coverageGaps, referenceCases, dispos
       !arms.some(arm => arm.extraction_complete && Object.hasOwn(arm.case_family_queries, family)))) {
       next = 'native_family_unmapped';
     } else if (arms.length) next = nativeSearchFollowUp(arms);
-    else if (phpPlan) next = phpPlan.profileMatches ? 'capture_registered_php_pair' : 'refresh_registered_php_plan';
+    else if (php) {
+      next = php.fixed_hunk_residuals.length ? 'review_fixed_side_path'
+        : php.file_hit ? 'review_bound_path' : 'enhance_native_family_model';
+    } else if (phpPlan) next = phpPlan.profileMatches ? 'capture_registered_php_pair' : 'refresh_registered_php_plan';
     else next = registered.length ? 'native_family_unmapped' : 'no_registered_native_plan';
     return [{ advisory, input_sha256: referenceCases.get(advisory).input_sha256,
       pattern_outcome: outcome, next, plan_sha256s: next === 'capture_registered_pair' ? readyPlans
@@ -819,7 +866,7 @@ function patternTraceEvidence(row, captureStates, coverageGap, replayed) {
   };
 }
 
-function caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceCases, observations, dispositions, followUp, proofPins, scannable, scannableSha256, traceReplays) {
+function caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceCases, observations, dispositions, followUp, proofPins, scannable, scannableSha256, traceReplays, phpCases) {
   const nativeByCase = new Map(observations.map(row => [row.advisory, row]));
   const pendingByCase = new Map(followUp.map(row => [row.advisory, row]));
   const decisions = new Map(dispositions.map(row => [row.advisory, row]));
@@ -834,7 +881,9 @@ function caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceC
     const fixedReview = row.fix_side_residual.length || fixedResiduals ? 'review_fixed_side_path' : null;
     const pattern_captures = captureStates.get(advisory);
     const completeArms = arms.filter(arm => arm.native_coverage.old.complete && arm.native_coverage.fixed.complete);
-    const pairedFamilies = new Set(completeArms.flatMap(arm => Object.keys(arm.detector_arm.case_family_queries)));
+    const php = phpCases.get(advisory);
+    const pairedFamilies = new Set([...completeArms.flatMap(arm => Object.keys(arm.detector_arm.case_family_queries)),
+      ...(php?.detection.paired_families ?? [])]);
     const detectorInputs = completeArms.map(arm => ({
       bundle_sha256: arm.native_bundle_sha256,
       family_queries: arm.detector_arm.case_family_queries,
@@ -886,6 +935,7 @@ function caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceC
       pattern_artifacts: row.captures ?? null,
       ...(Object.values(source_routing).some(side => side.scannable_capture)
         ? { scannable_score_sha256: scannableSha256 } : {}),
+      ...(php ? { php_extraction_bundle_sha256: php.bundle_sha256 } : {}),
       native_bundles: arms.map(arm => arm.native_bundle_sha256),
       native_arm_proofs: arms.map(arm => ({
         bundle_sha256: arm.native_bundle_sha256, arm_sha256: caseDigest([arm]),
@@ -896,11 +946,13 @@ function caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceC
           native_alerts: native ? arms.reduce((sum, arm) => sum + arm.native_alerts.old, 0) : null },
         { stage: 'parser_coverage', pattern: coverageGap ?? outcomes.get(advisory), pattern_captures, source_routing,
            ...(row.version_assignments_only === true ? { version_assignments_only: true } : {}),
-          native_captures: arms.length, complete_native_captures: completeArms.length },
+          native_captures: arms.length, complete_native_captures: completeArms.length,
+          ...(php ? { php_source_accounting: php.sides } : {}) },
         { stage: 'source_to_sink', native_detector_pairing: {
             paired_families: [...pairedFamilies].sort(),
             missing_families: familiesFor(row.cwes).filter(family => !pairedFamilies.has(family)),
           }, ...(detectorInputs.length ? { native_detector_inputs: detectorInputs } : {}),
+          ...(php ? { php_detector_replay: php.detection } : {}),
           same_family_pattern_alerts: row.captures?.old ? row.family_alerts_in_changed_files ?? null : null,
           ...(pattern_trace_evidence ? { pattern_trace_evidence } : {}),
           ...(Object.keys(cross_language_pattern_alerts).length ? { cross_language_pattern_alerts } : {}),
@@ -1071,12 +1123,14 @@ function joinPatternScore(pin, manifestSha, casesSha, cases, referenceCases, obs
   const scannable = pin.scannable && scannableRoutes(pin.scannable, score, cases, pattern, patternProof?.ruleFamilies);
   const phpRoutes = registeredPhpPlan(pin.phpNativePlan, manifestSha, cases, referenceCases);
   const phpExtraction = pin.phpExtraction && verifiedPhpExtraction(pin.phpExtraction, pin, phpRoutes, pattern, referenceCases);
+  const phpCases = new Map((phpExtraction?.cases ?? []).map(({ advisory, sides }, index) =>
+    [advisory, { bundle_sha256: phpExtraction.bundle_sha256, sides, detection: phpExtraction.detection.cases[index] }]));
   const registeredEvidence = caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceCases, observations, dispositions,
     pendingEvidence(pattern, outcomes, coverageGaps, referenceCases, dispositions, observations, plans ?? [],
-      phpRoutes),
+      phpRoutes, phpCases),
     { ...cohortPins, pattern_score_sha256: pin.sha256, pattern_rules_sha256: score.ruleset_sha256,
       pattern_profile_sha256: score.profile_sha256, pattern_executable_sha256: score.engine.executable_sha256 },
-    scannable, pin.scannable?.sha256, traceReplays);
+    scannable, pin.scannable?.sha256, traceReplays, phpCases);
   const traceOnly = traceReplays && registeredEvidence.filter(row =>
     !row.layers.at(-1).counted_in_strict_recall && outcomes.get(row.advisory) === 'miss'
       && row.layers[2].pattern_trace_evidence?.candidates.some(trace =>

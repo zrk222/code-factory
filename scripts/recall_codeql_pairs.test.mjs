@@ -6,7 +6,24 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { caseDigest, sha256, sortKeys } from './recall_harness.mjs';
-import { scoreCodeqlPairs } from './recall_codeql_pairs.mjs';
+import { scoreCodeqlPairs, scoreVerifiedPhpFindings } from './recall_codeql_pairs.mjs';
+
+test('PHP paired scoring keeps family localization and fixed-side residuals separate', () => {
+  const diff = Buffer.from('diff --git a/sample.php b/sample.php\n--- a/sample.php\n+++ b/sample.php\n@@ -2 +2 @@\n-old\n+new\n');
+  const row = { ecosystem: 'Packagist', cwes: ['CWE-89'], diff_sha256: sha256(diff) };
+  const hit = { rule: 'test.sql', path: 'sample.php', line: 2 };
+  const offHunk = { ...hit, line: 5 };
+  const wrongFamily = { ...hit, rule: 'test.tls' };
+  const rules = { 'test.sql': ['sql'], 'test.tls': ['tls'] };
+  const detected = scoreVerifiedPhpFindings(row, diff, [hit, wrongFamily], [hit], rules);
+  assert.deepEqual(detected.hunk_findings, [['test.sql', 'sample.php', 2]]);
+  assert.deepEqual(detected.fixed_hunk_residuals, detected.hunk_findings);
+  assert.deepEqual(detected.matched_hunk_families, ['sql']);
+  const offHunkOnly = scoreVerifiedPhpFindings(row, diff, [offHunk, wrongFamily], [], rules);
+  assert.equal(offHunkOnly.file_hit, true);
+  assert.equal(offHunkOnly.hunk_hit, false);
+  assert.throws(() => scoreVerifiedPhpFindings(row, Buffer.from('wrong'), [], [], rules), /diff digest/);
+});
 
 const nativeFixtures = {
   Go: ['sample.go', 'go/diagnostics/successfully-extracted-files'],
