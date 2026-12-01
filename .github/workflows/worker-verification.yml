@@ -175,10 +175,10 @@ jobs:
           python -m pip install ".[blade]" "tree-sitter-language-pack==1.25.2" "pytest>=8.0" "pytest-asyncio>=0.24,<1"
           grammar_dir="$(python -c "from tree_sitter_language_pack import cache_dir, prefetch; prefetch(['blade', 'php']); print(cache_dir())")"
           printf 'BLADE_GRAMMAR_DIR=%s\n' "$grammar_dir" >> "$GITHUB_ENV"
-      - name: Verify Blade source fingerprints and malformed-template handling
+      - name: Verify Blade source fingerprints and view dependencies
         run: |
           test -d "$BLADE_GRAMMAR_DIR"
-          python -m pytest -q -s tests/test_deep_audit.py::test_blade_structure_pinned_grammar_source_binding
+          python -m pytest -q -s tests/test_deep_audit.py::test_blade_structure_pinned_grammar_source_binding tests/test_deep_audit.py::test_blade_view_graph_follows_literal_dependencies_with_pinned_grammars
   semgrep-surface:
     if: github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'semgrep-worker'
     runs-on: ubuntu-latest
