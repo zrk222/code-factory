@@ -1229,7 +1229,7 @@ def test_native_opengrep_preserves_multiple_bindings_without_relaxing_proof_json
 
 @pytest.mark.parametrize(
     ("variant", "depth", "timeout", "memory"),
-    [("", 3, 30, 512), ("-extended", 6, 55, 1280)],
+    [("", 3, 30, 512), ("-extended", 6, 55, 1280), ("-wide", 6, 55, 1280)],
 )
 def test_php_interfile_profile_keeps_bounded_flags_in_challenge_and_rule_execution(
     variant, depth, timeout, memory

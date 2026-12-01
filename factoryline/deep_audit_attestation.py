@@ -2262,7 +2262,10 @@ def _build_php_interfile_rules(baseline, profile_path, output):
 
     from .audit_taxonomy import _NATIVE_WORKERS
 
-    rule_ids = _NATIVE_WORKERS["semgrep"]["php_rule_ids"]
+    profile = strict_json(Path(profile_path).read_bytes())
+    rule_ids = set(_NATIVE_WORKERS["semgrep"]["php_rule_ids"])
+    if profile["mode"] == "pattern-php-interfile-wide":
+        rule_ids = {"php.archive-path-traversal", "php.parameter-shell-command"}
     rules = [
         rule
         for rule in yaml.safe_load(Path(baseline).read_bytes())["rules"]
@@ -2273,7 +2276,6 @@ def _build_php_interfile_rules(baseline, profile_path, output):
             raise RuntimeAuditError("E_SEMGREP_RULESET", "expected PHP taint rule")
         rule.setdefault("options", {})["taint_interfile"] = True
     raw = _deep_audit_io.canonical_bytes({"rules": rules})
-    profile = strict_json(Path(profile_path).read_bytes())
     _semgrep_rule_inventory(raw, {**profile, "rule_ids": sorted(rule_ids)})
     Path(output).write_bytes(raw)
 
@@ -2283,7 +2285,9 @@ _OPENGREP_VERSIONS = frozenset({"1.15.0", "2.0.0", "2.1.0"})
 
 def _php_interfile_flags(mode):
     depth, timeout, memory = (
-        (6, 55, 1280) if mode == "pattern-php-interfile-extended" else (3, 30, 512)
+        (6, 55, 1280)
+        if mode in {"pattern-php-interfile-extended", "pattern-php-interfile-wide"}
+        else (3, 30, 512)
     )
     return (
         "--enable-interfile",

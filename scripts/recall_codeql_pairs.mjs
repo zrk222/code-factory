@@ -522,7 +522,7 @@ function registeredPhpPlan(pin, manifestSha, cases, referenceCases) {
   }
   if (!pin) return new Map();
   const plan = json(readPinnedArtifact(pin.path, pin));
-  const profiles = ['semgrep-php-interfile.json', 'semgrep-php-interfile-extended.json'];
+  const profiles = ['semgrep-php-interfile.json', 'semgrep-php-interfile-extended.json', 'semgrep-php-interfile-wide.json'];
   const profileBytes = profiles.map(name => readFileSync(new URL(
     '../deploy/deep-adapters/profiles/' + name, import.meta.url))).find(bytes => sha256(bytes) === plan.profile_sha256);
   const profile = profileBytes && json(profileBytes);

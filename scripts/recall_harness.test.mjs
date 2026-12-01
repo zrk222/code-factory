@@ -1069,6 +1069,8 @@ test('score rejects invalid options before reading a manifest or invoking the en
     [['--jobs', '2', '--jobs', '1'], /Expected a value for --jobs/],
     [['--jobs', '0'], /--jobs must be one positive integer/],
     [['--profile'], /Expected a value for --profile/],
+    [['--scannable-follow-up-out', 'unused-score.json'], /separate output paths/],
+    [['--scope', 'scannable', '--scannable-follow-up-out', 'second.json'], /requires an ecosystem score/],
     [['stray'], /Unexpected positional arguments/],
   ]) {
     const run = spawnSync(process.execPath, [...args, ...extra], { encoding: 'utf8' });
@@ -2281,6 +2283,56 @@ test('scannable scope widens file types; the primary scope stays the ecosystem l
   assert.equal(scopeExtensions('PyPI', 'scannable'), SCANNABLE_EXTENSIONS);
   assert.ok(SCANNABLE_EXTENSIONS.includes('ts') && SCANNABLE_EXTENSIONS.includes('rs') && !SCANNABLE_EXTENSIONS.includes('svelte'));
 });
+
+test('ecosystem scoring automatically re-scans unresolved cross-language source with the same pins', () => feederFixture(fixture => {
+  const { root, workdir, manifest, profile, baseline, diffPath, inventoryPath, diff } = fixture;
+  const caseKey = caseDigest([feederRow]);
+  const primary = join(workdir, 'cases-v4', caseKey);
+  const secondary = join(workdir, 'cases-v4-scannable', caseKey);
+  const unionDiff = Buffer.concat([diff, Buffer.from(diff.toString().replaceAll('sample.py', 'extra.ts'))]);
+  const inventory = Buffer.from('M\0sample.py\0M\0extra.ts\0');
+  const update = directory => {
+    const path = join(directory, 'case.json');
+    const record = JSON.parse(readFileSync(path));
+    writeFileSync(path, JSON.stringify({ ...record, diff_sha256: sha256(unionDiff), changed_files_sha256: sha256(inventory) }));
+  };
+  writeFileSync(diffPath, unionDiff);
+  writeFileSync(inventoryPath, inventory);
+  update(primary);
+  cpSync(primary, secondary, { recursive: true });
+  const record = JSON.parse(readFileSync(join(secondary, 'case.json')));
+  for (const [side, dir] of [['old', 'old'], ['fixed', 'new']]) {
+    const bytes = readFileSync(join(secondary, dir, 'sample.py'));
+    writeFileSync(join(secondary, dir, 'extra.ts'), bytes);
+    record.source_packets[side].unshift({ path: 'extra.ts', bytes: bytes.length, sha256: sha256(bytes) });
+  }
+  writeFileSync(join(secondary, 'case.json'), JSON.stringify(record));
+  writeFileSync(baseline, readFileSync(baseline, 'utf8') + '\n# clean-miss\n');
+  const scanner = join(root, 'scanner.mjs');
+  const mock = readFileSync(scanner, 'utf8').replace('const issues =', `if (old && files.includes('extra.ts')) {
+    for (const ruleId of ['fixture.review', 'fixture.other-family']) results.push({
+      ruleId, locations: [{ physicalLocation: { artifactLocation: { uri: 'extra.ts' }, region: { startLine: 1 } } }],
+    });
+  }\nconst issues =`);
+  writeFileSync(scanner, mock);
+  const out = join(root, 'primary.json'), followUp = join(root, 'follow-up.json');
+  const result = spawnSync(process.execPath, ['scripts/recall_harness.mjs', 'score', '--manifest', manifest,
+    '--profile', profile, '--rules', baseline, '--workdir', workdir, '--opengrep', process.execPath,
+    '--out', out, '--scannable-follow-up-out', followUp], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  const first = JSON.parse(readFileSync(out)), second = JSON.parse(readFileSync(followUp));
+  const proof = JSON.parse(readFileSync(followUp + '.manifest.json'));
+  assert.equal(first.summary.hunk_hits, 0);
+  assert.equal(second.summary.cases, 1);
+  assert.equal(second.scope, 'scannable');
+  assert.equal(proof.parent_manifest_sha256, first.manifest_sha256);
+  assert.deepEqual(second.engine, first.engine);
+  assert.equal(second.ruleset_sha256, first.ruleset_sha256);
+  assert.ok(second.cases[0].source_packets.old.some(packet => packet.path === 'extra.ts'));
+  assert.equal(second.cases[0].alerts_in_changed_files, 2);
+  assert.deepEqual(second.cases[0].hunk_findings, [['fixture.review', 'extra.ts', 1]]);
+  assert.deepEqual(second.cases[0].fix_side_residual, []);
+}));
 
 test('a control incomplete on both rulesets is rejected even with matching counts', async () => {
   const { gate } = await import('./recall_harness.mjs');
