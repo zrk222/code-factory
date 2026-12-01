@@ -1387,13 +1387,14 @@ def test_blade_view_graph_follows_literal_dependencies_with_pinned_grammars(tmp_
     part.parent.mkdir()
     entry_bytes = (
         b"@extends('layout')\n"
-        b"@include('parts.label', ['value' => 'hello'])\n"
+        b"@include('parts.label', ['value' => $display, 'offscreen' => 'hello'])\n"
         b"{{-- @include('unreachable') --}}\n"
         b"@verbatim @include('unreachable') @endverbatim\n"
     )
     entry.write_bytes(entry_bytes)
     layout.write_bytes(b"@include('parts.label')\n")
-    part.write_bytes(b"<b>{{ 'hello' }}</b>\n")
+    part_bytes = b"<b>{{ $value }}</b>\n"
+    part.write_bytes(part_bytes)
 
     report = blade_view_graph(entry, tmp_path, Path(grammar_dir))
     assert report["state"] == "STRUCTURE_OBSERVED"
@@ -1414,6 +1415,33 @@ def test_blade_view_graph_follows_literal_dependencies_with_pinned_grammars(tmp_
         assert reference["target"] == target
         raw = entry_bytes[reference["start_byte"] : reference["end_byte"]]
         assert reference["reference_sha256"] == sha256(raw).hexdigest()
+    visible, unused = report["include_bindings"]
+    assert (visible["caller"], visible["callee"]) == (
+        "entry.blade.php",
+        "parts/label.blade.php",
+    )
+    assert visible["caller_source_sha256"] == sha256(entry_bytes).hexdigest()
+    assert visible["callee_source_sha256"] == sha256(part_bytes).hexdigest()
+    prop = visible["argument"]
+    assert prop["name"] == "value"
+    assert entry_bytes[prop["start_byte"] : prop["end_byte"]] == b"$display"
+    assert prop["expression_sha256"] == sha256(b"$display").hexdigest()
+    (echo_index,) = visible["direct_echo_indices"]
+    echo = report["templates"]["parts/label.blade.php"]["echoes"][echo_index]
+    assert echo["mode"] == "escaped"
+    assert part_bytes[echo["start_byte"] : echo["end_byte"]] == b"$value"
+    assert unused["argument"]["name"] == "offscreen"
+    assert unused["direct_echo_indices"] == []
+
+    for arguments in (
+        b"['value' => $display, ...$extra]",
+        b"['value' => $display, 'value' => 'replacement']",
+        b"[$key => $display]",
+    ):
+        entry.write_bytes(b"@include('parts.label', " + arguments + b")\n")
+        ambiguous = blade_view_graph(entry, tmp_path, Path(grammar_dir))
+        assert "parts/label.blade.php" in ambiguous["templates"]
+        assert ambiguous["include_bindings"] == []
 
     entry.write_bytes(
         b"@include('missing')\n@include($chosen)\n@include('../outside')\n"
