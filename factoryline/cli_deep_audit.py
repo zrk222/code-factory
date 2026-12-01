@@ -1656,7 +1656,7 @@ def blade_structure(source: Path, grammar_dir: Path) -> dict:
     return {**result, "grammar_sha256": identities, "tree_sitter_version": runtime}
 
 
-def _blade_php_expression(parser, raw: bytes) -> bool:
+def _blade_php_expression(parser, raw: bytes):
     program = parser.parse(b"<?= " + raw + b" ?>").root_node
     nodes = [node for node in program.named_children if node.type != "comment"]
     if program.has_error or [node.type for node in nodes] != [
@@ -1664,13 +1664,15 @@ def _blade_php_expression(parser, raw: bytes) -> bool:
         "expression_statement",
         "text_interpolation",
     ]:
-        return False
+        return None
     statement, closing = nodes[1:]
-    return (
+    if (
         closing.start_byte == len(raw) + 5
         and [node.type for node in closing.named_children] == ["php_end_tag"]
         and all(node.type != ";" for node in statement.children)
-    )
+    ):
+        return statement.named_children[0]
+    return None
 
 
 def blade_view_graph(source: Path, views_root: Path, grammar_dir: Path) -> dict:
@@ -1719,6 +1721,7 @@ def blade_view_graph(source: Path, views_root: Path, grammar_dir: Path) -> dict:
         "authority": "none",
         "entry": entry,
         "templates": templates,
+        "include_bindings": list(_blade_include_links(templates)),
         "unresolved": unresolved,
     }
     return {**result, "graph_sha256": digest(result)}
@@ -1740,6 +1743,65 @@ def _queue_blade_views(relative, references, pending, queued):
         }
 
 
+def _blade_include_links(templates):
+    echo_indices = {
+        path: _blade_echo_index(parsed["echoes"]) for path, parsed in templates.items()
+    }
+    for path, parsed in templates.items():
+        for reference in parsed["references"]:
+            target = reference["target"]
+            if target not in templates or "props" not in reference:
+                continue
+            for prop in reference["props"]:
+                yield {
+                    "caller": path,
+                    "caller_source_sha256": parsed["source_sha256"],
+                    "callee": target,
+                    "callee_source_sha256": templates[target]["source_sha256"],
+                    "argument": prop,
+                    "direct_echo_indices": echo_indices[target].get(prop["name"], []),
+                }
+
+
+def _blade_echo_index(echoes):
+    indexed = {}
+    for index, echo in enumerate(echoes):
+        if "variable" in echo:
+            indexed.setdefault(echo["variable"], []).append(index)
+    return indexed
+
+
+def _blade_explicit_props(expression, raw, origin):
+    """Record a literal PHP data argument only when every key is unambiguous."""
+    elements = [node for node in expression.named_children if node.type != "comment"]
+    if len(elements) != 2:
+        return None
+    (view, data) = (node.named_children for node in elements)
+    if len(view) != 1 or len(data) != 1 or data[0].type != "array_creation_expression":
+        return None
+    props = {}
+    for element in data[0].named_children:
+        if element.type == "comment":
+            continue
+        children = [node for node in element.named_children if node.type != "comment"]
+        if element.type != "array_element_initializer" or len(children) != 2:
+            return None
+        key, value = children
+        match = re.fullmatch(
+            rb"""(['"])([A-Za-z_][A-Za-z0-9_]*)\1""", raw[key.start_byte : key.end_byte]
+        )
+        if match is None or match[2] in props:
+            return None
+        start, end = value.start_byte, value.end_byte
+        props[match[2]] = {
+            "name": match[2].decode("ascii"),
+            "start_byte": origin + start,
+            "end_byte": origin + end,
+            "expression_sha256": hashlib.sha256(raw[start:end]).hexdigest(),
+        }
+    return list(props.values())
+
+
 def _blade_view_reference(node, raw, parser):
     directive = raw[node.start_byte : node.end_byte]
     if directive not in {
@@ -1754,6 +1816,7 @@ def _blade_view_reference(node, raw, parser):
     }:
         return None
     target = None
+    props = None
     end = node.end_byte
     parameter = node.next_named_sibling
     if (
@@ -1768,9 +1831,15 @@ def _blade_view_reference(node, raw, parser):
                 rb"""\s*(['"])([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)\1(?=\s*(?:,|$))""",
                 arguments,
             )
-            if match and _blade_php_expression(parser, b"[" + arguments + b"]"):
+            wrapped = b"[" + arguments + b"]"
+            expression = _blade_php_expression(parser, wrapped) if match else None
+            if expression is not None:
                 target = match[2].decode("ascii").replace(".", "/") + ".blade.php"
-    return {
+                if directive == b"@include":
+                    props = _blade_explicit_props(
+                        expression, b"<?= " + wrapped + b" ?>", parameter.start_byte - 5
+                    )
+    reference = {
         "directive": directive.decode("ascii"),
         "target": target,
         "start_byte": node.start_byte,
@@ -1778,6 +1847,9 @@ def _blade_view_reference(node, raw, parser):
         "line": node.start_point.row + 1,
         "reference_sha256": hashlib.sha256(raw[node.start_byte : end]).hexdigest(),
     }
+    if props is not None:
+        reference["props"] = props
+    return reference
 
 
 def _run_blade_parser(grammar_dir: str) -> None:
@@ -1881,20 +1953,23 @@ def _record_blade_echo(node, raw, parser, echoes, issues):
     ) != (start, end):
         issues.append({"reason": "UNBOUND_PHP_EXPRESSION", "start_byte": start})
         return
-    if not _blade_php_expression(parser, raw[start:end]):
+    expression = _blade_php_expression(parser, raw[start:end])
+    if expression is None:
         issues.append(
             {"reason": "PHP_EXPRESSION_ERROR", "start_byte": start, "end_byte": end}
         )
         return
-    echoes.append(
-        {
-            "mode": "escaped" if opener == b"{{" else "raw",
-            "start_byte": start,
-            "end_byte": end,
-            "line": node.start_point.row + interior.count(b"\n", 0, leading) + 1,
-            "expression_sha256": hashlib.sha256(raw[start:end]).hexdigest(),
-        }
-    )
+    echo = {
+        "mode": "escaped" if opener == b"{{" else "raw",
+        "start_byte": start,
+        "end_byte": end,
+        "line": node.start_point.row + interior.count(b"\n", 0, leading) + 1,
+        "expression_sha256": hashlib.sha256(raw[start:end]).hexdigest(),
+    }
+    variable = re.fullmatch(rb"\$([A-Za-z_][A-Za-z0-9_]*)", raw[start:end])
+    if expression.type == "variable_name" and variable:
+        echo["variable"] = variable[1].decode("ascii")
+    echoes.append(echo)
 
 
 def _run_deep(args: Any) -> int:
