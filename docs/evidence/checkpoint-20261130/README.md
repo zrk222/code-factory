@@ -67,6 +67,17 @@ Precision falls with the larger budget because each extra 10,000-line chunk stil
 
 **Haiku confirmation pass with function and caller context (written down before running).** The same 128 fresh findings were rerun with the whole enclosing function and up to 3 call sites found by name search (found for 84 of 128). Keeping only findings Haiku calls TP gave 59.5% precision (44–73%, 58 kept) and kept all 3 TP-backed fix findings, so the test passed. With the short snippet the same rule reached 64.1% but kept none of the 3. Caveats: only 3 fix findings decide the recall bar, and the reference labels came from labelers who saw the short snippet, not the extra context.
 
+**Haiku file-selection skim (pre-registered in [skim-prereg.md](skim-prereg.md)).** Haiku read a compressed outline of each repository (up to 400 candidate files, each with its path, length and up to 6 lines touching risky operations; about 18,000 tokens per repository) and ranked up to 40 files. Its picks fill the 10,000-line review budget first, then the lexical order. No advisory, fix or rule output was shown, and case ids were neutral.
+
+| Fixed file inside the review budget | Lexical | Haiku skim |
+|---|---|---|
+| 40 tuning cases, 10,000 lines | 21 | 24 |
+| **50 check cases, 10,000 lines (confirmation)** | **24** | **33** |
+| 50 check cases, 20,000 lines | 31 | 36 |
+| 20 full-repository review cases, 10,000 lines | 10 | 13 |
+
+The confirmation passed (+9 against a bar of +5). On the check cases, a 10,000-line review after the skim covers more fixed files than a 20,000-line lexical review (33 against 31), for one cheap Haiku call per repository. Not yet measured: whether the review then finds the fix in those extra files.
+
 ## Limits
 
 - The labels come from blinded model reviewers (Opus and Sonnet, with Fable adjudicating) reading short code context, not from maintainers. The router numbers measure agreement with those labels. Sonnet labeled every item, so no unbiased Sonnet escalation stage could be measured.
