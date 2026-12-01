@@ -213,7 +213,7 @@ test(`manual ${target} selection cannot narrow a PR or push matrix`, () => {
 });
 }
 
-for (const variant of ['python', 'ruby']) {
+for (const variant of ['python', 'ruby', 'typescript']) {
 for (const scenario of ['pass', 'missing-finding', 'reverse-flow', 'wrong-rule', 'safe-finding', 'wrong-candidate', 'profile-mismatch', 'missing-mutation', 'duplicate-mutation', 'malformed-json', 'nonzero-exit', 'timeout', 'missing-report']) {
   test(`${variant} cross-file verifier wiring with MOCKED Docker: ${scenario}`, () => {
     const directory = mkdtempSync(join(tmpdir(), 'factory-python-codeql-wiring-'));
@@ -229,15 +229,20 @@ for (const scenario of ['pass', 'missing-finding', 'reverse-flow', 'wrong-rule',
       import {pathToFileURL} from 'node:url';
       const [program, output, scenario, variant] = process.argv.slice(1);
       const ruby = variant === 'ruby';
-      const fixture = ruby ? 'ruby-exporter.fixture' : 'python-service.fixture';
-      const filenames = ruby ? ['app/controllers/application_controller.rb','app/controllers/reports_controller.rb','lib/exporter.rb'] : ['route.py','service.py'];
-      const rule = ruby ? 'rb/command-line-injection' : 'py/sql-injection';
+      const typescript = variant === 'typescript';
+      const fixture = ruby ? 'ruby-exporter.fixture' : typescript ? 'service.fixture' : 'python-service.fixture';
+      const filenames = ruby ? ['app/controllers/application_controller.rb','app/controllers/reports_controller.rb','lib/exporter.rb']
+        : typescript ? ['route.ts','service.ts'] : ['route.py','service.py'];
+      const rule = ruby ? 'rb/command-line-injection' : typescript ? 'js/command-line-injection' : 'py/sql-injection';
+      const positiveCode = ruby ? '#{format}' : typescript ? 'exec(alias)' : '+ name +';
+      const safeCode = ruby ? 'system("report-tool", "--format", format)'
+        : typescript ? 'execFile(' : 'WHERE name = ?", (name,)';
       const read = fs.readFileSync;
       fs.readFileSync = (path, ...options) => {
         const value = read(path, ...options);
         if (!String(path).endsWith(fixture)) return value;
         let text = value.toString();
-        if (scenario === 'missing-mutation') text = text.replace(ruby ? 'system(' : 'connection.execute', 'missing(');
+        if (scenario === 'missing-mutation') text = text.replace(ruby ? 'system(' : typescript ? 'exec(alias)' : 'connection.execute', 'missing(');
         if (scenario === 'duplicate-mutation') text += text;
         return Buffer.isBuffer(value) ? Buffer.from(text) : text;
       };
@@ -247,18 +252,20 @@ for (const scenario of ['pass', 'missing-finding', 'reverse-flow', 'wrong-rule',
         if (args[0] === 'image') return {status:0,stdout:'sha256:'+'a'.repeat(64),stderr:''};
         assert.ok(args.includes('--pull=never') && args.includes('--network=none') && args.includes('--read-only'));
         if (args.includes('/bin/cat')) {
-          const profile = JSON.parse(read('deploy/deep-adapters/profiles/codeql-'+variant+'-full.json'));
+          const profile = JSON.parse(read('deploy/deep-adapters/profiles/codeql-'+(typescript ? 'javascript' : variant)+'-full.json'));
           if (scenario === 'profile-mismatch') profile.mode = 'wrong';
           return result(profile);
         }
         const mount = target => args.find(x => x.startsWith('type=bind,source=') && x.endsWith(',target='+target+',readonly'))
           .slice('type=bind,source='.length).split(',target=')[0];
         const contract = JSON.parse(read(mount('/factory-contract.json')));
-        assert.deepEqual(contract.lane.languages, [variant]);
+        assert.deepEqual(contract.lane.languages, typescript ? ['javascript','typescript'] : [variant]);
         assert.deepEqual(contract.inventory.files.map(x=>x.path), filenames);
+        assert.ok(contract.inventory.files.every(x=>x.language === variant));
         const source = read(mount('/src')+'/'+filenames.at(-1),'utf8');
-        const positive = source.includes(ruby ? '#{format}' : '+ name +');
-        if (!positive) assert.ok(source.includes(ruby ? 'system("report-tool", "--format", format)' : 'WHERE name = ?", (name,)'));
+        if (typescript) assert.ok(source.startsWith('type FixtureLabel = string;'));
+        const positive = source.includes(positiveCode);
+        if (!positive) assert.ok(source.includes(safeCode));
         if (scenario === 'nonzero-exit') return {status:2,stdout:'partial native output',stderr:'native failure diagnostics'};
         if (scenario === 'timeout') return {status:null,signal:'SIGTERM',stdout:'partial timeout output',stderr:'timeout diagnostics',error:Object.assign(new Error('native timeout'),{code:'ETIMEDOUT'})};
         if (scenario === 'malformed-json') return {status:0,stdout:'NOT_JSON preserved native output',stderr:''};
