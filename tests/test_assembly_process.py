@@ -745,7 +745,10 @@ def test_ci_runs_native_python_matrix_on_all_supported_host_families() -> None:
     workflow = Path(".github/workflows/ci.yml").read_text(encoding="utf-8")
     jobs = yaml.safe_load(workflow)["jobs"]
     runner = "${{ matrix.os == 'macos-latest' && 'macos-15-intel' || matrix.os }}"
-    assert jobs["test"]["runs-on"] == "${{ matrix.os }}"
+    assert jobs["test"]["runs-on"] == (
+        "${{ matrix.os == 'macos-latest' && matrix.python == '3.12' "
+        "&& 'macos-15' || matrix.os }}"
+    )
     assert jobs["test"]["strategy"]["matrix"] == {
         "os": ["ubuntu-latest", "macos-latest"],
         "python": ["3.10", "3.11", "3.12"],
