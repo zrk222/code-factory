@@ -360,3 +360,51 @@ class DirectoryTrustControls {
         return isset($approved[$_GET['key']]);
     }
 }
+
+use Winter\Storm\Support\Facades\File as FixtureImportFile;
+use Winter\Storm\Filesystem\PathResolver as FixtureImportPaths;
+use Fixture\Other\PathResolver as UnrelatedImportPaths;
+use Fixture\Other\File as UnrelatedImportFile;
+
+function importWithApprovedRoot($names, $root) {
+    foreach ($names as $name) {
+        $resolved = realpath($root . '/' . $name);
+        if (!FixtureImportPaths::withinAny($resolved, [$root])) {
+            continue;
+        }
+        // ok: php.request-path-traversal
+        $text = FixtureImportFile::get($resolved);
+    }
+}
+
+function importChecksOtherPath($names, $root, $other) {
+    foreach ($names as $name) {
+        // source: php.request-path-traversal
+        $resolved = realpath($root . '/' . $name);
+        if (!FixtureImportPaths::withinAny($other, [$root])) {
+            continue;
+        }
+        // ruleid: php.request-path-traversal
+        $text = FixtureImportFile::get($resolved);
+    }
+}
+
+function importWithUnrelatedResolver($names, $root) {
+    foreach ($names as $name) {
+        // source: php.request-path-traversal
+        $resolved = realpath($root . DIRECTORY_SEPARATOR . $name);
+        if (!UnrelatedImportPaths::withinAny($resolved, [$root])) {
+            continue;
+        }
+        // ruleid: php.request-path-traversal
+        $text = FixtureImportFile::get($resolved);
+    }
+}
+
+function importWithUnrelatedProvider($names, $root) {
+    foreach ($names as $name) {
+        $resolved = realpath($root . '/' . $name);
+        // ok: php.request-path-traversal
+        $text = UnrelatedImportFile::get($resolved);
+    }
+}

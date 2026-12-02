@@ -1358,6 +1358,44 @@ rules:
       - pattern: dirname($this->smarty->_realpath($PATH, true)) . DIRECTORY_SEPARATOR
         exact: true
         label: PHP_LEXICAL_DIRECTORY
+      # Structural PHP import flow. Suppress only a rejecting guard on this resolved value.
+      - label: PHP_RESOLVED_IMPORT
+        exact: true
+        patterns:
+          - pattern-inside: |
+              foreach ($ITEMS as $ENTRY) {
+                ...
+                $PATH = realpath($ROOT . $SEP . $ENTRY);
+                ...
+                $VALUE = Winter\Storm\Support\Facades\File::get($PATH);
+                ...
+              }
+          - pattern: realpath($ROOT . $SEP . $ENTRY)
+          - metavariable-regex:
+              metavariable: $SEP
+              regex: '^(?:DIRECTORY_SEPARATOR|"/"|\x27/\x27)$'
+          - pattern-not-inside: |
+              $PATH = realpath($ROOT . $SEP . $ENTRY);
+              ...
+              if ($PATH === false || !str_starts_with($PATH, $ROOT . DIRECTORY_SEPARATOR)) {
+                ...
+                continue;
+              }
+              ...
+              $VALUE = Winter\Storm\Support\Facades\File::get($PATH);
+          - pattern-not-inside: |
+              foreach ($ITEMS as $ENTRY) {
+                ...
+                $PATH = realpath($ROOT . $SEP . $ENTRY);
+                ...
+                if (!Winter\Storm\Filesystem\PathResolver::withinAny($PATH, $ROOTS)) {
+                  ...
+                  continue;
+                }
+                ...
+                $VALUE = Winter\Storm\Support\Facades\File::get($PATH);
+                ...
+              }
     pattern-sanitizers:
       - pattern: (int) $VALUE
       - pattern: basename(...)
@@ -1369,6 +1407,10 @@ rules:
       - pattern: (integer) $VALUE
       - pattern: intval(...)
     pattern-sinks:
+      - requires: PHP_RESOLVED_IMPORT
+        patterns:
+          - pattern: Winter\Storm\Support\Facades\File::get($VALUE)
+          - focus-metavariable: $VALUE
       - requires: PHP_LEXICAL_DIRECTORY
         patterns:
           - pattern: isset($DIRS[$DIRECTORY])
