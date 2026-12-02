@@ -1354,7 +1354,7 @@ test('native detector arms retain their own extraction and count one shared case
   assert.equal(splitUncertainty.pattern_join.eligible_native_additions, 0);
   const twoHits = evaluate([incomplete, complete]);
   assert.equal(twoHits.strict_hunk_hits, 1);
-  assert.equal(twoHits.pattern_join.case_evidence[0].layers[4].state, 'unresolved');
+  assert.equal(twoHits.pattern_join.case_evidence[0].layers[4].state, 'verified_native_addition');
   assert.equal(twoHits.pattern_join.case_evidence[0].layers[4].next, 'resolve_source_routes');
   assert.equal(twoHits.pattern_join.case_evidence[0].layers[4].historical_hunk_hit, false);
   assert.equal(twoHits.pattern_join.case_evidence[0].layers[4].counted_in_strict_recall, true);

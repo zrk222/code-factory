@@ -913,6 +913,7 @@ function caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceC
     const arms = native?.arms ?? (native ? [native] : []);
     const pending = pendingByCase.get(advisory);
     const decision = decisions.get(advisory);
+    const nativeAddition = decision?.disposition === 'eligible';
     const fixedResiduals = native?.fixed_hunk_residuals ?? null;
     const historical = outcomes.get(advisory) === 'hit';
     const coverageGap = coverageGaps.get(advisory);
@@ -1019,8 +1020,8 @@ function caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceC
         { stage: 'fixed_side', pattern_hunk_residuals: row.captures?.fixed || row.fix_side_residual.length ? row.fix_side_residual.length : null,
           native_hunk_residuals: fixedResiduals,
           ...(php ? { php_hunk_residuals: php.detection.fixed_hunk_residuals.length } : {}) },
-        { stage: 'verdict', state: next ? 'unresolved' : historical ? 'registered_hunk_hit' : 'verified_native_addition',
-          historical_hunk_hit: historical, counted_in_strict_recall: historical || decision?.disposition === 'eligible',
+        { stage: 'verdict', state: historical ? 'registered_hunk_hit' : nativeAddition ? 'verified_native_addition' : 'unresolved',
+          historical_hunk_hit: historical, counted_in_strict_recall: historical || nativeAddition,
           complete_native_bundle_sha256: decision?.complete_native_bundle_sha256 ?? null,
           next, next_plan_sha256s: pending?.plan_sha256s ?? [], source_follow_up,
           ...(pending?.deferred_plan_sha256s ? { deferred_plan_sha256s: pending.deferred_plan_sha256s } : {}) },
