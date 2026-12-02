@@ -12,7 +12,7 @@ const manifest = 'a'.repeat(64), investigator = 'b'.repeat(64);
 const alert = { rule: 'fixture.rule', path: 'sample.ts', line: 2, source_sha256: 'c'.repeat(64) };
 const sourceReport = 'd'.repeat(64);
 const caseReceipt = ({ advisory = 'case-a', strict = false, input = 'e'.repeat(64), phpResiduals,
-  deferredPlans, sourceGaps = [], nativeBundles, patternAlerts } = {}) => {
+  deferredPlans, sourceGaps = [], nativeBundles, patternAlerts, traceFlow } = {}) => {
   const pins = { advisory, manifest_sha256: manifest, input_sha256: input,
     ...(nativeBundles ? { native_bundles: nativeBundles } : {}) };
   let prior = caseDigest([pins]);
@@ -25,7 +25,7 @@ const caseReceipt = ({ advisory = 'case-a', strict = false, input = 'e'.repeat(6
         fixed: { alerts: [alert] }, fixed_sarif_sha256: sourceReport,
       }], cross_language_pattern_alerts: { old: { sarif_sha256: sourceReport,
         alerts: [{ ...alert, rule: 'fixture.other', registered_family_match: false }] } },
-      ...(patternAlerts ? { pattern_review_alerts: patternAlerts } : {}) },
+      ...(patternAlerts ? { pattern_review_alerts: patternAlerts } : {}), ...traceFlow },
     { stage: 'fixed_side', pattern_hunk_residuals: 0, native_hunk_residuals: 1,
       ...(phpResiduals === undefined ? {} : { php_hunk_residuals: phpResiduals }) },
     { stage: 'verdict', counted_in_strict_recall: strict, next: strict ? null : 'review_bound_path',
@@ -57,6 +57,35 @@ test('investigator preserves strict score and prioritizes exact evidence for unr
     [['other.ts', false], ['sample.ts', true]]);
   assert.equal(fixed_side_alerts[0].report_sha256, sourceReport);
   assert.deepEqual(result.reflection, [{ route: 'review_bound_path', cases: 1, with_review_candidates: 1 }]);
+});
+
+test('paired traces reach review with both reports and the exact old input paths', () => {
+  const candidate = { rule: alert.rule, anchor: { path: 'guard.ts', line: 8 }, sink: { path: alert.path, line: 10 },
+    source_paths: ['guard.ts', alert.path], fixed_sink_residual: true,
+    old_sources: ['guard.ts', alert.path].map(path => ({ path, sha256: alert.source_sha256 })) };
+  const bundle = '1'.repeat(64);
+  const fixed = '2'.repeat(64);
+  const pair = { trace_sha256: '3'.repeat(64), candidates: [candidate], fixed_sarif_sha256: fixed };
+  const native = { ...pair, bundle_sha256: bundle, old_flow_sha256: '4'.repeat(64), fixed_sources_sha256: '5'.repeat(64) };
+  const flow = { native_detector_inputs: [{ bundle_sha256: bundle,
+    sides: { old: { sarif_sha256: sourceReport }, fixed: { sarif_sha256: fixed } } }], bound_native_traces: [native],
+    pattern_trace_evidence: { ...pair, paired_replay_verified: true, old_sarif_sha256: sourceReport } };
+  const review = traceFlow => investigateRecall(receipt(caseReceipt({ traceFlow })), investigator);
+  const reviewed = review(flow);
+  assert.equal(reviewed.strict_hits, 1);
+  const traces = reviewed.observations[0].evidence.trace_reviews;
+  assert.deepEqual(traces.map(item => item.engine), ['pattern', 'codeql']);
+  for (const item of traces) {
+    assert.equal(item.fixed_sarif_sha256, fixed);
+    assert.equal(item.old_sarif_sha256, sourceReport);
+    assert.deepEqual(item.candidates, [candidate]);
+  }
+  assert.equal(traces[1].old_flow_sha256, native.old_flow_sha256);
+  assert.throws(() => review({ ...flow, bound_native_traces: [{ ...native, fixed_sarif_sha256: sourceReport }] }),
+    /Native trace fixed report differs/);
+  const missingPath = { ...candidate, source_paths: [...candidate.source_paths, 'intermediate.ts'] };
+  assert.throws(() => review({ pattern_trace_evidence: { ...flow.pattern_trace_evidence, candidates: [missingPath] } }),
+    /Unbound trace review path/);
 });
 
 test('verified PHP fixed-side evidence reaches the observer, including a measured zero', () => {
