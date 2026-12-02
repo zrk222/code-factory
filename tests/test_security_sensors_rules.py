@@ -2,7 +2,14 @@
 
 import pytest
 
-from factoryline.security_sensors.core import scan_file
+from factoryline.security_sensors.core import (
+    RULES,
+    compile_patterns,
+    iter_source_files,
+    scan_file,
+    scan_tree,
+    to_sarif,
+)
 from factoryline.security_sensors.selftest import run_selftest
 
 CASES = [
@@ -23,6 +30,26 @@ CASES = [
     ("a.go", "var s = &http.Server{ReadHeaderTimeout: 5}\n", []),
     ("a.go", 'var s = &http.Server{Addr: ":80"}\n', ["GO-TIMEOUT-002"]),
 ]
+
+
+def test_compiled_rules_and_sarif_keep_source_locations(tmp_path):
+    compile_patterns()
+    assert all(
+        rule["_re"].pattern == rule["pattern"]
+        for rules in RULES.values()
+        for rule in rules
+    )
+    source = tmp_path / "server.go"
+    source.write_text('var s = &http.Server{Addr: ":80"}\n', encoding="utf-8")
+    (tmp_path / "notes.txt").write_text("example", encoding="utf-8")
+    assert list(iter_source_files(tmp_path)) == [source]
+    sarif = to_sarif(scan_tree(tmp_path))
+    [finding] = sarif["runs"][0]["results"]
+    assert finding["ruleId"] == "GO-TIMEOUT-002"
+    assert finding["locations"][0]["physicalLocation"] == {
+        "artifactLocation": {"uri": "server.go"},
+        "region": {"startLine": 1},
+    }
 
 
 @pytest.mark.parametrize("name,src,expected", CASES)

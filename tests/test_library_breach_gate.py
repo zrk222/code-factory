@@ -31,6 +31,19 @@ def fake_osv(vulnerable=()):
     return fetch
 
 
+def test_pipfile_manifest_feeds_only_pinned_packages_to_the_advisory_lookup(tmp_path):
+    manifest = tmp_path / "Pipfile.lock"
+    source = '{"default":{"example":{"version":"==1.2.3"}},"develop":{"loose":{"version":""}}}'
+    manifest.write_text(source, encoding="utf-8")
+    expected = [("PyPI", "example", "1.2.3"), ("PyPI", "loose", "")]
+    assert lb.parse_pipfile_lock(source) == expected
+    assert lb.parse_manifest(manifest) == expected
+    fetch = fake_osv()
+    report = lb.check_manifests([manifest], fetch=fetch)
+    assert fetch.calls == [1]
+    assert report["unpinned_count"] == 1
+
+
 def test_requirements_parsing_handles_hashes_extras_markers_and_ranges():
     text = (
         "# comment\n-e .[hosted]\n"

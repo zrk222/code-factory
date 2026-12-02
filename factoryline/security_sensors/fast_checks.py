@@ -113,28 +113,37 @@ def run_fast_checks(
     return out
 
 
+def format_dependency_checks(dependencies: dict) -> str:
+    state = dependencies.get("state")
+    if state in ("OK", "PARTIAL"):
+        return (
+            f"deps     : {dependencies['checked_count']} packages from {len(dependencies['manifests'])} manifest(s): "
+            f"{dependencies['breach_count']} with known advisories, {dependencies['unknown_count']} unknown, "
+            f"{dependencies['unpinned_count']} unpinned"
+            + (" (OSV unreachable for some)" if dependencies["unknown_count"] else "")
+        )
+    if state == "NO_MANIFESTS":
+        return "deps     : no requirements or lockfiles found"
+    if state == "ERROR":
+        return f"deps     : check failed ({dependencies.get('message', '')})"
+    return ""
+
+
 def format_fast_checks(fc: dict, limit: int = 20) -> list[str]:
     """Human-readable lines for the scan report."""
     lines = []
-    p, d = fc.get("patterns", {}), fc.get("dependencies", {})
-    if p.get("state") == "OK":
+    patterns = fc.get("patterns", {})
+    state = patterns.get("state")
+    if state == "OK":
         lines.append(
-            f"fast     : {p['finding_count']} pattern leads in {p['files_scanned']} PHP/JS/TS/Ruby/Go files (single-line checks, precision not measured)"
+            f"fast     : {patterns['finding_count']} pattern leads in {patterns['files_scanned']} PHP/JS/TS/Ruby/Go files (single-line checks, precision not measured)"
         )
-    elif p.get("state") in ("SKIPPED", "ERROR"):
-        lines.append(
-            f"fast     : pattern checks {p['state'].lower()} ({p.get('reason') or p.get('message', '')})"
-        )
-    if d.get("state") in ("OK", "PARTIAL"):
-        lines.append(
-            f"deps     : {d['checked_count']} packages from {len(d['manifests'])} manifest(s): "
-            f"{d['breach_count']} with known advisories, {d['unknown_count']} unknown, {d['unpinned_count']} unpinned"
-            + (" (OSV unreachable for some)" if d["unknown_count"] else "")
-        )
-    elif d.get("state") == "NO_MANIFESTS":
-        lines.append("deps     : no requirements or lockfiles found")
-    elif d.get("state") == "ERROR":
-        lines.append(f"deps     : check failed ({d.get('message', '')})")
+    elif state in ("SKIPPED", "ERROR"):
+        detail = patterns.get("reason") or patterns.get("message", "")
+        lines.append(f"fast     : pattern checks {state.lower()} ({detail})")
+    dependency_line = format_dependency_checks(fc.get("dependencies", {}))
+    if dependency_line:
+        lines.append(dependency_line)
     for row in fc.get("findings", [])[:limit]:
         where = f"{row['path']}:{row['line']}" if row["path"] else "dependency"
         lines.append(

@@ -17,14 +17,14 @@ from typing import Iterator
 # Each rule: rule_id, severity, cwe, message, pattern; optional `unless` is a
 # regex that suppresses the finding when it matches the same line (e.g. an
 # integer cast on the input). Single-line regex only: no data flow, so input
-# assigned to a variable first ($s = $_GET['x']; eval($s)) is NOT detected.
+# assigned to a variable first is outside this rule's coverage.
 RULES: dict[str, list[dict]] = {
     "php": [
         dict(
             rule_id="PHP-EVAL-001",
             severity="error",
             cwe="95",
-            message="eval() on potentially untrusted input",
+            message="PHP eval on potentially untrusted input",
             pattern=r"\beval\s*\(\s*\$_(GET|POST|REQUEST|COOKIE)",
         ),
         dict(

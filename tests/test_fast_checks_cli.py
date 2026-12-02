@@ -7,7 +7,11 @@ import pytest
 import factoryline.adoption as adoption
 from factoryline.cli import main
 from factoryline.security_sensors import library_breaches as lb
-from factoryline.security_sensors.fast_checks import run_fast_checks
+from factoryline.security_sensors.fast_checks import (
+    format_dependency_checks,
+    format_fast_checks,
+    run_fast_checks,
+)
 
 FAKE_SCAN = {
     "schema": "factory.repo-scan.v1",
@@ -130,6 +134,17 @@ def test_section_errors_are_contained(project, monkeypatch):
     fc = run_fast_checks(project, deps=False)
     assert fc["patterns"]["state"] == "ERROR"
     assert fc["dependencies"]["state"] == "SKIPPED"
+
+
+def test_format_fast_checks_keeps_failed_dependencies_and_truncation_visible():
+    deps = {"state": "ERROR", "message": "offline"}
+    assert format_dependency_checks(deps) == "deps     : check failed (offline)"
+    report = {"dependencies": deps, "findings": [{"path": "app.php"}]}
+    assert format_fast_checks(report, limit=0) == [
+        "deps     : check failed (offline)",
+        "  (+1 more; use --json for all)",
+        "fast     : advisory only; does not change the exit code.",
+    ]
 
 
 def test_error_scan_result_gets_no_fast_checks(project, capsys, monkeypatch):
