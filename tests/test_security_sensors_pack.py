@@ -1,10 +1,11 @@
-"""CI gate: security_sensors triptych selftest + pack seal integrity."""
+"""CI gate: security_sensors triptych selftest + pack signature verification."""
 
 import json
 from pathlib import Path
 
 import pytest
 
+from factoryline.capability_packs import validate_pack
 from factoryline.security_sensors import run_selftest
 
 PACK_ROOT = (
@@ -27,19 +28,12 @@ def test_pack_manifest_house_schema():
         assert marker in text, marker
 
 
-def test_pack_envelope_payload_hash_integrity_only():
-    """Integrity check only: the envelope's payload hash matches its payload.
-    The ed25519 signature (issuer "local-dev") is NOT verified here."""
-    sig = PACK_ROOT / "pack.signature.json"
-    if not sig.exists():
-        pytest.skip("pack not sealed in this checkout")
-    import base64
-    import hashlib
-
-    env = json.loads(sig.read_text(encoding="utf-8"))
-    assert env["schema"] == "factory.dsse.envelope.v1"
-    calc = hashlib.sha256(base64.b64decode(env["payload"])).hexdigest()
-    assert calc == env["payload_sha256"]
+def test_security_sensors_pack_verifies_the_release_signature():
+    receipt = validate_pack(PACK_ROOT)
+    assert receipt["valid"], receipt["errors"]
+    assert receipt["signature"]["verified"] is True
+    assert receipt["signature"]["keyid"] == "code-factory-security-sensors-2026-12"
+    assert receipt["mutations"]["rejected"] == receipt["mutations"]["attempted"] == 10
 
 
 def test_rust_backend_optional_parity_smoke(tmp_path):

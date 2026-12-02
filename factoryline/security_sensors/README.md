@@ -28,10 +28,9 @@ engines can disagree, so `auto` always uses Python. This crate was not
 rebuilt or re-tested when the Python rules were fixed.
 
 ## Capability pack
-`builtin_packs/security-sensors/pack.signature.json` is an integrity manifest
-(file hashes) with an ed25519 signature from a local development key. Nothing
-in this repo verifies that signature; the test checks only that the payload
-hash matches the payload. It is not a trust-chain seal.
+The pack uses an Ed25519 signature over its manifest and assets. Run
+`factory pack validate factoryline/builtin_packs/security-sensors` to verify
+the signature against the pack-specific public trust root.
 
 ## OSV check
 Sends package ecosystem, name and version to api.osv.dev (the only network

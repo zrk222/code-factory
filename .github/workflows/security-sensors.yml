@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - "factoryline/security_sensors/**"
+      - "factoryline/builtin_packs/security-sensors/**"
       - "tests/test_security_sensors_*.py"
       - "tests/test_library_breach_gate.py"
       - ".github/workflows/security-sensors.yml"
@@ -22,7 +23,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: "3.12"
-      - run: python -m pip install --upgrade pip pytest
+      - run: python -m pip install --upgrade pip pytest "cryptography>=42,<50"
       - name: Self-test and hermetic tests (no network)
         run: |
           python -m factoryline.security_sensors.selftest
