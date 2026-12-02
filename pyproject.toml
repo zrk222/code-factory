@@ -136,7 +136,7 @@ indent-style = "space"
 factory = "factoryline.cli_bootstrap:main"
 
 [tool.setuptools]
-packages = ["factoryline", "factoryline.builtin_packs"]
+packages = ["factoryline", "factoryline.builtin_packs", "factoryline.security_sensors"]
 include-package-data = false
 
 [tool.setuptools.package-data]

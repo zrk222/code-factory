@@ -631,6 +631,8 @@ jobs:
           /tmp/factory-wheel/bin/factory --help
           ! /tmp/factory-wheel/bin/factory verify missing-feature --root /tmp --strict-release --json
           /tmp/factory-wheel/bin/python -c "import factoryline; print(factoryline.__version__)"
+          /tmp/factory-wheel/bin/python -c "from factoryline.security_sensors import run_selftest; assert run_selftest()['pass']"
+          /tmp/factory-wheel/bin/python -c "from factoryline.capability_packs import BUILTIN_ROOT, validate_pack; assert validate_pack(BUILTIN_ROOT / 'security-sensors')['valid']"
           /tmp/factory-wheel/bin/python /tmp/release_train_e2e.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
