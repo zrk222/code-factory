@@ -121,7 +121,10 @@ def test_zenodo_and_release_metadata_only_package_current_public_visuals() -> No
     )
     assert "quality-engineering release" in metadata["description"]
     assert "541 annotated synthetic findings" in metadata["description"]
-    assert "Benchmark scope and development results" in metadata["description"]
+    assert (
+        "123 passing recall-verification tests and the separate development benchmark results"
+        in metadata["description"]
+    )
     assert "conceptual visual walkthrough" not in metadata["description"]
     assert "product-captures" in metadata["keywords"]
     for asset in (

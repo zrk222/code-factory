@@ -9,7 +9,8 @@ VS Code. Install the CLI separately and configure the native workers you need.
 Use **FactoryLine: Scan Current File** for supported single-file static checks,
 or **FactoryLine: Run CF + ForgeLine Audits** to start a broader review. Open
 findings at their source and inspect what was checked before deciding what to
-repair. [Review coverage and benchmark evidence](https://github.com/zrk222/code-factory/blob/main/docs/RECALL_PRECISION.md).
+repair. The separate core passed 123 local tests for recall scoring, paired
+CodeQL evidence and retention. [Review coverage and benchmark evidence](https://github.com/zrk222/code-factory/blob/main/docs/RECALL_PRECISION.md).
 
 **Run First Proof** is a setup demonstration that checks the local
 CLI; it does not assess repository code. For a repository assessment, run

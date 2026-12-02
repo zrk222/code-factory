@@ -2,6 +2,13 @@
 
 ## 0.51.0 development results
 
+A fresh December 2 OpenGrep run on the registered exposed cohort measured
+**114/161 strict fix-hunk matches** (70.8%, Wilson 95% 63.4–77.3%), 45 misses,
+two unscored cases and zero timeouts. The retention verifier replayed all
+161 case scores and accepted all 63 protected matches. The local public
+seeded Python regression matched six positive and two negative controls.
+[Run scopes, counts and fingerprints](evidence/recall-precision-0510.json).
+
 The paired scanner replay recorded **116/161 strict fix-hunk matches** on the
 exposed development cohort. The pattern lane matched 114/161 with zero
 timeouts. Two additional matches came from verified native evidence and
@@ -10,9 +17,22 @@ hits on this replay. [Hosted pattern replay](https://github.com/zrk222/code-fact
 [Aggregate receipt and source digests](evidence/recall-precision-0510.json).
 
 The fixes in these development cases were available during tuning. The
-[previous frozen Sep–Oct run](evidence/heldout-recall-results-20261125-sepoct-candidate-07ebe50.json)
+[previous frozen Sep–Oct run](https://github.com/zrk222/code-factory/blob/61b078c4fac057a160f904439fd9d616f7f955f7/docs/evidence/heldout-recall-results-20261125-sepoct-candidate-07ebe50.json)
 measured 14/124 (11.3%) on its pinned ruleset, with 14 unknown outcomes.
 The current release candidate has no fresh held-out recall measurement.
+
+## Recall harness verification
+
+A local Node 22 run passed **123 tests** across recall scoring, paired CodeQL
+evidence and retention. The freeze regression checks that external evidence
+adds to repository history and that a missing exclusion directory stops the
+run before it writes a manifest.
+
+A separate local Windows Git fixture exercised 240 source packets in each of
+three trials. Batch and per-file extraction produced identical bytes, packet
+hashes, diffs and inventories. Median preparation time was 484 ms in batch
+and 13.369 s per-file. The fixture times cover Git preparation.
+[Commands, scope and fingerprints](evidence/recall-precision-0510.json).
 
 ## Claude precision reviews
 
@@ -49,6 +69,14 @@ precision, with unclear labels counted in its denominator, and kept 22 of
 23 TP-backed fix findings. [Checkpoint table](evidence/checkpoint-20261130/precision.csv) ·
 [Model review and controls](evidence/checkpoint-20261130/README.md#model-review-lane-exploratory).
 
+## Historical Python evidence
+
+[Study225](evidence/fresh-heldout-study225.md) preserves the October 22
+held-out assessment of a frozen full-repository Python scanner. The study
+used its own snapshot, cohort, alert endpoint and incomplete coverage. It
+does not measure 0.51.0. The exploratory model-review results above cover
+a separate lane that requires an API key.
+
 ## Detection rule
 
 Strict recall credits a same-family alert anchored in an eligible file on
@@ -66,7 +94,7 @@ Held-out numbers are produced by one committed tool instead of scratch scripts.
 
 | Command | What it does |
 |---|---|
-| `freeze` | Selects cases from advisory metadata only. It excludes every earlier advisory ID and every earlier fix commit found under `docs/evidence`, keeps one case per fix commit and at most `--per-repo` per repository, and records a case digest. |
+| `freeze` | Selects cases from advisory metadata only. It excludes earlier advisory IDs and commits found in `docs/evidence` and any additional `--exclude-dir` inputs. It keeps one case per fix commit and at most `--per-repo` per repository, and records digests of the case list and the exclusion set. |
 | `score` | Runs the production profile argv (`deploy/deep-adapters/profiles/semgrep-pattern-limited.json`) with only the binary, ruleset and I/O paths substituted. It reports strict hunk recall (primary), trace overlap (an alert endpoint or dataflow step within the old hunk; diagnostic only), file recall, fix-side residuals, and outcomes split into hit, miss, engine timeout, unknown and error. Alerts in changed files are reported as a review budget. |
 | `evaluate` | The gate for one candidate ruleset against a baseline: every dev manifest plus benign control repositories. It rejects lost baseline hits, new engine errors or timeouts, more fix-side residuals, control growth beyond `--max-control-increase`, and, with `--labels`, labeled false positives that return or labeled true positives that disappear. A flag on trial (for example `--taint-intrafile`) can apply to the candidate only. |
 | `observe` | Adds new control alerts to a label file (`TP`, `FP`, `UNCLEAR`, or pending). Labels are keyed by rule, repository, path and snippet digest, so line shifts do not orphan them. |
@@ -95,13 +123,27 @@ development run and is reported as such.
 
 ### Retaining larger receipts
 
+The [archive index](evidence/archived-recall-evidence.json) records the byte
+count and SHA-256 of the oversized historical reports moved out of the
+current tree. All original bytes and relative replay references are in the
+[pinned evidence tree](https://github.com/zrk222/code-factory/tree/61b078c4fac057a160f904439fd9d616f7f955f7/docs/evidence).
+Restore the whole tree into a separate directory to follow those references.
+
+```text
+git -c core.autocrlf=false -c core.eol=lf archive --format=zip --output=recall-evidence.zip 61b078c4fac057a160f904439fd9d616f7f955f7 docs/evidence
+```
+
+The compact index carries the exact advisory and commit identities from the
+archived reports. The freezer includes them in its normal exclusions.
+
 Write new full replay outputs under the ignored `output/` directory or to CI
 temporary storage. CI rejects new or enlarged evidence blobs over 1 MiB.
 Retain published run evidence as a durable release asset
 and record its source commit, artifact link, byte count and SHA-256 here
 or in a compact index. Keep existing receipts available at their pinned
 revisions. Before freezing a new cohort, include exposure identities from
-off-tree studies with the harness's `--exclude-dir` option.
+off-tree studies with repeatable `--exclude-dir` options. Each supplied
+directory must exist before a manifest can be written.
 
 ## Observation-guided recall review
 

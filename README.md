@@ -34,7 +34,8 @@ reviewed detector-removal controls.
 
 Blade runtime fixtures track inputs across dynamic and nested includes.
 The [recall and precision evidence](docs/RECALL_PRECISION.md) gives the
-development results, what they measure, and how to run the observation tool.
+development results and a local run of **123 passing recall-verification
+tests** covering scoring, paired CodeQL evidence and retention.
 
 | What you need | Command |
 | --- | --- |

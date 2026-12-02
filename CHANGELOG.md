@@ -3,11 +3,12 @@
 ## 0.51.0 — release candidate
 
 - Enable cross-file TypeScript in the Linux CodeQL worker, refine Ruby, Go and PHP source intake, and include `.phtml` in supplemental OpenGrep scoring.
-- Match 541 annotations with 65 detector-removal controls in the [signed four-language static qualification](https://github.com/zrk222/code-factory/actions/runs/46744562593).
+- Match 541 annotations with 65 detector-removal controls in the [signed four-language static qualification](https://github.com/zrk222/code-factory/actions/runs/46794672701).
 - Trace literal Blade includes and layouts to the original template bytes and report missing or dynamic view references.
 - Record a [Blade runtime control](docs/evidence/blade-runtime-include-control.json) for dynamic and nested includes, argument replacement, escaping and cold/warm trace equality.
 - Bundle the local recall observer and its hash-bound observational memory in the Python distribution. It retains unresolved cases and revalidates prior observations against the same evidence.
-- Expand paired detection evidence and add opt-in PHP interfile coverage for archive paths and shell commands. See the [development results and Claude precision review](docs/RECALL_PRECISION.md). The [previous frozen run](docs/evidence/heldout-recall-results-20261125-sepoct-candidate-07ebe50.json) used an earlier ruleset. Fresh held-out recall and unified signed production qualification remain open.
+- Expand paired detection evidence and add opt-in PHP interfile coverage for archive paths and shell commands. See the [development results and Claude precision review](docs/RECALL_PRECISION.md). The [previous frozen run](https://github.com/zrk222/code-factory/blob/61b078c4fac057a160f904439fd9d616f7f955f7/docs/evidence/heldout-recall-results-20261125-sepoct-candidate-07ebe50.json) used an earlier ruleset. Fresh held-out recall and unified signed production qualification remain open.
+- Reject missing cohort exclusion directories and fingerprint the combined exclusion set. The local [recall verification run](docs/RECALL_PRECISION.md#recall-harness-verification) passed 123 tests.
 - Carry original alert and file-operation spans into optional Jev review. The local path-guard check preserves the original scanner finding and records the evidence for the operation it assessed.
 
 ## 0.50.1 — 2026-11-23

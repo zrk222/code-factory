@@ -1,6 +1,6 @@
 {
   "title": "Code Factory: Polyglot Evidence for AI-Built Code",
-  "description": "Versioned source archive for Code Factory 0.51.0. This quality-engineering release adds cross-file TypeScript controls, improves Ruby, Go and PHP input routing, and records native detector qualification on 541 annotated synthetic findings. Blade runtime fixtures track inputs across dynamic and nested includes. Benchmark scope and development results are documented in the archive. The editor adapters target 1.4.0. Licensed under MIT or Apache-2.0.",
+  "description": "Versioned source archive for Code Factory 0.51.0. This quality-engineering release adds cross-file TypeScript controls, improves Ruby, Go and PHP input routing, and records native detector qualification on 541 annotated synthetic findings. Blade runtime fixtures track inputs across dynamic and nested includes. The archive documents 123 passing recall-verification tests and the separate development benchmark results. The editor adapters target 1.4.0. Licensed under MIT or Apache-2.0.",
   "version": "0.51.0",
   "creators": [
     {

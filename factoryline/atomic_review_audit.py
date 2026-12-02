@@ -7,6 +7,7 @@ correctness or release readiness.
 
 from __future__ import annotations
 
+from hashlib import sha256
 import json
 from pathlib import Path, PureWindowsPath
 import re
@@ -19,6 +20,7 @@ from . import compat_sha as _digest
 from . import CodedError
 
 
+FINGERPRINT_SCHEMA = "factory.code-review-fingerprint.v1"
 CONTRACT_SCHEMA = "factory.atomic-review-contract.v1"
 ROUND_SCHEMA = "factory.atomic-review-round.v1"
 RECEIPT_SCHEMA = "factory.atomic-review-convergence.v1"
@@ -47,6 +49,10 @@ _ALIGNMENTS = {
     "contradicts_objective",
     "unknown",
 }
+
+
+class ReviewAuditError(ValueError):
+    code = "E_REVIEW_AUDIT_INPUT"
 
 
 class ReviewConvergenceError(CodedError):
@@ -1309,3 +1315,186 @@ def _review_handoff(core):
     if round_transport["task_id"] is not None:
         a2a_message["taskId"] = round_transport["task_id"]
     return a2a_message
+
+
+def _fingerprint_payload(audit: dict) -> dict:
+    """Reduce one audit to stable, content-addressed facts for cross-run comparison."""
+    results = []
+    for result in audit.get("results", []):
+        results.append(
+            {
+                "rule_id": result.get("rule_id"),
+                "tool": result.get("tool"),
+                "state": result.get("state"),
+                "finding_codes": sorted(
+                    str(item.get("code"))
+                    for item in result.get("findings", [])
+                    if isinstance(item, dict)
+                ),
+                "analysis_gaps": sorted(
+                    str(item) for item in result.get("analysis_gaps", [])
+                ),
+            }
+        )
+    return {
+        "schema": FINGERPRINT_SCHEMA,
+        "policy_sha256": audit["policy"]["sha256"],
+        "sources": sorted(
+            (
+                {"path": item["path"], "sha256": item["sha256"], "bytes": item["bytes"]}
+                for item in audit["sources"]
+            ),
+            key=lambda item: item["path"],
+        ),
+        "results": sorted(
+            results, key=lambda item: (str(item["tool"]), str(item["rule_id"]))
+        ),
+        "state": audit["state"],
+        "finding_codes": sorted(
+            str(item.get("code"))
+            for item in audit.get("findings", [])
+            if isinstance(item, dict)
+        ),
+    }
+
+
+def _self_hash(value: dict, field: str) -> str:
+    body = {key: item for key, item in value.items() if key != field}
+    return sha256(
+        json.dumps(
+            body, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")
+    ).hexdigest()
+
+
+def _read_fingerprint(path: Path) -> dict:
+    """Read and validate a previously emitted fingerprint without trusting its labels."""
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise ReviewAuditError(f"Invalid audit fingerprint: {path}") from exc
+    if not isinstance(value, dict) or value.get("schema") != FINGERPRINT_SCHEMA:
+        raise ReviewAuditError("Baseline is not a Code-Factory audit fingerprint.")
+    if not isinstance(value.get("fingerprint"), dict) or value.get(
+        "fingerprint_sha256"
+    ) != _self_hash(value["fingerprint"], "fingerprint_sha256"):
+        raise ReviewAuditError("Baseline fingerprint digest is invalid.")
+    if value.get("receipt_sha256") != _self_hash(value, "receipt_sha256"):
+        raise ReviewAuditError("Baseline receipt digest is invalid.")
+    return value
+
+
+def _write_fingerprint(root: Path, path: Path, value: dict) -> None:
+    """Write only to an explicit workspace-contained path."""
+    workspace = root.resolve()
+    destination = path if path.is_absolute() else workspace / path
+    destination = destination.resolve()
+    if not destination.is_relative_to(workspace):
+        raise ReviewAuditError("Fingerprint output must remain inside the workspace.")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_text(
+        json.dumps(value, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+
+
+def _fingerprint_baseline_file(workspace: Path, baseline_path: Path) -> Path:
+    """Resolve baseline evidence without allowing a path outside the workspace."""
+    baseline_file = (
+        (workspace / baseline_path).resolve()
+        if not baseline_path.is_absolute()
+        else baseline_path.resolve()
+    )
+    if not baseline_file.is_relative_to(workspace):
+        raise ReviewAuditError("Baseline fingerprint must remain inside the workspace.")
+    return baseline_file
+
+
+def _fingerprint_changes(before: dict, fingerprint: dict) -> dict:
+    """Compare policy, source, result, and finding identities independently."""
+    return {
+        "policy": before.get("policy_sha256") != fingerprint["policy_sha256"],
+        "sources": before.get("sources") != fingerprint["sources"],
+        "results": (
+            before.get("results") != fingerprint["results"]
+            or before.get("state") != fingerprint["state"]
+        ),
+        "finding_codes": {
+            "added": sorted(
+                set(fingerprint["finding_codes"]) - set(before.get("finding_codes", []))
+            ),
+            "removed": sorted(
+                set(before.get("finding_codes", [])) - set(fingerprint["finding_codes"])
+            ),
+        },
+    }
+
+
+def _classify_fingerprint_changes(result: dict) -> None:
+    """Fail closed when stable inputs yield contradictory results or drift."""
+    changes = result["changes"]
+    if not changes["policy"] and not changes["sources"] and changes["results"]:
+        result.update(
+            marker="AUDIT_FINGERPRINT_CONTRADICTORY",
+            state="CONTRADICTORY",
+            reusable=False,
+            code="E_AUDIT_RESULT_CONTRADICTION",
+            action_summary="Block reuse: identical policy and source bytes produced different audit results.",
+        )
+    elif changes["policy"] or changes["sources"]:
+        result.update(
+            marker="AUDIT_FINGERPRINT_DRIFT",
+            state="DRIFT_DETECTED",
+            reusable=False,
+            code="E_AUDIT_FINGERPRINT_STALE",
+            action_summary="Do not reuse the baseline: policy or audited source bytes changed; run a fresh review.",
+        )
+    else:
+        result["action_summary"] = (
+            "Baseline and current audit are byte-identical; reuse is content-addressed and still non-authorizing."
+        )
+
+
+def build_audit_fingerprint(
+    workspace: Path,
+    audit: dict,
+    *,
+    baseline_path: Path | None = None,
+    out_path: Path | None = None,
+) -> dict:
+    """Bind an already collected audit to its source fingerprint and baseline."""
+    fingerprint = _fingerprint_payload(audit)
+    result: dict[str, Any] = {
+        "schema": FINGERPRINT_SCHEMA,
+        "marker": "AUDIT_FINGERPRINT_READY",
+        "state": "CURRENT",
+        "reusable": True,
+        "fingerprint": fingerprint,
+        "fingerprint_sha256": _self_hash(fingerprint, "fingerprint_sha256"),
+        "changes": {
+            "policy": False,
+            "sources": False,
+            "results": False,
+            "finding_codes": {"added": [], "removed": []},
+        },
+        "authority": {
+            "execution": False,
+            "approval": False,
+            "publication": False,
+            "deployment": False,
+        },
+        "claim_boundary": "Fresh local structural audit fingerprint only; no runtime correctness, security certification, or release authority.",
+    }
+    if baseline_path is not None:
+        baseline = _read_fingerprint(
+            _fingerprint_baseline_file(workspace, baseline_path)
+        )
+        result["changes"] = _fingerprint_changes(baseline["fingerprint"], fingerprint)
+        _classify_fingerprint_changes(result)
+    else:
+        result["action_summary"] = (
+            "Created a fresh content-addressed audit fingerprint; no baseline comparison was requested."
+        )
+    result["receipt_sha256"] = _self_hash(result, "receipt_sha256")
+    if out_path is not None:
+        _write_fingerprint(workspace, out_path, result)
+    return result

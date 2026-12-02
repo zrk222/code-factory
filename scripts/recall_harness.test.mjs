@@ -744,6 +744,43 @@ test('priorExposure reads nested evidence and ignores non-JSON notes', () => {
   }
 });
 
+test('freeze retains repository and external exposure and rejects missing explicit inputs', () => {
+  const root = mkdtempSync(join(tmpdir(), 'recall-freeze-exposure-'));
+  try {
+    const repositoryEvidence = join(root, 'docs', 'evidence');
+    const externalEvidence = join(root, 'external');
+    mkdirSync(repositoryEvidence, { recursive: true });
+    mkdirSync(externalEvidence);
+    const byFix = { ...feederRow, ghsa: 'GHSA-aaaa-bbbb-cccc', fix: '2'.repeat(40) };
+    const eligible = { ...feederRow, ghsa: 'GHSA-aaaa-bbbb-dddd', fix: '3'.repeat(40) };
+    writeFileSync(join(repositoryEvidence, 'exposed.json'), JSON.stringify([feederRow]));
+    writeFileSync(join(externalEvidence, 'exposed.json'), JSON.stringify([{ fix: byFix.fix }]));
+    const candidates = join(root, 'candidates.json'), output = join(root, 'manifest.json');
+    writeFileSync(candidates, JSON.stringify([feederRow, byFix, eligible]));
+    const run = (...extra) => spawnSync(process.execPath, [
+      realpathSync('scripts/recall_harness.mjs'), 'freeze', '--candidates', candidates,
+      '--from', '2026-09-01', '--to', '2026-09-30', '--out', output, ...extra,
+    ], { cwd: root, encoding: 'utf8' });
+    for (const options of [['--exclude-dir', 'missing'], ['--exclude-dir', candidates], ['--exclude-dir']]) {
+      const refused = run(...options);
+      assert.notEqual(refused.status, 0);
+      assert.match(refused.stderr, /--exclude-dir/);
+      assert.equal(existsSync(output), false);
+    }
+    const result = run('--exclude-dir', externalEvidence);
+    assert.equal(result.status, 0, result.stderr);
+    const manifest = JSON.parse(readFileSync(output));
+    assert.deepEqual(manifest.cases, [eligible]);
+    assert.deepEqual(manifest.dropped, { prior_id: 1, prior_fix: 1 });
+    const digest = manifest.exclusions.prior_set_sha256;
+    assert.match(digest, /^[a-f0-9]{64}$/);
+    const duplicate = run('--exclude-dir', externalEvidence, '--exclude-dir', repositoryEvidence);
+    assert.equal(duplicate.status, 0, duplicate.stderr);
+    assert.equal(JSON.parse(readFileSync(output)).exclusions.prior_set_sha256, digest);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 test('changedFiles and engineCoverage distinguish source loss from analysis failures', () => {
   const changes = changedFiles(Buffer.from('M\0app.py\0A\0new.py\0'));
   assert.throws(() => changedFiles(Buffer.from('M\0app.py')), /Invalid changed-file inventory/);

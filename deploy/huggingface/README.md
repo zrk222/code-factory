@@ -29,7 +29,9 @@ short_description: Polyglot code evidence for AI-assisted teams.
 
 Explore the local review workflow and its reproducible TypeScript, Ruby, Go and
 PHP qualification. The preview shows how to trace findings to source and use
-Code Factory's evidence in your editor.
+Code Factory's evidence in your editor. A local run passed 123 tests
+covering recall scoring, paired CodeQL evidence and retention.
+[Read the verification results](https://github.com/zrk222/code-factory/blob/main/docs/RECALL_PRECISION.md#recall-harness-verification).
 
 **[Open the preview](https://huggingface.co/spaces/zrk222/code-factory)** ·
 [Source](https://github.com/zrk222/code-factory) ·

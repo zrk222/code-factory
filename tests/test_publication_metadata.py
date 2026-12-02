@@ -19,6 +19,15 @@ from factoryline.release_integrity import _python_package_data_check
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def test_codeql_actions_share_one_immutable_release():
+    workflow = (ROOT / ".github/workflows/codeql.yml").read_text(encoding="utf-8")
+    refs = re.findall(r"uses: github/codeql-action/([^@\s]+)@([^\s]+)", workflow)
+    assert {"init", "analyze"} <= {action for action, _ in refs}
+    commits = {commit for _, commit in refs}
+    assert len(commits) == 1
+    assert re.fullmatch(r"[0-9a-f]{40}", commits.pop())
+
+
 def test_mypy_transfer_checker_is_pinned_in_the_dev_extra():
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
 
@@ -1001,7 +1010,10 @@ def test_zenodo_metadata_and_visual_evidence_are_publicly_archivable():
     assert "541 annotated synthetic findings" in metadata["description"]
     assert "Blade runtime fixtures" in metadata["description"]
     assert "114 of 161" not in metadata["description"]
-    assert "Benchmark scope and development results" in metadata["description"]
+    assert (
+        "123 passing recall-verification tests and the separate development benchmark results"
+        in metadata["description"]
+    )
     assert "Expertise.ai" not in metadata["description"]
     assert "conceptual visual walkthrough" not in metadata["description"]
     assert "prd-grill" in metadata["keywords"]
