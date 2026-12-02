@@ -1,0 +1,336 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="See a passing test miss a broken feature. Try the example in your browser, then check your own project locally.">
+  <title>Code Factory | Ship AI code with confidence</title>
+  <style>
+    :root {
+      --ink: #171610;
+      --muted: #635f54;
+      --paper: #fffaf0;
+      --cream: #f3e5c9;
+      --amber: #f4a928;
+      --amber-dark: #a85708;
+      --green: #247047;
+      --line: rgba(43, 37, 25, .15);
+      --shadow: 0 24px 70px rgba(76, 50, 13, .15);
+      --radius: 28px;
+      --focus: #075fd8;
+    }
+    * { box-sizing: border-box; }
+    html { max-width: 100%; overflow-x: clip; scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      max-width: 100%;
+      overflow-x: clip;
+      color: var(--ink);
+      background: radial-gradient(circle at 80% 6%, #ffe8b6 0, transparent 30%), var(--paper);
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      font-size: 17px;
+      line-height: 1.65;
+    }
+    a { color: inherit; }
+    a:focus-visible { outline: 3px solid var(--focus); outline-offset: 4px; }
+    .skip-link { position: fixed; left: 16px; top: 16px; transform:translateY(-200%); z-index: 20; padding: .9rem 1.2rem; border-radius: 12px; background: var(--ink); color: white; }
+    .skip-link:focus { top:16px; transform:none; visibility:visible; }
+    .shell { width: min(1160px, calc(100% - 40px)); margin: 0 auto; }
+    header { display: flex; align-items: center; justify-content: space-between; padding: 24px 0; }
+    .brand { display: flex; align-items: center; gap: 12px; font-weight: 850; letter-spacing: -.02em; text-decoration: none; }
+    .mark { display: grid; place-items: center; width: 42px; height: 42px; border-radius: 13px; background: var(--ink); color: var(--amber); }
+    nav { display: flex; gap: 22px; align-items: center; }
+    nav a { color: var(--muted); font-size: 1rem; font-weight: 700; text-decoration: none; }
+    .hero { display: grid; grid-template-columns: 1.02fr .98fr; gap: clamp(40px, 6vw, 82px); align-items: center; padding: 76px 0 100px; }
+    .eyebrow { color: var(--amber-dark); font-size: .9rem; font-weight: 900; letter-spacing: .16em; text-transform: uppercase; }
+    h1 { max-width: 12ch; margin: 16px 0 24px; font-size: clamp(3.2rem, 7vw, 6.8rem); line-height: normal; letter-spacing: -.075em; }
+    .lede { max-width: 58ch; margin: 0 0 32px; color: var(--muted); font-size: clamp(1.05rem, 2vw, 1.3rem); }
+    .actions { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+    .actions-center { justify-content: center; }
+    .button { min-height: 50px; padding: .9rem 1.25rem; border: 1px solid var(--line); border-radius: 14px; font-weight: 850; text-decoration: none; transition: transform .2s ease, box-shadow .2s ease, background-color .2s ease; }
+    .button:hover { transform: translateY(-2px); box-shadow: 0 10px 25px rgba(65, 40, 8, .13); }
+    .primary { background: var(--ink); color: white; border-color: var(--ink); }
+    .proof .secondary { border-color: rgba(255,255,255,.46); color: white; }
+    .trust { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-top: 18px; color: var(--green); font-size: .95rem; font-weight: 750; }
+    .trust span { display: inline-flex; align-items: center; gap: 6px; }
+    .visual { overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius); background: var(--cream); box-shadow: var(--shadow); }
+    .visual img { display: block; width: 100%; aspect-ratio: 16 / 10; object-fit: cover; object-position: top left; }
+    .visual figcaption { padding: 14px 18px; border-top: 1px solid var(--line); color: var(--muted); background: white; font-size: .95rem; }
+    section { padding: 7vw 0; }
+    .section-head { display: grid; grid-template-columns: 1fr 1fr; gap: 30px; align-items: end; margin-bottom: 42px; }
+    h2 { margin: 0; font-size: clamp(2.2rem, 5vw, 4.4rem); line-height: normal; letter-spacing: -.055em; }
+    .section-head p { margin: 0; color: var(--muted); }
+    .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 18px; }
+    .native-harness-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .card { padding: 28px; border: 1px solid var(--line); border-radius: 20px; background: rgba(255,255,255,.66); }
+    .card span { color: var(--amber-dark); font-size: .9rem; font-weight: 900; letter-spacing: .12em; text-transform: uppercase; }
+    .card h3 { margin: 12px 0 8px; font-size: 1.28rem; }
+    .card p { margin: 0; color: var(--muted); font-size: 1rem; }
+    .proof { display: grid; grid-template-columns: 1fr 1fr; gap: 38px; align-items: center; padding: clamp(30px, 6vw, 64px); border-radius: var(--radius); background: var(--ink); color: white; }
+    .proof > * { min-width: 0; }
+    .proof p { color: #d9d3c7; }
+    pre { width: 100%; min-width: 0; max-width: 100%; overflow-x: auto; margin: 0; padding: 24px; border: 1px solid rgba(255,255,255,.14); border-radius: 18px; background: #0d0d0b; color: #ffd47c; font: 600 .95rem/1.7 ui-monospace, SFMono-Regular, Consolas, monospace; }
+    .gallery { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+    .gallery img { display: block; width: 100%; border-radius: 18px; border: 1px solid var(--line); background: var(--cream); }
+    .dashboard-feature { margin: 26px 0 0; overflow: hidden; border: 1px solid var(--line); border-radius: 22px; background: #0b1423; box-shadow: var(--shadow); }
+    .dashboard-feature img { display: block; width: 100%; height: auto; }
+    .dashboard-feature figcaption { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; padding: 18px; background: white; color: var(--muted); font-size: .9rem; }
+    .dashboard-feature figcaption strong { display: block; color: var(--ink); }
+    .boundary { margin-top: 18px; color: var(--muted); font-size: .95rem; text-align: center; }
+    .final { text-align: center; padding-bottom: 120px; }
+    .final h2 { max-width: 16ch; margin: 0 auto 28px; }
+    footer { display: flex; justify-content: space-between; gap: 20px; padding: 28px 0 42px; border-top: 1px solid var(--line); color: var(--muted); font-size: .95rem; }
+    @media (max-width: 50rem) {
+      nav a:not(.button) { display: none; }
+      .hero, .section-head, .proof { grid-template-columns: 1fr; }
+      .hero { padding-top: 48px; }
+      .grid, .gallery, .dashboard-feature figcaption { grid-template-columns: 1fr; }
+      h1 { font-size: clamp(3.2rem, 17vw, 5.4rem); }
+      section { padding: 68px 0; }
+      footer { flex-direction: column; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      .button { transition: none; }
+      .button:hover { transform: none; }
+    }
+
+    .hero { grid-template-columns: 1fr; gap: 28px; padding: 36px 0 64px; }
+    h1 { max-width: 22ch; font-size: clamp(2.7rem, 5.5vw, 4.6rem); line-height: normal; letter-spacing: -.05em; margin: 14px 0 20px; }
+    .lede { max-width: 76ch; font-size: 1.12rem; margin-bottom: 18px; }
+    .story { width: min(960px,100%); margin: 0; scroll-margin-top: 24px; }
+    .section-head { grid-template-columns:1.3fr .7fr; align-items:start; } .section-head h2 { font-size:clamp(2rem,3.6vw,3.25rem); line-height:normal; } @media(max-width:50rem) { .section-head { grid-template-columns:1fr; } }
+    .section-head .eyebrow { grid-column:1/-1; } #ai-tools .grid { grid-template-columns:repeat(3,minmax(0,1fr)); } @media(max-width:50rem) { #ai-tools .grid { grid-template-columns:1fr; } }
+    details pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:.88rem; padding:18px; }
+    section { padding:52px 0; } .card { padding:24px; }
+    details { margin:24px 0; padding:20px; border:1px solid #d8d2c8; border-radius:16px; } summary { cursor:pointer; min-height:44px; font-weight:700; } details p { max-width:78ch; }
+    .story video { display: block; width: 100%; aspect-ratio: 16/9; background: #111; object-fit: contain; }
+    .story-layout { display:grid; grid-template-columns:minmax(240px,390px) minmax(0,1fr); gap:40px; align-items:center; margin-top:28px; }
+    .story video { aspect-ratio:9/16; }
+    @media(max-width:50rem) { .story-layout { grid-template-columns:1fr; gap:20px; } .story { max-width:340px; margin:auto; } h1 { font-size:2.6rem; } .lede { font-size:1rem; } }
+.first-proof { display: grid; gap: 16px; padding: 12px 0 36px; }
+.first-proof .lede { margin: 0; }
+.proof-comparison { display: grid; grid-template-columns: 1fr 1fr; gap: 1px; background: var(--line); }
+.proof-comparison > div { min-width: 0; background: var(--paper); padding: clamp(12px, 3vw, 28px); }
+.proof-comparison h2 { font-size: clamp(1.05rem, 2.5vw, 1.55rem); letter-spacing: -.02em; }
+.proof-comparison pre { padding: 12px; font-size: .85rem; margin: 10px 0 0; }
+.proof-comparison .broken code { color: #ffda93; }
+.first-proof button { font: inherit; font-weight: 750; cursor: pointer; }
+.first-proof #share-proof { justify-self: start; background: var(--paper); }
+.first-proof button:focus-visible, summary:focus-visible { outline: 3px solid var(--focus); outline-offset: 4px; }
+.first-proof .result { margin: 0; color: var(--green); font-size: 1.1rem; font-weight: 800; }
+.first-proof .result:empty { margin-top: -16px; }
+.first-proof details pre { margin-top: 8px; }
+.proof-form { display: grid; gap: 10px; max-width: 44rem; margin-top: 14px; }
+.proof-form textarea, .proof-form input { width: 100%; min-height: 44px; padding: 10px; font: inherit; color: var(--ink); background: white; border: 1px solid var(--muted); border-radius: 8px; }
+.proof-form input:valid { border-color: var(--green); }
+.proof-form input:user-invalid { border-color: var(--amber-dark); }
+.proof-form button { justify-self: start; background: white; font: inherit; cursor: pointer; }
+.proof-form :focus-visible { outline: 3px solid var(--focus); outline-offset: 4px; }
+.proof-form [role="status"] { margin: 0; overflow-wrap: anywhere; }
+@media(max-width: 31rem) { .proof-comparison { grid-template-columns: 1fr; } }
+</style>
+<style>
+/* Independent presentation repair: keep approved content, expose both video controls. */
+header { padding: 12px 0; }
+.hero { padding: 12px 0 36px; }
+h1 { font-size: clamp(1.8rem,4.5vw,4.2rem); line-height:normal; margin:10px 0 18px; max-width:28ch; }
+.preview-videos { grid-template-columns:minmax(0,1fr) minmax(0,1fr); align-items:start; gap:24px; margin:0 0 24px; }
+.preview-videos .story { width:100%; max-width:none; }
+.preview-videos video, .preview-videos .story video { width:100%; height:270px; aspect-ratio:auto; object-fit:contain; background:#111; }
+.preview-videos #operations { padding:0; }
+.preview-videos #operations .shell { width:100%; }
+.preview-videos .section-head { display:block; margin:0 0 12px; }
+.preview-videos .section-head h2 { font-size:1.3rem; letter-spacing:-.025em; margin:0 0 8px; }
+.preview-videos .section-head p { font-size:.92rem; line-height:1.5; }
+.preview-videos figcaption { font-size:.85rem; line-height:1.5; padding:12px 14px; }
+.brick-grid { grid-template-columns:repeat(3,minmax(0,1fr)); }
+@media(max-width:50rem) {
+ .shell { width:calc(100% - 28px); }
+ header { padding:10px 0; }
+ .brand { font-size:.95rem; gap:8px; }
+ nav .button { min-height:40px; padding:8px 10px; font-size:.8rem; }
+ .hero { padding-top:8px; }
+ .eyebrow { font-size:.68rem; letter-spacing:.1em; }
+ h1 { font-size:2.15rem; margin:8px 0 14px; }
+ .preview-videos { grid-template-columns:1fr; gap:18px; margin-top:0; }
+ .preview-videos video, .preview-videos .story video { height:150px; }
+ .preview-videos figcaption { font-size:.78rem; }
+ .preview-videos .section-head { margin-bottom:10px; }
+ .preview-videos .section-head p { font-size:.86rem; }
+ .brick-grid { grid-template-columns:1fr; }
+}
+.first-proof { display: grid; gap: 18px; }
+.first-proof .lede { margin: 0; }
+.proof-comparison { display: grid; grid-template-columns: 1fr 1fr; gap: 1px; background: var(--line); }
+.proof-comparison > div { min-width: 0; background: var(--paper); padding: clamp(12px, 3vw, 28px); }
+.proof-comparison h2 { font-size: clamp(1.05rem, 2.5vw, 1.55rem); letter-spacing: -.02em; }
+.proof-comparison pre { padding: 12px; font-size: .85rem; margin: 10px 0 0; }
+.proof-comparison .broken code { color: #ffda93; }
+.first-proof button { font: inherit; font-weight: 750; cursor: pointer; }
+.first-proof button:focus-visible, summary:focus-visible { outline: 3px solid var(--focus); outline-offset: 4px; }
+.first-proof .result { margin: 0; min-height: 1.65em; font-weight: 750; }
+.first-proof details pre { margin-top: 8px; }
+@media(max-width: 31rem) { .proof-comparison { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to product proof</a>
+  <div class="shell">
+    <header>
+      <a class="brand" href="#main" aria-label="Code Factory home"><span class="mark">CF</span> Code Factory</a>
+      <nav aria-label="Primary navigation">
+        <a href="#story-video">Product tour</a>
+        <a href="https://github.com/zrk222/code-factory" target="_blank" rel="noopener noreferrer">GitHub source</a>
+        <a class="button" href="#bricks">Meet the bricks</a>
+      </nav>
+    </header>
+  </div>
+
+  <main id="main" tabindex="-1">
+    <div class="shell hero">
+      <div>
+        <section class="first-proof" id="first-proof" aria-labelledby="first-proof-title">
+          <div>
+            <h1 id="first-proof-title">Ship AI code with confidence.</h1>
+            <p class="lede">Can a green test miss a broken feature? Try this free-shipping example.</p>
+          </div>
+          <div class="visual proof-comparison" aria-label="Original and broken feature comparison">
+            <div>
+              <h2 id="original-title">Original · Free shipping at 50 USD</h2>
+              <pre><code id="original-code">return subtotal >= 50</code></pre>
+            </div>
+            <div class="broken">
+              <h2 id="broken-title">Broken · Never free</h2>
+              <pre><code>return False</code></pre>
+            </div>
+          </div>
+          <p class="lede">The test checks that the answer is true or false. Try it on both versions.</p>
+          <div class="actions">
+            <button class="button primary" type="button" id="run-proof" hidden>Run the same test on both</button>
+          </div>
+          <p class="result" id="proof-result" role="status"></p>
+          <button class="button" type="button" id="share-proof" hidden>Download proof card</button>
+          <noscript><p>Both versions pass. The broken feature still charges for shipping on a 60 USD order.</p></noscript>
+          <details>
+            <summary>What we checked</summary>
+            <p id="strong-proof-detail">For a 60 USD order, the original returns true and the broken version returns false.</p>
+            <pre><code id="strong-proof">assert free_shipping(60) is True</code></pre>
+            <p>The browser runs this sample locally. <a href="#receipt-witness">Look up a signed receipt</a> to review provenance.</p>
+          </details>
+          <details id="custom-proof" hidden>
+            <summary>Try a Python snippet or public file</summary>
+            <form class="proof-form" id="snippet-form">
+              <label for="snippet">One function that returns whether its input meets a number</label>
+              <textarea id="snippet" rows="3" maxlength="4096" spellcheck="false">def free_shipping(subtotal):
+    return subtotal >= 50</textarea>
+              <button type="submit" class="button">Try this function</button>
+            </form>
+            <form class="proof-form" id="public-file-form">
+              <label for="public-file">Or load a public GitHub file at a specific commit</label>
+              <input id="public-file" type="url" placeholder="https://github.com/owner/repo/blob/commit/file.py" maxlength="512" required>
+              <button type="submit" class="button">Try the public file</button>
+            </form>
+            <p id="source-status" role="status"></p>
+          </details>
+          <p><a href="#start">Check your own project</a> or try <code>uvx --from factoryline-code-factory factory first-proof</code> locally.</p>
+        </section>
+        <section id="bricks" aria-labelledby="bricks-title">
+          <div class="section-head">
+            <h2 id="bricks-title">One first proof. Five bricks when you need them.</h2>
+            <p>Start with FactoryLine. Add the tools you need as you go from an idea to a change your team can review.</p>
+          </div>
+          <div class="grid brick-grid">
+            <article class="card"><h3>FactoryLine</h3><p>Scan code, challenge tests and review the evidence before shipping.</p></article>
+            <article class="card"><h3>SpecLine</h3><p>Turn an idea into requirements and acceptance checks.</p></article>
+            <article class="card"><h3>ForgeLine</h3><p>Build against the spec and check that tests cover the changes.</p></article>
+            <article class="card"><h3>HSF</h3><p>Run repeatable checks and see why they passed or failed.</p></article>
+            <article class="card"><h3>Prestige</h3><p>Spot usability, accessibility and design issues.</p></article>
+            <article class="card"><h3>AppForge <small>· In FactoryLine</small></h3><p>Guide web and mobile apps from starter to build and submission.</p></article>
+          </div>
+        </section>
+        <div class="story-layout preview-videos">
+          <figure class="visual story" id="story-video">
+            <video controls preload="none" playsinline poster="cf-story-v5-poster.jpg" aria-label="From requirements to WMM: Code Factory walkthrough">
+              <source src="cf-story-v5-narrated.mp4" type="video/mp4">
+              Your browser does not support embedded video. <a href="cf-story-v5-narrated.mp4">Open the walkthrough video</a>.
+            </video>
+            <figcaption>57-second narrated walkthrough. WMM screens use example data; process illustrations are labeled. Not a customer case or independent certification.</figcaption>
+          </figure>
+    <section id="operations" aria-labelledby="operations-title">
+      <div class="shell">
+        <div class="section-head"><h2 id="operations-title">How the proof layer works</h2><p>Prepare an approved plan, run its checks and inspect the receipt. This PR 354 walkthrough uses a local test fixture.</p></div>
+        <figure class="visual" style="margin:0"><video controls preload="none" playsinline poster="cf-operations-pr354-poster.png" style="display:block;width:100%;aspect-ratio:16/9;background:#111"><source src="cf-operations-pr354-105s.mp4" type="video/mp4"></video><figcaption>1:45 how-to. Command templates and reformatted local test results, not a screen recording or live Devin session. Uses PR 354 source, not the released package.</figcaption></figure>
+      </div>
+    </section>
+    <section id="receipt-witness" aria-labelledby="witness-title" hidden>
+      <div class="shell">
+        <div class="section-head"><h2 id="witness-title">Check where a proof came from.</h2><p>Open a shareable card in your browser, or look up a signed Code Factory CI receipt by its file fingerprint.</p></div>
+        <form id="card-viewer" class="proof-form">
+          <label for="card-file">Open a proof card (.json)</label>
+          <input id="card-file" type="file" accept=".json,application/json" required>
+          <button type="submit" class="button">View card</button>
+          <p id="card-status" role="status"></p>
+        </form>
+        <form id="receipt-lookup" class="proof-form">
+          <label for="receipt-digest">Receipt file SHA-256</label>
+          <input id="receipt-digest" autocomplete="off" spellcheck="false" minlength="64" maxlength="64" pattern="[a-fA-F0-9]{64}" required>
+          <button type="submit" class="button">Look up public record</button>
+          <button id="example-digest" type="button" class="button">Use a signed example</button>
+          <p>Only the fingerprint is sent to GitHub. <a href="https://github.com/zrk222/code-factory/blob/main/docs/SIGNED_RECEIPTS.md">Verify the signer with your receipt file</a>.</p>
+          <p id="receipt-status" role="status"></p>
+          <a id="attestation-record" rel="noreferrer" target="_blank" hidden>Open GitHub attestation</a>
+        </form>
+      </div>
+    </section>
+        </div>
+        <p class="lede"><strong>WMM is the example: a real app Code Factory helped assemble.</strong> Watch the starting-input-to-product story above, then inspect how the proof layer works. Generated code is a starting point, not a claim of production readiness.</p>
+      </div>
+    </div>
+
+    <section id="enterprise" aria-labelledby="enterprise-title">
+      <div class="shell">
+        <div class="section-head"><div class="eyebrow">For enterprise engineering teams</div><h2 id="enterprise-title">One workflow, from intent to evidence.</h2><p>Start a project, clarify what it must do, then inspect the work and its proof. Your team keeps the decision.</p></div>
+        <div class="grid">
+          <article class="card"><span>01 · Define</span><h3>Make the outcome clear</h3><p>PRD Grill surfaces missing decisions before scaffolding. You answer, change or reject them. Silence is not approval.</p></article>
+          <article class="card"><span>02 · Assemble</span><h3>Build a contained starting point</h3><p>SpecLine defines requirements and acceptance checks. ForgeLine coordinates scoped implementation and challenges the checks.</p></article>
+          <article class="card"><span>03 · Inspect</span><h3>See the project and its proof</h3><p>Factory Studio and Graph Ops present requirements, gates, evidence and blocked work in one local, read-only view.</p></article>
+          <article class="card"><span>04 · Decide</span><h3>Keep approval with people</h3><p>FactoryLine connects work to evidence and the next fact-derived action. A completed task or a green check is not automatic permission to release.</p></article>
+        </div>
+      </div>
+    </section>
+    <section id="ai-tools" aria-labelledby="ai-tools-title">
+      <div class="shell">
+        <div class="section-head"><h2 id="ai-tools-title">Keep your AI tools. Inspect the evidence.</h2><p>Using CodeRabbit, Devin, Blitzy or Mastra? Keep the review tied to evidence for the exact change.</p></div>
+        <div class="grid">
+          <article class="card"><span>CodeRabbit</span><h3>Put proof facts beside the review</h3><p>Prepare a neutral GitHub Check with scope, findings and evidence gaps. CodeRabbit can read completed output when its GitHub Checks integration is enabled.</p></article>
+          <article class="card"><span>Devin plugin 1.3.6</span><h3>Give the agent bounded proof context</h3><p>Eight read-only evidence tools expose signed claims and proof gaps. Your team installs and approves the profile in Devin's environment; public marketplace acceptance is separate.</p></article>
+          <article class="card"><span>Blitzy, Mastra and other tools</span><h3>Review the resulting work</h3><p>Inspect the resulting repository and evidence with the local CLI. No native Blitzy or Mastra integration or live compatibility test is claimed.</p></article>
+        </div>
+        <p class="boundary">No provider login, partnership or automatic release approval. Setup and support vary by tool.</p>
+      </div>
+    </section>
+    <section id="start" aria-labelledby="start-title">
+      <div class="shell"><div class="section-head"><h2 id="start-title">Check your own project.</h2><p>Run a free Python source check from your project folder. If you use an editor, start with the current file.</p></div>
+        <pre><code>uvx --from factoryline-code-factory factory scan --static-only</code></pre>
+        <ul>
+          <li><a href="https://github.com/zrk222/code-factory/blob/main/editors/vscode/README.md">See findings in VS Code</a></li>
+          <li><a href="https://github.com/zrk222/code-factory/blob/main/docs/GITHUB_PROOF_REVIEW.md">Check an AI-generated pull request</a></li>
+          <li><a href="https://github.com/zrk222/code-factory/blob/main/docs/FIRST_USE.md">Prove a test can fail</a></li>
+        </ul>
+        <p>Checking code with a team? <a href="https://github.com/zrk222/code-factory/blob/main/docs/COMMERCIAL_PACKAGING.md">See team proof options and availability</a>.</p>
+        <p><a href="https://github.com/zrk222/code-factory/discussions">Share feedback on GitHub</a>.</p>
+        <p><strong>Code Factory 0.51.0.</strong> Broader code coverage. Findings you can verify. Configure TypeScript, Ruby, Go and PHP workers and trace their output to source.</p>
+        <p>Native verification matched 541 annotated fixture findings and checked 65 detector removals. Blade runtime fixtures track input across dynamic and nested includes. A local run passed 123 tests covering recall scoring, paired CodeQL evidence and retention. <a href="https://github.com/zrk222/code-factory/blob/main/docs/RECALL_PRECISION.md#0510-development-results" target="_blank" rel="noopener noreferrer">Read the development results and their scope</a>.</p>
+
+        <details id="seeded-demo"><summary>Release status, examples and limits</summary>        <p><a href="https://github.com/zrk222/code-factory/blob/main/docs/evidence/polyglot-readiness-round7.json" target="_blank" rel="noopener noreferrer">Historical per-language results and limits</a>.</p><p><strong>Seeded finding example:</strong> sample tenant-read inputs illustrate a finding and repaired case. This is not a live scan, tenant-isolation proof, accuracy benchmark or independent review. Candidate CI verification and human review are still required.</p><p>See provider availability for the core 0.51.0 and editor 1.4.0 release. <a href="https://github.com/zrk222/code-factory/blob/main/docs/RELEASE_CHANNELS.md" target="_blank" rel="noopener noreferrer">See release channels</a>. PR 354 adds the bounded Proof Agent, signed execution-observation checks and Devin evidence profile.</p><p>The Proof Agent runs a human-approved signed plan and records evidence for review. It does not approve its result. Signed-observation checks establish the declared observation binding, not code correctness or release readiness. Local tests do not establish marketplace availability or live provider compatibility.</p><p>Audit depth depends on language, project policy and supplied evidence. The default static scan analyzes Python. Other native analysis requires configured workers. Check the result status and audited file count, even when the command exits 0. Static inventory is not runtime proof. This is a static preview, not a hosted repository scanner.</p><p><a href="https://github.com/zrk222/code-factory/blob/main/docs/AI_CLIENTS.md" target="_blank" rel="noopener noreferrer">Client setup and boundaries</a> · <a href="https://github.com/zrk222/code-factory/blob/main/docs/CODERABBIT_INTEROP.md" target="_blank" rel="noopener noreferrer">CodeRabbit handoff</a></p></details>
+      </div>
+    </section>
+  </main>
+
+  <div class="shell">
+    <footer><span>Code Factory 0.51.0 · Static workflow overview · Provider availability tracked separately</span><span><a href="https://github.com/zrk222/code-factory" target="_blank" rel="noopener noreferrer">GitHub</a> · <a href="https://github.com/zrk222/code-factory/blob/main/docs/commercial-model.md" target="_blank" rel="noopener noreferrer">Package licensing</a> · <a href="https://pypi.org/project/factoryline-code-factory/0.51.0/" target="_blank" rel="noopener noreferrer">PyPI 0.51.0</a> · <a href="https://github.com/zrk222/code-factory/releases/tag/v0.51.0" target="_blank" rel="noopener noreferrer">GitHub release v0.51.0</a> · <a href="https://doi.org/10.5281/zenodo.24740486" target="_blank" rel="noopener noreferrer">Zenodo</a></span></footer>
+  </div>
+<script src="proof.js" defer></script>
+</body>
+  </html>
