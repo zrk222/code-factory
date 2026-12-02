@@ -6548,6 +6548,50 @@ rules:
     languages: [java]
     mode: taint
     pattern-sources:
+      # An escaping failure must not put the original value back in the literal.
+      - label: JDBC_UNESCAPED_FALLBACK
+        exact: true
+        patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  import org.postgresql.core.Utils;
+                  ...
+              - pattern-inside: |
+                  import com.amazon.redshift.core.Utils;
+                  ...
+          - pattern-inside: |
+              $B.append('\'');
+              ...
+              try {
+                ...
+                $B = Utils.escapeLiteral($B, $INPUT, ...);
+                ...
+              } catch (SQLException $ERROR) {
+                ...
+                $B.append($FALLBACK);
+                ...
+              }
+              ...
+              $B.append('\'');
+              ...
+          - pattern-inside: |
+              try { ... }
+              catch (SQLException $ERROR) {
+                ...
+                $B.append($FALLBACK);
+                ...
+              }
+          - pattern: $B.append($FALLBACK)
+          - pattern-not-inside: |
+              try { ... }
+              catch (SQLException $ERROR) {
+                ...
+                $B.append($FALLBACK);
+                ...
+                throw $TERMINATE;
+              }
+          - metavariable-comparison: {comparison: 'str($INPUT) == str($FALLBACK)'}
+          - focus-metavariable: $FALLBACK
       - label: SQL_GUARD_INPUT
         exact: true
         patterns:
@@ -6600,6 +6644,10 @@ rules:
           # Validation, allow-list and quoting helpers return a value the caller has vetted.
           - metavariable-regex: {metavariable: $F, regex: '(?i)^\w*(valid|sanitiz|escape|quote|allow|whitelist)\w*$'}
     pattern-sinks:
+      - requires: JDBC_UNESCAPED_FALLBACK
+        patterns:
+          - pattern: $B.append($VALUE)
+          - focus-metavariable: $VALUE
       # Track hand-quoted values into the mapper type declared by the MyBatis service.
       - requires: SQL_MAPPER_LIST
         patterns:

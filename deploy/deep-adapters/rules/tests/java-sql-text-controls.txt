@@ -1,3 +1,5 @@
+import java.sql.SQLException;
+import org.postgresql.core.Utils;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.sql.DriverManager;
@@ -283,4 +285,49 @@ class LiteralRenderingControl {
         // ok: java.parameter-sql-text
         return context.getDialect().inlineLiteral(renderer.render(value));
     }
+}
+
+class PgRaw {
+  static String cast(String text, boolean standard) {
+    StringBuilder result = new StringBuilder();
+    result.append('\'');
+    try {
+      result = Utils.escapeLiteral(result, text, standard);
+    } catch (SQLException exception) {
+      // ruleid: java.parameter-sql-text
+      result.append(text);
+    }
+    result.append('\'');
+    return result.toString();
+  }
+}
+
+class PgSafe {
+  static String cast(String text, boolean standard) {
+    StringBuilder result = new StringBuilder();
+    result.append('\'');
+    try {
+      result = Utils.escapeLiteral(result, text, standard);
+    } catch (SQLException exception) {
+      // ok: java.parameter-sql-text
+      result.append("unavailable");
+    }
+    result.append('\'');
+    return result.toString();
+  }
+}
+
+class PgRethrow {
+  static String cast(String text, boolean standard) {
+    StringBuilder result = new StringBuilder();
+    result.append('\'');
+    try {
+      result = Utils.escapeLiteral(result, text, standard);
+    } catch (SQLException exception) {
+      // ok: java.parameter-sql-text
+      result.append(text); throw new IllegalArgumentException(exception);
+    }
+    result.append('\'');
+    return result.toString();
+  }
 }
