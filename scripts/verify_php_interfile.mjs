@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { docker } from './verify_worker_cves.mjs';
 import { phpRegisteredAdvisory, prepareRegisteredPhpPair } from './php_registered_pair.mjs';
+import { profileArgv } from './recall_harness.mjs';
 
 const [image, output, variant, ...extra] = process.argv.slice(2);
 const replayPair = variant === '--extended' && extra.length === 1 && extra[0] === '--registered-pair';
@@ -108,16 +109,20 @@ try {
     options: { taint_interfile: true }, 'pattern-sources': [{ pattern: 'marker_from_fixture()' }],
     'pattern-sinks': [{ pattern: 'record_test_marker(...)' }],
   }] }));
-  const fixed = profile.commands[0].argv.slice(2, profile.commands[0].argv.indexOf('--config'));
-  const scan = (dir, config, flags, mounts = []) => docker([...isolation, ...mount(dir, '/src'), ...mounts,
-    '--entrypoint', '/usr/bin/opengrep', id, 'scan', ...flags, '--strict', '--quiet',
-    '--no-rewrite-rule-ids', '--config', config, '--json', '/src']).stdout;
+  const scan = (dir, rules, mounts = [], interfile = true) => {
+    const argv = profile.commands[0].argv.filter(arg => interfile || arg !== '--enable-interfile');
+    const [bin, ...args] = profileArgv({ ...profile, commands: [{ argv }] }, {
+      bin: argv[0], rules, report: '/out/fixture.sarif', source: '/src',
+      extra: ['--strict', '--quiet', '--no-rewrite-rule-ids'],
+    });
+    const output = args.indexOf('--sarif-output');
+    assert.ok(output >= 0, 'PHP interfile profile requires a SARIF output argument');
+    args.splice(output, 2, '--json');
+    return docker([...isolation, ...mount(dir, '/src'), ...mounts, '--entrypoint', bin, id, ...args]).stdout;
+  };
   receipt.controls = {};
-  for (const [name, dir, flags] of [
-    ['interfile', source, fixed], ['disabled', source, fixed.filter(flag => flag !== '--enable-interfile')],
-    ['safe', safe, fixed],
-  ]) {
-    const raw = scan(dir, '/proof/marker.json', flags, mount(marker, '/proof/marker.json'));
+  for (const [name, dir] of [['interfile', source], ['disabled', source], ['safe', safe]]) {
+    const raw = scan(dir, '/proof/marker.json', mount(marker, '/proof/marker.json'), name !== 'disabled');
     writeFileSync(`${output}.${name}.json`, raw);
     const native = JSON.parse(raw);
     assert.deepEqual(native.errors, []);
@@ -142,7 +147,7 @@ try {
         + `function store_fixture_name($archive) { return file_put_contents('/work/' . ${fileName}, 'fixture'); }\n`;
       writeFileSync(join(dir, 'helper.php'), helper);
       writeFileSync(join(dir, 'main.php'), main);
-      const raw = scan(dir, '/opt/factory/rules/semgrep-pattern-limited.yml', fixed);
+      const raw = scan(dir, '/opt/factory/rules/semgrep-pattern-limited.yml');
       const { results, errors } = JSON.parse(raw);
       assert.deepEqual(errors, []);
       assert.deepEqual(results.map(result => result.check_id).sort(), guarded ? [] : addedRules);
@@ -167,7 +172,7 @@ try {
       }
     }
     assert.equal(expected.length, 5);
-    const raw = scan(dir, '/opt/factory/rules/semgrep-pattern-limited.yml', fixed);
+    const raw = scan(dir, '/opt/factory/rules/semgrep-pattern-limited.yml');
     const { results, errors } = JSON.parse(raw);
     assert.deepEqual(errors, []);
     const findings = results.filter(result => branches.includes(result.check_id));
