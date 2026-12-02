@@ -1026,6 +1026,16 @@ test('registered CodeQL plans reconcile the exact query set and keep absent case
   const verdict = blocked.case_evidence.find(entry => entry.advisory === divergent.ghsa).layers.at(-1);
   assert.deepEqual(verdict.deferred_plan_sha256s, deferred.deferred_plan_sha256s);
   assert.equal(blocked.combined_hunk_hits, routed.pattern_join.combined_hunk_hits);
+  const unreplayed = JSON.parse(readFileSync(join(root, pattern.path), 'utf8'));
+  unreplayed.scanner_path_policy = 'opengrep-2.1.0-target-inventory-v1';
+  const excluded = unreplayed.cases.find(entry => entry.ghsa === divergent.ghsa);
+  for (const file of Object.values(excluded.file_coverage).flat()) {
+    Object.assign(file, { state: 'excluded', reason: 'scanner_path_policy', policy: 'rule_path_exclusions' });
+  }
+  const excludedPin = json('routing-excluded.json', unreplayed);
+  const excludedJoin = run({ ...cohort, schema: 'factory.recall-codeql-cohort.v2' },
+    { ...excludedPin, path: join(root, excludedPin.path) }).pattern_join;
+  assert.deepEqual(excludedJoin.follow_up.find(entry => entry.advisory === divergent.ghsa).plan_sha256s, []);
   const unrelatedCapture = side => {
     const captured = capture(side);
     const observation = JSON.parse(readFileSync(join(root, captured.observation.path), 'utf8'));
