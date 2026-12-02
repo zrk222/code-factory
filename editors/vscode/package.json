@@ -144,7 +144,7 @@
       },
       {
         "command": "factoryline.draftTestProof",
-        "title": "FactoryLine: Draft Unapproved Test Proof"
+        "title": "FactoryLine: Prove a Test Can Fail"
       },
       {
         "command": "factoryline.scanCurrentFile",

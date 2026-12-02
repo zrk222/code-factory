@@ -1,47 +1,38 @@
 # Code Factory
 
-**Your AI writes the change. Code Factory shows what was actually checked.**
-Review agent-written code by collecting local software review evidence:
-trace findings to their source, challenge weak tests, and keep the release
-decision with your team. Code Factory does not certify software.
+**Ship AI code with confidence.** See what your tests actually prove. Code
+Factory keeps your source and release decisions local.
 
-**Code Factory 0.51.0** release candidate
-
-[Release downloads](https://github.com/zrk222/code-factory/releases) ·
-[Release channels](docs/RELEASE_CHANNELS.md) ·
-[Quick guide](docs/START_HERE.md) · [Package licensing](docs/commercial-model.md) ·
-[Screenshots](#product-walkthrough)
-
-```powershell
-python -m pip install factoryline-code-factory
-factory scan --root . --static-only
+```text
+uvx --from factoryline-code-factory factory first-proof
 ```
 
-The install command selects the latest published core. The core runs on
-Python 3.10+. The full `[factory]` install requires Python 3.11+.
+A sample free-shipping feature breaks. The weak test still passes. See the
+stronger test catch it, then share the proof card.
 
-The default static scan analyzes Python. Other native analysis requires
-[configured workers](docs/START_HERE.md). A scan can exit 0 with status
-`INCOMPLETE`. Check that status and the audited file count before relying on it.
+[Try it without installing](https://zrk222.github.io/code-factory/playground/#first-proof)
+
+> **What a clean scan means.** The Python source checks found nothing to
+> report. Runtime behavior still needs tests. Check for `INCOMPLETE` before
+> relying on the scan in CI.
+
+## Pick your next step
+
+If you only do one thing, try `factory first-proof` above.
+
+| I want to… | Start here |
+| --- | --- |
+| Check my AI-generated PR | [Review the change and its proof](docs/GITHUB_PROOF_REVIEW.md) |
+| Scan my Django app | `uvx --from factoryline-code-factory factory scan --static-only` |
+| Prove my tests can fail | [Challenge a test locally](docs/FIRST_USE.md) |
+| See inline findings | [Scan the current file in VS Code](editors/vscode/README.md) |
 
 ## What changed in 0.51.0
 
-**Broader code coverage. Findings you can verify.** This major quality-engineering
-update adds cross-file TypeScript controls, improves Ruby, Go and PHP source
-intake, and follows up on `.phtml` with configured OpenGrep workers. Native
-verification matched 541 annotated fixture findings and checked all 65
-reviewed detector-removal controls.
-
-Blade runtime fixtures track inputs across dynamic and nested includes.
-The [recall and precision evidence](docs/RECALL_PRECISION.md) gives the
-development results and a local run of **123 passing recall-verification
-tests** covering scoring, paired CodeQL evidence and retention.
-
-| What you need | Command |
-| --- | --- |
-| Quick Python source review | `factory scan --root . --static-only` |
-| Deeper review with available evidence | `factory scan --root .` |
-| Visual review workspace | `factory studio --root .` |
+[**Code Factory 0.51.0**](https://github.com/zrk222/code-factory/releases/tag/v0.51.0)
+follows TypeScript across files and recognizes more Ruby, Go and PHP project
+files with configured workers. The [validation notes](docs/RECALL_PRECISION.md)
+separate development measurements, fixture results and benchmark test counts.
 
 Review the findings, repair the code, and rerun your tests and affected checks.
 Quick scan reads Python source without running your project. Deep scan adds
@@ -52,11 +43,12 @@ scan does not establish runtime coverage. Missing evidence stays **INCOMPLETE**.
 `factory --help` shows the common paths; `factory --help-all` lists the full CLI.
 `factory guide` helps you choose the next step.
 The [quick guide](docs/START_HERE.md) explains scan results and CI options.
+Code Factory does not certify software.
 
 ## The five bricks
 
-Code Factory is five installable bricks. The core works alone; the others join
-when you install the full toolchain.
+Code Factory is five installable bricks. The core works on Python 3.10+.
+The full `[factory]` install requires Python 3.11+.
 
 | Brick | Answers | First command |
 | --- | --- | --- |
@@ -68,16 +60,6 @@ when you install the full toolchain.
 
 AppForge (app and mobile delivery) runs inside the core, not as a separate brick.
 
-**First five minutes:**
-
-1. `factory scan --root . --static-only`: findings with file and line (about a second on a small project).
-2. `factory first-proof --root .`: a sandbox test that cannot fail, caught and written to a shareable receipt.
-3. `python -m pip install "factoryline-code-factory[factory]"`, then `factory doctor`: which bricks are installed.
-4. `factory init`, then `factory assemble <feature> --dry-run`: which brick runs each stage, and the one next
-   step (`first_run.next`). Nothing executes in a dry run.
-
-Core 0.50.0 connects these steps in a resumable local mission with recorded
-recovery and resource-aware checks.
 [Install the full toolchain](docs/START_HERE.md#install-the-full-toolchain) or see
 the [proof workflow](docs/PROOF_REVIEW_WORKFLOW.md).
 
@@ -92,6 +74,7 @@ the [proof workflow](docs/PROOF_REVIEW_WORKFLOW.md).
 [Runtime assurance](docs/RUNTIME_ASSURANCE.md) ·
 [GitHub review](docs/GITHUB_PROOF_REVIEW.md) ·
 [Release channels and publication evidence](docs/RELEASE_CHANNELS.md) ·
+[Package licensing](docs/commercial-model.md) ·
 [Changelog](CHANGELOG.md) ·
 [Audit condition inventory](docs/AUDIT_CONDITION_INVENTORY.md) ·
 Historical [repository self-audit receipt](evidence/self-audit/quality-reassessment-2026-10-04.json) ·

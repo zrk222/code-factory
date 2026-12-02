@@ -230,6 +230,12 @@ Set `factoryline.command` if the `factory` executable is not on VS Code's PATH.
 `factory scan --static-only --json` on a temporary copy of one saved Python file in a
 trusted workspace and show its findings as diagnostics. The scan sees that file alone,
 so cross-file context is not applied; it grants no write or execute authority.
+
+To challenge a test, select **Prove this test can fail…** above its declaration
+or choose **FactoryLine: Prove a Test Can Fail** from the Command Palette.
+FactoryLine opens a local draft beside your code. Supply and review the two
+test commands before running the proof.
+
 Product Missions create only supervised, approval-required local packets and do
 not grant execute, merge, deploy, publish, connector, credential, or messaging authority.
 Requirement CodeLens navigation reads bounded local text artifacts only; it does

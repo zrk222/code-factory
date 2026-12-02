@@ -244,7 +244,9 @@ def test_public_ctas_are_outcome_led_and_preserve_proof_boundaries():
     concise_readme = " ".join(readme.split())
 
     value = "Catch AI-generated tests that could never fail — before review."
-    assert "collecting local software review evidence" in concise_readme
+    assert "Ship AI code with confidence" in concise_readme
+    assert "uvx --from factoryline-code-factory factory first-proof" in concise_readme
+    assert "keeps your source and release decisions local" in concise_readme
     assert "does not certify software" in concise_readme
     assert "factory --help" in concise_readme
     assert "factory guide" in concise_readme

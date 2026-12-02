@@ -55,6 +55,21 @@ returns `UNSIGNED`; Code Factory never upgrades that state to `VERIFIED`.
 
 ## GitHub Actions
 
+The browser witness looks up public Code Factory CI attestations in GitHub's
+registry by the SHA-256 of the **receipt file bytes**. The proof card's digest
+describes the card itself. The browser sends only the fingerprint.
+
+With the original CI receipt file, verify the signer and signature:
+
+```bash
+gh attestation verify ci-receipt.json --repo zrk222/code-factory \
+  --signer-workflow zrk222/code-factory/.github/workflows/signed-receipts.yml \
+  --source-ref refs/heads/main --deny-self-hosted-runners
+```
+
+The witness locates a signed record. The verification command checks its
+signature, signer and file binding. Neither decides software readiness.
+
 The repository workflow
 [`signed-receipts.yml`](../.github/workflows/signed-receipts.yml) creates a real
 receipt, signs it with GitHub's ambient OIDC identity, verifies that exact

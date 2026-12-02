@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.51.0 — release candidate
+## 0.51.0 — 2026-12-02
 
 - Enable cross-file TypeScript in the Linux CodeQL worker, refine Ruby, Go and PHP source intake, and include `.phtml` in supplemental OpenGrep scoring.
 - Match 541 annotations with 65 detector-removal controls in the [signed four-language static qualification](https://github.com/zrk222/code-factory/actions/runs/46794672701).
