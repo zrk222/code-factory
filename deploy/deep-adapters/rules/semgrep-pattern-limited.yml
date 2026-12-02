@@ -6274,6 +6274,17 @@ rules:
         requires: __SOURCE__
         exact: true
         pattern: String.format("'%s'", String.join("','", $VALUES))
+      # Hibernate's value handler can already format the value as SQL text.
+      - label: SQL_RENDERED_LITERAL
+        exact: true
+        patterns:
+          - pattern-inside: |
+              $T $METHOD(...) {
+                ...
+                $TYPE $HANDLER = org.hibernate.query.criteria.internal.ValueHandlerFactory.determineAppropriateHandler(...);
+                ...
+              }
+          - pattern: $HANDLER.render(...)
       - patterns:
           - pattern-either:
               - pattern-inside: $RET $M(..., $T $P, ...) { ... }
@@ -6303,6 +6314,10 @@ rules:
               }
           - pattern: $DAO.$METHOD(..., $IN_LIST, ...)
           - focus-metavariable: $IN_LIST
+      - requires: SQL_RENDERED_LITERAL
+        patterns:
+          - pattern: $CONTEXT.getDialect().inlineLiteral($ARG)
+          - focus-metavariable: $ARG
       # Parsing SQL does not establish that its table and field names are valid.
       - requires: SQL_GUARD_INPUT
         patterns:
