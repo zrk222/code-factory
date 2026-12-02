@@ -106,6 +106,40 @@ function sameObservation(previous, pin, observationSha) {
     && caseDigest([pin, previous.evidence ?? null]) === observationSha;
 }
 
+function verifyGitContextIdentity(source, row, input) {
+  requireProof(row && input && row.input_sha256 === source.case_input_sha256
+    && inputFingerprint(input) === row.input_sha256, 'Git context does not match an unresolved case revision');
+  const { side, revision, repository } = source;
+  requireProof(input.repository === repository && ['old', 'fixed'].includes(side)
+    && input.revisions[side] === revision, 'Git context does not match an unresolved case revision');
+}
+
+function verifyGitContextRoute(source, verdict) {
+  const { side, path, state, bytes } = source;
+  requireProof(!verdict.counted_in_strict_recall
+    && verdict.source_follow_up.some(gap => gap.state === 'context_required' && gap.side === side && gap.path === path)
+    && state === 'git_context_verified' && Number.isSafeInteger(bytes) && bytes >= 0 && bytes <= 1048576,
+  'Git context does not match an unresolved case revision');
+}
+
+function readGitContext(target, bytes) {
+  const fd = openSync(target, 'r');
+  try {
+    const stat = fstatSync(fd);
+    requireProof(stat.isFile() && stat.size === bytes, 'Git context size differs');
+    const buffer = Buffer.alloc(bytes + 1);
+    let offset = 0;
+    while (offset < buffer.length) {
+      const count = readSync(fd, buffer, offset, buffer.length - offset, null);
+      if (!count) break;
+      offset += count;
+    }
+    return buffer.subarray(0, offset);
+  } finally {
+    closeSync(fd);
+  }
+}
+
 export function bindGitReviewContext(join, context, pattern, root) {
   requireProof(context.schema === 'factory.recall-git-context.v1'
     && context.pattern_score_sha256 === join.pattern_score_sha256
@@ -115,30 +149,12 @@ export function bindGitReviewContext(join, context, pattern, root) {
   const bound = new Map(), seen = new Set();
   for (const source of context.rows) {
     const { advisory, side, path, repository, revision, git_blob_oid, local_path, bytes, sha256: sourceSha } = source;
-    const row = cases.get(advisory), input = revisions.get(advisory), verdict = row?.layers.at(-1);
+    const row = cases.get(advisory);
     const key = JSON.stringify([advisory, side, path]);
-    requireProof(row && input && !verdict.counted_in_strict_recall && !seen.has(key)
-      && row.input_sha256 === source.case_input_sha256 && inputFingerprint(input) === row.input_sha256
-      && input.repository === repository && ['old', 'fixed'].includes(side) && input.revisions[side] === revision
-      && verdict.source_follow_up.some(gap => gap.state === 'context_required' && gap.side === side && gap.path === path)
-      && source.state === 'git_context_verified' && Number.isSafeInteger(bytes) && bytes >= 0 && bytes <= 1048576,
-    'Git context does not match an unresolved case revision');
-    const target = reviewCapturePath(root, local_path);
-    const fd = openSync(target, 'r');
-    const buffer = Buffer.alloc(bytes + 1);
-    let offset = 0;
-    try {
-      const stat = fstatSync(fd);
-      requireProof(stat.isFile() && stat.size === bytes, 'Git context size differs');
-      while (offset < buffer.length) {
-        const count = readSync(fd, buffer, offset, buffer.length - offset, null);
-        if (!count) break;
-        offset += count;
-      }
-    } finally {
-      closeSync(fd);
-    }
-    const data = buffer.subarray(0, offset);
+    requireProof(!seen.has(key), 'Git context does not match an unresolved case revision');
+    verifyGitContextIdentity(source, row, revisions.get(advisory));
+    verifyGitContextRoute(source, row.layers.at(-1));
+    const data = readGitContext(reviewCapturePath(root, local_path), bytes);
     const oid = createHash('sha1').update(`blob ${data.length}\0`).update(data).digest('hex');
     requireProof(data.length === bytes && sha256(data) === sourceSha && oid === git_blob_oid, 'Git context bytes differ');
     seen.add(key);
