@@ -1198,6 +1198,8 @@ rules:
     severity: WARNING
     languages: [php]
     mode: taint
+    options:
+      ac_matching: false
     pattern-sources:
       - pattern: '$_GET[...]'
         exact: true
