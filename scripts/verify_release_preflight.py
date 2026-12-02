@@ -77,7 +77,7 @@ def _pairs(items):
     return output
 
 
-def _read_receipt(path, validator):
+def _read_receipt(path, validator, *, repository, commit):
     if not path.is_file():
         raise ValueError("Receipt must be a regular file")
     with path.open("rb") as source:
@@ -98,39 +98,51 @@ def _read_receipt(path, validator):
         set(payload[key]) != check_keys for key in fields
     ):
         raise ValueError("Check names do not match the evidence maps")
-    return raw, payload["identity"]
+    identity = payload["identity"]
+    if (
+        identity["repository"].lower() != repository.lower()
+        or identity["commit"] != commit
+    ):
+        raise ValueError("Receipt source differs from expected source")
+    return raw, identity
+
+
+def _expected_pins_valid(repository, workflow, commit, bundle, trusted_root):
+    return (
+        re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository)
+        and re.fullmatch(r"\.github/workflows/[A-Za-z0-9_.-]+\.(?:yml|yaml)", workflow)
+        and re.fullmatch(r"[a-f0-9]{40}", commit)
+        and (bundle is None) == (trusted_root is None)
+    )
+
+
+def _receipt_validator():
+    try:
+        from jsonschema import Draft202012Validator, FormatChecker
+        from jsonschema.exceptions import SchemaError
+    except ImportError:
+        return None
+    try:
+        schema = json.loads(SCHEMA.read_bytes())
+        Draft202012Validator.check_schema(schema)
+        return Draft202012Validator(schema, format_checker=FormatChecker())
+    except (OSError, ValueError, SchemaError):
+        return None
 
 
 def verify_receipt(
     receipt, *, repository, workflow, commit, bundle=None, trusted_root=None
 ):
     """Return an exit code and a receipt verdict. Policy pins come from the caller."""
-    if not (
-        re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository)
-        and re.fullmatch(r"\.github/workflows/[A-Za-z0-9_.-]+\.(?:yml|yaml)", workflow)
-        and re.fullmatch(r"[a-f0-9]{40}", commit)
-        and (bundle is None) == (trusted_root is None)
-    ):
+    if not _expected_pins_valid(repository, workflow, commit, bundle, trusted_root):
         return 2, {"verdict": "INVALID_RECEIPT"}
-    try:
-        from jsonschema import Draft202012Validator, FormatChecker
-        from jsonschema.exceptions import SchemaError
-    except ImportError:
+    validator = _receipt_validator()
+    if validator is None:
         return 2, {"verdict": "VERIFIER_UNAVAILABLE"}
     try:
-        schema = json.loads(SCHEMA.read_bytes())
-        Draft202012Validator.check_schema(schema)
-        validator = Draft202012Validator(schema, format_checker=FormatChecker())
-    except (OSError, ValueError, SchemaError):
-        return 2, {"verdict": "VERIFIER_UNAVAILABLE"}
-
-    try:
-        raw, identity = _read_receipt(Path(receipt), validator)
-        if (
-            identity["repository"].lower() != repository.lower()
-            or identity["commit"] != commit
-        ):
-            raise ValueError("Receipt source differs from expected source")
+        raw, identity = _read_receipt(
+            Path(receipt), validator, repository=repository, commit=commit
+        )
     except (OSError, ValueError, RecursionError):
         return 2, {"verdict": "INVALID_RECEIPT"}
 

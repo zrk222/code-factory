@@ -102,18 +102,23 @@ python -I scripts/verify_release_preflight.py ci-receipt ci-receipt.json \
   --commit "$EXPECTED_COMMIT"
 ```
 
-For offline verification, download its GitHub attestation bundle and obtain
-the trusted GitHub CLI root from an authenticated source. Download both files with these commands.
+For offline verification, download the GitHub provenance attestation and
+obtain the trusted root from an authenticated source.
 
 ```bash
-gh attestation download ci-receipt.json --repo zrk222/code-factory
+gh attestation download ci-receipt.json --repo zrk222/code-factory \
+  --predicate-type https://slsa.dev/provenance/v1
 gh attestation trusted-root > trusted_root.jsonl
 ```
 
+Set `BUNDLE_FILE` to the digest-named JSONL file printed by
+`gh attestation download`. The archive's `ci-receipt.json.sigstore.json`
+serves the detached-signature workflow described above.
+
 Add `--bundle "$BUNDLE_FILE" --trusted-root trusted_root.jsonl` to the
-verifier command. Keep the trusted root separate from the untrusted receipt
-publisher's bundle. Release workflows can continue applying their own
-required-check policy after verification.
+verifier command. Keep the trusted root separate from the receipt
+publisher's bundle. Apply the release's required-check policy after
+verification.
 
 `VERIFIED` means the expected source and GitHub-hosted signer authenticated the
 receipt bytes. `INVALID_RECEIPT` covers invalid payload or source pins, and
