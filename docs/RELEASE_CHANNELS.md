@@ -41,8 +41,9 @@ packages. Check each provider listing for the version currently available.
 
 ### Coverage and benchmark notes
 
-The 0.51.0 candidate includes a signed four-language static fixture
-qualification and a Blade runtime control. See the
+Code Factory 0.51.0 includes [signed and sealed static fixture evidence](https://github.com/zrk222/code-factory/actions/runs/46794672701)
+for TypeScript, Ruby, Go and PHP, plus a separate Blade runtime control. The
+qualification receipt binds its fixture artifacts by SHA-256. See the
 [recall and precision evidence](RECALL_PRECISION.md) for the exposed
 development cohort, Claude's adjudicated precision, and the previous frozen
 recall run. A fresh candidate-wide held-out recall measurement remains open.
