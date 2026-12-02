@@ -428,7 +428,8 @@ export function scoreCase({ families, hunks, editedLines, oldFindings, newFindin
   const oldHits = changedFindings.filter(relevant);
   const hunkHits = oldHits.filter(f => hunks[f.path]?.old.includes(f.line));
   const matchedFamilies = [...new Set(hunkHits.flatMap(f => rules[f.rule].filter(family => wanted.has(family))))].sort();
-  // Secondary, pre-registered: the alert endpoint or a dataflow step overlaps the old hunk.
+  // Keep the registered overlap on changed-file alerts. Outside that scope,
+  // require a verified cross-file thread before crediting a trace diagnostic.
   const traceHits = oldHits.filter(f => [[f.path, f.line], ...(f.trace ?? [])]
     .some(([path, line]) => hunks[path]?.old.includes(line)));
   const residual = newFindings.filter(relevant).filter(f => Object.values(hunks)
@@ -441,7 +442,8 @@ export function scoreCase({ families, hunks, editedLines, oldFindings, newFindin
   };
   const anchored = oldFindings.some(f => f.threads?.length)
     ? anchoredTraceMatches({ oldFindings, newFindings, hunks, families, rules, deletedLines: editedLines?.deleted }) : [];
-  return { ...(anchored.length ? { anchored_trace_matches: anchored } : {}), hunk_hit: hunkHits.length > 0, trace_hit: traceHits.length > 0, file_hit: oldHits.length > 0,
+  return { ...(anchored.length ? { anchored_trace_matches: anchored } : {}), hunk_hit: hunkHits.length > 0,
+    trace_hit: traceHits.length > 0 || anchored.length > 0, file_hit: oldHits.length > 0,
     hunk_findings: hunkHits.map(f => [f.rule, f.path, f.line]),
     ...(hunkSpans.some(Boolean) ? { hunk_spans: hunkSpans } : {}), matched_hunk_families: matchedFamilies,
     alerts_in_changed_files: changedFindings.length, family_alerts_in_changed_files: oldHits.length,
