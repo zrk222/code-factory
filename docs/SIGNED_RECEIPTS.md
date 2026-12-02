@@ -83,6 +83,43 @@ permissions:
 
 No signing key or API secret is stored in the repository.
 
+## Verify a portable CI receipt
+
+The [CI receipt JSON Schema](schemas/factory.receipt.ci.v1.schema.json) describes
+the existing `factory.receipt.ci.v1` aggregate. The subject is the original
+UTF-8 file, including whitespace. Publish the receipt and its attestation
+together. A consumer supplies the repository, workflow and commit it trusts.
+
+Use the standalone verifier with Python, `jsonschema`, and the trusted GitHub
+CLI. A Code Factory installation is optional. Keep the schema and verifier in
+their repository-relative locations.
+
+```bash
+python -m pip install jsonschema
+python -I scripts/verify_release_preflight.py ci-receipt ci-receipt.json \
+  --repository zrk222/code-factory \
+  --workflow .github/workflows/signed-receipts.yml \
+  --commit "$EXPECTED_COMMIT"
+```
+
+For offline verification, download its GitHub attestation bundle and obtain
+the trusted GitHub CLI root from an authenticated source. Download both files with these commands.
+
+```bash
+gh attestation download ci-receipt.json --repo zrk222/code-factory
+gh attestation trusted-root > trusted_root.jsonl
+```
+
+Add `--bundle "$BUNDLE_FILE" --trusted-root trusted_root.jsonl` to the
+verifier command. Keep the trusted root separate from the untrusted receipt
+publisher's bundle. Release workflows can continue applying their own
+required-check policy after verification.
+
+`VERIFIED` means the expected source and GitHub-hosted signer authenticated the
+receipt bytes. `INVALID_RECEIPT` covers invalid payload or source pins, and
+`UNVERIFIED` covers a failed attestation check. `VERIFIER_UNAVAILABLE` indicates
+a missing local verification dependency. The result carries no release authority.
+
 ## Scope
 
 This release authenticates existing receipts. It does not yet implement the
