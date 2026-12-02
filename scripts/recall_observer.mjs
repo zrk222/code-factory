@@ -62,6 +62,7 @@ function observe(row) {
       || Number(b.state === 'parser_recheck') - Number(a.state === 'parser_recheck')
       || a.bytes - b.bytes || a.path.localeCompare(b.path, 'en'));
   return { next: verdict.next, plans: verdict.next_plan_sha256s, source_gaps: verdict.source_follow_up,
+    ...(verdict.deferred_plan_sha256s ? { deferred_plan_sha256s: verdict.deferred_plan_sha256s } : {}),
     review_sources: sources,
     missing_families: flow.native_detector_pairing.missing_families,
     coverage: { pattern: coverage.pattern, complete_native_captures: coverage.complete_native_captures },

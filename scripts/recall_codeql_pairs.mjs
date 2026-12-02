@@ -710,9 +710,12 @@ function pendingEvidence(pattern, outcomes, coverageGaps, referenceCases, dispos
         : php.file_hit ? 'review_bound_path' : 'enhance_native_family_model';
     } else if (phpPlan) next = phpPlan.profileMatches ? 'capture_registered_php_pair' : 'refresh_registered_php_plan';
     else next = registered.length ? 'native_family_unmapped' : 'no_registered_native_plan';
+    const plan_sha256s = next === 'capture_registered_pair' ? readyPlans
+      : next === 'capture_registered_php_pair' ? [phpPlan.sha256] : [];
+    const deferred = [...readyPlans, ...(phpPlan?.profileMatches && !php ? [phpPlan.sha256] : [])]
+      .filter(digest => !plan_sha256s.includes(digest));
     return [{ advisory, input_sha256: referenceCases.get(advisory).input_sha256,
-      pattern_outcome: outcome, next, plan_sha256s: next === 'capture_registered_pair' ? readyPlans
-        : next === 'capture_registered_php_pair' ? [phpPlan.sha256] : [] }];
+      pattern_outcome: outcome, next, plan_sha256s, ...(deferred.length ? { deferred_plan_sha256s: deferred } : {}) }];
   });
 }
 
@@ -975,7 +978,8 @@ function caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceC
         { stage: 'verdict', state: next ? 'unresolved' : historical ? 'registered_hunk_hit' : 'verified_native_addition',
           historical_hunk_hit: historical, counted_in_strict_recall: historical || decision?.disposition === 'eligible',
           complete_native_bundle_sha256: decision?.complete_native_bundle_sha256 ?? null,
-          next, next_plan_sha256s: pending?.plan_sha256s ?? [], source_follow_up },
+          next, next_plan_sha256s: pending?.plan_sha256s ?? [], source_follow_up,
+          ...(pending?.deferred_plan_sha256s ? { deferred_plan_sha256s: pending.deferred_plan_sha256s } : {}) },
     ];
     let prior = caseDigest([pins]);
     const evidence = { ...pins, layers: layers.map(layer => {
@@ -995,6 +999,7 @@ function registerUnresolvedCases(caseEvidence, outcomes) {
       cross_language_pattern_alerts, changed_file_family_alerts } = layers.find(layer => layer.stage === 'source_to_sink');
     return [{ advisory, input_sha256, evidence_sha256, pattern_outcome: outcomes.get(advisory),
       next: verdict.next, plan_sha256s: verdict.next_plan_sha256s, source_follow_up: verdict.source_follow_up,
+      ...(verdict.deferred_plan_sha256s ? { deferred_plan_sha256s: verdict.deferred_plan_sha256s } : {}),
       ...(bound_native_traces.length ? { bound_native_traces } : {}),
       ...(pattern_trace_evidence ? { pattern_trace_evidence } : {}),
       ...(outside_family_alert_changes ? { outside_family_alert_changes } : {}),

@@ -6,7 +6,7 @@ import { investigateRecall } from './recall_observer.mjs';
 const manifest = 'a'.repeat(64), investigator = 'b'.repeat(64);
 const alert = { rule: 'fixture.rule', path: 'sample.ts', line: 2, source_sha256: 'c'.repeat(64) };
 const sourceReport = 'd'.repeat(64);
-const caseReceipt = ({ advisory = 'case-a', strict = false, input = 'e'.repeat(64), phpResiduals } = {}) => {
+const caseReceipt = ({ advisory = 'case-a', strict = false, input = 'e'.repeat(64), phpResiduals, deferredPlans } = {}) => {
   const pins = { advisory, manifest_sha256: manifest, input_sha256: input };
   let prior = caseDigest([pins]);
   const layers = [
@@ -21,7 +21,8 @@ const caseReceipt = ({ advisory = 'case-a', strict = false, input = 'e'.repeat(6
     { stage: 'fixed_side', pattern_hunk_residuals: 0, native_hunk_residuals: 1,
       ...(phpResiduals === undefined ? {} : { php_hunk_residuals: phpResiduals }) },
     { stage: 'verdict', counted_in_strict_recall: strict, next: strict ? null : 'review_bound_path',
-      next_plan_sha256s: [], source_follow_up: [] },
+      next_plan_sha256s: [], source_follow_up: [],
+      ...(deferredPlans ? { deferred_plan_sha256s: deferredPlans } : {}) },
   ].map(layer => {
     const packet = { ...layer, input_sha256: prior };
     prior = caseDigest([packet]);
@@ -70,6 +71,14 @@ test('memory revalidates an exact observation and rejects stale or altered obser
   assert.equal(investigateRecall(receipt(), investigator, cold).reused_observations, 0);
   cold.observations[0].observation_sha256 = 'f'.repeat(64);
   assert.equal(investigateRecall(receipt(), investigator, cold).reused_observations, 0);
+});
+
+test('deferred capture plans remain visible without populating the next action', () => {
+  const deferred = ['f'.repeat(64)];
+  const { evidence } = investigateRecall(receipt(caseReceipt({ deferredPlans: deferred })), investigator).observations[0];
+  assert.equal(evidence.next, 'review_bound_path');
+  assert.deepEqual(evidence.plans, []);
+  assert.deepEqual(evidence.deferred_plan_sha256s, deferred);
 });
 
 test('receipt tampering and a changed strict total fail closed', () => {
