@@ -204,6 +204,17 @@ $observer = python -c "import sysconfig; from pathlib import Path; print(Path(sy
 node $observer SCORE SHA256 OUT
 ```
 
+For an already extracted archive member, append
+`--archive-context RECEIPT RECEIPT_SHA256`. The
+`factory.recall-archive-context.v1` receipt supplies the current
+`pattern_score_sha256`, a `requested` row count, and `rows`. Each row supplies
+`advisory`, `case_input_sha256`, `side`, `path`, `bundle_sha256`,
+`archive_sha256`, member `sha256` and `bytes`, and a `local_path` relative to
+the receipt directory. The investigator checks the full tuple against the paired
+score and rehashes the local file before clearing that side's context gap.
+When supplying both kinds of context, pass `--git-context` first and
+`--archive-context` last. A pending path stays open until its bytes are available.
+
 Each unresolved case retains its next route, ranked byte-bound source
 references, changed-file candidates and fixed-side evidence. The output
 records strict hits from the input score without recomputing or adding hits.

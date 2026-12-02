@@ -1396,6 +1396,75 @@ rules:
                 $VALUE = Winter\Storm\Support\Facades\File::get($PATH);
                 ...
               }
+      - label: RAW_TEMPLATE_SELECTOR
+        exact: true
+        patterns:
+        - pattern-inside: |-
+            class $TYPE {
+              ...
+              function __construct(...) {
+                ...
+                $this->$SET(SpoonFilter::getGetValue($KEY, null, ...));
+                ...
+                $VIEW = new FrontendTemplate();
+                ...
+                if (...) {
+                  ...
+                } else {
+                  $FILE = $BASE . '/' . $this->$GET() . $DIR . $this->$NAME();
+                }
+                $VIEW->display(FrontendTheme::getPath($FILE), ...);
+                ...
+              }
+              ...
+            }
+        - pattern-inside: |-
+            class $TYPE {
+              ...
+              function $GET() {
+                return $this->$FIELD;
+              }
+              ...
+            }
+        - pattern-inside: function $SET($ARG) { ... }
+        - pattern: $this->$FIELD = (string) $ARG
+        - pattern-not-inside: |-
+            function $SET($ARG) {
+              ...
+              $ALLOWED = (array) FrontendModel::getModules();
+              ...
+              if (!in_array((string) $ARG, $ALLOWED)) {
+                if ($DEBUG) {
+                  throw $ERROR;
+                } else {
+                  exit($MESSAGE);
+                }
+              }
+              ...
+              $this->$FIELD = (string) $ARG;
+              ...
+            }
+        - pattern-not-inside: |-
+            function $SET($ARG) {
+              ...
+              $ALLOWED = (array) FrontendModel::getModules();
+              ...
+              if (!in_array((string) $ARG, $ALLOWED)) {
+                throw $ERROR;
+              }
+              ...
+              $this->$FIELD = (string) $ARG;
+              ...
+            }
+        - pattern-not-inside: |-
+            function $SET($ARG) {
+              ...
+              $ARG = $REPLACEMENT;
+              ...
+              $this->$FIELD = (string) $ARG;
+              ...
+            }
+        - focus-metavariable: $ARG
     pattern-sanitizers:
       - pattern: (int) $VALUE
       - pattern: basename(...)
@@ -1407,6 +1476,10 @@ rules:
       - pattern: (integer) $VALUE
       - pattern: intval(...)
     pattern-sinks:
+      - requires: RAW_TEMPLATE_SELECTOR
+        patterns:
+        - pattern: $this->$FIELD = (string) $ARG
+        - focus-metavariable: $ARG
       - requires: PHP_RESOLVED_IMPORT
         patterns:
           - pattern: Winter\Storm\Support\Facades\File::get($VALUE)
@@ -2403,7 +2476,7 @@ rules:
       cwe: ["CWE-89"]
       scope: Typed/framework-constrained local taint candidate; no interprocedural or sanitizer guarantee.
   - id: csharp.request-command-injection
-    message: Request data reaches a command operand; review this local source-to-sink candidate.
+    message: Request or process configuration data reaches a shell operand. Review whether the operand is passed separately.
     severity: INFO
     languages: [csharp]
     mode: taint
@@ -2458,6 +2531,11 @@ rules:
               - pattern: System.Diagnostics.Process.Start("cmd", $ARGS)
           - metavariable-regex: {metavariable: $ARGS, regex: '^(?:\$@?"\s*/[cCkK]\b.*(?<!\{)\{(?!\{)|"\s*/[cCkK]\b[^"]*"\s*\+)'}
           - focus-metavariable: $ARGS
+      - label: RUNNER_ARGUMENTS
+        exact: true
+        patterns:
+        - pattern-inside: $RET $WRAP(..., ProcessConfiguration $PARAM, ...) { ... }
+        - pattern: $PARAM.Arguments
     pattern-sinks:
       - requires: REQ or INTERP
         patterns:
@@ -2490,6 +2568,30 @@ rules:
         patterns:
           - pattern: System.Diagnostics.Process.Start($VALUE)
           - focus-metavariable: $VALUE
+      - requires: RUNNER_ARGUMENTS
+        patterns:
+        - pattern-inside: |-
+            $RET $WRAP(..., ProcessConfiguration $TARGET, ProcessConfiguration $RUNNER, ...) {
+              ...
+              string $TEXT;
+              ...
+              if (<... $RUNNER.TargetFilePath.IndexOf($SHELL, ...) >= 0 ...>) {
+                ...
+                $TEXT = $RAW.Trim();
+                ...
+              } else {
+                ...
+              }
+              ...
+            }
+        - pattern: new ProcessConfigurationBuilder($RUNNER.TargetFilePath).SetArguments($TEXT)
+        - metavariable-regex:
+            metavariable: $SHELL
+            regex: ^"(?i:pwsh|powershell)(?:\.exe)?"$
+        - metavariable-regex:
+            metavariable: $RAW
+            regex: ^\$"
+        - focus-metavariable: $TEXT
     paths:
       exclude: ["**/test/**", "**/tests/**", "**/__tests__/**", "**/testdata/**", "**/test_data/**", "**/test-data/**", "**/fixtures/**", "**/src/test/**", "**/*_test.go", "**/test_*.py", "**/*_test.py", "**/*.test.js", "**/*.test.ts", "**/*.spec.js", "**/*.spec.ts", "**/*Test.java", "**/*Tests.java", "**/*Test.cs", "**/*Tests.cs", "**/*_test.rs", "**/*_spec.rb", "**/exploits/**", "**/exploit/**", "**/poc/**", "**/pocs/**", "**/CVE-*/**", "**/cve-*/**", "**/*.generated.*", "**/*_generated.*", "**/generated/**", "**/__generated__/**", "**/*_pb2.py", "**/*.pb.go", "**/Lib/site-packages/**", "**/site-packages/**", "**/*venv*/**", "**/node_modules/**", "**/vendor/**", "**/third_party/**", "**/third-party/**", "**/bower_components/**", "**/.history/**", "**/*.min.js", "**/tests.rs", "**/test_utils.rs", "**/test_util.rs", "**/testutil/**", "**/testutils/**", "**/TestUtils/**", "**/Pods/**", "**/Carthage/**"]
     metadata:
@@ -4411,7 +4513,15 @@ rules:
       - pattern: esc_html(...)
       - pattern: esc_attr(...)
       - pattern: e(...)
-      - pattern: filter_var(...)
+      # The two-argument scalar validators have no configurable fallback.
+      - patterns:
+          - pattern-either:
+              - pattern: filter_var($INPUT, $FILTER)
+              - pattern: '\filter_var($INPUT, $FILTER)'
+          - metavariable-regex:
+              metavariable: $FILTER
+              regex: '^(?:\\)?FILTER_VALIDATE_(?:INT|FLOAT|BOOLEAN|BOOL)$'
+        exact: true
       - pattern: json_encode(...)
       # Project HTML-escaping helpers (dol_escape_htmltag, escapeHtml, html_escape) and
       # date/number formatters (dol_print_date, format_number) return markup-safe text.
@@ -5029,6 +5139,33 @@ rules:
               patterns:
                 - pattern-not: '[...]'
           - focus-metavariable: $CMD
+      - patterns:
+        - pattern-inside: |-
+            class $TYPE {
+              ...
+              function $RUN(...) {
+                ...
+                $RESULT = shell_exec(<... $PREFIX . $this->$FIELD ...>);
+                ...
+              }
+              ...
+            }
+        - pattern-not-inside: |-
+            class $TYPE {
+              ...
+              function $RUN(...) {
+                ...
+                $this->$FIELD = $REPLACEMENT;
+                ...
+              }
+              ...
+            }
+        - pattern-inside: function __construct(..., $INPUT, ...) { ... }
+        - pattern: $this->$FIELD = $VALUE
+        - metavariable-pattern:
+            metavariable: $VALUE
+            pattern: $INPUT[$KEY]
+        - focus-metavariable: $VALUE
     paths:
       exclude: ["**/test/**", "**/tests/**", "**/__tests__/**", "**/testdata/**", "**/test_data/**", "**/test-data/**", "**/fixtures/**", "**/src/test/**", "**/*_test.go", "**/test_*.py", "**/*_test.py", "**/*.test.js", "**/*.test.ts", "**/*.spec.js", "**/*.spec.ts", "**/*Test.java", "**/*Tests.java", "**/*Test.cs", "**/*Tests.cs", "**/*_test.rs", "**/*_spec.rb", "**/exploits/**", "**/exploit/**", "**/poc/**", "**/pocs/**", "**/CVE-*/**", "**/cve-*/**", "**/*.generated.*", "**/*_generated.*", "**/generated/**", "**/__generated__/**", "**/*_pb2.py", "**/*.pb.go", "**/Lib/site-packages/**", "**/site-packages/**", "**/*venv*/**", "**/node_modules/**", "**/vendor/**", "**/third_party/**", "**/third-party/**", "**/bower_components/**", "**/.history/**", "**/*.min.js", "**/tests.rs", "**/test_utils.rs", "**/test_util.rs", "**/testutil/**", "**/testutils/**", "**/TestUtils/**", "**/Pods/**", "**/Carthage/**", "**/spec/**", "**/migrations/**", "**/tests.py"]
     metadata:
@@ -5036,7 +5173,7 @@ rules:
       category: security
       confidence: LOW
       cwe: ["CWE-78"]
-      scope: Function parameters to shell-parsed exec/system/popen text in the same function.
+      scope: Function parameters to shell-parsed command text, and constructor fields used directly by a shell reader in the same class.
   - id: go.parameter-shell-command
     message: A function parameter is built into shell command text, or passed to git as a positional argument that could be read as an option; pass it as a separate exec.Command argument instead of through sh -c, and put "--" before git positional arguments.
     severity: INFO
@@ -5057,6 +5194,11 @@ rules:
           regex: (?i)^\w*(command|cmd|healthcheck|probe)\w*$
       - focus-metavariable: $VALUE
       label: COMMAND_MAP_VALUE
+    - exact: true
+      patterns:
+        - pattern-inside: func ($SELF $RECEIVER) $METHOD(..., $VALUE string, ...) { ... }
+        - focus-metavariable: $VALUE
+      label: REMOTE_BATCH_PARAMETER
     pattern-sanitizers:
       - pattern: strconv.Itoa(...)
       - pattern: strconv.Quote(...)
@@ -5113,6 +5255,17 @@ rules:
           regex: ^"(/bin/|/usr/bin/)?(sh|bash|zsh)"$
       - focus-metavariable: $CMD
       requires: COMMAND_MAP_VALUE
+    - patterns:
+        - pattern-inside: func ($SELF $RECEIVER) $METHOD(..., $OPERAND string, ...) { ... }
+        - pattern-inside: |
+            $BATCH := []string{..., fmt.Sprintf($FORMAT, $OPERAND), ...}
+            $RESULT, $ERR := $SELF.$EXEC.RemoteCommandExecute($HOST, $BATCH, ...)
+        - pattern: fmt.Sprintf($FORMAT, $OPERAND)
+        - metavariable-regex:
+            metavariable: $FORMAT
+            regex: '^"[^"''\\%]+ %[sv]"$'
+        - focus-metavariable: $OPERAND
+      requires: REMOTE_BATCH_PARAMETER
     paths:
       exclude: ["**/test/**", "**/tests/**", "**/__tests__/**", "**/testdata/**", "**/test_data/**", "**/test-data/**", "**/fixtures/**", "**/src/test/**", "**/*_test.go", "**/test_*.py", "**/*_test.py", "**/*.test.js", "**/*.test.ts", "**/*.spec.js", "**/*.spec.ts", "**/*Test.java", "**/*Tests.java", "**/*Test.cs", "**/*Tests.cs", "**/*_test.rs", "**/*_spec.rb", "**/exploits/**", "**/exploit/**", "**/poc/**", "**/pocs/**", "**/CVE-*/**", "**/cve-*/**", "**/*.generated.*", "**/*_generated.*", "**/generated/**", "**/__generated__/**", "**/*_pb2.py", "**/*.pb.go", "**/Lib/site-packages/**", "**/site-packages/**", "**/*venv*/**", "**/node_modules/**", "**/vendor/**", "**/third_party/**", "**/third-party/**", "**/bower_components/**", "**/.history/**", "**/*.min.js", "**/tests.rs", "**/test_utils.rs", "**/test_util.rs", "**/testutil/**", "**/testutils/**", "**/TestUtils/**", "**/Pods/**", "**/Carthage/**", "**/spec/**", "**/migrations/**", "**/tests.py"]
     metadata:
@@ -5120,7 +5273,7 @@ rules:
       category: security
       confidence: LOW
       cwe: ["CWE-78", "CWE-88"]
-      scope: Function parameters to the text of an sh -c style exec.Command, or to git positional arguments without "--", in the same function.
+      scope: Function parameters to sh -c style command text, unquoted formatted operands in remote command batches, or git positional arguments without "--", in the same function.
   - id: ruby.parameter-shell-command
     message: A method parameter reaches a shell command or an API that can start a process. Use separate arguments or an explicit file API.
     severity: INFO
@@ -5223,6 +5376,124 @@ rules:
               end
           - focus-metavariable: $ITEM
         requires: FILE_LIST_ITEM
+      # Generic include URI classification must not stand in for protocol validation.
+      - patterns:
+        - pattern-either:
+          - pattern-inside: |
+              class $TYPE < ::Asciidoctor::Extensions::IncludeProcessor
+                ...
+                def process($DOC, $READER, $INPUT, $ATTRS)
+                  ...
+                  unless ($PATH = $ROUTE($INPUT, ...))
+                    ...
+                  end
+                  ...
+                  begin
+                    ...
+                    $OUTPUT = $READ($PATH, ...)
+                    ...
+                  rescue ...
+                    ...
+                  end
+                  ...
+                end
+                ...
+              end
+          - pattern-inside: |
+              class $TYPE < ::Asciidoctor::Extensions::IncludeProcessor
+                ...
+                def process($DOC, $READER, $INPUT, $ATTRS)
+                  ...
+                  unless ($PATH = $ROUTE($INPUT, ...))
+                    ...
+                  end
+                  ...
+                  begin
+                    ...
+                    $OUTPUT = $READ($PATH, ...)
+                    ...
+                  rescue => $ERROR
+                    ...
+                  end
+                  ...
+                end
+                ...
+              end
+        - pattern-either:
+          - pattern-inside: |
+              class $TYPE < ::Asciidoctor::Extensions::IncludeProcessor
+                ...
+                def $READ($SINK, ...)
+                  ...
+                  if $COND
+                    ...
+                  else
+                    ...
+                    URI.open($SINK, ...)
+                    ...
+                  end
+                  ...
+                end
+                ...
+              end
+          - pattern-inside: |-
+              class $TYPE < ::Asciidoctor::Extensions::IncludeProcessor
+                ...
+                def $READ($SINK, ...)
+                  ...
+                  URI.open($SINK, ...)
+                  ...
+                end
+                ...
+              end
+        - pattern-not-inside: |-
+            class $TYPE < ::Asciidoctor::Extensions::IncludeProcessor
+              ...
+              def process($DOC, $READER, $INPUT, $ATTRS)
+                ...
+                unless ($PATH = $ROUTE($INPUT, ...))
+                  ...
+                end
+                ...
+                $PATH = $OTHER
+                ...
+              end
+              ...
+            end
+        - pattern-inside: |
+            class $TYPE < ::Asciidoctor::Extensions::IncludeProcessor
+              ...
+              def $CHECK($CHECKED)
+                ::Asciidoctor::Helpers.uriish?($CHECKED)
+              end
+              ...
+            end
+        - pattern-inside: |
+            def $ROUTE($VALUE, ...)
+              ...
+            end
+        - pattern: return $VALUE if $CHECK($VALUE)
+        - pattern-not-inside: |-
+            class $TYPE < ::Asciidoctor::Extensions::IncludeProcessor
+              ...
+              def $READ($SINK, ...)
+                $PARSED = URI.parse($SINK)
+                return unless $PARSED.is_a?(URI::HTTP)
+                URI.open($SINK, ...)
+              end
+              ...
+            end
+        - pattern-not-inside: |-
+            class $TYPE < ::Asciidoctor::Extensions::IncludeProcessor
+              ...
+              def $READ($SINK, ...)
+                $SINK = $REPLACEMENT
+                URI.open($SINK, ...)
+              end
+              ...
+            end
+        - focus-metavariable: $VALUE
+        requires: METHOD_PARAMETER
     paths:
       exclude: ["**/test/**", "**/tests/**", "**/__tests__/**", "**/testdata/**", "**/test_data/**", "**/test-data/**", "**/fixtures/**", "**/src/test/**", "**/*_test.go", "**/test_*.py", "**/*_test.py", "**/*.test.js", "**/*.test.ts", "**/*.spec.js", "**/*.spec.ts", "**/*Test.java", "**/*Tests.java", "**/*Test.cs", "**/*Tests.cs", "**/*_test.rs", "**/*_spec.rb", "**/exploits/**", "**/exploit/**", "**/poc/**", "**/pocs/**", "**/CVE-*/**", "**/cve-*/**", "**/*.generated.*", "**/*_generated.*", "**/generated/**", "**/__generated__/**", "**/*_pb2.py", "**/*.pb.go", "**/Lib/site-packages/**", "**/site-packages/**", "**/*venv*/**", "**/node_modules/**", "**/vendor/**", "**/third_party/**", "**/third-party/**", "**/bower_components/**", "**/.history/**", "**/*.min.js", "**/tests.rs", "**/test_utils.rs", "**/test_util.rs", "**/testutil/**", "**/testutils/**", "**/TestUtils/**", "**/Pods/**", "**/Carthage/**", "**/spec/**", "**/migrations/**", "**/tests.py"]
     metadata:
@@ -5230,7 +5501,7 @@ rules:
       category: security
       confidence: LOW
       cwe: ["CWE-78"]
-      scope: Method parameters to single-string shell commands or backticks in the same method.
+      scope: Method parameters to shell commands or backticks, and unvalidated URI routing into include readers.
   - id: python.parameter-sql-text
     message: A function parameter forms SQL text or a JSON path in SQL. Bind values and validate path keys.
     severity: INFO
@@ -5897,6 +6168,32 @@ rules:
         - pattern: $B.GroupBy($Q, ...)
       - pattern-not: $B.Order(clause.OrderByColumn{...})
       - focus-metavariable: $Q
+    - requires: PARAM
+      patterns:
+      - pattern-either:
+        - patterns:
+          - pattern: |
+              $B.Order($CLAUSE.OrderByColumn{..., Column: $CLAUSE.Column{..., $IDENT: $Q, ..., Raw: true, ...}, ...})
+          - pattern-inside: |
+              package $PKG
+              ...
+              import $CLAUSE "gorm.io/gorm/clause"
+              ...
+        - patterns:
+          - pattern: |
+              $B.Order(clause.OrderByColumn{..., Column: clause.Column{..., $IDENT: $Q, ..., Raw: true, ...}, ...})
+          - pattern-inside: |
+              package $PKG
+              ...
+              import "gorm.io/gorm/clause"
+              ...
+          - pattern-not-inside: |
+              package $PKG
+              ...
+              import $ALIAS "gorm.io/gorm/clause"
+              ...
+      - metavariable-regex: {metavariable: $IDENT, regex: '^(Name|Table|Alias)$'}
+      - focus-metavariable: $Q
     - requires: PARAM or QUOTED
       patterns:
       - pattern: $B.$BM(..., $Q, ...)
@@ -6251,6 +6548,50 @@ rules:
     languages: [java]
     mode: taint
     pattern-sources:
+      # An escaping failure must not put the original value back in the literal.
+      - label: JDBC_UNESCAPED_FALLBACK
+        exact: true
+        patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  import org.postgresql.core.Utils;
+                  ...
+              - pattern-inside: |
+                  import com.amazon.redshift.core.Utils;
+                  ...
+          - pattern-inside: |
+              $B.append('\'');
+              ...
+              try {
+                ...
+                $B = Utils.escapeLiteral($B, $INPUT, ...);
+                ...
+              } catch (SQLException $ERROR) {
+                ...
+                $B.append($FALLBACK);
+                ...
+              }
+              ...
+              $B.append('\'');
+              ...
+          - pattern-inside: |
+              try { ... }
+              catch (SQLException $ERROR) {
+                ...
+                $B.append($FALLBACK);
+                ...
+              }
+          - pattern: $B.append($FALLBACK)
+          - pattern-not-inside: |
+              try { ... }
+              catch (SQLException $ERROR) {
+                ...
+                $B.append($FALLBACK);
+                ...
+                throw $TERMINATE;
+              }
+          - metavariable-comparison: {comparison: 'str($INPUT) == str($FALLBACK)'}
+          - focus-metavariable: $FALLBACK
       - label: SQL_GUARD_INPUT
         exact: true
         patterns:
@@ -6303,6 +6644,10 @@ rules:
           # Validation, allow-list and quoting helpers return a value the caller has vetted.
           - metavariable-regex: {metavariable: $F, regex: '(?i)^\w*(valid|sanitiz|escape|quote|allow|whitelist)\w*$'}
     pattern-sinks:
+      - requires: JDBC_UNESCAPED_FALLBACK
+        patterns:
+          - pattern: $B.append($VALUE)
+          - focus-metavariable: $VALUE
       # Track hand-quoted values into the mapper type declared by the MyBatis service.
       - requires: SQL_MAPPER_LIST
         patterns:

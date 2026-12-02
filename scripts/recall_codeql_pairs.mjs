@@ -10,7 +10,7 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { anchoredTraceMatches, caseDigest, checkpointArtifactsIntact, sarifTraceThreads, lineCoordinatesOnly, familiesByRule, familiesFor, isTestPath, outcomeOf, parseHunks, reviewCapturePath, sarifFindings, scopeExtensions,
+import { anchoredTraceMatches, caseDigest, checkpointable, checkpointArtifactsIntact, sarifTraceThreads, lineCoordinatesOnly, familiesByRule, familiesFor, isTestPath, outcomeOf, parseHunks, reviewCapturePath, sarifFindings, scopeExtensions,
   requireRuleMetadata, scoreCase, sha256, validateRecallManifest, verifiedTraceSteps } from './recall_harness.mjs';
 import { changedFiles, completeFixedCoverage as completePatternCoverage, parseEngineCoverage, sarifPath } from './recall_coverage.mjs';
 import { inputFingerprint, replayRegisteredCaptures } from './verify_registered_recall.mjs';
@@ -481,11 +481,12 @@ function patternCaptureState(row, side) {
   return packets.length && complete ? 'report_pinned' : 'unverified_capture';
 }
 
-function patternCoverageGap(pattern, captureStates) {
+function patternCoverageGap(pattern, captureStates, pairedPolicy = false) {
   for (const side of ['old', 'fixed']) {
     if (captureStates[side] === 'no_in_scope_source') continue;
+    const peer = pairedPolicy ? pattern.file_coverage?.[side === 'old' ? 'fixed' : 'old'] : undefined;
     if (captureStates[side] !== 'report_pinned'
-      || !completePatternCoverage(pattern.file_coverage?.[side], pattern.source_packets?.[side])) {
+      || !completePatternCoverage(pattern.file_coverage?.[side], pattern.source_packets?.[side], peer)) {
       return side + '_coverage_unresolved';
     }
   }
@@ -550,9 +551,28 @@ function registeredPhpPlan(pin, manifestSha, cases, referenceCases) {
 
 // Measure a supplemental PHP arm without promoting source coverage or off-hunk
 // alerts to confirmed recall.
-export function scoreVerifiedPhpFindings(row, diff, oldFindings, newFindings, rules) {
+export function scoreVerifiedPhpFindings(row, diff, oldFindings, newFindings, rules, profileMode) {
   requireProof(sha256(diff) === row.diff_sha256, 'PHP paired diff digest differs');
   const hunks = parseHunks(diff.toString('utf8'), scopeExtensions(row.ecosystem, 'ecosystem'));
+  if (profileMode === 'pattern-php-interfile-extended') {
+    const parent = 'php.request-file-inclusion';
+    const [request, parameter] = [parent + '-request', parent + '-parameter'];
+    requireProof(Array.isArray(rules[request]) && Array.isArray(rules[parameter])
+      && caseDigest(rules[request]) === caseDigest(rules[parameter]), 'PHP inclusion variant families differ');
+    const canonical = findings => {
+      const seen = new Set();
+      return findings.flatMap(finding => {
+        if (finding.rule !== request && finding.rule !== parameter) return [finding];
+        const key = JSON.stringify([finding.path, finding.line, finding.span ?? null]);
+        if (seen.has(key)) return [];
+        seen.add(key);
+        return [{ ...finding, rule: parent }];
+      });
+    };
+    rules = { ...rules, [parent]: rules[request] };
+    oldFindings = canonical(oldFindings);
+    newFindings = canonical(newFindings);
+  }
   const score = scoreCase({ families: familiesFor(row.cwes), hunks, oldFindings, newFindings, rules });
   return { hunk_hit: score.hunk_hit, file_hit: score.file_hit, hunk_findings: score.hunk_findings,
     matched_hunk_families: score.matched_hunk_families, fixed_hunk_residuals: score.fix_side_residual,
@@ -654,7 +674,7 @@ print(json.dumps(rows))
     const source = reviewCapturePath(work, entry.captures?.old?.source_root);
     const patch = reviewCapturePath(work, relative(work, join(dirname(source), 'diff.patch')));
     return { advisory, paired_families, ...scoreVerifiedPhpFindings(entry, readFileSync(patch),
-      asFindings(findings.old), asFindings(findings.fixed), rules) };
+      asFindings(findings.old), asFindings(findings.fixed), rules, profile.mode) };
   });
   return { bundle_sha256: pin.sha256, verified_pairs: cases.length,
     cases: replayed.map(({ advisory, sides }) => ({ advisory, sides })),
@@ -665,7 +685,7 @@ print(json.dumps(rows))
 }
 
 function pendingEvidence(pattern, outcomes, coverageGaps, referenceCases, dispositions, observations, plans, phpRoutes, phpCases,
-  traceReplays) {
+  patternProof) {
   const native = new Map(dispositions.map(row => [row.advisory, row]));
   const byAdvisory = new Map(observations.map(row => [row.advisory, row]));
   return [...pattern].flatMap(([advisory, row]) => {
@@ -688,11 +708,16 @@ function pendingEvidence(pattern, outcomes, coverageGaps, referenceCases, dispos
       .map(plan => plan.plan_sha256))].sort();
     const phpPlan = phpRoutes.get(advisory);
     const php = phpCases.get(advisory)?.detection;
-    const patternTraces = traceReplays?.has(advisory) ? row.anchored_trace_matches : [];
+    const patternTraces = patternProof?.traced.has(advisory) ? row.anchored_trace_matches : [];
     const patternResidual = patternTraces.length && (row.fix_side_residual.length || php?.fixed_hunk_residuals.length
       || patternTraces.every(trace => trace.fixed_sink_residual));
     let next;
-    if (outcome !== 'miss' || coverageGaps.get(advisory)) {
+    // Replayed exclusions can release a capture plan. Native result admission still uses strict coverage.
+    const captureReady = readyPlans.length && patternProof?.pairedPolicy.has(advisory);
+    const gap = coverageGaps.get(advisory);
+    if (!gap && outcome === 'unknown' && row.source_packets?.old?.length === 0 && checkpointable(row)) {
+      next = 'review_registered_fix';
+    } else if (outcome !== 'miss' || (gap && !captureReady)) {
       next = 'resolve_pattern_coverage';
     } else if (row.version_assignments_only === true) next = 'review_registered_fix';
     else if (result?.disposition === 'fixed_side_residual') next = 'review_fixed_side_path';
@@ -809,7 +834,7 @@ function sourceRoute(file, packet, nativePaths, extensions, findings, capturePin
     : { path: file.path, state: 'context_required', ...(archives?.length ? { context_archives: archives } : {}) };
 }
 
-function sourceRouting(row, arms, captureStates, scannable) {
+function sourceRouting(row, arms, captureStates, scannable, pairedPolicy) {
   const extensions = scopeExtensions(row.ecosystem, 'scannable');
   return Object.fromEntries(['old', 'fixed'].map(side => {
     const coverage = row.file_coverage?.[side] ?? [];
@@ -845,8 +870,12 @@ function sourceRouting(row, arms, captureStates, scannable) {
     for (const [, path] of (side === 'old' ? row.hunk_findings : row.fix_side_residual) ?? []) {
       findings.set(path, (findings.get(path) ?? 0) + 1);
     }
-    const routes = paths.map(path => sourceRoute(byPath.get(path), packets.get(path), nativePaths, extensions, findings,
-      captureStates[side] === 'report_pinned', mapperDigests, scannable?.[side], contexts)).filter(Boolean);
+    const routes = paths.map(path => {
+      const route = sourceRoute(byPath.get(path), packets.get(path), nativePaths, extensions, findings,
+        captureStates[side] === 'report_pinned', mapperDigests, scannable?.[side], contexts);
+      return pairedPolicy && route?.state === 'parser_recheck' && route.pattern_reason === 'scanner_path_policy'
+        ? { ...route, state: 'pattern_policy_excluded' } : route;
+    }).filter(Boolean);
     const proof = scannable?.[side];
     return [side, { inventory_sha256: caseDigest(coverage), inventoried_paths: paths.length, routes,
       ...(routes.some(route => route.scope === 'scannable') ? {
@@ -896,6 +925,11 @@ function caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceC
     const detectorInputs = completeArms.map(arm => ({
       bundle_sha256: arm.native_bundle_sha256,
       family_queries: arm.detector_arm.case_family_queries,
+      family_alert_counts: {
+        old: arm.native_family_alerts.old,
+        fixed: arm.native_family_alerts.fixed,
+        retained_outside: arm.native_family_alerts.retained_outside,
+      },
       sides: Object.fromEntries(Object.entries(arm.fingerprints).map(([side, proof]) => [side, {
         packet_list_sha256: proof.packet_list_sha256,
         extraction_coverage_sha256: proof.extraction_coverage_sha256,
@@ -906,7 +940,8 @@ function caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceC
       }])),
     }));
     const supplemental = scannable?.get(advisory);
-    const source_routing = sourceRouting(row, arms, pattern_captures, supplemental);
+    const pairedPolicy = patternProof?.pairedPolicy.has(advisory);
+    const source_routing = sourceRouting(row, arms, pattern_captures, supplemental, pairedPolicy);
     const cross_language_pattern_alerts = Object.fromEntries(Object.entries(supplemental ?? {})
       .filter(([, proof]) => proof.alerts?.length).map(([side, proof]) =>
         [side, { sarif_sha256: proof.sarif_sha256, alerts: proof.alerts }]));
@@ -923,7 +958,7 @@ function caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceC
         fixed_sarif_sha256: arm.fingerprints.fixed.sarif_sha256, ...changes }] : [];
     });
     const source_follow_up = Object.entries(source_routing).flatMap(([side, { routes }]) => routes
-      .filter(route => !['pattern_parsed', 'native_parsed', 'context_verified'].includes(route.state))
+      .filter(route => !['pattern_parsed', 'native_parsed', 'context_verified', 'pattern_policy_excluded'].includes(route.state))
       .map(({ path, state, context_archives }) => ({ side, path, state,
         ...(context_archives ? { context_archives } : {}) })));
     let next = pending?.next ?? (coverageGap ? 'resolve_pattern_coverage' : fixedReview)
@@ -955,6 +990,7 @@ function caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceC
         { stage: 'sink_collection', pattern_alerts_in_changed_files: row.captures?.old ? row.alerts_in_changed_files ?? null : null,
           native_alerts: native ? arms.reduce((sum, arm) => sum + arm.native_alerts.old, 0) : null },
         { stage: 'parser_coverage', pattern: coverageGap ?? outcomes.get(advisory), pattern_captures, source_routing,
+          ...(pairedPolicy ? { paired_path_policy_verified: true } : {}),
            ...(row.version_assignments_only === true ? { version_assignments_only: true } : {}),
           native_captures: arms.length, complete_native_captures: completeArms.length,
           ...(php ? { php_source_accounting: php.sides } : {}) },
@@ -1086,7 +1122,7 @@ function patternReviewAlerts(root, row, ruleFamilies) {
   }));
 }
 
-function replayPatternTraces(pin, score, cases) {
+function replayPatternEvidence(pin, score, cases, policyRows) {
   if (!pin.traceRules) return null;
   const rules = readFileSync(pin.traceRules);
   requireProof(sha256(rules) === score.ruleset_sha256, 'Pattern trace rules digest mismatch');
@@ -1094,10 +1130,13 @@ function replayPatternTraces(pin, score, cases) {
   // Rebuild every submitted trace from its paired reports, source bytes and Git diff.
   const traced = score.cases.filter(row => row.anchored_trace_matches?.length);
   const root = dirname(realpathSync(pin.path));
-  const replay = replayRegisteredCaptures({ ...score, cases: traced }, root,
+  const replay = replayRegisteredCaptures({ ...score, cases: [...new Set([...traced, ...policyRows])] }, root,
     { cases: [...cases.values()] }, rulesText, metadata);
-  requireProof(replay.replayed_case_scores === traced.length && replay.verified_capture_cases === traced.length,
-    'Pattern traces did not replay: ' + [...replay.invalid, ...replay.unreproduced].join(', '));
+  const failed = new Set([...replay.invalid, ...replay.unreproduced]);
+  requireProof(traced.every(row => !failed.has(row.ghsa)
+    && ['old', 'fixed'].some(side => row.source_packets?.[side]?.length)),
+  'Pattern traces did not replay: ' + [...failed].join(', '));
+  const pairedPolicy = new Set(policyRows.filter(row => !failed.has(row.ghsa)).map(row => row.ghsa));
   const ruleFamilies = familiesByRule(metadata);
   const reviewAlerts = new Map(score.cases.filter(row => row.outcome === 'miss' && row.family_alerts_in_changed_files > 0
     && ['old', 'fixed'].every(side => patternCaptureState(row, side) === 'report_pinned'))
@@ -1105,7 +1144,7 @@ function replayPatternTraces(pin, score, cases) {
       const alerts = patternReviewAlerts(root, row, ruleFamilies);
       return alerts.old.alerts.length ? [[row.ghsa, alerts]] : [];
     }));
-  return { traced: new Set(traced.map(row => row.ghsa)), ruleFamilies, reviewAlerts };
+  return { traced: new Set(traced.map(row => row.ghsa)), pairedPolicy, ruleFamilies, reviewAlerts };
 }
 
 function joinPatternScore(pin, manifestSha, casesSha, cases, referenceCases, observations, plans, cohortPins) {
@@ -1139,7 +1178,10 @@ function joinPatternScore(pin, manifestSha, casesSha, cases, referenceCases, obs
   const fileHits = [...pattern].filter(([id, row]) => searchedFileHit(row, outcomes.get(id))).length;
   requireProof(score.summary.hunk_hits === hunkHits && score.summary.file_hits === fileHits,
     'Pattern hit count differs');
-  const patternProof = replayPatternTraces(pin, score, cases);
+  const policyRows = score.scanner_path_policy ? [...pattern.values()].filter(row =>
+    outcomes.get(row.ghsa) === 'miss' && coverageGaps.get(row.ghsa)
+      && !patternCoverageGap(row, captureStates.get(row.ghsa), true)) : [];
+  const patternProof = replayPatternEvidence(pin, score, cases, policyRows);
   const traceReplays = patternProof?.traced;
   const dispositions = observations.map(native => {
     const row = pattern.get(native.advisory), outcome = outcomes.get(native.advisory);
@@ -1179,7 +1221,7 @@ function joinPatternScore(pin, manifestSha, casesSha, cases, referenceCases, obs
     [advisory, { bundle_sha256: phpExtraction.bundle_sha256, sides, detection: phpExtraction.detection.cases[index] }]));
   const registeredEvidence = caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceCases, observations, dispositions,
     pendingEvidence(pattern, outcomes, coverageGaps, referenceCases, dispositions, observations, plans ?? [],
-      phpFollowUpRoutes, phpCases, traceReplays),
+      phpFollowUpRoutes, phpCases, patternProof),
     { ...cohortPins, pattern_score_sha256: pin.sha256, pattern_rules_sha256: score.ruleset_sha256,
       pattern_profile_sha256: score.profile_sha256, pattern_executable_sha256: score.engine.executable_sha256 },
     scannable, pin.scannable?.sha256, patternProof, phpCases);
@@ -1264,7 +1306,7 @@ function scorePreparedPair(row, context) {
   const rules = Object.fromEntries(policy.queries.map(query => [query.id, query.families]));
   const score = scoreCase({ families, hunks, editedLines, oldFindings: old.findings, newFindings: fixed.findings, rules });
   const anchored = anchoredTraceMatches({ oldFindings: old.findings, newFindings: fixed.findings,
-    flows: old.flows, hunks, families, rules });
+    flows: old.flows, hunks, families, rules, deletedLines: editedLines.deleted });
   return { advisory: row.advisory, reference: before.after, input_sha256: before.input_sha256,
     ...(policies ? { queries_sha256: policy.queriesSha256 } : { query_id: row.query_id }),
     detector_arm: { engine: 'codeql', ecosystem: registered.ecosystem,

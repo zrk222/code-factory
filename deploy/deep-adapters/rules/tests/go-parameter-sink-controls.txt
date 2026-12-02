@@ -55,6 +55,20 @@ func (p *EventsPersister) Events(filter *EventsFilter) {
 	finder = finder.Order("created_at desc")
 	// ok: go.parameter-sql-text
 	finder = finder.Order(SanitizeOrderInput(filter.SortOn, []string{"created_at", "name"}))
+	// ruleid: go.parameter-sql-text
+	finder.Order(clause.OrderByColumn{Column: clause.Column{Name: filter.SortOn, Raw: true}})
+	// ruleid: go.parameter-sql-text
+	finder.Order(clause.OrderByColumn{Column: clause.Column{Raw: true, Name: filter.SortOn}, Desc: true})
+	// ruleid: go.parameter-sql-text
+	finder.Order(clause.OrderByColumn{Column: clause.Column{Table: filter.SortOn, Name: "created", Raw: true}})
+	// ruleid: go.parameter-sql-text
+	finder.Order(clause.OrderByColumn{Column: clause.Column{Alias: filter.SortOn, Name: "created", Raw: true}})
+	// ok: go.parameter-sql-text
+	finder.Order(clause.OrderByColumn{Column: clause.Column{Name: filter.SortOn}})
+	// ok: go.parameter-sql-text
+	finder.Order(clause.OrderByColumn{Column: clause.Column{Name: filter.SortOn, Raw: false}})
+	// ok: go.parameter-sql-text
+	finder.Order(clause.OrderByColumn{Column: clause.Column{Name: "created", Raw: true}, Desc: filter.Descending})
 	_ = finder
 }
 
@@ -408,4 +422,42 @@ func cacheSettingsControls(db *sql.DB, maxBlocks int, ttlMs int64) error {
 	// ok: go.parameter-sql-text
 	_, err := db.Exec(timeout)
 	return err
+}
+
+// source: go.parameter-shell-command
+func (p *BatchRecorder) reviewOperand(host, label, suffix string) (value string, err error) {
+	// ruleid: go.parameter-shell-command
+	batch := []string{fmt.Sprintf("sample label %s", label), "fixed"}
+	_, result := p.dispatch.RemoteCommandExecute(host, batch, 5)
+	return "", result
+}
+
+func (p *BatchRecorder) reviewQuotedScope(host, label string) error {
+	// ok: go.parameter-shell-command
+	batch := []string{fmt.Sprintf("sample label '%s'", label)}
+	_, result := p.dispatch.RemoteCommandExecute(host, batch, 5)
+	return result
+}
+
+func (p *BatchRecorder) reviewReplacedBatch(host, label string) error {
+	// ok: go.parameter-shell-command
+	batch := []string{fmt.Sprintf("sample label %s", label)}
+	batch = []string{"fixed"}
+	_, result := p.dispatch.RemoteCommandExecute(host, batch, 5)
+	return result
+}
+
+func (p *BatchRecorder) reviewReassignedParameter(host, label string) error {
+	label = "fixed"
+	// ok: go.parameter-shell-command
+	batch := []string{fmt.Sprintf("sample label %s", label)}
+	_, result := p.dispatch.RemoteCommandExecute(host, batch, 5)
+	return result
+}
+
+func (p *BatchRecorder) reviewArgumentPosition(host, label string) error {
+	// ok: go.parameter-shell-command
+	batch := []string{fmt.Sprintf("sample label %s", label)}
+	_, result := p.dispatch.RemoteCommandExecute(host, []string{"fixed"}, batch)
+	return result
 }
