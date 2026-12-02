@@ -1,0 +1,473 @@
+"""Polyglot security sensors — lean core.
+
+One regex+context engine, four data-driven rule tables (PHP/TS-JS/Ruby/Go),
+findings shaped for deep_audit_sarif normalization. No new frameworks: reuses
+factoryline evidence conventions (path + line + snippet + ruleId + CWE).
+Deterministic: sorted walk, no network, no subprocess.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Iterator
+
+# Each rule: rule_id, severity, cwe, message, pattern; optional `unless` is a
+# regex that suppresses the finding when it matches the same line (e.g. an
+# integer cast on the input). Single-line regex only: no data flow, so input
+# assigned to a variable first is outside this rule's coverage.
+RULES: dict[str, list[dict]] = {
+    "php": [
+        dict(
+            rule_id="PHP-EVAL-001",
+            severity="error",
+            cwe="95",
+            message="PHP eval on potentially untrusted input",
+            pattern=r"\beval\s*\(\s*\$_(GET|POST|REQUEST|COOKIE)",
+        ),
+        dict(
+            rule_id="PHP-SQLI-002",
+            severity="error",
+            cwe="89",
+            message="SQL string built by direct superglobal interpolation",
+            pattern=r"(SELECT|INSERT|UPDATE|DELETE)[^;\n]{0,200}\$_(GET|POST|REQUEST)",
+            unless=r"\b(intval|floatval|absint|prepare|real_escape_string|quote)\s*\(|\((int|float)\)",
+        ),
+        dict(
+            rule_id="PHP-UNSERIALIZE-003",
+            severity="warning",
+            cwe="502",
+            message="unserialize() on request input (object injection)",
+            pattern=r"\bunserialize\s*\(\s*\$_(GET|POST|REQUEST|COOKIE)",
+        ),
+        dict(
+            rule_id="PHP-XSS-004",
+            severity="warning",
+            cwe="79",
+            message="superglobal echoed without htmlspecialchars",
+            pattern=r"echo\s+\$_(GET|POST|REQUEST|SERVER\['PHP_SELF'\])",
+        ),
+        dict(
+            rule_id="PHP-CMD-005",
+            severity="error",
+            cwe="78",
+            message="shell command composed from request input",
+            pattern=r"(shell_exec|system|passthru|exec)\s*\([^)]*\$_(GET|POST|REQUEST)",
+        ),
+        dict(
+            rule_id="PHP-INCL-006",
+            severity="error",
+            cwe="98",
+            message="dynamic include/require of request-controlled path (RFI/LFI)",
+            pattern=r"(include|require)(_once)?\s*\(?\s*\$_(GET|POST|REQUEST)",
+        ),
+        dict(
+            rule_id="PHP-CRYPTO-007",
+            severity="warning",
+            cwe="327",
+            message="weak hash (md5/sha1) used on password-ish variable",
+            pattern=r"\b(md5|sha1)\s*\(\s*\$(passwd|password|pwd|hash)",
+        ),
+        dict(
+            rule_id="PHP-EXTRACT-008",
+            severity="warning",
+            cwe="15",
+            message="extract() on superglobal enables variable overwrite",
+            pattern=r"\bextract\s*\(\s*\$_(GET|POST|REQUEST)",
+        ),
+    ],
+    "ts_js": [
+        dict(
+            rule_id="TSJS-EVAL-001",
+            severity="error",
+            cwe="95",
+            message="eval/Function constructor on dynamic input",
+            pattern=r"\b(eval\s*\(|new\s+Function\s*\()",
+        ),
+        dict(
+            rule_id="TSJS-DHI-002",
+            severity="warning",
+            cwe="79",
+            message="dangerouslySetInnerHTML with non-static value",
+            pattern=r"dangerouslySetInnerHTML\s*=\s*\{\s*\{\s*__html:\s*(?!['\"]).",
+        ),
+        dict(
+            rule_id="TSJS-SHELL-003",
+            severity="error",
+            cwe="78",
+            message="child_process with shell:true invites injection",
+            pattern=r"(exec|spawn)s?(Sync)?\s*\([^)]*shell\s*:\s*true",
+        ),
+        dict(
+            rule_id="TSJS-PROTO-004",
+            severity="warning",
+            cwe="1321",
+            message="recursive merge without __proto__ guard (prototype pollution)",
+            pattern=r"\b(deepMerge|deepClone|deepExtend|mergeDeep)\b",
+        ),
+        dict(
+            rule_id="TSJS-JWT-005",
+            severity="error",
+            cwe="347",
+            message="JWT verification accepting arbitrary algorithms",
+            pattern=r"jwt\.verify\s*\([^)]*algorithms\s*:\s*\[\s*['\"]none",
+        ),
+        dict(
+            rule_id="TSJS-RE-DOS-006",
+            severity="note",
+            cwe="1333",
+            message="nested quantifier regex on possibly user input (ReDoS)",
+            pattern=r"['\"][^'\"]{0,40}(\+\+|\*)\+[^'\"]{0,40}['\"]",
+        ),
+    ],
+    "ruby": [
+        dict(
+            rule_id="RB-OPEN-001",
+            severity="error",
+            cwe="78",
+            message="Kernel#open with interpolated input (command injection)",
+            pattern=r"(?:^|[^\w.])open\s*\(\s*[\"'](?:\s*\||[^\"']*#\{)",
+        ),
+        dict(
+            rule_id="RB-YAML-002",
+            severity="error",
+            cwe="502",
+            message="YAML.load without safe mode (object deserialization)",
+            pattern=r"\bYAML\.load(?:[\s(]|$)",
+        ),
+        dict(
+            rule_id="RB-SQLI-003",
+            severity="error",
+            cwe="89",
+            message="string-interpolated ActiveRecord where/order",
+            pattern=r"\.(where|order|pluck)\s*\(\s*[\"'][^\"']*#\{",
+        ),
+        dict(
+            rule_id="RB-ERB-004",
+            severity="warning",
+            cwe="79",
+            message="raw/ERB output escaped=false",
+            pattern=r"\.html_safe\b|\braw\s*\(?\s*params\b",
+        ),
+        dict(
+            rule_id="RB-TLS-005",
+            severity="warning",
+            cwe="295",
+            message="TLS verification disabled on Net::HTTP",
+            pattern=r"verify_mode\s*=\s*OpenSSL::SSL::VERIFY_NONE",
+        ),
+    ],
+    "go": [
+        dict(
+            rule_id="GO-TEMPL-001",
+            severity="error",
+            cwe="79",
+            message="text/template used where HTML escaping needed",
+            pattern=r"text/template",
+        ),
+        dict(
+            rule_id="GO-TIMEOUT-002",
+            severity="warning",
+            cwe="400",
+            message="http.Server without ReadHeaderTimeout (Slowloris)",
+            pattern=r"http\.Server\s*\{(?![^}]*ReadHeaderTimeout)",
+        ),
+        dict(
+            rule_id="GO-MD5-003",
+            severity="warning",
+            cwe="327",
+            message="md5 for credential digest",
+            pattern=r"crypto/md5",
+        ),
+        dict(
+            rule_id="GO-SQLI-004",
+            severity="error",
+            cwe="89",
+            message="SQL built with fmt.Sprintf",
+            pattern=r"fmt\.Sprintf\s*\(\s*['\"`]?\s*(SELECT|INSERT|UPDATE|DELETE)",
+        ),
+        dict(
+            rule_id="GO-EXEC-005",
+            severity="warning",
+            cwe="78",
+            message="sh -c composition from variables",
+            pattern=r"exec\.Command\s*\(\s*['\"]sh['\"'],\s*['\"]-c['\"]",
+        ),
+    ],
+}
+
+EXT_LANG = {
+    ".php": "php",
+    ".inc": "php",
+    ".ts": "ts_js",
+    ".tsx": "ts_js",
+    ".js": "ts_js",
+    ".jsx": "ts_js",
+    ".mjs": "ts_js",
+    ".rb": "ruby",
+    ".erb": "ruby",
+    ".go": "go",
+}
+
+
+@dataclass(slots=True)
+class Finding:
+    rule_id: str
+    level: str  # SARIF level: error | warning | note
+    cwe: str
+    message: str
+    uri: str
+    line: int
+    snippet: str
+    sha256: str  # evidence binding, house convention
+
+    def evidence_digest(self) -> str:
+        blob = f"{self.uri}:{self.line}:{self.rule_id}:{self.snippet}".encode()
+        return hashlib.sha256(blob).hexdigest()
+
+
+def iter_source_files(root: Path, exclude: set[str] | None = None) -> Iterator[Path]:
+    skip_parts = {
+        "node_modules",
+        ".git",
+        "dist",
+        "build",
+        "vendor",
+        ".venv",
+        "__pycache__",
+        ".factory",
+    }
+    if exclude:
+        skip_parts |= {e.strip("/") for e in exclude}
+    for p in sorted(root.rglob("*")):
+        if p.is_file() and p.suffix.lower() in EXT_LANG:
+            if not any(part in skip_parts for part in p.parts[:-1]):
+                yield p
+
+
+def scan_file(path: Path, lang: str, root: Path | None = None) -> list[Finding]:
+    findings: list[Finding] = []
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return findings
+    for lineno, line in enumerate(text.splitlines(), 1):
+        for rule in RULES.get(lang, []):
+            if rule["_re"].search(line) and not (
+                rule["_unless"] and rule["_unless"].search(line)
+            ):
+                snippet = line.strip()[:240]
+                rel = (
+                    str(Path(path).relative_to(root)).replace("\\", "/")
+                    if root and str(path).startswith(str(root))
+                    else path.as_posix()
+                )
+                f = Finding(
+                    rule_id=rule["rule_id"],
+                    level=rule["severity"],
+                    cwe=rule["cwe"],
+                    message=rule["message"],
+                    uri=rel,
+                    line=lineno,
+                    snippet=snippet,
+                    sha256="",
+                )
+                f.sha256 = f.evidence_digest()
+                findings.append(f)
+    return findings
+
+
+def scan_tree(
+    root: Path,
+    exclude: set[str] | None = None,
+    engine: str = "auto",
+    cache_path: Path | None = None,
+) -> dict:
+    """engine: 'auto' (= python) | 'python' | 'rust' (experimental, opt-in).
+    The Rust engine uses a separate copy of the rules that is NOT kept in
+    sync with RULES (no lookarounds, no `unless`), so it can disagree with
+    the Python engine. It is never selected automatically.
+    cache_path: optional JSON file of per-file results keyed by content hash;
+    unchanged files are not rescanned (Python engine only)."""
+    root = root.resolve()
+    if engine == "rust":
+        try:
+            from . import sensors_rs as _rs  # built wheel (sensors_rs.pyd)
+        except ImportError:
+            if engine == "rust":
+                raise
+        else:
+            report = dict(
+                _rs.scan_tree_py(str(root), sorted(exclude) if exclude else None)
+            )
+            report["by_language"] = _by_language(report["findings"])
+            return report
+    cache = _load_cache(cache_path)
+    new_cache: dict = {"ruleset": _ruleset_fingerprint(), "files": {}}
+    findings: list[Finding] = []
+    files_scanned = 0
+    cache_hits = 0
+    for path in iter_source_files(root, exclude):
+        files_scanned += 1
+        rel = path.relative_to(root).as_posix()
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        hit = cache.get(rel)
+        if hit and hit["sha256"] == digest:
+            found = [Finding(**d) for d in hit["findings"]]
+            cache_hits += 1
+        else:
+            found = scan_file(path, EXT_LANG[path.suffix.lower()], root=root)
+        new_cache["files"][rel] = {
+            "sha256": digest,
+            "findings": [asdict(f) for f in found],
+        }
+        findings.extend(found)
+    if cache_path:
+        _save_cache(cache_path, new_cache)
+    findings = _dedupe_sorted(findings)
+    return {
+        "schema": "factory.security-sensor-findings.v1",
+        "root": str(root),
+        "files_scanned": files_scanned,
+        "cache_hits": cache_hits,
+        "finding_count": len(findings),
+        "engine": "python",
+        "by_language": _by_language(findings),
+        "findings": [_finding_dict(f, root) for f in findings],
+    }
+
+
+_LEVEL_ORDER = {"error": 0, "warning": 1, "note": 2}
+
+
+def _dedupe_sorted(findings: list[Finding]) -> list[Finding]:
+    """Drop exact duplicates (same file, line, rule); order by severity, then
+    file, line and rule so output and SARIF are stable and errors come first."""
+    unique = {(f.uri, f.line, f.rule_id): f for f in findings}
+    return sorted(
+        unique.values(),
+        key=lambda f: (_LEVEL_ORDER.get(f.level, 3), f.uri, f.line, f.rule_id),
+    )
+
+
+def _ruleset_fingerprint() -> str:
+    blob = json.dumps(
+        {
+            lang: [(r["rule_id"], r["pattern"], r.get("unless")) for r in rules]
+            for lang, rules in sorted(RULES.items())
+        },
+        sort_keys=True,
+    )
+    return hashlib.sha256(blob.encode()).hexdigest()
+
+
+def _load_cache(cache_path: Path | None) -> dict:
+    """Per-file results keyed by content hash. Any ruleset change, corrupt file
+    or schema mismatch discards the whole cache (never serves stale findings)."""
+    if not cache_path:
+        return {}
+    try:
+        data = json.loads(Path(cache_path).read_text(encoding="utf-8"))
+        if data.get("ruleset") == _ruleset_fingerprint():
+            return data["files"]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return {}
+
+
+def _save_cache(cache_path: Path, data: dict) -> None:
+    try:
+        Path(cache_path).write_text(json.dumps(data, sort_keys=True), encoding="utf-8")
+    except OSError:
+        pass  # a cache that cannot be written only costs speed
+
+
+def _by_language(findings) -> dict:
+    groups = {
+        "php": {".php", ".inc"},
+        "ts_js": {".ts", ".tsx", ".js", ".jsx", ".mjs"},
+        "ruby": {".rb", ".erb"},
+        "go": {".go"},
+    }
+    return {
+        lang: sum(
+            1
+            for f in findings
+            if Path(f["uri"] if isinstance(f, dict) else f.uri).suffix in exts
+        )
+        for lang, exts in groups.items()
+    }
+
+
+def _finding_dict(f: Finding, root: Path) -> dict:
+    d = asdict(f)
+    d["uri"] = (
+        str(Path(f.uri).relative_to(root)).replace("\\", "/")
+        if str(f.uri).startswith(str(root))
+        else f.uri
+    )
+    # rebind digest to the relativized form so both engines agree byte-for-byte
+    d["sha256"] = hashlib.sha256(
+        f"{d['uri']}:{d['line']}:{d['rule_id']}:{d['snippet']}".encode()
+    ).hexdigest()
+    return d
+
+
+def to_sarif(report: dict) -> dict:
+    rules_by_lang = {}
+    for lang, rules in RULES.items():
+        for r in rules:
+            rules_by_lang[r["rule_id"]] = r
+    return {
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [
+            {
+                "tool": {
+                    "driver": {
+                        "name": "code-factory-security-sensors",
+                        "informationUri": "https://github.com/zrk222/code-factory",
+                        "rules": [
+                            {
+                                "id": rid,
+                                "shortDescription": {"text": r["message"]},
+                                "properties": {"cwe": r["cwe"]},
+                            }
+                            for rid, r in sorted(rules_by_lang.items())
+                        ],
+                    }
+                },
+                "results": [
+                    {
+                        "ruleId": f["rule_id"],
+                        "level": f["level"],
+                        "message": {"text": f["message"]},
+                        "locations": [
+                            {
+                                "physicalLocation": {
+                                    "artifactLocation": {"uri": f["uri"]},
+                                    "region": {"startLine": f["line"]},
+                                }
+                            }
+                        ],
+                    }
+                    for f in report["findings"]
+                ],
+            }
+        ],
+    }
+
+
+def compile_patterns() -> None:
+    """Called once at import by callers; keeps RULES declarative."""
+    import re
+
+    for rules in RULES.values():
+        for r in rules:
+            r["_re"] = re.compile(r["pattern"])
+            r["_unless"] = re.compile(r["unless"]) if r.get("unless") else None
+
+
+compile_patterns()

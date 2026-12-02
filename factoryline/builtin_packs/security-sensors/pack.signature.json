@@ -1,0 +1,15 @@
+{
+  "payload": "eyJmaWxlcyI6eyJjYW5hcmllcy9tYW5pZmVzdC5qc29uIjoiYTVhZDgwZDJlNDk0YjRhZjM0YjE5ZjZmMWFiYzQ2MDc2MmI0YWI4MmFiMWFiNzhiODhlZDk2MTUxNTMzZWY1MiIsImdlbmVyYXRvci9hZGFwdGVyLmpzb24iOiJiMmMzYWU3MjY4MjhjYjdiMTE2Mzk5NTcxMmQ3MmZlYmIwOTI5NDc2NjQ1M2E5MDExZWY1YzhmMjUzY2E1NWEyIiwiZ29sZGVucy9tYW5pZmVzdC5qc29uIjoiZGZhOGNiOWNiMGZlNmEyY2MyZDhlZDU4ZjkwYTQ5MzBkN2NmNGRiODNhYzhlMjdkZjU2Y2U5YjJlNDY2ZWQ1NCIsIm1pZ3JhdGlvbi1wb2xpY3kuanNvbiI6IjAyNjMxYzRhODkxMjY4NGJiZTRjYTRhMDEwYjVjOGQ4ZTA3YmI3YWJjMzdjNGM0MjZiMjQ1MDJkMWI2MjNlZTQiLCJwYWNrLnRydXN0Lmpzb24iOiIxY2YxMmJlMzUwMDBjNGZlZDU2Njg0OTNhOWRmYTBiMTkxMWJlZGJjZjQyOGNmM2I2ODgwYzhlMGVlZDNmMjVmIiwicGFjay55YW1sIjoiMzg2NDA4NDBmNDllZTE3MWExMzU4MjczNmU5ODVkYzg2Yzc1M2M5YWU4YjZhYzRmZTA1NGVjYjkzOTA5NDIyNiIsInV4LXN0YXRlcy9tYW5pZmVzdC5qc29uIjoiZmRhYjM0MjY3MjBkOTY5MzJkYmQ3YjI4NzJmNWJiNTlkMGViYjNhZGRkNzg4MTBiODM0MmUxZWZlNDFjMWQwZSIsInZhbGlkYXRvcnMvbWFuaWZlc3QuanNvbiI6ImVmMjc1MDgxNzVmOWFjZGZjNTliZjAxYTFiMGYxNzFkODY2OTcwNTkxZmY2MGVjZWE2NWJiMTMzZmNlYWY3NmUifSwicGFja19pZCI6InNlY3VyaXR5LXNlbnNvcnMiLCJzY2hlbWEiOiJmYWN0b3J5LmNhcGFiaWxpdHlfcGFjay5wYXlsb2FkLnYxIiwidmVyc2lvbiI6IjAuMS4wIn0",
+  "payloadType": "application/vnd.factory.capability-pack.v1+json",
+  "payload_sha256": "24ff3d71bf29f69a703293dfc34f98690f0e9b4feba21bb2f54c5954c035d1fe",
+  "schema": "factory.dsse.envelope.v1",
+  "signatures": [
+    {
+      "algorithm": "ed25519",
+      "identity": "https://github.com/zrk222/code-factory",
+      "issuer": "code-factory-release",
+      "keyid": "code-factory-security-sensors-2026-12",
+      "sig": "d0xbGMVaTmF8h50LavmfJcCPVTeNsKWXq1yzLHR31cl_ra5FdcKH5lGIA1RJSwRFPbIgu0W4qRluuZ4-tv9NCA"
+    }
+  ]
+}

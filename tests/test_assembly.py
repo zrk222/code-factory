@@ -947,7 +947,7 @@ EXPECTED_KINDS = {"target", "surface", "language", "capability", "data", "ops"}
 
 def test_builtin_target_packs_are_signed_and_mutation_tested():
     packs = builtin_packs()
-    assert len(packs) == 29
+    assert len(packs) == 30
     assert {item["kind"] for item in packs} == EXPECTED_KINDS
     assert {
         item["target_kind"] for item in packs if item["kind"] == "target"
@@ -1099,7 +1099,7 @@ def test_force_install_restores_previous_pack_when_swap_fails(
 def test_cli_lists_verified_packs(capsys: pytest.CaptureFixture[str]):
     assert main(["pack", "list"]) == 0
     payload = json.loads(capsys.readouterr().out)
-    assert len(payload["packs"]) == 29
+    assert len(payload["packs"]) == 30
     assert all(
         item["valid"] and item["signature"]["verified"] for item in payload["packs"]
     )

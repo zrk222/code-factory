@@ -17,6 +17,24 @@ Use your current tests and CI alongside the scan.
 | Review findings visually | `factory studio --root .` |
 | Get command guidance | `factory --help` or `factory scan --help` |
 
+### Fast built-in checks
+
+Text and JSON scans also run two quick advisory checks, shown as `fast` and
+`deps` lines (JSON key `fast_checks`):
+
+- **Pattern leads** for PHP, JS/TS, Ruby and Go. They read one line at a time,
+  do not follow data between lines, and their precision has not been measured.
+- **Dependency advisories**: exactly pinned versions in `requirements*.txt`,
+  `package-lock.json` and `Pipfile.lock` can be looked up on OSV.dev with `--check-deps`. This sends
+  package ecosystem, name and version to `api.osv.dev`, and only when one of
+  those files exists. Unpinned requirements are listed, not judged.
+
+They never change the scan state, verdict or exit code and are not part of the
+run receipt. Dependency lookup is off by default. `--no-fast-checks`
+skips both. `--sarif` output and the pre-commit hook do not run them. For a
+release gate that fails on advisories, run
+`python -m factoryline.security_sensors.library_breaches . --fail-closed`.
+
 `--deep` explicitly selects the default mode. Deep scan includes available
 architecture, security, test-oracle, workflow, requirements, runtime, and
 dependency evidence. It inventories other languages, but native analysis

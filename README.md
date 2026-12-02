@@ -46,6 +46,23 @@ scan does not establish runtime coverage. Missing evidence stays **INCOMPLETE**.
 The [quick guide](docs/START_HERE.md) explains scan results and CI options.
 Code Factory does not certify software.
 
+## Fast built-in checks
+
+`factory scan` also runs two quick, advisory checks and prints them as `fast`
+and `deps` lines:
+
+- **Pattern leads** (PHP, JS/TS, Ruby, Go): 24 single-line rules such as `eval`
+  on request input, string-built SQL, `YAML.load`. They do not follow data
+  between lines, so `$s = $_GET['x']; eval($s);` is missed, and their precision
+  has not been measured. Treat them as leads to read, not findings to trust.
+- **Dependency advisories**: pinned packages in requirements files and
+  lockfiles can be checked against OSV.dev with `factory scan --check-deps`.
+  That opt-in sends package names and versions to `api.osv.dev`.
+
+They do not change the exit code. For verified evidence, use the signed lanes
+above (scan, native workers, receipts). Details:
+[security_sensors](factoryline/security_sensors/README.md).
+
 ## The five bricks
 
 Code Factory is five installable bricks. The core works on Python 3.10+.

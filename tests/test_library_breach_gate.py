@@ -1,0 +1,158 @@
+"""Hermetic tests for the OSV dependency gate: OSV is replaced by a fake fetch,
+so nothing here touches the network."""
+
+import json
+
+import pytest
+
+from factoryline.security_sensors import library_breaches as lb
+
+
+@pytest.fixture(autouse=True)
+def _clear_cache():
+    lb._CACHE.clear()
+    yield
+    lb._CACHE.clear()
+
+
+def fake_osv(vulnerable=()):
+    calls = []
+
+    def fetch(queries):
+        calls.append(len(queries))
+        return [
+            {"vulns": [{"id": "GHSA-test-0001"}]}
+            if (q["package"]["name"], q["version"]) in vulnerable
+            else {}
+            for q in queries
+        ]
+
+    fetch.calls = calls
+    return fetch
+
+
+def test_pipfile_manifest_feeds_only_pinned_packages_to_the_advisory_lookup(tmp_path):
+    manifest = tmp_path / "Pipfile.lock"
+    source = '{"default":{"example":{"version":"==1.2.3"}},"develop":{"loose":{"version":""}}}'
+    manifest.write_text(source, encoding="utf-8")
+    expected = [("PyPI", "example", "1.2.3"), ("PyPI", "loose", "")]
+    assert lb.parse_pipfile_lock(source) == expected
+    assert lb.parse_manifest(manifest) == expected
+    fetch = fake_osv()
+    report = lb.check_manifests([manifest], fetch=fetch)
+    assert fetch.calls == [1]
+    assert report["unpinned_count"] == 1
+
+
+def test_requirements_parsing_handles_hashes_extras_markers_and_ranges():
+    text = (
+        "# comment\n-e .[hosted]\n"
+        "coverage==7.16.1 --hash=sha256:abc\n"
+        "flask[async]==2.0.1 ; python_version > '3'\n"
+        "requests>=2.0\nbare\nwild==1.0.*\n"
+    )
+    got = {n: v for _, n, v in lb.parse_requirements(text)}
+    assert got == {
+        "coverage": "7.16.1",
+        "flask": "2.0.1",
+        "requests": "",
+        "bare": "",
+        "wild": "",
+    }
+
+
+def test_package_lock_strips_prefix_not_characters():
+    lock = json.dumps(
+        {
+            "packages": {
+                "": {"name": "root"},
+                "node_modules/a": {"version": "1.0.0"},
+                "node_modules/x/node_modules/@s/node_modules_y": {"version": "2.0.0"},
+                "node_modules/node_modules-x": {"version": "3.0.0"},
+                "node_modules/linked": {"link": True},
+            }
+        }
+    )
+    got = {n: v for _, n, v in lb.parse_package_lock(lock)}
+    assert got == {
+        "a": "1.0.0",
+        "@s/node_modules_y": "2.0.0",
+        "node_modules-x": "3.0.0",
+    }
+
+
+def test_package_lock_v1_dependencies_fallback():
+    lock = json.dumps(
+        {
+            "dependencies": {
+                "a": {"version": "1", "dependencies": {"b": {"version": "2"}}}
+            }
+        }
+    )
+    assert sorted(lb.parse_package_lock(lock)) == [("npm", "a", "1"), ("npm", "b", "2")]
+
+
+def test_breach_clean_batching_and_cache():
+    fetch = fake_osv({("bad", "1.0")})
+    pairs = [("PyPI", "bad", "1.0"), ("PyPI", "good", "2.0"), ("PyPI", "good", "2.0")]
+    report = lb.check_dependencies(pairs, fetch=fetch)
+    assert fetch.calls == [2]  # one batch, duplicates removed
+    assert [c["status"] for c in report["checked"]] == ["BREACH", "CLEAN"]
+    assert report["breaches"][0]["vuln_ids"] == ["GHSA-test-0001"]
+    assert lb.gate(report) is False
+    lb.check_dependencies(pairs, fetch=fetch)  # second run served from cache
+    assert fetch.calls == [2]
+
+
+def test_chunking(monkeypatch):
+    monkeypatch.setattr(lb, "OSV_CHUNK", 2)
+    fetch = fake_osv()
+    lb.check_dependencies([("npm", f"p{i}", "1") for i in range(5)], fetch=fetch)
+    assert fetch.calls == [2, 2, 1]
+
+
+def test_osv_failure_is_unknown_and_fail_closed_gate_fails():
+    def boom(_):
+        raise OSError("offline")
+
+    report = lb.check_dependencies([("PyPI", "x", "1")], fetch=boom)
+    assert report["checked"][0]["status"] == "UNKNOWN"
+    assert lb.gate(report) is True  # default: advisory
+    assert lb.gate(report, fail_closed=True) is False
+    assert lb.gate(report, unknown_is_failure=True) is False  # old name
+
+
+def test_unpinned_is_never_reported_clean():
+    fetch = fake_osv()
+    report = lb.check_dependencies([("PyPI", "loose", "")], fetch=fetch)
+    assert report["checked"][0]["status"] == "UNPINNED"
+    assert fetch.calls == []
+    assert lb.gate(report, fail_closed=True) is False
+
+
+def test_wrong_length_osv_answer_is_unknown_not_clean():
+    report = lb.check_dependencies(
+        [("PyPI", "a", "1"), ("PyPI", "b", "1")], fetch=lambda q: [{}]
+    )
+    assert {c["status"] for c in report["checked"]} == {"UNKNOWN"}
+
+
+def test_over_cap_is_reported_not_dropped():
+    report = lb.check_dependencies(
+        [("PyPI", f"p{i}", "1") for i in range(3)], max_pkgs=1, fetch=fake_osv()
+    )
+    assert [c["status"] for c in report["checked"]] == ["CLEAN", "UNKNOWN", "UNKNOWN"]
+
+
+def test_discover_and_cli_exit_codes(tmp_path, monkeypatch, capsys):
+    (tmp_path / "requirements.txt").write_text("bad==1.0\n")
+    (tmp_path / "node_modules").mkdir()
+    (tmp_path / "node_modules" / "package-lock.json").write_text("{}")
+    assert [p.name for p in lb.discover_manifests(tmp_path)] == ["requirements.txt"]
+    monkeypatch.setattr(lb, "_http_fetch", fake_osv({("bad", "1.0")}))
+    assert lb.main([str(tmp_path)]) == 1
+    capsys.readouterr()
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert lb.main([str(empty)]) == 0
+    assert lb.main([str(empty), "--fail-closed"]) == 2

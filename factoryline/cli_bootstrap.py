@@ -8,7 +8,7 @@ _QUICK_HELP = """Code Factory - review your code and its evidence.
 
 Start here:
   Scan my code       factory scan --root .
-  Python checks only factory scan --static-only --root .
+  Skip workers       factory scan --static-only --root .
   See a weak test    factory first-proof --root .
   Open dashboard     factory studio --root .
   Get guidance       factory guide
@@ -16,7 +16,7 @@ Start here:
 Next steps:
   Check the 5 bricks factory doctor
   Preview the chain  factory init && factory assemble <feature> --dry-run
-  More scan options  factory scan --help
+  More scan options  factory scan --help (--check-deps opts into OSV)
   Setup as JSON      factory doctor --strict --json
   All commands       factory --help-all
 

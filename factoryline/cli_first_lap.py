@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import json
 import hashlib
+import json
 import re
 import sys
 from pathlib import Path
@@ -15,8 +15,17 @@ def add_scan_parser(sub: Any) -> None:
     scan = sub.add_parser(
         "scan",
         help="check your code and show findings, missing checks, and next steps",
-        description="Default scan runs applicable local checks and authorized configured workers. Use --static-only for Python source checks without workers.",
-        epilog="Exit 0: no blocking findings/checks (advisories may remain). Exit 2: blocked or invalid analysis. INCOMPLETE means evidence gaps remain; it is not release approval. Base static analysis covers Python; other languages require workers.",
+        description=(
+            "Run local checks and authorized configured workers. Use --static-only "
+            "to skip workers, --check-deps to look up pinned dependencies on OSV, "
+            "or --no-fast-checks to omit supplemental leads."
+        ),
+        epilog=(
+            "Exit 0: no blocking findings/checks (advisories may remain). Exit 2: "
+            "blocked or invalid analysis. INCOMPLETE means evidence gaps remain; "
+            "it is not release approval. Base static analysis covers Python. "
+            "Supplemental leads are advisory."
+        ),
     )
     scan.add_argument("--root", default=".")
     scan.add_argument(
@@ -35,7 +44,7 @@ def add_scan_parser(sub: Any) -> None:
         "--static-only",
         action="store_false",
         dest="deep",
-        help="check Python source only, without configured workers",
+        help="run Python source checks without configured workers",
     )
     scan.add_argument(
         "--worker-config",
@@ -44,6 +53,22 @@ def add_scan_parser(sub: Any) -> None:
     formats = scan.add_mutually_exclusive_group()
     for flag in ("json", "sarif", "output-contract", "pre-commit-config"):
         formats.add_argument("--" + flag, action="store_true")
+    dependencies = scan.add_mutually_exclusive_group()
+    dependencies.add_argument(
+        "--check-deps",
+        action="store_true",
+        help="send pinned package names and versions to api.osv.dev for an advisory lookup",
+    )
+    dependencies.add_argument(
+        "--no-deps",
+        action="store_true",
+        help="keep dependency advisory lookup offline (the default)",
+    )
+    scan.add_argument(
+        "--no-fast-checks",
+        action="store_true",
+        help="skip the built-in PHP/JS/TS/Ruby/Go pattern checks and the dependency check",
+    )
     scan.add_argument(
         "--require-complete",
         action="store_true",
@@ -303,6 +328,7 @@ def _run_scan(args: Any) -> int:
             },
         )
         code = 2 if result["state"] == "BLOCKED" else 0
+        _attach_fast_checks(result, args)
         if getattr(args, "require_complete", False) and (
             result.get("state") != "PASS" or result.get("verdict") != "PASS"
         ):
@@ -326,6 +352,25 @@ def _run_scan(args: Any) -> int:
     else:
         _print_repo_scan(result, code)
     return code
+
+
+def _attach_fast_checks(result: dict, args: Any) -> None:
+    """Add advisory pattern and dependency checks to JSON and text output.
+
+    Skipped for --sarif (keeps the SARIF contract and pre-commit hook offline)
+    and when disabled. Never changes state, verdict or the exit code.
+    """
+    if (
+        result.get("schema") != "factory.repo-scan.v1"
+        or getattr(args, "sarif", False)
+        or getattr(args, "no_fast_checks", False)
+    ):
+        return
+    from .security_sensors.fast_checks import run_fast_checks
+
+    result["fast_checks"] = run_fast_checks(
+        Path(args.root).resolve(), deps=getattr(args, "check_deps", False)
+    )
 
 
 def _print_repo_scan(result: dict, code: int) -> None:
@@ -362,6 +407,11 @@ def _print_repo_scan(result: dict, code: int) -> None:
         "evidence : INCOMPLETE means missing evidence or review; a clean static scan is not runtime coverage or release approval."
     )
     _print_scan_findings(result)
+    if result.get("fast_checks"):
+        from .security_sensors.fast_checks import format_fast_checks
+
+        for line in format_fast_checks(result["fast_checks"]):
+            print(line)
     for lane in (result.get("deep_audit") or {}).get("lanes", []):
         if lane.get("state") == "BLOCKED":
             label = {

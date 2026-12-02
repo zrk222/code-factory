@@ -1,0 +1,13 @@
+{
+  "keys": [
+    {
+      "algorithm": "ed25519",
+      "identity": "https://github.com/zrk222/code-factory",
+      "issuer": "code-factory-release",
+      "keyid": "code-factory-security-sensors-2026-12",
+      "public_key": "WZcEhQrj7xhcBaC7zyEV60nNL1nYKl1Je6FKLeRx4Ik"
+    }
+  ],
+  "schema": "factory.trust.root.v1",
+  "version": 1
+}

@@ -1,0 +1,127 @@
+"""Selftest: triptych canaries (vulnerable fires / clean silent / mutated
+adapts) + determinism golden. Mirrors builtin_pack canary doctrine. Exit 0 =
+all canaries pass."""
+
+from __future__ import annotations
+
+import json
+import tempfile
+from pathlib import Path
+
+from .core import scan_tree, to_sarif
+
+FIXTURES: dict[str, str] = {
+    "vuln.php": """<?php
+$q = "SELECT * FROM users WHERE id=" . $_GET['id'];
+mysql_query($q);
+eval($_POST['action']);
+echo $_GET['name'];
+""",
+    "vuln.go": """package main
+
+import (
+    "text/template"
+    "net/http"
+)
+
+func handler(w http.ResponseWriter, r *http.Request) {
+    t, _ := template.ParseFiles("x.html")
+    t.Execute(w, nil)
+}
+""",
+    "vuln.rb": """def show
+  yaml = YAML.load(params[:blob])
+  render raw params[:body]
+end
+""",
+    "vuln.js": """const out = eval(req.body.expr);
+<dang el dangerouslySetInnerHTML={{ __html: userVar }} />;
+""",
+    "clean.php": """<?php
+$stmt = $pdo->prepare("SELECT * FROM users WHERE id = :id");
+echo htmlspecialchars($_GET['name'], ENT_QUOTES);
+""",
+    "clean.go": """package main
+
+import "net/http"
+
+var srv = &http.Server{ReadHeaderTimeout: 5 * 1e9}
+""",
+    "mutated.php": """<?php
+// evolved pattern: PDO query with concatenated raw param, still risky
+$row = $pdo->query("SELECT * FROM t WHERE a=" . $_POST['a']);
+""",
+    # false-positive guards: each of these used to fire and must stay silent
+    "clean_int.php": """<?php
+$row = $pdo->query("SELECT * FROM t WHERE a=" . intval($_POST['a']));
+""",
+    "clean.rb": """def greet(name)
+  puts "hi #{name}"
+  raw = 1
+  File.open("a.txt")
+  YAML.load_file("config.yml")
+end
+""",
+}
+
+# Documented limitation, not a pass/fail canary: single-line regex has no data
+# flow, so input copied into a variable first is not detected. If this ever
+# starts firing, update the table on purpose.
+KNOWN_MISSES = {
+    "taint.php": """<?php
+$s = $_GET['x'];
+eval($s);
+""",
+}
+
+# Exact counts: a canary that only checks ">= n" hides false positives.
+EXPECT = {
+    "vuln.php": 3,
+    "vuln.go": 1,
+    "vuln.rb": 2,
+    "vuln.js": 2,
+    "clean.php": 0,
+    "clean.go": 0,
+    "mutated.php": 1,
+    "clean_int.php": 0,
+    "clean.rb": 0,
+}
+
+
+def run_selftest() -> dict:
+    results: dict[str, object] = {}
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        for name, body in {**FIXTURES, **KNOWN_MISSES}.items():
+            (root / name).write_text(body, encoding="utf-8")
+        report = scan_tree(root)
+        counts: dict[str, int] = {}
+        for f in report["findings"]:
+            counts[Path(f["uri"]).name] = counts.get(Path(f["uri"]).name, 0) + 1
+        for name, want in EXPECT.items():
+            got = counts.get(name, 0)
+            results[name] = {"expect": want, "got": got, "ok": got == want}
+        results["known-misses"] = {
+            "info": "no data flow: documented limitation",
+            "undetected": sorted(n for n in KNOWN_MISSES if counts.get(n, 0) == 0),
+            "ok": True,
+        }
+        # determinism golden: two scans byte-identical (minus volatile root)
+        r2 = scan_tree(root)
+        a = json.dumps(report["findings"], sort_keys=True)
+        b = json.dumps(r2["findings"], sort_keys=True)
+        results["deterministic-repeat"] = {"ok": a == b}
+        # SARIF shape sanity
+        sarif = to_sarif(report)
+        run = sarif["runs"][0]
+        results["sarif-shape"] = {
+            "ok": bool(run.get("results") and run["tool"]["driver"]["rules"])
+        }
+    results["pass"] = all(
+        v.get("ok", False) for k, v in results.items() if isinstance(v, dict)
+    )
+    return results
+
+
+if __name__ == "__main__":
+    print(json.dumps(run_selftest(), indent=1))
