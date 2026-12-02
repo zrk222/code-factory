@@ -14,10 +14,12 @@ whether to use it on a real repository.
 
 ## Measured funnel
 
-`factory adoption status --root .` aggregates only explicit local milestones:
-`first_proof_started`, `hollow_test_caught`, `proof_card_created`,
-`project_proof_started`, and `proof_verified`. Missing provider visits or
-installs remain `null`; no identity or source is transmitted.
+`factory adoption status --root .` aggregates explicit local milestones:
+`first_proof_completed`, `proof_receipt_saved`, `proof_card_saved`, and
+`seven_day_return`. The first-proof milestones come from a sandbox.
+Count real-repository adoption only when a user voluntarily supplies a
+verified project receipt. See the [distribution scorecard](DISTRIBUTION_SCORECARD.md)
+for provider measurements. The CLI transmits no identity or source.
 
 Success means fewer avoidable first-run failures and more voluntarily verified
 proofs. It does not mean fabricated testimonials, automatic telemetry, or an

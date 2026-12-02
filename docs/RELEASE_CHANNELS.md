@@ -35,67 +35,17 @@ not turn a source merge into release approval.
 
 ### Core 0.51.0 and editor 1.4.0 candidates
 
-Core 0.51.0 bundles the local recall observer and Jev evidence review. This
-candidate is a core-only release. Editor artifacts stay on their separately
-published versions.
-
-### 0.50.0 / 1.3.6 release
-
-- Core 0.50.0 is public on [GitHub](https://github.com/zrk222/code-factory/releases/tag/v0.50.0)
-  and [PyPI](https://pypi.org/project/factoryline-code-factory/0.50.0/).
-- The [Hugging Face Space](https://huggingface.co/spaces/zrk222/code-factory)
-  and the [Zenodo archive](https://doi.org/10.5281/zenodo.24451994) are public.
-- [VS Marketplace](https://marketplace.visualstudio.com/items?itemName=zrk222.factoryline-vscode)
-  lists 1.3.6. JetBrains accepted the 1.3.6 submission for review.
-
-The core release built and verified the wheel and source archive. The
-[publication run](https://github.com/zrk222/code-factory/actions/runs/45093735087)
-skipped editor builds and registry metadata publication. Editor uploads ran separately.
+Core 0.51.0 bundles the local recall observer and Jev evidence review.
+Publish the core wheel and source archive independently of the editor
+packages. Check each provider listing for the version currently available.
 
 ### Coverage and benchmark notes
 
-Your AI writes the change. Code Factory shows what was actually checked.
-Configured native security rules now span **12 languages**, with source-bound
-traces, default/review tiers and explicit coverage gaps. Frozen JSON, SARIF
-2.1.0, opt-in pre-commit and byte-exact mutation diffs fit existing team reviews.
-Signed-observation claims, the bounded Proof Agent and the read-only Devin
-plugin turn agent suggestions into inspectable evidence—not automatic approval.
-
-Optional local-browser evidence now checks reviewed pixels, accessible control
-identity, terminal UI state and one correlated API response. Prestige token
-checks and mutation challenges are replayed against current source bytes.
-Explicit fixture admission, pinned tools and cleanup evidence are required;
-missing evidence remains incomplete. This is not native-device certification,
-exhaustive accessibility testing or release approval. Topic-based evidence recall
-also shares corpus preparation, preserving exact receipts and fresh trust checks;
-its measured ranking gains are not a full-audit or detector-accuracy claim.
-
-Final integration adds the foreground coordinator's signed fresh-worker handoff,
-request replay and owned cleanup, corrects Gitleaks' native report version and
-the JetBrains artifact path, and fixes browser CI compatibility without raising
-quality limits. The newer advisory record separates CodeQL **15/91 analyzed**
-from **70/161 not executed**, and pattern replay **6/161 exposed**. These are
-not whole-CF blind recall or a replacement for the historical precision study.
-[Lane-separated evidence](evidence/advisory-recall-factory-20261121.json).
-
-Current coverage adds Go/Java/C#/Ruby framework sources and sinks plus wider
-Ruby/Swift trust checks. New request rules are review-tier; the shipped variant
-has no fresh precision score. Round 7 below is the earlier ruleset.
-[Coverage evidence](evidence/polyglot-coverage-round8.json).
-
-Historical Round 7 supported **38/40 decided default-tier alerts = 95.0%**
-(Wilson 95% **83.5–98.6%**), with **12 additional unclear**. Review tier supported
-**23/40 = 57.5%**, with 3 unclear; advisory recall was **0/161**. Six languages
-had insufficient precision samples. AI review labels are not independent human
-validation or twelve-language accuracy. The earlier Round 6 54/60 (90%) panel
-is a separate study; do not present the different sampling designs as a measured
-improvement. [Per-language evidence](evidence/polyglot-readiness-round7.json).
-SDK imports, strict complexity failures, duplicated implementation files and
-unsafe/unbounded receipt reads were repaired without raising architecture caps.
-No repeatable scan-speed gain is claimed.
-
-Each channel must retain these bounds when using the shorter value-led copy.
-Prepared artifacts, uploads, moderation and public availability remain distinct.
+The 0.51.0 candidate includes a signed four-language static fixture
+qualification and a Blade runtime control. See the
+[recall and precision evidence](RECALL_PRECISION.md) for the exposed
+development cohort, Claude's adjudicated precision, and the previous frozen
+recall run. A fresh candidate-wide held-out recall measurement remains open.
 
 ### Launch measurement procedure
 
@@ -115,27 +65,7 @@ next day, and after material discussions or posts. Compare dated observations;
 do not describe PyPI downloads as unique humans or attribute them to a campaign
 without a separate source.
 
-### Previous JetBrains 1.3.3 candidate
-
-JetBrains 1.3.3 contains the saved-VFS consistency and background Studio startup
-patch and is present in the Marketplace listing. A live read-back reported
-“Problems configuration invalid” because the plugin archive cannot be extracted,
-while five IDE verification rows showed Compatible. The plugin uses the
-separately configured local CLI.
-Core 0.49.5 and editor 1.3.2 records below are historical and remain unchanged;
-this JetBrains-only patch does not bump VS Code, core, Hugging Face or PyPI.
-
-### November 2026 candidate preflight
-
-The candidate set is core 0.49.6, VS Code/Open VSX 1.3.3 and JetBrains 1.3.4.
-Metadata is prepared only; no artifact has been built or published from this
-checkout. The live JetBrains listing for 1.3.3 reports “The plugin archive file
-cannot be extracted,” despite five IDE compatibility rows showing Compatible.
-Build 1.3.4 as a fresh ZIP and require CRC/full extraction reads, unique archive
-paths, a unique plugin manifest and `guardianReleaseGate` before any upload. Do
-not reuse the 1.3.3 archive.
-
-### Editor marketplace snapshot
+### Release evidence
 
 Release-grade test evidence must come from the protected-main
 `signed-receipts.yml` runner. It records the source commit, environment,
@@ -152,47 +82,20 @@ attestation against that exact commit, workflow and main ref, rejecting
 self-hosted runners. Local checks are development evidence and cannot replace
 this receipt. Attestation establishes provenance, not software correctness.
 
-The public seeded Python AST benchmark runs in `audit-benchmark.yml`. Its eight
-hand-labeled cases previously yielded 2 true positives, 2 true negatives, 0 false
-positives and 4 false negatives: precision 100%, recall 33.3%. The receipt now
-reports test-oracle strength separately: 0/3 hollow-test cases detected
-(recall 0%, 95% Wilson interval 0–56.1%); tenant-isolation remains 0/1
-(recall 0%). These are measured misses, not implied coverage. This small,
-public corpus is not independent holdout or production evidence; the workflow
-preserves measurements rather than approving a release. Mutation testing has
-a separate manual workflow; configuring it is not a measured mutation-survival
-result. The candidate detection fixes now yield 6 true positives, 2 true
-negatives, and no false positives or false negatives in local replay of the
-unchanged corpus. The same explicit `db.get` tenant-read contract is applied
-to every defective, repaired, and clean input. This is development regression
-evidence; independent held-out accuracy, runtime tenant isolation, and current
-CI provenance remain separate requirements.
-
-Provider read-back on 2026-10-04:
-
-| Listing | Published version | Provider-reported downloads | Other provider metric |
-| --- | --- | ---: | ---: |
-| [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=zrk222.factoryline-vscode) | 1.0.2 | 395 downloads | 3 installs |
-| [Open VSX](https://open-vsx.org/extension/zrk222/factoryline-vscode) | 0.9.9 | 4,720 downloads | 0 reviews |
-
-These are channel counters, not unique users. VS Code 1.0.2 was published on
-2026-10-01; the publisher page read on Oct 4 showed it updated three days ago.
-Open VSX still reports 0.9.9. The 1.1.0 artifacts in that candidate were not yet
-published.
+The [seeded Python AST benchmark](../.github/workflows/audit-benchmark.yml)
+reports synthetic development controls and keeps mutation evidence separate.
 
 The release pipeline never treats a queued review, draft listing, uploaded
 artifact, or workflow dispatch as a completed publication. Each channel is
 reported as published, pending review, blocked, or not configured. Direct
 marketplace uploads require their own provider acceptance and approval evidence.
 
-Core 0.50.1 and editor 1.3.7 artifacts must bind to one final source commit.
-Version metadata does not establish provider availability. The latest owner
-provider read-back recorded here, 2026-10-31, verified core 0.49.0, VS Code 1.3.0
-and JetBrains 1.3.1; update each channel only from its own publication receipt.
-Do not describe metadata preparation, an upload or a review queue as publication.
-Release preflight must pass strict architecture health, prospective cadence,
-source review, and protected provider gates before publication. Do not weaken
-or skip release preflight to force a provider upload.
+Core and editor artifacts need exact source bindings and channel read-back.
+Release preflight requires strict architecture health, prospective cadence,
+source review, and protected provider gates. Architecture health reports
+remaining lines and bytes for each guarded file. A healthy result means
+the candidate meets those limits. Use the measured headroom to prioritize
+shrinking the largest modules and keep their limits fixed during that work.
 
 The release-train cap took effect at `2026-09-21T15:01:54Z`, the recorded
 commit time when the policy was added. Core admission reads `v*` tags and

@@ -87,6 +87,6 @@ The full toolchain requires Python 3.11+. See the
 - [Client setup and boundaries](https://github.com/zrk222/code-factory/blob/codex/coordinator-crash-controls-20261120/docs/AI_CLIENTS.md)
 - [CodeRabbit handoff](https://github.com/zrk222/code-factory/blob/codex/coordinator-crash-controls-20261120/docs/CODERABBIT_INTEROP.md)
 - [Teams operations manual](https://github.com/zrk222/code-factory/blob/main/docs/ENTERPRISE_TEAMS_OPERATIONS.md)
-- [PyPI package](https://pypi.org/project/factoryline-code-factory/0.50.0/)
-- [GitHub release](https://github.com/zrk222/code-factory/releases/tag/v0.50.0)
+- [PyPI package](https://pypi.org/project/factoryline-code-factory/)
+- [GitHub release](https://github.com/zrk222/code-factory/releases/latest)
 - [Zenodo collection](https://doi.org/10.5281/zenodo.24451994)

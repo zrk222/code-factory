@@ -57,14 +57,28 @@ evidence. Other CI providers can invoke the CLI and retain the JSON as an artifa
 
 ### Install the full toolchain
 
-The core wheel installs the scanner and coordinator. For Core 0.50.1, install
-the published SpecLine, ForgeLine, HSF, and Prestige wheels in the same Python
-3.11+ environment:
+The core wheel supports Python 3.10+. Use Python 3.11+ for the full toolchain.
+The package extra selects the published versions of SpecLine, ForgeLine, HSF,
+and Prestige that match the installed core.
 
 ```powershell
-python -m pip install "factoryline-code-factory[factory]==0.50.1"
+python -m pip install "factoryline-code-factory[factory]"
+```
+
+For ForgeLine JavaScript checks, install Node.js. For exact JavaScript and
+TypeScript QA with current ForgeLine source builds and for TSX with the
+published ForgeLine, make the TypeScript module resolvable from the project
+root. Code Factory CI uses Node 22 and TypeScript 5.9.3:
+
+```text
+npm install --no-save --no-package-lock typescript@5.9.3
 factory doctor --strict --json
 ```
+
+When reusing a shared compiler, set `NODE_PATH` to the directory that contains
+its `typescript` package before running doctor. A missing compiler can leave
+the function inventory advisory-only and cause strict doctor to report
+`mjs feature canary failed`. The core Python static scan can run without Node.
 
 The distribution names differ from their commands: `specline`, `forge`, `hsf`,
 and `prestige`. The core scan does not require those packages. For a source
