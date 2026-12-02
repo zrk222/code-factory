@@ -16,6 +16,7 @@ recursive-include factoryline/builtin_packs *
 recursive-include factoryline/data *.json
 recursive-include deploy/deep-adapters/profiles *.json
 include deploy/deep-adapters/README.md
+include deploy/deep-adapters/tests/blade-runtime/composer.json deploy/deep-adapters/tests/blade-runtime/composer.lock deploy/deep-adapters/tests/blade-runtime/verify-blade-runtime.php
 include scripts/recall_observer.mjs scripts/recall_harness.mjs scripts/recall_coverage.mjs scripts/recall_losses.mjs
 prune editors/vscode/node_modules
 prune editors/vscode/dist

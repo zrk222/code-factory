@@ -3,8 +3,9 @@
 ## 0.51.0 — release candidate
 
 - Enable cross-file TypeScript in the Linux CodeQL worker, refine Ruby, Go and PHP source intake, and include `.phtml` in supplemental OpenGrep scoring.
-- Match 541 annotations with 65 detector-removal controls. The hosted exposed replay recorded 114/161 strict pattern hits with zero timeouts.
+- Match 541 annotations with 65 detector-removal controls in the [signed four-language static qualification](https://github.com/zrk222/code-factory/actions/runs/46744562593). The hosted exposed replay recorded 114/161 strict pattern hits with zero timeouts.
 - Trace literal Blade includes and layouts to the original template bytes and report missing or dynamic view references.
+- Record a [Blade runtime control](docs/evidence/blade-runtime-include-control.json) for dynamic and nested includes, argument replacement, escaping and cold/warm trace equality.
 
 - Bundle the local recall observer and its hash-bound observational memory in the Python distribution. It retains unresolved cases and revalidates prior observations against the same evidence.
 - Expand paired detection evidence and add opt-in PHP interfile coverage for archive paths and shell commands. Strict exposed development recall measured 116/161. Current held-out accuracy and a unified signed production qualification remain open.

@@ -1,0 +1,1 @@
+{"name":"factoryline/blade-runtime-control","require":{"illuminate/view":"13.44.1"},"config":{"allow-plugins":false,"preferred-install":"dist"}}

@@ -463,6 +463,22 @@ spread arguments provide no binding evidence. Runtime resolution, custom
 directives, component evaluation, and signed scanner coverage require their
 own evidence.
 
+The [Blade runtime control](../../docs/evidence/blade-runtime-include-control.json)
+records a PHP 8.3.36 render using Illuminate View 13.44.1. A dynamically
+selected view passes a value to a nested include. Changing the include argument
+changes the leaf output while preserving the leaf's source hash. The same
+fixture is rendered cold and warm. Its trace covers the fixture's selected
+views, incoming values, compiled bytes and rendered output.
+
+To reproduce it, copy the three files in `tests/blade-runtime` to a scratch
+directory. Run these commands from that directory with PHP 8.3 and Composer
+2.11.3. The runner executes its own generated fixtures and records hashes.
+
+```sh
+composer install --no-scripts --no-plugins --no-interaction --prefer-dist
+php verify-blade-runtime.php . > blade-runtime-include-control.json
+```
+
 Native fixture preparation: copy `rules/tests/php-controls.php` as
 `semgrep-pattern-limited.php` alongside the matching rules YAML, then run the
 existing pinned image's `semgrep --test --metrics=off --disable-version-check`
