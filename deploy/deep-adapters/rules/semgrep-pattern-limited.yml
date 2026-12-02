@@ -1340,6 +1340,24 @@ rules:
               metavariable: $NORMALIZE
               regex: '(?i)^(?:normalizePath|canonicalizePath)$'
         exact: true
+      # Uploaded file names can reach deletion through stored model properties.
+      - patterns:
+          - pattern-either:
+              - pattern-inside: unlink(public_path() . $DIR . $ROW->$FIELD, ...)
+              - pattern-inside: \unlink(\public_path() . $DIR . $ROW->$FIELD, ...)
+              - pattern-inside: unlink(public_path($DIR . $ROW->$FIELD), ...)
+          - pattern: $ROW->$FIELD
+          - metavariable-regex:
+              metavariable: $FIELD
+              regex: '(?i)^(?:file_?name|image|attachment)$'
+          - metavariable-regex:
+              metavariable: $DIR
+              regex: '^(?:\x27[\w./-]+\x27|"[\w./-]+")$'
+        exact: true
+      # Smarty's lexical path normalization leaves filesystem links unresolved.
+      - pattern: dirname($this->smarty->_realpath($PATH, true)) . DIRECTORY_SEPARATOR
+        exact: true
+        label: PHP_LEXICAL_DIRECTORY
     pattern-sanitizers:
       - pattern: (int) $VALUE
       - pattern: basename(...)
@@ -1351,7 +1369,12 @@ rules:
       - pattern: (integer) $VALUE
       - pattern: intval(...)
     pattern-sinks:
-      - patterns:
+      - requires: PHP_LEXICAL_DIRECTORY
+        patterns:
+          - pattern: isset($DIRS[$DIRECTORY])
+          - focus-metavariable: $DIRECTORY
+      - requires: __SOURCE__
+        patterns:
           - pattern-either:
               - pattern: file_get_contents($VALUE, ...)
               - pattern: \file_get_contents($VALUE, ...)
@@ -1369,6 +1392,8 @@ rules:
               - pattern: '\readfile(..., filename: $VALUE, ...)'
               - pattern: 'file_put_contents(..., filename: $VALUE, ...)'
               - pattern: '\file_put_contents(..., filename: $VALUE, ...)'
+              - pattern: unlink($VALUE, ...)
+              - pattern: \unlink($VALUE, ...)
               - pattern: move_uploaded_file($TMP, $VALUE)
               - pattern: \move_uploaded_file($TMP, $VALUE)
               - pattern: $UPLOADED->move($VALUE, ...)

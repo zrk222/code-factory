@@ -315,3 +315,48 @@ class XmlDecodeControls {
         return $dom->loadXML($data);
     }
 }
+
+class RootedDeleteControls {
+    public function storedFilename($record) {
+        // ruleid: php.request-path-traversal
+        unlink(public_path() . '/files/' . $record->image);
+        // ruleid: php.request-path-traversal
+        unlink(public_path('files/' . $record->file_name));
+        // ruleid: php.request-path-traversal
+        \unlink(\public_path() . '/files/' . $record->attachment);
+        // ok: php.request-path-traversal
+        unlink(public_path() . '/files/' . basename($record->image));
+        // ok: php.request-path-traversal
+        unlink(public_path() . '/files/' . $record->id);
+    }
+
+    public function requestFilename() {
+        // ruleid: php.request-path-traversal
+        \unlink($_GET['filename']);
+        // ok: php.request-path-traversal
+        unlink(basename($_GET['filename']));
+    }
+}
+
+class DirectoryTrustControls {
+    public function lexical($input, $approved) {
+        $directory = dirname($this->smarty->_realpath($input, true)) . DIRECTORY_SEPARATOR;
+        // ruleid: php.request-path-traversal
+        return isset($approved[$directory]);
+    }
+
+    public function canonical($input, $approved) {
+        $resolved = realpath($input);
+        if ($resolved === false) {
+            return false;
+        }
+        $directory = dirname($resolved) . DIRECTORY_SEPARATOR;
+        // ok: php.request-path-traversal
+        return isset($approved[$directory]);
+    }
+
+    public function lookup($approved) {
+        // ok: php.request-path-traversal
+        return isset($approved[$_GET['key']]);
+    }
+}
