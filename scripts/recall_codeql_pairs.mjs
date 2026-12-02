@@ -551,9 +551,28 @@ function registeredPhpPlan(pin, manifestSha, cases, referenceCases) {
 
 // Measure a supplemental PHP arm without promoting source coverage or off-hunk
 // alerts to confirmed recall.
-export function scoreVerifiedPhpFindings(row, diff, oldFindings, newFindings, rules) {
+export function scoreVerifiedPhpFindings(row, diff, oldFindings, newFindings, rules, profileMode) {
   requireProof(sha256(diff) === row.diff_sha256, 'PHP paired diff digest differs');
   const hunks = parseHunks(diff.toString('utf8'), scopeExtensions(row.ecosystem, 'ecosystem'));
+  if (profileMode === 'pattern-php-interfile-extended') {
+    const parent = 'php.request-file-inclusion';
+    const [request, parameter] = [parent + '-request', parent + '-parameter'];
+    requireProof(Array.isArray(rules[request]) && Array.isArray(rules[parameter])
+      && caseDigest(rules[request]) === caseDigest(rules[parameter]), 'PHP inclusion variant families differ');
+    const canonical = findings => {
+      const seen = new Set();
+      return findings.flatMap(finding => {
+        if (finding.rule !== request && finding.rule !== parameter) return [finding];
+        const key = JSON.stringify([finding.path, finding.line, finding.span ?? null]);
+        if (seen.has(key)) return [];
+        seen.add(key);
+        return [{ ...finding, rule: parent }];
+      });
+    };
+    rules = { ...rules, [parent]: rules[request] };
+    oldFindings = canonical(oldFindings);
+    newFindings = canonical(newFindings);
+  }
   const score = scoreCase({ families: familiesFor(row.cwes), hunks, oldFindings, newFindings, rules });
   return { hunk_hit: score.hunk_hit, file_hit: score.file_hit, hunk_findings: score.hunk_findings,
     matched_hunk_families: score.matched_hunk_families, fixed_hunk_residuals: score.fix_side_residual,
@@ -655,7 +674,7 @@ print(json.dumps(rows))
     const source = reviewCapturePath(work, entry.captures?.old?.source_root);
     const patch = reviewCapturePath(work, relative(work, join(dirname(source), 'diff.patch')));
     return { advisory, paired_families, ...scoreVerifiedPhpFindings(entry, readFileSync(patch),
-      asFindings(findings.old), asFindings(findings.fixed), rules) };
+      asFindings(findings.old), asFindings(findings.fixed), rules, profile.mode) };
   });
   return { bundle_sha256: pin.sha256, verified_pairs: cases.length,
     cases: replayed.map(({ advisory, sides }) => ({ advisory, sides })),

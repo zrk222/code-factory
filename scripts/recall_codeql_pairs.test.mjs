@@ -25,6 +25,28 @@ test('PHP paired scoring keeps family localization and fixed-side residuals sepa
   assert.throws(() => scoreVerifiedPhpFindings(row, Buffer.from('wrong'), [], [], rules), /diff digest/);
 });
 
+test('extended PHP folds inclusion variants to one public rule per full span', () => {
+  const diff = Buffer.from('diff --git a/sample.php b/sample.php\n--- a/sample.php\n+++ b/sample.php\n@@ -2 +2 @@\n-old\n+new\n');
+  const row = { ecosystem: 'Packagist', cwes: ['CWE-98'], diff_sha256: sha256(diff) };
+  const parent = 'php.request-file-inclusion';
+  const request = parent + '-request', parameter = parent + '-parameter';
+  const rules = { [request]: ['incl'], [parameter]: ['incl'] };
+  const location = { path: 'sample.php', line: 2, span: [1, 0, 7] };
+  const old = [{ ...location, rule: request }, { ...location, rule: parameter },
+    { ...location, rule: parameter, span: [8, 0, 12] }];
+  const fixed = [{ ...location, rule: request }, { ...location, rule: parameter }];
+  const mode = 'pattern-php-interfile-extended';
+  const score = scoreVerifiedPhpFindings(row, diff, old, fixed, rules, mode);
+  assert.deepEqual(score.hunk_findings, [[parent, 'sample.php', 2], [parent, 'sample.php', 2]]);
+  assert.deepEqual(score.hunk_spans, [[1, 0, 7], [8, 0, 12]]);
+  assert.deepEqual(score.fixed_hunk_residuals, [[parent, 'sample.php', 2]]);
+  assert.deepEqual(score.fixed_hunk_residual_spans, [[1, 0, 7]]);
+  assert.deepEqual(score.matched_hunk_families, ['incl']);
+  assert.equal(scoreVerifiedPhpFindings(row, diff, old, fixed, rules).hunk_findings[0][0], request);
+  assert.throws(() => scoreVerifiedPhpFindings(row, diff, old, fixed, { ...rules, [request]: ['sql'] }, mode),
+    /inclusion variant families differ/);
+});
+
 const nativeFixtures = {
   Go: ['sample.go', 'go/diagnostics/successfully-extracted-files'],
   Maven: ['Sample.java', 'java/diagnostics/successfully-extracted-files'],

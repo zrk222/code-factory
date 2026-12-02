@@ -33,8 +33,12 @@ try {
   assert.equal(hash(rules), profile.ruleset_sha256);
   const ruleIds = JSON.parse(rules).rules.map(rule => rule.id).sort();
   const addedRules = ['php.archive-path-traversal', 'php.parameter-shell-command'];
-  assert.equal(ruleIds.length, variant === '--wide' ? addedRules.length : 5);
+  const inclusion = 'php.request-file-inclusion';
+  const branches = [inclusion + '-parameter', inclusion + '-request'];
+  assert.equal(ruleIds.length, variant === '--wide' ? addedRules.length : variant === '--extended' ? 6 : 5);
   assert.equal(addedRules.every(rule => ruleIds.includes(rule)), variant === '--wide');
+  assert.deepEqual(ruleIds.filter(rule => rule.startsWith(inclusion)),
+    variant === '--extended' ? branches : variant === '--wide' ? [] : [inclusion]);
   const source = join(root, 'source'), safe = join(root, 'safe'), mixed = join(root, 'mixed');
   const fixture = {
     'helper.php': '<?php\nfunction store_fixture_output($value) { return record_test_marker($value); }\n',
@@ -147,6 +151,28 @@ try {
       receipt.controls[name] = { findings: results.length, sha256: hash(raw),
         sources: { 'helper.php': hash(helper), 'main.php': hash(main) } };
     }
+  }
+  if (variant === '--extended') {
+    const dir = join(root, 'inclusion');
+    mkdirSync(dir);
+    const expected = [];
+    for (const name of ['php-controls.php', 'php-parameter-sink-controls.php']) {
+      const text = readFileSync(join('deploy/deep-adapters/rules/tests', name), 'utf8');
+      writeFileSync(join(dir, name), text);
+      for (const [index, line] of text.split(/\r?\n/).entries()) {
+        if (line.includes('// ruleid: ' + inclusion)) expected.push(name + ':' + (index + 2));
+      }
+    }
+    assert.equal(expected.length, 5);
+    const raw = scan(dir, '/opt/factory/rules/semgrep-pattern-limited.yml', fixed);
+    const { results, errors } = JSON.parse(raw);
+    assert.deepEqual(errors, []);
+    const findings = results.filter(result => branches.includes(result.check_id));
+    assert.deepEqual([...new Set(findings.map(result => result.check_id))].sort(), branches);
+    assert.deepEqual(findings.map(result => result.path.replace(/^\/src\//, '') + ':' + result.start.line).sort(),
+      expected.sort());
+    writeFileSync(`${output}.inclusion-branches.json`, raw);
+    receipt.controls['inclusion-branches'] = { findings: findings.length, sha256: hash(raw) };
   }
   receipt.state = 'PASS';
 } catch (error) {

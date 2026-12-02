@@ -357,6 +357,11 @@ jobs:
         run: |
           docker build --target php-interfile-worker --build-arg PHP_INTERFILE_PROFILE=semgrep-php-interfile-wide.json --tag factory-worker:php-wide --file deploy/deep-adapters/Dockerfile .
           node scripts/verify_php_interfile.mjs factory-worker:php-wide php-interfile-wide.json --wide
+      - name: Verify extended PHP interfile inclusion branches
+        if: matrix.target == 'php-interfile-worker'
+        run: |
+          docker build --target php-interfile-worker --build-arg PHP_INTERFILE_PROFILE=semgrep-php-interfile-extended.json --tag factory-worker:php-extended --file deploy/deep-adapters/Dockerfile .
+          node scripts/verify_php_interfile.mjs factory-worker:php-extended php-interfile-extended.json --extended
       - name: Retain PHP interfile evidence
         if: always() && matrix.target == 'php-interfile-worker'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
