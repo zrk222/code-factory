@@ -1,9 +1,13 @@
+import hashlib
 import json
 from pathlib import Path
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
+
+from scripts import verify_release_preflight as portable_verifier
 
 from factoryline.signed_receipts import (
     SignedReceiptError,
@@ -802,3 +806,177 @@ def test_legacy_receipt_is_valid_only_when_candidate_is_workflow_commit():
         receipts._ci_verify_run_payload(payload, "owner/repo", _historical_run())
     payload["identity"]["commit"] = "b" * 40
     receipts._ci_verify_run_payload(payload, "owner/repo", _historical_run())
+
+
+COMMIT = "a" * 40
+REPOSITORY = "example/project"
+WORKFLOW = ".github/workflows/verify.yml"
+PIN = {"repository": REPOSITORY, "workflow": WORKFLOW, "commit": COMMIT}
+
+
+@pytest.fixture
+def portable_ci_receipt(tmp_path):
+    digest = "b" * 64
+    value = {
+        "schema": "factory.receipt.ci.v1",
+        "ok": True,
+        "identity": {
+            "commit": COMMIT,
+            "workflow_commit": "c" * 40,
+            "repository": REPOSITORY,
+            "ref": "refs/heads/main",
+            "run_id": "1",
+            "run_attempt": "1",
+            "runner_os": "Linux",
+        },
+        "issued_at": "2026-12-02T12:00:00Z",
+        "commands": [
+            {"name": "tests", "argv": ["pytest"], "exit_code": 0, "log_sha256": digest}
+        ],
+        "environment": {"tests": {}},
+        "dependencies": {"tests": []},
+        "junit_sha256": digest,
+        "check_receipt_sha256": {"tests": digest},
+        "authority": "none",
+        "signature_status": "requires_verified_ci_attestation",
+    }
+    path = tmp_path / "portable_ci_receipt.json"
+    path.write_text(json.dumps(value) + "\n", encoding="utf-8")
+    return path
+
+
+def test_policy_and_original_bytes_reach_github_verifier(
+    portable_ci_receipt, tmp_path, monkeypatch
+):
+    raw = portable_ci_receipt.read_bytes()
+    monkeypatch.setattr(portable_verifier.shutil, "which", lambda name: "trusted-gh")
+    bundle, trusted = tmp_path / "bundle.jsonl", tmp_path / "root.jsonl"
+
+    def run(argv, **kwargs):
+        assert argv[:3] == ["trusted-gh", "attestation", "verify"]
+        assert Path(argv[3]) != portable_ci_receipt
+        assert Path(argv[3]).read_bytes() == raw
+        assert argv[argv.index("--repo") + 1] == REPOSITORY
+        assert argv[argv.index("--signer-workflow") + 1] == f"{REPOSITORY}/{WORKFLOW}"
+        assert argv[argv.index("--cert-oidc-issuer") + 1] == portable_verifier.ISSUER
+        assert argv[argv.index("--source-ref") + 1] == "refs/heads/main"
+        assert argv[argv.index("--source-digest") + 1] == "c" * 40
+        assert "--deny-self-hosted-runners" in argv
+        assert argv[argv.index("--bundle") + 1] == str(bundle.resolve())
+        assert argv[argv.index("--custom-trusted-root") + 1] == str(trusted.resolve())
+        assert kwargs["timeout"] == 60
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(portable_verifier.subprocess, "run", run)
+    code, result = portable_verifier.verify_receipt(
+        portable_ci_receipt, bundle=bundle, trusted_root=trusted, **PIN
+    )
+    assert code == 0
+    assert result == {
+        "verdict": "VERIFIED",
+        "receipt_sha256": hashlib.sha256(raw).hexdigest(),
+        "repository": REPOSITORY,
+        "commit": COMMIT,
+    }
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    ["duplicate", "oversize", "failed_check", "other_authority", "missing_check_hash"],
+)
+def test_invalid_receipt_stops_before_crypto(
+    portable_ci_receipt, mutation, monkeypatch
+):
+    if mutation == "duplicate":
+        portable_ci_receipt.write_bytes(
+            b'{"schema":"invalid",' + portable_ci_receipt.read_bytes()[1:]
+        )
+    elif mutation == "oversize":
+        portable_ci_receipt.write_bytes(
+            portable_ci_receipt.read_bytes()
+            + b" " * portable_verifier.CI_RECEIPT_MAX_BYTES
+        )
+    else:
+        body = json.loads(portable_ci_receipt.read_bytes())
+        if mutation == "failed_check":
+            body["commands"][0]["exit_code"] = 1
+        elif mutation == "other_authority":
+            body["authority"] = "release"
+        else:
+            body["check_receipt_sha256"] = {}
+        portable_ci_receipt.write_text(json.dumps(body), encoding="utf-8")
+    monkeypatch.setattr(
+        portable_verifier.shutil, "which", lambda name: pytest.fail("Crypto was called")
+    )
+    assert portable_verifier.verify_receipt(portable_ci_receipt, **PIN) == (
+        2,
+        {"verdict": "INVALID_RECEIPT"},
+    )
+
+
+def test_rejects_mismatched_source_and_half_offline_policy(
+    portable_ci_receipt, monkeypatch
+):
+    monkeypatch.setattr(
+        portable_verifier.shutil, "which", lambda name: pytest.fail("Crypto was called")
+    )
+    assert (
+        portable_verifier.verify_receipt(
+            portable_ci_receipt, **{**PIN, "commit": "c" * 40}
+        )[0]
+        == 2
+    )
+    assert (
+        portable_verifier.verify_receipt(
+            portable_ci_receipt, bundle="bundle.jsonl", **PIN
+        )[0]
+        == 2
+    )
+
+
+def test_failed_crypto_never_verifies(portable_ci_receipt, monkeypatch):
+    monkeypatch.setattr(portable_verifier.shutil, "which", lambda name: "trusted-gh")
+    monkeypatch.setattr(
+        portable_verifier.subprocess,
+        "run",
+        lambda *args, **kwargs: SimpleNamespace(returncode=1),
+    )
+    status, result = portable_verifier.verify_receipt(portable_ci_receipt, **PIN)
+    assert status == 1
+    assert result["verdict"] == "UNVERIFIED"
+
+
+def test_missing_github_cli_has_no_verdict_of_success(portable_ci_receipt, monkeypatch):
+    monkeypatch.setattr(portable_verifier.shutil, "which", lambda name: None)
+    assert portable_verifier.verify_receipt(portable_ci_receipt, **PIN) == (
+        2,
+        {"verdict": "VERIFIER_UNAVAILABLE"},
+    )
+
+
+def test_invalid_local_schema_is_unavailable(
+    portable_ci_receipt, tmp_path, monkeypatch
+):
+    schema = tmp_path / "invalid-schema.json"
+    schema.write_text('{"type":"nonsense"}', encoding="utf-8")
+    monkeypatch.setattr(portable_verifier, "SCHEMA", schema)
+    assert portable_verifier.verify_receipt(portable_ci_receipt, **PIN) == (
+        2,
+        {"verdict": "VERIFIER_UNAVAILABLE"},
+    )
+
+
+def test_release_preflight_single_argument_remains_supported(tmp_path, capsys):
+    path = tmp_path / "ci-receipt"
+    path.write_text(
+        json.dumps(
+            {
+                "schema": "factory.release-candidate-preflight.v1",
+                "ok": True,
+                "marker": "RELEASE_CANDIDATE_PREFLIGHT_WRITTEN",
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert portable_verifier.main([str(path)]) == 0
+    assert capsys.readouterr().out == "RELEASE_PREFLIGHT_OK\n"
