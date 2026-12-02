@@ -1,0 +1,206 @@
+"""Polyglot security sensors — lean core.
+
+One regex+context engine, four data-driven rule tables (PHP/TS-JS/Ruby/Go),
+findings shaped for deep_audit_sarif normalization. No new frameworks: reuses
+factoryline evidence conventions (path + line + snippet + ruleId + CWE).
+Deterministic: sorted walk, no network, no subprocess.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Iterator
+
+# (rule_id, severity, cwe, message, pattern, b[string or callable-safe])
+RULES: dict[str, list[dict]] = {
+    "php": [
+        dict(rule_id="PHP-EVAL-001", severity="error", cwe="95",
+             message="eval() on potentially untrusted input",
+             pattern=r"\beval\s*\(\s*\$_(GET|POST|REQUEST|COOKIE)"),
+        dict(rule_id="PHP-SQLI-002", severity="error", cwe="89",
+             message="SQL string built by direct superglobal interpolation",
+             pattern=r"(SELECT|INSERT|UPDATE|DELETE)[^;\n]{0,200}\$_(GET|POST|REQUEST)"),
+        dict(rule_id="PHP-UNSERIALIZE-003", severity="warning", cwe="502",
+             message="unserialize() on request input (object injection)",
+             pattern=r"\bunserialize\s*\(\s*\$_(GET|POST|REQUEST|COOKIE)"),
+        dict(rule_id="PHP-XSS-004", severity="warning", cwe="79",
+             message="superglobal echoed without htmlspecialchars",
+             pattern=r"echo\s+\$_(GET|POST|REQUEST|SERVER\['PHP_SELF'\])"),
+        dict(rule_id="PHP-CMD-005", severity="error", cwe="78",
+             message="shell command composed from request input",
+             pattern=r"(shell_exec|system|passthru|exec)\s*\([^)]*\$_(GET|POST|REQUEST)"),
+        dict(rule_id="PHP-INCL-006", severity="error", cwe="98",
+             message="dynamic include/require of request-controlled path (RFI/LFI)",
+             pattern=r"(include|require)(_once)?\s*\(?\s*\$_(GET|POST|REQUEST)"),
+        dict(rule_id="PHP-CRYPTO-007", severity="warning", cwe="327",
+             message="weak hash (md5/sha1) used on password-ish variable",
+             pattern=r"\b(md5|sha1)\s*\(\s*\$(passwd|password|pwd|hash)"),
+        dict(rule_id="PHP-EXTRACT-008", severity="warning", cwe="15",
+             message="extract() on superglobal enables variable overwrite",
+             pattern=r"\bextract\s*\(\s*\$_(GET|POST|REQUEST)"),
+    ],
+    "ts_js": [
+        dict(rule_id="TSJS-EVAL-001", severity="error", cwe="95",
+             message="eval/Function constructor on dynamic input",
+             pattern=r"\b(eval\s*\(|new\s+Function\s*\()"),
+        dict(rule_id="TSJS-DHI-002", severity="warning", cwe="79",
+             message="dangerouslySetInnerHTML with non-static value",
+             pattern=r"dangerouslySetInnerHTML\s*=\s*\{\s*\{\s*__html:\s*(?!['\"])."),
+        dict(rule_id="TSJS-SHELL-003", severity="error", cwe="78",
+             message="child_process with shell:true invites injection",
+             pattern=r"(exec|spawn)s?(Sync)?\s*\([^)]*shell\s*:\s*true"),
+        dict(rule_id="TSJS-PROTO-004", severity="warning", cwe="1321",
+             message="recursive merge without __proto__ guard (prototype pollution)",
+             pattern=r"\b(deepMerge|deepClone|deepExtend|mergeDeep)\b"),
+        dict(rule_id="TSJS-JWT-005", severity="error", cwe="347",
+             message="JWT verification accepting arbitrary algorithms",
+             pattern=r"jwt\.verify\s*\([^)]*algorithms\s*:\s*\[\s*['\"]none"),
+        dict(rule_id="TSJS-RE-DOS-006", severity="note", cwe="1333",
+             message="nested quantifier regex on possibly user input (ReDoS)",
+             pattern=r"['\"][^'\"]{0,40}(\+\+|\*)\+[^'\"]{0,40}['\"]"),
+    ],
+    "ruby": [
+        dict(rule_id="RB-OPEN-001", severity="error", cwe="78",
+             message="Kernel#open with interpolated input (command injection)",
+             pattern=r"\bopen\s*\(\s*[\"']?\s*\||[^#\n]*#\{"),
+        dict(rule_id="RB-YAML-002", severity="error", cwe="502",
+             message="YAML.load without safe mode (object deserialization)",
+             pattern=r"\bYAML\.load\b(?!_file)"),
+        dict(rule_id="RB-SQLI-003", severity="error", cwe="89",
+             message="string-interpolated ActiveRecord where/order",
+             pattern=r"\.(where|order|pluck)\s*\(\s*[\"'][^\"']*#\{"),
+        dict(rule_id="RB-ERB-004", severity="warning", cwe="79",
+             message="raw/ERB output escaped=false",
+             pattern=r"\.html_safe\b|\braw\s+"),
+        dict(rule_id="RB-TLS-005", severity="warning", cwe="295",
+             message="TLS verification disabled on Net::HTTP",
+             pattern=r"verify_mode\s*=\s*OpenSSL::SSL::VERIFY_NONE"),
+    ],
+    "go": [
+        dict(rule_id="GO-TEMPL-001", severity="error", cwe="79",
+             message="text/template used where HTML escaping needed",
+             pattern=r"text/template"),
+        dict(rule_id="GO-TIMEOUT-002", severity="warning", cwe="400",
+             message="http.Server without ReadHeaderTimeout (Slowloris)",
+             pattern=r"http\.Server\s*\{(?![^}]*ReadHeaderTimeout)"),
+        dict(rule_id="GO-MD5-003", severity="warning", cwe="327",
+             message="md5 for credential digest",
+             pattern=r"crypto/md5"),
+        dict(rule_id="GO-SQLI-004", severity="error", cwe="89",
+             message="SQL built with fmt.Sprintf",
+             pattern=r"fmt\.Sprintf\s*\(\s*['\"`]?\s*(SELECT|INSERT|UPDATE|DELETE)"),
+        dict(rule_id="GO-EXEC-005", severity="warning", cwe="78",
+             message="sh -c composition from variables",
+             pattern=r"exec\.Command\s*\(\s*['\"]sh['\"'],\s*['\"]-c['\"]"),
+    ],
+}
+
+EXT_LANG = {".php": "php", ".inc": "php", ".ts": "ts_js", ".tsx": "ts_js",
+            ".js": "ts_js", ".jsx": "ts_js", ".mjs": "ts_js", ".rb": "ruby",
+            ".erb": "ruby", ".go": "go"}
+
+
+@dataclass(slots=True)
+class Finding:
+    rule_id: str
+    level: str          # SARIF level: error | warning | note
+    cwe: str
+    message: str
+    uri: str
+    line: int
+    snippet: str
+    sha256: str         # evidence binding, house convention
+
+    def evidence_digest(self) -> str:
+        blob = f"{self.uri}:{self.line}:{self.rule_id}:{self.snippet}".encode()
+        return hashlib.sha256(blob).hexdigest()
+
+
+def iter_source_files(root: Path) -> Iterator[Path]:
+    skip_parts = {"node_modules", ".git", "dist", "build", "vendor", ".venv",
+                  "__pycache__", ".factory"}
+    for p in sorted(root.rglob("*")):
+        if p.is_file() and p.suffix.lower() in EXT_LANG:
+            if not any(part in skip_parts for part in p.parts[:-1]):
+                yield p
+
+
+def scan_file(path: Path, lang: str) -> list[Finding]:
+    findings: list[Finding] = []
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return findings
+    for lineno, line in enumerate(text.splitlines(), 1):
+        for rule in RULES.get(lang, []):
+            if rule["_re"].search(line):
+                f = Finding(
+                    rule_id=rule["rule_id"], level=rule["severity"],
+                    cwe=rule["cwe"], message=rule["message"],
+                    uri=path.as_posix(), line=lineno,
+                    snippet=line.strip()[:240], sha256="")
+                f.sha256 = f.evidence_digest()
+                findings.append(f)
+    return findings
+
+
+def scan_tree(root: Path) -> dict:
+    root = root.resolve()
+    findings: list[Finding] = []
+    files_scanned = 0
+    for path in iter_source_files(root):
+        files_scanned += 1
+        findings.extend(scan_file(path, EXT_LANG[path.suffix.lower()]))
+    return {
+        "schema": "factory.security-sensor-findings.v1",
+        "root": str(root),
+        "files_scanned": files_scanned,
+        "finding_count": len(findings),
+        "by_language": {
+            lang: sum(1 for f in findings if Path(f.uri).suffix in exts)
+            for lang, exts in (("php", {".php", ".inc"}),
+                               ("ts_js", {".ts", ".tsx", ".js", ".jsx", ".mjs"}),
+                               ("ruby", {".rb", ".erb"}), ("go", {".go"}))
+        },
+        "findings": [asdict(f) for f in findings],
+    }
+
+
+def to_sarif(report: dict) -> dict:
+    rules_by_lang = {}
+    for lang, rules in RULES.items():
+        for r in rules:
+            rules_by_lang[r["rule_id"]] = r
+    return {
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [{
+            "tool": {"driver": {
+                "name": "code-factory-security-sensors",
+                "informationUri": "https://github.com/zrk222/code-factory",
+                "rules": [{"id": rid, "shortDescription": {"text": r["message"]},
+                           "properties": {"cwe": r["cwe"]}}
+                          for rid, r in sorted(rules_by_lang.items())],
+            }},
+            "results": [{
+                "ruleId": f["rule_id"], "level": f["level"],
+                "message": {"text": f["message"]},
+                "locations": [{"physicalLocation": {
+                    "artifactLocation": {"uri": f["uri"]},
+                    "region": {"startLine": f["line"]}}}],
+            } for f in report["findings"]],
+        }],
+    }
+
+
+def compile_patterns() -> None:
+    """Called once at import by callers; keeps RULES declarative."""
+    import re
+    for rules in RULES.values():
+        for r in rules:
+            r["_re"] = re.compile(r["pattern"])
+
+
+compile_patterns()
