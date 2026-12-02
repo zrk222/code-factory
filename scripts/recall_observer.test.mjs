@@ -152,8 +152,9 @@ test('Git context rechecks the case revision, file bytes and duplicate source id
 
 test('primary pattern leads reach review without changing strict recall', () => {
   const rule = 'fixture.pattern';
-  const trace = [{ path: alert.path, line: 1, source_sha256: alert.source_sha256 }];
-  const finding = { ...alert, rule, trace, registered_family_match: true };
+  const sink = { path: alert.path, line: alert.line, source_sha256: alert.source_sha256 };
+  const traces = [[{ ...sink, line: 1 }, sink], [{ ...sink, path: 'secondary.ts', line: 1 }, sink]];
+  const finding = { ...alert, rule, traces, registered_family_match: true };
   const patternAlerts = {
     old: { sarif_sha256: sourceReport, alerts: [finding, { ...finding, rule: 'fixture.irrelevant', registered_family_match: false }] },
     fixed: { sarif_sha256: sourceReport, alerts: [finding] },
@@ -162,10 +163,10 @@ test('primary pattern leads reach review without changing strict recall', () => 
   const { evidence } = result.observations[0];
   assert.equal(result.strict_hits, 1);
   assert.deepEqual(evidence.candidates.filter(x => x.rule === rule), [
-    { ...alert, rule, trace, report_sha256: sourceReport, fixed_side_alert_on_same_path: true },
+    { ...alert, rule, traces, report_sha256: sourceReport, fixed_side_alert_on_same_path: true },
   ]);
   assert.ok(evidence.candidates.every(x => x.rule !== 'fixture.irrelevant'));
-  finding.trace = [{ path: alert.path, line: 1 }];
+  finding.traces = [[{ path: alert.path, line: 1 }, sink]];
   assert.throws(() => investigateRecall(receipt(caseReceipt({ patternAlerts })), investigator), /Unbound alert trace/);
 });
 

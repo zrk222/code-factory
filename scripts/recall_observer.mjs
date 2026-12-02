@@ -42,14 +42,15 @@ function evidenceAlerts(layer) {
       alerts.push(...(report?.alerts ?? []).filter(alert => alert.registered_family_match === true)
         .map(alert => ({ ...alert, report_sha256: report.sarif_sha256 })));
     }
-    const observations = alerts.map(({ rule, path, line, span, source_sha256, report_sha256, trace }) => {
+    const observations = alerts.map(({ rule, path, line, span, source_sha256, report_sha256, traces }) => {
       requireProof(typeof rule === 'string' && typeof path === 'string'
         && Number.isSafeInteger(line) && line > 0 && hex.test(source_sha256)
         && hex.test(report_sha256), 'Unbound alert in review packet');
-      if (trace) requireProof(Array.isArray(trace) && trace.length
-        && trace.every(step => typeof step.path === 'string' && Number.isSafeInteger(step.line)
-          && step.line > 0 && hex.test(step.source_sha256)), 'Unbound alert trace in review packet');
-      return { rule, path, line, ...(span ? { span } : {}), source_sha256, report_sha256, ...(trace ? { trace } : {}) };
+      if (traces) requireProof(Array.isArray(traces) && traces.length && traces.every(thread =>
+        Array.isArray(thread) && thread.length >= 2 && thread.at(-1).path === path && thread.at(-1).line === line
+          && thread.every(step => typeof step.path === 'string' && Number.isSafeInteger(step.line)
+            && step.line > 0 && hex.test(step.source_sha256))), 'Unbound alert trace in review packet');
+      return { rule, path, line, ...(span ? { span } : {}), source_sha256, report_sha256, ...(traces ? { traces } : {}) };
     });
     return [side, [...new Map(observations.map(alert => [caseDigest([alert]), alert])).values()]];
   }));

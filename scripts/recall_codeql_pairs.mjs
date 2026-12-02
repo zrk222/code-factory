@@ -11,7 +11,7 @@ import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { anchoredTraceMatches, caseDigest, checkpointArtifactsIntact, sarifTraceThreads, lineCoordinatesOnly, familiesByRule, familiesFor, isTestPath, outcomeOf, parseHunks, reviewCapturePath, sarifFindings, scopeExtensions,
-  requireRuleMetadata, scoreCase, sha256, validateRecallManifest } from './recall_harness.mjs';
+  requireRuleMetadata, scoreCase, sha256, validateRecallManifest, verifiedTraceSteps } from './recall_harness.mjs';
 import { changedFiles, completeFixedCoverage as completePatternCoverage, parseEngineCoverage, sarifPath } from './recall_coverage.mjs';
 import { inputFingerprint, replayRegisteredCaptures } from './verify_registered_recall.mjs';
 
@@ -1065,14 +1065,18 @@ function patternReviewAlerts(root, row, ruleFamilies) {
     const sources = new Map(row.source_packets[side].filter(packet => engineScanned(inventory.get(packet.path), packet)
       && coverage.scanned.has(packet.path) && !coverage.skipped.has(packet.path)
       && !coverage.problems.has(packet.path)).map(packet => [packet.path, packet.sha256]));
-    const alerts = sarifFindings(json(retained[side].sarif), new Set(sources.keys()))
+    const alerts = sarifFindings(json(retained[side].sarif), new Set(sources.keys()), undefined, undefined, true)
       .filter(({ rule, path, line }) => sources.has(path) && Number.isSafeInteger(line) && line > 0
         && Object.hasOwn(ruleFamilies, rule) && ruleFamilies[rule].some(family => families.has(family)))
-      .map(({ rule, path, line, span, trace }) => {
-        const steps = (trace ?? []).map(([path, line]) => ({ path, line, source_sha256: sources.get(path) }));
-        const bound = steps.length > 0 && steps.every(step => step.source_sha256 && Number.isSafeInteger(step.line) && step.line > 0);
+      .map(finding => {
+        const { rule, path, line, span, threads = [] } = finding;
+        const traces = threads.flat().flatMap(thread => {
+          const steps = verifiedTraceSteps(thread, finding);
+          return steps && steps.every(step => sources.has(step.path))
+            ? [steps.map(step => ({ ...step, source_sha256: sources.get(step.path) }))] : [];
+        });
         return { rule, path, line, ...(span ? { span } : {}), source_sha256: sources.get(path),
-          registered_family_match: true, ...(bound ? { trace: steps } : {}) };
+          registered_family_match: true, ...(traces.length ? { traces } : {}) };
       });
     return [side, { sarif_sha256: row.captures[side].sarif.sha256, alerts }];
   }));
