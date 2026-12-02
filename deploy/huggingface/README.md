@@ -91,4 +91,4 @@ The full toolchain requires Python 3.11+. See the
 - [Teams operations manual](https://github.com/zrk222/code-factory/blob/main/docs/ENTERPRISE_TEAMS_OPERATIONS.md)
 - [PyPI package](https://pypi.org/project/factoryline-code-factory/)
 - [GitHub release](https://github.com/zrk222/code-factory/releases/latest)
-- [Zenodo collection](https://doi.org/10.5281/zenodo.24451994)
+- [Zenodo collection](https://doi.org/10.5281/zenodo.21381405)
