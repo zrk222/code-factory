@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { caseDigest, sha256 } from './recall_harness.mjs';
-import { bindArchiveReviewContext, bindGitReviewContext, investigateRecall } from './recall_observer.mjs';
+import { bindArchiveReviewContext, bindGitReviewContext, investigateRecall, writeRecallObservations } from './recall_observer.mjs';
 import { inputFingerprint } from './verify_registered_recall.mjs';
 
 const manifest = 'a'.repeat(64), investigator = 'b'.repeat(64);
@@ -159,6 +159,24 @@ test('receipt tampering and a changed strict total fail closed', () => {
   const duplicate = receipt();
   duplicate.pattern_join.case_evidence[1] = duplicate.pattern_join.case_evidence[0];
   assert.throws(() => investigateRecall(duplicate, investigator), /roster or verdict differs/);
+});
+
+test('the observer publishes a pinned receipt once without overwriting a review packet', t => {
+  const root = mkdtempSync(join(tmpdir(), 'cf-write-recall-observations-'));
+  const path = join(root, 'observations.json');
+  t.after(() => {
+    unlinkSync(path);
+    rmdirSync(root);
+  });
+  const input = receipt();
+  const digest = sha256(JSON.stringify(input));
+  writeRecallObservations(path, input, digest);
+  const original = readFileSync(path);
+  const observed = JSON.parse(original);
+  assert.equal(observed.source_score_sha256, digest);
+  assert.equal(observed.strict_hits, 1);
+  assert.throws(() => writeRecallObservations(path, input, digest), { code: 'EEXIST' });
+  assert.deepEqual(readFileSync(path), original);
 });
 
 test('both revision-scoped archive members reach review and unbound context stays pending', () => {

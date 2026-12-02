@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { caseDigest, sha256, sortKeys } from './recall_harness.mjs';
+import { caseDigest, scannableFollowUpPath, sha256, sortKeys } from './recall_harness.mjs';
 import { scoreCodeqlPairs, scoreVerifiedPhpFindings } from './recall_codeql_pairs.mjs';
 
 test('PHP paired scoring keeps family localization and fixed-side residuals separate', () => {
@@ -443,6 +443,9 @@ test('changed archive context reaches review without pretending it was parsed', 
 test('scannable proof resolves exact cross-language routes without awarding strict hits', t => {
   const { root, row, binding, value, capture, run, json, write } = stagedPair(t);
   const sideFile = { path: 'frontend/index.ts', bytes: 4, sha256: sha256('x();') };
+  assert.equal(scannableFollowUpPath(sideFile.path), true);
+  assert.equal(scannableFollowUpPath('tests/frontend/index.ts'), false);
+  assert.equal(scannableFollowUpPath('frontend/project.xml'), false);
   const pair = { ...value.cases[0], old: capture('old', undefined, true, []) };
   const bundle = { ...value, cases: [pair] };
   const primary = { ...row, ...binding, status: 'scored', outcome: 'miss', hunk_hit: false,
