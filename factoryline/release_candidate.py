@@ -444,13 +444,15 @@ def _require_cadence_exceptions_enabled(
             ["core 0.50.0", "VS Code/Open VSX 1.3.6", "JetBrains 1.3.6"],
         ),
         "0.50.1": ["core 0.50.1"],
+        "0.51.0": ["core 0.51.0"],
     }
     if version in owner_scopes:
         request = value.get("owner_request_record")
         expected_scope = owner_scopes[version]
-        expected_request = (
-            "apply to this one" if version == "0.50.1" else "published now"
-        )
+        expected_request = {
+            "0.50.1": "apply to this one",
+            "0.51.0": "bypass cadence and publish",
+        }.get(version, "published now")
         try:
             recorded_at = datetime.fromisoformat(
                 str(request.get("recorded_at", "")).replace("Z", "+00:00")
@@ -475,6 +477,7 @@ def _require_cadence_exceptions_enabled(
         return None
     opted_in = value.get("one_time_version_opt_in")
     approved = {
+        ("core", "0.51.0", "v0.51.0", "pypi"),
         ("core", "0.50.1", "v0.50.1", "pypi"),
         ("core", "0.50.0", "v0.50.0", "pypi"),
         ("vscode", "1.3.6", "vscode-v1.3.6", "openvsx"),
@@ -543,6 +546,7 @@ def _cadence_exception_payload(
         "requesting_actor": (contract or {}).get("approved_by"),
     }
     allowed = {
+        ("core", "0.51.0", "v0.51.0", "pypi"),
         ("core", "0.50.1", "v0.50.1", "pypi"),
         ("core", "0.50.0", "v0.50.0", "pypi"),
         ("vscode", "1.3.6", "vscode-v1.3.6", "openvsx"),
@@ -593,6 +597,7 @@ def _cadence_exception_payload(
         and identity["version"] == "1.1.4"
         and candidate_tag == "vscode-v1.1.4+build.1"
     ) or (channel, identity["version"], candidate_tag, value.get("environment")) in {
+        ("core", "0.51.0", "v0.51.0", "pypi"),
         ("core", "0.50.1", "v0.50.1", "pypi"),
         ("core", "0.50.0", "v0.50.0", "pypi"),
         ("vscode", "1.3.6", "vscode-v1.3.6", "openvsx"),
@@ -724,6 +729,7 @@ def _cadence_admission(
                 exception.get("candidate_tag"),
             )
             in {
+                ("core", "0.51.0", "v0.51.0"),
                 ("core", "0.50.1", "v0.50.1"),
                 ("core", "0.50.0", "v0.50.0"),
                 ("vscode", "1.3.6", "vscode-v1.3.6"),

@@ -116,6 +116,11 @@ to the candidate tag, owner dispatch, protected PyPI environment, source SHA,
 workflow run attempt and expiring receipt. VS Code and JetBrains 1.3.7 use
 their separately authorized website uploads and package verification.
 
+The owner approved a one-time cadence exception for v0.51.0 on Dec 2.
+Its opt-in applies to the core publication run, bound to the owner dispatch,
+source tag, protected PyPI environment and expiring run receipt. Signing,
+quality checks and provider publication checks still apply.
+
 Cadence exceptions are disabled after the completed publication of the
 previously approved candidates. No automatic or routine exception path is
 available for a later release; the 4-per-30-day cap and 7-day minimum remain in
