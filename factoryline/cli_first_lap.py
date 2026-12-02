@@ -15,8 +15,17 @@ def add_scan_parser(sub: Any) -> None:
     scan = sub.add_parser(
         "scan",
         help="check your code and show findings, missing checks, and next steps",
-        description="Run local checks and configured workers. Use --static-only to skip workers, --check-deps to look up pinned dependencies on OSV, or --no-fast-checks to omit supplemental leads.",
-        epilog="Exit 0: no blocking findings/checks (advisories may remain). Exit 2: blocked or invalid analysis. INCOMPLETE means evidence gaps remain; it is not release approval. Base static analysis covers Python; other languages require workers.",
+        description=(
+            "Run local checks and authorized configured workers. Use --static-only "
+            "to skip workers, --check-deps to look up pinned dependencies on OSV, "
+            "or --no-fast-checks to omit supplemental leads."
+        ),
+        epilog=(
+            "Exit 0: no blocking findings/checks (advisories may remain). Exit 2: "
+            "blocked or invalid analysis. INCOMPLETE means evidence gaps remain; "
+            "it is not release approval. Base static analysis covers Python. "
+            "Supplemental leads are advisory."
+        ),
     )
     scan.add_argument("--root", default=".")
     scan.add_argument(
@@ -35,7 +44,7 @@ def add_scan_parser(sub: Any) -> None:
         "--static-only",
         action="store_false",
         dest="deep",
-        help="check Python source only, without configured workers",
+        help="run Python source checks without configured workers",
     )
     scan.add_argument(
         "--worker-config",

@@ -343,7 +343,8 @@ def test_dashboard_preserves_unknowns_and_exposes_control_state(tmp_path: Path):
     assert dashboard["meter"]["summary"]["stages_measured"] == 0
     assert dashboard["meter"]["activity"]["stage_success_rate"] is None
     assert dashboard["approvals"]["awaiting_owner"] == 0
-    assert len(dashboard["packs"]) == 29
+    assert len(dashboard["packs"]) == 30
+    assert any(pack["target_kind"] == "security-sensors" for pack in dashboard["packs"])
     assert all(
         pack["signature_verified"] and pack["mutations_rejected"] == 10
         for pack in dashboard["packs"]

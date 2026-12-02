@@ -8,7 +8,7 @@ _QUICK_HELP = """Code Factory - review your code and its evidence.
 
 Start here:
   Scan my code       factory scan --root .
-  Python checks only factory scan --static-only --root .
+  Skip workers       factory scan --static-only --root .
   See a weak test    factory first-proof --root .
   Open dashboard     factory studio --root .
   Get guidance       factory guide
