@@ -35,6 +35,7 @@ function gitFor({ checkout = head, diffPaths = paths('README.md'), ancestors = n
 test('Semgrep profile, control and verifier changes skip SDK matrix', () => {
   const input = prEvent();
   const result = selectWorkerTargets('pull_request', input, gitFor({ diffPaths: paths(
+    'deploy/deep-adapters/profiles/semgrep-pattern-inventory.json',
     'deploy/deep-adapters/profiles/semgrep-pattern-limited.json',
     'deploy/deep-adapters/rules/tests/python-controls.txt',
     'deploy/deep-adapters/rules/tests/javascript-controls.js',
@@ -53,6 +54,20 @@ test('shared Semgrep rules also rebuild their PHP derivative', () => {
   assert.deepEqual(JSON.parse(result.matrix), ['php-interfile-worker']);
 });
 
+test('PHP interfile profile changes rebuild PHP without expanding the SDK matrix', () => {
+  const profiles = ['', '-wide', '-extended'].map(suffix =>
+    `deploy/deep-adapters/profiles/semgrep-php-interfile${suffix}.json`);
+  const sharedUpdate = ['deploy/deep-adapters/rules/semgrep-pattern-limited.yml',
+    'deploy/deep-adapters/profiles/semgrep-pattern-inventory.json',
+    'deploy/deep-adapters/profiles/semgrep-pattern-limited.json', profiles[0], profiles[2]];
+  for (const changed of [...profiles.map(profile => [profile]), sharedUpdate]) {
+    const result = selectWorkerTargets('pull_request', prEvent(), gitFor({ diffPaths: paths(...changed) }));
+    assert.equal(result.sdk, 'true');
+    assert.equal(result.reason, 'shared-php-rules');
+    assert.deepEqual(JSON.parse(result.matrix), ['php-interfile-worker']);
+  }
+});
+
 test('compiled verifier-only changes select Java, C#, Go and Rust on PR and push', () => {
   const git = gitFor({ diffPaths: paths('scripts/verify_codeql_structural.mjs') });
   for (const [name, input] of [['pull_request', prEvent()], ['push', pushEvent()]]) {
@@ -67,11 +82,15 @@ test('mixed and common or unknown paths retain every SDK target', () => {
   const input = pushEvent();
   for (const changed of [
     ['deploy/deep-adapters/rules/semgrep-pattern-limited.yml', 'factoryline/runtime_audit_common.py'],
+    ['deploy/deep-adapters/profiles/semgrep-php-interfile.json', 'factoryline/runtime_audit_common.py'],
+    ['deploy/deep-adapters/profiles/semgrep-php-interfile-experimental.json'],
     ['README.md'],
     ['deploy/deep-adapters/Dockerfile'],
     ['deploy/deep-adapters/rules/tests/codeql-cross-file/python-route.fixture'],
   ]) {
-    assert.equal(selectWorkerTargets('push', input, gitFor({ diffPaths: paths(...changed) })).sdk, 'true');
+    const result = selectWorkerTargets('push', input, gitFor({ diffPaths: paths(...changed) }));
+    assert.equal(result.sdk, 'true');
+    assert.deepEqual(JSON.parse(result.matrix), sdkTargets);
   }
 });
 

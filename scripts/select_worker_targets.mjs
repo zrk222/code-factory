@@ -12,8 +12,15 @@ export const sdkTargets = Object.freeze([
 
 const hash = /^[a-f0-9]{40}$/i;
 const sharedSemgrepRules = 'deploy/deep-adapters/rules/semgrep-pattern-limited.yml';
+const phpProfilePaths = new Set([
+  'deploy/deep-adapters/profiles/semgrep-php-interfile.json',
+  'deploy/deep-adapters/profiles/semgrep-php-interfile-wide.json',
+  'deploy/deep-adapters/profiles/semgrep-php-interfile-extended.json',
+]);
 const semgrepPaths = new Set([
   sharedSemgrepRules,
+  ...phpProfilePaths,
+  'deploy/deep-adapters/profiles/semgrep-pattern-inventory.json',
   'deploy/deep-adapters/profiles/semgrep-pattern-limited.json',
   'deploy/deep-adapters/rules/tests/python-controls.txt',
   'deploy/deep-adapters/rules/tests/javascript-controls.js',
@@ -75,7 +82,7 @@ export function selectWorkerTargets(name, event, git = execFileSync) {
     const checkout = verifiedCheckout(name, base, eventHead, git);
     const paths = changedPaths(base, checkout, git);
     if (paths.every(path => semgrepPaths.has(path))) {
-      if (paths.includes(sharedSemgrepRules)) {
+      if (paths.some(path => path === sharedSemgrepRules || phpProfilePaths.has(path))) {
         return { sdk: 'true', matrix: JSON.stringify(['php-interfile-worker']), reason: 'shared-php-rules' };
       }
       return { sdk: 'false', matrix: JSON.stringify(sdkTargets), reason: 'semgrep-only' };
