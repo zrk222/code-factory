@@ -23,7 +23,31 @@ const polyglotControls = {
   java: ['java.disabled-hostname-verification', 'import org.apache.http.conn.ssl.NoopHostnameVerifier;\nclass Controls { void controls(javax.net.ssl.HttpsURLConnection connection) {\n// ruleid: java.disabled-hostname-verification\njavax.net.ssl.HttpsURLConnection.setDefaultHostnameVerifier((host, session) -> true);\n// ok: java.disabled-hostname-verification\njavax.net.ssl.HttpsURLConnection.setDefaultHostnameVerifier((host, session) -> false);\n// ruleid: java.disabled-hostname-verification\nconnection.setHostnameVerifier((host, session) -> true);\n// ruleid: java.disabled-hostname-verification\nObject verifier = NoopHostnameVerifier.INSTANCE;\n}}\nclass TrustAll implements javax.net.ssl.X509TrustManager {\n// ruleid: java.disabled-hostname-verification\npublic void checkServerTrusted(java.security.cert.X509Certificate[] chain, String authType) {}\n// ok: java.disabled-hostname-verification\npublic void checkClientTrusted(java.security.cert.X509Certificate[] chain, String authType) { validate(chain); }\n}'],
   c: ['c.unsafe-gets', 'void controls() { char buffer[64];\n// ruleid: c.unsafe-gets\ngets(buffer);\n// ok: c.unsafe-gets\nfgets(buffer, sizeof(buffer), stdin);\n}'],
   cpp: ['c.unsafe-gets', 'void controls() { char buffer[64];\n// ruleid: c.unsafe-gets\ngets(buffer);\n// ok: c.unsafe-gets\nfgets(buffer, sizeof(buffer), stdin);\n}'],
-  cs: ['csharp.disabled-certificate-verification', 'class Controls { void Run() {\n// ruleid: csharp.disabled-certificate-verification\nSystem.Net.ServicePointManager.ServerCertificateValidationCallback = (sender, cert, chain, errors) => true;\n// ok: csharp.disabled-certificate-verification\nSystem.Net.ServicePointManager.ServerCertificateValidationCallback = (sender, cert, chain, errors) => false;\n}}'],
+  cs: ['csharp.disabled-certificate-verification', `using System.Net.Http;
+using System.Net.Security;
+using ClientAlias = System.Net.Http.HttpClientHandler;
+class Controls {
+  void Legacy() {
+    // ruleid: csharp.disabled-certificate-verification
+    System.Net.ServicePointManager.ServerCertificateValidationCallback = (sender, cert, chain, errors) => true;
+    // ok: csharp.disabled-certificate-verification
+    System.Net.ServicePointManager.ServerCertificateValidationCallback = (sender, cert, chain, errors) => false;
+  }
+  void Apply(HttpClientHandler handler) {
+    // ruleid: csharp.disabled-certificate-verification
+    handler.ServerCertificateCustomValidationCallback = System.Net.Http.HttpClientHandler.DangerousAcceptAnyServerCertificateValidator;
+    // ruleid: csharp.disabled-certificate-verification
+    handler.ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator;
+    // ruleid: csharp.disabled-certificate-verification
+    handler.ServerCertificateCustomValidationCallback = ClientAlias.DangerousAcceptAnyServerCertificateValidator;
+    // ok: csharp.disabled-certificate-verification
+    handler.ServerCertificateCustomValidationCallback = (request, cert, chain, errors) => errors == SslPolicyErrors.None;
+  }
+  // ruleid: csharp.disabled-certificate-verification
+  HttpClientHandler Build() => new HttpClientHandler {
+    ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator,
+  };
+}`],
   rb: ['ruby.disabled-tls-verification', `# ruleid: ruby.disabled-tls-verification\nOpenSSL::SSL::SSLContext.new.verify_mode = OpenSSL::SSL::VERIFY_NONE\n# ok: ruby.disabled-tls-verification\nOpenSSL::SSL::SSLContext.new.verify_mode = OpenSSL::SSL::VERIFY_PEER\n# ruleid: ruby.disabled-tls-verification\nhttp.verify_mode = OpenSSL::SSL::VERIFY_NONE
 def default_tls(cluster)
   options = {}
