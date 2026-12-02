@@ -8,12 +8,13 @@
 // Artifact paths are relative to the bundle, and archive prefixes identify source roots.
 import { spawnSync } from 'node:child_process';
 import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
-import { dirname, join, relative } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { anchoredTraceMatches, caseDigest, checkpointable, checkpointArtifactsIntact, sarifTraceThreads, lineCoordinatesOnly, familiesByRule, familiesFor, isTestPath, outcomeOf, parseHunks, reviewCapturePath, sarifFindings, scopeExtensions,
-  requireRuleMetadata, scoreCase, sha256, validateRecallManifest, verifiedTraceSteps } from './recall_harness.mjs';
+  requireRuleMetadata, scannableFollowUpPath, scoreCase, sha256, validateRecallManifest, verifiedTraceSteps } from './recall_harness.mjs';
 import { changedFiles, completeFixedCoverage as completePatternCoverage, parseEngineCoverage, sarifPath } from './recall_coverage.mjs';
 import { inputFingerprint, replayRegisteredCaptures } from './verify_registered_recall.mjs';
+import { writeRecallObservations } from './recall_observer.mjs';
 
 const FORMAT = 'factory.recall-codeql-pairs.v1';
 const PLAN_BUNDLE = 'factory.recall-codeql-pairs.v2';
@@ -824,6 +825,9 @@ function sourceRoute(file, packet, nativePaths, extensions, findings, capturePin
   }
   if (file?.reason !== 'outside_ecosystem_language') return null;
   if (extensions.some(ext => file.path.endsWith('.' + ext))) {
+    if (!scannableFollowUpPath(file.path)) {
+      return { path: file.path, state: 'pattern_policy_excluded', pattern_reason: 'test_path' };
+    }
     const scanned = scannable?.paths.get(file.path);
     return scanned ? { ...scanned, state: 'pattern_parsed', scope: 'scannable' } : { path: file.path, state: 'cross_language' };
   }
@@ -1010,6 +1014,7 @@ function caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceC
           bound_native_traces: arms.filter(arm => arm.anchored_trace_matches?.length).map(arm =>
             ({ bundle_sha256: arm.native_bundle_sha256, trace_sha256: caseDigest(arm.anchored_trace_matches),
               old_flow_sha256: arm.fingerprints.old.flow_trace_sha256,
+              old_sarif_sha256: arm.fingerprints.old.sarif_sha256,
               fixed_sarif_sha256: arm.fingerprints.fixed.sarif_sha256,
               fixed_sources_sha256: arm.fingerprints.fixed.trace_sources_sha256,
               candidates: arm.bound_trace_candidates })),
@@ -1556,7 +1561,8 @@ export function scoreCodeqlPairs(bundlePath, patternPin = null) {
   const [{ registry, observations, scope, coverage }] = verifyPairBundles([{ root, input: bundle }]);
   const inputSha = sha256(bytes);
   for (const row of observations) row.native_bundle_sha256 = inputSha;
-  return { schema: 'factory.recall-codeql-pair-score.v1', scope, input_sha256: inputSha, ...coverage,
+  return { schema: 'factory.recall-codeql-pair-score.v1', scope, input_sha256: inputSha,
+    manifest_sha256: bundle.manifest.sha256, ...coverage,
     ...summarizeVerifiedPairs(bundle, registry, observations, patternPin, coverage.plan_sha256 ? [coverage] : [],
       { cohort_sha256: inputSha, manifest_sha256: bundle.manifest.sha256, reference_sha256: bundle.reference.sha256 }) };
 }
@@ -1564,6 +1570,7 @@ export function scoreCodeqlPairs(bundlePath, patternPin = null) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const [bundle, out, ...extra] = process.argv.slice(2);
+    const observationsOut = extra.at(-2) === '--observations-out' ? extra.splice(-2)[1] : null;
     const extractionArgs = extra.at(-4) === '--php-extraction' ? extra.splice(-4) : null;
     const phpExtraction = extractionArgs && { path: extractionArgs[1], sha256: extractionArgs[3] };
     requireProof(!extractionArgs || (extractionArgs[2] === '--php-extraction-sha256' && digest.test(phpExtraction.sha256)
@@ -1573,17 +1580,23 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     requireProof(!phpArgs || (phpArgs[2] === '--php-native-plan-sha256' && digest.test(phpNativePlan.sha256)
       && extra.length), 'PHP native plan requires a SHA-256 and pattern score');
     const traceRules = extra.at(-2) === '--pattern-trace-rules' ? extra.splice(-2)[1] : null;
-    const [flag, path, hashFlag, sha256, scannableFlag, scannablePath, scannableHashFlag, scannableSha256] = extra;
+    const [flag, path, hashFlag, patternSha256, scannableFlag, scannablePath, scannableHashFlag, scannableSha256] = extra;
     const validScannable = extra.length === 8 && scannableFlag === '--scannable-score'
       && scannableHashFlag === '--scannable-score-sha256' && digest.test(scannableSha256);
     requireProof(bundle && out && (!extra.length && !traceRules || ((extra.length === 4 || validScannable)
       && flag === '--pattern-score' && hashFlag === '--pattern-score-sha256')),
     'Usage: node scripts/recall_codeql_pairs.mjs BUNDLE OUTPUT [--pattern-score FILE --pattern-score-sha256 HEX'
       + ' [--scannable-score FILE --scannable-score-sha256 HEX] [--pattern-trace-rules FILE] [--php-native-plan FILE --php-native-plan-sha256 HEX] [--php-extraction FILE --php-extraction-sha256 HEX]];'
-      + ' use pinned rules for trace replay and supplemental CWE attribution, and keep captures beside each score');
+       + ' append [--observations-out FILE] to emit the review packet alongside a paired score.'
+       + ' Use pinned rules for trace replay and supplemental CWE attribution, and keep captures beside each score.');
+    requireProof(!observationsOut || (extra.length && resolve(out) !== resolve(observationsOut)),
+      'Observations require the paired pattern score and a separate output');
     const scannable = validScannable ? { path: scannablePath, sha256: scannableSha256 } : null;
-    const receipt = scoreCodeqlPairs(bundle, extra.length ? { path, sha256, scannable, traceRules, phpNativePlan, phpExtraction } : null);
-    writeFileSync(out, JSON.stringify(receipt, null, 2) + '\n', { flag: 'wx' });
+    const receipt = scoreCodeqlPairs(bundle, extra.length
+      ? { path, sha256: patternSha256, scannable, traceRules, phpNativePlan, phpExtraction } : null);
+    const bytes = JSON.stringify(receipt, null, 2) + '\n';
+    writeFileSync(out, bytes, { flag: 'wx' });
+    if (observationsOut) writeRecallObservations(observationsOut, receipt, sha256(bytes));
   } catch (error) {
     console.error(error.message);
     process.exitCode = 2;
