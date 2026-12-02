@@ -485,7 +485,7 @@ test('scannable proof resolves exact cross-language routes without awarding stri
 });
 
 test('unlocated extraction or parse errors block complete coverage', t => {
-  for (const ecosystem of ['NuGet', 'crates.io', 'PyPI']) {
+  for (const ecosystem of ['Go', 'NuGet', 'crates.io', 'PyPI']) {
     const [uri, success] = nativeFixtures[ecosystem];
     const { value, capture, run } = stagedPair(t, 'src', ecosystem);
     const fixed = capture('fixed', [{ executionSuccessful: true, toolExecutionNotifications: [
@@ -1013,6 +1013,19 @@ test('registered CodeQL plans reconcile the exact query set and keep absent case
     [divergent.ghsa, 'capture_registered_pair', [plan.sha256]],
   ]);
   assert.equal(routed.pattern_join.follow_up.at(-1).input_sha256, wrongSource.observation.input_sha256);
+  const blockedPattern = JSON.parse(readFileSync(join(root, pattern.path), 'utf8'));
+  const blockedCase = blockedPattern.cases.find(entry => entry.ghsa === divergent.ghsa);
+  blockedCase.captures = { old: blockedCase.captures.old };
+  const blockedPin = json('routing-blocked.json', blockedPattern);
+  const blocked = run({ ...cohort, schema: 'factory.recall-codeql-cohort.v2' },
+    { ...blockedPin, path: join(root, blockedPin.path) }).pattern_join;
+  const deferred = blocked.follow_up.find(entry => entry.advisory === divergent.ghsa);
+  assert.equal(deferred.next, 'resolve_pattern_coverage');
+  assert.deepEqual(deferred.plan_sha256s, []);
+  assert.deepEqual(deferred.deferred_plan_sha256s, [plan.sha256]);
+  const verdict = blocked.case_evidence.find(entry => entry.advisory === divergent.ghsa).layers.at(-1);
+  assert.deepEqual(verdict.deferred_plan_sha256s, deferred.deferred_plan_sha256s);
+  assert.equal(blocked.combined_hunk_hits, routed.pattern_join.combined_hunk_hits);
   const unrelatedCapture = side => {
     const captured = capture(side);
     const observation = JSON.parse(readFileSync(join(root, captured.observation.path), 'utf8'));
