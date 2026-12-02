@@ -31,8 +31,9 @@ If you only do one thing, try `factory first-proof` above.
 
 [**Code Factory 0.51.0**](https://github.com/zrk222/code-factory/releases/tag/v0.51.0)
 follows TypeScript across files and recognizes more Ruby, Go and PHP project
-files with configured workers. The [validation notes](docs/RECALL_PRECISION.md)
-separate development measurements, fixture results and benchmark test counts.
+files with configured workers. [Signed and sealed static fixture evidence](https://github.com/zrk222/code-factory/actions/runs/46794672701)
+covers all four languages. See the [validation notes](docs/RECALL_PRECISION.md)
+for the scope and separate recall measurements.
 
 Review the findings, repair the code, and rerun your tests and affected checks.
 Quick scan reads Python source without running your project. Deep scan adds
