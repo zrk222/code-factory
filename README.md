@@ -104,6 +104,23 @@ scan does not establish runtime coverage. Missing evidence stays **INCOMPLETE**.
 `factory guide` helps you choose the next step.
 The [quick guide](docs/START_HERE.md) explains scan results and CI options.
 
+## Fast built-in checks
+
+`factory scan` also runs two quick, advisory checks and prints them as `fast`
+and `deps` lines:
+
+- **Pattern leads** (PHP, JS/TS, Ruby, Go): 24 single-line rules such as `eval`
+  on request input, string-built SQL, `YAML.load`. They do not follow data
+  between lines, so `$s = $_GET['x']; eval($s);` is missed, and their precision
+  has not been measured. Treat them as leads to read, not findings to trust.
+- **Dependency advisories**: pinned packages in requirements files and
+  lockfiles are checked against OSV.dev. This sends package names and versions
+  to `api.osv.dev` (only when such a file exists); `--no-deps` skips it.
+
+They do not change the exit code. For verified evidence, use the signed lanes
+above (scan, native workers, receipts). Details:
+[security_sensors](factoryline/security_sensors/README.md).
+
 ## The five bricks
 
 Code Factory is five installable bricks. The core works alone; the others join

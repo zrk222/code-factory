@@ -4,6 +4,8 @@ A small single-line regex scanner (PHP, TS/JS, Ruby, Go) plus an OSV
 dependency check. It reports known risky code patterns and known-vulnerable
 library versions. It does not test for or exploit breaches.
 
+Also runs inside `factory scan` (advisory, see docs/START_HERE.md; `--no-deps`, `--no-fast-checks`).
+
 Run: `python -m factoryline.security_sensors [--sarif] [--exclude DIR] TARGET`
 Dependencies: `python -m factoryline.security_sensors.library_breaches TARGET [--fail-closed]`
 Self-test: `python -m factoryline.security_sensors.selftest`
