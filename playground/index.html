@@ -116,7 +116,9 @@
 .proof-comparison pre { padding: 12px; font-size: .85rem; margin: 10px 0 0; }
 .proof-comparison .broken code { color: #ffda93; }
 .first-proof button { font: inherit; font-weight: 750; cursor: pointer; }
-.first-proof #share-proof { justify-self: start; background: var(--paper); }
+.first-proof .share-actions .button { background: var(--paper); }
+.first-proof .strong-result { margin: 0 0 6px; font-weight: 750; }
+.first-proof .strong-check pre { padding: 12px; }
 .first-proof button:focus-visible, summary:focus-visible { outline: 3px solid var(--focus); outline-offset: 4px; }
 .first-proof .result { margin: 0; color: var(--green); font-size: 1.1rem; font-weight: 800; }
 .first-proof .result:empty { margin-top: -16px; }
@@ -210,28 +212,39 @@ h1 { font-size: clamp(1.8rem,4.5vw,4.2rem); line-height:normal; margin:10px 0 18
             <button class="button primary" type="button" id="run-proof" hidden>Run the same test on both</button>
           </div>
           <p class="result" id="proof-result" role="status"></p>
-          <button class="button" type="button" id="share-proof" hidden>Download proof card</button>
+          <div class="strong-check" id="strong-check" hidden>
+            <p class="strong-result">Stronger test · Passes on the original, fails on the broken version</p>
+            <pre><code id="strong-proof">assert free_shipping(60) is True</code></pre>
+          </div>
+          <div class="share-actions" id="share-actions" hidden>
+            <div class="actions">
+              <button class="button" type="button" id="share-proof">Download proof card</button>
+              <button class="button" type="button" id="copy-proof">Copy result</button>
+            </div>
+            <p id="share-status" role="status"></p>
+          </div>
           <noscript><p>Both versions pass. The broken feature still charges for shipping on a 60 USD order.</p></noscript>
           <details>
             <summary>What we checked</summary>
             <p id="strong-proof-detail">For a 60 USD order, the original returns true and the broken version returns false.</p>
-            <pre><code id="strong-proof">assert free_shipping(60) is True</code></pre>
             <p>The browser runs this sample locally. <a href="#receipt-witness">Look up a signed receipt</a> to review provenance.</p>
           </details>
           <details id="custom-proof" hidden>
             <summary>Try a Python snippet or public file</summary>
             <form class="proof-form" id="snippet-form">
-              <label for="snippet">One function that returns whether its input meets a number</label>
+              <label for="snippet">One Python function that compares its input to a number</label>
               <textarea id="snippet" rows="3" maxlength="4096" spellcheck="false">def free_shipping(subtotal):
     return subtotal >= 50</textarea>
               <button type="submit" class="button">Try this function</button>
             </form>
             <form class="proof-form" id="public-file-form">
-              <label for="public-file">Or load a public GitHub file at a specific commit</label>
+              <label for="public-file">Or try a public GitHub Python file containing one comparison function</label>
+              <small>On the GitHub file page, press <kbd>Y</kbd> for a permanent link so others can reproduce the example.</small>
               <input id="public-file" type="url" placeholder="https://github.com/owner/repo/blob/commit/file.py" maxlength="512" required>
               <button type="submit" class="button">Try the public file</button>
             </form>
             <p id="source-status" role="status"></p>
+            <p>For project code, run <code>factory scan --root . --static-only</code> locally.</p>
           </details>
           <p><a href="#start">Check your own project</a> or try <code>uvx --from factoryline-code-factory factory first-proof</code> locally.</p>
         </section>
@@ -267,7 +280,8 @@ h1 { font-size: clamp(1.8rem,4.5vw,4.2rem); line-height:normal; margin:10px 0 18
       <div class="shell">
         <div class="section-head"><h2 id="witness-title">Check where a proof came from.</h2><p>Open a shareable card in your browser, or look up a signed Code Factory CI receipt by its file fingerprint.</p></div>
         <form id="card-viewer" class="proof-form">
-          <label for="card-file">Open a proof card (.json)</label>
+          <label for="card-file">Open the JSON proof card</label>
+          <small>Share the SVG as an image. The JSON is the file the viewer can check.</small>
           <input id="card-file" type="file" accept=".json,application/json" required>
           <button type="submit" class="button">View card</button>
           <p id="card-status" role="status"></p>
@@ -311,8 +325,12 @@ h1 { font-size: clamp(1.8rem,4.5vw,4.2rem); line-height:normal; margin:10px 0 18
       </div>
     </section>
     <section id="start" aria-labelledby="start-title">
-      <div class="shell"><div class="section-head"><h2 id="start-title">Check your own project.</h2><p>Run a free Python source check from your project folder. If you use an editor, start with the current file.</p></div>
+      <div class="shell"><div class="section-head"><h2 id="start-title">Run this on your own tests.</h2><p>From your project folder, run <code>factory scan --root . --static-only</code> or try the command below with uv.</p></div>
         <pre><code>uvx --from factoryline-code-factory factory scan --static-only</code></pre>
+        <details><summary>See a finding from a sample scan</summary>
+          <pre><code>test_shipping.py:1  QUALITY_HOLLOW_TEST
+This sample test has no assertion that can catch broken behavior.</code></pre>
+        </details>
         <ul>
           <li><a href="https://github.com/zrk222/code-factory/blob/main/editors/vscode/README.md" target="_blank" rel="noopener noreferrer">See findings in VS Code</a></li>
           <li><a href="https://github.com/zrk222/code-factory/blob/main/docs/GITHUB_PROOF_REVIEW.md" target="_blank" rel="noopener noreferrer">Check an AI-generated pull request</a></li>

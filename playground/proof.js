@@ -3,28 +3,58 @@
 const byId = (id) => document.getElementById(id);
 const sampleSource = byId("snippet").value;
 const result = byId("proof-result");
-const share = byId("share-proof");
+const share = byId("share-actions");
 const sampleDigest = "42fd0d0e887c259978471c150dbaea7c0c0594551c683620b569e02013239b0b";
 const repository = "zrk222/code-factory";
 const fileLimit = 4096;
 const keywords = new Set("False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield".split(" "));
+const compare = {
+  ">=": (a, b) => a >= b, ">": (a, b) => a > b, "<=": (a, b) => a <= b,
+  "<": (a, b) => a < b, "==": (a, b) => a === b,
+};
 
 function readExample(source) {
-  const match = source.trim().match(/^def ([a-zA-Z_]\w{0,30})\(([a-zA-Z_]\w{0,30})\):\r?\n[ \t]+return \2[ \t]*>=[ \t]*(0|[1-9]\d{0,3})$/);
-  if (!match || source.length > fileLimit || keywords.has(match[1]) || keywords.has(match[2])) {
-    throw new Error("Use one Python function, such as def free_shipping(subtotal), with a single return of the form subtotal >= 50.");
-  }
-  return { name: match[1], input: match[2], threshold: Number(match[3]) };
+  if (source.length > fileLimit) throw new Error("Use a snippet of at most 4,096 characters.");
+  const lines = source.trim().split(/\r?\n/);
+  const header = lines.shift().match(/^def ([a-zA-Z_]\w{0,30})\(([a-zA-Z_]\w{0,30})\):$/);
+  if (!header) throw new Error("Start with one Python function that takes one input.");
+  const [, name, input] = header;
+  if (keywords.has(name) || keywords.has(input)) throw new Error("Use a name that is not a Python keyword.");
+  const expression = lines.length === 1
+    ? lines[0].match(/^[ \t]+return ([\w]+)\s*(>=|<=|==|>|<)\s*(0|[1-9]\d{0,3})$/)
+    : readIfReturn(lines);
+  if (!expression || expression[1] !== input) throw new Error(explainUnsupported(lines));
+  const [, , operator, number] = expression;
+  return { name, input, operator, threshold: Number(number) };
+}
+
+function readIfReturn(lines) {
+  if (lines.length !== 2 || !/^[ \t]+return False$/.test(lines[1])) return null;
+  const match = lines[0].match(/^([ \t]+)if ([\w]+)\s*(>=|<=|==|>|<)\s*(0|[1-9]\d{0,3}):[ \t]*return True$/);
+  return match && lines[1] === match[1] + "return False" ? [match[0], ...match.slice(2)] : null;
+}
+
+function explainUnsupported(lines) {
+  const returns = lines.filter((line) => /\breturn\s/.test(line)).length;
+  if (lines.some((line) => /^\s*if\b/.test(line))) return "This if block is outside the example. Use if x >= 50: return True, followed by return False.";
+  if (returns > 1) return `Found ${returns} return statements. Use one return with a comparison to a number.`;
+  return "Use a comparison to a whole number, such as return x >= 50, with the function's input name.";
 }
 
 function runExample(source, sample = false) {
-  const { name, input, threshold } = readExample(source);
-  const argument = threshold + 10;
-  const original = (value) => value >= threshold;
+  const { name, input, threshold, operator } = readExample(source);
+  const argument = sample || operator === ">" ? threshold + 10 : operator === "<" ? threshold - 1 : threshold;
+  const original = (value) => compare[operator](value, threshold);
   const broken = () => false;
   const weakTest = (feature) => typeof feature(argument) === "boolean";
-  share.hidden = !(weakTest(original) && weakTest(broken) && original(argument) && !broken(argument));
-  byId("original-code").textContent = `return ${input} >= ${threshold}`;
+  const strongTest = (feature) => feature(argument) === true;
+  if (!weakTest(original) || !weakTest(broken) || !strongTest(original) || strongTest(broken)) {
+    throw new Error("The example did not produce the expected result.");
+  }
+  share.hidden = false;
+  byId("strong-check").hidden = false;
+  byId("share-status").textContent = "";
+  byId("original-code").textContent = `return ${input} ${operator} ${threshold}`;
   if (!sample) {
     byId("original-title").textContent = "Original function";
     byId("broken-title").textContent = "Changed · Always false";
@@ -39,7 +69,7 @@ function publicFileUrl(input) {
   const path = url.pathname.match(/^\/([a-zA-Z0-9_.-]+)\/([a-zA-Z0-9_.-]+)\/blob\/([a-f0-9]{40})\/([a-zA-Z0-9_./-]+\.py)$/);
   if (url.origin !== "https://github.com" || url.username || url.password ||
       url.search || url.hash || !path || path[4].split("/").some((part) => !part || part === "." || part === "..")) {
-    throw new Error("Paste a public GitHub .py file link pinned to a full commit SHA.");
+    throw new Error("Paste a permanent link to a public GitHub .py file. Press Y on the file page to get one.");
   }
   return `https://raw.githubusercontent.com/${path[1]}/${path[2]}/${path[3]}/${path[4]}`;
 }
@@ -60,6 +90,9 @@ async function boundedResponse(url, maximum, signal) {
       if (bytes > maximum) throw new Error("This file is too large for the playground.");
       body += decoder.decode(value, { stream: true });
     }
+  } catch (error) {
+    if (error instanceof TypeError && !signal.aborted) throw new Error("The provider returned an unreadable text file.", { cause: error });
+    throw error;
   } finally {
     await reader.cancel().catch(() => {});
   }
@@ -79,7 +112,7 @@ function onSubmit(id, statusId, action) {
       status.textContent = await action();
     } catch (error) {
       status.textContent = error.name === "TimeoutError" || error instanceof TypeError
-        ? "The request did not complete. Check the input and try again."
+        ? "Couldn't reach the provider. Try again in a moment."
         : error.message;
     } finally {
       form.removeAttribute("aria-busy");
@@ -116,7 +149,7 @@ async function viewCard() {
   ]);
   const outcome = outcomes.get(facts.outcome);
   if (!outcome) throw new Error("The card outcome is unsupported.");
-  return `${outcome} The card fingerprint matches. Verify a signed receipt separately for provenance.`;
+  return `${outcome} The fingerprint matches the card content. A signed receipt can independently show who issued the evidence.`;
 }
 
 async function findAttestation() {
@@ -158,7 +191,17 @@ byId("run-proof").addEventListener("click", () => {
   byId("broken-title").textContent = "Broken · Never free";
   runExample(sampleSource, true);
 });
-share.addEventListener("click", downloadCard);
+byId("share-proof").addEventListener("click", downloadCard);
+byId("copy-proof").addEventListener("click", async () => {
+  const status = byId("share-status");
+  const summary = `${result.textContent} A stronger test caught the break. Try the unsigned Code Factory demo: https://zrk222.github.io/code-factory/playground/#first-proof`;
+  try {
+    await navigator.clipboard.writeText(summary);
+    status.textContent = "Result copied.";
+  } catch {
+    status.textContent = summary;
+  }
+});
 onSubmit("snippet-form", "source-status", () => showSnippet(byId("snippet").value));
 onSubmit("public-file-form", "source-status", async () => {
   const url = publicFileUrl(byId("public-file").value);
