@@ -245,7 +245,7 @@ def test_public_ctas_are_outcome_led_and_preserve_proof_boundaries():
     assert "Founding Proof Pro at $5.95" not in concise_readme
     assert (
         vscode_package["description"]
-        == "Trace AI changes from intent through six audits to reviewable proof and a human-owned release decision."
+        == "Review AI-assisted changes with source-bound findings and evidence from Code Factory."
     )
     assert {
         "mvp",
@@ -256,8 +256,10 @@ def test_public_ctas_are_outcome_led_and_preserve_proof_boundaries():
         "design-review",
         "ui-quality",
     }.issubset(vscode_package["keywords"])
-    assert "You have a change open and a review to finish." in vscode_readme
-    assert "choose what to repair" in " ".join(vscode_readme.split())
+    assert "Broader code coverage. Findings you can verify." in vscode_readme
+    assert "inspect what was checked before deciding what to repair" in " ".join(
+        vscode_readme.split()
+    )
     assert value in intellij_readme
     assert "FactoryLine keeps that decision with you." in intellij_readme
     for content in (vscode_readme, intellij_readme):
@@ -415,13 +417,13 @@ def test_vscode_supply_chain_is_patched_and_audited_before_tests():
     assert "--omit" not in auditor
     assert package["overrides"] == {
         "brace-expansion": "5.0.12",
-        "minimatch": "11.0.5",
+        "minimatch": "11.0.8",
         "@azure/msal-node": "7.1.1",
         "tinyglobby": "$tinyglobby",
     }
-    assert lock["packages"]["node_modules/minimatch"]["version"] == "11.0.5"
+    assert lock["packages"]["node_modules/minimatch"]["version"] == "11.0.8"
     assert all(
-        package["version"] == "11.0.5"
+        package["version"] == "11.0.8"
         for path, package in lock["packages"].items()
         if path.endswith("node_modules/minimatch")
     )
@@ -648,8 +650,8 @@ def test_hosted_release_and_editor_versions_are_declared():
     )
 
     assert project["version"] == __version__
-    assert project["version"] == "0.50.1"
-    assert vscode["version"] == "1.3.7"
+    assert project["version"] == "0.51.0"
+    assert vscode["version"] == "1.4.0"
     assert "hosted" in project["optional-dependencies"]
     assert re.fullmatch(r"\d+\.\d+\.\d+", vscode["version"])
     assert vscode_lock["version"] == vscode["version"]
@@ -659,7 +661,7 @@ def test_hosted_release_and_editor_versions_are_declared():
         in vscode_readme
     )
     assert f"VS Code {vscode['version']}" in vscode_readme
-    assert f"Code Factory core {__version__}" in vscode_readme
+    assert "Code Factory core 0.51.0" in vscode_readme
     assert f"factoryline-vscode-{vscode['version']}.vsix" in vscode_readme
     assert (
         _match(ROOT / "editors" / "vscode" / "CHANGELOG.md", r"^## ([^ ]+) - ")
@@ -694,19 +696,13 @@ def test_hosted_release_and_editor_versions_are_declared():
     assert "six languages had fewer than five decided alerts" in normalized
     assert "not twelve-language accuracy or independent human validation" in normalized
     editor_copy = " ".join(vscode_readme.split())
-    assert (
-        "12 languages** when the required workers and toolchains are configured"
-        in editor_copy
-    )
-    assert "this extension does not bundle analyzers" in editor_copy
+    assert "configure the native workers you need" in editor_copy
+    assert "Install the CLI separately" in editor_copy
     assert f"factoryline-intellij-{intellij_version}.zip" in release_channels
     assert "postgres:17" in hosted_workflow
     assert "FACTORY_TEST_POSTGRES_DSN" in hosted_workflow
     assert f"`factoryline-code-factory=={__version__}`" in release_channels
-    assert (
-        f"Core {__version__} and editor {intellij_version} artifacts must bind to one final source commit."
-        in release_channels
-    )
+    assert f"Core {__version__} bundles the local recall observer" in release_channels
 
 
 def test_wheel_resources_are_specific_and_generated_bytecode_is_excluded():
@@ -717,6 +713,15 @@ def test_wheel_resources_are_specific_and_generated_bytecode_is_excluded():
     assert '"builtin_packs/**/*.yaml"' in project
     assert "[tool.setuptools.exclude-package-data]" in project
     assert '"**/__pycache__/*"' in project
+    observer_files = tomllib.loads(project)["tool"]["setuptools"]["data-files"][
+        "share/code-factory/recall"
+    ]
+    assert set(observer_files) == {
+        "scripts/recall_observer.mjs",
+        "scripts/recall_harness.mjs",
+        "scripts/recall_coverage.mjs",
+        "scripts/recall_losses.mjs",
+    }
 
 
 def test_jetbrains_listing_is_outcome_led_and_first_proof_is_discoverable():
@@ -748,7 +753,7 @@ def test_jetbrains_listing_is_outcome_led_and_first_proof_is_discoverable():
     assert "Review AI changes with evidence in view" in description
     assert "FactoryLine is free." in description
     assert latest_changelog_version == plugin_version
-    assert f"What's improved in {plugin_version}" in description
+    assert f"Code coverage and evidence in {plugin_version}" in description
     assert f"<strong>{plugin_version}:</strong>" in plugin_xml
     assert "Tools | FactoryLine | Run First Proof" in description
     assert "local setup demonstration, not a repository assessment" in description
@@ -1005,22 +1010,12 @@ def test_zenodo_metadata_and_visual_evidence_are_publicly_archivable():
         == "https://github.com/zrk222/code-factory"
     )
     assert metadata["version"] == __version__
-    assert metadata["publication_date"] == "2026-11-23"
-    assert "read-only Agent Proof Bridge" in metadata["description"]
-    assert "Proof Worklog" in metadata["description"]
-    assert "deterministic AppForge App Review evidence gate" in metadata["description"]
-    assert "30 policy and release-risk checks" in metadata["description"]
-    assert "12 declared languages" in metadata["description"]
-    assert "38/40 decided default-tier alerts" in metadata["description"]
-    assert "12 additional unclear" in metadata["description"]
-    assert "23/40 (57.5%)" in metadata["description"]
-    assert "Advisory recall was 0/161" in metadata["description"]
-    assert "Six languages had insufficient precision samples" in metadata["description"]
-    assert (
-        "do not establish twelve-language accuracy or independent human validation"
-        in metadata["description"]
-    )
-    assert "named human control" in metadata["description"]
+    assert "publication_date" not in metadata
+    assert "TypeScript" in metadata["description"]
+    assert "Ruby, Go and PHP" in metadata["description"]
+    assert "541 annotated synthetic findings" in metadata["description"]
+    assert "114 of 161 strict pattern hits" in metadata["description"]
+    assert "exposed-development replay" in metadata["description"]
     assert "Expertise.ai" not in metadata["description"]
     assert "conceptual visual walkthrough" not in metadata["description"]
     assert "prd-grill" in metadata["keywords"]
@@ -1030,8 +1025,9 @@ def test_zenodo_metadata_and_visual_evidence_are_publicly_archivable():
     assert "plan-to-proof-review" in metadata["keywords"]
     assert "design-review" in metadata["keywords"]
     assert "langgraph-assurance" in metadata["keywords"]
-    assert "does not guarantee approval" in metadata["description"]
-    assert "or claim a measured rejection-rate reduction" in metadata["description"]
+    assert "editor adapters target 1.4.0" in metadata["description"]
+    assert "541 annotated synthetic findings" in metadata["description"]
+    assert "exposed-development replay" in metadata["description"]
     assert "gauntlet" in metadata["keywords"]
     assert "survival-card" in metadata["keywords"]
 

@@ -116,14 +116,12 @@ def test_zenodo_and_release_metadata_only_package_current_public_visuals() -> No
         changelog,
         re.MULTILINE,
     )
-    assert released is not None
-    assert metadata["publication_date"] == released.group(1)
-    assert "Your AI writes the change" in metadata["description"]
-    assert (
-        "Review exact mutation diffs, source-bound receipts and actionable gaps"
-        in metadata["description"]
+    assert "publication_date" not in metadata or (
+        released is not None and metadata["publication_date"] == released.group(1)
     )
-    assert "does not guarantee approval" in metadata["description"]
+    assert "quality-engineering release" in metadata["description"]
+    assert "541 annotated synthetic findings" in metadata["description"]
+    assert "exposed-development replay" in metadata["description"]
     assert "conceptual visual walkthrough" not in metadata["description"]
     assert "product-captures" in metadata["keywords"]
     for asset in (

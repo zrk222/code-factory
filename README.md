@@ -5,15 +5,15 @@ Review agent-written code by collecting local software review evidence:
 trace findings to their source, challenge weak tests, and keep the release
 decision with your team. Code Factory does not certify software.
 
-**Code Factory 0.50.1**
+**Code Factory 0.51.0**
 
-[Release downloads](https://github.com/zrk222/code-factory/releases/tag/v0.50.0) ·
+[Release downloads](https://github.com/zrk222/code-factory/releases) ·
 [Release channels](docs/RELEASE_CHANNELS.md) ·
 [Quick guide](docs/START_HERE.md) · [Package licensing](docs/commercial-model.md) ·
 [Screenshots](#product-walkthrough)
 
 ```powershell
-python -m pip install factoryline-code-factory==0.50.1
+python -m pip install factoryline-code-factory==0.51.0
 factory scan --root . --static-only
 ```
 
@@ -22,6 +22,19 @@ The core runs on Python 3.10+. The full `[factory]` install requires Python 3.11
 The default static scan analyzes Python. Other native analysis requires
 [configured workers](docs/START_HERE.md). A scan can exit 0 with status
 `INCOMPLETE`. Check that status and the audited file count before relying on it.
+
+## What changed in 0.51.0
+
+**Broader code coverage. Findings you can verify.** This major quality-engineering
+update adds cross-file TypeScript controls, improves Ruby, Go and PHP source
+intake, and follows up on `.phtml` with configured OpenGrep workers. Native
+verification matched 541 annotated fixture findings and checked all 65
+reviewed detector-removal controls.
+
+A hosted exposed-development replay recorded 114/161 strict pattern hits with
+zero timeouts. A separate paired exposed replay recorded 116/161 combined
+strict hits. See [recall and precision evidence](docs/RECALL_PRECISION.md)
+for the protocols and how to run the installed observation tool.
 
 ## What changed in 0.50.1
 
@@ -110,7 +123,7 @@ AppForge (app and mobile delivery) runs inside the core, not as a separate brick
 
 1. `factory scan --root . --static-only`: findings with file and line (about a second on a small project).
 2. `factory first-proof --root .`: a sandbox test that cannot fail, caught and written to a shareable receipt.
-3. `python -m pip install "factoryline-code-factory[factory]==0.50.1"`, then `factory doctor`: which bricks are installed.
+3. `python -m pip install "factoryline-code-factory[factory]==0.51.0"`, then `factory doctor`: which bricks are installed.
 4. `factory init`, then `factory assemble <feature> --dry-run`: which brick runs each stage, and the one next
    step (`first_run.next`). Nothing executes in a dry run.
 

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "factoryline-code-factory"
-version = "0.50.1"
+version = "0.51.0"
 description = "Local evidence for AI-built code with configured native security workers, SARIF review, signed claims and human-owned release decisions."
 authors = [
   { name = "Richard Katz" },
@@ -149,3 +149,4 @@ factoryline = ["**/__pycache__/*", "**/*.py[cod]"]
 "share/code-factory/deep-adapters/profiles" = ["deploy/deep-adapters/profiles/*.json"]
 "share/code-factory/deep-adapters" = ["deploy/deep-adapters/README.md"]
 "share/code-factory/evaluation" = ["scripts/evaluate_jev.mjs", "scripts/jev_evidence.mjs"]
+"share/code-factory/recall" = ["scripts/recall_observer.mjs", "scripts/recall_harness.mjs", "scripts/recall_coverage.mjs", "scripts/recall_losses.mjs"]

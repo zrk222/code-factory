@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.4.0 - Release candidate
+
+- Pair with Code Factory core 0.51.0 for broader TypeScript, Ruby, Go and PHP analysis with configured workers.
 
 - Add `FactoryLine: Scan Current File` and opt-in `factoryline.scanOnSave`: single-file static scan findings as editor diagnostics.
 
