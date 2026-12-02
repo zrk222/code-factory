@@ -10,7 +10,7 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { anchoredTraceMatches, caseDigest, checkpointArtifactsIntact, sarifTraceThreads, lineCoordinatesOnly, familiesByRule, familiesFor, isTestPath, outcomeOf, parseHunks, reviewCapturePath, sarifFindings, scopeExtensions,
+import { anchoredTraceMatches, caseDigest, checkpointable, checkpointArtifactsIntact, sarifTraceThreads, lineCoordinatesOnly, familiesByRule, familiesFor, isTestPath, outcomeOf, parseHunks, reviewCapturePath, sarifFindings, scopeExtensions,
   requireRuleMetadata, scoreCase, sha256, validateRecallManifest, verifiedTraceSteps } from './recall_harness.mjs';
 import { changedFiles, completeFixedCoverage as completePatternCoverage, parseEngineCoverage, sarifPath } from './recall_coverage.mjs';
 import { inputFingerprint, replayRegisteredCaptures } from './verify_registered_recall.mjs';
@@ -714,7 +714,10 @@ function pendingEvidence(pattern, outcomes, coverageGaps, referenceCases, dispos
     let next;
     // Replayed exclusions can release a capture plan. Native result admission still uses strict coverage.
     const captureReady = readyPlans.length && patternProof?.pairedPolicy.has(advisory);
-    if (outcome !== 'miss' || (coverageGaps.get(advisory) && !captureReady)) {
+    const gap = coverageGaps.get(advisory);
+    if (!gap && outcome === 'unknown' && row.source_packets?.old?.length === 0 && checkpointable(row)) {
+      next = 'review_registered_fix';
+    } else if (outcome !== 'miss' || (gap && !captureReady)) {
       next = 'resolve_pattern_coverage';
     } else if (row.version_assignments_only === true) next = 'review_registered_fix';
     else if (result?.disposition === 'fixed_side_residual') next = 'review_fixed_side_path';

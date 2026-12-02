@@ -227,6 +227,43 @@ test('paired evidence preserves pattern traces and rejects an unbound source pat
     /Pattern trace has no bound source packet/);
 });
 
+test('registered missing source is routed separately from an incomplete scanner capture', t => {
+  const { root, row, binding, value, run, json } = stagedPair(t);
+  const empty = (index, fixed, coverageGap) => {
+    const ghsa = 'GHSA-3333-4444-555' + index;
+    const source_packets = { old: [], fixed: fixed ? binding.source_packets.fixed : [] };
+    const input = { ...binding, ghsa, source_packets };
+    const file_coverage = scannedCoverage(source_packets);
+    if (coverageGap) file_coverage.fixed[0].state = 'unreported';
+    return { metadata: { ...row, ghsa }, input, evidence: {
+      status: fixed ? 'no_old_side_source' : 'no_in_language_source_change',
+      outcome: 'unknown', hunk_hit: false, file_hit: false, fix_side_residual: [],
+      ...patternCapturePins(source_packets), file_coverage,
+    } };
+  };
+  const missing = [empty(1, false, false), empty(2, true, false), empty(3, true, true)];
+  const registered = [row, ...missing.map(entry => entry.metadata)];
+  const casesHash = caseDigest(registered);
+  const manifest = json('routing-manifest.json', { cases: registered, cases_sha256: casesHash });
+  const reference = json('routing-reference.json', { schema: 'factory.recall-exposed-run-readback.v1',
+    manifest_sha256: manifest.sha256, manifest_cases_sha256: casesHash, candidate: { registered: 4, hunk_hits: 0 },
+    cases: [binding, ...missing.map(entry => entry.input)].map((input, index) => ({
+      advisory: input.ghsa, after: index ? 'unknown' : 'miss', input_sha256: sha256(JSON.stringify(sortKeys(input))),
+    })) });
+  const pin = json('routing-score.json', { schema: 'factory.recall-result.v1', scope: 'ecosystem',
+    manifest_sha256: manifest.sha256, manifest_cases_sha256: casesHash, ruleset_sha256: 'c'.repeat(64),
+    profile_sha256: 'd'.repeat(64), engine: { executable_sha256: 'e'.repeat(64) },
+    summary: { cases: 4, hunk_hits: 0, file_hits: 0 }, cases: [
+      { ...row, ...binding, status: 'scored', outcome: 'miss', hunk_hit: false, file_hit: false,
+        fix_side_residual: [], ...patternCapturePins(binding.source_packets), file_coverage: scannedCoverage(binding.source_packets) },
+      ...missing.map(({ metadata, input, evidence }) => ({ ...metadata, ...input, ...evidence })),
+    ] });
+  const score = run({ ...value, manifest, reference }, { ...pin, path: join(root, pin.path) }).pattern_join;
+  assert.deepEqual(score.follow_up.filter(entry => entry.pattern_outcome === 'unknown').map(entry => entry.next),
+    ['review_registered_fix', 'review_registered_fix', 'resolve_pattern_coverage']);
+  assert.ok(score.case_evidence.slice(1).every(entry => !entry.layers.at(-1).counted_in_strict_recall));
+});
+
 test('archive-bound MyBatis bindings reach review without changing strict hunk recall', t => {
   const source = [
     'package sample;',

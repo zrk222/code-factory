@@ -39,7 +39,7 @@ export function prepareRegisteredPhpPair(root, objectStore) {
     assert.equal(catalog.pop(), '');
     assert.equal(catalog.length, 997);
     const selected = catalog.map(entry => {
-      const match = /^100(?:644|755) blob ([a-f0-9]{40})\t([^\r\n]+)$/.exec(entry);
+      const match = entry.match(/^100(?:644|755) blob ([a-f0-9]{40})\t([^\r\n]+)$/);
       assert.ok(match, 'Registered source must contain regular Git blobs');
       return { oid: match[1], path: match[2] };
     }).filter(({ path }) => path.endsWith('.php') && !/^(?:tests\/|src\/Codeception\/Test\/)/.test(path));
