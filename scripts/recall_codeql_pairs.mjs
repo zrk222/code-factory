@@ -871,7 +871,7 @@ function patternTraceEvidence(row, captureStates, coverageGap, replayed) {
   };
 }
 
-function caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceCases, observations, dispositions, followUp, proofPins, scannable, scannableSha256, traceReplays, phpCases) {
+function caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceCases, observations, dispositions, followUp, proofPins, scannable, scannableSha256, patternProof, phpCases) {
   const nativeByCase = new Map(observations.map(row => [row.advisory, row]));
   const pendingByCase = new Map(followUp.map(row => [row.advisory, row]));
   const decisions = new Map(dispositions.map(row => [row.advisory, row]));
@@ -906,7 +906,8 @@ function caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceC
     const cross_language_pattern_alerts = Object.fromEntries(Object.entries(supplemental ?? {})
       .filter(([, proof]) => proof.alerts?.length).map(([side, proof]) =>
         [side, { sarif_sha256: proof.sarif_sha256, alerts: proof.alerts }]));
-    const pattern_trace_evidence = patternTraceEvidence(row, pattern_captures, coverageGap, traceReplays?.has(advisory));
+    const pattern_trace_evidence = patternTraceEvidence(row, pattern_captures, coverageGap, patternProof?.traced.has(advisory));
+    const pattern_review_alerts = pending && patternProof?.reviewAlerts.get(advisory);
     const changed_file_family_alerts = arms.flatMap(arm => {
       const evidence = arm.native_family_alerts.changed_file_evidence;
       return evidence ? [{ bundle_sha256: arm.native_bundle_sha256, old_sarif_sha256: arm.fingerprints.old.sarif_sha256,
@@ -960,6 +961,7 @@ function caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceC
           ...(php ? { php_detector_replay: php.detection } : {}),
           same_family_pattern_alerts: row.captures?.old ? row.family_alerts_in_changed_files ?? null : null,
           ...(pattern_trace_evidence ? { pattern_trace_evidence } : {}),
+          ...(pattern_review_alerts ? { pattern_review_alerts } : {}),
           ...(Object.keys(cross_language_pattern_alerts).length ? { cross_language_pattern_alerts } : {}),
           ...(outside_family_alert_changes.length ? { outside_family_alert_changes } : {}),
           ...(changed_file_family_alerts.length ? { changed_file_family_alerts } : {}),
@@ -1053,6 +1055,29 @@ function sharedStrictEvidence(pattern, outcomes, coverageGaps, dispositions, obs
     .sort((a, b) => a.evidence_sha256.localeCompare(b.evidence_sha256));
 }
 
+function patternReviewAlerts(root, row, ruleFamilies) {
+  const retained = {};
+  requireProof(checkpointArtifactsIntact(root, row, retained), 'Pattern review capture differs: ' + row.ghsa);
+  const families = new Set(familiesFor(row.cwes));
+  return Object.fromEntries(['old', 'fixed'].map(side => {
+    const inventory = new Map(row.file_coverage[side].map(file => [file.path, file]));
+    const coverage = parseEngineCoverage(retained[side].native_report);
+    const sources = new Map(row.source_packets[side].filter(packet => engineScanned(inventory.get(packet.path), packet)
+      && coverage.scanned.has(packet.path) && !coverage.skipped.has(packet.path)
+      && !coverage.problems.has(packet.path)).map(packet => [packet.path, packet.sha256]));
+    const alerts = sarifFindings(json(retained[side].sarif), new Set(sources.keys()))
+      .filter(({ rule, path, line }) => sources.has(path) && Number.isSafeInteger(line) && line > 0
+        && Object.hasOwn(ruleFamilies, rule) && ruleFamilies[rule].some(family => families.has(family)))
+      .map(({ rule, path, line, span, trace }) => {
+        const steps = (trace ?? []).map(([path, line]) => ({ path, line, source_sha256: sources.get(path) }));
+        const bound = steps.length > 0 && steps.every(step => step.source_sha256 && Number.isSafeInteger(step.line) && step.line > 0);
+        return { rule, path, line, ...(span ? { span } : {}), source_sha256: sources.get(path),
+          registered_family_match: true, ...(bound ? { trace: steps } : {}) };
+      });
+    return [side, { sarif_sha256: row.captures[side].sarif.sha256, alerts }];
+  }));
+}
+
 function replayPatternTraces(pin, score, cases) {
   if (!pin.traceRules) return null;
   const rules = readFileSync(pin.traceRules);
@@ -1060,11 +1085,19 @@ function replayPatternTraces(pin, score, cases) {
   const rulesText = rules.toString('utf8'), metadata = requireRuleMetadata(rulesText);
   // Rebuild every submitted trace from its paired reports, source bytes and Git diff.
   const traced = score.cases.filter(row => row.anchored_trace_matches?.length);
-  const replay = replayRegisteredCaptures({ ...score, cases: traced }, dirname(realpathSync(pin.path)),
+  const root = dirname(realpathSync(pin.path));
+  const replay = replayRegisteredCaptures({ ...score, cases: traced }, root,
     { cases: [...cases.values()] }, rulesText, metadata);
   requireProof(replay.replayed_case_scores === traced.length && replay.verified_capture_cases === traced.length,
     'Pattern traces did not replay: ' + [...replay.invalid, ...replay.unreproduced].join(', '));
-  return { traced: new Set(traced.map(row => row.ghsa)), ruleFamilies: familiesByRule(metadata) };
+  const ruleFamilies = familiesByRule(metadata);
+  const reviewAlerts = new Map(score.cases.filter(row => row.outcome === 'miss' && row.family_alerts_in_changed_files > 0
+    && ['old', 'fixed'].every(side => patternCaptureState(row, side) === 'report_pinned'))
+    .flatMap(row => {
+      const alerts = patternReviewAlerts(root, row, ruleFamilies);
+      return alerts.old.alerts.length ? [[row.ghsa, alerts]] : [];
+    }));
+  return { traced: new Set(traced.map(row => row.ghsa)), ruleFamilies, reviewAlerts };
 }
 
 function joinPatternScore(pin, manifestSha, casesSha, cases, referenceCases, observations, plans, cohortPins) {
@@ -1141,7 +1174,7 @@ function joinPatternScore(pin, manifestSha, casesSha, cases, referenceCases, obs
       phpFollowUpRoutes, phpCases),
     { ...cohortPins, pattern_score_sha256: pin.sha256, pattern_rules_sha256: score.ruleset_sha256,
       pattern_profile_sha256: score.profile_sha256, pattern_executable_sha256: score.engine.executable_sha256 },
-    scannable, pin.scannable?.sha256, traceReplays, phpCases);
+    scannable, pin.scannable?.sha256, patternProof, phpCases);
   const traceOnly = traceReplays && registeredEvidence.filter(row =>
     !row.layers.at(-1).counted_in_strict_recall && outcomes.get(row.advisory) === 'miss'
       && row.layers[2].pattern_trace_evidence?.candidates.some(trace =>

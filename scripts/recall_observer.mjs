@@ -35,17 +35,21 @@ function verifyCase(row) {
 
 function evidenceAlerts(layer) {
   const paired = layer.changed_file_family_alerts ?? [];
-  const crossLanguage = layer.cross_language_pattern_alerts ?? {};
   return Object.fromEntries(['old', 'fixed'].map(side => {
     const alerts = paired.flatMap(pair => (pair[side]?.alerts ?? []).map(alert =>
       ({ ...alert, report_sha256: pair[side + '_sarif_sha256'] })));
-    alerts.push(...(crossLanguage[side]?.alerts ?? []).filter(alert => alert.registered_family_match === true)
-      .map(alert => ({ ...alert, report_sha256: crossLanguage[side].sarif_sha256 })));
-    const observations = alerts.map(({ rule, path, line, span, source_sha256, report_sha256 }) => {
+    for (const report of [layer.cross_language_pattern_alerts?.[side], layer.pattern_review_alerts?.[side]]) {
+      alerts.push(...(report?.alerts ?? []).filter(alert => alert.registered_family_match === true)
+        .map(alert => ({ ...alert, report_sha256: report.sarif_sha256 })));
+    }
+    const observations = alerts.map(({ rule, path, line, span, source_sha256, report_sha256, trace }) => {
       requireProof(typeof rule === 'string' && typeof path === 'string'
         && Number.isSafeInteger(line) && line > 0 && hex.test(source_sha256)
         && hex.test(report_sha256), 'Unbound alert in review packet');
-      return { rule, path, line, ...(span ? { span } : {}), source_sha256, report_sha256 };
+      if (trace) requireProof(Array.isArray(trace) && trace.length
+        && trace.every(step => typeof step.path === 'string' && Number.isSafeInteger(step.line)
+          && step.line > 0 && hex.test(step.source_sha256)), 'Unbound alert trace in review packet');
+      return { rule, path, line, ...(span ? { span } : {}), source_sha256, report_sha256, ...(trace ? { trace } : {}) };
     });
     return [side, [...new Map(observations.map(alert => [caseDigest([alert]), alert])).values()]];
   }));

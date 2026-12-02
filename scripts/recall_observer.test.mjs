@@ -12,7 +12,7 @@ const manifest = 'a'.repeat(64), investigator = 'b'.repeat(64);
 const alert = { rule: 'fixture.rule', path: 'sample.ts', line: 2, source_sha256: 'c'.repeat(64) };
 const sourceReport = 'd'.repeat(64);
 const caseReceipt = ({ advisory = 'case-a', strict = false, input = 'e'.repeat(64), phpResiduals,
-  deferredPlans, sourceGaps = [], nativeBundles } = {}) => {
+  deferredPlans, sourceGaps = [], nativeBundles, patternAlerts } = {}) => {
   const pins = { advisory, manifest_sha256: manifest, input_sha256: input,
     ...(nativeBundles ? { native_bundles: nativeBundles } : {}) };
   let prior = caseDigest([pins]);
@@ -24,7 +24,8 @@ const caseReceipt = ({ advisory = 'case-a', strict = false, input = 'e'.repeat(6
         old: { alerts: [{ ...alert, path: 'other.ts' }, alert] }, old_sarif_sha256: sourceReport,
         fixed: { alerts: [alert] }, fixed_sarif_sha256: sourceReport,
       }], cross_language_pattern_alerts: { old: { sarif_sha256: sourceReport,
-        alerts: [{ ...alert, rule: 'fixture.other', registered_family_match: false }] } } },
+        alerts: [{ ...alert, rule: 'fixture.other', registered_family_match: false }] } },
+      ...(patternAlerts ? { pattern_review_alerts: patternAlerts } : {}) },
     { stage: 'fixed_side', pattern_hunk_residuals: 0, native_hunk_residuals: 1,
       ...(phpResiduals === undefined ? {} : { php_hunk_residuals: phpResiduals }) },
     { stage: 'verdict', counted_in_strict_recall: strict, next: strict ? null : 'review_bound_path',
@@ -147,5 +148,24 @@ test('Git context rechecks the case revision, file bytes and duplicate source id
   assert.throws(() => bind(row), /Git context size differs/);
   writeFileSync(target, Buffer.alloc(bytes.length, 65));
   assert.throws(() => bind(row), /Git context bytes differ/);
+});
+
+test('primary pattern leads reach review without changing strict recall', () => {
+  const rule = 'fixture.pattern';
+  const trace = [{ path: alert.path, line: 1, source_sha256: alert.source_sha256 }];
+  const finding = { ...alert, rule, trace, registered_family_match: true };
+  const patternAlerts = {
+    old: { sarif_sha256: sourceReport, alerts: [finding, { ...finding, rule: 'fixture.irrelevant', registered_family_match: false }] },
+    fixed: { sarif_sha256: sourceReport, alerts: [finding] },
+  };
+  const result = investigateRecall(receipt(caseReceipt({ patternAlerts })), investigator);
+  const { evidence } = result.observations[0];
+  assert.equal(result.strict_hits, 1);
+  assert.deepEqual(evidence.candidates.filter(x => x.rule === rule), [
+    { ...alert, rule, trace, report_sha256: sourceReport, fixed_side_alert_on_same_path: true },
+  ]);
+  assert.ok(evidence.candidates.every(x => x.rule !== 'fixture.irrelevant'));
+  finding.trace = [{ path: alert.path, line: 1 }];
+  assert.throws(() => investigateRecall(receipt(caseReceipt({ patternAlerts })), investigator), /Unbound alert trace/);
 });
 
