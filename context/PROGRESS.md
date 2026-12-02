@@ -1056,3 +1056,21 @@ Durable SpecLine gate receipts for focused feature work.
 - [2026-11-21 10:12] DONE commercial-packaging-v1 T14 verify_pass=true receipt_seal=babfec376835ffe4e768e7bc3daf21064c528d5f473763cc08a2ad549d9acb26
 - [2026-11-21 10:12] DONE commercial-packaging-v1 T15 verify_pass=true receipt_seal=7daf4033fd4f76620568c29344239fb1f1789ad1010d780712c12fc115b5fa79
 - [2026-11-21 10:12] DONE commercial-packaging-v1 T16 verify_pass=true receipt_seal=22e5e7f854a94759eb9b932f308ebc6da9b1b521a69ff02c0d8e664369e89c17
+- [2026-12-02 12:40] GATE spec portable-ci-receipt-v1 approver=Codex strict=True sha=f09b3f47ce779fac
+- [2026-12-02 12:43] GATE plan portable-ci-receipt-v1 approver=Codex tasks=4 sha=f09b3f47ce779fac
+- [2026-12-02 12:45] GATE spec portable-ci-receipt-v1 approver=Codex strict=True sha=cfe53574a8aeccc9
+- [2026-12-02 12:45] GATE plan portable-ci-receipt-v1 approver=Codex tasks=4 sha=cfe53574a8aeccc9
+- [2026-12-02 12:45] DONE portable-ci-receipt-v1 T1 verify_pass=true receipt_seal=b4ae1017a723eb88853b3742e483fa6290303ff0d881baf4100cea4d013a328a
+- [2026-12-02 12:45] DONE portable-ci-receipt-v1 T2 verify_pass=true receipt_seal=8e99a38bdee8dd69b8428a7d61fc55f7b642c3d0136e0dd7be745040f4e773a1
+- [2026-12-02 12:45] VERIFY portable-ci-receipt-v1 T3 status=FAIL verify_pass=false
+- [2026-12-02 12:45] GATE plan portable-ci-receipt-v1 approver=Codex tasks=4 sha=cfe53574a8aeccc9
+- [2026-12-02 12:45] DONE portable-ci-receipt-v1 T3 verify_pass=true receipt_seal=8f2b9d8f3137a20ba4a0d0a226d69a6385a499d1fe00d0bafc77c0e478978d5c
+- [2026-12-02 12:45] DONE portable-ci-receipt-v1 T4 verify_pass=true receipt_seal=2c59d67e2ed0c47299b1827bd82f0dfe16c9161e63f8fd4d8196225291232c27
+- [2026-12-02 12:46] GATE spec portable-ci-receipt-v1 approver=Codex strict=True sha=c7262bafe80f3d24
+- [2026-12-02 12:46] GATE plan portable-ci-receipt-v1 approver=Codex tasks=4 sha=c7262bafe80f3d24
+- [2026-12-02 12:48] GATE spec portable-ci-receipt-v1 approver=Codex strict=True sha=2fdcbd47eace5feb
+- [2026-12-02 12:48] GATE plan portable-ci-receipt-v1 approver=Codex tasks=4 sha=2fdcbd47eace5feb
+- [2026-12-02 12:49] DONE portable-ci-receipt-v1 T2 verify_pass=true receipt_seal=8b2d0bcac33a3442fd5f28e9f5506904237e669216b4a66060e9bbd6158d3a07
+- [2026-12-02 12:49] VERIFY portable-ci-receipt-v1 T3 status=FAIL verify_pass=false
+- [2026-12-02 12:49] DONE portable-ci-receipt-v1 T3 verify_pass=true receipt_seal=cebac58810154e28479a4d4fc215978f422292d51c6c11f1ad2d9f66aefbfdfa
+- [2026-12-02 12:49] DONE portable-ci-receipt-v1 T4 verify_pass=true receipt_seal=2f8729b95dd767ec6853f0fab0d7654673f97d3650a46b994af44af76c9ccebd
