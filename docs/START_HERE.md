@@ -6,8 +6,6 @@ See a test pass on a broken feature and get a shareable proof card.
 uvx --from factoryline-code-factory factory first-proof
 ```
 
-If you use pipx, run `pipx run --spec factoryline-code-factory factory first-proof`.
-For a permanent install, run `python -m pip install factoryline-code-factory`.
 Scan a Python project in one command with
 `uvx --from factoryline-code-factory factory scan --static-only`.
 Use your current tests and CI alongside the scan.
@@ -30,16 +28,20 @@ smaller limit; an over-budget scan stops and reports the gap. Fix findings, run
 your existing tests, then rerun the affected checks. Reports show file locations
 and audited/discovered counts.
 
-## CI/CD integration: what is supported
+## Other ways to install
+
+- With pipx, run `pipx run --spec factoryline-code-factory factory first-proof`.
+- For a permanent install, run `python -m pip install factoryline-code-factory`.
+
+## Use in CI
 
 ```powershell
-factory scan --root . --json > factory-scan.json
+factory scan --root . --json --require-complete > factory-scan.json
 ```
 
-Retain the JSON output. Exit **0** means no blocking finding or failed check,
-and can still include advisories or incomplete evidence. Exit **2** means blocked
-or invalid analysis. Add `--require-complete` to require both `state` and
-`verdict` to be `PASS`.
+Retain the JSON output. With `--require-complete`, exit **0** requires both
+`state` and `verdict` to be `PASS`. Exit **2** flags incomplete, blocked or
+invalid analysis. Without the flag, incomplete evidence can exit **0**.
 
 Use the maintained [GitHub Proof Review](GITHUB_PROOF_REVIEW.md) integration for
 review comments and [signed receipts](SIGNED_RECEIPTS.md) for verified CI

@@ -305,7 +305,8 @@ def _card_svg(card: dict[str, Any]) -> str:
   <rect x="620" y="260" width="500" height="126" rx="20" fill="#fff7ed" stroke="#fed7aa"/>
   <text x="652" y="308" font-family="Arial, sans-serif" font-size="20" font-weight="700" fill="#475569">TEST WHEN THE FEATURE IS BROKEN</text>
   <text x="652" y="358" font-family="Arial, sans-serif" font-size="34" font-weight="800" fill="{accent}">{negative}</text>
-  <text x="92" y="468" font-family="Arial, sans-serif" font-size="23" fill="#334155">Outcome · {escape(card["outcome"])}</text>
+  <metadata>{escape(card["outcome"])}</metadata>
+  <text x="92" y="468" font-family="Arial, sans-serif" font-size="23" fill="#334155">Original and changed behavior · Same test</text>
   <text x="92" y="510" font-family="Arial, sans-serif" font-size="20" fill="#64748b">Receipt · {card["source_receipt_sha256"][:20]}…</text>
   <text x="92" y="550" font-family="Arial, sans-serif" font-size="20" fill="#64748b">No code, paths, prompts, logs, or identity included.</text>
   <line x1="92" y1="590" x2="1120" y2="590" stroke="#e2e8f0" stroke-width="2"/>
@@ -2234,6 +2235,7 @@ def run_repo_scan(
 FIRST_PROOF_ORIGINAL = "    return subtotal >= 50"
 FIRST_PROOF_MUTATION = "    return False"
 FIRST_PROOF_ASSERTION = "assert isinstance(free_shipping(60), bool)"
+FIRST_PROOF_STRONG_ASSERTION = "assert free_shipping(60) is True"
 
 
 def run_first_proof(
@@ -2261,7 +2263,8 @@ def run_first_proof(
                 "-I",
                 "-c",
                 (
-                    f"def free_shipping(subtotal):\n{FIRST_PROOF_ORIGINAL}\n{FIRST_PROOF_ASSERTION}"
+                    f"def free_shipping(subtotal):\n{FIRST_PROOF_ORIGINAL}\n"
+                    f"{FIRST_PROOF_ASSERTION}\n{FIRST_PROOF_STRONG_ASSERTION}"
                 ),
             ]
         },
@@ -2271,7 +2274,11 @@ def run_first_proof(
                 "-I",
                 "-c",
                 (
-                    f"def free_shipping(subtotal):\n{FIRST_PROOF_MUTATION}\n{FIRST_PROOF_ASSERTION}"
+                    f"def free_shipping(subtotal):\n{FIRST_PROOF_MUTATION}\n"
+                    f"{FIRST_PROOF_ASSERTION}\n"
+                    f"try:\n    {FIRST_PROOF_STRONG_ASSERTION}\n"
+                    "except AssertionError:\n    pass\n"
+                    "else:\n    raise RuntimeError('The strong test should fail')"
                 ),
             ]
         },

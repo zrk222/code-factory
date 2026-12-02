@@ -7,33 +7,32 @@ Factory keeps your source and release decisions local.
 uvx --from factoryline-code-factory factory first-proof
 ```
 
-A sample free-shipping feature breaks. Its test still passes. The proof
-shows both outcomes and gives you a shareable card.
+A sample free-shipping feature breaks. The weak test still passes. See the
+stronger test catch it, then share the proof card.
 
-[Try it without installing](https://zrk222.github.io/code-factory/playground/#first-proof) ·
-[**Code Factory 0.51.0**](https://github.com/zrk222/code-factory/releases/tag/v0.51.0) ·
-[Start here](docs/START_HERE.md) · [Package licensing](docs/commercial-model.md) ·
-[Release channels](docs/RELEASE_CHANNELS.md)
+[Try it without installing](https://zrk222.github.io/code-factory/playground/#first-proof)
 
-## What changed in 0.51.0
+> **What a clean scan means.** The Python source checks found nothing to
+> report. Runtime behavior still needs tests. Check for `INCOMPLETE` before
+> relying on the scan in CI.
 
-**Broader code coverage. Findings you can verify.** This major quality-engineering
-update adds cross-file TypeScript controls, improves Ruby, Go and PHP source
-intake, and follows up on `.phtml` with configured OpenGrep workers. Native
-verification matched 541 annotated fixture findings and checked all 65
-reviewed detector-removal controls.
+## Pick your next step
 
-Blade runtime fixtures track inputs across dynamic and nested includes.
-The [recall and precision evidence](docs/RECALL_PRECISION.md) gives the
-development results and a local run of **123 passing recall-verification
-tests** covering scoring, paired CodeQL evidence and retention.
+If you only do one thing, try `factory first-proof` above.
 
 | I want to… | Start here |
 | --- | --- |
 | Check my AI-generated PR | [Review the change and its proof](docs/GITHUB_PROOF_REVIEW.md) |
 | Scan my Django app | `uvx --from factoryline-code-factory factory scan --static-only` |
-| Prove my tests can fail | [Challenge a test locally](docs/FIRST_USE.md) or select **Prove this test can fail…** in VS Code |
+| Prove my tests can fail | [Challenge a test locally](docs/FIRST_USE.md) |
 | See inline findings | [Scan the current file in VS Code](editors/vscode/README.md) |
+
+## What changed in 0.51.0
+
+[**Code Factory 0.51.0**](https://github.com/zrk222/code-factory/releases/tag/v0.51.0)
+follows TypeScript across files and recognizes more Ruby, Go and PHP project
+files with configured workers. The [validation notes](docs/RECALL_PRECISION.md)
+separate development measurements, fixture results and benchmark test counts.
 
 Review the findings, repair the code, and rerun your tests and affected checks.
 Quick scan reads Python source without running your project. Deep scan adds
@@ -75,6 +74,7 @@ the [proof workflow](docs/PROOF_REVIEW_WORKFLOW.md).
 [Runtime assurance](docs/RUNTIME_ASSURANCE.md) ·
 [GitHub review](docs/GITHUB_PROOF_REVIEW.md) ·
 [Release channels and publication evidence](docs/RELEASE_CHANNELS.md) ·
+[Package licensing](docs/commercial-model.md) ·
 [Changelog](CHANGELOG.md) ·
 [Audit condition inventory](docs/AUDIT_CONDITION_INVENTORY.md) ·
 Historical [repository self-audit receipt](evidence/self-audit/quality-reassessment-2026-10-04.json) ·

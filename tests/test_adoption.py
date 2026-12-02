@@ -1044,8 +1044,14 @@ def test_first_proof_catches_the_deliberately_hollow_check_and_writes_a_private_
     commands = result["proof"]["commands"]
     original = commands["positive"]["argv"][-1]
     broken = commands["negative"]["argv"][-1]
-    assert original.replace("return subtotal >= 50", "return False") == broken
-    assert original.endswith("assert isinstance(free_shipping(60), bool)")
+    assert "return subtotal >= 50" in original
+    assert "return False" in broken
+    assert (
+        "assert isinstance(free_shipping(60), bool)" in original
+        and "assert isinstance(free_shipping(60), bool)" in broken
+    )
+    assert original.endswith("assert free_shipping(60) is True")
+    assert "except AssertionError:" in broken
     assert commands["positive"]["exit_code"] == commands["negative"]["exit_code"] == 0
     assert Path(result["proof_card"]["paths"]["svg"]).is_file()
     assert result["adoption_status"]["milestones"] == {
