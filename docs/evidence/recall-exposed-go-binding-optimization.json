@@ -147,5 +147,28 @@
         ]
       }
     ]
+  },
+  "historical_control_subset": {
+    "completed": 17,
+    "registered": 18,
+    "eligible_files_per_arm": 6740,
+    "alerts_by_arm": [
+      54,
+      54
+    ],
+    "changed_alerts": 0,
+    "final_timeouts_by_arm": [
+      0,
+      0
+    ],
+    "nonblocking_parse_diagnostics_by_arm": [
+      1,
+      1
+    ],
+    "paired_report_sha256": "84742963bd0694ce499a5c6a5fa8f25aafd17b9885bdef68cf6f72a28d306c06",
+    "rebound_plan_sha256": "c8dfbfa72b4437a8567a6fabf4f1818026629b4c5798b2dc38683c752fdbf845",
+    "profile_sha256": "8ec08b713a3bd64cd272cda054faab0fe206be45d79258d74b1099f1ab326dd6",
+    "scope": "Historical source fingerprints and registered per-project exclusions. Scanner path policy enabled; no additional global directory exclusions.",
+    "unavailable_control": "The recovered Mastodon archive failed the original source-tree fingerprint check."
   }
 }
