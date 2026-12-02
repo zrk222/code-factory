@@ -30,7 +30,9 @@ const extractionDiagnostics = new Map([
 ]);
 const digest = /^[0-9a-f]{64}$/;
 const revision = /^[0-9a-f]{40}$/;
-const extractionErrors = new Set(['cs/diagnostics/extraction-errors', 'rust/diagnostics/extraction-errors']);
+const extractionErrors = new Set([
+  'cs/diagnostics/extraction-errors', 'go/diagnostics/extraction-errors', 'rust/diagnostics/extraction-errors',
+]);
 const relativeEntry = path => typeof path === 'string' && !path.includes('\\')
   && path.split('/').every(part => part && part !== '.' && part !== '..');
 const json = bytes => JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/, ''));
