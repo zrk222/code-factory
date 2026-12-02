@@ -161,7 +161,7 @@ export const javascriptControlEndpoints = [
 ];
 export const fixedReviewedFindingCounts = Object.freeze({
   'opt.factory.rules.c.unsafe-gets': 2,
-  'opt.factory.rules.csharp.disabled-certificate-verification': 1,
+  'opt.factory.rules.csharp.disabled-certificate-verification': 5,
   'opt.factory.rules.csharp.request-command-injection': 9,
   'opt.factory.rules.csharp.request-sql-injection': 10,
   'opt.factory.rules.go.archive-path-traversal': 4,
@@ -319,7 +319,7 @@ export function verifyJavascriptControlMatrix(manifest) {
 
 // Reviewed totals bind the enabled rule set and exact annotated finding count.
 const REVIEWED_RULES = 65;
-const REVIEWED_FINDINGS = 513;
+const REVIEWED_FINDINGS = 517;
 
 export function verifyFindingCountMatrix(manifest, ruleIds) {
   const expectedRuleIds = Object.keys(fixedReviewedFindingCounts).sort();
