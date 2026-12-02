@@ -409,3 +409,41 @@ func cacheSettingsControls(db *sql.DB, maxBlocks int, ttlMs int64) error {
 	_, err := db.Exec(timeout)
 	return err
 }
+
+// source: go.parameter-shell-command
+func (p *BatchRecorder) reviewOperand(host, label, suffix string) (value string, err error) {
+	// ruleid: go.parameter-shell-command
+	batch := []string{fmt.Sprintf("sample label %s", label), "fixed"}
+	_, result := p.dispatch.RemoteCommandExecute(host, batch, 5)
+	return "", result
+}
+
+func (p *BatchRecorder) reviewQuotedScope(host, label string) error {
+	// ok: go.parameter-shell-command
+	batch := []string{fmt.Sprintf("sample label '%s'", label)}
+	_, result := p.dispatch.RemoteCommandExecute(host, batch, 5)
+	return result
+}
+
+func (p *BatchRecorder) reviewReplacedBatch(host, label string) error {
+	// ok: go.parameter-shell-command
+	batch := []string{fmt.Sprintf("sample label %s", label)}
+	batch = []string{"fixed"}
+	_, result := p.dispatch.RemoteCommandExecute(host, batch, 5)
+	return result
+}
+
+func (p *BatchRecorder) reviewReassignedParameter(host, label string) error {
+	label = "fixed"
+	// ok: go.parameter-shell-command
+	batch := []string{fmt.Sprintf("sample label %s", label)}
+	_, result := p.dispatch.RemoteCommandExecute(host, batch, 5)
+	return result
+}
+
+func (p *BatchRecorder) reviewArgumentPosition(host, label string) error {
+	// ok: go.parameter-shell-command
+	batch := []string{fmt.Sprintf("sample label %s", label)}
+	_, result := p.dispatch.RemoteCommandExecute(host, []string{"fixed"}, batch)
+	return result
+}

@@ -5057,6 +5057,11 @@ rules:
           regex: (?i)^\w*(command|cmd|healthcheck|probe)\w*$
       - focus-metavariable: $VALUE
       label: COMMAND_MAP_VALUE
+    - exact: true
+      patterns:
+        - pattern-inside: func ($SELF $RECEIVER) $METHOD(..., $VALUE string, ...) { ... }
+        - focus-metavariable: $VALUE
+      label: REMOTE_BATCH_PARAMETER
     pattern-sanitizers:
       - pattern: strconv.Itoa(...)
       - pattern: strconv.Quote(...)
@@ -5113,6 +5118,17 @@ rules:
           regex: ^"(/bin/|/usr/bin/)?(sh|bash|zsh)"$
       - focus-metavariable: $CMD
       requires: COMMAND_MAP_VALUE
+    - patterns:
+        - pattern-inside: func ($SELF $RECEIVER) $METHOD(..., $OPERAND string, ...) { ... }
+        - pattern-inside: |
+            $BATCH := []string{..., fmt.Sprintf($FORMAT, $OPERAND), ...}
+            $RESULT, $ERR := $SELF.$EXEC.RemoteCommandExecute($HOST, $BATCH, ...)
+        - pattern: fmt.Sprintf($FORMAT, $OPERAND)
+        - metavariable-regex:
+            metavariable: $FORMAT
+            regex: '^"[^"''\\%]+ %[sv]"$'
+        - focus-metavariable: $OPERAND
+      requires: REMOTE_BATCH_PARAMETER
     paths:
       exclude: ["**/test/**", "**/tests/**", "**/__tests__/**", "**/testdata/**", "**/test_data/**", "**/test-data/**", "**/fixtures/**", "**/src/test/**", "**/*_test.go", "**/test_*.py", "**/*_test.py", "**/*.test.js", "**/*.test.ts", "**/*.spec.js", "**/*.spec.ts", "**/*Test.java", "**/*Tests.java", "**/*Test.cs", "**/*Tests.cs", "**/*_test.rs", "**/*_spec.rb", "**/exploits/**", "**/exploit/**", "**/poc/**", "**/pocs/**", "**/CVE-*/**", "**/cve-*/**", "**/*.generated.*", "**/*_generated.*", "**/generated/**", "**/__generated__/**", "**/*_pb2.py", "**/*.pb.go", "**/Lib/site-packages/**", "**/site-packages/**", "**/*venv*/**", "**/node_modules/**", "**/vendor/**", "**/third_party/**", "**/third-party/**", "**/bower_components/**", "**/.history/**", "**/*.min.js", "**/tests.rs", "**/test_utils.rs", "**/test_util.rs", "**/testutil/**", "**/testutils/**", "**/TestUtils/**", "**/Pods/**", "**/Carthage/**", "**/spec/**", "**/migrations/**", "**/tests.py"]
     metadata:
@@ -5120,7 +5136,7 @@ rules:
       category: security
       confidence: LOW
       cwe: ["CWE-78", "CWE-88"]
-      scope: Function parameters to the text of an sh -c style exec.Command, or to git positional arguments without "--", in the same function.
+      scope: Function parameters to sh -c style command text, unquoted formatted operands in remote command batches, or git positional arguments without "--", in the same function.
   - id: ruby.parameter-shell-command
     message: A method parameter reaches a shell command or an API that can start a process. Use separate arguments or an explicit file API.
     severity: INFO
