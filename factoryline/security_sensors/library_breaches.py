@@ -1,117 +1,235 @@
-"""Fresh advisory sensor: point-queries OSV.dev at test runtime for the
-libraries in one lockfile/requirements surface. Keyless, no bulk memos --
-one small HTTPS request per package, cached per-process, capped batch size.
-Docs: https://google.github.io/osv.dev/api/ (POST /v1/querybatch).
+"""Known-vulnerable dependency check against OSV.dev (keyless).
+
+One batched POST per up to OSV_CHUNK packages to /v1/querybatch, cached for
+the life of the process. Only package ecosystem, name and version leave the
+machine. OSV is the only network call in this module.
+
+Result per package: CLEAN, BREACH (known advisory ids), UNKNOWN (OSV could not
+be reached or answered badly, or the package was beyond the cap) or UNPINNED
+(no exact version, so there is nothing to look up). `gate` decides pass/fail;
+use fail_closed=True in release pipelines so UNKNOWN and UNPINNED fail the gate.
 """
 from __future__ import annotations
 
+import argparse
 import json
+import re
+import sys
 import urllib.request
-from functools import lru_cache
+from pathlib import Path
+from typing import Callable, Iterable
 
 OSV_BATCH = "https://api.osv.dev/v1/querybatch"
-MAX_PACKAGES = 60          # hard cap per invocation (keeps CI time bounded)
-TIMEOUT_S = 12
+OSV_CHUNK = 500            # OSV accepts up to 1000 queries per batch
+TIMEOUT_S = 20
+DEFAULT_MAX_PACKAGES = 5000  # above this, extra packages are reported UNKNOWN
 
-UA = {"User-Agent": "code-factory-security-sensors/0.1 (+https://github.com/zrk222/code-factory)"}
-
-
-def _read_requirements(path: str) -> list[tuple[str, str]]:
-    """(name, version) pairs from a requirements/lockfile-ish text file."""
-    out = []
-    for line in Path_text(path):
-        line = line.strip()
-        if not line or line.startswith("#") or line.startswith("-"):
-            continue
-        name, _, ver = line.partition("==")
-        if ver:
-            out.append((name.strip(), ver.split(",")[0].strip().rstrip("*")))
-    return out
-
-
-def Path_text(path: str):
-    from pathlib import Path as _P
-    return _P(path).read_text(encoding="utf-8", errors="replace").splitlines()
-
-
+UA = {"User-Agent": "code-factory-security-sensors/0.2 (+https://github.com/zrk222/code-factory)"}
 ECOSYSTEM_NAMES = {"pypi": "PyPI", "npm": "npm", "go": "Go",
                    "rubygems": "RubyGems", "packagist": "Packagist",
                    "cargo": "crates.io"}
 
+Fetch = Callable[[list[dict]], list[dict]]
+_CACHE: dict[tuple[str, str, str], tuple[str, ...]] = {}
 
-@lru_cache(maxsize=4096)
-def _vuln_ids(ecosystem: str, name: str, version: str) -> tuple[str, ...]:
-    """One cached OSV point query. Returns known-vuln ids for that exact version."""
-    eco = ECOSYSTEM_NAMES.get(ecosystem.lower(), ecosystem)
-    body = json.dumps({
-        "queries": [{"package": {"ecosystem": eco, "name": name},
-                     "version": version}]
-    }).encode()
+_REQ_LINE = re.compile(
+    r"^(?P<name>[A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*(?P<spec>[^;#]*)")
+_EXACT = re.compile(r"^===?\s*(?P<ver>[A-Za-z0-9][A-Za-z0-9.!+_-]*)\s*(?:--.*)?$")
+
+
+def _http_fetch(queries: list[dict]) -> list[dict]:
+    body = json.dumps({"queries": queries}).encode()
     req = urllib.request.Request(OSV_BATCH, data=body,
                                  headers={**UA, "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=TIMEOUT_S) as r:
         data = json.loads(r.read().decode())
-    results = data.get("results", [])
-    if not results:
-        return ()
-    vulns = results[0].get("vulns") or []
-    return tuple(sorted({v.get("id", "?") for v in vulns}))
+    results = data.get("results")
+    if not isinstance(results, list) or len(results) != len(queries):
+        raise ValueError("OSV returned a result list of the wrong length")
+    return results
 
 
-def check_dependencies(pairs: list[tuple[str, str, str]],
-                       max_pkgs: int = MAX_PACKAGES) -> dict:
-    """pairs: (ecosystem, name, version). Returns advisory report dict.
+def parse_requirements(text: str) -> list[tuple[str, str, str]]:
+    """(ecosystem, name, version) for each requirement. `version` is "" when
+    the line has no exact pin (>=, ~=, <, bare name): those become UNPINNED."""
+    out = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith(("#", "-")):
+            continue
+        m = _REQ_LINE.match(line)
+        if not m:
+            continue
+        spec = m.group("spec").strip()
+        ex = _EXACT.match(spec.split(",")[0].strip()) if "," not in spec else None
+        out.append(("PyPI", m.group("name"), ex.group("ver") if ex else ""))
+    return out
 
-    Failure policy: network errors mark the package 'unknown' (never crash
-    the build) so the gate behaves deterministically offline.
-    """
-    checked, breaches = [], []
-    for eco, name, ver in pairs[:max_pkgs]:
+
+def parse_package_lock(text: str) -> list[tuple[str, str, str]]:
+    """npm package-lock.json: v2/v3 `packages`, falling back to v1 `dependencies`."""
+    data = json.loads(text)
+    out = []
+    pkgs = data.get("packages")
+    if isinstance(pkgs, dict):
+        for key, meta in pkgs.items():
+            if not key or not isinstance(meta, dict) or meta.get("link"):
+                continue
+            name = key.rsplit("node_modules/", 1)[-1]   # prefix, not char-strip
+            if name and meta.get("version"):
+                out.append(("npm", name, str(meta["version"])))
+        return out
+
+    def walk(deps: dict) -> None:
+        for name, meta in deps.items():
+            if isinstance(meta, dict):
+                if meta.get("version"):
+                    out.append(("npm", name, str(meta["version"])))
+                if isinstance(meta.get("dependencies"), dict):
+                    walk(meta["dependencies"])
+    if isinstance(data.get("dependencies"), dict):
+        walk(data["dependencies"])
+    return out
+
+
+def parse_pipfile_lock(text: str) -> list[tuple[str, str, str]]:
+    data = json.loads(text)
+    out = []
+    for section in ("default", "develop"):
+        for name, meta in (data.get(section) or {}).items():
+            ver = str((meta or {}).get("version", "")).lstrip("=")
+            out.append(("PyPI", name, ver))
+    return out
+
+
+def parse_manifest(path: Path) -> list[tuple[str, str, str]]:
+    text = path.read_text(encoding="utf-8", errors="replace")
+    name = path.name.lower()
+    if name == "package-lock.json":
+        return parse_package_lock(text)
+    if name == "pipfile.lock":
+        return parse_pipfile_lock(text)
+    return parse_requirements(text)
+
+
+def discover_manifests(root: Path) -> list[Path]:
+    """requirements*.txt, package-lock.json and Pipfile.lock under root
+    (skipping vendored and build directories), in sorted order."""
+    skip = {"node_modules", ".git", ".venv", "venv", "dist", "build", "__pycache__"}
+    found = []
+    for p in sorted(root.rglob("*")):
+        if not p.is_file() or any(part in skip for part in p.parts[:-1]):
+            continue
+        n = p.name.lower()
+        if n in ("package-lock.json", "pipfile.lock") or \
+                (n.startswith("requirements") and n.endswith(".txt")):
+            found.append(p)
+    return found
+
+
+def check_dependencies(pairs: Iterable[tuple[str, str, str]],
+                       max_pkgs: int = DEFAULT_MAX_PACKAGES,
+                       fetch: Fetch | None = None) -> dict:
+    """pairs: (ecosystem, name, version). `fetch` is injectable for tests."""
+    fetch = fetch or _http_fetch
+    seen, uniq = set(), []
+    for eco, name, ver in pairs:          # de-duplicate, keep order
+        key = (ECOSYSTEM_NAMES.get(eco.lower(), eco), name, ver)
+        if key not in seen:
+            seen.add(key)
+            uniq.append(key)
+
+    entries: dict[tuple[str, str, str], dict] = {}
+    todo = []
+    for i, key in enumerate(uniq):
+        eco, name, ver = key
+        base = {"ecosystem": eco, "name": name, "version": ver}
+        if not ver:
+            entries[key] = {**base, "status": "UNPINNED"}
+        elif i >= max_pkgs:
+            entries[key] = {**base, "status": "UNKNOWN", "error": "over package cap"}
+        elif key in _CACHE:
+            ids = _CACHE[key]
+            entries[key] = {**base, "status": "BREACH" if ids else "CLEAN",
+                            "vuln_ids": list(ids)}
+        else:
+            todo.append(key)
+
+    for start in range(0, len(todo), OSV_CHUNK):
+        chunk = todo[start:start + OSV_CHUNK]
+        queries = [{"package": {"ecosystem": e, "name": n}, "version": v}
+                   for e, n, v in chunk]
         try:
-            ids = _vuln_ids(eco.lower(), name, ver)
-            status = "CLEAN" if not ids else "BREACH"
-            entry = {"ecosystem": eco, "name": name, "version": ver,
-                     "status": status, "vuln_ids": list(ids)}
-            if ids:
-                breaches.append(entry)
-        except Exception as e:
-            entry = {"ecosystem": eco, "name": name, "version": ver,
-                     "status": "UNKNOWN", "error": str(e)[:80]}
-        checked.append(entry)
+            results = fetch(queries)
+            if len(results) != len(chunk):
+                raise ValueError("result count mismatch")
+        except Exception as exc:  # network or protocol failure: UNKNOWN, not CLEAN
+            for key in chunk:
+                e, n, v = key
+                entries[key] = {"ecosystem": e, "name": n, "version": v,
+                                "status": "UNKNOWN", "error": str(exc)[:80]}
+            continue
+        for key, res in zip(chunk, results):
+            e, n, v = key
+            ids = tuple(sorted({x.get("id", "?") for x in (res or {}).get("vulns") or []}))
+            _CACHE[key] = ids
+            entries[key] = {"ecosystem": e, "name": n, "version": v,
+                            "status": "BREACH" if ids else "CLEAN",
+                            "vuln_ids": list(ids)}
+
+    checked = [entries[k] for k in uniq]
     return {
-        "schema": "factory.library-breach-check.v1",
-        "source": "osv.dev querybatch (live, keyless, point-query)",
+        "schema": "factory.library-breach-check.v2",
+        "source": "osv.dev querybatch (live, keyless)",
         "checked": checked,
-        "breaches": breaches,
+        "breaches": [c for c in checked if c["status"] == "BREACH"],
         "checked_count": len(checked),
-        "unknown_count": sum(1 for c in checked if c["status"] == "UNKNOWN"),
+        "unknown_count": sum(c["status"] == "UNKNOWN" for c in checked),
+        "unpinned_count": sum(c["status"] == "UNPINNED" for c in checked),
     }
 
 
-def check_python_requirements(requirements_txt: str) -> dict:
-    pairs = [(("PyPI"), name, ver) for name, ver in _read_requirements(requirements_txt)]
-    return check_dependencies(pairs)
+def check_manifests(paths: Iterable[Path], **kw) -> dict:
+    pairs, used = [], []
+    for p in paths:
+        pairs.extend(parse_manifest(Path(p)))
+        used.append(str(p))
+    report = check_dependencies(pairs, **kw)
+    report["manifests"] = used
+    return report
 
 
-def check_npm_lock(package_lock_json: str) -> dict:
-    data = json.loads(Path_text_one(package_lock_json))
-    pairs = []
-    for name, meta in (data.get("packages") or {}).items():
-        if not name or not isinstance(meta, dict):
-            continue
-        ver = meta.get("version")
-        if ver:
-            pairs.append(("npm", name.lstrip("node_modules/").split("node_modules/")[-1], ver))
-    return check_dependencies(pairs)
-
-
-def Path_text_one(path: str) -> str:
-    from pathlib import Path as _P
-    return _P(path).read_text(encoding="utf-8", errors="replace")
-
-
-def gate(report: dict, fail_on: str = "BREACH", unknown_is_failure: bool = False) -> bool:
-    """CI gate predicate: True = pass."""
-    if report.get("unknown_count") and unknown_is_failure:
+def gate(report: dict, fail_on: str = "BREACH", fail_closed: bool = False,
+         unknown_is_failure: bool | None = None) -> bool:
+    """CI gate predicate: True = pass. fail_closed also fails on UNKNOWN and
+    UNPINNED results (nothing was verified for those packages).
+    `unknown_is_failure` is the old name for fail_closed."""
+    if unknown_is_failure is not None:
+        fail_closed = unknown_is_failure
+    if fail_on == "BREACH" and report.get("breaches"):
         return False
-    return not (fail_on == "BREACH" and report.get("breaches"))
+    if fail_closed and (report.get("unknown_count") or report.get("unpinned_count")):
+        return False
+    return True
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="library_breaches")
+    ap.add_argument("target", nargs="?", default=".",
+                    help="directory to search for manifests, or a manifest file")
+    ap.add_argument("--fail-closed", action="store_true",
+                    help="also fail when a package is UNKNOWN or UNPINNED")
+    args = ap.parse_args(argv)
+    t = Path(args.target)
+    paths = [t] if t.is_file() else discover_manifests(t)
+    if not paths:
+        print(json.dumps({"error": f"no manifests found under {t}"}))
+        return 2 if args.fail_closed else 0
+    report = check_manifests(paths)
+    json.dump(report, sys.stdout, indent=1)
+    sys.stdout.write("\n")
+    return 0 if gate(report, fail_closed=args.fail_closed) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

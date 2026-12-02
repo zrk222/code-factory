@@ -19,7 +19,9 @@ def test_pack_manifest_house_schema():
         assert marker in text, marker
 
 
-def test_pack_dsse_envelope_binds_current_files():
+def test_pack_envelope_payload_hash_integrity_only():
+    """Integrity check only: the envelope's payload hash matches its payload.
+    The ed25519 signature (issuer "local-dev") is NOT verified here."""
     sig = PACK_ROOT / "pack.signature.json"
     if not sig.exists():
         pytest.skip("pack not sealed in this checkout")

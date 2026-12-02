@@ -13,7 +13,10 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Iterator
 
-# (rule_id, severity, cwe, message, pattern, b[string or callable-safe])
+# Each rule: rule_id, severity, cwe, message, pattern; optional `unless` is a
+# regex that suppresses the finding when it matches the same line (e.g. an
+# integer cast on the input). Single-line regex only: no data flow, so input
+# assigned to a variable first ($s = $_GET['x']; eval($s)) is NOT detected.
 RULES: dict[str, list[dict]] = {
     "php": [
         dict(rule_id="PHP-EVAL-001", severity="error", cwe="95",
@@ -21,7 +24,8 @@ RULES: dict[str, list[dict]] = {
              pattern=r"\beval\s*\(\s*\$_(GET|POST|REQUEST|COOKIE)"),
         dict(rule_id="PHP-SQLI-002", severity="error", cwe="89",
              message="SQL string built by direct superglobal interpolation",
-             pattern=r"(SELECT|INSERT|UPDATE|DELETE)[^;\n]{0,200}\$_(GET|POST|REQUEST)"),
+             pattern=r"(SELECT|INSERT|UPDATE|DELETE)[^;\n]{0,200}\$_(GET|POST|REQUEST)",
+             unless=r"\b(intval|floatval|absint|prepare|real_escape_string|quote)\s*\(|\((int|float)\)"),
         dict(rule_id="PHP-UNSERIALIZE-003", severity="warning", cwe="502",
              message="unserialize() on request input (object injection)",
              pattern=r"\bunserialize\s*\(\s*\$_(GET|POST|REQUEST|COOKIE)"),
@@ -64,16 +68,16 @@ RULES: dict[str, list[dict]] = {
     "ruby": [
         dict(rule_id="RB-OPEN-001", severity="error", cwe="78",
              message="Kernel#open with interpolated input (command injection)",
-             pattern=r"\bopen\s*\(\s*[\"']?\s*\||[^#\n]*#\{"),
+             pattern=r"(?:^|[^\w.])open\s*\(\s*[\"'](?:\s*\||[^\"']*#\{)"),
         dict(rule_id="RB-YAML-002", severity="error", cwe="502",
              message="YAML.load without safe mode (object deserialization)",
-             pattern=r"\bYAML\.load\b(?!_file)"),
+             pattern=r"\bYAML\.load(?:[\s(]|$)"),
         dict(rule_id="RB-SQLI-003", severity="error", cwe="89",
              message="string-interpolated ActiveRecord where/order",
              pattern=r"\.(where|order|pluck)\s*\(\s*[\"'][^\"']*#\{"),
         dict(rule_id="RB-ERB-004", severity="warning", cwe="79",
              message="raw/ERB output escaped=false",
-             pattern=r"\.html_safe\b|\braw\s+"),
+             pattern=r"\.html_safe\b|\braw\s*\(?\s*params\b"),
         dict(rule_id="RB-TLS-005", severity="warning", cwe="295",
              message="TLS verification disabled on Net::HTTP",
              pattern=r"verify_mode\s*=\s*OpenSSL::SSL::VERIFY_NONE"),
@@ -137,7 +141,8 @@ def scan_file(path: Path, lang: str, root: Path | None = None) -> list[Finding]:
         return findings
     for lineno, line in enumerate(text.splitlines(), 1):
         for rule in RULES.get(lang, []):
-            if rule["_re"].search(line):
+            if rule["_re"].search(line) and not (
+                    rule["_unless"] and rule["_unless"].search(line)):
                 snippet = line.strip()[:240]
                 rel = str(Path(path).relative_to(root)).replace("\\", "/") \
                     if root and str(path).startswith(str(root)) else path.as_posix()
@@ -152,11 +157,12 @@ def scan_file(path: Path, lang: str, root: Path | None = None) -> list[Finding]:
 
 
 def scan_tree(root: Path, exclude: set[str] | None = None, engine: str = "auto") -> dict:
-    """engine: 'auto' (rust if importable, else python) | 'rust' | 'python'.
-    Both engines emit identical rule ids and per-finding evidence fields;
-    digests are computed over root-relative URIs in both."""
+    """engine: 'auto' (= python) | 'python' | 'rust' (experimental, opt-in).
+    The Rust engine uses a separate copy of the rules that is NOT kept in
+    sync with RULES (no lookarounds, no `unless`), so it can disagree with
+    the Python engine. It is never selected automatically."""
     root = root.resolve()
-    if engine in ("auto", "rust"):
+    if engine == "rust":
         try:
             from . import sensors_rs as _rs  # built wheel (sensors_rs.pyd)
         except ImportError:
@@ -235,6 +241,7 @@ def compile_patterns() -> None:
     for rules in RULES.values():
         for r in rules:
             r["_re"] = re.compile(r["pattern"])
+            r["_unless"] = re.compile(r["unless"]) if r.get("unless") else None
 
 
 compile_patterns()
