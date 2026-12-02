@@ -664,7 +664,8 @@ print(json.dumps(rows))
       cases: detection } };
 }
 
-function pendingEvidence(pattern, outcomes, coverageGaps, referenceCases, dispositions, observations, plans, phpRoutes, phpCases) {
+function pendingEvidence(pattern, outcomes, coverageGaps, referenceCases, dispositions, observations, plans, phpRoutes, phpCases,
+  traceReplays) {
   const native = new Map(dispositions.map(row => [row.advisory, row]));
   const byAdvisory = new Map(observations.map(row => [row.advisory, row]));
   return [...pattern].flatMap(([advisory, row]) => {
@@ -687,6 +688,9 @@ function pendingEvidence(pattern, outcomes, coverageGaps, referenceCases, dispos
       .map(plan => plan.plan_sha256))].sort();
     const phpPlan = phpRoutes.get(advisory);
     const php = phpCases.get(advisory)?.detection;
+    const patternTraces = traceReplays?.has(advisory) ? row.anchored_trace_matches : [];
+    const patternResidual = patternTraces.length && (row.fix_side_residual.length || php?.fixed_hunk_residuals.length
+      || patternTraces.every(trace => trace.fixed_sink_residual));
     let next;
     if (outcome !== 'miss' || coverageGaps.get(advisory)) {
       next = 'resolve_pattern_coverage';
@@ -695,12 +699,12 @@ function pendingEvidence(pattern, outcomes, coverageGaps, referenceCases, dispos
     else if (result?.disposition === 'native_alert_locations_unresolved') next = 'review_native_alert_locations';
     else if (arms.some(arm => !arm.extraction_complete)) next = 'resolve_native_extraction';
     else if (!readyPlans.length && result?.disposition === 'native_classpath_unresolved') next = 'resolve_native_classpath';
-    else if ((traces.length && traces.every(trace => trace.fixed_sink_residual))
+    else if (patternResidual || (traces.length && traces.every(trace => trace.fixed_sink_residual))
       || (!traces.length && mapperEvidence.length
         && mapperEvidence.every(handoff => handoff.fixed?.binding === 'raw_in_list'))) {
       next = 'review_fixed_side_path';
     } else if (result?.pattern_file_hit || result?.native_file_hit || result?.native_hunk_hit
-      || traces.length || mapperEvidence.length) {
+      || traces.length || mapperEvidence.length || patternTraces.length) {
       next = 'review_bound_path';
     } else if (readyPlans.length) next = 'capture_registered_pair';
     else if (result?.native_extraction_complete && families.some(family =>
@@ -1175,7 +1179,7 @@ function joinPatternScore(pin, manifestSha, casesSha, cases, referenceCases, obs
     [advisory, { bundle_sha256: phpExtraction.bundle_sha256, sides, detection: phpExtraction.detection.cases[index] }]));
   const registeredEvidence = caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceCases, observations, dispositions,
     pendingEvidence(pattern, outcomes, coverageGaps, referenceCases, dispositions, observations, plans ?? [],
-      phpFollowUpRoutes, phpCases),
+      phpFollowUpRoutes, phpCases, traceReplays),
     { ...cohortPins, pattern_score_sha256: pin.sha256, pattern_rules_sha256: score.ruleset_sha256,
       pattern_profile_sha256: score.profile_sha256, pattern_executable_sha256: score.engine.executable_sha256 },
     scannable, pin.scannable?.sha256, patternProof, phpCases);
