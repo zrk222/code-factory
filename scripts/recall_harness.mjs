@@ -745,7 +745,7 @@ export function scanNotes(sarif) {
         if (kind === 'timeout') notes.timeouts++;
         else if (kind === 'parse') {
           notes.parse_errors++;
-          if (note.level !== 'warning' && note.level !== 'note') notes.blocking_parse_errors++;
+          if (!['warning', 'note'].includes(note.level)) notes.blocking_parse_errors++;
         }
         else if (kind === 'incomplete' || note.level === 'error') notes.other++;
       }
