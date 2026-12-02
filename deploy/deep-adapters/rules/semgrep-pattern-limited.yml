@@ -6168,6 +6168,32 @@ rules:
         - pattern: $B.GroupBy($Q, ...)
       - pattern-not: $B.Order(clause.OrderByColumn{...})
       - focus-metavariable: $Q
+    - requires: PARAM
+      patterns:
+      - pattern-either:
+        - patterns:
+          - pattern: |
+              $B.Order($CLAUSE.OrderByColumn{..., Column: $CLAUSE.Column{..., $IDENT: $Q, ..., Raw: true, ...}, ...})
+          - pattern-inside: |
+              package $PKG
+              ...
+              import $CLAUSE "gorm.io/gorm/clause"
+              ...
+        - patterns:
+          - pattern: |
+              $B.Order(clause.OrderByColumn{..., Column: clause.Column{..., $IDENT: $Q, ..., Raw: true, ...}, ...})
+          - pattern-inside: |
+              package $PKG
+              ...
+              import "gorm.io/gorm/clause"
+              ...
+          - pattern-not-inside: |
+              package $PKG
+              ...
+              import $ALIAS "gorm.io/gorm/clause"
+              ...
+      - metavariable-regex: {metavariable: $IDENT, regex: '^(Name|Table|Alias)$'}
+      - focus-metavariable: $Q
     - requires: PARAM or QUOTED
       patterns:
       - pattern: $B.$BM(..., $Q, ...)
