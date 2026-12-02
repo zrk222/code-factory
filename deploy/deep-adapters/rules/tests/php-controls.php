@@ -315,3 +315,25 @@ class XmlDecodeControls {
         return $dom->loadXML($data);
     }
 }
+
+class RootedDeleteControls {
+    public function storedFilename($record) {
+        // ruleid: php.request-path-traversal
+        unlink(public_path() . '/files/' . $record->image);
+        // ruleid: php.request-path-traversal
+        unlink(public_path('files/' . $record->file_name));
+        // ruleid: php.request-path-traversal
+        \unlink(\public_path() . '/files/' . $record->attachment);
+        // ok: php.request-path-traversal
+        unlink(public_path() . '/files/' . basename($record->image));
+        // ok: php.request-path-traversal
+        unlink(public_path() . '/files/' . $record->id);
+    }
+
+    public function requestFilename() {
+        // ruleid: php.request-path-traversal
+        \unlink($_GET['filename']);
+        // ok: php.request-path-traversal
+        unlink(basename($_GET['filename']));
+    }
+}
