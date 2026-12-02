@@ -2267,13 +2267,40 @@ def _build_php_interfile_rules(baseline, profile_path, output):
         for rule in yaml.safe_load(Path(baseline).read_bytes())["rules"]
         if rule["id"] in rule_ids
     ]
+    compiled = []
+    inclusion = "php.request-file-inclusion"
+    labels = ("REQUEST", "PARAMETER")
+    split = profile["mode"] == "pattern-php-interfile-extended"
     for rule in rules:
         if rule["languages"] != ["php"] or rule.get("mode") != "taint":
             raise RuntimeAuditError("E_SEMGREP_RULESET", "expected PHP taint rule")
         if rule["id"] == "php.parameter-shell-command":
             rule["paths"]["exclude"].remove("**/migrations/**")
         rule.setdefault("options", {})["taint_interfile"] = True
-    raw = _deep_audit_io.canonical_bytes({"rules": rules})
+        if not split or rule["id"] != inclusion:
+            compiled.append(rule)
+            continue
+        sources, sinks = rule["pattern-sources"], rule["pattern-sinks"]
+        if (
+            {item.get("label") for item in sources} != set(labels)
+            or {item.get("requires") for item in sinks} != set(labels)
+            or any("requires" in item for item in sources)
+            or rule.get("pattern-propagators")
+        ):
+            raise RuntimeAuditError("E_SEMGREP_RULESET", "PHP inclusion labels differ")
+        compiled.extend(
+            {
+                **rule,
+                "id": f"{inclusion}-{label.lower()}",
+                "pattern-sources": [item for item in sources if item["label"] == label],
+                "pattern-sinks": [item for item in sinks if item["requires"] == label],
+            }
+            for label in labels
+        )
+    if split:
+        rule_ids.remove(inclusion)
+        rule_ids.update(f"{inclusion}-{label.lower()}" for label in labels)
+    raw = _deep_audit_io.canonical_bytes({"rules": compiled})
     _semgrep_rule_inventory(raw, {**profile, "rule_ids": sorted(rule_ids)})
     Path(output).write_bytes(raw)
 

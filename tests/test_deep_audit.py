@@ -3247,15 +3247,29 @@ def test_worker_images_ship_entrypoint_import_closure_and_detect_omissions(tmp_p
     _assert_missing_worker_module_fails(tmp_path)
 
 
-def test_php_worker_ruleset_matches_current_shared_rules(tmp_path):
+@pytest.mark.parametrize(("suffix", "size"), [("", 5), ("-extended", 6), ("-wide", 2)])
+def test_php_worker_ruleset_matches_current_shared_rules(tmp_path, suffix, size):
     from factoryline.deep_audit_attestation import _build_php_interfile_rules
 
     worker = Path("deploy/deep-adapters")
-    profile_path = worker / "profiles/semgrep-php-interfile.json"
+    profile_path = worker / f"profiles/semgrep-php-interfile{suffix}.json"
     baseline = worker / "rules/semgrep-pattern-limited.yml"
     output = tmp_path / "php-rules.json"
     _build_php_interfile_rules(baseline, profile_path, output)
-    assert len(json.loads(output.read_bytes())["rules"]) == 5
+    rules = {rule["id"]: rule for rule in json.loads(output.read_bytes())["rules"]}
+    assert len(rules) == size
+    inclusion = "php.request-file-inclusion"
+    children = {rule_id for rule_id in rules if rule_id.startswith(inclusion)}
+    if suffix == "-extended":
+        assert children == {
+            f"{inclusion}-{label}" for label in ("request", "parameter")
+        }
+        for key in children:
+            label = key.rsplit("-", 1)[-1].upper()
+            assert {item["label"] for item in rules[key]["pattern-sources"]} == {label}
+            assert {item["requires"] for item in rules[key]["pattern-sinks"]} == {label}
+    else:
+        assert children == (set() if suffix == "-wide" else {inclusion})
 
 
 def test_codeql_worker_builds_compile_only_the_python_suite():

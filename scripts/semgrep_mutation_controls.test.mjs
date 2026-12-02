@@ -127,7 +127,7 @@ test('registered matrix cannot lose alias, safe or provider controls with its ex
     Array.from({ length: count }, (_, index) => ({ rule,
       ...((rules.includes(rule) && index < ({ 'opt.factory.rules.go.request-command-injection': 5,
         'opt.factory.rules.java.request-sql-injection': 7, 'opt.factory.rules.go.request-sql-injection': 4,
-        'opt.factory.rules.ruby.request-sql-injection': 4 }[rule] ?? 3)) ? { source_line: index + 2 } : {}),
+        'opt.factory.rules.ruby.request-sql-injection': 4, 'opt.factory.rules.csharp.request-command-injection': 5 }[rule] ?? 3)) ? { source_line: index + 2 } : {}),
     })));
   assert.doesNotThrow(() => verifyFlowControlMatrix(manifest, safe, all));
   assert.doesNotThrow(() => verifyFindingCountMatrix(manifest, all));
