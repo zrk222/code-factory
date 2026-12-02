@@ -1,0 +1,97 @@
+{
+  "scope": "Local Windows OpenGrep 2.1.0 measurements on the registered exposed Go packets. Synthetic fixture parity also verified on OpenGrep 1.15.0.",
+  "scorer_commit": "f63bfe2a7fe59484c93c2034cc7a125b56196f0d",
+  "rules_sha256": {
+    "baseline": "981ebc13ba0f3719da57bf674a6e25482cca0ff8328bf410738af6e6d164eca5",
+    "candidate": "9ee3583f2f58318727a2fdb3d4800bf56e08f15b283c63d2ace53a491833fa61"
+  },
+  "registration_manifest_sha256": "bb7a28c66c7062256851933a1e746c1fb33327021e53294d3a2e6e10d04deb60",
+  "exposed_go": {
+    "alert_spans": 33,
+    "changed_alert_spans": 0,
+    "changed_go_shell_trace_sources": 5,
+    "diagnostics": 0,
+    "sample_count": 3,
+    "arm_orders": [
+      [
+        "baseline",
+        "candidate"
+      ],
+      [
+        "candidate",
+        "baseline"
+      ],
+      [
+        "baseline",
+        "candidate"
+      ]
+    ],
+    "median_process_wall_seconds": {
+      "baseline": 25.243,
+      "candidate": 17.181
+    },
+    "median_engine_seconds": {
+      "baseline": {
+        "engine_total_seconds": 24.975,
+        "go_shell_match_seconds": 8.905,
+        "go_sql_match_seconds": 4.486
+      },
+      "candidate": {
+        "engine_total_seconds": 16.972,
+        "go_shell_match_seconds": 1.379,
+        "go_sql_match_seconds": 3.805
+      }
+    },
+    "sample_hashes": [
+      {
+        "baseline": "8ff61d9fdcdd1aabd2df441c5b58b6c1e8aeb55ef317235749903854fb69131b",
+        "candidate": "81d44f757ed92d97d840bb54deaba91c626e4b9eb73c2228f2c15bfaab608415"
+      },
+      {
+        "baseline": "8bea44c3a97fc734361aac5e2877e4e5bcf44d78ceb9ca06738a388f10e76500",
+        "candidate": "168d29bcea0d2cd62038640bc03033eb5a5a137178ef7f4f50b50ae7931da7cd"
+      },
+      {
+        "baseline": "41f241e1626856e0b351be19cf656d9ed8209131b83860a02b3c975db04ab22c",
+        "candidate": "abc54e1992bd00bf170a1a59c605c6e19da5174378ec806027d86f7fe7211984"
+      }
+    ]
+  },
+  "fixture_span_parity": {
+    "2.1.0": {
+      "total": 49,
+      "go_shell": 4,
+      "go_sql": 13,
+      "exact_span_equal": true
+    },
+    "1.15.0": {
+      "total": 49,
+      "go_shell": 4,
+      "go_sql": 13,
+      "exact_span_equal": true
+    }
+  },
+  "benign_go_controls": {
+    "caddyserver_caddy": {
+      "alerts": 1,
+      "diagnostics": 0,
+      "baseline_report_sha256": "a517d2845c9c611b6afd1c981d14df349dffe0782b4c125fc2da06dbff803dbe",
+      "candidate_report_sha256": "ffd24cf029f0bc8d54d191121d0aceb7c7ac761ef1387fc4c13f3e22e7c71427"
+    },
+    "gohugoio_hugo": {
+      "alerts": 2,
+      "diagnostics": 1,
+      "baseline_report_sha256": "06f60b9f102bc0f4c29178f88119f4a9d793a2a0cde41df70fa514ceb13fcea0",
+      "candidate_report_sha256": "8bda72ed62fbb69aebc9d875eb86e17f52503fcf739994177210162ccc0e1bf0"
+    }
+  },
+  "registered_retention": {
+    "strict_pattern_hits": 114,
+    "registered": 161,
+    "retained_protected": 63,
+    "timeouts": 0,
+    "fixed_side_alerts": 13,
+    "score_sha256": "1243f1f6aa80c9c64734a7a441c1b28b4611ac445c92ce86b7a2f519feddd17d",
+    "retention_sha256": "f5a6482b8c3d45fdc9def4171f71d2a3f62742be2e41388c269832972dd6088b"
+  }
+}
