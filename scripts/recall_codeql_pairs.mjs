@@ -1123,11 +1123,14 @@ function joinPatternScore(pin, manifestSha, casesSha, cases, referenceCases, obs
   const scannable = pin.scannable && scannableRoutes(pin.scannable, score, cases, pattern, patternProof?.ruleFamilies);
   const phpRoutes = registeredPhpPlan(pin.phpNativePlan, manifestSha, cases, referenceCases);
   const phpExtraction = pin.phpExtraction && verifiedPhpExtraction(pin.phpExtraction, pin, phpRoutes, pattern, referenceCases);
+  // The supplied plan controls evidence admission. Other registered cases keep their capture routes.
+  const phpFollowUpRoutes = pin.phpNativePlan
+    ? new Map([...registeredPhpPlan(null, manifestSha, cases, referenceCases), ...phpRoutes]) : phpRoutes;
   const phpCases = new Map((phpExtraction?.cases ?? []).map(({ advisory, sides }, index) =>
     [advisory, { bundle_sha256: phpExtraction.bundle_sha256, sides, detection: phpExtraction.detection.cases[index] }]));
   const registeredEvidence = caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceCases, observations, dispositions,
     pendingEvidence(pattern, outcomes, coverageGaps, referenceCases, dispositions, observations, plans ?? [],
-      phpRoutes, phpCases),
+      phpFollowUpRoutes, phpCases),
     { ...cohortPins, pattern_score_sha256: pin.sha256, pattern_rules_sha256: score.ruleset_sha256,
       pattern_profile_sha256: score.profile_sha256, pattern_executable_sha256: score.engine.executable_sha256 },
     scannable, pin.scannable?.sha256, traceReplays, phpCases);
