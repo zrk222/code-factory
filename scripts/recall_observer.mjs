@@ -107,6 +107,7 @@ function observe(row, verifiedSources) {
     ...alert, fixed_side_alert_on_same_path: fixedKeys.has(JSON.stringify([alert.rule, alert.path])),
   })).sort((a, b) => Number(a.fixed_side_alert_on_same_path) - Number(b.fixed_side_alert_on_same_path));
   const trace_reviews = traceReviews(flow);
+  const native_detector_inputs = (flow.native_detector_inputs ?? []).filter(input => input.family_alert_counts);
   const anchors = new Set([...candidates.map(alert => alert.path), ...trace_reviews.flatMap(packet =>
     packet.candidates.flatMap(({ anchor, sink }) => [anchor.path, sink.path]))]);
   const sources = (coverage.source_routing?.old?.routes ?? []).filter(source => hex.test(source.sha256))
@@ -141,6 +142,7 @@ function observe(row, verifiedSources) {
     fixed_hunk_residuals: { pattern: fixedSide.pattern_hunk_residuals, native: fixedSide.native_hunk_residuals,
       ...(fixedSide.php_hunk_residuals === undefined ? {} : { php: fixedSide.php_hunk_residuals }) },
     candidates, fixed_side_alerts: alerts.fixed,
+    ...(native_detector_inputs.length ? { native_detector_inputs } : {}),
     ...(trace_reviews.length ? { trace_reviews } : {}) };
 }
 

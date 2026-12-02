@@ -1251,11 +1251,17 @@ test('native detector arms retain their own extraction and count one shared case
   )]));
   assert.equal(unobservedFamily.cases[0].arms[0].native_family_alerts.matching_query_count, 1);
   assert.equal(unobservedFamily.cases[0].arms[0].native_family_alerts.old.total, 0);
+  const [searched] = assessment.layers[2].native_detector_inputs;
+  assert.equal(searched.family_alert_counts.old.total, 0);
+  assert.equal(searched.family_alert_counts.fixed.total, 0);
+  assert.equal(searched.family_alert_counts.retained_outside, 0);
   const persistent = evaluate([arm('retained', { parsed: true, offFile: 'retained' })]);
   const family = persistent.cases[0].arms[0].native_family_alerts;
   assert.equal(family.old.byte_verified_outside, 1);
   assert.equal(family.retained_outside, 1);
   assert.equal(family.outside_fingerprint_deltas, undefined);
+  const [retained] = persistent.pattern_join.case_evidence[0].layers[2].native_detector_inputs;
+  assert.deepEqual(retained.family_alert_counts, { old: family.old, fixed: family.fixed, retained_outside: 1 });
   assert.equal(persistent.pattern_join.follow_up[0].next, 'resolve_source_routes');
   for (const shape of ['changed-span', 'fixed-only', 'changed-trace', 'secondary', 'offset', 'logical-step', 'invalid-region', 'missing-source']) {
     const changedShape = evaluate([arm(shape, { parsed: true, offFile: shape })]);

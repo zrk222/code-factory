@@ -67,12 +67,15 @@ test('paired traces reach review with both reports and the exact old input paths
   const fixed = '2'.repeat(64);
   const pair = { trace_sha256: '3'.repeat(64), candidates: [candidate], fixed_sarif_sha256: fixed };
   const native = { ...pair, bundle_sha256: bundle, old_flow_sha256: '4'.repeat(64), fixed_sources_sha256: '5'.repeat(64) };
-  const flow = { native_detector_inputs: [{ bundle_sha256: bundle,
+  const counts = { old: { total: 1, byte_verified_outside: 1 }, fixed: { total: 1, byte_verified_outside: 1 },
+    retained_outside: 1 };
+  const flow = { native_detector_inputs: [{ bundle_sha256: bundle, family_alert_counts: counts,
     sides: { old: { sarif_sha256: sourceReport }, fixed: { sarif_sha256: fixed } } }], bound_native_traces: [native],
     pattern_trace_evidence: { ...pair, paired_replay_verified: true, old_sarif_sha256: sourceReport } };
   const review = traceFlow => investigateRecall(receipt(caseReceipt({ traceFlow })), investigator);
   const reviewed = review(flow);
   assert.equal(reviewed.strict_hits, 1);
+  assert.deepEqual(reviewed.observations[0].evidence.native_detector_inputs, flow.native_detector_inputs);
   const traces = reviewed.observations[0].evidence.trace_reviews;
   assert.deepEqual(traces.map(item => item.engine), ['pattern', 'codeql']);
   for (const item of traces) {
