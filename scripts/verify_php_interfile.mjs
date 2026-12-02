@@ -4,10 +4,12 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { docker } from './verify_worker_cves.mjs';
+import { phpRegisteredAdvisory, prepareRegisteredPhpPair } from './php_registered_pair.mjs';
 
 const [image, output, variant, ...extra] = process.argv.slice(2);
-if (!image || !output || extra.length || (variant && !['--extended', '--wide'].includes(variant))) {
-  throw new Error('Usage: verify_php_interfile.mjs IMAGE RECEIPT [--extended|--wide]');
+const replayPair = variant === '--extended' && extra.length === 1 && extra[0] === '--registered-pair';
+if (!image || !output || (extra.length && !replayPair) || (variant && !['--extended', '--wide'].includes(variant))) {
+  throw new Error('Usage: verify_php_interfile.mjs IMAGE RECEIPT [--extended [--registered-pair]|--wide]');
 }
 const hash = value => createHash('sha256').update(value).digest('hex');
 const root = mkdtempSync(join(tmpdir(), 'cf-php-interfile-'));
@@ -19,6 +21,7 @@ const receipt = {
   candidate_commit: process.env.GITHUB_SHA ?? null, profile_sha256: hash(profileBytes),
   scope: 'Unsigned PHP worker fixture with pinned rule accounting and separate benign cross-file flow controls.',
 };
+let replay;
 try {
   const id = docker(['image', 'inspect', image, '--format', '{{.Id}}']).stdout.trim();
   assert.match(id, /^sha256:[a-f0-9]{64}$/);
@@ -63,12 +66,12 @@ try {
   for (const key of ['engine', 'mode', 'tool_version', 'ruleset_sha256']) lane[key] = profile[key];
   const contract = join(root, 'contract.json');
   const mount = (from, to) => ['--mount', `type=bind,source=${from},target=${to},readonly`];
-  const runAdapter = (dir, inventory) => {
+  const runAdapter = (dir, inventory, timeout = 100000) => {
     writeFileSync(contract, JSON.stringify({ schema: 'factory.deep-adapter-input.v1', run_id: 'php-control',
       manifest_sha256: hash(JSON.stringify(lane)),
       inventory: { candidate_sha256: hash(JSON.stringify(inventory)), files: inventory }, lane, obligations: [] }));
     return docker([...isolation, ...mount(dir, '/src'), ...mount(contract, '/factory-contract.json'),
-      id, 'semgrep', '--mode', profile.mode], [0, 1, 2], 100000);
+      id, 'semgrep', '--mode', profile.mode], [0, 1, 2], timeout);
   };
   const adapter = runAdapter(source, files);
   writeFileSync(`${output}.adapter.json`, adapter.stdout);
@@ -175,11 +178,39 @@ try {
     receipt.controls['inclusion-branches'] = { findings: findings.length, sha256: hash(raw) };
   }
   receipt.state = 'PASS';
+  if (replayPair) {
+    replay = { schema: 'factory.php-registered-pair-capture.v1', state: 'BLOCKED', advisory: phpRegisteredAdvisory,
+      image_id: id, profile_sha256: receipt.profile_sha256, worker_sha256: hash(JSON.stringify(receipt, null, 2) + '\n'),
+      sides: {} };
+    try {
+      for (const [side, item] of Object.entries(prepareRegisteredPhpPair(root))) {
+        const stem = `${output}.${side}.registered`;
+        const captured = runAdapter(item.dir, item.files, 250000);
+        const bytes = readFileSync(contract);
+        writeFileSync(stem + '.contract.json', bytes);
+        writeFileSync(stem + '.adapter.json', captured.stdout);
+        writeFileSync(stem + '.adapter.stderr', captured.stderr);
+        assert.equal(captured.status, 0, 'Registered adapter command failed on ' + side);
+        const bound = JSON.parse(captured.stdout);
+        const accounting = bound.artifacts['coverage.json'].source_accounting;
+        assert.equal(bound.candidate_sha256, item.inventory_sha256);
+        assert.equal(accounting.state, 'COMPLETE');
+        assert.deepEqual(accounting.measured_paths, item.files.map(file => file.path));
+        replay.sides[side] = { revision: item.revision, tree: item.tree, inventory_sha256: item.inventory_sha256,
+          contract_sha256: hash(bytes), adapter_sha256: hash(captured.stdout), scanned: accounting.measured_paths.length };
+      }
+      replay.state = 'PASS';
+    } catch (error) {
+      replay.error = error.message;
+    }
+  }
 } catch (error) {
   receipt.error = error.message;
 } finally {
   rmSync(root, { recursive: true, force: true });
   writeFileSync(output, JSON.stringify(receipt, null, 2) + '\n');
+  if (replay) writeFileSync(output + '.registered-pair.json', JSON.stringify(replay, null, 2) + '\n');
 }
-console.log(JSON.stringify({ state: receipt.state, image_id: receipt.image_id, error: receipt.error }));
-process.exitCode = receipt.state === 'PASS' ? 0 : 1;
+console.log(JSON.stringify({ state: receipt.state, image_id: receipt.image_id, error: receipt.error,
+  ...(replay && { registered_pair: replay.state, registered_pair_error: replay.error }) }));
+process.exitCode = receipt.state === 'PASS' && (!replayPair || replay?.state === 'PASS') ? 0 : 1;
