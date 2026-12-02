@@ -99,7 +99,7 @@ function traceReviews(flow) {
   return packets.filter(packet => packet.candidates.length);
 }
 
-function observe(row) {
+function observe(row, gitSources) {
   const [, coverage, flow, fixedSide, verdict] = row.layers;
   const alerts = evidenceAlerts(flow);
   const fixedKeys = new Set(alerts.fixed.map(({ rule, path }) => JSON.stringify([rule, path])));
@@ -123,7 +123,13 @@ function observe(row) {
       sources.push({ side, path, state: 'archive_context', sha256, archive_sha256, bundle_sha256 });
     }
   }
-  return { next: verdict.next, plans: verdict.next_plan_sha256s, source_gaps: verdict.source_follow_up,
+  const bound = new Set(gitSources.map(({ side, path }) => JSON.stringify([side, path])));
+  const sourceGaps = bound.size ? verdict.source_follow_up.filter(({ side, path, state }) =>
+    state !== 'context_required' || !bound.has(JSON.stringify([side, path]))) : verdict.source_follow_up;
+  const next = verdict.next === 'resolve_source_routes' && bound.size && !sourceGaps.length
+    ? 'review_bound_path' : verdict.next;
+  sources.push(...gitSources);
+  return { next, plans: verdict.next_plan_sha256s, source_gaps: sourceGaps,
     ...(verdict.deferred_plan_sha256s ? { deferred_plan_sha256s: verdict.deferred_plan_sha256s } : {}),
     review_sources: sources,
     missing_families: flow.native_detector_pairing.missing_families,
@@ -233,8 +239,7 @@ function collectObservations(rows, manifestSha, cache, gitContext) {
     requireProof(typeof verdict.next === 'string' && verdict.next, 'Unresolved case lacks a route');
     const pin = { advisory: row.advisory, input_sha256: row.input_sha256, evidence_sha256: row.evidence_sha256 };
     // Recompute the observation from verified case evidence before revalidating memory.
-    const evidence = observe(row);
-    evidence.review_sources.push(...(gitContext?.get(row.advisory) ?? []));
+    const evidence = observe(row, gitContext?.get(row.advisory) ?? []);
     const observationSha = caseDigest([pin, evidence]);
     if (sameObservation(cache.get(row.advisory), pin, observationSha)) reused++;
     observations.push({ ...pin, evidence, observation_sha256: observationSha });

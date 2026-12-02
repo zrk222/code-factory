@@ -12,7 +12,7 @@ const manifest = 'a'.repeat(64), investigator = 'b'.repeat(64);
 const alert = { rule: 'fixture.rule', path: 'sample.ts', line: 2, source_sha256: 'c'.repeat(64) };
 const sourceReport = 'd'.repeat(64);
 const caseReceipt = ({ advisory = 'case-a', strict = false, input = 'e'.repeat(64), phpResiduals,
-  deferredPlans, sourceGaps = [], nativeBundles, patternAlerts, traceFlow } = {}) => {
+  deferredPlans, sourceGaps = [], nativeBundles, patternAlerts, traceFlow, next = 'review_bound_path' } = {}) => {
   const pins = { advisory, manifest_sha256: manifest, input_sha256: input,
     ...(nativeBundles ? { native_bundles: nativeBundles } : {}) };
   let prior = caseDigest([pins]);
@@ -28,7 +28,7 @@ const caseReceipt = ({ advisory = 'case-a', strict = false, input = 'e'.repeat(6
       ...(patternAlerts ? { pattern_review_alerts: patternAlerts } : {}), ...traceFlow },
     { stage: 'fixed_side', pattern_hunk_residuals: 0, native_hunk_residuals: 1,
       ...(phpResiduals === undefined ? {} : { php_hunk_residuals: phpResiduals }) },
-    { stage: 'verdict', counted_in_strict_recall: strict, next: strict ? null : 'review_bound_path',
+    { stage: 'verdict', counted_in_strict_recall: strict, next: strict ? null : next,
       next_plan_sha256s: [], source_follow_up: sourceGaps,
       ...(deferredPlans ? { deferred_plan_sha256s: deferredPlans } : {}) },
   ].map(layer => {
@@ -157,7 +157,7 @@ test('Git context rechecks the case revision, file bytes and duplicate source id
   const repo = { ghsa: 'case-a', repository: 'fixture/config', revisions: { old: '1'.repeat(40), fixed: '2'.repeat(40) } };
   const input = inputFingerprint(repo);
   const sourceGaps = [{ state: 'context_required', side: 'fixed', path }];
-  const paired = receipt(caseReceipt({ input, sourceGaps }));
+  const paired = receipt(caseReceipt({ input, sourceGaps, next: 'resolve_source_routes' }));
   paired.pattern_join.pattern_score_sha256 = 'e'.repeat(64);
   const row = { advisory: repo.ghsa, case_input_sha256: input, side: 'fixed', path,
     repository: repo.repository, revision: repo.revisions.fixed, local_path: path,
@@ -169,8 +169,15 @@ test('Git context rechecks the case revision, file bytes and duplicate source id
   }, { cases: [repo] }, root);
   const result = investigateRecall(paired, investigator, null, bind(row));
   assert.equal(result.strict_hits, 1);
+  assert.equal(result.observations[0].evidence.next, 'review_bound_path');
+  assert.deepEqual(result.observations[0].evidence.source_gaps, []);
   assert.deepEqual(result.observations[0].evidence.review_sources.map(({ side, state, sha256 }) => [side, state, sha256]),
     [['fixed', 'git_context', row.sha256]]);
+  const outstanding = { state: 'context_required', side: 'old', path };
+  const partial = receipt(caseReceipt({ input, sourceGaps: [...sourceGaps, outstanding], next: 'resolve_source_routes' }));
+  const partialResult = investigateRecall(partial, investigator, null, bind(row));
+  assert.equal(partialResult.observations[0].evidence.next, 'resolve_source_routes');
+  assert.deepEqual(partialResult.observations[0].evidence.source_gaps, [outstanding]);
   assert.throws(() => bind({ ...row, revision: repo.revisions.old }), /unresolved case revision/);
   assert.throws(() => bind(row, row), /unresolved case revision/);
   writeFileSync(target, Buffer.alloc(bytes.length + 1, 65));
