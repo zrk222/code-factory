@@ -93,5 +93,59 @@
     "fixed_side_alerts": 13,
     "score_sha256": "1243f1f6aa80c9c64734a7a441c1b28b4611ac445c92ce86b7a2f519feddd17d",
     "retention_sha256": "f5a6482b8c3d45fdc9def4171f71d2a3f62742be2e41388c269832972dd6088b"
+  },
+  "additional_project_controls": {
+    "paired_report_sha256": "184bb81f7a092ea67d8c14a328ff1d51145b862bcaab43693ab9868a28c1eaf9",
+    "controls": [
+      {
+        "repository": "psf/requests",
+        "commit": "3c7baaa05ab4aa49cc819ce3a819d260de19c157",
+        "git_tree": "0c8b989695d73c087123936657c0fbfe3034471f",
+        "archive_sha256": "ae3fa250a0aab8c8e89b72a2356ac486e5c4fbb35cb8fc140cd012c8cada0463",
+        "harness_source_tree": {
+          "sha256": "b0e847555a972704ffc1c403d778ca91d5e8a7fce403cf882b46f865a89bafc9",
+          "entries": 128
+        },
+        "eligible_source_files": 22,
+        "alerts_by_arm": [
+          0,
+          0
+        ],
+        "excluded_test_fixture_symlinks": [
+          "tests/certs/mtls/client/ca",
+          "tests/certs/valid/ca"
+        ]
+      },
+      {
+        "repository": "python-attrs/attrs",
+        "commit": "cfc9a33b8f8624b8d02075b18a1984fa2f367377",
+        "git_tree": "9bbbfe8712ddbbd95fabffefd585ece1b04bd12e",
+        "archive_sha256": "02e7468549c2f5da51499c48543de286a843a67b634170027afe48853bb9902b",
+        "harness_source_tree": {
+          "sha256": "2569245b20e0370d93393df23afa1d6560f35b95e3acc0c731d8eb3d613fd4c3",
+          "entries": 151
+        },
+        "eligible_source_files": 37,
+        "alerts_by_arm": [
+          0,
+          0
+        ]
+      },
+      {
+        "repository": "dotnet/command-line-api",
+        "commit": "b73d4e8a38cc615fedd1f0c8b16950fe5da073cc",
+        "git_tree": "8a7f6446b9c4a56d648fad1e98801ab704b7e81c",
+        "archive_sha256": "ab245990527b4c5b1afc520eaec21d7ae987756962e82b2ab8ccea9da9461bed",
+        "harness_source_tree": {
+          "sha256": "aea8fff4694768eccbd1a45ae758778a9d6e210900ef73fca281b6e742007fb5",
+          "entries": 463
+        },
+        "eligible_source_files": 153,
+        "alerts_by_arm": [
+          0,
+          0
+        ]
+      }
+    ]
   }
 }
