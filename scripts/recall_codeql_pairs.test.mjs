@@ -485,7 +485,7 @@ test('scannable proof resolves exact cross-language routes without awarding stri
 });
 
 test('unlocated extraction or parse errors block complete coverage', t => {
-  for (const ecosystem of ['NuGet', 'crates.io', 'PyPI']) {
+  for (const ecosystem of ['Go', 'NuGet', 'crates.io', 'PyPI']) {
     const [uri, success] = nativeFixtures[ecosystem];
     const { value, capture, run } = stagedPair(t, 'src', ecosystem);
     const fixed = capture('fixed', [{ executionSuccessful: true, toolExecutionNotifications: [
