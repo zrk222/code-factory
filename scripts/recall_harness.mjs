@@ -979,10 +979,26 @@ function classifyCaseScore(result, old, fixed) {
   return { status: ['error', 'timeout', 'coverage_incomplete'].includes(outcome) ? 'incomplete' : status, outcome };
 }
 
+function ensureScanDirectory(path) {
+  mkdirSync(path, { recursive: true });
+  if (!lstatSync(path).isDirectory()) throw new Error('Scan directory is not a regular directory');
+  return path;
+}
+
+function reserveCaseReports(root, advisory) {
+  const path = join(root, advisory);
+  try { mkdirSync(path); return path; }
+  catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+    // A retry may share the scan root, while existing receipts retain their exact capture.
+    return mkdtempSync(path + '-');
+  }
+}
+
 async function scoreOne(context, row, scanRoot) {
   const prepared = await prepareCase(context.workdir, row, context.scope);
   if (prepared.status !== 'ready') return { status: prepared.status };
-  const reports = prepared.old || prepared.new ? join(scanRoot(), row.ghsa) : null;
+  const reports = prepared.old || prepared.new ? reserveCaseReports(scanRoot(), row.ghsa) : null;
   const { old: oldPackets, fixed: fixedPackets } = prepared.source_packets;
   const old = await observeSide(context, prepared.old, reports && join(reports, 'old.sarif'), oldPackets);
   const fixed = await observeSide(context, prepared.new, reports && join(reports, 'new.sarif'), fixedPackets);
@@ -1247,8 +1263,18 @@ async function scorePreparedManifest(manifest, opts, context) {
   };
   await verifyPins('case scoring');
   mkdirSync(context.workdir, { recursive: true });
+  const checkpointInputs = row => ({ schema: 'factory.recall-case-checkpoint.v3', scorer_sha256: scorerSha256(),
+    manifest_cases_sha256: manifest.casesSha256, case_sha256: caseDigest([row]), ruleset_sha256: context.rulesSha256,
+    profile_sha256: context.profileSha256, engine_sha256: engine.receipt.executable_sha256,
+    engine_args: context.extra, scope: context.scope, case_workers: jobs, scanner_path_policy: Boolean(context.pathPolicy) });
   let scanDirectory;
-  const scanRoot = () => scanDirectory ??= mkdtempSync(join(context.workdir, 'scan-'));
+  const scanRoot = () => {
+    if (scanDirectory) return scanDirectory;
+    const prefix = join(context.workdir, 'scan-');
+    if (!checkpoints) return scanDirectory = mkdtempSync(prefix);
+    const key = checkpointKey({ directory: checkpoints, inputs: checkpointInputs(manifest.cases[0]) });
+    return scanDirectory = ensureScanDirectory(prefix + key.slice(0, 16));
+  };
   const one = async (row, reports = scanRoot) => {
     try { return { ...row, ...(await scoreOne(context, row, reports)) }; }
     catch (error) {
@@ -1257,10 +1283,6 @@ async function scorePreparedManifest(manifest, opts, context) {
     }
   };
   const resumed = [];
-  const checkpointInputs = row => ({ schema: 'factory.recall-case-checkpoint.v3', scorer_sha256: scorerSha256(),
-    manifest_cases_sha256: manifest.casesSha256, case_sha256: caseDigest([row]), ruleset_sha256: context.rulesSha256,
-    profile_sha256: context.profileSha256, engine_sha256: engine.receipt.executable_sha256,
-    engine_args: context.extra, scope: context.scope, case_workers: jobs, scanner_path_policy: Boolean(context.pathPolicy) });
   const checkpointed = async (row, staged) => {
     const inputs = checkpointInputs(row);
     const saved = readCheckpoint(checkpoints, inputs);
@@ -1304,7 +1326,7 @@ async function scorePreparedManifest(manifest, opts, context) {
     retried = true;
     const initial = rows[index];
     const row = manifest.cases[index];
-    const recovered = { ...(await one(row, () => join(scanRoot(), 'serial'))), retried_serially: true,
+    const recovered = { ...(await one(row, () => ensureScanDirectory(join(scanRoot(), 'serial')))), retried_serially: true,
       initial_scan_sides: initial.scan_sides, initial_captures: initial.captures };
     rows[index] = recovered;
     if (checkpoints && checkpointable(recovered) && checkpointScoreIntact(context.workdir, recovered, row, context.scope)) {

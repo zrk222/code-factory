@@ -2524,12 +2524,22 @@ test('checkpoint batches keep workers active and preserve only verified results 
   await assert.rejects(scoreManifest(manifest, baseline, settings), /Scan ruleset byte fingerprint differs/);
   assert.equal(existsSync(join(root, 'group-drift')), true);
   assert.equal(readdirSync(checkpoints).length, 16);
+  const scanRoots = () => readdirSync(workdir).filter(name => name.startsWith('scan-'));
+  assert.equal(scanRoots().length, 1);
+  const [interruptedRoot] = scanRoots();
+  const priorCapture = join(workdir, interruptedRoot, cases[16].ghsa, 'old.sarif');
+  const priorBytes = readFileSync(priorCapture);
 
   writeFileSync(baseline, rules);
   const resumed = await scoreManifest(manifest, baseline, settings);
   assert.deepEqual(resumed.resumed_cases, cases.slice(0, 16).map(row => row.ghsa));
   assert.equal(resumed.cases.filter(row => row.outcome === 'hit').length, cases.length);
   assert.equal(readdirSync(checkpoints).length, cases.length);
+  assert.deepEqual(scanRoots(), [interruptedRoot]);
+  assert.equal(resumed.scan_directory, interruptedRoot);
+  assert.deepEqual(readFileSync(priorCapture), priorBytes);
+  assert.notEqual(join(workdir, resumed.cases[16].captures.old.sarif.path), priorCapture);
+  assert.ok(resumed.cases.every(row => checkpointArtifactsIntact(workdir, row)));
 
   const scanner = join(root, 'scanner.mjs');
   const marker = join(root, 'next-group-started');
