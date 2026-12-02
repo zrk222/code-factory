@@ -22,6 +22,11 @@ Prestige does **not** measure conversion, certify WCAG conformance, replace
 usability testing, approve a pull request, publish an interface, or declare a
 product production-ready.
 
+The bundled Prestige benchmark checks expected token-lint outcomes on
+static HTML, React CSS Modules, and compiled Tailwind fixtures. Those cases
+measure the deterministic checks. Prestige scores are heuristic review inputs
+and have no published validation against independent human design judgments.
+
 ## Add the lane deliberately
 
 ```powershell

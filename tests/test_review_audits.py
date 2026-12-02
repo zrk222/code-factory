@@ -8,6 +8,7 @@ import textwrap
 
 import pytest
 
+from factoryline.atomic_review_audit import build_audit_fingerprint
 from factoryline.review_audits import (
     ReviewAuditError,
     audit_code,
@@ -5562,6 +5563,14 @@ def test_audit_fingerprint_is_self_hash_bound_and_reusable(tmp_path):
     workspace(tmp_path)
     out = tmp_path / ".factory" / "fingerprint.json"
     first = audit_fingerprint(tmp_path, out_path=out)
+    from_existing_audit = tmp_path / ".factory" / "existing-audit-fingerprint.json"
+    assert (
+        build_audit_fingerprint(
+            tmp_path, audit_code(tmp_path), out_path=from_existing_audit
+        )
+        == first
+    )
+    assert from_existing_audit.read_bytes() == out.read_bytes()
     assert first["state"] == "CURRENT"
     assert first["reusable"] is True
     assert (

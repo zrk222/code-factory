@@ -47,7 +47,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@3f131e8634966bd73d06cc69884922b02e6faf92 # v6.2.0
         if: matrix.language == 'java-kotlin'
       - name: Initialize pinned semantic analyzer
-        uses: github/codeql-action/init@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build }}
@@ -59,7 +59,7 @@ jobs:
           GRADLE_OPTS: '-Dorg.gradle.jvmargs=-Xmx3g -Dkotlin.daemon.jvm.options=-Xmx4g'
         run: bash gradlew --no-daemon --no-configuration-cache --no-build-cache --rerun-tasks --max-workers=2 -Pkotlin.incremental=false -Pkotlin.compiler.execution.strategy=in-process assemble
       - name: Analyze source and upload native SARIF
-        uses: github/codeql-action/analyze@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           category: '/language:${{ matrix.language }}'
           output: '${{ runner.temp }}/codeql-results'

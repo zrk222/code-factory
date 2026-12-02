@@ -31,7 +31,14 @@ def test_preview_separates_candidate_regressions_from_accuracy_and_review() -> N
     assert "The default static scan analyzes Python" in page
     assert "Other native analysis requires configured workers" in page
     assert "541 annotated fixture findings and checked 65 detector removals" in page
-    assert "exposed-development replay recorded 114 of 161 strict pattern hits" in page
+    assert (
+        "123 tests covering recall scoring, paired CodeQL evidence and retention"
+        in page
+    )
+    assert (
+        "Blade runtime fixtures track input across dynamic and nested includes" in page
+    )
+    assert "strict pattern hits" not in page
     assert (
         "polyglot-readiness-round7.json" in page
         and "Advisory recall: 0/161" not in page

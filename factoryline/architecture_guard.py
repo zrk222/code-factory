@@ -242,11 +242,15 @@ def _measure_size_target(root, raw_path, spec):
     except (OSError, UnicodeDecodeError):
         return None, "unreadable"
     normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    lines = len(text.splitlines())
+    size_bytes = len(normalized.encode("utf-8"))
     return {
-        "lines": len(text.splitlines()),
-        "bytes": len(normalized.encode("utf-8")),
+        "lines": lines,
+        "bytes": size_bytes,
         "max_lines": max_lines,
         "max_bytes": max_bytes,
+        "remaining_lines": max_lines - lines,
+        "remaining_bytes": max_bytes - size_bytes,
     }, None
 
 

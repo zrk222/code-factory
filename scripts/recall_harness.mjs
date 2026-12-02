@@ -3,7 +3,7 @@
 // reproducible and overlap-safe instead of living in scratch scripts.
 //
 //   freeze   --candidates rows.json --from YYYY-MM-DD --to YYYY-MM-DD --out manifest.json
-//            [--exclude-dir docs/evidence] [--per-repo 3] [--per-ecosystem N]
+//            [--exclude-dir ADDITIONAL_EVIDENCE_DIR]... [--per-repo 3] [--per-ecosystem N]
 //   score    --manifest manifest.json --rules ruleset.yml --out results.json
 //            [--opengrep BIN] [--profile profile.json] [--workdir DIR] [--jobs 6] [--extra-arg ARG]...
 //            [--scanner-path-policy true] [--scannable-follow-up-out FILE]
@@ -220,7 +220,7 @@ export function ruleFamilies(rulesText) {
   return familiesByRule(requireRuleMetadata(rulesText));
 }
 
-// Earlier advisory IDs and earlier repository@fix pairs from every manifest
+// Earlier advisory IDs and commit identities from every manifest
 // and result file under the evidence directories.
 export function priorExposure(paths) {
   const ids = new Set(), fixes = new Set();
@@ -1066,14 +1066,30 @@ function verifyScoreOptions(opts) {
 }
 
 function freeze(opts) {
+  const accepted = ['candidates', 'from', 'to', 'out', 'exclude-dir', 'per-repo', 'per-ecosystem'];
+  if (opts._.length || Object.keys(opts).some(key => key !== '_' && !accepted.includes(key))) {
+    throw new Error('Unexpected option for freeze');
+  }
+  const explicit = Object.hasOwn(opts, 'exclude-dir') ? [].concat(opts['exclude-dir']) : [];
+  for (const directory of explicit) {
+    if (typeof directory !== 'string' || !directory || directory.startsWith('--')
+      || !statSync(directory, { throwIfNoEntry: false })?.isDirectory()) {
+      throw new Error('--exclude-dir must name an existing evidence directory');
+    }
+  }
   const candidateBytes = readFileSync(opts.candidates);
   const candidates = JSON.parse(utf8(candidateBytes));
-  const prior = priorExposure([].concat(opts['exclude-dir'] ?? 'docs/evidence'));
+  const directories = new Set(explicit.map(directory => realpathSync(directory)));
+  if (existsSync('docs/evidence')) directories.add(realpathSync('docs/evidence'));
+  const prior = priorExposure(directories);
+  const priorSetSha256 = sha256(JSON.stringify({ ids: [...prior.ids].sort(), fixes: [...prior.fixes].sort() }));
   const { cases, dropped } = selectCases(candidates, { from: opts.from, to: opts.to, prior,
     perRepo: Number(opts['per-repo'] ?? 3), perEcosystem: Number(opts['per-ecosystem'] ?? Infinity) });
   const manifest = { schema: 'factory.recall-heldout.v1', frozen_from: 'advisory metadata only; no fix diff read',
     candidate_metadata_sha256: sha256(candidateBytes),
-    window: [opts.from, opts.to], exclusions: { prior_ids: prior.ids.size, prior_fix_commits: prior.fixes.size },
+    window: [opts.from, opts.to], exclusions: {
+      prior_ids: prior.ids.size, prior_fix_commits: prior.fixes.size, prior_set_sha256: priorSetSha256,
+    },
     dropped, counts: cases.reduce((acc, row) => ({ ...acc, [row.ecosystem]: (acc[row.ecosystem] ?? 0) + 1 }), {}),
     cases_sha256: caseDigest(cases), scoring_rule: 'hunk rule: CWE-family alert on an old-side -U5 hunk line, in-language non-test file, fix parent',
     cases };

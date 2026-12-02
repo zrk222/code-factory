@@ -9,7 +9,8 @@ VS Code. Install the CLI separately and configure the native workers you need.
 Use **FactoryLine: Scan Current File** for supported single-file static checks,
 or **FactoryLine: Run CF + ForgeLine Audits** to start a broader review. Open
 findings at their source and inspect what was checked before deciding what to
-repair. [Review coverage and benchmark evidence](https://github.com/zrk222/code-factory/blob/main/docs/RECALL_PRECISION.md).
+repair. The separate core passed 123 local tests for recall scoring, paired
+CodeQL evidence and retention. [Review coverage and benchmark evidence](https://github.com/zrk222/code-factory/blob/main/docs/RECALL_PRECISION.md).
 
 **Run First Proof** is a setup demonstration that checks the local
 CLI; it does not assess repository code. For a repository assessment, run
@@ -31,59 +32,9 @@ the workflow helps.
 - **ForgeLine** builds scoped changes and challenges their checks.
 - **SpecLine** defines the intent, requirements, and acceptance criteria those checks must prove.
 
-### What’s new in 0.49.6
+### Product walkthrough
 
-This documentation-only update does not change extension runtime behavior.
-
-1. **Pre-PR review.** `factory change pre-pr <manifest>` combines candidate source, planned checks, oracle evidence, and feature verification in one receipt. Add `--execute` to run the declared checks.
-2. **Repair continuity.** `factory senior fix` returns `NO_PROGRESS` for a repeated failed candidate and `STEP_BACK` when the round budget is spent. The default budget stops before a fourth round.
-3. **Incident intake.** Reviewed incidents produce source-bound regression packets marked `EXPOSED_NOT_EXECUTED`. Replay evidence records what was exercised.
-4. **Scan evidence.** Native scans bind collection receipts before sealing. Collection drift marks the evidence incomplete and requires a fresh seal.
-5. **CLI and editors.** `factory home` prints a local invitation to star the repo. Editor releases are VS Code and Open VSX 1.3.3 and JetBrains 1.3.4.
-
-### Precision and product walkthrough
-
-Current coverage adds Go/Java/C#/Ruby framework sources and sinks plus wider
-Ruby/Swift trust checks. New request rules are review-tier; the shipped variant
-has no fresh precision score. Round 7 below is the earlier ruleset.
-[Coverage evidence](../../docs/evidence/polyglot-coverage-round8.json).
-
-Historical Round 7 supported **38/40 decided default-tier alerts (95%; Wilson
-83.5–98.6%)**, with **12 additional unclear**; review tier **23/40 (57.5%)**,
-with 3 unclear. Advisory recall was **0/161**; six languages had insufficient
-precision samples. AI labels are not twelve-language accuracy or independent
-human validation. [Per-language results and limits](../../docs/evidence/polyglot-readiness-round7.json).
-
-Historical, exposed replay (not the current ruleset's score):
-
-The exposed N443-38 replay measured **88.24% decided actionable precision**
-(30/34) versus 85.71% on the same observed cases. It returned 37 of 38 cases and
-retained all 30 original true positives. The original sealed first-pass reference
-was 83.33% on decided labels (30/36) and 78.95% counting all 38 selected cases.
-Two blind AI reviewers supplied the labels.
-[Case ledger](https://github.com/zrk222/code-factory/releases/download/v0.49.6/original38-regression-0.49.6.json)
-
-The captures use a fictional workspace. Its one-file scan reports a planted
-security finding with complete source coverage and incomplete overall evidence.
-
-![Factory Studio Product Mission draft with intent and review callouts](https://github.com/zrk222/code-factory/releases/download/v0.49.6/studio-product-mission-0496.png)
-
-![Graph Ops guide for choosing the next proof](https://github.com/zrk222/code-factory/releases/download/v0.49.6/graph-ops-proof-guide-0496.png)
-
-![Graph Ops local scan with source coverage and incomplete evidence](https://github.com/zrk222/code-factory/releases/download/v0.49.6/graph-ops-findings-0496.png)
-
-![Expanded Graph Ops finding with its source line and rationale](https://github.com/zrk222/code-factory/releases/download/v0.49.6/graph-ops-finding-detail-0496.png)
-
-## VS Code release 1.1.3
-
-**Fixed:** Marketplace guidance now names the published Code Factory 0.48.0
-core and the matching VSIX filename. The telemetry image uses the stable
-`main` branch URL.
-**Changed:** the listing separates the editor adapter from the separately
-installed Python CLI and states that Marketplace publication needs its own
-public read-back.
-**Added:** explicit package-version guidance for installing this extension.
-This metadata and documentation update does not change editor runtime behavior.
+[View Graph Ops and Factory Studio](https://raw.githubusercontent.com/zrk222/code-factory/main/docs/assets/marketplace/graph-ops-studio-1280x800.png).
 
 ## Graph Ops telemetry sample — October 8, 2026
 
@@ -93,13 +44,10 @@ This metadata and documentation update does not change editor runtime behavior.
 
 ![Graph Ops current audit and agent repair telemetry](https://raw.githubusercontent.com/zrk222/code-factory/main/docs/assets/marketplace/graph-ops-audit-telemetry-current.png)
 
-Actual local Graph Ops capture, October 8, 2026: 415 targeted tests passed. JUnit results are local and unbound; missing runtime receipts and coverage remain explicitly incomplete. Agent repair cards show candidate bindings, required evidence and separate specialty AI review requirements.
-
 
 ## Native CF and ForgeLine evidence
 
-Version 1.1.3 pairs with the published Code Factory CLI 0.48.0 and provides
-**FactoryLine Evidence** in Explorer for VS Code and Open VSX compatible
+**FactoryLine Evidence** is available in Explorer for VS Code and Open VSX compatible
 editors. Select **Run CF + ForgeLine Audits**, choose a
 workspace, then confirm local execution. The panel shows CF change review,
 architecture health, security patterns, runtime readiness, and ForgeLine
@@ -149,7 +97,7 @@ findings and coverage in **FactoryLine Evidence** or **Graph Ops**. Use
 `factory first-proof --root .` only as the local setup demonstration. The
 extension never calls a starter production-ready by itself.
 
-**Code Factory core 0.48.0:** the Python CLI is released separately from this
+**Code Factory CLI:** the Python CLI is released separately from this
 editor extension. The extension invokes the local CLI; it does not bundle or
 install the scanner. Each lane reports its own scope and evidence limits, and
 the editor does not claim that runtime readiness executes tests or establishes
@@ -329,37 +277,6 @@ Public exports carry distributions only, never per-reviewer rows.
 ## Updated video preview
 
 [60-second CF/FL audit and repair walkthrough](https://youtu.be/covWDYhUqbM) — October 8, 2026. Silent captions, current Graph Ops captures, bounded scanner improvements and agent repair evidence requirements. The source render is in `videos/code-factory-proof-of-survival/remotion`.
-
-## Earlier native agent-harness preview
-
-The examples below describe the earlier 0.48.1 development preview.
-
-The native harness keeps incident checkpoints for recovery, binds review
-context shards to source, and compares candidate repairs without applying them.
-Budgeted Jev triage keeps unprocessed incidents visible as pending, not assessed.
-Parallel audits are opt-in and require a signed policy declaring work
-non-mutating and resource-safe; serial remains the default, and the declaration
-does not prove isolation. Optional activation experiments call only hooks
-explicitly registered by the caller. Their observations are experimental, not
-model certification or accuracy evidence. The source taxonomy and manifest define the same routes for
-Junie while keeping execution and identity limits visible.
-
-## Native scanner workflow — Code Factory core 0.49.6
-
-**Fixed:** native scanner controls require vulnerable and safe results bound to
-image, profile and source hashes. Missing evidence remains incomplete.
-**Changed:** agents use one `factory scan --deep` overview and explicitly
-configured native workers selected for the project's languages and risks.
-JavaScript/Actions workers verify bundled compiled queries rather than rebuilding
-them, and receipt discovery skips explicit file checks for unrelated logs.
-**Added:** CodeQL JavaScript/TypeScript interprocedural analysis, GitHub Actions
-security-extended analysis, and eight Python/JavaScript/TypeScript Semgrep
-rules including local taint tracking. CodeQL controls require native flow
-evidence; Semgrep community output does not establish cross-file coverage.
-
-Code Factory is a robust code audit factory with Production/Stable package
-metadata. This source preview does not establish new marketplace publication,
-runtime verification of every repository, or measured detection accuracy.
 
 ## Smaller models, stronger quality workflows
 

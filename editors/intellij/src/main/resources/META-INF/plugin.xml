@@ -7,6 +7,7 @@
 <p>FactoryLine connects code changes, audit findings, tests, and repair candidates to local, source-bound receipts.</p>
 <h4>Code coverage and evidence in 1.4.0</h4>
 <p>Pair FactoryLine with Code Factory CLI 0.51.0 for broader TypeScript, Ruby, Go and PHP analysis through configured workers. Inspect findings and source-bound evidence beside the diff.</p>
+<p>The separate CLI passed 123 local tests covering recall scoring, paired CodeQL evidence and retention. <a href="https://github.com/zrk222/code-factory/blob/main/docs/RECALL_PRECISION.md#recall-harness-verification">Read the verification results</a>.</p>
 <p>Preview the updated Junie manifest before opting in to project-local guidance, MCP configuration and a read-only proof reviewer.</p>
 <h4>Start in your repository</h4>
 <p>Run <code>factory guide</code>, then <code>factory scan --root .</code>. Use Graph Ops to inspect evidence and choose the next action.</p>
