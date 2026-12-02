@@ -3,7 +3,7 @@
   "engine": "semgrep",
   "mode": "pattern-limited",
   "tool_version": "2.0.0",
-  "ruleset_sha256": "8dbfdcf0128fce5500fba665e678002cd7d4a76a4bfcb0170830b5261198e10d",
+  "ruleset_sha256": "b4c7abf44a2ccf3c536c455423180f349ad91592003f97bec50901915e113d79",
   "commands": [{
     "argv": [
       "/usr/bin/opengrep", "scan", "--disable-version-check", "--no-git-ignore",
