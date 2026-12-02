@@ -4513,7 +4513,15 @@ rules:
       - pattern: esc_html(...)
       - pattern: esc_attr(...)
       - pattern: e(...)
-      - pattern: filter_var(...)
+      # The two-argument scalar validators have no configurable fallback.
+      - patterns:
+          - pattern-either:
+              - pattern: filter_var($INPUT, $FILTER)
+              - pattern: '\filter_var($INPUT, $FILTER)'
+          - metavariable-regex:
+              metavariable: $FILTER
+              regex: '^(?:\\)?FILTER_VALIDATE_(?:INT|FLOAT|BOOLEAN|BOOL)$'
+        exact: true
       - pattern: json_encode(...)
       # Project HTML-escaping helpers (dol_escape_htmltag, escapeHtml, html_escape) and
       # date/number formatters (dol_print_date, format_number) return markup-safe text.
