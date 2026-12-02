@@ -1,7 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { caseDigest } from './recall_harness.mjs';
-import { investigateRecall } from './recall_observer.mjs';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { caseDigest, sha256 } from './recall_harness.mjs';
+import { bindGitReviewContext, investigateRecall } from './recall_observer.mjs';
+import { inputFingerprint } from './verify_registered_recall.mjs';
 
 const manifest = 'a'.repeat(64), investigator = 'b'.repeat(64);
 const alert = { rule: 'fixture.rule', path: 'sample.ts', line: 2, source_sha256: 'c'.repeat(64) };
@@ -108,5 +113,37 @@ test('both revision-scoped archive members reach review and unbound context stay
   assert.deepEqual(evidence.source_gaps, sourceGaps);
   const unbound = receipt(caseReceipt({ sourceGaps, nativeBundles: [] }));
   assert.throws(() => investigateRecall(unbound, investigator), /Unbound archive review source/);
+});
+
+test('Git context rechecks the case revision, file bytes and duplicate source identity', t => {
+  const root = mkdtempSync(join(tmpdir(), 'cf-review-context-'));
+  const path = 'config.yml', target = join(root, path);
+  const bytes = Buffer.from('profile: sample\n');
+  writeFileSync(target, bytes);
+  t.after(() => {
+    unlinkSync(target);
+    rmdirSync(root);
+  });
+  const repo = { ghsa: 'case-a', repository: 'fixture/config', revisions: { old: '1'.repeat(40), fixed: '2'.repeat(40) } };
+  const input = inputFingerprint(repo);
+  const sourceGaps = [{ state: 'context_required', side: 'fixed', path }];
+  const paired = receipt(caseReceipt({ input, sourceGaps }));
+  paired.pattern_join.pattern_score_sha256 = 'e'.repeat(64);
+  const row = { advisory: repo.ghsa, case_input_sha256: input, side: 'fixed', path,
+    repository: repo.repository, revision: repo.revisions.fixed, local_path: path,
+    state: 'git_context_verified', bytes: bytes.length, sha256: sha256(bytes),
+    git_blob_oid: createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex') };
+  const bind = (...rows) => bindGitReviewContext(paired.pattern_join, {
+    schema: 'factory.recall-git-context.v1', requested: rows.length,
+    pattern_score_sha256: paired.pattern_join.pattern_score_sha256, rows,
+  }, { cases: [repo] }, root);
+  const result = investigateRecall(paired, investigator, null, bind(row));
+  assert.equal(result.strict_hits, 1);
+  assert.deepEqual(result.observations[0].evidence.review_sources.map(({ side, state, sha256 }) => [side, state, sha256]),
+    [['fixed', 'git_context', row.sha256]]);
+  assert.throws(() => bind({ ...row, revision: repo.revisions.old }), /unresolved case revision/);
+  assert.throws(() => bind(row, row), /unresolved case revision/);
+  writeFileSync(target, Buffer.alloc(bytes.length, 65));
+  assert.throws(() => bind(row), /Git context bytes differ/);
 });
 

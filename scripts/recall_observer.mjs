@@ -1,6 +1,9 @@
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
-import { caseDigest, sha256 } from './recall_harness.mjs';
+import { caseDigest, reviewCapturePath, sha256 } from './recall_harness.mjs';
+import { inputFingerprint } from './verify_registered_recall.mjs';
 
 const schema = 'factory.recall-observations.v1';
 const hex = /^[a-f0-9]{64}$/;
@@ -103,7 +106,38 @@ function sameObservation(previous, pin, observationSha) {
     && caseDigest([pin, previous.evidence ?? null]) === observationSha;
 }
 
-function collectObservations(rows, manifestSha, cache) {
+export function bindGitReviewContext(join, context, pattern, root) {
+  requireProof(context.schema === 'factory.recall-git-context.v1'
+    && context.pattern_score_sha256 === join.pattern_score_sha256
+    && Array.isArray(context.rows) && context.requested === context.rows.length, 'Git context receipt differs');
+  const cases = new Map(join.case_evidence.map(row => [row.advisory, row]));
+  const revisions = new Map(pattern.cases.map(row => [row.ghsa, row]));
+  const bound = new Map(), seen = new Set();
+  for (const source of context.rows) {
+    const { advisory, side, path, repository, revision, git_blob_oid, local_path, bytes, sha256: sourceSha } = source;
+    const row = cases.get(advisory), input = revisions.get(advisory), verdict = row?.layers.at(-1);
+    const key = JSON.stringify([advisory, side, path]);
+    requireProof(row && input && !verdict.counted_in_strict_recall && !seen.has(key)
+      && row.input_sha256 === source.case_input_sha256 && inputFingerprint(input) === row.input_sha256
+      && input.repository === repository && ['old', 'fixed'].includes(side) && input.revisions[side] === revision
+      && verdict.source_follow_up.some(gap => gap.state === 'context_required' && gap.side === side && gap.path === path)
+      && source.state === 'git_context_verified' && Number.isSafeInteger(bytes) && bytes >= 0 && bytes <= 1048576,
+    'Git context does not match an unresolved case revision');
+    const target = reviewCapturePath(root, local_path);
+    const stat = statSync(target);
+    requireProof(stat.isFile() && stat.size === bytes, 'Git context size differs');
+    const data = readFileSync(target);
+    const oid = createHash('sha1').update(`blob ${data.length}\0`).update(data).digest('hex');
+    requireProof(data.length === bytes && sha256(data) === sourceSha && oid === git_blob_oid, 'Git context bytes differ');
+    seen.add(key);
+    const record = { side, path, state: 'git_context', repository, revision, git_blob_oid, sha256: sourceSha, bytes, local_path };
+    if (!bound.has(advisory)) bound.set(advisory, []);
+    bound.get(advisory).push(record);
+  }
+  return bound;
+}
+
+function collectObservations(rows, manifestSha, cache, gitContext) {
   const seen = new Set();
   const observations = [];
   let strict = 0, reused = 0;
@@ -121,6 +155,7 @@ function collectObservations(rows, manifestSha, cache) {
     const pin = { advisory: row.advisory, input_sha256: row.input_sha256, evidence_sha256: row.evidence_sha256 };
     // Recompute the observation from verified case evidence before revalidating memory.
     const evidence = observe(row);
+    evidence.review_sources.push(...(gitContext?.get(row.advisory) ?? []));
     const observationSha = caseDigest([pin, evidence]);
     if (sameObservation(cache.get(row.advisory), pin, observationSha)) reused++;
     observations.push({ ...pin, evidence, observation_sha256: observationSha });
@@ -128,11 +163,11 @@ function collectObservations(rows, manifestSha, cache) {
   return { observations, strict, reused };
 }
 
-export function investigateRecall(receipt, investigatorSha, prior = null) {
+export function investigateRecall(receipt, investigatorSha, prior = null, gitContext = null) {
   const join = verifyRecallReceipt(receipt, investigatorSha);
   const policy = caseDigest([manifest, investigatorSha]);
   const cache = observationCache(prior, receipt.manifest_sha256, policy);
-  const { observations, strict, reused } = collectObservations(join.case_evidence, receipt.manifest_sha256, cache);
+  const { observations, strict, reused } = collectObservations(join.case_evidence, receipt.manifest_sha256, cache, gitContext);
   requireProof(strict === join.combined_hunk_hits, 'Strict case total differs');
   const routes = Map.groupBy(observations, row => row.evidence.next);
   const reflection = [...routes].map(([route, rows]) => ({ route, cases: rows.length,
@@ -150,11 +185,18 @@ function pinned(path, expected) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    const [input, inputSha, out, prior, priorSha] = process.argv.slice(2);
-    requireProof([3, 5].includes(process.argv.length - 2), 'Usage: recall_observer.mjs SCORE SHA256 OUT [PRIOR PRIOR_SHA256]');
-    const result = investigateRecall(pinned(input, inputSha), sha256(readFileSync(new URL(import.meta.url))),
-      prior ? pinned(prior, priorSha) : null);
-    writeFileSync(out, JSON.stringify({ ...result, source_score_sha256: inputSha }, null, 2) + '\n', { flag: 'wx' });
+    const args = process.argv.slice(2);
+    const contextArgs = args.at(-4) === '--git-context' ? args.splice(-4) : null;
+    const [input, inputSha, out, prior, priorSha] = args;
+    requireProof([3, 5].includes(args.length), 'Usage: recall_observer.mjs SCORE SHA256 OUT [PRIOR PRIOR_SHA256]'
+      + ' [--git-context RECEIPT SHA256 PATTERN_SCORE]');
+    const receipt = pinned(input, inputSha);
+    const gitContext = contextArgs && bindGitReviewContext(receipt.pattern_join, pinned(contextArgs[1], contextArgs[2]),
+      pinned(contextArgs[3], receipt.pattern_join.pattern_score_sha256), dirname(resolve(contextArgs[1])));
+    const result = investigateRecall(receipt, sha256(readFileSync(new URL(import.meta.url))),
+      prior ? pinned(prior, priorSha) : null, gitContext);
+    writeFileSync(out, JSON.stringify({ ...result, source_score_sha256: inputSha,
+      ...(contextArgs ? { git_context_sha256: contextArgs[2] } : {}) }, null, 2) + '\n', { flag: 'wx' });
   } catch (error) {
     console.error(error.message);
     process.exitCode = 2;
