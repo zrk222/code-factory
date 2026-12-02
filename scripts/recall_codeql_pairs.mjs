@@ -1279,7 +1279,7 @@ function scorePreparedPair(row, context) {
   const rules = Object.fromEntries(policy.queries.map(query => [query.id, query.families]));
   const score = scoreCase({ families, hunks, editedLines, oldFindings: old.findings, newFindings: fixed.findings, rules });
   const anchored = anchoredTraceMatches({ oldFindings: old.findings, newFindings: fixed.findings,
-    flows: old.flows, hunks, families, rules });
+    flows: old.flows, hunks, families, rules, deletedLines: editedLines.deleted });
   return { advisory: row.advisory, reference: before.after, input_sha256: before.input_sha256,
     ...(policies ? { queries_sha256: policy.queriesSha256 } : { query_id: row.query_id }),
     detector_arm: { engine: 'codeql', ecosystem: registered.ecosystem,

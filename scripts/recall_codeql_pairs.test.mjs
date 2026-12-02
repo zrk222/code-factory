@@ -695,7 +695,7 @@ test('cross-file evidence requires one ordered, archive-verified thread to the r
   assert.equal(receipt.cross_file_trace_hits, 1);
   assert.deepEqual(receipt.cases[0].anchored_trace_matches, receipt.cases[0].cross_file_trace_matches);
   assert.deepEqual(receipt.cases[0].cross_file_trace_matches, [{
-    rule: pair.query_id, sink: { path: 'helper.py', line: 1 }, anchor: { path: 'sample.py', line: 1 },
+    rule: pair.query_id, sink: { path: 'helper.py', line: 1 }, anchor: { path: 'sample.py', line: 1, on_deleted_line: true },
     source_paths: ['helper.py', 'sample.py'], fixed_sink_residual: false,
   }]);
   assert.equal(score(finding([anchor, sink]), [finding()]).cases[0].cross_file_trace_matches[0].fixed_sink_residual, true);
@@ -1311,7 +1311,7 @@ test('native detector arms retain their own extraction and count one shared case
   assert.equal(changedFile.old.alerts[0].line, 2);
   assert.equal(changedFile.old.alerts[0].source_sha256, binding.source_packets.old[0].sha256);
   assert.deepEqual(anchored.cases[0].anchored_trace_matches, [{
-    rule: 'test/off-hunk', sink: { path: 'sample.py', line: 2 }, anchor: { path: 'sample.py', line: 1 },
+    rule: 'test/off-hunk', sink: { path: 'sample.py', line: 2 }, anchor: { path: 'sample.py', line: 1, on_deleted_line: true },
     source_paths: ['sample.py'], fixed_sink_residual: false,
   }]);
   const [traceEvidence] = anchored.pattern_join.follow_up[0].bound_native_traces;
