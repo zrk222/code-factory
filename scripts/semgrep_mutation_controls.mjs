@@ -217,7 +217,7 @@ export const fixedReviewedFindingCounts = Object.freeze({
   'opt.factory.rules.python.unsafe-deserialization-unscoped': 10,
   'opt.factory.rules.ruby.archive-path-traversal': 2,
   'opt.factory.rules.ruby.disabled-tls-verification': 9,
-  'opt.factory.rules.ruby.parameter-shell-command': 14,
+  'opt.factory.rules.ruby.parameter-shell-command': 17,
   'opt.factory.rules.ruby.parameter-sql-text': 12,
   'opt.factory.rules.ruby.request-command-injection': 4,
   'opt.factory.rules.ruby.request-html-injection': 1,
@@ -319,7 +319,7 @@ export function verifyJavascriptControlMatrix(manifest) {
 
 // Reviewed totals bind the enabled rule set and exact annotated finding count.
 const REVIEWED_RULES = 65;
-const REVIEWED_FINDINGS = 493;
+const REVIEWED_FINDINGS = 496;
 
 export function verifyFindingCountMatrix(manifest, ruleIds) {
   const expectedRuleIds = Object.keys(fixedReviewedFindingCounts).sort();
