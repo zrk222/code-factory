@@ -118,16 +118,18 @@ class Finding:
         return hashlib.sha256(blob).hexdigest()
 
 
-def iter_source_files(root: Path) -> Iterator[Path]:
+def iter_source_files(root: Path, exclude: set[str] | None = None) -> Iterator[Path]:
     skip_parts = {"node_modules", ".git", "dist", "build", "vendor", ".venv",
                   "__pycache__", ".factory"}
+    if exclude:
+        skip_parts |= {e.strip("/") for e in exclude}
     for p in sorted(root.rglob("*")):
         if p.is_file() and p.suffix.lower() in EXT_LANG:
             if not any(part in skip_parts for part in p.parts[:-1]):
                 yield p
 
 
-def scan_file(path: Path, lang: str) -> list[Finding]:
+def scan_file(path: Path, lang: str, root: Path | None = None) -> list[Finding]:
     findings: list[Finding] = []
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
@@ -136,36 +138,68 @@ def scan_file(path: Path, lang: str) -> list[Finding]:
     for lineno, line in enumerate(text.splitlines(), 1):
         for rule in RULES.get(lang, []):
             if rule["_re"].search(line):
+                snippet = line.strip()[:240]
+                rel = str(Path(path).relative_to(root)).replace("\\", "/") \
+                    if root and str(path).startswith(str(root)) else path.as_posix()
                 f = Finding(
                     rule_id=rule["rule_id"], level=rule["severity"],
                     cwe=rule["cwe"], message=rule["message"],
-                    uri=path.as_posix(), line=lineno,
-                    snippet=line.strip()[:240], sha256="")
+                    uri=rel, line=lineno,
+                    snippet=snippet, sha256="")
                 f.sha256 = f.evidence_digest()
                 findings.append(f)
     return findings
 
 
-def scan_tree(root: Path) -> dict:
+def scan_tree(root: Path, exclude: set[str] | None = None, engine: str = "auto") -> dict:
+    """engine: 'auto' (rust if importable, else python) | 'rust' | 'python'.
+    Both engines emit identical rule ids and per-finding evidence fields;
+    digests are computed over root-relative URIs in both."""
     root = root.resolve()
+    if engine in ("auto", "rust"):
+        try:
+            from . import sensors_rs as _rs  # built wheel (sensors_rs.pyd)
+        except ImportError:
+            if engine == "rust":
+                raise
+        else:
+            report = dict(_rs.scan_tree_py(str(root),
+                                           sorted(exclude) if exclude else None))
+            report["by_language"] = _by_language(report["findings"])
+            return report
     findings: list[Finding] = []
     files_scanned = 0
-    for path in iter_source_files(root):
+    for path in iter_source_files(root, exclude):
         files_scanned += 1
-        findings.extend(scan_file(path, EXT_LANG[path.suffix.lower()]))
+        findings.extend(scan_file(path, EXT_LANG[path.suffix.lower()], root=root))
     return {
         "schema": "factory.security-sensor-findings.v1",
         "root": str(root),
         "files_scanned": files_scanned,
         "finding_count": len(findings),
-        "by_language": {
-            lang: sum(1 for f in findings if Path(f.uri).suffix in exts)
-            for lang, exts in (("php", {".php", ".inc"}),
-                               ("ts_js", {".ts", ".tsx", ".js", ".jsx", ".mjs"}),
-                               ("ruby", {".rb", ".erb"}), ("go", {".go"}))
-        },
-        "findings": [asdict(f) for f in findings],
+        "engine": "python",
+        "by_language": _by_language(findings),
+        "findings": [_finding_dict(f, root) for f in findings],
     }
+
+
+def _by_language(findings) -> dict:
+    groups = {"php": {".php", ".inc"},
+              "ts_js": {".ts", ".tsx", ".js", ".jsx", ".mjs"},
+              "ruby": {".rb", ".erb"}, "go": {".go"}}
+    return {lang: sum(1 for f in findings
+                      if Path(f["uri"] if isinstance(f, dict) else f.uri).suffix in exts)
+            for lang, exts in groups.items()}
+
+
+def _finding_dict(f: Finding, root: Path) -> dict:
+    d = asdict(f)
+    d["uri"] = str(Path(f.uri).relative_to(root)).replace("\\", "/") \
+        if str(f.uri).startswith(str(root)) else f.uri
+    # rebind digest to the relativized form so both engines agree byte-for-byte
+    d["sha256"] = hashlib.sha256(
+        f"{d['uri']}:{d['line']}:{d['rule_id']}:{d['snippet']}".encode()).hexdigest()
+    return d
 
 
 def to_sarif(report: dict) -> dict:

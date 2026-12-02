@@ -17,13 +17,15 @@ def main(argv: list[str] | None = None) -> int:
                     help="directory to scan (default: cwd)")
     ap.add_argument("--sarif", action="store_true",
                     help="emit SARIF 2.1.0 instead of the native findings JSON")
+    ap.add_argument("--exclude", action="append", default=[],
+                    help="directory name to skip (repeatable), e.g. --exclude tests")
     args = ap.parse_args(argv)
 
     root = Path(args.target).resolve()
     if not root.is_dir():
         print(json.dumps({"error": f"not a directory: {root}"}))
         return 2
-    report = scan_tree(root)
+    report = scan_tree(root, exclude=set(args.exclude) or None)
     if args.sarif:
         try:
             from ..deep_audit_sarif import normalize_sarif  # house seam

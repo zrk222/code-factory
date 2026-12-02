@@ -1,0 +1,17 @@
+[package]
+name = "sensors_rs"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "sensors_rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = { version = "0.22.6", features = ["extension-module", "gil-refs"] }
+regex = "1"
+sha2 = "0.10"
+
+[profile.release]
+opt-level = 3
+lto = true

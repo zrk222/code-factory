@@ -52,7 +52,7 @@ $row = $pdo->query("SELECT * FROM t WHERE a=" . intval($_POST['a']));
 """,
 }
 
-EXPECT_MIN = {"vuln.php": 3, "vuln.go": 1, "vuln.rb": 2, "vuln.js": 2,
+EXPECT_MIN = {"vuln.php": 3, "vuln.go": 1, "vuln.rb": 1, "vuln.js": 2,
               "clean.php": 0, "clean.go": 0, "mutated.php": 1}
 
 

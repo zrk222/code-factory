@@ -1,0 +1,15 @@
+{
+  "payload": "eyJmaWxlcyI6eyJjYW5hcmllcy9tYW5pZmVzdC5qc29uIjoiYTVhZDgwZDJlNDk0YjRhZjM0YjE5ZjZmMWFiYzQ2MDc2MmI0YWI4MmFiMWFiNzhiODhlZDk2MTUxNTMzZWY1MiIsImdlbmVyYXRvci9hZGFwdGVyLmpzb24iOiJiMmMzYWU3MjY4MjhjYjdiMTE2Mzk5NTcxMmQ3MmZlYmIwOTI5NDc2NjQ1M2E5MDExZWY1YzhmMjUzY2E1NWEyIiwiZ29sZGVucy9tYW5pZmVzdC5qc29uIjoiZGZhOGNiOWNiMGZlNmEyY2MyZDhlZDU4ZjkwYTQ5MzBkN2NmNGRiODNhYzhlMjdkZjU2Y2U5YjJlNDY2ZWQ1NCIsInBhY2sueWFtbCI6IjU0NGRkZDM5NjljYzhjNzA2NDQ0NDk3ZjJkYWUwY2YxMDJmYmViNTExMWYzZmQyMWVhMWI2NmI1OGEyYTVlOGQiLCJ1eC1zdGF0ZXMvbWFuaWZlc3QuanNvbiI6ImZkYWIzNDI2NzIwZDk2OTMyZGJkN2IyODcyZjViYjU5ZDBlYmIzYWRkZDc4ODEwYjgzNDJlMWVmZTQxYzFkMGUiLCJ2YWxpZGF0b3JzL21hbmlmZXN0Lmpzb24iOiJlZjI3NTA4MTc1ZjlhY2RmYzU5YmYwMWExYjBmMTcxZDg2Njk3MDU5MWZmNjBlY2VhNjViYjEzM2ZjZWFmNzZlIn0sInBhY2tfaWQiOiJzZWN1cml0eS1zZW5zb3JzIiwic2NoZW1hIjoiZmFjdG9yeS5jYXBhYmlsaXR5X3BhY2sucGF5bG9hZC52MSIsInZlcnNpb24iOiIwLjEuMCJ9",
+  "payloadType": "application/vnd.factory.capability-pack.v1+json",
+  "payload_sha256": "45ffb9275ef905f7b8706976e05c2b6f783c012c4869100bbfeb34c16c2be316",
+  "schema": "factory.dsse.envelope.v1",
+  "signatures": [
+    {
+      "algorithm": "ed25519",
+      "identity": "https://github.com/zrk222/code-factory",
+      "issuer": "local-dev",
+      "keyid": "code-factory-dev-security-sensors-2026-11",
+      "sig": "5R5omyu1gBLiD2Otp1_wCCc7oEQWIo4bccDA7EncUpV594bNVbbdIJBU1Mp1s83wJV8vsLoL_hLEqDDTJ44aDg"
+    }
+  ]
+}
