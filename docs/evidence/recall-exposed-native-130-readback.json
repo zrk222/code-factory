@@ -1,0 +1,64 @@
+{
+  "scope": "Registered exposed development only. Existing CodeQL and PHP captures were reverified against a fresh pattern score. Two fresh supplemental cross-language scans used prepared packets.",
+  "scorer_commit": "3cc0a815db265ea2aec1ba2fc1a5c7be9dcb4f3a",
+  "registered_cases": 161,
+  "manifest_sha256": "bb7a28c66c7062256851933a1e746c1fb33327021e53294d3a2e6e10d04deb60",
+  "pattern_ruleset_sha256": "981ebc13ba0f3719da57bf674a6e25482cca0ff8328bf410738af6e6d164eca5",
+  "pattern_profile_sha256": "8ec08b713a3bd64cd272cda054faab0fe206be45d79258d74b1099f1ab326dd6",
+  "pattern_engine_sha256": "fae553cdfd1badcb30a480ec5c47e3e14355744167bff4303dc45ab436253e7a",
+  "native_cohort_sha256": "872163054c47a919cb2ac519b8c6d7b6437f572caa7a9025446bc4d3620732fc",
+  "artifact_sha256": {
+    "pattern": "75f4865f950e36f61f67256660f5c14bf0d9f2dbf741bb717aa8e1a5718a3a1e",
+    "prior_join": "786156e2cf004d5a5e2e27b662b8367bdff961fee3c813c5d9138a30c6231774",
+    "expanded_join": "a00e4800e1070bcda0bd67676456f1ad05ab240789cf343f88540d677ef11e87",
+    "final_join": "8254a5e004e7c27cdbcc4f442f679fff46ce24640ba9ab0f8243b5a3e327b2ac",
+    "scannable": "5ce79c9e504e428e828fbff9445ef36dbcbe9ac24098d5aba4fb218a31697629"
+  },
+  "verified_pairs": {
+    "codeql_prior": 101,
+    "codeql_expanded": 123,
+    "supplemental_php": 7,
+    "distinct_cases": 130
+  },
+  "strict_recall": {
+    "pattern_hits": 114,
+    "eligible_native_additions": 2,
+    "combined_hits": 116,
+    "distinct_evidence_groups": 115
+  },
+  "pattern_misses_without_changed_file_alerts": {
+    "total": 40,
+    "verified_pairs": 34,
+    "remaining_without_pairs": 6,
+    "unresolved_next_routes": {
+      "capture_registered_pair": 3,
+      "capture_registered_php_pair": 2,
+      "enhance_native_family_model": 20,
+      "native_family_unmapped": 1,
+      "resolve_pattern_coverage": 1,
+      "resolve_source_routes": 6,
+      "review_cross_language_change": 1,
+      "review_fixed_side_path": 2,
+      "review_nonlocal_family_alerts": 1,
+      "review_registered_fix": 1
+    }
+  },
+  "scannable_follow_up": {
+    "selected": 2,
+    "scored": 2,
+    "strict_hits": 0,
+    "timeouts": 0,
+    "route_transitions": [
+      {
+        "from": "resolve_source_routes",
+        "to": "resolve_source_routes",
+        "cases": 1
+      },
+      {
+        "from": "resolve_source_routes",
+        "to": "review_cross_language_change",
+        "cases": 1
+      }
+    ]
+  }
+}

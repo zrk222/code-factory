@@ -2524,12 +2524,22 @@ test('checkpoint batches keep workers active and preserve only verified results 
   await assert.rejects(scoreManifest(manifest, baseline, settings), /Scan ruleset byte fingerprint differs/);
   assert.equal(existsSync(join(root, 'group-drift')), true);
   assert.equal(readdirSync(checkpoints).length, 16);
+  const scanRoots = () => readdirSync(workdir).filter(name => name.startsWith('scan-'));
+  assert.equal(scanRoots().length, 1);
+  const [interruptedRoot] = scanRoots();
+  const priorCapture = join(workdir, interruptedRoot, cases[16].ghsa, 'old.sarif');
+  const priorBytes = readFileSync(priorCapture);
 
   writeFileSync(baseline, rules);
   const resumed = await scoreManifest(manifest, baseline, settings);
   assert.deepEqual(resumed.resumed_cases, cases.slice(0, 16).map(row => row.ghsa));
   assert.equal(resumed.cases.filter(row => row.outcome === 'hit').length, cases.length);
   assert.equal(readdirSync(checkpoints).length, cases.length);
+  assert.deepEqual(scanRoots(), [interruptedRoot]);
+  assert.equal(resumed.scan_directory, interruptedRoot);
+  assert.deepEqual(readFileSync(priorCapture), priorBytes);
+  assert.notEqual(join(workdir, resumed.cases[16].captures.old.sarif.path), priorCapture);
+  assert.ok(resumed.cases.every(row => checkpointArtifactsIntact(workdir, row)));
 
   const scanner = join(root, 'scanner.mjs');
   const marker = join(root, 'next-group-started');
@@ -2669,8 +2679,8 @@ test('captured OpenGrep traces preserve precise off-hunk matches across source f
     [anchor]: { old: [2, 3], new: [2, 3], new_path: anchor },
     [sink]: { old: [1], new: [1], new_path: 'src/moved.ts' },
   };
-  const score = (threads, newFindings = [], families = ['sql'], editedLines, primary = position(sink, 9)) => scoreCase({
-    hunks, families, oldFindings: sarifFindings(make(threads, primary), eligibleFiles, undefined, undefined, true),
+  const score = (threads, newFindings = [], families = ['sql'], editedLines, primary = position(sink, 9), scoreHunks = hunks) => scoreCase({
+    hunks: scoreHunks, families, oldFindings: sarifFindings(make(threads, primary), eligibleFiles, undefined, undefined, true),
     newFindings, editedLines, rules: { 'javascript.fixture': ['sql'] },
   });
   const source = position(anchor, 3), endpoint = position(sink, 9);
@@ -2680,6 +2690,16 @@ test('captured OpenGrep traces preserve precise off-hunk matches across source f
     rule: 'javascript.fixture', sink: { path: sink, line: 9 }, anchor: { path: anchor, line: 3 },
     source_paths: [anchor, sink], fixed_sink_residual: false,
   }]);
+  const sourceHunk = { [anchor]: hunks[anchor] };
+  const offFile = threads => score(threads, [], ['sql'], undefined, undefined, sourceHunk);
+  const verified = offFile([[source, endpoint]]);
+  assert.equal(verified.anchored_trace_matches.length, 1);
+  assert.equal(verified.trace_hit, true);
+  assert.equal(verified.hunk_hit, false);
+  assert.equal(verified.file_hit, false);
+  assert.equal(verified.alerts_in_changed_files, 0);
+  assert.equal(offFile([[source], [endpoint]]).trace_hit, false);
+  assert.equal(offFile([[source, position('src/unbound.ts', 4), endpoint]]).trace_hit, false);
   const columns = (path, startColumn, endColumn) => position(path, 9, { startColumn, endColumn });
   const primary = columns(sink, 9, 13);
   const at = (locations, result = primary) => score([locations], [], ['sql'], undefined, result);
