@@ -23,15 +23,17 @@ The current release candidate has no fresh held-out recall measurement.
 
 ## Recall harness verification
 
-A local Node 22 run passed **123 tests** across recall scoring, paired CodeQL
-evidence and retention. The freeze regression checks that external evidence
+A local Node 22 run at merge commit `024509ea` passed **128 tests** across recall
+scoring, paired CodeQL evidence, observation, retention and benchmarking. The
+freeze regression checks that external evidence
 adds to repository history and that a missing exclusion directory stops the
 run before it writes a manifest.
 
 A separate local Windows Git fixture exercised 240 source packets in each of
 three trials. Batch and per-file extraction produced identical bytes, packet
-hashes, diffs and inventories. Median preparation time was 484 ms in batch
-and 13.369 s per-file. The fixture times cover Git preparation.
+hashes, diffs and inventories. Median preparation time was 316 ms batched
+and 10.116 s with one Git process per file. These timings cover local Git
+preparation on the fixture.
 [Commands, scope and fingerprints](evidence/recall-precision-0510.json).
 
 ## Claude precision reviews
