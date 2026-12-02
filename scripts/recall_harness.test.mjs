@@ -680,17 +680,24 @@ test('outcomes separate hits, misses, engine timeouts, unknowns and errors', asy
   assert.deepEqual(quoted, { timeouts: 0, parse_errors: 1, blocking_parse_errors: 0, other: 0 });
 });
 
-test('a successful exit cannot score a side that skipped interfile analysis', async () => {
+test('a successful exit cannot score a side with incomplete analysis', async () => {
   const { outcomeOf, scanNotes } = await import('./recall_harness.mjs');
-  const report = text => scanNotes({ runs: [{ invocations: [{ executionSuccessful: true,
-    toolExecutionNotifications: [{ descriptor: { id: 'SemgrepWarning' }, level: 'warning',
+  const report = (text, id = 'SemgrepWarning') => scanNotes({ runs: [{ invocations: [{ executionSuccessful: true,
+    toolExecutionNotifications: [{ descriptor: { id }, level: 'warning',
       message: { text } }] }] }] });
-  const incomplete = report('SemgrepWarning:\n 2 Go targets under . the interfile graph could not be built:'
-    + ' main.go, response.go; their interfile taint rules did not run on them');
+  const failures = [
+    report('SemgrepWarning:\n 2 Go targets under . the interfile graph could not be built:'
+      + ' main.go, response.go; their interfile taint rules did not run on them'),
+    report('SemgrepWarning:\n rule marker.depth: the interfile search stopped at depth 1 with calls beyond it,'
+      + ' so a longer chain of calls from a source to a sink is not followed; --interfile-depth raises the depth'),
+    report('Out of memory when running marker.depth:\n Exceeded memory limit of 1 MiB', 'Out of memory'),
+  ];
   const ordinary = report('SemgrepWarning:\n Unclassified advisory about enabled rules');
-  for (const side of ['old', 'fixed']) {
-    const row = { status: 'scored', hunk_hit: false, scan_sides: { [side]: incomplete } };
-    assert.equal(outcomeOf(row), 'error');
+  for (const incomplete of failures) {
+    for (const side of ['old', 'fixed']) {
+      const row = { status: 'scored', hunk_hit: side === 'fixed', scan_sides: { [side]: incomplete } };
+      assert.equal(outcomeOf(row), 'error');
+    }
   }
   assert.equal(outcomeOf({ status: 'scored', hunk_hit: false, scan_notes: ordinary }), 'miss');
 });

@@ -711,14 +711,18 @@ export async function scan(context, source, report = `${source}.sarif`, collectC
   }
 }
 
-// Engine timeouts and parse failures, so a miss caused by the engine is not
-// counted as a detector miss.
+// Keep engine failures and incomplete analysis out of detector miss counts.
 function notificationKind(note) {
   const descriptor = note.descriptor?.id ?? '';
   const detail = note.message?.text ?? '';
-  if (descriptor === 'SemgrepWarning' && detail.startsWith('SemgrepWarning:')
-    && detail.includes('the interfile graph could not be built:')
-    && detail.trimEnd().endsWith('interfile taint rules did not run on them')) return 'incomplete';
+  if (descriptor === 'Out of memory') return 'incomplete';
+  if (descriptor === 'SemgrepWarning' && detail.startsWith('SemgrepWarning:')) {
+    const graphMissing = detail.includes('the interfile graph could not be built:')
+      && detail.trimEnd().endsWith('interfile taint rules did not run on them');
+    const depthLimited = detail.includes('the interfile search stopped at depth ')
+      && detail.includes('with calls beyond it, so a longer chain of calls from a source to a sink is not followed');
+    if (graphMissing || depthLimited) return 'incomplete';
+  }
   // Parse messages can quote arbitrary source text after the diagnostic header.
   const message = detail.split(/\n|`/)[0];
   if (/syntax|pars/i.test(descriptor)) return 'parse';
