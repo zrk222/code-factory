@@ -211,6 +211,8 @@ def test_file_size_guard_reports_measurements_and_blocks_file_growth(
         "bytes": len(b"pass\npass\npass\n"),
         "max_lines": 2,
         "max_bytes": 100,
+        "remaining_lines": -1,
+        "remaining_bytes": 100 - len(b"pass\npass\npass\n"),
     }
     assert any(
         finding["code"] == "E_ARCH_FILE_LINES_GROWTH"
@@ -219,6 +221,12 @@ def test_file_size_guard_reports_measurements_and_blocks_file_growth(
 
     target.write_text("pass\npass\n", encoding="utf-8")
     within_budget = evaluate_architecture_health(tmp_path, policy)
+    assert (
+        within_budget["metrics"]["file_size_guard"]["files"][
+            "factoryline/large_module.py"
+        ]["remaining_lines"]
+        == 0
+    )
     assert not any(
         finding["code"] == "E_ARCH_FILE_LINES_GROWTH"
         for finding in within_budget["regressions"]
