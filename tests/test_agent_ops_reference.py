@@ -13,7 +13,7 @@ def test_operations_reference_reaches_shared_taxonomy_and_generated_junie(tmp_pa
     assert reference["path"] == ("docs/AGENT_CONTRACTS.md#current-audit-operations")
     operations = (overlay / "docs" / "AGENT_CONTRACTS.md").read_text(encoding="utf-8")
     assert "publication hold" in operations
-    assert "133 core modules" in operations
+    assert "core module caps in `architecture-policy.json`" in operations
     assert (
         "Unsupported" in operations
         and "parser, source, and analysis errors" in operations

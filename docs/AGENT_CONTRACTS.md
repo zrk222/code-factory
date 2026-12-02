@@ -104,7 +104,7 @@ missing premises explicitly.
   incomplete and must not be hidden by a successful process exit.
 - Use content-bound cache identities and share stable analysis results. Changed
   sources, providers, configuration, or execution profiles invalidate reuse.
-- Keep the configured caps at 464 Python files and 133 core modules. Reuse
+- Keep within the Python file and core module caps in `architecture-policy.json`. Reuse
   existing modules, remove redundant implementations, and retain adversarial
   controls for every source-proof family.
 - Commit reviewable code and operating-contract changes independently of result
