@@ -143,6 +143,8 @@ test('Git context rechecks the case revision, file bytes and duplicate source id
     [['fixed', 'git_context', row.sha256]]);
   assert.throws(() => bind({ ...row, revision: repo.revisions.old }), /unresolved case revision/);
   assert.throws(() => bind(row, row), /unresolved case revision/);
+  writeFileSync(target, Buffer.alloc(bytes.length + 1, 65));
+  assert.throws(() => bind(row), /Git context size differs/);
   writeFileSync(target, Buffer.alloc(bytes.length, 65));
   assert.throws(() => bind(row), /Git context bytes differ/);
 });

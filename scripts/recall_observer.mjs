@@ -1,4 +1,4 @@
-import { readFileSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, fstatSync, openSync, readFileSync, readSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
@@ -124,9 +124,21 @@ export function bindGitReviewContext(join, context, pattern, root) {
       && source.state === 'git_context_verified' && Number.isSafeInteger(bytes) && bytes >= 0 && bytes <= 1048576,
     'Git context does not match an unresolved case revision');
     const target = reviewCapturePath(root, local_path);
-    const stat = statSync(target);
-    requireProof(stat.isFile() && stat.size === bytes, 'Git context size differs');
-    const data = readFileSync(target);
+    const fd = openSync(target, 'r');
+    const buffer = Buffer.alloc(bytes + 1);
+    let offset = 0;
+    try {
+      const stat = fstatSync(fd);
+      requireProof(stat.isFile() && stat.size === bytes, 'Git context size differs');
+      while (offset < buffer.length) {
+        const count = readSync(fd, buffer, offset, buffer.length - offset, null);
+        if (!count) break;
+        offset += count;
+      }
+    } finally {
+      closeSync(fd);
+    }
+    const data = buffer.subarray(0, offset);
     const oid = createHash('sha1').update(`blob ${data.length}\0`).update(data).digest('hex');
     requireProof(data.length === bytes && sha256(data) === sourceSha && oid === git_blob_oid, 'Git context bytes differ');
     seen.add(key);
