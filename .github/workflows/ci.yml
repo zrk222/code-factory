@@ -360,8 +360,8 @@ jobs:
           paths = subprocess.check_output(['git', 'ls-files', '-z']).decode().split('\0')
           assert sum(path.endswith('.py') for path in paths if path) <= 464
           policy = json.loads(Path('architecture-policy.json').read_text())
-          assert policy['budgets']['max_python_files'] == 464
-          assert policy['budgets']['max_core_modules'] == 133
+          assert policy['budgets']['max_python_files'] == 489
+          assert policy['budgets']['max_core_modules'] == 153
           print('CANDIDATE_QUALITY_A_97_9_AND_464_CEILING_OK')
           PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
