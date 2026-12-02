@@ -355,7 +355,7 @@ function disjointTraceSpans(a, b) {
     lines === 0 && end != null && spans[1 - index][0] != null && end <= spans[1 - index][0]);
 }
 
-function verifiedTraceSteps(thread, finding) {
+export function verifiedTraceSteps(thread, finding) {
   const steps = thread.filter(step => step.state !== 'nonphysical');
   const sink = steps.at(-1);
   if (steps.length < 2 || sink.path !== finding.path || sink.line !== finding.line

@@ -1340,6 +1340,62 @@ rules:
               metavariable: $NORMALIZE
               regex: '(?i)^(?:normalizePath|canonicalizePath)$'
         exact: true
+      # Uploaded file names can reach deletion through stored model properties.
+      - patterns:
+          - pattern-either:
+              - pattern-inside: unlink(public_path() . $DIR . $ROW->$FIELD, ...)
+              - pattern-inside: \unlink(\public_path() . $DIR . $ROW->$FIELD, ...)
+              - pattern-inside: unlink(public_path($DIR . $ROW->$FIELD), ...)
+          - pattern: $ROW->$FIELD
+          - metavariable-regex:
+              metavariable: $FIELD
+              regex: '(?i)^(?:file_?name|image|attachment)$'
+          - metavariable-regex:
+              metavariable: $DIR
+              regex: '^(?:\x27[\w./-]+\x27|"[\w./-]+")$'
+        exact: true
+      # Smarty's lexical path normalization leaves filesystem links unresolved.
+      - pattern: dirname($this->smarty->_realpath($PATH, true)) . DIRECTORY_SEPARATOR
+        exact: true
+        label: PHP_LEXICAL_DIRECTORY
+      # Structural PHP import flow. Suppress only a rejecting guard on this resolved value.
+      - label: PHP_RESOLVED_IMPORT
+        exact: true
+        patterns:
+          - pattern-inside: |
+              foreach ($ITEMS as $ENTRY) {
+                ...
+                $PATH = realpath($ROOT . $SEP . $ENTRY);
+                ...
+                $VALUE = Winter\Storm\Support\Facades\File::get($PATH);
+                ...
+              }
+          - pattern: realpath($ROOT . $SEP . $ENTRY)
+          - metavariable-regex:
+              metavariable: $SEP
+              regex: '^(?:DIRECTORY_SEPARATOR|"/"|\x27/\x27)$'
+          - pattern-not-inside: |
+              $PATH = realpath($ROOT . $SEP . $ENTRY);
+              ...
+              if ($PATH === false || !str_starts_with($PATH, $ROOT . DIRECTORY_SEPARATOR)) {
+                ...
+                continue;
+              }
+              ...
+              $VALUE = Winter\Storm\Support\Facades\File::get($PATH);
+          - pattern-not-inside: |
+              foreach ($ITEMS as $ENTRY) {
+                ...
+                $PATH = realpath($ROOT . $SEP . $ENTRY);
+                ...
+                if (!Winter\Storm\Filesystem\PathResolver::withinAny($PATH, $ROOTS)) {
+                  ...
+                  continue;
+                }
+                ...
+                $VALUE = Winter\Storm\Support\Facades\File::get($PATH);
+                ...
+              }
     pattern-sanitizers:
       - pattern: (int) $VALUE
       - pattern: basename(...)
@@ -1351,7 +1407,16 @@ rules:
       - pattern: (integer) $VALUE
       - pattern: intval(...)
     pattern-sinks:
-      - patterns:
+      - requires: PHP_RESOLVED_IMPORT
+        patterns:
+          - pattern: Winter\Storm\Support\Facades\File::get($VALUE)
+          - focus-metavariable: $VALUE
+      - requires: PHP_LEXICAL_DIRECTORY
+        patterns:
+          - pattern: isset($DIRS[$DIRECTORY])
+          - focus-metavariable: $DIRECTORY
+      - requires: __SOURCE__
+        patterns:
           - pattern-either:
               - pattern: file_get_contents($VALUE, ...)
               - pattern: \file_get_contents($VALUE, ...)
@@ -1369,6 +1434,8 @@ rules:
               - pattern: '\readfile(..., filename: $VALUE, ...)'
               - pattern: 'file_put_contents(..., filename: $VALUE, ...)'
               - pattern: '\file_put_contents(..., filename: $VALUE, ...)'
+              - pattern: unlink($VALUE, ...)
+              - pattern: \unlink($VALUE, ...)
               - pattern: move_uploaded_file($TMP, $VALUE)
               - pattern: \move_uploaded_file($TMP, $VALUE)
               - pattern: $UPLOADED->move($VALUE, ...)
@@ -6207,6 +6274,17 @@ rules:
         requires: __SOURCE__
         exact: true
         pattern: String.format("'%s'", String.join("','", $VALUES))
+      # Hibernate's value handler can already format the value as SQL text.
+      - label: SQL_RENDERED_LITERAL
+        exact: true
+        patterns:
+          - pattern-inside: |
+              $T $METHOD(...) {
+                ...
+                $TYPE $HANDLER = org.hibernate.query.criteria.internal.ValueHandlerFactory.determineAppropriateHandler(...);
+                ...
+              }
+          - pattern: $HANDLER.render(...)
       - patterns:
           - pattern-either:
               - pattern-inside: $RET $M(..., $T $P, ...) { ... }
@@ -6236,6 +6314,10 @@ rules:
               }
           - pattern: $DAO.$METHOD(..., $IN_LIST, ...)
           - focus-metavariable: $IN_LIST
+      - requires: SQL_RENDERED_LITERAL
+        patterns:
+          - pattern: $CONTEXT.getDialect().inlineLiteral($ARG)
+          - focus-metavariable: $ARG
       # Parsing SQL does not establish that its table and field names are valid.
       - requires: SQL_GUARD_INPUT
         patterns:

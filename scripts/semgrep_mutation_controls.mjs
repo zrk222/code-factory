@@ -178,7 +178,7 @@ export const fixedReviewedFindingCounts = Object.freeze({
   'opt.factory.rules.go.tls-peer-not-verified': 5,
   'opt.factory.rules.java.archive-path-traversal': 3,
   'opt.factory.rules.java.disabled-hostname-verification': 5,
-  'opt.factory.rules.java.parameter-sql-text': 13,
+  'opt.factory.rules.java.parameter-sql-text': 15,
   'opt.factory.rules.java.request-command-injection': 8,
   'opt.factory.rules.java.request-html-injection': 1,
   'opt.factory.rules.java.request-path-traversal': 1,
@@ -200,7 +200,7 @@ export const fixedReviewedFindingCounts = Object.freeze({
   'opt.factory.rules.php.request-command-injection': 19,
   'opt.factory.rules.php.request-file-inclusion': 5,
   'opt.factory.rules.php.request-html-injection': 4,
-  'opt.factory.rules.php.request-path-traversal': 13,
+  'opt.factory.rules.php.request-path-traversal': 20,
   'opt.factory.rules.php.request-sql-injection': 19,
   'opt.factory.rules.php.request-unsafe-deserialization': 9,
   'opt.factory.rules.python.archive-path-traversal': 4,
@@ -319,7 +319,7 @@ export function verifyJavascriptControlMatrix(manifest) {
 
 // Reviewed totals bind the enabled rule set and exact annotated finding count.
 const REVIEWED_RULES = 65;
-const REVIEWED_FINDINGS = 483;
+const REVIEWED_FINDINGS = 492;
 
 export function verifyFindingCountMatrix(manifest, ruleIds) {
   const expectedRuleIds = Object.keys(fixedReviewedFindingCounts).sort();

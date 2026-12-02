@@ -1,6 +1,7 @@
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.sql.DriverManager;
+import org.hibernate.query.criteria.internal.ValueHandlerFactory;
 class SearchStore {
     java.util.List<String> searchSpaces(org.hibernate.Session session, String whereClause) {
         // ruleid: java.parameter-sql-text
@@ -251,5 +252,35 @@ class MapperListService extends com.baomidou.mybatisplus.extension.service.impl.
         String packed = String.format("'%s'", String.join("','", values));
         // ok: java.parameter-sql-text
         writer.write(packed);
+    }
+}
+
+class LiteralRenderingControl {
+    String doubleRender(RenderingContext context, Character value) {
+        final ValueHandlerFactory.ValueHandler renderer =
+            ValueHandlerFactory.determineAppropriateHandler(value.getClass());
+        // ruleid: java.parameter-sql-text
+        return context.getDialect().inlineLiteral(renderer.render(value));
+    }
+
+    // source: java.parameter-sql-text
+    String throughLocal(RenderingContext context, Character value) {
+        final ValueHandlerFactory.ValueHandler renderer =
+            ValueHandlerFactory.determineAppropriateHandler(value.getClass());
+        String rendered = renderer.render(value);
+        // ruleid: java.parameter-sql-text
+        return context.getDialect().inlineLiteral(rendered);
+    }
+
+    String direct(RenderingContext context, Character value) {
+        // ok: java.parameter-sql-text
+        return context.getDialect().inlineLiteral(value.toString());
+    }
+
+    String differentRenderer(RenderingContext context, DisplayRenderer renderer, Character value) {
+        final ValueHandlerFactory.ValueHandler other =
+            ValueHandlerFactory.determineAppropriateHandler(value.getClass());
+        // ok: java.parameter-sql-text
+        return context.getDialect().inlineLiteral(renderer.render(value));
     }
 }

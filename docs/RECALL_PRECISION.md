@@ -21,6 +21,43 @@ The fixes in these development cases were available during tuning. The
 measured 14/124 (11.3%) on its pinned ruleset, with 14 unknown outcomes.
 The current release candidate has no fresh held-out recall measurement.
 
+## Native detection gap
+
+The registered exposed-161 replay measured **116 combined strict matches**.
+Native extraction and detection account for different stages. The 93 strict
+matches with verified extraction include matches from either scanner lane.
+
+| Native extraction | Combined strict match | No strict credit | Total |
+| --- | ---: | ---: | ---: |
+| Verified | 93 | 37 | 130 |
+| Unverified | 23 | 8 | 31 |
+| Total | 116 | 45 | 161 |
+
+Five of the eight cases without a verified native pair already have a
+registered capture route, three for Go and two for PHP. The remaining
+three need coverage review. One is a scored Go miss with generated files
+excluded on both sides. Two lack the old-side or in-scope source needed
+to score the case.
+
+| Follow-up for extracted cases without a strict match | Cases |
+| --- | ---: |
+| Improve native detection for the registered family | 21 |
+| Resolve source and context routing | 8 |
+| Add a matching native TLS query | 1 |
+| Review the location of an existing alert or trace | 3 |
+| Review evidence that persists after the fix | 2 |
+| Review a same-family alert outside the fix hunk | 1 |
+| Review the registered fix scope | 1 |
+
+Prioritize the 21 native detector cases, then the eight source routes and the
+missing TLS query. Each row records its primary follow-up. A case can also
+have pending source, family, or location checks. Keep these visible beside
+the primary route, and verify old and fixed packet coverage and residuals
+before changing the score. The replay incorporates 123 CodeQL pairs and
+seven PHP pairs.
+Its SHA-256 is \`4c05f2e385c9ab222a9441f18cadb12f42574fc4ff179ee3043eb98071d617ce\`.
+[Replay verification](https://github.com/zrk222/code-factory/pull/498).
+
 ## Recall harness verification
 
 A local Node 22 run at merge commit `024509ea` passed **128 tests** across recall
