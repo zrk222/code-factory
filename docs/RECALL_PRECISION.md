@@ -21,6 +21,29 @@ The fixes in these development cases were available during tuning. The
 measured 14/124 (11.3%) on its pinned ruleset, with 14 unknown outcomes.
 The current release candidate has no fresh held-out recall measurement.
 
+## Native detection gap
+
+On the registered exposed-161 replay, **93 of 130 extraction-qualified cases
+had a strict match**. The other **37** still need detector or evidence work.
+The overall **116/161** also includes 23 matches from cases without a
+verified native pair. Extraction and strict detection measure different stages.
+
+| Follow-up for extracted cases without a strict match | Cases |
+| --- | ---: |
+| Improve native detection for the registered family | 21 |
+| Resolve source and context routing | 8 |
+| Add a matching native TLS query | 1 |
+| Review the location of an existing alert or trace | 3 |
+| Review evidence that persists after the fix | 2 |
+| Review a same-family alert outside the fix hunk | 1 |
+| Review the registered fix scope | 1 |
+
+Prioritize the 21 native detector cases, then the eight source routes and the
+missing TLS query. A new match needs a registered family and source-bound
+evidence. The replay incorporates 123 CodeQL pairs and seven PHP pairs.
+Its SHA-256 is \`4c05f2e385c9ab222a9441f18cadb12f42574fc4ff179ee3043eb98071d617ce\`.
+[Replay verification](https://github.com/zrk222/code-factory/pull/498).
+
 ## Recall harness verification
 
 A local Node 22 run at merge commit `024509ea` passed **128 tests** across recall
