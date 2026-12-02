@@ -10,7 +10,7 @@ const fileLimit = 4096;
 const keywords = new Set("False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield".split(" "));
 
 function readExample(source) {
-  const match = /^def ([a-zA-Z_]\w{0,30})\(([a-zA-Z_]\w{0,30})\):\r?\n[ \t]+return \2[ \t]*>=[ \t]*(0|[1-9]\d{0,3})$/.exec(source.trim());
+  const match = source.trim().match(/^def ([a-zA-Z_]\w{0,30})\(([a-zA-Z_]\w{0,30})\):\r?\n[ \t]+return \2[ \t]*>=[ \t]*(0|[1-9]\d{0,3})$/);
   if (!match || source.length > fileLimit || keywords.has(match[1]) || keywords.has(match[2])) {
     throw new Error("Use one Python function, such as def free_shipping(subtotal), with a single return of the form subtotal >= 50.");
   }
@@ -36,7 +36,7 @@ function runExample(source, sample = false) {
 
 function publicFileUrl(input) {
   const url = new URL(input);
-  const path = /^\/([a-zA-Z0-9_.-]+)\/([a-zA-Z0-9_.-]+)\/blob\/([a-f0-9]{40})\/([a-zA-Z0-9_./-]+\.py)$/.exec(url.pathname);
+  const path = url.pathname.match(/^\/([a-zA-Z0-9_.-]+)\/([a-zA-Z0-9_.-]+)\/blob\/([a-f0-9]{40})\/([a-zA-Z0-9_./-]+\.py)$/);
   if (url.origin !== "https://github.com" || url.username || url.password ||
       url.search || url.hash || !path || path[4].split("/").some((part) => !part || part === "." || part === "..")) {
     throw new Error("Paste a public GitHub .py file link pinned to a full commit SHA.");
