@@ -337,3 +337,26 @@ class RootedDeleteControls {
         unlink(basename($_GET['filename']));
     }
 }
+
+class DirectoryTrustControls {
+    public function lexical($input, $approved) {
+        $directory = dirname($this->smarty->_realpath($input, true)) . DIRECTORY_SEPARATOR;
+        // ruleid: php.request-path-traversal
+        return isset($approved[$directory]);
+    }
+
+    public function canonical($input, $approved) {
+        $resolved = realpath($input);
+        if ($resolved === false) {
+            return false;
+        }
+        $directory = dirname($resolved) . DIRECTORY_SEPARATOR;
+        // ok: php.request-path-traversal
+        return isset($approved[$directory]);
+    }
+
+    public function lookup($approved) {
+        // ok: php.request-path-traversal
+        return isset($approved[$_GET['key']]);
+    }
+}

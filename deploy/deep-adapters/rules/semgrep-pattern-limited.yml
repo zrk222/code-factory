@@ -1354,6 +1354,10 @@ rules:
               metavariable: $DIR
               regex: '^(?:\x27[\w./-]+\x27|"[\w./-]+")$'
         exact: true
+      # Smarty's lexical path normalization leaves filesystem links unresolved.
+      - pattern: dirname($this->smarty->_realpath($PATH, true)) . DIRECTORY_SEPARATOR
+        exact: true
+        label: PHP_LEXICAL_DIRECTORY
     pattern-sanitizers:
       - pattern: (int) $VALUE
       - pattern: basename(...)
@@ -1365,7 +1369,12 @@ rules:
       - pattern: (integer) $VALUE
       - pattern: intval(...)
     pattern-sinks:
-      - patterns:
+      - requires: PHP_LEXICAL_DIRECTORY
+        patterns:
+          - pattern: isset($DIRS[$DIRECTORY])
+          - focus-metavariable: $DIRECTORY
+      - requires: __SOURCE__
+        patterns:
           - pattern-either:
               - pattern: file_get_contents($VALUE, ...)
               - pattern: \file_get_contents($VALUE, ...)
