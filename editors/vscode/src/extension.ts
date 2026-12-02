@@ -6,7 +6,7 @@ import * as vscode from "vscode";
 import { receiptHtml } from "./receipt";
 import { meterHtml, savingsHtml } from "./meter";
 import { factoryExecutable, factoryStudioUrl, isFeatureName } from "./runner";
-import { createUnapprovedRequirementProofDraft, findRequirementEvidence, MAX_TEST_DECLARATIONS_PER_DOCUMENT, MAX_TEST_PROOF_DOCUMENT_BYTES, MAX_TEST_PROOF_DOCUMENT_CHARS, readTestProofManifest, requirementIds, testDeclarations, testProofId } from "./requirement";
+import { createUnapprovedRequirementProofDraft, findRequirementEvidence, MAX_TEST_DECLARATIONS_PER_DOCUMENT, MAX_TEST_PROOF_DOCUMENT_BYTES, MAX_TEST_PROOF_DOCUMENT_CHARS, readTestProofManifest, requirementIds, requirementProofManifestPath, testDeclarations, testProofId } from "./requirement";
 import { GITHUB_REPOSITORY_URL, shouldOfferGitHubStar, starPromptKey } from "./star_prompt";
 import { registerEvidence } from "./evidence";
 import { registerScanOnSave } from "./scan_on_save";
@@ -33,7 +33,7 @@ class RequirementCodeLensProvider implements vscode.CodeLensProvider {
     for (const test of testDeclarations(document.getText(), document.languageId)) {
       lenses.push(new vscode.CodeLens(new vscode.Range(test.line, 0, test.line, document.lineAt(test.line).text.length), {
         command: "factoryline.draftTestProof",
-        title: `FactoryLine: draft unapproved proof for ${test.name} (line ${test.line + 1})`,
+        title: "Prove this test can fail…",
         arguments: [document.uri, test.line, test.name],
       }));
     }
@@ -114,10 +114,25 @@ async function readTestProofDiagnostics(document: vscode.TextDocument, root: str
   testProofDiagnostics.set(document.uri, diagnostics);
 }
 
-async function draftTestProof(uri: vscode.Uri, line: number, testName: string): Promise<void> {
+async function draftTestProof(uri?: vscode.Uri, line?: number, testName?: string): Promise<void> {
   if (!vscode.workspace.isTrusted) {
     void vscode.window.showWarningMessage("FactoryLine commands require a trusted workspace.");
     return;
+  }
+  if (!uri || line === undefined || testName === undefined) {
+    const document = vscode.window.activeTextEditor?.document;
+    const tests = document ? testDeclarations(document.getText(), document.languageId) : [];
+    if (!document || !tests.length) {
+      void vscode.window.showInformationMessage("Open a supported test file to start a proof.");
+      return;
+    }
+    const selected = await vscode.window.showQuickPick(
+      tests.map(test => ({ label: test.name, description: `Line ${test.line + 1}`, test })),
+      { title: "Choose a test to challenge" },
+    );
+    if (!selected) return;
+    uri = document.uri;
+    ({ line, name: testName } = selected.test);
   }
   const folder = uri.scheme === "file" ? vscode.workspace.getWorkspaceFolder(uri) : undefined;
   if (!folder || folder.uri.scheme !== "file") {
@@ -132,16 +147,21 @@ async function draftTestProof(uri: vscode.Uri, line: number, testName: string): 
   }
   const id = testProofId(relativeFile, testName, line);
   const confirmed = await vscode.window.showWarningMessage(
-    `Create a blank, unapproved E2E proof draft for ${path.relative(root, uri.fsPath)} :: ${testName} (line ${line + 1})? This does not discover commands, run tests, approve the proof, or assert sensitivity.`,
+    `Open the proof for ${testName} in ${relativeFile} at line ${line + 1}? Review both test commands before running anything.`,
     { modal: true },
-    "Create unapproved draft",
+    "Open proof draft",
   );
-  if (confirmed !== "Create unapproved draft") return;
+  if (confirmed !== "Open proof draft") return;
   try {
-    const manifest = await createUnapprovedRequirementProofDraft(root, id, relativeFile);
-    void vscode.window.showInformationMessage(`Created unapproved test-proof draft: ${path.relative(root, manifest)}. Edit both command arrays and review it manually; execution is not available from this action.`);
+    const manifest = await createUnapprovedRequirementProofDraft(root, id, relativeFile).catch(async (error: NodeJS.ErrnoException) => {
+      if (error.code !== "EEXIST") throw error;
+      await readTestProofManifest(root, id);
+      return requirementProofManifestPath(root, id);
+    });
+    const draft = await vscode.workspace.openTextDocument(vscode.Uri.file(manifest));
+    await vscode.window.showTextDocument(draft, vscode.ViewColumn.Beside);
     const document = await vscode.workspace.openTextDocument(uri);
-    await refreshTestProofDiagnostics(document);
+    refreshTestProofDiagnostics(document);
   } catch (error) {
     void vscode.window.showErrorMessage(`Could not create the test-proof draft: ${error instanceof Error ? error.message : String(error)}`);
   }

@@ -152,6 +152,12 @@ trust claims of Code Factory.
 
 ## Promotion triggers and measurements
 
+The [free playground](https://zrk222.github.io/code-factory/playground/) gives
+people a first proof without installing anything. The next step is a real local
+scan or a review in their editor. Use voluntary reports of repeat proof reviews,
+shared history requests, and team pilot interest to test the path. The
+playground keeps no source, project history, or conversion events.
+
 Do not launch a public Team beta because of sign-ups, a survey, raw command
 counts, or a one-off demo. Promote the offer only after three selected partners:
 

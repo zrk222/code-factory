@@ -62,7 +62,7 @@ def add_parser(sub: Any) -> None:
     """Register scan and the First Lap activation and observation commands."""
     first_proof = sub.add_parser(
         "first-proof",
-        help="run a local sandbox demonstration and bounded workspace inventory",
+        help="see a test pass even after its example feature is broken",
     )
     first_proof.add_argument("--root", default=".")
     first_proof.add_argument("--out-dir", help="workspace-contained output directory")
@@ -217,7 +217,13 @@ def run(args: Any) -> int:
 
 
 def _run_first_proof(args: Any) -> int:
-    from .adoption import AdoptionError, run_first_proof
+    from .adoption import (
+        FIRST_PROOF_ASSERTION,
+        FIRST_PROOF_MUTATION,
+        FIRST_PROOF_ORIGINAL,
+        AdoptionError,
+        run_first_proof,
+    )
     from .e2e_proof import E2EProofError
 
     try:
@@ -241,16 +247,19 @@ def _run_first_proof(args: Any) -> int:
     if args.json:
         print(json.dumps(result, indent=2, sort_keys=True))
     else:
-        print("factory first-proof")
-        print("=" * 44)
-        print("result   : HOLLOW_TEST_DETECTED")
+        print("The feature broke. The test still passed.")
+        print()
+        print(f"{'Original: free shipping on $50+':<36} | Broken: never free")
+        print(f"{FIRST_PROOF_ORIGINAL:<36} | {FIRST_PROOF_MUTATION}")
+        print(f"{'Test passed':<36} | Test still passed")
+        print()
+        print(f"Same test on both versions: {FIRST_PROOF_ASSERTION}")
+        print("It checks the return type. Check that a $60 order gets free shipping.")
+        print()
+        print(f"Open or share the card: {result['proof_card']['paths']['svg']}")
+        print(f"Local evidence: {result['activation_path']}")
         print(
-            "meaning  : the sandbox negative check also passed, so the test could not say no"
-        )
-        print(f"receipt  : {result['activation_path']}")
-        print(f"share    : {result['proof_card']['paths']['svg']}")
-        print(
-            "boundary : sandbox demo plus bounded inventory; no project code was executed or uploaded"
+            "Sample code only. Next, check your Python project with factory scan --static-only."
         )
     return 0
 

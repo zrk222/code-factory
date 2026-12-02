@@ -1,12 +1,16 @@
-# Start here: scan, review, repair
+# Start here
 
-Install the core in your existing project. Use your current tests and CI alongside
-the scan.
+See a test pass on a broken feature and get a shareable proof card.
 
-```powershell
-python -m pip install factoryline-code-factory
-factory scan --root . --static-only
+```text
+uvx --from factoryline-code-factory factory first-proof
 ```
+
+If you use pipx, run `pipx run --spec factoryline-code-factory factory first-proof`.
+For a permanent install, run `python -m pip install factoryline-code-factory`.
+Scan a Python project in one command with
+`uvx --from factoryline-code-factory factory scan --static-only`.
+Use your current tests and CI alongside the scan.
 
 | Choose this when you want to… | Run |
 | --- | --- |

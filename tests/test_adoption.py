@@ -1041,6 +1041,12 @@ def test_first_proof_catches_the_deliberately_hollow_check_and_writes_a_private_
     assert result["proof"]["marker"] == "HOLLOW_E2E_TEST"
     assert result["proof_card"]["card"]["hollow_test_detected"] is True
     assert result["proof_card"]["card"]["negative_case_rejected"] is False
+    commands = result["proof"]["commands"]
+    original = commands["positive"]["argv"][-1]
+    broken = commands["negative"]["argv"][-1]
+    assert original.replace("return subtotal >= 50", "return False") == broken
+    assert original.endswith("assert isinstance(free_shipping(60), bool)")
+    assert commands["positive"]["exit_code"] == commands["negative"]["exit_code"] == 0
     assert Path(result["proof_card"]["paths"]["svg"]).is_file()
     assert result["adoption_status"]["milestones"] == {
         "first_proof_completed": 1,
