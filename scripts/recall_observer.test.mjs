@@ -6,8 +6,10 @@ import { investigateRecall } from './recall_observer.mjs';
 const manifest = 'a'.repeat(64), investigator = 'b'.repeat(64);
 const alert = { rule: 'fixture.rule', path: 'sample.ts', line: 2, source_sha256: 'c'.repeat(64) };
 const sourceReport = 'd'.repeat(64);
-const caseReceipt = ({ advisory = 'case-a', strict = false, input = 'e'.repeat(64), phpResiduals, deferredPlans } = {}) => {
-  const pins = { advisory, manifest_sha256: manifest, input_sha256: input };
+const caseReceipt = ({ advisory = 'case-a', strict = false, input = 'e'.repeat(64), phpResiduals,
+  deferredPlans, sourceGaps = [], nativeBundles } = {}) => {
+  const pins = { advisory, manifest_sha256: manifest, input_sha256: input,
+    ...(nativeBundles ? { native_bundles: nativeBundles } : {}) };
   let prior = caseDigest([pins]);
   const layers = [
     { stage: 'sink_collection' },
@@ -21,7 +23,7 @@ const caseReceipt = ({ advisory = 'case-a', strict = false, input = 'e'.repeat(6
     { stage: 'fixed_side', pattern_hunk_residuals: 0, native_hunk_residuals: 1,
       ...(phpResiduals === undefined ? {} : { php_hunk_residuals: phpResiduals }) },
     { stage: 'verdict', counted_in_strict_recall: strict, next: strict ? null : 'review_bound_path',
-      next_plan_sha256s: [], source_follow_up: [],
+      next_plan_sha256s: [], source_follow_up: sourceGaps,
       ...(deferredPlans ? { deferred_plan_sha256s: deferredPlans } : {}) },
   ].map(layer => {
     const packet = { ...layer, input_sha256: prior };
@@ -91,5 +93,20 @@ test('receipt tampering and a changed strict total fail closed', () => {
   const duplicate = receipt();
   duplicate.pattern_join.case_evidence[1] = duplicate.pattern_join.case_evidence[0];
   assert.throws(() => investigateRecall(duplicate, investigator), /roster or verdict differs/);
+});
+
+test('both revision-scoped archive members reach review and unbound context stays pending', () => {
+  const binding = { sha256: 'a'.repeat(64), archive_sha256: 'b'.repeat(64), bundle_sha256: 'c'.repeat(64) };
+  const sourceGaps = ['old', 'fixed'].map(side => ({ side, path: 'config.yml', state: 'context_required',
+    context_archives: [binding] }));
+  sourceGaps.push({ side: 'old', path: 'unbound.yml', state: 'context_required' });
+  const input = receipt(caseReceipt({ sourceGaps, nativeBundles: [binding.bundle_sha256] }));
+  const { evidence } = investigateRecall(input, investigator).observations[0];
+  assert.deepEqual(evidence.review_sources, ['old', 'fixed'].map(side => ({
+    side, path: 'config.yml', state: 'archive_context', ...binding,
+  })));
+  assert.deepEqual(evidence.source_gaps, sourceGaps);
+  const unbound = receipt(caseReceipt({ sourceGaps, nativeBundles: [] }));
+  assert.throws(() => investigateRecall(unbound, investigator), /Unbound archive review source/);
 });
 

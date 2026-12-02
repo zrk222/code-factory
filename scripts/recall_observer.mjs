@@ -61,6 +61,15 @@ function observe(row) {
     .sort((a, b) => Number(anchors.has(b.path)) - Number(anchors.has(a.path))
       || Number(b.state === 'parser_recheck') - Number(a.state === 'parser_recheck')
       || a.bytes - b.bytes || a.path.localeCompare(b.path, 'en'));
+  for (const { side, path, state, context_archives = [] } of verdict.source_follow_up ?? []) {
+    if (state !== 'context_required') continue;
+    for (const { sha256, archive_sha256, bundle_sha256 } of context_archives) {
+      requireProof(['old', 'fixed'].includes(side) && typeof path === 'string' && path.length > 0
+        && hex.test(sha256) && hex.test(archive_sha256) && hex.test(bundle_sha256)
+        && row.native_bundles?.includes(bundle_sha256), 'Unbound archive review source');
+      sources.push({ side, path, state: 'archive_context', sha256, archive_sha256, bundle_sha256 });
+    }
+  }
   return { next: verdict.next, plans: verdict.next_plan_sha256s, source_gaps: verdict.source_follow_up,
     ...(verdict.deferred_plan_sha256s ? { deferred_plan_sha256s: verdict.deferred_plan_sha256s } : {}),
     review_sources: sources,
