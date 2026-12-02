@@ -5058,6 +5058,33 @@ rules:
               patterns:
                 - pattern-not: '[...]'
           - focus-metavariable: $CMD
+      - patterns:
+        - pattern-inside: |-
+            class $TYPE {
+              ...
+              function $RUN(...) {
+                ...
+                $RESULT = shell_exec(<... $PREFIX . $this->$FIELD ...>);
+                ...
+              }
+              ...
+            }
+        - pattern-not-inside: |-
+            class $TYPE {
+              ...
+              function $RUN(...) {
+                ...
+                $this->$FIELD = $REPLACEMENT;
+                ...
+              }
+              ...
+            }
+        - pattern-inside: function __construct(..., $INPUT, ...) { ... }
+        - pattern: $this->$FIELD = $VALUE
+        - metavariable-pattern:
+            metavariable: $VALUE
+            pattern: $INPUT[$KEY]
+        - focus-metavariable: $VALUE
     paths:
       exclude: ["**/test/**", "**/tests/**", "**/__tests__/**", "**/testdata/**", "**/test_data/**", "**/test-data/**", "**/fixtures/**", "**/src/test/**", "**/*_test.go", "**/test_*.py", "**/*_test.py", "**/*.test.js", "**/*.test.ts", "**/*.spec.js", "**/*.spec.ts", "**/*Test.java", "**/*Tests.java", "**/*Test.cs", "**/*Tests.cs", "**/*_test.rs", "**/*_spec.rb", "**/exploits/**", "**/exploit/**", "**/poc/**", "**/pocs/**", "**/CVE-*/**", "**/cve-*/**", "**/*.generated.*", "**/*_generated.*", "**/generated/**", "**/__generated__/**", "**/*_pb2.py", "**/*.pb.go", "**/Lib/site-packages/**", "**/site-packages/**", "**/*venv*/**", "**/node_modules/**", "**/vendor/**", "**/third_party/**", "**/third-party/**", "**/bower_components/**", "**/.history/**", "**/*.min.js", "**/tests.rs", "**/test_utils.rs", "**/test_util.rs", "**/testutil/**", "**/testutils/**", "**/TestUtils/**", "**/Pods/**", "**/Carthage/**", "**/spec/**", "**/migrations/**", "**/tests.py"]
     metadata:
@@ -5065,7 +5092,7 @@ rules:
       category: security
       confidence: LOW
       cwe: ["CWE-78"]
-      scope: Function parameters to shell-parsed exec/system/popen text in the same function.
+      scope: Function parameters to shell-parsed command text, and constructor fields used directly by a shell reader in the same class.
   - id: go.parameter-shell-command
     message: A function parameter is built into shell command text, or passed to git as a positional argument that could be read as an option; pass it as a separate exec.Command argument instead of through sh -c, and put "--" before git positional arguments.
     severity: INFO
