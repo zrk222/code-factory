@@ -65,7 +65,8 @@ function observe(row) {
     review_sources: sources,
     missing_families: flow.native_detector_pairing.missing_families,
     coverage: { pattern: coverage.pattern, complete_native_captures: coverage.complete_native_captures },
-    fixed_hunk_residuals: { pattern: fixedSide.pattern_hunk_residuals, native: fixedSide.native_hunk_residuals },
+    fixed_hunk_residuals: { pattern: fixedSide.pattern_hunk_residuals, native: fixedSide.native_hunk_residuals,
+      ...(fixedSide.php_hunk_residuals === undefined ? {} : { php: fixedSide.php_hunk_residuals }) },
     candidates, fixed_side_alerts: alerts.fixed };
 }
 

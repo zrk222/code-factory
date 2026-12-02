@@ -6,7 +6,7 @@ import { investigateRecall } from './recall_observer.mjs';
 const manifest = 'a'.repeat(64), investigator = 'b'.repeat(64);
 const alert = { rule: 'fixture.rule', path: 'sample.ts', line: 2, source_sha256: 'c'.repeat(64) };
 const sourceReport = 'd'.repeat(64);
-const caseReceipt = ({ advisory = 'case-a', strict = false, input = 'e'.repeat(64) } = {}) => {
+const caseReceipt = ({ advisory = 'case-a', strict = false, input = 'e'.repeat(64), phpResiduals } = {}) => {
   const pins = { advisory, manifest_sha256: manifest, input_sha256: input };
   let prior = caseDigest([pins]);
   const layers = [
@@ -18,7 +18,8 @@ const caseReceipt = ({ advisory = 'case-a', strict = false, input = 'e'.repeat(6
         fixed: { alerts: [alert] }, fixed_sarif_sha256: sourceReport,
       }], cross_language_pattern_alerts: { old: { sarif_sha256: sourceReport,
         alerts: [{ ...alert, rule: 'fixture.other', registered_family_match: false }] } } },
-    { stage: 'fixed_side', pattern_hunk_residuals: 0, native_hunk_residuals: 1 },
+    { stage: 'fixed_side', pattern_hunk_residuals: 0, native_hunk_residuals: 1,
+      ...(phpResiduals === undefined ? {} : { php_hunk_residuals: phpResiduals }) },
     { stage: 'verdict', counted_in_strict_recall: strict, next: strict ? null : 'review_bound_path',
       next_plan_sha256s: [], source_follow_up: [] },
   ].map(layer => {
@@ -47,6 +48,14 @@ test('investigator preserves strict score and prioritizes exact evidence for unr
     [['other.ts', false], ['sample.ts', true]]);
   assert.equal(fixed_side_alerts[0].report_sha256, sourceReport);
   assert.deepEqual(result.reflection, [{ route: 'review_bound_path', cases: 1, with_review_candidates: 1 }]);
+});
+
+test('verified PHP fixed-side evidence reaches the observer, including a measured zero', () => {
+  const residuals = options => investigateRecall(receipt(caseReceipt(options)), investigator)
+    .observations[0].evidence.fixed_hunk_residuals;
+  assert.deepEqual(residuals(), { pattern: 0, native: 1 });
+  assert.deepEqual(residuals({ phpResiduals: 0 }), { pattern: 0, native: 1, php: 0 });
+  assert.deepEqual(residuals({ phpResiduals: 2 }), { pattern: 0, native: 1, php: 2 });
 });
 
 test('memory revalidates an exact observation and rejects stale or altered observations', () => {
