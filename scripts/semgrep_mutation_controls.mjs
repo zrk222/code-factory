@@ -162,7 +162,7 @@ export const javascriptControlEndpoints = [
 export const fixedReviewedFindingCounts = Object.freeze({
   'opt.factory.rules.c.unsafe-gets': 2,
   'opt.factory.rules.csharp.disabled-certificate-verification': 1,
-  'opt.factory.rules.csharp.request-command-injection': 7,
+  'opt.factory.rules.csharp.request-command-injection': 9,
   'opt.factory.rules.csharp.request-sql-injection': 10,
   'opt.factory.rules.go.archive-path-traversal': 4,
   'opt.factory.rules.go.disabled-tls-verification': 2,
@@ -319,7 +319,7 @@ export function verifyJavascriptControlMatrix(manifest) {
 
 // Reviewed totals bind the enabled rule set and exact annotated finding count.
 const REVIEWED_RULES = 65;
-const REVIEWED_FINDINGS = 496;
+const REVIEWED_FINDINGS = 498;
 
 export function verifyFindingCountMatrix(manifest, ruleIds) {
   const expectedRuleIds = Object.keys(fixedReviewedFindingCounts).sort();
@@ -348,7 +348,7 @@ export function verifyFlowControlMatrix(manifest, safeCounts, ruleIds) {
   const requiredCounts = {
     go: { command: 5, sql: 4 },
     java: { command: 3, sql: 7 },
-    csharp: { command: 3, sql: 3 },
+    csharp: { command: 5, sql: 3 },
     ruby: { command: 3, sql: 4 },
   };
   for (const [language, families] of Object.entries(requiredCounts)) {

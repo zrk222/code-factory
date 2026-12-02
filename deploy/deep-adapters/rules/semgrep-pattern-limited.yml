@@ -2403,7 +2403,7 @@ rules:
       cwe: ["CWE-89"]
       scope: Typed/framework-constrained local taint candidate; no interprocedural or sanitizer guarantee.
   - id: csharp.request-command-injection
-    message: Request data reaches a command operand; review this local source-to-sink candidate.
+    message: Request or process configuration data reaches a shell operand. Review whether the operand is passed separately.
     severity: INFO
     languages: [csharp]
     mode: taint
@@ -2458,6 +2458,11 @@ rules:
               - pattern: System.Diagnostics.Process.Start("cmd", $ARGS)
           - metavariable-regex: {metavariable: $ARGS, regex: '^(?:\$@?"\s*/[cCkK]\b.*(?<!\{)\{(?!\{)|"\s*/[cCkK]\b[^"]*"\s*\+)'}
           - focus-metavariable: $ARGS
+      - label: RUNNER_ARGUMENTS
+        exact: true
+        patterns:
+        - pattern-inside: $RET $WRAP(..., ProcessConfiguration $PARAM, ...) { ... }
+        - pattern: $PARAM.Arguments
     pattern-sinks:
       - requires: REQ or INTERP
         patterns:
@@ -2490,6 +2495,30 @@ rules:
         patterns:
           - pattern: System.Diagnostics.Process.Start($VALUE)
           - focus-metavariable: $VALUE
+      - requires: RUNNER_ARGUMENTS
+        patterns:
+        - pattern-inside: |-
+            $RET $WRAP(..., ProcessConfiguration $TARGET, ProcessConfiguration $RUNNER, ...) {
+              ...
+              string $TEXT;
+              ...
+              if (<... $RUNNER.TargetFilePath.IndexOf($SHELL, ...) >= 0 ...>) {
+                ...
+                $TEXT = $RAW.Trim();
+                ...
+              } else {
+                ...
+              }
+              ...
+            }
+        - pattern: new ProcessConfigurationBuilder($RUNNER.TargetFilePath).SetArguments($TEXT)
+        - metavariable-regex:
+            metavariable: $SHELL
+            regex: ^"(?i:pwsh|powershell)(?:\.exe)?"$
+        - metavariable-regex:
+            metavariable: $RAW
+            regex: ^\$"
+        - focus-metavariable: $TEXT
     paths:
       exclude: ["**/test/**", "**/tests/**", "**/__tests__/**", "**/testdata/**", "**/test_data/**", "**/test-data/**", "**/fixtures/**", "**/src/test/**", "**/*_test.go", "**/test_*.py", "**/*_test.py", "**/*.test.js", "**/*.test.ts", "**/*.spec.js", "**/*.spec.ts", "**/*Test.java", "**/*Tests.java", "**/*Test.cs", "**/*Tests.cs", "**/*_test.rs", "**/*_spec.rb", "**/exploits/**", "**/exploit/**", "**/poc/**", "**/pocs/**", "**/CVE-*/**", "**/cve-*/**", "**/*.generated.*", "**/*_generated.*", "**/generated/**", "**/__generated__/**", "**/*_pb2.py", "**/*.pb.go", "**/Lib/site-packages/**", "**/site-packages/**", "**/*venv*/**", "**/node_modules/**", "**/vendor/**", "**/third_party/**", "**/third-party/**", "**/bower_components/**", "**/.history/**", "**/*.min.js", "**/tests.rs", "**/test_utils.rs", "**/test_util.rs", "**/testutil/**", "**/testutils/**", "**/TestUtils/**", "**/Pods/**", "**/Carthage/**"]
     metadata:
