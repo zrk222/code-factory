@@ -1,4 +1,12 @@
 {
   "schema": "factory.repository_scope_decision.v1",
-  "decisions": []
+  "decisions": [
+    {
+      "top_level_directory": "sensors-rs",
+      "rationale": "Experimental opt-in Rust accelerator for the security_sensors pack: not built in CI, not part of sync, parity claim removed, Python engine remains the default shipped path.",
+      "evidence": [
+        "adr/security-sensors-integration-v1.md"
+      ]
+    }
+  ]
 }

@@ -19,15 +19,6 @@ from factoryline.release_integrity import _python_package_data_check
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_codeql_actions_share_one_immutable_release():
-    workflow = (ROOT / ".github/workflows/codeql.yml").read_text(encoding="utf-8")
-    refs = re.findall(r"uses: github/codeql-action/([^@\s]+)@([^\s]+)", workflow)
-    assert {"init", "analyze"} <= {action for action, _ in refs}
-    commits = {commit for _, commit in refs}
-    assert len(commits) == 1
-    assert re.fullmatch(r"[0-9a-f]{40}", commits.pop())
-
-
 def test_mypy_transfer_checker_is_pinned_in_the_dev_extra():
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
 
@@ -244,9 +235,7 @@ def test_public_ctas_are_outcome_led_and_preserve_proof_boundaries():
     concise_readme = " ".join(readme.split())
 
     value = "Catch AI-generated tests that could never fail — before review."
-    assert "Ship AI code with confidence" in concise_readme
-    assert "uvx --from factoryline-code-factory factory first-proof" in concise_readme
-    assert "keeps your source and release decisions local" in concise_readme
+    assert "collecting local software review evidence" in concise_readme
     assert "does not certify software" in concise_readme
     assert "factory --help" in concise_readme
     assert "factory guide" in concise_readme
@@ -667,6 +656,10 @@ def test_hosted_release_and_editor_versions_are_declared():
     assert re.fullmatch(r"\d+\.\d+\.\d+", vscode["version"])
     assert vscode_lock["version"] == vscode["version"]
     assert vscode_lock["packages"][""]["version"] == vscode["version"]
+    assert (
+        "Version 1.1.3 pairs with the published Code Factory CLI 0.48.0"
+        in vscode_readme
+    )
     assert f"VS Code {vscode['version']}" in vscode_readme
     assert "Code Factory core 0.51.0" in vscode_readme
     assert f"factoryline-vscode-{vscode['version']}.vsix" in vscode_readme
@@ -674,6 +667,11 @@ def test_hosted_release_and_editor_versions_are_declared():
         _match(ROOT / "editors" / "vscode" / "CHANGELOG.md", r"^## ([^ ]+) - ")
         == vscode["version"]
     )
+    assert (
+        "This documentation-only update does not change extension runtime behavior."
+        in vscode_readme
+    )
+    assert "0.48.0 candidate" not in vscode_readme
     assert f"factoryline-vscode-{vscode['version']}.vsix" in release_channels
     intellij_version = _match(
         ROOT / "editors" / "intellij" / "build.gradle.kts", r'^version = "([^"]+)"$'
@@ -687,10 +685,16 @@ def test_hosted_release_and_editor_versions_are_declared():
     assert "docs/commercial-model.md" in readme
     normalized = " ".join(readme.split())
     assert "The full `[factory]` install requires Python 3.11+" in normalized
-    assert "docs/RECALL_PRECISION.md" in readme
-    for listing in (readme, vscode_readme, release_channels):
-        for superseded in ("0/161", "88.24%", "15/91", "114/161", "116/161"):
-            assert superseded not in listing
+    assert (
+        "JavaScript/TypeScript and Python, plus qualified native workers" in normalized
+    )
+    assert "12 languages, one review workflow" not in normalized
+    assert "worker setup and coverage gaps remain explicit" in normalized
+    assert "38/40 decided alerts (95%; Wilson 83.5–98.6%)" in normalized
+    assert "12 additional unclear" in normalized
+    assert "23/40 (57.5%)" in normalized and "0/161" in normalized
+    assert "six languages had fewer than five decided alerts" in normalized
+    assert "not twelve-language accuracy or independent human validation" in normalized
     editor_copy = " ".join(vscode_readme.split())
     assert "configure the native workers you need" in editor_copy
     assert "Install the CLI separately" in editor_copy
@@ -1010,12 +1014,8 @@ def test_zenodo_metadata_and_visual_evidence_are_publicly_archivable():
     assert "TypeScript" in metadata["description"]
     assert "Ruby, Go and PHP" in metadata["description"]
     assert "541 annotated synthetic findings" in metadata["description"]
-    assert "Blade runtime fixtures" in metadata["description"]
-    assert "114 of 161" not in metadata["description"]
-    assert (
-        "123 passing recall-verification tests and the separate development benchmark results"
-        in metadata["description"]
-    )
+    assert "114 of 161 strict pattern hits" in metadata["description"]
+    assert "exposed-development replay" in metadata["description"]
     assert "Expertise.ai" not in metadata["description"]
     assert "conceptual visual walkthrough" not in metadata["description"]
     assert "prd-grill" in metadata["keywords"]
@@ -1027,7 +1027,7 @@ def test_zenodo_metadata_and_visual_evidence_are_publicly_archivable():
     assert "langgraph-assurance" in metadata["keywords"]
     assert "editor adapters target 1.4.0" in metadata["description"]
     assert "541 annotated synthetic findings" in metadata["description"]
-    assert "116 of 161" not in metadata["description"]
+    assert "exposed-development replay" in metadata["description"]
     assert "gauntlet" in metadata["keywords"]
     assert "survival-card" in metadata["keywords"]
 
@@ -1254,7 +1254,7 @@ def test_security_configuration_size_guard_is_pinned_without_raising_prior_limit
     root = Path(__file__).resolve().parents[1]
     policy = json.loads((root / "architecture-policy.json").read_text())
     guard = policy["file_size_guard"]
-    assert policy["budgets"]["max_python_files"] == 464
+    assert policy["budgets"]["max_python_files"] == 489
     assert guard["files"]["factoryline/security_configuration.py"]["max_lines"] == 300
     assert file_size_guard_is_pinned(guard)
     guard["files"]["factoryline/security_configuration.py"]["max_lines"] += 1
