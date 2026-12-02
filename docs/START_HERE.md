@@ -1,12 +1,14 @@
-# Start here: scan, review, repair
+# Start here
 
-Install the core in your existing project. Use your current tests and CI alongside
-the scan.
+See a test pass on a broken feature and get a shareable proof card.
 
-```powershell
-python -m pip install factoryline-code-factory
-factory scan --root . --static-only
+```text
+uvx --from factoryline-code-factory factory first-proof
 ```
+
+Scan a Python project in one command with
+`uvx --from factoryline-code-factory factory scan --static-only`.
+Use your current tests and CI alongside the scan.
 
 | Choose this when you want to… | Run |
 | --- | --- |
@@ -23,12 +25,12 @@ Text and JSON scans also run two quick advisory checks, shown as `fast` and
 - **Pattern leads** for PHP, JS/TS, Ruby and Go. They read one line at a time,
   do not follow data between lines, and their precision has not been measured.
 - **Dependency advisories**: exactly pinned versions in `requirements*.txt`,
-  `package-lock.json` and `Pipfile.lock` are looked up on OSV.dev. This sends
+  `package-lock.json` and `Pipfile.lock` can be looked up on OSV.dev with `--check-deps`. This sends
   package ecosystem, name and version to `api.osv.dev`, and only when one of
   those files exists. Unpinned requirements are listed, not judged.
 
 They never change the scan state, verdict or exit code and are not part of the
-run receipt. `--no-deps` skips the lookup (use it offline); `--no-fast-checks`
+run receipt. Dependency lookup is off by default. `--no-fast-checks`
 skips both. `--sarif` output and the pre-commit hook do not run them. For a
 release gate that fails on advisories, run
 `python -m factoryline.security_sensors.library_breaches . --fail-closed`.
@@ -44,16 +46,20 @@ smaller limit; an over-budget scan stops and reports the gap. Fix findings, run
 your existing tests, then rerun the affected checks. Reports show file locations
 and audited/discovered counts.
 
-## CI/CD integration: what is supported
+## Other ways to install
+
+- With pipx, run `pipx run --spec factoryline-code-factory factory first-proof`.
+- For a permanent install, run `python -m pip install factoryline-code-factory`.
+
+## Use in CI
 
 ```powershell
-factory scan --root . --json > factory-scan.json
+factory scan --root . --json --require-complete > factory-scan.json
 ```
 
-Retain the JSON output. Exit **0** means no blocking finding or failed check,
-and can still include advisories or incomplete evidence. Exit **2** means blocked
-or invalid analysis. Add `--require-complete` to require both `state` and
-`verdict` to be `PASS`.
+Retain the JSON output. With `--require-complete`, exit **0** requires both
+`state` and `verdict` to be `PASS`. Exit **2** flags incomplete, blocked or
+invalid analysis. Without the flag, incomplete evidence can exit **0**.
 
 Use the maintained [GitHub Proof Review](GITHUB_PROOF_REVIEW.md) integration for
 review comments and [signed receipts](SIGNED_RECEIPTS.md) for verified CI
@@ -75,14 +81,28 @@ evidence. Other CI providers can invoke the CLI and retain the JSON as an artifa
 
 ### Install the full toolchain
 
-The core wheel installs the scanner and coordinator. For Core 0.50.1, install
-the published SpecLine, ForgeLine, HSF, and Prestige wheels in the same Python
-3.11+ environment:
+The core wheel supports Python 3.10+. Use Python 3.11+ for the full toolchain.
+The package extra selects the published versions of SpecLine, ForgeLine, HSF,
+and Prestige that match the installed core.
 
 ```powershell
-python -m pip install "factoryline-code-factory[factory]==0.50.1"
+python -m pip install "factoryline-code-factory[factory]"
+```
+
+For ForgeLine JavaScript checks, install Node.js. For exact JavaScript and
+TypeScript QA with current ForgeLine source builds and for TSX with the
+published ForgeLine, make the TypeScript module resolvable from the project
+root. Code Factory CI uses Node 22 and TypeScript 5.9.3:
+
+```text
+npm install --no-save --no-package-lock typescript@5.9.3
 factory doctor --strict --json
 ```
+
+When reusing a shared compiler, set `NODE_PATH` to the directory that contains
+its `typescript` package before running doctor. A missing compiler can leave
+the function inventory advisory-only and cause strict doctor to report
+`mjs feature canary failed`. The core Python static scan can run without Node.
 
 The distribution names differ from their commands: `specline`, `forge`, `hsf`,
 and `prestige`. The core scan does not require those packages. For a source

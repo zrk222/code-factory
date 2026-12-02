@@ -16,7 +16,7 @@ Start here:
 Next steps:
   Check the 5 bricks factory doctor
   Preview the chain  factory init && factory assemble <feature> --dry-run
-  More scan options  factory scan --help (--no-deps skips the OSV lookup)
+  More scan options  factory scan --help (--check-deps opts into OSV)
   Setup as JSON      factory doctor --strict --json
   All commands       factory --help-all
 

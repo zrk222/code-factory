@@ -59,7 +59,7 @@ def scan_json(project, capsys, *extra):
 
 
 def test_json_scan_includes_fast_checks_sorted_and_advisory(project, capsys, _hermetic):
-    code, out = scan_json(project, capsys)
+    code, out = scan_json(project, capsys, "--check-deps")
     fc = out["fast_checks"]
     assert code == 0  # advisory: findings do not change the exit code
     assert out["state"] == "INCOMPLETE" and out["verdict"] == "INCOMPLETE"
@@ -74,8 +74,9 @@ def test_json_scan_includes_fast_checks_sorted_and_advisory(project, capsys, _he
     assert len(_hermetic.calls) == 1  # one batched OSV request
 
 
-def test_no_deps_skips_network(project, capsys, _hermetic):
-    _, out = scan_json(project, capsys, "--no-deps")
+@pytest.mark.parametrize("options", [[], ["--no-deps"]])
+def test_no_deps_skips_network(project, capsys, _hermetic, options):
+    _, out = scan_json(project, capsys, *options)
     assert out["fast_checks"]["dependencies"]["state"] == "SKIPPED"
     assert out["fast_checks"]["patterns"]["finding_count"] == 1
     assert _hermetic.calls == []
@@ -95,13 +96,13 @@ def test_sarif_never_runs_fast_checks(project, capsys, _hermetic):
 
 def test_no_manifest_means_no_network(tmp_path, capsys, _hermetic):
     (tmp_path / "app.py").write_text("x = 1\n", encoding="utf-8")
-    _, out = scan_json(tmp_path, capsys)
+    _, out = scan_json(tmp_path, capsys, "--check-deps")
     assert out["fast_checks"]["dependencies"]["state"] == "NO_MANIFESTS"
     assert _hermetic.calls == []
 
 
 def test_text_output_lines(project, capsys):
-    assert main(["scan", "--root", str(project)]) == 0
+    assert main(["scan", "--root", str(project), "--check-deps"]) == 0
     text = capsys.readouterr().out
     assert "fast     : 1 pattern leads" in text
     assert "deps     : 3 packages from 1 manifest(s): 1 with known advisories" in text
@@ -115,7 +116,7 @@ def test_osv_outage_is_partial_not_failure(project, capsys, monkeypatch):
         raise OSError("offline")
 
     monkeypatch.setattr(lb, "_http_fetch", boom)
-    code, out = scan_json(project, capsys)
+    code, out = scan_json(project, capsys, "--check-deps")
     d = out["fast_checks"]["dependencies"]
     assert code == 0 and d["state"] == "PARTIAL" and d["unknown_count"] == 2
 

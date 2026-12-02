@@ -12,7 +12,7 @@ when the SPDX field supplies the declaration. [Metadata standard](https://peps.p
 
 | Distribution | Version | SPDX expression | Python |
 | --- | --- | --- | --- |
-| [Code Factory](https://pypi.org/project/factoryline-code-factory/0.50.0/) | 0.50.0 | MIT OR Apache-2.0 | 3.10+ |
+| [Code Factory](https://pypi.org/project/factoryline-code-factory/0.50.1/) | 0.50.1 | MIT OR Apache-2.0 | 3.10+ |
 | [SpecLine](https://pypi.org/project/code-factory-1-spec/0.5.4/) | 0.5.4 | MIT OR Apache-2.0 | 3.11+ |
 | [ForgeLine](https://pypi.org/project/code-factory-2-forge/0.10.8/) | 0.10.8 | MIT OR Apache-2.0 | 3.11+ |
 | [HSF](https://pypi.org/project/code-factory-3-compile/0.5.5/) | 0.5.5 | MIT OR Apache-2.0 | 3.11+ |

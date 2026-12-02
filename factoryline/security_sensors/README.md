@@ -4,7 +4,8 @@ A small single-line regex scanner (PHP, TS/JS, Ruby, Go) plus an OSV
 dependency check. It reports known risky code patterns and known-vulnerable
 library versions. It does not test for or exploit breaches.
 
-Also runs inside `factory scan` (advisory, see docs/START_HERE.md; `--no-deps`, `--no-fast-checks`).
+Also runs inside `factory scan` (advisory, see docs/START_HERE.md). Use
+`--check-deps` to opt into OSV or `--no-fast-checks` to omit the advisory block.
 
 Run: `python -m factoryline.security_sensors [--sarif] [--exclude DIR] TARGET`
 Dependencies: `python -m factoryline.security_sensors.library_breaches TARGET [--fail-closed]`
@@ -19,7 +20,7 @@ Self-test: `python -m factoryline.security_sensors.selftest`
 - Some rules match on a bare token (for example `eval(`, `deepMerge`,
   `text/template`) and will produce false positives on safe code.
 
-## Rust engine (`sensors-rs`)
+## Rust engine (`examples/security-sensors-rust`)
 Experimental and opt-in (`engine="rust"`). It carries its own copy of the rules
 and is not kept in sync with `core.RULES` (Rust's regex crate has no
 lookarounds, and the Python `unless` suppression is not ported). The two

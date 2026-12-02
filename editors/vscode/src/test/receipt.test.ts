@@ -176,7 +176,8 @@ const workspaceEvents = new Map<string, (value?: any) => void>();
 const diagnosticEntries = new Map<string, unknown[]>();
 let workspaceTrusted = true;
 let activeDocument: any;
-const workspaceRoot = path.resolve(os.tmpdir(), "cf-evidence");
+let workspaceRoot = path.resolve(os.tmpdir(), "cf-evidence");
+let acceptDraft = false;
 let openedDocuments = 0;
 let disposedResources = 0;
 const disposable = { dispose() { disposedResources += 1; } };
@@ -193,6 +194,7 @@ const fakeWatcher = {
 };
 const fakeVscode = {
   EventEmitter: FakeEventEmitter,
+  ViewColumn: { Beside: -2 },
   workspace: {
     createFileSystemWatcher: () => fakeWatcher,
     onDidChangeTextDocument: (handler: (event: any) => void) => { workspaceEvents.set("change", handler); return disposable; },
@@ -203,13 +205,15 @@ const fakeVscode = {
     getConfiguration: () => ({ get: (_key: string, fallback: unknown) => fallback }),
     onDidGrantWorkspaceTrust: (handler: () => void) => { workspaceEvents.set("trust", handler); return disposable; },
     textDocuments: [],
+    openTextDocument: async (uri: unknown) => uri === activeDocument?.uri ? activeDocument : { uri },
     get isTrusted() { return workspaceTrusted; },
     getWorkspaceFolder: (uri: any) => uri.scheme === "file" ? { uri: { scheme: "file", fsPath: workspaceRoot } } : undefined,
   },
   window: {
     createOutputChannel: () => outputChannel,
     registerTreeDataProvider: (id: string) => { registeredProviders.push(id); return disposable; },
-    showWarningMessage: async (message: string) => { warningMessages.push(message); return undefined; },
+    showWarningMessage: async (message: string) => { warningMessages.push(message); return acceptDraft ? "Open proof draft" : undefined; },
+    showQuickPick: async (items: unknown[]) => items[0],
     showTextDocument: async () => { openedDocuments += 1; },
     get activeTextEditor() { return activeDocument ? { document: activeDocument } : undefined; },
   },
@@ -306,11 +310,31 @@ void (async () => {
     await draftCommand(docUri, 0, "test_lifecycle");
     assert.match(warningMessages.at(-1) || "", /trusted workspace/);
     workspaceTrusted = true;
+    await draftCommand();
+    assert.match(warningMessages.at(-1) || "", /test_lifecycle.*line 1/);
+    assert.equal(openedDocuments, 0, "the unconfirmed editor action must stay read-only");
     trustEvent();
     await new Promise(resolve => setTimeout(resolve, 180));
     assert.equal(diagnosticEntries.get(docUri.toString())?.length, 1, "trust grant should refresh open-document diagnostics");
     closeEvent(doc);
     assert.equal(diagnosticEntries.has(docUri.toString()), false, "closing a document should remove its diagnostics");
+    const proofRoot = await fs.mkdtemp(path.join(os.tmpdir(), "cf-editor-first-proof-"));
+    try {
+      workspaceRoot = proofRoot;
+      const source = path.join(proofRoot, "test_lifecycle.py");
+      await fs.writeFile(source, doc.getText());
+      activeDocument = { ...doc, uri: fakeVscode.Uri.file(source) };
+      acceptDraft = true;
+      await draftCommand();
+      const manifest = requirementProofManifestPath(proofRoot, testProofId("test_lifecycle.py", "test_lifecycle", 0));
+      const original = await fs.readFile(manifest, "utf8");
+      assert.equal(JSON.parse(original).approval.state, "unapproved");
+      await draftCommand(activeDocument.uri, 0, "test_lifecycle");
+      assert.equal(await fs.readFile(manifest, "utf8"), original);
+      assert.equal(openedDocuments, 2, "each click opens the same local proof beside the test");
+    } finally {
+      await fs.rm(proofRoot, { recursive: true, force: true });
+    }
     const beforeDeactivate = disposedResources;
     deactivate();
     assert.equal(disposedResources, beforeDeactivate + 1);

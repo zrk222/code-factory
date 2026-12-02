@@ -6,7 +6,7 @@ not covered by `run_receipt_sha256`. Any failure here becomes an ERROR entry
 instead of breaking the scan.
 
 Network: the dependency check sends package ecosystem, name and version to
-api.osv.dev, and only when a manifest is found. Use --no-deps to skip it.
+api.osv.dev only when the lookup is explicitly requested and a manifest exists.
 """
 
 from __future__ import annotations
@@ -84,7 +84,7 @@ def _dependency_section(root: Path) -> tuple[dict, list[dict]]:
 
 
 def run_fast_checks(
-    root: Path, *, patterns: bool = True, deps: bool = True
+    root: Path, *, patterns: bool = True, deps: bool = False
 ) -> dict[str, Any]:
     root = Path(root).resolve()
     out: dict[str, Any] = {

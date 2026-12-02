@@ -5,11 +5,11 @@ small feature or risky workflow, not a whole migration.
 
 This is an optional, feature-scoped adoption route. To explore the tool without
 changing repository setup, start with `factory scan --root .` instead. You only
-need the ForgeLine packages below if you want an SSAT-backed workflow.
+need [the full toolchain](START_HERE.md#install-the-full-toolchain) if you
+want an SSAT-backed workflow. Install it with Python 3.11+ before these steps.
 
 ```powershell
 cd path\to\your-repository
-pip install factoryline-code-factory==0.47.0 code-factory-1-spec==0.5.4 "code-factory-2-forge>=0.10.8"
 factory doctor --json
 factory init .
 forge adopt <feature> --root .

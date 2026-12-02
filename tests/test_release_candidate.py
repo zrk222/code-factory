@@ -1031,6 +1031,85 @@ def test_monthly_cap_receipt_flag_rejects_wrong_tag(
         )
 
 
+def test_0510_cadence_exception_is_owner_source_and_run_bound(
+    tmp_path: Path, monkeypatch
+) -> None:
+    _write_exception_policy(tmp_path, False)
+    issued = datetime.now(timezone.utc)
+    commit = "c" * 40
+    path = tmp_path / "exception.json"
+    path.write_text(
+        json.dumps(
+            {
+                "schema": "factory.release-cadence-exception.v1",
+                "channel": "core",
+                "version": "0.51.0",
+                "candidate_tag": "v0.51.0",
+                "source_commit": commit,
+                "requesting_actor": "zrk222",
+                "reason": "Owner approved the one-time core 0.51.0 cadence exception.",
+                "issued_at": issued.isoformat(),
+                "expires_at": (issued + timedelta(minutes=30)).isoformat(),
+                "workflow_run_id": "12345",
+                "workflow_run_attempt": "2",
+                "environment": "pypi",
+                "environment_authorized": True,
+                "publish_enabled": True,
+                "monthly_cap_exception": True,
+                "one_time_version_opt_in": "0.51.0",
+                "owner_request_record": {
+                    "request": "bypass cadence and publish",
+                    "recorded_at": issued.isoformat(),
+                    "scope": ["core 0.51.0"],
+                    "candidate_sha": commit,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_ACTOR", "zrk222")
+    monkeypatch.setenv("GITHUB_RUN_ID", "12345")
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "2")
+
+    def load(version="0.51.0", sha=commit):
+        return candidate._cadence_exception_payload(
+            tmp_path,
+            path,
+            {"version": version, "commit": sha},
+            "core",
+            f"v{version}",
+            {"approved_by": "zrk222"},
+        )
+
+    result = load()
+    assert result["one_time_version_opt_in"] == "0.51.0"
+    cadence = {
+        "release_train_status": "valid",
+        "available": True,
+        "admission": False,
+        "state": "rate_limited",
+        "max_releases_30d": 4,
+        "recent_count": 5,
+    }
+    assert candidate._cadence_admission(cadence, result)[0] is True
+    assert (
+        candidate._cadence_admission({**cadence, "available": False}, result)[0]
+        is False
+    )
+    with pytest.raises(ValueError, match="candidate identity"):
+        load(sha="d" * 40)
+    with pytest.raises(ValueError, match="exact approved"):
+        load(version="0.51.1")
+    monkeypatch.setenv("GITHUB_ACTOR", "other")
+    with pytest.raises(ValueError, match="owner dispatch"):
+        load()
+    monkeypatch.setenv("GITHUB_ACTOR", "zrk222")
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "3")
+    with pytest.raises(ValueError, match="run attempt"):
+        load()
+
+
 def test_cadence_exception_rejects_expired_candidate(
     tmp_path: Path, monkeypatch
 ) -> None:

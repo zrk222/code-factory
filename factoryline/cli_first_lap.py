@@ -15,7 +15,7 @@ def add_scan_parser(sub: Any) -> None:
     scan = sub.add_parser(
         "scan",
         help="check your code and show findings, missing checks, and next steps",
-        description="Default scan runs applicable local checks and authorized configured workers. Use --static-only for Python source checks without workers. Text and JSON output also include advisory fast checks (PHP/JS/TS/Ruby/Go patterns, known advisories for pinned dependencies); --no-deps and --no-fast-checks skip them.",
+        description="Run local checks and configured workers. Use --static-only to skip workers, --check-deps to look up pinned dependencies on OSV, or --no-fast-checks to omit supplemental leads.",
         epilog="Exit 0: no blocking findings/checks (advisories may remain). Exit 2: blocked or invalid analysis. INCOMPLETE means evidence gaps remain; it is not release approval. Base static analysis covers Python; other languages require workers.",
     )
     scan.add_argument("--root", default=".")
@@ -44,10 +44,16 @@ def add_scan_parser(sub: Any) -> None:
     formats = scan.add_mutually_exclusive_group()
     for flag in ("json", "sarif", "output-contract", "pre-commit-config"):
         formats.add_argument("--" + flag, action="store_true")
-    scan.add_argument(
+    dependencies = scan.add_mutually_exclusive_group()
+    dependencies.add_argument(
+        "--check-deps",
+        action="store_true",
+        help="send pinned package names and versions to api.osv.dev for an advisory lookup",
+    )
+    dependencies.add_argument(
         "--no-deps",
         action="store_true",
-        help="skip the dependency advisory check (it sends package names and versions to api.osv.dev when a requirements file or lockfile is found)",
+        help="keep dependency advisory lookup offline (the default)",
     )
     scan.add_argument(
         "--no-fast-checks",
@@ -72,7 +78,7 @@ def add_parser(sub: Any) -> None:
     """Register scan and the First Lap activation and observation commands."""
     first_proof = sub.add_parser(
         "first-proof",
-        help="run a local sandbox demonstration and bounded workspace inventory",
+        help="see a test pass even after its example feature is broken",
     )
     first_proof.add_argument("--root", default=".")
     first_proof.add_argument("--out-dir", help="workspace-contained output directory")
@@ -227,9 +233,21 @@ def run(args: Any) -> int:
 
 
 def _run_first_proof(args: Any) -> int:
-    from .adoption import AdoptionError, run_first_proof
+    from .adoption import (
+        FIRST_PROOF_ASSERTION,
+        FIRST_PROOF_MUTATION,
+        FIRST_PROOF_ORIGINAL,
+        FIRST_PROOF_STRONG_ASSERTION,
+        AdoptionError,
+        run_first_proof,
+    )
     from .e2e_proof import E2EProofError
 
+    if not args.json:
+        print(
+            "Runs a built-in sample. Your project code is not opened, run, or uploaded.",
+            flush=True,
+        )
     try:
         result = run_first_proof(
             Path(args.root).resolve(),
@@ -251,17 +269,22 @@ def _run_first_proof(args: Any) -> int:
     if args.json:
         print(json.dumps(result, indent=2, sort_keys=True))
     else:
-        print("factory first-proof")
-        print("=" * 44)
-        print("result   : HOLLOW_TEST_DETECTED")
-        print(
-            "meaning  : the sandbox negative check also passed, so the test could not say no"
-        )
-        print(f"receipt  : {result['activation_path']}")
-        print(f"share    : {result['proof_card']['paths']['svg']}")
-        print(
-            "boundary : sandbox demo plus bounded inventory; no project code was executed or uploaded"
-        )
+        print("The feature broke. The test still passed.")
+        print()
+        print(f"{'Original: free shipping on $50+':<36} | Broken: never free")
+        print(f"{FIRST_PROOF_ORIGINAL:<36} | {FIRST_PROOF_MUTATION}")
+        print(f"{'Weak test passed':<36} | Weak test passed")
+        print(f"{'Strong test passed':<36} | Strong test failed")
+        print()
+        print(f"Weak:   {FIRST_PROOF_ASSERTION}")
+        print(f"Strong: {FIRST_PROOF_STRONG_ASSERTION}")
+        print()
+        print(f"Open or share the card: {result['proof_card']['paths']['svg']}")
+        print(f"Local evidence: {result['activation_path']}")
+        print("Run this on your own tests: factory scan --root . --static-only")
+        print("Example finding from a sample test:")
+        print("  test_shipping.py:1  QUALITY_HOLLOW_TEST")
+        print("  The test has no assertion that can fail when the feature breaks.")
     return 0
 
 
@@ -337,7 +360,7 @@ def _attach_fast_checks(result: dict, args: Any) -> None:
     from .security_sensors.fast_checks import run_fast_checks
 
     result["fast_checks"] = run_fast_checks(
-        Path(args.root).resolve(), deps=not getattr(args, "no_deps", False)
+        Path(args.root).resolve(), deps=getattr(args, "check_deps", False)
     )
 
 

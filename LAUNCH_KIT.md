@@ -127,12 +127,8 @@ Show HN: A proof-first factory for AI-assisted software work
 > design tokens, and release policies. If the evaluator still passes, the tool
 > reports the control as hollow instead of treating its presence as proof.
 >
-> The components work independently, but the base package connects them:
->
-> ```bash
-> pip install factoryline-code-factory==0.47.0 code-factory-1-spec==0.5.4 "code-factory-2-forge>=0.10.8" code-factory-3-compile==0.5.5 code-factory-4-design==0.8.0
-> factory doctor --strict --json
-> ```
+> Start with the [published install and first proof](https://github.com/zrk222/code-factory#the-five-bricks).
+> The full toolchain uses Python 3.11+.
 >
 > It is local, MIT/Apache licensed, and does not replace code review. I would
 > especially value criticism from people maintaining existing repositories:
