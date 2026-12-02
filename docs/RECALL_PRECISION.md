@@ -23,10 +23,21 @@ The current release candidate has no fresh held-out recall measurement.
 
 ## Native detection gap
 
-On the registered exposed-161 replay, **93 of 130 extraction-qualified cases
-had a strict match**. The other **37** still need detector or evidence work.
-The overall **116/161** also includes 23 matches from cases without a
-verified native pair. Extraction and strict detection measure different stages.
+The registered exposed-161 replay measured **116 combined strict matches**.
+Native extraction and detection account for different stages. The 93 strict
+matches with verified extraction include matches from either scanner lane.
+
+| Native extraction | Combined strict match | No strict credit | Total |
+| --- | ---: | ---: | ---: |
+| Verified | 93 | 37 | 130 |
+| Unverified | 23 | 8 | 31 |
+| Total | 116 | 45 | 161 |
+
+Five of the eight cases without a verified native pair already have a
+registered capture route, three for Go and two for PHP. The remaining
+three need coverage review. One is a scored Go miss with generated files
+excluded on both sides. Two lack the old-side or in-scope source needed
+to score the case.
 
 | Follow-up for extracted cases without a strict match | Cases |
 | --- | ---: |
@@ -39,8 +50,11 @@ verified native pair. Extraction and strict detection measure different stages.
 | Review the registered fix scope | 1 |
 
 Prioritize the 21 native detector cases, then the eight source routes and the
-missing TLS query. A new match needs a registered family and source-bound
-evidence. The replay incorporates 123 CodeQL pairs and seven PHP pairs.
+missing TLS query. Each row records its primary follow-up. A case can also
+have pending source, family, or location checks. Keep these visible beside
+the primary route, and verify old and fixed packet coverage and residuals
+before changing the score. The replay incorporates 123 CodeQL pairs and
+seven PHP pairs.
 Its SHA-256 is \`4c05f2e385c9ab222a9441f18cadb12f42574fc4ff179ee3043eb98071d617ce\`.
 [Replay verification](https://github.com/zrk222/code-factory/pull/498).
 
