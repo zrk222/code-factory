@@ -1,5 +1,4 @@
 """Rule behaviour: known false positives stay silent, known detections fire."""
-from pathlib import Path
 
 import pytest
 
@@ -21,7 +20,7 @@ CASES = [
     ("a.php", '$q = "SELECT * FROM t WHERE a=" . (int)$_GET["a"];\n', []),
     ("a.php", '$q = "SELECT * FROM t WHERE a=" . $_GET["a"];\n', ["PHP-SQLI-002"]),
     ("a.php", "eval($_POST['x']);\n", ["PHP-EVAL-001"]),
-    ("a.go", 'var s = &http.Server{ReadHeaderTimeout: 5}\n', []),
+    ("a.go", "var s = &http.Server{ReadHeaderTimeout: 5}\n", []),
     ("a.go", 'var s = &http.Server{Addr: ":80"}\n', ["GO-TIMEOUT-002"]),
 ]
 
@@ -31,7 +30,9 @@ def test_rule_cases(tmp_path, name, src, expected):
     f = tmp_path / name
     f.write_text(src, encoding="utf-8")
     lang = {".rb": "ruby", ".php": "php", ".go": "go"}[f.suffix]
-    assert sorted(x.rule_id for x in scan_file(f, lang, root=tmp_path)) == sorted(expected)
+    assert sorted(x.rule_id for x in scan_file(f, lang, root=tmp_path)) == sorted(
+        expected
+    )
 
 
 def test_known_limitation_no_data_flow(tmp_path):
@@ -43,3 +44,44 @@ def test_known_limitation_no_data_flow(tmp_path):
 
 def test_selftest_passes_with_exact_counts():
     assert run_selftest()["pass"] is True
+
+
+def test_cache_skips_unchanged_files_and_invalidates_on_change(tmp_path):
+    from factoryline.security_sensors.core import scan_tree
+
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "a.php").write_text("<?php eval($_GET['x']);\n", encoding="utf-8")
+    (src / "b.js").write_text("const x = 1;\n", encoding="utf-8")
+    cache = tmp_path / "cache.json"
+    first = scan_tree(src, cache_path=cache)
+    assert first["cache_hits"] == 0 and first["finding_count"] == 1
+    second = scan_tree(src, cache_path=cache)
+    assert second["cache_hits"] == 2
+    assert second["findings"] == first["findings"]
+    (src / "b.js").write_text("eval(x);\n", encoding="utf-8")
+    third = scan_tree(src, cache_path=cache)
+    assert third["cache_hits"] == 1 and third["finding_count"] == 2
+
+
+def test_cache_discarded_on_ruleset_change_or_corruption(tmp_path, monkeypatch):
+    from factoryline.security_sensors import core
+
+    (tmp_path / "a.php").write_text("<?php eval($_GET['x']);\n", encoding="utf-8")
+    cache = tmp_path / "c.json"
+    core.scan_tree(tmp_path, cache_path=cache)
+    monkeypatch.setattr(core, "_ruleset_fingerprint", lambda: "different")
+    assert core.scan_tree(tmp_path, cache_path=cache)["cache_hits"] == 0
+    cache.write_text("not json", encoding="utf-8")
+    monkeypatch.undo()
+    assert core.scan_tree(tmp_path, cache_path=cache)["cache_hits"] == 0
+
+
+def test_findings_deduped_and_sorted_errors_first(tmp_path):
+    from factoryline.security_sensors.core import scan_tree
+
+    (tmp_path / "z.php").write_text("<?php eval($_GET['x']);\n", encoding="utf-8")
+    (tmp_path / "a.php").write_text("<?php echo $_GET['n'];\n", encoding="utf-8")
+    r = scan_tree(tmp_path)
+    assert [f["level"] for f in r["findings"]] == ["error", "warning"]
+    assert [f["uri"] for f in r["findings"]] == ["z.php", "a.php"]

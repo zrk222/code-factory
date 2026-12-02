@@ -1,6 +1,7 @@
 """Selftest: triptych canaries (vulnerable fires / clean silent / mutated
 adapts) + determinism golden. Mirrors builtin_pack canary doctrine. Exit 0 =
 all canaries pass."""
+
 from __future__ import annotations
 
 import json
@@ -74,9 +75,17 @@ eval($s);
 }
 
 # Exact counts: a canary that only checks ">= n" hides false positives.
-EXPECT = {"vuln.php": 3, "vuln.go": 1, "vuln.rb": 2, "vuln.js": 2,
-          "clean.php": 0, "clean.go": 0, "mutated.php": 1,
-          "clean_int.php": 0, "clean.rb": 0}
+EXPECT = {
+    "vuln.php": 3,
+    "vuln.go": 1,
+    "vuln.rb": 2,
+    "vuln.js": 2,
+    "clean.php": 0,
+    "clean.go": 0,
+    "mutated.php": 1,
+    "clean_int.php": 0,
+    "clean.rb": 0,
+}
 
 
 def run_selftest() -> dict:
@@ -94,9 +103,9 @@ def run_selftest() -> dict:
             results[name] = {"expect": want, "got": got, "ok": got == want}
         results["known-misses"] = {
             "info": "no data flow: documented limitation",
-            "undetected": sorted(n for n in KNOWN_MISSES
-                                 if counts.get(n, 0) == 0),
-            "ok": True}
+            "undetected": sorted(n for n in KNOWN_MISSES if counts.get(n, 0) == 0),
+            "ok": True,
+        }
         # determinism golden: two scans byte-identical (minus volatile root)
         r2 = scan_tree(root)
         a = json.dumps(report["findings"], sort_keys=True)
@@ -105,11 +114,12 @@ def run_selftest() -> dict:
         # SARIF shape sanity
         sarif = to_sarif(report)
         run = sarif["runs"][0]
-        results["sarif-shape"] = {"ok": bool(run.get("results")
-                                             and run["tool"]["driver"]["rules"])}
+        results["sarif-shape"] = {
+            "ok": bool(run.get("results") and run["tool"]["driver"]["rules"])
+        }
     results["pass"] = all(
-        v.get("ok", False) for k, v in results.items()
-        if isinstance(v, dict))
+        v.get("ok", False) for k, v in results.items() if isinstance(v, dict)
+    )
     return results
 
 

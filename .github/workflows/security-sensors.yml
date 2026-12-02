@@ -1,0 +1,44 @@
+name: Security sensors
+
+on:
+  pull_request:
+    paths:
+      - "factoryline/security_sensors/**"
+      - "tests/test_security_sensors_*.py"
+      - "tests/test_library_breach_gate.py"
+      - ".github/workflows/security-sensors.yml"
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --upgrade pip pytest
+      - name: Self-test and hermetic tests (no network)
+        run: |
+          python -m factoryline.security_sensors.selftest
+          python -m pytest -q tests/test_security_sensors_rules.py tests/test_security_sensors_pack.py tests/test_library_breach_gate.py
+
+  osv-release-gate:
+    # Release gate: live OSV lookup of the pinned adapter requirements. Fails on
+    # any known advisory, and fails closed when OSV is unreachable or a
+    # requirement is unpinned. The only network call is api.osv.dev.
+    if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.12"
+      - name: OSV dependency gate (fail closed)
+        run: python -m factoryline.security_sensors.library_breaches deploy/deep-adapters --fail-closed
