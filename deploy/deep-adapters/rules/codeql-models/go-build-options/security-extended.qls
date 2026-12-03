@@ -1,0 +1,4 @@
+- import: codeql-suites/go-security-extended.qls
+  from: codeql/go-queries
+  version: 1.6.11
+- query: FileDerivedBuildOption.ql

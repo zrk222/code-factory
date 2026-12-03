@@ -1,0 +1,5 @@
+name: factory/go-build-options
+version: 0.0.1
+extractor: go
+dependencies:
+  codeql/go-all: 7.3.2

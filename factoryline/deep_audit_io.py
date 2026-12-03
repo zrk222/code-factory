@@ -20,7 +20,6 @@ from collections import Counter
 from pathlib import Path, PureWindowsPath
 from urllib.parse import unquote
 from . import windows_reserved_segment as _windows_reserved
-
 from .repository_checkpoint_audit import (
     _full_repository_checkpoint_identity as _full_repository_checkpoint_identity,
     _full_repository_checkpoint_rows as _full_repository_checkpoint_rows,
@@ -42,6 +41,7 @@ from .runtime_audit_common import (
 _FACTORY_CODEQL_QUERIES = (
     "factory/csharp-revocation/0.0.1/RevocationFlagPolarity.ql",
     "factory/csharp-revocation/0.0.1/UncheckedBinaryFrameLength.ql",
+    "factory/go-build-options/0.0.1/FileDerivedBuildOption.ql",
     "factory/java-legacy-tls/0.0.1/LegacyTlsFactory.ql",
 )
 LIMIT = 10_000_000
