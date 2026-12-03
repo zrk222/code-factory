@@ -6620,3 +6620,28 @@ def test_shipped_codeql_profiles_bind_ram_to_lane(language):
     analyze = profile["commands"][1]["argv"]
     assert analyze[1:3] == ["database", "analyze"]
     assert [a for a in analyze if a.startswith("--ram=")] == ["--ram={ram_mib}"]
+
+
+def test_csharp_profile_preserves_diagnostics_above_old_report_limit(tmp_path):
+    import subprocess
+    import sys
+
+    profile = json.loads(
+        (
+            Path(__file__).parents[1]
+            / "deploy/deep-adapters/profiles/codeql-csharp-full.json"
+        ).read_text()
+    )
+    argv = profile["commands"][2]["argv"]
+    notifications = [{"message": {"text": "diagnostic " * 100}}] * 1024
+    invocations = [{"toolExecutionNotifications": notifications}]
+    raw = json.dumps({"runs": [{"tool": {}, "invocations": invocations}]}).encode()
+    assert len(raw) > 1024 * 1024
+    report = tmp_path / "native.sarif"
+    report.write_bytes(raw)
+
+    subprocess.run([sys.executable, *argv[2:-1], str(report)], check=True)
+
+    normalized = json.loads(report.read_bytes())
+    assert normalized["runs"][0]["invocations"] == invocations
+    assert normalized["properties"]["factory_native_raw_sha256"] == sha256_bytes(raw)
