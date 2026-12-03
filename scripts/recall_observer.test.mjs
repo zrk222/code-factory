@@ -1,20 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { caseDigest, sha256 } from './recall_harness.mjs';
-import { bindArchiveReviewContext, bindGitReviewContext, investigateRecall, writeRecallObservations } from './recall_observer.mjs';
+import { bindArchiveReviewContext, bindGitReviewContext, compareScannableRepairs, investigateRecall, writeRecallObservations } from './recall_observer.mjs';
 import { inputFingerprint } from './verify_registered_recall.mjs';
 
 const manifest = 'a'.repeat(64), investigator = 'b'.repeat(64);
 const alert = { rule: 'fixture.rule', path: 'sample.ts', line: 2, source_sha256: 'c'.repeat(64) };
 const sourceReport = 'd'.repeat(64);
 const caseReceipt = ({ advisory = 'case-a', strict = false, input = 'e'.repeat(64), phpResiduals,
-  deferredPlans, sourceGaps = [], nativeBundles, patternAlerts, traceFlow, coverage, next = 'review_bound_path' } = {}) => {
+  deferredPlans, sourceGaps = [], nativeBundles, patternAlerts, traceFlow, coverage, scannableScore, next = 'review_bound_path' } = {}) => {
   const pins = { advisory, manifest_sha256: manifest, input_sha256: input,
-    ...(nativeBundles ? { native_bundles: nativeBundles } : {}) };
+    ...(nativeBundles ? { native_bundles: nativeBundles } : {}),
+    ...(scannableScore ? { scannable_score_sha256: scannableScore } : {}) };
   let prior = caseDigest([pins]);
   const layers = [
     { stage: 'sink_collection' },
@@ -57,6 +59,45 @@ test('investigator preserves strict score and prioritizes exact evidence for unr
     [['other.ts', false], ['sample.ts', true]]);
   assert.equal(fixed_side_alerts[0].report_sha256, sourceReport);
   assert.deepEqual(result.reflection, [{ route: 'review_bound_path', cases: 1, with_review_candidates: 1 }]);
+});
+
+test('scannable repair reconciles exact side and source coverage without changing credit', () => {
+  const path = 'cross.ts';
+  const gap = side => ({ side, path, state: 'cross_language' });
+  const capture = { sarif_sha256: sourceReport, coverage_sha256: investigator };
+  const prepared = (recovered, proof) => ({ inventoried_paths: 1, inventory_sha256: manifest,
+    routes: [recovered ? { path, state: 'pattern_parsed', scope: 'scannable', sha256: alert.source_sha256, bytes: 8 }
+      : { path, state: 'cross_language' }], ...(proof ? { scannable_capture: proof } : {}) });
+  const pair = ({ old = false, fixed = false, proof = capture, gaps, strict } = {}) => {
+    const coverage = { source_routing: { old: prepared(old, old && proof), fixed: prepared(fixed, fixed && proof) } };
+    const baseline = receipt(caseReceipt({ coverage, strict, sourceGaps: gaps ?? [gap('old'), gap('fixed')].filter(
+      item => !(item.side === 'old' ? old : fixed)), scannableScore: old || fixed ? sourceReport : null }));
+    return { ...baseline, input_sha256: sourceReport, reference_sha256: manifest,
+      pattern_join: { ...baseline.pattern_join, pattern_score_sha256: investigator } };
+  };
+  const before = pair();
+  const after = pair({ old: true });
+  const expected = compareScannableRepairs(before, after, investigator);
+  assert.deepEqual([expected.requested_paths, expected.verified_paths, expected.pending_paths,
+    expected.incidental_paths, expected.strict_before, expected.strict_after], [2, 1, 1, 0, 1, 1]);
+  assert.deepEqual(expected.resolved[0], { advisory: 'case-a', input_sha256: 'e'.repeat(64), side: 'old', path,
+    source_sha256: alert.source_sha256, bytes: 8, scannable_score_sha256: sourceReport, ...capture });
+  assert.equal(compareScannableRepairs(after, after, investigator).verified_paths, 0);
+  const stillOpen = compareScannableRepairs(before, pair({ old: true, gaps: [gap('old'), gap('fixed')] }), investigator);
+  assert.deepEqual([stillOpen.requested_paths, stillOpen.verified_paths, stillOpen.pending_paths, stillOpen.incidental_paths],
+    [2, 0, 2, 1]);
+  assert.throws(() => compareScannableRepairs(pair({ gaps: [gap('unknown')] }), after, investigator), /Invalid or repeated/);
+  const incidental = compareScannableRepairs(pair({ gaps: [gap('old')] }), pair({ fixed: true }), investigator);
+  assert.deepEqual([incidental.verified_paths, incidental.incidental_paths], [0, 1]);
+  assert.throws(() => compareScannableRepairs(before, pair({ old: true, proof: null }), investigator), /Unbound scannable repair/);
+  assert.throws(() => compareScannableRepairs(after, before, investigator), /existing capture/);
+  assert.throws(() => compareScannableRepairs(pair({ gaps: [gap('old'), gap('old')] }), after, investigator), /repeated/);
+  const swapped = pair({ old: true, strict: true });
+  swapped.pattern_join.case_evidence[1] = caseReceipt({ advisory: 'case-b' });
+  assert.throws(() => compareScannableRepairs(before, swapped, investigator), /strict verdict/);
+  const stale = pair({ old: true });
+  stale.pattern_join.pattern_score_sha256 = manifest;
+  assert.throws(() => compareScannableRepairs(before, stale, investigator), /primary scoring inputs/);
 });
 
 test('paired traces reach review with both reports and the exact old input paths', () => {
@@ -291,13 +332,25 @@ test('archive context closes only exact verified old and fixed paths', t => {
 test('Git context rechecks the case revision, file bytes and duplicate source identity', t => {
   const root = mkdtempSync(join(tmpdir(), 'cf-review-context-'));
   const path = 'config.yml', target = join(root, path);
+  const worktree = join(root, 'case-a');
   const bytes = Buffer.from('profile: sample\n');
   writeFileSync(target, bytes);
-  t.after(() => {
-    unlinkSync(target);
-    rmdirSync(root);
-  });
-  const repo = { ghsa: 'case-a', repository: 'fixture/config', revisions: { old: '1'.repeat(40), fixed: '2'.repeat(40) } };
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(worktree);
+  const config = join(root, 'gitconfig'), hooks = join(root, 'hooks');
+  writeFileSync(config, '');
+  mkdirSync(hooks);
+  const git = (...args) => execFileSync('git', ['-c', 'core.autocrlf=false', '-c', `core.hooksPath=${hooks}`,
+    '-C', worktree, ...args], { encoding: 'utf8', env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: config } }).trim();
+  const commit = content => {
+    writeFileSync(join(worktree, path), content);
+    git('add', '--', path);
+    git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '--quiet', '-m', 'Update fixture');
+    return git('rev-parse', 'HEAD');
+  };
+  git('init', '--quiet');
+  const repo = { ghsa: 'case-a', repository: 'fixture/config',
+    revisions: { old: commit('profile: previous\n'), fixed: commit(bytes) } };
   const input = inputFingerprint(repo);
   const sourceGaps = [{ state: 'context_required', side: 'fixed', path }];
   const traceFlow = { changed_file_family_alerts: [] };
@@ -305,6 +358,7 @@ test('Git context rechecks the case revision, file bytes and duplicate source id
   paired.pattern_join.pattern_score_sha256 = 'e'.repeat(64);
   const row = { advisory: repo.ghsa, case_input_sha256: input, side: 'fixed', path,
     repository: repo.repository, revision: repo.revisions.fixed, local_path: path,
+    git_store: 'case-a/.git',
     state: 'git_context_verified', bytes: bytes.length, sha256: sha256(bytes),
     git_blob_oid: createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex') };
   const bind = (...rows) => bindGitReviewContext(paired.pattern_join, {
@@ -327,8 +381,14 @@ test('Git context rechecks the case revision, file bytes and duplicate source id
   assert.throws(() => bind(row, row), /unresolved case revision/);
   writeFileSync(target, Buffer.alloc(bytes.length + 1, 65));
   assert.throws(() => bind(row), /Git context size differs/);
-  writeFileSync(target, Buffer.alloc(bytes.length, 65));
+  const substituted = Buffer.alloc(bytes.length, 65);
+  writeFileSync(target, substituted);
   assert.throws(() => bind(row), /Git context bytes differ/);
+  assert.throws(() => bind({ ...row, sha256: sha256(substituted),
+    git_blob_oid: createHash('sha1').update(`blob ${substituted.length}\0`).update(substituted).digest('hex') }),
+  /blob does not match the revision tree/);
+  writeFileSync(target, bytes);
+  assert.throws(() => bind({ ...row, git_store: '../other.git' }), /leaves the work directory/);
 });
 
 test('primary pattern leads reach review without changing strict recall', () => {

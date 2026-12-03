@@ -21,18 +21,20 @@ export function changedFiles(raw) {
 
 export function scannerPath(path, windows = process.platform === 'win32') {
   if (typeof path !== 'string') return null;
-  return (windows ? path.replaceAll('\\', '/') : path).replace(/^\.\//, '');
+  const normalized = windows ? path.replaceAll('\\', '/') : path;
+  return normalized.startsWith('./') ? normalized.slice(2) : normalized;
 }
 
 export function sarifPath(uri, packetPaths) {
   const explicitFileUri = uri.startsWith('file://');
-  const value = uri.replace(/^file:\/\//, '');
+  const value = explicitFileUri ? uri.slice(7) : uri;
   const literal = scannerPath(value);
+  if (!value.includes('%')) return literal;
   let decoded;
   try {
     decoded = scannerPath(decodeURIComponent(value));
   } catch (error) {
-    if (explicitFileUri || (packetPaths && !packetPaths.has(literal))) throw error;
+    if (explicitFileUri || packetPaths?.has(literal) === false) throw error;
     return literal;
   }
   // OpenGrep sometimes emits a pathname literally rather than encoding it as a URI.
