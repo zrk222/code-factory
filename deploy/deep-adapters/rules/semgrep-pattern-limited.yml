@@ -1483,9 +1483,7 @@ rules:
         - pattern: $this->$FIELD = (string) $ARG
         - focus-metavariable: $ARG
       - requires: PHP_RESOLVED_IMPORT
-        patterns:
-          - pattern: Winter\Storm\Support\Facades\File::get($VALUE)
-          - focus-metavariable: $VALUE
+        pattern: realpath(...)
       - requires: PHP_LEXICAL_DIRECTORY
         patterns:
           - pattern: isset($DIRS[$DIRECTORY])
