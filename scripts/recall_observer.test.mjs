@@ -14,11 +14,12 @@ const alert = { rule: 'fixture.rule', path: 'sample.ts', line: 2, source_sha256:
 const sourceReport = 'd'.repeat(64);
 const caseReceipt = ({ advisory = 'case-a', strict = false, input = 'e'.repeat(64), phpResiduals,
   plans = [], deferredPlans, sourceGaps = [], nativeBundles, nativeArmProofs, patternAlerts, traceFlow, coverage,
-  scannableScore, next = 'review_bound_path' } = {}) => {
+  scannableScore, phpPlan, phpBundle, next = 'review_bound_path' } = {}) => {
   const pins = { advisory, manifest_sha256: manifest, input_sha256: input,
     ...(nativeBundles ? { native_bundles: nativeBundles } : {}),
     ...(nativeArmProofs ? { native_arm_proofs: nativeArmProofs } : {}),
-    ...(scannableScore ? { scannable_score_sha256: scannableScore } : {}) };
+    ...(scannableScore ? { scannable_score_sha256: scannableScore } : {}),
+    ...(phpPlan ? { php_native_plan_sha256: phpPlan, php_extraction_bundle_sha256: phpBundle } : {}) };
   let prior = caseDigest([pins]);
   const layers = [
     { stage: 'sink_collection' },
@@ -380,6 +381,29 @@ test('detector requests preserve their origin and close only on a complete pinne
   const [pending] = readback(matching, stale).detector_requests;
   assert.equal(pending.status, 'pending');
   assert.equal(pending.origin_verified, false);
+
+  const phpRoute = 'capture_registered_php_pair';
+  const phpPrior = readback(receipt(caseReceipt({ next: phpRoute, plans: [plan] })));
+  const [phpRequest] = phpPrior.detector_requests;
+  assert.equal(phpRequest.pins.route, phpRoute);
+  assert.equal(phpRequest.status, 'pending');
+  const side = { registered_packets: 1, packet_list_sha256: sourceReport,
+    sarif_sha256: bundle, rule_execution_sha256: plan };
+  const phpReceipt = (phpPlan, fixed, replay = { file_hit: false }) => receipt(caseReceipt({
+    phpPlan, phpBundle: bundle, coverage: { php_source_accounting: { old: side, fixed } },
+    traceFlow: { php_detector_replay: replay },
+  }));
+  const phpCompleted = phpReceipt(plan, side);
+  const phpReadback = readback(phpCompleted, phpPrior);
+  assert.equal(phpReadback.strict_hits, phpPrior.strict_hits);
+  assert.equal(phpReadback.detector_requests[0].status, 'answered');
+  assert.deepEqual(phpReadback.detector_requests[0].answer, {
+    source_score_sha256: phpReadback.source_score_sha256,
+    evidence_sha256: phpCompleted.pattern_join.case_evidence[0].evidence_sha256,
+    bundle_sha256: bundle,
+  });
+  for (const mismatch of [matching, phpReceipt('8'.repeat(64), side), phpReceipt(plan, null),
+    phpReceipt(plan, side, null)]) assert.deepEqual(readback(mismatch, phpPrior).detector_requests, [phpRequest]);
 });
 
 test('both revision-scoped archive members reach review and unbound context stays pending', () => {

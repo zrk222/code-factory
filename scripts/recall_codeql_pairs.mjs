@@ -1012,7 +1012,7 @@ function caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceC
       pattern_artifacts: row.captures ?? null,
       ...(Object.values(source_routing).some(side => side.scannable_capture)
         ? { scannable_score_sha256: scannableSha256 } : {}),
-      ...(php ? { php_extraction_bundle_sha256: php.bundle_sha256 } : {}),
+      ...(php ? { php_extraction_bundle_sha256: php.bundle_sha256, php_native_plan_sha256: php.plan_sha256 } : {}),
       native_bundles: arms.map(arm => arm.native_bundle_sha256),
       native_arm_proofs: arms.map(arm => ({
         bundle_sha256: arm.native_bundle_sha256, arm_sha256: caseDigest([arm]),
@@ -1301,7 +1301,8 @@ function joinPatternScore(pin, manifestSha, casesSha, cases, referenceCases, obs
   const phpFollowUpRoutes = pin.phpNativePlan
     ? new Map([...registeredPhpPlan(null, manifestSha, cases, referenceCases), ...phpRoutes]) : phpRoutes;
   const phpCases = new Map((phpExtraction?.cases ?? []).map(({ advisory, sides }, index) =>
-    [advisory, { bundle_sha256: phpExtraction.bundle_sha256, sides, detection: phpExtraction.detection.cases[index] }]));
+    [advisory, { bundle_sha256: phpExtraction.bundle_sha256, plan_sha256: phpRoutes.get(advisory).sha256,
+      sides, detection: phpExtraction.detection.cases[index] }]));
   const registeredEvidence = caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceCases, observations, dispositions,
     pendingEvidence(pattern, outcomes, coverageGaps, referenceCases, dispositions, observations, plans ?? [],
       phpFollowUpRoutes, phpCases, patternProof),

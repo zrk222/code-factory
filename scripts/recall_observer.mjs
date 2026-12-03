@@ -557,31 +557,45 @@ export function compareScannableRepairs(before, after, investigatorSha) {
     incidental_paths: incidental, strict_before: strict, strict_after: strict, resolved };
 }
 
+const captureRoutes = new Set(['capture_registered_pair', 'capture_registered_php_pair']);
+
+function phpDetectorAnswer(row, plan) {
+  const bundle_sha256 = row.php_extraction_bundle_sha256;
+  const accounting = row.layers[1].php_source_accounting;
+  if (row.php_native_plan_sha256 !== plan || !hex.test(bundle_sha256) || !row.layers[2].php_detector_replay) return null;
+  if (!['old', 'fixed'].every(side => accounting?.[side]?.registered_packets > 0
+    && hex.test(accounting[side].packet_list_sha256) && hex.test(accounting[side].sarif_sha256)
+    && hex.test(accounting[side].rule_execution_sha256))) return null;
+  return { bundle_sha256 };
+}
+
 function detectorRequests(receipt, result, sourceScoreSha, prior) {
   const requests = new Map();
-  const key = ({ advisory, input_sha256, plan_sha256 }) => JSON.stringify([advisory, input_sha256, plan_sha256]);
+  const routeFor = pins => pins.route ?? 'capture_registered_pair';
+  const key = pins => JSON.stringify([pins.advisory, pins.input_sha256, routeFor(pins), pins.plan_sha256]);
   if (prior?.manifest_sha256 === result.manifest_sha256 && prior.schema === schema) {
     const observations = new Map(prior.observations.map(row => [row.advisory, row]));
     for (const { pins, request_sha256, origin_verified } of prior.detector_requests ?? []) {
-      requireProof(pins?.manifest_sha256 === result.manifest_sha256 && caseDigest([pins]) === request_sha256,
+      requireProof(pins?.manifest_sha256 === result.manifest_sha256 && captureRoutes.has(routeFor(pins))
+        && caseDigest([pins]) === request_sha256,
         'Detector request digest differs');
       const { advisory, input_sha256, evidence_sha256, observation_sha256 } = pins;
       const observed = observations.get(advisory);
       const verified = prior.source_score_sha256 === pins.source_score_sha256
         ? sameObservation(observed, { advisory, input_sha256, evidence_sha256 }, observation_sha256)
-          && observed.evidence.next === 'capture_registered_pair' && observed.evidence.plans.includes(pins.plan_sha256)
+          && observed.evidence.next === routeFor(pins) && observed.evidence.plans.includes(pins.plan_sha256)
         : origin_verified === true;
       requests.set(key(pins), { pins, request_sha256, origin_verified: Boolean(verified) });
     }
   }
   const rows = new Map(receipt.pattern_join.case_evidence.map(row => [row.advisory, row]));
   for (const { advisory, input_sha256, evidence_sha256, observation_sha256, evidence } of result.observations) {
-    if (evidence.next !== 'capture_registered_pair') continue;
+    if (!captureRoutes.has(evidence.next)) continue;
     const verdict = rows.get(advisory).layers.at(-1);
     if (verdict.next !== evidence.next || !hex.test(input_sha256)) continue;
     for (const plan_sha256 of verdict.next_plan_sha256s ?? []) {
       if (!hex.test(plan_sha256)) continue;
-      const pins = { advisory, input_sha256, plan_sha256, evidence_sha256, observation_sha256,
+      const pins = { advisory, input_sha256, route: evidence.next, plan_sha256, evidence_sha256, observation_sha256,
         manifest_sha256: result.manifest_sha256, policy_sha256: result.policy_sha256, source_score_sha256: sourceScoreSha };
       const id = key(pins);
       if (!requests.has(id)) requests.set(id, { pins, request_sha256: caseDigest([pins]), origin_verified: true });
@@ -596,7 +610,14 @@ function detectorRequests(receipt, result, sourceScoreSha, prior) {
     // unrelated arm keeps the earlier request available for another readback.
     if (request.origin_verified && pins.policy_sha256 === result.policy_sha256 && prior?.policy_sha256 === result.policy_sha256
       && pins.source_score_sha256 !== sourceScoreSha
-      && row?.input_sha256 === pins.input_sha256 && native?.input_sha256 === pins.input_sha256) {
+      && row?.input_sha256 === pins.input_sha256) {
+      if (routeFor(pins) === 'capture_registered_php_pair') {
+        const proof = phpDetectorAnswer(row, pins.plan_sha256);
+        if (proof) return { ...request, status: 'answered', answer: { source_score_sha256: sourceScoreSha,
+          evidence_sha256: row.evidence_sha256, ...proof } };
+        return { ...request, status: 'pending' };
+      }
+      if (native?.input_sha256 !== pins.input_sha256) return { ...request, status: 'pending' };
       for (const arm of native.arms ?? [native]) {
         if (arm.input_sha256 !== pins.input_sha256 || arm.detector_arm?.engine !== 'codeql'
           || arm.detector_arm.plan_sha256 !== pins.plan_sha256 || !hex.test(arm.native_bundle_sha256)
