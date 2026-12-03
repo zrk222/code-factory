@@ -8435,15 +8435,17 @@ def test_codeql_replay_query_orchestration_compares_parallel_decodes(
         result=_codeql_native_blob(b"fresh-bqrs"), info=_codeql_native_blob(info)
     )
     fresh_value = json.loads(worker_decoded)
-    entity = fresh_value["#select"]["tuples"][0][0]
-    if drift == "finding":
-        fresh_value["#select"]["tuples"][0][1] = "different finding"
-    elif drift == "entity-id":
-        entity["id"] = "entity-2"
-    elif drift == "entity-label":
-        entity["label"] = "different source"
-    elif drift == "entity-url":
-        entity["url"]["startLine"] = 8
+    row = fresh_value["#select"]["tuples"][0]
+    entity = row[0]
+    mutations = {
+        "finding": (row, 1, "different finding"),
+        "entity-id": (entity, "id", "entity-2"),
+        "entity-label": (entity, "label", "different source"),
+        "entity-url": (entity["url"], "startLine", 8),
+    }
+    if drift in mutations:
+        target, key, value = mutations[drift]
+        target[key] = value
     if drift == "fresh-info":
         fresh_info = json.loads(info)
         fresh_info["result-sets"][0]["rows"] = 2
