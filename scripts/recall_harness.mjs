@@ -69,6 +69,11 @@ export function familiesFor(cwes) {
 export const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 export const caseDigest = cases => sha256(JSON.stringify(cases.map(sortKeys)));
 
+export function inputFingerprint({ ghsa, revisions, source_packets, diff_sha256, changed_files_sha256 }) {
+  // The published receipt hashes the advisory and its source bindings as one object.
+  return sha256(JSON.stringify(sortKeys({ ghsa, revisions, source_packets, diff_sha256, changed_files_sha256 })));
+}
+
 export function sortKeys(value) {
   if (Array.isArray(value)) return value.map(sortKeys);
   if (value && typeof value === 'object') {
@@ -1357,10 +1362,13 @@ async function scorePreparedManifest(manifest, opts, context) {
     summary: summarize(rows), cases: rows };
 }
 
+export function scannableFollowUpPath(path) {
+  return !isTestPath(path) && SCANNABLE_EXTENSIONS.includes(extname(path).slice(1));
+}
+
 function needsScannableFollowUp(row) {
   return outcomeOf(row) !== 'hit' && Object.values(row.file_coverage ?? {}).some(files =>
-    files.some(file => file.reason === 'outside_ecosystem_language' && !isTestPath(file.path)
-      && SCANNABLE_EXTENSIONS.includes(extname(file.path).slice(1))));
+    files.some(file => file.reason === 'outside_ecosystem_language' && scannableFollowUpPath(file.path)));
 }
 
 async function score(opts) {

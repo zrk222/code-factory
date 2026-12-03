@@ -1,24 +1,24 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { caseDigest, sha256 } from './recall_harness.mjs';
-import { bindArchiveReviewContext, bindGitReviewContext, investigateRecall } from './recall_observer.mjs';
+import { bindArchiveReviewContext, bindGitReviewContext, investigateRecall, writeRecallObservations } from './recall_observer.mjs';
 import { inputFingerprint } from './verify_registered_recall.mjs';
 
 const manifest = 'a'.repeat(64), investigator = 'b'.repeat(64);
 const alert = { rule: 'fixture.rule', path: 'sample.ts', line: 2, source_sha256: 'c'.repeat(64) };
 const sourceReport = 'd'.repeat(64);
 const caseReceipt = ({ advisory = 'case-a', strict = false, input = 'e'.repeat(64), phpResiduals,
-  deferredPlans, sourceGaps = [], nativeBundles, patternAlerts, traceFlow, next = 'review_bound_path' } = {}) => {
+  deferredPlans, sourceGaps = [], nativeBundles, patternAlerts, traceFlow, coverage, next = 'review_bound_path' } = {}) => {
   const pins = { advisory, manifest_sha256: manifest, input_sha256: input,
     ...(nativeBundles ? { native_bundles: nativeBundles } : {}) };
   let prior = caseDigest([pins]);
   const layers = [
     { stage: 'sink_collection' },
-    { stage: 'parser_coverage', pattern: 'miss', complete_native_captures: 1 },
+    { stage: 'parser_coverage', pattern: 'miss', complete_native_captures: 1, ...coverage },
     { stage: 'source_to_sink', native_detector_pairing: { missing_families: [] },
       changed_file_family_alerts: [{
         old: { alerts: [{ ...alert, path: 'other.ts' }, alert] }, old_sarif_sha256: sourceReport,
@@ -86,9 +86,37 @@ test('paired traces reach review with both reports and the exact old input paths
   assert.equal(traces[1].old_flow_sha256, native.old_flow_sha256);
   assert.throws(() => review({ ...flow, bound_native_traces: [{ ...native, fixed_sarif_sha256: sourceReport }] }),
     /Native trace fixed report differs/);
+  const partialFlow = { bound_native_traces: [{ ...native, old_sarif_sha256: sourceReport }] };
+  const partial = investigateRecall(receipt(caseReceipt({ nativeBundles: [bundle], traceFlow: partialFlow })),
+    investigator);
+  assert.equal(partial.strict_hits, 1);
+  assert.equal(partial.observations[0].evidence.trace_reviews[0].incomplete_native_pair, true);
+  assert.deepEqual(partial.observations[0].evidence.trace_reviews[0].candidates, [candidate]);
+  assert.throws(() => review(partialFlow), /Unbound native trace bundle/);
   const missingPath = { ...candidate, source_paths: [...candidate.source_paths, 'intermediate.ts'] };
   assert.throws(() => review({ pattern_trace_evidence: { ...flow.pattern_trace_evidence, candidates: [missingPath] } }),
     /Unbound trace review path/);
+});
+
+test('paired coverage and route evidence reach review without changing the verdict', () => {
+  const route = { path: alert.path, sha256: alert.source_sha256, state: 'pattern_parsed' };
+  const fixed = { ...route, state: 'parser_recheck', sha256: '1'.repeat(64) };
+  const source_routing = { old: { routes: [route], scannable_capture: { sarif_sha256: sourceReport } },
+    fixed: { routes: [fixed] } };
+  const coverage = { source_routing, php_source_accounting: { fixed: { eligible: 1 } } };
+  const traceFlow = { changed_file_family_alerts: [], php_detector_replay: { file_hit: false },
+    sql_mapper_handoffs: [{ old: { mapper: route }, fixed: { mapper: fixed } }],
+    outside_family_alert_changes: [{ bundle_sha256: '2'.repeat(64) }] };
+  const result = investigateRecall(receipt(caseReceipt({ coverage, traceFlow })), investigator);
+  const { evidence } = result.observations[0];
+  assert.equal(result.strict_hits, 1);
+  assert.deepEqual(evidence.coverage.source_routing, source_routing);
+  assert.deepEqual(evidence.coverage.php_source_accounting, coverage.php_source_accounting);
+  assert.deepEqual(evidence.php_detector_replay, traceFlow.php_detector_replay);
+  assert.deepEqual(evidence.sql_mapper_handoffs, traceFlow.sql_mapper_handoffs);
+  assert.deepEqual(evidence.outside_family_alert_changes, traceFlow.outside_family_alert_changes);
+  assert.equal(evidence.follow_up, 'candidate_ready_for_review');
+  assert.equal(result.reflection[0].with_review_candidates, 1);
 });
 
 test('verified PHP fixed-side evidence reaches the observer, including a measured zero', () => {
@@ -131,6 +159,24 @@ test('receipt tampering and a changed strict total fail closed', () => {
   const duplicate = receipt();
   duplicate.pattern_join.case_evidence[1] = duplicate.pattern_join.case_evidence[0];
   assert.throws(() => investigateRecall(duplicate, investigator), /roster or verdict differs/);
+});
+
+test('the observer publishes a pinned receipt once without overwriting a review packet', t => {
+  const root = mkdtempSync(join(tmpdir(), 'cf-write-recall-observations-'));
+  const path = join(root, 'observations.json');
+  t.after(() => {
+    unlinkSync(path);
+    rmdirSync(root);
+  });
+  const input = receipt();
+  const digest = sha256(JSON.stringify(input));
+  writeRecallObservations(path, input, digest);
+  const original = readFileSync(path);
+  const observed = JSON.parse(original);
+  assert.equal(observed.source_score_sha256, digest);
+  assert.equal(observed.strict_hits, 1);
+  assert.throws(() => writeRecallObservations(path, input, digest), { code: 'EEXIST' });
+  assert.deepEqual(readFileSync(path), original);
 });
 
 test('both revision-scoped archive members reach review and unbound context stays pending', () => {
@@ -205,7 +251,8 @@ test('Git context rechecks the case revision, file bytes and duplicate source id
   const repo = { ghsa: 'case-a', repository: 'fixture/config', revisions: { old: '1'.repeat(40), fixed: '2'.repeat(40) } };
   const input = inputFingerprint(repo);
   const sourceGaps = [{ state: 'context_required', side: 'fixed', path }];
-  const paired = receipt(caseReceipt({ input, sourceGaps, next: 'resolve_source_routes' }));
+  const traceFlow = { changed_file_family_alerts: [] };
+  const paired = receipt(caseReceipt({ input, sourceGaps, traceFlow, next: 'resolve_source_routes' }));
   paired.pattern_join.pattern_score_sha256 = 'e'.repeat(64);
   const row = { advisory: repo.ghsa, case_input_sha256: input, side: 'fixed', path,
     repository: repo.repository, revision: repo.revisions.fixed, local_path: path,
@@ -218,6 +265,7 @@ test('Git context rechecks the case revision, file bytes and duplicate source id
   const result = investigateRecall(paired, investigator, null, bind(row));
   assert.equal(result.strict_hits, 1);
   assert.equal(result.observations[0].evidence.next, 'review_bound_path');
+  assert.equal(result.observations[0].evidence.follow_up, 'detector_evidence_needed');
   assert.deepEqual(result.observations[0].evidence.source_gaps, []);
   assert.deepEqual(result.observations[0].evidence.review_sources.map(({ side, state, sha256 }) => [side, state, sha256]),
     [['fixed', 'git_context', row.sha256]]);
@@ -247,7 +295,7 @@ test('primary pattern leads reach review without changing strict recall', () => 
   const { evidence } = result.observations[0];
   assert.equal(result.strict_hits, 1);
   assert.deepEqual(evidence.candidates.filter(x => x.rule === rule), [
-    { ...alert, rule, traces, report_sha256: sourceReport, fixed_side_alert_on_same_path: true },
+    { ...alert, rule, traces, lane: 'pattern', report_sha256: sourceReport, fixed_side_alert_on_same_path: true },
   ]);
   assert.ok(evidence.candidates.every(x => x.rule !== 'fixture.irrelevant'));
   finding.traces = [[{ path: alert.path, line: 1 }, sink]];

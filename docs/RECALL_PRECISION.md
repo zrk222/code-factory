@@ -189,7 +189,8 @@ directory must exist before a manifest can be written.
 Run the local investigator on an exact paired scoring receipt. The optional
 prior receipt is scoped to the same policy, input and case evidence. The
 investigator independently checks the evidence chain before reusing an
-observation.
+observation. Append `--observations-out FILE` to the paired scorer command to
+write the digest-bound observer packet in the same run.
 
 ```text
 node scripts/recall_observer.mjs SCORE SHA256 OUT [PRIOR PRIOR_SHA256]
@@ -216,8 +217,17 @@ When supplying both kinds of context, pass `--git-context` first and
 `--archive-context` last. A pending path stays open until its bytes are available.
 
 Each unresolved case retains its next route, ranked byte-bound source
-references, changed-file candidates and fixed-side evidence. The output
+references, changed-file candidates, and both revisions' coverage and report
+pins. The packet carries SQL mapper, PHP replay, and native trace evidence when
+present. An incomplete native pair can supply a trace for local review when
+both report digests are bound. The fixed-side alert hint matches a path within
+the same detector lane and native bundle. The output
 records strict hits from the input score without recomputing or adding hits.
+The `follow_up` field distinguishes missing source evidence, a candidate ready
+for review, and a case that needs a detector to produce new evidence. For
+eligible cross-language source, use the same scorer with
+`--scannable-follow-up-out` and rejoin its paired capture. That workflow excludes
+test paths and retains supplemental alerts for review.
 The reflection groups unresolved cases by next route so they can be worked
 in batches. Jev's existing actionability review can check a candidate after
 its full source and excerpts have been bound to the same revision. When the
