@@ -228,6 +228,13 @@ for review, and a case that needs a detector to produce new evidence. For
 eligible cross-language source, use the same scorer with
 `--scannable-follow-up-out` and rejoin its paired capture. That workflow excludes
 test paths and retains supplemental alerts for review.
+After rejoining, append `--repair-from BEFORE_SCORE BEFORE_SHA256` to the observer
+command and pass the new paired score as `SCORE`. The observer checks both evidence
+chains and records how many requested paths the supplemental scan accounted for.
+It reports remaining paths and incidental coverage separately and rejects changes
+to any strict case verdict.
+In the local exposed-161 comparison, this verified all 15 requested file revisions
+across three cases. The additional coverage produced zero new strict hits.
 The reflection groups unresolved cases by next route so they can be worked
 in batches. Jev's existing actionability review can check a candidate after
 its full source and excerpts have been bound to the same revision. When the

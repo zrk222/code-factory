@@ -358,10 +358,102 @@ export function investigateRecall(receipt, investigatorSha, prior = null, verifi
     reflection, observations };
 }
 
+function primaryCasePins(row) {
+  const { layers, evidence_sha256, scannable_score_sha256, ...pins } = row;
+  return pins;
+}
+
+function repairedSource(row, side, source, capture) {
+  requireProof(hex.test(row.scannable_score_sha256) && hex.test(source.sha256)
+    && Number.isSafeInteger(source.bytes) && source.bytes >= 0
+    && hex.test(capture?.sarif_sha256) && hex.test(capture.coverage_sha256), 'Unbound scannable repair');
+  return { advisory: row.advisory, input_sha256: row.input_sha256, side, path: source.path,
+    source_sha256: source.sha256, bytes: source.bytes, scannable_score_sha256: row.scannable_score_sha256,
+    sarif_sha256: capture.sarif_sha256, coverage_sha256: capture.coverage_sha256 };
+}
+
+function primaryLayerEvidence(row) {
+  const supplemental = new Set(['input_sha256', 'output_sha256', 'source_routing',
+    'cross_language_pattern_alerts', 'next', 'source_follow_up']);
+  return row.layers.map(layer => Object.fromEntries(Object.entries(layer).filter(([key]) => !supplemental.has(key))));
+}
+
+function scannableTransitions(before, after) {
+  const repaired = new Map();
+  for (const side of ['old', 'fixed']) {
+    const { routes: previous = [], scannable_capture: existing, ...inventory } = before.layers[1].source_routing?.[side] ?? {};
+    const { routes: current = [], scannable_capture: capture, ...newInventory } = after.layers[1].source_routing?.[side] ?? {};
+    const paths = new Map(current.map(route => [route.path, route]));
+    requireProof(paths.size === previous.length && paths.size === current.length
+      && caseDigest([inventory]) === caseDigest([newInventory])
+      && (!existing || caseDigest([existing]) === caseDigest([capture])), 'Scannable repair changed the source inventory or existing capture');
+    for (const prior of previous) {
+      const source = paths.get(prior.path);
+      requireProof(source, 'Scannable repair changed the source inventory');
+      paths.delete(prior.path);
+      if (caseDigest([source]) === caseDigest([prior])) continue;
+      requireProof(prior.state === 'cross_language' && source.state === 'pattern_parsed'
+        && source.scope === 'scannable', 'Unexpected scannable source transition');
+      repaired.set(contextKey(side, prior.path), repairedSource(after, side, source, capture));
+    }
+  }
+  return repaired;
+}
+
+export function compareScannableRepairs(before, after, investigatorSha) {
+  const first = verifyRecallReceipt(before, investigatorSha);
+  const second = verifyRecallReceipt(after, investigatorSha);
+  requireProof([before.input_sha256, before.manifest_sha256, before.reference_sha256,
+    first.pattern_score_sha256].every(pin => hex.test(pin))
+    && before.input_sha256 === after.input_sha256 && before.manifest_sha256 === after.manifest_sha256
+    && before.reference_sha256 === after.reference_sha256 && first.pattern_score_sha256 === second.pattern_score_sha256
+    && first.verified_pattern_cases === second.verified_pattern_cases
+    && first.combined_hunk_hits === second.combined_hunk_hits
+    && caseDigest([first.cases, first.php_source_extraction]) === caseDigest([second.cases, second.php_source_extraction]),
+  'Scannable repair changed primary scoring inputs or dispositions');
+  const rows = new Map(second.case_evidence.map(row => [row.advisory, row]));
+  const resolved = [];
+  let requested = 0, strict = 0, incidental = 0;
+  for (const beforeRow of first.case_evidence) {
+    const afterRow = rows.get(beforeRow.advisory);
+    requireProof(afterRow && beforeRow.manifest_sha256 === before.manifest_sha256
+      && caseDigest([primaryCasePins(beforeRow)]) === caseDigest([primaryCasePins(afterRow)]), 'Scannable repair case identity differs');
+    rows.delete(beforeRow.advisory);
+    verifyCase(beforeRow);
+    verifyCase(afterRow);
+    const verdict = beforeRow.layers.at(-1), current = afterRow.layers.at(-1);
+    requireProof(typeof verdict.counted_in_strict_recall === 'boolean'
+      && verdict.counted_in_strict_recall === current.counted_in_strict_recall, 'Scannable repair changed a strict verdict');
+    requireProof(caseDigest([primaryLayerEvidence(beforeRow)]) === caseDigest([primaryLayerEvidence(afterRow)]),
+      'Scannable repair changed primary detector evidence');
+    const transitions = scannableTransitions(beforeRow, afterRow);
+    if (verdict.counted_in_strict_recall) { strict++; incidental += transitions.size; continue; }
+    const seen = new Set();
+    for (const gap of verdict.source_follow_up.filter(({ state }) => state === 'cross_language')) {
+      const key = contextKey(gap.side, gap.path);
+      requireProof(['old', 'fixed'].includes(gap.side) && typeof gap.path === 'string'
+        && gap.path && !seen.has(key), 'Invalid or repeated scannable repair request');
+      seen.add(key);
+      requested++;
+      if (current.source_follow_up.some(({ side, path }) => side === gap.side && path === gap.path)) continue;
+      const proof = transitions.get(key);
+      if (proof) { resolved.push(proof); transitions.delete(key); }
+    }
+    incidental += transitions.size;
+  }
+  requireProof(!rows.size && strict === first.combined_hunk_hits, 'Scannable repair roster or total differs');
+  return { requested_paths: requested, verified_paths: resolved.length, pending_paths: requested - resolved.length,
+    incidental_paths: incidental, strict_before: strict, strict_after: strict, resolved };
+}
+
 export function writeRecallObservations(out, receipt, sourceScoreSha, options = {}) {
-  const { prior, verifiedContext, contextPins } = options;
-  const result = investigateRecall(receipt, sha256(readFileSync(new URL(import.meta.url))), prior, verifiedContext);
-  writeFileSync(out, JSON.stringify({ ...result, source_score_sha256: sourceScoreSha, ...contextPins }, null, 2) + '\n',
+  const { prior, verifiedContext, contextPins, repairFrom } = options;
+  const investigatorSha = sha256(readFileSync(new URL(import.meta.url)));
+  const result = investigateRecall(receipt, investigatorSha, prior, verifiedContext);
+  const repair = repairFrom && { before_score_sha256: repairFrom.sha256,
+    ...compareScannableRepairs(repairFrom.receipt, receipt, investigatorSha) };
+  writeFileSync(out, JSON.stringify({ ...result, source_score_sha256: sourceScoreSha, ...contextPins,
+    ...(repair ? { scannable_repair: repair } : {}) }, null, 2) + '\n',
     { flag: 'wx' });
 }
 
@@ -376,15 +468,17 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const args = process.argv.slice(2);
     const archiveArgs = args.at(-3) === '--archive-context' ? args.splice(-3) : null;
     const contextArgs = args.at(-4) === '--git-context' ? args.splice(-4) : null;
+    const repairArgs = args.at(-3) === '--repair-from' ? args.splice(-3) : null;
     const [input, inputSha, out, prior, priorSha] = args;
     requireProof([3, 5].includes(args.length), 'Usage: recall_observer.mjs SCORE SHA256 OUT [PRIOR PRIOR_SHA256]'
-      + ' [--git-context RECEIPT SHA256 PATTERN_SCORE] [--archive-context RECEIPT SHA256]');
+      + ' [--repair-from SCORE SHA256] [--git-context RECEIPT SHA256 PATTERN_SCORE] [--archive-context RECEIPT SHA256]');
     const receipt = pinned(input, inputSha);
     const gitContext = contextArgs && bindGitReviewContext(receipt.pattern_join, pinned(contextArgs[1], contextArgs[2]),
       pinned(contextArgs[3], receipt.pattern_join.pattern_score_sha256), dirname(resolve(contextArgs[1])));
     const verifiedContext = archiveArgs ? bindArchiveReviewContext(receipt.pattern_join,
       pinned(archiveArgs[1], archiveArgs[2]), dirname(resolve(archiveArgs[1])), gitContext ?? undefined) : gitContext;
-    writeRecallObservations(out, receipt, inputSha, { prior: prior ? pinned(prior, priorSha) : null, verifiedContext,
+    const repairFrom = repairArgs ? { receipt: pinned(repairArgs[1], repairArgs[2]), sha256: repairArgs[2] } : null;
+    writeRecallObservations(out, receipt, inputSha, { prior: prior ? pinned(prior, priorSha) : null, verifiedContext, repairFrom,
       contextPins: { ...(contextArgs ? { git_context_sha256: contextArgs[2] } : {}),
         ...(archiveArgs ? { archive_context_sha256: archiveArgs[2] } : {}) } });
   } catch (error) {

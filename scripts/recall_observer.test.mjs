@@ -5,16 +5,17 @@ import { mkdtempSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { caseDigest, sha256 } from './recall_harness.mjs';
-import { bindArchiveReviewContext, bindGitReviewContext, investigateRecall, writeRecallObservations } from './recall_observer.mjs';
+import { bindArchiveReviewContext, bindGitReviewContext, compareScannableRepairs, investigateRecall, writeRecallObservations } from './recall_observer.mjs';
 import { inputFingerprint } from './verify_registered_recall.mjs';
 
 const manifest = 'a'.repeat(64), investigator = 'b'.repeat(64);
 const alert = { rule: 'fixture.rule', path: 'sample.ts', line: 2, source_sha256: 'c'.repeat(64) };
 const sourceReport = 'd'.repeat(64);
 const caseReceipt = ({ advisory = 'case-a', strict = false, input = 'e'.repeat(64), phpResiduals,
-  deferredPlans, sourceGaps = [], nativeBundles, patternAlerts, traceFlow, coverage, next = 'review_bound_path' } = {}) => {
+  deferredPlans, sourceGaps = [], nativeBundles, patternAlerts, traceFlow, coverage, scannableScore, next = 'review_bound_path' } = {}) => {
   const pins = { advisory, manifest_sha256: manifest, input_sha256: input,
-    ...(nativeBundles ? { native_bundles: nativeBundles } : {}) };
+    ...(nativeBundles ? { native_bundles: nativeBundles } : {}),
+    ...(scannableScore ? { scannable_score_sha256: scannableScore } : {}) };
   let prior = caseDigest([pins]);
   const layers = [
     { stage: 'sink_collection' },
@@ -57,6 +58,41 @@ test('investigator preserves strict score and prioritizes exact evidence for unr
     [['other.ts', false], ['sample.ts', true]]);
   assert.equal(fixed_side_alerts[0].report_sha256, sourceReport);
   assert.deepEqual(result.reflection, [{ route: 'review_bound_path', cases: 1, with_review_candidates: 1 }]);
+});
+
+test('scannable repair reconciles exact side and source coverage without changing credit', () => {
+  const path = 'cross.ts';
+  const gap = side => ({ side, path, state: 'cross_language' });
+  const capture = { sarif_sha256: sourceReport, coverage_sha256: investigator };
+  const prepared = (recovered, proof) => ({ inventoried_paths: 1, inventory_sha256: manifest,
+    routes: [recovered ? { path, state: 'pattern_parsed', scope: 'scannable', sha256: alert.source_sha256, bytes: 8 }
+      : { path, state: 'cross_language' }], ...(proof ? { scannable_capture: proof } : {}) });
+  const pair = ({ old = false, fixed = false, proof = capture, gaps, strict } = {}) => {
+    const coverage = { source_routing: { old: prepared(old, old && proof), fixed: prepared(fixed, fixed && proof) } };
+    const baseline = receipt(caseReceipt({ coverage, strict, sourceGaps: gaps ?? [gap('old'), gap('fixed')].filter(
+      item => !(item.side === 'old' ? old : fixed)), scannableScore: old || fixed ? sourceReport : null }));
+    return { ...baseline, input_sha256: sourceReport, reference_sha256: manifest,
+      pattern_join: { ...baseline.pattern_join, pattern_score_sha256: investigator } };
+  };
+  const before = pair();
+  const after = pair({ old: true });
+  const expected = compareScannableRepairs(before, after, investigator);
+  assert.deepEqual([expected.requested_paths, expected.verified_paths, expected.pending_paths,
+    expected.incidental_paths, expected.strict_before, expected.strict_after], [2, 1, 1, 0, 1, 1]);
+  assert.deepEqual(expected.resolved[0], { advisory: 'case-a', input_sha256: 'e'.repeat(64), side: 'old', path,
+    source_sha256: alert.source_sha256, bytes: 8, scannable_score_sha256: sourceReport, ...capture });
+  assert.equal(compareScannableRepairs(after, after, investigator).verified_paths, 0);
+  const incidental = compareScannableRepairs(pair({ gaps: [gap('old')] }), pair({ fixed: true }), investigator);
+  assert.deepEqual([incidental.verified_paths, incidental.incidental_paths], [0, 1]);
+  assert.throws(() => compareScannableRepairs(before, pair({ old: true, proof: null }), investigator), /Unbound scannable repair/);
+  assert.throws(() => compareScannableRepairs(after, before, investigator), /existing capture/);
+  assert.throws(() => compareScannableRepairs(pair({ gaps: [gap('old'), gap('old')] }), after, investigator), /repeated/);
+  const swapped = pair({ old: true, strict: true });
+  swapped.pattern_join.case_evidence[1] = caseReceipt({ advisory: 'case-b' });
+  assert.throws(() => compareScannableRepairs(before, swapped, investigator), /strict verdict/);
+  const stale = pair({ old: true });
+  stale.pattern_join.pattern_score_sha256 = manifest;
+  assert.throws(() => compareScannableRepairs(before, stale, investigator), /primary scoring inputs/);
 });
 
 test('paired traces reach review with both reports and the exact old input paths', () => {
