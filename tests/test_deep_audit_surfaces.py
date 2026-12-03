@@ -518,7 +518,7 @@ def _traced_lane():
 
 
 def test_run_details_retains_trace_observations_and_missing_bindings():
-    from factoryline.deep_audit_loop import _run_details
+    from factoryline.runtime_coverage import _run_details
 
     lane = _traced_lane()
     lane["native_execution"]["source_trace_missing"] = [
@@ -535,7 +535,7 @@ def test_run_details_retains_trace_observations_and_missing_bindings():
 
 
 def test_trace_display_is_bounded_without_hiding_counts():
-    from factoryline.deep_audit_loop import _source_trace_summary
+    from factoryline.runtime_coverage import _source_trace_summary
 
     lane = _traced_lane()
     row = lane["native_execution"]["source_trace"]["observations"][0]
@@ -552,7 +552,7 @@ def test_trace_display_is_bounded_without_hiding_counts():
     "path", ["/private/app.py", "../app.py", "C:/private/app.py", "src\\app.py"]
 )
 def test_trace_projection_rejects_noncanonical_paths(path):
-    from factoryline.deep_audit_loop import _source_trace_summary
+    from factoryline.runtime_coverage import _source_trace_summary
 
     lane = _traced_lane()
     lane["native_execution"]["source_trace"]["observations"][0]["path"] = path
@@ -561,7 +561,7 @@ def test_trace_projection_rejects_noncanonical_paths(path):
 
 
 def test_trace_error_remains_visible_without_invented_observations():
-    from factoryline.deep_audit_loop import _source_trace_summary
+    from factoryline.runtime_coverage import _source_trace_summary
 
     trace = _source_trace_summary(
         {"native_execution": {"source_trace_error": "E_TRACE_CAPTURE"}}
@@ -584,7 +584,7 @@ def test_trace_error_remains_visible_without_invented_observations():
     ],
 )
 def test_trace_projection_never_matches_replay_with_changed_identity(key):
-    from factoryline.deep_audit_loop import _source_trace_summary
+    from factoryline.runtime_coverage import _source_trace_summary
 
     lane = _traced_lane()
     lane["native_execution"]["candidate_replay"]["source_trace"][key] = "different"

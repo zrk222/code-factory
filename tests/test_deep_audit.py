@@ -3272,7 +3272,7 @@ def test_php_worker_ruleset_matches_current_shared_rules(tmp_path, suffix, size)
         assert children == (set() if suffix == "-wide" else {inclusion})
 
 
-def test_codeql_worker_builds_compile_only_the_python_suite():
+def test_codeql_worker_builds_verify_pinned_bundled_suites():
     dockerfile = Path("deploy/deep-adapters/Dockerfile").read_text(encoding="utf-8")
     stages = {
         target: (parent, instructions)
@@ -3289,7 +3289,7 @@ def test_codeql_worker_builds_compile_only_the_python_suite():
         in bundle
     )
     assert "query compile" not in bundle
-    for language in ("python", "javascript", "actions", "ruby"):
+    for language in ("javascript", "actions", "ruby"):
         parent, instructions = stages[f"codeql-{language}-worker"]
         assert parent == "codeql-bundle"
         assert (
@@ -3297,10 +3297,7 @@ def test_codeql_worker_builds_compile_only_the_python_suite():
             in instructions
         )
         assert "USER 1000:1000" in instructions
-        if language == "python":
-            assert "query compile --precompile" in instructions
-            assert "python-security-extended.qls" in instructions
-        elif language == "javascript":
+        if language == "javascript":
             assert "query compile" not in instructions
             assert (
                 'codeql-check-suite javascript 2.4.6 "$pack/security-extended.qls"'
@@ -3320,7 +3317,7 @@ def test_codeql_worker_builds_compile_only_the_python_suite():
             assert "resolve queries" in instructions
             assert f"{language}-security-extended.qls" in instructions
             assert 'with_suffix(".qlx").is_file()' in instructions
-    for language in ("java", "csharp", "go"):
+    for language in ("python", "java", "csharp", "go"):
         parent, instructions = stages[f"codeql-{language}-worker"]
         assert parent == "codeql-bundle"
         assert "query compile" not in instructions
