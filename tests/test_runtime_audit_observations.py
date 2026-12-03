@@ -4531,15 +4531,28 @@ def test_polyglot_artifact_quota_actual_burst_child_is_incomplete(tmp_path):
     reports, scratch = tmp_path / "reports", tmp_path / "scratch"
     reports.mkdir()
     scratch.mkdir()
-    writer = "import pathlib,sys,time; pathlib.Path(sys.argv[1]).write_bytes(b'x'*(33*1024*1024)); time.sleep(30)"
-    code = "import subprocess,sys,time; subprocess.Popen([sys.executable,'-c',sys.argv[1],sys.argv[2]]); time.sleep(30)"
+    burst = reports / "burst"
+    quota = 32 * 1024 * 1024
+    with burst.open("wb") as report:
+        report.truncate(quota - 1)
+    writer = (
+        "import sys,time\n"
+        "with open(sys.argv[1],'ab') as report: report.write(b'xx')\n"
+        "time.sleep(30)"
+    )
+    code = (
+        "import subprocess,sys,time; "
+        "subprocess.Popen([sys.executable,'-S','-c',sys.argv[1],sys.argv[2]]); "
+        "time.sleep(30)"
+    )
     facts = run_bounded_command(
-        [sys.executable, "-c", code, writer, str(reports / "burst")],
+        [sys.executable, "-S", "-c", code, writer, str(burst)],
         tmp_path,
         10,
         scratch,
         artifact_tree=reports,
     )
+    assert burst.stat().st_size == quota + 1, facts
     assert facts["output_limit_exceeded"] is True
     assert facts["cleanup_confirmed"] is True
     assert validate_production_mutation_process(facts) is False
