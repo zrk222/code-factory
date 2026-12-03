@@ -2726,21 +2726,63 @@ _CODEQL_EXTRACTED_FILES_COLUMNS = [
     {"name": "file", "kind": "Entity"},
     {"kind": "String"},
 ]
+_CODEQL_CSHARP_COMPILER_MESSAGES_QUERY = (
+    "cs/compilation-message",
+    "codeql/csharp-queries/1.10.0/Diagnostics/CompilerMessage.ql",
+    "f04bb8ecb3834bf0047c96a884e8f963370958eef47c34c709ec0a468d053d3b",
+)
+_CODEQL_COMPILER_MESSAGE_COLUMNS = [
+    {"name": "diagnostic", "kind": "Entity"},
+    {"kind": "String"},
+]
 _CODEQL_FILE_COORDINATES = ("startLine", "startColumn", "endLine", "endColumn")
 
 
 def _codeql_replay_query_digest(old, new, left, right, coverage):
     identity = ("rule_id", "query_path", "query_sha256")
-    if all(
-        tuple(record.get(key) for key in identity) == _CODEQL_EXTRACTED_FILES_QUERY
-        for record in (old, new)
-    ):
+    identities = [tuple(record.get(key) for key in identity) for record in (old, new)]
+    if identities == [_CODEQL_EXTRACTED_FILES_QUERY] * 2:
         required = set(coverage["sources"])
         left = _codeql_extracted_file_rows(left, required)
         right = _codeql_extracted_file_rows(right, required)
+    elif identities == [_CODEQL_CSHARP_COMPILER_MESSAGES_QUERY] * 2:
+        required = set(coverage["sources"])
+        left = _codeql_compiler_message_rows(left, required)
+        right = _codeql_compiler_message_rows(right, required)
     if left != right:
         raise RuntimeAuditError("E_CODEQL_REPLAY", "independent query values differ")
     return _deep_audit_io.digest(left)
+
+
+def _codeql_compiler_message_rows(values, required):
+    from urllib.parse import unquote
+
+    if (
+        set(values) != {"#select"}
+        or values["#select"]["columns"] != _CODEQL_COMPILER_MESSAGE_COLUMNS
+    ):
+        raise RuntimeAuditError("E_CODEQL_REPLAY", "compiler diagnostic columns differ")
+    rows, ids = [], set()
+    for entity, detail in values["#select"]["tuples"]:
+        location = _codeql_extracted_file_location(entity, detail, diagnostic=True)
+        uri = location["uri"]
+        if (
+            uri != "file:///"
+            and unquote(uri.removeprefix("file:///src/"), errors="strict")
+            not in required
+        ):
+            raise RuntimeAuditError(
+                "E_CODEQL_REPLAY", "compiler diagnostic source is unbound"
+            )
+        if entity["id"] in ids:
+            raise RuntimeAuditError(
+                "E_CODEQL_REPLAY", "duplicate compiler diagnostic entity"
+            )
+        ids.add(entity["id"])
+        # Compiler messages identify individual diagnostics. Replay labels, locations,
+        # message text, and multiplicities independently of database-local row IDs.
+        rows.append((entity["label"], location, detail))
+    return sorted(rows, key=_deep_audit_io.canonical_bytes)
 
 
 def _codeql_extracted_file_rows(values, required):
@@ -2771,12 +2813,12 @@ def _codeql_extracted_file_rows(values, required):
     return by_path
 
 
-def _codeql_extracted_file_location(entity, detail):
+def _codeql_extracted_file_location(entity, detail, *, diagnostic=False):
     if (
         not isinstance(entity, dict)
         or set(entity) != {"id", "label", "url"}
         or type(entity["id"]) is not int
-        or entity["id"] < 0
+        or (not diagnostic and entity["id"] < 0)
         or not isinstance(entity["label"], str)
         or not isinstance(detail, str)
     ):
@@ -2788,7 +2830,6 @@ def _codeql_extracted_file_location(entity, detail):
         not isinstance(location, dict)
         or set(location) != {"uri", *_CODEQL_FILE_COORDINATES}
         or not isinstance(location["uri"], str)
-        or not location["uri"].startswith("file:///src/")
         or any(
             type(location[key]) is not int or location[key] < 0
             for key in _CODEQL_FILE_COORDINATES
@@ -2796,6 +2837,15 @@ def _codeql_extracted_file_location(entity, detail):
     ):
         raise RuntimeAuditError(
             "E_CODEQL_REPLAY", "extracted-files location has invalid shape"
+        )
+    global_diagnostic = (
+        diagnostic
+        and location["uri"] == "file:///"
+        and all(location[key] == 0 for key in _CODEQL_FILE_COORDINATES)
+    )
+    if not global_diagnostic and not location["uri"].startswith("file:///src/"):
+        raise RuntimeAuditError(
+            "E_CODEQL_REPLAY", "native location is outside the source"
         )
     return location
 

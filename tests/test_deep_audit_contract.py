@@ -6709,3 +6709,51 @@ def test_codeql_completion_checks_all_file_diagnostics():
     notifications.append({"level": "error"})
     with pytest.raises(RuntimeAuditError, match="E_ANALYZER_INCOMPLETE"):
         _completed(run, analyzer)
+
+
+@pytest.mark.parametrize("mutation", [None, "remove", "message", "alias", "location"])
+def test_codeql_csharp_compiler_messages_preserve_semantic_rows(mutation):
+    from copy import deepcopy
+
+    from factoryline.deep_audit_loop import (
+        _CODEQL_COMPILER_MESSAGE_COLUMNS,
+        _CODEQL_CSHARP_COMPILER_MESSAGES_QUERY,
+        _codeql_replay_query_digest,
+    )
+
+    record = dict(
+        zip(
+            ("rule_id", "query_path", "query_sha256"),
+            _CODEQL_CSHARP_COMPILER_MESSAGES_QUERY,
+            strict=True,
+        )
+    )
+    location = {
+        "uri": "file:///",
+        "startLine": 0,
+        "startColumn": 0,
+        "endLine": 0,
+        "endColumn": 0,
+    }
+    rows = [
+        [{"id": -9, "label": "CS1701", "url": location}, "Assembly reference warning"],
+        [{"id": -8, "label": "CS1701", "url": location}, "Assembly reference warning"],
+    ]
+    left = {"#select": {"columns": _CODEQL_COMPILER_MESSAGE_COLUMNS, "tuples": rows}}
+    right = deepcopy(left)
+    fresh_rows = right["#select"]["tuples"]
+    fresh_rows[0][0]["id"] = -38
+    fresh_rows[1][0]["id"] = -39
+    if mutation == "remove":
+        fresh_rows.pop()
+    elif mutation == "message":
+        fresh_rows[0][1] = "Assembly reference error"
+    elif mutation == "alias":
+        fresh_rows[0][0]["id"] = fresh_rows[1][0]["id"]
+    elif mutation == "location":
+        fresh_rows[0][0]["url"]["startLine"] = 1
+    if mutation is None:
+        assert _codeql_replay_query_digest(record, record, left, right, {"sources": {}})
+    else:
+        with pytest.raises(RuntimeAuditError, match="E_CODEQL_REPLAY"):
+            _codeql_replay_query_digest(record, record, left, right, {"sources": {}})
