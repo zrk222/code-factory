@@ -155,6 +155,7 @@ RUN pack=/opt/codeql/codeql/qlpacks/factory/csharp-revocation/0.0.1 \
  && cp "$compiled/RevocationFlagPolarity.qlx" "$compiled/UncheckedBinaryFrameLength.qlx" "$compiled/ScpDefaultDoubleQuoteTransform.qlx" "$pack/" \
  && mkdir -p "$pack/.codeql" \
  && cp -a "$compiled/.codeql/precompiled" "$pack/.codeql/" \
+ && chmod -R a+rX "$pack" \
  && rm -r /tmp/csharp-pack \
  && /opt/factory/bin/codeql-check-suite csharp 1.10.0 "$pack/security-extended.qls"
 COPY --chown=1000:1000 deploy/deep-adapters/profiles/codeql-csharp-full.json /opt/factory/adapter-profile.json

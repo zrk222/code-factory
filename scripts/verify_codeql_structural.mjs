@@ -239,10 +239,11 @@ class PolicyControls {
       '--tmpfs', '/tmp:rw,nosuid,nodev,size=1024m,mode=1777', '--tmpfs', '/out:rw,nosuid,nodev,noexec,size=64m,mode=1777'];
     const installed = docker([...isolation, '--entrypoint', '/bin/cat', id, '/opt/factory/adapter-profile.json']).stdout;
     if (hash(installed) !== receipt.profile_sha256) throw new Error('Image profile differs from candidate');
-    if (language === 'java') {
+    const compiledPack = { java: 'java-legacy-tls', csharp: 'csharp-revocation', go: 'go-build-options' }[language];
+    if (compiledPack) {
       docker([...isolation, '--entrypoint', '/bin/sh', id, '-ec',
-        'test -r "$1/LegacyTlsFactory.qlx"; for file in "$1"/.codeql/precompiled/*.bytes.qlx; do test -r "$file"; done',
-        'verify-java-pack', '/opt/codeql/codeql/qlpacks/factory/java-legacy-tls/0.0.1']);
+        'for file in "$1"/*.qlx "$1"/.codeql/precompiled/*.bytes.qlx; do test -f "$file" && test -r "$file" || exit 1; done',
+        'verify-codeql-pack', `/opt/codeql/codeql/qlpacks/factory/${compiledPack}/0.0.1`]);
       receipt.compiled_query_readable = true;
     }
     const source = join(workspace, 'source');
