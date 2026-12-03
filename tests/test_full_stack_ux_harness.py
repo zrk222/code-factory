@@ -690,7 +690,7 @@ def test_visual_real_browser_pixels_semantics_runtime_and_prestige(tmp_path, cap
         pytest.importorskip("prestige_design")
     with sync_playwright() as playwright:
         executable = playwright.chromium.executable_path
-        browser = playwright.chromium.launch(headless=True)
+        browser = playwright.chromium.launch(executable_path=executable, headless=True)
         version = browser.version
         browser.close()
 
@@ -774,7 +774,7 @@ def test_visual_real_browser_pixels_semantics_runtime_and_prestige(tmp_path, cap
         screenshots = [
             item for item in proposed["artifacts"] if item["path"].endswith(".png")
         ]
-        assert len(screenshots) == 1
+        assert len(screenshots) == 1, (proposed["execution"], proposed["findings"])
         baseline = tmp_path / "reviewed.png"
         shutil.copyfile(tmp_path / screenshots[0]["path"], baseline)
         baseline_bytes = baseline.read_bytes()
