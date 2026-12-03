@@ -8,13 +8,14 @@
 // Artifact paths are relative to the bundle, and archive prefixes identify source roots.
 import { spawnSync } from 'node:child_process';
 import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { availableParallelism } from 'node:os';
 import { dirname, extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { anchoredTraceMatches, caseDigest, checkpointable, checkpointArtifactsIntact, sarifTraceThreads, lineCoordinatesOnly, familiesByRule, familiesFor, isTestPath, outcomeOf, parseHunks, reviewCapturePath, sarifFindings, scopeExtensions,
   requireRuleMetadata, scannableFollowUpPath, scoreCase, sha256, validateRecallManifest, verifiedTraceSteps } from './recall_harness.mjs';
 import { changedFiles, completeFixedCoverage as completePatternCoverage, parseEngineCoverage, PARSER_LANGUAGE, sarifPath } from './recall_coverage.mjs';
 import { inputFingerprint, replayRegisteredCaptures } from './verify_registered_recall.mjs';
-import { writeRecallObservations } from './recall_observer.mjs';
+import { completeNativeAlertTrace, writeRecallObservations } from './recall_observer.mjs';
 import { completeRegisteredPhpReport } from './php_registered_pair.mjs';
 
 const FORMAT = 'factory.recall-codeql-pairs.v1';
@@ -188,7 +189,7 @@ def verify_group(items):
 def verify_groups(groups):
     results = [{} for _ in groups]
     jobs = [(index, item) for index, items in enumerate(groups) for item in items]
-    pool = ThreadPoolExecutor(max_workers=min(4, max(1, len(jobs))))
+    pool = ThreadPoolExecutor(max_workers=min(int(sys.argv[2]), max(1, len(jobs))))
     try:
         outputs = pool.map(verify_group, ([item] for _, item in jobs))
         for (index, _), binding in zip(jobs, outputs):
@@ -396,7 +397,7 @@ function fingerprintAlert({ row, flows, locationsUnresolved }, bindings) {
   return JSON.stringify([row.rule, row.path, row.line, row.span ?? null, hash, trace]);
 }
 
-function summarizeFamilyAlerts(input, sources) {
+function summarizeFamilyAlerts(input, sources, completePair) {
   const keys = (rows, bindings) => {
     const counts = new Map();
     for (const alert of rows) {
@@ -412,12 +413,14 @@ function summarizeFamilyAlerts(input, sources) {
     total, changed_file: total - outside.length, outside_changed_files: outside.length, unresolved_locations: unresolved,
     byte_verified_outside: [...counts.values()].reduce((sum, count) => sum + count, 0),
   });
-  const difference = (from, to) => [...from].flatMap(([key, count]) => {
+  const difference = (from, to, retainTrace = false) => [...from].flatMap(([key, count]) => {
     const occurrences = count - (to.get(key) ?? 0);
     if (occurrences <= 0) return [];
     const [rule, path, line, span, source_sha256, trace] = JSON.parse(key);
-    return [{ rule, path, line, span, source_sha256, trace_sha256: caseDigest(trace),
-      alert_sha256: sha256(key), occurrences }];
+    const alert = { rule, path, line, span, source_sha256, trace_sha256: caseDigest(trace),
+      alert_sha256: sha256(key), occurrences };
+    if (retainTrace && completeNativeAlertTrace(alert, trace)) alert.trace_threads = trace;
+    return [alert];
   }).sort((a, b) => a.alert_sha256.localeCompare(b.alert_sha256));
   const oldSummary = side(input.old, old), fixedSummary = side(input.fixed, fixed);
   const changed = Math.max(oldSummary.byte_verified_outside, fixedSummary.byte_verified_outside) > retained;
@@ -431,7 +434,9 @@ function summarizeFamilyAlerts(input, sources) {
     unresolved_locations: input.old.unresolved + input.fixed.unresolved,
     old: oldSummary, fixed: fixedSummary, retained_outside: retained,
     ...(hasChangedFileAlerts ? { changed_file_evidence: changedFiles } : {}),
-    ...(changed ? { outside_fingerprint_deltas: { old: difference(old, fixed), fixed: difference(fixed, old) } } : {}) };
+    ...(changed ? { outside_fingerprint_deltas: {
+      old: difference(old, fixed, completePair), fixed: difference(fixed, old, completePair),
+    } } : {}) };
 }
 
 function nativeSearchFollowUp(arms) {
@@ -1123,6 +1128,56 @@ function sharedStrictEvidence(pattern, outcomes, coverageGaps, dispositions, obs
     .sort((a, b) => a.evidence_sha256.localeCompare(b.evidence_sha256));
 }
 
+function ruleEvidence(pattern, dispositions, observations, evidence) {
+  const rows = new Map();
+  const native = new Map(observations.map(row => [row.advisory, row.arms ?? [row]]));
+  const selected = new Map(dispositions.filter(row => row.disposition === 'eligible')
+    .map(row => [row.advisory, row.selected_native_bundle_sha256]));
+  for (const { advisory, layers } of evidence) {
+    const record = (lane, metric, findings) => {
+      for (const rule of findings ?? []) {
+        if (typeof rule !== 'string' || !rule) continue;
+        const key = JSON.stringify([lane, rule]);
+        if (!rows.has(key)) rows.set(key, { lane, rule, strict_cases: new Set(),
+          review_cases: new Set(), fixed_hunk_residual_cases: new Set() });
+        rows.get(key)[metric].add(advisory);
+      }
+    };
+    const row = pattern.get(advisory);
+    const arms = native.get(advisory) ?? [];
+    const flow = layers[2], verdict = layers.at(-1);
+    const tuples = findings => findings?.map(([rule]) => rule);
+    const alerts = findings => findings?.map(({ rule }) => rule);
+    if (verdict.historical_hunk_hit) record('pattern', 'strict_cases', tuples(row.hunk_findings));
+    for (const arm of arms) {
+      if (selected.has(advisory) && selected.get(advisory) === arm.native_bundle_sha256) {
+        record('codeql', 'strict_cases', tuples(arm.hunk_matches));
+      }
+      record('codeql', 'fixed_hunk_residual_cases', tuples(arm.fixed_hunk_matches));
+    }
+    record('pattern', 'fixed_hunk_residual_cases', tuples(row.fix_side_residual));
+    record('php', 'fixed_hunk_residual_cases', tuples(flow.php_detector_replay?.fixed_hunk_residuals));
+    if (verdict.counted_in_strict_recall) continue;
+    for (const [lane, report] of [['pattern', flow.pattern_review_alerts], ['scannable', flow.cross_language_pattern_alerts]]) {
+      record(lane, 'review_cases', alerts(report?.old?.alerts?.filter(alert => alert.registered_family_match === true)));
+    }
+    if (flow.pattern_trace_evidence?.paired_replay_verified) {
+      record('pattern', 'review_cases', alerts(flow.pattern_trace_evidence.candidates));
+    }
+    for (const trace of flow.bound_native_traces) record('codeql', 'review_cases', alerts(trace.candidates));
+    for (const pair of flow.changed_file_family_alerts ?? []) record('codeql', 'review_cases', alerts(pair.old.alerts));
+    const completeBundles = new Set(flow.native_detector_inputs?.map(input => input.bundle_sha256));
+    for (const pair of flow.outside_family_alert_changes ?? []) {
+      if (completeBundles.has(pair.bundle_sha256)) record('codeql', 'review_cases', alerts(pair.old));
+    }
+    if (flow.php_detector_replay?.file_hit) record('php', 'review_cases', tuples(flow.php_detector_replay.hunk_findings));
+  }
+  return [...rows.values()].map(({ lane, rule, strict_cases, review_cases, fixed_hunk_residual_cases }) => ({
+    lane, rule, strict_cases: strict_cases.size, review_cases: review_cases.size,
+    fixed_hunk_residual_cases: fixed_hunk_residual_cases.size,
+  })).sort((a, b) => a.lane.localeCompare(b.lane) || a.rule.localeCompare(b.rule));
+}
+
 function patternReviewAlerts(root, row, ruleFamilies) {
   const retained = {};
   requireProof(checkpointArtifactsIntact(root, row, retained), 'Pattern review capture differs: ' + row.ghsa);
@@ -1267,6 +1322,7 @@ function joinPatternScore(pin, manifestSha, casesSha, cases, referenceCases, obs
     observed_union_hunk_hits: hunkHits + newHunkHits, observed_union_file_hits: fileHits + newFileHits,
     eligible_native_additions: additions, combined_hunk_hits: hunkHits + additions,
     distinct_strict_evidence_hits: hunkHits + additions - repeatedEvidence, shared_strict_evidence, cases: dispositions,
+    rule_evidence: ruleEvidence(pattern, dispositions, observations, registeredEvidence),
     follow_up: registerUnresolvedCases(registeredEvidence, outcomes), case_evidence: registeredEvidence };
 }
 
@@ -1383,7 +1439,9 @@ function reuseCapture(row, captured, context) {
 }
 
 function verifySourceArchives(groups) {
-  const verified = spawnSync(process.env.CF_RECALL_PYTHON ?? 'python', ['-I', '-c', archiveVerifier, fileURLToPath(new URL('..', import.meta.url))],
+  const workers = process.platform === 'win32' && availableParallelism() >= 16 ? '8' : '4';
+  const verified = spawnSync(process.env.CF_RECALL_PYTHON ?? 'python',
+    ['-I', '-c', archiveVerifier, fileURLToPath(new URL('..', import.meta.url)), workers],
     { input: JSON.stringify(groups), encoding: 'utf8', windowsHide: true, maxBuffer: 32 * 1024 * 1024 });
   // Retain the per-bundle limit when a combined response exceeds it.
   if (verified.error?.code === 'ENOBUFS' && groups.length > 1) {
@@ -1447,7 +1505,8 @@ function bindTraceSources(observations, bindings) {
       if (handoffs.length) row.sql_mapper_handoffs = handoffs;
     }
     delete row[pendingMapperEdits];
-    row.native_family_alerts = summarizeFamilyAlerts(row[pendingFamilyAlerts], sourcesBySide);
+    row.native_family_alerts = summarizeFamilyAlerts(row[pendingFamilyAlerts], sourcesBySide,
+      row.native_coverage.old.complete && row.native_coverage.fixed.complete);
     delete row[pendingFamilyAlerts];
     const verifiedTrace = match => sourcesBySide.old.get(match.anchor.path)?.state === 'packet_verified'
       && match.source_paths.every(path => ['packet_verified', 'archive_verified'].includes(sourcesBySide.old.get(path)?.state));
