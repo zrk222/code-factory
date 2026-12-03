@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { docker } from './verify_worker_cves.mjs';
-import { phpRegisteredAdvisory, prepareRegisteredPhpPair } from './php_registered_pair.mjs';
+import { completeRegisteredPhpReport, phpRegisteredAdvisory, prepareRegisteredPhpPair } from './php_registered_pair.mjs';
 import { profileArgv } from './recall_harness.mjs';
 
 const [image, output, variant, ...extra] = process.argv.slice(2);
@@ -200,6 +200,7 @@ try {
         const accounting = bound.artifacts['coverage.json'].source_accounting;
         assert.equal(bound.candidate_sha256, item.inventory_sha256);
         assert.equal(accounting.state, 'COMPLETE');
+        assert.ok(completeRegisteredPhpReport(bound.artifacts['native.json']), 'Registered PHP analysis incomplete on ' + side);
         assert.deepEqual(accounting.measured_paths, item.files.map(file => file.path));
         replay.sides[side] = { revision: item.revision, tree: item.tree, inventory_sha256: item.inventory_sha256,
           contract_sha256: hash(bytes), adapter_sha256: hash(captured.stdout), scanned: accounting.measured_paths.length };
