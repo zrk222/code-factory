@@ -159,6 +159,12 @@ RUN pack=/opt/codeql/codeql/qlpacks/factory/csharp-revocation/0.0.1 \
  && rm -r /tmp/csharp-pack \
  && /opt/factory/bin/codeql-check-suite csharp 1.10.0 "$pack/security-extended.qls"
 COPY --chown=1000:1000 deploy/deep-adapters/profiles/codeql-csharp-full.json /opt/factory/adapter-profile.json
+ARG CSHARP_EXTRACTION=buildless
+RUN case "$CSHARP_EXTRACTION" in \
+      buildless) ;; \
+      references) sed -i 's/"--build-mode=none"/"--factory-reference-context"/' /opt/factory/adapter-profile.json ;; \
+      *) exit 2 ;; \
+    esac
 USER 1000:1000
 RUN dotnet --version | grep -Fx 10.0.404
 LABEL io.code-factory.configured="true" io.code-factory.analysis-depth="interprocedural-full" io.code-factory.language="csharp"

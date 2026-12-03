@@ -3075,6 +3075,10 @@ def _completed(run: dict, analyzer: dict) -> None:
         raise RuntimeAuditError(
             "E_ANALYZER_MISMATCH", "driver/version does not match declaration"
         )
+    # CodeQL includes file-level extraction diagnostics alongside run diagnostics.
+    notification_limit = (
+        _deep_audit_io.INVENTORY_LIMIT if analyzer["driver"] == "CodeQL" else 128
+    )
     for invocation in _list(run.get("invocations"), 1, 16):
         invocation = _object(invocation)
         if invocation.get("executionSuccessful") is not True:
@@ -3082,7 +3086,7 @@ def _completed(run: dict, analyzer: dict) -> None:
                 "E_ANALYZER_INCOMPLETE", "analyzer completion missing or false"
             )
         for key in ("toolExecutionNotifications", "toolConfigurationNotifications"):
-            for notification in _list(invocation.get(key, []), 0, 128):
+            for notification in _list(invocation.get(key, []), 0, notification_limit):
                 if (
                     _enum(
                         _object(notification).get("level", "warning"),

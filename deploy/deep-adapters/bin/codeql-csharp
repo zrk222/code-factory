@@ -6,4 +6,11 @@ export DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 DOTNET_CLI_HOME="$HOME"
 export DOTNET_SYSTEM_GLOBALIZATION_PREDEFINED_CULTURES_ONLY=false
 export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 NUGET_CERT_REVOCATION_MODE=offline
 export NUGET_PACKAGES="$HOME/.nuget/packages"
+if [ "$#" -eq 1 ] && [ "$1" = compile-reference ]; then
+    exec /usr/local/bin/python -I -c 'from factoryline.deep_audit_loop import _codeql_csharp_reference_main; raise SystemExit(_codeql_csharp_reference_main())'
+fi
+if [ "$#" -eq 6 ] && [ "$1" = database ] && [ "$2" = create ] && [ "$6" = --factory-reference-context ]; then
+    set -- "$1" "$2" "$3" "$4" "$5" --build-mode=manual \
+        '--command=/opt/factory/bin/codeql-csharp compile-reference'
+fi
 exec /opt/codeql/codeql/codeql "$@"

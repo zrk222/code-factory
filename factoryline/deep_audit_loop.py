@@ -2464,6 +2464,116 @@ def _codeql_replay_selection(actual, expected):
             )
 
 
+_CSHARP_REFERENCE_CONTEXT = "codeql-csharp-reference.json"
+_CSHARP_DOTNET = Path("/opt/dotnet")
+
+
+def _codeql_csharp_reference_inputs(source, inventory):
+    files = {row["path"]: row for row in inventory["files"]}
+    if len(files) != len(inventory["files"]):
+        raise ValueError("duplicate source binding")
+    descriptor = _deep_audit_io.strict_json(
+        _deep_audit_io.bound_bytes(
+            source,
+            {
+                "path": _CSHARP_REFERENCE_CONTEXT,
+                "sha256": files[_CSHARP_REFERENCE_CONTEXT]["sha256"],
+            },
+        ),
+        max_bytes=65_536,
+    )
+    if (
+        set(descriptor) != {"schema", "defines", "references"}
+        or descriptor["schema"] != "factory.codeql-csharp-reference-inputs.v1"
+    ):
+        raise ValueError("invalid C# reference context")
+    defines = descriptor["defines"]
+    if (
+        not isinstance(defines, list)
+        or len(defines) > 128
+        or any(
+            not isinstance(s, str)
+            or not re.fullmatch(r"[A-Za-z_]\w{0,127}", s, re.ASCII)
+            for s in defines
+        )
+        or len(set(defines)) != len(defines)
+    ):
+        raise ValueError("invalid compiler symbols")
+    references = descriptor["references"]
+    if not isinstance(references, list) or len(references) > 256:
+        raise ValueError("invalid compiler reference inventory")
+    paths = []
+    for item in references:
+        if not isinstance(item, dict) or set(item) != {"path", "sha256"}:
+            raise ValueError("invalid metadata binding")
+        name = item["path"]
+        if (
+            not isinstance(name, str)
+            or not name.lower().endswith(".dll")
+            or any(char in name for char in ",;")
+            or item["sha256"] != files[name]["sha256"]
+        ):
+            raise ValueError("invalid metadata binding")
+        _deep_audit_io.bound_bytes(source, item)
+        paths.append(_deep_audit_io.local_file(source, name))
+    if len(set(paths)) != len(paths):
+        raise ValueError("duplicate metadata binding")
+    sources = [
+        _deep_audit_io.local_file(source, path)
+        for path in sorted(files)
+        if files[path]["language"] == "csharp"
+    ]
+    if not sources:
+        raise ValueError("no bound C# sources")
+    return sources, sorted(paths), defines
+
+
+def _codeql_csharp_reference_main():
+    import sys
+
+    try:
+        with Path("/factory-contract.json").open("rb") as stream:
+            contract = _deep_audit_io.strict_json(stream.read(_deep_audit_io.LIMIT + 1))
+        sources, references, defines = _codeql_csharp_reference_inputs(
+            Path("/src"), contract["inventory"]
+        )
+    except (KeyError, OSError, TypeError, ValueError):
+        print("Invalid bound C# reference context", file=sys.stderr)
+        return 2
+    sdk = _CSHARP_DOTNET / "sdk/10.0.404/Roslyn/bincore/csc.dll"
+    framework = sorted(
+        (_CSHARP_DOTNET / "packs/Microsoft.NETCore.App.Ref/10.0.15/ref/net10.0").glob(
+            "*.dll"
+        )
+    )
+    with _deep_audit_io.tempfile.TemporaryDirectory(
+        prefix="factory-csharp-reference-"
+    ) as scratch:
+        output = Path(scratch) / "reference.dll"
+        response = Path(scratch) / "inputs.rsp"
+        options = [f"-reference:{path}" for path in (*framework, *references)]
+        options.extend(str(path) for path in sources)
+        response.write_text(
+            "".join(f'"{option}"\n' for option in options), encoding="utf-8"
+        )
+        command = [
+            str(_CSHARP_DOTNET / "dotnet"),
+            "exec",
+            str(sdk),
+            "-nologo",
+            "-noconfig",
+            "-nostdlib+",
+            "-refonly",
+            "-target:library",
+            "-langversion:14.0",
+            f"-out:{output}",
+            f"@{response}",
+        ]
+        if defines:
+            command.append("-define:" + ";".join(defines))
+        return _deep_audit_io.subprocess.run(command, check=False).returncode
+
+
 def _codeql_replay_fresh(profile, source, scratch, inventory, lane, deadline):
     report = scratch / "replay.sarif"
     commands = _deep_audit_io._native_argv(

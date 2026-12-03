@@ -110,6 +110,18 @@ SVConfigurator legacy TLS detector. For source-only scans of an application
 that uses this library, include its version-pinned dependency sources in the
 declared source inventory so CodeQL can resolve the factory call.
 
+For a C# compilation with previously verified offline inputs, build
+`codeql-csharp-worker` with `--build-arg CSHARP_EXTRACTION=references`
+and authorize the resulting image digest in the static lane. Include
+`codeql-csharp-reference.json` at the snapshot root. Its schema is
+`factory.codeql-csharp-reference-inputs.v1`. The `defines` array lists compiler
+symbols. The `references` array lists each local metadata DLL as an object
+with `path` and `sha256`. Register the descriptor, assemblies, C# source and
+any generated C# source in the same candidate inventory. Supply the inputs
+for one compilation. The worker uses the image's pinned .NET reference
+compiler and performs no project restore. Choose the buildless image for
+source-only scanning.
+
 The Go worker discovers
 at most 64 module roots and compiles at most 2,048 packages from normal source
 directories, including tests. Its root discovery skips hidden, vendor and
