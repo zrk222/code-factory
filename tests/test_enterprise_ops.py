@@ -328,6 +328,44 @@ def test_process_runner_timeout_is_not_a_pass(tmp_path: Path, monkeypatch):
     assert receipt["output_complete"] is False
 
 
+def test_bounded_runner_delivers_binary_stdin_and_closes_it(tmp_path):
+    from factoryline.runtime_audit_process import run_bounded_command
+
+    payload = b"first\x00second\x00"
+    target = tmp_path / "stdout.bin"
+    facts = run_bounded_command(
+        [
+            sys.executable,
+            "-c",
+            "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read())",
+        ],
+        tmp_path,
+        10,
+        tmp_path,
+        stdout_path=target,
+        stdin_data=payload,
+    )
+    assert target.read_bytes() == payload
+    assert (facts["exit_code"], facts["cleanup_confirmed"]) == (0, True)
+
+
+def test_bounded_runner_refuses_oversized_stdin_before_capture(tmp_path, monkeypatch):
+    from factoryline import runtime_audit_process
+
+    monkeypatch.setattr(runtime_audit_process, "MAX_OUTPUT", 8)
+    target = tmp_path / "stdout.bin"
+    with pytest.raises(runtime_audit_process.RuntimeAuditError, match="E_NATIVE_INPUT"):
+        runtime_audit_process.run_bounded_command(
+            [sys.executable, "-c", "pass"],
+            tmp_path,
+            10,
+            tmp_path,
+            stdout_path=target,
+            stdin_data=b"oversized input",
+        )
+    assert not target.exists()
+
+
 def test_process_runner_deadline_is_established_before_launch(tmp_path, monkeypatch):
     """A slow unprepared launch consumes the signed wall deadline."""
     from factoryline import enterprise_ops as ops
