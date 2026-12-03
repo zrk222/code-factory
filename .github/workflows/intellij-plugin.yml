@@ -12,8 +12,8 @@ concurrency:
 
 jobs:
   # Main protection requires these checks on every PR. The workflow therefore
-  # always emits each job status; expensive IDE work runs only when its inputs
-  # changed, and the no-change path says so explicitly rather than faking it.
+  # always emits each job status. A verified out-of-scope result skips the
+  # job before runner allocation; an unknown scope must fail verification.
   changes:
     runs-on: ubuntu-latest
     outputs:
@@ -32,20 +32,26 @@ jobs:
           set -euo pipefail
           if [ "$EVENT_NAME" = "workflow_dispatch" ] || [ -z "$BASE_SHA" ] || [ "$BASE_SHA" = "0000000000000000000000000000000000000000" ]; then
             echo "intellij=true" >> "$GITHUB_OUTPUT"
-          elif git diff --name-only "$BASE_SHA" "$HEAD_SHA" | grep -Eq '^(editors/intellij/|\.github/workflows/intellij-plugin\.yml$)'; then
-            echo "intellij=true" >> "$GITHUB_OUTPUT"
           else
-            echo "intellij=false" >> "$GITHUB_OUTPUT"
+            changed="$(git diff --no-renames --name-only "$BASE_SHA" "$HEAD_SHA" -- editors/intellij/ .github/workflows/intellij-plugin.yml)"
+            if [ -n "$changed" ]; then
+              echo "intellij=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "intellij=false" >> "$GITHUB_OUTPUT"
+              echo "No IntelliJ source or workflow changes." >> "$GITHUB_STEP_SUMMARY"
+            fi
           fi
 
   test-package-verify:
     needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.intellij != 'false') }}
     runs-on: ubuntu-latest
     steps:
+      - name: Require a valid IntelliJ scope
+        if: needs.changes.result != 'success' || needs.changes.outputs.intellij != 'true'
+        run: exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        if: needs.changes.outputs.intellij == 'true'
       - name: Free runner disk for IDE verification
-        if: needs.changes.outputs.intellij == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -53,17 +59,13 @@ jobs:
           sudo docker image prune --all --force
           df -h
       - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
-        if: needs.changes.outputs.intellij == 'true'
         with:
           distribution: temurin
           java-version: "21"
       - uses: gradle/actions/setup-gradle@3f131e8634966bd73d06cc69884922b02e6faf92
-        if: needs.changes.outputs.intellij == 'true'
       - run: chmod +x gradlew
-        if: needs.changes.outputs.intellij == 'true'
         working-directory: editors/intellij
       - name: Build, verify, and preflight plugin package
-        if: needs.changes.outputs.intellij == 'true'
         shell: bash
         working-directory: editors/intellij
         run: |
@@ -81,30 +83,33 @@ jobs:
           done
           exit 1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: needs.changes.outputs.intellij == 'true'
         with:
           name: factoryline-intellij-plugin
           path: editors/intellij/build/distributions/*.zip
-      - name: Mark package verification not applicable
-        if: needs.changes.outputs.intellij != 'true'
-        run: echo "No IntelliJ plugin or workflow change; package verification is not applicable to this commit."
 
   test-package:
     needs: [changes, test-package-verify]
+    if: >-
+      ${{ !cancelled() && (needs.changes.result != 'success' ||
+          needs.changes.outputs.intellij != 'false' || needs.test-package-verify.result != 'skipped') }}
     runs-on: ubuntu-latest
     steps:
-      - name: Report exact package verification applicability
+      - name: Require successful package verification
         shell: bash
+        env:
+          SCOPE_RESULT: ${{ needs.changes.result }}
+          INTELLIJ: ${{ needs.changes.outputs.intellij }}
+          VERIFY_RESULT: ${{ needs.test-package-verify.result }}
         run: |
           set -euo pipefail
-          if [ "${{ needs.changes.outputs.intellij }}" = "true" ]; then
-            echo "IntelliJ package verification completed in test-package-verify."
-          else
-            echo "No IntelliJ plugin or workflow change; package verification is not applicable to this commit."
-          fi
+          test "$SCOPE_RESULT" = "success"
+          test "$INTELLIJ" = "true"
+          test "$VERIFY_RESULT" = "success"
+          echo "IntelliJ package verification passed."
 
   compatibility:
     needs: [changes, test-package-verify]
+    if: needs.changes.outputs.intellij == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -120,14 +125,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        if: needs.changes.outputs.intellij == 'true'
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        if: needs.changes.outputs.intellij == 'true'
         with:
           name: factoryline-intellij-plugin
           path: ${{ runner.temp }}/factoryline-intellij-plugin
       - name: Free runner disk for IDE verification
-        if: needs.changes.outputs.intellij == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -135,17 +137,13 @@ jobs:
           sudo docker image prune --all --force
           df -h
       - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
-        if: needs.changes.outputs.intellij == 'true'
         with:
           distribution: temurin
           java-version: "21"
       - uses: gradle/actions/setup-gradle@3f131e8634966bd73d06cc69884922b02e6faf92
-        if: needs.changes.outputs.intellij == 'true'
       - run: chmod +x gradlew
-        if: needs.changes.outputs.intellij == 'true'
         working-directory: editors/intellij
       - name: Resolve verified plugin archive
-        if: needs.changes.outputs.intellij == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -153,7 +151,7 @@ jobs:
           test "${#archives[@]}" -eq 1
           printf '%s\n' "${archives[0]}" > "$RUNNER_TEMP/factoryline-plugin-archive.txt"
       - name: Resolve current DataGrip archive
-        if: needs.changes.outputs.intellij == 'true' && matrix.product == 'DataGrip'
+        if: matrix.product == 'DataGrip'
         shell: bash
         run: |
           set -euo pipefail
@@ -170,7 +168,6 @@ jobs:
           tar -xzf "$RUNNER_TEMP/datagrip.tar.gz" -C "$RUNNER_TEMP/datagrip" --strip-components=1
           test -f "$RUNNER_TEMP/datagrip/product-info.json"
       - name: Verify plugin against selected IDE
-        if: needs.changes.outputs.intellij == 'true'
         shell: bash
         working-directory: editors/intellij
         run: |
@@ -192,6 +189,3 @@ jobs:
             fi
           done
           exit 1
-      - name: Mark compatibility not applicable
-        if: needs.changes.outputs.intellij != 'true'
-        run: echo "No IntelliJ plugin or workflow change; compatibility verification is not applicable to this commit."

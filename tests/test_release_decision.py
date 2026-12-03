@@ -587,11 +587,10 @@ def test_intellij_required_checks_are_emitted_for_every_pull_request() -> None:
 
     assert "  pull_request:\n  workflow_dispatch:" in workflow
     assert "  changes:" in workflow
-    assert "    needs: changes\n    runs-on: ubuntu-latest" in workflow
+    assert "  test-package-verify:\n    needs: changes\n    if:" in workflow
     assert "  test-package:\n    needs: [changes, test-package-verify]" in workflow
     assert "  compatibility:\n    needs: [changes, test-package-verify]" in workflow
-    assert "Mark package verification not applicable" in workflow
-    assert "Mark compatibility not applicable" in workflow
+    assert "No IntelliJ source or workflow changes." in workflow
     assert (
         "defaults:\n      run:\n        working-directory: editors/intellij"
         not in workflow
@@ -606,9 +605,25 @@ def test_intellij_heavy_validation_is_scoped_without_suppressing_required_status
         encoding="utf-8"
     )
 
-    assert "^(editors/intellij/|\\.github/workflows/intellij-plugin\\.yml$)" in workflow
-    assert workflow.count("if: needs.changes.outputs.intellij == 'true'") >= 10
-    assert "needs.changes.outputs.intellij != 'true'" in workflow
+    assert (
+        '--no-renames --name-only "$BASE_SHA" "$HEAD_SHA" -- editors/intellij/'
+        in workflow
+    )
+    verify, package = workflow.split("  test-package-verify:\n", 1)[1].split(
+        "  test-package:\n", 1
+    )
+    package, compatibility = package.split("  compatibility:\n", 1)
+    assert (
+        "needs.changes.result != 'success' || needs.changes.outputs.intellij != 'false'"
+        in verify
+    )
+    assert (
+        "needs.changes.result != 'success' || needs.changes.outputs.intellij != 'true'"
+        in verify
+    )
+    assert "needs.test-package-verify.result != 'skipped'" in package
+    assert 'test "$VERIFY_RESULT" = "success"' in package
+    assert "    if: needs.changes.outputs.intellij == 'true'\n" in compatibility
     assert "paths:" not in workflow.split("jobs:", maxsplit=1)[0]
 
 
