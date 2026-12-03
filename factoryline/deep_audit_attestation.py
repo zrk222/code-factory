@@ -1069,16 +1069,14 @@ def _attach_gitleaks_ledger(invocation, command, directory):
         invocation["native_rule_ledger"] = ledger
         invocation["native_rule_ledger_sha256"] = ledger_sha256
         invocation["native_rule_ledger_json"] = ledger_json
-    except _deep_audit_io.RuntimeAuditError as exc:
+    except RuntimeAuditError as exc:
         invocation["native_rule_ledger"] = None
         invocation["native_rule_ledger_error"] = exc.code
 
 
 def _read_gitleaks_ledger(path: _deep_audit_io.Path) -> tuple[dict, str, str]:
     if path.is_symlink() or not path.is_file():
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_GITLEAKS_LEDGER_MISSING", "native ledger missing"
-        )
+        raise RuntimeAuditError("E_GITLEAKS_LEDGER_MISSING", "native ledger missing")
     try:
         descriptor = _deep_audit_io.os.open(
             path,
@@ -1090,24 +1088,24 @@ def _read_gitleaks_ledger(path: _deep_audit_io.Path) -> tuple[dict, str, str]:
                 not _deep_audit_io.stat.S_ISREG(opened.st_mode)
                 or opened.st_size > _deep_audit_io.NATIVE_LEDGER_LIMIT
             ):
-                raise _deep_audit_io.RuntimeAuditError(
+                raise RuntimeAuditError(
                     "E_GITLEAKS_LEDGER_SIZE", "native ledger over budget"
                 )
             raw = stream.read(_deep_audit_io.NATIVE_LEDGER_LIMIT + 1)
             after = _deep_audit_io.os.fstat(stream.fileno())
         current = path.stat(follow_symlinks=False)
     except OSError as exc:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_GITLEAKS_LEDGER_READ", "native ledger could not be read safely"
         ) from exc
     if not _deep_audit_io._stable_ledger_read(opened, after, current, raw):
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_GITLEAKS_LEDGER_SIZE", "native ledger changed while read"
         )
     try:
         text = raw.decode("utf-8", errors="strict")
     except UnicodeError as exc:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_GITLEAKS_LEDGER_READ", "native ledger encoding invalid"
         ) from exc
     return _deep_audit_io.strict_json(raw), _deep_audit_io.sha256_bytes(raw), text
@@ -1145,11 +1143,11 @@ def _gitleaks_ledger_matrix(
         if item["language"] in lane["languages"]
     }
     if not _deep_audit_io._gitleaks_ledger_shape(ledger):
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_GITLEAKS_LEDGER_SHAPE", "native ledger schema differs"
         )
     if not _deep_audit_io._gitleaks_ledger_binding(ledger, lane, inventory):
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_GITLEAKS_LEDGER_BINDING", "native ledger binding incomplete"
         )
     source_map = _deep_audit_io._gitleaks_source_map(inventory["files"])
@@ -1225,7 +1223,7 @@ def _gitleaks_source_map(files):
         for item in files
     )
     if estimate > _deep_audit_io.NATIVE_SOURCE_MAP_LIMIT:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_GITLEAKS_LEDGER_SIZE", "native source map over budget"
         )
     sources = {item["path"]: item["sha256"] for item in files}
@@ -1233,14 +1231,14 @@ def _gitleaks_source_map(files):
         _deep_audit_io._json_size_upper_bound(files)
         > _deep_audit_io.NATIVE_SOURCE_MAP_LIMIT
     ):
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_GITLEAKS_LEDGER_SIZE", "native source map over budget"
         )
     if (
         len(_deep_audit_io.canonical_bytes(files))
         > _deep_audit_io.NATIVE_SOURCE_MAP_LIMIT
     ):
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_GITLEAKS_LEDGER_SIZE", "native source map over budget"
         )
     return sources
@@ -1268,7 +1266,7 @@ def _gitleaks_ledger_rows(rows, rule_ids, required):
             or rule_id not in rule_ids
             or (path, rule_id) in observed
         ):
-            raise _deep_audit_io.RuntimeAuditError(
+            raise RuntimeAuditError(
                 "E_GITLEAKS_LEDGER_ROW", "native ledger row unbound"
             )
         observed[path, rule_id] = counts
@@ -1277,18 +1275,12 @@ def _gitleaks_ledger_rows(rows, rule_ids, required):
 
 def _gitleaks_row_values(row, allowed):
     if not isinstance(row, dict) or set(row) != {"path", "rule_id", "counts"}:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_GITLEAKS_LEDGER_ROW", "native ledger row malformed"
-        )
+        raise RuntimeAuditError("E_GITLEAKS_LEDGER_ROW", "native ledger row malformed")
     path, rule_id, counts = row["path"], row["rule_id"], row["counts"]
     if not isinstance(path, str) or not isinstance(rule_id, str):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_GITLEAKS_LEDGER_ROW", "native ledger row malformed"
-        )
+        raise RuntimeAuditError("E_GITLEAKS_LEDGER_ROW", "native ledger row malformed")
     if not isinstance(counts, dict) or not counts or not set(counts) <= allowed:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_GITLEAKS_LEDGER_ROW", "native counters malformed"
-        )
+        raise RuntimeAuditError("E_GITLEAKS_LEDGER_ROW", "native counters malformed")
     _deep_audit_io._gitleaks_counter_values(counts)
     return path, rule_id, counts
 
@@ -1298,13 +1290,11 @@ def _gitleaks_counter_values(counts):
         type(value) is not int or not 1 <= value <= 2**63 - 1
         for value in counts.values()
     ):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_GITLEAKS_LEDGER_ROW", "native counter invalid"
-        )
+        raise RuntimeAuditError("E_GITLEAKS_LEDGER_ROW", "native counter invalid")
     attempted = counts.get("attempted", 0)
     evaluated = max(counts.get("regex_executed", 0), counts.get("path_evaluated", 0))
     if attempted < evaluated or counts.get("finding", 0) > counts.get("regex_match", 0):
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_GITLEAKS_LEDGER_ROW", "native counters are inconsistent"
         )
 
@@ -1373,7 +1363,7 @@ def _gitleaks_accounting(
         len(_deep_audit_io.canonical_bytes(accounting))
         > _deep_audit_io.NATIVE_ACCOUNTING_LIMIT
     ):
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_GITLEAKS_LEDGER_SIZE", "native accounting over budget"
         )
     return accounting
@@ -1399,13 +1389,13 @@ def _gitleaks_scanned_bytes(stderr: bytes, tool_version: str) -> int:
     import re
 
     if tool_version != "8.28.0":
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_GITLEAKS_COUNTER_VERSION", "counter format is unpinned"
         )
     plain = re.sub(rb"\x1b\[[0-9;]*m", b"", stderr)
     lines = [line for line in plain.splitlines() if b"scanned ~" in line]
     if len(lines) != 1:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_GITLEAKS_COUNTER", "one consistent native byte counter required"
         )
     match = re.fullmatch(
@@ -1414,15 +1404,11 @@ def _gitleaks_scanned_bytes(stderr: bytes, tool_version: str) -> int:
         lines[0],
     )
     if match is None:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_GITLEAKS_COUNTER", "malformed native byte counter"
-        )
+        raise RuntimeAuditError("E_GITLEAKS_COUNTER", "malformed native byte counter")
     counter, _displayed, _unit = match.groups()
     value = int(counter)
     if value > _deep_audit_io.SOURCE_LIMIT:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_GITLEAKS_COUNTER", "native byte count is invalid"
-        )
+        raise RuntimeAuditError("E_GITLEAKS_COUNTER", "native byte count is invalid")
     return value
 
 
@@ -1442,16 +1428,14 @@ def _native_runtime_accounting(report: dict, inventory: dict, lane: dict) -> dic
             "missing_paths": sorted(required),
         }
     if set(measured) - set(required):
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_RUNTIME_COVERAGE", "measured source is outside declared lane"
         )
     if any(
         not isinstance(item, dict) or item.get("sha256") != required[path]
         for path, item in measured.items()
     ):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_RUNTIME_COVERAGE", "measured source hash differs"
-        )
+        raise RuntimeAuditError("E_RUNTIME_COVERAGE", "measured source hash differs")
     missing = sorted(set(required) - set(measured))
     return {
         "state": "PARTIAL" if missing else "COMPLETE",
@@ -1467,8 +1451,8 @@ def _retained_fuzz_corpus(report, sources):
             report.get("fuzz_corpus"), maximum=4_194_304
         )
         return _deep_audit_io._validate_fuzz_corpus(raw, report, sources)
-    except _deep_audit_io.RuntimeAuditError as error:
-        raise _deep_audit_io.RuntimeAuditError(
+    except RuntimeAuditError as error:
+        raise RuntimeAuditError(
             "E_FUZZ_CORPUS", "retained fuzz evidence rejected"
         ) from error
 
@@ -1499,9 +1483,7 @@ def _atheris_challenge_retained_budget(observations):
                 maximum=_deep_audit_io.LIMIT,
             )
     if total > _deep_audit_io.NATIVE_COVERAGE_LIMIT:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_FUZZ_ARTIFACT", "retained controls exceed budget"
-        )
+        raise RuntimeAuditError("E_FUZZ_ARTIFACT", "retained controls exceed budget")
 
 
 def verify_fuzz_retained_evidence(
@@ -1520,10 +1502,10 @@ def verify_fuzz_retained_evidence(
         _deep_audit_io._fuzz_retained_gaps(challenges["gaps"], expected)
         _deep_audit_io._atheris_challenge_retained_budget(challenges["observations"])
         controls = [observed[key] for key in sorted(expected)]
-    except _deep_audit_io.RuntimeAuditError:
+    except RuntimeAuditError:
         raise
     except (ValueError, TypeError, KeyError, AttributeError, OSError) as exc:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_FUZZ_ARTIFACT", "retained Atheris controls invalid"
         ) from exc
     control_bindings = [
@@ -1553,9 +1535,7 @@ def _fuzz_retained_bundle_shape(challenges):
         or not isinstance(challenges["observations"], list)
         or not isinstance(challenges["gaps"], list)
     ):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_FUZZ_ARTIFACT", "challenge bundle shape differs"
-        )
+        raise RuntimeAuditError("E_FUZZ_ARTIFACT", "challenge bundle shape differs")
 
 
 def _fuzz_retained_expected(obligations, lane, sources):
@@ -1565,7 +1545,7 @@ def _fuzz_retained_expected(obligations, lane, sources):
         or not isinstance(obligations, list)
         or not isinstance(sources, dict)
     ):
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_FUZZ_ARTIFACT", "signed Atheris obligations required"
         )
     obligations = [
@@ -1578,9 +1558,7 @@ def _fuzz_retained_expected(obligations, lane, sources):
         and set(item["paths"]) <= set(sources)
     ]
     if not obligations or len(obligations) > 64:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_FUZZ_ARTIFACT", "applicable obligations required"
-        )
+        raise RuntimeAuditError("E_FUZZ_ARTIFACT", "applicable obligations required")
     expected = {}
     for obligation in obligations:
         _deep_audit_io._fuzz_retained_obligation_valid(obligation, sources)
@@ -1588,29 +1566,21 @@ def _fuzz_retained_expected(obligations, lane, sources):
             obligation.get("id"), "obligation id", maximum=128
         )
         if identity in {key[0] for key in expected}:
-            raise _deep_audit_io.RuntimeAuditError(
-                "E_FUZZ_ARTIFACT", "duplicate obligation"
-            )
+            raise RuntimeAuditError("E_FUZZ_ARTIFACT", "duplicate obligation")
         by_kind = _deep_audit_io._fuzz_retained_control_kinds(obligation)
         for kind, challenge in by_kind.items():
             key = (identity, kind)
             if key in expected:
-                raise _deep_audit_io.RuntimeAuditError(
-                    "E_FUZZ_ARTIFACT", "duplicate signed control"
-                )
+                raise RuntimeAuditError("E_FUZZ_ARTIFACT", "duplicate signed control")
             expected[key] = (challenge, obligation)
     if len(expected) > 192:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_FUZZ_ARTIFACT", "control count exceeds budget"
-        )
+        raise RuntimeAuditError("E_FUZZ_ARTIFACT", "control count exceeds budget")
     return expected
 
 
 def _fuzz_retained_obligation_valid(obligation, sources):
     if not isinstance(obligation, dict):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_FUZZ_ARTIFACT", "obligation object required"
-        )
+        raise RuntimeAuditError("E_FUZZ_ARTIFACT", "obligation object required")
     valid = (
         obligation.get("engine") == "atheris"
         and obligation.get("family") == "fuzz"
@@ -1619,22 +1589,16 @@ def _fuzz_retained_obligation_valid(obligation, sources):
         and set(obligation["paths"]) <= set(sources)
     )
     if not valid:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_FUZZ_ARTIFACT", "obligation binding differs"
-        )
+        raise RuntimeAuditError("E_FUZZ_ARTIFACT", "obligation binding differs")
 
 
 def _fuzz_retained_control_kinds(obligation):
     controls = obligation.get("challenges")
     if not isinstance(controls, list) or len(controls) != 3:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_FUZZ_ARTIFACT", "three signed controls required"
-        )
+        raise RuntimeAuditError("E_FUZZ_ARTIFACT", "three signed controls required")
     by_kind = {item.get("kind"): item for item in controls if isinstance(item, dict)}
     if set(by_kind) != {"positive", "negative", "mutation"} or len(by_kind) != 3:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_FUZZ_ARTIFACT", "signed control triplet differs"
-        )
+        raise RuntimeAuditError("E_FUZZ_ARTIFACT", "signed control triplet differs")
     return by_kind
 
 
@@ -1647,14 +1611,10 @@ def _fuzz_retained_observations(
     observed = {}
     for observation in challenges["observations"]:
         if not isinstance(observation, dict):
-            raise _deep_audit_io.RuntimeAuditError(
-                "E_FUZZ_ARTIFACT", "challenge observation required"
-            )
+            raise RuntimeAuditError("E_FUZZ_ARTIFACT", "challenge observation required")
         key = (observation.get("obligation_id"), observation.get("kind"))
         if key not in expected or key in observed:
-            raise _deep_audit_io.RuntimeAuditError(
-                "E_FUZZ_ARTIFACT", "unknown or duplicate control"
-            )
+            raise RuntimeAuditError("E_FUZZ_ARTIFACT", "unknown or duplicate control")
         challenge, obligation = expected[key]
         challenge_gap = _challenge_gap(observation, key, approved, lane, sources)
         execution_gap = _challenge_execution_gap(
@@ -1667,16 +1627,14 @@ def _fuzz_retained_observations(
             candidate_sha256,
         )
         if challenge_gap or execution_gap:
-            raise _deep_audit_io.RuntimeAuditError(
+            raise RuntimeAuditError(
                 "E_FUZZ_ARTIFACT", "signed challenge validation failed"
             )
         observed[key] = _deep_audit_io._fuzz_retained_control_evidence(
             observation, challenge, obligation, lane, sources
         )
     if set(observed) != set(expected):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_FUZZ_ARTIFACT", "signed control triplet incomplete"
-        )
+        raise RuntimeAuditError("E_FUZZ_ARTIFACT", "signed control triplet incomplete")
     return observed
 
 
@@ -1699,9 +1657,7 @@ def _fuzz_retained_control_evidence(observation, challenge, obligation, lane, so
         or manifest != challenge.get("fixture_manifest")
         or evidence["source_manifest_sha256"] != _deep_audit_io.digest(manifest)
     ):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_FUZZ_ARTIFACT", "retained source manifest differs"
-        )
+        raise RuntimeAuditError("E_FUZZ_ARTIFACT", "retained source manifest differs")
     _deep_audit_io._fuzz_fixture_manifest_binding(
         manifest, obligation, sources, challenge["fixture_path"]
     )
@@ -1721,9 +1677,7 @@ def _fuzz_retained_control_evidence(observation, challenge, obligation, lane, so
     )
     report = observation.get("report")
     if not isinstance(report, dict) or normalized != report.get("native_report"):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_FUZZ_ARTIFACT", "retained report differs"
-        )
+        raise RuntimeAuditError("E_FUZZ_ARTIFACT", "retained report differs")
     corpus = _deep_audit_io._validate_fuzz_corpus(corpus_raw, raw, manifest)
     return {
         "obligation_id": obligation["id"],
@@ -1768,16 +1722,14 @@ def _fuzz_retained_execution_artifacts(observation, raw_report, corpus_raw, conf
         or execution.get("effective_config_sha256")
         != _deep_audit_io.sha256_bytes(config)
     ):
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_FUZZ_ARTIFACT", "retained control execution artifacts differ"
         )
 
 
 def _fuzz_retained_gaps(gaps, expected):
     if not isinstance(gaps, list) or len(gaps) != len(expected):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_FUZZ_ARTIFACT", "unexpected challenge gaps"
-        )
+        raise RuntimeAuditError("E_FUZZ_ARTIFACT", "unexpected challenge gaps")
     actual = set()
     for gap in gaps:
         if (
@@ -1785,19 +1737,15 @@ def _fuzz_retained_gaps(gaps, expected):
             or set(gap) != {"obligation_id", "kind", "reason"}
             or gap.get("reason") != "FUZZ_CHALLENGE_REPLAY_REQUIRED"
         ):
-            raise _deep_audit_io.RuntimeAuditError(
+            raise RuntimeAuditError(
                 "E_FUZZ_ARTIFACT", "challenge gap is not replay-only"
             )
         key = (gap["obligation_id"], gap["kind"])
         if key not in expected or key in actual:
-            raise _deep_audit_io.RuntimeAuditError(
-                "E_FUZZ_ARTIFACT", "challenge gap identity differs"
-            )
+            raise RuntimeAuditError("E_FUZZ_ARTIFACT", "challenge gap identity differs")
         actual.add(key)
     if actual != set(expected):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_FUZZ_ARTIFACT", "replay gaps are incomplete"
-        )
+        raise RuntimeAuditError("E_FUZZ_ARTIFACT", "replay gaps are incomplete")
 
 
 def _osv_database_identity(lane, deadline=None):
@@ -1805,15 +1753,11 @@ def _osv_database_identity(lane, deadline=None):
     policy = lane.get("native_policy")
     path_text = "/opt/factory/osv-db/osv-scanner/PyPI/all.zip"
     if not isinstance(policy, dict) or policy.get("database_path") != path_text:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_OSV_POLICY", "pinned database path required"
-        )
+        raise RuntimeAuditError("E_OSV_POLICY", "pinned database path required")
     path = _deep_audit_io.local_file(_deep_audit_io.Path("/"), path_text.lstrip("/"))
     before = path.stat()
     if not path.is_file() or before.st_size > 128 * 1024 * 1024:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_OSV_DATABASE", "bounded database file required"
-        )
+        raise RuntimeAuditError("E_OSV_DATABASE", "bounded database file required")
     hasher = _deep_audit_io.hashlib.sha256()
     total = 0
     try:
@@ -1827,13 +1771,13 @@ def _osv_database_identity(lane, deadline=None):
                 _deep_audit_io._osv_check_deadline(deadline)
                 total += len(chunk)
                 if total > 128 * 1024 * 1024:
-                    raise _deep_audit_io.RuntimeAuditError(
+                    raise RuntimeAuditError(
                         "E_OSV_DATABASE", "database exceeds identity byte budget"
                     )
                 hasher.update(chunk)
             after = _deep_audit_io.os.fstat(stream.fileno())
     except OSError as exc:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_OSV_DATABASE", "database identity unavailable"
         ) from exc
     current = path.stat()
@@ -1845,16 +1789,12 @@ def _osv_database_identity(lane, deadline=None):
         )
         or total != before.st_size
     ):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_OSV_DATABASE", "database changed while hashing"
-        )
+        raise RuntimeAuditError("E_OSV_DATABASE", "database changed while hashing")
     actual = hasher.hexdigest()
     if actual != _deep_audit_io.require_digest(
         policy.get("database_sha256"), "database_sha256"
     ):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_OSV_DATABASE", "pinned database hash differs"
-        )
+        raise RuntimeAuditError("E_OSV_DATABASE", "pinned database hash differs")
     _deep_audit_io._osv_check_deadline(deadline)
     return {"path": path_text, "sha256": actual, "bytes": total}
 
@@ -1871,7 +1811,7 @@ def _osv_challenge_retained_budget(observations):
                 maximum=_deep_audit_io.LIMIT,
             )
     if total > _deep_audit_io.NATIVE_COVERAGE_LIMIT:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_OSV_ARTIFACT", "retained OSV artifacts exceed aggregate budget"
         )
 
@@ -1879,8 +1819,8 @@ def _osv_challenge_retained_budget(observations):
 def _osv_native_blob(raw):
     try:
         return _deep_audit_io._codeql_native_blob(raw, _deep_audit_io.LIMIT)
-    except _deep_audit_io.RuntimeAuditError as exc:
-        raise _deep_audit_io.RuntimeAuditError(
+    except RuntimeAuditError as exc:
+        raise RuntimeAuditError(
             "E_OSV_ARTIFACT", "OSV artifact exceeds bounds"
         ) from exc
 
@@ -1888,8 +1828,8 @@ def _osv_native_blob(raw):
 def _osv_native_bytes(blob):
     try:
         return _deep_audit_io._codeql_blob_bytes(blob, _deep_audit_io.LIMIT)
-    except _deep_audit_io.RuntimeAuditError as exc:
-        raise _deep_audit_io.RuntimeAuditError(
+    except RuntimeAuditError as exc:
+        raise RuntimeAuditError(
             "E_OSV_ARTIFACT", "invalid retained OSV artifact"
         ) from exc
 
@@ -1898,9 +1838,7 @@ def _osv_primary_evidence(execution, required):
     raw = execution.get("raw_report_bytes")
     database = execution.get("osv_database_identity")
     if not isinstance(raw, bytes) or not isinstance(database, bytes):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_OSV_ARTIFACT", "primary native artifacts missing"
-        )
+        raise RuntimeAuditError("E_OSV_ARTIFACT", "primary native artifacts missing")
     return {
         "schema": "factory.osv-native-evidence.v1",
         "source_bindings": dict(sorted(required.items())),
@@ -1923,17 +1861,13 @@ def _osv_database_artifact(blob, lane):
         or not 0 < identity["bytes"] <= 128 * 1024 * 1024
         or _deep_audit_io.canonical_bytes(identity) != raw
     ):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_OSV_ARTIFACT", "database identity binding differs"
-        )
+        raise RuntimeAuditError("E_OSV_ARTIFACT", "database identity binding differs")
     return identity
 
 
 def _osv_normalize_retained_paths(report, source_root, manifest):
     if not isinstance(report, dict) or not isinstance(report.get("results"), list):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_OSV_ARTIFACT", "native OSV results required"
-        )
+        raise RuntimeAuditError("E_OSV_ARTIFACT", "native OSV results required")
     root = _deep_audit_io._osv_source_root_prefix(source_root)
     for item in report["results"]:
         _deep_audit_io._osv_normalize_result_source(item, root, manifest)
@@ -1946,14 +1880,10 @@ def _osv_normalize_retained_paths(report, source_root, manifest):
 
 def _osv_source_root_prefix(source_root):
     if not isinstance(source_root, str) or not source_root.startswith("/"):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_OSV_ARTIFACT", "absolute fixture root required"
-        )
+        raise RuntimeAuditError("E_OSV_ARTIFACT", "absolute fixture root required")
     parts = source_root.split("/")
     if "\\" in source_root or any(part in {"", ".", ".."} for part in parts[1:]):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_OSV_ARTIFACT", "absolute fixture root required"
-        )
+        raise RuntimeAuditError("E_OSV_ARTIFACT", "absolute fixture root required")
     return source_root + "/"
 
 
@@ -1980,13 +1910,13 @@ def verify_osv_retained_challenge(observation, lane, bound, obligation, kind):
             raise ValueError("challenge semantics differ")
         return summary
     except (
-        _deep_audit_io.RuntimeAuditError,
+        RuntimeAuditError,
         ValueError,
         TypeError,
         KeyError,
         AttributeError,
     ) as exc:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_OSV_ARTIFACT", "retained OSV challenge invalid"
         ) from exc
 
@@ -2008,13 +1938,13 @@ def verify_osv_retained_evidence(
             "controls": len(observed),
         }
     except (
-        _deep_audit_io.RuntimeAuditError,
+        RuntimeAuditError,
         ValueError,
         TypeError,
         KeyError,
         AttributeError,
     ) as exc:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_OSV_ARTIFACT", "retained OSV evidence invalid"
         ) from exc
 
@@ -2131,7 +2061,7 @@ def verify_trivy_rule_execution(
             facts["duration_ms"], "Trivy duration", minimum=0, maximum=budget * 1000
         )
         if _deep_audit_io._adapter_command_failed(facts, [0], float("inf")):
-            raise _deep_audit_io.RuntimeAuditError(
+            raise RuntimeAuditError(
                 "E_TRIVY_EXECUTION", "paired Trivy command did not complete"
             )
     native_report = _deep_audit_io.strict_json(decoded[1])
@@ -2140,9 +2070,7 @@ def verify_trivy_rule_execution(
         native_report, sources, source_bytes
     )
     if evidence.get("target_bindings") != bindings:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_TRIVY_APPLICABILITY", "Trivy target bindings differ"
-        )
+        raise RuntimeAuditError("E_TRIVY_APPLICABILITY", "Trivy target bindings differ")
     matrix = _deep_audit_io._trivy_native_checks(native_report, sources, bindings)
     _deep_audit_io._trivy_matrix_ids(matrix, expected_ids)
     sarif = _deep_audit_io.strict_json(decoded[0])
@@ -2155,13 +2083,13 @@ def verify_trivy_rule_execution(
         )
         != fail_rows
     ):
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_TRIVY_EXECUTION", "native JSON and SARIF findings differ"
         )
     if _deep_audit_io._trivy_expected_failures(
         native_report, bindings, report, sources
     ) != _deep_audit_io._trivy_sarif_failures(report, sources):
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_TRIVY_EXECUTION", "normalized report differs from native status"
         )
     return {"state": "VERIFIED", "checks": matrix, "findings": len(fail_rows)}
@@ -2186,20 +2114,16 @@ def _trivy_evidence_inputs(evidence, lane, sources, disabled_rule_id):
         or evidence["sources"] != sources
         or not isinstance(lane.get("native_policy"), dict)
     ):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_TRIVY_EXECUTION", "signed Trivy evidence is missing"
-        )
+        raise RuntimeAuditError("E_TRIVY_EXECUTION", "signed Trivy evidence is missing")
     try:
         config = base64.b64decode(evidence["config_base64"], validate=True)
         ignore = base64.b64decode(evidence["ignore_base64"], validate=True)
     except (ValueError, TypeError) as exc:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_TRIVY_EXECUTION", "Trivy policy bytes are malformed"
         ) from exc
     if _deep_audit_io.sha256_bytes(config) != lane["native_policy"]["config_sha256"]:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_TRIVY_POLICY", "Trivy config identity differs"
-        )
+        raise RuntimeAuditError("E_TRIVY_POLICY", "Trivy config identity differs")
     observations = evidence["observations"]
     if (
         not isinstance(observations, list)
@@ -2207,22 +2131,18 @@ def _trivy_evidence_inputs(evidence, lane, sources, disabled_rule_id):
         or any(not isinstance(item, dict) for item in observations)
         or [item.get("format") for item in observations] != ["sarif", "json"]
     ):
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_TRIVY_EXECUTION", "paired Trivy observations are missing"
         )
     expected_ignore = lane["native_policy"]["baseline_ignore_sha256"]
     if disabled_rule_id is not None:
         expected_ignore = lane.get("mutation_config_sha256", {}).get(disabled_rule_id)
     if not expected_ignore or _deep_audit_io.sha256_bytes(ignore) != expected_ignore:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_TRIVY_POLICY", "Trivy ignorefile identity differs"
-        )
+        raise RuntimeAuditError("E_TRIVY_POLICY", "Trivy ignorefile identity differs")
     if disabled_rule_id is not None and not _deep_audit_io._trivy_mutation_valid(
         b"", ignore, disabled_rule_id
     ):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_TRIVY_MUTATION", "Trivy target ignore differs"
-        )
+        raise RuntimeAuditError("E_TRIVY_MUTATION", "Trivy target ignore differs")
     return config, ignore, observations
 
 
@@ -2231,20 +2151,14 @@ def _semgrep_rule_inventory(config, lane):
     from .deep_audit_contract import _semgrep_inventory_ids
 
     if _deep_audit_io.sha256_bytes(config) != lane["ruleset_sha256"]:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_SEMGREP_RULESET", "pinned Semgrep ruleset differs"
-        )
+        raise RuntimeAuditError("E_SEMGREP_RULESET", "pinned Semgrep ruleset differs")
     try:
         rules = yaml.safe_load(config)["rules"]
     except (yaml.YAMLError, KeyError, TypeError) as exc:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_SEMGREP_RULESET", "invalid Semgrep rules"
-        ) from exc
+        raise RuntimeAuditError("E_SEMGREP_RULESET", "invalid Semgrep rules") from exc
     ids = _semgrep_inventory_ids(rules)
     if ids != lane.get("rule_ids"):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_SEMGREP_RULESET", "signed rule inventory differs"
-        )
+        raise RuntimeAuditError("E_SEMGREP_RULESET", "signed rule inventory differs")
     inventory = {"ruleset_sha256": lane["ruleset_sha256"], "rule_ids": ids}
     return sorted(rules, key=lambda rule: rule["id"]), {
         "state": "VERIFIED",
@@ -2453,7 +2367,7 @@ def _semgrep_rule_runs(
         rule = group[0]
         remaining = int(deadline - _deep_audit_io.time.monotonic())
         if remaining < 1:
-            raise _deep_audit_io.RuntimeAuditError(
+            raise RuntimeAuditError(
                 "E_ADAPTER_TIMEOUT", "Semgrep rule budget exhausted"
             )
         directory = scratch / f"semgrep-rule-{index}"
@@ -2484,7 +2398,7 @@ def _semgrep_rule_runs(
             options["cancelled"] = cancelled
         facts = run_bounded_command(argv, cwd, remaining, directory, **options)
         if _deep_audit_io._adapter_command_failed(facts, [0], deadline):
-            error = _deep_audit_io.RuntimeAuditError(
+            error = RuntimeAuditError(
                 "E_SEMGREP_EXECUTION", "native rule execution failed"
             )
             error.native_diagnostic = {
@@ -2525,13 +2439,9 @@ def _verify_semgrep_execution_facts(facts, timeout_seconds):
 
     _validate_runner_facts(facts, facts.get("timeout_seconds"))
     if facts["timeout_seconds"] > timeout_seconds:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_SEMGREP_EXECUTION", "rule exceeds signed budget"
-        )
+        raise RuntimeAuditError("E_SEMGREP_EXECUTION", "rule exceeds signed budget")
     if _deep_audit_io._adapter_command_failed(facts, [0], float("inf")):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_SEMGREP_EXECUTION", "native rule did not complete"
-        )
+        raise RuntimeAuditError("E_SEMGREP_EXECUTION", "native rule did not complete")
 
 
 def verify_semgrep_rule_execution(
@@ -2568,7 +2478,7 @@ def verify_semgrep_rule_execution(
         )
         scanned = _deep_audit_io._semgrep_scanned_sources(native, sources, lane)
         if scanned != expected or (not single_rule and native.get("results") != []):
-            raise _deep_audit_io.RuntimeAuditError(
+            raise RuntimeAuditError(
                 "E_SEMGREP_EXECUTION", "native source execution differs"
             )
         findings.extend(
@@ -2588,7 +2498,7 @@ def verify_semgrep_rule_execution(
         report = _local_semgrep_report(report, sources, execution_context)
     baseline = _deep_audit_io._semgrep_sarif_findings(report, lane["rule_ids"], sources)
     if sorted(findings) != sorted(baseline):
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_SEMGREP_EXECUTION", "per-rule findings contradict baseline"
         )
     dispositions.sort(key=lambda row: row["rule_id"])
@@ -2607,18 +2517,14 @@ def _semgrep_evidence_inputs(evidence, lane, sources):
             "factory.semgrep-rule-execution.v2",
         )
     ):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_SEMGREP_EXECUTION", "native rule evidence missing"
-        )
+        raise RuntimeAuditError("E_SEMGREP_EXECUTION", "native rule evidence missing")
     try:
         config = base64.b64decode(evidence["ruleset_base64"], validate=True)
     except (ValueError, TypeError) as exc:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_SEMGREP_RULESET", "invalid native ruleset"
-        ) from exc
+        raise RuntimeAuditError("E_SEMGREP_RULESET", "invalid native ruleset") from exc
     rules, _inventory = _deep_audit_io._semgrep_rule_inventory(config, lane)
     if len(sources) > _deep_audit_io.INVENTORY_LIMIT:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_SEMGREP_EXECUTION", "bounded source inventory required"
         )
     grouped = evidence["schema"] == "factory.semgrep-rule-execution.v2"
@@ -2629,7 +2535,7 @@ def _semgrep_evidence_inputs(evidence, lane, sources):
         or len(observations) != len(groups)
         or (grouped and len(groups) == len(rules))
     ):
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_SEMGREP_EXECUTION", "rule observation inventory differs"
         )
     return groups, observations
@@ -2653,29 +2559,21 @@ def _semgrep_observation_identity(
         "raw_report_base64",
     }
     if not isinstance(observation, dict) or set(observation) != fields:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_SEMGREP_EXECUTION", "invalid native rule record"
-        )
+        raise RuntimeAuditError("E_SEMGREP_EXECUTION", "invalid native rule record")
     config = _deep_audit_io.canonical_bytes({"rules": group})
     if observation["rule_id"] != group[0]["id"] or observation[
         "rule_config_sha256"
     ] != _deep_audit_io.sha256_bytes(config):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_SEMGREP_RULESET", "isolated native rule differs"
-        )
+        raise RuntimeAuditError("E_SEMGREP_RULESET", "isolated native rule differs")
     if observation["rule_config_base64"] != base64.b64encode(config).decode("ascii"):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_SEMGREP_RULESET", "native config bytes differ"
-        )
+        raise RuntimeAuditError("E_SEMGREP_RULESET", "native config bytes differ")
     for key in ("argv_sha256", "raw_report_sha256"):
         _deep_audit_io.require_digest(observation[key], key)
     if (
         _deep_audit_io.digest(observation["native_report"])
         != observation["native_report_sha256"]
     ):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_SEMGREP_EXECUTION", "native report digest differs"
-        )
+        raise RuntimeAuditError("E_SEMGREP_EXECUTION", "native report digest differs")
     _deep_audit_io._semgrep_raw_bindings(
         observation, index, tool_version, mode=mode, execution_context=execution_context
     )
@@ -2696,9 +2594,7 @@ def _semgrep_raw_bindings(
     else:
         size = len(prefix)
         if not isinstance(argv, list) or len(argv) != size + 4 or argv[:size] != prefix:
-            raise _deep_audit_io.RuntimeAuditError(
-                "E_SEMGREP_EXECUTION", "isolated command differs"
-            )
+            raise RuntimeAuditError("E_SEMGREP_EXECUTION", "isolated command differs")
         config, report = PurePosixPath(argv[size]), PurePosixPath(argv[size + 2])
         if (
             argv[size + 1] != "--json-output"
@@ -2712,7 +2608,7 @@ def _semgrep_raw_bindings(
             or not str(config).startswith("/tmp/factory-native-")
             or _deep_audit_io.digest(argv) != observation["argv_sha256"]
         ):
-            raise _deep_audit_io.RuntimeAuditError(
+            raise RuntimeAuditError(
                 "E_SEMGREP_EXECUTION", "native command binding differs"
             )
     encoded = observation["raw_report_base64"]
@@ -2720,23 +2616,17 @@ def _semgrep_raw_bindings(
         not isinstance(encoded, str)
         or len(encoded) > (_deep_audit_io.LIMIT + 2) // 3 * 4
     ):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_SEMGREP_EXECUTION", "bounded raw report required"
-        )
+        raise RuntimeAuditError("E_SEMGREP_EXECUTION", "bounded raw report required")
     try:
         raw = base64.b64decode(encoded, validate=True)
     except (ValueError, TypeError) as exc:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_SEMGREP_EXECUTION", "invalid raw report"
-        ) from exc
+        raise RuntimeAuditError("E_SEMGREP_EXECUTION", "invalid raw report") from exc
     if (
         len(raw) > _deep_audit_io.LIMIT
         or _deep_audit_io.sha256_bytes(raw) != observation["raw_report_sha256"]
         or _semgrep_rule_json(raw, tool_version) != observation["native_report"]
     ):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_SEMGREP_EXECUTION", "raw report binding differs"
-        )
+        raise RuntimeAuditError("E_SEMGREP_EXECUTION", "raw report binding differs")
 
 
 def _local_semgrep_raw_argv(observation, index, context, prefix):
@@ -2943,12 +2833,10 @@ def _codeql_native_blob(raw, maximum=67_108_864):
     import zlib
 
     if not isinstance(raw, bytes) or len(raw) > maximum:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_CODEQL_ARTIFACT", "native artifact budget exceeded"
-        )
+        raise RuntimeAuditError("E_CODEQL_ARTIFACT", "native artifact budget exceeded")
     compressed = zlib.compress(raw)
     if len(compressed) > _deep_audit_io.NATIVE_COVERAGE_LIMIT:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_CODEQL_ARTIFACT", "compressed artifact budget exceeded"
         )
     return {
@@ -2996,22 +2884,31 @@ def _codeql_blob_bytes(blob, maximum=67_108_864):
             raise ValueError("native artifact bytes differ")
         return raw
     except (
-        _deep_audit_io.RuntimeAuditError,
+        RuntimeAuditError,
         ValueError,
         TypeError,
         KeyError,
         zlib.error,
     ) as error:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_CODEQL_ARTIFACT", "invalid retained native artifact"
         ) from error
+
+
+_CODEQL_QUERY_EXECUTION_V1 = "factory.codeql-query-execution.v1"
+_CODEQL_QUERY_EXECUTION_V2 = "factory.codeql-query-execution.v2"
+_CODEQL_INFO_LIMIT = 65_536
+# A full batch of maximum-size NUL-framed responses fits the process output budget.
+_CODEQL_INFO_BATCH_SIZE = 125
 
 
 def verify_codeql_retained_evidence(coverage, lane, required):
     """Verify native bytes. Replay opaque BQRS independently."""
     try:
         inventory, records = _deep_audit_io._codeql_retained_inventory(coverage, lane)
-        seen, total = set(), 0
+        execution = coverage["codeql_query_execution"]
+        batched = execution["schema"] == _CODEQL_QUERY_EXECUTION_V2
+        seen, total, metadata = set(), 0, []
         for record in records:
             rule_id = record["rule_id"]
             if (
@@ -3020,9 +2917,16 @@ def verify_codeql_retained_evidence(coverage, lane, required):
             ):
                 raise ValueError("duplicate or unexpected query record")
             seen.add(rule_id)
-            total += _deep_audit_io._codeql_verify_retained_query(record, inventory)
+            size, info = _deep_audit_io._codeql_verify_retained_query(
+                record, inventory, batched=batched
+            )
+            total += size
+            if batched:
+                metadata.append(info)
             if total > 536_870_912:
                 raise ValueError("aggregate native artifact budget exceeded")
+        if batched:
+            _codeql_verify_retained_sessions(execution, records, metadata)
         source = _deep_audit_io._codeql_verify_retained_source(
             coverage["codeql_source_execution"], required
         )
@@ -3032,13 +2936,13 @@ def verify_codeql_retained_evidence(coverage, lane, required):
             "source_accounting": source,
         }
     except (
-        _deep_audit_io.RuntimeAuditError,
+        RuntimeAuditError,
         ValueError,
         TypeError,
         KeyError,
         AttributeError,
     ) as error:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_CODEQL_ARTIFACT", "retained CodeQL evidence is unverified"
         ) from error
 
@@ -3048,7 +2952,8 @@ def _codeql_retained_inventory(coverage, lane):
     _deep_audit_io.verify_codeql_query_selection(inventory)
     execution = coverage["codeql_query_execution"]
     if (
-        execution["schema"] != "factory.codeql-query-execution.v1"
+        execution["schema"]
+        not in {_CODEQL_QUERY_EXECUTION_V1, _CODEQL_QUERY_EXECUTION_V2}
         or execution["query_inventory_sha256"] != inventory["query_inventory_sha256"]
         or execution["ruleset_sha256"] != lane["ruleset_sha256"]
         or execution["suite_sha256"] != inventory["suite_sha256"]
@@ -3064,12 +2969,12 @@ def _codeql_retained_inventory(coverage, lane):
     return inventory, records
 
 
-def _codeql_verify_retained_query(record, inventory):
+def _codeql_verify_retained_query(record, inventory, *, batched=False):
     blobs = record["native_artifacts"]
     if set(blobs) != {"result", "info"}:
         raise ValueError("native query artifact roles differ")
     raw = _deep_audit_io._codeql_blob_bytes(blobs["result"])
-    info = _deep_audit_io._codeql_blob_bytes(blobs["info"], 65_536)
+    info = _deep_audit_io._codeql_blob_bytes(blobs["info"], _CODEQL_INFO_LIMIT)
     if (
         not raw
         or len(raw) != record["result_bytes"]
@@ -3079,16 +2984,57 @@ def _codeql_verify_retained_query(record, inventory):
         != _deep_audit_io._codeql_result_path(record["query_path"])
     ):
         raise ValueError("native result binding differs")
-    invocation = record["invocation"]
-    _deep_audit_io._codeql_retained_invocation(invocation)
-    if (
-        invocation["argv_sha256"] != _deep_audit_io.digest(invocation["argv"])
-        or _deep_audit_io.sha256_bytes(info) != invocation["execution"]["stdout_sha256"]
-        or len(info) != invocation["execution"]["stdout_bytes"]
-        or _deep_audit_io._codeql_result_sets(info) != record["result_sets"]
-    ):
+    if _deep_audit_io._codeql_result_sets(info) != record["result_sets"]:
         raise ValueError("native result metadata differs")
-    return len(raw)
+    if not batched:
+        invocation = record["invocation"]
+        _deep_audit_io._codeql_retained_invocation(invocation)
+        if not _codeql_matching_stdout(info, invocation["execution"]):
+            raise ValueError("native metadata stream differs")
+    return len(raw), info
+
+
+def _codeql_matching_stdout(raw, facts):
+    return (
+        len(raw) == facts["stdout_bytes"]
+        and sha256_bytes(raw) == facts["stdout_sha256"]
+    )
+
+
+def _codeql_info_requests(database, paths):
+    return b"".join(
+        _deep_audit_io.canonical_bytes(
+            ["bqrs", "info", f"{database}/{path}", "--format=json"]
+        )
+        + b"\0"
+        for path in paths
+    )
+
+
+def _codeql_verify_retained_sessions(execution, records, metadata):
+    database = require_str(execution["database"], "CodeQL database", maximum=4096)
+    if not database.endswith("/codeql-db"):
+        raise ValueError("invalid CodeQL batch database")
+    if [row["rule_id"] for row in records] != sorted(row["rule_id"] for row in records):
+        raise ValueError("CodeQL batch result order differs")
+    starts = range(0, len(records), _CODEQL_INFO_BATCH_SIZE)
+    sessions = execution["sessions"]
+    if not isinstance(sessions, list) or len(sessions) != len(starts):
+        raise ValueError("incomplete CodeQL batch sessions")
+    for start, session in zip(starts, sessions, strict=True):
+        end = start + _CODEQL_INFO_BATCH_SIZE
+        invocation = session["invocation"]
+        _deep_audit_io._codeql_retained_invocation(invocation)
+        requests = _codeql_info_requests(
+            database, (row["result_path"] for row in records[start:end])
+        )
+        responses = b"\0".join([*metadata[start:end], b""])
+        if (
+            invocation["argv"][1:] != ["execute", "cli-server"]
+            or session["requests_sha256"] != sha256_bytes(requests)
+            or not _codeql_matching_stdout(responses, invocation["execution"])
+        ):
+            raise ValueError("CodeQL batch request or response stream differs")
 
 
 def _codeql_retained_invocation(invocation):
@@ -3203,7 +3149,7 @@ def _codeql_retained_archive(raw, prefix, required, *, copy_to=None):
 def _codeql_source_measurement(profile, source, scratch, inventory, lane, deadline):
     remaining = int(deadline - _deep_audit_io.time.monotonic())
     if remaining < 1:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_ADAPTER_TIMEOUT", "source evidence deadline exhausted"
         )
     library, query = _deep_audit_io._codeql_source_query(profile)
@@ -3257,15 +3203,11 @@ def _codeql_source_measurement(profile, source, scratch, inventory, lane, deadli
     if _deep_audit_io._codeql_result_sets(info) != [
         {"name": "#select", "rows": len(rows), "columns": 3}
     ]:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_CODEQL_SOURCE", "source result metadata differs"
-        )
+        raise RuntimeAuditError("E_CODEQL_SOURCE", "source result metadata differs")
     with _deep_audit_io.local_file(directory, result.name).open("rb") as stream:
         binary = stream.read(67_108_865)
     if not binary or len(binary) > 67_108_864:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_CODEQL_SOURCE", "source result budget exceeded"
-        )
+        raise RuntimeAuditError("E_CODEQL_SOURCE", "source result budget exceeded")
     required = {
         item["path"]: item["sha256"]
         for item in inventory["files"]
@@ -3279,9 +3221,7 @@ def _codeql_source_measurement(profile, source, scratch, inventory, lane, deadli
     ) as stream:
         archive = stream.read(67_108_865)
     if _deep_audit_io.sha256_bytes(archive) != archive_sha:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_CODEQL_SOURCE", "source archive changed"
-        )
+        raise RuntimeAuditError("E_CODEQL_SOURCE", "source archive changed")
     prefix = source.resolve().as_posix().lstrip("/") + "/"
     projection = {}
     if len(archive) > _deep_audit_io.NATIVE_COVERAGE_LIMIT:
@@ -3294,7 +3234,7 @@ def _codeql_source_measurement(profile, source, scratch, inventory, lane, deadli
                 archive, prefix, required, copy_to=retained
             )
         if bindings != archived:
-            raise _deep_audit_io.RuntimeAuditError(
+            raise RuntimeAuditError(
                 "E_CODEQL_SOURCE", "projected source archive differs"
             )
         archive = buffer.getvalue()
@@ -3373,8 +3313,8 @@ def _codeql_source_accounting(measurement, inventory, lane):
             "unexpected_paths": unexpected,
             "claim_boundary": "Syntax model and parser diagnostics for candidate-bound archived source bytes; not runtime behavior or per-query source reachability.",
         }
-    except (_deep_audit_io.RuntimeAuditError, ValueError, TypeError, KeyError) as error:
-        raise _deep_audit_io.RuntimeAuditError(
+    except (RuntimeAuditError, ValueError, TypeError, KeyError) as error:
+        raise RuntimeAuditError(
             "E_CODEQL_SOURCE", "invalid source accounting evidence"
         ) from error
 
@@ -3405,16 +3345,14 @@ def _codeql_archived_sources(source, scratch, required):
     with archive.open("rb") as stream:
         raw = stream.read(67_108_865)
     if len(raw) > 67_108_864:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_CODEQL_SOURCE", "source archive budget exceeded"
-        )
+        raise RuntimeAuditError("E_CODEQL_SOURCE", "source archive budget exceeded")
     prefix = source.resolve().as_posix().lstrip("/") + "/"
     measured = {}
     try:
         with zipfile.ZipFile(io.BytesIO(raw)) as zipped:
             names = zipped.namelist()
             if len(names) > 100_000:
-                raise _deep_audit_io.RuntimeAuditError(
+                raise RuntimeAuditError(
                     "E_CODEQL_SOURCE", "source archive entry budget exceeded"
                 )
             member_counts = _deep_audit_io.Counter(names)
@@ -3429,18 +3367,45 @@ def _codeql_archived_sources(source, scratch, required):
                     captured = member.read(len(candidate) + 1)
                 measured[path] = _deep_audit_io.sha256_bytes(captured)
     except (zipfile.BadZipFile, OSError, ValueError, RuntimeError) as error:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_CODEQL_SOURCE", "invalid native source archive"
         ) from error
     return measured, _deep_audit_io.sha256_bytes(raw)
 
 
 def _codeql_query_execution(profile, inventory, source, scratch, deadline):
+    _deep_audit_io.verify_codeql_query_selection(inventory)
+    database = scratch / "codeql-db"
+    execution = {
+        "schema": _CODEQL_QUERY_EXECUTION_V1,
+        "ruleset_sha256": profile["ruleset_sha256"],
+        "query_inventory_sha256": inventory["query_inventory_sha256"],
+        "suite_sha256": inventory["suite_sha256"],
+        "claim_boundary": "Native BQRS artifacts from the fresh database, including zero-row results; not per-source query coverage or detection accuracy.",
+    }
+    if profile.get("tool_version") == "2.27.1":
+        records, sessions = _codeql_query_batches(
+            profile, inventory, source, database, deadline
+        )
+        return {
+            **execution,
+            "schema": _CODEQL_QUERY_EXECUTION_V2,
+            "rules": records,
+            "sessions": sessions,
+            "database": database.as_posix(),
+        }
+    return {
+        **execution,
+        "rules": _codeql_query_individual(
+            profile, inventory, source, database, deadline
+        ),
+    }
+
+
+def _codeql_query_individual(profile, inventory, source, database, deadline):
     from concurrent.futures import ThreadPoolExecutor
 
-    _deep_audit_io.verify_codeql_query_selection(inventory)
     records, total_bytes = [], 0
-    database = scratch / "codeql-db"
     ordered = sorted(inventory["query_ids"].items())
     with ThreadPoolExecutor(max_workers=2) as pool:
         for start in range(0, len(ordered), 2):
@@ -3452,7 +3417,7 @@ def _codeql_query_execution(profile, inventory, source, scratch, deadline):
                     raw = stream.read(67_108_865)
                 total_bytes += len(raw)
                 if not raw or len(raw) > 67_108_864 or total_bytes > 536_870_912:
-                    raise _deep_audit_io.RuntimeAuditError(
+                    raise RuntimeAuditError(
                         "E_CODEQL_EXECUTION", "result artifact budget exceeded"
                     )
                 batch.append(
@@ -3460,7 +3425,7 @@ def _codeql_query_execution(profile, inventory, source, scratch, deadline):
                         _deep_audit_io._codeql_query_result_record,
                         profile,
                         source,
-                        scratch,
+                        database.parent,
                         deadline,
                         rule_id,
                         query_path,
@@ -3471,13 +3436,90 @@ def _codeql_query_execution(profile, inventory, source, scratch, deadline):
                     )
                 )
             records.extend(result.result() for result in batch)
-    return {
-        "schema": "factory.codeql-query-execution.v1",
-        "ruleset_sha256": profile["ruleset_sha256"],
-        "query_inventory_sha256": inventory["query_inventory_sha256"],
-        "suite_sha256": inventory["suite_sha256"],
-        "rules": records,
-        "claim_boundary": "Native BQRS artifacts from the fresh database, including zero-row results; not per-source query coverage or detection accuracy.",
+    return records
+
+
+def _codeql_query_batches(profile, inventory, source, database, deadline):
+    records, sessions, budget = [], [], 536_870_912
+    ordered = sorted(inventory["query_ids"].items())
+    for start in range(0, len(ordered), _CODEQL_INFO_BATCH_SIZE):
+        batch = []
+        for rule, query in ordered[start : start + _CODEQL_INFO_BATCH_SIZE]:
+            result = _deep_audit_io._codeql_result_path(query)
+            with local_file(database, result).open("rb") as stream:
+                raw = stream.read(min(budget, 67_108_864) + 1)
+            if not raw or len(raw) > min(budget, 67_108_864):
+                raise RuntimeAuditError(
+                    "E_CODEQL_EXECUTION", "result artifact budget exceeded"
+                )
+            budget -= len(raw)
+            batch.append((rule, query, result, len(raw), sha256_bytes(raw)))
+        requests = _codeql_info_requests(database.as_posix(), (row[2] for row in batch))
+        metadata, session = _codeql_run_info_batch(
+            profile, source, database.parent, deadline, requests, len(batch), start
+        )
+        sessions.append(session)
+        for (rule, query, result, size, seal), info in zip(
+            batch, metadata, strict=True
+        ):
+            with local_file(database, result).open("rb") as stream:
+                raw = stream.read(size + 1)
+            if (len(raw), sha256_bytes(raw)) != (size, seal):
+                raise RuntimeAuditError("E_CODEQL_EXECUTION", "result artifact changed")
+            records.append(
+                _codeql_result_record(
+                    rule, query, inventory["queries"][query], result, raw, info
+                )
+            )
+    return records, sessions
+
+
+def _codeql_run_info_batch(profile, source, scratch, deadline, requests, count, start):
+    directory = scratch / f"query-batch-{start}"
+    directory.mkdir()
+    return _codeql_run_session(
+        profile,
+        source,
+        directory,
+        deadline,
+        requests,
+        (_CODEQL_INFO_LIMIT,) * count,
+    )
+
+
+def _codeql_run_session(profile, source, directory, deadline, requests, limits):
+    from .runtime_audit_process import run_bounded_command
+    from .runtime_audit_common import _validate_runner_facts
+
+    remaining = int(deadline - _deep_audit_io.time.monotonic())
+    if remaining < 1:
+        raise RuntimeAuditError(
+            "E_ADAPTER_TIMEOUT", "query evidence deadline exhausted"
+        )
+    out = directory / "stdout.bin"
+    argv = [profile["version_argv"][0], "execute", "cli-server"]
+    facts = run_bounded_command(
+        argv, source, remaining, directory, stdout_path=out, stdin_data=requests
+    )
+    _validate_runner_facts(facts, remaining)
+    if _deep_audit_io._adapter_command_failed(facts, [0], deadline):
+        raise RuntimeAuditError("E_CODEQL_EXECUTION", "native CodeQL session failed")
+    with local_file(directory, out.name).open("rb") as stream:
+        raw = stream.read(sum(limits) + len(limits) + 1)
+    if not _codeql_matching_stdout(raw, facts):
+        raise RuntimeAuditError("E_CODEQL_EXECUTION", "native CodeQL stream differs")
+    frames = raw.split(b"\0")
+    if (
+        len(frames) != len(limits) + 1
+        or frames[-1]
+        or any(not 0 < len(frame) <= limit for frame, limit in zip(frames[:-1], limits))
+    ):
+        raise RuntimeAuditError(
+            "E_CODEQL_EXECUTION", "native CodeQL frame count or size differs"
+        )
+    return frames[:-1], {
+        "requests_sha256": sha256_bytes(requests),
+        "invocation": {"argv": argv, "argv_sha256": digest(argv), "execution": facts},
     }
 
 
@@ -3498,7 +3540,7 @@ def _codeql_query_result_record(
 
     remaining = int(deadline - _deep_audit_io.time.monotonic())
     if remaining < 1:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_ADAPTER_TIMEOUT", "query evidence deadline exhausted"
         )
     directory = scratch / (
@@ -3510,24 +3552,26 @@ def _codeql_query_result_record(
     facts = run_bounded_command(argv, source, remaining, directory, stdout_path=out)
     _validate_runner_facts(facts, remaining)
     if _deep_audit_io._adapter_command_failed(facts, [0], deadline):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_CODEQL_EXECUTION", "native result inspection failed"
-        )
+        raise RuntimeAuditError("E_CODEQL_EXECUTION", "native result inspection failed")
     with _deep_audit_io.local_file(directory, out.name).open("rb") as stream:
         info = stream.read(65_537)
-    if (
-        len(info) != facts["stdout_bytes"]
-        or _deep_audit_io.sha256_bytes(info) != facts["stdout_sha256"]
-    ):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_CODEQL_EXECUTION", "result info bytes differ"
-        )
+    if not _codeql_matching_stdout(info, facts):
+        raise RuntimeAuditError("E_CODEQL_EXECUTION", "result info bytes differ")
     with _deep_audit_io.local_file(artifact.parent, artifact.name).open("rb") as stream:
         current = stream.read(len(raw) + 1)
     if current != raw:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_CODEQL_EXECUTION", "result artifact changed"
-        )
+        raise RuntimeAuditError("E_CODEQL_EXECUTION", "result artifact changed")
+    return {
+        **_codeql_result_record(rule_id, query_path, query_sha, result_path, raw, info),
+        "invocation": {
+            "argv": argv,
+            "argv_sha256": _deep_audit_io.digest(argv),
+            "execution": facts,
+        },
+    }
+
+
+def _codeql_result_record(rule_id, query_path, query_sha, result_path, raw, info):
     return {
         "rule_id": rule_id,
         "query_path": query_path,
@@ -3540,19 +3584,12 @@ def _codeql_query_result_record(
             "result": _deep_audit_io._codeql_native_blob(raw),
             "info": _deep_audit_io._codeql_native_blob(info),
         },
-        "invocation": {
-            "argv": argv,
-            "argv_sha256": _deep_audit_io.digest(argv),
-            "execution": facts,
-        },
     }
 
 
 def _codeql_steps_facts(invocations, streams, started, budget, expected_steps=3):
     if expected_steps not in (1, 2, 3) or len(invocations) != expected_steps:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_CODEQL_CHALLENGE", "all native steps required"
-        )
+        raise RuntimeAuditError("E_CODEQL_CHALLENGE", "all native steps required")
     return dict(
         exit_code=invocations[-1]["execution"]["exit_code"],
         timed_out=False,
@@ -3601,7 +3638,7 @@ def _native_source_accounting(
                 _deep_audit_io._trivy_source_map(inventory, lane),
                 report,
             )
-        except (KeyError, _deep_audit_io.RuntimeAuditError, TypeError, ValueError):
+        except (KeyError, RuntimeAuditError, TypeError, ValueError):
             return {"state": "INCOMPLETE", "checks": {}, "findings": 0}
     return _deep_audit_io._native_runtime_accounting(report, inventory, lane)
 
@@ -3636,7 +3673,7 @@ def _semgrep_source_accounting(
         and all(path.lower().endswith(".blade.php") for path in missing)
     )
     if missing and not blade_gap:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_SEMGREP_EXECUTION", "native source accounting incomplete"
         )
     return {
@@ -3673,7 +3710,7 @@ def _trivy_coverage_errors(execution, report, inventory, lane, challenges, oblig
                 _deep_audit_io._trivy_source_map(inventory, lane),
                 report,
             )
-        except (_deep_audit_io.RuntimeAuditError, ValueError, TypeError, KeyError):
+        except (RuntimeAuditError, ValueError, TypeError, KeyError):
             errors.append("NATIVE_SOURCE_ACCOUNTING_INVALID")
     if not _deep_audit_io._gitleaks_challenges_complete(challenges, obligations):
         errors.append("NATIVE_CHALLENGES_REQUIRED")
@@ -3688,9 +3725,7 @@ def _trivy_challenge_evidence(
     sarif_raw = paired.get("sarif_raw")
     json_raw = paired.get("json_raw")
     if not isinstance(sarif_raw, bytes) or not isinstance(json_raw, bytes):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_TRIVY_EXECUTION", "paired native output is missing"
-        )
+        raise RuntimeAuditError("E_TRIVY_EXECUTION", "paired native output is missing")
     artifact_rows = observation.get("execution", {}).get("native_artifacts", [])
     policy = next(
         (item for item in artifact_rows if item.get("kind") == "policy_inventory"), None
@@ -3700,7 +3735,7 @@ def _trivy_challenge_evidence(
         or policy.get("sha256") != _deep_audit_io.sha256_bytes(json_raw)
         or policy.get("bytes") != len(json_raw)
     ):
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_TRIVY_EXECUTION", "native policy artifact binding differs"
         )
     source_bytes = _deep_audit_io._trivy_source_bytes(source_root, sources)
@@ -3760,7 +3795,7 @@ def _semgrep_fixture_binding(manifest, obligation, source, fixture_path):
         or fixture_path not in manifest
         or not set(manifest) <= obligation_paths
     ):
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_CHALLENGE_BINDING",
             "fixture paths must be a bound subset of obligation paths",
         )
