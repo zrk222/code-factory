@@ -92,7 +92,7 @@ jobs:
           }
           (directory / "authorization-payload.json").write_bytes(canonical(payload))
           PY
-      - uses: sigstore/gh-action-sigstore-python@a5caf349bc536fbef3668a10ed7f5cd309a4b53d
+      - uses: sigstore/gh-action-sigstore-python@790bc6befb9d733738f18d8f895854b453640ec9
         with:
           inputs: control/authorization-payload.json
           verify: true
@@ -189,7 +189,7 @@ jobs:
                             review_payload_sha256=sha256(review_bytes).hexdigest(), read_only=True)
           Path("invocation.json").write_bytes(canonical(invocation))
           PY
-      - uses: sigstore/gh-action-sigstore-python@a5caf349bc536fbef3668a10ed7f5cd309a4b53d
+      - uses: sigstore/gh-action-sigstore-python@790bc6befb9d733738f18d8f895854b453640ec9
         with:
           inputs: invocation.json
           verify: true

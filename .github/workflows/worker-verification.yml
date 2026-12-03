@@ -457,7 +457,7 @@ jobs:
         run: |
           [[ "$PAYLOAD_SHA256" =~ ^[0-9a-f]{64}$ ]]
           printf '%s  polyglot-qualification.json\n' "$PAYLOAD_SHA256" | sha256sum --check --strict
-      - uses: sigstore/gh-action-sigstore-python@a5caf349bc536fbef3668a10ed7f5cd309a4b53d
+      - uses: sigstore/gh-action-sigstore-python@790bc6befb9d733738f18d8f895854b453640ec9
         with:
           inputs: polyglot-qualification.json
           verify: true
