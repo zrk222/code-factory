@@ -6620,3 +6620,140 @@ def test_shipped_codeql_profiles_bind_ram_to_lane(language):
     analyze = profile["commands"][1]["argv"]
     assert analyze[1:3] == ["database", "analyze"]
     assert [a for a in analyze if a.startswith("--ram=")] == ["--ram={ram_mib}"]
+
+
+def test_csharp_profile_preserves_diagnostics_above_old_report_limit(tmp_path):
+    import subprocess
+    import sys
+
+    profile = json.loads(
+        (
+            Path(__file__).parents[1]
+            / "deploy/deep-adapters/profiles/codeql-csharp-full.json"
+        ).read_text()
+    )
+    argv = profile["commands"][2]["argv"]
+    notifications = [{"message": {"text": "diagnostic " * 100}}] * 1024
+    invocations = [{"toolExecutionNotifications": notifications}]
+    raw = json.dumps({"runs": [{"tool": {}, "invocations": invocations}]}).encode()
+    assert len(raw) > 1024 * 1024
+    report = tmp_path / "native.sarif"
+    report.write_bytes(raw)
+
+    subprocess.run([sys.executable, *argv[2:-1], str(report)], check=True)
+
+    normalized = json.loads(report.read_bytes())
+    assert normalized["runs"][0]["invocations"] == invocations
+    assert normalized["properties"]["factory_native_raw_sha256"] == sha256_bytes(raw)
+
+
+@pytest.mark.parametrize("change", [None, "reference_bytes", "symbol", "extra_field"])
+def test_codeql_csharp_reference_context(tmp_path, change):
+    from factoryline.deep_audit_loop import _codeql_csharp_reference_inputs
+
+    source = tmp_path / "App.cs"
+    source.write_text("class App {}", encoding="utf-8")
+    reference = tmp_path / "Reference Metadata.dll"
+    reference.write_bytes(b"test metadata bytes")
+    row = {"path": reference.name, "sha256": sha256_bytes(reference.read_bytes())}
+    descriptor = {
+        "schema": "factory.codeql-csharp-reference-inputs.v1",
+        "defines": ["NET10_0"],
+        "references": [row],
+    }
+    if change == "reference_bytes":
+        reference.write_bytes(b"different metadata bytes")
+    elif change == "symbol":
+        descriptor["defines"].append("-unsupported")
+    elif change == "extra_field":
+        descriptor["command"] = "unexpected"
+    manifest = tmp_path / "codeql-csharp-reference.json"
+    manifest.write_text(json.dumps(descriptor), encoding="utf-8")
+    inventory = {
+        "files": [
+            {"path": source.name, "language": "csharp"},
+            {**row, "language": "dependency"},
+            {
+                "path": manifest.name,
+                "sha256": sha256_bytes(manifest.read_bytes()),
+                "language": "configuration",
+            },
+        ]
+    }
+    if change is None:
+        assert _codeql_csharp_reference_inputs(tmp_path, inventory) == (
+            [source],
+            [reference],
+            ["NET10_0"],
+        )
+    else:
+        with pytest.raises(ValueError):
+            _codeql_csharp_reference_inputs(tmp_path, inventory)
+
+
+def test_codeql_completion_checks_all_file_diagnostics():
+    from factoryline.deep_audit_sarif import _completed
+
+    notifications = [{"level": "none"}] * 129
+    invocation = {
+        "executionSuccessful": True,
+        "toolExecutionNotifications": notifications,
+    }
+    run = {
+        "tool": {"driver": {"name": "CodeQL", "version": "2.27.1"}},
+        "invocations": [invocation],
+    }
+    analyzer = {"driver": "CodeQL", "version": "2.27.1"}
+    _completed(run, analyzer)
+
+    notifications.append({"level": "error"})
+    with pytest.raises(RuntimeAuditError, match="E_ANALYZER_INCOMPLETE"):
+        _completed(run, analyzer)
+
+
+@pytest.mark.parametrize("mutation", [None, "remove", "message", "alias", "location"])
+def test_codeql_csharp_compiler_messages_preserve_semantic_rows(mutation):
+    from copy import deepcopy
+
+    from factoryline.deep_audit_loop import (
+        _CODEQL_COMPILER_MESSAGE_COLUMNS,
+        _CODEQL_CSHARP_COMPILER_MESSAGES_QUERY,
+        _codeql_replay_query_digest,
+    )
+
+    record = dict(
+        zip(
+            ("rule_id", "query_path", "query_sha256"),
+            _CODEQL_CSHARP_COMPILER_MESSAGES_QUERY,
+            strict=True,
+        )
+    )
+    location = {
+        "uri": "file:///",
+        "startLine": 0,
+        "startColumn": 0,
+        "endLine": 0,
+        "endColumn": 0,
+    }
+    rows = [
+        [{"id": -9, "label": "CS1701", "url": location}, "Assembly reference warning"],
+        [{"id": -8, "label": "CS1701", "url": location}, "Assembly reference warning"],
+    ]
+    left = {"#select": {"columns": _CODEQL_COMPILER_MESSAGE_COLUMNS, "tuples": rows}}
+    right = deepcopy(left)
+    fresh_rows = right["#select"]["tuples"]
+    fresh_rows[0][0]["id"] = -38
+    fresh_rows[1][0]["id"] = -39
+    if mutation == "remove":
+        fresh_rows.pop()
+    elif mutation == "message":
+        fresh_rows[0][1] = "Assembly reference error"
+    elif mutation == "alias":
+        fresh_rows[0][0]["id"] = fresh_rows[1][0]["id"]
+    elif mutation == "location":
+        fresh_rows[0][0]["url"]["startLine"] = 1
+    if mutation is None:
+        assert _codeql_replay_query_digest(record, record, left, right, {"sources": {}})
+    else:
+        with pytest.raises(RuntimeAuditError, match="E_CODEQL_REPLAY"):
+            _codeql_replay_query_digest(record, record, left, right, {"sources": {}})

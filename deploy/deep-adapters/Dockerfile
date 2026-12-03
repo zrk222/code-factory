@@ -71,7 +71,8 @@ RUN python -c 'import tarfile,zstandard; stream=zstandard.ZstdDecompressor().str
 ENTRYPOINT ["/usr/local/bin/python", "-I", "-m", "factoryline.deep_audit_io"]
 
 FROM codeql-bundle AS codeql-python-worker
-RUN /opt/codeql/codeql/codeql query compile --precompile --threads=4 --ram=4096 -- /opt/codeql/codeql/qlpacks/codeql/python-queries/1.8.11/codeql-suites/python-security-extended.qls && find /opt/codeql/codeql/qlpacks/codeql/python-queries/1.8.11 -type f -name '*.qlx' -exec chmod 0444 {} +
+COPY --chmod=0555 deploy/deep-adapters/bin/codeql-check-suite /opt/factory/bin/codeql-check-suite
+RUN /opt/factory/bin/codeql-check-suite python 1.8.11
 COPY --chown=1000:1000 deploy/deep-adapters/profiles/codeql-python-full.json /opt/factory/adapter-profile.json
 USER 1000:1000
 LABEL io.code-factory.configured="true" io.code-factory.analysis-depth="interprocedural-full" io.code-factory.language="python"
@@ -152,11 +153,19 @@ COPY deploy/deep-adapters/rules/codeql-models/csharp-revocation/ /opt/codeql/cod
 RUN pack=/opt/codeql/codeql/qlpacks/factory/csharp-revocation/0.0.1 \
  && compiled=/tmp/csharp-pack/factory/csharp-revocation/0.0.1 \
  && /opt/codeql/codeql/codeql pack create --threads=1 --ram=2048 --output=/tmp/csharp-pack "$pack" \
- && cp "$compiled/RevocationFlagPolarity.qlx" "$compiled/UncheckedBinaryFrameLength.qlx" "$pack/" \
+ && cp "$compiled/RevocationFlagPolarity.qlx" "$compiled/UncheckedBinaryFrameLength.qlx" "$compiled/ScpDefaultDoubleQuoteTransform.qlx" "$pack/" \
  && mkdir -p "$pack/.codeql" \
  && cp -a "$compiled/.codeql/precompiled" "$pack/.codeql/" \
- && rm -r /tmp/csharp-pack
+ && chmod -R a+rX "$pack" \
+ && rm -r /tmp/csharp-pack \
+ && /opt/factory/bin/codeql-check-suite csharp 1.10.0 "$pack/security-extended.qls"
 COPY --chown=1000:1000 deploy/deep-adapters/profiles/codeql-csharp-full.json /opt/factory/adapter-profile.json
+ARG CSHARP_EXTRACTION=buildless
+RUN case "$CSHARP_EXTRACTION" in \
+      buildless) ;; \
+      references) sed -i 's/"--build-mode=none"/"--factory-reference-context"/' /opt/factory/adapter-profile.json ;; \
+      *) exit 2 ;; \
+    esac
 USER 1000:1000
 RUN dotnet --version | grep -Fx 10.0.404
 LABEL io.code-factory.configured="true" io.code-factory.analysis-depth="interprocedural-full" io.code-factory.language="csharp"

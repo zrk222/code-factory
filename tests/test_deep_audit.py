@@ -3272,7 +3272,7 @@ def test_php_worker_ruleset_matches_current_shared_rules(tmp_path, suffix, size)
         assert children == (set() if suffix == "-wide" else {inclusion})
 
 
-def test_codeql_worker_builds_compile_only_the_python_suite():
+def test_codeql_worker_builds_verify_pinned_bundled_suites():
     dockerfile = Path("deploy/deep-adapters/Dockerfile").read_text(encoding="utf-8")
     stages = {
         target: (parent, instructions)
@@ -3289,7 +3289,7 @@ def test_codeql_worker_builds_compile_only_the_python_suite():
         in bundle
     )
     assert "query compile" not in bundle
-    for language in ("python", "javascript", "actions", "ruby"):
+    for language in ("javascript", "actions", "ruby"):
         parent, instructions = stages[f"codeql-{language}-worker"]
         assert parent == "codeql-bundle"
         assert (
@@ -3297,10 +3297,7 @@ def test_codeql_worker_builds_compile_only_the_python_suite():
             in instructions
         )
         assert "USER 1000:1000" in instructions
-        if language == "python":
-            assert "query compile --precompile" in instructions
-            assert "python-security-extended.qls" in instructions
-        elif language == "javascript":
+        if language == "javascript":
             assert "query compile" not in instructions
             assert (
                 'codeql-check-suite javascript 2.4.6 "$pack/security-extended.qls"'
@@ -3320,7 +3317,7 @@ def test_codeql_worker_builds_compile_only_the_python_suite():
             assert "resolve queries" in instructions
             assert f"{language}-security-extended.qls" in instructions
             assert 'with_suffix(".qlx").is_file()' in instructions
-    for language in ("java", "csharp", "go"):
+    for language in ("python", "java", "csharp", "go"):
         parent, instructions = stages[f"codeql-{language}-worker"]
         assert parent == "codeql-bundle"
         assert "query compile" not in instructions
@@ -5396,6 +5393,28 @@ def test_native_absolute_source_ignores_unused_base(uri):
     )
 
 
+@pytest.mark.parametrize(
+    "uri,valid",
+    [
+        ("file:///src/widget%601.cs", True),
+        ("file:///src/widget%602.cs", False),
+        ("file:///src/%2e%2e/widget%601.cs", False),
+        ("file:///src/nested%2Fwidget%601.cs", False),
+        ("file:///src/widget%25601.cs", False),
+    ],
+)
+def test_native_sarif_uri_decodes_once_and_requires_the_inventory_binding(uri, valid):
+    from factoryline.deep_audit_io import _native_artifact_path
+
+    sources = {"widget`1.cs": "a" * 64, "nested/widget`1.cs": "b" * 64}
+    run = {"artifacts": [{"location": {"uri": uri}}]}
+    if valid:
+        assert _native_artifact_path({"index": 0}, run, sources) == "widget`1.cs"
+    else:
+        with pytest.raises(RuntimeAuditError):
+            _native_artifact_path({"index": 0}, run, sources)
+
+
 @pytest.mark.parametrize("target", [None, "/src", "/outside"])
 def test_syft_native_metadata_source_is_exactly_bound(target):
     from factoryline.deep_audit_sarif import _execution_syft
@@ -5852,6 +5871,10 @@ def test_codeql_selection_verifier_accepts_baseline_and_exact_target_mutation():
         (
             "factory/cs/unchecked-binary-frame-length",
             "factory/csharp-revocation/0.0.1/UncheckedBinaryFrameLength.ql",
+        ),
+        (
+            "factory/cs/scp-default-double-quote-transform",
+            "factory/csharp-revocation/0.0.1/ScpDefaultDoubleQuoteTransform.ql",
         ),
         (
             "factory/java/svconfigurator-legacy-tls",
@@ -7052,9 +7075,18 @@ def test_offline_go_replacement_stays_inside_source(tmp_path, monkeypatch, vendo
         helper(module, source)
 
 
-@pytest.mark.parametrize("project_archive", [False, True])
+@pytest.mark.parametrize(
+    "language,project_archive,altered",
+    [
+        ("javascript", False, False),
+        ("javascript", True, False),
+        ("csharp", False, False),
+        ("csharp", True, False),
+        ("csharp", False, True),
+    ],
+)
 def test_codeql_source_measurement_runs_native_steps_and_routes_accounting(
-    tmp_path, monkeypatch, project_archive
+    tmp_path, monkeypatch, language, project_archive, altered
 ):
     import io
     import zipfile
@@ -7068,29 +7100,43 @@ def test_codeql_source_measurement_runs_native_steps_and_routes_accounting(
 
     source = tmp_path / "source-root"
     (source / "src").mkdir(parents=True)
-    candidate = source / "src" / "a.js"
-    candidate.write_bytes(b"candidate source bytes")
+    csharp = language == "csharp"
+    path = "src/a.cs" if csharp else "src/a.js"
+    candidate = source / path
+    archived_bytes = b"candidate source bytes"
+    candidate.write_bytes((b"\xef\xbb\xbf" if csharp else b"") + archived_bytes)
+    if altered:
+        archived_bytes += b"!"
     source_sha = sha256_bytes(candidate.read_bytes())
     scratch = tmp_path / "scratch"
     scratch.mkdir()
     database = scratch / "codeql-db"
     database.mkdir()
     with zipfile.ZipFile(database / "src.zip", "w") as zipped:
-        archived_path = source.resolve().as_posix().lstrip("/") + "/src/a.js"
-        zipped.writestr(archived_path, candidate.read_bytes())
+        archived_path = source.resolve().as_posix().lstrip("/") + "/" + path
+        zipped.writestr(archived_path, archived_bytes)
         if project_archive:
             zipped.writestr("toolchain/library.rs", b"x" * (8 * 1024 * 1024))
 
     profile = _codeql_test_profile(tmp_path / "security.qls")
-    inventory = {
-        "files": [{"path": "src/a.js", "language": "javascript", "sha256": source_sha}]
+    if csharp:
+        profile["tool_version"] = "2.27.1"
+        profile["commands"][0]["argv"] = [
+            "--language=csharp" if arg.startswith("--language=") else arg
+            for arg in profile["commands"][0]["argv"]
+        ]
+    inventory = {"files": [{"path": path, "language": language, "sha256": source_sha}]}
+    lane = {
+        "languages": [language],
+        "engine": "codeql",
+        "memory_mib": 2048,
+        "tool_version": profile["tool_version"],
     }
-    lane = {"languages": ["javascript"], "engine": "codeql", "memory_mib": 2048}
     decoded = json.dumps(
         {
             "#select": {
                 "columns": _codeql_parse_column_kinds(),
-                "tuples": [["src/a.js", 5, 0]],
+                "tuples": [[path, 5, 0]],
             }
         }
     ).encode()
@@ -7136,8 +7182,10 @@ def test_codeql_source_measurement_runs_native_steps_and_routes_accounting(
         ["bqrs", "decode"],
         ["bqrs", "info"],
     ]
-    assert measurement["rows"] == {"src/a.js": {"syntax_nodes": 5, "parse_errors": 0}}
-    assert measurement["archived_sources"] == {"src/a.js": source_sha}
+    assert measurement["rows"] == {path: {"syntax_nodes": 5, "parse_errors": 0}}
+    assert measurement["archived_sources"] == {
+        path: sha256_bytes(archived_bytes) if altered else source_sha
+    }
     assert measurement["result_sha256"] == sha256_bytes(bqrs)
     blobs = measurement["native_artifacts"]
     evidence_dir = scratch / "source-evidence"
@@ -7161,7 +7209,7 @@ def test_codeql_source_measurement_runs_native_steps_and_routes_accounting(
         )
         with zipfile.ZipFile(io.BytesIO(retained_archive)) as zipped:
             assert zipped.namelist() == [archived_path]
-            assert zipped.read(archived_path) == candidate.read_bytes()
+            assert zipped.read(archived_path) == archived_bytes
     else:
         assert "archive_projection_sha256" not in measurement
         assert retained_archive == native_archive
@@ -7172,13 +7220,10 @@ def test_codeql_source_measurement_runs_native_steps_and_routes_accounting(
     result = _native_source_accounting(
         {"codeql_source_execution": measurement}, {}, inventory, lane
     )
-    assert result["state"] == "COMPLETE"
-    required = {"src/a.js": source_sha}
-    assert _codeql_verify_retained_source(measurement, required)["state"] == "COMPLETE"
-    if project_archive:
-        tampered = {**measurement, "archive_projection_sha256": "0" * 64}
-        with pytest.raises(ValueError, match="source artifact binding differs"):
-            _codeql_verify_retained_source(tampered, required)
+    assert result["state"] == ("INCOMPLETE" if altered else "COMPLETE")
+    required = {path: source_sha}
+    assert _codeql_verify_retained_source(measurement, required, lane=lane) == result
+    _check_codeql_archive_replay_binding(measurement, required, result, lane)
 
     info_rows[0] = 2
     scratch_mismatch = tmp_path / "scratch-mismatch"
@@ -7199,12 +7244,32 @@ def test_codeql_source_measurement_runs_native_steps_and_routes_accounting(
 
     parse_error_measurement = {
         **measurement,
-        "rows": {"src/a.js": {"syntax_nodes": 5, "parse_errors": 1}},
+        "rows": {path: {"syntax_nodes": 5, "parse_errors": 1}},
     }
     incomplete = _native_source_accounting(
         {"codeql_source_execution": parse_error_measurement}, {}, inventory, lane
     )
     assert incomplete["state"] == "INCOMPLETE"
+
+
+def _check_codeql_archive_replay_binding(measurement, required, result, lane):
+    from factoryline.deep_audit_io import _codeql_verify_retained_source
+
+    if lane["languages"] == ["csharp"]:
+        assert measurement["archive_normalization"] == "csharp-utf8-bom-v1"
+        with pytest.raises(
+            ValueError, match="unsupported source archive normalization"
+        ):
+            _codeql_verify_retained_source(measurement, required)
+        if result["state"] == "INCOMPLETE":
+            assert result["checks"][next(iter(required))]["state"] == "SOURCE_MISMATCH"
+            claimed = {**measurement, "archived_sources": required}
+            with pytest.raises(ValueError, match="archived source bindings differ"):
+                _codeql_verify_retained_source(claimed, required, lane=lane)
+    if "archive_projection_sha256" in measurement:
+        tampered = {**measurement, "archive_projection_sha256": "0" * 64}
+        with pytest.raises(ValueError, match="source artifact binding differs"):
+            _codeql_verify_retained_source(tampered, required, lane=lane)
 
 
 def test_codeql_native_blob_round_trips_exact_bytes():
@@ -11831,6 +11896,12 @@ def test_polyglot_semgrep_native_sources_are_language_bound(language, source):
         ("views/show.erb", b"", "ruby", False),
         ("Gemfile.lock", b"", "dependency", False),
         ("nested/go.mod", b"module example.test/native\n", "dependency", False),
+        ("app/App.csproj", b"<Project />", "configuration", False),
+        ("Directory.Build.props", b"<Project />", "configuration", False),
+        ("Directory.Build.targets", b"<Project />", "configuration", False),
+        ("packages.lock.json", b"{}", "dependency", False),
+        ("packages.config", b"<packages />", "dependency", False),
+        ("refs/Library.dll", b"metadata", "dependency", False),
         ("Rakefile", b"", "unknown", False),
         ("launch.rb", b"#!/usr/bin/env ruby\n", "ruby", True),
         ("launch.php", b"#!/usr/bin/php\n", "php", True),

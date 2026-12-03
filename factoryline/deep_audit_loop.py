@@ -4,11 +4,9 @@ from __future__ import annotations
 
 from . import deep_audit_io as _deep_audit_io
 from datetime import datetime
-from itertools import islice
 from pathlib import Path
 from typing import Any
 import re
-import stat
 
 from .deep_audit import _read_receipt
 from .deep_audit_attestation import (
@@ -270,329 +268,11 @@ def _chain(item: dict, receipt: dict, relative: str) -> dict:
     }
 
 
-def _label(value: object, fallback: str) -> str:
-    return value.strip()[:240] if isinstance(value, str) and value.strip() else fallback
-
-
-def _is_reparse_point(info: Any) -> bool:
-    return bool(getattr(info, "st_file_attributes", 0) & 0x400)
-
-
-def _history_directory(root: Path) -> Path | None:
-    directory = root
-    for part in (".factory", "deep-runs"):
-        directory /= part
-        try:
-            info = directory.lstat()
-        except FileNotFoundError:
-            return None
-        if not stat.S_ISDIR(info.st_mode) or _is_reparse_point(info):
-            raise ValueError("linked or invalid deep-run history")
-    return directory
-
-
-def _valid_run_directory(path: Path, info: Any) -> bool:
-    valid_name = len(path.name) == 32 and all(
-        char in "0123456789abcdef" for char in path.name
-    )
-    return valid_name and stat.S_ISDIR(info.st_mode) and not _is_reparse_point(info)
-
-
-def _run_entry(path: Path) -> tuple[int, str, str]:
-    info = path.lstat()
-    if not _valid_run_directory(path, info):
-        raise ValueError("invalid deep-run entry")
-    state_info = (path / "state.json").lstat()
-    if not stat.S_ISREG(state_info.st_mode) or _is_reparse_point(state_info):
-        raise ValueError("invalid deep-run state")
-    source = f".factory/deep-runs/{path.name}/state.json"
-    return state_info.st_mtime_ns, path.name, source
-
-
-def _latest_run(root: Path) -> tuple[str, str] | None:
-    directory = _history_directory(root)
-    if directory is None:
-        return None
-    entries = list(islice(directory.iterdir(), 129))
-    if len(entries) > 128:
-        raise ValueError("deep-run history exceeds inspection bound")
-    runs = [_run_entry(path) for path in entries]
-    if not runs:
-        return None
-    _, run_id, source = max(runs)
-    return run_id, source
-
-
-def _run_lists(run: dict[str, Any]) -> tuple[list[Any], list[Any]]:
-    lanes, gaps = run.get("lanes"), run.get("gaps")
-    if (
-        not isinstance(lanes, list)
-        or len(lanes) > 32
-        or not isinstance(gaps, list)
-        or len(gaps) > 256
-    ):
-        raise ValueError("deep-run summary exceeds UI inspection bound")
-    return lanes, gaps
-
-
-def _top_level_gaps(gaps: list[Any], coverage: list[dict[str, Any]]) -> int:
-    for gap in gaps:
-        if not isinstance(gap, dict):
-            raise ValueError("invalid deep-run coverage gap")
-        if len(coverage) < 20:
-            coverage.append(
-                {
-                    "code": _label(gap.get("code"), "UNKNOWN_GAP"),
-                    "path": _label(gap.get("path"), "."),
-                    "action": _label(gap.get("action"), "Inspect the run and retry."),
-                }
-            )
-    return len(gaps)
-
-
-def _lane_values(lane: Any) -> tuple[str, str, list[Any], list[Any]]:
-    if (
-        not isinstance(lane, dict)
-        or not isinstance(lane.get("findings"), list)
-        or not isinstance(lane.get("gaps"), list)
-    ):
-        raise ValueError("invalid deep-run lane")
-    return (
-        _label(lane.get("lane_id"), "unknown"),
-        _label(lane.get("state"), "INCOMPLETE"),
-        lane["findings"],
-        lane["gaps"],
-    )
-
-
-def _lane_summary(
-    lane_id: str, state: str, findings: list[Any], gaps: list[Any]
-) -> dict[str, Any]:
-    return {
-        "lane_id": lane_id,
-        "state": state,
-        "finding_count": len(findings),
-        "gaps": [_label(code, "UNKNOWN_GAP") for code in gaps[:20]],
-    }
-
-
-def _trace_observation(item: Any) -> dict[str, Any]:
-    if not isinstance(item, dict) or not isinstance(item.get("lines"), list):
-        raise ValueError("invalid source-trace observation")
-    lines = item["lines"]
-    if len(lines) > 50000 or any(type(n) is not int or n < 1 for n in lines):
-        raise ValueError("invalid source-trace lines")
-    path = item.get("path")
-    if not isinstance(path, str) or "\\" in path or ":" in path:
-        raise ValueError("invalid source-trace path")
-    if any(part in ("", ".", "..") for part in path.split("/")):
-        raise ValueError("invalid source-trace path")
-    return {
-        "route_id": _label(item.get("route_id"), "unknown"),
-        "path": _label(path, "unknown"),
-        "source_sha256": _label(item.get("source_sha256"), "missing"),
-        "lines": lines[:100],
-        "line_count": len(lines),
-        "truncated": len(lines) > 100,
-    }
-
-
-def _trace_parts(native: dict[str, Any]) -> tuple[dict[str, Any], list, list]:
-    trace = native.get("source_trace")
-    if trace is not None and not isinstance(trace, dict):
-        raise ValueError("invalid source trace")
-    missing = native.get("source_trace_missing", [])
-    if not isinstance(missing, list) or len(missing) > 50000:
-        raise ValueError("invalid missing source-trace bindings")
-    observations = (trace or {}).get("observations", [])
-    if not isinstance(observations, list) or len(observations) > 50000:
-        raise ValueError("invalid source-trace observations")
-    return trace or {}, missing, observations
-
-
-def _trace_replay_matches(native: dict[str, Any], trace: dict[str, Any]) -> bool:
-    replay = native.get("candidate_replay")
-    repeated = replay.get("source_trace") if isinstance(replay, dict) else None
-    if not isinstance(repeated, dict) or not trace:
-        return False
-    keys = (
-        "schema",
-        "run_id",
-        "candidate_sha256",
-        "profile_sha256",
-        "target_sha256",
-        "provider",
-    )
-    identities_match = all(
-        isinstance(trace.get(key), str)
-        and bool(trace[key])
-        and trace[key] == repeated.get(key)
-        for key in keys
-    )
-    return (
-        identities_match
-        and bool(trace.get("observations"))
-        and trace["observations"] == repeated.get("observations")
-    )
-
-
-def _missing_trace_bindings(missing: list) -> list[dict[str, str]]:
-    rows = [_trace_observation({**item, "lines": []}) for item in missing[:20]]
-    return [{"route_id": row["route_id"], "path": row["path"]} for row in rows]
-
-
-def _source_trace_summary(lane: dict[str, Any]) -> dict[str, Any] | None:
-    native = lane.get("native_execution")
-    if not isinstance(native, dict):
-        return None
-    trace, missing, observations = _trace_parts(native)
-    error = native.get("source_trace_error")
-    if not trace and not error and not missing:
-        return None
-    visible = [_trace_observation(item) for item in observations[:20]]
-    return {
-        "provider": _label(trace.get("provider"), "missing"),
-        "raw_sha256": _label(trace.get("raw_sha256"), "missing"),
-        "observations": visible,
-        "observation_count": len(observations),
-        "missing_binding_count": len(missing),
-        "missing_bindings": _missing_trace_bindings(missing),
-        "error": _label(error, "UNKNOWN_TRACE_ERROR") if error else None,
-        "replay_matches": _trace_replay_matches(native, trace),
-        "cleanup_confirmed": native.get("cleanup_confirmed") is True,
-        "truncated": len(observations) > 20
-        or len(missing) > 20
-        or any(item["truncated"] for item in visible),
-        "claim_boundary": "Request-associated observed lines only; not full branches, authenticity, vulnerability causality or detection accuracy. Local self-hash observations are not signed validation.",
-    }
-
-
-def _lane_coverage_gaps(
-    gaps: list[Any], lane_id: str, coverage: list[dict[str, Any]]
-) -> int:
-    for code in gaps:
-        if len(coverage) < 20:
-            coverage.append(
-                {
-                    "code": _label(code, "UNKNOWN_GAP"),
-                    "path": lane_id,
-                    "action": "Resolve the analyzer prerequisite and rerun the signed scan.",
-                }
-            )
-    return len(gaps)
-
-
-def _repair_task(finding: Any) -> dict[str, Any]:
-    if not isinstance(finding, dict):
-        raise ValueError("invalid deep-run finding")
-    return {
-        "finding_id": _label(finding.get("finding_id"), "unknown"),
-        "rule_id": _label(finding.get("rule_id"), "unknown"),
-        "severity": _label(finding.get("severity"), "unknown"),
-        "path": _label(finding.get("path"), "unknown"),
-        "line": finding.get("line") if type(finding.get("line")) is int else None,
-        "source_sha256": finding.get("source_sha256"),
-        "remediation": _label(
-            finding.get("remediation"), "Inspect and repair this finding."
-        ),
-    }
-
-
-def _append_repair_tasks(findings: list[Any], repairs: list[dict[str, Any]]) -> None:
-    for finding in findings:
-        if not isinstance(finding, dict):
-            raise ValueError("invalid deep-run finding")
-        if len(repairs) < 20:
-            repairs.append(_repair_task(finding))
-
-
-def _run_details(run: dict[str, Any]) -> dict[str, Any]:
-    lanes, gaps = _run_lists(run)
-    lane_summaries: list[dict[str, Any]] = []
-    coverage_gaps: list[dict[str, Any]] = []
-    repairs: list[dict[str, Any]] = []
-    coverage_gap_count = _top_level_gaps(gaps, coverage_gaps)
-    finding_count = 0
-    for lane in lanes:
-        lane_id, state, findings, lane_gaps = _lane_values(lane)
-        summary = _lane_summary(lane_id, state, findings, lane_gaps)
-        trace = _source_trace_summary(lane)
-        if trace is not None:
-            summary["source_trace"] = trace
-        lane_summaries.append(summary)
-        coverage_gap_count += _lane_coverage_gaps(lane_gaps, lane_id, coverage_gaps)
-        finding_count += len(findings)
-        _append_repair_tasks(findings, repairs)
-    return {
-        "lanes": lane_summaries,
-        "coverage_gaps": coverage_gaps,
-        "coverage_gap_count": coverage_gap_count,
-        "repair_tasks": repairs,
-        "finding_count": finding_count,
-        "truncated": coverage_gap_count > len(coverage_gaps)
-        or finding_count > len(repairs),
-    }
-
-
 def deep_scan_projection(root: Path) -> tuple[dict[str, Any], str | None]:
-    """Return one local run summary and an optional Graph Ops source error code."""
-    projection: dict[str, Any] = {
-        "state": "NOT_RUN",
-        "run_id": None,
-        "source": None,
-        "state_content_sha256": None,
-        "candidate_sha256": None,
-        "candidate_binding": "RECORDED_HASH_NOT_CURRENT",
-        "observed_state": None,
-        "analysis_complete": False,
-        "lanes": [],
-        "coverage_gaps": [],
-        "coverage_gap_count": 0,
-        "repair_tasks": [],
-        "finding_count": 0,
-        "truncated": False,
-        "verification": "self_hash_only_not_signature_or_freshness",
-        "authority": "none",
-        "status_limit": "No local deep scan has been observed.",
-    }
-    try:
-        selected = _latest_run(Path(root).resolve())
-        if selected is None:
-            return projection, None
-        from .deep_audit import deep_run_status
-        from .deep_audit_io import digest, read_run_json, run_directory
+    """Read local scan evidence without loading host projections in worker images."""
+    from .runtime_coverage import deep_scan_projection as read_host_projection
 
-        run_id, source = selected
-        directory = run_directory(root, run_id)
-        document = read_run_json(directory, "state.json")
-        sequence = document.get("sequence")
-        if type(sequence) is not int or sequence > 1024:
-            raise ValueError("deep-run event count exceeds UI inspection bound")
-        run = deep_run_status(root, run_id)
-        if (run.get("sequence"), run.get("event_sha256")) != (
-            sequence,
-            document.get("event_sha256"),
-        ):
-            raise ValueError("deep-run state changed during inspection")
-        projection.update(
-            state="INCOMPLETE",
-            run_id=run_id,
-            source=source,
-            state_content_sha256=digest(document),
-            candidate_sha256=run.get("candidate_sha256"),
-            observed_state=run.get("observed_state"),
-            analysis_complete=run.get("analysis_complete") is True,
-            status_limit=run.get("status_limit"),
-        )
-        projection.update(_run_details(run))
-    except (OSError, ValueError, KeyError, TypeError):
-        projection["state"] = "INCOMPLETE"
-        projection["status_limit"] = (
-            "Local deep-run history could not be verified within UI bounds. "
-            "Inspect with factory deep-audit progress."
-        )
-        return projection, "DEEP_RUN_STATUS_INVALID"
-    return projection, None
+    return read_host_projection(root)
 
 
 def read_junit_report(root: Path) -> dict:
@@ -2464,6 +2144,116 @@ def _codeql_replay_selection(actual, expected):
             )
 
 
+_CSHARP_REFERENCE_CONTEXT = "codeql-csharp-reference.json"
+_CSHARP_DOTNET = Path("/opt/dotnet")
+
+
+def _codeql_csharp_reference_inputs(source, inventory):
+    files = {row["path"]: row for row in inventory["files"]}
+    if len(files) != len(inventory["files"]):
+        raise ValueError("duplicate source binding")
+    descriptor = _deep_audit_io.strict_json(
+        _deep_audit_io.bound_bytes(
+            source,
+            {
+                "path": _CSHARP_REFERENCE_CONTEXT,
+                "sha256": files[_CSHARP_REFERENCE_CONTEXT]["sha256"],
+            },
+        ),
+        max_bytes=65_536,
+    )
+    if (
+        set(descriptor) != {"schema", "defines", "references"}
+        or descriptor["schema"] != "factory.codeql-csharp-reference-inputs.v1"
+    ):
+        raise ValueError("invalid C# reference context")
+    defines = descriptor["defines"]
+    if (
+        not isinstance(defines, list)
+        or len(defines) > 128
+        or any(
+            not isinstance(s, str)
+            or not re.fullmatch(r"[A-Za-z_]\w{0,127}", s, re.ASCII)
+            for s in defines
+        )
+        or len(set(defines)) != len(defines)
+    ):
+        raise ValueError("invalid compiler symbols")
+    references = descriptor["references"]
+    if not isinstance(references, list) or len(references) > 256:
+        raise ValueError("invalid compiler reference inventory")
+    paths = []
+    for item in references:
+        if not isinstance(item, dict) or set(item) != {"path", "sha256"}:
+            raise ValueError("invalid metadata binding")
+        name = item["path"]
+        if (
+            not isinstance(name, str)
+            or not name.lower().endswith(".dll")
+            or any(char in name for char in ",;")
+            or item["sha256"] != files[name]["sha256"]
+        ):
+            raise ValueError("invalid metadata binding")
+        _deep_audit_io.bound_bytes(source, item)
+        paths.append(_deep_audit_io.local_file(source, name))
+    if len(set(paths)) != len(paths):
+        raise ValueError("duplicate metadata binding")
+    sources = [
+        _deep_audit_io.local_file(source, path)
+        for path in sorted(files)
+        if files[path]["language"] == "csharp"
+    ]
+    if not sources:
+        raise ValueError("no bound C# sources")
+    return sources, sorted(paths), defines
+
+
+def _codeql_csharp_reference_main():
+    import sys
+
+    try:
+        with Path("/factory-contract.json").open("rb") as stream:
+            contract = _deep_audit_io.strict_json(stream.read(_deep_audit_io.LIMIT + 1))
+        sources, references, defines = _codeql_csharp_reference_inputs(
+            Path("/src"), contract["inventory"]
+        )
+    except (KeyError, OSError, TypeError, ValueError):
+        print("Invalid bound C# reference context", file=sys.stderr)
+        return 2
+    sdk = _CSHARP_DOTNET / "sdk/10.0.404/Roslyn/bincore/csc.dll"
+    framework = sorted(
+        (_CSHARP_DOTNET / "packs/Microsoft.NETCore.App.Ref/10.0.15/ref/net10.0").glob(
+            "*.dll"
+        )
+    )
+    with _deep_audit_io.tempfile.TemporaryDirectory(
+        prefix="factory-csharp-reference-"
+    ) as scratch:
+        output = Path(scratch) / "reference.dll"
+        response = Path(scratch) / "inputs.rsp"
+        options = [f"-reference:{path}" for path in (*framework, *references)]
+        options.extend(str(path) for path in sources)
+        response.write_text(
+            "".join(f'"{option}"\n' for option in options), encoding="utf-8"
+        )
+        command = [
+            str(_CSHARP_DOTNET / "dotnet"),
+            "exec",
+            str(sdk),
+            "-nologo",
+            "-noconfig",
+            "-nostdlib+",
+            "-refonly",
+            "-target:library",
+            "-langversion:14.0",
+            f"-out:{output}",
+            f"@{response}",
+        ]
+        if defines:
+            command.append("-define:" + ";".join(defines))
+        return _deep_audit_io.subprocess.run(command, check=False).returncode
+
+
 def _codeql_replay_fresh(profile, source, scratch, inventory, lane, deadline):
     report = scratch / "replay.sarif"
     commands = _deep_audit_io._native_argv(
@@ -2616,21 +2406,63 @@ _CODEQL_EXTRACTED_FILES_COLUMNS = [
     {"name": "file", "kind": "Entity"},
     {"kind": "String"},
 ]
+_CODEQL_CSHARP_COMPILER_MESSAGES_QUERY = (
+    "cs/compilation-message",
+    "codeql/csharp-queries/1.10.0/Diagnostics/CompilerMessage.ql",
+    "f04bb8ecb3834bf0047c96a884e8f963370958eef47c34c709ec0a468d053d3b",
+)
+_CODEQL_COMPILER_MESSAGE_COLUMNS = [
+    {"name": "diagnostic", "kind": "Entity"},
+    {"kind": "String"},
+]
 _CODEQL_FILE_COORDINATES = ("startLine", "startColumn", "endLine", "endColumn")
 
 
 def _codeql_replay_query_digest(old, new, left, right, coverage):
     identity = ("rule_id", "query_path", "query_sha256")
-    if all(
-        tuple(record.get(key) for key in identity) == _CODEQL_EXTRACTED_FILES_QUERY
-        for record in (old, new)
-    ):
+    identities = [tuple(record.get(key) for key in identity) for record in (old, new)]
+    if identities == [_CODEQL_EXTRACTED_FILES_QUERY] * 2:
         required = set(coverage["sources"])
         left = _codeql_extracted_file_rows(left, required)
         right = _codeql_extracted_file_rows(right, required)
+    elif identities == [_CODEQL_CSHARP_COMPILER_MESSAGES_QUERY] * 2:
+        required = set(coverage["sources"])
+        left = _codeql_compiler_message_rows(left, required)
+        right = _codeql_compiler_message_rows(right, required)
     if left != right:
         raise RuntimeAuditError("E_CODEQL_REPLAY", "independent query values differ")
     return _deep_audit_io.digest(left)
+
+
+def _codeql_compiler_message_rows(values, required):
+    from urllib.parse import unquote
+
+    if (
+        set(values) != {"#select"}
+        or values["#select"]["columns"] != _CODEQL_COMPILER_MESSAGE_COLUMNS
+    ):
+        raise RuntimeAuditError("E_CODEQL_REPLAY", "compiler diagnostic columns differ")
+    rows, ids = [], set()
+    for entity, detail in values["#select"]["tuples"]:
+        location = _codeql_extracted_file_location(entity, detail, diagnostic=True)
+        uri = location["uri"]
+        if (
+            uri != "file:///"
+            and unquote(uri.removeprefix("file:///src/"), errors="strict")
+            not in required
+        ):
+            raise RuntimeAuditError(
+                "E_CODEQL_REPLAY", "compiler diagnostic source is unbound"
+            )
+        if entity["id"] in ids:
+            raise RuntimeAuditError(
+                "E_CODEQL_REPLAY", "duplicate compiler diagnostic entity"
+            )
+        ids.add(entity["id"])
+        # Compiler messages identify individual diagnostics. Replay labels, locations,
+        # message text, and multiplicities independently of database-local row IDs.
+        rows.append((entity["label"], location, detail))
+    return sorted(rows, key=_deep_audit_io.canonical_bytes)
 
 
 def _codeql_extracted_file_rows(values, required):
@@ -2661,12 +2493,12 @@ def _codeql_extracted_file_rows(values, required):
     return by_path
 
 
-def _codeql_extracted_file_location(entity, detail):
+def _codeql_extracted_file_location(entity, detail, *, diagnostic=False):
     if (
         not isinstance(entity, dict)
         or set(entity) != {"id", "label", "url"}
         or type(entity["id"]) is not int
-        or entity["id"] < 0
+        or (not diagnostic and entity["id"] < 0)
         or not isinstance(entity["label"], str)
         or not isinstance(detail, str)
     ):
@@ -2678,7 +2510,6 @@ def _codeql_extracted_file_location(entity, detail):
         not isinstance(location, dict)
         or set(location) != {"uri", *_CODEQL_FILE_COORDINATES}
         or not isinstance(location["uri"], str)
-        or not location["uri"].startswith("file:///src/")
         or any(
             type(location[key]) is not int or location[key] < 0
             for key in _CODEQL_FILE_COORDINATES
@@ -2686,6 +2517,15 @@ def _codeql_extracted_file_location(entity, detail):
     ):
         raise RuntimeAuditError(
             "E_CODEQL_REPLAY", "extracted-files location has invalid shape"
+        )
+    global_diagnostic = (
+        diagnostic
+        and location["uri"] == "file:///"
+        and all(location[key] == 0 for key in _CODEQL_FILE_COORDINATES)
+    )
+    if not global_diagnostic and not location["uri"].startswith("file:///src/"):
+        raise RuntimeAuditError(
+            "E_CODEQL_REPLAY", "native location is outside the source"
         )
     return location
 

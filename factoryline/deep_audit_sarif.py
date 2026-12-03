@@ -9,7 +9,7 @@ from __future__ import annotations
 from . import deep_audit_io as _deep_audit_io
 from pathlib import Path
 from pathlib import PureWindowsPath, PurePosixPath
-from urllib.parse import urlsplit, unquote
+from urllib.parse import quote, unquote, urlsplit
 from collections.abc import Iterable, Iterator
 from copy import deepcopy
 from typing import Any, cast
@@ -3075,6 +3075,10 @@ def _completed(run: dict, analyzer: dict) -> None:
         raise RuntimeAuditError(
             "E_ANALYZER_MISMATCH", "driver/version does not match declaration"
         )
+    # CodeQL includes file-level extraction diagnostics alongside run diagnostics.
+    notification_limit = (
+        _deep_audit_io.INVENTORY_LIMIT if analyzer["driver"] == "CodeQL" else 128
+    )
     for invocation in _list(run.get("invocations"), 1, 16):
         invocation = _object(invocation)
         if invocation.get("executionSuccessful") is not True:
@@ -3082,7 +3086,7 @@ def _completed(run: dict, analyzer: dict) -> None:
                 "E_ANALYZER_INCOMPLETE", "analyzer completion missing or false"
             )
         for key in ("toolExecutionNotifications", "toolConfigurationNotifications"):
-            for notification in _list(invocation.get(key, []), 0, 128):
+            for notification in _list(invocation.get(key, []), 0, notification_limit):
                 if (
                     _enum(
                         _object(notification).get("level", "warning"),
@@ -3475,15 +3479,26 @@ def _native_source_path(uri: str, sources: dict, *, scan_root: bool = False) -> 
 
 def _native_artifact_path(artifact: dict, run: dict, sources: dict) -> str:
     uri, indexed_uri = _deep_audit_io._native_artifact_uri(artifact, run)
-    path = _deep_audit_io._native_source_path(uri, sources)
+    path = _native_sarif_source_path(uri, sources)
     if (
         indexed_uri is not None
-        and _deep_audit_io._native_source_path(indexed_uri, sources) != path
+        and _native_sarif_source_path(indexed_uri, sources) != path
     ):
         raise _deep_audit_io.RuntimeAuditError(
             "E_SARIF_INDIRECTION", "native artifact reference differs"
         )
     return path
+
+
+def _native_sarif_source_path(uri, sources):
+    _deep_audit_io.require_str(uri, "native source URI", maximum=2048)
+    decoded = unquote(uri)
+    # Accept canonical URI escaping without allowing encoded separators or traversal.
+    if decoded != uri and quote(decoded, safe="/:!$&'()*+,;=@") != uri:
+        raise _deep_audit_io.RuntimeAuditError(
+            "E_PATH_ESCAPE", "noncanonical SARIF URI"
+        )
+    return _deep_audit_io._native_source_path(decoded, sources)
 
 
 def _native_artifact_uri(artifact, run):

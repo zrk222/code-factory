@@ -1,0 +1,43 @@
+namespace Renci.SshNet.Channels
+{
+    interface IChannelSession { bool SendExecRequest(string command); }
+}
+namespace Renci.SshNet
+{
+    using Channels;
+
+    interface IRemotePathTransformation { string Transform(string path); }
+    interface IServiceFactory
+    {
+        IRemotePathTransformation CreateRemotePathDoubleQuoteTransformation();
+    }
+
+    class ImplicitTransform
+    {
+        readonly IRemotePathTransformation transform;
+        public ImplicitTransform(IServiceFactory factory)
+        {
+            transform = factory.CreateRemotePathDoubleQuoteTransformation();
+        }
+        public bool Send(IChannelSession session, string path) =>
+            session.SendExecRequest("scp -f " + transform.Transform(path));
+    }
+
+    class CallerSelectedTransform
+    {
+        readonly IRemotePathTransformation transform;
+        public CallerSelectedTransform(IRemotePathTransformation selected) { transform = selected; }
+        public bool Send(IChannelSession session, string path) =>
+            session.SendExecRequest("scp -f " + transform.Transform(path));
+    }
+
+    class DisplayTransform
+    {
+        readonly IRemotePathTransformation transform;
+        public DisplayTransform(IServiceFactory factory)
+        {
+            transform = factory.CreateRemotePathDoubleQuoteTransformation();
+        }
+        public string Display(string path) => transform.Transform(path);
+    }
+}
