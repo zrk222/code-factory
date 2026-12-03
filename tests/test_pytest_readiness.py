@@ -1605,6 +1605,27 @@ def test_typecheck_file_manifest_rejects_aggregate_byte_budget_overflow(tmp_path
         _typecheck_file_manifest([path], 3)
 
 
+@pytest.mark.parametrize("changed", [b"x", b"grew"])
+def test_typecheck_file_manifest_rejects_size_drift_after_reservation(
+    tmp_path, monkeypatch, changed
+):
+    from factoryline import pytest_readiness
+
+    checker = tmp_path / "checker.py"
+    checker.write_bytes(b"old")
+    read = pytest_readiness._challenge_source_digest
+
+    def change_before_read(path, limit):
+        path.write_bytes(changed)
+        return read(path, limit)
+
+    monkeypatch.setattr(
+        pytest_readiness, "_challenge_source_digest", change_before_read
+    )
+    with pytest.raises(ValueError, match="size changed|byte budget"):
+        pytest_readiness._typecheck_file_manifest([checker], 64)
+
+
 def test_assertion_probe_requires_exact_terminal_reports():
     from factoryline.pytest_readiness import _exact_challenge_outcome
 

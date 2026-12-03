@@ -19,6 +19,7 @@ import tempfile
 import threading
 import time
 import tokenize
+from concurrent.futures import ThreadPoolExecutor
 from types import CodeType, MappingProxyType, ModuleType
 
 import pytest
@@ -2490,14 +2491,39 @@ def _typecheck_distribution_manifest():
 def _typecheck_file_manifest(paths, byte_limit):
     if len(paths) > 4096:
         raise ValueError("Checker input set exceeds the file limit")
-    rows, consumed = [], 0
+    files, reserved = [], 0
     for path in sorted(set(paths), key=str):
-        if path.is_symlink() or _typecheck_reparse(path) or not path.is_file():
-            raise ValueError("Checker input is missing or linked")
-        digest, size = _challenge_source_digest(path, byte_limit - consumed)
-        consumed += size
-        rows.append([str(path.resolve()), digest])
-    return rows
+        size = _typecheck_manifest_file_size(path)
+        reserved += size
+        if reserved > byte_limit:
+            raise ValueError("Source binding exceeds its byte budget")
+        files.append((path, size))
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        return list(pool.map(_typecheck_manifest_fingerprint, files))
+
+
+def _typecheck_manifest_file_size(path):
+    try:
+        info = path.lstat()
+    except OSError as error:
+        raise ValueError("Checker input is missing or linked") from error
+    if (
+        not stat.S_ISREG(info.st_mode)
+        or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    ):
+        raise ValueError("Checker input is missing or linked")
+    return info.st_size
+
+
+def _typecheck_manifest_fingerprint(file):
+    path, expected_size = file
+    if _typecheck_manifest_file_size(path) != expected_size:
+        raise ValueError("Checker input size changed")
+    digest, size = _challenge_source_digest(path, expected_size)
+    if size != expected_size:
+        raise ValueError("Checker input size changed")
+    return [str(path.resolve()), digest]
 
 
 def _typecheck_parsed_modules(output):
