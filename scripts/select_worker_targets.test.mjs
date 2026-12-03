@@ -225,7 +225,7 @@ test(`manual ${target} selection cannot narrow a PR or push matrix`, () => {
 
 for (const variant of ['python', 'ruby', 'typescript']) {
 for (const scenario of ['pass', 'missing-finding', 'reverse-flow', 'wrong-rule', 'safe-finding', 'wrong-candidate', 'profile-mismatch', 'missing-mutation', 'duplicate-mutation', 'malformed-json', 'nonzero-exit', 'timeout', 'missing-report',
-  ...(variant === 'typescript' ? ['incomplete-accounting', 'wrong-source-hash'] : [])]) {
+  ...(variant === 'typescript' ? ['incomplete-accounting', 'wrong-source-hash', 'missing-iframe-finding'] : [])]) {
   test(`${variant} cross-file verifier wiring with MOCKED Docker: ${scenario}`, () => {
     const directory = mkdtempSync(join(tmpdir(), 'factory-python-codeql-wiring-'));
     const output = join(directory, 'receipt.json');
@@ -271,11 +271,13 @@ for (const scenario of ['pass', 'missing-finding', 'reverse-flow', 'wrong-rule',
           .slice('type=bind,source='.length).split(',target=')[0];
         const contract = JSON.parse(read(mount('/factory-contract.json')));
         assert.deepEqual(contract.lane.languages, typescript ? ['javascript','typescript'] : [variant]);
-        assert.deepEqual(contract.inventory.files.map(x=>x.path), filenames);
         assert.ok(contract.inventory.files.every(x=>x.language === variant));
         const source = read(mount('/src')+'/'+filenames.at(-1),'utf8');
         if (typescript) assert.ok(source.startsWith('type FixtureLabel = string;'));
         const positive = source.includes(positiveCode);
+        const iframePath = 'iframe-input.ts';
+        const withIframe = typescript && positive;
+        assert.deepEqual(contract.inventory.files.map(x=>x.path), withIframe ? [...filenames, iframePath] : filenames);
         if (!positive) assert.ok(source.includes(safeCode));
         if (scenario === 'nonzero-exit') return {status:2,stdout:'partial native output',stderr:'native failure diagnostics'};
         if (scenario === 'timeout') return {status:null,signal:'SIGTERM',stdout:'partial timeout output',stderr:'timeout diagnostics',error:Object.assign(new Error('native timeout'),{code:'ETIMEDOUT'})};
@@ -285,11 +287,17 @@ for (const scenario of ['pass', 'missing-finding', 'reverse-flow', 'wrong-rule',
         if (scenario === 'reverse-flow') paths.reverse();
         const results = report ? [{ruleId:scenario === 'wrong-rule' ? 'unrelated' : rule,
           codeFlows:[{threadFlows:[{locations:paths.map(uri=>({location:{physicalLocation:{artifactLocation:{uri}}}}))}]}]}] : [];
+        const iframeRule = 'js/factory-iframe-url-without-validator';
+        const rules = withIframe ? [{id:iframeRule,properties:{tags:['external/cwe/cwe-079']}}] : [];
+        if (withIframe && scenario !== 'missing-iframe-finding') {
+          for (const startLine of [3,14,20,30,42]) results.push({ruleId:iframeRule,
+            locations:[{physicalLocation:{artifactLocation:{uri:iframePath},region:{startLine}}}]});
+        }
         const checks = Object.fromEntries(contract.inventory.files.map(({path,sha256}) =>
           [path,{state:'EXTRACTED',sha256:scenario === 'wrong-source-hash' ? '0'.repeat(64) : sha256}]));
         const accounting = {state:scenario === 'incomplete-accounting' ? 'INCOMPLETE' : 'COMPLETE', checks};
         return result({candidate_sha256:scenario === 'wrong-candidate' ? '0'.repeat(64) : contract.inventory.candidate_sha256,
-          artifacts:scenario === 'missing-report' ? {} : {'native.json':{runs:[{results}]},'coverage.json':{source_accounting:accounting}}});
+          artifacts:scenario === 'missing-report' ? {} : {'native.json':{runs:[{tool:{driver:{rules}},results}]},'coverage.json':{source_accounting:accounting}}});
       };
       syncBuiltinESMExports();
       process.argv = [process.execPath, program, 'factory-codeql:test', output, variant];
@@ -306,10 +314,14 @@ for (const scenario of ['pass', 'missing-finding', 'reverse-flow', 'wrong-rule',
         assert.equal(receipt.controls[0].target_rule_findings, 1);
         assert.equal(receipt.controls[0].cross_file_flow_observed, true);
         assert.equal(receipt.controls[1].findings, 0);
-        if (variant === 'typescript') assert.match(receipt.controls[0].source_accounting_sha256, /^[a-f0-9]{64}$/);
+        if (variant === 'typescript') {
+          assert.match(receipt.controls[0].source_accounting_sha256, /^[a-f0-9]{64}$/);
+          assert.equal(receipt.controls[0].iframe_validation.locations.length, 5);
+        }
         if (variant === 'python') assert.ok(!('command_injection_findings' in receipt.controls[0]));
         else assert.equal(receipt.controls[0].command_injection_findings, 1);
       } else assert.ok(receipt.error);
+      if (scenario === 'missing-iframe-finding') assert.match(receipt.error, /iframe validation controls differ/);
       const executions = receipt.executions.map(row => JSON.parse(readFileSync(join(directory,row.path),'utf8')));
       assert.ok(executions.length >= 2);
       if (scenario === 'nonzero-exit') {
