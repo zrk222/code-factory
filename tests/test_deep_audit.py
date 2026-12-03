@@ -3311,6 +3311,8 @@ def test_codeql_worker_builds_compile_only_the_python_suite():
         assert "query compile" not in instructions
         assert f"codeql-check-suite {language} " in instructions
         assert "USER 1000:1000" in instructions
+    csharp = stages["codeql-csharp-worker"][1]
+    assert 'cp -a "$compiled/.codeql/precompiled" "$pack/.codeql/"' in csharp
 
 
 def _osv_package_accounting_fixture(
