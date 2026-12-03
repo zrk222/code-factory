@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { caseDigest, sha256 } from './recall_harness.mjs';
@@ -327,13 +328,25 @@ test('archive context closes only exact verified old and fixed paths', t => {
 test('Git context rechecks the case revision, file bytes and duplicate source identity', t => {
   const root = mkdtempSync(join(tmpdir(), 'cf-review-context-'));
   const path = 'config.yml', target = join(root, path);
+  const worktree = join(root, 'case-a');
   const bytes = Buffer.from('profile: sample\n');
   writeFileSync(target, bytes);
-  t.after(() => {
-    unlinkSync(target);
-    rmdirSync(root);
-  });
-  const repo = { ghsa: 'case-a', repository: 'fixture/config', revisions: { old: '1'.repeat(40), fixed: '2'.repeat(40) } };
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(worktree);
+  const config = join(root, 'gitconfig'), hooks = join(root, 'hooks');
+  writeFileSync(config, '');
+  mkdirSync(hooks);
+  const git = (...args) => execFileSync('git', ['-c', 'core.autocrlf=false', '-c', `core.hooksPath=${hooks}`,
+    '-C', worktree, ...args], { encoding: 'utf8', env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: config } }).trim();
+  const commit = content => {
+    writeFileSync(join(worktree, path), content);
+    git('add', '--', path);
+    git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '--quiet', '-m', 'Update fixture');
+    return git('rev-parse', 'HEAD');
+  };
+  git('init', '--quiet');
+  const repo = { ghsa: 'case-a', repository: 'fixture/config',
+    revisions: { old: commit('profile: previous\n'), fixed: commit(bytes) } };
   const input = inputFingerprint(repo);
   const sourceGaps = [{ state: 'context_required', side: 'fixed', path }];
   const traceFlow = { changed_file_family_alerts: [] };
@@ -341,6 +354,7 @@ test('Git context rechecks the case revision, file bytes and duplicate source id
   paired.pattern_join.pattern_score_sha256 = 'e'.repeat(64);
   const row = { advisory: repo.ghsa, case_input_sha256: input, side: 'fixed', path,
     repository: repo.repository, revision: repo.revisions.fixed, local_path: path,
+    git_store: 'case-a/.git',
     state: 'git_context_verified', bytes: bytes.length, sha256: sha256(bytes),
     git_blob_oid: createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex') };
   const bind = (...rows) => bindGitReviewContext(paired.pattern_join, {
@@ -363,8 +377,14 @@ test('Git context rechecks the case revision, file bytes and duplicate source id
   assert.throws(() => bind(row, row), /unresolved case revision/);
   writeFileSync(target, Buffer.alloc(bytes.length + 1, 65));
   assert.throws(() => bind(row), /Git context size differs/);
-  writeFileSync(target, Buffer.alloc(bytes.length, 65));
+  const substituted = Buffer.alloc(bytes.length, 65);
+  writeFileSync(target, substituted);
   assert.throws(() => bind(row), /Git context bytes differ/);
+  assert.throws(() => bind({ ...row, sha256: sha256(substituted),
+    git_blob_oid: createHash('sha1').update(`blob ${substituted.length}\0`).update(substituted).digest('hex') }),
+  /blob does not match the revision tree/);
+  writeFileSync(target, bytes);
+  assert.throws(() => bind({ ...row, git_store: '../other.git' }), /leaves the work directory/);
 });
 
 test('primary pattern leads reach review without changing strict recall', () => {

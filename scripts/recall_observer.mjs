@@ -1,4 +1,5 @@
 import { closeSync, fstatSync, openSync, readFileSync, readSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { dirname, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
@@ -219,7 +220,7 @@ function verifyGitContextIdentity(source, row, input) {
   requireProof(row && input && row.input_sha256 === source.case_input_sha256
     && inputFingerprint(input) === row.input_sha256, 'Git context does not match an unresolved case revision');
   const { side, revision, repository } = source;
-  requireProof(input.repository === repository && ['old', 'fixed'].includes(side)
+  requireProof(input.repository === repository && ['old', 'fixed'].includes(side) && /^[0-9a-f]{40}$/.test(revision)
     && input.revisions[side] === revision, 'Git context does not match an unresolved case revision');
 }
 
@@ -253,6 +254,25 @@ function readReviewContext(target, bytes, label) {
   }
 }
 
+function verifyGitTree(root, sources) {
+  const { advisory, revision, git_store } = sources[0];
+  const store = reviewCapturePath(root, git_store ?? `${advisory}/repository.git`);
+  const paths = [...new Set(sources.map(source => source.path))];
+  const result = spawnSync('git', ['--git-dir=.', '--no-replace-objects', '--literal-pathspecs',
+    'ls-tree', '-rz', '--full-tree', revision, '--', ...paths], {
+    cwd: store, encoding: 'utf8', timeout: 10000, maxBuffer: 1024 * 1024, windowsHide: true,
+    env: { ...process.env, GIT_NO_LAZY_FETCH: '1', GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' },
+  });
+  requireProof(result.status === 0, 'Git context revision tree is unavailable');
+  const entries = new Map(result.stdout.split('\0').filter(Boolean).map(entry => {
+    const member = /^100(?:644|755) blob ([0-9a-f]{40})\t(.+)$/s.exec(entry);
+    requireProof(member, 'Git context tree member is not a regular file');
+    return [member[2], member[1]];
+  }));
+  requireProof(entries.size === paths.length && sources.every(({ path, git_blob_oid }) =>
+    entries.get(path) === git_blob_oid), 'Git context blob does not match the revision tree');
+}
+
 export function bindGitReviewContext(join, context, pattern, root) {
   requireProof(context.schema === 'factory.recall-git-context.v1'
     && context.pattern_score_sha256 === join.pattern_score_sha256
@@ -275,6 +295,8 @@ export function bindGitReviewContext(join, context, pattern, root) {
     if (!bound.has(advisory)) bound.set(advisory, []);
     bound.get(advisory).push(record);
   }
+  const trees = Map.groupBy(context.rows, ({ advisory, revision, git_store }) => JSON.stringify([advisory, revision, git_store]));
+  for (const sources of trees.values()) verifyGitTree(root, sources);
   return bound;
 }
 

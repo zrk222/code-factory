@@ -23,40 +23,24 @@ The current release candidate has no fresh held-out recall measurement.
 
 ## Native detection gap
 
-The registered exposed-161 replay measured **116 combined strict matches**.
-Native extraction and detection account for different stages. The 93 strict
-matches with verified extraction include matches from either scanner lane.
+The latest local registered exposed-161 replay measured **125 combined strict
+matches** (77.6%). OpenGrep matched 123 cases and verified CodeQL evidence added
+two. Counting shared evidence once gives **124 distinct matches**. This is
+development evidence from a candidate branch.
+[Paired replay and observer fingerprints](evidence/recall-exposed-php-import-localization.json).
 
-| Native extraction | Combined strict match | No strict credit | Total |
+| CodeQL extraction | Combined strict match | No strict credit | Total |
 | --- | ---: | ---: | ---: |
-| Verified | 93 | 37 | 130 |
-| Unverified | 23 | 8 | 31 |
-| Total | 116 | 45 | 161 |
+| Verified | 97 | 28 | 125 |
+| Unverified | 28 | 8 | 36 |
+| Total | 125 | 36 | 161 |
 
-Five of the eight cases without a verified native pair already have a
-registered capture route, three for Go and two for PHP. The remaining
-three need coverage review. One is a scored Go miss with generated files
-excluded on both sides. Two lack the old-side or in-scope source needed
-to score the case.
-
-| Follow-up for extracted cases without a strict match | Cases |
-| --- | ---: |
-| Improve native detection for the registered family | 21 |
-| Resolve source and context routing | 8 |
-| Add a matching native TLS query | 1 |
-| Review the location of an existing alert or trace | 3 |
-| Review evidence that persists after the fix | 2 |
-| Review a same-family alert outside the fix hunk | 1 |
-| Review the registered fix scope | 1 |
-
-Prioritize the 21 native detector cases, then the eight source routes and the
-missing TLS query. Each row records its primary follow-up. A case can also
-have pending source, family, or location checks. Keep these visible beside
-the primary route, and verify old and fixed packet coverage and residuals
-before changing the score. The replay incorporates 123 CodeQL pairs and
-seven PHP pairs.
-Its SHA-256 is \`4c05f2e385c9ab222a9441f18cadb12f42574fc4ff179ee3043eb98071d617ce\`.
-[Replay verification](https://github.com/zrk222/code-factory/pull/498).
+The observer routed 12 of the 28 extracted misses to detector review, seven
+to source routing, and five to review of a bound finding or trace. The other
+four require family, location, or fix-scope review. The follow-up verified 15
+supplemental file revisions and 44 Git context files. The strict total stayed at
+125. This comparison used the pattern and CodeQL arms while the PHP worker
+profile was being qualified.
 
 ## Recall harness verification
 
@@ -213,6 +197,10 @@ For an already extracted archive member, append
 `archive_sha256`, member `sha256` and `bytes`, and a `local_path` relative to
 the receipt directory. The investigator checks the full tuple against the paired
 score and rehashes the local file before clearing that side's context gap.
+For Git context, keep each case's local object store at `ADVISORY/repository.git`
+beside the context receipt or set the row's relative `git_store` path. The
+investigator checks the blob against the exact revision tree with fetching
+disabled before clearing the path. It accepts only regular files in that tree.
 When supplying both kinds of context, pass `--git-context` first and
 `--archive-context` last. A pending path stays open until its bytes are available.
 

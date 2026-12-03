@@ -94,5 +94,43 @@
         "php.request-path-traversal"
       ]
     }
+  },
+  "observer_follow_up": {
+    "scope": "Local exposed-161 comparison using the same pattern and CodeQL inputs. The supplemental PHP arm is outside this comparison.",
+    "combined_strict_hits": 125,
+    "distinct_strict_evidence_hits": 124,
+    "source_coverage": {
+      "verified_codeql_pairs": 125,
+      "verified_with_strict_hit": 97,
+      "verified_without_strict_hit": 28
+    },
+    "supplemental_file_revisions_verified": 15,
+    "git_tree_blobs_verified": 44,
+    "git_context_cases": 7,
+    "observer_additional_strict_hits": 0,
+    "paired_score_sha256": "b78a3bd4d816b0155248c77f0f7e8f5c86b9c35cd71277a919f1d7cc02f1ecd9",
+    "observer_with_git_context_sha256": "e238bc9e1d739fee82db5a5a4a4e10af60e66a7550817ad7b2de257637b3b96d",
+    "git_tree_replay_sha256": "186a222196172225e34e6b9d50652d1a33cf236b862ec4afa482ab5d6edc68fb"
+  },
+  "interfile_hosted_qualification": {
+    "run": 47020276136,
+    "commit": "537f3ce2081d5992ff69915f906bdd94607fac52",
+    "verified_profiles": {
+      "php-interfile": {
+        "state": "PASS",
+        "profile_sha256": "85e5cf7aebfd366d64ac8cb0c74c1f0ccd47b54aacd762877cabcb2f9e1c78df",
+        "qualification_sha256": "fd996c1025f4de3e74561cbec10d249f048df1144c92562d235b82f87479f1f8"
+      },
+      "php-interfile-wide": {
+        "state": "PASS",
+        "profile_sha256": "572f560e3fd19de7016790eae247649922d61c26b6137cb7f73fae89b0946af3",
+        "qualification_sha256": "c8eac30d7df6e3fe95b8e35c393273fb94a97664f6c54a2abd3f49a43ae91be4"
+      },
+      "php-interfile-extended": {
+        "state": "PASS",
+        "profile_sha256": "b87d891ed20a640a4c275a52570613aeabaffa02c3d9e2fcc902df20d920774d",
+        "qualification_sha256": "07642e40dfd3f196de42973f3ac86c8c69566b05a55c150045ac146a6e15e9c8"
+      }
+    }
   }
 }
