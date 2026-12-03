@@ -152,10 +152,11 @@ COPY deploy/deep-adapters/rules/codeql-models/csharp-revocation/ /opt/codeql/cod
 RUN pack=/opt/codeql/codeql/qlpacks/factory/csharp-revocation/0.0.1 \
  && compiled=/tmp/csharp-pack/factory/csharp-revocation/0.0.1 \
  && /opt/codeql/codeql/codeql pack create --threads=1 --ram=2048 --output=/tmp/csharp-pack "$pack" \
- && cp "$compiled/RevocationFlagPolarity.qlx" "$compiled/UncheckedBinaryFrameLength.qlx" "$pack/" \
+ && cp "$compiled/RevocationFlagPolarity.qlx" "$compiled/UncheckedBinaryFrameLength.qlx" "$compiled/ScpDefaultDoubleQuoteTransform.qlx" "$pack/" \
  && mkdir -p "$pack/.codeql" \
  && cp -a "$compiled/.codeql/precompiled" "$pack/.codeql/" \
- && rm -r /tmp/csharp-pack
+ && rm -r /tmp/csharp-pack \
+ && /opt/factory/bin/codeql-check-suite csharp 1.10.0 "$pack/security-extended.qls"
 COPY --chown=1000:1000 deploy/deep-adapters/profiles/codeql-csharp-full.json /opt/factory/adapter-profile.json
 USER 1000:1000
 RUN dotnet --version | grep -Fx 10.0.404

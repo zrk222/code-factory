@@ -5854,6 +5854,10 @@ def test_codeql_selection_verifier_accepts_baseline_and_exact_target_mutation():
             "factory/csharp-revocation/0.0.1/UncheckedBinaryFrameLength.ql",
         ),
         (
+            "factory/cs/scp-default-double-quote-transform",
+            "factory/csharp-revocation/0.0.1/ScpDefaultDoubleQuoteTransform.ql",
+        ),
+        (
             "factory/java/svconfigurator-legacy-tls",
             "factory/java-legacy-tls/0.0.1/LegacyTlsFactory.ql",
         ),

@@ -198,7 +198,7 @@ class PolicyControls {
     static ForwardedPolicy Strict(bool checkRevocation) => new ForwardedPolicy(checkRevocation);
     static UnrelatedPolicy Cookies(bool insecureMode) => new UnrelatedPolicy(insecureMode);
 }
-` },
+`, 'ScpPathControls.cs': readFileSync(new URL('../deploy/deep-adapters/rules/codeql-models/csharp-revocation/scp-path-controls.fixture', import.meta.url), 'utf8') },
     go: {
       'nested/go.mod': 'module example.test/native\n\ngo 1.24.0\n',
       'nested/compute.go': 'package native\n\nfunc Add(x, y int) int { return x + y }\n',
@@ -290,7 +290,7 @@ class PolicyControls {
     assertStructuralParity(...runs);
     if (language === 'go') {
       receipt.build_option_control = verifyGoBuildOptions(runs[0].sarif);
-      receipt.peer_certificate_control = verifyGoRuleLocations(runs[0].sarif, 'go/factory-empty-peer-certificate-check',
+      receipt.peer_certificate_control = verifyRuleLocations(runs[0].sarif, 'go/factory-empty-peer-certificate-check',
         [['nested/peer/peer_certificates.go', 16]], 'external/cwe/cwe-295');
     }
     if (language === 'java') {
@@ -318,17 +318,11 @@ class PolicyControls {
         throw new Error('Expected one exact frame-length finding and clean checked and bounded controls');
       }
       receipt.detector_control = { rule, locations };
-      const tlsRule = 'factory/cs/revocation-flag-polarity';
-      const tlsAlerts = runs[0].sarif.runs.flatMap(run => run.results ?? []).filter(result => result.ruleId === tlsRule);
-      const tlsLocations = tlsAlerts.flatMap(alert => alert.locations ?? []).map(({ physicalLocation }) =>
-        [physicalLocation?.artifactLocation?.uri, physicalLocation?.region?.startLine]);
-      const tlsRuleMetadata = runs[0].sarif.runs.flatMap(run => run.tool.driver.rules ?? [])
-        .filter(descriptor => descriptor.id === tlsRule);
-      if (tlsRuleMetadata.length !== 1 || !tlsRuleMetadata[0].properties?.tags?.includes('external/cwe/cwe-295')
-          || tlsAlerts.length !== 1 || !isDeepStrictEqual(tlsLocations, [['RevocationPolicy.cs', 13]])) {
-        throw new Error('Expected one exact revocation polarity finding and clean negated, strict, and unrelated controls');
-      }
-      receipt.revocation_control = { rule: tlsRule, locations: tlsLocations };
+      receipt.revocation_control = verifyRuleLocations(runs[0].sarif, 'factory/cs/revocation-flag-polarity',
+        [['RevocationPolicy.cs', 13]], 'external/cwe/cwe-295',
+        'Expected one exact revocation polarity finding and clean negated, strict, and unrelated controls');
+      receipt.scp_path_control = verifyRuleLocations(runs[0].sarif, 'factory/cs/scp-default-double-quote-transform',
+        [['ScpPathControls.cs', 20]], 'external/cwe/cwe-078');
     }
     receipt.state = 'PASS';
   } catch (error) {
@@ -343,12 +337,12 @@ class PolicyControls {
 }
 
 export function verifyGoBuildOptions(sarif) {
-  return verifyGoRuleLocations(sarif, 'go/factory-file-derived-build-option',
+  return verifyRuleLocations(sarif, 'go/factory-file-derived-build-option',
     [['nested/compiler_options.go', 24], ['nested/compiler_options.go', 39]], 'external/cwe/cwe-078',
     'Expected only the two executed file-derived compiler options');
 }
 
-function verifyGoRuleLocations(sarif, rule, expected, cwe, errorMessage = `Unexpected locations or CWE binding for ${rule}`) {
+function verifyRuleLocations(sarif, rule, expected, cwe, errorMessage = `Unexpected locations or CWE binding for ${rule}`) {
   const alerts = sarif.runs.flatMap(run => run.results ?? []).filter(result => result.ruleId === rule);
   const locations = alerts.flatMap(alert => alert.locations ?? []).map(({ physicalLocation }) =>
     [physicalLocation?.artifactLocation?.uri, physicalLocation?.region?.startLine]);
