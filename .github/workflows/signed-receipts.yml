@@ -11,11 +11,6 @@ on:
         default: ""
         type: string
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  # Serialize receipt runs; never cancel one, every main commit keeps its receipt.
-  cancel-in-progress: false
-
 permissions:
   contents: read
 
