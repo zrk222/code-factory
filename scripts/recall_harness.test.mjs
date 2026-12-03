@@ -384,6 +384,34 @@ const sarif = { runs: [{ results: [
   { ruleId: 'python.request-sql-injection', locations: [loc('./app/files.py', 11)] },
 ] }] };
 
+test('fixed residuals join every hunk at the destination while preserving alert order and spans', () => {
+  const path = 'dest.py';
+  const rule = 'fixture.rule';
+  const span = [21, 4, 21, 9];
+  const score = scoreCase({
+    families: ['path'],
+    hunks: {
+      'old-a.py': { old: [10], new_path: path, new: [11] },
+      'old-b.py': { old: [20], new_path: path, new: [21, 22] },
+    },
+    editedLines: { deleted: new Map(), added: new Map([[path, new Set([21])]]) },
+    rules: { [rule]: ['path'], 'fixture.other': ['sql'] },
+    oldFindings: [],
+    newFindings: [
+      { rule, path, line: 21, span },
+      { rule: 'fixture.other', path, line: 22 },
+      { rule, path: 'old-a.py', line: 11 },
+      { rule, path, line: 12 },
+      { rule, path, line: 11 },
+      { rule, path, line: 21, span },
+      ...Array.from({ length: 40 }, (_, offset) => ({ rule, path, line: 100 + offset })),
+    ],
+  });
+  assert.deepEqual(score.fix_side_residual, [[rule, path, 21], [rule, path, 11], [rule, path, 21]]);
+  assert.deepEqual(score.fix_side_residual_spans, [span, null, span]);
+  assert.deepEqual(score.edited_lines.added_line_residuals, [[rule, path, 21], [rule, path, 21]]);
+});
+
 test('findings carry dataflow steps; hunk, trace and residual are scored separately', () => {
   const findings = sarifFindings(sarif);
   assert.deepEqual(findings[0], { rule: 'python.request-path-traversal', path: 'app/files.py', line: 40,

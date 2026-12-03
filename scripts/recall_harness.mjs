@@ -441,8 +441,23 @@ export function scoreCase({ families, hunks, editedLines, oldFindings, newFindin
   // require a verified cross-file thread before crediting a trace diagnostic.
   const traceHits = oldHits.filter(f => [[f.path, f.line], ...(f.trace ?? [])]
     .some(([path, line]) => hunks[path]?.old.includes(line)));
-  const residual = newFindings.filter(relevant).filter(f => Object.values(hunks)
-    .some(entry => entry.new_path === f.path && entry.new.includes(f.line)));
+  const relevantFixed = newFindings.filter(relevant);
+  const fixedHunks = relevantFixed.length ? Object.values(hunks) : [];
+  // Small cases are cheaper to check directly. Index once for wider comparisons.
+  const fixedLines = fixedHunks.length * relevantFixed.length > 64 ? new Map() : null;
+  if (fixedLines) {
+    for (const { new_path: path, new: lines } of fixedHunks) {
+      let indexed = fixedLines.get(path);
+      if (!indexed) {
+        indexed = new Set();
+        fixedLines.set(path, indexed);
+      }
+      for (const line of lines) indexed.add(line);
+    }
+  }
+  const residual = relevantFixed.filter(f => fixedLines
+    ? fixedLines.get(f.path)?.has(f.line)
+    : fixedHunks.some(entry => entry.new_path === f.path && entry.new.includes(f.line)));
   const hunkSpans = hunkHits.map(f => f.span ?? null);
   const residualSpans = residual.map(f => f.span ?? null);
   const editedLineEvidence = editedLines?.deleted && {
