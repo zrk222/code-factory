@@ -681,6 +681,8 @@ test('native arithmetic findings require a pinned CWE-190 case label', t => {
   const residual = run({ ...value, cases: [{ ...value.cases[0], fixed }] }, pattern).pattern_join;
   assert.equal(residual.combined_hunk_hits, 0);
   assert.equal(residual.cases[0].disposition, 'fixed_side_residual');
+  assert.equal(residual.rule_evidence[0].strict_cases, 0);
+  assert.equal(residual.rule_evidence[0].fixed_hunk_residual_cases, 1);
   const sql = stagedPair(t, 'src', 'NuGet', '', { queryTag });
   assert.throws(() => sql.run(sql.value), /CodeQL query family differs/);
 });
@@ -863,11 +865,15 @@ test('native and pattern hits join only on identical evidence and are counted on
   assert.equal(mismatched.eligible_native_additions, 0);
   assert.equal(mismatched.case_evidence[0].layers[1].pattern_captures.fixed, 'unverified_capture');
   const found = joined({ ...base, outcome: 'hit', hunk_hit: true, file_hit: true,
-    hunk_findings: [['test/rule', 'sample.py', 1]] });
+    hunk_findings: [['test/rule', 'sample.py', 1], ['test/other-rule', 'sample.py', 1],
+      ['test/rule', 'sample.py', 2]] });
   assert.equal(found.cases[0].disposition, 'overlap');
   assert.equal(found.combined_hunk_hits, 1);
   assert.equal(found.observed_union_file_hits, 1);
   assert.equal(found.eligible_native_additions, 0);
+  assert.deepEqual(found.rule_evidence, ['test/other-rule', 'test/rule'].map(rule => ({
+    lane: 'pattern', rule, strict_cases: 1, review_cases: 0, fixed_hunk_residual_cases: 0,
+  })));
   assert.equal(joined({ ...base, fix_side_residual: [['test/rule', 'sample.py', 1]] }).cases[0].disposition,
     'fixed_side_residual');
   for (const old of [undefined, [], [{ ...base.file_coverage.old[0], sha256: '0'.repeat(64) }]]) {
@@ -1225,9 +1231,11 @@ test('native detector arms retain their own extraction and count one shared case
           ] }] }];
         }
         if (offFile === 'secondary') result.locations.push(position('helper.py', 1, side === 'old' ? 3 : 4));
-        if (offFile === 'changed-trace') {
+        if (['changed-trace', 'partial-trace', 'wrong-trace-sink'].includes(offFile)) {
           const source = side === 'old' ? position('helper.py', 1, 2) : position('sample.py', 2, 1);
-          result.codeFlows = [{ threadFlows: [{ locations: [source, sink].map(location => ({ location })) }] }];
+          const steps = offFile === 'partial-trace' ? [source] : [source,
+            offFile === 'wrong-trace-sink' ? position('sample.py', 2, 1) : sink];
+          result.codeFlows = [{ threadFlows: [{ locations: steps.map(location => ({ location })) }] }];
         }
         scan.results = offFile === 'repeated' && side === 'old' ? [result, result] : [result];
       } else if (offHunk && (side === 'old' || offHunk === 'retained')) {
@@ -1347,6 +1355,7 @@ test('native detector arms retain their own extraction and count one shared case
   assert.equal(unobservedFamily.cases[0].arms[0].native_family_alerts.matching_query_count, 1);
   assert.equal(unobservedFamily.cases[0].arms[0].native_family_alerts.old.total, 0);
   const [searched] = assessment.layers[2].native_detector_inputs;
+  assert.deepEqual(searched.raw_alert_counts, { old: 0, fixed: 0 });
   assert.equal(searched.family_alert_counts.old.total, 0);
   assert.equal(searched.family_alert_counts.fixed.total, 0);
   assert.equal(searched.family_alert_counts.retained_outside, 0);
@@ -1356,9 +1365,11 @@ test('native detector arms retain their own extraction and count one shared case
   assert.equal(family.retained_outside, 1);
   assert.equal(family.outside_fingerprint_deltas, undefined);
   const [retained] = persistent.pattern_join.case_evidence[0].layers[2].native_detector_inputs;
+  assert.deepEqual(retained.raw_alert_counts, { old: 1, fixed: 1 });
   assert.deepEqual(retained.family_alert_counts, { old: family.old, fixed: family.fixed, retained_outside: 1 });
   assert.equal(persistent.pattern_join.follow_up[0].next, 'resolve_source_routes');
-  for (const shape of ['changed-span', 'fixed-only', 'changed-trace', 'secondary', 'offset', 'logical-step', 'invalid-region', 'missing-source']) {
+  for (const shape of ['changed-span', 'fixed-only', 'changed-trace', 'partial-trace', 'wrong-trace-sink',
+    'secondary', 'offset', 'logical-step', 'invalid-region', 'missing-source']) {
     const changedShape = evaluate([arm(shape, { parsed: true, offFile: shape })]);
     assert.equal(changedShape.cases[0].arms[0].native_family_alerts.retained_outside, 0);
     assert.equal(changedShape.pattern_join.eligible_native_additions, 0);
@@ -1374,6 +1385,13 @@ test('native detector arms retain their own extraction and count one shared case
     assert.equal(proof[0].fixed[0].source_sha256, sha256('VALUE = 0\n'));
     assert.match(proof[0].fixed[0].trace_sha256, /^[0-9a-f]{64}$/);
     assert.equal(proof[0].fixed[0].occurrences, 1);
+    if (shape === 'changed-trace') {
+      assert.deepEqual(proof[0].old[0].trace_threads[0][0].map(([path, line]) => [path, line]),
+        [['helper.py', 1], ['helper.py', 1]]);
+      assert.deepEqual(proof[0].fixed[0].trace_threads[0][0].map(([path, line]) => [path, line]),
+        [['sample.py', 2], ['helper.py', 1]]);
+      assert.equal(caseDigest(proof[0].fixed[0].trace_threads), proof[0].fixed[0].trace_sha256);
+    } else assert.equal(proof[0].fixed[0].trace_threads, undefined);
     if (shape === 'fixed-only') assert.deepEqual(proof[0].old, []);
     else assert.notEqual(proof[0].old[0].alert_sha256, proof[0].fixed[0].alert_sha256);
   }
@@ -1382,6 +1400,9 @@ test('native detector arms retain their own extraction and count one shared case
   assert.equal(extra.old[0].occurrences, 1);
   assert.deepEqual(extra.fixed, []);
   assert.equal(repeated.pattern_join.eligible_native_additions, 0);
+  assert.deepEqual(repeated.pattern_join.rule_evidence, [{
+    lane: 'codeql', rule: 'test/repeated', strict_cases: 0, review_cases: 1, fixed_hunk_residual_cases: 0,
+  }]);
   const residual = evaluate([negative, arm('fixed-hunk', { parsed: true, fixedHunk: true })]);
   assert.equal(residual.pattern_join.follow_up[0].next, 'review_fixed_side_path');
   assert.equal(residual.pattern_join.case_evidence[0].layers[4].next, 'review_fixed_side_path');

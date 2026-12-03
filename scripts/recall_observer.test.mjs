@@ -13,10 +13,13 @@ const manifest = 'a'.repeat(64), investigator = 'b'.repeat(64);
 const alert = { rule: 'fixture.rule', path: 'sample.ts', line: 2, source_sha256: 'c'.repeat(64) };
 const sourceReport = 'd'.repeat(64);
 const caseReceipt = ({ advisory = 'case-a', strict = false, input = 'e'.repeat(64), phpResiduals,
-  deferredPlans, sourceGaps = [], nativeBundles, patternAlerts, traceFlow, coverage, scannableScore, next = 'review_bound_path' } = {}) => {
+  plans = [], deferredPlans, sourceGaps = [], nativeBundles, nativeArmProofs, patternAlerts, traceFlow, coverage,
+  scannableScore, phpPlan, phpBundle, next = 'review_bound_path' } = {}) => {
   const pins = { advisory, manifest_sha256: manifest, input_sha256: input,
     ...(nativeBundles ? { native_bundles: nativeBundles } : {}),
-    ...(scannableScore ? { scannable_score_sha256: scannableScore } : {}) };
+    ...(nativeArmProofs ? { native_arm_proofs: nativeArmProofs } : {}),
+    ...(scannableScore ? { scannable_score_sha256: scannableScore } : {}),
+    ...(phpPlan ? { php_native_plan_sha256: phpPlan, php_extraction_bundle_sha256: phpBundle } : {}) };
   let prior = caseDigest([pins]);
   const layers = [
     { stage: 'sink_collection' },
@@ -31,7 +34,7 @@ const caseReceipt = ({ advisory = 'case-a', strict = false, input = 'e'.repeat(6
     { stage: 'fixed_side', pattern_hunk_residuals: 0, native_hunk_residuals: 1,
       ...(phpResiduals === undefined ? {} : { php_hunk_residuals: phpResiduals }) },
     { stage: 'verdict', counted_in_strict_recall: strict, next: strict ? null : next,
-      next_plan_sha256s: [], source_follow_up: sourceGaps,
+      next_plan_sha256s: plans, source_follow_up: sourceGaps,
       ...(deferredPlans ? { deferred_plan_sha256s: deferredPlans } : {}) },
   ].map(layer => {
     const packet = { ...layer, input_sha256: prior };
@@ -53,12 +56,57 @@ test('investigator preserves strict score and prioritizes exact evidence for unr
   assert.deepEqual(input, copy);
   assert.equal(result.strict_hits, 1);
   assert.equal(result.unresolved_cases, 1);
+  assert.deepEqual(result.observations[0].native_alert_diagnostics, [{
+    bundle_sha256: null, status: 'unknown', other_family_alert_counts: { old: null, fixed: null },
+  }]);
   assert.equal(result.manifest.authority, 'review_only');
   const { candidates, fixed_side_alerts } = result.observations[0].evidence;
   assert.deepEqual(candidates.map(row => [row.path, row.fixed_side_alert_on_same_path]),
     [['other.ts', false], ['sample.ts', true]]);
   assert.equal(fixed_side_alerts[0].report_sha256, sourceReport);
   assert.deepEqual(result.reflection, [{ route: 'review_bound_path', cases: 1, with_review_candidates: 1 }]);
+});
+
+test('investigator preserves raw native alerts, zero alerts and unknown legacy counts', () => {
+  const rawCounts = [{ old: 2, fixed: 3 }, { old: 0, fixed: 0 }, undefined, { old: 1, fixed: 0 }];
+  const inputs = rawCounts.map((counts, index) => ({
+    bundle_sha256: String(index + 1).repeat(64),
+    sides: { old: { sarif_sha256: sourceReport }, fixed: { sarif_sha256: manifest } },
+    family_alert_counts: { old: { total: index === 3 ? 1 : 0 }, fixed: { total: index === 0 ? 1 : 0 } },
+    ...(counts ? { raw_alert_counts: counts } : {}),
+  }));
+  const inputFor = native_detector_inputs => receipt(caseReceipt({ traceFlow: {
+    changed_file_family_alerts: [], native_detector_inputs,
+  } }));
+  const input = inputFor(inputs);
+  const result = investigateRecall(input, investigator);
+  assert.equal(result.strict_hits, 1);
+  const [observation] = result.observations;
+  assert.deepEqual(observation.evidence.native_detector_inputs,
+    inputs.map((input, index) => ({ ...input, raw_alert_counts: rawCounts[index] ?? null })));
+  assert.deepEqual(observation.evidence.candidates, []);
+  assert.deepEqual(observation.native_alert_diagnostics, [
+    'raw_alerts_without_registered_family', 'zero_raw_alerts', 'unknown', 'registered_family_alerts',
+  ].map((status, index) => ({ bundle_sha256: inputs[index].bundle_sha256, status,
+    other_family_alert_counts: [{ old: 2, fixed: 2 }, { old: 0, fixed: 0 }, { old: null, fixed: null },
+      { old: 0, fixed: 0 }][index] })));
+  const partial = { ...inputs[0], family_alert_counts: { fixed: { total: 1 } } };
+  const [unknown] = investigateRecall(inputFor([partial]), investigator).observations[0].native_alert_diagnostics;
+  assert.deepEqual(unknown, { bundle_sha256: partial.bundle_sha256, status: 'unknown',
+    other_family_alert_counts: { old: null, fixed: 2 } });
+  for (const side of ['old', 'fixed']) {
+    for (const total of [-1, 0.5, '1', 4]) {
+      const malformed = { ...inputs[0], family_alert_counts: { ...inputs[0].family_alert_counts, [side]: { total } } };
+      assert.throws(() => investigateRecall(inputFor([malformed]), investigator), /native alert count|exceed raw/i);
+    }
+    const malformed = { ...inputs[0], raw_alert_counts: { ...inputs[0].raw_alert_counts, [side]: -1 } };
+    assert.throws(() => investigateRecall(inputFor([malformed]), investigator), /Invalid native alert count/);
+  }
+  const prior = structuredClone(result);
+  delete prior.observations[0].native_alert_diagnostics;
+  const resumed = investigateRecall(input, investigator, prior);
+  assert.equal(resumed.reused_observations, 1);
+  assert.deepEqual(resumed.observations, result.observations);
 });
 
 test('scannable repair reconciles exact side and source coverage without changing credit', () => {
@@ -116,7 +164,8 @@ test('paired traces reach review with both reports and the exact old input paths
   const review = traceFlow => investigateRecall(receipt(caseReceipt({ traceFlow })), investigator);
   const reviewed = review(flow);
   assert.equal(reviewed.strict_hits, 1);
-  assert.deepEqual(reviewed.observations[0].evidence.native_detector_inputs, flow.native_detector_inputs);
+  assert.deepEqual(reviewed.observations[0].evidence.native_detector_inputs,
+    [{ ...flow.native_detector_inputs[0], raw_alert_counts: null }]);
   const traces = reviewed.observations[0].evidence.trace_reviews;
   assert.deepEqual(traces.map(item => item.engine), ['pattern', 'codeql']);
   for (const item of traces) {
@@ -171,6 +220,23 @@ test('only a bound old-side nonlocal alert enters the review queue', () => {
   assert.deepEqual(accepted.observations[0].evidence.outside_family_alert_changes, [pair]);
   assert.equal(accepted.observations[0].evidence.follow_up, 'candidate_ready_for_review');
   assert.equal(accepted.reflection[0].with_review_candidates, 1);
+  const bindTrace = trace_threads => ({
+    ...outside, span: null, trace_threads, trace_sha256: caseDigest(trace_threads),
+    alert_sha256: sha256(JSON.stringify([outside.rule, outside.path, outside.line, null,
+      outside.source_sha256, trace_threads])),
+  });
+  const source = ['adapter.js', 2, '6'.repeat(64), null, null];
+  const sink = [outside.path, outside.line, outside.source_sha256, null, null];
+  const trace = [[[source, sink]]];
+  const traced = { ...pair, old: [bindTrace(trace)], fixed: [bindTrace([[[['adapter.js', 3, ...source.slice(2)], sink]]])] };
+  assert.deepEqual(candidates(traced, arm).observations[0].evidence.outside_family_alert_changes, [traced]);
+  for (const changes of [
+    { ...traced, fixed_sarif_sha256: sourceReport },
+    { ...traced, old: [{ ...bindTrace(trace), trace_sha256: outside.trace_sha256 }] },
+    { ...traced, old: [bindTrace([[[source]]])] },
+    { ...traced, old: [bindTrace([[[source, [outside.path, outside.line + 1, ...sink.slice(2)]]]])] },
+    { ...traced, old: [bindTrace([[[['adapter.js', 2, null, null, null], sink]]])] },
+  ]) assert.throws(() => candidates(changes, arm), /Unbound native alert delta trace/);
   for (const declined of [
     candidates(pair),
     candidates({ ...pair, fixed_sarif_sha256: sourceReport }, arm),
@@ -267,6 +333,77 @@ test('the observer publishes a pinned receipt once without overwriting a review 
   assert.equal(observed.strict_hits, 1);
   assert.throws(() => writeRecallObservations(path, input, digest), { code: 'EEXIST' });
   assert.deepEqual(readFileSync(path), original);
+});
+
+test('detector requests preserve their origin and close only on a complete pinned native arm', t => {
+  const root = mkdtempSync(join(tmpdir(), 'cf-detector-requests-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  let index = 0;
+  const readback = (input, prior) => {
+    const path = join(root, 'observer-' + index++ + '.json');
+    writeRecallObservations(path, input, sha256(JSON.stringify(input)), { prior });
+    return JSON.parse(readFileSync(path));
+  };
+  const plan = '6'.repeat(64), bundle = '7'.repeat(64);
+  const queued = receipt(caseReceipt({ next: 'capture_registered_pair', plans: [plan, plan, 'missing'] }));
+  const prior = readback(queued);
+  const [original] = prior.detector_requests;
+  assert.equal(prior.detector_requests.length, 1);
+  assert.equal(original.status, 'pending');
+  assert.equal(original.pins.source_score_sha256, prior.source_score_sha256);
+  assert.equal(original.pins.observation_sha256, prior.observations[0].observation_sha256);
+  assert.deepEqual(readback(queued, prior).detector_requests, [original]);
+  assert.equal(readback(receipt(caseReceipt({ deferredPlans: [plan] }))).detector_requests, undefined);
+
+  const arm = { input_sha256: original.pins.input_sha256, native_bundle_sha256: bundle,
+    detector_arm: { engine: 'codeql', plan_sha256: plan },
+    native_coverage: { old: { complete: true }, fixed: { complete: true } } };
+  const answeredBy = (candidate, { input, proof = caseDigest([candidate]), completePacket = true } = {}) => ({
+    ...receipt(caseReceipt({ input, nativeBundles: [bundle], nativeArmProofs: [{ bundle_sha256: bundle, arm_sha256: proof }],
+      traceFlow: { native_detector_inputs: completePacket ? [{ bundle_sha256: bundle }] : [] } })),
+    cases: [{ advisory: original.pins.advisory, input_sha256: candidate.input_sha256, arms: [candidate] }],
+  });
+  const matching = answeredBy(arm);
+  const [answer] = readback(matching, prior).detector_requests;
+  assert.equal(answer.status, 'answered');
+  assert.deepEqual(answer.pins, original.pins);
+  assert.equal(answer.answer.arm_sha256, caseDigest([arm]));
+  assert.equal(answer.answer.evidence_sha256, matching.pattern_join.case_evidence[0].evidence_sha256);
+  for (const mismatch of [
+    answeredBy({ ...arm, detector_arm: { ...arm.detector_arm, plan_sha256: '8'.repeat(64) } }),
+    answeredBy({ ...arm, native_coverage: { old: { complete: true }, fixed: { complete: false } } }),
+    answeredBy(arm, { input: '8'.repeat(64) }),
+    answeredBy(arm, { proof: '8'.repeat(64) }),
+    answeredBy(arm, { completePacket: false }),
+  ]) assert.deepEqual(readback(mismatch, prior).detector_requests, [original]);
+  const stale = structuredClone(prior);
+  stale.observations[0].evidence.plans = [];
+  const [pending] = readback(matching, stale).detector_requests;
+  assert.equal(pending.status, 'pending');
+  assert.equal(pending.origin_verified, false);
+
+  const phpRoute = 'capture_registered_php_pair';
+  const phpPrior = readback(receipt(caseReceipt({ next: phpRoute, plans: [plan] })));
+  const [phpRequest] = phpPrior.detector_requests;
+  assert.equal(phpRequest.pins.route, phpRoute);
+  assert.equal(phpRequest.status, 'pending');
+  const side = { registered_packets: 1, packet_list_sha256: sourceReport,
+    sarif_sha256: bundle, rule_execution_sha256: plan };
+  const phpReceipt = (phpPlan, fixed, replay = { file_hit: false }) => receipt(caseReceipt({
+    phpPlan, phpBundle: bundle, coverage: { php_source_accounting: { old: side, fixed } },
+    traceFlow: { php_detector_replay: replay },
+  }));
+  const phpCompleted = phpReceipt(plan, side);
+  const phpReadback = readback(phpCompleted, phpPrior);
+  assert.equal(phpReadback.strict_hits, phpPrior.strict_hits);
+  assert.equal(phpReadback.detector_requests[0].status, 'answered');
+  assert.deepEqual(phpReadback.detector_requests[0].answer, {
+    source_score_sha256: phpReadback.source_score_sha256,
+    evidence_sha256: phpCompleted.pattern_join.case_evidence[0].evidence_sha256,
+    bundle_sha256: bundle,
+  });
+  for (const mismatch of [matching, phpReceipt('8'.repeat(64), side), phpReceipt(plan, null),
+    phpReceipt(plan, side, null)]) assert.deepEqual(readback(mismatch, phpPrior).detector_requests, [phpRequest]);
 });
 
 test('both revision-scoped archive members reach review and unbound context stays pending', () => {

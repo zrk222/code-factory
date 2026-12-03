@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { completeFixedCoverage, scannerPathPolicy } from './recall_coverage.mjs';
 import { caseDigest, checkpointArtifactsIntact, familiesByRule, inputFingerprint, outcomeOf, replayCaseScore,
-  requireRuleMetadata, sha256, validateRecallManifest } from './recall_harness.mjs';
+  requireRuleMetadata, sha256, summarize, validateRecallManifest } from './recall_harness.mjs';
 
 export { inputFingerprint };
 
@@ -136,6 +136,18 @@ function reportedSummaryMatches(reported, summary) {
     && caseDigest([reported?.outcomes ?? null]) === caseDigest([summary.candidate_outcomes]);
 }
 
+function checkCandidateSummary(candidate, cases, summary, failures) {
+  if (!reportedSummaryMatches(candidate?.summary, summary)) {
+    failures.push({ code: 'CANDIDATE_SUMMARY_MISMATCH' });
+  }
+  if (summary.candidate_fixed_side_residual_alerts > summary.reference_fixed_side_residual_alerts) {
+    failures.push({ code: 'FIXED_SIDE_RESIDUALS_INCREASED' });
+  }
+  if (!failures.length && caseDigest([candidate.summary.by_family ?? null]) !== caseDigest([summarize(cases).by_family])) {
+    failures.push({ code: 'CANDIDATE_FAMILY_SUMMARY_MISMATCH' });
+  }
+}
+
 // CLI callers authenticate the immutable reference bytes before using this comparison.
 export function verifyRegisteredRecall(reference, candidate, candidateRulesSha256, protectedHitIds = []) {
   if (!validReference(reference)) return { decision: 'REJECT', failures: [{ code: 'REFERENCE_METADATA_MISMATCH' }] };
@@ -157,12 +169,7 @@ export function verifyRegisteredRecall(reference, candidate, candidateRulesSha25
     }
   }
   summary.candidate_hunk_hits = summary.candidate_outcomes.hit;
-  if (!reportedSummaryMatches(candidate?.summary, summary)) {
-    failures.push({ code: 'CANDIDATE_SUMMARY_MISMATCH' });
-  }
-  if (summary.candidate_fixed_side_residual_alerts > summary.reference_fixed_side_residual_alerts) {
-    failures.push({ code: 'FIXED_SIDE_RESIDUALS_INCREASED' });
-  }
+  checkCandidateSummary(candidate, cases, summary, failures);
   return { decision: failures.length ? 'REJECT' : 'ACCEPT', summary, ...changes, failures };
 }
 

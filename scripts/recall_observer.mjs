@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { dirname, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
-import { caseDigest, inputFingerprint, reviewCapturePath, sha256 } from './recall_harness.mjs';
+import { caseDigest, inputFingerprint, reviewCapturePath, sha256, verifiedTraceSteps } from './recall_harness.mjs';
 
 const schema = 'factory.recall-observations.v1';
 const hex = /^[a-f0-9]{64}$/;
@@ -113,17 +113,58 @@ function traceReviews(flow, nativeBundles) {
   return packets.filter(packet => packet.candidates.length);
 }
 
-function hasNonlocalCandidate({ native_detector_inputs, outside_family_alert_changes }) {
-  return outside_family_alert_changes?.some(pair => native_detector_inputs?.some(input =>
+export function completeNativeAlertTrace(alert, flows) {
+  const column = value => value === null || (Number.isSafeInteger(value) && value > 0);
+  const validSpan = span => span === null || (Array.isArray(span) && span.length === 3
+    && column(span[0]) && Number.isSafeInteger(span[1]) && span[1] >= 0 && column(span[2])
+    && (span[1] > 0 || span[2] === null || span[2] >= (span[0] ?? 1)));
+  return Array.isArray(flows) && flows.length > 0 && flows.every(flow =>
+    Array.isArray(flow) && flow.length > 0 && flow.every(thread => {
+      if (!Array.isArray(thread) || thread.length < 2 || !thread.every(step =>
+        Array.isArray(step) && step.length === 5 && typeof step[0] === 'string' && step[0].length > 0
+        && hex.test(step[2]) && step[3] === null && validSpan(step[4]))) return false;
+      const steps = thread.map(([path, line, , , span]) => ({ path, line, span }));
+      return thread.at(-1)[2] === alert.source_sha256 && verifiedTraceSteps(steps, alert);
+    }));
+}
+
+function pairedAlertInput(pair, native_detector_inputs) {
+  return native_detector_inputs?.find(input =>
     hex.test(pair.bundle_sha256) && input.bundle_sha256 === pair.bundle_sha256
     && hex.test(pair.old_sarif_sha256) && input.sides?.old?.sarif_sha256 === pair.old_sarif_sha256
     && hex.test(pair.fixed_sarif_sha256) && input.sides?.fixed?.sarif_sha256 === pair.fixed_sarif_sha256
-    && Array.isArray(pair.old) && Array.isArray(pair.fixed)
-    && pair.old.some(alert => hex.test(alert.alert_sha256) && hex.test(alert.trace_sha256)
+    && Array.isArray(pair.old) && Array.isArray(pair.fixed));
+}
+
+function registeredFamilyAlert(alert, input) {
+  return Object.values(input.family_queries ?? {}).some(rules => Array.isArray(rules) && rules.includes(alert.rule));
+}
+
+function hasNonlocalCandidate({ native_detector_inputs, outside_family_alert_changes }) {
+  return outside_family_alert_changes?.some(pair => {
+    const input = pairedAlertInput(pair, native_detector_inputs);
+    return input && pair.old.some(alert => hex.test(alert.alert_sha256) && hex.test(alert.trace_sha256)
       && hex.test(alert.source_sha256) && typeof alert.path === 'string' && alert.path.length > 0
       && Number.isSafeInteger(alert.line) && alert.line > 0
       && Number.isSafeInteger(alert.occurrences) && alert.occurrences > 0
-      && Object.values(input.family_queries ?? {}).some(rules => Array.isArray(rules) && rules.includes(alert.rule)))));
+      && registeredFamilyAlert(alert, input));
+  });
+}
+
+function verifyNonlocalTraces(pairs, inputs) {
+  for (const pair of pairs ?? []) {
+    const alerts = [...(pair.old ?? []), ...(pair.fixed ?? [])];
+    for (const { trace_threads, ...alert } of alerts) {
+      if (trace_threads === undefined) continue;
+      const input = pairedAlertInput(pair, inputs);
+      const { rule, path, line, span, source_sha256, alert_sha256, trace_sha256 } = alert;
+      requireProof(input && registeredFamilyAlert(alert, input) && completeNativeAlertTrace(alert, trace_threads)
+        && Number.isSafeInteger(alert.occurrences) && alert.occurrences > 0
+        && caseDigest(trace_threads) === trace_sha256
+        && sha256(JSON.stringify([rule, path, line, span, source_sha256, trace_threads])) === alert_sha256,
+      'Unbound native alert delta trace');
+    }
+  }
 }
 
 function hasReviewCandidate(evidence) {
@@ -156,6 +197,7 @@ function observe(row, verifiedSources) {
   })).sort((a, b) => Number(a.fixed_side_alert_on_same_path) - Number(b.fixed_side_alert_on_same_path));
   const trace_reviews = traceReviews(flow, row.native_bundles);
   const { native_detector_inputs, sql_mapper_handoffs, php_detector_replay, outside_family_alert_changes } = flow;
+  verifyNonlocalTraces(outside_family_alert_changes, native_detector_inputs);
   const { source_routing, pattern_captures, php_source_accounting } = coverage;
   const anchors = new Set([...candidates.map(alert => alert.path), ...trace_reviews.flatMap(packet =>
     packet.candidates.flatMap(({ anchor, sink }) => [anchor.path, sink.path]))]);
@@ -191,7 +233,7 @@ function observe(row, verifiedSources) {
     : hasCandidate ? 'candidate_ready_for_review'
       : bound.size || detectorGaps.length || next === 'enhance_native_family_model'
         ? 'detector_evidence_needed' : 'investigation_needed';
-  return { next, plans: verdict.next_plan_sha256s, source_gaps: sourceGaps,
+  const evidence = { next, plans: verdict.next_plan_sha256s, source_gaps: sourceGaps,
     ...(verdict.deferred_plan_sha256s ? { deferred_plan_sha256s: verdict.deferred_plan_sha256s } : {}),
     review_sources: sources,
     missing_families: flow.native_detector_pairing.missing_families,
@@ -203,11 +245,13 @@ function observe(row, verifiedSources) {
     follow_up, candidates, fixed_side_alerts: alerts.fixed,
     ...(scannableInputs.length ? { scannable_follow_up: scannableInputs } : {}),
     ...(detectorGaps.length ? { scannable_detector_gaps: detectorGaps } : {}),
-    ...(native_detector_inputs?.length ? { native_detector_inputs } : {}),
+    ...(native_detector_inputs?.length ? { native_detector_inputs: native_detector_inputs.map(input =>
+      ({ ...input, raw_alert_counts: input.raw_alert_counts ?? null })) } : {}),
     ...(sql_mapper_handoffs?.length ? { sql_mapper_handoffs } : {}),
     ...(php_detector_replay ? { php_detector_replay } : {}),
     ...(outside_family_alert_changes?.length ? { outside_family_alert_changes } : {}),
     ...(trace_reviews.length ? { trace_reviews } : {}) };
+  return { evidence, hasCandidate };
 }
 
 function verifyRecallReceipt(receipt, investigatorSha) {
@@ -361,6 +405,7 @@ export function bindArchiveReviewContext(join, context, root, existing = new Map
 function collectObservations(rows, manifestSha, cache, verifiedContext) {
   const seen = new Set();
   const observations = [];
+  const routes = new Map();
   let strict = 0, reused = 0;
   for (const row of rows) {
     verifyCase(row);
@@ -375,23 +420,46 @@ function collectObservations(rows, manifestSha, cache, verifiedContext) {
     requireProof(typeof verdict.next === 'string' && verdict.next, 'Unresolved case lacks a route');
     const pin = { advisory: row.advisory, input_sha256: row.input_sha256, evidence_sha256: row.evidence_sha256 };
     // Recompute the observation from verified case evidence before revalidating memory.
-    const evidence = observe(row, verifiedContext?.get(row.advisory) ?? []);
+    const { evidence, hasCandidate } = observe(row, verifiedContext?.get(row.advisory) ?? []);
+    if (!routes.has(evidence.next)) routes.set(evidence.next, { route: evidence.next, cases: 0, with_review_candidates: 0 });
+    const totals = routes.get(evidence.next);
+    totals.cases++;
+    totals.with_review_candidates += Number(hasCandidate);
     const observationSha = caseDigest([pin, evidence]);
     if (sameObservation(cache.get(row.advisory), pin, observationSha)) reused++;
-    observations.push({ ...pin, evidence, observation_sha256: observationSha });
+    // Derive review diagnostics separately so older observation hashes remain reusable.
+    const native_alert_diagnostics = (evidence.native_detector_inputs ?? []).map(input => {
+      const other_family_alert_counts = Object.fromEntries(['old', 'fixed'].map(side => {
+        const raw = input.raw_alert_counts?.[side];
+        const family = input.family_alert_counts?.[side]?.total;
+        requireProof([raw, family].every(count => count == null || (Number.isSafeInteger(count) && count >= 0)),
+          'Invalid native alert count');
+        if (raw == null || family == null) return [side, null];
+        requireProof(family <= raw, 'Native family alerts exceed raw alert count');
+        return [side, raw - family];
+      }));
+      const { old } = other_family_alert_counts;
+      const raw = input.raw_alert_counts?.old;
+      let status = 'unknown';
+      if (old !== null) status = raw === 0 ? 'zero_raw_alerts'
+        : old === raw ? 'raw_alerts_without_registered_family' : 'registered_family_alerts';
+      return { bundle_sha256: input.bundle_sha256, status, other_family_alert_counts };
+    });
+    if (!native_alert_diagnostics.length) native_alert_diagnostics.push({
+      bundle_sha256: null, status: 'unknown', other_family_alert_counts: { old: null, fixed: null },
+    });
+    observations.push({ ...pin, evidence, observation_sha256: observationSha, native_alert_diagnostics });
   }
-  return { observations, strict, reused };
+  return { observations, strict, reused, reflection: [...routes.values()] };
 }
 
 export function investigateRecall(receipt, investigatorSha, prior = null, verifiedContext = null) {
   const join = verifyRecallReceipt(receipt, investigatorSha);
   const policy = caseDigest([manifest, investigatorSha]);
   const cache = observationCache(prior, receipt.manifest_sha256, policy);
-  const { observations, strict, reused } = collectObservations(join.case_evidence, receipt.manifest_sha256, cache, verifiedContext);
+  const { observations, strict, reused, reflection } =
+    collectObservations(join.case_evidence, receipt.manifest_sha256, cache, verifiedContext);
   requireProof(strict === join.combined_hunk_hits, 'Strict case total differs');
-  const routes = Map.groupBy(observations, row => row.evidence.next);
-  const reflection = [...routes].map(([route, rows]) => ({ route, cases: rows.length,
-    with_review_candidates: rows.filter(({ evidence }) => hasReviewCandidate(evidence)).length }));
   return { schema, manifest, policy_sha256: policy, manifest_sha256: receipt.manifest_sha256,
     strict_hits: strict, unresolved_cases: observations.length, reused_observations: reused,
     reflection, observations };
@@ -493,13 +561,94 @@ export function compareScannableRepairs(before, after, investigatorSha) {
     incidental_paths: incidental, strict_before: strict, strict_after: strict, resolved };
 }
 
+const captureRoutes = new Set(['capture_registered_pair', 'capture_registered_php_pair']);
+
+function phpDetectorAnswer(row, plan) {
+  const bundle_sha256 = row.php_extraction_bundle_sha256;
+  const accounting = row.layers[1].php_source_accounting;
+  if (row.php_native_plan_sha256 !== plan || !hex.test(bundle_sha256) || !row.layers[2].php_detector_replay) return null;
+  if (!['old', 'fixed'].every(side => accounting?.[side]?.registered_packets > 0
+    && hex.test(accounting[side].packet_list_sha256) && hex.test(accounting[side].sarif_sha256)
+    && hex.test(accounting[side].rule_execution_sha256))) return null;
+  return { bundle_sha256 };
+}
+
+function detectorRequests(receipt, result, sourceScoreSha, prior) {
+  const requests = new Map();
+  const routeFor = pins => pins.route ?? 'capture_registered_pair';
+  const key = pins => JSON.stringify([pins.advisory, pins.input_sha256, routeFor(pins), pins.plan_sha256]);
+  if (prior?.manifest_sha256 === result.manifest_sha256 && prior.schema === schema) {
+    const observations = new Map(prior.observations.map(row => [row.advisory, row]));
+    for (const { pins, request_sha256, origin_verified } of prior.detector_requests ?? []) {
+      requireProof(pins?.manifest_sha256 === result.manifest_sha256 && captureRoutes.has(routeFor(pins))
+        && caseDigest([pins]) === request_sha256,
+        'Detector request digest differs');
+      const { advisory, input_sha256, evidence_sha256, observation_sha256 } = pins;
+      const observed = observations.get(advisory);
+      const verified = prior.source_score_sha256 === pins.source_score_sha256
+        ? sameObservation(observed, { advisory, input_sha256, evidence_sha256 }, observation_sha256)
+          && observed.evidence.next === routeFor(pins) && observed.evidence.plans.includes(pins.plan_sha256)
+        : origin_verified === true;
+      requests.set(key(pins), { pins, request_sha256, origin_verified: Boolean(verified) });
+    }
+  }
+  const rows = new Map(receipt.pattern_join.case_evidence.map(row => [row.advisory, row]));
+  for (const { advisory, input_sha256, evidence_sha256, observation_sha256, evidence } of result.observations) {
+    if (!captureRoutes.has(evidence.next)) continue;
+    const verdict = rows.get(advisory).layers.at(-1);
+    if (verdict.next !== evidence.next || !hex.test(input_sha256)) continue;
+    for (const plan_sha256 of verdict.next_plan_sha256s ?? []) {
+      if (!hex.test(plan_sha256)) continue;
+      const pins = { advisory, input_sha256, route: evidence.next, plan_sha256, evidence_sha256, observation_sha256,
+        manifest_sha256: result.manifest_sha256, policy_sha256: result.policy_sha256, source_score_sha256: sourceScoreSha };
+      const id = key(pins);
+      if (!requests.has(id)) requests.set(id, { pins, request_sha256: caseDigest([pins]), origin_verified: true });
+    }
+  }
+
+  const scored = new Map((receipt.cases ?? []).map(row => [row.advisory, row]));
+  return [...requests.values()].map(request => {
+    const { pins } = request;
+    const row = rows.get(pins.advisory), native = scored.get(pins.advisory);
+    // Only an exact subsequent receipt can answer a request. A new scope or
+    // unrelated arm keeps the earlier request available for another readback.
+    if (request.origin_verified && pins.policy_sha256 === result.policy_sha256 && prior?.policy_sha256 === result.policy_sha256
+      && pins.source_score_sha256 !== sourceScoreSha
+      && row?.input_sha256 === pins.input_sha256) {
+      if (routeFor(pins) === 'capture_registered_php_pair') {
+        const proof = phpDetectorAnswer(row, pins.plan_sha256);
+        if (proof) return { ...request, status: 'answered', answer: { source_score_sha256: sourceScoreSha,
+          evidence_sha256: row.evidence_sha256, ...proof } };
+        return { ...request, status: 'pending' };
+      }
+      if (native?.input_sha256 !== pins.input_sha256) return { ...request, status: 'pending' };
+      for (const arm of native.arms ?? [native]) {
+        if (arm.input_sha256 !== pins.input_sha256 || arm.detector_arm?.engine !== 'codeql'
+          || arm.detector_arm.plan_sha256 !== pins.plan_sha256 || !hex.test(arm.native_bundle_sha256)
+          || arm.native_coverage?.old?.complete !== true || arm.native_coverage?.fixed?.complete !== true) continue;
+        const bundle_sha256 = arm.native_bundle_sha256;
+        const arm_sha256 = caseDigest([arm]);
+        if (row.native_arm_proofs?.some(proof => proof.bundle_sha256 === bundle_sha256 && proof.arm_sha256 === arm_sha256)
+          && row.layers[2].native_detector_inputs?.some(input => input.bundle_sha256 === bundle_sha256)) {
+          return { ...request, status: 'answered', answer: { source_score_sha256: sourceScoreSha,
+            evidence_sha256: row.evidence_sha256, bundle_sha256, arm_sha256 } };
+        }
+      }
+    }
+    return { ...request, status: 'pending' };
+  });
+}
+
 export function writeRecallObservations(out, receipt, sourceScoreSha, options = {}) {
   const { prior, verifiedContext, contextPins, repairFrom } = options;
   const investigatorSha = sha256(readFileSync(new URL(import.meta.url)));
   const result = investigateRecall(receipt, investigatorSha, prior, verifiedContext);
+  requireProof(hex.test(sourceScoreSha), 'Invalid paired score digest');
+  const detector_requests = detectorRequests(receipt, result, sourceScoreSha, prior);
   const repair = repairFrom && { before_score_sha256: repairFrom.sha256,
     ...compareScannableRepairs(repairFrom.receipt, receipt, investigatorSha) };
   writeFileSync(out, JSON.stringify({ ...result, source_score_sha256: sourceScoreSha, ...contextPins,
+    ...(detector_requests.length ? { detector_requests } : {}),
     ...(repair ? { scannable_repair: repair } : {}) }, null, 2) + '\n',
     { flag: 'wx' });
 }

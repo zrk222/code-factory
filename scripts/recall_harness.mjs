@@ -429,6 +429,25 @@ export function sarifFindings(sarif, packetPaths, normalizeRuleId = id => id.spl
   return out;
 }
 
+function fixedHunkResiduals(hunks, relevantFixed) {
+  const fixedHunks = relevantFixed.length ? Object.values(hunks) : [];
+  // Small cases are cheaper to check directly. Index once for wider comparisons.
+  const fixedLines = fixedHunks.length * relevantFixed.length > 64 ? new Map() : null;
+  if (fixedLines) {
+    for (const { new_path: path, new: lines } of fixedHunks) {
+      let indexed = fixedLines.get(path);
+      if (!indexed) {
+        indexed = new Set();
+        fixedLines.set(path, indexed);
+      }
+      for (const line of lines) indexed.add(line);
+    }
+  }
+  return relevantFixed.filter(f => fixedLines
+    ? fixedLines.get(f.path)?.has(f.line)
+    : fixedHunks.some(entry => entry.new_path === f.path && entry.new.includes(f.line)));
+}
+
 // Hunk/file hit and fix-side residuals for one case.
 export function scoreCase({ families, hunks, editedLines, oldFindings, newFindings, rules }) {
   const wanted = new Set(families);
@@ -441,8 +460,7 @@ export function scoreCase({ families, hunks, editedLines, oldFindings, newFindin
   // require a verified cross-file thread before crediting a trace diagnostic.
   const traceHits = oldHits.filter(f => [[f.path, f.line], ...(f.trace ?? [])]
     .some(([path, line]) => hunks[path]?.old.includes(line)));
-  const residual = newFindings.filter(relevant).filter(f => Object.values(hunks)
-    .some(entry => entry.new_path === f.path && entry.new.includes(f.line)));
+  const residual = fixedHunkResiduals(hunks, newFindings.filter(relevant));
   const hunkSpans = hunkHits.map(f => f.span ?? null);
   const residualSpans = residual.map(f => f.span ?? null);
   const editedLineEvidence = editedLines?.deleted && {
@@ -485,15 +503,23 @@ export function outcomeOf(row) {
 export function summarize(rows) {
   const outcomes = rows.map(outcomeOf);
   const scored = rows.filter((_, index) => ['hit', 'miss'].includes(outcomes[index]));
+  const pairedCoverageGaps = rows.flatMap((row, index) => {
+    const gaps = Object.fromEntries(['old', 'fixed'].map(side => [side,
+      coverageGapEntries(row.file_coverage?.[side]).map(({ path, state, reason }) => ({ path, state, reason }))]));
+    return gaps.old.length || gaps.fixed.length
+      ? [{ ghsa: row.ghsa, outcome: outcomes[index], ...gaps }] : [];
+  });
   const tally = (key, hit) => {
-    const out = {};
+    const out = new Map();
     for (const row of scored) {
       for (const value of [].concat(row[key])) {
-        const entry = out[value] ??= { hits: 0, scored: 0 };
+        const label = String(value);
+        let entry = out.get(label);
+        if (!entry) out.set(label, entry = { hits: 0, scored: 0 });
         entry.scored++; entry.hits += hit(row, value) ? 1 : 0;
       }
     }
-    return out;
+    return Object.fromEntries(out);
   };
   const hits = scored.filter(row => row.hunk_hit).length;
   const localized = scored.filter(row => row.edited_lines);
@@ -511,6 +537,7 @@ export function summarize(rows) {
   const scoredAlerts = scored.reduce((n, row) => n + (row.alerts_in_changed_files ?? 0), 0);
   return {
     cases: rows.length, scored: scored.length, file_coverage: summarizeCoverage(rows),
+    ...(pairedCoverageGaps.length ? { paired_coverage_gaps: pairedCoverageGaps } : {}),
     status: rows.reduce((acc, row) => ({ ...acc, [row.status]: (acc[row.status] ?? 0) + 1 }), {}),
     hunk_hits: hits, hunk_recall_wilson95: wilson(hits, scored.length),
     ...(localized.length ? { edited_lines: localization } : {}),

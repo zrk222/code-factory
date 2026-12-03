@@ -121,10 +121,12 @@ RUN mkdir /opt/dotnet && tar --no-same-owner -xzf /tmp/dotnet-sdk.tar.gz -C /opt
 ENV PATH=/opt/dotnet:$PATH DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1
 COPY --chmod=0555 deploy/deep-adapters/bin/codeql-csharp /opt/factory/bin/codeql-csharp
 COPY deploy/deep-adapters/rules/codeql-models/csharp-revocation/ /opt/codeql/codeql/qlpacks/factory/csharp-revocation/0.0.1/
-RUN /opt/codeql/codeql/codeql pack create --threads=1 --ram=2048 --output=/tmp/csharp-pack /opt/codeql/codeql/qlpacks/factory/csharp-revocation/0.0.1 \
- && cp /tmp/csharp-pack/factory/csharp-revocation/0.0.1/RevocationFlagPolarity.qlx \
-       /tmp/csharp-pack/factory/csharp-revocation/0.0.1/UncheckedBinaryFrameLength.qlx \
-       /opt/codeql/codeql/qlpacks/factory/csharp-revocation/0.0.1/ \
+RUN pack=/opt/codeql/codeql/qlpacks/factory/csharp-revocation/0.0.1 \
+ && compiled=/tmp/csharp-pack/factory/csharp-revocation/0.0.1 \
+ && /opt/codeql/codeql/codeql pack create --threads=1 --ram=2048 --output=/tmp/csharp-pack "$pack" \
+ && cp "$compiled/RevocationFlagPolarity.qlx" "$compiled/UncheckedBinaryFrameLength.qlx" "$pack/" \
+ && mkdir -p "$pack/.codeql" \
+ && cp -a "$compiled/.codeql/precompiled" "$pack/.codeql/" \
  && rm -r /tmp/csharp-pack
 COPY --chown=1000:1000 deploy/deep-adapters/profiles/codeql-csharp-full.json /opt/factory/adapter-profile.json
 USER 1000:1000

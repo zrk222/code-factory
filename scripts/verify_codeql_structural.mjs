@@ -155,6 +155,23 @@ class FrameWriter {
         WriteInt32(bytes.Length + 8);
     }
 }
+`, 'RevocationPolicy.cs': `using System.Net.Http;
+class ForwardedPolicy {
+    readonly bool checkRevocation;
+    public ForwardedPolicy(bool checkRevocation) { this.checkRevocation = checkRevocation; }
+    public void Configure(HttpClientHandler handler) { handler.CheckCertificateRevocationList = checkRevocation; }
+}
+class UnrelatedPolicy {
+    readonly bool useCookies;
+    public UnrelatedPolicy(bool useCookies) { this.useCookies = useCookies; }
+    public void Configure(HttpClientHandler handler) { handler.UseCookies = useCookies; }
+}
+class PolicyControls {
+    static ForwardedPolicy Forward(bool insecureMode) => new ForwardedPolicy(insecureMode);
+    static ForwardedPolicy Negate(bool insecureMode) => new ForwardedPolicy(!insecureMode);
+    static ForwardedPolicy Strict(bool checkRevocation) => new ForwardedPolicy(checkRevocation);
+    static UnrelatedPolicy Cookies(bool insecureMode) => new UnrelatedPolicy(insecureMode);
+}
 ` },
     go: {
       'nested/go.mod': 'module example.test/native\n\ngo 1.24.0\n',
@@ -246,6 +263,17 @@ class FrameWriter {
         throw new Error('Expected one exact frame-length finding and clean checked and bounded controls');
       }
       receipt.detector_control = { rule, locations };
+      const tlsRule = 'factory/cs/revocation-flag-polarity';
+      const tlsAlerts = runs[0].sarif.runs.flatMap(run => run.results ?? []).filter(result => result.ruleId === tlsRule);
+      const tlsLocations = tlsAlerts.flatMap(alert => alert.locations ?? []).map(({ physicalLocation }) =>
+        [physicalLocation?.artifactLocation?.uri, physicalLocation?.region?.startLine]);
+      const tlsRuleMetadata = runs[0].sarif.runs.flatMap(run => run.tool.driver.rules ?? [])
+        .filter(descriptor => descriptor.id === tlsRule);
+      if (tlsRuleMetadata.length !== 1 || !tlsRuleMetadata[0].properties?.tags?.includes('external/cwe/cwe-295')
+          || tlsAlerts.length !== 1 || !isDeepStrictEqual(tlsLocations, [['RevocationPolicy.cs', 13]])) {
+        throw new Error('Expected one exact revocation polarity finding and clean negated, strict, and unrelated controls');
+      }
+      receipt.revocation_control = { rule: tlsRule, locations: tlsLocations };
     }
     receipt.state = 'PASS';
   } catch (error) {
