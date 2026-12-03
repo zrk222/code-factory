@@ -3165,13 +3165,19 @@ def _part_fixture(tmp_path):
         str(parts),
     ]
 
-    def seal(start, stop, verdict="FP"):
+    def seal(start, stop, verdict="FP", *, omit_pin=False, stale=False):
         labels = tmp_path / f"labels-{start}.json"
         rows = [
             {"item": f"i{n}", "verdict": verdict, "reason": "shown"}
             for n in range(start, stop)
         ]
-        labels.write_text(json.dumps({"labels": rows}))
+        payload = {"labels": rows}
+        if not omit_pin:
+            data = packet.read_bytes()
+            payload["packet_sha256"] = hashlib.sha256(
+                data + b"\n" if stale else data
+            ).hexdigest()
+        labels.write_text(json.dumps(payload))
         _gain["seal_part"](
             argparse.Namespace(
                 packet=packet,
@@ -3191,15 +3197,18 @@ def test_review_parts_resume_only_missing_and_merge_in_order(tmp_path, capsys):
     packet, parts, common, seal = _part_fixture(tmp_path)
     seal(0, 3, "TP")
     packet_data = json.loads(packet.read_bytes())
-    pins = _gain["part_pins"](packet, None, "opus", "high")
+    pins = _gain["part_pins"](packet.read_bytes(), None, "opus", "high")
     assert pins["packet_sha256"] == hashlib.sha256(packet.read_bytes()).hexdigest()
-    receipt = json.loads((parts / "part-00000-00003.receipt.json").read_bytes())
+    receipt_bytes = (parts / "part-00000-00003.receipt.json").read_bytes()
+    receipt = json.loads(receipt_bytes)
     labels = _gain["validate_part"](parts, receipt, packet_data, pins)
     assert [row["item"] for row in labels] == ["i0", "i1", "i2"]
     # A crash after the labels but before the receipt leaves nothing sealed.
     (parts / "part-00003-00006.labels.json").write_text("{}")
     valid, rejected, missing = _gain["reconcile_parts"](parts, packet_data, pins)
-    assert valid == {(0, 3): labels} and rejected == {} and missing == [[3, 6]]
+    receipt_sha256 = hashlib.sha256(receipt_bytes).hexdigest()
+    assert valid == {(0, 3): {"labels": labels, "receipt_sha256": receipt_sha256}}
+    assert rejected == {} and missing == [[3, 6]]
     capsys.readouterr()
     assert (
         _gain["review_main"](
@@ -3221,6 +3230,7 @@ def test_review_parts_resume_only_missing_and_merge_in_order(tmp_path, capsys):
     )
     assert _gain["merge_parts"](args) == 0
     merged = json.loads(out.read_text())
+    assert merged["parts"][0]["receipt_sha256"] == receipt_sha256
     assert [row["item"] for row in merged["labels"]] == [f"i{n}" for n in range(6)]
     assert [row["verdict"] for row in merged["labels"]] == ["TP"] * 3 + ["FP"] * 3
 
@@ -3251,6 +3261,32 @@ def test_review_parts_reject_tampering_drift_and_gaps(tmp_path, capsys):
                 {"item": "a", "verdict": "FP", "reason": "x"},
             ],
         )
+
+
+def test_seal_part_requires_the_reviewers_packet_pin(tmp_path):
+    _, parts, _, seal = _part_fixture(tmp_path)
+    for options in ({"omit_pin": True}, {"stale": True}):
+        with pytest.raises(SystemExit, match="exact packet SHA-256"):
+            seal(0, 3, **options)
+        assert not parts.exists()
+
+
+def test_reconcile_parts_rejects_legacy_and_misnamed_markers(tmp_path, capsys):
+    _, parts, common, seal = _part_fixture(tmp_path)
+    seal(0, 3)
+    canonical = parts / "part-00000-00003.receipt.json"
+    alias = canonical.rename(parts / "part-00000-00004.receipt.json")
+    capsys.readouterr()
+    assert _gain["review_main"](["merge-parts", *common]) == 2
+    status = json.loads(capsys.readouterr().out)
+    assert status["missing"] == [[0, 6]]
+    assert "filename" in status["rejected"][alias.name]
+
+    receipt = json.loads(alias.read_bytes())
+    receipt["schema"] = "factory.review-part.v1"
+    canonical.write_text(json.dumps(receipt))
+    assert _gain["review_main"](["merge-parts", *common]) == 2
+    assert "reseal" in json.loads(capsys.readouterr().out)["rejected"][canonical.name]
 
 
 def test_recall_paths_accept_git_punctuation_but_never_escape(tmp_path):

@@ -2664,7 +2664,7 @@ def check(args) -> int:
 # instructions, the reviewer and the effort. A crash before the receipt leaves
 # nothing to trust, so the part is labeled again. Merging recomputes counts
 # from the sealed labels and refuses gaps, overlaps and drifted pins.
-PART_SCHEMA = "factory.review-part.v1"
+PART_SCHEMA = "factory.review-part.v2"
 PART_PIN_FIELDS = (
     "packet_sha256",
     "context_sha256",
@@ -2674,12 +2674,12 @@ PART_PIN_FIELDS = (
 )
 
 
-def part_pins(packet_path, context_path, reviewer, effort) -> dict:
+def part_pins(packet_bytes, context_path, reviewer, effort) -> dict:
     """Current pins; a part sealed under any other value is stale."""
     if not reviewer.strip() or not effort.strip():
         raise SystemExit("reviewer and effort are required pins")
     return {
-        "packet_sha256": digest(Path(packet_path).read_bytes()),
+        "packet_sha256": digest(packet_bytes),
         "context_sha256": (
             digest(Path(context_path).read_bytes()) if context_path else None
         ),
@@ -2709,14 +2709,17 @@ def _part_counts(packet: dict, start: int, stop: int, labels: list) -> dict:
 
 def seal_part(args) -> None:
     """Save part labels and publish their hash-bound completion marker last."""
-    packet = read_json(Path(args.packet))
+    packet_bytes = Path(args.packet).read_bytes()
+    packet = strict_json(packet_bytes)
     start, stop = args.range
-    document = read_json(Path(args.labels))
+    document = strict_json(Path(args.labels).read_bytes())
+    pins = part_pins(packet_bytes, args.context, args.reviewer, args.effort)
+    if document.get("packet_sha256") != pins["packet_sha256"]:
+        raise SystemExit("part labels require the exact packet SHA-256")
     labels = [
         {"item": row["item"], "verdict": row["verdict"], "reason": row["reason"]}
         for row in document["labels"]
     ]
-    pins = part_pins(args.packet, args.context, args.reviewer, args.effort)
     counts = _part_counts(packet, start, stop, labels)
     root = Path(args.dir)
     name = f"part-{start:05d}-{stop:05d}"
@@ -2752,7 +2755,7 @@ def _sealed_part_body(root: Path, reference: dict) -> dict:
 def validate_part(root: Path, receipt: dict, packet: dict, pins: dict) -> list:
     """Fail closed; return the part's labels only when every check holds."""
     if receipt.get("schema") != PART_SCHEMA or receipt.get("state") != "COMPLETE":
-        raise ValueError("not a complete part receipt")
+        raise ValueError("reseal outdated or incomplete parts with packet-bound labels")
     for field in PART_PIN_FIELDS:
         if receipt.get("pins", {}).get(field) != pins[field]:
             raise ValueError(f"pin drift: {field}")
@@ -2772,12 +2775,19 @@ def reconcile_parts(root: Path, packet: dict, pins: dict):
     valid, rejected = {}, {}
     for path in sorted(root.glob("part-*.receipt.json")):
         try:
-            receipt = strict_json(path.read_bytes())
+            receipt_bytes = path.read_bytes()
+            receipt = strict_json(receipt_bytes)
             labels = validate_part(root, receipt, packet, pins)
+            start, stop = receipt["range"]
+            if path.name != f"part-{start:05d}-{stop:05d}.receipt.json":
+                raise ValueError("part receipt filename differs from its range")
         except (ValueError, OSError, KeyError, TypeError) as exc:
             rejected[path.name] = str(exc)
             continue
-        valid[tuple(receipt["range"])] = labels
+        valid[(start, stop)] = {
+            "labels": labels,
+            "receipt_sha256": digest(receipt_bytes),
+        }
     missing, cursor = [], 0
     for start, stop in sorted(valid):
         if start < cursor:
@@ -2792,8 +2802,9 @@ def reconcile_parts(root: Path, packet: dict, pins: dict):
 
 def merge_parts(args) -> int:
     """Reconcile sealed parts and write labels once every position is covered."""
-    packet = read_json(Path(args.packet))
-    pins = part_pins(args.packet, args.context, args.reviewer, args.effort)
+    packet_bytes = Path(args.packet).read_bytes()
+    packet = strict_json(packet_bytes)
+    pins = part_pins(packet_bytes, args.context, args.reviewer, args.effort)
     root = Path(args.dir)
     valid, rejected, missing = reconcile_parts(root, packet, pins)
     status = {
@@ -2804,7 +2815,7 @@ def merge_parts(args) -> int:
     if missing or args.out is None:
         print(json.dumps(status, indent=1))
         return 2 if missing else 0
-    labels = [row for span in sorted(valid) for row in valid[span]]
+    labels = [row for span in sorted(valid) for row in valid[span]["labels"]]
     write_json(
         Path(args.out),
         {
@@ -2815,11 +2826,7 @@ def merge_parts(args) -> int:
             "parts": [
                 {
                     "range": list(span),
-                    "receipt_sha256": digest(
-                        (
-                            root / f"part-{span[0]:05d}-{span[1]:05d}.receipt.json"
-                        ).read_bytes()
-                    ),
+                    "receipt_sha256": valid[span]["receipt_sha256"],
                 }
                 for span in sorted(valid)
             ],
