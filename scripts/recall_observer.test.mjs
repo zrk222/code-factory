@@ -83,6 +83,10 @@ test('scannable repair reconciles exact side and source coverage without changin
   assert.deepEqual(expected.resolved[0], { advisory: 'case-a', input_sha256: 'e'.repeat(64), side: 'old', path,
     source_sha256: alert.source_sha256, bytes: 8, scannable_score_sha256: sourceReport, ...capture });
   assert.equal(compareScannableRepairs(after, after, investigator).verified_paths, 0);
+  const stillOpen = compareScannableRepairs(before, pair({ old: true, gaps: [gap('old'), gap('fixed')] }), investigator);
+  assert.deepEqual([stillOpen.requested_paths, stillOpen.verified_paths, stillOpen.pending_paths, stillOpen.incidental_paths],
+    [2, 0, 2, 1]);
+  assert.throws(() => compareScannableRepairs(pair({ gaps: [gap('unknown')] }), after, investigator), /Invalid or repeated/);
   const incidental = compareScannableRepairs(pair({ gaps: [gap('old')] }), pair({ fixed: true }), investigator);
   assert.deepEqual([incidental.verified_paths, incidental.incidental_paths], [0, 1]);
   assert.throws(() => compareScannableRepairs(before, pair({ old: true, proof: null }), investigator), /Unbound scannable repair/);

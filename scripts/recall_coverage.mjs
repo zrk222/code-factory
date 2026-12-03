@@ -34,7 +34,7 @@ export function sarifPath(uri, packetPaths) {
   try {
     decoded = scannerPath(decodeURIComponent(value));
   } catch (error) {
-    if (explicitFileUri || (packetPaths && !packetPaths.has(literal))) throw error;
+    if (explicitFileUri || packetPaths?.has(literal) === false) throw error;
     return literal;
   }
   // OpenGrep sometimes emits a pathname literally rather than encoding it as a URI.

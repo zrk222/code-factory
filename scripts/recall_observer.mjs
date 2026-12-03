@@ -282,7 +282,7 @@ function verifyGitTree(root, sources) {
   });
   requireProof(result.status === 0, 'Git context revision tree is unavailable');
   const entries = new Map(result.stdout.split('\0').filter(Boolean).map(entry => {
-    const member = /^100(?:644|755) blob ([0-9a-f]{40})\t(.+)$/s.exec(entry);
+    const member = entry.match(/^100(?:644|755) blob ([0-9a-f]{40})\t(.+)$/s);
     requireProof(member, 'Git context tree member is not a regular file');
     return [member[2], member[1]];
   }));
@@ -439,9 +439,7 @@ function scannableTransitions(before, after) {
   return repaired;
 }
 
-export function compareScannableRepairs(before, after, investigatorSha) {
-  const first = verifyRecallReceipt(before, investigatorSha);
-  const second = verifyRecallReceipt(after, investigatorSha);
+function verifyPrimaryScannableScore(before, after, first, second) {
   requireProof([before.input_sha256, before.manifest_sha256, before.reference_sha256,
     first.pattern_score_sha256].every(pin => hex.test(pin))
     && before.input_sha256 === after.input_sha256 && before.manifest_sha256 === after.manifest_sha256
@@ -450,6 +448,26 @@ export function compareScannableRepairs(before, after, investigatorSha) {
     && first.combined_hunk_hits === second.combined_hunk_hits
     && caseDigest([first.cases, first.php_source_extraction]) === caseDigest([second.cases, second.php_source_extraction]),
   'Scannable repair changed primary scoring inputs or dispositions');
+}
+
+function collectResolvedScannableRequests(verdict, current, transitions, resolved) {
+  const seen = new Set();
+  for (const gap of verdict.source_follow_up.filter(({ state }) => state === 'cross_language')) {
+    const key = contextKey(gap.side, gap.path);
+    requireProof(['old', 'fixed'].includes(gap.side) && typeof gap.path === 'string'
+      && gap.path && !seen.has(key), 'Invalid or repeated scannable repair request');
+    seen.add(key);
+    if (current.source_follow_up.some(({ side, path }) => side === gap.side && path === gap.path)) continue;
+    const proof = transitions.get(key);
+    if (proof) { resolved.push(proof); transitions.delete(key); }
+  }
+  return seen.size;
+}
+
+export function compareScannableRepairs(before, after, investigatorSha) {
+  const first = verifyRecallReceipt(before, investigatorSha);
+  const second = verifyRecallReceipt(after, investigatorSha);
+  verifyPrimaryScannableScore(before, after, first, second);
   const rows = new Map(second.case_evidence.map(row => [row.advisory, row]));
   const resolved = [];
   let requested = 0, strict = 0, incidental = 0;
@@ -467,17 +485,7 @@ export function compareScannableRepairs(before, after, investigatorSha) {
       'Scannable repair changed primary detector evidence');
     const transitions = scannableTransitions(beforeRow, afterRow);
     if (verdict.counted_in_strict_recall) { strict++; incidental += transitions.size; continue; }
-    const seen = new Set();
-    for (const gap of verdict.source_follow_up.filter(({ state }) => state === 'cross_language')) {
-      const key = contextKey(gap.side, gap.path);
-      requireProof(['old', 'fixed'].includes(gap.side) && typeof gap.path === 'string'
-        && gap.path && !seen.has(key), 'Invalid or repeated scannable repair request');
-      seen.add(key);
-      requested++;
-      if (current.source_follow_up.some(({ side, path }) => side === gap.side && path === gap.path)) continue;
-      const proof = transitions.get(key);
-      if (proof) { resolved.push(proof); transitions.delete(key); }
-    }
+    requested += collectResolvedScannableRequests(verdict, current, transitions, resolved);
     incidental += transitions.size;
   }
   requireProof(!rows.size && strict === first.combined_hunk_hits, 'Scannable repair roster or total differs');
