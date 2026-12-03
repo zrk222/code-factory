@@ -7651,7 +7651,13 @@ def test_fuzz_native_replay_rejects_source_drift(tmp_path, monkeypatch):
         deep_audit_io.execute_fuzz_native_replay(request, source, scratch, 10)
 
 
-def test_codeql_native_replay_runs_each_independent_stage(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("invalid_report", "expected_fresh_runs"),
+    [(None, 1), ("retained", 0), ("fresh", 1), ("different_findings", 1)],
+)
+def test_codeql_native_replay_runs_each_independent_stage(
+    tmp_path, monkeypatch, invalid_report, expected_fresh_runs
+):
     from factoryline import deep_audit_io, deep_audit_sarif
 
     source, scratch = tmp_path / "source", tmp_path / "scratch"
@@ -7673,7 +7679,12 @@ def test_codeql_native_replay_runs_each_independent_stage(tmp_path, monkeypatch)
         "codeql_query_execution": {"rules": [{"rule_id": "rule/a"}]},
         "codeql_source_execution": {"source": "retained"},
     }
-    report = {"retained": True}
+    report = {"side": "retained", "finding": "bound"}
+    fresh_report = {
+        "side": "fresh",
+        "finding": "different" if invalid_report == "different_findings" else "bound",
+    }
+    fresh_runs, decode_runs = [], []
     request = {
         "lane": lane,
         "inventory": inventory,
@@ -7692,24 +7703,48 @@ def test_codeql_native_replay_runs_each_independent_stage(tmp_path, monkeypatch)
     monkeypatch.setattr(
         deep_audit_io, "_codeql_query_preflight", lambda *_a: query_inventory
     )
-    monkeypatch.setattr(
-        deep_audit_io,
-        "_codeql_replay_fresh",
-        lambda *_a: {
+
+    def fresh_execution(*_args):
+        fresh_runs.append(True)
+        return {
             "execution": {"rules": [{"rule_id": "rule/a"}]},
             "source": {"fresh": True},
-            "report": report,
+            "report": fresh_report,
             "invocations": [{"execution": {"exit_code": 0}}],
-        },
-    )
-    monkeypatch.setattr(
-        deep_audit_io, "_codeql_replay_queries", lambda *_a: {"rule/a": "f" * 64}
-    )
+        }
+
+    def decode_queries(*_args):
+        decode_runs.append(True)
+        return {"rule/a": "f" * 64}
+
+    monkeypatch.setattr(deep_audit_io, "_codeql_replay_fresh", fresh_execution)
+    monkeypatch.setattr(deep_audit_io, "_codeql_replay_queries", decode_queries)
     monkeypatch.setattr(deep_audit_io, "_codeql_replay_source_values", lambda *_a: None)
     monkeypatch.setattr(deep_audit_io, "_codeql_replay_sources", lambda *_a: None)
-    monkeypatch.setattr(
-        deep_audit_sarif, "_native_execution_report", lambda raw, *_a: [raw]
-    )
+
+    def report_findings(raw, *_args):
+        notifications = (
+            [{"descriptor": {"id": "unclassified-warning"}}]
+            if raw["side"] == invalid_report
+            else []
+        )
+        deep_audit_sarif._check_invocations(
+            {"invocations": [{"toolExecutionNotifications": notifications}]}
+        )
+        return [{"finding": raw["finding"]}]
+
+    monkeypatch.setattr(deep_audit_sarif, "_native_execution_report", report_findings)
+    if invalid_report is not None:
+        code = (
+            "E_CODEQL_REPLAY"
+            if invalid_report == "different_findings"
+            else "E_ANALYZER_INCOMPLETE"
+        )
+        with pytest.raises(RuntimeAuditError, match=code):
+            deep_audit_io.execute_codeql_native_replay(request, source, scratch, 10)
+        assert len(fresh_runs) == expected_fresh_runs
+        assert not decode_runs
+        return
 
     result = deep_audit_io.execute_codeql_native_replay(request, source, scratch, 10)
 
@@ -7717,6 +7752,7 @@ def test_codeql_native_replay_runs_each_independent_stage(tmp_path, monkeypatch)
     assert result["candidate_sha256"] == inventory["candidate_sha256"]
     assert result["source_paths"] == ["src/a.js"]
     assert result["queries"] == 1
+    assert len(fresh_runs) == len(decode_runs) == 1
 
 
 @pytest.mark.parametrize(
