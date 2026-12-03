@@ -8555,11 +8555,12 @@ def test_codeql_replay_decode_rejects_native_metadata_mismatch(tmp_path, monkeyp
         )
 
 
+@pytest.mark.parametrize("tool_version", ["2.27.0", "2.27.1"])
 @pytest.mark.parametrize(
     "drift", [None, "finding", "entity-id", "entity-label", "entity-url", "fresh-info"]
 )
-def test_codeql_replay_query_orchestration_compares_parallel_decodes(
-    tmp_path, monkeypatch, drift
+def test_codeql_replay_query_orchestration_compares_decodes(
+    tmp_path, monkeypatch, drift, tool_version
 ):
     from threading import Barrier
 
@@ -8598,18 +8599,30 @@ def test_codeql_replay_query_orchestration_compares_parallel_decodes(
     decoding = Barrier(2, timeout=5)
     info_targets = []
 
-    def run(argv, cwd, timeout, scratch, *, stdout_path, stderr_path):
-        if argv[1:3] == ["bqrs", "decode"]:
-            decoding.wait()
-        if argv[1:3] == ["bqrs", "info"]:
-            info_targets.append(Path(argv[3]).name)
-            stdout = info
-        elif Path(argv[-1]).name == "worker.bqrs":
-            stdout = worker_decoded
+    def process(args):
+        if args[0:2] == ["bqrs", "info"]:
+            info_targets.append(Path(args[2]).name)
+            return info
+        assert args[0:5] == ["bqrs", "decode", "--format=json", "--entities=all", "--"]
+        raw_result = Path(args[-1]).read_bytes()
+        return worker_decoded if raw_result == b"fixture-bqrs" else fresh_decoded
+
+    sessions = []
+
+    def run(
+        argv, cwd, timeout, scratch, *, stdout_path, stderr_path=None, stdin_data=None
+    ):
+        if argv[1:] == ["execute", "cli-server"]:
+            requests = [json.loads(frame) for frame in stdin_data.split(b"\0")[:-1]]
+            sessions.append(requests)
+            stdout = b"".join(process(args) + b"\0" for args in requests)
         else:
-            stdout = fresh_decoded
+            if argv[1:3] == ["bqrs", "decode"]:
+                decoding.wait()
+            stdout = process(argv[1:])
         stdout_path.write_bytes(stdout)
-        stderr_path.write_bytes(b"")
+        if stderr_path is not None:
+            stderr_path.write_bytes(b"")
         return _codeql_process_facts(timeout, stdout, b"")
 
     source = tmp_path / "source"
@@ -8618,7 +8631,7 @@ def test_codeql_replay_query_orchestration_compares_parallel_decodes(
     scratch.mkdir()
     monkeypatch.setattr("factoryline.runtime_audit_process.run_bounded_command", run)
     arguments = (
-        {"version_argv": ["/opt/codeql/codeql/codeql"]},
+        {"version_argv": ["/opt/codeql/codeql/codeql"], "tool_version": tool_version},
         {"codeql_query_execution": {"rules": [record]}},
         {"execution": {"rules": [fresh_record]}},
         source,
@@ -8635,7 +8648,17 @@ def test_codeql_replay_query_orchestration_compares_parallel_decodes(
     else:
         with pytest.raises(RuntimeAuditError, match="E_CODEQL_REPLAY"):
             _codeql_replay_queries(*arguments)
-    assert info_targets == ["worker.bqrs"]
+    if tool_version == "2.27.1":
+        assert info_targets == ["worker-0.bqrs"]
+        (session,) = sessions
+        assert [args[:2] for args in session] == [
+            ["bqrs", "info"],
+            ["bqrs", "decode"],
+            ["bqrs", "decode"],
+        ]
+    else:
+        assert info_targets == ["worker.bqrs"]
+        assert sessions == []
 
 
 @pytest.fixture

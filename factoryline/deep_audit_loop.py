@@ -13,6 +13,7 @@ import stat
 from .deep_audit import _read_receipt
 from .deep_audit_attestation import (
     DeepAuditAttestationError,
+    _codeql_run_session,
     verify_deep_audit_attestation,
 )
 from .deep_audit_io import digest
@@ -657,7 +658,7 @@ def _fuzz_record_input(state, data):
     )
     if any(limits):
         state.update(completed=False, errors=["E_FUZZ_BUDGET"])
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_FUZZ_BUDGET", "bounded fuzz observation budget exhausted"
         )
     state["executions"] += 1
@@ -673,9 +674,7 @@ def _fuzz_record_input(state, data):
 def _fuzz_corpus_document(state, harness, source_sha):
     corpus = state.get("corpus", {})
     if set(corpus) != state["inputs"]:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_FUZZ_CORPUS", "recorded inputs and corpus differ"
-        )
+        raise RuntimeAuditError("E_FUZZ_CORPUS", "recorded inputs and corpus differ")
     return {
         "schema": "factory.fuzz-corpus.v1",
         "harness": {"path": harness, "sha256": source_sha},
@@ -725,13 +724,13 @@ def _validate_fuzz_corpus(raw, report, sources):
         _deep_audit_io._validate_fuzz_corpus_inputs(corpus["inputs"], report, raw)
         return corpus
     except (
-        _deep_audit_io.RuntimeAuditError,
+        RuntimeAuditError,
         ValueError,
         TypeError,
         KeyError,
         UnicodeError,
     ) as error:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_FUZZ_CORPUS", "invalid retained fuzz corpus"
         ) from error
 
@@ -773,7 +772,7 @@ def _fuzz_replay_expected(request, validated_controls=None):
     _deep_audit_io.exact_keys(request, keys)
     lane, inventory, report = request["lane"], request["inventory"], request["report"]
     if lane["engine"] != "atheris" or lane["family"] != "fuzz":
-        raise _deep_audit_io.RuntimeAuditError("E_FUZZ_REPLAY", "fuzz lane required")
+        raise RuntimeAuditError("E_FUZZ_REPLAY", "fuzz lane required")
     sources = {item["path"]: item["sha256"] for item in inventory["files"]}
     corpus = _deep_audit_io._retained_fuzz_corpus(report, sources)
     expected = {
@@ -889,15 +888,11 @@ def _fuzz_replay_module(source, control):
     module_name = "factory_fuzz_control_" + control["obligation_id"]
     spec = importlib.util.spec_from_file_location(module_name, path)
     if spec is None or spec.loader is None:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_FUZZ_REPLAY", "control harness cannot be loaded"
-        )
+        raise RuntimeAuditError("E_FUZZ_REPLAY", "control harness cannot be loaded")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     if not callable(getattr(module, "TestOneInput", None)):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_FUZZ_REPLAY", "control callback is missing"
-        )
+        raise RuntimeAuditError("E_FUZZ_REPLAY", "control callback is missing")
     return module
 
 
@@ -916,9 +911,7 @@ def _fuzz_replay_profile(request):
         "ruleset_sha256": profile["ruleset_sha256"],
     }
     if any(coverage.get(key) != value for key, value in expected.items()):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_FUZZ_REPLAY", "pinned fuzz profile binding differs"
-        )
+        raise RuntimeAuditError("E_FUZZ_REPLAY", "pinned fuzz profile binding differs")
 
 
 def execute_fuzz_native_replay(request, source, scratch, timeout):
@@ -970,9 +963,7 @@ def execute_fuzz_native_replay(request, source, scratch, timeout):
 def _fuzz_replay_remaining(deadline):
     remaining = int(deadline - _deep_audit_io.time.monotonic())
     if remaining < 1:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_FUZZ_REPLAY", "fuzz replay deadline exhausted"
-        )
+        raise RuntimeAuditError("E_FUZZ_REPLAY", "fuzz replay deadline exhausted")
     return remaining
 
 
@@ -983,16 +974,12 @@ def _validate_fuzz_replay_observation(raw, facts, expected, controls=None):
     if _deep_audit_io._adapter_command_failed(facts, [0], float("inf")) or facts.get(
         "cancelled"
     ):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_FUZZ_REPLAY", "fuzz replay process failed"
-        )
+        raise RuntimeAuditError("E_FUZZ_REPLAY", "fuzz replay process failed")
     if (
         _deep_audit_io.sha256_bytes(raw) != facts["stdout_sha256"]
         or len(raw) != facts["stdout_bytes"]
     ):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_FUZZ_REPLAY", "fuzz replay stream differs"
-        )
+        raise RuntimeAuditError("E_FUZZ_REPLAY", "fuzz replay stream differs")
     observed = _deep_audit_io.strict_json(raw)
     _deep_audit_io.require_int(
         observed.get("replayed_inputs"), "replayed inputs", minimum=1, maximum=4096
@@ -1008,16 +995,12 @@ def _validate_fuzz_replay_observation(raw, facts, expected, controls=None):
             observed.get("controls"), controls
         )
     if observed != expected_observation:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_FUZZ_REPLAY", "retained input outcomes differ"
-        )
+        raise RuntimeAuditError("E_FUZZ_REPLAY", "retained input outcomes differ")
 
 
 def _validate_fuzz_replayed_controls(observed, controls):
     if not isinstance(observed, list) or len(observed) != len(controls):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_FUZZ_REPLAY", "retained controls are incomplete"
-        )
+        raise RuntimeAuditError("E_FUZZ_REPLAY", "retained controls are incomplete")
     for actual, expected in zip(observed, controls):
         if not isinstance(actual, dict) or set(actual) != {
             "obligation_id",
@@ -1026,9 +1009,7 @@ def _validate_fuzz_replayed_controls(observed, controls):
             "detector_inputs",
             "retained_failure_inputs",
         }:
-            raise _deep_audit_io.RuntimeAuditError(
-                "E_FUZZ_REPLAY", "control replay shape differs"
-            )
+            raise RuntimeAuditError("E_FUZZ_REPLAY", "control replay shape differs")
         _deep_audit_io._validate_fuzz_replayed_control(actual, expected)
 
 
@@ -1042,14 +1023,10 @@ def _validate_fuzz_replayed_control(actual, expected):
         or actual["retained_failure_inputs"] != retained
         or not _deep_audit_io._fuzz_replayed_failure_inputs_valid(failures, expected)
     ):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_FUZZ_REPLAY", "control exception replay differs"
-        )
+        raise RuntimeAuditError("E_FUZZ_REPLAY", "control exception replay differs")
     detected = failures if expected["detector_enabled"] else []
     if actual["detector_inputs"] != detected:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_FUZZ_REPLAY", "control detector result differs"
-        )
+        raise RuntimeAuditError("E_FUZZ_REPLAY", "control detector result differs")
 
 
 def _fuzz_replayed_failure_inputs_valid(failures, expected):
@@ -1080,7 +1057,7 @@ def _finalize_fuzz_report(raw, invocations):
     from .runtime_audit_common import _validate_runner_facts
 
     if len(invocations) != 1 or raw.get("errors") != []:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_FUZZ_REPORT", "one successful bounded fuzz lifecycle required"
         )
     facts = invocations[0]["execution"]
@@ -1095,7 +1072,7 @@ def _finalize_fuzz_report(raw, invocations):
         or not facts["cleanup_confirmed"]
         or facts["exit_code"] != expected
     ):
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_FUZZ_REPORT", "fuzz result and process termination differ"
         )
     report = dict(raw)
@@ -1115,7 +1092,7 @@ def _fuzz_control_ids(raw):
         or set(value["rules"]) != {"FUZZ_EXCEPTION"}
         or type(value["rules"]["FUZZ_EXCEPTION"]) is not bool
     ):
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_FUZZ_CONTROL", "canonical exact fuzz rule config required"
         )
     return ["FUZZ_EXCEPTION"] if value["rules"]["FUZZ_EXCEPTION"] else []
@@ -1125,9 +1102,7 @@ def _fuzz_disable_rule(raw, rule_id):
     if rule_id != "FUZZ_EXCEPTION" or _deep_audit_io._fuzz_control_ids(raw) != [
         rule_id
     ]:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_FUZZ_CONTROL", "enabled exact fuzz rule required"
-        )
+        raise RuntimeAuditError("E_FUZZ_CONTROL", "enabled exact fuzz rule required")
     value = _deep_audit_io.strict_json(raw)
     value["rules"][rule_id] = False
     return _deep_audit_io.canonical_bytes(value)
@@ -1137,22 +1112,20 @@ def _fuzz_control_args(argv):
     path = _deep_audit_io.Path("/opt/factory/rules/fuzz-control.json")
     offset = 3
     if len(argv) < 3:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_FUZZ_CONTROL", "closed fuzz native arguments required"
         )
     if argv[2].startswith("--factory-control="):
         path = _deep_audit_io.Path(argv[2].removeprefix("--factory-control="))
         offset = 4
     if len(argv) < offset or argv[offset - 1] != "--":
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_FUZZ_CONTROL", "closed fuzz native arguments required"
         )
     with path.open("rb") as stream:
         raw = stream.read(4097)
     if len(raw) > 4096:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_FUZZ_CONTROL", "fuzz config budget exceeded"
-        )
+        raise RuntimeAuditError("E_FUZZ_CONTROL", "fuzz config budget exceeded")
     return (
         _deep_audit_io._fuzz_control_ids(raw),
         _deep_audit_io.sha256_bytes(raw),
@@ -1198,7 +1171,7 @@ def native_fuzz_main(argv: list[str]) -> int:
     def callback(data):
         try:
             _deep_audit_io._fuzz_record_input(state, data)
-        except _deep_audit_io.RuntimeAuditError:
+        except RuntimeAuditError:
             _deep_audit_io._fuzz_snapshot(cov, contract, harness, output, state)
             raise
         try:
@@ -1248,9 +1221,7 @@ def _atheris_challenge_gaps(obligations, code):
 
 def _atheris_challenge_command(profile):
     if profile.get("engine") != "atheris" or len(profile.get("commands", [])) != 1:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_FUZZ_PROFILE", "one pinned Atheris command required"
-        )
+        raise RuntimeAuditError("E_FUZZ_PROFILE", "one pinned Atheris command required")
     command = profile["commands"][0]
     argv = list(command.get("argv", []))
     prefix = [
@@ -1269,9 +1240,7 @@ def _atheris_challenge_command(profile):
         or argv[len(prefix) :] != ["-runs=1000", "-artifact_prefix={scratch}/"]
         or command.get("accepted_exit_codes") != [0, 77]
     ):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_FUZZ_PROFILE", "pinned Atheris argv differs"
-        )
+        raise RuntimeAuditError("E_FUZZ_PROFILE", "pinned Atheris argv differs")
     return {"argv": argv, "accepted_exit_codes": command["accepted_exit_codes"]}
 
 
@@ -1299,13 +1268,11 @@ def _atheris_challenges(profile, contract, source, lane, execution, started):
             or _deep_audit_io.sha256_bytes(baseline) != lane["ruleset_sha256"]
             or _deep_audit_io._fuzz_control_ids(baseline) != ["FUZZ_EXCEPTION"]
         ):
-            raise _deep_audit_io.RuntimeAuditError(
-                "E_FUZZ_CONTROL", "signed fuzz baseline differs"
-            )
+            raise RuntimeAuditError("E_FUZZ_CONTROL", "signed fuzz baseline differs")
         command = _deep_audit_io._atheris_challenge_command(profile)
     except (
         OSError,
-        _deep_audit_io.RuntimeAuditError,
+        RuntimeAuditError,
         ValueError,
         TypeError,
         KeyError,
@@ -1395,7 +1362,7 @@ def _atheris_challenge_control(
         observations.append(observation)
         try:
             _deep_audit_io._atheris_challenge_retained_budget(observations)
-        except _deep_audit_io.RuntimeAuditError:
+        except RuntimeAuditError:
             observations.pop()
             raise
         if observation.get("execution", {}).get("status") != "VERIFIED":
@@ -1411,7 +1378,7 @@ def _atheris_challenge_control(
         )
     except (
         OSError,
-        _deep_audit_io.RuntimeAuditError,
+        RuntimeAuditError,
         ValueError,
         TypeError,
         KeyError,
@@ -1441,7 +1408,7 @@ def _run_atheris_challenge(
 ):
     manifest = challenge.get("fixture_manifest")
     if not isinstance(manifest, dict) or not manifest:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_CHALLENGE_MANIFEST", "signed fixture manifest required"
         )
     manifest = dict(sorted(manifest.items()))
@@ -1483,17 +1450,13 @@ def _run_atheris_challenge(
         with _deep_audit_io.local_file(scratch, corpus_path.name).open("rb") as stream:
             corpus_raw = stream.read(_deep_audit_io.LIMIT + 1)
         if len(corpus_raw) > _deep_audit_io.LIMIT:
-            raise _deep_audit_io.RuntimeAuditError(
-                "E_FUZZ_CORPUS", "retained corpus exceeds budget"
-            )
+            raise RuntimeAuditError("E_FUZZ_CORPUS", "retained corpus exceeds budget")
         with _deep_audit_io.local_file(config_path.parent, config_path.name).open(
             "rb"
         ) as stream:
             effective = stream.read(4097)
         if len(effective) > 4096:
-            raise _deep_audit_io.RuntimeAuditError(
-                "E_FUZZ_CONTROL", "control config exceeds budget"
-            )
+            raise RuntimeAuditError("E_FUZZ_CONTROL", "control config exceeds budget")
         normalized = _deep_audit_io._atheris_challenge_report(
             raw, corpus_raw, effective, challenge, lane, manifest
         )
@@ -1515,7 +1478,7 @@ def _run_atheris_challenge(
 
     timeout = int(deadline - _deep_audit_io.time.monotonic())
     if timeout < 1:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_ADAPTER_TIMEOUT", "shared challenge deadline expired"
         )
     observation = execute(
@@ -1575,22 +1538,16 @@ def _atheris_challenge_report(
         or report.get("errors") != []
         or report.get("control_sha256") != _deep_audit_io.sha256_bytes(effective_config)
     ):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_FUZZ_REPORT", "native control report differs"
-        )
+        raise RuntimeAuditError("E_FUZZ_REPORT", "native control report differs")
     harness_path = challenge["fixture_path"]
     harness = {"path": harness_path, "sha256": manifest[harness_path]}
     sources = dict(manifest)
     if report.get("harness") != harness:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_FUZZ_REPORT", "native harness binding differs"
-        )
+        raise RuntimeAuditError("E_FUZZ_REPORT", "native harness binding differs")
     corpus = _deep_audit_io._validate_fuzz_corpus(corpus_raw, report, sources)
     findings = report.get("findings")
     if not isinstance(findings, list):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_FUZZ_REPORT", "native findings list required"
-        )
+        raise RuntimeAuditError("E_FUZZ_REPORT", "native findings list required")
     for finding in findings:
         if (
             not isinstance(finding, dict)
@@ -1601,27 +1558,19 @@ def _atheris_challenge_report(
             or finding.get("line") != 1
             or finding.get("severity") != "high"
         ):
-            raise _deep_audit_io.RuntimeAuditError(
-                "E_FUZZ_REPORT", "unknown or unbound fuzz finding"
-            )
+            raise RuntimeAuditError("E_FUZZ_REPORT", "unknown or unbound fuzz finding")
         input_sha = _deep_audit_io.require_digest(
             finding.get("input_sha256"), "input_sha256"
         )
         if input_sha not in {item["sha256"] for item in corpus["inputs"]}:
-            raise _deep_audit_io.RuntimeAuditError(
-                "E_FUZZ_REPORT", "finding input is not retained"
-            )
+            raise RuntimeAuditError("E_FUZZ_REPORT", "finding input is not retained")
     expected_count = 1 if challenge["kind"] == "positive" else 0
     if len(findings) != expected_count:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_FUZZ_REPORT", "fuzz control semantics differ"
-        )
+        raise RuntimeAuditError("E_FUZZ_REPORT", "fuzz control semantics differ")
     if _deep_audit_io._fuzz_control_ids(effective_config) != (
         ["FUZZ_EXCEPTION"] if challenge["kind"] != "mutation" else []
     ):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_FUZZ_CONTROL", "effective detector state differs"
-        )
+        raise RuntimeAuditError("E_FUZZ_CONTROL", "effective detector state differs")
     normalized_findings = (
         [{"rule_id": "FUZZ_EXCEPTION", "path": harness_path, "severity": "high"}]
         if findings
@@ -1645,21 +1594,17 @@ def _fuzz_fixture_manifest_binding(manifest, obligation, sources, fixture_path):
         or fixture_path not in manifest
         or not set(manifest) <= paths
     ):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_CHALLENGE_BINDING", "fixture manifest differs"
-        )
+        raise RuntimeAuditError("E_CHALLENGE_BINDING", "fixture manifest differs")
     for path, source_sha in manifest.items():
         _deep_audit_io.relative_path(path)
         _deep_audit_io.require_digest(source_sha, "fixture_sha256")
         if sources.get(path) != source_sha:
-            raise _deep_audit_io.RuntimeAuditError(
-                "E_CHALLENGE_BINDING", "fixture source differs"
-            )
+            raise RuntimeAuditError("E_CHALLENGE_BINDING", "fixture source differs")
 
 
 def _osv_check_deadline(deadline):
     if deadline is not None and _deep_audit_io.time.monotonic() >= deadline:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_ADAPTER_TIMEOUT", "shared challenge deadline expired"
         )
 
@@ -1684,14 +1629,12 @@ def _osv_challenges(profile, contract, source, lane, execution, started):
         _deep_audit_io._osv_policy_inputs(profile, baseline)
         policy = lane["native_policy"]
         if _deep_audit_io.sha256_bytes(baseline) != policy["baseline_config_sha256"]:
-            raise _deep_audit_io.RuntimeAuditError(
-                "E_OSV_POLICY", "signed baseline hash differs"
-            )
+            raise RuntimeAuditError("E_OSV_POLICY", "signed baseline hash differs")
         _deep_audit_io._osv_database_identity(lane, deadline)
         command = _deep_audit_io._osv_challenge_command(profile)
     except (
         OSError,
-        _deep_audit_io.RuntimeAuditError,
+        RuntimeAuditError,
         ValueError,
         TypeError,
         KeyError,
@@ -1757,9 +1700,7 @@ def _osv_challenge_gaps(obligations, code):
 
 def _osv_challenge_command(profile):
     if profile.get("engine") != "osv" or len(profile.get("commands", [])) != 1:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_OSV_PROFILE", "one pinned OSV command required"
-        )
+        raise RuntimeAuditError("E_OSV_PROFILE", "one pinned OSV command required")
     argv = list(profile["commands"][0].get("argv", []))
     try:
         if argv[argv.index("--config") + 1] != "/opt/factory/rules/osv-scanner.toml":
@@ -1768,9 +1709,7 @@ def _osv_challenge_command(profile):
         if argv[argv.index("-r") + 1] != "{source}" or argv[-1] != "{report}":
             raise ValueError
     except (ValueError, IndexError) as exc:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_OSV_PROFILE", "pinned OSV argv differs"
-        ) from exc
+        raise RuntimeAuditError("E_OSV_PROFILE", "pinned OSV argv differs") from exc
     return {
         "argv": argv,
         "accepted_exit_codes": profile["commands"][0]["accepted_exit_codes"],
@@ -1842,7 +1781,7 @@ def _osv_challenge_control(
         if observation.get("execution", {}).get("status") == "VERIFIED":
             try:
                 _deep_audit_io._osv_challenge_retained_budget(observations)
-            except _deep_audit_io.RuntimeAuditError:
+            except RuntimeAuditError:
                 observations.pop()
                 raise
             results[challenge["kind"]] = summary
@@ -1854,7 +1793,7 @@ def _osv_challenge_control(
             )
     except (
         OSError,
-        _deep_audit_io.RuntimeAuditError,
+        RuntimeAuditError,
         ValueError,
         TypeError,
         KeyError,
@@ -1939,7 +1878,7 @@ def _run_osv_challenge(
                 }
             )
         except OSError as exc:
-            raise _deep_audit_io.RuntimeAuditError(
+            raise RuntimeAuditError(
                 "E_OSV_ARTIFACT", "challenge native artifacts unavailable"
             ) from exc
         return report
@@ -1951,7 +1890,7 @@ def _run_osv_challenge(
 
     timeout = int(deadline - _deep_audit_io.time.monotonic())
     if timeout < 1:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_ADAPTER_TIMEOUT", "shared challenge deadline expired"
         )
 
@@ -2027,9 +1966,7 @@ def _osv_parse_challenge_report(
 ):
     report = _deep_audit_io.strict_json(raw)
     if not isinstance(report, dict):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_OSV_REPORT", "native OSV report object required"
-        )
+        raise RuntimeAuditError("E_OSV_REPORT", "native OSV report object required")
     _deep_audit_io._osv_challenge_source_paths(report, source_root, manifest)
     return report
 
@@ -2039,7 +1976,7 @@ def _osv_mutation_path(case, baseline, lane, obligation):
     aliases = lane["native_policy"]["advisory_aliases"][rule]
     effective = _deep_audit_io._osv_suppression_bytes(aliases)
     if _deep_audit_io.sha256_bytes(effective) != lane["mutation_config_sha256"][rule]:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_OSV_MUTATION_BINDING", "signed suppression digest differs"
         )
     path = case / "mutation-osv-scanner.toml"
@@ -2055,7 +1992,7 @@ def _osv_challenge_runner(
     database_path.write_bytes(identity)
     remaining = int(deadline - _deep_audit_io.time.monotonic())
     if remaining < 1:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_ADAPTER_TIMEOUT", "shared challenge deadline expired"
         )
     cancelled = _deep_audit_io.threading.Event()
@@ -2067,11 +2004,11 @@ def _osv_challenge_runner(
     finally:
         timer.cancel()
     if _deep_audit_io._osv_database_identity(lane, deadline) != expected:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_OSV_DATABASE", "database identity drifted during scan"
         )
     if _deep_audit_io.time.monotonic() >= deadline:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_ADAPTER_TIMEOUT", "shared challenge deadline expired"
         )
     return facts
@@ -2152,7 +2089,7 @@ def _osv_challenge_artifacts_valid(records, roles, raw, evidence):
                 return False
             by_role[role] = record
             total += size
-        except (_deep_audit_io.RuntimeAuditError, TypeError, KeyError):
+        except (RuntimeAuditError, TypeError, KeyError):
             return False
     database = _deep_audit_io._osv_native_bytes(evidence["database_identity"])
     expected = {"osv_json_report": raw, "advisory_db_identity": database}
@@ -2194,9 +2131,7 @@ def execute_osv_native_replay(request, source, scratch, timeout):
         or coverage.get("tool_version") != profile["tool_version"]
         or coverage.get("ruleset_sha256") != profile["ruleset_sha256"]
     ):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_OSV_REPLAY", "pinned profile binding differs"
-        )
+        raise RuntimeAuditError("E_OSV_REPLAY", "pinned profile binding differs")
     _deep_audit_io._adapter_sources(source, inventory)
     required = {
         item["path"]: item["sha256"]
@@ -2284,14 +2219,10 @@ def _osv_replay_primary(
     if sorted(findings, key=_deep_audit_io.canonical_bytes) != sorted(
         expected_findings, key=_deep_audit_io.canonical_bytes
     ):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_OSV_REPLAY", "independent findings differ"
-        )
+        raise RuntimeAuditError("E_OSV_REPLAY", "independent findings differ")
     accounting = _osv_source_accounting(report, required, lane["mode"])
     if accounting["state"] != "COMPLETE" or accounting != coverage["source_accounting"]:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_OSV_REPLAY", "independent source accounting differs"
-        )
+        raise RuntimeAuditError("E_OSV_REPLAY", "independent source accounting differs")
     return fresh, report, findings, accounting
 
 
@@ -2328,18 +2259,14 @@ def _osv_replay_controls(
         and set(item["paths"]) <= set(required)
     }
     if set(covered) != expected_obligation_ids:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_OSV_REPLAY", "independent controls incomplete"
-        )
+        raise RuntimeAuditError("E_OSV_REPLAY", "independent controls incomplete")
     return controls
 
 
 def _osv_replay_remaining(deadline):
     remaining = int(deadline - _deep_audit_io.time.monotonic())
     if remaining < 1:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_OSV_REPLAY", "shared replay deadline expired"
-        )
+        raise RuntimeAuditError("E_OSV_REPLAY", "shared replay deadline expired")
     return remaining
 
 
@@ -2358,7 +2285,7 @@ def _osv_replay_control_ids(obligations, lane, required):
         or len(rows) > 192
         or len({(r["id"], r["kind"]) for r in rows}) != len(rows)
     ):
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_OSV_REPLAY", "complete bounded control identities required"
         )
     return rows
@@ -2374,9 +2301,7 @@ def _osv_replay_compare_controls(expected, actual, obligations, lane, required):
         or set(expected_rows) != identities
         or set(actual_rows) != identities
     ):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_OSV_REPLAY", "challenge set or execution differs"
-        )
+        raise RuntimeAuditError("E_OSV_REPLAY", "challenge set or execution differs")
     _deep_audit_io._osv_replay_semantics_match(expected_rows, actual_rows, identities)
     return _deep_audit_io._osv_replay_execution_facts(actual_rows)
 
@@ -2398,9 +2323,7 @@ def _osv_replay_row_map(bundle):
     for row in rows:
         key = (row.get("obligation_id"), row.get("kind"))
         if key in mapped:
-            raise _deep_audit_io.RuntimeAuditError(
-                "E_OSV_REPLAY", "duplicate challenge observation"
-            )
+            raise RuntimeAuditError("E_OSV_REPLAY", "duplicate challenge observation")
         mapped[key] = row
     return mapped
 
@@ -2415,15 +2338,11 @@ def _osv_replay_semantics_match(expected_rows, actual_rows, identities):
             or new_execution.get("status") != "VERIFIED"
             or old.get("osv_control_evidence") != new.get("osv_control_evidence")
         ):
-            raise _deep_audit_io.RuntimeAuditError(
-                "E_OSV_REPLAY", "challenge evidence differs"
-            )
+            raise RuntimeAuditError("E_OSV_REPLAY", "challenge evidence differs")
         results.setdefault(key[0], {})[key[1]] = new["osv_control_evidence"]
     for controls in results.values():
         if not _deep_audit_io._osv_challenge_controls_match(controls):
-            raise _deep_audit_io.RuntimeAuditError(
-                "E_OSV_REPLAY", "challenge semantics differ"
-            )
+            raise RuntimeAuditError("E_OSV_REPLAY", "challenge semantics differ")
 
 
 def _osv_replay_execution_facts(actual_rows):
@@ -2498,9 +2417,7 @@ def execute_codeql_native_replay(request, source, scratch, timeout):
         retained_findings,
         key=_deep_audit_io.canonical_bytes,
     ):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_CODEQL_REPLAY", "independent findings differ"
-        )
+        raise RuntimeAuditError("E_CODEQL_REPLAY", "independent findings differ")
     decoded = _deep_audit_io._codeql_replay_queries(
         profile, coverage, fresh, source, scratch, deadline
     )
@@ -2528,7 +2445,7 @@ def execute_codeql_native_replay(request, source, scratch, timeout):
 def _codeql_replay_remaining(deadline):
     remaining = int(deadline - _deep_audit_io.time.monotonic())
     if remaining < 1:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_CODEQL_REPLAY", "independent replay deadline exhausted"
         )
     return remaining
@@ -2542,7 +2459,7 @@ def _codeql_replay_selection(actual, expected):
         "query_inventory_sha256",
     ):
         if actual[field] != expected[field]:
-            raise _deep_audit_io.RuntimeAuditError(
+            raise RuntimeAuditError(
                 "E_CODEQL_REPLAY", "independent query selection differs"
             )
 
@@ -2585,22 +2502,93 @@ def _codeql_replay_fresh(profile, source, scratch, inventory, lane, deadline):
     }
 
 
-def _codeql_replay_queries(profile, coverage, fresh, source, scratch, deadline):
-    from concurrent.futures import ThreadPoolExecutor
+# Three pairs fit the shared capture without lowering either decode's 1 MiB limit.
+_CODEQL_REPLAY_PAIRS_PER_SESSION = 3
+_CODEQL_REPLAY_STREAM_LIMIT = 1_048_576
 
+
+def _codeql_replay_queries(profile, coverage, fresh, source, scratch, deadline):
     expected = {
         row["rule_id"]: row for row in coverage["codeql_query_execution"]["rules"]
     }
     actual = {row["rule_id"]: row for row in fresh["execution"]["rules"]}
     if set(expected) != set(actual):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_CODEQL_REPLAY", "independent query records differ"
-        )
+        raise RuntimeAuditError("E_CODEQL_REPLAY", "independent query records differ")
+    pairs = [(expected[rule], actual[rule]) for rule in sorted(expected)]
+    replay = (
+        _codeql_replay_batched_pairs
+        if profile.get("tool_version") == "2.27.1"
+        else _codeql_replay_individual_pairs
+    )
     decoded, total = {}, 0
+    for (old, new), (left, right) in zip(
+        pairs, replay(profile, pairs, source, scratch, deadline), strict=True
+    ):
+        total += len(_deep_audit_io.canonical_bytes(left)) + len(
+            _deep_audit_io.canonical_bytes(right)
+        )
+        if total > 536_870_912:
+            raise RuntimeAuditError("E_CODEQL_REPLAY", "decoded replay budget exceeded")
+        decoded[old["rule_id"]] = _codeql_replay_query_digest(
+            old, new, left, right, coverage
+        )
+    return decoded
+
+
+def _codeql_replay_batched_pairs(profile, pairs, source, scratch, deadline):
+    step = _CODEQL_REPLAY_PAIRS_PER_SESSION
+    for start in range(0, len(pairs), step):
+        batch = pairs[start : start + step]
+        directory = scratch / f"replay-values-{start}"
+        directory.mkdir()
+        commands = []
+        for index, (old, new) in enumerate(batch):
+            worker = directory / f"worker-{index}.bqrs"
+            fresh = directory / f"fresh-{index}.bqrs"
+            for path, record in ((worker, old), (fresh, new)):
+                path.write_bytes(
+                    _deep_audit_io._codeql_blob_bytes(
+                        record["native_artifacts"]["result"]
+                    )
+                )
+            commands.extend(
+                (
+                    ["bqrs", "info", str(worker), "--format=json"],
+                    _codeql_replay_decode_args(worker),
+                    _codeql_replay_decode_args(fresh),
+                )
+            )
+        requests = b"".join(
+            _deep_audit_io.canonical_bytes(args) + b"\0" for args in commands
+        )
+        limits = (
+            65_536,
+            _CODEQL_REPLAY_STREAM_LIMIT,
+            _CODEQL_REPLAY_STREAM_LIMIT,
+        ) * len(batch)
+        frames, _ = _codeql_run_session(
+            profile, source, directory, deadline, requests, limits
+        )
+        for index, (old, new) in enumerate(batch):
+            info, left, right = frames[index * 3 : index * 3 + 3]
+            yield (
+                _codeql_replay_decoded(old, info, left),
+                _codeql_replay_decoded(
+                    new,
+                    _deep_audit_io._codeql_blob_bytes(
+                        new["native_artifacts"]["info"], 65_536
+                    ),
+                    right,
+                ),
+            )
+
+
+def _codeql_replay_individual_pairs(profile, pairs, source, scratch, deadline):
+    from concurrent.futures import ThreadPoolExecutor
+
     decode = _deep_audit_io._codeql_replay_decode
     with ThreadPoolExecutor(max_workers=2) as pool:
-        for index, rule_id in enumerate(sorted(expected)):
-            old, new = expected[rule_id], actual[rule_id]
+        for index, (old, new) in enumerate(pairs):
             directory = scratch / f"replay-values-{index}"
             directory.mkdir()
             worker = pool.submit(
@@ -2616,18 +2604,7 @@ def _codeql_replay_queries(profile, coverage, fresh, source, scratch, deadline):
                 deadline,
                 info_already_verified=True,
             )
-            left, right = worker.result(), verifier.result()
-            total += len(_deep_audit_io.canonical_bytes(left)) + len(
-                _deep_audit_io.canonical_bytes(right)
-            )
-            if total > 536_870_912:
-                raise _deep_audit_io.RuntimeAuditError(
-                    "E_CODEQL_REPLAY", "decoded replay budget exceeded"
-                )
-            decoded[rule_id] = _codeql_replay_query_digest(
-                old, new, left, right, coverage
-            )
-    return decoded
+            yield worker.result(), verifier.result()
 
 
 _CODEQL_EXTRACTED_FILES_QUERY = (
@@ -2652,9 +2629,7 @@ def _codeql_replay_query_digest(old, new, left, right, coverage):
         left = _codeql_extracted_file_rows(left, required)
         right = _codeql_extracted_file_rows(right, required)
     if left != right:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_CODEQL_REPLAY", "independent query values differ"
-        )
+        raise RuntimeAuditError("E_CODEQL_REPLAY", "independent query values differ")
     return _deep_audit_io.digest(left)
 
 
@@ -2665,7 +2640,7 @@ def _codeql_extracted_file_rows(values, required):
         set(values) != {"#select"}
         or values["#select"]["columns"] != _CODEQL_EXTRACTED_FILES_COLUMNS
     ):
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_CODEQL_REPLAY", "extracted-files decoded column schema differs"
         )
     by_path, ids = {}, set()
@@ -2673,7 +2648,7 @@ def _codeql_extracted_file_rows(values, required):
         location = _codeql_extracted_file_location(entity, detail)
         path = unquote(location["uri"].removeprefix("file:///src/"), errors="strict")
         if path not in required or path in by_path or entity["id"] in ids:
-            raise _deep_audit_io.RuntimeAuditError(
+            raise RuntimeAuditError(
                 "E_CODEQL_REPLAY",
                 "extracted-files path or entity correspondence differs",
             )
@@ -2682,9 +2657,7 @@ def _codeql_extracted_file_rows(values, required):
         # path preserves the one-to-one relationship while retaining all other values.
         by_path[path] = (entity["label"], location, detail)
     if by_path.keys() != required:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_CODEQL_REPLAY", "extracted-files inventory differs"
-        )
+        raise RuntimeAuditError("E_CODEQL_REPLAY", "extracted-files inventory differs")
     return by_path
 
 
@@ -2697,7 +2670,7 @@ def _codeql_extracted_file_location(entity, detail):
         or not isinstance(entity["label"], str)
         or not isinstance(detail, str)
     ):
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_CODEQL_REPLAY", "extracted-files entity or detail has invalid type"
         )
     location = entity["url"]
@@ -2711,7 +2684,7 @@ def _codeql_extracted_file_location(entity, detail):
             for key in _CODEQL_FILE_COORDINATES
         )
     ):
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_CODEQL_REPLAY", "extracted-files location has invalid shape"
         )
     return location
@@ -2739,9 +2712,11 @@ def _codeql_replay_source_values(profile, coverage, fresh, source, scratch, dead
             )
         )
     if values[0] != values[1]:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_CODEQL_REPLAY", "independent source values differ"
-        )
+        raise RuntimeAuditError("E_CODEQL_REPLAY", "independent source values differ")
+
+
+def _codeql_replay_decode_args(path):
+    return ["bqrs", "decode", "--format=json", "--entities=all", "--", str(path)]
 
 
 def _codeql_replay_decode(
@@ -2752,17 +2727,7 @@ def _codeql_replay_decode(
         _deep_audit_io._codeql_blob_bytes(record["native_artifacts"]["result"])
     )
     executable = profile["version_argv"][0]
-    commands = [
-        [
-            executable,
-            "bqrs",
-            "decode",
-            "--format=json",
-            "--entities=all",
-            "--",
-            str(result),
-        ],
-    ]
+    commands = [[executable, *_codeql_replay_decode_args(result)]]
     if not info_already_verified:
         commands.insert(0, [executable, "bqrs", "info", str(result), "--format=json"])
     capture = directory / label
@@ -2784,45 +2749,41 @@ def _codeql_replay_decode(
             "rb"
         ) as stream:
             info = stream.read(65_537)
-    sets = _deep_audit_io._codeql_result_sets(info)
-    if sets != record["result_sets"]:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_CODEQL_REPLAY", "independent result metadata differs"
-        )
     with _deep_audit_io.local_file(
         capture, f"step-{len(commands) - 1}/stdout.log"
     ).open("rb") as stream:
-        values = _deep_audit_io.strict_json(
-            stream.read(_deep_audit_io.NATIVE_COVERAGE_LIMIT + 1)
+        decoded = stream.read(_CODEQL_REPLAY_STREAM_LIMIT + 1)
+    return _codeql_replay_decoded(record, info, decoded)
+
+
+def _codeql_replay_decoded(record, info, decoded):
+    sets = _deep_audit_io._codeql_result_sets(info)
+    if sets != record["result_sets"]:
+        raise RuntimeAuditError(
+            "E_CODEQL_REPLAY", "independent result metadata differs"
         )
-    return _deep_audit_io._codeql_replay_values(values, sets)
+    return _deep_audit_io._codeql_replay_values(
+        _deep_audit_io.strict_json(decoded), sets
+    )
 
 
 def _codeql_replay_values(values, sets):
     if set(values) != {item["name"] for item in sets}:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_CODEQL_REPLAY", "decoded result sets differ"
-        )
+        raise RuntimeAuditError("E_CODEQL_REPLAY", "decoded result sets differ")
     canonical = {}
     for item in sets:
         value = values[item["name"]]
         if set(value) != {"columns", "tuples"}:
-            raise _deep_audit_io.RuntimeAuditError(
+            raise RuntimeAuditError(
                 "E_CODEQL_REPLAY", "unexpected decoded result fields"
             )
         columns, rows = value["columns"], value["tuples"]
         if not isinstance(columns, list) or len(columns) != item["columns"]:
-            raise _deep_audit_io.RuntimeAuditError(
-                "E_CODEQL_REPLAY", "decoded columns differ"
-            )
+            raise RuntimeAuditError("E_CODEQL_REPLAY", "decoded columns differ")
         if not isinstance(rows, list) or len(rows) != item["rows"]:
-            raise _deep_audit_io.RuntimeAuditError(
-                "E_CODEQL_REPLAY", "decoded row count differs"
-            )
+            raise RuntimeAuditError("E_CODEQL_REPLAY", "decoded row count differs")
         if any(not isinstance(row, list) or len(row) != len(columns) for row in rows):
-            raise _deep_audit_io.RuntimeAuditError(
-                "E_CODEQL_REPLAY", "decoded tuple shape differs"
-            )
+            raise RuntimeAuditError("E_CODEQL_REPLAY", "decoded tuple shape differs")
         canonical[item["name"]] = {
             "columns": columns,
             "tuples": sorted(rows, key=_deep_audit_io.canonical_bytes),
@@ -2838,7 +2799,7 @@ def _codeql_replay_sources(expected, actual, inventory, lane):
         "archived_sources",
     ):
         if expected[field] != actual[field]:
-            raise _deep_audit_io.RuntimeAuditError(
+            raise RuntimeAuditError(
                 "E_CODEQL_REPLAY", "independent source measurement differs"
             )
     for measurement in (expected, actual):
@@ -2848,7 +2809,7 @@ def _codeql_replay_sources(expected, actual, inventory, lane):
             ]
             != "COMPLETE"
         ):
-            raise _deep_audit_io.RuntimeAuditError(
+            raise RuntimeAuditError(
                 "E_CODEQL_REPLAY", "source extraction is incomplete"
             )
 
@@ -2901,7 +2862,7 @@ def _codeql_challenge_case(
     try:
         remaining = int(deadline - _deep_audit_io.time.monotonic())
         if remaining < 1:
-            raise _deep_audit_io.RuntimeAuditError(
+            raise RuntimeAuditError(
                 "E_ADAPTER_TIMEOUT", "CodeQL challenge deadline exhausted"
             )
         observations.append(
@@ -2919,7 +2880,7 @@ def _codeql_challenge_case(
         )
     except (
         OSError,
-        _deep_audit_io.RuntimeAuditError,
+        RuntimeAuditError,
         ValueError,
         TypeError,
         KeyError,
@@ -2935,15 +2896,13 @@ def _codeql_challenge_inputs(
     profile, source, lane, execution, obligation, challenge, case
 ):
     if challenge.get("fixture_manifest") is None:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_CODEQL_CHALLENGE", "signed multi-file manifest required"
         )
     baseline = execution["codeql_query_inventory"]
     _deep_audit_io.verify_codeql_query_selection(baseline)
     if lane.get("rule_ids") != sorted(baseline["query_ids"]):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_CODEQL_CHALLENGE", "complete query ID lane required"
-        )
+        raise RuntimeAuditError("E_CODEQL_CHALLENGE", "complete query ID lane required")
     suite = _deep_audit_io.local_file(
         _deep_audit_io.Path(profile["commands"][1]["argv"][4]).parent,
         _deep_audit_io.Path(profile["commands"][1]["argv"][4]).name,
@@ -2952,9 +2911,7 @@ def _codeql_challenge_inputs(
         _deep_audit_io.sha256_bytes(_deep_audit_io._codeql_suite_bytes(suite))
         != baseline["suite_sha256"]
     ):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_CODEQL_CHALLENGE", "baseline suite changed"
-        )
+        raise RuntimeAuditError("E_CODEQL_CHALLENGE", "baseline suite changed")
     manifest = dict(sorted(challenge["fixture_manifest"].items()))
     _deep_audit_io._semgrep_fixture_binding(
         manifest, obligation, source, challenge["fixture_path"]
@@ -2977,7 +2934,7 @@ def _codeql_mutation_suite(case, suite, rule_id):
     _deep_audit_io.relative_path(relative)
     parts = relative.split("/")
     if len(parts) != 5 or parts[0] != "codeql" or parts[3] != "codeql-suites":
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_CODEQL_CHALLENGE", "pinned CodeQL suite location required"
         )
     raw = (
@@ -2998,7 +2955,7 @@ def _codeql_challenge_selection(
     )
     remaining = int(deadline - _deep_audit_io.time.monotonic())
     if remaining < 1:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_ADAPTER_TIMEOUT", "query selection deadline exhausted"
         )
     inventory = _deep_audit_io.resolve_codeql_query_inventory(
@@ -3019,7 +2976,7 @@ def _codeql_challenge_steps(profile, bindings, suite, lane=None):
         or commands[0]["argv"][1:3] != ["database", "create"]
         or commands[1]["argv"][1:3] != ["database", "analyze"]
     ):
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_CODEQL_CHALLENGE", "pinned three-step CodeQL profile required"
         )
     commands[1]["argv"][4] = str(suite)
@@ -3035,7 +2992,7 @@ def _codeql_steps_runner(commands, source, budget, scratch, *, expected_steps=3)
     for index, command in enumerate(commands):
         remaining = int(budget - (_deep_audit_io.time.monotonic() - started))
         if remaining < 1:
-            raise _deep_audit_io.RuntimeAuditError(
+            raise RuntimeAuditError(
                 "E_ADAPTER_TIMEOUT", "CodeQL steps exhausted deadline"
             )
         directory = scratch / f"step-{index}"
@@ -3053,7 +3010,7 @@ def _codeql_steps_runner(commands, source, budget, scratch, *, expected_steps=3)
         if _deep_audit_io._adapter_command_failed(
             facts, command["accepted_exit_codes"], started + budget
         ):
-            raise _deep_audit_io.RuntimeAuditError(
+            raise RuntimeAuditError(
                 "E_CODEQL_CHALLENGE", "CodeQL native step failed or cleanup uncertain"
             )
         _deep_audit_io._codeql_step_streams(facts, out, err, streams)
@@ -3081,9 +3038,7 @@ def _codeql_step_streams(facts, out, err, streams):
             or _deep_audit_io.sha256_bytes(raw) != facts[role + "_sha256"]
             or len(raw) != facts[role + "_bytes"]
         ):
-            raise _deep_audit_io.RuntimeAuditError(
-                "E_CODEQL_CHALLENGE", "native stream bytes differ"
-            )
+            raise RuntimeAuditError("E_CODEQL_CHALLENGE", "native stream bytes differ")
         streams[role].extend(raw)
 
 
@@ -3149,7 +3104,7 @@ def _execute_codeql_challenge(
 
     def runner(argv, cwd, budget, run_scratch):
         if argv != commands[0]["argv"]:
-            raise _deep_audit_io.RuntimeAuditError(
+            raise RuntimeAuditError(
                 "E_CODEQL_CHALLENGE", "create argv differs from profile"
             )
         facts, invocations = _deep_audit_io._codeql_steps_runner(
@@ -3173,7 +3128,7 @@ def _execute_codeql_challenge(
 
     remaining = int(deadline - _deep_audit_io.time.monotonic())
     if remaining < 1:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_ADAPTER_TIMEOUT", "native challenge deadline exhausted"
         )
     observation = _deep_audit_io._native_challenge_executor()(
@@ -3321,9 +3276,7 @@ def _trivy_obligations(contract, lane):
 
 def _trivy_challenge_command(profile):
     if profile.get("engine") != "trivy" or len(profile.get("commands", [])) != 1:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_TRIVY_PROFILE", "one pinned Trivy command required"
-        )
+        raise RuntimeAuditError("E_TRIVY_PROFILE", "one pinned Trivy command required")
     argv = list(profile["commands"][0].get("argv", []))
     try:
         if argv[argv.index("--format") + 1] != "sarif":
@@ -3333,7 +3286,7 @@ def _trivy_challenge_command(profile):
         if argv[-1] != "{source}":
             raise ValueError
     except (ValueError, IndexError) as exc:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_TRIVY_PROFILE", "pinned command template differs"
         ) from exc
     return {
@@ -3416,7 +3369,7 @@ def _trivy_challenge_control(
         )
     except (
         OSError,
-        _deep_audit_io.RuntimeAuditError,
+        RuntimeAuditError,
         ValueError,
         TypeError,
         KeyError,
@@ -3547,7 +3500,7 @@ def _run_trivy_challenge(
         else None,
     )
     if checked["state"] != "VERIFIED":
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_TRIVY_EXECUTION", "paired native evidence did not verify"
         )
     return observation
@@ -3558,7 +3511,7 @@ def _trivy_mutation_path(case, baseline, lane, obligation):
     effective = _deep_audit_io._trivy_mutation(baseline, rule_id)
     expected = lane.get("mutation_config_sha256", {}).get(rule_id)
     if _deep_audit_io.sha256_bytes(effective) != expected:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_TRIVY_MUTATION_BINDING", "signed ignorefile digest differs"
         )
     path = case / "mutation-trivyignore"
@@ -3570,18 +3523,14 @@ def _trivy_effective_ids(ignore, lane):
     excluded = set(_deep_audit_io._trivy_ignore_ids(ignore))
     ids = lane.get("rule_ids")
     if not isinstance(ids, list) or not excluded <= set(ids):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_TRIVY_POLICY", "ignore IDs exceed signed checks"
-        )
+        raise RuntimeAuditError("E_TRIVY_POLICY", "ignore IDs exceed signed checks")
     return [rule for rule in ids if rule not in excluded]
 
 
 def _trivy_challenge_report(raw, profile, source_root, sources, matrix):
     report = _deep_audit_io.strict_json(raw)
     if not isinstance(report, dict):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_CHALLENGE_REPORT", "native SARIF object required"
-        )
+        raise RuntimeAuditError("E_CHALLENGE_REPORT", "native SARIF object required")
     report = _deep_audit_io._native_sarif_metadata(report, profile, [])
     _deep_audit_io._normalize_challenge_sarif_paths(report, source_root)
     report = _deep_audit_io._native_sarif_paths(report, sources)
@@ -3597,9 +3546,7 @@ def _trivy_challenge_report(raw, profile, source_root, sources, matrix):
     for run in report["runs"]:
         properties = run.setdefault("properties", {})
         if not isinstance(properties, dict):
-            raise _deep_audit_io.RuntimeAuditError(
-                "E_CHALLENGE_REPORT", "SARIF properties malformed"
-            )
+            raise RuntimeAuditError("E_CHALLENGE_REPORT", "SARIF properties malformed")
         properties["factory_trivy_checks"] = status_rows
     return report
 
@@ -3690,7 +3637,7 @@ def _gitleaks_challenges(profile, contract, source, lane, execution, started):
                     )
                 except (
                     OSError,
-                    _deep_audit_io.RuntimeAuditError,
+                    RuntimeAuditError,
                     ValueError,
                     TypeError,
                     KeyError,
@@ -3751,7 +3698,7 @@ def _runtime_challenges(profile, contract, source, lane, execution, started):
                     observations.append(observation)
                 except (
                     OSError,
-                    _deep_audit_io.RuntimeAuditError,
+                    RuntimeAuditError,
                     ValueError,
                     TypeError,
                     KeyError,
@@ -3920,7 +3867,7 @@ def _semgrep_challenge_result(
         )
     except (
         OSError,
-        _deep_audit_io.RuntimeAuditError,
+        RuntimeAuditError,
         ValueError,
         TypeError,
         KeyError,
@@ -3936,7 +3883,7 @@ def _semgrep_challenge_command(profile, *, execution_context=None):
     from .deep_audit_attestation import _OPENGREP_VERSIONS, _php_interfile_flags
 
     if profile.get("engine") != "semgrep" or len(profile.get("commands", [])) != 1:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_SEMGREP_PROFILE", "one pinned Semgrep command required"
         )
     argv = profile["commands"][0].get("argv")
@@ -3967,9 +3914,7 @@ def _semgrep_challenge_command(profile, *, execution_context=None):
         expected[0] = execution_context["executable"]
         expected[expected.index("--config") + 1] = execution_context["rules_path"]
     if argv != expected:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_SEMGREP_PROFILE", "pinned command differs"
-        )
+        raise RuntimeAuditError("E_SEMGREP_PROFILE", "pinned command differs")
     result = list(argv)
     result[result.index("--config") + 1] = "{config}"
     result.insert(result.index("--config"), "--no-rewrite-rule-ids")
@@ -4116,9 +4061,7 @@ def _semgrep_challenge_report(
 ):
     report = _deep_audit_io.strict_json(raw)
     if not isinstance(report, dict):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_CHALLENGE_REPORT", "native SARIF object required"
-        )
+        raise RuntimeAuditError("E_CHALLENGE_REPORT", "native SARIF object required")
     report = _deep_audit_io._native_sarif_metadata(report, profile, [])
     if execution_context:
         from .deep_audit_sarif import (
@@ -4175,12 +4118,10 @@ def _runtime_challenge(
     if not _deep_audit_io._gitleaks_challenge_allowed(
         challenge, obligation, source_bindings, command, lane
     ):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_CHALLENGE_BINDING", "runtime challenge is not bound"
-        )
+        raise RuntimeAuditError("E_CHALLENGE_BINDING", "runtime challenge is not bound")
     remaining = int(deadline - _deep_audit_io.time.monotonic())
     if remaining < 1:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_ADAPTER_TIMEOUT", "runtime challenge budget exhausted"
         )
     fixture_path = _deep_audit_io.relative_path(challenge["fixture_path"])
@@ -4266,7 +4207,7 @@ def _runtime_encoded_argv(argv):
         code_index = result.index("-c") + 1
         code = result[code_index].encode("utf-8")
     except (ValueError, IndexError, AttributeError) as exc:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_RUNTIME_PROFILE", "runtime profile command malformed"
         ) from exc
     encoded = base64.b64encode(code).decode("ascii")
@@ -4282,7 +4223,7 @@ def _runtime_mutation_config(case, baseline, lane, obligation):
         _deep_audit_io.sha256_bytes(changed) != expected
         or _deep_audit_io._runtime_rule_ids(changed) != []
     ):
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_RUNTIME_MUTATION_BINDING", "signed mutation config differs"
         )
     path = case / "mutation.toml"
@@ -4296,35 +4237,29 @@ def _runtime_challenge_report(junit, coverage_path, manifest, lane, challenge):
         or b"<!DOCTYPE" in junit.upper()
         or b"<!ENTITY" in junit.upper()
     ):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_RUNTIME_REPORT", "unsafe or oversized JUnit"
-        )
+        raise RuntimeAuditError("E_RUNTIME_REPORT", "unsafe or oversized JUnit")
     tests, findings, harness, _junit_hash = _deep_audit_io._parse_runtime_junit(
         junit, manifest
     )
     if challenge["kind"] == "positive" and not any(
         finding["path"] == challenge["fixture_path"] for finding in findings
     ):
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_CHALLENGE_SEMANTICS", "positive runtime control did not fail"
         )
     if challenge["kind"] in {"negative", "mutation"} and findings:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_CHALLENGE_SEMANTICS", "clean runtime control failed"
-        )
+        raise RuntimeAuditError("E_CHALLENGE_SEMANTICS", "clean runtime control failed")
     if challenge["kind"] == "mutation" and not _deep_audit_io._runtime_has_sentinel(
         junit, challenge["fixture_path"]
     ):
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_RUNTIME_SENTINEL", "mutation control lacks a passing sentinel"
         )
     artifact = _deep_audit_io.local_file(coverage_path.parent, "coverage.json")
     with artifact.open("rb") as stream:
         coverage = _deep_audit_io.strict_json(stream.read(_deep_audit_io.LIMIT + 1))
     if coverage.get("meta", {}).get("branch_coverage") is not True:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_RUNTIME_COVERAGE", "native branch coverage missing"
-        )
+        raise RuntimeAuditError("E_RUNTIME_COVERAGE", "native branch coverage missing")
     native = {
         "schema": "factory.deep-runtime-observations.v1",
         "engine": "runtime",
@@ -4465,7 +4400,7 @@ def _run_gitleaks_challenge(
             not isinstance(expected_mutation, str)
             or _deep_audit_io.sha256_bytes(mutated_config) != expected_mutation
         ):
-            raise _deep_audit_io.RuntimeAuditError(
+            raise RuntimeAuditError(
                 "E_GITLEAKS_MUTATION_BINDING", "signed mutation config digest differs"
             )
         config_path = case / "mutation.toml"
@@ -4537,9 +4472,7 @@ def _run_gitleaks_challenge(
 def _gitleaks_challenge_report(raw, profile, source_root, sources):
     report = _deep_audit_io.strict_json(raw)
     if not isinstance(report, dict):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_CHALLENGE_REPORT", "native report object required"
-        )
+        raise RuntimeAuditError("E_CHALLENGE_REPORT", "native report object required")
     report = _deep_audit_io._native_sarif_metadata(report, profile, [])
     _deep_audit_io._normalize_challenge_sarif_paths(report, source_root)
     return _deep_audit_io._native_sarif_paths(report, sources)
