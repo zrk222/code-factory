@@ -12,6 +12,9 @@ const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const profileVariant = variant === 'typescript' ? 'javascript' : variant;
 const profilePath = `deploy/deep-adapters/profiles/codeql-${profileVariant}-full.json`;
 const fixtureRoot = 'deploy/deep-adapters/rules/tests/codeql-cross-file';
+const iframeFixture = 'iframe-input.fixture';
+const iframeSource = 'iframe-input.ts';
+const iframeRule = 'js/factory-iframe-url-without-validator';
 const receipt = { schema: 'factory.codeql-cross-file-controls.v1', state: 'BLOCKED',
   observed_at: new Date().toISOString(), image, source: {}, controls: [], executions: [],
   variant, claim_boundary: 'Native cross-module or workflow-injection positive and safe controls; no universal accuracy or release approval.' };
@@ -65,6 +68,7 @@ try {
   const fixtures = Object.keys(targets);
   const vulnerableCall = ['child_process.', 'exec', '(alias)'].join('');
   for (const name of fixtures) receipt.source[`${fixtureRoot}/${name}`] = hash(readFileSync(`${fixtureRoot}/${name}`));
+  if (variant === 'typescript') receipt.source[`${fixtureRoot}/${iframeFixture}`] = hash(readFileSync(`${fixtureRoot}/${iframeFixture}`));
   const id = docker(['image', 'inspect', image, '--format', '{{.Id}}']).trim();
   if (!/^sha256:[a-f0-9]{64}$/.test(id)) throw new Error('Immutable image ID required');
   receipt.image_id = id;
@@ -78,7 +82,8 @@ try {
     const source = join(workspace, 'source');
     mkdirSync(source, { recursive: true });
     const files = [];
-    for (const name of fixtures) {
+    const stagedTargets = variant === 'typescript' && positive ? { ...targets, [iframeFixture]: iframeSource } : targets;
+    for (const [name, target] of Object.entries(stagedTargets)) {
       let content = readFileSync(`${fixtureRoot}/${name}`, 'utf8');
       if (variant === 'python' && name === 'python-service.fixture') {
         const unsafe = `connection.execute("SELECT name FROM users WHERE name = '" + name + "'")`;
@@ -99,8 +104,7 @@ try {
         if (content.split(unsafe).length !== 2) throw new Error('Expected exactly one Ruby command control replacement');
         if (!positive) content = content.replace(unsafe, 'system("report-tool", "--format", format)');
       }
-      if (variant === 'typescript') content = 'type FixtureLabel = string;\n' + content;
-      const target = targets[name];
+      if (variant === 'typescript' && name !== iframeFixture) content = 'type FixtureLabel = string;\n' + content;
       mkdirSync(dirname(join(source, target)), { recursive: true });
       writeFileSync(join(source, target), content);
       files.push({ path: target, sha256: hash(Buffer.from(content)), language: variant === 'actions' ? 'configuration' : variant });
@@ -159,6 +163,19 @@ try {
     record.flow_evidence = orderedFlows.length ? 'OBSERVED' : 'NOT_EMITTED';
     const evidenceObserved = variant === 'actions' ? workflowLocation : crossFileFlow;
     if (positive && (!commands.length || !evidenceObserved)) throw new Error('Required native finding location or ordered cross-file trace missing');
+    if (variant === 'typescript' && positive) {
+      const iframeFindings = findings.filter(result => result.ruleId === iframeRule);
+      const locations = iframeFindings.flatMap(result => result.locations ?? []).map(({ physicalLocation }) =>
+        [physicalLocation?.artifactLocation?.uri, physicalLocation?.region?.startLine]);
+      const expected = [3, 14, 20, 30, 42].map(line => [iframeSource, line]);
+      const metadata = artifact.runs.flatMap(run => run.tool.driver.rules ?? []).filter(rule => rule.id === iframeRule);
+      if (iframeFindings.length !== expected.length || iframeFindings.some(result => result.locations?.length !== 1)
+        || JSON.stringify(locations.sort((a, b) => a[1] - b[1])) !== JSON.stringify(expected)
+        || metadata.length !== 1 || !metadata[0].properties?.tags?.includes('external/cwe/cwe-079')) {
+        throw new Error('TypeScript iframe validation controls differ');
+      }
+      record.iframe_validation = { rule: iframeRule, locations, guarded_controls: 2 };
+    }
     if (!positive && findings.length) throw new Error('Safe control produced findings');
     record.state = 'PASS';
     console.log(JSON.stringify({ positive, state: record.state, findings: record.findings, flow_paths: record.flow_paths }));

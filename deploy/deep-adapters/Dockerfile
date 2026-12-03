@@ -81,8 +81,17 @@ FROM codeql-bundle AS codeql-javascript-worker
 COPY --from=codeql-node-source /usr/local/bin/node /usr/local/bin/node
 COPY --from=codeql-node-source /usr/local/LICENSE /usr/local/share/licenses/node/LICENSE
 RUN test "$(node --version)" = v22.23.5
-RUN chmod -R a+rX /opt/codeql/codeql/qlpacks/codeql/javascript-queries/2.4.6
-RUN /opt/codeql/codeql/codeql resolve queries --format=json /opt/codeql/codeql/qlpacks/codeql/javascript-queries/2.4.6/codeql-suites/javascript-security-extended.qls > /tmp/native-queries.json && python -c 'import json,pathlib; q=json.load(open("/tmp/native-queries.json")); assert q and all(pathlib.Path(p).with_suffix(".qlx").is_file() for p in q); print("Verified bundled compiled queries:",len(q))' && rm /tmp/native-queries.json
+COPY --chmod=0555 deploy/deep-adapters/bin/codeql-check-suite /opt/factory/bin/codeql-check-suite
+COPY deploy/deep-adapters/rules/codeql-models/javascript-iframe-validation/ /opt/codeql/codeql/qlpacks/factory/javascript-iframe-validation/0.0.1/
+RUN pack=/opt/codeql/codeql/qlpacks/factory/javascript-iframe-validation/0.0.1 \
+ && compiled=/tmp/javascript-pack/factory/javascript-iframe-validation/0.0.1 \
+ && /opt/codeql/codeql/codeql pack create --threads=1 --ram=2800 --output=/tmp/javascript-pack "$pack" \
+ && cp "$compiled/IframeUrlWithAllowedSchemeOrValidator.qlx" "$pack/" \
+ && mkdir -p "$pack/.codeql" \
+ && cp -a "$compiled/.codeql/precompiled" "$pack/.codeql/" \
+ && chmod -R a+rX "$pack" \
+ && /opt/factory/bin/codeql-check-suite javascript 2.4.6 "$pack/security-extended.qls" \
+ && rm -rf /tmp/javascript-pack
 COPY --chown=1000:1000 deploy/deep-adapters/profiles/codeql-javascript-full.json /opt/factory/adapter-profile.json
 USER 1000:1000
 LABEL io.code-factory.configured="true" io.code-factory.analysis-depth="interprocedural-full" io.code-factory.language="javascript-typescript"

@@ -1,0 +1,46 @@
+import validUrl from "validator/lib/isURL";
+
+export function unguarded(address) {
+  const frame = document.createElement("iframe");
+  frame.src = address;
+}
+
+export function rejectedOnFailure(address) {
+  if (!validUrl(address, { protocols: ["https"], require_protocol: true })) throw new Error("invalid URL");
+  const frame = document.createElement("iframe");
+  frame.src = address;
+}
+
+export function checksDifferentInput(address, unusedAddress) {
+  if (!validUrl(unusedAddress, { protocols: ["https"], require_protocol: true })) throw new Error("invalid URL");
+  const frame = document.createElement("iframe");
+  frame.src = address;
+}
+
+export function ignoresResult(address) {
+  validUrl(address, { protocols: ["https"], require_protocol: true });
+  const frame = document.createElement("iframe");
+  frame.src = address;
+}
+
+function unrelatedValidator(address) {
+  return address.length > 0;
+}
+
+export function checksUnrelatedPredicate(address) {
+  if (!unrelatedValidator(address)) throw new Error("invalid URL");
+  const frame = document.createElement("iframe");
+  frame.src = address;
+}
+
+export function usesExplicitHttpsScheme(address) {
+  if (!address.startsWith("https://")) throw new Error("invalid scheme");
+  const frame = document.createElement("iframe");
+  frame.src = address;
+}
+
+export function checksPartialPrefix(address) {
+  if (!address.startsWith("https")) throw new Error("invalid scheme");
+  const frame = document.createElement("iframe");
+  frame.src = address;
+}

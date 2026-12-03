@@ -1,0 +1,4 @@
+- import: codeql-suites/javascript-security-extended.qls
+  from: codeql/javascript-queries
+  version: 2.4.6
+- query: IframeUrlWithAllowedSchemeOrValidator.ql

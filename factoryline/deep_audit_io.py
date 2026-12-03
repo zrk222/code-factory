@@ -38,12 +38,6 @@ from .runtime_audit_common import (
     sha256_bytes,
 )
 
-_FACTORY_CODEQL_QUERIES = (
-    "factory/csharp-revocation/0.0.1/RevocationFlagPolarity.ql",
-    "factory/csharp-revocation/0.0.1/UncheckedBinaryFrameLength.ql",
-    "factory/go-build-options/0.0.1/FileDerivedBuildOption.ql",
-    "factory/java-legacy-tls/0.0.1/LegacyTlsFactory.ql",
-)
 LIMIT = 10_000_000
 NATIVE_COVERAGE_LIMIT = 8 * 1024 * 1024
 NATIVE_LEDGER_LIMIT = NATIVE_COVERAGE_LIMIT
@@ -1607,6 +1601,7 @@ _MOVED_EXPORT_MODULES = {
 _MOVED_EXPORTS = {
     "contract": frozenset(
         """
+        _FACTORY_CODEQL_QUERIES
         _adapter_argv_shape
         _adapter_command_failed
         _adapter_command_shape

@@ -1128,7 +1128,22 @@ def test_native_worker_dependency_locks_and_entrypoints():
     assert "Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg" in dockerfile
     assert "trusted=yes" not in dockerfile
     assert "allow-unauthenticated" not in dockerfile
-    assert dockerfile.count("RUN chmod -R a+rX /opt/codeql/codeql/qlpacks/codeql/") == 3
+    suite_check = (recipes / "bin/codeql-check-suite").read_text()
+    for language in ("actions", "javascript", "ruby"):
+        stage = next(
+            stage
+            for stage in stages
+            if stage.startswith(f"codeql-bundle AS codeql-{language}-worker\n")
+        )
+        direct_chmod = (
+            f"RUN chmod -R a+rX /opt/codeql/codeql/qlpacks/codeql/{language}-queries/"
+        )
+        suite_verified = (
+            "codeql-check-suite /opt/factory/bin/codeql-check-suite" in stage
+            and f"/opt/factory/bin/codeql-check-suite {language} " in stage
+            and 'chmod -R a+rX "$pack"' in suite_check
+        )
+        assert direct_chmod in stage or suite_verified
     for family in ("runtime", "fuzz", "codeql", "bootstrap"):
         lock = f"requirements-{family}.txt"
         requirements = (recipes / lock).read_text().splitlines()

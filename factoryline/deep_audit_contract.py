@@ -42,6 +42,13 @@ from .runtime_audit_common import (
 
 PLAN_TYPE = "application/vnd.factory.deep-audit-plan.v1+json"
 PLAN_SCHEMA = "factory.deep-audit-plan.v1"
+_FACTORY_CODEQL_QUERIES = (
+    "factory/csharp-revocation/0.0.1/RevocationFlagPolarity.ql",
+    "factory/csharp-revocation/0.0.1/UncheckedBinaryFrameLength.ql",
+    "factory/go-build-options/0.0.1/FileDerivedBuildOption.ql",
+    "factory/java-legacy-tls/0.0.1/LegacyTlsFactory.ql",
+    "factory/javascript-iframe-validation/0.0.1/IframeUrlWithAllowedSchemeOrValidator.ql",
+)
 CATEGORIES = {
     "security",
     "memory",
@@ -2458,7 +2465,7 @@ def _codeql_selection_shape(inventory):
     for path, seal in queries.items():
         _deep_audit_io.relative_path(path)
         _deep_audit_io.require_digest(seal, "query content hash")
-        if path not in _deep_audit_io._FACTORY_CODEQL_QUERIES and (
+        if path not in _FACTORY_CODEQL_QUERIES and (
             not path.startswith("codeql/") or not path.endswith(".ql")
         ):
             raise _deep_audit_io.RuntimeAuditError(
