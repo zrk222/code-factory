@@ -718,6 +718,13 @@ def test_wheel_resources_are_specific_and_generated_bytecode_is_excluded():
         "scripts/recall_coverage.mjs",
         "scripts/recall_losses.mjs",
     }
+    shipped = {Path(path).name for path in observer_files}
+    for path in observer_files:
+        imports = re.findall(
+            r"""from ['"]\./([^'"]+\.mjs)['"]""",
+            (ROOT / path).read_text(encoding="utf-8"),
+        )
+        assert set(imports) <= shipped, path
 
 
 def test_jetbrains_listing_is_outcome_led_and_first_proof_is_discoverable():

@@ -4,8 +4,10 @@ import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { completeFixedCoverage, scannerPathPolicy } from './recall_coverage.mjs';
-import { caseDigest, checkpointArtifactsIntact, familiesByRule, outcomeOf, replayCaseScore,
-  requireRuleMetadata, sha256, sortKeys, validateRecallManifest } from './recall_harness.mjs';
+import { caseDigest, checkpointArtifactsIntact, familiesByRule, inputFingerprint, outcomeOf, replayCaseScore,
+  requireRuleMetadata, sha256, validateRecallManifest } from './recall_harness.mjs';
+
+export { inputFingerprint };
 
 const referenceSha256 = '0e77620476c68c5de799c7b95e357667ad3bd48a9f16fd1c2cdfc6e575b8dcaf';
 const protectedSha256 = '6d0de3bbebeebb3999516807bbb6e3699137bcda88dbc5e3470bbd38fe541e0c';
@@ -49,11 +51,6 @@ function candidateOutcome(row) {
   if (row.outcome !== outcome || typeof row.hunk_hit !== 'boolean' || !Array.isArray(row.hunk_findings)
     || row.hunk_hit !== (row.hunk_findings.length > 0) || !Array.isArray(row.fix_side_residual)) return null;
   return outcome;
-}
-
-export function inputFingerprint({ ghsa, revisions, source_packets, diff_sha256, changed_files_sha256 }) {
-  // The published receipt hashes the advisory and its source bindings as one object.
-  return sha256(JSON.stringify(sortKeys({ ghsa, revisions, source_packets, diff_sha256, changed_files_sha256 })));
 }
 
 function readCandidateCases(cases, failures) {

@@ -5,7 +5,8 @@ import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { caseDigest, sha256, sortKeys } from './recall_harness.mjs';
+import { fileURLToPath } from 'node:url';
+import { caseDigest, scannableFollowUpPath, sha256, sortKeys } from './recall_harness.mjs';
 import { scoreCodeqlPairs, scoreVerifiedPhpFindings } from './recall_codeql_pairs.mjs';
 
 test('PHP paired scoring keeps family localization and fixed-side residuals separate', () => {
@@ -442,6 +443,9 @@ test('changed archive context reaches review without pretending it was parsed', 
 test('scannable proof resolves exact cross-language routes without awarding strict hits', t => {
   const { root, row, binding, value, capture, run, json, write } = stagedPair(t);
   const sideFile = { path: 'frontend/index.ts', bytes: 4, sha256: sha256('x();') };
+  assert.equal(scannableFollowUpPath(sideFile.path), true);
+  assert.equal(scannableFollowUpPath('tests/frontend/index.ts'), false);
+  assert.equal(scannableFollowUpPath('frontend/project.xml'), false);
   const pair = { ...value.cases[0], old: capture('old', undefined, true, []) };
   const bundle = { ...value, cases: [pair] };
   const primary = { ...row, ...binding, status: 'scored', outcome: 'miss', hunk_hit: false,
@@ -449,8 +453,10 @@ test('scannable proof resolves exact cross-language routes without awarding stri
     ...patternCapturePins(binding.source_packets),
     file_coverage: scannedCoverage(binding.source_packets) };
   for (const side of ['old', 'fixed']) {
-    primary.file_coverage[side].push({ path: sideFile.path, state: 'excluded', submitted: false,
-      reason: 'outside_ecosystem_language' });
+    for (const path of [sideFile.path, 'tests/frontend/index.ts']) {
+      primary.file_coverage[side].push({ path, state: 'excluded', submitted: false,
+        reason: 'outside_ecosystem_language' });
+    }
   }
   const base = { schema: 'factory.recall-result.v1', scope: 'ecosystem', manifest_sha256: value.manifest.sha256,
     manifest_cases_sha256: caseDigest([row]), ruleset_sha256: 'c'.repeat(64), profile_sha256: 'd'.repeat(64),
@@ -493,6 +499,11 @@ test('scannable proof resolves exact cross-language routes without awarding stri
   assert.equal(verdict.next, 'resolve_source_routes');
   assert.equal(evidence.scannable_score_sha256, scannable.sha256);
   assert.equal(routing.old.scannable_capture.sarif_sha256, supplemental.captures.old.sarif.sha256);
+  for (const side of ['old', 'fixed']) {
+    assert.deepEqual(routing[side].routes.find(r => r.path === 'tests/frontend/index.ts'), {
+      path: 'tests/frontend/index.ts', state: 'pattern_policy_excluded', pattern_reason: 'test_path',
+    });
+  }
   assert.deepEqual(routing.old.routes.find(r => r.path === sideFile.path),
     { ...sideFile, state: 'pattern_parsed', scope: 'scannable' });
   const supplementalAlerts = { old: { sarif_sha256: supplemental.captures.old.sarif.sha256,
@@ -501,6 +512,16 @@ test('scannable proof resolves exact cross-language routes without awarding stri
   assert.deepEqual(evidence.layers[2].cross_language_pattern_alerts, supplementalAlerts);
   assert.deepEqual(result.follow_up[0].cross_language_pattern_alerts, supplementalAlerts);
   assert.deepEqual(verdict.source_follow_up, [{ side: 'fixed', path: sideFile.path, state: 'cross_language' }]);
+  const pairedPath = join(root, 'paired-output.json'), observationsPath = join(root, 'observations.json');
+  const cli = spawnSync(process.execPath, [fileURLToPath(new URL('./recall_codeql_pairs.mjs', import.meta.url)),
+    join(root, 'bundle.json'), pairedPath, '--pattern-score', baseline.path, '--pattern-score-sha256', baseline.sha256,
+    '--scannable-score', scannable.path, '--scannable-score-sha256', scannable.sha256,
+    '--observations-out', observationsPath], { encoding: 'utf8' });
+  assert.equal(cli.status, 0, cli.stderr);
+  const observed = JSON.parse(readFileSync(observationsPath));
+  assert.equal(observed.source_score_sha256, sha256(readFileSync(pairedPath)));
+  assert.equal(observed.strict_hits, 0);
+  assert.deepEqual(observed.observations[0].evidence.scannable_follow_up, verdict.source_follow_up);
   assert.throws(() => run(bundle, { ...baseline, scannable: { ...scannable, sha256: '0'.repeat(64) } }),
     /Scannable score digest mismatch/);
   assert.throws(() => run(bundle, { ...baseline, scannable: pinned('wrong-engine.json',
