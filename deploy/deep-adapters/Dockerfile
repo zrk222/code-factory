@@ -107,7 +107,16 @@ FROM golang:1.27.2@sha256:5bc7f572bbaa98885a3a1fd9c0aa76b59e3e14e8628bfc316bbfd0
 FROM codeql-bundle AS codeql-java-worker
 USER 0:0
 COPY --chmod=0555 deploy/deep-adapters/bin/codeql-check-suite /opt/factory/bin/codeql-check-suite
-RUN /opt/factory/bin/codeql-check-suite java 1.11.11
+COPY deploy/deep-adapters/rules/codeql-models/java-legacy-tls/ /opt/codeql/codeql/qlpacks/factory/java-legacy-tls/0.0.1/
+RUN pack=/opt/codeql/codeql/qlpacks/factory/java-legacy-tls/0.0.1 \
+ && compiled=/tmp/java-pack/factory/java-legacy-tls/0.0.1 \
+ && /opt/codeql/codeql/codeql pack create --threads=1 --ram=2800 --output=/tmp/java-pack "$pack" \
+ && cp "$compiled/LegacyTlsFactory.qlx" "$pack/" \
+ && mkdir -p "$pack/.codeql" \
+ && cp -a "$compiled/.codeql/precompiled" "$pack/.codeql/" \
+ && chmod -R a+rX "$pack" \
+ && rm -r /tmp/java-pack \
+ && /opt/factory/bin/codeql-check-suite java 1.11.11 "$pack/security-extended.qls"
 COPY --chown=1000:1000 deploy/deep-adapters/profiles/codeql-java-full.json /opt/factory/adapter-profile.json
 USER 1000:1000
 LABEL io.code-factory.configured="true" io.code-factory.analysis-depth="interprocedural-full" io.code-factory.language="java"

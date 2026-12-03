@@ -5726,12 +5726,23 @@ def test_codeql_selection_verifier_accepts_baseline_and_exact_target_mutation():
     )
 
 
-def test_codeql_selection_binds_only_approved_csharp_pack_members():
+@pytest.mark.parametrize(
+    ("rule", "path"),
+    [
+        (
+            "factory/cs/unchecked-binary-frame-length",
+            "factory/csharp-revocation/0.0.1/UncheckedBinaryFrameLength.ql",
+        ),
+        (
+            "factory/java/svconfigurator-legacy-tls",
+            "factory/java-legacy-tls/0.0.1/LegacyTlsFactory.ql",
+        ),
+    ],
+)
+def test_codeql_selection_binds_only_approved_factory_pack_members(rule, path):
     from factoryline.deep_audit_io import verify_codeql_query_selection, digest
 
     inventory = _codeql_selection_fixture()
-    rule = "factory/cs/unchecked-binary-frame-length"
-    path = "factory/csharp-revocation/0.0.1/UncheckedBinaryFrameLength.ql"
     inventory["queries"][path] = "d" * 64
     inventory["query_ids"][rule] = path
     inventory["query_inventory_sha256"] = digest(inventory["queries"])
@@ -6228,6 +6239,10 @@ def test_codeql_result_path_maps_exact_versioned_inventory_path():
         == "results/codeql/actions-queries/Security/A.bqrs"
     )
     assert (
+        _codeql_result_path("factory/java-legacy-tls/0.0.1/LegacyTlsFactory.ql")
+        == "results/factory/java-legacy-tls/LegacyTlsFactory.bqrs"
+    )
+    assert (
         _codeql_result_path(
             "codeql/rust-queries/0.1.43/queries/security/CWE-319/UseOfHttp.ql"
         )
@@ -6240,6 +6255,7 @@ def test_codeql_result_path_maps_exact_versioned_inventory_path():
     [
         "factory/csharp-revocation/0.0.1/Other.ql",
         "factory/csharp-revocation/0.0.2/RevocationFlagPolarity.ql",
+        "factory/java-legacy-tls/0.0.2/LegacyTlsFactory.ql",
         "codeql/unknown-queries/2.4.6/Security/A.ql",
         "codeql/javascript-queries/not-a-version/Security/A.ql",
         "codeql/javascript-queries/2.4.6/../A.ql",

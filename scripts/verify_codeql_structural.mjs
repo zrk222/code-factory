@@ -140,7 +140,25 @@ function main([image, output, target]) {
   }[target];
   if (!image || !output || !language) throw new Error('Specify image, output, and a compiled CodeQL target');
   const fixtures = {
-    java: { 'Example.java': 'public class Example { int sum(int x, int y) { return x + y; } }\n' },
+    java: { 'Example.java': 'public class Example { int sum(int x, int y) { return x + y; } }\n',
+      'Controls.java': `import java.net.URL;
+import com.microfocus.sv.svconfigurator.serverclient.impl.CommandExecutorFactory;
+class Controls {
+  Object legacy(URL url) { return new CommandExecutorFactory().createCommandExecutor(url, null); }
+  Object verified(URL url) { return new CommandExecutorFactory().createCommandExecutor(url, false, null); }
+  Object unrelated(URL url) { return new OtherFactory().createCommandExecutor(url, null); }
+}
+class OtherFactory {
+  Object createCommandExecutor(URL url, Object context) { return new Object(); }
+}
+`,
+      'CommandExecutorFactory.java': `package com.microfocus.sv.svconfigurator.serverclient.impl;
+import java.net.URL;
+public class CommandExecutorFactory {
+  public Object createCommandExecutor(URL address, Object context) { return new Object(); }
+  public Object createCommandExecutor(URL address, boolean trustAll, Object context) { return new Object(); }
+}
+` },
     csharp: { 'FrameWriter.cs': `using System;
 class FrameWriter {
     void WriteInt32(int value) { }
@@ -211,6 +229,12 @@ class PolicyControls {
       '--tmpfs', '/tmp:rw,nosuid,nodev,size=1024m,mode=1777', '--tmpfs', '/out:rw,nosuid,nodev,noexec,size=64m,mode=1777'];
     const installed = docker([...isolation, '--entrypoint', '/bin/cat', id, '/opt/factory/adapter-profile.json']).stdout;
     if (hash(installed) !== receipt.profile_sha256) throw new Error('Image profile differs from candidate');
+    if (language === 'java') {
+      docker([...isolation, '--entrypoint', '/bin/sh', id, '-ec',
+        'test -r "$1/LegacyTlsFactory.qlx"; for file in "$1"/.codeql/precompiled/*.bytes.qlx; do test -r "$file"; done',
+        'verify-java-pack', '/opt/codeql/codeql/qlpacks/factory/java-legacy-tls/0.0.1']);
+      receipt.compiled_query_readable = true;
+    }
     const source = join(workspace, 'source');
     const files = Object.entries(fixtures).map(([path, content]) => {
       mkdirSync(dirname(join(source, path)), { recursive: true });
@@ -254,6 +278,22 @@ class PolicyControls {
       return verifyStructuralBundle(JSON.parse(stdout), candidate, expected, pins);
     });
     assertStructuralParity(...runs);
+    if (language === 'java') {
+      const rule = 'factory/java/svconfigurator-legacy-tls';
+      const cwe = 'external/cwe/cwe-295';
+      const alerts = runs[0].sarif.runs.flatMap(run => run.results ?? []).filter(result => result.ruleId === rule);
+      const locations = alerts.flatMap(alert => alert.locations ?? []).map(({ physicalLocation }) => {
+        const region = physicalLocation?.region;
+        return [physicalLocation?.artifactLocation?.uri, region?.startLine, region?.startColumn, region?.endColumn];
+      });
+      const metadata = runs[0].sarif.runs.flatMap(run => run.tool.driver.rules ?? [])
+        .filter(descriptor => descriptor.id === rule);
+      if (alerts.length !== 1 || !isDeepStrictEqual(locations, [['Controls.java', 4, 35, 96]])
+          || metadata.length !== 1 || !metadata[0].properties?.tags?.includes(cwe)) {
+        throw new Error('Expected one exact legacy TLS finding with CWE-295 and clean verified and unrelated controls');
+      }
+      receipt.legacy_tls_control = { rule, cwe, locations };
+    }
     if (language === 'csharp') {
       const rule = 'factory/cs/unchecked-binary-frame-length';
       const alerts = runs[0].sarif.runs.flatMap(run => run.results ?? []).filter(result => result.ruleId === rule);

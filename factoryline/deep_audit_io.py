@@ -29,7 +29,6 @@ from .repository_checkpoint_audit import (
     _full_repository_discovery_policy as _full_repository_discovery_policy,
     _full_repository_trusted_core_decision as _full_repository_trusted_core_decision,
 )
-
 from .runtime_audit_common import (
     RuntimeAuditError,
     canonical_bytes,
@@ -40,9 +39,10 @@ from .runtime_audit_common import (
     sha256_bytes,
 )
 
-_FACTORY_CSHARP_QUERIES = (
+_FACTORY_CODEQL_QUERIES = (
     "factory/csharp-revocation/0.0.1/RevocationFlagPolarity.ql",
     "factory/csharp-revocation/0.0.1/UncheckedBinaryFrameLength.ql",
+    "factory/java-legacy-tls/0.0.1/LegacyTlsFactory.ql",
 )
 LIMIT = 10_000_000
 NATIVE_COVERAGE_LIMIT = 8 * 1024 * 1024
