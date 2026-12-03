@@ -15,7 +15,6 @@ from typing import Any
 from urllib.parse import urlencode
 
 from . import canonical_json_bytes as _canonical
-from .runtime_audit_common import CSHARP_REVOCATION_QUERY
 from .audit_taxonomy import (
     _ACTION_REFERENCE_FIELDS,
     _ACTION_REFERENCE_TEMPLATES,
@@ -2459,7 +2458,7 @@ def _codeql_selection_shape(inventory):
     for path, seal in queries.items():
         _deep_audit_io.relative_path(path)
         _deep_audit_io.require_digest(seal, "query content hash")
-        if path != CSHARP_REVOCATION_QUERY and (
+        if path not in _deep_audit_io._FACTORY_CSHARP_QUERIES and (
             not path.startswith("codeql/") or not path.endswith(".ql")
         ):
             raise _deep_audit_io.RuntimeAuditError(
