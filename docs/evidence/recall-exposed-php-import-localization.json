@@ -71,6 +71,28 @@
     "observer_sha256": "5fc19a3c718f1aa8352717c0d06a468802870920b88f4153fa72d1426bad2eb5",
     "php_controls_sha256": "27186f7a1335031a7bc5244c4585b95ede82a725c197f1700e5b984d51a03736",
     "rules_scope_sha256": "b6d34975ee13fa4831495d9c836d4ae236232445f28c3ce49a332bdaaffbf7d8",
-    "benign_controls_sha256": "d5f710f776cbe385d91812580e1b26d77a18146a031024b243b63538b1cfa9c1"
+    "benign_controls_sha256": "d5f710f776cbe385d91812580e1b26d77a18146a031024b243b63538b1cfa9c1",
+    "interfile_compilation_sha256": "0ff2956314591c0668037e8c91f834095c3dd228c8258ab010cb13704f5a0de1"
+  },
+  "interfile_bundles": {
+    "semgrep-php-interfile-extended.json": {
+      "rules_count": 6,
+      "ruleset_sha256": "2884e01148f43278c398b71c724f6810083fb52232b2a5352112b7c363b881d3",
+      "changed_rules": [
+        "php.request-path-traversal"
+      ]
+    },
+    "semgrep-php-interfile-wide.json": {
+      "rules_count": 2,
+      "ruleset_sha256": "5751e523492edb6f3d0fba97e9db6bd659cf66b627717d8d8b6f49d36d4a5bb8",
+      "changed_rules": []
+    },
+    "semgrep-php-interfile.json": {
+      "rules_count": 5,
+      "ruleset_sha256": "9c4d047ca75e28a025ba9869ebd937e2b46ffc6347335ccfbef5856933085dd3",
+      "changed_rules": [
+        "php.request-path-traversal"
+      ]
+    }
   }
 }
