@@ -132,6 +132,20 @@ function hasReviewCandidate(evidence) {
     || php_detector_replay?.file_hit || hasNonlocalCandidate(evidence));
 }
 
+function scannableDetectorGaps(row, sourceRouting) {
+  return ['old', 'fixed'].flatMap(side => {
+    const { routes = [], scannable_capture: capture } = sourceRouting?.[side] ?? {};
+    return routes.filter(route => route.missing_configured_families?.length).map(route => {
+      requireProof(route.state === 'pattern_parsed' && route.scope === 'scannable'
+        && typeof route.path === 'string' && route.path && Array.isArray(route.missing_configured_families)
+        && hex.test(row.pattern_rules_sha256) && hex.test(row.scannable_score_sha256) && hex.test(route.sha256)
+        && hex.test(capture?.sarif_sha256) && hex.test(capture.coverage_sha256), 'Unbound supplemental detector gap');
+      return { side, path: route.path, source_sha256: route.sha256,
+        missing_configured_families: route.missing_configured_families };
+    });
+  });
+}
+
 function observe(row, verifiedSources) {
   const [, coverage, flow, fixedSide, verdict] = row.layers;
   const alerts = evidenceAlerts(flow);
@@ -167,6 +181,7 @@ function observe(row, verifiedSources) {
   const sourceGaps = bound.size ? verdict.source_follow_up.filter(({ side, path, state }) =>
     state !== 'context_required' || !bound.has(contextKey(side, path))) : verdict.source_follow_up;
   const scannableInputs = sourceGaps.filter(({ state }) => state === 'cross_language');
+  const detectorGaps = scannableDetectorGaps(row, source_routing);
   const next = verdict.next === 'resolve_source_routes' && bound.size && !sourceGaps.length
     ? 'review_bound_path' : verdict.next;
   sources.push(...verifiedSources);
@@ -174,7 +189,8 @@ function observe(row, verifiedSources) {
     native_detector_inputs, outside_family_alert_changes });
   const follow_up = sourceGaps.length ? 'source_evidence_needed'
     : hasCandidate ? 'candidate_ready_for_review'
-      : bound.size || next === 'enhance_native_family_model' ? 'detector_evidence_needed' : 'investigation_needed';
+      : bound.size || detectorGaps.length || next === 'enhance_native_family_model'
+        ? 'detector_evidence_needed' : 'investigation_needed';
   return { next, plans: verdict.next_plan_sha256s, source_gaps: sourceGaps,
     ...(verdict.deferred_plan_sha256s ? { deferred_plan_sha256s: verdict.deferred_plan_sha256s } : {}),
     review_sources: sources,
@@ -186,6 +202,7 @@ function observe(row, verifiedSources) {
       ...(fixedSide.php_hunk_residuals === undefined ? {} : { php: fixedSide.php_hunk_residuals }) },
     follow_up, candidates, fixed_side_alerts: alerts.fixed,
     ...(scannableInputs.length ? { scannable_follow_up: scannableInputs } : {}),
+    ...(detectorGaps.length ? { scannable_detector_gaps: detectorGaps } : {}),
     ...(native_detector_inputs?.length ? { native_detector_inputs } : {}),
     ...(sql_mapper_handoffs?.length ? { sql_mapper_handoffs } : {}),
     ...(php_detector_replay ? { php_detector_replay } : {}),

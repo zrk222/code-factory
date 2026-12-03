@@ -223,6 +223,10 @@ It reports remaining paths and incidental coverage separately and rejects change
 to any strict case verdict.
 In the local exposed-161 comparison, this verified all 15 requested file revisions
 across three cases. The additional coverage produced zero new strict hits.
+The observer reports `scannable_detector_gaps` when a verified supplemental file
+was parsed and the pinned rule inventory declares no detector for its registered
+family and language. This calls for detector evidence and keeps source coverage
+and strict scoring independent.
 The reflection groups unresolved cases by next route so they can be worked
 in batches. Jev's existing actionability review can check a candidate after
 its full source and excerpts have been bound to the same revision. When the
