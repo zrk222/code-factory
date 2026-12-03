@@ -1,6 +1,9 @@
-import { readFileSync, writeFileSync } from 'node:fs';
+import { closeSync, fstatSync, openSync, readFileSync, readSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
-import { caseDigest, sha256 } from './recall_harness.mjs';
+import { caseDigest, reviewCapturePath, sha256 } from './recall_harness.mjs';
+import { inputFingerprint } from './verify_registered_recall.mjs';
 
 const schema = 'factory.recall-observations.v1';
 const hex = /^[a-f0-9]{64}$/;
@@ -32,41 +35,115 @@ function verifyCase(row) {
 
 function evidenceAlerts(layer) {
   const paired = layer.changed_file_family_alerts ?? [];
-  const crossLanguage = layer.cross_language_pattern_alerts ?? {};
   return Object.fromEntries(['old', 'fixed'].map(side => {
     const alerts = paired.flatMap(pair => (pair[side]?.alerts ?? []).map(alert =>
       ({ ...alert, report_sha256: pair[side + '_sarif_sha256'] })));
-    alerts.push(...(crossLanguage[side]?.alerts ?? []).filter(alert => alert.registered_family_match === true)
-      .map(alert => ({ ...alert, report_sha256: crossLanguage[side].sarif_sha256 })));
-    const observations = alerts.map(({ rule, path, line, span, source_sha256, report_sha256 }) => {
+    for (const report of [layer.cross_language_pattern_alerts?.[side], layer.pattern_review_alerts?.[side]]) {
+      alerts.push(...(report?.alerts ?? []).filter(alert => alert.registered_family_match === true)
+        .map(alert => ({ ...alert, report_sha256: report.sarif_sha256 })));
+    }
+    const observations = alerts.map(({ rule, path, line, span, source_sha256, report_sha256, traces }) => {
       requireProof(typeof rule === 'string' && typeof path === 'string'
         && Number.isSafeInteger(line) && line > 0 && hex.test(source_sha256)
         && hex.test(report_sha256), 'Unbound alert in review packet');
-      return { rule, path, line, ...(span ? { span } : {}), source_sha256, report_sha256 };
+      if (traces) requireProof(Array.isArray(traces) && traces.length && traces.every(thread =>
+        Array.isArray(thread) && thread.length >= 2 && thread.at(-1).path === path && thread.at(-1).line === line
+          && thread.every(step => typeof step.path === 'string' && Number.isSafeInteger(step.line)
+            && step.line > 0 && hex.test(step.source_sha256))), 'Unbound alert trace in review packet');
+      return { rule, path, line, ...(span ? { span } : {}), source_sha256, report_sha256, ...(traces ? { traces } : {}) };
     });
     return [side, [...new Map(observations.map(alert => [caseDigest([alert]), alert])).values()]];
   }));
 }
 
-function observe(row) {
+function verifyTraceReviewCandidate(candidate) {
+  const { rule, anchor, sink, old_sources: sources, fixed_sink_residual: residual } = candidate;
+  const validLocation = ({ path, line }) => typeof path === 'string'
+    && Number.isSafeInteger(line) && line > 0;
+  requireProof(typeof rule === 'string' && validLocation(anchor) && validLocation(sink)
+    && Array.isArray(sources) && typeof residual === 'boolean', 'Unbound trace review candidate');
+  const bound = new Map(sources.map(({ path, sha256 }) => {
+    requireProof(typeof path === 'string' && hex.test(sha256), 'Unbound trace review source');
+    return [path, sha256];
+  }));
+  requireProof(bound.size === sources.length && bound.has(anchor.path) && bound.has(sink.path),
+    'Unbound trace review endpoint');
+  requireProof(Array.isArray(candidate.source_paths), 'Unbound trace review path');
+  const paths = new Set(candidate.source_paths);
+  requireProof(paths.size === bound.size && [...paths].every(path => bound.has(path)), 'Unbound trace review path');
+  return candidate;
+}
+
+function traceReviewPacket({ candidates, trace_sha256, old_sarif_sha256, fixed_sarif_sha256 }) {
+  requireProof(hex.test(trace_sha256) && hex.test(old_sarif_sha256) && hex.test(fixed_sarif_sha256)
+    && Array.isArray(candidates), 'Unbound trace review report');
+  return { trace_sha256, old_sarif_sha256, fixed_sarif_sha256,
+    candidates: candidates.map(verifyTraceReviewCandidate) };
+}
+
+function traceReviews(flow) {
+  const packets = [];
+  if (flow.pattern_trace_evidence?.paired_replay_verified) {
+    packets.push({ engine: 'pattern', ...traceReviewPacket(flow.pattern_trace_evidence) });
+  }
+  const inputs = new Map((flow.native_detector_inputs ?? []).map(input => [input.bundle_sha256, input.sides]));
+  for (const bound of flow.bound_native_traces ?? []) {
+    const sides = inputs.get(bound.bundle_sha256);
+    if (!sides) continue;
+    requireProof(sides.fixed.sarif_sha256 === bound.fixed_sarif_sha256, 'Native trace fixed report differs');
+    requireProof(hex.test(bound.old_flow_sha256) && hex.test(bound.fixed_sources_sha256), 'Unbound native trace data');
+    packets.push({ engine: 'codeql', bundle_sha256: bound.bundle_sha256, old_flow_sha256: bound.old_flow_sha256,
+      fixed_sources_sha256: bound.fixed_sources_sha256,
+      ...traceReviewPacket({ ...bound, old_sarif_sha256: sides.old.sarif_sha256 }) });
+  }
+  return packets.filter(packet => packet.candidates.length);
+}
+
+function observe(row, verifiedSources) {
   const [, coverage, flow, fixedSide, verdict] = row.layers;
   const alerts = evidenceAlerts(flow);
   const fixedKeys = new Set(alerts.fixed.map(({ rule, path }) => JSON.stringify([rule, path])));
   const candidates = alerts.old.map(alert => ({
     ...alert, fixed_side_alert_on_same_path: fixedKeys.has(JSON.stringify([alert.rule, alert.path])),
   })).sort((a, b) => Number(a.fixed_side_alert_on_same_path) - Number(b.fixed_side_alert_on_same_path));
-  const anchors = new Set(candidates.map(alert => alert.path));
+  const trace_reviews = traceReviews(flow);
+  const native_detector_inputs = (flow.native_detector_inputs ?? []).filter(input => input.family_alert_counts);
+  const anchors = new Set([...candidates.map(alert => alert.path), ...trace_reviews.flatMap(packet =>
+    packet.candidates.flatMap(({ anchor, sink }) => [anchor.path, sink.path]))]);
   const sources = (coverage.source_routing?.old?.routes ?? []).filter(source => hex.test(source.sha256))
     .map(({ path, sha256, bytes, state }) => ({ path, sha256, bytes, state }))
     .sort((a, b) => Number(anchors.has(b.path)) - Number(anchors.has(a.path))
       || Number(b.state === 'parser_recheck') - Number(a.state === 'parser_recheck')
       || a.bytes - b.bytes || a.path.localeCompare(b.path, 'en'));
-  return { next: verdict.next, plans: verdict.next_plan_sha256s, source_gaps: verdict.source_follow_up,
+  const bound = new Map(verifiedSources.map(source => [contextKey(source.side, source.path), source]));
+  for (const { side, path, state, context_archives = [] } of verdict.source_follow_up ?? []) {
+    if (state !== 'context_required') continue;
+    for (const { sha256, archive_sha256, bundle_sha256 } of context_archives) {
+      requireProof(['old', 'fixed'].includes(side) && typeof path === 'string' && path.length > 0
+        && hex.test(sha256) && hex.test(archive_sha256) && hex.test(bundle_sha256)
+        && row.native_bundles?.includes(bundle_sha256), 'Unbound archive review source');
+      const verified = bound.get(contextKey(side, path));
+      if (verified?.state !== 'archive_context' || verified.sha256 !== sha256
+        || verified.archive_sha256 !== archive_sha256 || verified.bundle_sha256 !== bundle_sha256) {
+        sources.push({ side, path, state: 'archive_context', sha256, archive_sha256, bundle_sha256 });
+      }
+    }
+  }
+  const sourceGaps = bound.size ? verdict.source_follow_up.filter(({ side, path, state }) =>
+    state !== 'context_required' || !bound.has(contextKey(side, path))) : verdict.source_follow_up;
+  const next = verdict.next === 'resolve_source_routes' && bound.size && !sourceGaps.length
+    ? 'review_bound_path' : verdict.next;
+  sources.push(...verifiedSources);
+  return { next, plans: verdict.next_plan_sha256s, source_gaps: sourceGaps,
+    ...(verdict.deferred_plan_sha256s ? { deferred_plan_sha256s: verdict.deferred_plan_sha256s } : {}),
     review_sources: sources,
     missing_families: flow.native_detector_pairing.missing_families,
     coverage: { pattern: coverage.pattern, complete_native_captures: coverage.complete_native_captures },
-    fixed_hunk_residuals: { pattern: fixedSide.pattern_hunk_residuals, native: fixedSide.native_hunk_residuals },
-    candidates, fixed_side_alerts: alerts.fixed };
+    fixed_hunk_residuals: { pattern: fixedSide.pattern_hunk_residuals, native: fixedSide.native_hunk_residuals,
+      ...(fixedSide.php_hunk_residuals === undefined ? {} : { php: fixedSide.php_hunk_residuals }) },
+    candidates, fixed_side_alerts: alerts.fixed,
+    ...(native_detector_inputs.length ? { native_detector_inputs } : {}),
+    ...(trace_reviews.length ? { trace_reviews } : {}) };
 }
 
 function verifyRecallReceipt(receipt, investigatorSha) {
@@ -92,7 +169,111 @@ function sameObservation(previous, pin, observationSha) {
     && caseDigest([pin, previous.evidence ?? null]) === observationSha;
 }
 
-function collectObservations(rows, manifestSha, cache) {
+function verifyGitContextIdentity(source, row, input) {
+  requireProof(row && input && row.input_sha256 === source.case_input_sha256
+    && inputFingerprint(input) === row.input_sha256, 'Git context does not match an unresolved case revision');
+  const { side, revision, repository } = source;
+  requireProof(input.repository === repository && ['old', 'fixed'].includes(side)
+    && input.revisions[side] === revision, 'Git context does not match an unresolved case revision');
+}
+
+function verifyGitContextRoute(source, verdict) {
+  const { side, path, state, bytes } = source;
+  requireProof(!verdict.counted_in_strict_recall
+    && verdict.source_follow_up.some(gap => gap.state === 'context_required' && gap.side === side && gap.path === path)
+    && state === 'git_context_verified' && Number.isSafeInteger(bytes) && bytes >= 0 && bytes <= 1048576,
+  'Git context does not match an unresolved case revision');
+}
+
+function contextKey(side, path) {
+  return JSON.stringify([side, path]);
+}
+
+function readReviewContext(target, bytes, label) {
+  const fd = openSync(target, 'r');
+  try {
+    const stat = fstatSync(fd);
+    requireProof(stat.isFile() && stat.size === bytes, label + ' context size differs');
+    const buffer = Buffer.alloc(bytes + 1);
+    let offset = 0;
+    while (offset < buffer.length) {
+      const count = readSync(fd, buffer, offset, buffer.length - offset, null);
+      if (!count) break;
+      offset += count;
+    }
+    return buffer.subarray(0, offset);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+export function bindGitReviewContext(join, context, pattern, root) {
+  requireProof(context.schema === 'factory.recall-git-context.v1'
+    && context.pattern_score_sha256 === join.pattern_score_sha256
+    && Array.isArray(context.rows) && context.requested === context.rows.length, 'Git context receipt differs');
+  const cases = new Map(join.case_evidence.map(row => [row.advisory, row]));
+  const revisions = new Map(pattern.cases.map(row => [row.ghsa, row]));
+  const bound = new Map(), seen = new Set();
+  for (const source of context.rows) {
+    const { advisory, side, path, repository, revision, git_blob_oid, local_path, bytes, sha256: sourceSha } = source;
+    const row = cases.get(advisory);
+    const key = JSON.stringify([advisory, side, path]);
+    requireProof(!seen.has(key), 'Git context does not match an unresolved case revision');
+    verifyGitContextIdentity(source, row, revisions.get(advisory));
+    verifyGitContextRoute(source, row.layers.at(-1));
+    const data = readReviewContext(reviewCapturePath(root, local_path), bytes, 'Git');
+    const oid = createHash('sha1').update(`blob ${data.length}\0`).update(data).digest('hex');
+    requireProof(data.length === bytes && sha256(data) === sourceSha && oid === git_blob_oid, 'Git context bytes differ');
+    seen.add(key);
+    const record = { side, path, state: 'git_context', repository, revision, git_blob_oid, sha256: sourceSha, bytes, local_path };
+    if (!bound.has(advisory)) bound.set(advisory, []);
+    bound.get(advisory).push(record);
+  }
+  return bound;
+}
+
+function hasArchiveBinding(row, { side, path, sha256, archive_sha256, bundle_sha256 }) {
+  return row.native_bundles?.includes(bundle_sha256)
+    && row.layers.at(-1).source_follow_up.some(gap => gap.state === 'context_required'
+      && gap.side === side && gap.path === path && gap.context_archives?.some(pin =>
+        pin.sha256 === sha256 && pin.archive_sha256 === archive_sha256 && pin.bundle_sha256 === bundle_sha256));
+}
+
+function verifyArchiveContextSource(row, source, root) {
+  const { side, path, local_path, bytes, sha256: memberSha, archive_sha256, bundle_sha256 } = source;
+  verifyCase(row);
+  requireProof(!row.layers.at(-1).counted_in_strict_recall && ['old', 'fixed'].includes(side)
+    && typeof path === 'string' && path.length > 0
+    && Number.isSafeInteger(bytes) && bytes >= 0 && bytes <= 1048576
+    && [memberSha, archive_sha256, bundle_sha256].every(pin => hex.test(pin))
+    && hasArchiveBinding(row, source), 'Unbound archive context');
+  requireProof(sha256(readReviewContext(reviewCapturePath(root, local_path), bytes, 'Archive')) === memberSha,
+    'Archive context bytes differ');
+}
+
+export function bindArchiveReviewContext(join, context, root, existing = new Map()) {
+  requireProof(context.schema === 'factory.recall-archive-context.v1'
+    && hex.test(join.pattern_score_sha256) && context.pattern_score_sha256 === join.pattern_score_sha256
+    && Array.isArray(context.rows) && context.requested === context.rows.length, 'Archive context receipt differs');
+  const cases = new Map(join.case_evidence.map(row => [row.advisory, row]));
+  const bound = new Map(existing), seen = new Set();
+  for (const source of context.rows) {
+    const { advisory, case_input_sha256, side, path, local_path, bytes, sha256: memberSha,
+      archive_sha256, bundle_sha256 } = source;
+    const row = cases.get(advisory), key = JSON.stringify([advisory, side, path]);
+    requireProof(row && row.input_sha256 === case_input_sha256 && !seen.has(key), 'Archive context case differs');
+    verifyArchiveContextSource(row, source, root);
+    seen.add(key);
+    const current = bound.get(advisory) ?? [];
+    const prior = current.find(item => item.side === side && item.path === path);
+    requireProof(!prior || prior.sha256 === memberSha, 'Conflicting review context bytes');
+    if (!prior) bound.set(advisory, [...current, { side, path, state: 'archive_context', sha256: memberSha,
+      bytes, local_path, archive_sha256, bundle_sha256 }]);
+  }
+  return bound;
+}
+
+function collectObservations(rows, manifestSha, cache, verifiedContext) {
   const seen = new Set();
   const observations = [];
   let strict = 0, reused = 0;
@@ -109,7 +290,7 @@ function collectObservations(rows, manifestSha, cache) {
     requireProof(typeof verdict.next === 'string' && verdict.next, 'Unresolved case lacks a route');
     const pin = { advisory: row.advisory, input_sha256: row.input_sha256, evidence_sha256: row.evidence_sha256 };
     // Recompute the observation from verified case evidence before revalidating memory.
-    const evidence = observe(row);
+    const evidence = observe(row, verifiedContext?.get(row.advisory) ?? []);
     const observationSha = caseDigest([pin, evidence]);
     if (sameObservation(cache.get(row.advisory), pin, observationSha)) reused++;
     observations.push({ ...pin, evidence, observation_sha256: observationSha });
@@ -117,15 +298,15 @@ function collectObservations(rows, manifestSha, cache) {
   return { observations, strict, reused };
 }
 
-export function investigateRecall(receipt, investigatorSha, prior = null) {
+export function investigateRecall(receipt, investigatorSha, prior = null, verifiedContext = null) {
   const join = verifyRecallReceipt(receipt, investigatorSha);
   const policy = caseDigest([manifest, investigatorSha]);
   const cache = observationCache(prior, receipt.manifest_sha256, policy);
-  const { observations, strict, reused } = collectObservations(join.case_evidence, receipt.manifest_sha256, cache);
+  const { observations, strict, reused } = collectObservations(join.case_evidence, receipt.manifest_sha256, cache, verifiedContext);
   requireProof(strict === join.combined_hunk_hits, 'Strict case total differs');
   const routes = Map.groupBy(observations, row => row.evidence.next);
   const reflection = [...routes].map(([route, rows]) => ({ route, cases: rows.length,
-    with_review_candidates: rows.filter(row => row.evidence.candidates.length > 0).length }));
+    with_review_candidates: rows.filter(({ evidence }) => evidence.candidates.length || evidence.trace_reviews?.length).length }));
   return { schema, manifest, policy_sha256: policy, manifest_sha256: receipt.manifest_sha256,
     strict_hits: strict, unresolved_cases: observations.length, reused_observations: reused,
     reflection, observations };
@@ -139,11 +320,22 @@ function pinned(path, expected) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    const [input, inputSha, out, prior, priorSha] = process.argv.slice(2);
-    requireProof([3, 5].includes(process.argv.length - 2), 'Usage: recall_observer.mjs SCORE SHA256 OUT [PRIOR PRIOR_SHA256]');
-    const result = investigateRecall(pinned(input, inputSha), sha256(readFileSync(new URL(import.meta.url))),
-      prior ? pinned(prior, priorSha) : null);
-    writeFileSync(out, JSON.stringify({ ...result, source_score_sha256: inputSha }, null, 2) + '\n', { flag: 'wx' });
+    const args = process.argv.slice(2);
+    const archiveArgs = args.at(-3) === '--archive-context' ? args.splice(-3) : null;
+    const contextArgs = args.at(-4) === '--git-context' ? args.splice(-4) : null;
+    const [input, inputSha, out, prior, priorSha] = args;
+    requireProof([3, 5].includes(args.length), 'Usage: recall_observer.mjs SCORE SHA256 OUT [PRIOR PRIOR_SHA256]'
+      + ' [--git-context RECEIPT SHA256 PATTERN_SCORE] [--archive-context RECEIPT SHA256]');
+    const receipt = pinned(input, inputSha);
+    const gitContext = contextArgs && bindGitReviewContext(receipt.pattern_join, pinned(contextArgs[1], contextArgs[2]),
+      pinned(contextArgs[3], receipt.pattern_join.pattern_score_sha256), dirname(resolve(contextArgs[1])));
+    const verifiedContext = archiveArgs ? bindArchiveReviewContext(receipt.pattern_join,
+      pinned(archiveArgs[1], archiveArgs[2]), dirname(resolve(archiveArgs[1])), gitContext ?? undefined) : gitContext;
+    const result = investigateRecall(receipt, sha256(readFileSync(new URL(import.meta.url))),
+      prior ? pinned(prior, priorSha) : null, verifiedContext);
+    writeFileSync(out, JSON.stringify({ ...result, source_score_sha256: inputSha,
+      ...(contextArgs ? { git_context_sha256: contextArgs[2] } : {}),
+      ...(archiveArgs ? { archive_context_sha256: archiveArgs[2] } : {}) }, null, 2) + '\n', { flag: 'wx' });
   } catch (error) {
     console.error(error.message);
     process.exitCode = 2;

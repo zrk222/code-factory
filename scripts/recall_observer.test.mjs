@@ -1,13 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { caseDigest } from './recall_harness.mjs';
-import { investigateRecall } from './recall_observer.mjs';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { caseDigest, sha256 } from './recall_harness.mjs';
+import { bindArchiveReviewContext, bindGitReviewContext, investigateRecall } from './recall_observer.mjs';
+import { inputFingerprint } from './verify_registered_recall.mjs';
 
 const manifest = 'a'.repeat(64), investigator = 'b'.repeat(64);
 const alert = { rule: 'fixture.rule', path: 'sample.ts', line: 2, source_sha256: 'c'.repeat(64) };
 const sourceReport = 'd'.repeat(64);
-const caseReceipt = ({ advisory = 'case-a', strict = false, input = 'e'.repeat(64) } = {}) => {
-  const pins = { advisory, manifest_sha256: manifest, input_sha256: input };
+const caseReceipt = ({ advisory = 'case-a', strict = false, input = 'e'.repeat(64), phpResiduals,
+  deferredPlans, sourceGaps = [], nativeBundles, patternAlerts, traceFlow, next = 'review_bound_path' } = {}) => {
+  const pins = { advisory, manifest_sha256: manifest, input_sha256: input,
+    ...(nativeBundles ? { native_bundles: nativeBundles } : {}) };
   let prior = caseDigest([pins]);
   const layers = [
     { stage: 'sink_collection' },
@@ -17,10 +24,13 @@ const caseReceipt = ({ advisory = 'case-a', strict = false, input = 'e'.repeat(6
         old: { alerts: [{ ...alert, path: 'other.ts' }, alert] }, old_sarif_sha256: sourceReport,
         fixed: { alerts: [alert] }, fixed_sarif_sha256: sourceReport,
       }], cross_language_pattern_alerts: { old: { sarif_sha256: sourceReport,
-        alerts: [{ ...alert, rule: 'fixture.other', registered_family_match: false }] } } },
-    { stage: 'fixed_side', pattern_hunk_residuals: 0, native_hunk_residuals: 1 },
-    { stage: 'verdict', counted_in_strict_recall: strict, next: strict ? null : 'review_bound_path',
-      next_plan_sha256s: [], source_follow_up: [] },
+        alerts: [{ ...alert, rule: 'fixture.other', registered_family_match: false }] } },
+      ...(patternAlerts ? { pattern_review_alerts: patternAlerts } : {}), ...traceFlow },
+    { stage: 'fixed_side', pattern_hunk_residuals: 0, native_hunk_residuals: 1,
+      ...(phpResiduals === undefined ? {} : { php_hunk_residuals: phpResiduals }) },
+    { stage: 'verdict', counted_in_strict_recall: strict, next: strict ? null : next,
+      next_plan_sha256s: [], source_follow_up: sourceGaps,
+      ...(deferredPlans ? { deferred_plan_sha256s: deferredPlans } : {}) },
   ].map(layer => {
     const packet = { ...layer, input_sha256: prior };
     prior = caseDigest([packet]);
@@ -49,6 +59,46 @@ test('investigator preserves strict score and prioritizes exact evidence for unr
   assert.deepEqual(result.reflection, [{ route: 'review_bound_path', cases: 1, with_review_candidates: 1 }]);
 });
 
+test('paired traces reach review with both reports and the exact old input paths', () => {
+  const candidate = { rule: alert.rule, anchor: { path: 'guard.ts', line: 8 }, sink: { path: alert.path, line: 10 },
+    source_paths: ['guard.ts', alert.path], fixed_sink_residual: true,
+    old_sources: ['guard.ts', alert.path].map(path => ({ path, sha256: alert.source_sha256 })) };
+  const bundle = '1'.repeat(64);
+  const fixed = '2'.repeat(64);
+  const pair = { trace_sha256: '3'.repeat(64), candidates: [candidate], fixed_sarif_sha256: fixed };
+  const native = { ...pair, bundle_sha256: bundle, old_flow_sha256: '4'.repeat(64), fixed_sources_sha256: '5'.repeat(64) };
+  const counts = { old: { total: 1, byte_verified_outside: 1 }, fixed: { total: 1, byte_verified_outside: 1 },
+    retained_outside: 1 };
+  const flow = { native_detector_inputs: [{ bundle_sha256: bundle, family_alert_counts: counts,
+    sides: { old: { sarif_sha256: sourceReport }, fixed: { sarif_sha256: fixed } } }], bound_native_traces: [native],
+    pattern_trace_evidence: { ...pair, paired_replay_verified: true, old_sarif_sha256: sourceReport } };
+  const review = traceFlow => investigateRecall(receipt(caseReceipt({ traceFlow })), investigator);
+  const reviewed = review(flow);
+  assert.equal(reviewed.strict_hits, 1);
+  assert.deepEqual(reviewed.observations[0].evidence.native_detector_inputs, flow.native_detector_inputs);
+  const traces = reviewed.observations[0].evidence.trace_reviews;
+  assert.deepEqual(traces.map(item => item.engine), ['pattern', 'codeql']);
+  for (const item of traces) {
+    assert.equal(item.fixed_sarif_sha256, fixed);
+    assert.equal(item.old_sarif_sha256, sourceReport);
+    assert.deepEqual(item.candidates, [candidate]);
+  }
+  assert.equal(traces[1].old_flow_sha256, native.old_flow_sha256);
+  assert.throws(() => review({ ...flow, bound_native_traces: [{ ...native, fixed_sarif_sha256: sourceReport }] }),
+    /Native trace fixed report differs/);
+  const missingPath = { ...candidate, source_paths: [...candidate.source_paths, 'intermediate.ts'] };
+  assert.throws(() => review({ pattern_trace_evidence: { ...flow.pattern_trace_evidence, candidates: [missingPath] } }),
+    /Unbound trace review path/);
+});
+
+test('verified PHP fixed-side evidence reaches the observer, including a measured zero', () => {
+  const residuals = options => investigateRecall(receipt(caseReceipt(options)), investigator)
+    .observations[0].evidence.fixed_hunk_residuals;
+  assert.deepEqual(residuals(), { pattern: 0, native: 1 });
+  assert.deepEqual(residuals({ phpResiduals: 0 }), { pattern: 0, native: 1, php: 0 });
+  assert.deepEqual(residuals({ phpResiduals: 2 }), { pattern: 0, native: 1, php: 2 });
+});
+
 test('memory revalidates an exact observation and rejects stale or altered observations', () => {
   const cold = investigateRecall(receipt(), investigator);
   const warm = investigateRecall(receipt(), investigator, cold);
@@ -63,6 +113,14 @@ test('memory revalidates an exact observation and rejects stale or altered obser
   assert.equal(investigateRecall(receipt(), investigator, cold).reused_observations, 0);
 });
 
+test('deferred capture plans remain visible without populating the next action', () => {
+  const deferred = ['f'.repeat(64)];
+  const { evidence } = investigateRecall(receipt(caseReceipt({ deferredPlans: deferred })), investigator).observations[0];
+  assert.equal(evidence.next, 'review_bound_path');
+  assert.deepEqual(evidence.plans, []);
+  assert.deepEqual(evidence.deferred_plan_sha256s, deferred);
+});
+
 test('receipt tampering and a changed strict total fail closed', () => {
   const input = receipt();
   input.pattern_join.case_evidence[0].layers[2].native_detector_pairing.missing_families.push('sql');
@@ -73,5 +131,126 @@ test('receipt tampering and a changed strict total fail closed', () => {
   const duplicate = receipt();
   duplicate.pattern_join.case_evidence[1] = duplicate.pattern_join.case_evidence[0];
   assert.throws(() => investigateRecall(duplicate, investigator), /roster or verdict differs/);
+});
+
+test('both revision-scoped archive members reach review and unbound context stays pending', () => {
+  const binding = { sha256: 'a'.repeat(64), archive_sha256: 'b'.repeat(64), bundle_sha256: 'c'.repeat(64) };
+  const sourceGaps = ['old', 'fixed'].map(side => ({ side, path: 'config.yml', state: 'context_required',
+    context_archives: [binding] }));
+  sourceGaps.push({ side: 'old', path: 'unbound.yml', state: 'context_required' });
+  const input = receipt(caseReceipt({ sourceGaps, nativeBundles: [binding.bundle_sha256] }));
+  const { evidence } = investigateRecall(input, investigator).observations[0];
+  assert.deepEqual(evidence.review_sources, ['old', 'fixed'].map(side => ({
+    side, path: 'config.yml', state: 'archive_context', ...binding,
+  })));
+  assert.deepEqual(evidence.source_gaps, sourceGaps);
+  const unbound = receipt(caseReceipt({ sourceGaps, nativeBundles: [] }));
+  assert.throws(() => investigateRecall(unbound, investigator), /Unbound archive review source/);
+});
+
+test('archive context closes only exact verified old and fixed paths', t => {
+  const root = mkdtempSync(join(tmpdir(), 'cf-archive-context-'));
+  const bundle_sha256 = 'a'.repeat(64), path = 'config.yml', input = 'e'.repeat(64);
+  const rows = ['old', 'fixed'].map((side, index) => {
+    const content = Buffer.from('profile: example-' + index + '\n');
+    const local_path = side + '.yml', target = join(root, local_path);
+    writeFileSync(target, content);
+    t.after(() => unlinkSync(target));
+    return { advisory: 'case-a', case_input_sha256: input, side, path, local_path,
+      bytes: content.length, sha256: sha256(content), archive_sha256: String(index + 1).repeat(64), bundle_sha256 };
+  });
+  t.after(() => rmdirSync(root));
+  const sourceGaps = rows.map(({ side, sha256, archive_sha256 }) => ({
+    side, path, state: 'context_required', context_archives: [{ sha256, archive_sha256, bundle_sha256 }],
+  }));
+  const paired = receipt(caseReceipt({ input, sourceGaps, nativeBundles: [bundle_sha256], next: 'resolve_source_routes' }));
+  const joinScore = paired.pattern_join;
+  const pattern_score_sha256 = joinScore.pattern_score_sha256 = 'f'.repeat(64);
+  const bind = (...contextRows) => bindArchiveReviewContext(joinScore, {
+    schema: 'factory.recall-archive-context.v1', pattern_score_sha256, requested: contextRows.length, rows: contextRows,
+  }, root);
+  const review = context => investigateRecall(paired, investigator, null, context);
+  assert.equal(review().observations[0].evidence.next, 'resolve_source_routes');
+  const partial = review(bind(rows[0])).observations[0].evidence;
+  assert.equal(partial.next, 'resolve_source_routes');
+  assert.deepEqual(partial.source_gaps, [sourceGaps[1]]);
+  const ready = review(bind(...rows));
+  assert.equal(ready.strict_hits, 1);
+  assert.equal(ready.observations[0].evidence.next, 'review_bound_path');
+  assert.deepEqual(ready.observations[0].evidence.source_gaps, []);
+  assert.deepEqual(ready.observations[0].evidence.review_sources.map(source => source.local_path),
+    rows.map(source => source.local_path));
+  const [old, fixed] = rows;
+  assert.throws(() => bind({ ...old, archive_sha256: fixed.archive_sha256 }), /Unbound archive context/);
+  assert.throws(() => bind({ ...old, side: 'fixed' }), /Unbound archive context/);
+  assert.throws(() => bind({ ...old, path: 'different.yml' }), /Unbound archive context/);
+  assert.throws(() => bind({ ...old, bytes: 1048577 }), /Unbound archive context/);
+  assert.throws(() => bind({ ...old, bytes: old.bytes - 1 }), /Archive context size differs/);
+  assert.throws(() => bind({ ...old, case_input_sha256: '0'.repeat(64) }), /Archive context case differs/);
+  assert.throws(() => bind(old, old), /Archive context case differs/);
+  assert.throws(() => bind({ ...old, local_path: '../old.yml' }), /leaves the work directory/);
+  writeFileSync(join(root, old.local_path), Buffer.alloc(old.bytes, 65));
+  assert.throws(() => bind(old), /Archive context bytes differ/);
+});
+
+test('Git context rechecks the case revision, file bytes and duplicate source identity', t => {
+  const root = mkdtempSync(join(tmpdir(), 'cf-review-context-'));
+  const path = 'config.yml', target = join(root, path);
+  const bytes = Buffer.from('profile: sample\n');
+  writeFileSync(target, bytes);
+  t.after(() => {
+    unlinkSync(target);
+    rmdirSync(root);
+  });
+  const repo = { ghsa: 'case-a', repository: 'fixture/config', revisions: { old: '1'.repeat(40), fixed: '2'.repeat(40) } };
+  const input = inputFingerprint(repo);
+  const sourceGaps = [{ state: 'context_required', side: 'fixed', path }];
+  const paired = receipt(caseReceipt({ input, sourceGaps, next: 'resolve_source_routes' }));
+  paired.pattern_join.pattern_score_sha256 = 'e'.repeat(64);
+  const row = { advisory: repo.ghsa, case_input_sha256: input, side: 'fixed', path,
+    repository: repo.repository, revision: repo.revisions.fixed, local_path: path,
+    state: 'git_context_verified', bytes: bytes.length, sha256: sha256(bytes),
+    git_blob_oid: createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex') };
+  const bind = (...rows) => bindGitReviewContext(paired.pattern_join, {
+    schema: 'factory.recall-git-context.v1', requested: rows.length,
+    pattern_score_sha256: paired.pattern_join.pattern_score_sha256, rows,
+  }, { cases: [repo] }, root);
+  const result = investigateRecall(paired, investigator, null, bind(row));
+  assert.equal(result.strict_hits, 1);
+  assert.equal(result.observations[0].evidence.next, 'review_bound_path');
+  assert.deepEqual(result.observations[0].evidence.source_gaps, []);
+  assert.deepEqual(result.observations[0].evidence.review_sources.map(({ side, state, sha256 }) => [side, state, sha256]),
+    [['fixed', 'git_context', row.sha256]]);
+  const outstanding = { state: 'context_required', side: 'old', path };
+  const partial = receipt(caseReceipt({ input, sourceGaps: [...sourceGaps, outstanding], next: 'resolve_source_routes' }));
+  const partialResult = investigateRecall(partial, investigator, null, bind(row));
+  assert.equal(partialResult.observations[0].evidence.next, 'resolve_source_routes');
+  assert.deepEqual(partialResult.observations[0].evidence.source_gaps, [outstanding]);
+  assert.throws(() => bind({ ...row, revision: repo.revisions.old }), /unresolved case revision/);
+  assert.throws(() => bind(row, row), /unresolved case revision/);
+  writeFileSync(target, Buffer.alloc(bytes.length + 1, 65));
+  assert.throws(() => bind(row), /Git context size differs/);
+  writeFileSync(target, Buffer.alloc(bytes.length, 65));
+  assert.throws(() => bind(row), /Git context bytes differ/);
+});
+
+test('primary pattern leads reach review without changing strict recall', () => {
+  const rule = 'fixture.pattern';
+  const sink = { path: alert.path, line: alert.line, source_sha256: alert.source_sha256 };
+  const traces = [[{ ...sink, line: 1 }, sink], [{ ...sink, path: 'secondary.ts', line: 1 }, sink]];
+  const finding = { ...alert, rule, traces, registered_family_match: true };
+  const patternAlerts = {
+    old: { sarif_sha256: sourceReport, alerts: [finding, { ...finding, rule: 'fixture.irrelevant', registered_family_match: false }] },
+    fixed: { sarif_sha256: sourceReport, alerts: [finding] },
+  };
+  const result = investigateRecall(receipt(caseReceipt({ patternAlerts })), investigator);
+  const { evidence } = result.observations[0];
+  assert.equal(result.strict_hits, 1);
+  assert.deepEqual(evidence.candidates.filter(x => x.rule === rule), [
+    { ...alert, rule, traces, report_sha256: sourceReport, fixed_side_alert_on_same_path: true },
+  ]);
+  assert.ok(evidence.candidates.every(x => x.rule !== 'fixture.irrelevant'));
+  finding.traces = [[{ path: alert.path, line: 1 }, sink]];
+  assert.throws(() => investigateRecall(receipt(caseReceipt({ patternAlerts })), investigator), /Unbound alert trace/);
 });
 
