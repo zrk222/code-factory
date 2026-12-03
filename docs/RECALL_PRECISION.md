@@ -23,26 +23,31 @@ The current release candidate has no fresh held-out recall measurement.
 
 ## Native detection gap
 
-The latest local registered exposed-161 replay measured **125 combined strict
-matches** (77.6%). OpenGrep matched 123 cases and verified CodeQL evidence added
-two. Counting shared evidence once gives **124 distinct matches**. This is
-development evidence from a candidate branch.
-[Paired replay and observer fingerprints](evidence/recall-exposed-php-import-localization.json).
+The latest local replay on the registered exposed development cohort measured
+**130/161 strict fix-hunk matches** (80.7%, Wilson 95% 74.0–86.1%). OpenGrep
+produced 123 strict matches using the main profile at `6de35156`, and verified
+CodeQL evidence added 7 additional matches. Counting shared evidence once gives
+**129 distinct matches**. The pattern scan recorded zero timeouts and two
+unscored cases. The retained PHP pair and fresh cross-language scans added zero
+strict matches. Held-out recall and adjudicated precision were outside this run.
+[Paired replay counts and input fingerprints](evidence/recall-exposed-161-main-readback.json).
 
 | CodeQL extraction | Combined strict match | No strict credit | Total |
 | --- | ---: | ---: | ---: |
-| Verified | 97 | 28 | 125 |
+| Verified | 102 | 23 | 125 |
 | Unverified | 28 | 8 | 36 |
-| Total | 125 | 36 | 161 |
+| Total | 130 | 31 | 161 |
 
-The observer routed 12 of the 28 extracted misses to detector review, seven
-to source routing, and five to review of a bound finding or trace. The other
-four require family, location, or fix-scope review. The follow-up verified 15
+In the earlier 125-match replay, the observer routed 12 of 28 extracted misses
+to detector review, seven to source routing, and five to review of a bound
+finding or trace. The other four require family, location, or fix-scope review.
+The follow-up verified 15
 supplemental file revisions and 44 Git context files. The strict total stayed at
 125. The pattern and CodeQL comparison was then rerun with an independently
 verified hosted PHP pair. The PHP worker covered 247 old and 247 fixed files
 with the configured deserialization detector. It returned no findings in
 either revision, and all 161 strict verdicts remained unchanged.
+[Earlier replay fingerprints](evidence/recall-exposed-php-import-localization.json) ·
 [Hosted PHP replay](https://github.com/zrk222/code-factory/actions/runs/47022934442).
 
 The [registered PHP capture plan](evidence/recall-exposed-php-interfile-plan.json)

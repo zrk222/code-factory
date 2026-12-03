@@ -1,0 +1,69 @@
+{
+  "schema": "factory.recall-exposed-development-readback.v1",
+  "scope": "Local run on the registered exposed development cohort. Fresh pattern captures with the main profile, paired with reverified retained native captures. No held-out or adjudicated precision claim.",
+  "main_scorer_commit": "6de35156e3e576790e299666eae9edc493e960f2",
+  "manifest": {
+    "path": "docs/evidence/recall-registered-exposed-161-manifest.json",
+    "sha256": "bb7a28c66c7062256851933a1e746c1fb33327021e53294d3a2e6e10d04deb60",
+    "cases_sha256": "5f332b159a68e4236215843095a669afe2d150757eaee4c18ece33005f0b0013"
+  },
+  "pattern": {
+    "engine": {
+      "name": "OpenGrep",
+      "version": "2.1.0",
+      "sha256": "fae553cdfd1badcb30a480ec5c47e3e14355744167bff4303dc45ab436253e7a"
+    },
+    "rules_sha256": "08efef291d2a8c08e20c910c38c6b4cb8624428a4a2c6395a06584bcd2fa6113",
+    "profile_sha256": "5a11c91bce085ccd13164398c6c13314dec41e65266651daa877458ac02e3439",
+    "args": [
+      "--timeout=15",
+      "--jobs=1"
+    ],
+    "path_policy": "opengrep-2.1.0-target-inventory-v1",
+    "strict_hits": 123,
+    "unknown": 2,
+    "timeouts": 0,
+    "fixed_hunk_residual_alerts": 13
+  },
+  "score": {
+    "registered_cases": 161,
+    "strict_hits": 130,
+    "distinct_strict_evidence_hits": 129,
+    "additional_codeql_hits": 7,
+    "additional_php_hits": 0,
+    "strict_recall_wilson95_percent": [
+      74,
+      86.1
+    ]
+  },
+  "coverage": {
+    "complete_native_pairs": {
+      "registered_cases": 125,
+      "strict_hits": 102,
+      "without_strict_credit": 23
+    },
+    "without_complete_native_pairs": {
+      "registered_cases": 36,
+      "strict_hits": 28,
+      "without_strict_credit": 8
+    }
+  },
+  "retained_inputs": {
+    "pattern_score_sha256": "ded96dbbaa6b6716e600bb9d9e3a39b20743180fb5e6c9187d22366d5238f45e",
+    "cross_language_score_sha256": "b4d10c0ee30e18d9e57636432efdc04555ccb211e8945c841c69716a8f347257",
+    "native_cohort_sha256": "c8fffc6fc934b65f344b165d91ae3c6fa91ee6968872830a4393f7d4a53f610f",
+    "php_extraction_sha256": "003fad33f94c031c7fdbf530a311461ab4b54793d0b2c52ce49fa5ce6f6ef0f8",
+    "full_score_receipt_sha256": "a1e63426085500dd7f5cd4247ae0e730503b9f625692524ce3d52e07cf1d7b5c"
+  },
+  "scope_recovery": {
+    "full_run_sha256": "55d312f2295bdbf340420f9a1310d4a52fedf787a24724700745245ff5fa8d20",
+    "targeted_retry_sha256": "00d59d2c6573b8bc946b772823a862f762373623267b3f7e0dbbf3261627ecf6",
+    "advisory": "GHSA-x3wm-hffr-chwm"
+  },
+  "comparison": {
+    "prior_retained_replay_sha256": "ff73e493898cb5d2e2e4b645b614f660ab7983530e685e20a8ef7bdff0bb31aa",
+    "exact_case_inputs": 161,
+    "changed_pattern_cases": 0,
+    "changed_strict_case_verdicts": 0
+  }
+}
