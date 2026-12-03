@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { scanNotes } from './recall_harness.mjs';
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const revisions = {
@@ -20,6 +21,17 @@ const revisions = {
   },
 };
 export const phpRegisteredAdvisory = 'GHSA-4574-qv3w-fcmg';
+
+export function completeRegisteredPhpReport(report) {
+  const calls = report?.runs?.[0]?.invocations;
+  if (report?.version !== '2.1.0' || report.runs?.length !== 1 || !Array.isArray(calls) || !calls.length
+    || calls.some(call => call?.executionSuccessful !== true
+      || call.toolConfigurationNotifications?.some(note => ['warning', 'error'].includes(note.level ?? 'warning')))) {
+    return false;
+  }
+  const { timeouts, blocking_parse_errors, other } = scanNotes(report);
+  return !timeouts && !blocking_parse_errors && !other;
+}
 
 export function prepareRegisteredPhpPair(root, objectStore) {
   const git = (args, input) => execFileSync('git', args, { input, timeout: 90000, maxBuffer: 8 << 20 });
