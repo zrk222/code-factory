@@ -2521,7 +2521,7 @@ def verify_semgrep_rule_execution(
                 "E_SEMGREP_EXECUTION", "native source execution differs"
             )
         findings.extend(
-            _deep_audit_io._semgrep_json_findings(native, group[0]["id"], sources)
+            _deep_audit_io._semgrep_json_findings(native, group[0]["id"], scanned)
         )
         not_applicable_sources = sorted(set(sources) - scanned)
         dispositions.extend(

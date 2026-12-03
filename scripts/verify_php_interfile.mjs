@@ -13,6 +13,15 @@ if (!image || !output || (extra.length && !replayPair) || (variant && !['--exten
   throw new Error('Usage: verify_php_interfile.mjs IMAGE RECEIPT [--extended [--registered-pair]|--wide]');
 }
 const hash = value => createHash('sha256').update(value).digest('hex');
+function verifySourceAccounting(accounting, files) {
+  assert.equal(accounting.state, 'COMPLETE');
+  assert.deepEqual(accounting.missing_paths, []);
+  assert.deepEqual(accounting.measured_paths, accounting.required_paths);
+  const excluded = accounting.policy_excluded_paths ?? [];
+  assert.deepEqual([...accounting.measured_paths, ...excluded].sort(), files.map(file => file.path).sort());
+  return excluded;
+}
+
 const root = mkdtempSync(join(tmpdir(), 'cf-php-interfile-'));
 const suffix = variant ? variant.slice(1) : '';
 const profileBytes = readFileSync(`deploy/deep-adapters/profiles/semgrep-php-interfile${suffix}.json`);
@@ -61,7 +70,8 @@ try {
     }
   }
   const template = '<p>{{ $message }}</p>\n';
-  writeFileSync(join(mixed, 'view.blade.php'), template);
+  const templatePath = 'tests/view.blade.php';
+  writeFileSync(join(mixed, templatePath), template);
   const files = Object.entries(fixture).map(([path, text]) => ({ path, language: 'php', sha256: hash(text) }));
   const lane = { id: 'php-control', family: 'static', languages: ['php'], timeout_seconds: variant ? 240 : 90,
     memory_mib: variant ? 2200 : 768, native_artifact_roles: ['rule_inventory', 'sarif_report'], rule_ids: ruleIds,
@@ -84,8 +94,7 @@ try {
   assert.equal(bundle.candidate_sha256, hash(JSON.stringify(files)));
   const coverage = bundle.artifacts['coverage.json'];
   assert.equal(coverage.complete, false, 'Unsigned fixture lacks admission challenges');
-  assert.equal(coverage.source_accounting.state, 'COMPLETE');
-  assert.deepEqual(coverage.source_accounting.policy_excluded_paths, [scopeProbe]);
+  assert.deepEqual(verifySourceAccounting(coverage.source_accounting, files), [scopeProbe]);
   assert.deepEqual(coverage.source_accounting.required_paths, scannedPaths);
   const observations = coverage.semgrep_rule_execution.observations;
   assert.deepEqual(observations.map(row => row.rule_id), ruleIds);
@@ -95,7 +104,7 @@ try {
   }
   receipt.adapter_sha256 = hash(adapter.stdout);
   receipt.source_bindings = files;
-  const unsupported = runAdapter(mixed, [...files, { path: 'view.blade.php', language: 'php', sha256: hash(template) }]);
+  const unsupported = runAdapter(mixed, [...files, { path: templatePath, language: 'php', sha256: hash(template) }]);
   assert.equal(unsupported.status, 0, 'A Blade template should preserve ordinary PHP evidence');
   writeFileSync(`${output}.mixed.adapter.json`, unsupported.stdout);
   const mixedCoverage = JSON.parse(unsupported.stdout).artifacts['coverage.json'];
@@ -104,7 +113,7 @@ try {
   assert.ok(mixedCoverage.errors.includes('NATIVE_SOURCE_ACCOUNTING_REQUIRED'));
   assert.equal(accounting.state, 'INCOMPLETE');
   assert.deepEqual(accounting.measured_paths, scannedPaths);
-  assert.deepEqual(accounting.missing_paths, ['view.blade.php']);
+  assert.deepEqual(accounting.missing_paths, [templatePath]);
   assert.deepEqual(accounting.policy_excluded_paths, [scopeProbe]);
   receipt.blade_scope = { state: accounting.state, missing_paths: accounting.missing_paths,
     retained_php_paths: accounting.measured_paths, sha256: hash(unsupported.stdout) };
@@ -205,11 +214,11 @@ try {
         const bound = JSON.parse(captured.stdout);
         const accounting = bound.artifacts['coverage.json'].source_accounting;
         assert.equal(bound.candidate_sha256, item.inventory_sha256);
-        assert.equal(accounting.state, 'COMPLETE');
+        const excluded = verifySourceAccounting(accounting, item.files);
         assert.ok(completeRegisteredPhpReport(bound.artifacts['native.json']), 'Registered PHP analysis incomplete on ' + side);
-        assert.deepEqual(accounting.measured_paths, item.files.map(file => file.path));
         replay.sides[side] = { revision: item.revision, tree: item.tree, inventory_sha256: item.inventory_sha256,
-          contract_sha256: hash(bytes), adapter_sha256: hash(captured.stdout), scanned: accounting.measured_paths.length };
+          contract_sha256: hash(bytes), adapter_sha256: hash(captured.stdout), scanned: accounting.measured_paths.length,
+          ...(excluded.length && { policy_excluded_paths: excluded }) };
       }
       replay.state = 'PASS';
     } catch (error) {

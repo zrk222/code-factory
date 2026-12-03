@@ -4093,7 +4093,8 @@ def test_semgrep_native_rules_account_for_applicable_and_other_languages(
 
 
 @pytest.mark.parametrize(
-    "fault", [None, "unexplained", "unsupported-policy", "all-excluded"]
+    "fault",
+    [None, "unexplained", "unsupported-policy", "all-excluded", "excluded-finding"],
 )
 def test_php_accounting_distinguishes_rule_exclusions_from_missing_sources(fault):
     import base64
@@ -4138,6 +4139,10 @@ def test_php_accounting_distinguishes_rule_exclusions_from_missing_sources(fault
         seen = measured[:1] if fault == "unexplained" else measured
         if index == 0:
             native["paths"]["scanned"] = ["/src/" + path for path in seen]
+            if fault == "excluded-finding":
+                native["results"] = [
+                    {"check_id": "js-rule", "path": scoped[0], "start": {"line": 1}}
+                ]
         raw_report = canonical_bytes(native)
         observation.update(
             native_report_sha256=digest(native),
@@ -4155,7 +4160,23 @@ def test_php_accounting_distinguishes_rule_exclusions_from_missing_sources(fault
         ]
     }
     execution = {"semgrep_rule_execution": evidence, "raw_report": baseline}
-    if fault:
+    if fault == "excluded-finding":
+        baseline["runs"][0]["results"] = [
+            {
+                "ruleId": "js-rule",
+                "locations": [
+                    {
+                        "physicalLocation": {
+                            "artifactLocation": {"uri": scoped[0]},
+                            "region": {"startLine": 1},
+                        }
+                    }
+                ],
+            }
+        ]
+        with pytest.raises(RuntimeAuditError, match="E_TRACE_UNBOUND"):
+            _semgrep_source_accounting(execution, inventory, lane)
+    elif fault:
         with pytest.raises(RuntimeAuditError, match="E_SEMGREP_EXECUTION"):
             _semgrep_source_accounting(execution, inventory, lane)
     else:
