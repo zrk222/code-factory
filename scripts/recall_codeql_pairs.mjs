@@ -15,7 +15,7 @@ import { anchoredTraceMatches, caseDigest, checkpointable, checkpointArtifactsIn
   requireRuleMetadata, scannableFollowUpPath, scoreCase, sha256, validateRecallManifest, verifiedTraceSteps } from './recall_harness.mjs';
 import { changedFiles, completeFixedCoverage as completePatternCoverage, parseEngineCoverage, PARSER_LANGUAGE, sarifPath } from './recall_coverage.mjs';
 import { inputFingerprint, replayRegisteredCaptures } from './verify_registered_recall.mjs';
-import { completeNativeAlertTrace, writeRecallObservations } from './recall_observer.mjs';
+import { completeNativeAlertTrace, loadRecallReviewContext, writeRecallObservations } from './recall_observer.mjs';
 import { completeRegisteredPhpReport } from './php_registered_pair.mjs';
 
 const FORMAT = 'factory.recall-codeql-pairs.v1';
@@ -1692,7 +1692,11 @@ export function scoreCodeqlPairs(bundlePath, patternPin = null) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const [bundle, out, ...extra] = process.argv.slice(2);
+    const archiveArgs = extra.at(-3) === '--archive-context' ? extra.splice(-3) : null;
+    const gitArgs = extra.at(-3) === '--git-context' ? extra.splice(-3) : null;
     const observationsOut = extra.at(-2) === '--observations-out' ? extra.splice(-2)[1] : null;
+    requireProof([archiveArgs, gitArgs].every(args => !args || (observationsOut && digest.test(args[2]))),
+      'Review context requires a SHA-256 and observations output');
     const extractionArgs = extra.at(-4) === '--php-extraction' ? extra.splice(-4) : null;
     const phpExtraction = extractionArgs && { path: extractionArgs[1], sha256: extractionArgs[3] };
     requireProof(!extractionArgs || (extractionArgs[2] === '--php-extraction-sha256' && digest.test(phpExtraction.sha256)
@@ -1709,16 +1713,21 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       && flag === '--pattern-score' && hashFlag === '--pattern-score-sha256')),
     'Usage: node scripts/recall_codeql_pairs.mjs BUNDLE OUTPUT [--pattern-score FILE --pattern-score-sha256 HEX'
       + ' [--scannable-score FILE --scannable-score-sha256 HEX] [--pattern-trace-rules FILE] [--php-native-plan FILE --php-native-plan-sha256 HEX] [--php-extraction FILE --php-extraction-sha256 HEX]];'
-       + ' append [--observations-out FILE] to emit the review packet alongside a paired score.'
+       + ' append [--observations-out FILE [--git-context RECEIPT SHA256] [--archive-context RECEIPT SHA256]]'
+       + ' to emit the review packet alongside a paired score.'
        + ' Use pinned rules for trace replay and supplemental CWE attribution, and keep captures beside each score.');
     requireProof(!observationsOut || (extra.length && resolve(out) !== resolve(observationsOut)),
       'Observations require the paired pattern score and a separate output');
     const scannable = validScannable ? { path: scannablePath, sha256: scannableSha256 } : null;
     const receipt = scoreCodeqlPairs(bundle, extra.length
       ? { path, sha256: patternSha256, scannable, traceRules, phpNativePlan, phpExtraction } : null);
+    const context = observationsOut && loadRecallReviewContext(receipt, {
+      git: gitArgs && { path: gitArgs[1], sha256: gitArgs[2], patternPath: path },
+      archive: archiveArgs && { path: archiveArgs[1], sha256: archiveArgs[2] },
+    });
     const bytes = JSON.stringify(receipt, null, 2) + '\n';
     writeFileSync(out, bytes, { flag: 'wx' });
-    if (observationsOut) writeRecallObservations(observationsOut, receipt, sha256(bytes));
+    if (observationsOut) writeRecallObservations(observationsOut, receipt, sha256(bytes), context);
   } catch (error) {
     console.error(error.message);
     process.exitCode = 2;

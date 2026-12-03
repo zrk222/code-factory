@@ -414,7 +414,7 @@ test('changed archive context reaches review without pretending it was parsed', 
   const compose = 'compose.yml', removed = 'removed.toml', unrelated = 'unrelated.yml';
   const old = 'services:\n  app:\n    image: fixture:1\n', fixed = old.replace(':1', ':2');
   const extras = { [removed]: 'name = "fixture"\n', [unrelated]: 'value: fixture\n' };
-  const { root, row, binding, value, capture, run, json } = stagedPair(t, 'src', 'PyPI', '', {
+  const { root, row, binding, value, capture, run, json, write } = stagedPair(t, 'src', 'PyPI', '', {
     extraChanges: [['M', compose], ['D', removed]],
     archiveExtras: { old: { ...extras, [compose]: old }, fixed: { ...extras, [compose]: fixed } },
   });
@@ -446,6 +446,36 @@ test('changed archive context reaches review without pretending it was parsed', 
   }
   assert.deepEqual(result.cases[0].fingerprints.fixed.context_sources, [{ path: compose, sha256: sha256(fixed) }]);
   assert.equal(routes.some(item => item.path === unrelated || (item.path === removed && item.side === 'fixed')), false);
+
+  const rows = routes.map(({ side, path, context_archives: [archive] }, index) => {
+    const data = path === removed ? extras[removed] : side === 'old' ? old : fixed;
+    const local = write(`context-${index}.txt`, data);
+    return { advisory: row.ghsa, case_input_sha256: joined.case_evidence[0].input_sha256,
+      side, path, local_path: local.path, bytes: Buffer.byteLength(data), ...archive };
+  });
+  const context = json('archive-context.json', { schema: 'factory.recall-archive-context.v1',
+    pattern_score_sha256: pin.sha256, requested: rows.length, rows });
+  const invoke = (name, digest) => spawnSync(process.execPath,
+    [fileURLToPath(new URL('./recall_codeql_pairs.mjs', import.meta.url)), join(root, 'bundle.json'),
+      join(root, name), '--pattern-score', join(root, pin.path), '--pattern-score-sha256', pin.sha256,
+      '--observations-out', join(root, 'context-observer.json'),
+      '--archive-context', join(root, context.path), digest], { encoding: 'utf8' });
+  const invalid = invoke('rejected.json', '0'.repeat(64));
+  assert.equal(invalid.status, 2);
+  assert.match(invalid.stderr, /Recall evidence file digest differs/);
+  assert.throws(() => readFileSync(join(root, 'rejected.json')), { code: 'ENOENT' });
+  const cli = invoke('paired.json', context.sha256);
+  assert.equal(cli.status, 0, cli.stderr);
+  const paired = readFileSync(join(root, 'paired.json'));
+  const observed = JSON.parse(readFileSync(join(root, 'context-observer.json')));
+  assert.deepEqual(JSON.parse(paired), result);
+  assert.equal(observed.archive_context_sha256, context.sha256);
+  assert.equal(observed.source_score_sha256, sha256(paired));
+  assert.equal(observed.strict_hits, 0);
+  assert.deepEqual(observed.observations[0].evidence.source_gaps, []);
+  const attached = observed.observations[0].evidence.review_sources
+    .filter(source => source.state === 'archive_context');
+  assert.deepEqual(attached.map(source => source.local_path).sort(), rows.map(source => source.local_path).sort());
 });
 
 test('scannable proof resolves exact cross-language routes without awarding strict hits', t => {

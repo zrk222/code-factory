@@ -6,7 +6,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, rmdirSync, unlinkSync, wr
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { caseDigest, sha256 } from './recall_harness.mjs';
-import { bindArchiveReviewContext, bindGitReviewContext, compareScannableRepairs, investigateRecall, writeRecallObservations } from './recall_observer.mjs';
+import { bindArchiveReviewContext, bindGitReviewContext, compareScannableRepairs, completeNativeAlertTrace, investigateRecall,
+  loadRecallReviewContext, writeRecallObservations } from './recall_observer.mjs';
 import { inputFingerprint } from './verify_registered_recall.mjs';
 
 const manifest = 'a'.repeat(64), investigator = 'b'.repeat(64);
@@ -228,6 +229,8 @@ test('only a bound old-side nonlocal alert enters the review queue', () => {
   const source = ['adapter.js', 2, '6'.repeat(64), null, null];
   const sink = [outside.path, outside.line, outside.source_sha256, null, null];
   const trace = [[[source, sink]]];
+  assert.equal(completeNativeAlertTrace({ ...outside, span: null }, trace), true);
+  assert.equal(completeNativeAlertTrace({ ...outside, span: null, source_sha256: '0'.repeat(64) }, trace), false);
   const traced = { ...pair, old: [bindTrace(trace)], fixed: [bindTrace([[[['adapter.js', 3, ...source.slice(2)], sink]]])] };
   assert.deepEqual(candidates(traced, arm).observations[0].evidence.outside_family_alert_changes, [traced]);
   for (const changes of [
@@ -432,6 +435,8 @@ test('archive context closes only exact verified old and fixed paths', t => {
     return { advisory: 'case-a', case_input_sha256: input, side, path, local_path,
       bytes: content.length, sha256: sha256(content), archive_sha256: String(index + 1).repeat(64), bundle_sha256 };
   });
+  const receiptPath = join(root, 'archive-context.json');
+  t.after(() => unlinkSync(receiptPath));
   t.after(() => rmdirSync(root));
   const sourceGaps = rows.map(({ side, sha256, archive_sha256 }) => ({
     side, path, state: 'context_required', context_archives: [{ sha256, archive_sha256, bundle_sha256 }],
@@ -439,15 +444,25 @@ test('archive context closes only exact verified old and fixed paths', t => {
   const paired = receipt(caseReceipt({ input, sourceGaps, nativeBundles: [bundle_sha256], next: 'resolve_source_routes' }));
   const joinScore = paired.pattern_join;
   const pattern_score_sha256 = joinScore.pattern_score_sha256 = 'f'.repeat(64);
-  const bind = (...contextRows) => bindArchiveReviewContext(joinScore, {
-    schema: 'factory.recall-archive-context.v1', pattern_score_sha256, requested: contextRows.length, rows: contextRows,
-  }, root);
+  const archiveReceipt = (...contextRows) => ({ schema: 'factory.recall-archive-context.v1',
+    pattern_score_sha256, requested: contextRows.length, rows: contextRows });
+  const bind = (...contextRows) => {
+    const content = JSON.stringify(archiveReceipt(...contextRows));
+    writeFileSync(receiptPath, content);
+    const archive = { path: receiptPath, sha256: sha256(content) };
+    const bound = loadRecallReviewContext(paired, { archive });
+    assert.deepEqual(bound.contextPins, { archive_context_sha256: archive.sha256 });
+    return bound.verifiedContext;
+  };
   const review = context => investigateRecall(paired, investigator, null, context);
   assert.equal(review().observations[0].evidence.next, 'resolve_source_routes');
-  const partial = review(bind(rows[0])).observations[0].evidence;
+  const partial = review(bindArchiveReviewContext(joinScore, archiveReceipt(rows[0]), root))
+    .observations[0].evidence;
   assert.equal(partial.next, 'resolve_source_routes');
   assert.deepEqual(partial.source_gaps, [sourceGaps[1]]);
   const ready = review(bind(...rows));
+  assert.throws(() => loadRecallReviewContext(paired, { archive: { path: receiptPath, sha256: '0'.repeat(64) } }),
+    /Recall evidence file digest differs/);
   assert.equal(ready.strict_hits, 1);
   assert.equal(ready.observations[0].evidence.next, 'review_bound_path');
   assert.deepEqual(ready.observations[0].evidence.source_gaps, []);
