@@ -11,10 +11,11 @@ import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { anchoredTraceMatches, caseDigest, checkpointable, checkpointArtifactsIntact, sarifTraceThreads, lineCoordinatesOnly, familiesByRule, familiesFor, isTestPath, outcomeOf, parseHunks, reviewCapturePath, sarifFindings, scopeExtensions,
-  requireRuleMetadata, scannableFollowUpPath, scanNotes, scoreCase, sha256, validateRecallManifest, verifiedTraceSteps } from './recall_harness.mjs';
+  requireRuleMetadata, scannableFollowUpPath, scoreCase, sha256, validateRecallManifest, verifiedTraceSteps } from './recall_harness.mjs';
 import { changedFiles, completeFixedCoverage as completePatternCoverage, parseEngineCoverage, PARSER_LANGUAGE, sarifPath } from './recall_coverage.mjs';
 import { inputFingerprint, replayRegisteredCaptures } from './verify_registered_recall.mjs';
 import { writeRecallObservations } from './recall_observer.mjs';
+import { completeRegisteredPhpReport } from './php_registered_pair.mjs';
 
 const FORMAT = 'factory.recall-codeql-pairs.v1';
 const PLAN_BUNDLE = 'factory.recall-codeql-pairs.v2';
@@ -609,8 +610,7 @@ function verifiedPhpExtraction(pin, score, routes, pattern, reference) {
       requireProof(capture.revision === entry.revisions[side] && entry.source_packets[side].length > 0,
         'PHP extraction revision or packet list differs');
       const adapter = json(artifact(root, capture.adapter));
-      const notes = scanNotes(adapter.artifacts?.['native.json'] ?? {});
-      requireProof(!notes.timeouts && !notes.blocking_parse_errors && !notes.other,
+      requireProof(completeRegisteredPhpReport(adapter.artifacts?.['native.json']),
         'PHP analysis incomplete for ' + row.advisory + ' (' + side + ')');
       return [side, { packets: entry.source_packets[side],
         contract: json(artifact(root, capture.contract)), adapter }];

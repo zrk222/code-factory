@@ -188,5 +188,45 @@
       "php_bundle_sha256": "efefbc5582c82f20ffef959b649d1eb3dccfd2ff2a1477e1320d00473faac6a5"
     },
     "source_shape_readback_sha256": "4844e2f7d8cf9a8b5081da924b3bc525ef8d8bccd19e845e48442875115aba47"
+  },
+  "local_php_resource_diagnostic": {
+    "scope": "Single SQL rule on one exposed PHP pair under OpenGrep 2.0.0. The profile was changed only for isolated diagnostics.",
+    "strict_recall_credit": 0,
+    "fixed_scanned_files": 5423,
+    "rule_sha256": "c7a11a5529ef97d559e0ab27fb45c2d05ad497b2c7b748227412191a90afb799",
+    "depth_8_fixed_3584_mib_105s": {
+      "elapsed_seconds": 115.782,
+      "diagnostics": [
+        "SemgrepWarning"
+      ]
+    },
+    "depth_12_fixed_3584_mib_105s": {
+      "elapsed_seconds": 182.703,
+      "diagnostics": [
+        "SemgrepWarning",
+        "Timeout"
+      ]
+    },
+    "memory_matrix_sha256": "dee889c7f1f48e80e658b7ba0c72fec982030003b991b5676de7e59006623bda",
+    "depth12_scan_proof_sha256": "d1d212a7a119e3bd5074dfa9c643ed5822c0c99d0fe11f09f04bbfa9c15ed1f5"
+  },
+  "local_sarif_path_benchmark": {
+    "scope": "Windows Node 22 byte-equivalent path normalization and registered exposed paired replay. Timing measured locally.",
+    "distinct_captured_uris": 96732,
+    "normalization_median_ms": {
+      "baseline": 691.2,
+      "candidate": 90.8
+    },
+    "normalizations_per_trial": 580392,
+    "normalization_trials_per_arm": 9,
+    "paired_replay_median_ms": {
+      "baseline": 13506.2,
+      "candidate": 12813.2
+    },
+    "paired_replays_per_arm": 3,
+    "paired_score_sha256": "a1bd43f948f6a37abffb1b13e2689672b619d096a7b700b9f88307893d32eb65",
+    "observer_sha256": "eece656a468875f13db55ea92472ecfaea941308b5e6ecc9a64e2c0cd536fa29",
+    "normalization_samples_sha256": "27197bc5d541d9a2d0108d2d873596b32cfe28c175c6422451b5bad5ab56a620",
+    "paired_timing_samples_sha256": "d55558f6cba6c6e4564ae611b7aa3cf340151bd8fdca897e219b2085c0611933"
   }
 }

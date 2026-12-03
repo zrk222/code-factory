@@ -52,8 +52,15 @@ diagnostic scans, two pairs returned zero alerts and reported a six-call depth
 limit. A depth-eight diagnostic on the same files cleared both warnings
 and returned zero alerts. Both sides of the largest pair exceeded the
 120-second local deadline.
-The paired scorer rejects captures with engine diagnostics that indicate
-incomplete analysis, even when source-file accounting is complete.
+The paired scorer and registered worker verifier reject captures with engine
+diagnostics that indicate incomplete analysis, even when source-file accounting
+is complete.
+
+A local SQL-only diagnostic cleared memory and time warnings on the largest
+fixed revision at 3.5 GiB and a 105-second analysis budget. It still reported
+call-depth truncation. Raising only the depth from eight to twelve increased
+wall time from 116 to 183 seconds and hit the analysis timeout. Both runs
+reported 5,423 scanned files. These diagnostics carry zero strict credit.
 
 ## Recall harness verification
 
@@ -69,6 +76,13 @@ hashes, diffs and inventories. Median preparation time was 316 ms batched
 and 10.116 s with one Git process per file. These timings cover local Git
 preparation on the fixture.
 [Commands, scope and fingerprints](evidence/recall-precision-0510.json).
+
+Path normalization produced identical results across 96,732 captured SARIF
+URIs and 42 edge-case comparisons. The Windows Node 22 benchmark processed
+580,392 paths per trial, with a median of 691 ms before and 91 ms after.
+Three full paired replays per arm had medians of 13.51 and 12.81 seconds.
+All six emitted byte-identical score and observer receipts.
+[Local timing and output fingerprints](evidence/recall-exposed-php-import-localization.json).
 
 ## Claude precision reviews
 
