@@ -1397,6 +1397,7 @@ async function score(opts) {
   const subset = readScoringManifest(path);
   if (subset.sha256 !== sha256(bytes)) throw new Error('Scannable follow-up manifest differs from the selected cases');
   const secondary = await scorePreparedManifest(subset, opts, { ...context, scope: 'scannable' });
+  await verifyBoundEngine(engine, 'scannable follow-up');
   verifyEvaluationManifests([manifest, subset], 'Scannable follow-up');
   writeFileSync(followUp, `${JSON.stringify({ ...secondary, engine: engine.receipt }, null, 1)}\n`, { flag: 'wx' });
   console.log(JSON.stringify({ scannable_follow_up: secondary.summary }, null, 1));

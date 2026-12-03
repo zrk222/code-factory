@@ -8,13 +8,14 @@
 // Artifact paths are relative to the bundle, and archive prefixes identify source roots.
 import { spawnSync } from 'node:child_process';
 import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
-import { dirname, join, relative, resolve } from 'node:path';
+import { dirname, extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { anchoredTraceMatches, caseDigest, checkpointable, checkpointArtifactsIntact, sarifTraceThreads, lineCoordinatesOnly, familiesByRule, familiesFor, isTestPath, outcomeOf, parseHunks, reviewCapturePath, sarifFindings, scopeExtensions,
   requireRuleMetadata, scannableFollowUpPath, scoreCase, sha256, validateRecallManifest, verifiedTraceSteps } from './recall_harness.mjs';
-import { changedFiles, completeFixedCoverage as completePatternCoverage, parseEngineCoverage, sarifPath } from './recall_coverage.mjs';
+import { changedFiles, completeFixedCoverage as completePatternCoverage, parseEngineCoverage, PARSER_LANGUAGE, sarifPath } from './recall_coverage.mjs';
 import { inputFingerprint, replayRegisteredCaptures } from './verify_registered_recall.mjs';
 import { writeRecallObservations } from './recall_observer.mjs';
+import { completeRegisteredPhpReport } from './php_registered_pair.mjs';
 
 const FORMAT = 'factory.recall-codeql-pairs.v1';
 const PLAN_BUNDLE = 'factory.recall-codeql-pairs.v2';
@@ -522,7 +523,7 @@ function registeredPhpPlan(pin, manifestSha, cases, referenceCases) {
   const explicit = Boolean(pin);
   if (!pin && manifestSha === 'bb7a28c66c7062256851933a1e746c1fb33327021e53294d3a2e6e10d04deb60') {
     pin = { path: new URL('../docs/evidence/recall-exposed-php-interfile-plan.json', import.meta.url),
-      sha256: 'b4344cb677989e8bc37b20174c4076999cfce5ecadb29d49e398e4715a599172' };
+      sha256: 'd97a3b5fbbf1fd789005124da0ede3651c6ebe5b07b0f41f34d394ff2497c434' };
   }
   if (!pin) return new Map();
   const plan = json(readPinnedArtifact(pin.path, pin));
@@ -608,8 +609,11 @@ function verifiedPhpExtraction(pin, score, routes, pattern, reference) {
       const capture = row[side];
       requireProof(capture.revision === entry.revisions[side] && entry.source_packets[side].length > 0,
         'PHP extraction revision or packet list differs');
+      const adapter = json(artifact(root, capture.adapter));
+      requireProof(completeRegisteredPhpReport(adapter.artifacts?.['native.json']),
+        'PHP analysis incomplete for ' + row.advisory + ' (' + side + ')');
       return [side, { packets: entry.source_packets[side],
-        contract: json(artifact(root, capture.contract)), adapter: json(artifact(root, capture.adapter)) }];
+        contract: json(artifact(root, capture.contract)), adapter }];
     }));
     return { advisory: row.advisory, sides };
   });
@@ -758,7 +762,19 @@ function engineScanned(file, packet) {
     && file.state === 'reported_scanned' && file.reason === 'engine_scan_paths';
 }
 
-function scannableRoutes(pin, primary, cases, pattern, ruleFamilies) {
+function configuredFamilyGaps(path, wanted, byLanguage) {
+  const language = PARSER_LANGUAGE[extname(path).slice(1).toLowerCase()];
+  if (!byLanguage || !language) return {};
+  // Use the union for extensions shared by affiliated parsers.
+  const languages = ['javascript', 'typescript'].includes(language) ? ['javascript', 'typescript']
+    : ['c', 'cpp'].includes(language) ? ['c', 'cpp'] : [language];
+  const configured = new Set([...languages, 'generic', 'regex']
+    .flatMap(name => (byLanguage.get(name) ?? []).flatMap(rule => rule.families)));
+  const missing = [...wanted].filter(family => !configured.has(family)).sort();
+  return missing.length ? { missing_configured_families: missing } : {};
+}
+
+function scannableRoutes(pin, primary, cases, pattern, patternProof) {
   const bytes = readFileSync(pin.path);
   requireProof(sha256(bytes) === pin.sha256, 'Scannable score digest mismatch');
   const score = json(bytes);
@@ -770,6 +786,10 @@ function scannableRoutes(pin, primary, cases, pattern, ruleFamilies) {
   'Scannable score does not match the registered scanner');
   const workdir = dirname(realpathSync(pin.path));
   const routes = new Map();
+  const ruleFamilies = patternProof?.ruleFamilies;
+  const ruleMetadata = patternProof?.ruleMetadata;
+  const byLanguage = ruleMetadata?.every(rule => rule.languages.length) ? Map.groupBy(ruleMetadata.flatMap(rule =>
+    rule.languages.map(language => ({ language, families: ruleFamilies[rule.id] }))), rule => rule.language) : null;
   const metadata = score.cases.map(row => {
     const registered = cases.get(row.ghsa), original = pattern.get(row.ghsa);
     requireProof(registered && !routes.has(row.ghsa)
@@ -799,6 +819,7 @@ function scannableRoutes(pin, primary, cases, pattern, ruleFamilies) {
       const paths = new Map([...byPath].filter(([path, packet]) => parsed(path, packet)));
       const outside = new Set((original.file_coverage?.[side] ?? [])
         .filter(file => file.reason === 'outside_ecosystem_language' && paths.has(file.path)).map(file => file.path));
+      for (const path of outside) paths.set(path, { ...paths.get(path), ...configuredFamilyGaps(path, wanted, byLanguage) });
       // Supplemental findings are evidence for review. Registered verdicts use the ecosystem score.
       const alerts = outside.size ? sarifFindings(json(retained[side].sarif), new Set(byPath.keys()))
         .filter(({ path, line }) => outside.has(path) && Number.isSafeInteger(line) && line > 0)
@@ -1150,7 +1171,7 @@ function replayPatternEvidence(pin, score, cases, policyRows) {
       const alerts = patternReviewAlerts(root, row, ruleFamilies);
       return alerts.old.alerts.length ? [[row.ghsa, alerts]] : [];
     }));
-  return { traced: new Set(traced.map(row => row.ghsa)), pairedPolicy, ruleFamilies, reviewAlerts };
+  return { traced: new Set(traced.map(row => row.ghsa)), pairedPolicy, ruleFamilies, ruleMetadata: metadata, reviewAlerts };
 }
 
 function joinPatternScore(pin, manifestSha, casesSha, cases, referenceCases, observations, plans, cohortPins) {
@@ -1217,7 +1238,7 @@ function joinPatternScore(pin, manifestSha, casesSha, cases, referenceCases, obs
   const repeatedEvidence = shared_strict_evidence.reduce((sum, group) => sum + group.advisories.length - 1, 0);
   const newHunkHits = dispositions.filter(row => row.native_hunk_hit && row.pattern_outcome !== 'hit').length;
   const newFileHits = dispositions.filter(row => row.native_file_hit && !row.pattern_file_hit).length;
-  const scannable = pin.scannable && scannableRoutes(pin.scannable, score, cases, pattern, patternProof?.ruleFamilies);
+  const scannable = pin.scannable && scannableRoutes(pin.scannable, score, cases, pattern, patternProof);
   const phpRoutes = registeredPhpPlan(pin.phpNativePlan, manifestSha, cases, referenceCases);
   const phpExtraction = pin.phpExtraction && verifiedPhpExtraction(pin.phpExtraction, pin, phpRoutes, pattern, referenceCases);
   // The supplied plan controls evidence admission. Other registered cases keep their capture routes.
