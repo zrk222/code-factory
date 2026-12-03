@@ -68,6 +68,41 @@ test('investigator preserves strict score and prioritizes exact evidence for unr
   assert.deepEqual(result.reflection, [{ route: 'review_bound_path', cases: 1, with_review_candidates: 1 }]);
 });
 
+test('investigator routes complete unmatched CodeQL pairs to attribution review without credit', () => {
+  const bundle = 'f'.repeat(64);
+  const side = { packet_list_sha256: manifest, extraction_coverage_sha256: manifest, sarif_sha256: sourceReport,
+    query_sha256: manifest, archive_sha256: manifest };
+  const paired = { bundle_sha256: bundle, raw_alert_counts: { old: 2, fixed: 0 },
+    family_alert_counts: { old: { total: 0 }, fixed: { total: 0 } }, sides: { old: side, fixed: side } };
+  const source = (input, nativeBundles = [bundle]) => receipt(caseReceipt({
+    next: 'enhance_native_family_model', nativeBundles, traceFlow: {
+      changed_file_family_alerts: [], native_detector_inputs: [input],
+    },
+  }));
+  const result = investigateRecall(source(paired), investigator);
+  assert.equal(result.strict_hits, 1);
+  assert.equal(result.unresolved_cases, 1);
+  const { evidence } = result.observations[0];
+  assert.equal(evidence.next, 'review_native_family_attribution');
+  assert.equal(evidence.follow_up, 'family_attribution_review_needed');
+  assert.deepEqual(evidence.family_attribution_bundles, [bundle]);
+  assert.deepEqual(evidence.candidates, []);
+  for (const input of [
+    source({ ...paired, raw_alert_counts: { old: 2, fixed: 1 } }),
+    source({ ...paired, raw_alert_counts: { old: 2 } }),
+    source({ ...paired, sides: { old: side } }),
+    source({ ...paired, sides: { old: side, fixed: { ...side, archive_sha256: undefined } } }),
+    source({ ...paired, sides: { old: side, fixed: { ...side, query_sha256: sourceReport } } }),
+    source({ ...paired, sides: { old: side, fixed: { ...side, java_classpath_diagnostics: ['missing'] } } }),
+    source({ ...paired, bundle_sha256: 'bad-digest' }, ['bad-digest']),
+    source(paired, []),
+  ]) {
+    const { evidence: fallback } = investigateRecall(input, investigator).observations[0];
+    assert.equal(fallback.next, 'enhance_native_family_model');
+    assert.equal(fallback.family_attribution_bundles, undefined);
+  }
+});
+
 test('investigator preserves raw native alerts, zero alerts and unknown legacy counts', () => {
   const rawCounts = [{ old: 2, fixed: 3 }, { old: 0, fixed: 0 }, undefined, { old: 1, fixed: 0 }];
   const inputs = rawCounts.map((counts, index) => ({
