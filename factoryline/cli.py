@@ -268,6 +268,12 @@ def _forgeline_feature_canaries(module, payload: dict, provenance_ok: bool) -> d
                 compiler_path=compiler_path,
             )
             if failure is not None:
+                if suffix != "py" and compiler_path() is None:
+                    failure["remediation"] = (
+                        "With Node.js installed, make the TypeScript compiler available "
+                        "from the project root: npm install --no-save --no-package-lock "
+                        "typescript@5.9.3. Set NODE_PATH to reuse a shared compiler."
+                    )
                 return failure
     return {
         "ok": True,
@@ -453,6 +459,8 @@ def _print_doctor_module(module: Any, check: Any, workflow: dict) -> None:
         )
     if not workflow["ok"]:
         print(f"                 workflow: {workflow['reason']}")
+        if workflow.get("remediation"):
+            print(f"                 {workflow['remediation']}")
     elif not workflow.get("provenance_ok"):
         print("                 provenance: source identity is incomplete")
 
@@ -514,7 +522,9 @@ def _plan() -> int:
     for module, args in _lazy_import("assembly", "DEFAULT_CHAIN"):
         cli = _lazy_import("contract", "MODULES")[module]["cli"]
         tag = "" if installed.get(module) else "   (skipped - not installed)"
-        if module == "prestige":
+        if module == "prestige" and args[0] == "states":
+            tag += "   (runs only when the release contract requires prestige:states)"
+        elif module == "prestige":
             tag += "   (runs only when smoke/<feature>.ui declares UI scope)"
         print(f"  {module:<10} -> {cli} {' '.join(args)}{tag}")
     print(

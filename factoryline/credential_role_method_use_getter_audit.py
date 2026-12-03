@@ -814,8 +814,6 @@ def _getter_call_consumer_role(node, result, index, path, audit, parents):
 
 
 def _discarded_projection_role(node, index, path):
-    from .credential_role_method_use_getter_audit import discarded_callable_projection
-
     if discarded_callable_projection(node, index.parents[path]):
         return source_span(index, path, node, "verified_discarded_callable_result")
     return None
@@ -898,8 +896,6 @@ def _url_matcher(parent, result, index, path, aliases):
 
 
 def _request_url(node, index, path, aliases):
-    from .credential_role_method_use_getter_audit import record_projection
-
     model = record_projection(index, path, aliases)
     return model.kind(node) == "url" and model.closed()
 
@@ -933,8 +929,6 @@ def _imports(tree, audit):
 
 
 def _provider_mutated(tree, aliases, records=True):
-    from .credential_role_method_use_getter_audit import _record_escape
-
     if records and _record_escape(tree, aliases):
         return True
     return _provider_binding_uncertain(tree, aliases)
@@ -1049,8 +1043,6 @@ def method_value_use_audit(witness, index, *, context=None, related_owners=None)
             _audit_method_value_row(row, index, nodes, allowed, unknown)
     audit_value_closure(traces, nodes, index, unknown)
     _boolean_value_choices(traces, nodes, unknown)
-    from .credential_role_method_use_getter_audit import audit_getter_uses
-
     audit_getter_uses(
         traces, nodes, index, unknown, context=context, related_owners=related_owners
     )
@@ -1937,8 +1929,6 @@ class RecordProjectionIndex:
     """One AST worklist for immutable projections and closed local capability uses."""
 
     def __init__(self, tree, aliases, parents=None):
-        from .credential_role_method_use_getter_audit import _provider_binding_uncertain
-
         self.tree, self.aliases = tree, aliases
         self.nodes = tuple(ast.walk(tree))
         self.parents = (
@@ -2336,8 +2326,6 @@ def _method_value_spans(row, index, spans, owners, context):
     ]
     if not traces:
         return []
-    from .credential_role_method_use_getter_audit import method_value_use_audit
-
     closure = method_value_use_audit(
         traces, index, related_owners=owners, context=context
     )
@@ -2439,7 +2427,6 @@ def _linked_reflection(
 def _literal_carriers(fact, owners, index, imports, classes, audit):
     """Select actual member origins, not ancestors used for method dispatch."""
     from .credential_role_constructor_provider import class_chain
-    from .credential_role_method_use_getter_audit import resolve_declared_field_origin
 
     if fact.source_role != "class_literal":
         return set()
@@ -2670,8 +2657,6 @@ def _audit_snapshot(
 
 
 def _consumer_role(node, index, path, audit):
-    from .credential_role_method_use_getter_audit import getter_consumer_role
-
     memo = getattr(index, "class_chain_memo", None)
     if memo is not None:
         return memo.getter_role(node, path, audit, getter_consumer_role)
@@ -3136,7 +3121,6 @@ def different_field_origin(
     if owner is None or not fields or audit is None:
         return False
     from .credential_role_constructor_provider import class_chain
-    from .credential_role_method_use_getter_audit import resolve_declared_field_origin
 
     chain = class_chain(index, index.root / owner[0], owner[1], imports, classes, audit)
     if not chain:
@@ -3212,8 +3196,6 @@ def _candidate_getter_methods(candidates, getter, index, imports, classes, audit
 
 
 def _receiver_field_relation(candidates, chain, index):
-    from .credential_role_method_use_getter_audit import resolve_declared_field_origin
-
     matches = []
     for member, candidate in candidates:
         resolved = resolve_declared_field_origin(chain, member, index)

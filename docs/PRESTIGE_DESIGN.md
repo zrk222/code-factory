@@ -46,6 +46,13 @@ When UI scope is declared and the `prestige` CLI is installed, the FactoryLine
 assembly chain includes its design-quality score stage. The resulting receipt
 is one piece of a broader proof path:
 
+For teams using a Prestige build with `prestige states`, add
+`prestige:states` to the feature's release contract to check interaction states
+as part of assembly. It reads the same `smoke/<feature>.ui` markup and records
+the threshold, the source path, and a preview of rule IDs and messages in the
+stage receipt. Run `prestige states smoke/<feature>.ui --json --threshold 90`
+to see the full report. Review heuristic findings alongside rendered behavior.
+
 ```mermaid
 flowchart LR
   brief["Product intent"] --> spec["SpecLine: clear contract"]

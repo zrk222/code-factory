@@ -17,7 +17,6 @@ import re
 
 from .deep_audit_io import bound_bytes, digest, relative_path, sha256_bytes, strict_json
 from .runtime_audit_common import (
-    CSHARP_REVOCATION_QUERY,
     RuntimeAuditError,
     canonical_bytes,
     require_digest,
@@ -4598,7 +4597,7 @@ def _codeql_result_path(query_path):
         raise _deep_audit_io.RuntimeAuditError(
             "E_CODEQL_EXECUTION", "relative query path required"
         ) from error
-    if query_path != CSHARP_REVOCATION_QUERY and (
+    if query_path not in _deep_audit_io._FACTORY_CSHARP_QUERIES and (
         len(parts) < 4
         or parts[0] != "codeql"
         or parts[1]

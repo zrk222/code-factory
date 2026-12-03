@@ -31,3 +31,4 @@ receipts/
 .idea/
 editors/intellij/.kotlin/
 .vercel
+/factoryline/security_sensors/sensors_rs.pyd

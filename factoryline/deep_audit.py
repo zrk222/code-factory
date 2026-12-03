@@ -534,8 +534,12 @@ def _container_argv(
 
 
 def _container_cleanup(base: list, name: str) -> bool:
+    # A failed remove request does not settle whether the container remains.
     try:
         _docker_control(base, ["rm", "--force", name])
+    except (OSError, RuntimeAuditError):
+        pass
+    try:
         facts, raw = _docker_control(
             base,
             [

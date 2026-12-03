@@ -929,6 +929,8 @@ def _assembly_availability_action(
     activity: LiveActivity,
 ) -> str | None:
     """Distinguish unavailable required gates from explicit optional skips."""
+    if stage.stage_id == "prestige:states" and not stage.required:
+        return _skip_stage(stage, report, activity, "interaction_states_not_declared")
     if not stage.present:
         if stage.required:
             _assembly_stage_failure(
@@ -1363,6 +1365,59 @@ def _assembly_stage_outputs(
     return outputs
 
 
+def _prestige_states_evidence(stdout: object, source: str) -> dict[str, Any] | None:
+    if not isinstance(stdout, bytes) or len(stdout) > MAX_RECEIPT_BYTES:
+        return None
+    try:
+        result = json.loads(stdout)
+    except (ValueError, UnicodeError):
+        return None
+    if not isinstance(result, dict) or result.get("filename") != Path(source).name:
+        return None
+    score, findings = result.get("score"), result.get("findings")
+    if (
+        type(score) is not int
+        or not 0 <= score <= 100
+        or result.get("threshold") != 90
+        or result.get("passed") is not (score >= 90)
+        or not isinstance(findings, list)
+        or result.get("findings_count") != len(findings)
+    ):
+        return None
+    return {
+        "path": source,
+        "score": score,
+        "threshold": 90,
+        "passed": result["passed"],
+        "findings_count": len(findings),
+        "findings": [
+            {key: finding[key][:500] for key in ("rule", "message", "evidence")}
+            for finding in findings[:8]
+            if isinstance(finding, dict)
+            and all(
+                isinstance(finding.get(key), str)
+                for key in ("rule", "message", "evidence")
+            )
+        ],
+    }
+
+
+def _record_prestige_states(result, stage, ok, action, report):
+    evidence = _prestige_states_evidence(result.get("stdout"), stage.args[1])
+    if evidence is None or evidence["passed"] != ok:
+        action.update(
+            state="INCOMPLETE",
+            reason="Prestige states verdict is unavailable or inconsistent",
+        )
+        report["next_command"] = "prestige states --help"
+        return False, {
+            "design_states": {"path": stage.args[1], "status": "unavailable"}
+        }
+    if not ok:
+        report["next_command"] = f"{stage.cli} {' '.join(stage.args)}"
+    return ok, {"design_states": evidence}
+
+
 def _cli_action_id(
     run_id: str, stage: _AssemblyStage, attempt: int, release_binding: dict[str, str]
 ) -> str:
@@ -1492,11 +1547,17 @@ def _execute_assembly_stage(
     out = result.get("output", "") if isinstance(result, dict) else ""
     if not isinstance(out, str):
         out = ""
+    stage_evidence = {}
+    if stage.stage_id == "prestige:states":
+        ok, stage_evidence = _record_prestige_states(
+            result if isinstance(result, dict) else {}, stage, ok, action_result, report
+        )
     receipt.ok = ok
     attribution_block, reported_meter, ship_result = _stage_output_evidence(
         out, ship=stage.module == "forgeline" and stage.name == "ship"
     )
     receipt.outputs.update(_assembly_stage_outputs(root, feature, out, ship_result))
+    receipt.outputs.update(stage_evidence)
     receipt.outputs["cli_action"].update(action_result)
     receipt.attribution = attribution_block
     module_meter = reported_meter if reported_meter is not None else Meter()
@@ -1535,6 +1596,7 @@ def _execute_assembly_stage(
             "status": "ok" if ok else "failed",
             "wall_ms": sw.wall_ms,
             "attribution": attribution_block,
+            **stage_evidence,
             **(
                 {"intent_receipt": receipt_path.relative_to(root).as_posix()}
                 if "intent_trace" in receipt.outputs
