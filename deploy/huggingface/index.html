@@ -218,9 +218,10 @@ h1 { font-size: clamp(1.8rem,4.5vw,4.2rem); line-height:normal; margin:10px 0 18
           </div>
           <div class="share-actions" id="share-actions" hidden>
             <div class="actions">
-              <button class="button" type="button" id="share-proof">Download proof card</button>
+              <button class="button" type="button" id="share-proof">Download demo image</button>
               <button class="button" type="button" id="copy-proof">Copy result</button>
             </div>
+            <p>The SVG is an unsigned demo image. The <a href="#receipt-witness">card viewer</a> checks JSON proof cards from the CLI.</p>
             <p id="share-status" role="status"></p>
           </div>
           <noscript><p>Both versions pass. The broken feature still charges for shipping on a 60 USD order.</p></noscript>
@@ -240,7 +241,7 @@ h1 { font-size: clamp(1.8rem,4.5vw,4.2rem); line-height:normal; margin:10px 0 18
             <form class="proof-form" id="public-file-form">
               <label for="public-file">Or try a public GitHub Python file containing one comparison function</label>
               <small>On the GitHub file page, press <kbd>Y</kbd> for a permanent link so others can reproduce the example.</small>
-              <input id="public-file" type="url" placeholder="https://github.com/owner/repo/blob/commit/file.py" maxlength="512" required>
+              <input id="public-file" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://github.com/owner/repo/blob/commit/file.py" maxlength="512" required>
               <button type="submit" class="button">Try the public file</button>
             </form>
             <p id="source-status" role="status"></p>
@@ -278,7 +279,7 @@ h1 { font-size: clamp(1.8rem,4.5vw,4.2rem); line-height:normal; margin:10px 0 18
     </section>
     <section id="receipt-witness" aria-labelledby="witness-title" hidden>
       <div class="shell">
-        <div class="section-head"><h2 id="witness-title">Check where a proof came from.</h2><p>Open a shareable card in your browser, or look up a signed Code Factory CI receipt by its file fingerprint.</p></div>
+        <div class="section-head"><h2 id="witness-title">Check where a proof came from.</h2><p>Check a JSON card fingerprint in your browser, or look up a signed Code Factory CI receipt by its file fingerprint.</p></div>
         <form id="card-viewer" class="proof-form">
           <label for="card-file">Open the JSON proof card</label>
           <small>Share the SVG as an image. The JSON is the file the viewer can check.</small>

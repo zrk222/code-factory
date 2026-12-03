@@ -1,8 +1,11 @@
 import json
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 from factoryline import __version__
 from scripts.huggingface_space_metadata import inspect
@@ -10,6 +13,77 @@ from scripts.huggingface_space_metadata import inspect
 
 ROOT = Path(__file__).resolve().parents[1]
 SPACE = ROOT / "deploy" / "huggingface"
+
+
+def test_playground_accepts_safe_comparisons_and_separates_link_failures() -> None:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node is required to exercise the playground script")
+    script = r"""
+const assert = require("node:assert/strict");
+const { readFileSync } = require("node:fs");
+const vm = require("node:vm");
+const elements = new Map();
+const element = (id) => {
+  if (!elements.has(id)) elements.set(id, {
+    value: "", hidden: true, dataset: {}, getAttribute() {},
+    setAttribute() {}, removeAttribute() {}, querySelectorAll: () => [],
+    addEventListener(type, listener) { this[type] = listener; },
+    scrollIntoView() {},
+  });
+  return elements.get(id);
+};
+const context = vm.createContext({
+  document: { getElementById: element }, TypeError, AbortSignal, URL,
+  TextDecoder, fetch: async () => { throw new TypeError("offline"); },
+});
+vm.runInContext(readFileSync(process.argv[1], "utf8"), context);
+
+async function check() {
+  const snippet = element("snippet");
+  const run = () => element("snippet-form").submit({ preventDefault() {} });
+  for (const [code, expected] of [
+    ["return x <= 50", 50],
+    ["return x == 50", 50],
+    ["if x < 50: return True\n    return False", 49],
+  ]) {
+    snippet.value = "def check(x):\n    " + code;
+    await run();
+    assert.equal(element("strong-proof").textContent, `assert check(${expected}) is True`);
+  }
+  snippet.value = "def check(x):\n    return other == 50";
+  await run();
+  assert.match(element("source-status").textContent, /input name/);
+
+  const link = element("public-file");
+  const status = () => element("source-status").textContent;
+  const submit = () => element("public-file-form").submit({ preventDefault() {} });
+  link.value = "missing-link-scheme";
+  await submit();
+  assert.match(status(), /Paste a permanent link/);
+  link.value = "https://github.com/example/sample/blob/" + "a".repeat(40) + "/file.py";
+  await submit();
+  assert.match(status(), /Couldn't reach the provider/);
+  context.fetch = async (url, options) => {
+    assert.equal(url, link.value.replace("github.com", "raw.githubusercontent.com").replace("/blob/", "/"));
+    assert.equal(options.credentials, "omit");
+    assert.equal(options.redirect, "error");
+    return new Response(null, { status: 404 });
+  };
+  await submit();
+  assert.match(status(), /could not find that public file/);
+  context.fetch = async () => new Response("def imported(n):\n    return n == 4");
+  await submit();
+  assert.match(status(), /Both versions passed/);
+  assert.equal(element("strong-proof").textContent, "assert imported(4) is True");
+}
+check().catch((error) => { console.error(error); process.exitCode = 1; });
+"""
+    subprocess.run(
+        [node, "-e", script, str(SPACE / "proof.js")],
+        check=True,
+        timeout=15,
+    )
 
 
 def test_preview_separates_candidate_regressions_from_accuracy_and_review() -> None:

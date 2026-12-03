@@ -673,6 +673,36 @@ def test_doctor_python_only_does_not_require_script_canary(tmp_path, monkeypatch
     assert result["optional_not_tested"] == ["mjs", "ts", "tsx"]
 
 
+@pytest.mark.parametrize("compiler", [None, "shared/node_modules"])
+def test_forgeline_doctor_suggests_compiler_only_when_unavailable(
+    tmp_path, monkeypatch, compiler
+):
+    from types import SimpleNamespace
+    import factoryline.cli as cli
+
+    (tmp_path / "app.tsx").write_text("export const value = 1;\n")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "_typescript_node_path", lambda _roots: compiler)
+    failure = {"ok": False, "reason": "mjs feature canary failed"}
+    monkeypatch.setattr(
+        cli,
+        "_run_feature_canary",
+        lambda *args, **kwargs: failure if args[4] == "mjs" else None,
+    )
+
+    result = cli._forgeline_feature_canaries(SimpleNamespace(cli="forge"), {}, True)
+
+    assert result["ok"] is False
+    assert result["reason"] == "mjs feature canary failed"
+    if compiler is None:
+        assert (
+            "npm install --no-save --no-package-lock typescript@5.9.3"
+            in result["remediation"]
+        )
+    else:
+        assert "remediation" not in result
+
+
 def test_doctor_python_canary_never_resolves_typescript(tmp_path, monkeypatch):
     from types import SimpleNamespace
     import factoryline.cli as cli
