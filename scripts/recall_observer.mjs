@@ -1,4 +1,5 @@
 import { closeSync, fstatSync, openSync, readFileSync, readSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { dirname, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
@@ -131,6 +132,20 @@ function hasReviewCandidate(evidence) {
     || php_detector_replay?.file_hit || hasNonlocalCandidate(evidence));
 }
 
+function scannableDetectorGaps(row, sourceRouting) {
+  return ['old', 'fixed'].flatMap(side => {
+    const { routes = [], scannable_capture: capture } = sourceRouting?.[side] ?? {};
+    return routes.filter(route => route.missing_configured_families?.length).map(route => {
+      requireProof(route.state === 'pattern_parsed' && route.scope === 'scannable'
+        && typeof route.path === 'string' && route.path && Array.isArray(route.missing_configured_families)
+        && hex.test(row.pattern_rules_sha256) && hex.test(row.scannable_score_sha256) && hex.test(route.sha256)
+        && hex.test(capture?.sarif_sha256) && hex.test(capture.coverage_sha256), 'Unbound supplemental detector gap');
+      return { side, path: route.path, source_sha256: route.sha256,
+        missing_configured_families: route.missing_configured_families };
+    });
+  });
+}
+
 function observe(row, verifiedSources) {
   const [, coverage, flow, fixedSide, verdict] = row.layers;
   const alerts = evidenceAlerts(flow);
@@ -166,6 +181,7 @@ function observe(row, verifiedSources) {
   const sourceGaps = bound.size ? verdict.source_follow_up.filter(({ side, path, state }) =>
     state !== 'context_required' || !bound.has(contextKey(side, path))) : verdict.source_follow_up;
   const scannableInputs = sourceGaps.filter(({ state }) => state === 'cross_language');
+  const detectorGaps = scannableDetectorGaps(row, source_routing);
   const next = verdict.next === 'resolve_source_routes' && bound.size && !sourceGaps.length
     ? 'review_bound_path' : verdict.next;
   sources.push(...verifiedSources);
@@ -173,7 +189,8 @@ function observe(row, verifiedSources) {
     native_detector_inputs, outside_family_alert_changes });
   const follow_up = sourceGaps.length ? 'source_evidence_needed'
     : hasCandidate ? 'candidate_ready_for_review'
-      : bound.size || next === 'enhance_native_family_model' ? 'detector_evidence_needed' : 'investigation_needed';
+      : bound.size || detectorGaps.length || next === 'enhance_native_family_model'
+        ? 'detector_evidence_needed' : 'investigation_needed';
   return { next, plans: verdict.next_plan_sha256s, source_gaps: sourceGaps,
     ...(verdict.deferred_plan_sha256s ? { deferred_plan_sha256s: verdict.deferred_plan_sha256s } : {}),
     review_sources: sources,
@@ -185,6 +202,7 @@ function observe(row, verifiedSources) {
       ...(fixedSide.php_hunk_residuals === undefined ? {} : { php: fixedSide.php_hunk_residuals }) },
     follow_up, candidates, fixed_side_alerts: alerts.fixed,
     ...(scannableInputs.length ? { scannable_follow_up: scannableInputs } : {}),
+    ...(detectorGaps.length ? { scannable_detector_gaps: detectorGaps } : {}),
     ...(native_detector_inputs?.length ? { native_detector_inputs } : {}),
     ...(sql_mapper_handoffs?.length ? { sql_mapper_handoffs } : {}),
     ...(php_detector_replay ? { php_detector_replay } : {}),
@@ -219,7 +237,7 @@ function verifyGitContextIdentity(source, row, input) {
   requireProof(row && input && row.input_sha256 === source.case_input_sha256
     && inputFingerprint(input) === row.input_sha256, 'Git context does not match an unresolved case revision');
   const { side, revision, repository } = source;
-  requireProof(input.repository === repository && ['old', 'fixed'].includes(side)
+  requireProof(input.repository === repository && ['old', 'fixed'].includes(side) && /^[0-9a-f]{40}$/.test(revision)
     && input.revisions[side] === revision, 'Git context does not match an unresolved case revision');
 }
 
@@ -253,6 +271,25 @@ function readReviewContext(target, bytes, label) {
   }
 }
 
+function verifyGitTree(root, sources) {
+  const { advisory, revision, git_store } = sources[0];
+  const store = reviewCapturePath(root, git_store ?? `${advisory}/repository.git`);
+  const paths = [...new Set(sources.map(source => source.path))];
+  const result = spawnSync('git', ['--git-dir=.', '--no-replace-objects', '--literal-pathspecs',
+    'ls-tree', '-rz', '--full-tree', revision, '--', ...paths], {
+    cwd: store, encoding: 'utf8', timeout: 10000, maxBuffer: 1024 * 1024, windowsHide: true,
+    env: { ...process.env, GIT_NO_LAZY_FETCH: '1', GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' },
+  });
+  requireProof(result.status === 0, 'Git context revision tree is unavailable');
+  const entries = new Map(result.stdout.split('\0').filter(Boolean).map(entry => {
+    const member = entry.match(/^100(?:644|755) blob ([0-9a-f]{40})\t(.+)$/s);
+    requireProof(member, 'Git context tree member is not a regular file');
+    return [member[2], member[1]];
+  }));
+  requireProof(entries.size === paths.length && sources.every(({ path, git_blob_oid }) =>
+    entries.get(path) === git_blob_oid), 'Git context blob does not match the revision tree');
+}
+
 export function bindGitReviewContext(join, context, pattern, root) {
   requireProof(context.schema === 'factory.recall-git-context.v1'
     && context.pattern_score_sha256 === join.pattern_score_sha256
@@ -275,6 +312,8 @@ export function bindGitReviewContext(join, context, pattern, root) {
     if (!bound.has(advisory)) bound.set(advisory, []);
     bound.get(advisory).push(record);
   }
+  const trees = Map.groupBy(context.rows, ({ advisory, revision, git_store }) => JSON.stringify([advisory, revision, git_store]));
+  for (const sources of trees.values()) verifyGitTree(root, sources);
   return bound;
 }
 
@@ -358,10 +397,110 @@ export function investigateRecall(receipt, investigatorSha, prior = null, verifi
     reflection, observations };
 }
 
+function primaryCasePins(row) {
+  const { layers, evidence_sha256, scannable_score_sha256, ...pins } = row;
+  return pins;
+}
+
+function repairedSource(row, side, source, capture) {
+  requireProof(hex.test(row.scannable_score_sha256) && hex.test(source.sha256)
+    && Number.isSafeInteger(source.bytes) && source.bytes >= 0
+    && hex.test(capture?.sarif_sha256) && hex.test(capture.coverage_sha256), 'Unbound scannable repair');
+  return { advisory: row.advisory, input_sha256: row.input_sha256, side, path: source.path,
+    source_sha256: source.sha256, bytes: source.bytes, scannable_score_sha256: row.scannable_score_sha256,
+    sarif_sha256: capture.sarif_sha256, coverage_sha256: capture.coverage_sha256 };
+}
+
+function primaryLayerEvidence(row) {
+  const supplemental = new Set(['input_sha256', 'output_sha256', 'source_routing',
+    'cross_language_pattern_alerts', 'next', 'source_follow_up']);
+  return row.layers.map(layer => Object.fromEntries(Object.entries(layer).filter(([key]) => !supplemental.has(key))));
+}
+
+function scannableTransitions(before, after) {
+  const repaired = new Map();
+  for (const side of ['old', 'fixed']) {
+    const { routes: previous = [], scannable_capture: existing, ...inventory } = before.layers[1].source_routing?.[side] ?? {};
+    const { routes: current = [], scannable_capture: capture, ...newInventory } = after.layers[1].source_routing?.[side] ?? {};
+    const paths = new Map(current.map(route => [route.path, route]));
+    requireProof(paths.size === previous.length && paths.size === current.length
+      && caseDigest([inventory]) === caseDigest([newInventory])
+      && (!existing || caseDigest([existing]) === caseDigest([capture])), 'Scannable repair changed the source inventory or existing capture');
+    for (const prior of previous) {
+      const source = paths.get(prior.path);
+      requireProof(source, 'Scannable repair changed the source inventory');
+      paths.delete(prior.path);
+      if (caseDigest([source]) === caseDigest([prior])) continue;
+      requireProof(prior.state === 'cross_language' && source.state === 'pattern_parsed'
+        && source.scope === 'scannable', 'Unexpected scannable source transition');
+      repaired.set(contextKey(side, prior.path), repairedSource(after, side, source, capture));
+    }
+  }
+  return repaired;
+}
+
+function verifyPrimaryScannableScore(before, after, first, second) {
+  requireProof([before.input_sha256, before.manifest_sha256, before.reference_sha256,
+    first.pattern_score_sha256].every(pin => hex.test(pin))
+    && before.input_sha256 === after.input_sha256 && before.manifest_sha256 === after.manifest_sha256
+    && before.reference_sha256 === after.reference_sha256 && first.pattern_score_sha256 === second.pattern_score_sha256
+    && first.verified_pattern_cases === second.verified_pattern_cases
+    && first.combined_hunk_hits === second.combined_hunk_hits
+    && caseDigest([first.cases, first.php_source_extraction]) === caseDigest([second.cases, second.php_source_extraction]),
+  'Scannable repair changed primary scoring inputs or dispositions');
+}
+
+function collectResolvedScannableRequests(verdict, current, transitions, resolved) {
+  const seen = new Set();
+  for (const gap of verdict.source_follow_up.filter(({ state }) => state === 'cross_language')) {
+    const key = contextKey(gap.side, gap.path);
+    requireProof(['old', 'fixed'].includes(gap.side) && typeof gap.path === 'string'
+      && gap.path && !seen.has(key), 'Invalid or repeated scannable repair request');
+    seen.add(key);
+    if (current.source_follow_up.some(({ side, path }) => side === gap.side && path === gap.path)) continue;
+    const proof = transitions.get(key);
+    if (proof) { resolved.push(proof); transitions.delete(key); }
+  }
+  return seen.size;
+}
+
+export function compareScannableRepairs(before, after, investigatorSha) {
+  const first = verifyRecallReceipt(before, investigatorSha);
+  const second = verifyRecallReceipt(after, investigatorSha);
+  verifyPrimaryScannableScore(before, after, first, second);
+  const rows = new Map(second.case_evidence.map(row => [row.advisory, row]));
+  const resolved = [];
+  let requested = 0, strict = 0, incidental = 0;
+  for (const beforeRow of first.case_evidence) {
+    const afterRow = rows.get(beforeRow.advisory);
+    requireProof(afterRow && beforeRow.manifest_sha256 === before.manifest_sha256
+      && caseDigest([primaryCasePins(beforeRow)]) === caseDigest([primaryCasePins(afterRow)]), 'Scannable repair case identity differs');
+    rows.delete(beforeRow.advisory);
+    verifyCase(beforeRow);
+    verifyCase(afterRow);
+    const verdict = beforeRow.layers.at(-1), current = afterRow.layers.at(-1);
+    requireProof(typeof verdict.counted_in_strict_recall === 'boolean'
+      && verdict.counted_in_strict_recall === current.counted_in_strict_recall, 'Scannable repair changed a strict verdict');
+    requireProof(caseDigest([primaryLayerEvidence(beforeRow)]) === caseDigest([primaryLayerEvidence(afterRow)]),
+      'Scannable repair changed primary detector evidence');
+    const transitions = scannableTransitions(beforeRow, afterRow);
+    if (verdict.counted_in_strict_recall) { strict++; incidental += transitions.size; continue; }
+    requested += collectResolvedScannableRequests(verdict, current, transitions, resolved);
+    incidental += transitions.size;
+  }
+  requireProof(!rows.size && strict === first.combined_hunk_hits, 'Scannable repair roster or total differs');
+  return { requested_paths: requested, verified_paths: resolved.length, pending_paths: requested - resolved.length,
+    incidental_paths: incidental, strict_before: strict, strict_after: strict, resolved };
+}
+
 export function writeRecallObservations(out, receipt, sourceScoreSha, options = {}) {
-  const { prior, verifiedContext, contextPins } = options;
-  const result = investigateRecall(receipt, sha256(readFileSync(new URL(import.meta.url))), prior, verifiedContext);
-  writeFileSync(out, JSON.stringify({ ...result, source_score_sha256: sourceScoreSha, ...contextPins }, null, 2) + '\n',
+  const { prior, verifiedContext, contextPins, repairFrom } = options;
+  const investigatorSha = sha256(readFileSync(new URL(import.meta.url)));
+  const result = investigateRecall(receipt, investigatorSha, prior, verifiedContext);
+  const repair = repairFrom && { before_score_sha256: repairFrom.sha256,
+    ...compareScannableRepairs(repairFrom.receipt, receipt, investigatorSha) };
+  writeFileSync(out, JSON.stringify({ ...result, source_score_sha256: sourceScoreSha, ...contextPins,
+    ...(repair ? { scannable_repair: repair } : {}) }, null, 2) + '\n',
     { flag: 'wx' });
 }
 
@@ -376,15 +515,17 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const args = process.argv.slice(2);
     const archiveArgs = args.at(-3) === '--archive-context' ? args.splice(-3) : null;
     const contextArgs = args.at(-4) === '--git-context' ? args.splice(-4) : null;
+    const repairArgs = args.at(-3) === '--repair-from' ? args.splice(-3) : null;
     const [input, inputSha, out, prior, priorSha] = args;
     requireProof([3, 5].includes(args.length), 'Usage: recall_observer.mjs SCORE SHA256 OUT [PRIOR PRIOR_SHA256]'
-      + ' [--git-context RECEIPT SHA256 PATTERN_SCORE] [--archive-context RECEIPT SHA256]');
+      + ' [--repair-from SCORE SHA256] [--git-context RECEIPT SHA256 PATTERN_SCORE] [--archive-context RECEIPT SHA256]');
     const receipt = pinned(input, inputSha);
     const gitContext = contextArgs && bindGitReviewContext(receipt.pattern_join, pinned(contextArgs[1], contextArgs[2]),
       pinned(contextArgs[3], receipt.pattern_join.pattern_score_sha256), dirname(resolve(contextArgs[1])));
     const verifiedContext = archiveArgs ? bindArchiveReviewContext(receipt.pattern_join,
       pinned(archiveArgs[1], archiveArgs[2]), dirname(resolve(archiveArgs[1])), gitContext ?? undefined) : gitContext;
-    writeRecallObservations(out, receipt, inputSha, { prior: prior ? pinned(prior, priorSha) : null, verifiedContext,
+    const repairFrom = repairArgs ? { receipt: pinned(repairArgs[1], repairArgs[2]), sha256: repairArgs[2] } : null;
+    writeRecallObservations(out, receipt, inputSha, { prior: prior ? pinned(prior, priorSha) : null, verifiedContext, repairFrom,
       contextPins: { ...(contextArgs ? { git_context_sha256: contextArgs[2] } : {}),
         ...(archiveArgs ? { archive_context_sha256: archiveArgs[2] } : {}) } });
   } catch (error) {
