@@ -94,5 +94,139 @@
         "php.request-path-traversal"
       ]
     }
+  },
+  "observer_follow_up": {
+    "scope": "Local exposed-161 comparison using the same pattern and CodeQL inputs. The supplemental PHP arm is outside this comparison.",
+    "combined_strict_hits": 125,
+    "distinct_strict_evidence_hits": 124,
+    "source_coverage": {
+      "verified_codeql_pairs": 125,
+      "verified_with_strict_hit": 97,
+      "verified_without_strict_hit": 28
+    },
+    "supplemental_file_revisions_verified": 15,
+    "git_tree_blobs_verified": 44,
+    "git_context_cases": 7,
+    "observer_additional_strict_hits": 0,
+    "paired_score_sha256": "b78a3bd4d816b0155248c77f0f7e8f5c86b9c35cd71277a919f1d7cc02f1ecd9",
+    "observer_with_git_context_sha256": "e238bc9e1d739fee82db5a5a4a4e10af60e66a7550817ad7b2de257637b3b96d",
+    "git_tree_replay_sha256": "186a222196172225e34e6b9d50652d1a33cf236b862ec4afa482ab5d6edc68fb"
+  },
+  "interfile_hosted_qualification": {
+    "run": 47020276136,
+    "commit": "537f3ce2081d5992ff69915f906bdd94607fac52",
+    "verified_profiles": {
+      "php-interfile": {
+        "state": "PASS",
+        "profile_sha256": "85e5cf7aebfd366d64ac8cb0c74c1f0ccd47b54aacd762877cabcb2f9e1c78df",
+        "qualification_sha256": "fd996c1025f4de3e74561cbec10d249f048df1144c92562d235b82f87479f1f8"
+      },
+      "php-interfile-wide": {
+        "state": "PASS",
+        "profile_sha256": "572f560e3fd19de7016790eae247649922d61c26b6137cb7f73fae89b0946af3",
+        "qualification_sha256": "c8eac30d7df6e3fe95b8e35c393273fb94a97664f6c54a2abd3f49a43ae91be4"
+      },
+      "php-interfile-extended": {
+        "state": "PASS",
+        "profile_sha256": "b87d891ed20a640a4c275a52570613aeabaffa02c3d9e2fcc902df20d920774d",
+        "qualification_sha256": "07642e40dfd3f196de42973f3ac86c8c69566b05a55c150045ac146a6e15e9c8"
+      }
+    }
+  },
+  "precision_label_support": {
+    "scope": "Registered exposed 161 pattern lane. Historical independent AI labels used only on identical alert identities, source bytes, and rule semantics.",
+    "hunk_match_cases": 123,
+    "registered_cases": 161,
+    "hunk_evidence_strata": {
+      "only_prior_fp": 15,
+      "supported_by_prior_tp": 43,
+      "unreviewed_or_unclear": 65
+    },
+    "current_rules_sha256": "08efef291d2a8c08e20c910c38c6b4cb8624428a4a2c6395a06584bcd2fa6113",
+    "current_review_alert_export_sha256": "39db7632063a37e23453b97661011f1ebf517181a346bb7598c80cc4e9b243b5",
+    "unmatched_alerts_awaiting_review": 245,
+    "earlier_review_provenance": {
+      "corrected": {
+        "packet_sha256": "cbafae0d6da5581139fcc408a295d729cf80b0d76488af3f08bdc09524536472",
+        "key_sha256": "f4d6eead6c9289482f0372f1c5ed9bccd170babe517a481d9e736ff18351530d",
+        "labels_sha256": "45a0c647da5bee6ec149fefce61833d6b08f73ba43d9b6eafea618619074a3a7"
+      },
+      "dom": {
+        "packet_sha256": "3b77e5a5a90d256321347e45f5c1e556f368024dc739dfe21f03015f2f20fa7e",
+        "key_sha256": "4e992ce6f4e1fa63aa2e3a47ea846588a1271f687db3f027512cb5f49cf3e2de",
+        "labels_sha256": "21a9a6f17b2e9d3765999f7f2b2f726efa1f690e031a2717ceef96ad98ae609c"
+      }
+    },
+    "case_classification_sha256": "ef78623d2c65423222781ee5c0fbe6373cd89ebaf771b38a48d1b0ac94267404",
+    "emitted_alerts": 356,
+    "matched_historical_labels": 111,
+    "case_support_source_sha256": "224e0d949ef1757f7db018074d61495c871ede9ed41fbc5a0ecab6031990c82e",
+    "label_coverage_sha256": "02c32d2d384c8ba408aed070d95771fc6df42b8a1324758db78f36a900ee3a8a"
+  },
+  "hosted_registered_php_replay": {
+    "scope": "Same registered exposed pattern and CodeQL receipts with one newly verified image-backed PHP pair.",
+    "github_run": 47022934442,
+    "artifact_id": 15682265236,
+    "artifact_sha256": "86af9103363336c35ceb672075b9eaa315b8a1f7a1315706b882a44f554fa6c9",
+    "worker_commit": "537f3ce2081d5992ff69915f906bdd94607fac52",
+    "php_scanned_files": {
+      "old": 247,
+      "fixed": 247
+    },
+    "php_verified_pairs": 1,
+    "php_hunk_hits": 0,
+    "php_hunk_hits_without_fixed_residual": 0,
+    "registered_cases": 161,
+    "unchanged_strict_verdicts": 161,
+    "combined_hunk_hits": 125,
+    "join_elapsed_ms": 7659,
+    "evidence": {
+      "prior_paired_score_sha256": "0c6c0a4a011ba1470b002225eedc9eb98d71ca74546f0d6a575cfca03204975e",
+      "paired_score_sha256": "5a80ae4399957c66d49cb31d2373ee6af9e7f8b8a46fb136e34729c72f21cd53",
+      "observer_sha256": "6c72b53af3ad9c85e930e7b25fd56564bb0d04bd14bccfa3af594b13c68af694",
+      "provider_verification_sha256": "1d58d348b52136912c75577783628da033aa3149cfadd36fe45dbabdf3ae6d21",
+      "php_bundle_sha256": "efefbc5582c82f20ffef959b649d1eb3dccfd2ff2a1477e1320d00473faac6a5"
+    },
+    "source_shape_readback_sha256": "4844e2f7d8cf9a8b5081da924b3bc525ef8d8bccd19e845e48442875115aba47"
+  },
+  "local_php_resource_diagnostic": {
+    "scope": "Single SQL rule on one exposed PHP pair under OpenGrep 2.0.0. The profile was changed only for isolated diagnostics.",
+    "strict_recall_credit": 0,
+    "fixed_scanned_files": 5423,
+    "rule_sha256": "c7a11a5529ef97d559e0ab27fb45c2d05ad497b2c7b748227412191a90afb799",
+    "depth_8_fixed_3584_mib_105s": {
+      "elapsed_seconds": 115.782,
+      "diagnostics": [
+        "SemgrepWarning"
+      ]
+    },
+    "depth_12_fixed_3584_mib_105s": {
+      "elapsed_seconds": 182.703,
+      "diagnostics": [
+        "SemgrepWarning",
+        "Timeout"
+      ]
+    },
+    "memory_matrix_sha256": "dee889c7f1f48e80e658b7ba0c72fec982030003b991b5676de7e59006623bda",
+    "depth12_scan_proof_sha256": "d1d212a7a119e3bd5074dfa9c643ed5822c0c99d0fe11f09f04bbfa9c15ed1f5"
+  },
+  "local_sarif_path_benchmark": {
+    "scope": "Windows Node 22 byte-equivalent path normalization and registered exposed paired replay. Timing measured locally.",
+    "distinct_captured_uris": 96732,
+    "normalization_median_ms": {
+      "baseline": 691.2,
+      "candidate": 90.8
+    },
+    "normalizations_per_trial": 580392,
+    "normalization_trials_per_arm": 9,
+    "paired_replay_median_ms": {
+      "baseline": 13506.2,
+      "candidate": 12813.2
+    },
+    "paired_replays_per_arm": 3,
+    "paired_score_sha256": "a1bd43f948f6a37abffb1b13e2689672b619d096a7b700b9f88307893d32eb65",
+    "observer_sha256": "eece656a468875f13db55ea92472ecfaea941308b5e6ecc9a64e2c0cd536fa29",
+    "normalization_samples_sha256": "27197bc5d541d9a2d0108d2d873596b32cfe28c175c6422451b5bad5ab56a620",
+    "paired_timing_samples_sha256": "d55558f6cba6c6e4564ae611b7aa3cf340151bd8fdca897e219b2085c0611933"
   }
 }

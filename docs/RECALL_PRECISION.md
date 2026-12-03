@@ -23,40 +23,44 @@ The current release candidate has no fresh held-out recall measurement.
 
 ## Native detection gap
 
-The registered exposed-161 replay measured **116 combined strict matches**.
-Native extraction and detection account for different stages. The 93 strict
-matches with verified extraction include matches from either scanner lane.
+The latest local registered exposed-161 replay measured **125 combined strict
+matches** (77.6%). OpenGrep matched 123 cases and verified CodeQL evidence added
+two. Counting shared evidence once gives **124 distinct matches**. This is
+development evidence from a candidate branch.
+[Paired replay and observer fingerprints](evidence/recall-exposed-php-import-localization.json).
 
-| Native extraction | Combined strict match | No strict credit | Total |
+| CodeQL extraction | Combined strict match | No strict credit | Total |
 | --- | ---: | ---: | ---: |
-| Verified | 93 | 37 | 130 |
-| Unverified | 23 | 8 | 31 |
-| Total | 116 | 45 | 161 |
+| Verified | 97 | 28 | 125 |
+| Unverified | 28 | 8 | 36 |
+| Total | 125 | 36 | 161 |
 
-Five of the eight cases without a verified native pair already have a
-registered capture route, three for Go and two for PHP. The remaining
-three need coverage review. One is a scored Go miss with generated files
-excluded on both sides. Two lack the old-side or in-scope source needed
-to score the case.
+The observer routed 12 of the 28 extracted misses to detector review, seven
+to source routing, and five to review of a bound finding or trace. The other
+four require family, location, or fix-scope review. The follow-up verified 15
+supplemental file revisions and 44 Git context files. The strict total stayed at
+125. The pattern and CodeQL comparison was then rerun with an independently
+verified hosted PHP pair. The PHP worker covered 247 old and 247 fixed files
+with the configured deserialization detector. It returned no findings in
+either revision, and all 161 strict verdicts remained unchanged.
+[Hosted PHP replay](https://github.com/zrk222/code-factory/actions/runs/47022934442).
 
-| Follow-up for extracted cases without a strict match | Cases |
-| --- | ---: |
-| Improve native detection for the registered family | 21 |
-| Resolve source and context routing | 8 |
-| Add a matching native TLS query | 1 |
-| Review the location of an existing alert or trace | 3 |
-| Review evidence that persists after the fix | 2 |
-| Review a same-family alert outside the fix hunk | 1 |
-| Review the registered fix scope | 1 |
+The [registered PHP capture plan](evidence/recall-exposed-php-interfile-plan.json)
+pins 12 case pairs to the current worker. All 24 source snapshots were verified.
+Three unresolved cases are now routed to paired capture by default. In local
+diagnostic scans, two pairs returned zero alerts and reported a six-call depth
+limit. A depth-eight diagnostic on the same files cleared both warnings
+and returned zero alerts. Both sides of the largest pair exceeded the
+120-second local deadline.
+The paired scorer and registered worker verifier reject captures with engine
+diagnostics that indicate incomplete analysis, even when source-file accounting
+is complete.
 
-Prioritize the 21 native detector cases, then the eight source routes and the
-missing TLS query. Each row records its primary follow-up. A case can also
-have pending source, family, or location checks. Keep these visible beside
-the primary route, and verify old and fixed packet coverage and residuals
-before changing the score. The replay incorporates 123 CodeQL pairs and
-seven PHP pairs.
-Its SHA-256 is \`4c05f2e385c9ab222a9441f18cadb12f42574fc4ff179ee3043eb98071d617ce\`.
-[Replay verification](https://github.com/zrk222/code-factory/pull/498).
+A local SQL-only diagnostic cleared memory and time warnings on the largest
+fixed revision at 3.5 GiB and a 105-second analysis budget. It still reported
+call-depth truncation. Raising only the depth from eight to twelve increased
+wall time from 116 to 183 seconds and hit the analysis timeout. Both runs
+reported 5,423 scanned files. These diagnostics carry zero strict credit.
 
 ## Recall harness verification
 
@@ -73,7 +77,23 @@ and 10.116 s with one Git process per file. These timings cover local Git
 preparation on the fixture.
 [Commands, scope and fingerprints](evidence/recall-precision-0510.json).
 
+Path normalization produced identical results across 96,732 captured SARIF
+URIs and 42 edge-case comparisons. The Windows Node 22 benchmark processed
+580,392 paths per trial, with a median of 691 ms before and 91 ms after.
+Three full paired replays per arm had medians of 13.51 and 12.81 seconds.
+All six emitted byte-identical score and observer receipts.
+[Local timing and output fingerprints](evidence/recall-exposed-php-import-localization.json).
+
 ## Claude precision reviews
+
+On the current exposed candidate, 111 of 356 pattern alerts match earlier
+blinded AI labels by exact case, source bytes, span, and rule semantics. Of
+the 123 strict pattern matches, 43 have a carried true-positive label on the
+fix hunk, 15 have only carried false-positive labels on the hunk, and 65 have
+unreviewed or unclear hunk evidence with no carried true positive. The 245
+unmatched alerts are awaiting review, so the current panel's precision and
+its final adjudicated recall are pending.
+[Case support counts and input fingerprints](evidence/recall-exposed-php-import-localization.json).
 
 The 4a8beaf9 review covers pattern alerts in changed files. Blinded AI reviewers
 supplied the labels. The exposed panel carries forward 337 exactly matched
@@ -213,6 +233,10 @@ For an already extracted archive member, append
 `archive_sha256`, member `sha256` and `bytes`, and a `local_path` relative to
 the receipt directory. The investigator checks the full tuple against the paired
 score and rehashes the local file before clearing that side's context gap.
+For Git context, keep each case's local object store at `ADVISORY/repository.git`
+beside the context receipt or set the row's relative `git_store` path. The
+investigator checks the blob against the exact revision tree with fetching
+disabled before clearing the path. It accepts only regular files in that tree.
 When supplying both kinds of context, pass `--git-context` first and
 `--archive-context` last. A pending path stays open until its bytes are available.
 
@@ -228,6 +252,17 @@ for review, and a case that needs a detector to produce new evidence. For
 eligible cross-language source, use the same scorer with
 `--scannable-follow-up-out` and rejoin its paired capture. That workflow excludes
 test paths and retains supplemental alerts for review.
+After rejoining, append `--repair-from BEFORE_SCORE BEFORE_SHA256` to the observer
+command and pass the new paired score as `SCORE`. The observer checks both evidence
+chains and records how many requested paths the supplemental scan accounted for.
+It reports remaining paths and incidental coverage separately and rejects changes
+to any strict case verdict.
+In the local exposed-161 comparison, this verified all 15 requested file revisions
+across three cases. The additional coverage produced zero new strict hits.
+The observer reports `scannable_detector_gaps` when a verified supplemental file
+was parsed and the pinned rule inventory declares no detector for its registered
+family and language. This calls for detector evidence and keeps source coverage
+and strict scoring independent.
 The reflection groups unresolved cases by next route so they can be worked
 in batches. Jev's existing actionability review can check a candidate after
 its full source and excerpts have been bound to the same revision. When the
