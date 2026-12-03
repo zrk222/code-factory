@@ -678,6 +678,11 @@ test('coverage gaps never count as misses and regressions fail on either revisio
   assert.equal(summary.outcomes.coverage_incomplete, 1);
   assert.deepEqual(summary.hunk_hits_over_registered_cases.cases, 2);
   assert.deepEqual(summary.diagnostics[0].old_coverage_gaps, ['sample.py']);
+  assert.deepEqual(summary.paired_coverage_gaps, [{
+    ghsa: 'A', outcome: 'coverage_incomplete',
+    old: [{ path: 'sample.py', state: 'submitted', reason: 'no_engine_coverage_report' }], fixed: [],
+  }]);
+  assert.equal(Object.hasOwn(summarize([base]), 'paired_coverage_gaps'), false);
   const result = row => ({ cases: [row], summary: summarize([row]) });
   const compare = (before, after) => gate({ dev: [{ before: result(before), after: result(after) }], controls: [] });
   assert.deepEqual(compare(base, incomplete).new_coverage_gaps, ['A']);
@@ -685,7 +690,11 @@ test('coverage gaps never count as misses and regressions fail on either revisio
   const hit = { ...base, hunk_hit: true, matched_hunk_families: ['path'] };
   const partialFixed = { ...hit, file_coverage: { ...hit.file_coverage,
     fixed: [{ ...clean, state: 'partial', reason: 'parse' }] } };
-  assert.equal(result(partialFixed).summary.hunk_hits, 1);
+  const partialSummary = result(partialFixed).summary;
+  assert.equal(partialSummary.hunk_hits, 1);
+  assert.deepEqual(partialSummary.paired_coverage_gaps, [{
+    ghsa: 'A', outcome: 'hit', old: [], fixed: [{ path: 'sample.py', state: 'partial', reason: 'parse' }],
+  }]);
   assert.equal(compare(hit, partialFixed).decision, 'REJECT');
   assert.equal(compare(partialFixed, partialFixed).decision, 'ACCEPT');
   const failedFixed = { ...partialFixed, file_coverage: { ...partialFixed.file_coverage,

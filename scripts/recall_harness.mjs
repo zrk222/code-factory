@@ -500,6 +500,12 @@ export function outcomeOf(row) {
 export function summarize(rows) {
   const outcomes = rows.map(outcomeOf);
   const scored = rows.filter((_, index) => ['hit', 'miss'].includes(outcomes[index]));
+  const pairedCoverageGaps = rows.flatMap((row, index) => {
+    const gaps = Object.fromEntries(['old', 'fixed'].map(side => [side,
+      coverageGapEntries(row.file_coverage?.[side]).map(({ path, state, reason }) => ({ path, state, reason }))]));
+    return gaps.old.length || gaps.fixed.length
+      ? [{ ghsa: row.ghsa, outcome: outcomes[index], ...gaps }] : [];
+  });
   const tally = (key, hit) => {
     const out = {};
     for (const row of scored) {
@@ -526,6 +532,7 @@ export function summarize(rows) {
   const scoredAlerts = scored.reduce((n, row) => n + (row.alerts_in_changed_files ?? 0), 0);
   return {
     cases: rows.length, scored: scored.length, file_coverage: summarizeCoverage(rows),
+    ...(pairedCoverageGaps.length ? { paired_coverage_gaps: pairedCoverageGaps } : {}),
     status: rows.reduce((acc, row) => ({ ...acc, [row.status]: (acc[row.status] ?? 0) + 1 }), {}),
     hunk_hits: hits, hunk_recall_wilson95: wilson(hits, scored.length),
     ...(localized.length ? { edited_lines: localization } : {}),
