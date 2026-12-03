@@ -30,6 +30,7 @@ function fixture() {
       diff_sha256: 'd'.repeat(64), source_packets: { old: [], fixed: [fixedPacket] }, changed_files_sha256: 'c'.repeat(64),
       status: index === 160 ? 'no_old_side_source' : 'scored',
       outcome: index === 160 ? 'unknown' : hunkHit ? 'hit' : 'miss',
+      families: ['path'], matched_hunk_families: hunkHit ? ['path'] : [],
       hunk_hit: hunkHit, hunk_findings: hunkHit ? findings : [], fix_side_residual: [], file_coverage: { old: [], fixed: [{ ...fixedCoverage }] },
     };
   });
@@ -45,6 +46,7 @@ function fixture() {
     ...pins, schema: 'factory.recall-result.v1', scope: 'ecosystem',
     engine: { version: '2.1.0', executable_sha256: engineSha256 }, ruleset_sha256: rulesHash, resumed_cases: [], cases,
     summary: { cases: 161, hunk_hits: 39, scored: 160, fix_side_residual_alerts: 0,
+      by_family: { path: { hits: 39, scored: 160 } },
       outcomes: { hit: 39, miss: 121, timeout: 0, unknown: 1, error: 0, coverage_incomplete: 0 } },
   };
   return { reference, candidate };
@@ -70,10 +72,11 @@ test('retains all reference hits with every input fingerprint verified', () => {
 test('protects the exact gained hits even when a replacement preserves the total', () => {
   const { reference, candidate } = fixture();
   for (const row of candidate.cases.slice(39, 63)) {
-    Object.assign(row, { outcome: 'hit', hunk_hit: true, hunk_findings: findings });
+    Object.assign(row, { outcome: 'hit', hunk_hit: true, hunk_findings: findings, matched_hunk_families: ['path'] });
   }
   const protectedHits = candidate.cases.slice(0, 63).map(row => row.ghsa);
   Object.assign(candidate.summary, { hunk_hits: 63 });
+  candidate.summary.by_family.path.hits = 63;
   Object.assign(candidate.summary.outcomes, { hit: 63, miss: 97 });
   candidate.scanner_path_policy = 'opengrep-2.1.0-target-inventory-v1';
   assert.equal(verifyRegisteredRecall(reference, candidate, rulesHash, protectedHits).decision, 'ACCEPT');
@@ -89,6 +92,27 @@ test('protects the exact gained hits even when a replacement preserves the total
   delete candidate.scanner_path_policy;
   assert(verifyRegisteredRecall(reference, candidate, rulesHash, protectedHits).failures.some(
     failure => failure.code === 'CANDIDATE_PATH_POLICY_MISMATCH'));
+});
+
+test('requires family attribution to agree even when the overall hit total is unchanged', () => {
+  const { reference, candidate } = fixture();
+  candidate.cases[0].families = ['sql', 'path'];
+  candidate.summary.by_family = { sql: { hits: 0, scored: 1 }, path: { hits: 39, scored: 160 } };
+  assert.equal(verifyRegisteredRecall(reference, candidate, rulesHash).decision, 'ACCEPT');
+
+  candidate.summary.by_family.sql.hits = 1;
+  candidate.summary.by_family.path.hits = 38;
+  assert.deepEqual(verifyRegisteredRecall(reference, candidate, rulesHash).failures,
+    [{ code: 'CANDIDATE_FAMILY_SUMMARY_MISMATCH' }]);
+
+  delete candidate.summary.by_family;
+  assert.deepEqual(verifyRegisteredRecall(reference, candidate, rulesHash).failures,
+    [{ code: 'CANDIDATE_FAMILY_SUMMARY_MISMATCH' }]);
+
+  candidate.cases[0].families = ['__proto__', 'path'];
+  assert.deepEqual(verifyRegisteredRecall(reference, candidate, rulesHash).failures,
+    [{ code: 'CANDIDATE_FAMILY_SUMMARY_MISMATCH' }]);
+  assert.equal(Object.hasOwn(Object.prototype, 'scored'), false);
 });
 
 test('rejects spoofed input metadata and recomputes the score summary', () => {
@@ -132,7 +156,9 @@ test('rejects an offsetting gain despite an unchanged total', () => {
 test('counts a recovered unresolved case as a gain', () => {
   const { reference, candidate } = fixture();
   const recovered = candidate.cases.at(-1);
-  Object.assign(recovered, { status: 'scored', outcome: 'hit', hunk_hit: true, hunk_findings: findings });
+  Object.assign(recovered, { status: 'scored', outcome: 'hit', hunk_hit: true, hunk_findings: findings,
+    matched_hunk_families: ['path'] });
+  candidate.summary.by_family.path = { hits: 40, scored: 161 };
   candidate.summary.scored++;
   candidate.summary.hunk_hits++;
   candidate.summary.outcomes.unknown--;

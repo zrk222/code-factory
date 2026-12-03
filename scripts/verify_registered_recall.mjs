@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { completeFixedCoverage, scannerPathPolicy } from './recall_coverage.mjs';
 import { caseDigest, checkpointArtifactsIntact, familiesByRule, inputFingerprint, outcomeOf, replayCaseScore,
-  requireRuleMetadata, sha256, validateRecallManifest } from './recall_harness.mjs';
+  requireRuleMetadata, sha256, summarize, validateRecallManifest } from './recall_harness.mjs';
 
 export { inputFingerprint };
 
@@ -162,6 +162,9 @@ export function verifyRegisteredRecall(reference, candidate, candidateRulesSha25
   }
   if (summary.candidate_fixed_side_residual_alerts > summary.reference_fixed_side_residual_alerts) {
     failures.push({ code: 'FIXED_SIDE_RESIDUALS_INCREASED' });
+  }
+  if (!failures.length && caseDigest([candidate.summary.by_family ?? null]) !== caseDigest([summarize(cases).by_family])) {
+    failures.push({ code: 'CANDIDATE_FAMILY_SUMMARY_MISMATCH' });
   }
   return { decision: failures.length ? 'REJECT' : 'ACCEPT', summary, ...changes, failures };
 }

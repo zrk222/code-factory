@@ -384,6 +384,34 @@ const sarif = { runs: [{ results: [
   { ruleId: 'python.request-sql-injection', locations: [loc('./app/files.py', 11)] },
 ] }] };
 
+test('fixed residuals join every hunk at the destination while preserving alert order and spans', () => {
+  const path = 'dest.py';
+  const rule = 'fixture.rule';
+  const span = [21, 4, 21, 9];
+  const score = scoreCase({
+    families: ['path'],
+    hunks: {
+      'old-a.py': { old: [10], new_path: path, new: [11] },
+      'old-b.py': { old: [20], new_path: path, new: [21, 22] },
+    },
+    editedLines: { deleted: new Map(), added: new Map([[path, new Set([21])]]) },
+    rules: { [rule]: ['path'], 'fixture.other': ['sql'] },
+    oldFindings: [],
+    newFindings: [
+      { rule, path, line: 21, span },
+      { rule: 'fixture.other', path, line: 22 },
+      { rule, path: 'old-a.py', line: 11 },
+      { rule, path, line: 12 },
+      { rule, path, line: 11 },
+      { rule, path, line: 21, span },
+      ...Array.from({ length: 40 }, (_, offset) => ({ rule, path, line: 100 + offset })),
+    ],
+  });
+  assert.deepEqual(score.fix_side_residual, [[rule, path, 21], [rule, path, 11], [rule, path, 21]]);
+  assert.deepEqual(score.fix_side_residual_spans, [span, null, span]);
+  assert.deepEqual(score.edited_lines.added_line_residuals, [[rule, path, 21], [rule, path, 21]]);
+});
+
 test('findings carry dataflow steps; hunk, trace and residual are scored separately', () => {
   const findings = sarifFindings(sarif);
   assert.deepEqual(findings[0], { rule: 'python.request-path-traversal', path: 'app/files.py', line: 40,
@@ -650,6 +678,11 @@ test('coverage gaps never count as misses and regressions fail on either revisio
   assert.equal(summary.outcomes.coverage_incomplete, 1);
   assert.deepEqual(summary.hunk_hits_over_registered_cases.cases, 2);
   assert.deepEqual(summary.diagnostics[0].old_coverage_gaps, ['sample.py']);
+  assert.deepEqual(summary.paired_coverage_gaps, [{
+    ghsa: 'A', outcome: 'coverage_incomplete',
+    old: [{ path: 'sample.py', state: 'submitted', reason: 'no_engine_coverage_report' }], fixed: [],
+  }]);
+  assert.equal(Object.hasOwn(summarize([base]), 'paired_coverage_gaps'), false);
   const result = row => ({ cases: [row], summary: summarize([row]) });
   const compare = (before, after) => gate({ dev: [{ before: result(before), after: result(after) }], controls: [] });
   assert.deepEqual(compare(base, incomplete).new_coverage_gaps, ['A']);
@@ -657,7 +690,11 @@ test('coverage gaps never count as misses and regressions fail on either revisio
   const hit = { ...base, hunk_hit: true, matched_hunk_families: ['path'] };
   const partialFixed = { ...hit, file_coverage: { ...hit.file_coverage,
     fixed: [{ ...clean, state: 'partial', reason: 'parse' }] } };
-  assert.equal(result(partialFixed).summary.hunk_hits, 1);
+  const partialSummary = result(partialFixed).summary;
+  assert.equal(partialSummary.hunk_hits, 1);
+  assert.deepEqual(partialSummary.paired_coverage_gaps, [{
+    ghsa: 'A', outcome: 'hit', old: [], fixed: [{ path: 'sample.py', state: 'partial', reason: 'parse' }],
+  }]);
   assert.equal(compare(hit, partialFixed).decision, 'REJECT');
   assert.equal(compare(partialFixed, partialFixed).decision, 'ACCEPT');
   const failedFixed = { ...partialFixed, file_coverage: { ...partialFixed.file_coverage,
