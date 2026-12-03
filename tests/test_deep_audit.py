@@ -7226,21 +7226,7 @@ def test_codeql_source_measurement_runs_native_steps_and_routes_accounting(
     assert result["state"] == ("INCOMPLETE" if altered else "COMPLETE")
     required = {path: source_sha}
     assert _codeql_verify_retained_source(measurement, required, lane=lane) == result
-    if csharp:
-        assert measurement["archive_normalization"] == "csharp-utf8-bom-v1"
-        with pytest.raises(
-            ValueError, match="unsupported source archive normalization"
-        ):
-            _codeql_verify_retained_source(measurement, required)
-        if altered:
-            assert result["checks"][path]["state"] == "SOURCE_MISMATCH"
-            claimed = {**measurement, "archived_sources": required}
-            with pytest.raises(ValueError, match="archived source bindings differ"):
-                _codeql_verify_retained_source(claimed, required, lane=lane)
-    if project_archive:
-        tampered = {**measurement, "archive_projection_sha256": "0" * 64}
-        with pytest.raises(ValueError, match="source artifact binding differs"):
-            _codeql_verify_retained_source(tampered, required, lane=lane)
+    _check_codeql_archive_replay_binding(measurement, required, result, lane)
 
     info_rows[0] = 2
     scratch_mismatch = tmp_path / "scratch-mismatch"
@@ -7267,6 +7253,26 @@ def test_codeql_source_measurement_runs_native_steps_and_routes_accounting(
         {"codeql_source_execution": parse_error_measurement}, {}, inventory, lane
     )
     assert incomplete["state"] == "INCOMPLETE"
+
+
+def _check_codeql_archive_replay_binding(measurement, required, result, lane):
+    from factoryline.deep_audit_io import _codeql_verify_retained_source
+
+    if lane["languages"] == ["csharp"]:
+        assert measurement["archive_normalization"] == "csharp-utf8-bom-v1"
+        with pytest.raises(
+            ValueError, match="unsupported source archive normalization"
+        ):
+            _codeql_verify_retained_source(measurement, required)
+        if result["state"] == "INCOMPLETE":
+            assert result["checks"][next(iter(required))]["state"] == "SOURCE_MISMATCH"
+            claimed = {**measurement, "archived_sources": required}
+            with pytest.raises(ValueError, match="archived source bindings differ"):
+                _codeql_verify_retained_source(claimed, required, lane=lane)
+    if "archive_projection_sha256" in measurement:
+        tampered = {**measurement, "archive_projection_sha256": "0" * 64}
+        with pytest.raises(ValueError, match="source artifact binding differs"):
+            _codeql_verify_retained_source(tampered, required, lane=lane)
 
 
 def test_codeql_native_blob_round_trips_exact_bytes():
