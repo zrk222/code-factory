@@ -308,7 +308,7 @@ export function validateRecallManifest(manifest) {
   return observed;
 }
 
-// The production argv with only binary, ruleset and I/O substituted.
+// Bind the scanner and report to the staged source; interfile scans also need its project root.
 export function profileArgv(profile, { bin, rules, report, source, extra = [] }) {
   const argv = profile.commands[0].argv.map(arg => arg === '{report}' ? report : arg === '{source}' ? source : arg);
   argv[0] = bin;
@@ -316,6 +316,10 @@ export function profileArgv(profile, { bin, rules, report, source, extra = [] })
   if (config < 0) throw new Error('profile has no --config');
   argv[config + 1] = rules;
   argv.splice(argv.length - 1, 0, ...extra);
+  if (profile.engine === 'semgrep' && argv.includes('--enable-interfile')
+    && !argv.some(arg => arg === '--project-root' || arg.startsWith('--project-root='))) {
+    argv.splice(argv.length - 1, 0, '--project-root', source);
+  }
   return argv;
 }
 
@@ -707,12 +711,20 @@ export async function scan(context, source, report = `${source}.sarif`, collectC
   }
 }
 
-// Engine timeouts and parse failures, so a miss caused by the engine is not
-// counted as a detector miss.
+// Keep engine failures and incomplete analysis out of detector miss counts.
 function notificationKind(note) {
   const descriptor = note.descriptor?.id ?? '';
+  const detail = note.message?.text ?? '';
+  if (descriptor === 'Out of memory') return 'incomplete';
+  if (descriptor === 'SemgrepWarning' && detail.startsWith('SemgrepWarning:')) {
+    const graphMissing = detail.includes('the interfile graph could not be built:')
+      && detail.trimEnd().endsWith('interfile taint rules did not run on them');
+    const depthLimited = detail.includes('the interfile search stopped at depth ')
+      && detail.includes('with calls beyond it, so a longer chain of calls from a source to a sink is not followed');
+    if (graphMissing || depthLimited) return 'incomplete';
+  }
   // Parse messages can quote arbitrary source text after the diagnostic header.
-  const message = (note.message?.text ?? '').split(/\n|`/)[0];
+  const message = detail.split(/\n|`/)[0];
   if (/syntax|pars/i.test(descriptor)) return 'parse';
   if (/timeout|timed out/i.test(`${descriptor} ${message}`)) return 'timeout';
   return /syntax|pars/i.test(message) ? 'parse' : 'other';
@@ -728,9 +740,9 @@ export function scanNotes(sarif) {
         if (kind === 'timeout') notes.timeouts++;
         else if (kind === 'parse') {
           notes.parse_errors++;
-          if (note.level !== 'warning' && note.level !== 'note') notes.blocking_parse_errors++;
+          if (!['warning', 'note'].includes(note.level)) notes.blocking_parse_errors++;
         }
-        else if (note.level === 'error') notes.other++;
+        else if (kind === 'incomplete' || note.level === 'error') notes.other++;
       }
     }
   }
