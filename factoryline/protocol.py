@@ -31,6 +31,7 @@ ASSEMBLY_STAGES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("forgeline", ("verify-tests", "{f}", "{f}.ssat.yaml")),
     ("forgeline", ("smoke", "{f}")),
     ("prestige", ("score", "smoke/{f}.ui", "--json", "--strict")),
+    ("prestige", ("states", "smoke/{f}.ui", "--json", "--threshold", "90")),
     ("hsf", ("compile", "specs/{f}.yaml")),
     ("specline", ("evidence", "{f}")),
     ("hsf", ("harness", "check", "--json", "--no-cache")),
@@ -38,7 +39,7 @@ ASSEMBLY_STAGES: tuple[tuple[str, tuple[str, ...]], ...] = (
 )
 
 # Stages that run only when their inputs are declared; they are never part of the base requirement.
-CONDITIONAL_STAGE_KEYS = frozenset({("specline", "evidence")})
+CONDITIONAL_STAGE_KEYS = frozenset({("specline", "evidence"), ("prestige", "states")})
 DECISION_HANDOFF_ARGS = ("handoff", "{f}", "specs/{f}.md", "--compile")
 
 

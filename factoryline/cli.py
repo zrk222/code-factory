@@ -522,7 +522,9 @@ def _plan() -> int:
     for module, args in _lazy_import("assembly", "DEFAULT_CHAIN"):
         cli = _lazy_import("contract", "MODULES")[module]["cli"]
         tag = "" if installed.get(module) else "   (skipped - not installed)"
-        if module == "prestige":
+        if module == "prestige" and args[0] == "states":
+            tag += "   (runs only when the release contract requires prestige:states)"
+        elif module == "prestige":
             tag += "   (runs only when smoke/<feature>.ui declares UI scope)"
         print(f"  {module:<10} -> {cli} {' '.join(args)}{tag}")
     print(

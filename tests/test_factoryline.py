@@ -246,7 +246,13 @@ def test_factory_verify_strict_release_requires_oracle_bound_release_contract(tm
 
 @pytest.mark.parametrize(
     "stage_id",
-    ["prestige:score", "hsf:compile", "hsf:harness-check", "specline:evidence"],
+    [
+        "prestige:score",
+        "prestige:states",
+        "hsf:compile",
+        "hsf:harness-check",
+        "specline:evidence",
+    ],
 )
 def test_factory_verify_strict_release_does_not_skip_a_declared_gate(
     tmp_path, stage_id

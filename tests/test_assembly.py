@@ -166,6 +166,72 @@ def test_assembly_fails_closed_when_release_contract_declares_missing_ui_scope(
     assert report["halted_at"] == "prestige:score"
 
 
+@pytest.mark.parametrize("outcome", ["undeclared", "pass", "fail", "invalid"])
+def test_declared_prestige_states_retains_the_verdict(tmp_path, monkeypatch, outcome):
+    _installed(monkeypatch)
+    (tmp_path / "specs").mkdir()
+    (tmp_path / "specs" / "feature.md").write_text("# feature\n", encoding="utf-8")
+    (tmp_path / "smoke").mkdir()
+    (tmp_path / "smoke" / "feature.ui").write_text(
+        "<main>Save</main>", encoding="utf-8"
+    )
+    if outcome != "undeclared":
+        contract = tmp_path / ".factory/release-contracts/feature.json"
+        contract.parent.mkdir(parents=True)
+        contract.write_text(
+            json.dumps({"required_stages": ["prestige:states"]}), encoding="utf-8"
+        )
+
+    payload = {
+        "filename": "feature.ui",
+        "score": 80 if outcome == "fail" else 100,
+        "threshold": 90,
+        "passed": outcome != "fail",
+        "findings_count": int(outcome == "fail"),
+        "findings": [
+            {
+                "rule": "RULE-003",
+                "message": "Review the undo path",
+                "evidence": "heuristic",
+            }
+        ]
+        if outcome == "fail"
+        else [],
+    }
+    calls = []
+
+    def run(cli, args, root, **kwargs):
+        calls.append((cli, args))
+        output = "invalid JSON" if outcome == "invalid" else json.dumps(payload)
+        return _detailed_result(
+            output, ok=outcome != "fail", exit_code=int(outcome == "fail")
+        )
+
+    monkeypatch.setattr("factoryline.assembly.run_cli_detailed", run)
+    chain = [(module, args) for module, args in DEFAULT_CHAIN if args[0] == "states"]
+    report = assemble(tmp_path, "feature", chain=chain)
+    if outcome == "undeclared":
+        assert calls == []
+        assert report["stages"][0]["reason"] == "interaction_states_not_declared"
+        return
+    assert calls == [
+        ("prestige", ["states", "smoke/feature.ui", "--json", "--threshold", "90"])
+    ]
+    (stage,) = report["stages"]
+    assert stage["status"] == ("ok" if outcome == "pass" else "failed")
+    if outcome == "invalid":
+        assert stage["design_states"]["status"] == "unavailable"
+        assert report["next_command"] == "prestige states --help"
+    else:
+        assert stage["design_states"]["score"] == payload["score"]
+        assert stage["design_states"]["findings"] == payload["findings"]
+    (saved,) = (tmp_path / "receipts").glob("prestige-feature-states-*.json")
+    assert (
+        json.loads(saved.read_text(encoding="utf-8"))["outputs"]["design_states"]
+        == stage["design_states"]
+    )
+
+
 def test_assembly_preserves_explicit_unverified_forge_intent_status_in_standard_receipt(
     tmp_path: Path, monkeypatch
 ):
