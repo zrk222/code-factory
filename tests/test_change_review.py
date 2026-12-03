@@ -1374,10 +1374,10 @@ def test_load_resamples_skips_corrupt_and_foreign_records(tmp_path: Path) -> Non
 def test_emit_version_formats_json_and_human_output(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from factoryline import provenance as provenance_module
+    from factoryline import protocol
 
     payload = {"version": "0.47.0", "source_commit": "abc123"}
-    monkeypatch.setattr(provenance_module, "provenance", lambda: payload)
+    monkeypatch.setattr(protocol, "provenance", lambda: payload)
 
     assert emit_version(as_json=True) == 0
     assert json.loads(capsys.readouterr().out) == payload

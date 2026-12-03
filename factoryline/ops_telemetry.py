@@ -353,7 +353,7 @@ def _cached_provenance() -> dict[str, Any]:
             return cached
     except (OSError, ValueError):
         pass
-    from .provenance import provenance
+    from .protocol import provenance
 
     value = provenance()
     if cache is not None:

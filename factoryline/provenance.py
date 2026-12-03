@@ -1,14 +1,12 @@
-"""Shared machine-readable provenance envelope for FactoryLine itself."""
+"""Source-evidence provenance and compatibility entry points."""
 
 from __future__ import annotations
 
 import ast
 import hashlib
-import importlib.metadata
 import json
 import re
-import subprocess
-import sys
+import subprocess as subprocess
 from collections import defaultdict
 from pathlib import Path
 
@@ -19,8 +17,12 @@ from .finite_capture import (
     finite_scope_binding_candidate,
 )
 
-from . import __version__
-from ._build_provenance import SOURCE_COMMIT
+from . import __version__ as __version__
+from ._build_provenance import SOURCE_COMMIT as SOURCE_COMMIT
+from .protocol import _build_hash as _build_hash
+from .protocol import _emit_version as _emit_version
+from .protocol import _source_commit as _source_commit
+from .protocol import provenance as provenance
 
 
 def _ast_pair_matches(parsed, captured, pending, missing):
@@ -3143,89 +3145,6 @@ class NativeOraclePayload(str):
         )
 
 
-def _source_commit(module_dir: Path) -> str | None:
-    source_root = module_dir.parent
-    manifest = source_root / "pyproject.toml"
-    if not (source_root / ".git").exists() or not manifest.exists():
-        return None
-    if 'name = "factoryline-code-factory"' not in manifest.read_text(encoding="utf-8"):
-        return None
-    try:
-        result = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
-            cwd=source_root,
-            capture_output=True,
-            text=True,
-            timeout=3,
-        )
-        dirty = subprocess.run(
-            ["git", "status", "--porcelain", "--untracked-files=no"],
-            cwd=source_root,
-            capture_output=True,
-            text=True,
-            timeout=3,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    if result.returncode != 0 or dirty.returncode != 0 or dirty.stdout.strip():
-        return None
-    return result.stdout.strip()
-
-
-def _build_hash(module_dir: Path) -> str:
-    digest = hashlib.sha256()
-    for path in sorted(module_dir.rglob("*.py")):
-        digest.update(path.relative_to(module_dir).as_posix().encode("utf-8"))
-        digest.update(path.read_bytes())
-    return digest.hexdigest()
-
-
-def provenance() -> dict:
-    """Return package, source-commit, and build-hash provenance for this installation."""
-    module_dir = Path(__file__).resolve().parent
-    direct_url = None
-    origin = "unknown"
-    try:
-        distribution = importlib.metadata.distribution("factoryline-code-factory")
-        text = distribution.read_text("direct_url.json")
-        if text:
-            direct_url = json.loads(text).get("url")
-            origin = "direct-url"
-        else:
-            origin = "site-packages"
-    except importlib.metadata.PackageNotFoundError:
-        origin = "source-tree"
-    commit = _source_commit(module_dir) or SOURCE_COMMIT
-    build_hash = _build_hash(module_dir)
-    return {
-        "schema": "factoryline.provenance.v1",
-        "package": "factoryline-code-factory",
-        "version": __version__,
-        "source_commit": commit,
-        "build_hash": build_hash,
-        "install_origin": origin,
-        "direct_url": direct_url,
-        "python": sys.version.split()[0],
-        "runtime": {
-            "python": sys.version.split()[0],
-            "implementation": sys.implementation.name,
-        },
-        "receipt_schema": "factory.receipt.v2",
-        "identity_complete": bool(commit and build_hash),
-    }
-
-
-def _emit_version(as_json: bool) -> int:
-    """Print the same provenance envelope as the full CLI."""
-    payload = provenance()
-    print(
-        json.dumps(payload, indent=2, sort_keys=True)
-        if as_json
-        else f"factory {payload['version']}"
-    )
-    return 0
-
-
 def main(argv=None) -> int:
     """Keep the previous launcher callable for existing integrations."""
     from .cli_bootstrap import main as bootstrap_main
@@ -3402,19 +3321,8 @@ def _symbolic_binding_digests(consumers, profiles, sources, facts, hashlib, json
             separators=(",", ":"),
         ).encode()
     ).hexdigest()
-    workspace = hashlib.sha256(
-        json.dumps(
-            sorted((row["path"], row["sha256"]) for row in sources),
-            separators=(",", ":"),
-        ).encode()
-    ).hexdigest()
-    proof = hashlib.sha256(
-        json.dumps(
-            {key: value for key, value in facts.items() if key != "proof_facts_sha256"},
-            sort_keys=True,
-            separators=(",", ":"),
-        ).encode()
-    ).hexdigest()
+    workspace = _source_workspace_digest(sources, hashlib, json)
+    proof = _facts_digest(facts, hashlib, json)
     return digest, workspace, proof
 
 

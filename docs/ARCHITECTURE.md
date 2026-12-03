@@ -29,6 +29,23 @@ these executable surfaces or record a dated architecture decision; superseded
 narratives should be indexed here or archived rather than copied into another
 capability-specific document.
 
+### Finding credential and provenance code
+
+| Responsibility | Start here |
+| --- | --- |
+| Installed package identity for receipts, telemetry, and version reporting | [protocol.py](../factoryline/protocol.py) |
+| Native source evidence and the legacy package launcher | [provenance.py](../factoryline/provenance.py) |
+| Credential flow and finding construction | [semantic_credential_sensor.py](../factoryline/semantic_credential_sensor.py) |
+| Receiver field origins, getter consumers, and method-value use | [credential_role_method_use_getter_audit.py](../factoryline/credential_role_method_use_getter_audit.py) |
+| Constructor binding and identity effects | [constructor bindings](../factoryline/credential_role_constructor_provider.py), [identity effects](../factoryline/credential_role_identity_effects.py) |
+
+Review import boundaries with function-local imports included. They can join
+modules that have no cycle at import time. On the tree based on `5053ad1c`,
+moving package identity out of source-audit consumers removes 20 modules from
+the largest connected import cycle. The tracked Python file count stays at 279.
+Use file-size budgets alongside dependency and ownership evidence when
+choosing a module boundary.
+
 ### Structural-debt controls
 
 Three repository contracts make that rule executable:
