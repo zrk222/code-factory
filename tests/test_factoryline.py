@@ -156,6 +156,18 @@ def test_factory_verify_refuses_to_call_missing_receipts_shippable(tmp_path):
     assert result["next_action"] == f"factory assemble f --root {tmp_path}"
 
 
+def test_receipt_writes_build_identity_without_loading_source_audits(
+    tmp_path, monkeypatch
+):
+    import sys
+
+    monkeypatch.setitem(sys.modules, "factoryline.provenance", None)
+    path = Receipt("specline", "strict", "f", True).write(tmp_path)
+    provenance = json.loads(path.read_text(encoding="utf-8"))["provenance"]
+    assert provenance["schema"] == "factoryline.provenance.v1"
+    assert len(provenance["build_hash"]) == 64
+
+
 def test_receipt_rejects_truthy_string_result():
     import pytest
 
@@ -2439,14 +2451,12 @@ def test_provenance_is_cached_across_processes_until_a_source_file_changes(
     tmp_path, monkeypatch
 ):
     import factoryline.ops_telemetry as telemetry
-    import factoryline.provenance as provenance_module
+    from factoryline import protocol
 
     monkeypatch.setenv("FACTORYLINE_CACHE_DIR", str(tmp_path))
     calls = []
-    real = provenance_module.provenance
-    monkeypatch.setattr(
-        provenance_module, "provenance", lambda: calls.append(1) or real()
-    )
+    real = protocol.provenance
+    monkeypatch.setattr(protocol, "provenance", lambda: calls.append(1) or real())
     telemetry._cached_provenance.cache_clear()
     first = telemetry._cached_provenance()
     telemetry._cached_provenance.cache_clear()
