@@ -8439,7 +8439,7 @@ def test_codeql_replay_decode_rejects_native_metadata_mismatch(tmp_path, monkeyp
 
 
 @pytest.mark.parametrize(
-    "drift", [None, "finding", "entity-id", "entity-label", "entity-url"]
+    "drift", [None, "finding", "entity-id", "entity-label", "entity-url", "fresh-info"]
 )
 def test_codeql_replay_query_orchestration_compares_parallel_decodes(
     tmp_path, monkeypatch, drift
@@ -8455,25 +8455,37 @@ def test_codeql_replay_query_orchestration_compares_parallel_decodes(
     record, info, worker_decoded = _codeql_replay_decode_record()
     record["rule_id"] = "js/security/A"
     fresh_record = deepcopy(record)
-    fresh_record["native_artifacts"]["result"] = _codeql_native_blob(b"fresh-bqrs")
+    fresh_record["native_artifacts"].update(
+        result=_codeql_native_blob(b"fresh-bqrs"), info=_codeql_native_blob(info)
+    )
     fresh_value = json.loads(worker_decoded)
-    entity = fresh_value["#select"]["tuples"][0][0]
-    if drift == "finding":
-        fresh_value["#select"]["tuples"][0][1] = "different finding"
-    elif drift == "entity-id":
-        entity["id"] = "entity-2"
-    elif drift == "entity-label":
-        entity["label"] = "different source"
-    elif drift == "entity-url":
-        entity["url"]["startLine"] = 8
+    row = fresh_value["#select"]["tuples"][0]
+    entity = row[0]
+    mutations = {
+        "finding": (row, 1, "different finding"),
+        "entity-id": (entity, "id", "entity-2"),
+        "entity-label": (entity, "label", "different source"),
+        "entity-url": (entity["url"], "startLine", 8),
+    }
+    if drift in mutations:
+        target, key, value = mutations[drift]
+        target[key] = value
+    if drift == "fresh-info":
+        fresh_info = json.loads(info)
+        fresh_info["result-sets"][0]["rows"] = 2
+        fresh_record["native_artifacts"]["info"] = _codeql_native_blob(
+            json.dumps(fresh_info).encode()
+        )
     fresh_decoded = json.dumps(fresh_value).encode()
 
     decoding = Barrier(2, timeout=5)
+    info_targets = []
 
     def run(argv, cwd, timeout, scratch, *, stdout_path, stderr_path):
         if argv[1:3] == ["bqrs", "decode"]:
             decoding.wait()
         if argv[1:3] == ["bqrs", "info"]:
+            info_targets.append(Path(argv[3]).name)
             stdout = info
         elif Path(argv[-1]).name == "worker.bqrs":
             stdout = worker_decoded
@@ -8506,6 +8518,7 @@ def test_codeql_replay_query_orchestration_compares_parallel_decodes(
     else:
         with pytest.raises(RuntimeAuditError, match="E_CODEQL_REPLAY"):
             _codeql_replay_queries(*arguments)
+    assert info_targets == ["worker.bqrs"]
 
 
 @pytest.fixture
