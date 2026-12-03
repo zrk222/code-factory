@@ -2,3 +2,4 @@
   from: codeql/csharp-queries
   version: 1.10.0
 - query: RevocationFlagPolarity.ql
+- query: UncheckedBinaryFrameLength.ql

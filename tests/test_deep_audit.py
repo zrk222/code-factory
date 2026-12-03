@@ -5724,6 +5724,24 @@ def test_codeql_selection_verifier_accepts_baseline_and_exact_target_mutation():
     )
 
 
+def test_codeql_selection_binds_only_approved_csharp_pack_members():
+    from factoryline.deep_audit_io import verify_codeql_query_selection, digest
+
+    inventory = _codeql_selection_fixture()
+    rule = "factory/cs/unchecked-binary-frame-length"
+    path = "factory/csharp-revocation/0.0.1/UncheckedBinaryFrameLength.ql"
+    inventory["queries"][path] = "d" * 64
+    inventory["query_ids"][rule] = path
+    inventory["query_inventory_sha256"] = digest(inventory["queries"])
+    verify_codeql_query_selection(inventory)
+    substituted = path.replace("/0.0.1/", "/0.0.2/")
+    inventory["queries"][substituted] = inventory["queries"].pop(path)
+    inventory["query_ids"][rule] = substituted
+    inventory["query_inventory_sha256"] = digest(inventory["queries"])
+    with pytest.raises(RuntimeAuditError, match="pinned query path required"):
+        verify_codeql_query_selection(inventory)
+
+
 @pytest.mark.parametrize(
     "change", ["hash", "id", "path", "duplicate", "suite", "content", "schema", "empty"]
 )
@@ -6196,6 +6214,12 @@ def test_codeql_result_path_maps_exact_versioned_inventory_path():
     assert (
         _codeql_result_path("factory/csharp-revocation/0.0.1/RevocationFlagPolarity.ql")
         == "results/factory/csharp-revocation/RevocationFlagPolarity.bqrs"
+    )
+    assert (
+        _codeql_result_path(
+            "factory/csharp-revocation/0.0.1/UncheckedBinaryFrameLength.ql"
+        )
+        == "results/factory/csharp-revocation/UncheckedBinaryFrameLength.bqrs"
     )
     assert (
         _codeql_result_path("codeql/actions-queries/0.6.36/Security/A.ql")

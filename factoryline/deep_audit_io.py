@@ -40,6 +40,10 @@ from .runtime_audit_common import (
     sha256_bytes,
 )
 
+_FACTORY_CSHARP_QUERIES = (
+    "factory/csharp-revocation/0.0.1/RevocationFlagPolarity.ql",
+    "factory/csharp-revocation/0.0.1/UncheckedBinaryFrameLength.ql",
+)
 LIMIT = 10_000_000
 NATIVE_COVERAGE_LIMIT = 8 * 1024 * 1024
 NATIVE_LEDGER_LIMIT = NATIVE_COVERAGE_LIMIT

@@ -141,7 +141,21 @@ function main([image, output, target]) {
   if (!image || !output || !language) throw new Error('Specify image, output, and a compiled CodeQL target');
   const fixtures = {
     java: { 'Example.java': 'public class Example { int sum(int x, int y) { return x + y; } }\n' },
-    csharp: { 'Example.cs': 'public class Example { public int Sum(int x, int y) => x + y; }\n' },
+    csharp: { 'FrameWriter.cs': `using System;
+class FrameWriter {
+    void WriteInt32(int value) { }
+    void Encode(ReadOnlyMemory<byte> bytes) {
+        WriteInt32(bytes.Length + 8);
+    }
+    void Checked(ReadOnlyMemory<byte> bytes) {
+        WriteInt32(checked(bytes.Length + 8));
+    }
+    void Bounded(ReadOnlySpan<byte> bytes) {
+        if (bytes.Length > int.MaxValue - 8) { throw new ArgumentException(); }
+        WriteInt32(bytes.Length + 8);
+    }
+}
+` },
     go: {
       'nested/go.mod': 'module example.test/native\n\ngo 1.24.0\n',
       'nested/compute.go': 'package native\n\nfunc Add(x, y int) int { return x + y }\n',
@@ -223,6 +237,16 @@ function main([image, output, target]) {
       return verifyStructuralBundle(JSON.parse(stdout), candidate, expected, pins);
     });
     assertStructuralParity(...runs);
+    if (language === 'csharp') {
+      const rule = 'factory/cs/unchecked-binary-frame-length';
+      const alerts = runs[0].sarif.runs.flatMap(run => run.results ?? []).filter(result => result.ruleId === rule);
+      const locations = alerts.flatMap(alert => alert.locations ?? []).map(({ physicalLocation }) =>
+        [physicalLocation?.artifactLocation?.uri, physicalLocation?.region?.startLine]);
+      if (alerts.length !== 1 || !isDeepStrictEqual(locations, [['FrameWriter.cs', 5]])) {
+        throw new Error('Expected one exact frame-length finding and clean checked and bounded controls');
+      }
+      receipt.detector_control = { rule, locations };
+    }
     receipt.state = 'PASS';
   } catch (error) {
     receipt.error = error.message;
