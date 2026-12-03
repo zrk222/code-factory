@@ -209,33 +209,39 @@ function nativeUriPath(uri) {
   return encoded ? canonical : canonical.replaceAll('\\', '/');
 }
 
+class NativeLocationError extends Error {}
+
+function requireNativeLocation(condition, message) {
+  if (!condition) throw new NativeLocationError(message);
+}
+
 function nativeSourcePath(location, run, packetPaths, roots) {
   const uri = location?.uri;
-  requireProof(typeof uri === 'string' && uri.length > 0, 'Native artifact URI is missing');
+  requireNativeLocation(typeof uri === 'string' && uri.length > 0, 'Native artifact URI is missing');
   const path = nativeUriPath(uri);
-  requireProof(!/^[a-z][a-z\d+.-]*:/i.test(path), 'Untrusted native source URI');
+  requireNativeLocation(!/^[a-z][a-z\d+.-]*:/i.test(path), 'Untrusted native source URI');
   if (location.uriBaseId !== undefined) {
     const base = run.originalUriBaseIds?.[location.uriBaseId];
     const implicitRoot = location.uriBaseId === '%SRCROOT%' && base === undefined;
     const trustedRoot = typeof base?.uri === 'string' && base.uriBaseId === undefined
       && roots.includes(nativeUriPath(base.uri).replace(/\/$/, ''));
-    requireProof(implicitRoot || trustedRoot, 'Untrusted native source base');
+    requireNativeLocation(implicitRoot || trustedRoot, 'Untrusted native source base');
   }
   const root = roots.find(candidate => path.startsWith(candidate + '/'));
-  requireProof(root || !path.startsWith('/'), 'Untrusted native source root');
+  requireNativeLocation(root || !path.startsWith('/'), 'Untrusted native source root');
   const relative = root ? path.slice(root.length + 1) : path;
   const resolved = /^file:\/\//i.test(uri) ? relative : sarifPath(relative, packetPaths);
-  requireProof(relativeEntry(resolved) && !resolved.includes('\0'), 'Invalid native source path');
+  requireNativeLocation(relativeEntry(resolved) && !resolved.includes('\0'), 'Invalid native source path');
   return resolved;
 }
 
 function nativeArtifactPath(location, run, packetPaths, roots) {
   if (location?.index === undefined) return nativeSourcePath(location, run, packetPaths, roots);
   const index = location.index;
-  requireProof(Number.isSafeInteger(index) && index >= 0 && index < (run.artifacts?.length ?? 0),
+  requireNativeLocation(Number.isSafeInteger(index) && index >= 0 && index < (run.artifacts?.length ?? 0),
     'Native artifact index is absent');
   const indexed = nativeSourcePath(run.artifacts[index]?.location, run, packetPaths, roots);
-  requireProof(location.uri === undefined || nativeSourcePath(location, run, packetPaths, roots) === indexed,
+  requireNativeLocation(location.uri === undefined || nativeSourcePath(location, run, packetPaths, roots) === indexed,
     'Native inline and indexed artifacts disagree');
   return indexed;
 }
@@ -244,12 +250,14 @@ function captureFingerprints(capture, revision, policy, packets, findings, flows
   const locations = findings.map(({ rule, path, line, span, trace }) =>
     ({ rule, path, line, span: span ?? null, trace: trace ?? [] }));
   const steps = flows.flat(3);
+  const unboundSteps = steps.filter(step => step.path === null).length;
   return { revision, query_sha256: policy.queriesSha256 ?? policy.queries[0].sha256,
     packet_list_sha256: caseDigest(packets), observation_sha256: capture.observation.sha256,
     sarif_sha256: capture.sarif.sha256, archive_sha256: capture.archive.sha256,
     location_trace_sha256: caseDigest(locations), flow_trace_sha256: caseDigest(flows),
     trace_steps: steps.length, nonphysical_trace_steps: steps.filter(step => step.state === 'nonphysical').length,
     invalid_trace_steps: steps.filter(step => step.state === 'invalid_line' || step.mixed_coordinates).length,
+    ...(unboundSteps ? { unbound_trace_steps: unboundSteps } : {}),
     traced_findings: locations.filter(row => row.trace.length).length };
 }
 
@@ -338,12 +346,20 @@ function nativeCapture(root, capture, side, input, engineVersion, policy, extrac
     roots.unshift(archiveRoot);
   }
   const resolvePath = location => nativeArtifactPath(location, run, packetPaths, roots);
+  const resolveTracePath = location => {
+    try {
+      return resolvePath(location);
+    } catch (error) {
+      if (error instanceof NativeLocationError || error instanceof URIError) return null;
+      throw error;
+    }
+  };
   const coverage = nativeExtractionCoverage(run.invocations, packetPaths, resolvePath, extractionId);
-  const findings = sarifFindings(report, packetPaths, id => id, resolvePath);
+  const findings = sarifFindings(report, packetPaths, id => id, resolvePath, false, resolveTracePath);
   requireProof(findings.length === run.results.length
     && findings.every(finding => finding.path && Number.isSafeInteger(finding.line) && finding.line > 0),
     'Native alert location is missing for ' + side);
-  const flows = run.results.map(result => sarifTraceThreads(result, resolvePath, true));
+  const flows = run.results.map(result => sarifTraceThreads(result, resolveTracePath, true));
   const locationsUnresolved = run.results.map(({ locations }) => locations.length !== 1
     || !lineCoordinatesOnly(locations[0].physicalLocation?.region));
   const references = [...new Set([...findings.map(row => row.path),

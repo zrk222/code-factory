@@ -405,7 +405,8 @@ export function anchoredTraceMatches({ oldFindings, newFindings, hunks, families
 }
 
 export function sarifFindings(sarif, packetPaths, normalizeRuleId = id => id.split('.').slice(-2).join('.'),
-  resolveArtifact = artifact => sarifPath(artifact.uri, packetPaths), retainThreads = false) {
+  resolveArtifact = artifact => sarifPath(artifact.uri, packetPaths), retainThreads = false,
+  resolveTraceArtifact = resolveArtifact) {
   const out = [];
   for (const run of sarif.runs ?? []) {
     const clean = loc => resolveArtifact(loc.artifactLocation, run);
@@ -414,7 +415,10 @@ export function sarifFindings(sarif, packetPaths, normalizeRuleId = id => id.spl
       if (!location) continue;
       const trace = (result.codeFlows ?? []).flatMap(flow => flow.threadFlows ?? [])
         .flatMap(thread => thread.locations ?? []).map(step => step.location?.physicalLocation)
-        .filter(step => step?.artifactLocation && step.region).map(step => [clean(step), step.region.startLine]);
+        .filter(step => step?.artifactLocation && step.region).flatMap(step => {
+          const path = resolveTraceArtifact(step.artifactLocation, run);
+          return path === null ? [] : [[path, step.region.startLine]];
+        });
       const span = regionSpan(location.region);
       const threads = retainThreads && result.codeFlows?.length ? sarifTraceThreads(result, artifact => {
         const path = resolveArtifact(artifact, run);
