@@ -35,7 +35,7 @@ def test_keyless_review_decodes_lossless_bounded_input():
     flow = yaml.load(workflow.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
     script = next(
         step["run"]
-        for step in flow["jobs"]["assemble"]["steps"]
+        for step in flow["jobs"]["analyze"]["steps"]
         if "def decode_review_packet" in step.get("run", "")
     )
     source = script.split("python - <<'PY'\n", 1)[1].rsplit("\nPY", 1)[0]
@@ -168,8 +168,12 @@ def test_keyless_artifact_download_follows_producing_job_on_rerun():
     )
 
 
-@pytest.mark.parametrize("failed", ["", "runtime"])
-def test_keyless_review_loop_isolates_families_and_stops_on_failure(tmp_path, failed):
+@pytest.mark.parametrize(
+    "family,status", [("configuration", 0), ("runtime", 17), ("", 0)]
+)
+def test_keyless_review_job_isolates_model_and_propagates_failure(
+    tmp_path, family, status
+):
     import os
     import shutil
     import subprocess
@@ -183,54 +187,56 @@ def test_keyless_review_loop_isolates_families_and_stops_on_failure(tmp_path, fa
     jobs = yaml.load(workflow.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)[
         "jobs"
     ]
+    steps = jobs["analyze" if family else "assemble"]["steps"]
     step = next(
-        s
-        for s in jobs["assemble"]["steps"]
-        if s.get("name") == "Run the read-only specialty inference"
+        s for s in steps if s.get("name") == "Run the read-only specialty inference"
     )
-    server = tmp_path / "llama/build/bin/llama-server"
-    server.parent.mkdir(parents=True)
-    server.write_text("#!/bin/sh\nexec sleep 5\n", encoding="ascii", newline="\n")
+    server = tmp_path / "reviewer-runtime/llama-server"
+    server.parent.mkdir()
+    server.write_text("#!/bin/sh\nexec sleep 30\n", encoding="ascii", newline="\n")
     server.chmod(0o755)
     bash = (
         Path(shutil.which("git")).resolve().parents[1] / "bin/bash.exe"
         if os.name == "nt"
         else "bash"
     )
-    harness = r"""export RUNNER_TEMP="$PWD" GITHUB_RUN_ATTEMPT=3
-trap 'while read -r pid family; do if kill -0 "$pid" 2>/dev/null; then echo "$family" >> survivors; fi; done < calls' EXIT
-python() {
+    harness = r"""python() {
   cat >/dev/null
   if [[ -z ${REVIEW_FAMILY:-} ]]; then touch assembled; return; fi
   kill -0 "$model_pid"
-  printf '%s %s\n' "$model_pid" "$REVIEW_FAMILY" >> calls
-  if [[ "$REVIEW_FAMILY" == "$FAILED_FAMILY" ]]; then return 17; fi
+  printf '%s\n' "$model_pid" > model-pid
+  if [[ "$REVIEW_FAMILY" == runtime ]]; then return 17; fi
   echo "$REVIEW_FAMILY" > review-family.json
 }
 """
-    result = subprocess.run(
-        [bash],
-        input=(harness + step["run"]).encode(),
-        cwd=tmp_path,
-        env={**os.environ, "FAILED_FAMILY": failed},
-        capture_output=True,
-        timeout=30,
-    )
-    assert result.returncode == (17 if failed else 0), result.stderr
-    calls = [line.split() for line in (tmp_path / "calls").read_text().splitlines()]
-    families = ["configuration", "dependencies", "fuzz", "runtime", "secrets", "static"]
-    assert [name for _, name in calls] == (families[:4] if failed else families)
-    assert len({pid for pid, _ in calls}) == len(calls)
-    assert not (tmp_path / "survivors").exists()
-    for name in families[:3] if failed else families:
-        part = (
-            tmp_path
-            / "family-outputs"
-            / f"keyless-review-family-3-{name}"
-            / "review-family.json"
+    run_step = r"""bash -e -o pipefail
+status=$?
+if [[ -f model-pid ]] && kill -0 "$(cat model-pid)" 2>/dev/null; then
+  echo 'review model survived the job' >&2
+  exit 99
+fi
+exit "$status"
+"""
+    output = tmp_path / "step.log"
+    # Git Bash descendants can keep Windows pipe handles open after the wrapper exits.
+    with output.open("wb") as stream:
+        result = subprocess.run(
+            [bash, "-c", run_step],
+            input=(harness + step["run"]).encode(),
+            cwd=tmp_path,
+            env={**os.environ, "REVIEW_FAMILY": family},
+            stdout=stream,
+            stderr=subprocess.STDOUT,
+            timeout=20,
         )
-        assert part.read_text().strip() == name
-    assert (tmp_path / "assembled").exists() == (not failed)
+    assert result.returncode == status, output.read_bytes()
+    assert (tmp_path / "model-pid").exists() == bool(family)
+    assert (tmp_path / "assembled").exists() == (not family)
+    part = tmp_path / "review-family.json"
+    if family and status == 0:
+        assert part.read_text().strip() == family
+    else:
+        assert not part.exists()
 
 
 def _keyless_review_fixture():
@@ -243,7 +249,7 @@ def _keyless_review_fixture():
     flow = yaml.load(workflow_path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
     step = next(
         item
-        for item in flow["jobs"]["assemble"]["steps"]
+        for item in flow["jobs"]["analyze"]["steps"]
         if item.get("name") == "Run the read-only specialty inference"
     )
     source = step["run"].split("python - <<'PY'\n", 1)[1].rsplit("\nPY", 1)[0]
@@ -252,45 +258,68 @@ def _keyless_review_fixture():
     plan_path = repo / "scripts/deep-audit-keyless-plan.json"
     plan = json.loads(plan_path.read_bytes())
     jobs = flow["jobs"]
-    assert set(jobs) == {"assemble", "sign"}
-    compute = jobs["assemble"]
-    assert compute["permissions"] == {"contents": "read"}
-    assert compute["runs-on"] == "ubuntu-24.04"
-    assert compute["if"] == "github.repository == 'zrk222/code-factory'"
-    assert "needs" not in compute and "strategy" not in compute
+    assert set(jobs) == {"prepare", "analyze", "assemble", "sign"}
+    strategy = jobs["analyze"]["strategy"]
+    families = {lane["family"] for lane in plan["lanes"]}
+    assert len(families) == 6 and strategy["matrix"]["family"] == sorted(families)
+    assert strategy["fail-fast"] == "false"
+    assert jobs["prepare"]["permissions"] == {}
+    assert jobs["prepare"]["if"] == jobs["analyze"]["if"]
+    assert jobs["prepare"]["runs-on"] == jobs["analyze"]["runs-on"] == "ubuntu-24.04"
+    assert jobs["analyze"]["needs"] == "prepare"
+    assert jobs["assemble"]["needs"] == ["prepare", "analyze"]
     assert jobs["sign"]["needs"] == "assemble"
+    assert jobs["analyze"]["permissions"] == {"contents": "read"}
+    assert jobs["assemble"]["permissions"] == {"contents": "read"}
     assert jobs["sign"]["permissions"] == {"id-token": "write"}
-    build = compute["steps"][0]
+    build, upload = jobs["prepare"]["steps"]
     pin = "REVIEW_CHALLENGE_SUMMARY_SHA256"
     assert (
         build["env"][pin] == "${{ vars.CODE_FACTORY_NATIVE_REVIEW_CHALLENGE_SHA256 }}"
     )
-    assert build["working-directory"] == "${{ runner.temp }}"
-    assert "review_packet" not in build["run"] and "cmake --build" in build["run"]
-    assert step["env"][pin] == "${{ steps.build.outputs.challenge_summary_sha256 }}"
+    assert jobs["prepare"]["outputs"]["challenge_summary_sha256"] == (
+        "${{ steps.build.outputs.challenge_summary_sha256 }}"
+    )
     assert (
-        step["env"]["REVIEW_RUNTIME_SHA256"]
-        == "${{ steps.build.outputs.runtime_sha256 }}"
+        jobs["analyze"]["env"][pin]
+        == jobs["assemble"]["env"][pin]
+        == ("${{ needs.prepare.outputs.challenge_summary_sha256 }}")
     )
-    family_loop = next(
-        line for line in step["run"].splitlines() if line.startswith("for family in ")
-    )
-    roster = family_loop.removeprefix("for family in ").removesuffix("; do").split()
-    families = {lane["family"] for lane in plan["lanes"]}
-    assert len(roster) == len(families) and set(roster) == families
-    assert not any(
-        "download-artifact" in item.get("uses", "") for item in compute["steps"]
-    )
-    verify_step = next(
+    assert "review_packet" not in build["run"] and "cmake --build" in build["run"]
+    assert "keyless-review-runtime-%s" in build["run"]
+    assert upload["with"]["path"] == "llama/build/bin/llama-server"
+    download = next(
         item
-        for item in compute["steps"]
+        for item in jobs["analyze"]["steps"]
+        if item.get("uses", "").startswith("actions/download-artifact@")
+    )
+    assert download["with"] == {
+        "name": "${{ needs.prepare.outputs.artifact_name }}",
+        "path": "reviewer-runtime",
+    }
+    analyze_steps = jobs["analyze"]["steps"]
+    runtime_guard = analyze_steps[analyze_steps.index(download) - 1]
+    assert runtime_guard["env"]["RUNTIME_ARTIFACT"] == download["with"]["name"]
+    assert '"keyless-review-runtime-$GITHUB_RUN_ATTEMPT"' in runtime_guard["run"]
+    assert analyze_steps[-1]["with"] == {
+        "name": "keyless-review-family-${{ github.run_attempt }}-${{ matrix.family }}",
+        "path": "review-family.json",
+        "if-no-files-found": "error",
+    }
+    family_download = next(
+        item
+        for item in jobs["assemble"]["steps"]
+        if item.get("uses", "").startswith("actions/download-artifact@")
+    )
+    assert family_download["with"] == {
+        "path": "family-outputs",
+        "pattern": "keyless-review-family-${{ github.run_attempt }}-*",
+    }
+    verify_artifacts = next(
+        item["run"]
+        for item in jobs["analyze"]["steps"]
         if item.get("name") == "Verify the reviewer runtime and model"
     )
-    assert (
-        verify_step["env"]["REVIEW_RUNTIME_SHA256"]
-        == step["env"]["REVIEW_RUNTIME_SHA256"]
-    )
-    verify_artifacts = verify_step["run"]
     assert (
         "--max-time 180" in verify_artifacts and "--continue-at -" in verify_artifacts
     )
