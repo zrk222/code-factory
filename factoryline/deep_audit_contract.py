@@ -2458,7 +2458,7 @@ def _codeql_selection_shape(inventory):
     for path, seal in queries.items():
         _deep_audit_io.relative_path(path)
         _deep_audit_io.require_digest(seal, "query content hash")
-        if path not in _deep_audit_io._FACTORY_CSHARP_QUERIES and (
+        if path not in _deep_audit_io._FACTORY_CODEQL_QUERIES and (
             not path.startswith("codeql/") or not path.endswith(".ql")
         ):
             raise _deep_audit_io.RuntimeAuditError(

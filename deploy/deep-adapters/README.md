@@ -105,7 +105,12 @@ report must hold an ordered flow from the controller into the exporter, and the
 safe control must have no findings.
 
 Use `codeql-java-full.json`, `codeql-csharp-full.json` or `codeql-go-full.json`
-for signed static lanes with the matching language. The Go worker discovers
+for signed static lanes with the matching language. The Java suite includes the
+SVConfigurator legacy TLS detector. For source-only scans of an application
+that uses this library, include its version-pinned dependency sources in the
+declared source inventory so CodeQL can resolve the factory call.
+
+The Go worker discovers
 at most 64 module roots and compiles at most 2,048 packages from normal source
 directories, including tests. Its root discovery skips hidden, vendor and
 testdata directories. It compiles test binaries without running them.

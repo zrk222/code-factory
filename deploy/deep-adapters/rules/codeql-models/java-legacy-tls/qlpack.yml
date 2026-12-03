@@ -1,0 +1,5 @@
+name: factory/java-legacy-tls
+version: 0.0.1
+extractor: java
+dependencies:
+  codeql/java-all: 9.3.1
