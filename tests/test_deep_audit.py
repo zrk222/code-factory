@@ -7056,9 +7056,18 @@ def test_offline_go_replacement_stays_inside_source(tmp_path, monkeypatch, vendo
         helper(module, source)
 
 
-@pytest.mark.parametrize("project_archive", [False, True])
+@pytest.mark.parametrize(
+    "language,project_archive,altered",
+    [
+        ("javascript", False, False),
+        ("javascript", True, False),
+        ("csharp", False, False),
+        ("csharp", True, False),
+        ("csharp", False, True),
+    ],
+)
 def test_codeql_source_measurement_runs_native_steps_and_routes_accounting(
-    tmp_path, monkeypatch, project_archive
+    tmp_path, monkeypatch, language, project_archive, altered
 ):
     import io
     import zipfile
@@ -7072,29 +7081,43 @@ def test_codeql_source_measurement_runs_native_steps_and_routes_accounting(
 
     source = tmp_path / "source-root"
     (source / "src").mkdir(parents=True)
-    candidate = source / "src" / "a.js"
-    candidate.write_bytes(b"candidate source bytes")
+    csharp = language == "csharp"
+    path = "src/a.cs" if csharp else "src/a.js"
+    candidate = source / path
+    archived_bytes = b"candidate source bytes"
+    candidate.write_bytes((b"\xef\xbb\xbf" if csharp else b"") + archived_bytes)
+    if altered:
+        archived_bytes += b"!"
     source_sha = sha256_bytes(candidate.read_bytes())
     scratch = tmp_path / "scratch"
     scratch.mkdir()
     database = scratch / "codeql-db"
     database.mkdir()
     with zipfile.ZipFile(database / "src.zip", "w") as zipped:
-        archived_path = source.resolve().as_posix().lstrip("/") + "/src/a.js"
-        zipped.writestr(archived_path, candidate.read_bytes())
+        archived_path = source.resolve().as_posix().lstrip("/") + "/" + path
+        zipped.writestr(archived_path, archived_bytes)
         if project_archive:
             zipped.writestr("toolchain/library.rs", b"x" * (8 * 1024 * 1024))
 
     profile = _codeql_test_profile(tmp_path / "security.qls")
-    inventory = {
-        "files": [{"path": "src/a.js", "language": "javascript", "sha256": source_sha}]
+    if csharp:
+        profile["tool_version"] = "2.27.1"
+        profile["commands"][0]["argv"] = [
+            "--language=csharp" if arg.startswith("--language=") else arg
+            for arg in profile["commands"][0]["argv"]
+        ]
+    inventory = {"files": [{"path": path, "language": language, "sha256": source_sha}]}
+    lane = {
+        "languages": [language],
+        "engine": "codeql",
+        "memory_mib": 2048,
+        "tool_version": profile["tool_version"],
     }
-    lane = {"languages": ["javascript"], "engine": "codeql", "memory_mib": 2048}
     decoded = json.dumps(
         {
             "#select": {
                 "columns": _codeql_parse_column_kinds(),
-                "tuples": [["src/a.js", 5, 0]],
+                "tuples": [[path, 5, 0]],
             }
         }
     ).encode()
@@ -7140,8 +7163,10 @@ def test_codeql_source_measurement_runs_native_steps_and_routes_accounting(
         ["bqrs", "decode"],
         ["bqrs", "info"],
     ]
-    assert measurement["rows"] == {"src/a.js": {"syntax_nodes": 5, "parse_errors": 0}}
-    assert measurement["archived_sources"] == {"src/a.js": source_sha}
+    assert measurement["rows"] == {path: {"syntax_nodes": 5, "parse_errors": 0}}
+    assert measurement["archived_sources"] == {
+        path: sha256_bytes(archived_bytes) if altered else source_sha
+    }
     assert measurement["result_sha256"] == sha256_bytes(bqrs)
     blobs = measurement["native_artifacts"]
     evidence_dir = scratch / "source-evidence"
@@ -7165,7 +7190,7 @@ def test_codeql_source_measurement_runs_native_steps_and_routes_accounting(
         )
         with zipfile.ZipFile(io.BytesIO(retained_archive)) as zipped:
             assert zipped.namelist() == [archived_path]
-            assert zipped.read(archived_path) == candidate.read_bytes()
+            assert zipped.read(archived_path) == archived_bytes
     else:
         assert "archive_projection_sha256" not in measurement
         assert retained_archive == native_archive
@@ -7176,13 +7201,24 @@ def test_codeql_source_measurement_runs_native_steps_and_routes_accounting(
     result = _native_source_accounting(
         {"codeql_source_execution": measurement}, {}, inventory, lane
     )
-    assert result["state"] == "COMPLETE"
-    required = {"src/a.js": source_sha}
-    assert _codeql_verify_retained_source(measurement, required)["state"] == "COMPLETE"
+    assert result["state"] == ("INCOMPLETE" if altered else "COMPLETE")
+    required = {path: source_sha}
+    assert _codeql_verify_retained_source(measurement, required, lane=lane) == result
+    if csharp:
+        assert measurement["archive_normalization"] == "csharp-utf8-bom-v1"
+        with pytest.raises(
+            ValueError, match="unsupported source archive normalization"
+        ):
+            _codeql_verify_retained_source(measurement, required)
+        if altered:
+            assert result["checks"][path]["state"] == "SOURCE_MISMATCH"
+            claimed = {**measurement, "archived_sources": required}
+            with pytest.raises(ValueError, match="archived source bindings differ"):
+                _codeql_verify_retained_source(claimed, required, lane=lane)
     if project_archive:
         tampered = {**measurement, "archive_projection_sha256": "0" * 64}
         with pytest.raises(ValueError, match="source artifact binding differs"):
-            _codeql_verify_retained_source(tampered, required)
+            _codeql_verify_retained_source(tampered, required, lane=lane)
 
     info_rows[0] = 2
     scratch_mismatch = tmp_path / "scratch-mismatch"
@@ -7203,7 +7239,7 @@ def test_codeql_source_measurement_runs_native_steps_and_routes_accounting(
 
     parse_error_measurement = {
         **measurement,
-        "rows": {"src/a.js": {"syntax_nodes": 5, "parse_errors": 1}},
+        "rows": {path: {"syntax_nodes": 5, "parse_errors": 1}},
     }
     incomplete = _native_source_accounting(
         {"codeql_source_execution": parse_error_measurement}, {}, inventory, lane

@@ -2940,6 +2940,7 @@ _CODEQL_QUERY_EXECUTION_V2 = "factory.codeql-query-execution.v2"
 _CODEQL_INFO_LIMIT = 65_536
 # A full batch of maximum-size NUL-framed responses fits the process output budget.
 _CODEQL_INFO_BATCH_SIZE = 125
+_CODEQL_CSHARP_ARCHIVE_NORMALIZATION = "csharp-utf8-bom-v1"
 
 
 def verify_codeql_retained_evidence(coverage, lane, required):
@@ -2968,7 +2969,7 @@ def verify_codeql_retained_evidence(coverage, lane, required):
         if batched:
             _codeql_verify_retained_sessions(execution, records, metadata)
         source = _deep_audit_io._codeql_verify_retained_source(
-            coverage["codeql_source_execution"], required
+            coverage["codeql_source_execution"], required, lane=lane
         )
         return {
             "state": "REPLAY_REQUIRED",
@@ -3094,7 +3095,7 @@ def _codeql_retained_invocation(invocation):
         raise ValueError("native invocation incomplete")
 
 
-def _codeql_verify_retained_source(measurement, required):
+def _codeql_verify_retained_source(measurement, required, *, lane=None):
     blobs = measurement["native_artifacts"]
     if set(blobs) != {"query", "package", "result", "decoded", "archive", "info"}:
         raise ValueError("native source artifact roles differ")
@@ -3128,8 +3129,19 @@ def _codeql_verify_retained_source(measurement, required):
         raw["info"]
     ) != [{"name": "#select", "rows": len(rows), "columns": 3}]:
         raise ValueError("native source rows differ")
+    normalization = measurement.get("archive_normalization")
+    if normalization is not None and (
+        normalization != _CODEQL_CSHARP_ARCHIVE_NORMALIZATION
+        or lane is None
+        or lane.get("tool_version") != "2.27.1"
+        or lane.get("languages") != ["csharp"]
+    ):
+        raise ValueError("unsupported source archive normalization")
     archived = _deep_audit_io._codeql_retained_archive(
-        raw["archive"], measurement["archive_prefix"], required
+        raw["archive"],
+        measurement["archive_prefix"],
+        required,
+        allow_csharp_bom=normalization is not None,
     )
     if archived != measurement["archived_sources"]:
         raise ValueError("archived source bindings differ")
@@ -3144,7 +3156,19 @@ def _codeql_verify_retained_source(measurement, required):
     )
 
 
-def _codeql_retained_archive(raw, prefix, required, *, copy_to=None):
+def _codeql_archive_member_sha256(path, captured, seal, *, allow_csharp_bom):
+    digest = _deep_audit_io.sha256_bytes(captured)
+    if allow_csharp_bom and digest != seal and path.lower().endswith(".cs"):
+        # The pinned C# extractor archives decoded UTF-8 without its encoding marker.
+        # Reconstruct only that exact prefix and prove it against the raw candidate.
+        if _deep_audit_io.sha256_bytes(b"\xef\xbb\xbf" + captured) == seal:
+            return seal
+    return digest
+
+
+def _codeql_retained_archive(
+    raw, prefix, required, *, copy_to=None, allow_csharp_bom=False
+):
     import io
     import zipfile
 
@@ -3174,7 +3198,9 @@ def _codeql_retained_archive(raw, prefix, required, *, copy_to=None):
                     captured = member.read(_deep_audit_io.LIMIT + 1)
                 if len(captured) > _deep_audit_io.LIMIT:
                     raise ValueError("source member budget exceeded")
-                archived[path] = _deep_audit_io.sha256_bytes(captured)
+                archived[path] = _codeql_archive_member_sha256(
+                    path, captured, required[path], allow_csharp_bom=allow_csharp_bom
+                )
                 if copy_to is not None:
                     copy_to.writestr(
                         zipfile.ZipInfo(name),
@@ -3253,8 +3279,13 @@ def _codeql_source_measurement(profile, source, scratch, inventory, lane, deadli
         for item in inventory["files"]
         if _lane_source_applies(item, lane)
     }
+    allow_csharp_bom = (
+        library == "csharp"
+        and lane["languages"] == ["csharp"]
+        and profile.get("tool_version") == "2.27.1"
+    )
     archived, archive_sha = _deep_audit_io._codeql_archived_sources(
-        source, scratch, required
+        source, scratch, required, allow_csharp_bom=allow_csharp_bom
     )
     with _deep_audit_io.local_file(scratch / "codeql-db", "src.zip").open(
         "rb"
@@ -3263,7 +3294,11 @@ def _codeql_source_measurement(profile, source, scratch, inventory, lane, deadli
     if _deep_audit_io.sha256_bytes(archive) != archive_sha:
         raise RuntimeAuditError("E_CODEQL_SOURCE", "source archive changed")
     prefix = source.resolve().as_posix().lstrip("/") + "/"
-    projection = {}
+    projection = (
+        {"archive_normalization": _CODEQL_CSHARP_ARCHIVE_NORMALIZATION}
+        if allow_csharp_bom
+        else {}
+    )
     if len(archive) > _deep_audit_io.NATIVE_COVERAGE_LIMIT:
         import io
         import zipfile
@@ -3271,7 +3306,11 @@ def _codeql_source_measurement(profile, source, scratch, inventory, lane, deadli
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w") as retained:
             bindings = _codeql_retained_archive(
-                archive, prefix, required, copy_to=retained
+                archive,
+                prefix,
+                required,
+                copy_to=retained,
+                allow_csharp_bom=allow_csharp_bom,
             )
         if bindings != archived:
             raise RuntimeAuditError(
@@ -3377,7 +3416,7 @@ def _codeql_source_state(row, archived, seal):
     return "EXTRACTED"
 
 
-def _codeql_archived_sources(source, scratch, required):
+def _codeql_archived_sources(source, scratch, required, *, allow_csharp_bom=False):
     import io
     import zipfile
 
@@ -3405,7 +3444,9 @@ def _codeql_archived_sources(source, scratch, required):
                 )
                 with zipped.open(name) as member:
                     captured = member.read(len(candidate) + 1)
-                measured[path] = _deep_audit_io.sha256_bytes(captured)
+                measured[path] = _codeql_archive_member_sha256(
+                    path, captured, seal, allow_csharp_bom=allow_csharp_bom
+                )
     except (zipfile.BadZipFile, OSError, ValueError, RuntimeError) as error:
         raise RuntimeAuditError(
             "E_CODEQL_SOURCE", "invalid native source archive"
