@@ -2622,7 +2622,7 @@ export function reviewCapturePath(root, name) {
   if (typeof name !== 'string' || isAbsolute(name) || !insideControl(root, resolve(root, name))) {
     throw new Error('Review capture path leaves the work directory');
   }
-  const target = realpathSync(resolve(root, name));
+  const target = realpathSync.native(resolve(root, name));
   if (!insideControl(root, target)) throw new Error('Review capture path leaves the work directory');
   return target;
 }
