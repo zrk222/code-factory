@@ -31,6 +31,7 @@ _FINDING_TIER_POLICY = {
     ],
     "primitive_evidence": "current_native_source_bound_primitive_partition",
     "unknown_evidence": "NEEDS_CONTEXT",
+    "entry_reach_binding_policy": "all_indexed_python_files_match_captured_source_hashes",
     "pickle_byte_origin": "source_edge_observation_only; reconstruction_effects_remain_unassessed",
     "known_format_patterns": "factory.context_efficiency._SECRET_BYTES",
     "known_format_policy": "material_observation_only; authority_and_validity_not_established",
@@ -615,7 +616,7 @@ def build_finding_tier_report(
     )
     signing_cache = {}
     pickle_origin_cache = {}
-    get_source_index = cache(partial(_source_index, source_bytes))
+    get_source_index = cache(partial(_source_index, source_bytes, bindings=bindings))
     primitive_rows = [row for row in primitive_observations if isinstance(row, dict)]
     ledger = [
         _finding_tier_ledger_row(

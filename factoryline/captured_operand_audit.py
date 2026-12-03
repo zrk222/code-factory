@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 from dataclasses import dataclass, field
 from functools import cached_property
+from hashlib import sha256
 from pathlib import Path
 import re
 from string import Formatter
@@ -3700,12 +3701,20 @@ def _sink_parameters(func: Function, finding: dict) -> list[str]:
     return list(found)
 
 
-def _source_index(source_bytes: dict) -> Index:
+def _source_index(source_bytes: dict, *, bindings: dict | None = None) -> Index:
     return Index(
         {
             path: data.decode("utf-8", errors="replace")
             for path, data in source_bytes.items()
-            if isinstance(path, str) and isinstance(data, (bytes, bytearray))
+            if isinstance(path, str)
+            and isinstance(data, (bytes, bytearray))
+            and (
+                bindings is None
+                or (
+                    isinstance(data, bytes)
+                    and bindings.get(path) == sha256(data).hexdigest()
+                )
+            )
         }
     )
 
