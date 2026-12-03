@@ -43,7 +43,7 @@ def main(argv=None) -> int:
 
             print(f"factory {__version__}")
             return 0
-        from .provenance import _emit_version
+        from .protocol import _emit_version
 
         return _emit_version("--json" in values)
     started = time.monotonic()

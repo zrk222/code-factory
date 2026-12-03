@@ -43,7 +43,7 @@ def _declares_ui(
     return (
         (root / "smoke" / f"{feature}.ui").is_file()
         or any(row["module"] == "prestige" for row in rows)
-        or "prestige:score" in declared
+        or bool({"prestige:score", "prestige:states"} & declared)
     )
 
 
@@ -88,6 +88,8 @@ def _required_stages(
     declared = declared or set()
     if _declares_ui(root, feature, rows, declared):
         required["prestige"] = frozenset({"score"})
+    if "prestige:states" in declared:
+        required["prestige"] |= {"states"}
     if _declares_hsf(root, feature, rows, declared):
         required["hsf"] = frozenset({"compile"})
     if _declares_harness(root, rows, declared):
@@ -331,6 +333,7 @@ def _declared_release_stages(workspace, feature, contract_path, strict_release):
         return set()
     conditional = {
         "prestige:score",
+        "prestige:states",
         "hsf:compile",
         "hsf:harness-check",
         "specline:evidence",
@@ -874,6 +877,8 @@ def _conditional_inputs_present(root, feature, stage) -> bool | None:
 def _stage_applies(root, feature, stage) -> bool:
     from .assembly import forge_stage_skippable
 
+    if stage.stage_id == "prestige:states":
+        return stage.required
     if forge_stage_skippable(root, feature, stage)[0]:
         return (
             False  # assembly skips it; it is not part of this run's declared sequence

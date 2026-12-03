@@ -65,11 +65,17 @@ function runExample(source, sample = false) {
 }
 
 function publicFileUrl(input) {
-  const url = new URL(input);
+  const invalidLink = "Paste a permanent link to a public GitHub .py file. Press Y on the file page to get one.";
+  let url;
+  try {
+    url = new URL(input);
+  } catch {
+    throw new Error(invalidLink);
+  }
   const path = url.pathname.match(/^\/([a-zA-Z0-9_.-]+)\/([a-zA-Z0-9_.-]+)\/blob\/([a-f0-9]{40})\/([a-zA-Z0-9_./-]+\.py)$/);
   if (url.origin !== "https://github.com" || url.username || url.password ||
       url.search || url.hash || !path || path[4].split("/").some((part) => !part || part === "." || part === "..")) {
-    throw new Error("Paste a permanent link to a public GitHub .py file. Press Y on the file page to get one.");
+    throw new Error(invalidLink);
   }
   return `https://raw.githubusercontent.com/${path[1]}/${path[2]}/${path[3]}/${path[4]}`;
 }
@@ -206,7 +212,7 @@ onSubmit("snippet-form", "source-status", () => showSnippet(byId("snippet").valu
 onSubmit("public-file-form", "source-status", async () => {
   const url = publicFileUrl(byId("public-file").value);
   const body = await boundedResponse(url, fileLimit, AbortSignal.timeout(5000));
-  if (!body) throw new Error("GitHub could not find that public file.");
+  if (body === null) throw new Error("GitHub could not find that public file. Check that the file is public and the permalink still opens.");
   return showSnippet(body);
 });
 onSubmit("card-viewer", "card-status", viewCard);

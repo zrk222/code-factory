@@ -4146,9 +4146,6 @@ def trace_call(flow, expression, function, path, seen, depth, bindings=None):
     """Trace values through verified typing casts, declared setting defaults, or return-call flow, adding source hops only along a bounded path."""
     from .semantic_credential_sensor import _provider_identity_uncertain
 
-    from .credential_role_paths import cast_value
-    from .credential_role_paths import setting_default
-
     casted = cast_value(expression, path, flow.aliases)
     if casted is not None:
         from .review_integrity import _security_flow_bindings
@@ -4186,7 +4183,6 @@ def trace_return(
 ):
     """Trace returned method values through a bound caller parameter or the accepted string-format receiver path."""
     from .credential_role_constructor_provider import scope_class
-    from .credential_role_paths import format_receiver, returned_parameter
 
     returned = row.value
     parameter_name, aliases = returned_parameter(function, returned)
@@ -4535,7 +4531,6 @@ def _path_module(root, path):
 
 def setting_boundary_nodes(index, snapshots, settings_path, owner, aliases):
     """Return source nodes for the declared setting bridge, or None if uncertain."""
-    from .credential_role_paths import settings_module_bridge
 
     getter_shape = _setting_getter_shape(snapshots)
     bridge = settings_module_bridge(snapshots, settings_path, owner, _module_binding)
@@ -5141,7 +5136,6 @@ class _Flow:
         returns = method_returns(function, self.index, path)
         if not returns:
             return None
-        from .credential_role_paths import _callee_bindings
 
         callee_bindings = _callee_bindings(
             self, expression, function, caller, caller_path, bindings
@@ -5696,8 +5690,6 @@ def record_use(
         )
         paths = [hops] if hops else []
         if not hops and slot == "endpoint_locator" and aliases is not None:
-            from .credential_role_paths import method_url_hop_paths
-
             method_result = method_url_hop_paths(
                 fact,
                 path,

@@ -2606,7 +2606,14 @@ def _codeql_replay_queries(profile, coverage, fresh, source, scratch, deadline):
                 decode, profile, old, source, directory, "worker", deadline
             )
             verifier = pool.submit(
-                decode, profile, new, source, directory, "fresh", deadline
+                decode,
+                profile,
+                new,
+                source,
+                directory,
+                "fresh",
+                deadline,
+                info_already_verified=True,
             )
             left, right = worker.result(), verifier.result()
             total += len(_deep_audit_io.canonical_bytes(left)) + len(
@@ -2736,14 +2743,15 @@ def _codeql_replay_source_values(profile, coverage, fresh, source, scratch, dead
         )
 
 
-def _codeql_replay_decode(profile, record, source, directory, label, deadline):
+def _codeql_replay_decode(
+    profile, record, source, directory, label, deadline, *, info_already_verified=False
+):
     result = directory / (label + ".bqrs")
     result.write_bytes(
         _deep_audit_io._codeql_blob_bytes(record["native_artifacts"]["result"])
     )
     executable = profile["version_argv"][0]
     commands = [
-        [executable, "bqrs", "info", str(result), "--format=json"],
         [
             executable,
             "bqrs",
@@ -2754,6 +2762,8 @@ def _codeql_replay_decode(profile, record, source, directory, label, deadline):
             str(result),
         ],
     ]
+    if not info_already_verified:
+        commands.insert(0, [executable, "bqrs", "info", str(result), "--format=json"])
     capture = directory / label
     capture.mkdir()
     _deep_audit_io._codeql_steps_runner(
@@ -2761,15 +2771,26 @@ def _codeql_replay_decode(profile, record, source, directory, label, deadline):
         source,
         _deep_audit_io._codeql_replay_remaining(deadline),
         capture,
-        expected_steps=2,
+        expected_steps=len(commands),
     )
-    with _deep_audit_io.local_file(capture, "step-0/stdout.log").open("rb") as stream:
-        sets = _deep_audit_io._codeql_result_sets(stream.read(65_537))
+    if info_already_verified:
+        # Fresh query execution has already bound native info to these BQRS bytes.
+        info = _deep_audit_io._codeql_blob_bytes(
+            record["native_artifacts"]["info"], 65_536
+        )
+    else:
+        with _deep_audit_io.local_file(capture, "step-0/stdout.log").open(
+            "rb"
+        ) as stream:
+            info = stream.read(65_537)
+    sets = _deep_audit_io._codeql_result_sets(info)
     if sets != record["result_sets"]:
         raise _deep_audit_io.RuntimeAuditError(
             "E_CODEQL_REPLAY", "independent result metadata differs"
         )
-    with _deep_audit_io.local_file(capture, "step-1/stdout.log").open("rb") as stream:
+    with _deep_audit_io.local_file(
+        capture, f"step-{len(commands) - 1}/stdout.log"
+    ).open("rb") as stream:
         values = _deep_audit_io.strict_json(
             stream.read(_deep_audit_io.NATIVE_COVERAGE_LIMIT + 1)
         )

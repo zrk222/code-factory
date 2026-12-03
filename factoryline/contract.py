@@ -60,7 +60,7 @@ import os
 import tempfile
 import uuid
 
-from .protocol import RECEIPT_SCHEMA, package_version
+from .protocol import RECEIPT_SCHEMA, package_version, provenance
 
 
 def write_atomic_json(
@@ -195,8 +195,6 @@ class Receipt:
         # source commit may be null for a dirty checkout; that uncertainty is
         # explicit and must not be upgraded into release provenance.
         try:
-            from .provenance import provenance
-
             payload["provenance"] = provenance()
         except Exception:
             payload["provenance"] = {

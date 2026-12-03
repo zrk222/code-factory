@@ -5724,6 +5724,24 @@ def test_codeql_selection_verifier_accepts_baseline_and_exact_target_mutation():
     )
 
 
+def test_codeql_selection_binds_only_approved_csharp_pack_members():
+    from factoryline.deep_audit_io import verify_codeql_query_selection, digest
+
+    inventory = _codeql_selection_fixture()
+    rule = "factory/cs/unchecked-binary-frame-length"
+    path = "factory/csharp-revocation/0.0.1/UncheckedBinaryFrameLength.ql"
+    inventory["queries"][path] = "d" * 64
+    inventory["query_ids"][rule] = path
+    inventory["query_inventory_sha256"] = digest(inventory["queries"])
+    verify_codeql_query_selection(inventory)
+    substituted = path.replace("/0.0.1/", "/0.0.2/")
+    inventory["queries"][substituted] = inventory["queries"].pop(path)
+    inventory["query_ids"][rule] = substituted
+    inventory["query_inventory_sha256"] = digest(inventory["queries"])
+    with pytest.raises(RuntimeAuditError, match="pinned query path required"):
+        verify_codeql_query_selection(inventory)
+
+
 @pytest.mark.parametrize(
     "change", ["hash", "id", "path", "duplicate", "suite", "content", "schema", "empty"]
 )
@@ -6196,6 +6214,12 @@ def test_codeql_result_path_maps_exact_versioned_inventory_path():
     assert (
         _codeql_result_path("factory/csharp-revocation/0.0.1/RevocationFlagPolarity.ql")
         == "results/factory/csharp-revocation/RevocationFlagPolarity.bqrs"
+    )
+    assert (
+        _codeql_result_path(
+            "factory/csharp-revocation/0.0.1/UncheckedBinaryFrameLength.ql"
+        )
+        == "results/factory/csharp-revocation/UncheckedBinaryFrameLength.bqrs"
     )
     assert (
         _codeql_result_path("codeql/actions-queries/0.6.36/Security/A.ql")
@@ -8415,7 +8439,7 @@ def test_codeql_replay_decode_rejects_native_metadata_mismatch(tmp_path, monkeyp
 
 
 @pytest.mark.parametrize(
-    "drift", [None, "finding", "entity-id", "entity-label", "entity-url"]
+    "drift", [None, "finding", "entity-id", "entity-label", "entity-url", "fresh-info"]
 )
 def test_codeql_replay_query_orchestration_compares_parallel_decodes(
     tmp_path, monkeypatch, drift
@@ -8431,25 +8455,37 @@ def test_codeql_replay_query_orchestration_compares_parallel_decodes(
     record, info, worker_decoded = _codeql_replay_decode_record()
     record["rule_id"] = "js/security/A"
     fresh_record = deepcopy(record)
-    fresh_record["native_artifacts"]["result"] = _codeql_native_blob(b"fresh-bqrs")
+    fresh_record["native_artifacts"].update(
+        result=_codeql_native_blob(b"fresh-bqrs"), info=_codeql_native_blob(info)
+    )
     fresh_value = json.loads(worker_decoded)
-    entity = fresh_value["#select"]["tuples"][0][0]
-    if drift == "finding":
-        fresh_value["#select"]["tuples"][0][1] = "different finding"
-    elif drift == "entity-id":
-        entity["id"] = "entity-2"
-    elif drift == "entity-label":
-        entity["label"] = "different source"
-    elif drift == "entity-url":
-        entity["url"]["startLine"] = 8
+    row = fresh_value["#select"]["tuples"][0]
+    entity = row[0]
+    mutations = {
+        "finding": (row, 1, "different finding"),
+        "entity-id": (entity, "id", "entity-2"),
+        "entity-label": (entity, "label", "different source"),
+        "entity-url": (entity["url"], "startLine", 8),
+    }
+    if drift in mutations:
+        target, key, value = mutations[drift]
+        target[key] = value
+    if drift == "fresh-info":
+        fresh_info = json.loads(info)
+        fresh_info["result-sets"][0]["rows"] = 2
+        fresh_record["native_artifacts"]["info"] = _codeql_native_blob(
+            json.dumps(fresh_info).encode()
+        )
     fresh_decoded = json.dumps(fresh_value).encode()
 
     decoding = Barrier(2, timeout=5)
+    info_targets = []
 
     def run(argv, cwd, timeout, scratch, *, stdout_path, stderr_path):
         if argv[1:3] == ["bqrs", "decode"]:
             decoding.wait()
         if argv[1:3] == ["bqrs", "info"]:
+            info_targets.append(Path(argv[3]).name)
             stdout = info
         elif Path(argv[-1]).name == "worker.bqrs":
             stdout = worker_decoded
@@ -8482,6 +8518,7 @@ def test_codeql_replay_query_orchestration_compares_parallel_decodes(
     else:
         with pytest.raises(RuntimeAuditError, match="E_CODEQL_REPLAY"):
             _codeql_replay_queries(*arguments)
+    assert info_targets == ["worker.bqrs"]
 
 
 @pytest.fixture

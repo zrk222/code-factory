@@ -1,6 +1,5 @@
-sensors-rs/target/
-sensors-rs/_probe.py
-sensors-rs/_race.py
-sensors-rs/_parity.py
-sensors_rs.pyd
-factoryline/security_sensors/sensors_rs.pyd
+/target/
+/_probe.py
+/_race.py
+/_parity.py
+/sensors_rs.pyd

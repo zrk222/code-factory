@@ -156,6 +156,18 @@ def test_factory_verify_refuses_to_call_missing_receipts_shippable(tmp_path):
     assert result["next_action"] == f"factory assemble f --root {tmp_path}"
 
 
+def test_receipt_writes_build_identity_without_loading_source_audits(
+    tmp_path, monkeypatch
+):
+    import sys
+
+    monkeypatch.setitem(sys.modules, "factoryline.provenance", None)
+    path = Receipt("specline", "strict", "f", True).write(tmp_path)
+    provenance = json.loads(path.read_text(encoding="utf-8"))["provenance"]
+    assert provenance["schema"] == "factoryline.provenance.v1"
+    assert len(provenance["build_hash"]) == 64
+
+
 def test_receipt_rejects_truthy_string_result():
     import pytest
 
@@ -246,7 +258,13 @@ def test_factory_verify_strict_release_requires_oracle_bound_release_contract(tm
 
 @pytest.mark.parametrize(
     "stage_id",
-    ["prestige:score", "hsf:compile", "hsf:harness-check", "specline:evidence"],
+    [
+        "prestige:score",
+        "prestige:states",
+        "hsf:compile",
+        "hsf:harness-check",
+        "specline:evidence",
+    ],
 )
 def test_factory_verify_strict_release_does_not_skip_a_declared_gate(
     tmp_path, stage_id
@@ -671,6 +689,36 @@ def test_doctor_python_only_does_not_require_script_canary(tmp_path, monkeypatch
     assert result["ok"] is True
     assert calls == ["py"]
     assert result["optional_not_tested"] == ["mjs", "ts", "tsx"]
+
+
+@pytest.mark.parametrize("compiler", [None, "shared/node_modules"])
+def test_forgeline_doctor_suggests_compiler_only_when_unavailable(
+    tmp_path, monkeypatch, compiler
+):
+    from types import SimpleNamespace
+    import factoryline.cli as cli
+
+    (tmp_path / "app.tsx").write_text("export const value = 1;\n")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "_typescript_node_path", lambda _roots: compiler)
+    failure = {"ok": False, "reason": "mjs feature canary failed"}
+    monkeypatch.setattr(
+        cli,
+        "_run_feature_canary",
+        lambda *args, **kwargs: failure if args[4] == "mjs" else None,
+    )
+
+    result = cli._forgeline_feature_canaries(SimpleNamespace(cli="forge"), {}, True)
+
+    assert result["ok"] is False
+    assert result["reason"] == "mjs feature canary failed"
+    if compiler is None:
+        assert (
+            "npm install --no-save --no-package-lock typescript@5.9.3"
+            in result["remediation"]
+        )
+    else:
+        assert "remediation" not in result
 
 
 def test_doctor_python_canary_never_resolves_typescript(tmp_path, monkeypatch):
@@ -2439,14 +2487,12 @@ def test_provenance_is_cached_across_processes_until_a_source_file_changes(
     tmp_path, monkeypatch
 ):
     import factoryline.ops_telemetry as telemetry
-    import factoryline.provenance as provenance_module
+    from factoryline import protocol
 
     monkeypatch.setenv("FACTORYLINE_CACHE_DIR", str(tmp_path))
     calls = []
-    real = provenance_module.provenance
-    monkeypatch.setattr(
-        provenance_module, "provenance", lambda: calls.append(1) or real()
-    )
+    real = protocol.provenance
+    monkeypatch.setattr(protocol, "provenance", lambda: calls.append(1) or real())
     telemetry._cached_provenance.cache_clear()
     first = telemetry._cached_provenance()
     telemetry._cached_provenance.cache_clear()

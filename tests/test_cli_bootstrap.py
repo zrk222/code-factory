@@ -464,12 +464,14 @@ def test_finding_tier_cli_renders_exact_abstentions_without_clean_claim(capsys):
     assert "missing=untrusted_code_input_or_equivalent_effect" in rendered
 
 
-def test_version_fast_path_does_not_import_command_registry(monkeypatch, capsys):
+def test_version_fast_path_keeps_cli_and_source_audits_unloaded(monkeypatch, capsys):
     original_import = builtins.__import__
 
     def guarded_import(name, *args, **kwargs):
-        if name == "factoryline.cli":
-            raise AssertionError("version probes must not import the full CLI registry")
+        if name in {"factoryline.cli", "factoryline.provenance", "provenance"}:
+            raise AssertionError(
+                "version probes must not load the CLI registry or source audits"
+            )
         return original_import(name, *args, **kwargs)
 
     monkeypatch.setattr(builtins, "__import__", guarded_import)
@@ -654,11 +656,11 @@ def test_scoped_parser_preserves_errors_abbreviations_and_nested_help(
 
 
 def test_json_version_still_recomputes_provenance(monkeypatch, capsys):
-    from factoryline import cli_bootstrap, cli_foundations
+    from factoryline import cli_bootstrap, cli_foundations, protocol
 
     values = iter(("first", "second"))
     monkeypatch.setattr(
-        provenance_module,
+        protocol,
         "provenance",
         lambda: {"build_hash": next(values), "version": "fixture"},
     )

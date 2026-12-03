@@ -3,7 +3,7 @@
 ## 0.51.0 — 2026-12-02
 
 - Enable cross-file TypeScript in the Linux CodeQL worker, refine Ruby, Go and PHP source intake, and include `.phtml` in supplemental OpenGrep scoring.
-- Match 541 annotations with 65 detector-removal controls in the [signed four-language static qualification](https://github.com/zrk222/code-factory/actions/runs/46794672701).
+- Match 541 fixture annotations and pass 65 detector-removal controls in the [signed four-language static qualification](https://github.com/zrk222/code-factory/actions/runs/46794672701). The [previous frozen ruleset](https://github.com/zrk222/code-factory/blob/61b078c4fac057a160f904439fd9d616f7f955f7/docs/evidence/heldout-recall-results-20261125-sepoct-candidate-07ebe50.json) strictly matched 14 of 124 held-out cases (11.3%), with 14 unknown outcomes. Fresh held-out recall for this release remains open.
 - Trace literal Blade includes and layouts to the original template bytes and report missing or dynamic view references.
 - Record a [Blade runtime control](docs/evidence/blade-runtime-include-control.json) for dynamic and nested includes, argument replacement, escaping and cold/warm trace equality.
 - Bundle the local recall observer and its hash-bound observational memory in the Python distribution. It retains unresolved cases and revalidates prior observations against the same evidence.
