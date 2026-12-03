@@ -8,6 +8,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { caseDigest, scannableFollowUpPath, sha256, sortKeys } from './recall_harness.mjs';
 import { scoreCodeqlPairs, scoreVerifiedPhpFindings } from './recall_codeql_pairs.mjs';
+import { investigateRecall } from './recall_observer.mjs';
 
 test('PHP paired scoring keeps family localization and fixed-side residuals separate', () => {
   const diff = Buffer.from('diff --git a/sample.php b/sample.php\n--- a/sample.php\n+++ b/sample.php\n@@ -2 +2 @@\n-old\n+new\n');
@@ -522,6 +523,7 @@ test('scannable proof resolves exact cross-language routes without awarding stri
   assert.equal(observed.source_score_sha256, sha256(readFileSync(pairedPath)));
   assert.equal(observed.strict_hits, 0);
   assert.deepEqual(observed.observations[0].evidence.scannable_follow_up, verdict.source_follow_up);
+  assert.equal(observed.observations[0].evidence.scannable_detector_gaps, undefined);
   assert.throws(() => run(bundle, { ...baseline, scannable: { ...scannable, sha256: '0'.repeat(64) } }),
     /Scannable score digest mismatch/);
   assert.throws(() => run(bundle, { ...baseline, scannable: pinned('wrong-engine.json',
@@ -547,12 +549,13 @@ test('scannable proof resolves exact cross-language routes without awarding stri
       ...pinned(name + '-primary.json', { ...base, ruleset_sha256 }),
       scannable: pinned(name + '-scannable.json', { ...score, ruleset_sha256 }),
       traceRules,
-    }).pattern_join;
+    });
   };
-  const rule = cwe => 'rules:\n- id: javascript.review\n  metadata:\n    cwe: ["' + cwe + '"]\n';
+  const rule = (cwe, language = 'javascript') => `rules:\n- id: javascript.review\n  languages: [${language}]\n  metadata:\n    cwe: ["${cwe}"]\n`;
   for (const [cwe, families, match] of [['CWE-89', ['sql'], true], ['CWE-78', ['cmd'], false],
     ['CWE-000', [], null]]) {
-    const labeled = qualify(rule(cwe), cwe);
+    const verified = qualify(rule(cwe), cwe);
+    const labeled = verified.pattern_join;
     const proof = labeled.follow_up[0].cross_language_pattern_alerts;
     for (const side of ['old', 'fixed']) {
       const alert = proof[side].alerts[0];
@@ -560,8 +563,15 @@ test('scannable proof resolves exact cross-language routes without awarding stri
       assert.equal(alert.registered_family_match, match);
       assert.equal(alert.source_sha256, sideFile.sha256);
     }
+    const observed = investigateRecall(verified, scannable.sha256).observations[0].evidence;
+    assert.deepEqual(observed.scannable_detector_gaps, match ? undefined : ['old', 'fixed'].map(side => ({
+      side, path: sideFile.path, source_sha256: sideFile.sha256, missing_configured_families: ['sql'],
+    })));
+    if (!match) assert.equal(observed.follow_up, 'detector_evidence_needed');
     assert.equal(labeled.combined_hunk_hits, 0);
   }
+  const generic = qualify(rule('CWE-89', 'generic'), 'generic');
+  assert.equal(investigateRecall(generic, scannable.sha256).observations[0].evidence.scannable_detector_gaps, undefined);
 });
 
 test('unlocated extraction or parse errors block complete coverage', t => {

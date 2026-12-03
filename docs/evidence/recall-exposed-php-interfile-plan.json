@@ -1,14 +1,14 @@
 {
   "schema": "factory.recall-php-interfile-plan.v1",
-  "scope": "Exposed-161 Packagist native route",
+  "scope": "Twelve registered exposed PHP capture routes pinned to the current qualified worker. The plan schedules source pairs and confers no detection credit.",
   "engine": "OpenGrep",
   "tool_version": "2.0.0",
-  "image_id": "sha256:fa3f4729a1b96901d7a455d07e9f4e7b4435678be6e29dd8cda5530e2f835783",
+  "image_id": "sha256:136acfdca44eb5f0899cd43ac91802cccc5127371a05e0c396852ea12a6bba15",
   "manifest_sha256": "bb7a28c66c7062256851933a1e746c1fb33327021e53294d3a2e6e10d04deb60",
-  "source_score_sha256": "765c25184346684bb65eb6769884ee8fee88142baf1e7528a7e0fa90cde437eb",
-  "profile_sha256": "3314ccaddaddb76a8d72d9a3db112c9f4d7693cb48db9b0f1feb7ec2512f17a8",
-  "worker_qualification_sha256": "2d2b540de565bbe7567f6421c7bc130353cc75846a8c0304f210708c9505e3ed",
-  "ruleset_sha256": "918faed94e10158262cd71437d3fae50e223635d2cbc17ea27ad46d8ee83a155",
+  "source_score_sha256": "005e4dc78a542caf87287a08dfd69225c05b986f3024a5cb15b9507cb1d2d487",
+  "profile_sha256": "b87d891ed20a640a4c275a52570613aeabaffa02c3d9e2fcc902df20d920774d",
+  "worker_qualification_sha256": "2fbc0464a2c9f9a7cc70aa00b058216f4852ae300e9df912c38981623e60a239",
+  "ruleset_sha256": "2884e01148f43278c398b71c724f6810083fb52232b2a5352112b7c363b881d3",
   "cases": [
     {
       "advisory": "GHSA-2223-f22x-24cq",
