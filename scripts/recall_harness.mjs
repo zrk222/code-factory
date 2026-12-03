@@ -429,19 +429,7 @@ export function sarifFindings(sarif, packetPaths, normalizeRuleId = id => id.spl
   return out;
 }
 
-// Hunk/file hit and fix-side residuals for one case.
-export function scoreCase({ families, hunks, editedLines, oldFindings, newFindings, rules }) {
-  const wanted = new Set(families);
-  const relevant = finding => (rules[finding.rule] ?? []).some(family => wanted.has(family));
-  const changedFindings = oldFindings.filter(f => Object.hasOwn(hunks, f.path));
-  const oldHits = changedFindings.filter(relevant);
-  const hunkHits = oldHits.filter(f => hunks[f.path]?.old.includes(f.line));
-  const matchedFamilies = [...new Set(hunkHits.flatMap(f => rules[f.rule].filter(family => wanted.has(family))))].sort();
-  // Keep the registered overlap on changed-file alerts. Outside that scope,
-  // require a verified cross-file thread before crediting a trace diagnostic.
-  const traceHits = oldHits.filter(f => [[f.path, f.line], ...(f.trace ?? [])]
-    .some(([path, line]) => hunks[path]?.old.includes(line)));
-  const relevantFixed = newFindings.filter(relevant);
+function fixedHunkResiduals(hunks, relevantFixed) {
   const fixedHunks = relevantFixed.length ? Object.values(hunks) : [];
   // Small cases are cheaper to check directly. Index once for wider comparisons.
   const fixedLines = fixedHunks.length * relevantFixed.length > 64 ? new Map() : null;
@@ -455,9 +443,24 @@ export function scoreCase({ families, hunks, editedLines, oldFindings, newFindin
       for (const line of lines) indexed.add(line);
     }
   }
-  const residual = relevantFixed.filter(f => fixedLines
+  return relevantFixed.filter(f => fixedLines
     ? fixedLines.get(f.path)?.has(f.line)
     : fixedHunks.some(entry => entry.new_path === f.path && entry.new.includes(f.line)));
+}
+
+// Hunk/file hit and fix-side residuals for one case.
+export function scoreCase({ families, hunks, editedLines, oldFindings, newFindings, rules }) {
+  const wanted = new Set(families);
+  const relevant = finding => (rules[finding.rule] ?? []).some(family => wanted.has(family));
+  const changedFindings = oldFindings.filter(f => Object.hasOwn(hunks, f.path));
+  const oldHits = changedFindings.filter(relevant);
+  const hunkHits = oldHits.filter(f => hunks[f.path]?.old.includes(f.line));
+  const matchedFamilies = [...new Set(hunkHits.flatMap(f => rules[f.rule].filter(family => wanted.has(family))))].sort();
+  // Keep the registered overlap on changed-file alerts. Outside that scope,
+  // require a verified cross-file thread before crediting a trace diagnostic.
+  const traceHits = oldHits.filter(f => [[f.path, f.line], ...(f.trace ?? [])]
+    .some(([path, line]) => hunks[path]?.old.includes(line)));
+  const residual = fixedHunkResiduals(hunks, newFindings.filter(relevant));
   const hunkSpans = hunkHits.map(f => f.span ?? null);
   const residualSpans = residual.map(f => f.span ?? null);
   const editedLineEvidence = editedLines?.deleted && {
