@@ -154,6 +154,41 @@ def test_local_failure_verification_reason_is_closed(message, reason):
     assert _local_failure_diagnostic(RuntimeAuditError("OTHER", message)) == {}
 
 
+def test_profile_adapter_stderr_includes_only_a_bounded_diagnostic(
+    tmp_path, monkeypatch, capsys
+):
+    from factoryline import deep_audit, deep_audit_io
+
+    profile = {"engine": "semgrep", "mode": "pattern-limited"}
+    (tmp_path / "adapter-profile.json").write_text(json.dumps(profile))
+    (tmp_path / "factory-contract.json").write_text("{}")
+    monkeypatch.setattr(deep_audit_io, "Path", lambda name: tmp_path / Path(name).name)
+
+    def fail(*_args):
+        error = RuntimeAuditError("E_SEMGREP_EXECUTION", "PRIVATE SOURCE TEXT")
+        error.native_diagnostic = {
+            "stage": "semgrep_rule_command",
+            "rule_id": "rule.control",
+            "process": {"exit_code": 2, "stderr": "PRIVATE SOURCE TEXT"},
+        }
+        raise error
+
+    monkeypatch.setattr(deep_audit_io, "execute_adapter_profile", fail)
+    argv = ["semgrep", "--mode", "pattern-limited"]
+    assert deep_audit._profile_adapter_main(argv) == 2
+    output = capsys.readouterr()
+    assert output.out == ""
+    code, diagnostic = output.err.splitlines()
+    assert code == "E_SEMGREP_EXECUTION"
+    assert json.loads(diagnostic) == {
+        "command_diagnostic": {
+            "stage": "semgrep_rule_command",
+            "rule_id": "rule.control",
+            "process": {"exit_code": 2},
+        }
+    }
+
+
 def _workspace_policy319_request_pickle_fixture(root):
     (root / "app.py").write_text(
         "import pickle\nfrom flask import request\n"

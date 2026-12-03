@@ -5914,6 +5914,9 @@ def _profile_adapter_main(argv):
         import sys
 
         print(getattr(exc, "code", "E_ADAPTER_INPUT"), file=sys.stderr)
+        diagnostic = _local_failure_diagnostic(exc)
+        if diagnostic:
+            print(json.dumps(diagnostic, separators=(",", ":")), file=sys.stderr)
         return 2
 
 
