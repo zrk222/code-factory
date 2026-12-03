@@ -17043,6 +17043,41 @@ def test_audit_keeps_needs_context_without_an_untrusted_caller(tmp_path):
     assert _reach_tiers(tmp_path)[("SECURITY_OS_COMMAND", 4)][0] == "NEEDS_CONTEXT"
 
 
+@pytest.mark.parametrize("invalid", [None, "sink", "caller", "missing_caller"])
+def test_build_finding_tier_report_binds_entry_reach_files(invalid):
+    from hashlib import sha256
+
+    from factoryline.primitive_observation_binding import build_finding_tier_report
+
+    sources = {
+        "tools.py": b"def preview(name):\n    return open(name)\n",
+        "web.py": b"from flask import Flask, request\nfrom tools import preview\n"
+        b"app = Flask(__name__)\n@app.route('/preview')\ndef display():\n"
+        b"    return preview(request.args.get('name'))\n",
+    }
+    hashes = {path: sha256(data).hexdigest() for path, data in sources.items()}
+    if invalid == "sink":
+        hashes["tools.py"] = "0" * 64
+    elif invalid == "caller":
+        hashes["web.py"] = "0" * 64
+    elif invalid == "missing_caller":
+        del hashes["web.py"]
+    finding = {"code": "SECURITY_PATH_TRAVERSAL", "path": "tools.py", "line": 2}
+    report = build_finding_tier_report(
+        [finding],
+        [],
+        [{"path": path, "sha256": digest} for path, digest in hashes.items()],
+        sources,
+        coverage_state="COMPLETE",
+        partition_state="VALIDATED",
+        _verifier_native_rows={},
+    )
+    (row,) = report["ledger"]
+    assert row["raw_finding"] == finding
+    assert row["tier"] == ("NEEDS_CONTEXT" if invalid else "SUPPORTED_DEFECT")
+    assert row["evidence"] == (None if invalid else "source_bound_entry_reach")
+
+
 def test_index_from_root_skips_vendored_and_unparseable_sources(tmp_path):
     _reach_write(
         tmp_path,
@@ -17202,9 +17237,9 @@ def test_entry_reach_index_is_lazy_and_scoped_to_each_tier_report(monkeypatch):
     real_index = primitive._source_index
     built = []
 
-    def index(source_bytes):
+    def index(source_bytes, *, bindings):
         built.append(source_bytes)
-        return real_index(source_bytes)
+        return real_index(source_bytes, bindings=bindings)
 
     monkeypatch.setattr(primitive, "_source_index", index)
     findings = [
