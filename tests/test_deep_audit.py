@@ -5396,6 +5396,28 @@ def test_native_absolute_source_ignores_unused_base(uri):
     )
 
 
+@pytest.mark.parametrize(
+    "uri,valid",
+    [
+        ("file:///src/widget%601.cs", True),
+        ("file:///src/widget%602.cs", False),
+        ("file:///src/%2e%2e/widget%601.cs", False),
+        ("file:///src/nested%2Fwidget%601.cs", False),
+        ("file:///src/widget%25601.cs", False),
+    ],
+)
+def test_native_sarif_uri_decodes_once_and_requires_the_inventory_binding(uri, valid):
+    from factoryline.deep_audit_io import _native_artifact_path
+
+    sources = {"widget`1.cs": "a" * 64, "nested/widget`1.cs": "b" * 64}
+    run = {"artifacts": [{"location": {"uri": uri}}]}
+    if valid:
+        assert _native_artifact_path({"index": 0}, run, sources) == "widget`1.cs"
+    else:
+        with pytest.raises(RuntimeAuditError):
+            _native_artifact_path({"index": 0}, run, sources)
+
+
 @pytest.mark.parametrize("target", [None, "/src", "/outside"])
 def test_syft_native_metadata_source_is_exactly_bound(target):
     from factoryline.deep_audit_sarif import _execution_syft
