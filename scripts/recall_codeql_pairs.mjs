@@ -558,9 +558,16 @@ function registeredPhpPlan(pin, manifestSha, cases, referenceCases) {
 
 // Measure a supplemental PHP arm without promoting source coverage or off-hunk
 // alerts to confirmed recall.
-export function scoreVerifiedPhpFindings(row, diff, oldFindings, newFindings, rules, profileMode) {
+export function scoreVerifiedPhpFindings(row, diff, oldFindings, newFindings, rules, profileMode, ruleSources) {
   requireProof(sha256(diff) === row.diff_sha256, 'PHP paired diff digest differs');
   const hunks = parseHunks(diff.toString('utf8'), scopeExtensions(row.ecosystem, 'ecosystem'));
+  const families = familiesFor(row.cwes);
+  const localized = ruleSources && oldFindings.filter(({ path, line, rule }) =>
+    hunks[path]?.old.includes(line) && rules[rule]?.some(family => families.includes(family)));
+  const paired = localized?.length && localized.every(({ path, rule }) => {
+    const peer = hunks[path].new_path;
+    return ruleSources.old[rule]?.includes(path) && (!peer || ruleSources.fixed[rule]?.includes(peer));
+  });
   if (profileMode === 'pattern-php-interfile-extended') {
     const parent = 'php.request-file-inclusion';
     const [request, parameter] = [parent + '-request', parent + '-parameter'];
@@ -580,8 +587,9 @@ export function scoreVerifiedPhpFindings(row, diff, oldFindings, newFindings, ru
     oldFindings = canonical(oldFindings);
     newFindings = canonical(newFindings);
   }
-  const score = scoreCase({ families: familiesFor(row.cwes), hunks, oldFindings, newFindings, rules });
+  const score = scoreCase({ families, hunks, oldFindings, newFindings, rules });
   return { hunk_hit: score.hunk_hit, file_hit: score.file_hit, hunk_findings: score.hunk_findings,
+    ...(paired ? { paired_hunk_coverage: true } : {}),
     matched_hunk_families: score.matched_hunk_families, fixed_hunk_residuals: score.fix_side_residual,
     fixed_hunk_residual_spans: score.fix_side_residual_spans ?? [],
     hunk_spans: score.hunk_spans ?? [] };
@@ -632,7 +640,7 @@ request = json.load(sys.stdin)
 profile = request["profile"]
 rows = []
 for case in request["cases"]:
-    sides, findings, rule_ids = {}, {}, {}
+    sides, findings, rule_ids, rule_sources = {}, {}, {}, {}
     for side, item in case["sides"].items():
         c, adapter = item["contract"], item["adapter"]
         coverage = adapter["artifacts"]["coverage.json"]
@@ -647,19 +655,28 @@ for case in request["cases"]:
         if len(bound) != len(inventory["files"]) or bound != coverage["sources"]:
             raise ValueError("PHP inventory differs")
         raw = adapter["artifacts"]["native.json"]
+        executed = {}
         accounting = _semgrep_source_accounting(
-            {"semgrep_rule_execution": coverage["semgrep_rule_execution"], "raw_report": raw}, inventory, lane)
+            {"semgrep_rule_execution": coverage["semgrep_rule_execution"], "raw_report": raw}, inventory, lane,
+            rule_sources=executed)
         if accounting != coverage["source_accounting"] or accounting["state"] != "COMPLETE":
             raise ValueError("PHP source accounting is incomplete")
         scanned = set(accounting["measured_paths"])
         if any(p["path"] not in scanned or bound.get(p["path"]) != p["sha256"] for p in item["packets"]):
             raise ValueError("PHP registered source packets differ")
         findings[side] = _semgrep_sarif_findings(raw, lane["rule_ids"], bound)
+        if any(finding[1] not in scanned for finding in findings[side]):
+            raise ValueError("PHP finding source was not analyzed")
         rule_ids[side] = lane["rule_ids"]
+        registered = {p["path"] for p in item["packets"]}
+        rule_sources[side] = {
+            rule: sorted(registered.intersection(paths)) for rule, paths in executed.items()
+        }
         sides[side] = {"registered_packets": len(item["packets"]), "scanned_files": len(scanned),
                        "packet_list_sha256": digest(item["packets"]), "sarif_sha256": digest(raw),
                        "rule_execution_sha256": accounting["rule_execution_sha256"]}
-    rows.append({"advisory": case["advisory"], "sides": sides, "findings": findings, "rule_ids": rule_ids})
+    rows.append({"advisory": case["advisory"], "sides": sides, "findings": findings,
+                 "rule_ids": rule_ids, "rule_sources": rule_sources})
 print(json.dumps(rows))
 `, fileURLToPath(new URL('..', import.meta.url))], {
     input: JSON.stringify({ profile, cases }), encoding: 'utf8', windowsHide: true,
@@ -674,17 +691,18 @@ print(json.dumps(rows))
   const asFindings = rows => rows.map(([rule, path, line, start, endLine, end]) => ({
     rule, path, line, ...(start === undefined ? {} : { span: [start, endLine - line, end] }),
   }));
-  const detection = replayed.map(({ advisory, findings, rule_ids }) => {
+  const detection = replayed.map(({ advisory, findings, rule_ids, rule_sources }) => {
     const entry = pattern.get(advisory);
     const fixedRules = new Set(rule_ids.fixed);
-    const pairedRules = rule_ids.old.filter(rule => fixedRules.has(rule));
+    requireProof(rule_ids.old.length === fixedRules.size && rule_ids.old.every(rule => fixedRules.has(rule)),
+      'PHP detector inventory differs between revisions');
     const families = new Set(familiesFor(entry.cwes));
-    const paired_families = [...new Set(pairedRules.flatMap(rule => rules[rule] ?? []))]
+    const paired_families = [...new Set(rule_ids.old.flatMap(rule => rules[rule] ?? []))]
       .filter(family => families.has(family)).sort();
     const source = reviewCapturePath(work, entry.captures?.old?.source_root);
     const patch = reviewCapturePath(work, relative(work, join(dirname(source), 'diff.patch')));
     return { advisory, paired_families, ...scoreVerifiedPhpFindings(entry, readFileSync(patch),
-      asFindings(findings.old), asFindings(findings.fixed), rules, profile.mode) };
+      asFindings(findings.old), asFindings(findings.fixed), rules, profile.mode, rule_sources) };
   });
   return { bundle_sha256: pin.sha256, verified_pairs: cases.length,
     cases: replayed.map(({ advisory, sides }) => ({ advisory, sides })),
@@ -704,7 +722,7 @@ function pendingEvidence(pattern, outcomes, coverageGaps, referenceCases, dispos
     const traces = observed?.anchored_trace_matches ?? [];
     const nativeArms = observed?.arms ?? (observed ? [observed] : []);
     const mapperEvidence = nativeArms.flatMap(arm => arm.sql_mapper_handoffs ?? []);
-    if (outcome === 'hit' || result?.disposition === 'eligible') return [];
+    if (outcome === 'hit' || result?.disposition === 'eligible' || phpCases.get(advisory)?.strict) return [];
     const registered = plans.filter(plan => !plan.unsupported_advisories.includes(advisory));
     const families = familiesFor(row.cwes);
     const compatible = registered.filter(plan => !plan.uncovered_advisory_families.some(
@@ -1006,6 +1024,7 @@ function caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceC
         next = 'review_cross_language_change';
       }
     }
+    if (php?.strict) next = null;
     const pins = {
       ...proofPins, advisory, input_sha256: referenceCases.get(advisory).input_sha256,
       diff_sha256: row.diff_sha256, changed_files_sha256: row.changed_files_sha256,
@@ -1052,8 +1071,9 @@ function caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceC
         { stage: 'fixed_side', pattern_hunk_residuals: row.captures?.fixed || row.fix_side_residual.length ? row.fix_side_residual.length : null,
           native_hunk_residuals: fixedResiduals,
           ...(php ? { php_hunk_residuals: php.detection.fixed_hunk_residuals.length } : {}) },
-        { stage: 'verdict', state: historical ? 'registered_hunk_hit' : nativeAddition ? 'verified_native_addition' : 'unresolved',
-          historical_hunk_hit: historical, counted_in_strict_recall: historical || nativeAddition,
+        { stage: 'verdict', state: historical ? 'registered_hunk_hit' : nativeAddition ? 'verified_native_addition'
+          : php?.strict ? 'verified_php_addition' : 'unresolved',
+          historical_hunk_hit: historical, counted_in_strict_recall: historical || nativeAddition || php?.strict === true,
           complete_native_bundle_sha256: decision?.complete_native_bundle_sha256 ?? null,
           next, next_plan_sha256s: pending?.plan_sha256s ?? [], source_follow_up,
           ...(pending?.deferred_plan_sha256s ? { deferred_plan_sha256s: pending.deferred_plan_sha256s } : {}) },
@@ -1086,11 +1106,12 @@ function registerUnresolvedCases(caseEvidence, outcomes) {
   });
 }
 
-function sharedStrictEvidence(pattern, outcomes, coverageGaps, dispositions, observations) {
+function sharedStrictEvidence(pattern, outcomes, coverageGaps, dispositions, observations, phpCases) {
   const native = new Map(observations.map(row => [row.advisory, row]));
   const added = new Map(dispositions.filter(row => row.disposition === 'eligible')
     .map(row => [row.advisory, row.selected_native_bundle_sha256]));
-  const hits = [...pattern.values()].filter(row => outcomes.get(row.ghsa) === 'hit' || added.has(row.ghsa));
+  const hits = [...pattern.values()].filter(row => outcomes.get(row.ghsa) === 'hit' || added.has(row.ghsa)
+    || phpCases.get(row.ghsa)?.strict);
   const byFix = Map.groupBy(hits, row => row.repository + '@' + row.fix);
   const groups = new Map();
   for (const candidates of byFix.values()) {
@@ -1102,8 +1123,10 @@ function sharedStrictEvidence(pattern, outcomes, coverageGaps, dispositions, obs
       if (coverageGaps.get(row.ghsa) || (historical && nativeCase?.hunk_hit)) continue;
       const arm = (nativeCase?.arms ?? (nativeCase ? [nativeCase] : []))
         .find(value => value.native_bundle_sha256 === added.get(row.ghsa));
-      const findings = historical ? row.hunk_findings : arm?.hunk_matches;
-      const spans = historical ? row.hunk_spans : arm?.hunk_spans;
+      const php = phpCases.get(row.ghsa);
+      const selected = historical ? row : php?.strict ? php.detection : arm;
+      const findings = selected?.hunk_findings ?? selected?.hunk_matches;
+      const spans = selected?.hunk_spans;
       if (!findings?.length || findings.length !== spans?.length) continue;
       const paths = new Set(row.source_packets.old.map(packet => packet.path));
       const exact = ([rule, path, startLine], index) => {
@@ -1117,7 +1140,7 @@ function sharedStrictEvidence(pattern, outcomes, coverageGaps, dispositions, obs
       if (!findings.every(exact)) continue;
       const evidence = findings.map((finding, index) => JSON.stringify([...finding, spans[index]])).sort();
       const evidence_sha256 = caseDigest([row.repository, row.ecosystem, familiesFor(row.cwes), row.revisions,
-        row.source_packets, row.diff_sha256, row.changed_files_sha256, historical ? 'pattern' : 'native',
+        row.source_packets, row.diff_sha256, row.changed_files_sha256, historical ? 'pattern' : php?.strict ? 'php' : 'native',
         evidence, arm?.fingerprints.old.flow_trace_sha256 ?? null]);
       if (!groups.has(evidence_sha256)) groups.set(evidence_sha256, []);
       groups.get(evidence_sha256).push({ advisory: row.ghsa, input_sha256: inputFingerprint(row) });
@@ -1149,6 +1172,7 @@ function ruleEvidence(pattern, dispositions, observations, evidence) {
     const tuples = findings => findings?.map(([rule]) => rule);
     const alerts = findings => findings?.map(({ rule }) => rule);
     if (verdict.historical_hunk_hit) record('pattern', 'strict_cases', tuples(row.hunk_findings));
+    if (verdict.state === 'verified_php_addition') record('php', 'strict_cases', tuples(flow.php_detector_replay.hunk_findings));
     for (const arm of arms) {
       if (selected.has(advisory) && selected.get(advisory) === arm.native_bundle_sha256) {
         record('codeql', 'strict_cases', tuples(arm.hunk_matches));
@@ -1290,10 +1314,6 @@ function joinPatternScore(pin, manifestSha, casesSha, cases, referenceCases, obs
           native_family_alerts: arm.native_family_alerts, extraction_complete, disposition })) };
   });
   const additions = dispositions.filter(row => row.disposition === 'eligible').length;
-  const shared_strict_evidence = sharedStrictEvidence(pattern, outcomes, coverageGaps, dispositions, observations);
-  const repeatedEvidence = shared_strict_evidence.reduce((sum, group) => sum + group.advisories.length - 1, 0);
-  const newHunkHits = dispositions.filter(row => row.native_hunk_hit && row.pattern_outcome !== 'hit').length;
-  const newFileHits = dispositions.filter(row => row.native_file_hit && !row.pattern_file_hit).length;
   const scannable = pin.scannable && scannableRoutes(pin.scannable, score, cases, pattern, patternProof);
   const phpRoutes = registeredPhpPlan(pin.phpNativePlan, manifestSha, cases, referenceCases);
   const phpExtraction = pin.phpExtraction && verifiedPhpExtraction(pin.phpExtraction, pin, phpRoutes, pattern, referenceCases);
@@ -1303,6 +1323,16 @@ function joinPatternScore(pin, manifestSha, casesSha, cases, referenceCases, obs
   const phpCases = new Map((phpExtraction?.cases ?? []).map(({ advisory, sides }, index) =>
     [advisory, { bundle_sha256: phpExtraction.bundle_sha256, plan_sha256: phpRoutes.get(advisory).sha256,
       sides, detection: phpExtraction.detection.cases[index] }]));
+  const nativeByCase = new Map(dispositions.map(row => [row.advisory, row]));
+  for (const [advisory, php] of phpCases) {
+    const native = nativeByCase.get(advisory);
+    php.strict = outcomes.get(advisory) === 'miss' && !coverageGaps.get(advisory)
+      && !pattern.get(advisory).fix_side_residual.length && php.detection.paired_hunk_coverage === true
+      && !php.detection.fixed_hunk_residuals.length
+      && !['eligible', 'fixed_side_residual', 'native_alert_locations_unresolved'].includes(native?.disposition);
+  }
+  const shared_strict_evidence = sharedStrictEvidence(pattern, outcomes, coverageGaps, dispositions, observations, phpCases);
+  const repeatedEvidence = shared_strict_evidence.reduce((sum, group) => sum + group.advisories.length - 1, 0);
   const registeredEvidence = caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceCases, observations, dispositions,
     pendingEvidence(pattern, outcomes, coverageGaps, referenceCases, dispositions, observations, plans ?? [],
       phpFollowUpRoutes, phpCases, patternProof),
@@ -1314,15 +1344,25 @@ function joinPatternScore(pin, manifestSha, casesSha, cases, referenceCases, obs
       && row.layers[2].pattern_trace_evidence?.candidates.some(trace =>
         trace.anchor.on_deleted_line === true && trace.fixed_sink_residual === false)
       && row.layers[3].pattern_hunk_residuals === 0).map(row => row.advisory);
+  const phpAdditions = [...phpCases.values()].filter(php => php.strict).length;
+  const combinedHits = registeredEvidence.filter(row => row.layers.at(-1).counted_in_strict_recall).length;
+  const nativeHunks = new Set(dispositions.filter(row => row.native_hunk_hit).map(row => row.advisory));
+  const nativeFiles = new Set(dispositions.filter(row => row.native_file_hit).map(row => row.advisory));
+  for (const [advisory, { detection }] of phpCases) {
+    if (detection.hunk_hit) nativeHunks.add(advisory);
+    if (detection.file_hit) nativeFiles.add(advisory);
+  }
+  const newHunkHits = [...nativeHunks].filter(advisory => outcomes.get(advisory) !== 'hit').length;
+  const newFileHits = [...nativeFiles].filter(advisory => !searchedFileHit(pattern.get(advisory), outcomes.get(advisory))).length;
   return { scope: 'supplemental paired comparison', pattern_score_sha256: pin.sha256,
     ...(traceReplays ? { pattern_trace_replay: { replayed_cases: traceReplays.size, off_hunk_advisories: traceOnly } } : {}),
-    ...(phpExtraction ? { php_source_extraction: phpExtraction } : {}),
+    ...(phpExtraction ? { php_source_extraction: phpExtraction, eligible_php_additions: phpAdditions } : {}),
     pattern_hunk_hits: hunkHits, pattern_file_hits: fileHits,
     verified_pattern_cases: pattern.size, verified_native_pairs: dispositions.length,
     native_extraction_complete_pairs: dispositions.filter(row => row.native_extraction_complete).length,
     observed_union_hunk_hits: hunkHits + newHunkHits, observed_union_file_hits: fileHits + newFileHits,
-    eligible_native_additions: additions, combined_hunk_hits: hunkHits + additions,
-    distinct_strict_evidence_hits: hunkHits + additions - repeatedEvidence, shared_strict_evidence, cases: dispositions,
+    eligible_native_additions: additions, combined_hunk_hits: combinedHits,
+    distinct_strict_evidence_hits: combinedHits - repeatedEvidence, shared_strict_evidence, cases: dispositions,
     rule_evidence: ruleEvidence(pattern, dispositions, observations, registeredEvidence),
     follow_up: registerUnresolvedCases(registeredEvidence, outcomes), case_evidence: registeredEvidence };
 }

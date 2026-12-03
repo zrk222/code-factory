@@ -24,6 +24,12 @@ test('PHP paired scoring keeps family localization and fixed-side residuals sepa
   const offHunkOnly = scoreVerifiedPhpFindings(row, diff, [offHunk, wrongFamily], [], rules);
   assert.equal(offHunkOnly.file_hit, true);
   assert.equal(offHunkOnly.hunk_hit, false);
+  const covered = { 'test.sql': ['sample.php'] };
+  for (const [peer, expected] of [[{}, undefined], [covered, true]]) {
+    const paired = scoreVerifiedPhpFindings(row, diff, [hit], [], rules, undefined, { old: covered, fixed: peer });
+    assert.equal(paired.hunk_hit, true);
+    assert.equal(paired.paired_hunk_coverage, expected);
+  }
   assert.throws(() => scoreVerifiedPhpFindings(row, Buffer.from('wrong'), [], [], rules), /diff digest/);
 });
 
@@ -984,6 +990,98 @@ test('paired strict evidence groups shared findings and preserves distinct spans
     assert.equal(separate.combined_hunk_hits, 2);
     assert.equal(separate.distinct_strict_evidence_hits, 2);
     assert.deepEqual(separate.shared_strict_evidence, []);
+  }
+});
+
+test('paired join credits a PHP finding only with same-rule coverage and a clean fixed side', t => {
+  const { root, row, binding, value, capture, json, write, run } = stagedPair(t);
+  const php = { ...row, ghsa: 'GHSA-5555-6666-7777', ecosystem: 'Packagist' };
+  const sample = 'example.php', rule = 'php.request-sql-injection';
+  mkdirSync(join(root, 'php', 'old'), { recursive: true });
+  const diff = write('php/diff.patch', 'diff --git a/example.php b/example.php\n--- a/example.php\n+++ b/example.php\n@@ -1 +1 @@\n-old\n+new\n');
+  const changes = write('php/changes.z', `M\0${sample}\0`);
+  const packets = { old: [{ path: sample, bytes: 4, sha256: sha256('old\n') }],
+    fixed: [{ path: sample, bytes: 4, sha256: sha256('new\n') }] };
+  const phpBinding = { ...binding, ghsa: php.ghsa, source_packets: packets, diff_sha256: diff.sha256,
+    changed_files_sha256: changes.sha256 };
+  const input = sha256(JSON.stringify(sortKeys(phpBinding)));
+  const manifestCases = [row, php];
+  const casesSha = caseDigest(manifestCases);
+  const manifest = json('php-registry.json', { cases: manifestCases, cases_sha256: casesSha });
+  const prior = JSON.parse(readFileSync(join(root, value.reference.path), 'utf8'));
+  const reference = json('php-reference.json', { ...prior, manifest_sha256: manifest.sha256,
+    manifest_cases_sha256: casesSha, candidate: { registered: 2, hunk_hits: 0 },
+    cases: [...prior.cases, { advisory: php.ghsa, after: 'miss', input_sha256: input }] });
+  const bundle = { ...value, manifest, reference, cases: [{ ...value.cases[0], old: capture('old', undefined, true, []) }] };
+  const profilePath = fileURLToPath(new URL('../deploy/deep-adapters/profiles/semgrep-php-interfile-extended.json', import.meta.url));
+  const profileBytes = readFileSync(profilePath);
+  const profile = JSON.parse(profileBytes);
+  const rulesPath = join(root, 'php-rules.json');
+  const baseline = fileURLToPath(new URL('../deploy/deep-adapters/rules/semgrep-pattern-limited.yml', import.meta.url));
+  const build = spawnSync(process.env.CF_RECALL_PYTHON ?? 'python', ['-c',
+    'import sys; from factoryline.deep_audit_attestation import _build_php_interfile_rules; _build_php_interfile_rules(*sys.argv[1:])',
+    baseline, profilePath, rulesPath], { encoding: 'utf8' });
+  assert.equal(build.status, 0, build.stderr ?? build.error?.message);
+  const profileSha = sha256(profileBytes), imageId = 'sha256:' + 'a'.repeat(64);
+  const worker = json('php-worker.json', { schema: 'factory.php-interfile-verification.v1', state: 'PASS',
+    profile_sha256: profileSha, image_id: imageId });
+  const planCase = { advisory: php.ghsa, input_sha256: input, revisions: binding.revisions, cwes: php.cwes,
+    diff_sha256: diff.sha256, prepared_sha256: 'b'.repeat(64) };
+  const absolute = pin => ({ ...pin, path: join(root, pin.path) });
+  const plan = absolute(json('php-plan.json', { schema: 'factory.recall-php-interfile-plan.v1', manifest_sha256: manifest.sha256,
+    image_id: imageId, profile_sha256: profileSha, worker_qualification_sha256: worker.sha256,
+    ruleset_sha256: profile.ruleset_sha256, tool_version: profile.tool_version, cases: [planCase] }));
+  const adapter = json('php-adapter.json', { artifacts: { 'native.json': { version: '2.1.0',
+    runs: [{ invocations: [{ executionSuccessful: true }] }] }, 'coverage.json': {
+    semgrep_rule_execution: { ruleset_base64: readFileSync(rulesPath).toString('base64') },
+  } } });
+  const contract = json('php-contract.json', {});
+  const extractionCase = { advisory: php.ghsa, input_sha256: input,
+    ...Object.fromEntries(Object.entries(binding.revisions).map(([side, revision]) => [side, { revision, adapter, contract }])) };
+  const patternRows = manifestCases.map((registration, index) => {
+    const source = index ? phpBinding : binding;
+    const proof = patternCapturePins(source.source_packets);
+    if (index) proof.captures.old.source_root = 'php/old';
+    return { ...source, ...registration, status: 'scored', outcome: 'miss', hunk_hit: false, file_hit: false,
+      hunk_findings: [], fix_side_residual: [], ...proof,
+      file_coverage: scannedCoverage(source.source_packets) };
+  });
+  const patternPin = absolute(json('php-pattern.json', { schema: 'factory.recall-result.v1', scope: 'ecosystem',
+    manifest_sha256: manifest.sha256, manifest_cases_sha256: casesSha, ruleset_sha256: 'c'.repeat(64),
+    profile_sha256: 'd'.repeat(64), engine: { executable_sha256: 'e'.repeat(64) },
+    summary: { cases: 2, file_hits: 0, hunk_hits: 0 }, cases: patternRows }));
+  const extraction = absolute(json('php-extraction.json', { schema: 'factory.recall-php-extraction.v1',
+    score_sha256: patternPin.sha256, worker, cases: [extractionCase] }));
+  const original = childProcess.spawnSync;
+  const finding = [rule, sample, 1, 1, 1, 3];
+  const oldRules = [rule];
+  const sources = { [rule]: [sample] };
+  for (const [fixed, fixedSources, fixedRules, expected] of [
+    [[], sources, oldRules, 1], [[finding], sources, oldRules, 0], [[], {}, oldRules, 0], [[], {}, ['other'], null],
+  ]) {
+    childProcess.spawnSync = (command, args, options) => args[2]?.includes('PHP adapter identity differs')
+      ? { status: 0, stdout: JSON.stringify([{ advisory: php.ghsa, sides: {}, findings: { old: [finding], fixed },
+        rule_ids: { old: oldRules, fixed: fixedRules }, rule_sources: { old: sources, fixed: fixedSources } }]) }
+      : original(command, args, options);
+    syncBuiltinESMExports();
+    try {
+      const score = () => run(bundle, { ...patternPin, phpNativePlan: plan, phpExtraction: extraction }).pattern_join;
+      if (expected === null) {
+        assert.throws(score, /PHP detector inventory differs/);
+        continue;
+      }
+      const joined = score();
+      assert.equal(joined.eligible_php_additions, expected);
+      assert.equal(joined.combined_hunk_hits, expected);
+      assert.equal(joined.distinct_strict_evidence_hits, expected);
+      const verdict = joined.case_evidence.find(entry => entry.advisory === php.ghsa).layers.at(-1);
+      assert.equal(verdict.counted_in_strict_recall, Boolean(expected));
+      assert.equal(joined.rule_evidence.find(entry => entry.rule === rule)?.strict_cases ?? 0, expected);
+      if (expected) assert.equal(verdict.next, null);
+    } finally {
+      childProcess.spawnSync = original;
+      syncBuiltinESMExports();
+    }
   }
 });
 
