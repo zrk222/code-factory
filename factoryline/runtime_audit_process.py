@@ -415,12 +415,16 @@ def _environment(scratch: Path) -> dict[str, str]:
 
 
 def _launch(
-    argv: list[str], cwd: Path, environment: dict[str, str]
+    argv: list[str],
+    cwd: Path,
+    environment: dict[str, str],
+    *,
+    stdin: BinaryIO | int = subprocess.DEVNULL,
 ) -> subprocess.Popen:
     if not argv:
         raise OSError("empty command")
     child, unit, error = assembly_process._launch(
-        argv[0], argv[1:], cwd, env=environment
+        argv[0], argv[1:], cwd, env=environment, stdin=stdin
     )
     if child is None or unit is None:
         raise OSError(error or "process lifecycle setup failed")
@@ -428,6 +432,15 @@ def _launch(
     # cleanup unit returned by the shared lifecycle helper.
     child._factory_cleanup_unit = unit
     return child
+
+
+def _launch_with_input(argv, cwd, environment, scratch, stdin_data):
+    if stdin_data is None:
+        return _launch(argv, cwd, environment)
+    with tempfile.TemporaryFile(dir=scratch) as stdin:
+        stdin.write(stdin_data)
+        stdin.seek(0)
+        return _launch(argv, cwd, environment, stdin=stdin)
 
 
 def _cleanup_unit(child: subprocess.Popen):
@@ -645,6 +658,7 @@ def run_bounded_command(
     *,
     stdout_path: Path | None = None,
     stderr_path: Path | None = None,
+    stdin_data: bytes | None = None,
     cancelled: threading.Event | None = None,
     go_cache: Path | None = None,
     artifact_tree: Path | None = None,
@@ -654,7 +668,7 @@ def run_bounded_command(
     facts = _facts()
     started = time.monotonic()
     facts["timeout_seconds"] = timeout_seconds
-    _validate_artifact_directory(artifact_tree)
+    _validate_command_io(artifact_tree, stdin_data)
     if go_cache is not None:
         _validate_go_cache(go_cache, cwd, scratch)
     native_environment = None
@@ -684,7 +698,7 @@ def run_bounded_command(
             environment["LOCALAPPDATA"] = environment["HOME"]
         if native_environment is not None:
             environment.update(native_environment)
-        child = _launch(argv, cwd, environment)
+        child = _launch_with_input(argv, cwd, environment, scratch, stdin_data)
     except OSError:
         _close_capture_files(capture, stderr_capture)
         return _launch_error_facts(facts, started)
@@ -701,8 +715,10 @@ def run_bounded_command(
     )
 
 
-def _validate_artifact_directory(artifact_tree):
-    """Require an optional quota tree to name an existing absolute directory."""
+def _validate_command_io(artifact_tree, stdin_data):
+    """Check bounded input and the optional writable artifact directory."""
+    if stdin_data is not None and len(stdin_data) > MAX_OUTPUT:
+        raise RuntimeAuditError("E_NATIVE_BUDGET", "command input exceeds byte budget")
     if artifact_tree is not None and (
         not isinstance(artifact_tree, Path)
         or not artifact_tree.is_absolute()

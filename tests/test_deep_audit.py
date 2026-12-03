@@ -6399,6 +6399,7 @@ def test_codeql_query_execution_inspects_in_pairs_and_retains_rule_order(
 
     monkeypatch.setattr(deep_audit_io, "verify_codeql_query_selection", lambda *_: None)
     monkeypatch.setattr(deep_audit_io, "_codeql_query_result_record", inspect)
+    args["profile"]["tool_version"] = "2.27.0"
     receipt = deep_audit_io._codeql_query_execution(
         args["profile"], inventory, args["source"], args["scratch"], args["deadline"]
     )
@@ -7290,6 +7291,84 @@ def test_codeql_retained_evidence_requires_replay_for_valid_artifacts():
 
 
 @pytest.mark.parametrize(
+    "mutation",
+    [
+        None,
+        "missing-frame",
+        "extra-frame",
+        "exit",
+        "changed-artifact",
+        "request-drift",
+        "metadata-drift",
+    ],
+)
+def test_codeql_metadata_session_binds_requests_and_responses(
+    tmp_path, monkeypatch, mutation
+):
+    from factoryline import deep_audit_io
+
+    coverage, lane, required = _codeql_retained_evidence_fixture()
+    inventory = coverage["codeql_query_inventory"]
+    (previous,) = coverage["codeql_query_execution"]["rules"]
+    database = tmp_path / "codeql-db"
+    result = database / previous["result_path"]
+    result.parent.mkdir(parents=True)
+    result.write_bytes(
+        deep_audit_io._codeql_blob_bytes(previous["native_artifacts"]["result"])
+    )
+    info = deep_audit_io._codeql_blob_bytes(previous["native_artifacts"]["info"])
+    profile = _codeql_test_profile(tmp_path / "security.qls")
+    profile["ruleset_sha256"] = lane["ruleset_sha256"]
+
+    def run(argv, cwd, timeout, scratch, *, stdout_path, stdin_data):
+        assert argv == [sys.executable, "execute", "cli-server"]
+        assert stdin_data.endswith(b"\0")
+        assert json.loads(stdin_data[:-1]) == [
+            "bqrs",
+            "info",
+            result.as_posix(),
+            "--format=json",
+        ]
+        stdout = {"missing-frame": info, "extra-frame": info + b"\0extra\0"}.get(
+            mutation, info + b"\0"
+        )
+        stdout_path.write_bytes(stdout)
+        if mutation == "changed-artifact":
+            result.write_bytes(b"other result bytes")
+        return _codeql_process_facts(
+            timeout, stdout, b"", exit_code=2 if mutation == "exit" else 0
+        )
+
+    monkeypatch.setattr("factoryline.runtime_audit_process.run_bounded_command", run)
+    args = profile, inventory, tmp_path, tmp_path, time.monotonic() + 30
+    if mutation in {"missing-frame", "extra-frame", "exit", "changed-artifact"}:
+        with pytest.raises(RuntimeAuditError, match="E_CODEQL_EXECUTION"):
+            deep_audit_io._codeql_query_execution(*args)
+        return
+
+    execution = deep_audit_io._codeql_query_execution(*args)
+    assert execution["rules"] == [
+        {key: value for key, value in previous.items() if key != "invocation"}
+    ]
+    (session,) = execution["sessions"]
+    coverage["codeql_query_execution"] = execution
+    if mutation == "request-drift":
+        session["requests_sha256"] = "0" * 64
+    if mutation == "metadata-drift":
+        session["invocation"]["execution"]["stdout_sha256"] = "0" * 64
+    if mutation:
+        with pytest.raises(RuntimeAuditError, match="E_CODEQL_ARTIFACT"):
+            deep_audit_io.verify_codeql_retained_evidence(coverage, lane, required)
+    else:
+        assert (
+            deep_audit_io.verify_codeql_retained_evidence(coverage, lane, required)[
+                "state"
+            ]
+            == "REPLAY_REQUIRED"
+        )
+
+
+@pytest.mark.parametrize(
     "sabotage",
     [
         "missing_blob",
@@ -7572,7 +7651,13 @@ def test_fuzz_native_replay_rejects_source_drift(tmp_path, monkeypatch):
         deep_audit_io.execute_fuzz_native_replay(request, source, scratch, 10)
 
 
-def test_codeql_native_replay_runs_each_independent_stage(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("invalid_report", "expected_fresh_runs"),
+    [(None, 1), ("retained", 0), ("fresh", 1), ("different_findings", 1)],
+)
+def test_codeql_native_replay_runs_each_independent_stage(
+    tmp_path, monkeypatch, invalid_report, expected_fresh_runs
+):
     from factoryline import deep_audit_io, deep_audit_sarif
 
     source, scratch = tmp_path / "source", tmp_path / "scratch"
@@ -7594,7 +7679,12 @@ def test_codeql_native_replay_runs_each_independent_stage(tmp_path, monkeypatch)
         "codeql_query_execution": {"rules": [{"rule_id": "rule/a"}]},
         "codeql_source_execution": {"source": "retained"},
     }
-    report = {"retained": True}
+    report = {"side": "retained", "finding": "bound"}
+    fresh_report = {
+        "side": "fresh",
+        "finding": "different" if invalid_report == "different_findings" else "bound",
+    }
+    fresh_runs, decode_runs = [], []
     request = {
         "lane": lane,
         "inventory": inventory,
@@ -7613,24 +7703,48 @@ def test_codeql_native_replay_runs_each_independent_stage(tmp_path, monkeypatch)
     monkeypatch.setattr(
         deep_audit_io, "_codeql_query_preflight", lambda *_a: query_inventory
     )
-    monkeypatch.setattr(
-        deep_audit_io,
-        "_codeql_replay_fresh",
-        lambda *_a: {
+
+    def fresh_execution(*_args):
+        fresh_runs.append(True)
+        return {
             "execution": {"rules": [{"rule_id": "rule/a"}]},
             "source": {"fresh": True},
-            "report": report,
+            "report": fresh_report,
             "invocations": [{"execution": {"exit_code": 0}}],
-        },
-    )
-    monkeypatch.setattr(
-        deep_audit_io, "_codeql_replay_queries", lambda *_a: {"rule/a": "f" * 64}
-    )
+        }
+
+    def decode_queries(*_args):
+        decode_runs.append(True)
+        return {"rule/a": "f" * 64}
+
+    monkeypatch.setattr(deep_audit_io, "_codeql_replay_fresh", fresh_execution)
+    monkeypatch.setattr(deep_audit_io, "_codeql_replay_queries", decode_queries)
     monkeypatch.setattr(deep_audit_io, "_codeql_replay_source_values", lambda *_a: None)
     monkeypatch.setattr(deep_audit_io, "_codeql_replay_sources", lambda *_a: None)
-    monkeypatch.setattr(
-        deep_audit_sarif, "_native_execution_report", lambda raw, *_a: [raw]
-    )
+
+    def report_findings(raw, *_args):
+        notifications = (
+            [{"descriptor": {"id": "unclassified-warning"}}]
+            if raw["side"] == invalid_report
+            else []
+        )
+        deep_audit_sarif._check_invocations(
+            {"invocations": [{"toolExecutionNotifications": notifications}]}
+        )
+        return [{"finding": raw["finding"]}]
+
+    monkeypatch.setattr(deep_audit_sarif, "_native_execution_report", report_findings)
+    if invalid_report is not None:
+        code = (
+            "E_CODEQL_REPLAY"
+            if invalid_report == "different_findings"
+            else "E_ANALYZER_INCOMPLETE"
+        )
+        with pytest.raises(RuntimeAuditError, match=code):
+            deep_audit_io.execute_codeql_native_replay(request, source, scratch, 10)
+        assert len(fresh_runs) == expected_fresh_runs
+        assert not decode_runs
+        return
 
     result = deep_audit_io.execute_codeql_native_replay(request, source, scratch, 10)
 
@@ -7638,6 +7752,7 @@ def test_codeql_native_replay_runs_each_independent_stage(tmp_path, monkeypatch)
     assert result["candidate_sha256"] == inventory["candidate_sha256"]
     assert result["source_paths"] == ["src/a.js"]
     assert result["queries"] == 1
+    assert len(fresh_runs) == len(decode_runs) == 1
 
 
 @pytest.mark.parametrize(
@@ -8456,11 +8571,12 @@ def test_codeql_replay_decode_rejects_native_metadata_mismatch(tmp_path, monkeyp
         )
 
 
+@pytest.mark.parametrize("tool_version", ["2.27.0", "2.27.1"])
 @pytest.mark.parametrize(
     "drift", [None, "finding", "entity-id", "entity-label", "entity-url", "fresh-info"]
 )
-def test_codeql_replay_query_orchestration_compares_parallel_decodes(
-    tmp_path, monkeypatch, drift
+def test_codeql_replay_query_orchestration_compares_decodes(
+    tmp_path, monkeypatch, drift, tool_version
 ):
     from threading import Barrier
 
@@ -8499,18 +8615,30 @@ def test_codeql_replay_query_orchestration_compares_parallel_decodes(
     decoding = Barrier(2, timeout=5)
     info_targets = []
 
-    def run(argv, cwd, timeout, scratch, *, stdout_path, stderr_path):
-        if argv[1:3] == ["bqrs", "decode"]:
-            decoding.wait()
-        if argv[1:3] == ["bqrs", "info"]:
-            info_targets.append(Path(argv[3]).name)
-            stdout = info
-        elif Path(argv[-1]).name == "worker.bqrs":
-            stdout = worker_decoded
+    def process(args):
+        if args[0:2] == ["bqrs", "info"]:
+            info_targets.append(Path(args[2]).name)
+            return info
+        assert args[0:5] == ["bqrs", "decode", "--format=json", "--entities=all", "--"]
+        raw_result = Path(args[-1]).read_bytes()
+        return worker_decoded if raw_result == b"fixture-bqrs" else fresh_decoded
+
+    sessions = []
+
+    def run(
+        argv, cwd, timeout, scratch, *, stdout_path, stderr_path=None, stdin_data=None
+    ):
+        if argv[1:] == ["execute", "cli-server"]:
+            requests = [json.loads(frame) for frame in stdin_data.split(b"\0")[:-1]]
+            sessions.append(requests)
+            stdout = b"".join(process(args) + b"\0" for args in requests)
         else:
-            stdout = fresh_decoded
+            if argv[1:3] == ["bqrs", "decode"]:
+                decoding.wait()
+            stdout = process(argv[1:])
         stdout_path.write_bytes(stdout)
-        stderr_path.write_bytes(b"")
+        if stderr_path is not None:
+            stderr_path.write_bytes(b"")
         return _codeql_process_facts(timeout, stdout, b"")
 
     source = tmp_path / "source"
@@ -8519,7 +8647,7 @@ def test_codeql_replay_query_orchestration_compares_parallel_decodes(
     scratch.mkdir()
     monkeypatch.setattr("factoryline.runtime_audit_process.run_bounded_command", run)
     arguments = (
-        {"version_argv": ["/opt/codeql/codeql/codeql"]},
+        {"version_argv": ["/opt/codeql/codeql/codeql"], "tool_version": tool_version},
         {"codeql_query_execution": {"rules": [record]}},
         {"execution": {"rules": [fresh_record]}},
         source,
@@ -8536,7 +8664,17 @@ def test_codeql_replay_query_orchestration_compares_parallel_decodes(
     else:
         with pytest.raises(RuntimeAuditError, match="E_CODEQL_REPLAY"):
             _codeql_replay_queries(*arguments)
-    assert info_targets == ["worker.bqrs"]
+    if tool_version == "2.27.1":
+        assert info_targets == ["worker-0.bqrs"]
+        (session,) = sessions
+        assert [args[:2] for args in session] == [
+            ["bqrs", "info"],
+            ["bqrs", "decode"],
+            ["bqrs", "decode"],
+        ]
+    else:
+        assert info_targets == ["worker.bqrs"]
+        assert sessions == []
 
 
 @pytest.fixture
