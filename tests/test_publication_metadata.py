@@ -721,7 +721,8 @@ def test_wheel_resources_are_specific_and_generated_bytecode_is_excluded():
     shipped = {Path(path).name for path in observer_files}
     for path in observer_files:
         imports = re.findall(
-            r"""from ['"]\./([^'"]+\.mjs)['"]""", (ROOT / path).read_text(encoding="utf-8")
+            r"""from ['"]\./([^'"]+\.mjs)['"]""",
+            (ROOT / path).read_text(encoding="utf-8"),
         )
         assert set(imports) <= shipped, path
 
