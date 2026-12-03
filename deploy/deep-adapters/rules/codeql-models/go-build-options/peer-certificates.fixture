@@ -1,0 +1,58 @@
+package control
+
+import (
+	"crypto/x509"
+	"errors"
+)
+
+var errCertificate = errors.New("certificate did not verify identity")
+
+func peerIdentity(certs []*x509.Certificate, expected string) error {
+	for _, peer := range certs {
+		if peer.Subject.CommonName == expected {
+			return nil
+		}
+	}
+	if len(certs) == 0 { // finding
+		return nil
+	}
+	return errors.New("no verified peer")
+}
+
+func certificateRequired(certs []*x509.Certificate, expected string) error {
+	if len(certs) == 0 {
+		return errCertificate
+	}
+	for _, peer := range certs {
+		if peer.Subject.CommonName == expected {
+			return nil
+		}
+	}
+	return errCertificate
+}
+
+func alternateCredential(certs []*x509.Certificate, expected string, verified bool) error {
+	for _, peer := range certs {
+		if peer.Subject.CommonName == expected {
+			return nil
+		}
+	}
+	if len(certs) == 0 && verified {
+		return nil
+	}
+	return errors.New("no verified peer")
+}
+
+type localCertificate struct{ Subject struct{ CommonName string } }
+
+func localInventory(items []*localCertificate, expected string) error {
+	for _, item := range items {
+		if item.Subject.CommonName == expected {
+			return nil
+		}
+	}
+	if len(items) == 0 {
+		return nil
+	}
+	return errors.New("no record")
+}

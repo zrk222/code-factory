@@ -46,6 +46,7 @@ _FACTORY_CODEQL_QUERIES = (
     "factory/csharp-revocation/0.0.1/RevocationFlagPolarity.ql",
     "factory/csharp-revocation/0.0.1/UncheckedBinaryFrameLength.ql",
     "factory/go-build-options/0.0.1/FileDerivedBuildOption.ql",
+    "factory/go-build-options/0.0.1/EmptyPeerCertificateCheck.ql",
     "factory/java-legacy-tls/0.0.1/LegacyTlsFactory.ql",
     "factory/javascript-iframe-validation/0.0.1/IframeUrlWithAllowedSchemeOrValidator.ql",
 )

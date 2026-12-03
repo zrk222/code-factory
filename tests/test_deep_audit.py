@@ -5847,6 +5847,10 @@ def test_codeql_selection_verifier_accepts_baseline_and_exact_target_mutation():
             "factory/go-build-options/0.0.1/FileDerivedBuildOption.ql",
         ),
         (
+            "go/factory-empty-peer-certificate-check",
+            "factory/go-build-options/0.0.1/EmptyPeerCertificateCheck.ql",
+        ),
+        (
             "js/factory-iframe-url-without-validator",
             "factory/javascript-iframe-validation/0.0.1/IframeUrlWithAllowedSchemeOrValidator.ql",
         ),

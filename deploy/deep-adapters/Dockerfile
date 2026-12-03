@@ -170,6 +170,7 @@ RUN pack=/opt/codeql/codeql/qlpacks/factory/go-build-options/0.0.1 \
  && compiled=/tmp/go-pack/factory/go-build-options/0.0.1 \
  && /opt/codeql/codeql/codeql pack create --threads=1 --ram=2800 --output=/tmp/go-pack "$pack" \
  && cp "$compiled/FileDerivedBuildOption.qlx" "$pack/" \
+ && cp "$compiled/EmptyPeerCertificateCheck.qlx" "$pack/" \
  && mkdir -p "$pack/.codeql" \
  && cp -a "$compiled/.codeql/precompiled" "$pack/.codeql/" \
  && chmod -R a+rX "$pack" \

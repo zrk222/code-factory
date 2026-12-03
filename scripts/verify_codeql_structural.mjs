@@ -204,6 +204,7 @@ class PolicyControls {
       'nested/compute.go': 'package native\n\nfunc Add(x, y int) int { return x + y }\n',
       'nested/compute_test.go': 'package native\n\nimport "testing"\n\nfunc TestCompileOnly(*testing.T) { panic("not an execution test") }\n',
       'nested/compiler_options.go': readFileSync(new URL('../deploy/deep-adapters/rules/codeql-models/go-build-options/controls.fixture', import.meta.url), 'utf8'),
+      'nested/peer/peer_certificates.go': readFileSync(new URL('../deploy/deep-adapters/rules/codeql-models/go-build-options/peer-certificates.fixture', import.meta.url), 'utf8'),
     },
     rust: {
       'Cargo.toml': '[package]\nname = "native_control"\nversion = "0.0.1"\nedition = "2021"\n',
@@ -287,7 +288,11 @@ class PolicyControls {
       return verifyStructuralBundle(JSON.parse(stdout), candidate, expected, pins);
     });
     assertStructuralParity(...runs);
-    if (language === 'go') receipt.build_option_control = verifyGoBuildOptions(runs[0].sarif);
+    if (language === 'go') {
+      receipt.build_option_control = verifyGoBuildOptions(runs[0].sarif);
+      receipt.peer_certificate_control = verifyGoRuleLocations(runs[0].sarif, 'go/factory-empty-peer-certificate-check',
+        [['nested/peer/peer_certificates.go', 16]], 'external/cwe/cwe-295');
+    }
     if (language === 'java') {
       const rule = 'factory/java/svconfigurator-legacy-tls';
       const cwe = 'external/cwe/cwe-295';
@@ -338,16 +343,19 @@ class PolicyControls {
 }
 
 export function verifyGoBuildOptions(sarif) {
-  const rule = 'go/factory-file-derived-build-option';
+  return verifyGoRuleLocations(sarif, 'go/factory-file-derived-build-option',
+    [['nested/compiler_options.go', 24], ['nested/compiler_options.go', 39]], 'external/cwe/cwe-078');
+}
+
+function verifyGoRuleLocations(sarif, rule, expected, cwe) {
   const alerts = sarif.runs.flatMap(run => run.results ?? []).filter(result => result.ruleId === rule);
   const locations = alerts.flatMap(alert => alert.locations ?? []).map(({ physicalLocation }) =>
     [physicalLocation?.artifactLocation?.uri, physicalLocation?.region?.startLine]);
   const metadata = sarif.runs.flatMap(run => run.tool.driver.rules ?? []).filter(descriptor => descriptor.id === rule);
-  const expected = [['nested/compiler_options.go', 24], ['nested/compiler_options.go', 39]];
   if (alerts.length !== expected.length || alerts.some(alert => alert.locations?.length !== 1)
       || !isDeepStrictEqual(locations.sort(compareRecords), expected)
-      || metadata.length !== 1 || !metadata[0].properties?.tags?.includes('external/cwe/cwe-078')) {
-    throw new Error('Expected only the two executed file-derived compiler options');
+      || metadata.length !== 1 || !metadata[0].properties?.tags?.includes(cwe)) {
+    throw new Error(`Unexpected locations or CWE binding for ${rule}`);
   }
   return { rule, locations };
 }
