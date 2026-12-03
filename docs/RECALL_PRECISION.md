@@ -49,7 +49,11 @@ The [registered PHP capture plan](evidence/recall-exposed-php-interfile-plan.jso
 pins 12 case pairs to the current worker. All 24 source snapshots were verified.
 Three unresolved cases are now routed to paired capture by default. In local
 diagnostic scans, two pairs returned zero alerts and reported a six-call depth
-limit. Both sides of the largest pair exceeded the 120-second local deadline.
+limit. A depth-eight diagnostic on the same files cleared both warnings
+and returned zero alerts. Both sides of the largest pair exceeded the
+120-second local deadline.
+The paired scorer rejects captures with engine diagnostics that indicate
+incomplete analysis, even when source-file accounting is complete.
 
 ## Recall harness verification
 
