@@ -30,6 +30,12 @@ function isSuccessfulCodeQLReport(sarif) {
       && run.invocations.every(invocation => invocation?.executionSuccessful === true));
 }
 
+function hasMinimalJavaJdk(sarif) {
+  return sarif.runs.some(run => run.invocations.some(invocation =>
+    (invocation.toolExecutionNotifications ?? []).some(notification =>
+      notification.descriptor?.id === 'java/autobuilder/buildless/jdk-codeql-minimal-jdk')));
+}
+
 export function verifyStructuralBundle(bundle, candidate, expected, pins) {
   const coverage = bundle.artifacts?.['coverage.json'];
   const sarif = bundle.artifacts?.['native.json'];
@@ -42,6 +48,7 @@ export function verifyStructuralBundle(bundle, candidate, expected, pins) {
       || !Object.entries(pins).every(([key, value]) => coverage[key] === value)) {
     throw new Error('Expected exact native file coverage and a source-bound report');
   }
+  if (hasMinimalJavaJdk(sarif)) throw new Error('Java extraction used the minimal CodeQL JDK');
   return { sarif, coverage, challenges: bundle.artifacts['challenges.json'] };
 }
 

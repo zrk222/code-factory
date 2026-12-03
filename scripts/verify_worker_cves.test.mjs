@@ -42,6 +42,11 @@ test('compiled fixture parity ignores known timing fields and detects native evi
     },
   };
   const first = verifyStructuralBundle(bundle, 'candidate', expected, pins);
+  const fallback = structuredClone(bundle);
+  fallback.artifacts['native.json'].runs[0].invocations[0].toolExecutionNotifications.push({
+    descriptor: { id: 'java/autobuilder/buildless/jdk-codeql-minimal-jdk' },
+  });
+  assert.throws(() => verifyStructuralBundle(fallback, 'candidate', expected, pins), /minimal CodeQL JDK/);
   const repeat = structuredClone(first);
   repeat.sarif.properties.factory_native_raw_sha256 = 'repeat-digest';
   const notification = repeat.sarif.runs[0].invocations[0].toolExecutionNotifications[0];

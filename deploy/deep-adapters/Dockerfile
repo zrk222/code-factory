@@ -104,6 +104,12 @@ LABEL io.code-factory.configured="true" io.code-factory.analysis-depth="interpro
 # Reuse the pinned Linux/amd64 SDK with the offline Go extractor and the OSV build.
 FROM golang:1.27.2@sha256:5bc7f572bbaa98885a3a1fd9c0aa76b59e3e14e8628bfc316bbfd0c701e4818c AS go-sdk
 
+FROM sdk AS codeql-java-jdk
+USER 0:0
+ADD --checksum=sha256:bb8a93f9ae6e7a693b2b721e85dbeff26ae1a77447985a8d7afcdd9c7cf6222e https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_linux_hotspot_21.0.13.1_2.tar.gz /tmp/codeql-java-jdk.tar.gz
+RUN mkdir /opt/factory/java \
+ && tar --no-same-owner --strip-components=1 -xzf /tmp/codeql-java-jdk.tar.gz -C /opt/factory/java
+
 FROM codeql-bundle AS codeql-java-worker
 USER 0:0
 COPY --chmod=0555 deploy/deep-adapters/bin/codeql-check-suite /opt/factory/bin/codeql-check-suite
@@ -117,8 +123,12 @@ RUN pack=/opt/codeql/codeql/qlpacks/factory/java-legacy-tls/0.0.1 \
  && chmod -R a+rX "$pack" \
  && rm -r /tmp/java-pack \
  && /opt/factory/bin/codeql-check-suite java 1.11.11 "$pack/security-extended.qls"
+COPY --from=codeql-java-jdk /opt/factory/java /opt/factory/java
+ENV JAVA_HOME=/opt/factory/java
+ENV PATH=/opt/factory/java/bin:$PATH
 COPY --chown=1000:1000 deploy/deep-adapters/profiles/codeql-java-full.json /opt/factory/adapter-profile.json
 USER 1000:1000
+RUN test -x "$JAVA_HOME/bin/javac" && java --list-modules | grep '^java.sql@'
 LABEL io.code-factory.configured="true" io.code-factory.analysis-depth="interprocedural-full" io.code-factory.language="java"
 
 FROM codeql-bundle AS codeql-csharp-worker
