@@ -5193,6 +5193,52 @@ def test_replay_failure_retains_safe_execution_receipt(
     assert str(runtime) not in rendered_result
 
 
+@pytest.mark.parametrize(
+    ("readback", "confirmed"),
+    [
+        (({"exit_code": 0}, b""), True),
+        (({"exit_code": 0}, b"factory-run-owned\n"), False),
+        (({"exit_code": 1}, b""), False),
+        (RuntimeAuditError("E_DOCKER_CONTROL", "readback timed out"), False),
+    ],
+)
+def test_container_cleanup_verifies_absence_after_removal_error(
+    monkeypatch, readback, confirmed
+):
+    from factoryline import deep_audit as module
+
+    commands = []
+
+    def control(base, args):
+        assert base == ["docker", "--context", "factory-local"]
+        commands.append(args)
+        if args[0] == "rm":
+            raise RuntimeAuditError("E_DOCKER_CONTROL", "removal timed out")
+        if isinstance(readback, RuntimeAuditError):
+            raise readback
+        return readback
+
+    monkeypatch.setattr(module, "_docker_control", control)
+    assert (
+        module._container_cleanup(
+            ["docker", "--context", "factory-local"], "factory-run-owned"
+        )
+        is confirmed
+    )
+    assert commands == [
+        ["rm", "--force", "factory-run-owned"],
+        [
+            "container",
+            "ls",
+            "--all",
+            "--filter",
+            "name=^/factory-run-owned$",
+            "--format",
+            "{{.Names}}",
+        ],
+    ]
+
+
 def test_execute_lane_cleanup_failure_skips_codeql_replay(tmp_path, monkeypatch):
     replayed = []
     with pytest.raises(RuntimeAuditError, match="E_CONTAINER_CLEANUP"):
