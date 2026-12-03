@@ -2444,6 +2444,42 @@ def _verify_semgrep_execution_facts(facts, timeout_seconds):
         raise RuntimeAuditError("E_SEMGREP_EXECUTION", "native rule did not complete")
 
 
+def _php_rule_exclusions(rule, eligible, lane):
+    import re
+
+    if (
+        lane["tool_version"] != "2.0.0"
+        or rule["languages"] != ["php"]
+        or lane.get("mode")
+        not in {
+            "pattern-limited",
+            "pattern-php-interfile-extended",
+            "pattern-php-interfile-wide",
+        }
+    ):
+        return set()
+    paths = rule.get("paths")
+    if not isinstance(paths, dict) or set(paths) != {"exclude"}:
+        return set()
+    globs = paths["exclude"]
+    if not isinstance(globs, list) or not 0 < len(globs) <= 128:
+        return set()
+    patterns = []
+    for glob in globs:
+        if not isinstance(glob, str) or not glob.startswith("**/") or len(glob) > 256:
+            return set()
+        body = glob[3:].removesuffix("/**")
+        if "**" in body or not re.fullmatch(
+            r"[A-Za-z0-9.*_-]+(?:/[A-Za-z0-9.*_-]+)*", body
+        ):
+            return set()
+        token = re.escape(body).replace(r"\*", "[^/]*")
+        end = "/" if glob.endswith("/**") else "$"
+        patterns.append(rf"(?:^|/){token}{end}")
+    excluded = re.compile("|".join(patterns))
+    return {path for path in eligible if excluded.search(path)}
+
+
 def verify_semgrep_rule_execution(
     evidence, lane, sources, report, *, execution_context=None
 ):
@@ -2476,13 +2512,16 @@ def verify_semgrep_rule_execution(
             if single_rule
             else set()
         )
+        excluded = _php_rule_exclusions(group[0], expected, lane)
         scanned = _deep_audit_io._semgrep_scanned_sources(native, sources, lane)
-        if scanned != expected or (not single_rule and native.get("results") != []):
+        if scanned != expected - excluded or (
+            not single_rule and native.get("results") != []
+        ):
             raise RuntimeAuditError(
                 "E_SEMGREP_EXECUTION", "native source execution differs"
             )
         findings.extend(
-            _deep_audit_io._semgrep_json_findings(native, group[0]["id"], sources)
+            _deep_audit_io._semgrep_json_findings(native, group[0]["id"], scanned)
         )
         not_applicable_sources = sorted(set(sources) - scanned)
         dispositions.extend(
@@ -2490,6 +2529,7 @@ def verify_semgrep_rule_execution(
                 "rule_id": rule["id"],
                 "executed_sources": sorted(scanned),
                 "not_applicable_sources": not_applicable_sources,
+                **({"policy_excluded_sources": sorted(excluded)} if excluded else {}),
                 "native_report_sha256": observation["native_report_sha256"],
             }
             for rule in group
@@ -3666,6 +3706,17 @@ def _semgrep_source_accounting(
         for item in inventory["files"]
         if item["language"] in lane["languages"]
     }
+    policy_excluded = (
+        required.intersection(
+            path
+            for rule in checked["rules"]
+            for path in rule.get("policy_excluded_sources", ())
+        )
+        - measured
+        if measured & required
+        else set()
+    )
+    required -= policy_excluded
     missing = sorted(required - measured)
     blade_gap = (
         lane.get("tool_version") == "2.0.0"
@@ -3681,6 +3732,11 @@ def _semgrep_source_accounting(
         "required_paths": sorted(required),
         "measured_paths": sorted(measured),
         "missing_paths": missing,
+        **(
+            {"policy_excluded_paths": sorted(policy_excluded)}
+            if policy_excluded
+            else {}
+        ),
         "rule_execution_sha256": _deep_audit_io.digest(checked),
     }
 
