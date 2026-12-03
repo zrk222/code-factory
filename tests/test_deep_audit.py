@@ -8769,17 +8769,15 @@ def test_codeql_replay_query_orchestration_compares_decodes(
     else:
         with pytest.raises(RuntimeAuditError, match="E_CODEQL_REPLAY"):
             _codeql_replay_queries(*arguments)
-    if tool_version == "2.27.1":
-        assert info_targets == ["worker-0.bqrs"]
-        (session,) = sessions
-        assert [args[:2] for args in session] == [
-            ["bqrs", "info"],
-            ["bqrs", "decode"],
-            ["bqrs", "decode"],
-        ]
-    else:
-        assert info_targets == ["worker.bqrs"]
-        assert sessions == []
+    expected_info, expected_sessions = {
+        "2.27.0": (["worker.bqrs"], []),
+        "2.27.1": (
+            ["worker-0.bqrs"],
+            [[["bqrs", "info"], ["bqrs", "decode"], ["bqrs", "decode"]]],
+        ),
+    }[tool_version]
+    assert info_targets == expected_info
+    assert [[args[:2] for args in session] for session in sessions] == expected_sessions
 
 
 @pytest.fixture
