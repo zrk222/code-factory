@@ -160,48 +160,57 @@
     "scope": "Fresh blinded labels on that checkpoint; check cohort spent."
   },
   "recall_harness_verification": {
-    "scope": "Local Node test suites for scoring, paired CodeQL evidence and retention. Test counts, separate from advisory recall.",
+    "scope": "Local Node tests for recall scoring, paired CodeQL evidence, observation, retention and benchmark handling. Counts are software tests.",
+    "candidate_commit": "024509ea2944ef1e31498a5cb491f479596c5825",
     "node": "v22.23.4",
-    "command": "node --test scripts/recall_harness.test.mjs scripts/recall_codeql_pairs.test.mjs scripts/verify_registered_recall.test.mjs",
-    "passed": 123,
+    "command": "node --test scripts/recall_harness.test.mjs scripts/recall_codeql_pairs.test.mjs scripts/recall_observer.test.mjs scripts/verify_registered_recall.test.mjs scripts/scan_benchmark.test.mjs",
+    "passed": 128,
     "failed": 0,
     "skipped": 0,
-    "test_log_sha256": "29fea6526edae6bd6eb955fe49e415c54f58ec64a7f6281b8bbbdbf0c2771692",
+    "test_log_sha256": "005239b20db1c583439eb66951dc3e2f2d4a142f3837ebb80ebfa44a58d09290",
+    "source_sha256_format": "Git blob bytes; test process used the Windows worktree",
     "source_sha256": {
       "scripts/recall_harness.mjs": "184975a06c588e22f0287b91cab7138fbdefa0e06ca9ead1e666d2b6ed8519c5",
-      "scripts/recall_harness.test.mjs": "0cd4d18712bd74e1abc4b20e790ae9141c9204bd07ea0126c0fb4a0bdcf8fc86",
-      "scripts/recall_codeql_pairs.test.mjs": "69c8e9da068cb4a32d146a71203a1f955399715ca278795f90a5368f7a3bdc90",
-      "scripts/verify_registered_recall.test.mjs": "18c5b2c6941dc5a2952b5d5622c0f9ee3600a3cc8a25a16888ea382ee5c5a6d2"
+      "scripts/recall_harness.test.mjs": "f726326850c969c641176acc5702d3f26c50af1f3b1a20647d9e65af6479b8fd",
+      "scripts/recall_codeql_pairs.test.mjs": "fae8f6595603f899b5d7891a1719e872146b8cb5d9906fee14f2c854789f316d",
+      "scripts/recall_observer.test.mjs": "c77b73e484810e843ddf28b7a0a5e168da5ceacb3d4fc0f9e25fff4b4b6c396b",
+      "scripts/verify_registered_recall.test.mjs": "cd5df30a14e207fec3c1b6caf7be7088ee86fe311f82bdf7f931f677fa5e58ef",
+      "scripts/scan_benchmark.test.mjs": "b79bc7523a7a781013f4771617a61f64ab86e36fa909010849c95310e86c76e3"
     }
   },
   "git_preparation_fixture": {
-    "scope": "Inert Windows Git fixture using exact prepareChanges source. Pair compares current batch extraction with per-file Git show using identical diff and packet code. No transport or scan.",
-    "candidate_commit": "3288c61970e297b2c228bcb27186e3d708e41a41",
+    "scope": "Inert Windows fixture calling prepareChanges. The reference substitutes one git show per blob and uses identical diff and packet code.",
+    "candidate_commit": "024509ea2944ef1e31498a5cb491f479596c5825",
     "git": "git version 2.51.2.windows.1",
     "node": "v22.23.4",
     "platform": "win32",
+    "fixture": "120 inert files across Python, JavaScript, TypeScript, PHP, Ruby and Go, changed over two local revisions. Paths have spaces, and contents span CRLF, LF and non-ASCII.",
+    "fixture_revisions": {
+      "old": "b8fde5d8152564298b8dd3c8b5f943e0879c031a",
+      "fixed": "bc46d7ef265e7379eef8fab1f9e9728d8249329c"
+    },
     "harness_sha256": "184975a06c588e22f0287b91cab7138fbdefa0e06ca9ead1e666d2b6ed8519c5",
     "trials": 3,
     "file_packets_per_trial": 240,
     "reference_extractor_children": 240,
     "batched_extractor_children": 1,
     "exact_fingerprints_equal": true,
-    "diff_sha256": "3987dd642697d964d5df9231c38f0cc7e503b3c73647d8611c09167e7df45dc8",
-    "changed_files_sha256": "8cfbcd134e37aeaa52afb20d26ad3219065dd2390e0107e64f4e283c2fbec4e7",
+    "diff_sha256": "d94ce45351ac338fd725c0c40cfd2bd3bdfcb9f27e974d6763c95dca5cddc7cc",
+    "changed_files_sha256": "d0692bfae57fe8c2d3fbccae0e0a9f4733fd1ab7ff441df3f50f5e791f7dc208",
     "median_ms": {
-      "batched": 484,
-      "sequential": 13369
+      "batched": 316,
+      "sequential": 10116
     },
     "wall_ms": {
       "batched": [
-        505,
-        484,
-        426
+        400,
+        280,
+        316
       ],
       "sequential": [
-        14299,
-        12789,
-        13369
+        10665,
+        10107,
+        10116
       ]
     }
   },

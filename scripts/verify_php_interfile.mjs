@@ -4,10 +4,13 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { docker } from './verify_worker_cves.mjs';
+import { phpRegisteredAdvisory, prepareRegisteredPhpPair } from './php_registered_pair.mjs';
+import { profileArgv } from './recall_harness.mjs';
 
 const [image, output, variant, ...extra] = process.argv.slice(2);
-if (!image || !output || extra.length || (variant && !['--extended', '--wide'].includes(variant))) {
-  throw new Error('Usage: verify_php_interfile.mjs IMAGE RECEIPT [--extended|--wide]');
+const replayPair = variant === '--extended' && extra.length === 1 && extra[0] === '--registered-pair';
+if (!image || !output || (extra.length && !replayPair) || (variant && !['--extended', '--wide'].includes(variant))) {
+  throw new Error('Usage: verify_php_interfile.mjs IMAGE RECEIPT [--extended [--registered-pair]|--wide]');
 }
 const hash = value => createHash('sha256').update(value).digest('hex');
 const root = mkdtempSync(join(tmpdir(), 'cf-php-interfile-'));
@@ -19,6 +22,7 @@ const receipt = {
   candidate_commit: process.env.GITHUB_SHA ?? null, profile_sha256: hash(profileBytes),
   scope: 'Unsigned PHP worker fixture with pinned rule accounting and separate benign cross-file flow controls.',
 };
+let replay;
 try {
   const id = docker(['image', 'inspect', image, '--format', '{{.Id}}']).stdout.trim();
   assert.match(id, /^sha256:[a-f0-9]{64}$/);
@@ -33,8 +37,12 @@ try {
   assert.equal(hash(rules), profile.ruleset_sha256);
   const ruleIds = JSON.parse(rules).rules.map(rule => rule.id).sort();
   const addedRules = ['php.archive-path-traversal', 'php.parameter-shell-command'];
-  assert.equal(ruleIds.length, variant === '--wide' ? addedRules.length : 5);
+  const inclusion = 'php.request-file-inclusion';
+  const branches = [inclusion + '-parameter', inclusion + '-request'];
+  assert.equal(ruleIds.length, variant === '--wide' ? addedRules.length : variant === '--extended' ? 6 : 5);
   assert.equal(addedRules.every(rule => ruleIds.includes(rule)), variant === '--wide');
+  assert.deepEqual(ruleIds.filter(rule => rule.startsWith(inclusion)),
+    variant === '--extended' ? branches : variant === '--wide' ? [] : [inclusion]);
   const source = join(root, 'source'), safe = join(root, 'safe'), mixed = join(root, 'mixed');
   const fixture = {
     'helper.php': '<?php\nfunction store_fixture_output($value) { return record_test_marker($value); }\n',
@@ -59,12 +67,12 @@ try {
   for (const key of ['engine', 'mode', 'tool_version', 'ruleset_sha256']) lane[key] = profile[key];
   const contract = join(root, 'contract.json');
   const mount = (from, to) => ['--mount', `type=bind,source=${from},target=${to},readonly`];
-  const runAdapter = (dir, inventory) => {
+  const runAdapter = (dir, inventory, timeout = 100000) => {
     writeFileSync(contract, JSON.stringify({ schema: 'factory.deep-adapter-input.v1', run_id: 'php-control',
       manifest_sha256: hash(JSON.stringify(lane)),
       inventory: { candidate_sha256: hash(JSON.stringify(inventory)), files: inventory }, lane, obligations: [] }));
     return docker([...isolation, ...mount(dir, '/src'), ...mount(contract, '/factory-contract.json'),
-      id, 'semgrep', '--mode', profile.mode], [0, 1, 2], 100000);
+      id, 'semgrep', '--mode', profile.mode], [0, 1, 2], timeout);
   };
   const adapter = runAdapter(source, files);
   writeFileSync(`${output}.adapter.json`, adapter.stdout);
@@ -101,16 +109,20 @@ try {
     options: { taint_interfile: true }, 'pattern-sources': [{ pattern: 'marker_from_fixture()' }],
     'pattern-sinks': [{ pattern: 'record_test_marker(...)' }],
   }] }));
-  const fixed = profile.commands[0].argv.slice(2, profile.commands[0].argv.indexOf('--config'));
-  const scan = (dir, config, flags, mounts = []) => docker([...isolation, ...mount(dir, '/src'), ...mounts,
-    '--entrypoint', '/usr/bin/opengrep', id, 'scan', ...flags, '--strict', '--quiet',
-    '--no-rewrite-rule-ids', '--config', config, '--json', '/src']).stdout;
+  const scan = (dir, rules, mounts = [], interfile = true) => {
+    const argv = profile.commands[0].argv.filter(arg => interfile || arg !== '--enable-interfile');
+    const [bin, ...args] = profileArgv({ ...profile, commands: [{ argv }] }, {
+      bin: argv[0], rules, report: '/out/fixture.sarif', source: '/src',
+      extra: ['--strict', '--quiet', '--no-rewrite-rule-ids'],
+    });
+    const output = args.indexOf('--sarif-output');
+    assert.ok(output >= 0, 'PHP interfile profile requires a SARIF output argument');
+    args.splice(output, 2, '--json');
+    return docker([...isolation, ...mount(dir, '/src'), ...mounts, '--entrypoint', bin, id, ...args]).stdout;
+  };
   receipt.controls = {};
-  for (const [name, dir, flags] of [
-    ['interfile', source, fixed], ['disabled', source, fixed.filter(flag => flag !== '--enable-interfile')],
-    ['safe', safe, fixed],
-  ]) {
-    const raw = scan(dir, '/proof/marker.json', flags, mount(marker, '/proof/marker.json'));
+  for (const [name, dir] of [['interfile', source], ['disabled', source], ['safe', safe]]) {
+    const raw = scan(dir, '/proof/marker.json', mount(marker, '/proof/marker.json'), name !== 'disabled');
     writeFileSync(`${output}.${name}.json`, raw);
     const native = JSON.parse(raw);
     assert.deepEqual(native.errors, []);
@@ -135,7 +147,7 @@ try {
         + `function store_fixture_name($archive) { return file_put_contents('/work/' . ${fileName}, 'fixture'); }\n`;
       writeFileSync(join(dir, 'helper.php'), helper);
       writeFileSync(join(dir, 'main.php'), main);
-      const raw = scan(dir, '/opt/factory/rules/semgrep-pattern-limited.yml', fixed);
+      const raw = scan(dir, '/opt/factory/rules/semgrep-pattern-limited.yml');
       const { results, errors } = JSON.parse(raw);
       assert.deepEqual(errors, []);
       assert.deepEqual(results.map(result => result.check_id).sort(), guarded ? [] : addedRules);
@@ -148,12 +160,62 @@ try {
         sources: { 'helper.php': hash(helper), 'main.php': hash(main) } };
     }
   }
+  if (variant === '--extended') {
+    const dir = join(root, 'inclusion');
+    mkdirSync(dir);
+    const expected = [];
+    for (const name of ['php-controls.php', 'php-parameter-sink-controls.php']) {
+      const text = readFileSync(join('deploy/deep-adapters/rules/tests', name), 'utf8');
+      writeFileSync(join(dir, name), text);
+      for (const [index, line] of text.split(/\r?\n/).entries()) {
+        if (line.includes('// ruleid: ' + inclusion)) expected.push(name + ':' + (index + 2));
+      }
+    }
+    assert.equal(expected.length, 5);
+    const raw = scan(dir, '/opt/factory/rules/semgrep-pattern-limited.yml');
+    const { results, errors } = JSON.parse(raw);
+    assert.deepEqual(errors, []);
+    const findings = results.filter(result => branches.includes(result.check_id));
+    assert.deepEqual([...new Set(findings.map(result => result.check_id))].sort(), branches);
+    assert.deepEqual(findings.map(result => result.path.replace(/^\/src\//, '') + ':' + result.start.line).sort(),
+      expected.sort());
+    writeFileSync(`${output}.inclusion-branches.json`, raw);
+    receipt.controls['inclusion-branches'] = { findings: findings.length, sha256: hash(raw) };
+  }
   receipt.state = 'PASS';
+  if (replayPair) {
+    replay = { schema: 'factory.php-registered-pair-capture.v1', state: 'BLOCKED', advisory: phpRegisteredAdvisory,
+      image_id: id, profile_sha256: receipt.profile_sha256, worker_sha256: hash(JSON.stringify(receipt, null, 2) + '\n'),
+      sides: {} };
+    try {
+      for (const [side, item] of Object.entries(prepareRegisteredPhpPair(root))) {
+        const stem = `${output}.${side}.registered`;
+        const captured = runAdapter(item.dir, item.files, 250000);
+        const bytes = readFileSync(contract);
+        writeFileSync(stem + '.contract.json', bytes);
+        writeFileSync(stem + '.adapter.json', captured.stdout);
+        writeFileSync(stem + '.adapter.stderr', captured.stderr);
+        assert.equal(captured.status, 0, 'Registered adapter command failed on ' + side);
+        const bound = JSON.parse(captured.stdout);
+        const accounting = bound.artifacts['coverage.json'].source_accounting;
+        assert.equal(bound.candidate_sha256, item.inventory_sha256);
+        assert.equal(accounting.state, 'COMPLETE');
+        assert.deepEqual(accounting.measured_paths, item.files.map(file => file.path));
+        replay.sides[side] = { revision: item.revision, tree: item.tree, inventory_sha256: item.inventory_sha256,
+          contract_sha256: hash(bytes), adapter_sha256: hash(captured.stdout), scanned: accounting.measured_paths.length };
+      }
+      replay.state = 'PASS';
+    } catch (error) {
+      replay.error = error.message;
+    }
+  }
 } catch (error) {
   receipt.error = error.message;
 } finally {
   rmSync(root, { recursive: true, force: true });
   writeFileSync(output, JSON.stringify(receipt, null, 2) + '\n');
+  if (replay) writeFileSync(output + '.registered-pair.json', JSON.stringify(replay, null, 2) + '\n');
 }
-console.log(JSON.stringify({ state: receipt.state, image_id: receipt.image_id, error: receipt.error }));
-process.exitCode = receipt.state === 'PASS' ? 0 : 1;
+console.log(JSON.stringify({ state: receipt.state, image_id: receipt.image_id, error: receipt.error,
+  ...(replay && { registered_pair: replay.state, registered_pair_error: replay.error }) }));
+process.exitCode = receipt.state === 'PASS' && (!replayPair || replay?.state === 'PASS') ? 0 : 1;

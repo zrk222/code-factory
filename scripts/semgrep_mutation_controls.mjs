@@ -161,15 +161,15 @@ export const javascriptControlEndpoints = [
 ];
 export const fixedReviewedFindingCounts = Object.freeze({
   'opt.factory.rules.c.unsafe-gets': 2,
-  'opt.factory.rules.csharp.disabled-certificate-verification': 1,
-  'opt.factory.rules.csharp.request-command-injection': 7,
+  'opt.factory.rules.csharp.disabled-certificate-verification': 5,
+  'opt.factory.rules.csharp.request-command-injection': 9,
   'opt.factory.rules.csharp.request-sql-injection': 10,
   'opt.factory.rules.go.archive-path-traversal': 4,
   'opt.factory.rules.go.disabled-tls-verification': 2,
   'opt.factory.rules.go.disabled-default-execution-policy': 2,
   'opt.factory.rules.go.parameter-path-join-without-containment': 1,
-  'opt.factory.rules.go.parameter-shell-command': 4,
-  'opt.factory.rules.go.parameter-sql-text': 13,
+  'opt.factory.rules.go.parameter-shell-command': 5,
+  'opt.factory.rules.go.parameter-sql-text': 17,
   'opt.factory.rules.go.request-command-injection': 8,
   'opt.factory.rules.go.request-html-injection': 6,
   'opt.factory.rules.go.request-path-traversal': 1,
@@ -178,7 +178,7 @@ export const fixedReviewedFindingCounts = Object.freeze({
   'opt.factory.rules.go.tls-peer-not-verified': 5,
   'opt.factory.rules.java.archive-path-traversal': 3,
   'opt.factory.rules.java.disabled-hostname-verification': 5,
-  'opt.factory.rules.java.parameter-sql-text': 13,
+  'opt.factory.rules.java.parameter-sql-text': 16,
   'opt.factory.rules.java.request-command-injection': 8,
   'opt.factory.rules.java.request-html-injection': 1,
   'opt.factory.rules.java.request-path-traversal': 1,
@@ -195,12 +195,12 @@ export const fixedReviewedFindingCounts = Object.freeze({
   'opt.factory.rules.javascript.request-sql-injection': 3,
   'opt.factory.rules.javascript.tls-reject-unauthorized-disabled': 1,
   'opt.factory.rules.php.archive-path-traversal': 3,
-  'opt.factory.rules.php.parameter-shell-command': 1,
+  'opt.factory.rules.php.parameter-shell-command': 2,
   'opt.factory.rules.php.parameter-sql-text': 16,
   'opt.factory.rules.php.request-command-injection': 19,
   'opt.factory.rules.php.request-file-inclusion': 5,
-  'opt.factory.rules.php.request-html-injection': 4,
-  'opt.factory.rules.php.request-path-traversal': 13,
+  'opt.factory.rules.php.request-html-injection': 10,
+  'opt.factory.rules.php.request-path-traversal': 23,
   'opt.factory.rules.php.request-sql-injection': 19,
   'opt.factory.rules.php.request-unsafe-deserialization': 9,
   'opt.factory.rules.python.archive-path-traversal': 4,
@@ -217,7 +217,7 @@ export const fixedReviewedFindingCounts = Object.freeze({
   'opt.factory.rules.python.unsafe-deserialization-unscoped': 10,
   'opt.factory.rules.ruby.archive-path-traversal': 2,
   'opt.factory.rules.ruby.disabled-tls-verification': 9,
-  'opt.factory.rules.ruby.parameter-shell-command': 14,
+  'opt.factory.rules.ruby.parameter-shell-command': 17,
   'opt.factory.rules.ruby.parameter-sql-text': 12,
   'opt.factory.rules.ruby.request-command-injection': 4,
   'opt.factory.rules.ruby.request-html-injection': 1,
@@ -319,7 +319,7 @@ export function verifyJavascriptControlMatrix(manifest) {
 
 // Reviewed totals bind the enabled rule set and exact annotated finding count.
 const REVIEWED_RULES = 65;
-const REVIEWED_FINDINGS = 483;
+const REVIEWED_FINDINGS = 517;
 
 export function verifyFindingCountMatrix(manifest, ruleIds) {
   const expectedRuleIds = Object.keys(fixedReviewedFindingCounts).sort();
@@ -348,7 +348,7 @@ export function verifyFlowControlMatrix(manifest, safeCounts, ruleIds) {
   const requiredCounts = {
     go: { command: 5, sql: 4 },
     java: { command: 3, sql: 7 },
-    csharp: { command: 3, sql: 3 },
+    csharp: { command: 5, sql: 3 },
     ruby: { command: 3, sql: 4 },
   };
   for (const [language, families] of Object.entries(requiredCounts)) {

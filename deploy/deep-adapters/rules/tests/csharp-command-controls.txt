@@ -36,3 +36,88 @@ class ShellLauncherControls {
         return Process.Start(info);
     }
 }
+
+
+class RunnerBuilderControls {
+  ProcessConfiguration Wrap(ProcessConfiguration target, ProcessConfiguration runner) {
+    string joined;
+    if (runner.TargetFilePath.IndexOf("pwsh") >= 0) {
+      // source: csharp.request-command-injection
+      string prefix = runner.Arguments;
+      string value = target.TargetFilePath;
+      joined = $"{prefix} {value}".Trim();
+    } else {
+      joined = "summary";
+    }
+    // ruleid: csharp.request-command-injection
+    var builder = new ProcessConfigurationBuilder(runner.TargetFilePath).SetArguments(joined).SetMode(SafeMode);
+    return builder.Build();
+  }
+}
+
+class OtherReceiverBuilderControls {
+  ProcessConfiguration Wrap(ProcessConfiguration target, ProcessConfiguration runner) {
+    string joined;
+    if (runner.TargetFilePath.IndexOf("pwsh") >= 0) {
+      string prefix = runner.Arguments;
+      string value = target.TargetFilePath;
+      joined = $"{prefix} {value}".Trim();
+    } else {
+      joined = "summary";
+    }
+    // ok: csharp.request-command-injection
+    var builder = new ProcessConfigurationBuilder(target.TargetFilePath).SetArguments(joined).SetMode(SafeMode);
+    return builder.Build();
+  }
+}
+
+class TokenizedBuilderControls {
+  ProcessConfiguration Wrap(ProcessConfiguration target, ProcessConfiguration runner) {
+    string joined;
+    if (runner.TargetFilePath.IndexOf("pwsh") >= 0) {
+      string prefix = runner.Arguments;
+      string value = target.TargetFilePath;
+      joined = $"{prefix} {value}".Trim();
+    } else {
+      joined = "summary";
+    }
+    var tokens = new[] { "summary", target.TargetFilePath };
+    // ok: csharp.request-command-injection
+    var builder = new ProcessConfigurationBuilder(runner.TargetFilePath).SetArguments(tokens).SetMode(SafeMode);
+    return builder.Build();
+  }
+}
+
+class UnrelatedArgumentsBuilderControls {
+  ProcessConfiguration Wrap(ProcessConfiguration target, ProcessConfiguration runner) {
+    string joined;
+    if (runner.TargetFilePath.IndexOf("pwsh") >= 0) {
+      string ignored = runner.Arguments;
+      string prefix = "default";
+      string value = target.TargetFilePath;
+      joined = $"{prefix} {value}".Trim();
+    } else {
+      joined = "summary";
+    }
+    // ok: csharp.request-command-injection
+    var builder = new ProcessConfigurationBuilder(runner.TargetFilePath).SetArguments(joined).SetMode(SafeMode);
+    return builder.Build();
+  }
+}
+
+class NamedRunnerBuilderControls {
+  ProcessConfiguration Wrap(ProcessConfiguration target, ProcessConfiguration runner) {
+    string joined;
+    if (runner.TargetFilePath.IndexOf("powershell.exe") >= 0) {
+      // source: csharp.request-command-injection
+      string prefix = runner.Arguments;
+      string value = target.TargetFilePath;
+      joined = $"{prefix} {value}".Trim();
+    } else {
+      joined = "summary";
+    }
+    // ruleid: csharp.request-command-injection
+    var builder = new ProcessConfigurationBuilder(runner.TargetFilePath).SetArguments(joined).SetMode(SafeMode);
+    return builder.Build();
+  }
+}

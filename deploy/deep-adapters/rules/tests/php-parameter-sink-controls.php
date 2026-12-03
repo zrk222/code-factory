@@ -269,3 +269,58 @@ function resolveHostControls($resolver, $host)
     // ok: php.parameter-sql-text
     return $resolver->query($host, 'A')->answer;
 }
+
+
+class ShellFieldPositiveControls extends Base {
+  // source: php.parameter-shell-command
+  public function __construct($input) {
+    // ruleid: php.parameter-shell-command
+    $this->term = $input['term'];
+  }
+  public function read() {
+    if ($this->enabled()) {
+      $output = shell_exec('report ' . $this->term . ' --summary');
+    }
+  }
+}
+
+class ShellFieldEscapedControls extends Base {
+  public function __construct($input) {
+    // ok: php.parameter-shell-command
+    $this->term = escapeshellarg($input['term']);
+  }
+  public function read() {
+    $output = shell_exec('report ' . $this->term . ' --summary');
+  }
+}
+
+class ShellFieldUnrelatedControls extends Base {
+  public function __construct($input) {
+    // ok: php.parameter-shell-command
+    $this->other = $input['other'];
+  }
+  public function read() {
+    $output = shell_exec('report ' . $this->term . ' --summary');
+  }
+}
+
+class ShellFieldEscapedAtUseControls extends Base {
+  public function __construct($input) {
+    // ok: php.parameter-shell-command
+    $this->term = $input['term'];
+  }
+  public function read() {
+    $output = shell_exec('report ' . escapeshellarg($this->term) . ' --summary');
+  }
+}
+
+class ShellFieldReassignedControls extends Base {
+  public function __construct($input) {
+    // ok: php.parameter-shell-command
+    $this->term = $input['term'];
+  }
+  public function read() {
+    $this->term = 'summary';
+    $output = shell_exec('report ' . $this->term . ' --summary');
+  }
+}

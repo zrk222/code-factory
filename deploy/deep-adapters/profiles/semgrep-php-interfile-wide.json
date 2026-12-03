@@ -3,7 +3,7 @@
   "engine": "semgrep",
   "mode": "pattern-php-interfile-wide",
   "tool_version": "2.0.0",
-  "ruleset_sha256": "e43c707a7c8323d69ecbc86f045d8d92c258bcb6aba44e61c72a5d0bb8b9c911",
+  "ruleset_sha256": "5751e523492edb6f3d0fba97e9db6bd659cf66b627717d8d8b6f49d36d4a5bb8",
   "commands": [{
     "argv": [
       "/usr/bin/opengrep", "scan", "--disable-version-check", "--no-git-ignore",

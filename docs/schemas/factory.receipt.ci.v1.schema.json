@@ -1,0 +1,178 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Code Factory CI receipt v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "ok",
+    "identity",
+    "issued_at",
+    "commands",
+    "environment",
+    "dependencies",
+    "junit_sha256",
+    "check_receipt_sha256",
+    "authority",
+    "signature_status"
+  ],
+  "properties": {
+    "schema": {
+      "const": "factory.receipt.ci.v1"
+    },
+    "ok": {
+      "const": true
+    },
+    "authority": {
+      "const": "none"
+    },
+    "signature_status": {
+      "const": "requires_verified_ci_attestation"
+    },
+    "identity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "commit",
+        "workflow_commit",
+        "repository",
+        "ref",
+        "run_id",
+        "run_attempt",
+        "runner_os"
+      ],
+      "properties": {
+        "commit": {
+          "$ref": "#/$defs/commit"
+        },
+        "workflow_commit": {
+          "$ref": "#/$defs/commit"
+        },
+        "repository": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+        },
+        "ref": {
+          "const": "refs/heads/main"
+        },
+        "run_id": {
+          "$ref": "#/$defs/positiveString"
+        },
+        "run_attempt": {
+          "$ref": "#/$defs/positiveString"
+        },
+        "runner_os": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "issued_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "commands": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "argv",
+          "exit_code",
+          "log_sha256"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]*$"
+          },
+          "argv": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string"
+            }
+          },
+          "exit_code": {
+            "const": 0
+          },
+          "log_sha256": {
+            "$ref": "#/$defs/sha256"
+          }
+        }
+      }
+    },
+    "environment": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object"
+      }
+    },
+    "dependencies": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "junit_sha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "check_receipt_sha256": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/sha256"
+      }
+    },
+    "check_producers": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "job_id",
+          "run_id",
+          "run_attempt",
+          "workflow_commit"
+        ],
+        "properties": {
+          "job_id": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "run_id": {
+            "$ref": "#/$defs/positiveString"
+          },
+          "run_attempt": {
+            "$ref": "#/$defs/positiveString"
+          },
+          "workflow_commit": {
+            "$ref": "#/$defs/commit"
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "commit": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{40}$",
+      "minLength": 40,
+      "maxLength": 40
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$",
+      "minLength": 64,
+      "maxLength": 64
+    },
+    "positiveString": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]*$"
+    }
+  }
+}
