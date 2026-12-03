@@ -3606,7 +3606,9 @@ def _native_source_accounting(
     return _deep_audit_io._native_runtime_accounting(report, inventory, lane)
 
 
-def _semgrep_source_accounting(execution, inventory, lane, *, execution_context=None):
+def _semgrep_source_accounting(
+    execution, inventory, lane, *, execution_context=None, rule_sources=None
+):
     sources = {item["path"]: item["sha256"] for item in inventory["files"]}
     checked = _deep_audit_io.verify_semgrep_rule_execution(
         execution["semgrep_rule_execution"],
@@ -3615,6 +3617,10 @@ def _semgrep_source_accounting(execution, inventory, lane, *, execution_context=
         execution["raw_report"],
         execution_context=execution_context,
     )
+    if rule_sources is not None:
+        rule_sources.update(
+            (rule["rule_id"], rule["executed_sources"]) for rule in checked["rules"]
+        )
     measured = set().union(
         *(set(rule["executed_sources"]) for rule in checked["rules"])
     )
