@@ -344,10 +344,11 @@ class PolicyControls {
 
 export function verifyGoBuildOptions(sarif) {
   return verifyGoRuleLocations(sarif, 'go/factory-file-derived-build-option',
-    [['nested/compiler_options.go', 24], ['nested/compiler_options.go', 39]], 'external/cwe/cwe-078');
+    [['nested/compiler_options.go', 24], ['nested/compiler_options.go', 39]], 'external/cwe/cwe-078',
+    'Expected only the two executed file-derived compiler options');
 }
 
-function verifyGoRuleLocations(sarif, rule, expected, cwe) {
+function verifyGoRuleLocations(sarif, rule, expected, cwe, errorMessage = `Unexpected locations or CWE binding for ${rule}`) {
   const alerts = sarif.runs.flatMap(run => run.results ?? []).filter(result => result.ruleId === rule);
   const locations = alerts.flatMap(alert => alert.locations ?? []).map(({ physicalLocation }) =>
     [physicalLocation?.artifactLocation?.uri, physicalLocation?.region?.startLine]);
@@ -355,7 +356,7 @@ function verifyGoRuleLocations(sarif, rule, expected, cwe) {
   if (alerts.length !== expected.length || alerts.some(alert => alert.locations?.length !== 1)
       || !isDeepStrictEqual(locations.sort(compareRecords), expected)
       || metadata.length !== 1 || !metadata[0].properties?.tags?.includes(cwe)) {
-    throw new Error(`Unexpected locations or CWE binding for ${rule}`);
+    throw new Error(errorMessage);
   }
   return { rule, locations };
 }
