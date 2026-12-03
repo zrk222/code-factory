@@ -3300,6 +3300,21 @@ def test_codeql_worker_builds_compile_only_the_python_suite():
         if language == "python":
             assert "query compile --precompile" in instructions
             assert "python-security-extended.qls" in instructions
+        elif language == "javascript":
+            assert "query compile" not in instructions
+            assert (
+                'codeql-check-suite javascript 2.4.6 "$pack/security-extended.qls"'
+                in instructions
+            )
+            worker = Path("deploy/deep-adapters")
+            checker = (worker / "bin/codeql-check-suite").read_text(encoding="utf-8")
+            suite = (
+                worker
+                / "rules/codeql-models/javascript-iframe-validation/security-extended.qls"
+            ).read_text(encoding="utf-8")
+            assert "resolve queries" in checker
+            assert 'with_suffix(".qlx").is_file()' in checker
+            assert "javascript-security-extended.qls" in suite
         else:
             assert "query compile" not in instructions
             assert "resolve queries" in instructions
