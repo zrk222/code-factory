@@ -61,6 +61,23 @@ test('investigator preserves strict score and prioritizes exact evidence for unr
   assert.deepEqual(result.reflection, [{ route: 'review_bound_path', cases: 1, with_review_candidates: 1 }]);
 });
 
+test('investigator preserves raw native alerts, zero alerts and unknown legacy counts', () => {
+  const rawCounts = [{ old: 2, fixed: 0 }, { old: 0, fixed: 0 }, undefined];
+  const inputs = rawCounts.map((counts, index) => ({
+    bundle_sha256: String(index + 1).repeat(64),
+    sides: { old: { sarif_sha256: sourceReport }, fixed: { sarif_sha256: manifest } },
+    family_alert_counts: { old: { total: 0 }, fixed: { total: 0 } },
+    ...(counts ? { raw_alert_counts: counts } : {}),
+  }));
+  const result = investigateRecall(receipt(caseReceipt({ traceFlow: {
+    changed_file_family_alerts: [], native_detector_inputs: inputs,
+  } })), investigator);
+  assert.equal(result.strict_hits, 1);
+  assert.deepEqual(result.observations[0].evidence.native_detector_inputs,
+    inputs.map((input, index) => ({ ...input, raw_alert_counts: rawCounts[index] ?? null })));
+  assert.deepEqual(result.observations[0].evidence.candidates, []);
+});
+
 test('scannable repair reconciles exact side and source coverage without changing credit', () => {
   const path = 'cross.ts';
   const gap = side => ({ side, path, state: 'cross_language' });
@@ -116,7 +133,8 @@ test('paired traces reach review with both reports and the exact old input paths
   const review = traceFlow => investigateRecall(receipt(caseReceipt({ traceFlow })), investigator);
   const reviewed = review(flow);
   assert.equal(reviewed.strict_hits, 1);
-  assert.deepEqual(reviewed.observations[0].evidence.native_detector_inputs, flow.native_detector_inputs);
+  assert.deepEqual(reviewed.observations[0].evidence.native_detector_inputs,
+    [{ ...flow.native_detector_inputs[0], raw_alert_counts: null }]);
   const traces = reviewed.observations[0].evidence.trace_reviews;
   assert.deepEqual(traces.map(item => item.engine), ['pattern', 'codeql']);
   for (const item of traces) {

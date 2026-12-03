@@ -951,6 +951,7 @@ function caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceC
     const detectorInputs = completeArms.map(arm => ({
       bundle_sha256: arm.native_bundle_sha256,
       family_queries: arm.detector_arm.case_family_queries,
+      raw_alert_counts: arm.native_alerts,
       family_alert_counts: {
         old: arm.native_family_alerts.old,
         fixed: arm.native_family_alerts.fixed,

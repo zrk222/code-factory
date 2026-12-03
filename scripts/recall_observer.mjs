@@ -203,7 +203,8 @@ function observe(row, verifiedSources) {
     follow_up, candidates, fixed_side_alerts: alerts.fixed,
     ...(scannableInputs.length ? { scannable_follow_up: scannableInputs } : {}),
     ...(detectorGaps.length ? { scannable_detector_gaps: detectorGaps } : {}),
-    ...(native_detector_inputs?.length ? { native_detector_inputs } : {}),
+    ...(native_detector_inputs?.length ? { native_detector_inputs: native_detector_inputs.map(input =>
+      ({ ...input, raw_alert_counts: input.raw_alert_counts ?? null })) } : {}),
     ...(sql_mapper_handoffs?.length ? { sql_mapper_handoffs } : {}),
     ...(php_detector_replay ? { php_detector_replay } : {}),
     ...(outside_family_alert_changes?.length ? { outside_family_alert_changes } : {}),
