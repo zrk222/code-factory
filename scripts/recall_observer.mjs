@@ -379,7 +379,19 @@ function collectObservations(rows, manifestSha, cache, verifiedContext) {
     const evidence = observe(row, verifiedContext?.get(row.advisory) ?? []);
     const observationSha = caseDigest([pin, evidence]);
     if (sameObservation(cache.get(row.advisory), pin, observationSha)) reused++;
-    observations.push({ ...pin, evidence, observation_sha256: observationSha });
+    // Derive review diagnostics separately so older observation hashes remain reusable.
+    const native_alert_diagnostics = (evidence.native_detector_inputs ?? []).map(input => {
+      const raw = input.raw_alert_counts?.old;
+      const family = input.family_alert_counts?.old?.total;
+      let status = 'unknown';
+      if (raw === 0) status = 'zero_raw_alerts';
+      else if (Number.isSafeInteger(raw) && raw > 0 && family === 0) status = 'raw_alerts_without_registered_family';
+      else if (Number.isSafeInteger(raw) && Number.isSafeInteger(family)
+        && family > 0 && raw >= family) status = 'registered_family_alerts';
+      return { bundle_sha256: input.bundle_sha256, status };
+    });
+    if (!native_alert_diagnostics.length) native_alert_diagnostics.push({ bundle_sha256: null, status: 'unknown' });
+    observations.push({ ...pin, evidence, observation_sha256: observationSha, native_alert_diagnostics });
   }
   return { observations, strict, reused };
 }

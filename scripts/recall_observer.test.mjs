@@ -53,6 +53,7 @@ test('investigator preserves strict score and prioritizes exact evidence for unr
   assert.deepEqual(input, copy);
   assert.equal(result.strict_hits, 1);
   assert.equal(result.unresolved_cases, 1);
+  assert.deepEqual(result.observations[0].native_alert_diagnostics, [{ bundle_sha256: null, status: 'unknown' }]);
   assert.equal(result.manifest.authority, 'review_only');
   const { candidates, fixed_side_alerts } = result.observations[0].evidence;
   assert.deepEqual(candidates.map(row => [row.path, row.fixed_side_alert_on_same_path]),
@@ -62,20 +63,30 @@ test('investigator preserves strict score and prioritizes exact evidence for unr
 });
 
 test('investigator preserves raw native alerts, zero alerts and unknown legacy counts', () => {
-  const rawCounts = [{ old: 2, fixed: 0 }, { old: 0, fixed: 0 }, undefined];
+  const rawCounts = [{ old: 2, fixed: 0 }, { old: 0, fixed: 0 }, undefined, { old: 1, fixed: 0 }];
   const inputs = rawCounts.map((counts, index) => ({
     bundle_sha256: String(index + 1).repeat(64),
     sides: { old: { sarif_sha256: sourceReport }, fixed: { sarif_sha256: manifest } },
-    family_alert_counts: { old: { total: 0 }, fixed: { total: 0 } },
+    family_alert_counts: { old: { total: index === 3 ? 1 : 0 }, fixed: { total: 0 } },
     ...(counts ? { raw_alert_counts: counts } : {}),
   }));
-  const result = investigateRecall(receipt(caseReceipt({ traceFlow: {
+  const input = receipt(caseReceipt({ traceFlow: {
     changed_file_family_alerts: [], native_detector_inputs: inputs,
-  } })), investigator);
+  } }));
+  const result = investigateRecall(input, investigator);
   assert.equal(result.strict_hits, 1);
-  assert.deepEqual(result.observations[0].evidence.native_detector_inputs,
+  const [observation] = result.observations;
+  assert.deepEqual(observation.evidence.native_detector_inputs,
     inputs.map((input, index) => ({ ...input, raw_alert_counts: rawCounts[index] ?? null })));
-  assert.deepEqual(result.observations[0].evidence.candidates, []);
+  assert.deepEqual(observation.evidence.candidates, []);
+  assert.deepEqual(observation.native_alert_diagnostics, [
+    'raw_alerts_without_registered_family', 'zero_raw_alerts', 'unknown', 'registered_family_alerts',
+  ].map((status, index) => ({ bundle_sha256: inputs[index].bundle_sha256, status })));
+  const prior = structuredClone(result);
+  delete prior.observations[0].native_alert_diagnostics;
+  const resumed = investigateRecall(input, investigator, prior);
+  assert.equal(resumed.reused_observations, 1);
+  assert.deepEqual(resumed.observations, result.observations);
 });
 
 test('scannable repair reconciles exact side and source coverage without changing credit', () => {
