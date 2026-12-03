@@ -354,7 +354,10 @@ def test_bounded_runner_refuses_oversized_stdin_before_capture(tmp_path, monkeyp
 
     monkeypatch.setattr(runtime_audit_process, "MAX_OUTPUT", 8)
     target = tmp_path / "stdout.bin"
-    with pytest.raises(runtime_audit_process.RuntimeAuditError, match="E_NATIVE_INPUT"):
+    with pytest.raises(
+        runtime_audit_process.RuntimeAuditError,
+        match="E_NATIVE_BUDGET.*command input exceeds byte budget",
+    ):
         runtime_audit_process.run_bounded_command(
             [sys.executable, "-c", "pass"],
             tmp_path,
