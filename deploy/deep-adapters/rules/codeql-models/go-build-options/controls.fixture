@@ -1,0 +1,68 @@
+package native
+
+import (
+	"encoding/json"
+	"os"; "os/exec"
+)
+
+type manifest struct { CompilerOptions string }
+
+func loadManifest(path string) (manifest, error) {
+	var value manifest
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return value, err
+	}
+	if err := json.Unmarshal(data, &value); err != nil {
+		return value, err
+	}
+	return value, nil
+}
+
+func manifestOptions(path string) []string {
+	value, _ := loadManifest(path)
+	return []string{"make", "-f", "Makefile", "CFLAGS=" + value.CompilerOptions}
+}
+
+func literalOptions() []string {
+	value := manifest{CompilerOptions: "-O2"}
+	return []string{"make", "-f", "Makefile", "CFLAGS=" + value.CompilerOptions}
+}
+
+func otherArguments(path string) []string {
+	value, _ := loadManifest(path)
+	return []string{"printf", "%s", "CFLAGS=" + value.CompilerOptions}
+}
+
+func directFileOptions(path string) []string {
+	value, _ := os.ReadFile(path)
+	return []string{"make", "-f", "Makefile", "CFLAGS=" + string(value)}
+}
+
+func inertCommands(path string) []*exec.Cmd {
+	decoded := manifestOptions(path)
+	file := directFileOptions(path)
+	literal := literalOptions()
+	unrelated := otherArguments(path)
+	return []*exec.Cmd{
+		exec.Command(decoded[0], decoded[1:]...),
+		exec.Command(file[0], file[1:]...),
+		exec.Command(literal[0], literal[1:]...),
+		exec.Command(unrelated[0], unrelated[1:]...),
+	}
+}
+
+func unconsumedOptions(path string) []string {
+	value, _ := os.ReadFile(path)
+	return []string{"make", "-f", "Makefile", "CFLAGS=" + string(value)}
+}
+
+func locallyValidatedFlags(path string) *exec.Cmd {
+	value, _ := loadManifest(path)
+	checked := "-O2"
+	if value.CompilerOptions == "-g" {
+		checked = "-g"
+	}
+	argv := []string{"make", "-f", "Makefile", "CFLAGS=" + checked}
+	return exec.Command(argv[0], argv[1:]...)
+}

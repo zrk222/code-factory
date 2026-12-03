@@ -66,6 +66,7 @@ const knownIndexOwners = new Set([
   ['artifacts', null, 'location'], // Validated self-indices.
   ['invocations', null, 'toolExecutionNotifications', null, 'descriptor'],
   ['properties', 'metricResults', null, 'rule'],
+  ['results', null, 'rule'],
 ].map(path => JSON.stringify(path)));
 
 function hasArtifactIndexReference(value, path = []) {
@@ -202,6 +203,7 @@ class PolicyControls {
       'nested/go.mod': 'module example.test/native\n\ngo 1.24.0\n',
       'nested/compute.go': 'package native\n\nfunc Add(x, y int) int { return x + y }\n',
       'nested/compute_test.go': 'package native\n\nimport "testing"\n\nfunc TestCompileOnly(*testing.T) { panic("not an execution test") }\n',
+      'nested/compiler_options.go': readFileSync(new URL('../deploy/deep-adapters/rules/codeql-models/go-build-options/controls.fixture', import.meta.url), 'utf8'),
     },
     rust: {
       'Cargo.toml': '[package]\nname = "native_control"\nversion = "0.0.1"\nedition = "2021"\n',
@@ -285,6 +287,7 @@ class PolicyControls {
       return verifyStructuralBundle(JSON.parse(stdout), candidate, expected, pins);
     });
     assertStructuralParity(...runs);
+    if (language === 'go') receipt.build_option_control = verifyGoBuildOptions(runs[0].sarif);
     if (language === 'java') {
       const rule = 'factory/java/svconfigurator-legacy-tls';
       const cwe = 'external/cwe/cwe-295';
@@ -332,6 +335,21 @@ class PolicyControls {
   }
   console.log(JSON.stringify({ state: receipt.state, image_id: receipt.image_id, error: receipt.error }));
   process.exitCode = receipt.state === 'PASS' ? 0 : 1;
+}
+
+export function verifyGoBuildOptions(sarif) {
+  const rule = 'go/factory-file-derived-build-option';
+  const alerts = sarif.runs.flatMap(run => run.results ?? []).filter(result => result.ruleId === rule);
+  const locations = alerts.flatMap(alert => alert.locations ?? []).map(({ physicalLocation }) =>
+    [physicalLocation?.artifactLocation?.uri, physicalLocation?.region?.startLine]);
+  const metadata = sarif.runs.flatMap(run => run.tool.driver.rules ?? []).filter(descriptor => descriptor.id === rule);
+  const expected = [['nested/compiler_options.go', 24], ['nested/compiler_options.go', 39]];
+  if (alerts.length !== expected.length || alerts.some(alert => alert.locations?.length !== 1)
+      || !isDeepStrictEqual(locations.sort(compareRecords), expected)
+      || metadata.length !== 1 || !metadata[0].properties?.tags?.includes('external/cwe/cwe-078')) {
+    throw new Error('Expected only the two executed file-derived compiler options');
+  }
+  return { rule, locations };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

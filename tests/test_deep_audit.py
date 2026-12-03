@@ -5737,6 +5737,10 @@ def test_codeql_selection_verifier_accepts_baseline_and_exact_target_mutation():
             "factory/java/svconfigurator-legacy-tls",
             "factory/java-legacy-tls/0.0.1/LegacyTlsFactory.ql",
         ),
+        (
+            "go/factory-file-derived-build-option",
+            "factory/go-build-options/0.0.1/FileDerivedBuildOption.ql",
+        ),
     ],
 )
 def test_codeql_selection_binds_only_approved_factory_pack_members(rule, path):
@@ -6241,6 +6245,10 @@ def test_codeql_result_path_maps_exact_versioned_inventory_path():
     assert (
         _codeql_result_path("factory/java-legacy-tls/0.0.1/LegacyTlsFactory.ql")
         == "results/factory/java-legacy-tls/LegacyTlsFactory.bqrs"
+    )
+    assert (
+        _codeql_result_path("factory/go-build-options/0.0.1/FileDerivedBuildOption.ql")
+        == "results/factory/go-build-options/FileDerivedBuildOption.bqrs"
     )
     assert (
         _codeql_result_path(

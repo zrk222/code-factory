@@ -3,7 +3,25 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { downloadFeed, evaluate, matchesVersion, parseManifest, targets, trackerUrl } from './verify_worker_cves.mjs';
-import { assertStructuralParity, verifyStructuralBundle } from './verify_codeql_structural.mjs';
+import { assertStructuralParity, verifyGoBuildOptions, verifyStructuralBundle } from './verify_codeql_structural.mjs';
+
+test('Go build-option controls require one primary location per finding', () => {
+  const ruleId = 'go/factory-file-derived-build-option';
+  const results = [24, 39].map(startLine => ({
+    ruleId,
+    locations: [{ physicalLocation: { artifactLocation: { uri: 'nested/compiler_options.go' }, region: { startLine } } }],
+  }));
+  const run = {
+    tool: { driver: { rules: [{ id: ruleId, properties: { tags: ['external/cwe/cwe-078'] } }] } },
+    results,
+  };
+  const sarif = { runs: [run] };
+  assert.equal(verifyGoBuildOptions(sarif).locations.length, 2);
+  run.results = [{ ruleId, locations: results.flatMap(result => result.locations) }];
+  assert.throws(() => verifyGoBuildOptions(sarif), /Expected only the two/);
+  run.results = [...results, { ruleId, locations: [] }];
+  assert.throws(() => verifyGoBuildOptions(sarif), /Expected only the two/);
+});
 
 test('compiled fixture parity ignores known timing fields and detects native evidence drift', () => {
   const expected = [{ path: 'Example.java', sha256: 'source-hash' }];
@@ -104,6 +122,8 @@ test('Go fixture parity permits unordered extraction evidence with unreferenced 
         artifacts: order.map((uri, index) => ({ location: { uri, index, uriBaseId: '%SRCROOT%' } })),
         invocations: [{ toolExecutionNotifications: notifications }],
         properties: { metricResults: [{ rule: { id: 'go/summary/lines-of-code', index: 34 }, value: 3 }] },
+        results: [{ rule: { id: 'go/fixture', index: 35 },
+          locations: [{ physicalLocation: { artifactLocation: { uri: 'nested/compute.go' }, region: { startLine: 4 } } }] }],
       }] },
       coverage: {},
     };
@@ -113,6 +133,10 @@ test('Go fixture parity permits unordered extraction evidence with unreferenced 
   const original = structuredClone(repeat);
   assertStructuralParity(first, repeat);
   assert.deepEqual(repeat, original);
+
+  const ruleDrift = structuredClone(repeat);
+  ruleDrift.sarif.runs[0].results[0].rule.index = 36;
+  assert.throws(() => assertStructuralParity(first, ruleDrift), /changed on repeat \(report\)/);
 
   const artifactDrift = structuredClone(repeat);
   artifactDrift.sarif.runs[0].artifacts[0].hashes = { 'sha-256': 'changed' };

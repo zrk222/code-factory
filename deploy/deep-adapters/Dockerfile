@@ -156,7 +156,16 @@ FROM codeql-bundle AS codeql-go-worker
 USER 0:0
 COPY --from=go-sdk /usr/local/go /usr/local/go
 COPY --chmod=0555 deploy/deep-adapters/bin/codeql-check-suite /opt/factory/bin/codeql-check-suite
-RUN /opt/factory/bin/codeql-check-suite go 1.6.11
+COPY deploy/deep-adapters/rules/codeql-models/go-build-options/ /opt/codeql/codeql/qlpacks/factory/go-build-options/0.0.1/
+RUN pack=/opt/codeql/codeql/qlpacks/factory/go-build-options/0.0.1 \
+ && compiled=/tmp/go-pack/factory/go-build-options/0.0.1 \
+ && /opt/codeql/codeql/codeql pack create --threads=1 --ram=2800 --output=/tmp/go-pack "$pack" \
+ && cp "$compiled/FileDerivedBuildOption.qlx" "$pack/" \
+ && mkdir -p "$pack/.codeql" \
+ && cp -a "$compiled/.codeql/precompiled" "$pack/.codeql/" \
+ && chmod -R a+rX "$pack" \
+ && rm -r /tmp/go-pack \
+ && /opt/factory/bin/codeql-check-suite go 1.6.11 "$pack/security-extended.qls"
 ENV PATH=/usr/local/go/bin:$PATH
 COPY --chown=1000:1000 deploy/deep-adapters/profiles/codeql-go-full.json /opt/factory/adapter-profile.json
 USER 1000:1000
