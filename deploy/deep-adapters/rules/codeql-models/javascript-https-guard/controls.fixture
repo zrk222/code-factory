@@ -1,0 +1,27 @@
+import isURL from "validator/lib/isURL";
+
+export function unguardedExternalIngress() {
+  const frame = document.createElement("iframe");
+  frame.src = window.name; // stock-candidate
+}
+
+export function trustedLiteral() {
+  const frame = document.createElement("iframe");
+  frame.src = "https://example.invalid/";
+}
+
+export function strictGuard() {
+  const url = window.name;
+  if (!isURL(url, { protocols: ["https"], require_protocol: true })) return;
+  const frame = document.createElement("iframe");
+  frame.src = url; // stock-only
+  const description = document.createElement("div");
+  description.innerHTML = url; // stock-candidate
+}
+
+export function unknownOverride(options: object) {
+  const url = window.name;
+  if (!isURL(url, { protocols: ["https"], require_protocol: true, ...options })) return;
+  const frame = document.createElement("iframe");
+  frame.src = url; // stock-candidate
+}
