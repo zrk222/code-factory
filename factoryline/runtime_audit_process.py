@@ -718,7 +718,7 @@ def run_bounded_command(
 def _validate_command_io(artifact_tree, stdin_data):
     """Check bounded input and the optional writable artifact directory."""
     if stdin_data is not None and len(stdin_data) > MAX_OUTPUT:
-        raise RuntimeAuditError("E_NATIVE_INPUT", "command input exceeds byte budget")
+        raise RuntimeAuditError("E_NATIVE_BUDGET", "command input exceeds byte budget")
     if artifact_tree is not None and (
         not isinstance(artifact_tree, Path)
         or not artifact_tree.is_absolute()
