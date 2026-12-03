@@ -45,6 +45,12 @@ with the configured deserialization detector. It returned no findings in
 either revision, and all 161 strict verdicts remained unchanged.
 [Hosted PHP replay](https://github.com/zrk222/code-factory/actions/runs/47022934442).
 
+The [registered PHP capture plan](evidence/recall-exposed-php-interfile-plan.json)
+pins 12 case pairs to the current worker. All 24 source snapshots were verified.
+Three unresolved cases are now routed to paired capture by default. In local
+diagnostic scans, two pairs returned zero alerts and reported a six-call depth
+limit. Both sides of the largest pair exceeded the 120-second local deadline.
+
 ## Recall harness verification
 
 A local Node 22 run at merge commit `024509ea` passed **128 tests** across recall
