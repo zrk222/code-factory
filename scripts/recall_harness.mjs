@@ -69,6 +69,11 @@ export function familiesFor(cwes) {
 export const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 export const caseDigest = cases => sha256(JSON.stringify(cases.map(sortKeys)));
 
+export function inputFingerprint({ ghsa, revisions, source_packets, diff_sha256, changed_files_sha256 }) {
+  // The published receipt hashes the advisory and its source bindings as one object.
+  return sha256(JSON.stringify(sortKeys({ ghsa, revisions, source_packets, diff_sha256, changed_files_sha256 })));
+}
+
 export function sortKeys(value) {
   if (Array.isArray(value)) return value.map(sortKeys);
   if (value && typeof value === 'object') {
@@ -308,7 +313,7 @@ export function validateRecallManifest(manifest) {
   return observed;
 }
 
-// The production argv with only binary, ruleset and I/O substituted.
+// Bind the scanner and report to the staged source; interfile scans also need its project root.
 export function profileArgv(profile, { bin, rules, report, source, extra = [] }) {
   const argv = profile.commands[0].argv.map(arg => arg === '{report}' ? report : arg === '{source}' ? source : arg);
   argv[0] = bin;
@@ -316,6 +321,10 @@ export function profileArgv(profile, { bin, rules, report, source, extra = [] })
   if (config < 0) throw new Error('profile has no --config');
   argv[config + 1] = rules;
   argv.splice(argv.length - 1, 0, ...extra);
+  if (profile.engine === 'semgrep' && argv.includes('--enable-interfile')
+    && !argv.some(arg => arg === '--project-root' || arg.startsWith('--project-root='))) {
+    argv.splice(argv.length - 1, 0, '--project-root', source);
+  }
   return argv;
 }
 
@@ -355,7 +364,7 @@ function disjointTraceSpans(a, b) {
     lines === 0 && end != null && spans[1 - index][0] != null && end <= spans[1 - index][0]);
 }
 
-function verifiedTraceSteps(thread, finding) {
+export function verifiedTraceSteps(thread, finding) {
   const steps = thread.filter(step => step.state !== 'nonphysical');
   const sink = steps.at(-1);
   if (steps.length < 2 || sink.path !== finding.path || sink.line !== finding.line
@@ -707,12 +716,20 @@ export async function scan(context, source, report = `${source}.sarif`, collectC
   }
 }
 
-// Engine timeouts and parse failures, so a miss caused by the engine is not
-// counted as a detector miss.
+// Keep engine failures and incomplete analysis out of detector miss counts.
 function notificationKind(note) {
   const descriptor = note.descriptor?.id ?? '';
+  const detail = note.message?.text ?? '';
+  if (descriptor === 'Out of memory') return 'incomplete';
+  if (descriptor === 'SemgrepWarning' && detail.startsWith('SemgrepWarning:')) {
+    const graphMissing = detail.includes('the interfile graph could not be built:')
+      && detail.trimEnd().endsWith('interfile taint rules did not run on them');
+    const depthLimited = detail.includes('the interfile search stopped at depth ')
+      && detail.includes('with calls beyond it, so a longer chain of calls from a source to a sink is not followed');
+    if (graphMissing || depthLimited) return 'incomplete';
+  }
   // Parse messages can quote arbitrary source text after the diagnostic header.
-  const message = (note.message?.text ?? '').split(/\n|`/)[0];
+  const message = detail.split(/\n|`/)[0];
   if (/syntax|pars/i.test(descriptor)) return 'parse';
   if (/timeout|timed out/i.test(`${descriptor} ${message}`)) return 'timeout';
   return /syntax|pars/i.test(message) ? 'parse' : 'other';
@@ -728,9 +745,9 @@ export function scanNotes(sarif) {
         if (kind === 'timeout') notes.timeouts++;
         else if (kind === 'parse') {
           notes.parse_errors++;
-          if (note.level !== 'warning' && note.level !== 'note') notes.blocking_parse_errors++;
+          if (!['warning', 'note'].includes(note.level)) notes.blocking_parse_errors++;
         }
-        else if (note.level === 'error') notes.other++;
+        else if (kind === 'incomplete' || note.level === 'error') notes.other++;
       }
     }
   }
@@ -1345,10 +1362,13 @@ async function scorePreparedManifest(manifest, opts, context) {
     summary: summarize(rows), cases: rows };
 }
 
+export function scannableFollowUpPath(path) {
+  return !isTestPath(path) && SCANNABLE_EXTENSIONS.includes(extname(path).slice(1));
+}
+
 function needsScannableFollowUp(row) {
   return outcomeOf(row) !== 'hit' && Object.values(row.file_coverage ?? {}).some(files =>
-    files.some(file => file.reason === 'outside_ecosystem_language' && !isTestPath(file.path)
-      && SCANNABLE_EXTENSIONS.includes(extname(file.path).slice(1))));
+    files.some(file => file.reason === 'outside_ecosystem_language' && scannableFollowUpPath(file.path)));
 }
 
 async function score(opts) {
@@ -2602,7 +2622,7 @@ export function reviewCapturePath(root, name) {
   if (typeof name !== 'string' || isAbsolute(name) || !insideControl(root, resolve(root, name))) {
     throw new Error('Review capture path leaves the work directory');
   }
-  const target = realpathSync(resolve(root, name));
+  const target = realpathSync.native(resolve(root, name));
   if (!insideControl(root, target)) throw new Error('Review capture path leaves the work directory');
   return target;
 }

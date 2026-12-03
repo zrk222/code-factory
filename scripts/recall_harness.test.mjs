@@ -358,6 +358,15 @@ test('profile argv substitutes only binary, ruleset and I/O', () => {
     ['og', 'scan', '--disable-nosem', '--config', 'r.yml', '--sarif-output', 'o.sarif', '--taint-intrafile', '.']);
 });
 
+test('interfile scan binds the project root to the staged source by default', () => {
+  const profile = { engine: 'semgrep', commands: [{ argv: ['opengrep', 'scan', '--enable-interfile',
+    '--config', '/opt/rules.yml', '--sarif-output', '{report}', '{source}'] }] };
+  const args = { bin: 'og', rules: 'r.yml', report: 'o.sarif', source: '.' };
+  assert.deepEqual(profileArgv(profile, args).slice(-3), ['--project-root', '.', '.']);
+  assert.deepEqual(profileArgv(profile, { ...args, extra: ['--project-root=custom'] }).slice(-2),
+    ['--project-root=custom', '.']);
+});
+
 const loc = (uri, line) => ({ physicalLocation: { artifactLocation: { uri }, region: { startLine: line } } });
 const sarif = { runs: [{ results: [
   { ruleId: 'python.request-path-traversal', locations: [loc('app/files.py', 40)],
@@ -669,6 +678,28 @@ test('outcomes separate hits, misses, engine timeouts, unknowns and errors', asy
     { descriptor: { id: 'Syntax error' }, level: 'warning',
       message: { text: 'Syntax error at line A.java:1:\n `class A { int connectionTimeout; }` was unexpected' } }] }] }] });
   assert.deepEqual(quoted, { timeouts: 0, parse_errors: 1, blocking_parse_errors: 0, other: 0 });
+});
+
+test('a successful exit cannot score a side with incomplete analysis', async () => {
+  const { outcomeOf, scanNotes } = await import('./recall_harness.mjs');
+  const report = (text, id = 'SemgrepWarning') => scanNotes({ runs: [{ invocations: [{ executionSuccessful: true,
+    toolExecutionNotifications: [{ descriptor: { id }, level: 'warning',
+      message: { text } }] }] }] });
+  const failures = [
+    report('SemgrepWarning:\n 2 Go targets under . the interfile graph could not be built:'
+      + ' main.go, response.go; their interfile taint rules did not run on them'),
+    report('SemgrepWarning:\n rule marker.depth: the interfile search stopped at depth 1 with calls beyond it,'
+      + ' so a longer chain of calls from a source to a sink is not followed; --interfile-depth raises the depth'),
+    report('Out of memory when running marker.depth:\n Exceeded memory limit of 1 MiB', 'Out of memory'),
+  ];
+  const ordinary = report('SemgrepWarning:\n Unclassified advisory about enabled rules');
+  for (const incomplete of failures) {
+    for (const side of ['old', 'fixed']) {
+      const row = { status: 'scored', hunk_hit: side === 'fixed', scan_sides: { [side]: incomplete } };
+      assert.equal(outcomeOf(row), 'error');
+    }
+  }
+  assert.equal(outcomeOf({ status: 'scored', hunk_hit: false, scan_notes: ordinary }), 'miss');
 });
 
 test('observation loop queues control alerts once and gates on labels', async () => {

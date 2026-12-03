@@ -5,7 +5,8 @@ import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { caseDigest, sha256, sortKeys } from './recall_harness.mjs';
+import { fileURLToPath } from 'node:url';
+import { caseDigest, scannableFollowUpPath, sha256, sortKeys } from './recall_harness.mjs';
 import { scoreCodeqlPairs, scoreVerifiedPhpFindings } from './recall_codeql_pairs.mjs';
 
 test('PHP paired scoring keeps family localization and fixed-side residuals separate', () => {
@@ -23,6 +24,28 @@ test('PHP paired scoring keeps family localization and fixed-side residuals sepa
   assert.equal(offHunkOnly.file_hit, true);
   assert.equal(offHunkOnly.hunk_hit, false);
   assert.throws(() => scoreVerifiedPhpFindings(row, Buffer.from('wrong'), [], [], rules), /diff digest/);
+});
+
+test('extended PHP folds inclusion variants to one public rule per full span', () => {
+  const diff = Buffer.from('diff --git a/sample.php b/sample.php\n--- a/sample.php\n+++ b/sample.php\n@@ -2 +2 @@\n-old\n+new\n');
+  const row = { ecosystem: 'Packagist', cwes: ['CWE-98'], diff_sha256: sha256(diff) };
+  const parent = 'php.request-file-inclusion';
+  const request = parent + '-request', parameter = parent + '-parameter';
+  const rules = { [request]: ['incl'], [parameter]: ['incl'] };
+  const location = { path: 'sample.php', line: 2, span: [1, 0, 7] };
+  const old = [{ ...location, rule: request }, { ...location, rule: parameter },
+    { ...location, rule: parameter, span: [8, 0, 12] }];
+  const fixed = [{ ...location, rule: request }, { ...location, rule: parameter }];
+  const mode = 'pattern-php-interfile-extended';
+  const score = scoreVerifiedPhpFindings(row, diff, old, fixed, rules, mode);
+  assert.deepEqual(score.hunk_findings, [[parent, 'sample.php', 2], [parent, 'sample.php', 2]]);
+  assert.deepEqual(score.hunk_spans, [[1, 0, 7], [8, 0, 12]]);
+  assert.deepEqual(score.fixed_hunk_residuals, [[parent, 'sample.php', 2]]);
+  assert.deepEqual(score.fixed_hunk_residual_spans, [[1, 0, 7]]);
+  assert.deepEqual(score.matched_hunk_families, ['incl']);
+  assert.equal(scoreVerifiedPhpFindings(row, diff, old, fixed, rules).hunk_findings[0][0], request);
+  assert.throws(() => scoreVerifiedPhpFindings(row, diff, old, fixed, { ...rules, [request]: ['sql'] }, mode),
+    /inclusion variant families differ/);
 });
 
 const nativeFixtures = {
@@ -205,6 +228,43 @@ test('paired evidence preserves pattern traces and rejects an unbound source pat
     /Pattern trace has no bound source packet/);
 });
 
+test('registered missing source is routed separately from an incomplete scanner capture', t => {
+  const { root, row, binding, value, run, json } = stagedPair(t);
+  const empty = (index, fixed, coverageGap) => {
+    const ghsa = 'GHSA-3333-4444-555' + index;
+    const source_packets = { old: [], fixed: fixed ? binding.source_packets.fixed : [] };
+    const input = { ...binding, ghsa, source_packets };
+    const file_coverage = scannedCoverage(source_packets);
+    if (coverageGap) file_coverage.fixed[0].state = 'unreported';
+    return { metadata: { ...row, ghsa }, input, evidence: {
+      status: fixed ? 'no_old_side_source' : 'no_in_language_source_change',
+      outcome: 'unknown', hunk_hit: false, file_hit: false, fix_side_residual: [],
+      ...patternCapturePins(source_packets), file_coverage,
+    } };
+  };
+  const missing = [empty(1, false, false), empty(2, true, false), empty(3, true, true)];
+  const registered = [row, ...missing.map(entry => entry.metadata)];
+  const casesHash = caseDigest(registered);
+  const manifest = json('routing-manifest.json', { cases: registered, cases_sha256: casesHash });
+  const reference = json('routing-reference.json', { schema: 'factory.recall-exposed-run-readback.v1',
+    manifest_sha256: manifest.sha256, manifest_cases_sha256: casesHash, candidate: { registered: 4, hunk_hits: 0 },
+    cases: [binding, ...missing.map(entry => entry.input)].map((input, index) => ({
+      advisory: input.ghsa, after: index ? 'unknown' : 'miss', input_sha256: sha256(JSON.stringify(sortKeys(input))),
+    })) });
+  const pin = json('routing-score.json', { schema: 'factory.recall-result.v1', scope: 'ecosystem',
+    manifest_sha256: manifest.sha256, manifest_cases_sha256: casesHash, ruleset_sha256: 'c'.repeat(64),
+    profile_sha256: 'd'.repeat(64), engine: { executable_sha256: 'e'.repeat(64) },
+    summary: { cases: 4, hunk_hits: 0, file_hits: 0 }, cases: [
+      { ...row, ...binding, status: 'scored', outcome: 'miss', hunk_hit: false, file_hit: false,
+        fix_side_residual: [], ...patternCapturePins(binding.source_packets), file_coverage: scannedCoverage(binding.source_packets) },
+      ...missing.map(({ metadata, input, evidence }) => ({ ...metadata, ...input, ...evidence })),
+    ] });
+  const score = run({ ...value, manifest, reference }, { ...pin, path: join(root, pin.path) }).pattern_join;
+  assert.deepEqual(score.follow_up.filter(entry => entry.pattern_outcome === 'unknown').map(entry => entry.next),
+    ['review_registered_fix', 'review_registered_fix', 'resolve_pattern_coverage']);
+  assert.ok(score.case_evidence.slice(1).every(entry => !entry.layers.at(-1).counted_in_strict_recall));
+});
+
 test('archive-bound MyBatis bindings reach review without changing strict hunk recall', t => {
   const source = [
     'package sample;',
@@ -383,6 +443,9 @@ test('changed archive context reaches review without pretending it was parsed', 
 test('scannable proof resolves exact cross-language routes without awarding strict hits', t => {
   const { root, row, binding, value, capture, run, json, write } = stagedPair(t);
   const sideFile = { path: 'frontend/index.ts', bytes: 4, sha256: sha256('x();') };
+  assert.equal(scannableFollowUpPath(sideFile.path), true);
+  assert.equal(scannableFollowUpPath('tests/frontend/index.ts'), false);
+  assert.equal(scannableFollowUpPath('frontend/project.xml'), false);
   const pair = { ...value.cases[0], old: capture('old', undefined, true, []) };
   const bundle = { ...value, cases: [pair] };
   const primary = { ...row, ...binding, status: 'scored', outcome: 'miss', hunk_hit: false,
@@ -390,8 +453,10 @@ test('scannable proof resolves exact cross-language routes without awarding stri
     ...patternCapturePins(binding.source_packets),
     file_coverage: scannedCoverage(binding.source_packets) };
   for (const side of ['old', 'fixed']) {
-    primary.file_coverage[side].push({ path: sideFile.path, state: 'excluded', submitted: false,
-      reason: 'outside_ecosystem_language' });
+    for (const path of [sideFile.path, 'tests/frontend/index.ts']) {
+      primary.file_coverage[side].push({ path, state: 'excluded', submitted: false,
+        reason: 'outside_ecosystem_language' });
+    }
   }
   const base = { schema: 'factory.recall-result.v1', scope: 'ecosystem', manifest_sha256: value.manifest.sha256,
     manifest_cases_sha256: caseDigest([row]), ruleset_sha256: 'c'.repeat(64), profile_sha256: 'd'.repeat(64),
@@ -434,6 +499,11 @@ test('scannable proof resolves exact cross-language routes without awarding stri
   assert.equal(verdict.next, 'resolve_source_routes');
   assert.equal(evidence.scannable_score_sha256, scannable.sha256);
   assert.equal(routing.old.scannable_capture.sarif_sha256, supplemental.captures.old.sarif.sha256);
+  for (const side of ['old', 'fixed']) {
+    assert.deepEqual(routing[side].routes.find(r => r.path === 'tests/frontend/index.ts'), {
+      path: 'tests/frontend/index.ts', state: 'pattern_policy_excluded', pattern_reason: 'test_path',
+    });
+  }
   assert.deepEqual(routing.old.routes.find(r => r.path === sideFile.path),
     { ...sideFile, state: 'pattern_parsed', scope: 'scannable' });
   const supplementalAlerts = { old: { sarif_sha256: supplemental.captures.old.sarif.sha256,
@@ -442,6 +512,16 @@ test('scannable proof resolves exact cross-language routes without awarding stri
   assert.deepEqual(evidence.layers[2].cross_language_pattern_alerts, supplementalAlerts);
   assert.deepEqual(result.follow_up[0].cross_language_pattern_alerts, supplementalAlerts);
   assert.deepEqual(verdict.source_follow_up, [{ side: 'fixed', path: sideFile.path, state: 'cross_language' }]);
+  const pairedPath = join(root, 'paired-output.json'), observationsPath = join(root, 'observations.json');
+  const cli = spawnSync(process.execPath, [fileURLToPath(new URL('./recall_codeql_pairs.mjs', import.meta.url)),
+    join(root, 'bundle.json'), pairedPath, '--pattern-score', baseline.path, '--pattern-score-sha256', baseline.sha256,
+    '--scannable-score', scannable.path, '--scannable-score-sha256', scannable.sha256,
+    '--observations-out', observationsPath], { encoding: 'utf8' });
+  assert.equal(cli.status, 0, cli.stderr);
+  const observed = JSON.parse(readFileSync(observationsPath));
+  assert.equal(observed.source_score_sha256, sha256(readFileSync(pairedPath)));
+  assert.equal(observed.strict_hits, 0);
+  assert.deepEqual(observed.observations[0].evidence.scannable_follow_up, verdict.source_follow_up);
   assert.throws(() => run(bundle, { ...baseline, scannable: { ...scannable, sha256: '0'.repeat(64) } }),
     /Scannable score digest mismatch/);
   assert.throws(() => run(bundle, { ...baseline, scannable: pinned('wrong-engine.json',
@@ -695,7 +775,7 @@ test('cross-file evidence requires one ordered, archive-verified thread to the r
   assert.equal(receipt.cross_file_trace_hits, 1);
   assert.deepEqual(receipt.cases[0].anchored_trace_matches, receipt.cases[0].cross_file_trace_matches);
   assert.deepEqual(receipt.cases[0].cross_file_trace_matches, [{
-    rule: pair.query_id, sink: { path: 'helper.py', line: 1 }, anchor: { path: 'sample.py', line: 1 },
+    rule: pair.query_id, sink: { path: 'helper.py', line: 1 }, anchor: { path: 'sample.py', line: 1, on_deleted_line: true },
     source_paths: ['helper.py', 'sample.py'], fixed_sink_residual: false,
   }]);
   assert.equal(score(finding([anchor, sink]), [finding()]).cases[0].cross_file_trace_matches[0].fixed_sink_residual, true);
@@ -1013,6 +1093,29 @@ test('registered CodeQL plans reconcile the exact query set and keep absent case
     [divergent.ghsa, 'capture_registered_pair', [plan.sha256]],
   ]);
   assert.equal(routed.pattern_join.follow_up.at(-1).input_sha256, wrongSource.observation.input_sha256);
+  const blockedPattern = JSON.parse(readFileSync(join(root, pattern.path), 'utf8'));
+  const blockedCase = blockedPattern.cases.find(entry => entry.ghsa === divergent.ghsa);
+  blockedCase.captures = { old: blockedCase.captures.old };
+  const blockedPin = json('routing-blocked.json', blockedPattern);
+  const blocked = run({ ...cohort, schema: 'factory.recall-codeql-cohort.v2' },
+    { ...blockedPin, path: join(root, blockedPin.path) }).pattern_join;
+  const deferred = blocked.follow_up.find(entry => entry.advisory === divergent.ghsa);
+  assert.equal(deferred.next, 'resolve_pattern_coverage');
+  assert.deepEqual(deferred.plan_sha256s, []);
+  assert.deepEqual(deferred.deferred_plan_sha256s, [plan.sha256]);
+  const verdict = blocked.case_evidence.find(entry => entry.advisory === divergent.ghsa).layers.at(-1);
+  assert.deepEqual(verdict.deferred_plan_sha256s, deferred.deferred_plan_sha256s);
+  assert.equal(blocked.combined_hunk_hits, routed.pattern_join.combined_hunk_hits);
+  const unreplayed = JSON.parse(readFileSync(join(root, pattern.path), 'utf8'));
+  unreplayed.scanner_path_policy = 'opengrep-2.1.0-target-inventory-v1';
+  const excluded = unreplayed.cases.find(entry => entry.ghsa === divergent.ghsa);
+  for (const file of Object.values(excluded.file_coverage).flat()) {
+    Object.assign(file, { state: 'excluded', reason: 'scanner_path_policy', policy: 'rule_path_exclusions' });
+  }
+  const excludedPin = json('routing-excluded.json', unreplayed);
+  const excludedJoin = run({ ...cohort, schema: 'factory.recall-codeql-cohort.v2' },
+    { ...excludedPin, path: join(root, excludedPin.path) }).pattern_join;
+  assert.deepEqual(excludedJoin.follow_up.find(entry => entry.advisory === divergent.ghsa).plan_sha256s, []);
   const unrelatedCapture = side => {
     const captured = capture(side);
     const observation = JSON.parse(readFileSync(join(root, captured.observation.path), 'utf8'));
@@ -1206,11 +1309,17 @@ test('native detector arms retain their own extraction and count one shared case
   )]));
   assert.equal(unobservedFamily.cases[0].arms[0].native_family_alerts.matching_query_count, 1);
   assert.equal(unobservedFamily.cases[0].arms[0].native_family_alerts.old.total, 0);
+  const [searched] = assessment.layers[2].native_detector_inputs;
+  assert.equal(searched.family_alert_counts.old.total, 0);
+  assert.equal(searched.family_alert_counts.fixed.total, 0);
+  assert.equal(searched.family_alert_counts.retained_outside, 0);
   const persistent = evaluate([arm('retained', { parsed: true, offFile: 'retained' })]);
   const family = persistent.cases[0].arms[0].native_family_alerts;
   assert.equal(family.old.byte_verified_outside, 1);
   assert.equal(family.retained_outside, 1);
   assert.equal(family.outside_fingerprint_deltas, undefined);
+  const [retained] = persistent.pattern_join.case_evidence[0].layers[2].native_detector_inputs;
+  assert.deepEqual(retained.family_alert_counts, { old: family.old, fixed: family.fixed, retained_outside: 1 });
   assert.equal(persistent.pattern_join.follow_up[0].next, 'resolve_source_routes');
   for (const shape of ['changed-span', 'fixed-only', 'changed-trace', 'secondary', 'offset', 'logical-step', 'invalid-region', 'missing-source']) {
     const changedShape = evaluate([arm(shape, { parsed: true, offFile: shape })]);
@@ -1266,7 +1375,7 @@ test('native detector arms retain their own extraction and count one shared case
   assert.equal(splitUncertainty.pattern_join.eligible_native_additions, 0);
   const twoHits = evaluate([incomplete, complete]);
   assert.equal(twoHits.strict_hunk_hits, 1);
-  assert.equal(twoHits.pattern_join.case_evidence[0].layers[4].state, 'unresolved');
+  assert.equal(twoHits.pattern_join.case_evidence[0].layers[4].state, 'verified_native_addition');
   assert.equal(twoHits.pattern_join.case_evidence[0].layers[4].next, 'resolve_source_routes');
   assert.equal(twoHits.pattern_join.case_evidence[0].layers[4].historical_hunk_hit, false);
   assert.equal(twoHits.pattern_join.case_evidence[0].layers[4].counted_in_strict_recall, true);
@@ -1288,7 +1397,7 @@ test('native detector arms retain their own extraction and count one shared case
   assert.equal(changedFile.old.alerts[0].line, 2);
   assert.equal(changedFile.old.alerts[0].source_sha256, binding.source_packets.old[0].sha256);
   assert.deepEqual(anchored.cases[0].anchored_trace_matches, [{
-    rule: 'test/off-hunk', sink: { path: 'sample.py', line: 2 }, anchor: { path: 'sample.py', line: 1 },
+    rule: 'test/off-hunk', sink: { path: 'sample.py', line: 2 }, anchor: { path: 'sample.py', line: 1, on_deleted_line: true },
     source_paths: ['sample.py'], fixed_sink_residual: false,
   }]);
   const [traceEvidence] = anchored.pattern_join.follow_up[0].bound_native_traces;

@@ -71,3 +71,30 @@ function show_profile() {
     // ruleid: php.request-html-injection
     echo '<td>' . escape_sql($label) . '</td>';
 }
+
+function show_filtered_profile($unresolvedFilter) {
+    // ruleid: php.request-html-injection
+    echo filter_var($_GET['text']);
+    // ruleid: php.request-html-injection
+    echo filter_var($_GET['text'], FILTER_DEFAULT);
+    // ruleid: php.request-html-injection
+    echo filter_var($_GET['text'], FILTER_UNSAFE_RAW);
+    // ruleid: php.request-html-injection
+    echo filter_var($_GET['email'], FILTER_VALIDATE_EMAIL);
+    // ok: php.request-html-injection
+    echo filter_var($_GET['count'], FILTER_VALIDATE_INT);
+    // ok: php.request-html-injection
+    echo filter_var($_GET['rate'], FILTER_VALIDATE_FLOAT);
+    // ok: php.request-html-injection
+    echo filter_var($_GET['flag'], FILTER_VALIDATE_BOOLEAN);
+    // ok: php.request-html-injection
+    echo \filter_var($_GET['flag'], \FILTER_VALIDATE_BOOL);
+    // ruleid: php.request-html-injection
+    echo filter_var($_GET['count'], FILTER_VALIDATE_INT, ['options' => ['default' => $_GET['fallback']]]);
+    // ruleid: php.request-html-injection
+    echo filter_var($_GET['text'], $unresolvedFilter);
+    // ok: php.request-html-injection
+    echo htmlspecialchars(filter_var($_GET['text'], FILTER_DEFAULT), ENT_QUOTES, 'UTF-8');
+    // ok: php.request-html-injection
+    echo filter_var('internal text', FILTER_DEFAULT);
+}

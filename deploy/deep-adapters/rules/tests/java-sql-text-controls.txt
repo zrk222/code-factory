@@ -1,6 +1,9 @@
+import java.sql.SQLException;
+import org.postgresql.core.Utils;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.sql.DriverManager;
+import org.hibernate.query.criteria.internal.ValueHandlerFactory;
 class SearchStore {
     java.util.List<String> searchSpaces(org.hibernate.Session session, String whereClause) {
         // ruleid: java.parameter-sql-text
@@ -252,4 +255,79 @@ class MapperListService extends com.baomidou.mybatisplus.extension.service.impl.
         // ok: java.parameter-sql-text
         writer.write(packed);
     }
+}
+
+class LiteralRenderingControl {
+    String doubleRender(RenderingContext context, Character value) {
+        final ValueHandlerFactory.ValueHandler renderer =
+            ValueHandlerFactory.determineAppropriateHandler(value.getClass());
+        // ruleid: java.parameter-sql-text
+        return context.getDialect().inlineLiteral(renderer.render(value));
+    }
+
+    // source: java.parameter-sql-text
+    String throughLocal(RenderingContext context, Character value) {
+        final ValueHandlerFactory.ValueHandler renderer =
+            ValueHandlerFactory.determineAppropriateHandler(value.getClass());
+        String rendered = renderer.render(value);
+        // ruleid: java.parameter-sql-text
+        return context.getDialect().inlineLiteral(rendered);
+    }
+
+    String direct(RenderingContext context, Character value) {
+        // ok: java.parameter-sql-text
+        return context.getDialect().inlineLiteral(value.toString());
+    }
+
+    String differentRenderer(RenderingContext context, DisplayRenderer renderer, Character value) {
+        final ValueHandlerFactory.ValueHandler other =
+            ValueHandlerFactory.determineAppropriateHandler(value.getClass());
+        // ok: java.parameter-sql-text
+        return context.getDialect().inlineLiteral(renderer.render(value));
+    }
+}
+
+class PgRaw {
+  static String cast(String text, boolean standard) {
+    StringBuilder result = new StringBuilder();
+    result.append('\'');
+    try {
+      result = Utils.escapeLiteral(result, text, standard);
+    } catch (SQLException exception) {
+      // ruleid: java.parameter-sql-text
+      result.append(text);
+    }
+    result.append('\'');
+    return result.toString();
+  }
+}
+
+class PgSafe {
+  static String cast(String text, boolean standard) {
+    StringBuilder result = new StringBuilder();
+    result.append('\'');
+    try {
+      result = Utils.escapeLiteral(result, text, standard);
+    } catch (SQLException exception) {
+      // ok: java.parameter-sql-text
+      result.append("unavailable");
+    }
+    result.append('\'');
+    return result.toString();
+  }
+}
+
+class PgRethrow {
+  static String cast(String text, boolean standard) {
+    StringBuilder result = new StringBuilder();
+    result.append('\'');
+    try {
+      result = Utils.escapeLiteral(result, text, standard);
+    } catch (SQLException exception) {
+      // ok: java.parameter-sql-text
+      result.append(text); throw new IllegalArgumentException(exception);
+    }
+    result.append('\'');
+    return result.toString();
+  }
 }

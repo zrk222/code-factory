@@ -218,3 +218,146 @@ class ClientOptions
     client
   end
 end
+
+
+class ReviewReaderScope < ::Asciidoctor::Extensions::IncludeProcessor
+  def process(doc, reader, target, attributes)
+    unless (resolved = route(target, reader))
+      return
+    end
+    mode = select_mode(attributes)
+    begin
+      value = collect(resolved, mode)
+    rescue StandardError
+      return
+    end
+    value
+  end
+  # source: ruby.parameter-shell-command
+  def route(value, reader)
+    # ruleid: ruby.parameter-shell-command
+    return value if generic_uri? value
+    normalize_local(reader, value)
+  end
+  def collect(place, mode)
+    if mode
+      local_reader(place)
+    else
+      URI.open(place, &:read)
+    end
+  end
+  def generic_uri?(value)
+    ::Asciidoctor::Helpers.uriish?(value)
+  end
+end
+
+class NamedReaderScope < ::Asciidoctor::Extensions::IncludeProcessor
+  def process(doc, reader, target, attributes)
+    unless (resolved = route(target, reader))
+      return
+    end
+    mode = select_mode(attributes)
+    begin
+      value = collect(resolved, mode)
+    rescue => failure
+      return
+    end
+    value
+  end
+  # source: ruby.parameter-shell-command
+  def route(value, reader)
+    # ruleid: ruby.parameter-shell-command
+    return value if generic_uri? value
+    normalize_local(reader, value)
+  end
+  def collect(place, mode)
+    URI.open(place, &:read)
+  end
+  def generic_uri?(value)
+    ::Asciidoctor::Helpers.uriish?(value)
+  end
+end
+
+class ReplacedRouteReaderScope < ::Asciidoctor::Extensions::IncludeProcessor
+  def process(doc, reader, target, attributes)
+    unless (resolved = route(target, reader))
+      return
+    end
+    resolved = fixed_value
+    mode = select_mode(attributes)
+    begin
+      value = collect(resolved, mode)
+    rescue => failure
+      return
+    end
+    value
+  end
+  def route(value, reader)
+    # ok: ruby.parameter-shell-command
+    return value if generic_uri? value
+    normalize_local(reader, value)
+  end
+  def collect(place, mode)
+    URI.open(place, &:read)
+  end
+  def generic_uri?(value)
+    ::Asciidoctor::Helpers.uriish?(value)
+  end
+end
+
+class VerifiedReaderScope < ::Asciidoctor::Extensions::IncludeProcessor
+  def process(doc, reader, target, attributes)
+    unless (resolved = route(target, reader))
+      return
+    end
+    mode = select_mode(attributes)
+    begin
+      value = collect(resolved, mode)
+    rescue => failure
+      return
+    end
+    value
+  end
+  def route(value, reader)
+    # ok: ruby.parameter-shell-command
+    return value if generic_uri? value
+    normalize_local(reader, value)
+  end
+  def collect(place, mode)
+    checked = URI.parse(place)
+    return unless checked.is_a?(URI::HTTP)
+    URI.open(place, &:read)
+  end
+  def generic_uri?(value)
+    ::Asciidoctor::Helpers.uriish?(value)
+  end
+end
+
+class VerifiedOtherReaderScope < ::Asciidoctor::Extensions::IncludeProcessor
+  def process(doc, reader, target, attributes)
+    unless (resolved = route(target, reader))
+      return
+    end
+    mode = select_mode(attributes)
+    begin
+      value = collect(resolved, mode)
+    rescue => failure
+      return
+    end
+    value
+  end
+  # source: ruby.parameter-shell-command
+  def route(value, reader)
+    # ruleid: ruby.parameter-shell-command
+    return value if generic_uri? value
+    normalize_local(reader, value)
+  end
+  def collect(place, mode)
+    checked = URI.parse(fixed_value)
+    return unless checked.is_a?(URI::HTTP)
+    URI.open(place, &:read)
+  end
+  def generic_uri?(value)
+    ::Asciidoctor::Helpers.uriish?(value)
+  end
+end
