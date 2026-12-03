@@ -2476,6 +2476,8 @@ def execute_codeql_native_replay(request, source, scratch, timeout):
         if _deep_audit_io._lane_source_applies(item, lane)
     }
     _deep_audit_io.verify_codeql_retained_evidence(coverage, lane, required)
+    sources = {item["path"]: item["sha256"] for item in inventory["files"]}
+    retained_findings = _native_execution_report(request["report"], lane, sources)
     deadline = _deep_audit_io.time.monotonic() + _deep_audit_io.require_int(
         timeout, "replay timeout", minimum=1, maximum=3600
     )
@@ -2491,6 +2493,14 @@ def execute_codeql_native_replay(request, source, scratch, timeout):
     fresh = _deep_audit_io._codeql_replay_fresh(
         profile, source, scratch, inventory, lane, deadline
     )
+    findings = _native_execution_report(fresh["report"], lane, sources)
+    if sorted(findings, key=_deep_audit_io.canonical_bytes) != sorted(
+        retained_findings,
+        key=_deep_audit_io.canonical_bytes,
+    ):
+        raise _deep_audit_io.RuntimeAuditError(
+            "E_CODEQL_REPLAY", "independent findings differ"
+        )
     decoded = _deep_audit_io._codeql_replay_queries(
         profile, coverage, fresh, source, scratch, deadline
     )
@@ -2500,15 +2510,6 @@ def execute_codeql_native_replay(request, source, scratch, timeout):
     _deep_audit_io._codeql_replay_sources(
         coverage["codeql_source_execution"], fresh["source"], inventory, lane
     )
-    sources = {item["path"]: item["sha256"] for item in inventory["files"]}
-    findings = _native_execution_report(fresh["report"], lane, sources)
-    if sorted(findings, key=_deep_audit_io.canonical_bytes) != sorted(
-        _native_execution_report(request["report"], lane, sources),
-        key=_deep_audit_io.canonical_bytes,
-    ):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_CODEQL_REPLAY", "independent findings differ"
-        )
     _deep_audit_io._adapter_sources(source, inventory)
     return {
         "schema": "factory.codeql-native-replay.v1",
