@@ -39,8 +39,11 @@ The observer routed 12 of the 28 extracted misses to detector review, seven
 to source routing, and five to review of a bound finding or trace. The other
 four require family, location, or fix-scope review. The follow-up verified 15
 supplemental file revisions and 44 Git context files. The strict total stayed at
-125. This comparison used the pattern and CodeQL arms while the PHP worker
-profile was being qualified.
+125. The pattern and CodeQL comparison was then rerun with an independently
+verified hosted PHP pair. The PHP worker covered 247 old and 247 fixed files
+with the configured deserialization detector. It returned no findings in
+either revision, and all 161 strict verdicts remained unchanged.
+[Hosted PHP replay](https://github.com/zrk222/code-factory/actions/runs/47022934442).
 
 ## Recall harness verification
 
@@ -58,6 +61,15 @@ preparation on the fixture.
 [Commands, scope and fingerprints](evidence/recall-precision-0510.json).
 
 ## Claude precision reviews
+
+On the current exposed candidate, 111 of 356 pattern alerts match earlier
+blinded AI labels by exact case, source bytes, span, and rule semantics. Of
+the 123 strict pattern matches, 43 have a carried true-positive label on the
+fix hunk, 15 have only carried false-positive labels on the hunk, and 65 have
+unreviewed or unclear hunk evidence with no carried true positive. The 245
+unmatched alerts are awaiting review, so the current panel's precision and
+its final adjudicated recall are pending.
+[Case support counts and input fingerprints](evidence/recall-exposed-php-import-localization.json).
 
 The 4a8beaf9 review covers pattern alerts in changed files. Blinded AI reviewers
 supplied the labels. The exposed panel carries forward 337 exactly matched
