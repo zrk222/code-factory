@@ -507,14 +507,16 @@ export function summarize(rows) {
       ? [{ ghsa: row.ghsa, outcome: outcomes[index], ...gaps }] : [];
   });
   const tally = (key, hit) => {
-    const out = {};
+    const out = new Map();
     for (const row of scored) {
       for (const value of [].concat(row[key])) {
-        const entry = out[value] ??= { hits: 0, scored: 0 };
+        const label = String(value);
+        let entry = out.get(label);
+        if (!entry) out.set(label, entry = { hits: 0, scored: 0 });
         entry.scored++; entry.hits += hit(row, value) ? 1 : 0;
       }
     }
-    return out;
+    return Object.fromEntries(out);
   };
   const hits = scored.filter(row => row.hunk_hit).length;
   const localized = scored.filter(row => row.edited_lines);
