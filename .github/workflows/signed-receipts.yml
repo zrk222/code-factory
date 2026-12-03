@@ -301,7 +301,7 @@ jobs:
           Path('ci-receipt.json').write_text(json.dumps(payload, indent=2, sort_keys=True) + '\n')
           PY
       - name: Sign and verify with the GitHub OIDC identity
-        uses: sigstore/gh-action-sigstore-python@a5caf349bc536fbef3668a10ed7f5cd309a4b53d
+        uses: sigstore/gh-action-sigstore-python@790bc6befb9d733738f18d8f895854b453640ec9
         with:
           inputs: ci-receipt.json
           verify: true
