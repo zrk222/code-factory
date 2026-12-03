@@ -13,12 +13,13 @@ from enum import Enum
 from importlib import metadata
 from pathlib import Path
 
-from . import __version__
+from . import CodedError, __version__, compat_sha
 from ._build_provenance import SOURCE_COMMIT
 
 RECEIPT_SCHEMA = "factory.receipt.v2"
 CHALLENGE_SCHEMA = "factory.challenge.v1"
 PASSPORT_SCHEMA = "factory.passport.v1"
+AGENT_IDENTITY_SCHEMA = "factory.agent-identity.v1"
 
 MINIMUM_VERSIONS = {
     "specline": "0.5.4",
@@ -207,6 +208,60 @@ class AgentProvider(ProtocolEnum):
     CODERABBIT = "coderabbit"
     DEVIN = "devin"
     GENERIC = "generic"
+
+
+_IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:@/-]{0,159}$")
+
+
+class AgentLicenseError(CodedError):
+    """A stable, fail-closed license error."""
+
+
+def _license_text(value: object, field: str, *, maximum: int = 160) -> str:
+    if not isinstance(value, str) or not value.strip() or len(value.strip()) > maximum:
+        raise AgentLicenseError(
+            "E_LICENSE_INPUT_INVALID",
+            f"{field} must be a non-empty string of at most {maximum} characters",
+        )
+    return value.strip()
+
+
+def normalize_agent_identity(value: object, field: str = "agent") -> dict[str, str]:
+    """Normalize a declared, non-secret agent identity with a stable digest."""
+    allowed = {"schema", "subject", "provider", "model", "identity_sha256"}
+    if (
+        not isinstance(value, dict)
+        or not {"schema", "subject", "provider", "model"}.issubset(value)
+        or set(value) - allowed
+    ):
+        raise AgentLicenseError(
+            "E_LICENSE_IDENTITY_INVALID",
+            f"{field} must contain schema, subject, provider, and model",
+        )
+    if value.get("schema") != AGENT_IDENTITY_SCHEMA:
+        raise AgentLicenseError(
+            "E_LICENSE_IDENTITY_INVALID",
+            f"{field}.schema must equal {AGENT_IDENTITY_SCHEMA}",
+        )
+    identity = {
+        "schema": AGENT_IDENTITY_SCHEMA,
+        "subject": _license_text(value.get("subject"), f"{field}.subject"),
+        "provider": _license_text(value.get("provider"), f"{field}.provider"),
+        "model": _license_text(value.get("model"), f"{field}.model"),
+    }
+    for key in ("subject", "provider", "model"):
+        if not _IDENTIFIER.fullmatch(identity[key]):
+            raise AgentLicenseError(
+                "E_LICENSE_IDENTITY_INVALID",
+                f"{field}.{key} contains unsupported characters",
+            )
+    digest = compat_sha(identity)
+    if "identity_sha256" in value and value["identity_sha256"] != digest:
+        raise AgentLicenseError(
+            "E_LICENSE_IDENTITY_INVALID",
+            f"{field}.identity_sha256 does not match identity fields",
+        )
+    return {**identity, "identity_sha256": digest}
 
 
 class AgentRunStatus(ProtocolEnum):

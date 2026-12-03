@@ -18,8 +18,7 @@ import re
 import tempfile
 from typing import Any
 
-from .agent_license import normalize_agent_identity
-from .protocol import AuthorityOrigin, RuleEffect
+from .protocol import AuthorityOrigin, RuleEffect, normalize_agent_identity
 from . import utc_stamp as _now
 from . import canonical_json_compat_bytes as _canonical  # noqa: F401 - module encoder contract
 from . import compat_sha as _sha
