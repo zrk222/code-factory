@@ -3321,19 +3321,8 @@ def _symbolic_binding_digests(consumers, profiles, sources, facts, hashlib, json
             separators=(",", ":"),
         ).encode()
     ).hexdigest()
-    workspace = hashlib.sha256(
-        json.dumps(
-            sorted((row["path"], row["sha256"]) for row in sources),
-            separators=(",", ":"),
-        ).encode()
-    ).hexdigest()
-    proof = hashlib.sha256(
-        json.dumps(
-            {key: value for key, value in facts.items() if key != "proof_facts_sha256"},
-            sort_keys=True,
-            separators=(",", ":"),
-        ).encode()
-    ).hexdigest()
+    workspace = _source_workspace_digest(sources, hashlib, json)
+    proof = _facts_digest(facts, hashlib, json)
     return digest, workspace, proof
 
 

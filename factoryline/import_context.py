@@ -2323,7 +2323,6 @@ def _full_repository_workspace_security_context(engine, generation, audit):
     snapshots = audit.contracts.bound_snapshots(root, files, captured, bindings)
     hashes = {root / row["path"]: row["sha256"] for row in bindings}
     contexts = {path: {} for path in snapshots}
-    from .import_context import _workspace_security_configuration
 
     config_bindings, config_bytes, config_identity = _workspace_security_configuration(
         engine, generation, audit
