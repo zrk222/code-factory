@@ -19,7 +19,7 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
+from typing import BinaryIO, Callable
 
 MAX_STREAM_BYTES = 4_194_304
 CLEANUP_TIMEOUT_SECONDS = 10.0
@@ -589,7 +589,12 @@ def _emergency_terminate(child: subprocess.Popen) -> None:
 
 
 def _launch(
-    cli: str, args: list[str], cwd: Path, *, env: dict[str, str] | None = None
+    cli: str,
+    args: list[str],
+    cwd: Path,
+    *,
+    env: dict[str, str] | None = None,
+    stdin: BinaryIO | int = subprocess.DEVNULL,
 ) -> tuple[subprocess.Popen | None, _CleanupUnit | None, str | None]:
     """Start a command and bind it to a process-group or Job Object."""
     options = (
@@ -606,7 +611,7 @@ def _launch(
             [cli, *args],
             cwd=str(cwd),
             env=env,
-            stdin=subprocess.DEVNULL,
+            stdin=stdin,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             **options,

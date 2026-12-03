@@ -3007,11 +3007,20 @@ def _codeql_blob_bytes(blob, maximum=67_108_864):
         ) from error
 
 
+_CODEQL_QUERY_EXECUTION_V1 = "factory.codeql-query-execution.v1"
+_CODEQL_QUERY_EXECUTION_V2 = "factory.codeql-query-execution.v2"
+_CODEQL_INFO_LIMIT = 65_536
+# A full batch of maximum-size NUL-framed responses fits the process output budget.
+_CODEQL_INFO_BATCH_SIZE = 125
+
+
 def verify_codeql_retained_evidence(coverage, lane, required):
     """Verify native bytes. Replay opaque BQRS independently."""
     try:
         inventory, records = _deep_audit_io._codeql_retained_inventory(coverage, lane)
-        seen, total = set(), 0
+        execution = coverage["codeql_query_execution"]
+        batched = execution["schema"] == _CODEQL_QUERY_EXECUTION_V2
+        seen, total, metadata = set(), 0, []
         for record in records:
             rule_id = record["rule_id"]
             if (
@@ -3020,9 +3029,16 @@ def verify_codeql_retained_evidence(coverage, lane, required):
             ):
                 raise ValueError("duplicate or unexpected query record")
             seen.add(rule_id)
-            total += _deep_audit_io._codeql_verify_retained_query(record, inventory)
+            size, info = _deep_audit_io._codeql_verify_retained_query(
+                record, inventory, batched=batched
+            )
+            total += size
+            if batched:
+                metadata.append(info)
             if total > 536_870_912:
                 raise ValueError("aggregate native artifact budget exceeded")
+        if batched:
+            _codeql_verify_retained_sessions(execution, records, metadata)
         source = _deep_audit_io._codeql_verify_retained_source(
             coverage["codeql_source_execution"], required
         )
@@ -3048,7 +3064,8 @@ def _codeql_retained_inventory(coverage, lane):
     _deep_audit_io.verify_codeql_query_selection(inventory)
     execution = coverage["codeql_query_execution"]
     if (
-        execution["schema"] != "factory.codeql-query-execution.v1"
+        execution["schema"]
+        not in {_CODEQL_QUERY_EXECUTION_V1, _CODEQL_QUERY_EXECUTION_V2}
         or execution["query_inventory_sha256"] != inventory["query_inventory_sha256"]
         or execution["ruleset_sha256"] != lane["ruleset_sha256"]
         or execution["suite_sha256"] != inventory["suite_sha256"]
@@ -3064,12 +3081,12 @@ def _codeql_retained_inventory(coverage, lane):
     return inventory, records
 
 
-def _codeql_verify_retained_query(record, inventory):
+def _codeql_verify_retained_query(record, inventory, *, batched=False):
     blobs = record["native_artifacts"]
     if set(blobs) != {"result", "info"}:
         raise ValueError("native query artifact roles differ")
     raw = _deep_audit_io._codeql_blob_bytes(blobs["result"])
-    info = _deep_audit_io._codeql_blob_bytes(blobs["info"], 65_536)
+    info = _deep_audit_io._codeql_blob_bytes(blobs["info"], _CODEQL_INFO_LIMIT)
     if (
         not raw
         or len(raw) != record["result_bytes"]
@@ -3079,16 +3096,57 @@ def _codeql_verify_retained_query(record, inventory):
         != _deep_audit_io._codeql_result_path(record["query_path"])
     ):
         raise ValueError("native result binding differs")
-    invocation = record["invocation"]
-    _deep_audit_io._codeql_retained_invocation(invocation)
-    if (
-        invocation["argv_sha256"] != _deep_audit_io.digest(invocation["argv"])
-        or _deep_audit_io.sha256_bytes(info) != invocation["execution"]["stdout_sha256"]
-        or len(info) != invocation["execution"]["stdout_bytes"]
-        or _deep_audit_io._codeql_result_sets(info) != record["result_sets"]
-    ):
+    if _deep_audit_io._codeql_result_sets(info) != record["result_sets"]:
         raise ValueError("native result metadata differs")
-    return len(raw)
+    if not batched:
+        invocation = record["invocation"]
+        _deep_audit_io._codeql_retained_invocation(invocation)
+        if not _codeql_matching_stdout(info, invocation["execution"]):
+            raise ValueError("native metadata stream differs")
+    return len(raw), info
+
+
+def _codeql_matching_stdout(raw, facts):
+    return (
+        len(raw) == facts["stdout_bytes"]
+        and sha256_bytes(raw) == facts["stdout_sha256"]
+    )
+
+
+def _codeql_info_requests(database, paths):
+    return b"".join(
+        _deep_audit_io.canonical_bytes(
+            ["bqrs", "info", f"{database}/{path}", "--format=json"]
+        )
+        + b"\0"
+        for path in paths
+    )
+
+
+def _codeql_verify_retained_sessions(execution, records, metadata):
+    database = require_str(execution["database"], "CodeQL database", maximum=4096)
+    if not database.endswith("/codeql-db"):
+        raise ValueError("invalid CodeQL batch database")
+    if [row["rule_id"] for row in records] != sorted(row["rule_id"] for row in records):
+        raise ValueError("CodeQL batch result order differs")
+    starts = range(0, len(records), _CODEQL_INFO_BATCH_SIZE)
+    sessions = execution["sessions"]
+    if not isinstance(sessions, list) or len(sessions) != len(starts):
+        raise ValueError("incomplete CodeQL batch sessions")
+    for start, session in zip(starts, sessions, strict=True):
+        end = start + _CODEQL_INFO_BATCH_SIZE
+        invocation = session["invocation"]
+        _deep_audit_io._codeql_retained_invocation(invocation)
+        requests = _codeql_info_requests(
+            database, (row["result_path"] for row in records[start:end])
+        )
+        responses = b"\0".join([*metadata[start:end], b""])
+        if (
+            invocation["argv"][1:] != ["execute", "cli-server"]
+            or session["requests_sha256"] != sha256_bytes(requests)
+            or not _codeql_matching_stdout(responses, invocation["execution"])
+        ):
+            raise ValueError("CodeQL batch request or response stream differs")
 
 
 def _codeql_retained_invocation(invocation):
@@ -3436,11 +3494,38 @@ def _codeql_archived_sources(source, scratch, required):
 
 
 def _codeql_query_execution(profile, inventory, source, scratch, deadline):
+    _deep_audit_io.verify_codeql_query_selection(inventory)
+    database = scratch / "codeql-db"
+    execution = {
+        "schema": _CODEQL_QUERY_EXECUTION_V1,
+        "ruleset_sha256": profile["ruleset_sha256"],
+        "query_inventory_sha256": inventory["query_inventory_sha256"],
+        "suite_sha256": inventory["suite_sha256"],
+        "claim_boundary": "Native BQRS artifacts from the fresh database, including zero-row results; not per-source query coverage or detection accuracy.",
+    }
+    if profile.get("tool_version") == "2.27.1":
+        records, sessions = _codeql_query_batches(
+            profile, inventory, source, database, deadline
+        )
+        return {
+            **execution,
+            "schema": _CODEQL_QUERY_EXECUTION_V2,
+            "rules": records,
+            "sessions": sessions,
+            "database": database.as_posix(),
+        }
+    return {
+        **execution,
+        "rules": _codeql_query_individual(
+            profile, inventory, source, database, deadline
+        ),
+    }
+
+
+def _codeql_query_individual(profile, inventory, source, database, deadline):
     from concurrent.futures import ThreadPoolExecutor
 
-    _deep_audit_io.verify_codeql_query_selection(inventory)
     records, total_bytes = [], 0
-    database = scratch / "codeql-db"
     ordered = sorted(inventory["query_ids"].items())
     with ThreadPoolExecutor(max_workers=2) as pool:
         for start in range(0, len(ordered), 2):
@@ -3460,7 +3545,7 @@ def _codeql_query_execution(profile, inventory, source, scratch, deadline):
                         _deep_audit_io._codeql_query_result_record,
                         profile,
                         source,
-                        scratch,
+                        database.parent,
                         deadline,
                         rule_id,
                         query_path,
@@ -3471,13 +3556,79 @@ def _codeql_query_execution(profile, inventory, source, scratch, deadline):
                     )
                 )
             records.extend(result.result() for result in batch)
-    return {
-        "schema": "factory.codeql-query-execution.v1",
-        "ruleset_sha256": profile["ruleset_sha256"],
-        "query_inventory_sha256": inventory["query_inventory_sha256"],
-        "suite_sha256": inventory["suite_sha256"],
-        "rules": records,
-        "claim_boundary": "Native BQRS artifacts from the fresh database, including zero-row results; not per-source query coverage or detection accuracy.",
+    return records
+
+
+def _codeql_query_batches(profile, inventory, source, database, deadline):
+    records, sessions, budget = [], [], 536_870_912
+    ordered = sorted(inventory["query_ids"].items())
+    for start in range(0, len(ordered), _CODEQL_INFO_BATCH_SIZE):
+        batch = []
+        for rule, query in ordered[start : start + _CODEQL_INFO_BATCH_SIZE]:
+            result = _deep_audit_io._codeql_result_path(query)
+            with local_file(database, result).open("rb") as stream:
+                raw = stream.read(min(budget, 67_108_864) + 1)
+            if not raw or len(raw) > min(budget, 67_108_864):
+                raise RuntimeAuditError(
+                    "E_CODEQL_EXECUTION", "result artifact budget exceeded"
+                )
+            budget -= len(raw)
+            batch.append((rule, query, result, len(raw), sha256_bytes(raw)))
+        requests = _codeql_info_requests(database.as_posix(), (row[2] for row in batch))
+        metadata, session = _codeql_run_info_batch(
+            profile, source, database.parent, deadline, requests, len(batch), start
+        )
+        sessions.append(session)
+        for (rule, query, result, size, seal), info in zip(
+            batch, metadata, strict=True
+        ):
+            with local_file(database, result).open("rb") as stream:
+                raw = stream.read(size + 1)
+            if (len(raw), sha256_bytes(raw)) != (size, seal):
+                raise RuntimeAuditError("E_CODEQL_EXECUTION", "result artifact changed")
+            records.append(
+                _codeql_result_record(
+                    rule, query, inventory["queries"][query], result, raw, info
+                )
+            )
+    return records, sessions
+
+
+def _codeql_run_info_batch(profile, source, scratch, deadline, requests, count, start):
+    from .runtime_audit_process import run_bounded_command
+    from .runtime_audit_common import _validate_runner_facts
+
+    remaining = int(deadline - _deep_audit_io.time.monotonic())
+    if remaining < 1:
+        raise RuntimeAuditError(
+            "E_ADAPTER_TIMEOUT", "query evidence deadline exhausted"
+        )
+    directory = scratch / f"query-batch-{start}"
+    directory.mkdir()
+    out = directory / "stdout.bin"
+    argv = [profile["version_argv"][0], "execute", "cli-server"]
+    facts = run_bounded_command(
+        argv, source, remaining, directory, stdout_path=out, stdin_data=requests
+    )
+    _validate_runner_facts(facts, remaining)
+    if _deep_audit_io._adapter_command_failed(facts, [0], deadline):
+        raise RuntimeAuditError("E_CODEQL_EXECUTION", "native metadata session failed")
+    with local_file(directory, out.name).open("rb") as stream:
+        raw = stream.read(count * (_CODEQL_INFO_LIMIT + 1) + 1)
+    if not _codeql_matching_stdout(raw, facts):
+        raise RuntimeAuditError("E_CODEQL_EXECUTION", "native metadata stream differs")
+    frames = raw.split(b"\0")
+    if (
+        len(frames) != count + 1
+        or frames[-1]
+        or any(not 0 < len(item) <= _CODEQL_INFO_LIMIT for item in frames[:-1])
+    ):
+        raise RuntimeAuditError(
+            "E_CODEQL_EXECUTION", "native metadata frame count or size differs"
+        )
+    return frames[:-1], {
+        "requests_sha256": sha256_bytes(requests),
+        "invocation": {"argv": argv, "argv_sha256": digest(argv), "execution": facts},
     }
 
 
@@ -3515,10 +3666,7 @@ def _codeql_query_result_record(
         )
     with _deep_audit_io.local_file(directory, out.name).open("rb") as stream:
         info = stream.read(65_537)
-    if (
-        len(info) != facts["stdout_bytes"]
-        or _deep_audit_io.sha256_bytes(info) != facts["stdout_sha256"]
-    ):
+    if not _codeql_matching_stdout(info, facts):
         raise _deep_audit_io.RuntimeAuditError(
             "E_CODEQL_EXECUTION", "result info bytes differ"
         )
@@ -3528,6 +3676,17 @@ def _codeql_query_result_record(
         raise _deep_audit_io.RuntimeAuditError(
             "E_CODEQL_EXECUTION", "result artifact changed"
         )
+    return {
+        **_codeql_result_record(rule_id, query_path, query_sha, result_path, raw, info),
+        "invocation": {
+            "argv": argv,
+            "argv_sha256": _deep_audit_io.digest(argv),
+            "execution": facts,
+        },
+    }
+
+
+def _codeql_result_record(rule_id, query_path, query_sha, result_path, raw, info):
     return {
         "rule_id": rule_id,
         "query_path": query_path,
@@ -3539,11 +3698,6 @@ def _codeql_query_result_record(
         "native_artifacts": {
             "result": _deep_audit_io._codeql_native_blob(raw),
             "info": _deep_audit_io._codeql_native_blob(info),
-        },
-        "invocation": {
-            "argv": argv,
-            "argv_sha256": _deep_audit_io.digest(argv),
-            "execution": facts,
         },
     }
 

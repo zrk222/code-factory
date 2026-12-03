@@ -6383,6 +6383,7 @@ def test_codeql_query_execution_inspects_in_pairs_and_retains_rule_order(
 
     monkeypatch.setattr(deep_audit_io, "verify_codeql_query_selection", lambda *_: None)
     monkeypatch.setattr(deep_audit_io, "_codeql_query_result_record", inspect)
+    args["profile"]["tool_version"] = "2.27.0"
     receipt = deep_audit_io._codeql_query_execution(
         args["profile"], inventory, args["source"], args["scratch"], args["deadline"]
     )
@@ -7271,6 +7272,84 @@ def test_codeql_retained_evidence_requires_replay_for_valid_artifacts():
     assert result["state"] == "REPLAY_REQUIRED"
     assert result["queries"] == 1
     assert result["source_accounting"]["state"] == "COMPLETE"
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        None,
+        "missing-frame",
+        "extra-frame",
+        "exit",
+        "changed-artifact",
+        "request-drift",
+        "metadata-drift",
+    ],
+)
+def test_codeql_metadata_session_binds_requests_and_responses(
+    tmp_path, monkeypatch, mutation
+):
+    from factoryline import deep_audit_io
+
+    coverage, lane, required = _codeql_retained_evidence_fixture()
+    inventory = coverage["codeql_query_inventory"]
+    (previous,) = coverage["codeql_query_execution"]["rules"]
+    database = tmp_path / "codeql-db"
+    result = database / previous["result_path"]
+    result.parent.mkdir(parents=True)
+    result.write_bytes(
+        deep_audit_io._codeql_blob_bytes(previous["native_artifacts"]["result"])
+    )
+    info = deep_audit_io._codeql_blob_bytes(previous["native_artifacts"]["info"])
+    profile = _codeql_test_profile(tmp_path / "security.qls")
+    profile["ruleset_sha256"] = lane["ruleset_sha256"]
+
+    def run(argv, cwd, timeout, scratch, *, stdout_path, stdin_data):
+        assert argv == [sys.executable, "execute", "cli-server"]
+        assert stdin_data.endswith(b"\0")
+        assert json.loads(stdin_data[:-1]) == [
+            "bqrs",
+            "info",
+            result.as_posix(),
+            "--format=json",
+        ]
+        stdout = {"missing-frame": info, "extra-frame": info + b"\0extra\0"}.get(
+            mutation, info + b"\0"
+        )
+        stdout_path.write_bytes(stdout)
+        if mutation == "changed-artifact":
+            result.write_bytes(b"other result bytes")
+        return _codeql_process_facts(
+            timeout, stdout, b"", exit_code=2 if mutation == "exit" else 0
+        )
+
+    monkeypatch.setattr("factoryline.runtime_audit_process.run_bounded_command", run)
+    args = profile, inventory, tmp_path, tmp_path, time.monotonic() + 30
+    if mutation in {"missing-frame", "extra-frame", "exit", "changed-artifact"}:
+        with pytest.raises(RuntimeAuditError, match="E_CODEQL_EXECUTION"):
+            deep_audit_io._codeql_query_execution(*args)
+        return
+
+    execution = deep_audit_io._codeql_query_execution(*args)
+    assert execution["rules"] == [
+        {key: value for key, value in previous.items() if key != "invocation"}
+    ]
+    (session,) = execution["sessions"]
+    coverage["codeql_query_execution"] = execution
+    if mutation == "request-drift":
+        session["requests_sha256"] = "0" * 64
+    if mutation == "metadata-drift":
+        session["invocation"]["execution"]["stdout_sha256"] = "0" * 64
+    if mutation:
+        with pytest.raises(RuntimeAuditError, match="E_CODEQL_ARTIFACT"):
+            deep_audit_io.verify_codeql_retained_evidence(coverage, lane, required)
+    else:
+        assert (
+            deep_audit_io.verify_codeql_retained_evidence(coverage, lane, required)[
+                "state"
+            ]
+            == "REPLAY_REQUIRED"
+        )
 
 
 @pytest.mark.parametrize(
