@@ -233,7 +233,7 @@ function observe(row, verifiedSources) {
     : hasCandidate ? 'candidate_ready_for_review'
       : bound.size || detectorGaps.length || next === 'enhance_native_family_model'
         ? 'detector_evidence_needed' : 'investigation_needed';
-  return { next, plans: verdict.next_plan_sha256s, source_gaps: sourceGaps,
+  const evidence = { next, plans: verdict.next_plan_sha256s, source_gaps: sourceGaps,
     ...(verdict.deferred_plan_sha256s ? { deferred_plan_sha256s: verdict.deferred_plan_sha256s } : {}),
     review_sources: sources,
     missing_families: flow.native_detector_pairing.missing_families,
@@ -251,6 +251,7 @@ function observe(row, verifiedSources) {
     ...(php_detector_replay ? { php_detector_replay } : {}),
     ...(outside_family_alert_changes?.length ? { outside_family_alert_changes } : {}),
     ...(trace_reviews.length ? { trace_reviews } : {}) };
+  return { evidence, hasCandidate };
 }
 
 function verifyRecallReceipt(receipt, investigatorSha) {
@@ -404,6 +405,7 @@ export function bindArchiveReviewContext(join, context, root, existing = new Map
 function collectObservations(rows, manifestSha, cache, verifiedContext) {
   const seen = new Set();
   const observations = [];
+  const routes = new Map();
   let strict = 0, reused = 0;
   for (const row of rows) {
     verifyCase(row);
@@ -418,7 +420,11 @@ function collectObservations(rows, manifestSha, cache, verifiedContext) {
     requireProof(typeof verdict.next === 'string' && verdict.next, 'Unresolved case lacks a route');
     const pin = { advisory: row.advisory, input_sha256: row.input_sha256, evidence_sha256: row.evidence_sha256 };
     // Recompute the observation from verified case evidence before revalidating memory.
-    const evidence = observe(row, verifiedContext?.get(row.advisory) ?? []);
+    const { evidence, hasCandidate } = observe(row, verifiedContext?.get(row.advisory) ?? []);
+    if (!routes.has(evidence.next)) routes.set(evidence.next, { route: evidence.next, cases: 0, with_review_candidates: 0 });
+    const totals = routes.get(evidence.next);
+    totals.cases++;
+    totals.with_review_candidates += Number(hasCandidate);
     const observationSha = caseDigest([pin, evidence]);
     if (sameObservation(cache.get(row.advisory), pin, observationSha)) reused++;
     // Derive review diagnostics separately so older observation hashes remain reusable.
@@ -444,18 +450,16 @@ function collectObservations(rows, manifestSha, cache, verifiedContext) {
     });
     observations.push({ ...pin, evidence, observation_sha256: observationSha, native_alert_diagnostics });
   }
-  return { observations, strict, reused };
+  return { observations, strict, reused, reflection: [...routes.values()] };
 }
 
 export function investigateRecall(receipt, investigatorSha, prior = null, verifiedContext = null) {
   const join = verifyRecallReceipt(receipt, investigatorSha);
   const policy = caseDigest([manifest, investigatorSha]);
   const cache = observationCache(prior, receipt.manifest_sha256, policy);
-  const { observations, strict, reused } = collectObservations(join.case_evidence, receipt.manifest_sha256, cache, verifiedContext);
+  const { observations, strict, reused, reflection } =
+    collectObservations(join.case_evidence, receipt.manifest_sha256, cache, verifiedContext);
   requireProof(strict === join.combined_hunk_hits, 'Strict case total differs');
-  const routes = Map.groupBy(observations, row => row.evidence.next);
-  const reflection = [...routes].map(([route, rows]) => ({ route, cases: rows.length,
-    with_review_candidates: rows.filter(({ evidence }) => hasReviewCandidate(evidence)).length }));
   return { schema, manifest, policy_sha256: policy, manifest_sha256: receipt.manifest_sha256,
     strict_hits: strict, unresolved_cases: observations.length, reused_observations: reused,
     reflection, observations };
