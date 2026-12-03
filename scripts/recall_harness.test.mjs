@@ -9,7 +9,7 @@ import { pathToFileURL } from 'node:url';
 import { parseHunks, ruleFamilies, selectCases, wilson, profileArgv, sarifFindings, scoreCase, summarize, gate, gainRetention, controlFindingDeltas,
   familiesFor, isTestPath, caseDigest, priorExposure, sha256, scoreManifest, validateRecallManifest, checkpointArtifactsIntact,
   publishPreparedCase, checkpointable, controlGapDelta, controlIssue, writeCheckpoint, reviewCapturePath,
-  replayCaseScore, lineCoordinatesOnly, sarifTraceThreads, anchoredTraceMatches, requireRuleMetadata,
+  replayCaseScore, lineCoordinatesOnly, sarifTraceThreads, verifiedTraceSteps, anchoredTraceMatches, requireRuleMetadata,
   familiesByRule } from './recall_harness.mjs';
 import { changedFiles, coverageGapEntries, coverageGaps, engineCoverage, fileCoverage, parseEngineCoverage, sarifPath, scannerPath, summarizeCoverage } from './recall_coverage.mjs';
 import { compileScannerPathPolicy, completeFixedCoverage, engineTargetIgnores, readRuleMetadata, scannerPathPolicy } from './recall_coverage.mjs';
@@ -44,6 +44,16 @@ test('sarifTraceThreads preserves thread boundaries and marks unavailable locati
     [[{ path: 'result.py', line: 25 }]],
   ]);
   assert.deepEqual(sarifTraceThreads({}, () => assert.fail('unexpected path resolution')), []);
+});
+
+test('verifiedTraceSteps keeps aligned physical steps and rejects contradictory locations', () => {
+  const source = { path: 'values.py', line: 8 };
+  const sink = { path: 'result.py', line: 21, span: [3, 0, 7] };
+  const thread = [source, { state: 'nonphysical' }, sink];
+  assert.deepEqual(verifiedTraceSteps(thread, { ...sink, span: [5, 0, 9] }), [source, sink]);
+  assert.equal(verifiedTraceSteps(thread, { ...sink, span: [7, 0, 10] }), null);
+  assert.equal(verifiedTraceSteps(thread, { ...sink, mixed_coordinates: true }), null);
+  assert.equal(verifiedTraceSteps([source, { ...sink, mixed_coordinates: true }], sink), null);
 });
 
 test('anchoredTraceMatches keeps the reported endpoint and rejects incomplete or off-hunk threads', () => {
@@ -871,6 +881,9 @@ test('scanner paths preserve native Windows punctuation and resolve SARIF aliase
   assert.equal(sarifPath(path, new Set([path])), path);
   assert.equal(sarifPath('nested%20folder/na%C3%AFve%25%20name.py', new Set([path])), path);
   assert.throws(() => sarifPath('file://nested/% raw.py', new Set()), URIError);
+  assert.throws(() => sarifPath('nested/% raw.py', new Set()), URIError);
+  assert.equal(sarifPath('nested/% raw.py'), 'nested/% raw.py');
+  assert.equal(sarifPath('file://nested/file%20name.py', new Set(['nested/file%20name.py'])), 'nested/file name.py');
   assert.equal(sarifPath('nested/file%20name.py', new Set(['nested/file%20name.py'])), 'nested/file%20name.py');
   assert.throws(() => sarifPath('nested/file%20name.py', new Set(['nested/file name.py', 'nested/file%20name.py'])),
     /Ambiguous SARIF source pathname/);
