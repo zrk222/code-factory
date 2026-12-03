@@ -44,7 +44,8 @@ function evidenceAlerts(layer) {
       alerts.push(...(report?.alerts ?? []).filter(alert => alert.registered_family_match === true)
         .map(alert => ({ ...alert, lane, report_sha256: report.sarif_sha256 })));
     }
-    const observations = alerts.map(({ rule, path, line, span, source_sha256, report_sha256, traces, lane, bundle_sha256 }) => {
+    const observations = alerts.map(({ rule, path, line, span, source_sha256, report_sha256, traces, lane,
+      bundle_sha256, alert_sha256, trace_sha256, occurrences }) => {
       requireProof(typeof rule === 'string' && typeof path === 'string'
         && Number.isSafeInteger(line) && line > 0 && hex.test(source_sha256)
         && hex.test(report_sha256), 'Unbound alert in review packet');
@@ -52,8 +53,12 @@ function evidenceAlerts(layer) {
         Array.isArray(thread) && thread.length >= 2 && thread.at(-1).path === path && thread.at(-1).line === line
           && thread.every(step => typeof step.path === 'string' && Number.isSafeInteger(step.line)
             && step.line > 0 && hex.test(step.source_sha256))), 'Unbound alert trace in review packet');
+      const nativeFingerprint = lane === 'codeql' && [alert_sha256, trace_sha256, occurrences].some(v => v !== undefined);
+      if (nativeFingerprint) requireProof(hex.test(alert_sha256) && hex.test(trace_sha256)
+        && Number.isSafeInteger(occurrences) && occurrences > 0, 'Unbound native alert fingerprint');
       return { rule, path, line, ...(span ? { span } : {}), lane, ...(bundle_sha256 ? { bundle_sha256 } : {}),
-        source_sha256, report_sha256, ...(traces ? { traces } : {}) };
+        source_sha256, report_sha256, ...(traces ? { traces } : {}),
+        ...(nativeFingerprint ? { alert_sha256, trace_sha256, occurrences } : {}) };
     });
     return [side, [...new Map(observations.map(alert => [caseDigest([alert]), alert])).values()]];
   }));
@@ -107,8 +112,23 @@ function traceReviews(flow, nativeBundles) {
   return packets.filter(packet => packet.candidates.length);
 }
 
-function hasReviewCandidate({ candidates, trace_reviews, sql_mapper_handoffs, php_detector_replay }) {
-  return Boolean(candidates.length || trace_reviews?.length || sql_mapper_handoffs?.length || php_detector_replay?.file_hit);
+function hasNonlocalCandidate({ native_detector_inputs, outside_family_alert_changes }) {
+  return outside_family_alert_changes?.some(pair => native_detector_inputs?.some(input =>
+    hex.test(pair.bundle_sha256) && input.bundle_sha256 === pair.bundle_sha256
+    && hex.test(pair.old_sarif_sha256) && input.sides?.old?.sarif_sha256 === pair.old_sarif_sha256
+    && hex.test(pair.fixed_sarif_sha256) && input.sides?.fixed?.sarif_sha256 === pair.fixed_sarif_sha256
+    && Array.isArray(pair.old) && Array.isArray(pair.fixed)
+    && pair.old.some(alert => hex.test(alert.alert_sha256) && hex.test(alert.trace_sha256)
+      && hex.test(alert.source_sha256) && typeof alert.path === 'string' && alert.path.length > 0
+      && Number.isSafeInteger(alert.line) && alert.line > 0
+      && Number.isSafeInteger(alert.occurrences) && alert.occurrences > 0
+      && Object.values(input.family_queries ?? {}).some(rules => Array.isArray(rules) && rules.includes(alert.rule)))));
+}
+
+function hasReviewCandidate(evidence) {
+  const { candidates, trace_reviews, sql_mapper_handoffs, php_detector_replay } = evidence;
+  return Boolean(candidates.length || trace_reviews?.length || sql_mapper_handoffs?.length
+    || php_detector_replay?.file_hit || hasNonlocalCandidate(evidence));
 }
 
 function observe(row, verifiedSources) {
@@ -149,7 +169,8 @@ function observe(row, verifiedSources) {
   const next = verdict.next === 'resolve_source_routes' && bound.size && !sourceGaps.length
     ? 'review_bound_path' : verdict.next;
   sources.push(...verifiedSources);
-  const hasCandidate = hasReviewCandidate({ candidates, trace_reviews, sql_mapper_handoffs, php_detector_replay });
+  const hasCandidate = hasReviewCandidate({ candidates, trace_reviews, sql_mapper_handoffs, php_detector_replay,
+    native_detector_inputs, outside_family_alert_changes });
   const follow_up = sourceGaps.length ? 'source_evidence_needed'
     : hasCandidate ? 'candidate_ready_for_review'
       : bound.size || next === 'enhance_native_family_model' ? 'detector_evidence_needed' : 'investigation_needed';

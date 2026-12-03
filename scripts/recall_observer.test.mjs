@@ -98,6 +98,55 @@ test('paired traces reach review with both reports and the exact old input paths
     /Unbound trace review path/);
 });
 
+test('same-location native alerts keep their distinct traces and occurrence counts', () => {
+  const first = { ...alert, alert_sha256: '1'.repeat(64), trace_sha256: '2'.repeat(64), occurrences: 2 };
+  const second = { ...first, alert_sha256: '3'.repeat(64), trace_sha256: '4'.repeat(64), occurrences: 1 };
+  const withAlerts = alerts => investigateRecall(receipt(caseReceipt({
+    traceFlow: { changed_file_family_alerts: [{ old: { alerts }, old_sarif_sha256: sourceReport }] },
+  })), investigator);
+  const result = withAlerts([first, second]);
+  assert.equal(result.strict_hits, 1);
+  assert.deepEqual(result.observations[0].evidence.candidates.map(({ alert_sha256, trace_sha256, occurrences }) =>
+    [alert_sha256, trace_sha256, occurrences]), [
+    [first.alert_sha256, first.trace_sha256, 2], [second.alert_sha256, second.trace_sha256, 1],
+  ]);
+  assert.throws(() => withAlerts([{ ...first, trace_sha256: undefined }]), /Unbound native alert fingerprint/);
+});
+
+test('only a bound old-side nonlocal alert enters the review queue', () => {
+  const bundle = '1'.repeat(64), fixed = '2'.repeat(64);
+  const outside = { ...alert, alert_sha256: '3'.repeat(64), trace_sha256: '4'.repeat(64), occurrences: 1 };
+  const pair = { bundle_sha256: bundle, old_sarif_sha256: sourceReport, fixed_sarif_sha256: fixed,
+    old: [outside], fixed: [{ ...outside, trace_sha256: '5'.repeat(64) }] };
+  const arm = { bundle_sha256: bundle, family_queries: { path: [alert.rule] },
+    sides: { old: { sarif_sha256: sourceReport }, fixed: { sarif_sha256: fixed } } };
+  const candidates = (changes, ...inputs) => investigateRecall(receipt(caseReceipt({
+    next: 'review_nonlocal_family_alerts',
+    traceFlow: { changed_file_family_alerts: [], outside_family_alert_changes: [changes],
+      native_detector_inputs: inputs },
+  })), investigator);
+  const accepted = candidates(pair, arm);
+  assert.equal(accepted.strict_hits, 1);
+  assert.deepEqual(accepted.observations[0].evidence.outside_family_alert_changes, [pair]);
+  assert.equal(accepted.observations[0].evidence.follow_up, 'candidate_ready_for_review');
+  assert.equal(accepted.reflection[0].with_review_candidates, 1);
+  for (const declined of [
+    candidates(pair),
+    candidates({ ...pair, fixed_sarif_sha256: sourceReport }, arm),
+    candidates({ ...pair, old_sarif_sha256: fixed }, arm),
+    candidates({ ...pair, old: [] }, arm),
+    candidates({ ...pair, fixed: undefined }, arm),
+    candidates({ ...pair, old: [{ ...outside, occurrences: 0 }] }, arm),
+    candidates({ ...pair, old: [{ ...outside, trace_sha256: 'unbound' }] }, arm),
+    candidates(pair, { ...arm, family_queries: { path: ['unrelated.rule'] } }),
+    candidates(pair, { ...arm, family_queries: { path: 'other fixture.rule' } }),
+  ]) {
+    assert.equal(declined.strict_hits, 1);
+    assert.equal(declined.observations[0].evidence.follow_up, 'investigation_needed');
+    assert.equal(declined.reflection[0].with_review_candidates, 0);
+  }
+});
+
 test('paired coverage and route evidence reach review without changing the verdict', () => {
   const route = { path: alert.path, sha256: alert.source_sha256, state: 'pattern_parsed' };
   const fixed = { ...route, state: 'parser_recheck', sha256: '1'.repeat(64) };
