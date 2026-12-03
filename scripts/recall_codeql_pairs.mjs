@@ -528,7 +528,7 @@ function registeredPhpPlan(pin, manifestSha, cases, referenceCases) {
   const explicit = Boolean(pin);
   if (!pin && manifestSha === 'bb7a28c66c7062256851933a1e746c1fb33327021e53294d3a2e6e10d04deb60') {
     pin = { path: new URL('../docs/evidence/recall-exposed-php-interfile-plan.json', import.meta.url),
-      sha256: 'd97a3b5fbbf1fd789005124da0ede3651c6ebe5b07b0f41f34d394ff2497c434' };
+      sha256: '469b7e6d375c6c7a94d6565aa2a6d0169a6d14892b8ab537a61fd88154f179f5' };
   }
   if (!pin) return new Map();
   const plan = json(readPinnedArtifact(pin.path, pin));
