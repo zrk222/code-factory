@@ -75,7 +75,8 @@ function patternCapturePins(packets) {
 }
 
 function stagedPair(t, archivePrefix = 'src', ecosystem = 'PyPI', trailingSource = '', prefixes = {}) {
-  const { sourcePrefix = '', archiveTextPrefix = sourcePrefix, archiveExtras = {}, extraChanges = [] } = prefixes;
+  const { sourcePrefix = '', archiveTextPrefix = sourcePrefix, archiveExtras = {}, extraChanges = [],
+    cwe = 'CWE-89', queryTag = 'external/cwe/cwe-089' } = prefixes;
   const root = mkdtempSync(join(tmpdir(), 'cf-codeql-pair-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const write = (path, bytes) => {
@@ -85,7 +86,7 @@ function stagedPair(t, archivePrefix = 'src', ecosystem = 'PyPI', trailingSource
   const json = (path, value) => write(path, JSON.stringify(value));
   const [sample, extractionId] = nativeFixtures[ecosystem];
   const row = { ghsa: 'GHSA-2222-3333-4444', repository: 'example/project', ecosystem,
-    fix: 'b'.repeat(40), cwes: ['CWE-89'] };
+    fix: 'b'.repeat(40), cwes: [cwe] };
   const manifest = json('manifest.json', { cases: [row], cases_sha256: caseDigest([row]) });
   const diff = write('diff.patch', `diff --git a/${sample} b/${sample}\n--- a/${sample}\n+++ b/${sample}\n@@ -1 +1 @@\n-VALUE = 1\n+VALUE = 2\n`);
   const changes = write('changes.z', [[ 'M', sample ], ...extraChanges].flat().join('\0') + '\0');
@@ -104,7 +105,7 @@ function stagedPair(t, archivePrefix = 'src', ecosystem = 'PyPI', trailingSource
     candidate: { registered: 1, hunk_hits: 0 }, cases: [{ advisory: row.ghsa, after: 'miss',
       input_sha256: inputSha256 }] });
   const id = 'test/fixture.scope.detail';
-  const query = write('query.ql', '/**\n * @id ' + id + '\n * @tags external/cwe/cwe-089\n */\n');
+  const query = write('query.ql', '/**\n * @id ' + id + '\n * @tags ' + queryTag + '\n */\n');
   const archiveFiles = Object.fromEntries(Object.entries(archiveText).map(([side, text]) =>
     [side, { [sample]: text, 'helper.py': 'VALUE = 0\n', ...archiveExtras[side] }]));
   const zip = spawnSync(process.env.CF_RECALL_PYTHON ?? 'python', ['-I', '-c',
@@ -121,7 +122,7 @@ function stagedPair(t, archivePrefix = 'src', ecosystem = 'PyPI', trailingSource
       { physicalLocation: { artifactLocation: { uri: sample }, region } },
     ] : [] }));
     const sarif = json(side + '.sarif', { version: '2.1.0', runs: [{ tool: { driver: { name: 'CodeQL',
-      semanticVersion: '2.27.1', rules: [{ id, properties: { tags: ['external/cwe/cwe-089'] } }] } }, results, invocations }] });
+      semanticVersion: '2.27.1', rules: [{ id, properties: { tags: [queryTag] } }] } }, results, invocations }] });
     const observation = json(side + '.json', { case: row.ghsa, side, query: id, revision: revisions[side],
       query_sha256: query.sha256, native_sha256: sarif.sha256, reported_alerts: results.length });
     const path = side + '.zip';
@@ -646,6 +647,32 @@ test('paired CodeQL scoring requires both revisions and verifies actual source a
   assert.throws(() => run(withPair({ old: capture('old', [{ executionSuccessful: true,
     toolExecutionNotifications: [{ level: 'error' }] }]) })), /Unqualified CodeQL report/);
   assert.throws(() => run(withPair({ old: capture('old', undefined, false) })), /Native alert location is missing/);
+});
+
+test('native arithmetic findings require a pinned CWE-190 case label', t => {
+  const queryTag = 'external/cwe/cwe-190';
+  const { root, row, value, binding, json, run, capture } =
+    stagedPair(t, 'src', 'NuGet', '', { cwe: 'CWE-190', queryTag });
+  const pin = json('arithmetic-pattern.json', {
+    schema: 'factory.recall-result.v1', scope: 'ecosystem', manifest_sha256: value.manifest.sha256,
+    manifest_cases_sha256: caseDigest([row]), ruleset_sha256: 'c'.repeat(64), profile_sha256: 'd'.repeat(64),
+    engine: { executable_sha256: 'e'.repeat(64) }, summary: { cases: 1, hunk_hits: 0, file_hits: 0 },
+    cases: [{ ...row, ...binding, status: 'scored', outcome: 'miss', hunk_hit: false, file_hit: false,
+      hunk_findings: [], fix_side_residual: [], ...patternCapturePins(binding.source_packets),
+      file_coverage: scannedCoverage(binding.source_packets) }],
+  });
+  const pattern = { ...pin, path: join(root, pin.path) };
+  const qualified = run(value, pattern).pattern_join;
+  assert.equal(qualified.combined_hunk_hits, 1);
+  assert.equal(qualified.eligible_native_additions, 1);
+  assert.deepEqual(qualified.cases[0].arm_dispositions[0].case_family_queries,
+    { overflow: [value.cases[0].query_id] });
+  const fixed = capture('fixed', undefined, true, [{ startLine: 1 }]);
+  const residual = run({ ...value, cases: [{ ...value.cases[0], fixed }] }, pattern).pattern_join;
+  assert.equal(residual.combined_hunk_hits, 0);
+  assert.equal(residual.cases[0].disposition, 'fixed_side_residual');
+  const sql = stagedPair(t, 'src', 'NuGet', '', { queryTag });
+  assert.throws(() => sql.run(sql.value), /CodeQL query family differs/);
 });
 
 test('native receipts keep old and fixed finding spans aligned with same-line matches', t => {
