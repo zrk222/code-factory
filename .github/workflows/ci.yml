@@ -421,6 +421,14 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
         python: ["3.10", "3.11", "3.12"]
+        exclude:
+          # Apple minutes bill at ~10x ubuntu. Keep one full-suite macOS leg
+          # (3.12, which also runs on the macos-15 ARM image) and drop the
+          # repeat 3.10/3.11 Apple legs; ubuntu keeps full 3.10-3.12 coverage.
+          - os: macos-latest
+            python: "3.10"
+          - os: macos-latest
+            python: "3.11"
     # Preserve the required check name while using a separate ARM64 runner image.
     runs-on: ${{ matrix.os == 'macos-latest' && matrix.python == '3.12' && 'macos-15' || matrix.os }}
     timeout-minutes: >-
@@ -512,7 +520,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python: ["3.10", "3.11", "3.12"]
+        python: ["3.11", "3.12"]
         shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -533,21 +541,7 @@ jobs:
           python -m pytest -q
           tests/test_review_audits.py::test_security_scan_orchestration_stays_within_complexity_budget
           tests/test_context_efficiency.py::test_security_scan_reparses_a_tree_changed_by_an_intermediate_consumer
-      - name: Preflight public Node intake
-        if: matrix.python == '3.10' && matrix.shard == 1
-        timeout-minutes: 2
-        run: >-
-          python -m pytest -q --junitxml=pytest-intake-preflight.xml --durations=3
-          tests/test_audit_rule_search.py::test_declaration_neighborhood_empty_package_passes_public_js_intake
-          tests/test_audit_rule_search.py::test_security_producer_nested_call_spans_reach_context_and_public_intake
-          tests/test_audit_rule_search.py::test_contextual_evidence_public_source_intake_to_pending_review
       - name: Test shard
-        env:
-          PYTEST_ADDOPTS: >-
-            ${{ matrix.python == '3.10' &&
-            '--deselect=tests/test_audit_rule_search.py::test_declaration_neighborhood_empty_package_passes_public_js_intake
-            --deselect=tests/test_audit_rule_search.py::test_security_producer_nested_call_spans_reach_context_and_public_intake
-            --deselect=tests/test_audit_rule_search.py::test_contextual_evidence_public_source_intake_to_pending_review' || '' }}
         run: >-
           python -m pytest -n 3 -q --factory-ci-shard=${{ matrix.shard }}/4
           --junitxml=pytest-results.xml --durations=20
@@ -558,7 +552,6 @@ jobs:
           name: pytest-windows-latest-${{ matrix.python }}-shard-${{ matrix.shard }}
           path: |
             pytest-results.xml
-            pytest-intake-preflight.xml
           if-no-files-found: error
 
   windows-test:
@@ -568,7 +561,7 @@ jobs:
     if: ${{ always() }}
     strategy:
       matrix:
-        python: ["3.10", "3.11", "3.12"]
+        python: ["3.11", "3.12"]
     steps:
       - name: Require every Windows test shard to pass
         env:

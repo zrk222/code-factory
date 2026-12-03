@@ -752,6 +752,10 @@ def test_ci_runs_native_python_matrix_on_all_supported_host_families() -> None:
     assert jobs["test"]["strategy"]["matrix"] == {
         "os": ["ubuntu-latest", "macos-latest"],
         "python": ["3.10", "3.11", "3.12"],
+        "exclude": [
+            {"os": "macos-latest", "python": "3.10"},
+            {"os": "macos-latest", "python": "3.11"},
+        ],
     }
     assert jobs["test"]["timeout-minutes"].split(" || ") == [
         "${{ matrix.os == 'ubuntu-latest' && matrix.python == '3.11' && 40",
@@ -775,12 +779,12 @@ def test_candidate_quality_gate_keeps_attribution_floor_and_python_cap() -> None
 
 
 def test_ci_windows_shards_keep_all_profiles_and_existing_bounds() -> None:
-    import re
-
     import yaml
 
     jobs = yaml.safe_load(Path(".github/workflows/ci.yml").read_text())["jobs"]
-    versions = ["3.10", "3.11", "3.12"]
+    # Windows 3.10 legs were dropped: ubuntu-latest 3.10 covers that runtime and
+    # Windows legs bill at ~2x ubuntu, so repeating 3.10 there was pure cost.
+    versions = ["3.11", "3.12"]
     shards = jobs["windows-shards"]
     assert shards["runs-on"] == "windows-latest"
     assert shards["strategy"]["matrix"] == {
@@ -793,15 +797,8 @@ def test_ci_windows_shards_keep_all_profiles_and_existing_bounds() -> None:
     command = shard["run"]
     assert "--factory-ci-shard=${{ matrix.shard }}/4" in command
     assert "--deselect" not in command and "--ignore" not in command
-    preflight = steps["Preflight public Node intake"]
-    assert preflight["if"] == "matrix.python == '3.10' && matrix.shard == 1"
-    assert preflight["timeout-minutes"] == 2
-    selectors = [term for term in preflight["run"].split() if "::" in term]
-    assert len(set(selectors)) == len(selectors) == 3
-    options = shard["env"]["PYTEST_ADDOPTS"]
-    assert options.startswith("${{ matrix.python == '3.10' &&")
-    assert options.endswith("|| '' }}")
-    assert re.findall(r"--deselect=([^\s']+)", options) == selectors
+    assert "Preflight public Node intake" not in steps
+    assert "env" not in shard or "PYTEST_ADDOPTS" not in shard.get("env", {})
     gate = jobs["windows-test"]
     assert gate["name"] == "test (windows-latest, ${{ matrix.python }})"
     assert gate["needs"] == "windows-shards" and gate["if"] == "${{ always() }}"
