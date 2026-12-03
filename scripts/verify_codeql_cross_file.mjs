@@ -6,7 +6,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 
 const [image, output = '.factory/codeql-cross-file-verification.json'] = process.argv.slice(2);
 const variant = process.argv[4] ?? 'javascript';
-if (!['javascript', 'typescript', 'actions', 'python', 'ruby', 'python-clickhouse'].includes(variant)) throw new Error('Unknown CodeQL control variant');
+if (!['javascript', 'typescript', 'actions', 'python', 'ruby', 'python-clickhouse', 'javascript-https-guard'].includes(variant)) throw new Error('Unknown CodeQL control variant');
 if (!image) throw new Error('Usage: node scripts/verify_codeql_cross_file.mjs IMAGE OUTPUT');
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const profileVariant = variant === 'typescript' ? 'javascript' : variant;
@@ -38,10 +38,13 @@ function finish() {
   return receipt.state === 'PASS' ? 0 : 1;
 }
 
-if (variant === 'python-clickhouse') {
+if (variant === 'python-clickhouse' || variant === 'javascript-https-guard') {
   try {
-    const { verifyClickHouseModel } = await import('../deploy/deep-adapters/rules/codeql-models/clickhouse-query/verify.mjs');
-    Object.assign(receipt, verifyClickHouseModel({ image, output, docker, workspace: temp }));
+    const verify = variant === 'python-clickhouse'
+      ? (await import('../deploy/deep-adapters/rules/codeql-models/clickhouse-query/verify.mjs')).verifyClickHouseModel
+      : (await import('../deploy/deep-adapters/rules/codeql-models/javascript-https-guard/verify.mjs')).verifyJavaScriptHttpsGuard;
+    receipt.source['scripts/verify_codeql_cross_file.mjs'] = hash(readFileSync(new URL(import.meta.url)));
+    Object.assign(receipt, verify({ image, output, docker, workspace: temp }));
     receipt.state = 'PASS';
   } catch (error) {
     receipt.error = error.message;
