@@ -4093,6 +4093,111 @@ def test_semgrep_native_rules_account_for_applicable_and_other_languages(
 
 
 @pytest.mark.parametrize(
+    "fault",
+    [None, "unexplained", "unsupported-policy", "all-excluded", "excluded-finding"],
+)
+def test_php_accounting_distinguishes_rule_exclusions_from_missing_sources(fault):
+    import base64
+
+    from factoryline.deep_audit_attestation import (
+        _php_rule_exclusions,
+        _semgrep_rule_prefix,
+        _semgrep_source_accounting,
+    )
+    from factoryline.deep_audit_io import canonical_bytes
+
+    scoped = ("tests/a.php", "src/fixtures/b.php", "vendor/lib/TestMarker.php")
+    evidence, lane, sources, baseline = semgrep_execution_evidence(
+        "php", "app.php", "2.0.0", extra_sources=(*scoped, "src/tests-helper.php")
+    )
+    lane.update(mode="pattern-php-interfile-extended", languages=["php"])
+    config = json.loads(base64.b64decode(evidence["ruleset_base64"]))
+    config["rules"][0]["paths"] = {
+        "exclude": ["**/tests/**", "**/fixtures/**", "**/vendor/**"]
+    }
+    if fault == "unsupported-policy":
+        config["rules"][0]["paths"]["include"] = ["**/*.php"]
+    evidence["ruleset_base64"] = base64.b64encode(canonical_bytes(config)).decode()
+    lane["ruleset_sha256"] = digest(config)
+
+    measured = [] if fault == "all-excluded" else ["app.php", "src/tests-helper.php"]
+    if fault == "all-excluded":
+        for path in ("app.php", "src/tests-helper.php"):
+            sources.pop(path)
+    for index, observation in enumerate(evidence["observations"]):
+        rule = {"rules": [config["rules"][index]]}
+        argv = (
+            _semgrep_rule_prefix("2.0.0", mode=lane["mode"]) + observation["argv"][-4:]
+        )
+        observation.update(
+            rule_config_sha256=digest(rule),
+            rule_config_base64=base64.b64encode(canonical_bytes(rule)).decode(),
+            argv=argv,
+            argv_sha256=digest(argv),
+        )
+        native = observation["native_report"]
+        seen = measured[:1] if fault == "unexplained" else measured
+        if index == 0:
+            native["paths"]["scanned"] = ["/src/" + path for path in seen]
+            if fault == "excluded-finding":
+                native["results"] = [
+                    {"check_id": "js-rule", "path": scoped[0], "start": {"line": 1}}
+                ]
+        raw_report = canonical_bytes(native)
+        observation.update(
+            native_report_sha256=digest(native),
+            raw_report_base64=base64.b64encode(raw_report).decode(),
+            raw_report_sha256=sha256_bytes(raw_report),
+        )
+    inventory = {
+        "files": [
+            {
+                "path": path,
+                "sha256": seal,
+                "language": "php" if path.endswith(".php") else "python",
+            }
+            for path, seal in sources.items()
+        ]
+    }
+    execution = {"semgrep_rule_execution": evidence, "raw_report": baseline}
+    if fault == "excluded-finding":
+        baseline["runs"][0]["results"] = [
+            {
+                "ruleId": "js-rule",
+                "locations": [
+                    {
+                        "physicalLocation": {
+                            "artifactLocation": {"uri": scoped[0]},
+                            "region": {"startLine": 1},
+                        }
+                    }
+                ],
+            }
+        ]
+        with pytest.raises(RuntimeAuditError, match="E_TRACE_UNBOUND"):
+            _semgrep_source_accounting(execution, inventory, lane)
+    elif fault:
+        with pytest.raises(RuntimeAuditError, match="E_SEMGREP_EXECUTION"):
+            _semgrep_source_accounting(execution, inventory, lane)
+    else:
+        result = _semgrep_source_accounting(execution, inventory, lane)
+        assert result["state"] == "COMPLETE"
+        assert result["required_paths"] == measured
+        assert result["policy_excluded_paths"] == sorted(scoped)
+        assert result["missing_paths"] == []
+        assert _php_rule_exclusions(
+            config["rules"][0],
+            {
+                "tests/root.php",
+                "src/tests/nested.php",
+                "src/Tests/kept.php",
+                "src/tests-helper.php",
+            },
+            lane,
+        ) == {"tests/root.php", "src/tests/nested.php"}
+
+
+@pytest.mark.parametrize(
     "invalid",
     [
         "missing",
@@ -8664,17 +8769,15 @@ def test_codeql_replay_query_orchestration_compares_decodes(
     else:
         with pytest.raises(RuntimeAuditError, match="E_CODEQL_REPLAY"):
             _codeql_replay_queries(*arguments)
-    if tool_version == "2.27.1":
-        assert info_targets == ["worker-0.bqrs"]
-        (session,) = sessions
-        assert [args[:2] for args in session] == [
-            ["bqrs", "info"],
-            ["bqrs", "decode"],
-            ["bqrs", "decode"],
-        ]
-    else:
-        assert info_targets == ["worker.bqrs"]
-        assert sessions == []
+    expected_info, expected_sessions = {
+        "2.27.0": (["worker.bqrs"], []),
+        "2.27.1": (
+            ["worker-0.bqrs"],
+            [[["bqrs", "info"], ["bqrs", "decode"], ["bqrs", "decode"]]],
+        ),
+    }[tool_version]
+    assert info_targets == expected_info
+    assert [[args[:2] for args in session] for session in sessions] == expected_sessions
 
 
 @pytest.fixture
