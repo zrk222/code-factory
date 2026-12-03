@@ -659,6 +659,16 @@ function pinned(path, expected) {
   return JSON.parse(bytes);
 }
 
+export function loadRecallReviewContext(receipt, { git, archive }) {
+  const joined = receipt.pattern_join;
+  const gitContext = git && bindGitReviewContext(joined, pinned(git.path, git.sha256),
+    pinned(git.patternPath, joined.pattern_score_sha256), dirname(resolve(git.path)));
+  const verifiedContext = archive ? bindArchiveReviewContext(joined,
+    pinned(archive.path, archive.sha256), dirname(resolve(archive.path)), gitContext ?? undefined) : gitContext;
+  return { verifiedContext, contextPins: { ...(git ? { git_context_sha256: git.sha256 } : {}),
+    ...(archive ? { archive_context_sha256: archive.sha256 } : {}) } };
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const args = process.argv.slice(2);
@@ -669,14 +679,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     requireProof([3, 5].includes(args.length), 'Usage: recall_observer.mjs SCORE SHA256 OUT [PRIOR PRIOR_SHA256]'
       + ' [--repair-from SCORE SHA256] [--git-context RECEIPT SHA256 PATTERN_SCORE] [--archive-context RECEIPT SHA256]');
     const receipt = pinned(input, inputSha);
-    const gitContext = contextArgs && bindGitReviewContext(receipt.pattern_join, pinned(contextArgs[1], contextArgs[2]),
-      pinned(contextArgs[3], receipt.pattern_join.pattern_score_sha256), dirname(resolve(contextArgs[1])));
-    const verifiedContext = archiveArgs ? bindArchiveReviewContext(receipt.pattern_join,
-      pinned(archiveArgs[1], archiveArgs[2]), dirname(resolve(archiveArgs[1])), gitContext ?? undefined) : gitContext;
+    const context = loadRecallReviewContext(receipt, {
+      git: contextArgs && { path: contextArgs[1], sha256: contextArgs[2], patternPath: contextArgs[3] },
+      archive: archiveArgs && { path: archiveArgs[1], sha256: archiveArgs[2] },
+    });
     const repairFrom = repairArgs ? { receipt: pinned(repairArgs[1], repairArgs[2]), sha256: repairArgs[2] } : null;
-    writeRecallObservations(out, receipt, inputSha, { prior: prior ? pinned(prior, priorSha) : null, verifiedContext, repairFrom,
-      contextPins: { ...(contextArgs ? { git_context_sha256: contextArgs[2] } : {}),
-        ...(archiveArgs ? { archive_context_sha256: archiveArgs[2] } : {}) } });
+    writeRecallObservations(out, receipt, inputSha, { ...context, prior: prior ? pinned(prior, priorSha) : null, repairFrom });
   } catch (error) {
     console.error(error.message);
     process.exitCode = 2;
