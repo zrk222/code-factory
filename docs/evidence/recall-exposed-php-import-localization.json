@@ -1,0 +1,76 @@
+{
+  "scope": "Fresh local exposed development replay. An existing import-path finding is localized to the unguarded resolution operation in the fix hunk. The reported line is unchanged hunk context. Held-out was unmeasured.",
+  "engine": "OpenGrep 2.1.0",
+  "ruleset_sha256": "08efef291d2a8c08e20c910c38c6b4cb8624428a4a2c6395a06584bcd2fa6113",
+  "registered_cases": 161,
+  "pattern_strict": {
+    "baseline": 122,
+    "candidate": 123,
+    "verified_case_scores": 161,
+    "retained_protected": 63,
+    "timeouts": 0,
+    "unknown": 2,
+    "elapsed_ms": 153512
+  },
+  "combined_strict": {
+    "baseline": 124,
+    "candidate": 125,
+    "verified_native_pairs": 125,
+    "verified_php_pairs": 1
+  },
+  "changed_verdicts": [
+    {
+      "advisory": "GHSA-2223-f22x-24cq",
+      "baseline": "miss",
+      "candidate": "hit",
+      "fixed_side_residual": [],
+      "on_fix_hunk": [
+        [
+          "php.request-path-traversal",
+          "src/Parse/Assetic/Filter/JavascriptImporter.php",
+          102
+        ]
+      ]
+    }
+  ],
+  "new_fixed_residual_cases": [],
+  "qualification": "ACCEPT",
+  "diagnostics": "Optional cross-language score omitted in both combined comparisons.",
+  "controls": {
+    "scope": "Annotated PHP controls on OpenGrep 1.15.0 and 2.1.0",
+    "reports": {
+      "1.15.0": {
+        "rule_checks": 5,
+        "traversal_controls": 19,
+        "report_sha256": "a7bc29a75405f6bef8dd029a5039e5bc9c9a33b3b8ce9e04eb313f2d628069e9"
+      },
+      "2.1.0": {
+        "rule_checks": 5,
+        "traversal_controls": 19,
+        "report_sha256": "a7bc29a75405f6bef8dd029a5039e5bc9c9a33b3b8ce9e04eb313f2d628069e9"
+      }
+    },
+    "benign_repositories": {
+      "complete_without_alert_changes": [
+        "composer/composer",
+        "getgrav/grav"
+      ],
+      "incomplete_on_both_arms": [
+        "laravel/framework",
+        "phpbb/phpbb"
+      ],
+      "candidate_only_coverage_gaps": 0
+    }
+  },
+  "evidence": {
+    "fresh_score_sha256": "4c5e90742682e5382f986f785fced0210407c51f885dd1b35fd513a304cb1ebb",
+    "fresh_comparison_sha256": "2c73ce26ba634736630fb01ee7889908e969d5647e87a759de20f7ca3fca04bc",
+    "registered_verifier_sha256": "92cad1cfa160a9331b79a1f472f0db5c4ee0e4dce98cb39abd96ca7158383424",
+    "combined_comparison_sha256": "34907c34422c392824190699d3c821ca93980f6a4e0190e8ac7179fa859d1ca5",
+    "combined_score_sha256": "ca2d2c8c5439dc1b4d886dfdde88475e85e9672ef5758e4217a1857bd91831f3",
+    "observer_sha256": "5fc19a3c718f1aa8352717c0d06a468802870920b88f4153fa72d1426bad2eb5",
+    "php_controls_sha256": "27186f7a1335031a7bc5244c4585b95ede82a725c197f1700e5b984d51a03736",
+    "rules_scope_sha256": "b6d34975ee13fa4831495d9c836d4ae236232445f28c3ce49a332bdaaffbf7d8",
+    "benign_controls_sha256": "d5f710f776cbe385d91812580e1b26d77a18146a031024b243b63538b1cfa9c1"
+  }
+}

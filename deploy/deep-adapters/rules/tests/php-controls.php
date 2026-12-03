@@ -368,6 +368,7 @@ use Fixture\Other\File as UnrelatedImportFile;
 
 function importWithApprovedRoot($names, $root) {
     foreach ($names as $name) {
+        // ok: php.request-path-traversal
         $resolved = realpath($root . '/' . $name);
         if (!FixtureImportPaths::withinAny($resolved, [$root])) {
             continue;
@@ -379,24 +380,22 @@ function importWithApprovedRoot($names, $root) {
 
 function importChecksOtherPath($names, $root, $other) {
     foreach ($names as $name) {
-        // source: php.request-path-traversal
+        // ruleid: php.request-path-traversal
         $resolved = realpath($root . '/' . $name);
         if (!FixtureImportPaths::withinAny($other, [$root])) {
             continue;
         }
-        // ruleid: php.request-path-traversal
         $text = FixtureImportFile::get($resolved);
     }
 }
 
 function importWithUnrelatedResolver($names, $root) {
     foreach ($names as $name) {
-        // source: php.request-path-traversal
+        // ruleid: php.request-path-traversal
         $resolved = realpath($root . DIRECTORY_SEPARATOR . $name);
         if (!UnrelatedImportPaths::withinAny($resolved, [$root])) {
             continue;
         }
-        // ruleid: php.request-path-traversal
         $text = FixtureImportFile::get($resolved);
     }
 }
