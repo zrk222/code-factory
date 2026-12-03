@@ -3549,7 +3549,7 @@ def _codeql_query_result_record(
 
 
 def _codeql_steps_facts(invocations, streams, started, budget, expected_steps=3):
-    if expected_steps not in (2, 3) or len(invocations) != expected_steps:
+    if expected_steps not in (1, 2, 3) or len(invocations) != expected_steps:
         raise _deep_audit_io.RuntimeAuditError(
             "E_CODEQL_CHALLENGE", "all native steps required"
         )
