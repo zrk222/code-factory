@@ -2,3 +2,4 @@
   from: codeql/go-queries
   version: 1.6.11
 - query: FileDerivedBuildOption.ql
+- query: EmptyPeerCertificateCheck.ql
