@@ -1483,14 +1483,56 @@ def _guided_compile(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+def _guided_spec_draft(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
+    from inspect import signature
+
+    if set(payload) != {"action", "name", "prompt"}:
+        raise StudioRequestError("REQUEST_INVALID", "spec draft fields are invalid")
+    prompt = payload["prompt"]
+    if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 4096:
+        raise StudioRequestError(
+            "SOURCE_INVALID", "enter an outcome of up to 4096 characters"
+        )
+    name = _output_name(payload, prompt)
+    _contained_output(root, name)
+    for path in (f"specs/{name}.md", f"plans/{name}.md"):
+        _guided_path(root, path)
+    try:
+        from specline.scaffold import new_feature
+    except ImportError as exc:
+        raise StudioRequestError(
+            "SPECLINE_REQUIRED", "install SpecLine with outcome draft support", 409
+        ) from exc
+    if "outcome" not in signature(new_feature).parameters:
+        raise StudioRequestError(
+            "SPECLINE_REQUIRED", "update SpecLine for outcome draft support", 409
+        )
+    try:
+        spec, plan = new_feature(root.resolve(), name, outcome=prompt)
+    except FileExistsError as exc:
+        raise StudioRequestError(
+            "DRAFT_EXISTS", "edit the existing draft or choose another name", 409
+        ) from exc
+    except (OSError, ValueError) as exc:
+        raise StudioRequestError("DRAFT_FAILED", str(exc), 409) from exc
+    return {
+        "feature": name,
+        "state": "draft",
+        "spec": _guided_rel(root, spec),
+        "plan": _guided_rel(root, plan),
+        "next_argv": ["specline", "strict", name, "--root", str(root.resolve())],
+    }
+
+
 def product_grill_from_studio(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
-    """Handle the explicit Grill, answer, confirmation and guided compile stages."""
+    """Handle the local spec draft, Grill, answer, confirmation and compile stages."""
     handlers = {
         "product-grill-start": _guided_start,
         "product-grill-answer": _guided_answer,
         "product-grill-resume": _guided_resume,
         "product-grill-confirm": _guided_confirm,
         "product-guided-compile": _guided_compile,
+        "specline-draft": _guided_spec_draft,
     }
     action = payload.get("action")
     handler = handlers.get(action) if isinstance(action, str) else None
@@ -1942,9 +1984,22 @@ details.fold summary:hover {{ color:var(--ink); }}
 <div class="inputs"><label class="field">Project name<input id="name" type="text" maxlength="48" placeholder="derived from intent"></label><label class="field starter-only">Purpose<select id="purpose"><option>auto</option><option>developer</option><option>healthcare</option><option>fintech</option><option>marketplace</option><option>saas</option></select></label><label class="field starter-only">Trigger<select id="trigger"><option>manual</option><option>cron</option><option>hook</option><option>goal</option><option>heartbeat</option></select></label><label class="field starter-only">Deployment route<select id="deployment-profile"></select></label><details class="mission-only hidden" id="mission-advanced"><summary>Advanced options</summary><p>Optional settings for your coding agent. The defaults are ready to use.</p><label class="field mission-only hidden">Executor<select id="executor"><option>manual</option><option>codex</option><option>copilot</option><option>claude</option><option>custom</option></select></label><label class="field mission-only hidden">Mission owner<input id="owner" type="text" maxlength="120" value="local-studio-user"></label><label class="field mission-only hidden">Resolution mode<select id="resolution-mode"><option value="human_approval">Human approval</option><option value="auto_resolve_safe">Auto-resolve safe gaps</option></select></label></details></div>
 <div id="deployment-detail" class="boundary starter-only"></div>
 <label class="field">Intent<textarea id="prompt" maxlength="60000" required placeholder="Describe the worker, app, mobile experience, or operator workflow."></textarea></label>
+<button id="spec-draft" class="mode mission-only hidden" type="button">Save an editable spec draft</button><p id="spec-draft-result" class="result-row mission-only hidden" role="status"></p>
 <button id="compile" type="submit">Compile starter</button><button id="resume-guided" type="button" hidden>Resume saved interview</button><p id="resume-note" class="result-row" hidden>Resume your last saved step in this tab. Unsaved answers are not restored.</p><div id="result" role="status">Ready. Generated targets begin blocked until their proof gates pass.</div></form></main>
 <script>
 const token={json.dumps(token)}; const targetInventory={target_inventory_json}; const form=document.getElementById('builder'); const dashboard=document.getElementById('dashboard'); const assembly=document.getElementById('assembly'); const savings=document.getElementById('savings'); const result=document.getElementById('result'); const button=document.getElementById('compile'); let mode='dashboard'; let currentMission=null;
+document.getElementById('spec-draft').onclick=async event=>{{
+  const control=event.currentTarget, status=document.getElementById('spec-draft-result');
+  const prompt=document.getElementById('prompt').value, name=document.getElementById('name').value;
+  if(!prompt.trim()||prompt.length>4096){{status.textContent='Enter an outcome of up to 4096 characters.';return;}}
+  control.disabled=true;status.textContent='Saving draft…';
+  try {{
+    const response=await fetch('/api/product-grill',{{method:'POST',headers:{{'Content-Type':'application/json','X-Factory-Studio-Token':token}},body:JSON.stringify({{action:'specline-draft',name,prompt}})}});
+    const data=await response.json();
+    status.textContent=response.ok?`Draft saved in ${{data.spec}} and ${{data.plan}}. Fill in the requirements and run specline strict ${{data.feature}} in this workspace.`:data.message;
+  }} catch {{status.textContent='Studio could not save the draft. Try again.';}}
+  finally {{control.disabled=false;}}
+}};
 function updateDeploymentProfiles(){{const target=new FormData(form).get('target')||'web';const profiles=targetInventory[target].deployment_profiles;const select=document.getElementById('deployment-profile');const previous=select.value;select.textContent='';profiles.forEach((profile,index)=>{{const option=document.createElement('option');option.value=profile.id;option.textContent=`${{profile.label}} (${{profile.approval}})`;option.selected=profile.id===previous||(!previous&&index===0);select.appendChild(option);}});updateDeploymentDetail();}}
 function updateDeploymentDetail(){{const target=new FormData(form).get('target')||'web';const selected=document.getElementById('deployment-profile').value;const profile=targetInventory[target].deployment_profiles.find(item=>item.id===selected);document.getElementById('deployment-detail').textContent=profile?`Build: ${{profile.build}} | Verify: ${{profile.verify}} | Release: ${{profile.release}} | Approval: ${{profile.approval}}`:'';}}
 function setMode(next){{const mission=next==='mission';const dash=next==='dashboard';const assemblyMode=next==='assembly';const savingsMode=next==='savings';const instantMvp=next==='starter';mode=next;document.getElementById('dashboard-mode').classList.toggle('active',dash);document.getElementById('assembly-mode').classList.toggle('active',assemblyMode);document.getElementById('savings-mode').classList.toggle('active',savingsMode);document.getElementById('starter-mode').classList.toggle('active',instantMvp);document.getElementById('mission-mode').classList.toggle('active',mission);dashboard.classList.toggle('hidden',!dash);assembly.classList.toggle('hidden',!assemblyMode);savings.classList.toggle('hidden',!savingsMode);form.classList.toggle('hidden',dash||assemblyMode||savingsMode);document.getElementById('target-fieldset').classList.toggle('hidden',mission||instantMvp);document.querySelectorAll('.starter-only').forEach(el=>el.classList.toggle('hidden',mission||instantMvp));document.querySelectorAll('.mission-only').forEach(el=>el.classList.toggle('hidden',!mission));document.getElementById('surface-label').textContent=dash?'Professional evidence workflow':assemblyMode?'State-aware local assembly':savingsMode?'Exact paired measurement':mission?'Guided product plan':'Instant local MVP';document.getElementById('workflow-label').textContent=dash?'PROFESSIONAL EVIDENCE WORKFLOW':assemblyMode?'SAFE STAGES TO EXPLICIT HUMAN BOUNDARY':savingsMode?'BASELINE TO HASH-BOUND SAVINGS RECEIPT':mission?'PRD TO SUPERVISED VALUE MISSION':'OUTCOME TO CONTAINED WEB MVP';document.getElementById('workflow-title').textContent=dash?'Inspect and advance proven work.':assemblyMode?'Resume without reconstructing state.':savingsMode?'Measure savings without inventing them.':mission?'Clarify your idea. Confirm the plan.':'Describe the outcome. Get a local MVP.';button.textContent=mission?'Start PRD interview':instantMvp?'Build my MVP':'Compile starter';document.getElementById('resume-guided').hidden=!mission||!readGuidedBookmark();document.getElementById('resume-note').hidden=!mission||!readGuidedBookmark();if(dash)refreshDashboard();}}
