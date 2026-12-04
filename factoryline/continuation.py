@@ -127,13 +127,7 @@ def assembly_outcome(report: dict, feature: str) -> dict:
         argv = report.get("next_argv") or commands.get(stage)
         return {
             "status": "halted",
-            "next_action": {
-                "kind": "command" if argv else "inspect",
-                "label": report.get("next_command") or f"Inspect failed stage {stage}",
-                "command": command_line(argv) if argv else None,
-                "next_argv": argv,
-                "requires_human": True,
-            },
+            "next_action": _halted_assembly_action(report, stage, argv, command_line),
         }
     if report.get("paused_at"):
         action = _next_action(report["paused_at"], feature)
@@ -153,6 +147,16 @@ def assembly_outcome(report: dict, feature: str) -> dict:
     if report.get("dry_run"):
         return {"status": "planned", "next_action": None}
     return {"status": "completed", "next_action": None}
+
+
+def _halted_assembly_action(report, stage, argv, command_line):
+    return {
+        "kind": "command" if argv else "inspect",
+        "label": report.get("next_command") or f"Inspect failed stage {stage}",
+        "command": command_line(argv) if argv else None,
+        "next_argv": argv,
+        "requires_human": True,
+    }
 
 
 def continue_assembly(

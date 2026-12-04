@@ -716,6 +716,15 @@ jobs:
           tests/test_loop_passport.py::test_hsf_admission_advice_routes_extraction_failure_to_human_review
       - run: factory doctor --strict
       - name: Build and verify five-brick Factory Passport
-        run: python -I scripts/prooflab_e2e.py
+        shell: bash
+        run: |
+          mkdir -p .factory/test-reports
+          python -I scripts/prooflab_e2e.py | tee .factory/test-reports/prooflab.json
+      - name: Upload ProofLab artifact acceptance evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: prooflab-acceptance
+          path: .factory/test-reports/prooflab.json
+          if-no-files-found: error
       - name: Prove complete release decisions and reject incomplete ones
         run: python scripts/release_train_e2e.py

@@ -1839,17 +1839,7 @@ def _execute_assembly_stage(
             )
         else:
             stage_evidence["forge_challenge"] = challenge
-    if ok and not _assembly_sources_unchanged(root, receipt):
-        ok = False
-        action_result.update(
-            state="INCOMPLETE", reason="Stage source inputs changed during execution"
-        )
-    if ok and not _hsf_compile_matches(root, receipt, out):
-        ok = False
-        action_result.update(
-            state="INCOMPLETE",
-            reason="HSF compiled a different decision export or golden set",
-        )
+    ok = _verify_stage_source_binding(root, receipt, out, action_result, ok=ok)
     receipt.ok = ok
     attribution_block, reported_meter, ship_result = _stage_output_evidence(
         out, ship=stage.module == "forgeline" and stage.name == "ship"
@@ -1887,6 +1877,7 @@ def _execute_assembly_stage(
         _sequence_error(report, stage.stage_id, error)
         return False
     ok = _assembly_outcome(root, feature, run_id, sequence, receipt_path, report) and ok
+    receipt_fields = _assembly_receipt_fields(root, stage, receipt, receipt_path)
     report["stages"].append(
         {
             "module": stage.module,
@@ -1895,16 +1886,7 @@ def _execute_assembly_stage(
             "wall_ms": sw.wall_ms,
             "attribution": attribution_block,
             **stage_evidence,
-            **(
-                {"receipt": receipt_path.relative_to(root).as_posix()}
-                if stage.module == "forgeline"
-                else {}
-            ),
-            **(
-                {"intent_receipt": receipt_path.relative_to(root).as_posix()}
-                if "intent_trace" in receipt.outputs
-                else {}
-            ),
+            **receipt_fields,
         }
     )
     activity.stage_finished(
@@ -1913,6 +1895,28 @@ def _execute_assembly_stage(
     if not ok:
         report["halted_at"] = stage.stage_id
     return ok
+
+
+def _assembly_receipt_fields(root, stage, receipt, path):
+    fields = {}
+    if stage.module == "forgeline":
+        fields["receipt"] = path.relative_to(root).as_posix()
+    if "intent_trace" in receipt.outputs:
+        fields["intent_receipt"] = path.relative_to(root).as_posix()
+    return fields
+
+
+def _verify_stage_source_binding(root, receipt, output, action, *, ok):
+    if not ok:
+        return False
+    if not _assembly_sources_unchanged(root, receipt):
+        reason = "Stage source inputs changed during execution"
+    elif not _hsf_compile_matches(root, receipt, output):
+        reason = "HSF compiled a different decision export or golden set"
+    else:
+        return True
+    action.update(state="INCOMPLETE", reason=reason)
+    return False
 
 
 def _assembly_sources_unchanged(root, receipt):
@@ -2042,6 +2046,37 @@ def _persist_assembly_checkpoint(
         )
 
 
+def _prepare_assembly_sequence(root, feature, run_id, stages, report, *, default_chain):
+    from .verification import (
+        _assembly_scope_requirements,
+        _begin_assembly_sequence,
+        _save_assembly_pause,
+    )
+
+    scoped = _assembly_scope_requirements(root, feature)
+    stages = [
+        replace(stage, required=True) if stage.stage_id in scoped else stage
+        for stage in stages
+    ]
+    if not _begin_assembly_sequence(root, feature, run_id, stages, report):
+        return None
+    if default_chain:
+        _save_assembly_pause(root, feature, report, active=True)
+    return stages
+
+
+def _assembly_preflight_halts(
+    root, feature, dry_run, installed, binding, report, activity
+):
+    return (
+        not _assembly_agent_contract(root, report, activity)
+        or _assembly_spec_bootstrap(
+            root, feature, dry_run, installed, binding, report, activity
+        )
+        or _assembly_cdte_gate(root, feature, dry_run, report, activity)
+    )
+
+
 def _run_assembly_pipeline(
     root: Path,
     feature: str,
@@ -2073,12 +2108,6 @@ def _run_assembly_pipeline(
 
             _save_assembly_pause(root, feature, report)
 
-    from .verification import (
-        _assembly_scope_requirements,
-        _begin_assembly_sequence,
-        _save_assembly_pause,
-    )
-
     stages = [
         _plan_assembly_stage(
             root,
@@ -2092,27 +2121,17 @@ def _run_assembly_pipeline(
         for module, args in chain
     ]
     if not dry_run:
-        scoped = _assembly_scope_requirements(root, feature)
-        stages = [
-            replace(stage, required=True) if stage.stage_id in scoped else stage
-            for stage in stages
-        ]
-        if not _begin_assembly_sequence(root, feature, run_id, stages, report):
+        stages = _prepare_assembly_sequence(
+            root, feature, run_id, stages, report, default_chain=chain == DEFAULT_CHAIN
+        )
+        if stages is None:
             _finish_activity(report, activity)
             persist()
             return report
-        if chain == DEFAULT_CHAIN:
-            _save_assembly_pause(root, feature, report, active=True)
 
-    if not _assembly_agent_contract(root, report, activity):
-        persist()
-        return report
-    if _assembly_spec_bootstrap(
+    if _assembly_preflight_halts(
         root, feature, dry_run, installed, release_binding, report, activity
     ):
-        persist()
-        return report
-    if _assembly_cdte_gate(root, feature, dry_run, report, activity):
         persist()
         return report
     completed = set((report.get("resumed_sequence") or {}).get("completed", ()))
