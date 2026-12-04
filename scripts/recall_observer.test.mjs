@@ -15,7 +15,7 @@ const alert = { rule: 'fixture.rule', path: 'sample.ts', line: 2, source_sha256:
 const sourceReport = 'd'.repeat(64), reference = '1'.repeat(64);
 const caseReceipt = ({ advisory = 'case-a', strict = false, input = 'e'.repeat(64), phpResiduals,
   plans = [], deferredPlans, sourceGaps = [], nativeBundles, nativeArmProofs, patternAlerts, traceFlow, coverage,
-  scannableScore, phpPlan, phpBundle, next = 'review_bound_path', scoringPins = {} } = {}) => {
+  scannableScore, phpPlan, phpBundle, next = 'review_bound_path', nextAfterSource, state, scoringPins = {} } = {}) => {
   const pins = { advisory, manifest_sha256: manifest, input_sha256: input,
     reference_sha256: reference, ...scoringPins,
     ...(nativeBundles ? { native_bundles: nativeBundles } : {}),
@@ -36,7 +36,8 @@ const caseReceipt = ({ advisory = 'case-a', strict = false, input = 'e'.repeat(6
     { stage: 'fixed_side', pattern_hunk_residuals: 0, native_hunk_residuals: 1,
       ...(phpResiduals === undefined ? {} : { php_hunk_residuals: phpResiduals }) },
     { stage: 'verdict', counted_in_strict_recall: strict, next: strict ? null : next,
-      next_plan_sha256s: plans, source_follow_up: sourceGaps,
+      ...(state ? { state } : {}), next_plan_sha256s: plans, source_follow_up: sourceGaps,
+      ...(nextAfterSource ? { next_after_source_routes: nextAfterSource } : {}),
       ...(deferredPlans ? { deferred_plan_sha256s: deferredPlans } : {}) },
   ].map(layer => {
     const packet = { ...layer, input_sha256: prior };
@@ -66,7 +67,70 @@ test('investigator preserves strict score and prioritizes exact evidence for unr
   assert.deepEqual(candidates.map(row => [row.path, row.fixed_side_alert_on_same_path]),
     [['other.ts', false], ['sample.ts', true]]);
   assert.equal(fixed_side_alerts[0].report_sha256, sourceReport);
+  assert.deepEqual(candidates.map(row => row.fixed_side_match), ['no_same_path_alert', 'same_path_unresolved']);
   assert.deepEqual(result.reflection, [{ route: 'review_bound_path', cases: 1, with_review_candidates: 1 }]);
+});
+
+test('a fixed-side alert matches only its own bound location within a file', () => {
+  const survivor = { ...alert, line: 20, span: [1, 0, 9] };
+  const otherLine = { ...survivor, line: 2 };
+  const differentBytes = { ...survivor, source_sha256: '7'.repeat(64) };
+  const spanless = { ...survivor, span: undefined };
+  const review = fixed => investigateRecall(receipt(caseReceipt({ traceFlow: {
+    changed_file_family_alerts: [{ old: { alerts: [survivor, otherLine, differentBytes, spanless] },
+      fixed: { alerts: [fixed] }, old_sarif_sha256: sourceReport, fixed_sarif_sha256: sourceReport }],
+  } })), investigator);
+  const result = review(survivor);
+  assert.equal(result.strict_hits, 1);
+  assert.deepEqual(result.observations[0].evidence.candidates.map(row =>
+    [row.line, row.fixed_side_alert_on_same_path, row.fixed_side_match]), [
+    [2, true, 'same_path_unresolved'], [20, true, 'same_path_unresolved'],
+    [20, true, 'same_path_unresolved'], [20, true, 'same_bound_location'],
+  ]);
+  assert.ok(review(spanless).observations[0].evidence.candidates.every(row => row.fixed_side_match === 'same_path_unresolved'));
+});
+
+test('unverified fixed evidence keeps absences uncertain only for its own native bundle', () => {
+  const bundle = '1'.repeat(64), independent = '2'.repeat(64), report = '3'.repeat(64);
+  const finding = { ...alert, span: [1, 0, 9] };
+  const pair = (bundle_sha256, fixed) => ({ bundle_sha256, old_sarif_sha256: sourceReport,
+    fixed_sarif_sha256: report, old: { alerts: [finding] }, fixed });
+  const review = (fixed, nativeBundles = [bundle, independent]) => investigateRecall(receipt(caseReceipt({
+    nativeBundles, traceFlow: { changed_file_family_alerts: [pair(bundle, fixed), pair(independent, { alerts: [], unverified: 0 })] },
+  })), investigator);
+  const results = review({ alerts: [], unverified: 1 });
+  assert.equal(results.strict_hits, 1);
+  const [first, second] = results.observations[0].evidence.candidates;
+  assert.deepEqual([first.bundle_sha256, first.fixed_side_match], [independent, 'no_same_path_alert']);
+  assert.deepEqual([second.bundle_sha256, second.fixed_side_match, second.fixed_side_unverified_alerts],
+    [bundle, 'fixed_evidence_incomplete', 1]);
+  assert.equal(review({ alerts: [finding], unverified: 1 }).observations[0].evidence.candidates.at(-1).fixed_side_match,
+    'same_bound_location');
+  assert.throws(() => review({ alerts: [], unverified: -1 }), /Invalid unverified fixed alert count/);
+  assert.throws(() => review({ alerts: [], unverified: 1 }, [independent]), /Unbound unverified fixed alerts/);
+});
+
+test('trace thread order does not affect matches and verified source steps lead review', () => {
+  const sourceHash = '5'.repeat(64), wrongHash = '6'.repeat(64), secondHash = '7'.repeat(64);
+  const threads = [[{ path: 'alpha.ts', line: 4, source_sha256: sourceHash }, alert],
+    [{ path: 'beta.ts', line: 5, source_sha256: secondHash }, alert]];
+  const finding = { ...alert, registered_family_match: true, traces: threads };
+  const source = (path, sha256, state = 'pattern_parsed') => ({ path, sha256, state, bytes: 10 });
+  const routes = [source('control.ts', sourceHash, 'parser_recheck'), source('alpha.ts', sourceHash),
+    source('alpha.ts', wrongHash), source('beta.ts', secondHash)];
+  const compare = fixed => investigateRecall(receipt(caseReceipt({
+    patternAlerts: { old: { alerts: [finding], sarif_sha256: sourceReport },
+      fixed: { alerts: [{ ...finding, traces: fixed }], sarif_sha256: sourceReport } },
+    coverage: { source_routing: { old: { routes } } },
+  })), investigator);
+  const reviewed = compare(threads.toReversed());
+  assert.equal(reviewed.strict_hits, 1);
+  assert.equal(reviewed.observations[0].evidence.candidates.find(row => row.lane === 'pattern').fixed_side_match,
+    'same_bound_location');
+  assert.deepEqual(reviewed.observations[0].evidence.review_sources.map(({ path, sha256 }) => [path, sha256]),
+    [['alpha.ts', sourceHash], ['beta.ts', secondHash], ['control.ts', sourceHash], ['alpha.ts', wrongHash]]);
+  assert.equal(compare([threads[0]]).observations[0].evidence.candidates.find(row => row.lane === 'pattern').fixed_side_match,
+    'same_path_unresolved');
 });
 
 test('investigator routes complete unmatched CodeQL pairs to attribution review without credit', () => {
@@ -420,6 +484,26 @@ test('observer links prior misses to verified score changes without claiming det
   assert.deepEqual(exchange.recovered.map(row => row.advisory), ['case-a']);
   assert.deepEqual(exchange.lost.map(row => row.advisory), ['case-b']);
   assert.equal(exchange.strict_before, exchange.strict_after);
+  assert.equal(exchange.attribution_changes, undefined);
+
+  const fromPattern = pair(true, true, { state: 'registered_hunk_hit' });
+  const toNative = pair(true, true, { state: 'verified_native_addition' });
+  const readTransfer = (name, previous, current) => {
+    const path = join(directory, name + '.json');
+    writeRecallObservations(path, current, sha256(JSON.stringify(current)),
+      { followUpFrom: { receipt: previous, sha256: sha256(JSON.stringify(previous)) } });
+    return JSON.parse(readFileSync(path)).detector_follow_up;
+  };
+  const transfer = readTransfer('pattern-to-native', fromPattern, toNative);
+  assert.deepEqual([transfer.strict_before, transfer.strict_after, transfer.recovered, transfer.lost], [2, 2, [], []]);
+  assert.deepEqual(transfer.attribution_changes, [{ advisory: 'case-a',
+    input_sha256: fromPattern.pattern_join.case_evidence[0].input_sha256,
+    evidence_sha256: fromPattern.pattern_join.case_evidence[0].evidence_sha256,
+    current_evidence_sha256: toNative.pattern_join.case_evidence[0].evidence_sha256,
+    previous_state: 'registered_hunk_hit', state: 'verified_native_addition' }]);
+  assert.equal(readTransfer('native-to-pattern', toNative, fromPattern).attribution_changes[0].state, 'registered_hunk_hit');
+  assert.equal(readTransfer('same', toNative, toNative).attribution_changes, undefined);
+  assert.equal(readTransfer('legacy', after, toNative).attribution_changes, undefined);
 });
 
 test('detector requests preserve their origin and close only on a complete pinned native arm', t => {
@@ -527,7 +611,13 @@ test('archive context closes only exact verified old and fixed paths', t => {
   const sourceGaps = rows.map(({ side, sha256, archive_sha256 }) => ({
     side, path, state: 'context_required', context_archives: [{ sha256, archive_sha256, bundle_sha256 }],
   }));
-  const paired = receipt(caseReceipt({ input, sourceGaps, nativeBundles: [bundle_sha256], next: 'resolve_source_routes' }));
+  const side = { packet_list_sha256: manifest, extraction_coverage_sha256: manifest,
+    sarif_sha256: sourceReport, query_sha256: manifest, archive_sha256: manifest };
+  const paired = receipt(caseReceipt({ input, sourceGaps, nativeBundles: [bundle_sha256], next: 'resolve_source_routes',
+    nextAfterSource: 'enhance_native_family_model', traceFlow: {
+      changed_file_family_alerts: [], native_detector_inputs: [{ bundle_sha256, raw_alert_counts: { old: 2, fixed: 0 },
+        family_alert_counts: { old: { total: 0 }, fixed: { total: 0 } }, sides: { old: side, fixed: side } }],
+    } }));
   const joinScore = paired.pattern_join;
   const pattern_score_sha256 = joinScore.pattern_score_sha256 = 'f'.repeat(64);
   const archiveReceipt = (...contextRows) => ({ schema: 'factory.recall-archive-context.v1',
@@ -545,15 +635,23 @@ test('archive context closes only exact verified old and fixed paths', t => {
   const partial = review(bindArchiveReviewContext(joinScore, archiveReceipt(rows[0]), root))
     .observations[0].evidence;
   assert.equal(partial.next, 'resolve_source_routes');
+  assert.equal(partial.follow_up, 'source_evidence_needed');
+  assert.equal(partial.next_after_source_routes, 'enhance_native_family_model');
+  assert.equal(partial.family_attribution_bundles, undefined);
   assert.deepEqual(partial.source_gaps, [sourceGaps[1]]);
   const ready = review(bind(...rows));
   assert.throws(() => loadRecallReviewContext(paired, { archive: { path: receiptPath, sha256: '0'.repeat(64) } }),
     /Recall evidence file digest differs/);
   assert.equal(ready.strict_hits, 1);
-  assert.equal(ready.observations[0].evidence.next, 'review_bound_path');
+  assert.equal(ready.observations[0].evidence.next, 'review_native_family_attribution');
+  assert.equal(ready.observations[0].evidence.follow_up, 'family_attribution_review_needed');
+  assert.deepEqual(ready.observations[0].evidence.family_attribution_bundles, [bundle_sha256]);
   assert.deepEqual(ready.observations[0].evidence.source_gaps, []);
   assert.deepEqual(ready.observations[0].evidence.review_sources.map(source => source.local_path),
     rows.map(source => source.local_path));
+  const invalid = receipt(caseReceipt({ sourceGaps, next: 'review_bound_path',
+    nextAfterSource: 'enhance_native_family_model' }));
+  assert.throws(() => investigateRecall(invalid, investigator), /Unbound deferred source route/);
   const [old, fixed] = rows;
   assert.throws(() => bind({ ...old, archive_sha256: fixed.archive_sha256 }), /Unbound archive context/);
   assert.throws(() => bind({ ...old, side: 'fixed' }), /Unbound archive context/);
@@ -642,7 +740,8 @@ test('primary pattern leads reach review without changing strict recall', () => 
   const { evidence } = result.observations[0];
   assert.equal(result.strict_hits, 1);
   assert.deepEqual(evidence.candidates.filter(x => x.rule === rule), [
-    { ...alert, rule, traces, lane: 'pattern', report_sha256: sourceReport, fixed_side_alert_on_same_path: true },
+    { ...alert, rule, traces, lane: 'pattern', report_sha256: sourceReport, fixed_side_alert_on_same_path: true,
+      fixed_side_match: 'same_bound_location' },
   ]);
   assert.ok(evidence.candidates.every(x => x.rule !== 'fixture.irrelevant'));
   finding.traces = [[{ path: alert.path, line: 1 }, sink]];
