@@ -7,7 +7,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { caseDigest, inputFingerprint as patternInputFingerprint, sha256 } from './recall_harness.mjs';
 import { bindArchiveReviewContext, bindGitReviewContext, compareScannableRepairs, completeNativeAlertTrace, investigateRecall,
-  bindAdvisoryReviewContext, bindPatternReviewContext, loadRecallReviewContext, writeRecallObservations } from './recall_observer.mjs';
+  bindAdvisoryReviewContext, bindPatternReviewContext, bindScannableReviewContext,
+  loadRecallReviewContext, writeRecallObservations } from './recall_observer.mjs';
 import { inputFingerprint } from './verify_registered_recall.mjs';
 
 const manifest = 'a'.repeat(64), investigator = 'b'.repeat(64);
@@ -52,8 +53,8 @@ const receipt = (miss = caseReceipt()) => ({
     case_evidence: [miss, caseReceipt({ advisory: 'case-b', strict: true })] },
 });
 
-test('pattern context exposes both pinned source revisions and refuses altered captures', t => {
-  const manifestSha = 'bb7a28c66c7062256851933a1e746c1fb33327021e53294d3a2e6e10d04deb60';
+const exposedManifest = 'bb7a28c66c7062256851933a1e746c1fb33327021e53294d3a2e6e10d04deb60';
+function writePatternCaptures(t) {
   const root = mkdtempSync(join(tmpdir(), 'cf-pattern-review-context-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const row = { ghsa: 'case-a', revisions: { old: '1'.repeat(40), fixed: '2'.repeat(40) },
@@ -65,10 +66,18 @@ test('pattern context exposes both pinned source revisions and refuses altered c
     mkdirSync(join(root, side));
     writeFileSync(join(root, side, 'sample.ts'), body);
     writeFileSync(join(root, side + '.sarif'), report);
+    writeFileSync(join(root, side + '.coverage.json'), report);
     row.source_packets[side] = [{ path: 'sample.ts', bytes: body.length, sha256: sha256(body) }];
-    row.captures[side] = { source_root: side, sarif: { path: side + '.sarif', sha256: sha256(report) } };
-    row.scan_sides[side] = { report_sha256: sha256(report) };
+    row.captures[side] = { source_root: side, sarif: { path: side + '.sarif', sha256: sha256(report) },
+      native_report: { path: side + '.coverage.json', sha256: sha256(report) } };
+    row.scan_sides[side] = { report_sha256: sha256(report), coverage_report_sha256: sha256(report) };
   }
+  return { root, row };
+}
+
+test('pattern context exposes both pinned source revisions and refuses altered captures', t => {
+  const { root, row } = writePatternCaptures(t);
+  const manifestSha = exposedManifest;
   const evidence = caseReceipt({ manifestSha, input: patternInputFingerprint(row) });
   const paired = { ...receipt(), manifest_sha256: manifestSha, pattern_join: {
     verified_pattern_cases: 1, combined_hunk_hits: 0, case_evidence: [evidence],
@@ -102,6 +111,44 @@ test('pattern context exposes both pinned source revisions and refuses altered c
     status: fixedOnly.status, fixed_packet_count: 1, fixed_packet_list_sha256: caseDigest(fixedOnly.source_packets.fixed) }]);
   writeFileSync(join(root, 'fixed', 'sample.ts'), 'changed evidence');
   assert.throws(() => bindPatternReviewContext(paired, pattern, root), /capture bytes differ/);
+});
+
+test('scannable review context attaches only source routed by the bound supplemental score', t => {
+  const { root, row } = writePatternCaptures(t);
+  const scannableScore = '5'.repeat(64);
+  const pins = { changed_files_sha256: row.changed_files_sha256, pattern_rules_sha256: '6'.repeat(64),
+    pattern_profile_sha256: '7'.repeat(64), pattern_executable_sha256: '8'.repeat(64) };
+  const score = { schema: 'factory.recall-result.v1', scope: 'scannable', cases: [row],
+    ruleset_sha256: pins.pattern_rules_sha256, profile_sha256: pins.pattern_profile_sha256,
+    engine: { executable_sha256: pins.pattern_executable_sha256 } };
+  const source_routing = Object.fromEntries(['old', 'fixed'].map(side => [side, {
+    scannable_capture: { sarif_sha256: row.captures[side].sarif.sha256,
+      coverage_sha256: row.captures[side].native_report.sha256 },
+    routes: [{ ...row.source_packets[side][0], scope: 'scannable', state: 'pattern_parsed' }],
+  }]));
+  const paired = coverage => {
+    const evidence = caseReceipt({ manifestSha: exposedManifest, scannableScore, scoringPins: pins, coverage });
+    return { ...receipt(evidence), manifest_sha256: exposedManifest, pattern_join: {
+      verified_pattern_cases: 1, combined_hunk_hits: 0, case_evidence: [evidence],
+    } };
+  };
+  const before = paired({ source_routing });
+  const context = bindScannableReviewContext(before, score, scannableScore, root);
+  const result = investigateRecall(before, investigator, null, context);
+  assert.equal(result.strict_hits, 0);
+  assert.deepEqual(result.observations[0].evidence.review_sources.map(({ state, local_path }) => [state, local_path]),
+    [['scannable_capture', 'old/sample.ts'], ['scannable_capture', 'fixed/sample.ts']]);
+  assert.throws(() => bindScannableReviewContext(before, score, reference, root), /pins differ/);
+  const mismatch = structuredClone(source_routing);
+  mismatch.fixed.scannable_capture.coverage_sha256 = reference;
+  assert.throws(() => bindScannableReviewContext(paired({ source_routing: mismatch }), score, scannableScore, root),
+    /review report differs/);
+  mismatch.fixed.scannable_capture = source_routing.fixed.scannable_capture;
+  mismatch.fixed.routes[0].sha256 = reference;
+  assert.throws(() => bindScannableReviewContext(paired({ source_routing: mismatch }), score, scannableScore, root),
+    /review source differs/);
+  writeFileSync(join(root, 'fixed', 'sample.ts'), 'changed replay source');
+  assert.throws(() => bindScannableReviewContext(before, score, scannableScore, root), /capture bytes differ/);
 });
 
 test('investigator preserves strict score and prioritizes exact evidence for unresolved review', () => {
