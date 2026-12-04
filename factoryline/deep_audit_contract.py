@@ -2592,7 +2592,7 @@ def _semgrep_disable_rule_cached(config, rule_id):
         raise _deep_audit_io.RuntimeAuditError(
             "E_SEMGREP_MUTATION", "pinned ruleset malformed"
         ) from exc
-    before = _deep_audit_io._semgrep_rule_ids(config)
+    before = _semgrep_inventory_ids(rules)
     if before.count(rule_id) != 1:
         raise _deep_audit_io.RuntimeAuditError(
             "E_SEMGREP_MUTATION", "target rule not unique"
