@@ -426,6 +426,64 @@ def _context_number(value: Any) -> int | float | None:
     return value if type(value) in (int, float) and -1e15 <= value <= 1e15 else None
 
 
+def _decision_in_force(root: Path, path: Path) -> dict:
+    from .cli_studio import _decision_proof
+
+    path = _guided_path(root, _guided_rel(root, path), required=True)
+    record = json.loads(_guided_read(path))
+    if record.get("schema") != "factory.hsf-decision-proof.v1":
+        raise StudioRequestError("DECISION_RECEIPT_INVALID", "invalid decision receipt")
+    changed = []
+    bound = {}
+    for label in ("source", "goldens", "artifact", "native_receipt"):
+        pin = record[label]
+        try:
+            current = _guided_read(
+                _guided_path(root, pin["path"], required=True), 1_048_576
+            )
+        except StudioRequestError:
+            changed.append(label)
+            continue
+        if _guided_digest(current) != pin["sha256"]:
+            changed.append(label)
+        else:
+            bound[label] = current
+    if not changed:
+        checks = _decision_proof(
+            json.loads(bound["native_receipt"]),
+            record["workflow"],
+            record["source"]["sha256"],
+            bound["artifact"],
+        )
+        if checks != record["golden_cases"]:
+            changed.append("golden_cases")
+    return {
+        "workflow": record["workflow"],
+        "compiled_at": record["compiled_at"],
+        "receipt": _guided_rel(root, path),
+        "source": record["source"]["path"],
+        "golden_cases": record["golden_cases"],
+        "state": "drifted" if changed else "active",
+        "changed": changed,
+    }
+
+
+def _decisions_in_force(root: Path) -> list[dict]:
+    store = root / ".factory" / "decision-tables"
+    if not store.resolve().is_relative_to(root.resolve()):
+        return [{"workflow": "Decision receipts", "state": "unavailable"}]
+    latest = {}
+    for path in sorted(store.glob("*.proof.json")):
+        try:
+            row = _decision_in_force(root, path)
+        except (OSError, ValueError, TypeError, KeyError, StudioRequestError):
+            continue
+        previous = latest.get(row["source"])
+        if previous is None or row["compiled_at"] > previous["compiled_at"]:
+            latest[row["source"]] = row
+    return sorted(latest.values(), key=lambda row: row["workflow"])
+
+
 def studio_dashboard(root: Path) -> dict[str, Any]:
     """Return live local telemetry, approvals, and pack trust without side effects."""
     from .analysis_evidence import trace_evaluation_status
@@ -459,6 +517,7 @@ def studio_dashboard(root: Path) -> dict[str, Any]:
         "products": products,
         "slice_queue": slice_queue,
         "proof_timeline": _proof_timeline(missions),
+        "decisions_in_force": _decisions_in_force(Path(root)),
         "receipt_comparison": _receipt_comparison(Path(root), stages),
         "recent_runs": _recent_run_stats(Path(root), stages=stages),
         "developer_memory": developer_memory,
@@ -1485,6 +1544,7 @@ def _guided_compile(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
 
 def _guided_spec_draft(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
     from inspect import signature
+    from tempfile import TemporaryDirectory
 
     if set(payload) != {"action", "name", "prompt"}:
         raise StudioRequestError("REQUEST_INVALID", "spec draft fields are invalid")
@@ -1495,20 +1555,36 @@ def _guided_spec_draft(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
         )
     name = _output_name(payload, prompt)
     _contained_output(root, name)
-    for path in (f"specs/{name}.md", f"plans/{name}.md"):
-        _guided_path(root, path)
+    spec_name, plan_name = f"specs/{name}.md", f"plans/{name}.md"
+    if any(_guided_path(root, path).exists() for path in (spec_name, plan_name)):
+        raise StudioRequestError(
+            "DRAFT_EXISTS", "Edit the existing draft or choose another name", 409
+        )
     try:
         from specline.scaffold import new_feature
     except ImportError as exc:
         raise StudioRequestError(
             "SPECLINE_REQUIRED", "install SpecLine with outcome draft support", 409
         ) from exc
-    if "outcome" not in signature(new_feature).parameters:
-        raise StudioRequestError(
-            "SPECLINE_REQUIRED", "update SpecLine for outcome draft support", 409
-        )
     try:
-        spec, plan = new_feature(root.resolve(), name, outcome=prompt)
+        with TemporaryDirectory(prefix="factory-specline-") as temporary:
+            options = (
+                {"outcome": prompt}
+                if "outcome" in signature(new_feature).parameters
+                else {}
+            )
+            spec, plan = new_feature(Path(temporary), name, **options)
+            spec_bytes = spec.read_bytes()
+            if not options:
+                description = "\n".join(
+                    f"> {line}" for line in prompt.strip().splitlines()
+                )
+                spec_bytes += f"\n## Outcome for review\n{description}\n".encode(
+                    "utf-8"
+                )
+            plan_bytes = plan.read_bytes()
+        spec = _guided_write(root, spec_name, spec_bytes)
+        plan = _guided_write(root, plan_name, plan_bytes)
     except FileExistsError as exc:
         raise StudioRequestError(
             "DRAFT_EXISTS", "edit the existing draft or choose another name", 409
@@ -1524,6 +1600,153 @@ def _guided_spec_draft(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _prestige_intake_for_studio(root: Path, feature: str) -> dict:
+    from .intake_grill import verify_prestige_intake
+
+    try:
+        return verify_prestige_intake(root, feature)
+    except ProductMissionError as error:
+        raise StudioRequestError(error.code, str(error), 409) from error
+
+
+def scaffold_prestige(root: Path, feature: str) -> dict:
+    """Generate one local Prestige draft only after the project's intake passes."""
+    import tempfile
+    from .assembly_process import run_cli_detailed
+
+    intake = _prestige_intake_for_studio(root, feature)
+    relative = f"design/{feature}.html"
+    path = _guided_path(root, relative)
+    if path.exists():
+        raise StudioRequestError(
+            "DESIGN_EXISTS", f"Edit or verify the existing {relative}", 409
+        )
+    with tempfile.TemporaryDirectory(prefix="factory-prestige-") as work:
+        generated = Path(work) / "draft.html"
+        result = run_cli_detailed(
+            "prestige", ["scaffold", str(generated)], Path(work), timeout=30
+        )
+        if not result["ok"]:
+            raise StudioRequestError(
+                "PRESTIGE_GENERATION_FAILED", "Prestige scaffold did not complete", 409
+            )
+        source = _guided_read(generated, 256 * 1024)
+    if _prestige_intake_for_studio(root, feature) != intake:
+        raise StudioRequestError(
+            "INTAKE_DRIFT", "Intake changed during design generation", 409
+        )
+    _guided_write(root, relative, source)
+    return {
+        "feature": feature,
+        "path": relative,
+        "source_sha256": _guided_digest(source),
+        "intake": intake,
+        "state": "draft",
+        "next_argv": [
+            "factory",
+            "studio",
+            "--verify-prestige",
+            feature,
+            "--root",
+            str(root.resolve()),
+        ],
+    }
+
+
+def verify_prestige_design(
+    root: Path, feature: str, browser_receipt: str | None = None
+) -> dict:
+    """Bind live design files, both native challenges, and optional browser evidence."""
+    from .full_stack_ux_harness import (
+        _visual_binding,
+        _visual_prestige,
+        _visual_prestige_findings,
+        verify_visual_behavior_receipt,
+    )
+    from prestige_design.challenge import challenge_html
+
+    intake = _prestige_intake_for_studio(root, feature)
+    bindings = {}
+    for key, relative in (
+        ("html", f"design/{feature}.html"),
+        ("contract", "DESIGN.md"),
+    ):
+        path = _guided_path(root, relative, required=True)
+        bindings[key] = {
+            "path": relative,
+            "sha256": _guided_digest(_guided_read(path, 256 * 1024)),
+        }
+    bindings["css"] = []
+    design = _visual_prestige(root.resolve(), bindings)
+    findings = _visual_prestige_findings(design, bindings)
+    source = _visual_binding(root.resolve(), bindings["html"]).read_text(
+        encoding="utf-8"
+    )
+    challenge = challenge_html(source)
+    if challenge["passed"] is not True:
+        findings.append(
+            {
+                "code": "PRESTIGE_SOURCE_CHALLENGE_FAILED",
+                "message": "Review the baseline and surviving source mutants",
+            }
+        )
+    browser = None
+    if browser_receipt:
+        browser = verify_visual_behavior_receipt(root, browser_receipt)
+        if (
+            browser["decision"] != "PASS"
+            or (browser.get("prestige") or {}).get("bindings") != bindings
+        ):
+            raise StudioRequestError(
+                "PRESTIGE_BROWSER_MISMATCH",
+                "Browser receipt must pass on the same HTML and tokens",
+                409,
+            )
+        browser = {
+            "path": _guided_rel(root, Path(browser["path"])),
+            "sha256": browser["receipt_sha256"],
+        }
+    data = {
+        "schema": "factory.prestige-workflow.v1",
+        "intake": intake,
+        "design": design,
+        "source_challenge": challenge,
+        "ranked_misses": _prestige_misses(design, challenge),
+        "browser": browser,
+        "passed": not findings,
+        "findings": findings,
+    }
+    encoded = (json.dumps(data, sort_keys=True) + "\n").encode("utf-8")
+    path = f".factory/prestige/{feature}-{_guided_digest(encoded)}.json"
+    _guided_write(root, path, encoded)
+    return {**data, "path": path}
+
+
+def _prestige_misses(design: dict, challenge: dict) -> list[dict]:
+    misses = [
+        {"priority": 1, "check": mutant["unit"], "evidence": mutant["evidence"]}
+        for mutant in challenge["mutations"]
+        if not mutant["killed"]
+    ]
+    misses.extend(
+        {
+            "priority": 2,
+            "check": f"{mutant['group']}:{mutant['token']}",
+            "evidence": mutant["failure_class"],
+        }
+        for mutant in design["mutations"]["mutations"]
+        if not mutant["killed"]
+    )
+    return sorted(misses, key=lambda row: (row["priority"], row["check"]))
+
+
+def _guided_prestige_scaffold(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
+    feature = payload.get("feature")
+    if set(payload) != {"action", "feature"} or not isinstance(feature, str):
+        raise StudioRequestError("REQUEST_INVALID", "Prestige scaffold needs a feature")
+    return scaffold_prestige(root, feature)
+
+
 def product_grill_from_studio(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
     """Handle the local spec draft, Grill, answer, confirmation and compile stages."""
     handlers = {
@@ -1533,6 +1756,7 @@ def product_grill_from_studio(root: Path, payload: dict[str, Any]) -> dict[str, 
         "product-grill-confirm": _guided_confirm,
         "product-guided-compile": _guided_compile,
         "specline-draft": _guided_spec_draft,
+        "prestige-scaffold": _guided_prestige_scaffold,
     }
     action = payload.get("action")
     handler = handlers.get(action) if isinstance(action, str) else None
@@ -1618,7 +1842,72 @@ def _first_product_mission(
     mission = create_mission(
         Path(slices["path"]), ready[0]["id"], root, owner, executor
     )
+    mission["spec_draft"] = _product_spec_draft(root, graph, mission)
     return slices, mission
+
+
+def _product_spec_draft(root: Path, graph: dict, mission: dict) -> dict[str, Any]:
+    """Project the existing mission intent packet into editable SpecLine Markdown."""
+    feature = mission["id"]
+    packet = mission.get("task_packet")
+    if packet is None:
+        context = mission["context_packet"]
+        packet = {
+            "packet_sha256": mission["mission_sha256"],
+            "requirements": context["requirements"],
+            "acceptance_examples": [
+                item
+                for item in graph["acceptance"]
+                if item["id"] in context["acceptance_refs"]
+            ],
+            "non_goals": graph.get("non_goals", []),
+        }
+    relative = f"specs/{feature}.md"
+    path = _guided_path(root, relative)
+    binding = f"<!-- Product intent SHA-256: {packet['packet_sha256']} -->"
+    if path.exists():
+        draft = _guided_read(path, MAX_GUIDED_PRD_BYTES).decode("utf-8")
+        if binding not in draft.splitlines():
+            raise StudioRequestError(
+                "DRAFT_EXISTS", f"{relative} belongs to a different intent packet", 409
+            )
+    else:
+        lines = [
+            f"# Spec: {feature}",
+            "Status: draft",
+            "",
+            binding,
+            "",
+            "## MUST — Product intent",
+            "",
+            "### Requirements (EARS)",
+            "",
+        ]
+        lines.extend(
+            f"- When `{item['id']}` applies, the system shall return the declared outcome: {item['statement']}"
+            for item in packet["requirements"]
+        )
+        lines.extend(("", "### Acceptance criteria (Gherkin)", "", "```gherkin"))
+        for example in packet["acceptance_examples"]:
+            lines.append(f"Scenario: {example['id']} {example['title']}")
+            lines.extend(f"  {step}" for step in example["steps"])
+            lines.append("")
+        lines.extend(("```", "", "## SHOULD — Evidence obligations", ""))
+        lines.extend(
+            f"- `{item['id']}` — {item['description']}"
+            for item in mission["completion_contract"]["criteria"]
+        )
+        lines.extend(("", "## SHOULD NOT — Non-goals", ""))
+        lines.extend(
+            packet.get("non_goals") or ["Review and declare non-goals before approval."]
+        )
+        _guided_write(root, relative, ("\n".join(lines) + "\n").encode("utf-8"))
+    return {
+        "feature": feature,
+        "path": relative,
+        "intent_sha256": packet["packet_sha256"],
+        "next_argv": ["specline", "strict", feature, "--root", str(root.resolve())],
+    }
 
 
 def _planned_product_mission_response(
@@ -2018,6 +2307,11 @@ function syncDashboardDecisionControls(){{document.querySelectorAll("#approval-l
 function approvalRows(missions,refreshId){{const host=document.getElementById('approval-list');dashboardMissionSnapshot=missions;if(dashboardDecisionDraft&&host.querySelector('.dashboard-decision-form')){{if(!dashboardDecisionDraft.uncertain)return;if(refreshId===undefined||refreshId<=dashboardDecisionDraft.uncertainAfter)return;const current=missions.find(item=>item.path===dashboardDecisionDraft.item.path);if(!current)return;if(current.decision!=='awaiting_owner')dashboardDecisionDraft=null;else{{dashboardDecisionDraft.uncertain=false;dashboardDecisionDraft.error='Refresh confirms no decision was recorded. Review the rationale before confirming again.';const error=host.querySelector('.dashboard-decision-form [role="alert"]');if(error){{error.textContent=dashboardDecisionDraft.error;error.hidden=false;}}const confirm=host.querySelector('.dashboard-decision-form button');if(confirm)confirm.disabled=false;return;}}}}host.textContent='';const pending=missions.filter(item=>item.decision==='awaiting_owner');if(!pending.length){{const empty=document.createElement('div');empty.className='empty-data';empty.textContent='No mission is waiting for an owner decision.';host.appendChild(empty);return;}}pending.forEach(item=>{{const row=document.createElement('div');row.className='data-row data-row-actions';const label=document.createElement('span');label.textContent=`${{item.id}} | ${{item.risk}} risk | ${{item.criteria}} criteria`;row.appendChild(label);if(dashboardDecisionDraft&&dashboardDecisionDraft.item.path===item.path){{row.appendChild(dashboardDecisionForm());host.appendChild(row);return;}}const actions=document.createElement('div');actions.className='mini-actions';[['approved_execution','Approve'],['deferred','Defer'],['rejected','Reject']].forEach(([decision,title])=>{{const action=document.createElement('button');action.type='button';action.textContent=title;action.onclick=()=>decideDashboardMission(item,decision);actions.appendChild(action);}});row.appendChild(actions);host.appendChild(row);}});}}
 function dashboardDecisionReasons(decision){{return {{approved_execution:['I reviewed the bounded scope and budget and approve this execution.','The acceptance criteria are clear and appropriate for this mission.'],deferred:['I need more information before deciding.','Review is deferred until a dependency or prerequisite is resolved.'],rejected:['This mission does not fit the current product direction.','The scope or risk is not acceptable as written.']}}[decision]||[];}}
 function dashboardDecisionForm(){{const draft=dashboardDecisionDraft;const panel=document.createElement('section');panel.className='dashboard-decision-form';panel.setAttribute('aria-label',`Rationale for ${{draft.decision.replace('_',' ')}}`);const reasonLabel=document.createElement('label');reasonLabel.className='field';reasonLabel.textContent='Suggested reason or custom answer';const select=document.createElement('select');select.setAttribute('aria-label','Choose a suggested reason or custom answer');const placeholder=document.createElement('option');placeholder.value='';placeholder.textContent='Choose a starting point';placeholder.selected=true;select.appendChild(placeholder);dashboardDecisionReasons(draft.decision).forEach(reason=>{{const option=document.createElement('option');option.value=reason;option.textContent=reason;select.appendChild(option);}});const custom=document.createElement('option');custom.value='custom';custom.textContent='Write a custom reason';select.appendChild(custom);reasonLabel.appendChild(select);const rationaleLabel=document.createElement('label');rationaleLabel.className='field';rationaleLabel.textContent='Decision rationale';const rationale=document.createElement('textarea');rationale.rows=3;rationale.maxLength=4000;rationale.value=draft.rationale;rationale.setAttribute('aria-label','Decision rationale');rationaleLabel.appendChild(rationale);const error=document.createElement('div');error.className='result-row error';error.setAttribute('role','alert');error.setAttribute('aria-live','assertive');error.textContent=draft.error;error.hidden=!draft.error;select.onchange=()=>{{rationale.value=select.value==='custom'?'':select.value;draft.rationale=rationale.value;rationale.focus();}};rationale.oninput=()=>{{draft.rationale=rationale.value;draft.error='';error.textContent='';error.hidden=true;}};const confirm=document.createElement('button');confirm.type='button';confirm.textContent='Confirm decision';confirm.disabled=dashboardDecisionBusy||draft.uncertain;confirm.onclick=submitDashboardMissionDecision;const cancel=document.createElement('button');cancel.type='button';cancel.textContent='Cancel';cancel.disabled=dashboardDecisionBusy;cancel.onclick=cancelDashboardMissionDecision;const actions=document.createElement('div');actions.className='mini-actions';actions.append(confirm,cancel);panel.append(reasonLabel,rationaleLabel,error,actions);return panel;}}
+function renderDecisions(values){{
+const grid=document.querySelector('#dashboard .dash-grid');if(!grid)return;
+if(!document.getElementById('decision-proof-list')){{const panel=document.createElement('section');panel.className='panel';const heading=document.createElement('h2');heading.textContent='Decisions in force';const list=document.createElement('div');list.id='decision-proof-list';list.className='data-list';panel.append(heading,list);grid.appendChild(panel);}}
+rows('decision-proof-list',values?.length?values.map(item=>[`${{item.workflow}} | ${{item.state}}`,item.receipt?`${{item.compiled_at}} | ${{item.receipt}}${{item.changed?.length?` | changed: ${{item.changed.join(', ')}}`:''}}`:'Receipt unavailable']):[['No verified decisions yet','Run factory studio --compile-decisions to compile the examples.']]);
+}}
 function renderTraceEvaluation(value){{
 const grid=document.querySelector('#dashboard .dash-grid');if(!grid)return;
 let panel=document.getElementById('trace-evaluation-panel');
@@ -2032,7 +2326,7 @@ const reduction=typeof c.observed_latency_reduction==='number'&&Number.isFinite(
 rows('context-value-list',[["Stored packet integrity",c.state||'MISSING'],["Selection",c.source_selection_status||'not assessed'],["Structural evidence",c.structural_evidence_status||'not assessed'],["Evidence files / roles",`${{measured(c.deep_evidence_file_count)}} / ${{measured(c.evidence_role_count)}}`],["Missing required evidence roles",measured(c.missing_evidence_role_count)],["Reusable candidates / stale packets",`${{measured(c.reusable_packet_count)}} / ${{measured(c.stale_packet_count)}}`],["Recorded cache reuses",measured(c.cache_hits)],["Estimated context tokens",measured(c.estimated_tokens)],["Paired evaluation",c.experiment_status||'not measured'],["Paired samples",measured(c.paired_sample_count)],["Evidence level",c.experiment_evidence_level||'unverified'],["Quality / freshness",`${{c.experiment_quality_status||'UNKNOWN'}} / ${{c.experiment_freshness||'UNVERIFIED'}}`],["Operator-recorded elapsed-time reduction",reduction],["Cost delta (context minus baseline)",measured(c.observed_cost_delta,' USD')],["Token delta (context minus baseline)",measured(c.observed_token_delta,' tokens')],["Missing evidence",measured(c.missing_evidence_count)]]);
 document.getElementById('context-value-next').textContent=c.next_action||'Build and verify context, then record paired runs. No measured gain is available.';
 }}
-function refreshDashboard(){{ensureLiveControls();if(dashboardRefreshInFlight)return dashboardRefreshInFlight;const refreshId=++dashboardRefreshSequence;dashboardRefreshInFlight=(async()=>{{try{{const response=await fetch('/api/dashboard',{{headers:{{'X-Factory-Studio-Token':token}}}});const payload=await response.json();if(!response.ok)throw new Error('dashboard unavailable');const summary=payload.meter.summary||{{}};const activity=payload.meter.activity||{{}};const flow=summary.flow||{{}};const firstPass=flow.first_pass_gate_rate?.value;document.getElementById('stat-stages').textContent=textValue(summary.stages_measured);document.getElementById('stat-first-pass').textContent=firstPass===null||firstPass===undefined?'not available':`${{(firstPass*100).toFixed(1)}}%`;document.getElementById('stat-runs').textContent=textValue(activity.runs_observed);document.getElementById('stat-flow').textContent=flow.flow_efficiency===null||flow.flow_efficiency===undefined?'not available':`${{(flow.flow_efficiency*100).toFixed(1)}}%`;const paired=payload.savings||{{}};rows('savings-list',[["Exact pairs",textValue(paired.pairs)],["Time saved",textValue(paired.time?.saved_total,' ms')],["Tokens saved",textValue(paired.tokens?.saved_total)],["Productivity",paired.productivity?.gain_rate===null||paired.productivity?.gain_rate===undefined?(paired.productivity?.reason||'withheld'):`${{(paired.productivity.gain_rate*100).toFixed(1)}}%`]]);renderContextValue(payload.context_engine);renderTraceEvaluation(payload.trace_evaluation);approvalRows(payload.missions,refreshId);rows('product-list',payload.products.map(item=>[`${{item.project}} | ${{item.requirements}} requirements | ${{item.slice_count}} slices`,`${{item.status}} | journey: ${{item.journeys[0]||'missing'}} | gaps: ${{item.blocking_gaps}} blocking, ${{item.advisory_gaps}} advisory`]));rows('slice-list',payload.slice_queue.map(item=>[`${{item.id}} | priority ${{textValue(item.priority)}}`,`${{item.theme}} | ${{item.risk}} risk | dependencies ${{item.depends_on.length}}`]));rows('mission-list',payload.missions.map(item=>[`${{item.id}} | ${{item.decision}}`,`${{item.branch||'branch unavailable'}} | ${{item.completion}}`]));rows('proof-list',payload.proof_timeline.map(item=>[`${{item.requirement_id}} -> ${{item.slice_id}} -> ${{item.mission_id}}`,item.receipt?`receipt: ${{item.receipt}}`:`${{item.test_state}}; receipt pending`]));const compare=payload.receipt_comparison;rows('comparison-list',compare.status==='compared'?[["Run",`${{compare.previous.run_id}} -> ${{compare.current.run_id}}`],["Wall delta",`${{compare.delta.wall_ms}} ms`],["Token delta",String(compare.delta.tokens)],["Failed-stage delta",String(compare.delta.failed_stages)]]:[["Status","Two run IDs are required before comparison."]]);rows('pack-list',payload.packs.map(pack=>[`${{pack.target_kind}} ${{pack.version}}`,pack.valid&&pack.signature_verified?`verified; ${{pack.mutations_rejected}}/${{pack.mutations_attempted}} mutations rejected`:'invalid']));rows('deployment-list',payload.packs.flatMap(pack=>pack.deployment_profiles.map(profile=>[`${{pack.target_kind}}: ${{profile.label}}`,`${{profile.verify}} | approval: ${{profile.approval}}`])));rows('authority-list',[["Create starters",payload.authority.can_create_starters?'allowed':'denied'],["Record exact savings",payload.authority.can_record_exact_savings_pairs?'allowed':'denied'],["Approve bounded mission",payload.authority.can_record_mission_execution_decision?'allowed':'denied'],["Deploy / publish / sign",'denied until a route is selected and separately approved'],["Credentials / connectors / messages",'denied']]);syncDashboardLivePanels(payload);dashboardTelemetryAvailable=true;syncDashboardDecisionControls();return payload;}}catch(error){{dashboardTelemetryAvailable=false;const message=String(error);for(const id of ['stat-stages','stat-first-pass','stat-runs','stat-flow'])document.getElementById(id).textContent='unavailable';ensurePriorRunPanel();for(const id of 'activity-list savings-list product-list slice-list mission-list proof-list comparison-list pack-list deployment-list authority-list previous-run-list'.split(' '))rows(id,[['Status',message]]);renderTraceEvaluation({{state:'UNAVAILABLE',metrics:{{}},next_actions:['Refresh.']}});renderContextValue({{state:'UNAVAILABLE'}});if(studioMemoryAutoRefresh)renderStudioMemory({{}});document.getElementById('dashboard-stop').disabled=true;document.getElementById('dashboard-live-result').textContent=message;syncDashboardDecisionControls();}}finally{{dashboardRefreshInFlight=null;}}}})();return dashboardRefreshInFlight;}}
+function refreshDashboard(){{ensureLiveControls();if(dashboardRefreshInFlight)return dashboardRefreshInFlight;const refreshId=++dashboardRefreshSequence;dashboardRefreshInFlight=(async()=>{{try{{const response=await fetch('/api/dashboard',{{headers:{{'X-Factory-Studio-Token':token}}}});const payload=await response.json();if(!response.ok)throw new Error('dashboard unavailable');const summary=payload.meter.summary||{{}};const activity=payload.meter.activity||{{}};const flow=summary.flow||{{}};const firstPass=flow.first_pass_gate_rate?.value;document.getElementById('stat-stages').textContent=textValue(summary.stages_measured);document.getElementById('stat-first-pass').textContent=firstPass===null||firstPass===undefined?'not available':`${{(firstPass*100).toFixed(1)}}%`;document.getElementById('stat-runs').textContent=textValue(activity.runs_observed);document.getElementById('stat-flow').textContent=flow.flow_efficiency===null||flow.flow_efficiency===undefined?'not available':`${{(flow.flow_efficiency*100).toFixed(1)}}%`;const paired=payload.savings||{{}};rows('savings-list',[["Exact pairs",textValue(paired.pairs)],["Time saved",textValue(paired.time?.saved_total,' ms')],["Tokens saved",textValue(paired.tokens?.saved_total)],["Productivity",paired.productivity?.gain_rate===null||paired.productivity?.gain_rate===undefined?(paired.productivity?.reason||'withheld'):`${{(paired.productivity.gain_rate*100).toFixed(1)}}%`]]);renderContextValue(payload.context_engine);renderTraceEvaluation(payload.trace_evaluation);renderDecisions(payload.decisions_in_force);approvalRows(payload.missions,refreshId);rows('product-list',payload.products.map(item=>[`${{item.project}} | ${{item.requirements}} requirements | ${{item.slice_count}} slices`,`${{item.status}} | journey: ${{item.journeys[0]||'missing'}} | gaps: ${{item.blocking_gaps}} blocking, ${{item.advisory_gaps}} advisory`]));rows('slice-list',payload.slice_queue.map(item=>[`${{item.id}} | priority ${{textValue(item.priority)}}`,`${{item.theme}} | ${{item.risk}} risk | dependencies ${{item.depends_on.length}}`]));rows('mission-list',payload.missions.map(item=>[`${{item.id}} | ${{item.decision}}`,`${{item.branch||'branch unavailable'}} | ${{item.completion}}`]));rows('proof-list',payload.proof_timeline.map(item=>[`${{item.requirement_id}} -> ${{item.slice_id}} -> ${{item.mission_id}}`,item.receipt?`receipt: ${{item.receipt}}`:`${{item.test_state}}; receipt pending`]));const compare=payload.receipt_comparison;rows('comparison-list',compare.status==='compared'?[["Run",`${{compare.previous.run_id}} -> ${{compare.current.run_id}}`],["Wall delta",`${{compare.delta.wall_ms}} ms`],["Token delta",String(compare.delta.tokens)],["Failed-stage delta",String(compare.delta.failed_stages)]]:[["Status","Two run IDs are required before comparison."]]);rows('pack-list',payload.packs.map(pack=>[`${{pack.target_kind}} ${{pack.version}}`,pack.valid&&pack.signature_verified?`verified; ${{pack.mutations_rejected}}/${{pack.mutations_attempted}} mutations rejected`:'invalid']));rows('deployment-list',payload.packs.flatMap(pack=>pack.deployment_profiles.map(profile=>[`${{pack.target_kind}}: ${{profile.label}}`,`${{profile.verify}} | approval: ${{profile.approval}}`])));rows('authority-list',[["Create starters",payload.authority.can_create_starters?'allowed':'denied'],["Record exact savings",payload.authority.can_record_exact_savings_pairs?'allowed':'denied'],["Approve bounded mission",payload.authority.can_record_mission_execution_decision?'allowed':'denied'],["Deploy / publish / sign",'denied until a route is selected and separately approved'],["Credentials / connectors / messages",'denied']]);syncDashboardLivePanels(payload);dashboardTelemetryAvailable=true;syncDashboardDecisionControls();return payload;}}catch(error){{dashboardTelemetryAvailable=false;const message=String(error);for(const id of ['stat-stages','stat-first-pass','stat-runs','stat-flow'])document.getElementById(id).textContent='unavailable';ensurePriorRunPanel();for(const id of 'activity-list savings-list product-list slice-list mission-list proof-list comparison-list pack-list deployment-list authority-list previous-run-list'.split(' '))rows(id,[['Status',message]]);renderTraceEvaluation({{state:'UNAVAILABLE',metrics:{{}},next_actions:['Refresh.']}});renderContextValue({{state:'UNAVAILABLE'}});if(studioMemoryAutoRefresh)renderStudioMemory({{}});document.getElementById('dashboard-stop').disabled=true;document.getElementById('dashboard-live-result').textContent=message;syncDashboardDecisionControls();}}finally{{dashboardRefreshInFlight=null;}}}})();return dashboardRefreshInFlight;}}
 let dashboardAutoRefresh=true;
 function ensureLiveControls(){{if(document.getElementById('dashboard-refresh'))return;const panel=document.getElementById('activity-list').parentElement;const controls=document.createElement('div');controls.className='mini-actions';controls.setAttribute('aria-label','Live activity controls');const refresh=document.createElement('button');refresh.id='dashboard-refresh';refresh.type='button';refresh.textContent='Refresh now';const auto=document.createElement('button');auto.id='dashboard-auto-refresh';auto.type='button';auto.setAttribute('aria-pressed','true');auto.textContent='Auto-refresh on';const stop=document.createElement('button');stop.id='dashboard-stop';stop.type='button';stop.disabled=true;stop.textContent='Request safe stop';const result=document.createElement('div');result.id='dashboard-live-result';result.setAttribute('role','status');result.textContent='Polling local telemetry every second.';refresh.onclick=()=>refreshDashboard();auto.onclick=event=>{{dashboardAutoRefresh=!dashboardAutoRefresh;event.currentTarget.setAttribute('aria-pressed',String(dashboardAutoRefresh));event.currentTarget.textContent=dashboardAutoRefresh?'Auto-refresh on':'Auto-refresh off';}};stop.onclick=async()=>{{if(!window.confirm('Request a cooperative stop for the active local assembly? It cannot publish, deploy, sign, or contact external services.'))return;const response=await fetch('/api/activity/stop',{{method:'POST',headers:{{'Content-Type':'application/json','X-Factory-Studio-Token':token}},body:JSON.stringify({{action:'request-stop'}})}});const payload=await response.json();result.textContent=response.ok?'Stop requested. The current stage will stop at its next local heartbeat.':`${{payload.code||'STOP_FAILED'}}: ${{payload.message||'request rejected'}}`;await refreshDashboard();}};controls.append(refresh,auto,stop);panel.append(controls,result);}}
 function ensurePriorRunPanel(){{if(document.getElementById('previous-run-list'))return;const grid=document.querySelector('#dashboard .dash-grid');if(!grid)return;const panel=document.createElement('section');panel.className='panel';const heading=document.createElement('h3');heading.textContent='Prior measured runs';const note=document.createElement('p');note.className='muted';note.textContent='Append-only meter receipts. A recorded stage is not inferred to be a successful release.';const list=document.createElement('div');list.id='previous-run-list';list.className='data-list';panel.append(heading,note,list);grid.appendChild(panel);}}
@@ -2100,7 +2394,7 @@ function renderJourneyControls(handoff){{
 }}
 
 function renderAgentHandoff(handoff){{if(!handoff)return;addText('result-row','Next: give this brief to your coding agent. Nothing has been dispatched. The agent must bind the candidate scope before editing.');addText('result-row','After approval, your agent binds the candidate and supplies the exact execution inputs. Use the controls below to review actions, inspect the current preview and retain check evidence.');const guidance=handoff.acceptance_guidance;if(guidance){{addText('result-row','Beginner acceptance checks:');const list=document.createElement('ol');guidance.starter_scenarios.forEach(text=>{{const item=document.createElement('li');item.textContent=text;list.appendChild(item);}});result.appendChild(list);addText('result-row',guidance.custom_scenarios);}}const details=document.createElement('details');const summary=document.createElement('summary');summary.textContent='Agent handoff: ready to paste';const label=document.createElement('label');label.className='field';label.htmlFor='agent-handoff';label.textContent='Select and copy this verified mission brief into your coding agent';const input=document.createElement('textarea');input.id='agent-handoff';input.readOnly=true;input.rows=12;input.value=JSON.stringify(handoff,null,2);input.onclick=()=>input.select();label.appendChild(input);details.append(summary,label);result.appendChild(details);renderJourneyControls(handoff);}}
-function renderMission(payload){{result.className='';result.textContent='';if(!payload.mission){{addText('result-title','Product Graph needs human input');addText('result-row',payload.resolution.next_action);const list=document.createElement('div');list.className='resolution-list';payload.resolution.items.forEach(item=>{{const el=document.createElement('div');el.className='resolution-item';el.textContent=`${{item.code}}: ${{item.next_action}}`;list.appendChild(el);}});result.appendChild(list);addText('result-row',payload.resolution.why_auto_stopped);return;}}currentMission=payload.mission.path;addText('result-title',`Approval ready: ${{payload.mission.id}}`);addText('result-row',`Slice ${{payload.mission.slice_id}} | Risk ${{payload.approval.risk}} | Owner ${{payload.approval.owner}}`);addText('result-row',`Budget: ${{payload.approval.budgets.max_iterations}} iterations, ${{payload.approval.budgets.max_wall_seconds}}s, ${{payload.approval.budgets.max_tokens}} tokens, $${{payload.approval.budgets.max_cost_usd}}`);addText('result-row',`${{payload.approval.completion_criteria.length}} completion criteria require independent evidence.`);const rationaleLabel=document.createElement('label');rationaleLabel.className='field';rationaleLabel.htmlFor='mission-rationale';rationaleLabel.textContent='Why is this decision appropriate?';const rationaleInput=document.createElement('textarea');rationaleInput.id='mission-rationale';rationaleInput.maxLength=4000;rationaleInput.placeholder='For example: the scope and budget are clear; proceed with this slice.';rationaleInput.oninput=()=>rationaleInput.setCustomValidity('');rationaleLabel.appendChild(rationaleInput);result.appendChild(rationaleLabel);const bar=document.createElement('div');bar.className='decision-bar';[['approved_execution','Approve execution',''],['deferred','Defer','defer'],['rejected','Reject','reject']].forEach(([value,label,kind])=>{{const b=document.createElement('button');b.type='button';b.className=kind;b.textContent=label;b.onclick=()=>decideMission(value);bar.appendChild(b);}});result.appendChild(bar);addText('result-row','Approval authorizes only the bounded executor; release effects stay human-owned.');}}
+function renderMission(payload){{result.className='';result.textContent='';if(!payload.mission){{addText('result-title','Product Graph needs human input');addText('result-row',payload.resolution.next_action);const list=document.createElement('div');list.className='resolution-list';payload.resolution.items.forEach(item=>{{const el=document.createElement('div');el.className='resolution-item';el.textContent=`${{item.code}}: ${{item.next_action}}`;list.appendChild(el);}});result.appendChild(list);addText('result-row',payload.resolution.why_auto_stopped);return;}}currentMission=payload.mission.path;addText('result-title',`Approval ready: ${{payload.mission.id}}`);const draft=payload.mission.spec_draft;if(draft){{addText('result-row',`SpecLine draft: ${{draft.path}}`);addText('result-row',draft.next_argv.map(arg=>arg.includes(' ')?JSON.stringify(arg):arg).join(' '));if(payload.mission.slice?.vertical_contract?.ui==='implement declared UX states'){{addText('result-row',`Prestige intake: .factory/prestige-intake/${{draft.feature}}.json`);const design=document.createElement('button');design.type='button';design.textContent='Create Prestige draft';design.onclick=async()=>{{const result=await sendGuided({{action:'prestige-scaffold',feature:draft.feature}});if(result){{addText('result-row',`Prestige draft: ${{result.path}}`);addText('result-row',result.next_argv.map(arg=>arg.includes(' ')?JSON.stringify(arg):arg).join(' '));}}}};result.appendChild(design);}}}}addText('result-row',`Slice ${{payload.mission.slice_id}} | Risk ${{payload.approval.risk}} | Owner ${{payload.approval.owner}}`);addText('result-row',`Budget: ${{payload.approval.budgets.max_iterations}} iterations, ${{payload.approval.budgets.max_wall_seconds}}s, ${{payload.approval.budgets.max_tokens}} tokens, $${{payload.approval.budgets.max_cost_usd}}`);addText('result-row',`${{payload.approval.completion_criteria.length}} completion criteria require independent evidence.`);const rationaleLabel=document.createElement('label');rationaleLabel.className='field';rationaleLabel.htmlFor='mission-rationale';rationaleLabel.textContent='Why is this decision appropriate?';const rationaleInput=document.createElement('textarea');rationaleInput.id='mission-rationale';rationaleInput.maxLength=4000;rationaleInput.placeholder='For example: the scope and budget are clear; proceed with this slice.';rationaleInput.oninput=()=>rationaleInput.setCustomValidity('');rationaleLabel.appendChild(rationaleInput);result.appendChild(rationaleLabel);const bar=document.createElement('div');bar.className='decision-bar';[['approved_execution','Approve execution',''],['deferred','Defer','defer'],['rejected','Reject','reject']].forEach(([value,label,kind])=>{{const b=document.createElement('button');b.type='button';b.className=kind;b.textContent=label;b.onclick=()=>decideMission(value);bar.appendChild(b);}});result.appendChild(bar);addText('result-row','Approval authorizes only the bounded executor; release effects stay human-owned.');}}
 let guidedSession=null, guidedConfirmation=null, guidedDraft=null, guidedBusy=false, guidedGeneration=0;
 function readGuidedBookmark(){{try{{const saved=JSON.parse(sessionStorage.getItem('factory-guided-interview')||'null');return saved&&typeof saved.project==='string'&&saved.session&&typeof saved.session.path==='string'&&typeof saved.session.session_sha256==='string'?saved:null;}}catch(_error){{return null;}}}}
 function saveGuidedBookmark(payload){{try{{sessionStorage.setItem('factory-guided-interview',JSON.stringify({{project:payload.project,session:payload.session}}));document.getElementById('resume-guided').hidden=mode!=='mission';document.getElementById('resume-note').hidden=mode!=='mission';}}catch(_error){{/* Storage is optional; the server-side saved receipt remains intact. */}}}}

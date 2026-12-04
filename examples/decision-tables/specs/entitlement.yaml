@@ -1,0 +1,25 @@
+workflow_spec: entitlement
+version: 1
+metadata:
+  owner: factoryline-demo
+  compliance: []
+inputs:
+  input_data:
+    text: string
+steps:
+- id: extract_facts
+  type: bounded_invocation
+  schema:
+    paid: boolean
+    member: boolean
+  on_out_of_bounds: human_review
+- id: decide
+  type: branch
+  rules:
+  - if: "member == false"
+    then: {status: DENIED, reason: "Membership Required"}
+  - if: "paid == true"
+    then: {status: APPROVED, reason: "Paid Access"}
+  - else: {status: DENIED, reason: "Upgrade Required"}
+outputs:
+  AuthResult: {status: "enum[APPROVED, DENIED, HUMAN_REVIEW]", reason: string}

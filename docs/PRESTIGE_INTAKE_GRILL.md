@@ -84,9 +84,16 @@ Score each pillar 0-100 against its rubric, then take the mean:
 
 Readiness below 80 means NEEDS_REFINEMENT: do not generate screens, scaffold
 components, or open a redesign brief. Record the gaps and send the stakeholder
-back to the unanswered questions. The gate is a review aid for the team, not
-an automatic block on a pull request; the human team owns the release
-decision, as with every Prestige artifact.
+back to the unanswered questions. Factory Studio and its CLI block local
+generation until the intake reaches 80. The human team owns the release
+decision. Claims are intake answers and require their own evidence.
+
+Save the intake record at `.factory/prestige-intake/<feature>.json`. Then run
+`factory studio --scaffold-prestige <feature>` and
+`factory studio --verify-prestige <feature>` after editing the design.
+Verification joins the design tokens, source mutations, and ranked surviving
+mutants in one receipt. Add `--browser-receipt <path>` to include a passing
+local browser contract for the same HTML and tokens.
 
 ## Intake record schema
 

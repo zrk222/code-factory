@@ -18,6 +18,52 @@ from factoryline.proof_reuse import record_proof
 from factoryline.run_admission import prepare_admission
 
 
+def test_graph_ops_opens_forge_workflow_nodes_and_detects_missing_native_evidence(
+    tmp_path,
+):
+    from factoryline.contract import Receipt
+
+    native = tmp_path / ".forge" / "example" / "receipts.jsonl"
+    native.parent.mkdir(parents=True)
+    phases = {"generate": "scaffold", "challenge": "challenge", "refine": "refine"}
+    raw = []
+    sources = {}
+    for stage, phase in phases.items():
+        event = {"phase": phase, "ts": "2026-12-04T11:00:00+00:00"}
+        data = (json.dumps(event, sort_keys=True) + "\n").encode()
+        raw.append(data)
+        record = Receipt(
+            "forgeline",
+            stage,
+            "example",
+            True,
+            outputs={
+                "native_receipt": native.relative_to(tmp_path).as_posix(),
+                "native_receipt_sha256": hashlib.sha256(data).hexdigest(),
+                "native_evidence": event,
+            },
+        )
+        sources[stage] = record.write(tmp_path).relative_to(tmp_path).as_posix()
+    native.write_bytes(b"".join(raw))
+    graph = graph_ops_snapshot(tmp_path)
+    nodes = {
+        node["source"]: node
+        for node in graph["nodes"]
+        if node["id"].startswith("forge-workflow:")
+    }
+    assert set(nodes) == set(sources.values())
+    assert all(node["status"] == "passed" for node in nodes.values())
+    native.write_bytes(b"".join(raw[1:]))
+    graph = graph_ops_snapshot(tmp_path)
+    nodes = {
+        node["source"]: node
+        for node in graph["nodes"]
+        if node["id"].startswith("forge-workflow:")
+    }
+    assert nodes[sources["generate"]]["status"] == "unverified"
+    assert nodes[sources["challenge"]]["status"] == "passed"
+
+
 def _completed_mission(tmp_path: Path):
     from test_product_missions import _pipeline, _validation_for
 

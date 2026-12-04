@@ -87,6 +87,17 @@ the [proof workflow](docs/PROOF_REVIEW_WORKFLOW.md).
 
 ![Graph Ops and Factory Studio](docs/assets/marketplace/graph-ops-studio-1280x800.png)
 
+Start a Product mission in Studio to get an editable SpecLine draft and its
+strict-check command. Factory-managed ForgeLine runs require the draft when
+SpecLine is installed. With SpecLine 0.6 or later, run
+`factory studio --check-intent <feature> --intent-base <base-commit>` to flag
+files the committed diff changed outside the approved task plan.
+
+Studio also shows [HSF decision tables](examples/decision-tables/README.md)
+and their compile evidence. For UI projects, the
+[Prestige Intake Grill](docs/PRESTIGE_INTAKE_GRILL.md) leads from readiness to
+token and mutation proof with optional local browser evidence.
+
 ## Reference
 
 [Runtime assurance](docs/RUNTIME_ASSURANCE.md) ·

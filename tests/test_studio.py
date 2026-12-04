@@ -743,6 +743,7 @@ def test_studio_contains_output_and_forbids_promotion(tmp_path: Path):
 
 
 def test_studio_compiles_a_contained_supervised_product_mission(tmp_path: Path):
+    from factoryline.assembly import _forge_product_intent, _forge_product_intent_blocks
     from test_product_missions import PRD
 
     result = create_product_mission_from_studio(
@@ -763,6 +764,35 @@ def test_studio_compiles_a_contained_supervised_product_mission(tmp_path: Path):
     assert result["approval"]["authority_after_approval"]["deploy"] is False
     assert result["resolution"]["mode"] == "auto_resolve_safe"
     assert Path(result["mission"]["path"]).is_relative_to(tmp_path)
+    draft = result["mission"]["spec_draft"]
+    assert draft["intent_sha256"] == result["mission"]["task_packet"]["packet_sha256"]
+    assert draft["next_argv"] == [
+        "specline",
+        "strict",
+        result["mission"]["id"],
+        "--root",
+        str(tmp_path),
+    ]
+    contents = (tmp_path / draft["path"]).read_text(encoding="utf-8")
+    assert "Status: draft" in contents
+    assert draft["intent_sha256"] in contents
+    assert all(
+        row["statement"] in contents
+        for row in result["mission"]["task_packet"]["requirements"]
+    )
+    binding = {}
+    _forge_product_intent(tmp_path, result["mission"]["id"], binding)
+    assert binding["product_intent_sha256"] == draft["intent_sha256"]
+    spec = tmp_path / draft["path"]
+    spec.write_text(
+        contents.replace(draft["intent_sha256"], "0" * 64), encoding="utf-8"
+    )
+    report = {"stages": []}
+    assert _forge_product_intent_blocks(
+        tmp_path, result["mission"]["id"], report, binding
+    )
+    assert report["halted_at"] == "specline:intent"
+    spec.write_text(contents, encoding="utf-8")
 
     decision = decide_product_mission_from_studio(
         tmp_path,
@@ -1689,9 +1719,7 @@ def test_legacy_product_endpoint_labels_direct_compile_compatibility(tmp_path: P
 
 
 def test_http_studio_spec_draft_requires_token_and_keeps_review_separate(tmp_path):
-    from inspect import signature
-
-    scaffold = pytest.importorskip("specline.scaffold")
+    pytest.importorskip("specline.scaffold")
     server, token = create_server(tmp_path)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -1719,10 +1747,6 @@ def test_http_studio_spec_draft_requires_token_and_keeps_review_separate(tmp_pat
         assert post()[0] == 403
         assert not (tmp_path / "specs").exists()
         status, result = post(token)
-        if "outcome" not in signature(scaffold.new_feature).parameters:
-            assert status == 409 and result["code"] == "SPECLINE_REQUIRED"
-            assert not (tmp_path / "specs").exists()
-            pytest.skip("installed SpecLine lacks outcome draft support")
         assert status == 201 and result["state"] == "draft"
         assert result["spec"] == "specs/refunds.md"
         assert result["plan"] == "plans/refunds.md"
@@ -2265,6 +2289,150 @@ def test_http_graph_ops_authorization_requires_token_and_consumes_one_reality_ch
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def test_forge_mutants_killed_counts_behavioral_controls_only():
+    from factoryline.assembly import _forge_mutants_killed
+
+    exempt = {"passed": True, "evidence": "exempt: declared structural check"}
+    killed = {"passed": True, "evidence": "correctly failed on stub: missing output"}
+    assert (
+        _forge_mutants_killed({"n_checked": 1, "n_passed": 1, "units": [exempt]}) == 0
+    )
+    assert (
+        _forge_mutants_killed(
+            {"n_checked": 2, "n_passed": 2, "units": [exempt, killed]}
+        )
+        == 1
+    )
+
+
+def test_decision_sources_fails_closed_when_changed_hsf_is_removed(tmp_path):
+    import subprocess
+
+    from factoryline.cli_studio import _decision_sources
+
+    pytest.importorskip("yaml")
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=tmp_path, text=True).strip()
+
+    git("init", "-q")
+    git("config", "user.email", "fixture@example.invalid")
+    git("config", "user.name", "Fixture")
+    spec = tmp_path / "policy.yaml"
+    spec.write_text('workflow_spec: "feature_flag"\n', encoding="utf-8")
+    git("add", ".")
+    git("commit", "-qm", "policy")
+    base = git("rev-parse", "HEAD")
+    assert _decision_sources(tmp_path, base) == []
+    spec.write_text('workflow_spec: "changed"\n', encoding="utf-8")
+    git("commit", "-qam", "changed policy")
+    assert _decision_sources(tmp_path, base) == [spec]
+    spec.unlink()
+    git("commit", "-qam", "deleted policy")
+    with pytest.raises(ValueError, match="no current workflow"):
+        _decision_sources(tmp_path, base)
+
+
+def test_review_specline_diff_uses_git_paths_and_bound_approval(tmp_path, monkeypatch):
+    import subprocess
+    from factoryline.change_review import review_specline_diff
+
+    gates = pytest.importorskip("specline.gates")
+    monkeypatch.setattr(
+        gates, "require_plan_approval", lambda *_: {"seal": "a" * 64}, raising=False
+    )
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=tmp_path, text=True).strip()
+
+    git("init", "-q")
+    git("config", "user.email", "fixture@example.invalid")
+    git("config", "user.name", "Fixture")
+    for folder in ("specs", "plans"):
+        (tmp_path / folder).mkdir()
+    (tmp_path / "specs/example.md").write_text("# Spec", encoding="utf-8")
+    plan = tmp_path / "plans/example.md"
+    plan.write_text(
+        "- [ ] T1 | slice=example | files=allowed.md | verify=`check` | Expected change.\n",
+        encoding="utf-8",
+    )
+    git("add", ".")
+    git("commit", "-qm", "intent")
+    base = git("rev-parse", "HEAD")
+    (tmp_path / "allowed.md").write_text("Approved", encoding="utf-8")
+    (tmp_path / "outside.md").write_text("Unapproved", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-qm", "work")
+    result = review_specline_diff(tmp_path, "example", base)
+    assert result["unmatched_changed_paths"] == ["outside.md"]
+    assert not result["ok"] and result["approval_seal"] == "a" * 64
+    plan.write_text("Mutated plan", encoding="utf-8")
+    with pytest.raises(ValueError, match="differs from the PR revision"):
+        review_specline_diff(tmp_path, "example", base)
+
+
+def test_scaffold_prestige_checks_intake_before_dispatch(tmp_path, monkeypatch):
+    from factoryline.intake_grill import (
+        _PRESTIGE_ANSWERS,
+        _PRESTIGE_PILLARS,
+        verify_prestige_intake,
+    )
+    from factoryline.studio import StudioRequestError, scaffold_prestige
+
+    path = tmp_path / ".factory/prestige-intake/example.json"
+    path.parent.mkdir(parents=True)
+    record = {
+        "project": "example",
+        "answers": dict.fromkeys(_PRESTIGE_ANSWERS, "Reviewed"),
+        "pillar_scores": dict.fromkeys(_PRESTIGE_PILLARS, 79),
+    }
+    path.write_text(json.dumps(record), encoding="utf-8")
+    calls = []
+
+    def scaffold(executable, argv, *_args, **_kwargs):
+        calls.append(executable)
+        Path(argv[1]).write_bytes(b"<button>Save</button>")
+        return {"ok": True}
+
+    monkeypatch.setattr("factoryline.assembly_process.run_cli_detailed", scaffold)
+    with pytest.raises(StudioRequestError, match="80"):
+        scaffold_prestige(tmp_path, "example")
+    assert not calls and not (tmp_path / "design").exists()
+    record["pillar_scores"] = dict.fromkeys(_PRESTIGE_PILLARS, 80)
+    path.write_text(json.dumps(record), encoding="utf-8")
+    result = scaffold_prestige(tmp_path, "example")
+    assert calls == ["prestige"]
+    assert result["intake"] == verify_prestige_intake(tmp_path, "example")
+    assert (tmp_path / result["path"]).read_bytes() == b"<button>Save</button>"
+
+
+def test_prestige_misses_rank_behavior_before_tokens():
+    from factoryline.studio import _prestige_misses
+
+    design = {
+        "mutations": {
+            "mutations": [
+                {
+                    "killed": False,
+                    "group": "color",
+                    "token": "#fff",
+                    "failure_class": "fixture",
+                },
+            ]
+        }
+    }
+    challenge = {
+        "mutations": [
+            {"killed": False, "unit": "hidden_surface", "evidence": "still passed"},
+            {"killed": True, "unit": "mobile", "evidence": "detected"},
+        ]
+    }
+    assert [row["check"] for row in _prestige_misses(design, challenge)] == [
+        "hidden_surface",
+        "color:#fff",
+    ]
 
 
 def test_http_mission_decision_rejects_wrong_token_escape_and_replay(tmp_path: Path):

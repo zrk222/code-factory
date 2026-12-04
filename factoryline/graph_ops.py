@@ -21,7 +21,7 @@ from .product_missions import (
 from .proof import verify_trace
 from .proof_reuse import verify_proof_receipt
 from .graph_forensics import deep_audit_chain_label, graph_forensics
-from .graph_forensics import verify_graph_lineage
+from .graph_forensics import forge_workflow_nodes, verify_graph_lineage
 from .proofsearch import verify_proofsearch_evaluation
 from .evidence_frontier import verify_evidence_frontier
 from .reality_check import RealityCheckError, validate_reality_check_receipt
@@ -4200,6 +4200,8 @@ def _append_intent_traces(state: dict[str, Any], root: Path) -> dict[str, int]:
     candidates, adapter_features = _collect_adapter_candidates(state, root)
     _project_adapter_candidates(state, root, facts, candidates)
     _append_legacy_intent_traces(state, root, facts, adapter_features)
+    for node in forge_workflow_nodes(root):
+        _node(state, **node)
     return facts
 
 

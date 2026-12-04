@@ -1,0 +1,3 @@
+{"case_id":"feature_flag-1","input_text":"Example policy case 1","extracted":{"enabled":true,"bucket":19},"expected":{"status":"APPROVED","reason":"In Rollout"}}
+{"case_id":"feature_flag-2","input_text":"Example policy case 2","extracted":{"enabled":true,"bucket":20},"expected":{"status":"DENIED","reason":"Outside Rollout"}}
+{"case_id":"feature_flag-3","input_text":"Example policy case 3","extracted":{"enabled":false,"bucket":19},"expected":{"status":"DENIED","reason":"Flag Disabled"}}

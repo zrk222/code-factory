@@ -669,6 +669,66 @@ def test_visual_replay_reports_unavailable_optional_dependencies(monkeypatch, tm
     )
 
 
+def test_prestige_pinned_prooflab_cohort_keeps_seven_protected_hits(tmp_path):
+    from hashlib import sha256
+    from factoryline.intake_grill import _PRESTIGE_ANSWERS, _PRESTIGE_PILLARS
+    from factoryline.studio import StudioRequestError, verify_prestige_design
+
+    if __import__("os").environ.get("FACTORY_REQUIRE_NATIVE_VISUAL") != "1":
+        pytest.importorskip("prestige_design.challenge")
+    fixture = Path(__file__).resolve().parents[1] / "examples" / "prooflab"
+    (tmp_path / "design").mkdir()
+    for filename, target, expected in (
+        (
+            "prooflab.html",
+            "design/prooflab.html",
+            "1564ff74126d299941c6b06f6df42149b8e16fd075c74241cf396edde8be276a",
+        ),
+        (
+            "DESIGN.md",
+            "DESIGN.md",
+            "ab7fa69ec297a9605e39748de4b889ff2cfb85d1e75a2e2198697e22c0aaa112",
+        ),
+    ):
+        data = (fixture / filename).read_text(encoding="utf-8").encode("utf-8")
+        assert sha256(data).hexdigest() == expected
+        (tmp_path / target).write_bytes(data)
+    intake = tmp_path / ".factory" / "prestige-intake" / "prooflab.json"
+    intake.parent.mkdir(parents=True)
+    record = {
+        "project": "prooflab",
+        "answers": dict.fromkeys(
+            _PRESTIGE_ANSWERS, "The regression fixture supplies this answer."
+        ),
+        "pillar_scores": dict.fromkeys(_PRESTIGE_PILLARS, 79),
+    }
+    intake.write_text(json.dumps(record), encoding="utf-8")
+    with pytest.raises(StudioRequestError, match="80"):
+        verify_prestige_design(tmp_path, "prooflab")
+    record["pillar_scores"] = dict.fromkeys(_PRESTIGE_PILLARS, 80)
+    intake.write_text(json.dumps(record), encoding="utf-8")
+    receipt = verify_prestige_design(tmp_path, "prooflab")
+    assert receipt["passed"] and not receipt["ranked_misses"]
+    assert {
+        row["token"]
+        for row in receipt["design"]["mutations"]["mutations"]
+        if row["killed"]
+    } == {
+        "6rem",
+        "8vw",
+        "#f8fafc",
+        "1rem",
+    }
+    assert {
+        row["unit"] for row in receipt["source_challenge"]["mutations"] if row["killed"]
+    } == {
+        "hidden_surface",
+        "broken_mobile",
+        "empty_primary_action",
+    }
+    assert (tmp_path / receipt["path"]).is_file()
+
+
 def test_visual_real_browser_pixels_semantics_runtime_and_prestige(tmp_path, capsys):
     """Exposed local detector acceptance, never a production accuracy claim."""
     from http.server import ThreadingHTTPServer

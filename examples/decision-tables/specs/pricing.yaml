@@ -1,0 +1,25 @@
+workflow_spec: pricing
+version: 1
+metadata:
+  owner: factoryline-demo
+  compliance: []
+inputs:
+  input_data:
+    text: string
+steps:
+- id: extract_facts
+  type: bounded_invocation
+  schema:
+    quantity: {type: int, min: 1, max: 10000}
+    active_account: boolean
+  on_out_of_bounds: human_review
+- id: decide
+  type: branch
+  rules:
+  - if: "active_account == false"
+    then: {status: DENIED, reason: "Inactive Account"}
+  - if: "quantity >= 100"
+    then: {status: APPROVED, reason: "Volume Rate"}
+  - else: {status: APPROVED, reason: "Standard Rate"}
+outputs:
+  AuthResult: {status: "enum[APPROVED, DENIED, HUMAN_REVIEW]", reason: string}
