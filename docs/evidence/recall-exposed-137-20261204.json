@@ -1,0 +1,224 @@
+{
+  "schema": "factory.recall-development-readback.v1",
+  "scope": "Registered exposed development cohort",
+  "observed_at": "2026-12-04T01:45:39.778160+00:00",
+  "candidate_commit": "37bcd299c1d4be62f1d0df7eefcb5eee4c18bd36",
+  "score": {
+    "scope": "Exposed development, original registered score and exact case packets",
+    "candidate_rules_sha256": "4deb62605ff70fc38d6a91c80983606f8929e3fb83ba7fdb0c31bb03414d40fe",
+    "candidate_profile_sha256": "fecc4ca6234921241e6a6193bd4baa63f5f836b666c627fcf073aa63274d4b9e",
+    "original_combined_sha256": "a1e63426085500dd7f5cd4247ae0e730503b9f625692524ce3d52e07cf1d7b5c",
+    "candidate_combined_sha256": "4930689985b654d4e46b55b85bea719a688fc3e3ab9aa27be19a943b146babfa",
+    "original_pattern_sha256": "ded96dbbaa6b6716e600bb9d9e3a39b20743180fb5e6c9187d22366d5238f45e",
+    "candidate_pattern_sha256": "6388f702811715ffeb21795e73a0df39e46487c9a5e78a5fe7809b4cc6666367",
+    "candidate_scannable_sha256": "5a6da2f724f7f6026ea0fc29221a6901e65bb1e6ba7dc5bdb8aaa4abdfd62932",
+    "cases": 161,
+    "combined_before": 130,
+    "combined_after": 137,
+    "distinct_strict_after": 136,
+    "pattern_before": 123,
+    "pattern_after": 130,
+    "timeout": 0,
+    "unknown": 2,
+    "error": 0,
+    "fixed_residual_before": 13,
+    "fixed_residual_after": 13,
+    "gains": [
+      "GHSA-38jw-g2qx-4286",
+      "GHSA-4574-qv3w-fcmg",
+      "GHSA-9mh6-g99m-ppcw",
+      "GHSA-j7wh-x834-p3r7",
+      "GHSA-p6w9-r443-r752",
+      "GHSA-q9mp-79cp-9g8j",
+      "GHSA-qcpp-8x79-hhp3"
+    ],
+    "losses": [],
+    "changes": [
+      {
+        "advisory": "GHSA-38jw-g2qx-4286",
+        "before": "miss",
+        "after": "hit",
+        "families": [
+          "tls"
+        ],
+        "changed_alerts_before": 0,
+        "changed_alerts_after": 1,
+        "after_hunk_findings": [
+          [
+            "go.tls-peer-not-verified",
+            "pkg/util/tls/tls.go",
+            124
+          ]
+        ],
+        "after_deleted_line_hit": false
+      },
+      {
+        "advisory": "GHSA-4574-qv3w-fcmg",
+        "before": "miss",
+        "after": "hit",
+        "families": [
+          "deser"
+        ],
+        "changed_alerts_before": 0,
+        "changed_alerts_after": 1,
+        "after_hunk_findings": [
+          [
+            "php.request-unsafe-deserialization",
+            "ext/RunProcess.php",
+            101
+          ]
+        ],
+        "after_deleted_line_hit": false
+      },
+      {
+        "advisory": "GHSA-4m7p-55jm-3vwv",
+        "before": "miss",
+        "after": "miss",
+        "families": [
+          "cmd"
+        ],
+        "changed_alerts_before": 0,
+        "changed_alerts_after": 1,
+        "after_hunk_findings": [],
+        "after_deleted_line_hit": false
+      },
+      {
+        "advisory": "GHSA-9mh6-g99m-ppcw",
+        "before": "miss",
+        "after": "hit",
+        "families": [
+          "path"
+        ],
+        "changed_alerts_before": 0,
+        "changed_alerts_after": 1,
+        "after_hunk_findings": [
+          [
+            "php.request-path-traversal",
+            "src/Utility/HttpRequest.php",
+            133
+          ]
+        ],
+        "after_deleted_line_hit": false
+      },
+      {
+        "advisory": "GHSA-j7wh-x834-p3r7",
+        "before": "miss",
+        "after": "hit",
+        "families": [
+          "sql"
+        ],
+        "changed_alerts_before": 0,
+        "changed_alerts_after": 1,
+        "after_hunk_findings": [
+          [
+            "go.request-sql-injection",
+            "kernel/api/search.go",
+            399
+          ]
+        ],
+        "after_deleted_line_hit": false
+      },
+      {
+        "advisory": "GHSA-p6w9-r443-r752",
+        "before": "miss",
+        "after": "hit",
+        "families": [
+          "sql"
+        ],
+        "changed_alerts_before": 0,
+        "changed_alerts_after": 1,
+        "after_hunk_findings": [
+          [
+            "php.parameter-sql-text",
+            "Framework/DataAbstractionLayer/Search/Parser/AggregationParser.php",
+            197
+          ]
+        ],
+        "after_deleted_line_hit": false
+      },
+      {
+        "advisory": "GHSA-pj84-qjm3-77mg",
+        "before": "miss",
+        "after": "miss",
+        "families": [
+          "cmd"
+        ],
+        "changed_alerts_before": 0,
+        "changed_alerts_after": 1,
+        "after_hunk_findings": [],
+        "after_deleted_line_hit": false
+      },
+      {
+        "advisory": "GHSA-q9mp-79cp-9g8j",
+        "before": "miss",
+        "after": "hit",
+        "families": [
+          "tls"
+        ],
+        "changed_alerts_before": 0,
+        "changed_alerts_after": 1,
+        "after_hunk_findings": [
+          [
+            "go.tls-peer-not-verified",
+            "pkg/rules/rules.go",
+            100
+          ]
+        ],
+        "after_deleted_line_hit": false
+      },
+      {
+        "advisory": "GHSA-qcpp-8x79-hhp3",
+        "before": "miss",
+        "after": "hit",
+        "families": [
+          "cmd"
+        ],
+        "changed_alerts_before": 1,
+        "changed_alerts_after": 2,
+        "after_hunk_findings": [
+          [
+            "python.parameter-shell-command",
+            "glances/actions.py",
+            25
+          ]
+        ],
+        "after_deleted_line_hit": true
+      }
+    ]
+  },
+  "fixture_matrix": [
+    {
+      "engine": "2.1.0",
+      "engine_sha256": "fae553cdfd1badcb30a480ec5c47e3e14355744167bff4303dc45ab436253e7a",
+      "result": 0,
+      "expected": 526,
+      "actual": 526,
+      "diagnostics": 0,
+      "scan_sha256": "1564f2ab9fb9437d919e4900a237165f9c9785b0cccf7a18268931faa0e58091"
+    },
+    {
+      "engine": "1.15.0",
+      "engine_sha256": "3f54f4f5c4cb6d10a513c0e7b1c15d40e45a4363d141d141480f7e9c82dd49c6",
+      "result": 0,
+      "expected": 526,
+      "actual": 526,
+      "diagnostics": 0,
+      "scan_sha256": "f2f43a8afd88450d9f504b7a78c3ea2db79c8c6566215d17172ec97f4efea373"
+    }
+  ],
+  "node_tests": {
+    "passing": 160,
+    "log_sha256": "c0c057d072053f117a28e5001a096ad0d0e6bea7784e23ed3713b7adf84fcdb7"
+  },
+  "observer": {
+    "readback_sha256": "49529b358e74572c90684f8d914b2166f0cedb3a4f92e4abd0579371ff62ef19",
+    "linked_previous_misses": 7,
+    "trials": 8,
+    "observer_only_median_ms": 93.32,
+    "with_follow_up_median_ms": 160.65
+  },
+  "qualification_scope": [
+    "exposed_development",
+    "annotated_static_controls"
+  ]
+}
