@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { caseDigest, sha256 } from './recall_harness.mjs';
 import { bindArchiveReviewContext, bindGitReviewContext, compareScannableRepairs, completeNativeAlertTrace, investigateRecall,
-  loadRecallReviewContext, writeRecallObservations } from './recall_observer.mjs';
+  bindAdvisoryReviewContext, loadRecallReviewContext, writeRecallObservations } from './recall_observer.mjs';
 import { inputFingerprint } from './verify_registered_recall.mjs';
 
 const manifest = 'a'.repeat(64), investigator = 'b'.repeat(64);
@@ -185,6 +185,28 @@ test('investigator routes complete unmatched CodeQL pairs to attribution review 
     assert.equal(fallback.family_attribution_bundles, undefined);
     assert.equal(fallback.family_attribution_candidates, undefined);
   }
+});
+
+test('advisory context adds review resources only for the exact exposed observation', () => {
+  const result = investigateRecall(receipt(), investigator);
+  const exposed = { ...result, manifest_sha256: 'bb7a28c66c7062256851933a1e746c1fb33327021e53294d3a2e6e10d04deb60' };
+  const { advisory, input_sha256, observation_sha256 } = exposed.observations[0];
+  const row = { advisory, input_sha256, observation_sha256, metadata_response_sha256: reference,
+    registered_cwes: ['CWE-295'], provider_cwes: ['CWE-295', 'CWE-79', 'CWE-613'],
+    state: 'verified_public_metadata', withdrawn_at: null };
+  const context = { schema: 'factory.recall-advisory-review-context.v1', manifest_sha256: exposed.manifest_sha256,
+    score_sha256: reference, rows: [row] };
+  const pattern = { manifest_sha256: exposed.manifest_sha256, cases: [{ ghsa: advisory, cwes: ['CWE-295'] }] };
+  const [bound] = bindAdvisoryReviewContext(exposed, reference, context, pattern);
+  assert.deepEqual(bound.additional_detector_families, ['xss']);
+  assert.deepEqual(bound.unmodeled_cwes, ['CWE-613']);
+  assert.equal(exposed.strict_hits, 1);
+  assert.throws(() => bindAdvisoryReviewContext(result, reference, context, pattern), /exposed development score/);
+  assert.throws(() => bindAdvisoryReviewContext(exposed, investigator, context, pattern), /exposed development score/);
+  assert.throws(() => bindAdvisoryReviewContext(exposed, reference,
+    { ...context, rows: [{ ...row, observation_sha256: manifest }] }, pattern), /case or source differs/);
+  assert.throws(() => bindAdvisoryReviewContext(exposed, reference,
+    { ...context, rows: [{ ...row, registered_cwes: ['CWE-79'] }] }, pattern), /registered weaknesses differ/);
 });
 
 test('investigator preserves raw native alerts, zero alerts and unknown legacy counts', () => {

@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { dirname, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
-import { caseDigest, inputFingerprint, reviewCapturePath, sha256, verifiedTraceSteps } from './recall_harness.mjs';
+import { caseDigest, familiesFor, inputFingerprint, reviewCapturePath, sha256, verifiedTraceSteps } from './recall_harness.mjs';
 
 const schema = 'factory.recall-observations.v1';
 const hex = /^[a-f0-9]{64}$/;
@@ -830,8 +830,53 @@ function detectorRequests(receipt, result, sourceScoreSha, prior) {
   });
 }
 
+function detectorReviewResources(previous, current) {
+  const covered = new Set(familiesFor(previous));
+  const missing = current.filter(cwe => !previous.includes(cwe));
+  const modeled = familiesFor(missing).filter(family => !covered.has(family));
+  const unmodeled = missing.filter(cwe => !familiesFor([cwe]).length);
+  return { additional_detector_families: modeled.sort(), unmodeled_cwes: unmodeled.sort() };
+}
+
+const exposedReviewManifest = 'bb7a28c66c7062256851933a1e746c1fb33327021e53294d3a2e6e10d04deb60';
+
+export function bindAdvisoryReviewContext(result, sourceScoreSha, context, pattern) {
+  requireProof(result.manifest_sha256 === exposedReviewManifest && context.manifest_sha256 === result.manifest_sha256
+    && context.schema === 'factory.recall-advisory-review-context.v1' && context.score_sha256 === sourceScoreSha
+    && Array.isArray(context.rows) && context.rows.length <= result.observations.length,
+  'Advisory context requires this exact exposed development score');
+  requireProof(pattern?.manifest_sha256 === result.manifest_sha256 && Array.isArray(pattern.cases),
+    'Advisory context lacks the registered pattern inputs');
+  const registered = new Map(pattern.cases.map(row => [row.ghsa, row.cwes]));
+  const observed = new Map(result.observations.map(row => [row.advisory, row]));
+  const seen = new Set();
+  return context.rows.map(row => {
+    const { advisory, input_sha256, observation_sha256, registered_cwes, provider_cwes, metadata_response_sha256 } = row;
+    const proof = observed.get(advisory);
+    requireProof(proof && !seen.has(advisory) && input_sha256 === proof.input_sha256
+      && observation_sha256 === proof.observation_sha256 && hex.test(metadata_response_sha256),
+    'Advisory context case or source differs');
+    requireProof(row.state === 'verified_public_metadata' && row.withdrawn_at === null
+      && [registered_cwes, provider_cwes].every(list => Array.isArray(list) && list.length <= 32
+        && list.every(cwe => typeof cwe === 'string' && /^CWE-[1-9][0-9]{0,4}$/.test(cwe))),
+    'Invalid or withdrawn advisory context metadata');
+    const frozen = registered.get(advisory);
+    requireProof(Array.isArray(frozen) && caseDigest([...frozen].sort()) === caseDigest([...registered_cwes].sort()),
+      'Advisory context registered weaknesses differ');
+    seen.add(advisory);
+    return { advisory, input_sha256, observation_sha256, metadata_response_sha256,
+      registered_cwes, provider_cwes, ...detectorReviewResources(registered_cwes, provider_cwes) };
+  });
+}
+
+function advisoryReviewSection(context, result, sourceScoreSha) {
+  if (!context) return {};
+  return { advisory_review_context: { context_sha256: context.sha256,
+    cases: bindAdvisoryReviewContext(result, sourceScoreSha, context.receipt, context.pattern) } };
+}
+
 export function writeRecallObservations(out, receipt, sourceScoreSha, options = {}) {
-  const { prior, verifiedContext, contextPins, repairFrom, followUpFrom } = options;
+  const { prior, verifiedContext, contextPins, repairFrom, followUpFrom, advisoryContext } = options;
   const investigatorSha = sha256(readFileSync(new URL(import.meta.url)));
   const verifiedRows = repairFrom ? new WeakSet() : null;
   // A row reference can be reused only inside this synchronous write.
@@ -853,6 +898,7 @@ export function writeRecallObservations(out, receipt, sourceScoreSha, options = 
       prior?.source_score_sha256 === followUpFrom.sha256 ? prior : null, investigatorSha, result, verify),
   };
   writeFileSync(out, JSON.stringify({ ...result, source_score_sha256: sourceScoreSha, ...contextPins,
+    ...advisoryReviewSection(advisoryContext, result, sourceScoreSha),
     ...(followUp ? { detector_follow_up: followUp } : {}),
     ...(detector_requests.length ? { detector_requests } : {}),
     ...(repair ? { scannable_repair: repair } : {}) }, null, 2) + '\n',
@@ -878,14 +924,17 @@ export function loadRecallReviewContext(receipt, { git, archive }) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const args = process.argv.slice(2);
+    const advisoryArgs = args.at(-4) === '--advisory-context' ? args.splice(-4) : null;
     const archiveArgs = args.at(-3) === '--archive-context' ? args.splice(-3) : null;
     const contextArgs = args.at(-4) === '--git-context' ? args.splice(-4) : null;
     const followUpArgs = args.at(-3) === '--detector-follow-up' ? args.splice(-3) : null;
     const repairArgs = args.at(-3) === '--repair-from' ? args.splice(-3) : null;
     const [input, inputSha, out, prior, priorSha] = args;
     requireProof([3, 5].includes(args.length), 'Usage: recall_observer.mjs SCORE SHA256 OUT [PRIOR PRIOR_SHA256]'
-      + ' [--repair-from SCORE SHA256] [--detector-follow-up SCORE SHA256] [--git-context RECEIPT SHA256 PATTERN_SCORE] [--archive-context RECEIPT SHA256]');
+      + ' [--repair-from SCORE SHA256] [--detector-follow-up SCORE SHA256] [--git-context RECEIPT SHA256 PATTERN_SCORE] [--archive-context RECEIPT SHA256] [--advisory-context RECEIPT SHA256 PATTERN_SCORE]');
     const receipt = pinned(input, inputSha);
+    if (advisoryArgs) requireProof(receipt.manifest_sha256 === exposedReviewManifest,
+      'Advisory context requires the registered exposed development manifest');
     const context = loadRecallReviewContext(receipt, {
       git: contextArgs && { path: contextArgs[1], sha256: contextArgs[2], patternPath: contextArgs[3] },
       archive: archiveArgs && { path: archiveArgs[1], sha256: archiveArgs[2] },
@@ -895,8 +944,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       ? repairFrom?.sha256 === followUpArgs[2] && resolve(repairArgs[1]) === resolve(followUpArgs[1])
         ? repairFrom : { receipt: pinned(followUpArgs[1], followUpArgs[2]), sha256: followUpArgs[2] }
       : null;
+    const advisoryContext = advisoryArgs && { receipt: pinned(advisoryArgs[1], advisoryArgs[2]), sha256: advisoryArgs[2],
+      pattern: pinned(advisoryArgs[3], receipt.pattern_join.pattern_score_sha256) };
     writeRecallObservations(out, receipt, inputSha,
-      { ...context, prior: prior ? pinned(prior, priorSha) : null, repairFrom, followUpFrom });
+      { ...context, prior: prior ? pinned(prior, priorSha) : null, repairFrom, followUpFrom, advisoryContext });
   } catch (error) {
     console.error(error.message);
     process.exitCode = 2;
