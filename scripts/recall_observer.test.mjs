@@ -75,7 +75,8 @@ test('pattern context exposes both pinned source revisions and refuses altered c
   } };
   const pattern = { schema: 'factory.recall-result.v1', manifest_sha256: manifestSha, scope: 'ecosystem', cases: [row] };
   const context = bindPatternReviewContext(paired, pattern, root);
-  const result = investigateRecall(paired, investigator, null, context);
+  assert.deepEqual(context.missingOld, []);
+  const result = investigateRecall(paired, investigator, null, context.bound);
   assert.equal(result.strict_hits, 0);
   assert.deepEqual(result.observations[0].evidence.review_sources.map(({ side, local_path, state, revision }) =>
     [side, state, local_path, revision]), [
@@ -86,6 +87,19 @@ test('pattern context exposes both pinned source revisions and refuses altered c
     /requires the registered exposed development score/);
   assert.throws(() => bindPatternReviewContext(paired, { ...pattern, cases: [{ ...row, diff_sha256: reference }] }, root),
     /case input differs/);
+  const [old] = context.bound.get(row.ghsa);
+  const overlap = value => new Map([[row.ghsa, [value]]]);
+  assert.equal(bindPatternReviewContext(paired, pattern, root, overlap(old)).bound.get(row.ghsa).length, 2);
+  assert.throws(() => bindPatternReviewContext(paired, pattern, root, overlap({ ...old, sha256: reference })),
+    /Conflicting review context bytes/);
+  const fixedOnly = { ...row, status: 'no_old_side_source', source_packets: { old: [], fixed: row.source_packets.fixed } };
+  const fixedOnlyReceipt = { ...paired, pattern_join: { ...paired.pattern_join,
+    case_evidence: [caseReceipt({ manifestSha, input: patternInputFingerprint(fixedOnly) })],
+  } };
+  const unavailable = bindPatternReviewContext(fixedOnlyReceipt, { ...pattern, cases: [fixedOnly] }, root);
+  assert.equal(unavailable.bound.size, 0);
+  assert.deepEqual(unavailable.missingOld, [{ advisory: row.ghsa, input_sha256: patternInputFingerprint(fixedOnly),
+    status: fixedOnly.status, fixed_packet_count: 1, fixed_packet_list_sha256: caseDigest(fixedOnly.source_packets.fixed) }]);
   writeFileSync(join(root, 'fixed', 'sample.ts'), 'changed evidence');
   assert.throws(() => bindPatternReviewContext(paired, pattern, root), /capture bytes differ/);
 });
@@ -107,6 +121,29 @@ test('investigator preserves strict score and prioritizes exact evidence for unr
   assert.equal(fixed_side_alerts[0].report_sha256, sourceReport);
   assert.deepEqual(candidates.map(row => row.fixed_side_match), ['no_same_path_alert', 'same_path_unresolved']);
   assert.deepEqual(result.reflection, [{ route: 'review_bound_path', cases: 1, with_review_candidates: 1 }]);
+});
+
+test('different-family pattern alerts are reviewable only after the matching fixed path is parsed', () => {
+  const alternate = { ...alert, span: [2, 1, 11], registered_family_match: false };
+  const path = alternate.path, fixedSha = '8'.repeat(64);
+  const source = (sha256, state) => ({ path, sha256, bytes: 20, state });
+  const review = (fixedAlerts = [], fixedState = 'pattern_parsed', oldAlert = alternate) => {
+    const patternAlerts = { old: { sarif_sha256: sourceReport, alerts: [oldAlert] },
+      fixed: { sarif_sha256: 'f'.repeat(64), alerts: fixedAlerts } };
+    const coverage = { source_routing: { old: { routes: [source(alternate.source_sha256, 'pattern_parsed')] },
+      fixed: { routes: [source(fixedSha, fixedState)] } } };
+    return investigateRecall(receipt(caseReceipt({ coverage, patternAlerts, next: 'enhance_native_family_model',
+      traceFlow: { changed_file_family_alerts: [] } })), investigator);
+  };
+  const observed = review();
+  const evidence = observed.observations[0].evidence;
+  assert.equal(observed.strict_hits, 1);
+  assert.equal(evidence.next, 'review_pattern_family_attribution');
+  assert.equal(evidence.alternate_pattern_candidates[0].fixed_source_sha256, fixedSha);
+  assert.equal(review([{ ...alternate, line: 3 }]).observations[0].evidence.alternate_pattern_candidates, undefined);
+  assert.equal(review([], 'parser_recheck').observations[0].evidence.alternate_pattern_candidates, undefined);
+  assert.throws(() => review([], 'pattern_parsed', { ...alternate, source_sha256: fixedSha }),
+    /Unbound alternate pattern alert/);
 });
 
 test('a fixed-side alert matches only its own bound location within a file', () => {

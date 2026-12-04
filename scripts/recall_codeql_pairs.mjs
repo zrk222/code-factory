@@ -1308,7 +1308,7 @@ function patternReviewAlerts(root, row, ruleFamilies) {
       && !coverage.problems.has(packet.path)).map(packet => [packet.path, packet.sha256]));
     const alerts = sarifFindings(json(retained[side].sarif), new Set(sources.keys()), undefined, undefined, true)
       .filter(({ rule, path, line }) => sources.has(path) && Number.isSafeInteger(line) && line > 0
-        && Object.hasOwn(ruleFamilies, rule) && ruleFamilies[rule].some(family => families.has(family)))
+        && Object.hasOwn(ruleFamilies, rule) && ruleFamilies[rule].length > 0)
       .map(finding => {
         const { rule, path, line, span, threads = [] } = finding;
         const traces = threads.flat().flatMap(thread => {
@@ -1317,7 +1317,8 @@ function patternReviewAlerts(root, row, ruleFamilies) {
             ? [steps.map(step => ({ ...step, source_sha256: sources.get(step.path) }))] : [];
         });
         return { rule, path, line, ...(span ? { span } : {}), source_sha256: sources.get(path),
-          registered_family_match: true, ...(traces.length ? { traces } : {}) };
+          registered_family_match: ruleFamilies[rule].some(family => families.has(family)),
+          ...(traces.length ? { traces } : {}) };
       });
     return [side, { sarif_sha256: row.captures[side].sarif.sha256, alerts }];
   }));
@@ -1339,7 +1340,7 @@ function replayPatternEvidence(pin, score, cases, policyRows) {
   'Pattern traces did not replay: ' + [...failed].join(', '));
   const pairedPolicy = new Set(policyRows.filter(row => !failed.has(row.ghsa)).map(row => row.ghsa));
   const ruleFamilies = familiesByRule(metadata);
-  const reviewAlerts = new Map(score.cases.filter(row => row.outcome === 'miss' && row.family_alerts_in_changed_files > 0
+  const reviewAlerts = new Map(score.cases.filter(row => row.outcome === 'miss' && row.alerts_in_changed_files > 0
     && ['old', 'fixed'].every(side => patternCaptureState(row, side) === 'report_pinned'))
     .flatMap(row => {
       const alerts = patternReviewAlerts(root, row, ruleFamilies);
