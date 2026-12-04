@@ -669,7 +669,9 @@ def test_visual_replay_reports_unavailable_optional_dependencies(monkeypatch, tm
     )
 
 
-def test_prestige_pinned_prooflab_cohort_keeps_seven_protected_hits(tmp_path):
+def test_prestige_pinned_prooflab_cohort_keeps_seven_protected_hits(
+    tmp_path, monkeypatch
+):
     from hashlib import sha256
     from factoryline.intake_grill import _PRESTIGE_ANSWERS, _PRESTIGE_PILLARS
     from factoryline.studio import StudioRequestError, verify_prestige_design
@@ -727,6 +729,26 @@ def test_prestige_pinned_prooflab_cohort_keeps_seven_protected_hits(tmp_path):
         "empty_primary_action",
     }
     assert (tmp_path / receipt["path"]).is_file()
+    from factoryline.studio import _prestige_browser_binding_matches
+
+    bindings = receipt["design"]["bindings"]
+    browser_bindings = {**bindings, "html": {**bindings["html"], "kind": "source"}}
+    assert _prestige_browser_binding_matches(bindings, browser_bindings)
+    monkeypatch.setattr(
+        "factoryline.full_stack_ux_harness.verify_visual_behavior_receipt",
+        lambda *_: {
+            "decision": "PASS",
+            "path": tmp_path / "browser.json",
+            "receipt_sha256": "a" * 64,
+            "prestige": {"bindings": browser_bindings},
+        },
+    )
+    combined = verify_prestige_design(tmp_path, "prooflab", "browser.json")
+    assert combined["passed"] and combined["browser"]["sha256"] == "a" * 64
+    browser_bindings["html"]["sha256"] = "b" * 64
+    assert not _prestige_browser_binding_matches(bindings, browser_bindings)
+    with pytest.raises(StudioRequestError, match="same HTML and tokens"):
+        verify_prestige_design(tmp_path, "prooflab", "browser.json")
 
 
 def test_visual_real_browser_pixels_semantics_runtime_and_prestige(tmp_path, capsys):

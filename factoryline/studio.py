@@ -1693,9 +1693,8 @@ def verify_prestige_design(
     browser = None
     if browser_receipt:
         browser = verify_visual_behavior_receipt(root, browser_receipt)
-        if (
-            browser["decision"] != "PASS"
-            or (browser.get("prestige") or {}).get("bindings") != bindings
+        if browser["decision"] != "PASS" or not _prestige_browser_binding_matches(
+            bindings, (browser.get("prestige") or {}).get("bindings") or {}
         ):
             raise StudioRequestError(
                 "PRESTIGE_BROWSER_MISMATCH",
@@ -1720,6 +1719,14 @@ def verify_prestige_design(
     path = f".factory/prestige/{feature}-{_guided_digest(encoded)}.json"
     _guided_write(root, path, encoded)
     return {**data, "path": path}
+
+
+def _prestige_browser_binding_matches(expected: dict, observed: dict) -> bool:
+    return observed.get("css") == expected["css"] and all(
+        (observed.get(label) or {}).get(field) == expected[label][field]
+        for label in ("html", "contract")
+        for field in ("path", "sha256")
+    )
 
 
 def _prestige_misses(design: dict, challenge: dict) -> list[dict]:
