@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { dirname, posix, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
-import { caseDigest, checkpointArtifactsIntact, familiesFor, inputFingerprint, reviewCapturePath, sha256, verifiedTraceSteps } from './recall_harness.mjs';
+import { caseDigest, checkpointArtifactsIntact, familiesFor, inputFingerprint, reviewCapturePath, sha256, sortKeys, verifiedTraceSteps } from './recall_harness.mjs';
 
 const schema = 'factory.recall-observations.v1';
 const hex = /^[a-f0-9]{64}$/;
@@ -30,17 +30,24 @@ function reviewLocalization({ on_registered_hunk, on_deleted_line, localization_
     ...(localization_diff_sha256 === undefined ? {} : { localization_diff_sha256 }) };
 }
 
+function hashSortedCase(value) {
+  return sha256(JSON.stringify([value]));
+}
+
 function verifyCase(row) {
-  const { layers, evidence_sha256, ...pins } = row;
-  requireProof(hex.test(row.input_sha256) && layers?.length === stages.length, 'Invalid case evidence');
-  let prior = caseDigest([pins]);
+  const { evidence_sha256, ...evidence } = row;
+  requireProof(hex.test(row.input_sha256) && evidence.layers?.length === stages.length, 'Invalid case evidence');
+  // Pins and stage packets are subsets of the same canonical evidence object.
+  const sorted = sortKeys(evidence);
+  const { layers, ...pins } = sorted;
+  let prior = hashSortedCase(pins);
   for (const [index, layer] of layers.entries()) {
     const { output_sha256, ...packet } = layer;
     requireProof(packet.stage === stages[index] && packet.input_sha256 === prior
-      && caseDigest([packet]) === output_sha256, 'Case evidence chain differs');
+      && hashSortedCase(packet) === output_sha256, 'Case evidence chain differs');
     prior = output_sha256;
   }
-  requireProof(caseDigest([{ ...pins, layers }]) === evidence_sha256, 'Case evidence digest differs');
+  requireProof(hashSortedCase(sorted) === evidence_sha256, 'Case evidence digest differs');
 }
 
 function evidenceAlerts(layer) {
@@ -1002,11 +1009,20 @@ function advisoryReviewSection(context, result, sourceScoreSha) {
 function reviewQueue(receipt, result, sourceScoreSha) {
   const roles = new Map([
     ['resolve_source_routes', 'source_coverage_reviewer'],
+    ['resolve_pattern_coverage', 'source_coverage_reviewer'],
+    ['resolve_native_extraction', 'source_coverage_reviewer'],
+    ['resolve_native_classpath', 'source_coverage_reviewer'],
     ['capture_registered_pair', 'source_coverage_reviewer'],
+    ['capture_registered_php_pair', 'source_coverage_reviewer'],
+    ['refresh_registered_php_plan', 'source_coverage_reviewer'],
     ['enhance_native_family_model', 'detector_reviewer'],
+    ['native_family_unmapped', 'detector_reviewer'],
+    ['no_registered_native_plan', 'detector_reviewer'],
+    ['review_native_alert_locations', 'attribution_reviewer'],
     ['review_native_family_attribution', 'attribution_reviewer'],
     ['review_pattern_family_attribution', 'attribution_reviewer'],
     ['review_registered_fix', 'attribution_reviewer'],
+    ['review_cross_language_change', 'attribution_reviewer'],
   ]);
   const pairings = new Map(receipt.pattern_join.case_evidence.map(row =>
     [row.advisory, row.layers[2].native_detector_pairing]));
@@ -1032,19 +1048,27 @@ function reviewQueue(receipt, result, sourceScoreSha) {
   return { ...queue, queue_sha256: caseDigest([queue]) };
 }
 
-export function writeRecallObservations(out, receipt, sourceScoreSha, options = {}) {
-  const { prior, verifiedContext, contextPins, repairFrom, followUpFrom, advisoryContext, includeReviewQueue } = options;
-  requireProof(!includeReviewQueue || receipt.manifest_sha256 === exposedReviewManifest,
-    'Review queue requires the registered exposed development manifest');
-  const investigatorSha = sha256(readFileSync(new URL(import.meta.url)));
-  const verifiedRows = repairFrom ? new WeakSet() : null;
-  // A row reference can be reused only inside this synchronous write.
-  const verify = verifiedRows ? row => {
+function reuseVerifiedRows() {
+  const verifiedRows = new WeakSet();
+  return row => {
     if (!verifiedRows.has(row)) {
       verifyCase(row);
       verifiedRows.add(row);
     }
-  } : verifyCase;
+  };
+}
+
+function requireReviewQueueScope(receipt, enabled) {
+  requireProof(!enabled || receipt.manifest_sha256 === exposedReviewManifest,
+    'Review queue requires the registered exposed development manifest');
+}
+
+export function writeRecallObservations(out, receipt, sourceScoreSha, options = {}) {
+  const { prior, verifiedContext, contextPins, repairFrom, followUpFrom, advisoryContext, includeReviewQueue } = options;
+  requireReviewQueueScope(receipt, includeReviewQueue);
+  const investigatorSha = sha256(readFileSync(new URL(import.meta.url)));
+  // A row reference can be reused only inside this synchronous write.
+  const verify = repairFrom ? reuseVerifiedRows() : verifyCase;
   const result = recallObservations(receipt, investigatorSha, prior, verifiedContext, verify);
   requireProof(hex.test(sourceScoreSha), 'Invalid paired score digest');
   const detector_requests = detectorRequests(receipt, result, sourceScoreSha, prior);
@@ -1105,8 +1129,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     requireProof([3, 5].includes(args.length), 'Usage: recall_observer.mjs SCORE SHA256 OUT [PRIOR PRIOR_SHA256]'
       + ' [--repair-from SCORE SHA256] [--detector-follow-up SCORE SHA256] [--git-context RECEIPT SHA256 PATTERN_SCORE] [--archive-context RECEIPT SHA256] [--pattern-context PATTERN_SCORE] [--scannable-context SCORE SHA256] [--advisory-context RECEIPT SHA256 PATTERN_SCORE] [--review-queue]');
     const receipt = pinned(input, inputSha);
-    if (includeReviewQueue) requireProof(receipt.manifest_sha256 === exposedReviewManifest,
-      'Review queue requires the registered exposed development manifest');
+    requireReviewQueueScope(receipt, includeReviewQueue);
     if (advisoryArgs) requireProof(receipt.manifest_sha256 === exposedReviewManifest,
       'Advisory context requires the registered exposed development manifest');
     const context = loadRecallReviewContext(receipt, {

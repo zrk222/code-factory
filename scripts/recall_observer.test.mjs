@@ -592,6 +592,14 @@ test('receipt tampering and a changed strict total fail closed', () => {
   const input = receipt();
   input.pattern_join.case_evidence[0].layers[2].native_detector_pairing.missing_families.push('sql');
   assert.throws(() => investigateRecall(input, investigator), /chain differs/);
+  const tamperedDigest = receipt();
+  tamperedDigest.pattern_join.case_evidence[0].evidence_sha256 = '0'.repeat(64);
+  assert.throws(() => investigateRecall(tamperedDigest, investigator), /Case evidence digest differs/);
+  const reordered = receipt();
+  const rows = reordered.pattern_join.case_evidence;
+  rows[0] = Object.fromEntries(Object.entries(rows[0]).reverse());
+  rows[0].layers = rows[0].layers.map(layer => Object.fromEntries(Object.entries(layer).reverse()));
+  assert.deepEqual(investigateRecall(reordered, investigator), investigateRecall(receipt(), investigator));
   const count = receipt();
   count.pattern_join.combined_hunk_hits = 2;
   assert.throws(() => investigateRecall(count, investigator), /Strict case total differs/);
@@ -629,7 +637,7 @@ test('the opt-in review queue ranks distinct unresolved cases and preserves obse
     makeCase('miss-a', ['sql', 'sql'], ['xss']),
     makeCase('miss-b', [], ['sql']),
     makeCase('miss-c', [], []),
-    makeCase('miss-d', ['sql', 'xss'], [], { next: 'enhance_native_family_model' }),
+    makeCase('miss-d', ['sql', 'xss'], [], { next: 'native_family_unmapped' }),
     makeCase('strict', [], ['sql'], { strict: true }),
   ];
   const input = { ...receipt(), manifest_sha256: exposedManifest,
@@ -654,7 +662,7 @@ test('the opt-in review queue ranks distinct unresolved cases and preserves obse
   assert.equal(first.detector_family, 'sql');
   assert.equal(first.route, 'review_bound_path');
   assert.equal(first.owner_role, 'recall_evidence_reviewer');
-  assert.ok(queue.items.filter(item => item.route === 'enhance_native_family_model')
+  assert.ok(queue.items.filter(item => item.route === 'native_family_unmapped')
     .every(item => item.owner_role === 'detector_reviewer'));
   assert.deepEqual(queue.items.slice(1).map(item => item.id), queue.items.slice(1).map(item => item.id).sort());
   assert.equal(queue.items.find(item => item.detector_family === null).cases[0].advisory, 'miss-c');
