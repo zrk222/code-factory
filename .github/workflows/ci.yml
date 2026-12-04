@@ -96,7 +96,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: zrk222/code-factory-1-spec
-          ref: 43e121bb89ab778b03468190af7f30f065d8c09a
+          ref: ca0ab33fc8a0b270935f22d47621d2c58fc64926
           path: .integration/spec
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

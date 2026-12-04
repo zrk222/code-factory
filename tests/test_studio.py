@@ -1688,6 +1688,58 @@ def test_legacy_product_endpoint_labels_direct_compile_compatibility(tmp_path: P
     assert result["compatibility_path"] == "legacy-product-mission-v1"
 
 
+def test_http_studio_spec_draft_requires_token_and_keeps_review_separate(tmp_path):
+    from inspect import signature
+
+    scaffold = pytest.importorskip("specline.scaffold")
+    server, token = create_server(tmp_path)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    payload = {
+        "action": "specline-draft",
+        "prompt": "Help buyers check refund eligibility",
+        "name": "refunds",
+    }
+
+    def post(session_token=None):
+        connection = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+        headers = {"Content-Type": "application/json"}
+        if session_token:
+            headers["X-Factory-Studio-Token"] = session_token
+        try:
+            connection.request(
+                "POST", "/api/product-grill", body=json.dumps(payload), headers=headers
+            )
+            response = connection.getresponse()
+            return response.status, json.loads(response.read())
+        finally:
+            connection.close()
+
+    try:
+        assert post()[0] == 403
+        assert not (tmp_path / "specs").exists()
+        status, result = post(token)
+        if "outcome" not in signature(scaffold.new_feature).parameters:
+            assert status == 409 and result["code"] == "SPECLINE_REQUIRED"
+            assert not (tmp_path / "specs").exists()
+            return
+        assert status == 201 and result["state"] == "draft"
+        assert result["spec"] == "specs/refunds.md"
+        assert result["plan"] == "plans/refunds.md"
+        assert result["next_argv"][:3] == ["specline", "strict", "refunds"]
+        spec = (tmp_path / result["spec"]).read_bytes()
+        assert b"Help buyers check refund eligibility" in spec
+        assert not (tmp_path / ".factory").exists()
+        assert post(token)[1]["code"] == "DRAFT_EXISTS"
+        assert (tmp_path / result["spec"]).read_bytes() == spec
+        payload["name"] = "../external"
+        assert post(token)[1]["code"] == "PATH_REJECTED"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
 def test_http_guided_prd_route_is_token_bound(tmp_path: Path):
     server, token = create_server(tmp_path)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
