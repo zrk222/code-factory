@@ -239,6 +239,29 @@ function sourceReviewPriority(candidates, traceReviews) {
   return source => Number(paths.has(source.path) || bound.has(JSON.stringify([source.path, source.sha256])));
 }
 
+function attributionReviewCandidates(inputs, admitted, registeredFamilies, fixedRoutes) {
+  const fixedSources = new Map(fixedRoutes.map(source => [source.path, source.sha256]));
+  return inputs.filter(input => admitted.includes(input.bundle_sha256)).flatMap(input => {
+    return (input.alternate_family_changed_files ?? []).map(alert => {
+      const { rule, path, line, span, source_sha256, trace_sha256, alert_sha256, detector_families, occurrences } = alert;
+      requireProof(typeof rule === 'string' && typeof path === 'string' && Number.isSafeInteger(line) && line > 0
+        && [source_sha256, trace_sha256, alert_sha256].every(value => hex.test(value))
+        && Number.isSafeInteger(occurrences) && occurrences > 0 && typeof alert.on_registered_hunk === 'boolean'
+        && Array.isArray(detector_families) && detector_families.length && detector_families.every(family =>
+          typeof family === 'string' && family && !registeredFamilies.includes(family)), 'Unbound alternate family alert');
+      if (alert.trace_threads) requireProof(completeNativeAlertTrace(alert, alert.trace_threads)
+        && caseDigest(alert.trace_threads) === trace_sha256
+        && sha256(JSON.stringify([rule, path, line, span, source_sha256, alert.trace_threads])) === alert_sha256,
+        'Unbound alternate family trace');
+      const fixed_source_sha256 = fixedSources.get(path);
+      return { ...alert, registered_families: registeredFamilies, bundle_sha256: input.bundle_sha256,
+        query_sha256: input.sides.old.query_sha256, old_sarif_sha256: input.sides.old.sarif_sha256,
+        fixed_sarif_sha256: input.sides.fixed.sarif_sha256,
+        ...(hex.test(fixed_source_sha256) ? { fixed_source_sha256 } : {}) };
+    });
+  });
+}
+
 function observe(row, verifiedSources) {
   const [, coverage, flow, fixedSide, verdict] = row.layers;
   const alerts = evidenceAlerts(flow);
@@ -288,7 +311,14 @@ function observe(row, verifiedSources) {
       })).map(input => input.bundle_sha256) : [];
   const next = attributionBundles.length ? 'review_native_family_attribution' : sourceRoute;
   sources.push(...verifiedSources);
-  const hasCandidate = hasReviewCandidate({ candidates, trace_reviews, sql_mapper_handoffs, php_detector_replay,
+  const { paired_families = [], missing_families = [] } = flow.native_detector_pairing;
+  const attribution = attributionReviewCandidates(native_detector_inputs ?? [], attributionBundles,
+    [...paired_families, ...missing_families].sort(), source_routing?.fixed?.routes ?? []);
+  if (attribution.length) {
+    const paths = new Set(attribution.map(alert => alert.path));
+    sources.sort((a, b) => Number(paths.has(b.path)) - Number(paths.has(a.path)));
+  }
+  const hasCandidate = attribution.length > 0 || hasReviewCandidate({ candidates, trace_reviews, sql_mapper_handoffs, php_detector_replay,
     native_detector_inputs, outside_family_alert_changes });
   const follow_up = sourceGaps.length ? 'source_evidence_needed'
     : attributionBundles.length ? 'family_attribution_review_needed' : hasCandidate ? 'candidate_ready_for_review'
@@ -299,6 +329,7 @@ function observe(row, verifiedSources) {
     ...(verdict.deferred_plan_sha256s ? { deferred_plan_sha256s: verdict.deferred_plan_sha256s } : {}),
     review_sources: sources,
     ...(attributionBundles.length ? { family_attribution_bundles: attributionBundles } : {}),
+    ...(attribution.length ? { family_attribution_candidates: attribution } : {}),
     missing_families: flow.native_detector_pairing.missing_families,
     coverage: { pattern: coverage.pattern, complete_native_captures: coverage.complete_native_captures,
       ...(source_routing ? { source_routing } : {}), ...(pattern_captures ? { pattern_captures } : {}),
@@ -530,6 +561,30 @@ export function investigateRecall(receipt, investigatorSha, prior = null, verifi
   return recallObservations(receipt, investigatorSha, prior, verifiedContext, verifyCase);
 }
 
+function familyAttributionPatterns(observations) {
+  const patterns = new Map();
+  for (const { advisory, evidence, observation_sha256 } of observations) {
+    for (const alert of evidence.family_attribution_candidates ?? []) {
+      const { rule, query_sha256 } = alert;
+      const detector_families = [...new Set(alert.detector_families)].sort();
+      const registered_families = alert.registered_families;
+      const pattern_sha256 = caseDigest([rule, query_sha256, detector_families, registered_families]);
+      if (!patterns.has(pattern_sha256)) patterns.set(pattern_sha256,
+        { pattern_sha256, rule, query_sha256, detector_families, registered_families,
+          cases: new Map(), alerts: new Set(), hunkAlerts: new Set() });
+      const pattern = patterns.get(pattern_sha256);
+      pattern.cases.set(advisory, { advisory, observation_sha256 });
+      pattern.alerts.add(alert.alert_sha256);
+      if (alert.on_registered_hunk) pattern.hunkAlerts.add(alert.alert_sha256);
+    }
+  }
+  return [...patterns.values()].map(({ cases, alerts, hunkAlerts, ...pattern }) =>
+    ({ ...pattern, distinct_alerts: alerts.size, distinct_hunk_alerts: hunkAlerts.size,
+      cases: [...cases.values()].sort((a, b) => a.advisory.localeCompare(b.advisory)) }))
+    .sort((a, b) => b.distinct_hunk_alerts - a.distinct_hunk_alerts || b.distinct_alerts - a.distinct_alerts
+      || a.pattern_sha256.localeCompare(b.pattern_sha256));
+}
+
 function recallObservations(receipt, investigatorSha, prior, verifiedContext, verify) {
   const join = verifyRecallReceipt(receipt, investigatorSha);
   const policy = caseDigest([manifest, investigatorSha]);
@@ -537,9 +592,10 @@ function recallObservations(receipt, investigatorSha, prior, verifiedContext, ve
   const { observations, strict, reused, reflection } =
     collectObservations(join.case_evidence, receipt.manifest_sha256, cache, verifiedContext, verify);
   requireProof(strict === join.combined_hunk_hits, 'Strict case total differs');
+  const patterns = familyAttributionPatterns(observations);
   return { schema, manifest, policy_sha256: policy, manifest_sha256: receipt.manifest_sha256,
     strict_hits: strict, unresolved_cases: observations.length, reused_observations: reused,
-    reflection, observations };
+    reflection, observations, ...(patterns.length ? { family_attribution_patterns: patterns } : {}) };
 }
 
 function primaryCasePins(row) {

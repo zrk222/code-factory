@@ -378,15 +378,21 @@ const pendingTraceSinks = Symbol('pendingTraceSinks');
 const pendingMapperEdits = Symbol('pendingMapperEdits');
 const scheduledQueryIds = Symbol('scheduledQueryIds');
 
-function collectFamilyAlerts(old, fixed, families, rules, changes) {
+function alternateChangedAlerts(capture, paths, selected, rules) {
+  return capture.findings.flatMap((row, index) => {
+    const detector_families = rules[row.rule];
+    return paths.has(row.path) && !selected.has(row.rule) && detector_families?.length
+      ? [{ row, flows: capture.flows[index], locationsUnresolved: capture.locationsUnresolved[index], detector_families }]
+      : [];
+  });
+}
+
+function collectFamilyAlerts(old, fixed, families, rules, changes, hunks) {
   const wanted = new Set(families);
   const selected = new Set(Object.keys(rules).filter(rule => rules[rule].some(family => wanted.has(family))));
-  if (!selected.size) {
-    const empty = { total: 0, changed: [], outside: [], unresolved: 0 };
-    return { matching_query_count: 0, old: empty, fixed: empty };
-  }
   const oldPaths = new Set(changes.filter(change => change.status !== 'A').map(change => change.path));
   const fixedPaths = new Set(changes.filter(change => change.status !== 'D').map(change => change.path));
+  const alternate = fixed.findings.length ? [] : alternateChangedAlerts(old, oldPaths, selected, rules);
   const side = (capture, changed) => {
     const inChangedFiles = [], outside = [];
     let total = 0, unresolved = 0;
@@ -401,7 +407,7 @@ function collectFamilyAlerts(old, fixed, families, rules, changes) {
     return { total, changed: inChangedFiles, outside, unresolved };
   };
   return { matching_query_count: selected.size, old: side(old, path => oldPaths.has(path)),
-    fixed: side(fixed, path => fixedPaths.has(path)) };
+    fixed: side(fixed, path => fixedPaths.has(path)), alternate, ...(alternate.length ? { hunks } : {}) };
 }
 
 function fingerprintAlert({ row, flows, locationsUnresolved }, bindings) {
@@ -446,10 +452,17 @@ function summarizeFamilyAlerts(input, sources, completePair) {
       unverified: input[side].changed.length - [...alerts.values()].reduce((sum, count) => sum + count, 0) }];
   }));
   const hasChangedFileAlerts = input.old.changed.length || input.fixed.changed.length;
+  const alternate = completePair && !input.old.total
+    ? input.alternate.filter(({ row }) => sources.old.get(row.path)?.state === 'packet_verified') : [];
+  const alternateFamilies = new Map(alternate.map(({ row, detector_families }) => [row.rule, detector_families]));
+  const attribution = difference(keys(alternate, sources.old), new Map(), true)
+    .map(alert => ({ ...alert, detector_families: alternateFamilies.get(alert.rule),
+      on_registered_hunk: input.hunks[alert.path]?.old.includes(alert.line) ?? false }));
   return { matching_query_count: input.matching_query_count,
     unresolved_locations: input.old.unresolved + input.fixed.unresolved,
     old: oldSummary, fixed: fixedSummary, retained_outside: retained,
     ...(hasChangedFileAlerts ? { changed_file_evidence: changedFiles } : {}),
+    ...(attribution.length ? { alternate_family_changed_files: attribution } : {}),
     ...(changed ? { outside_fingerprint_deltas: {
       old: difference(old, fixed, completePair), fixed: difference(fixed, old, completePair),
     } } : {}) };
@@ -1052,6 +1065,8 @@ function caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceC
       bundle_sha256: arm.native_bundle_sha256,
       family_queries: arm.detector_arm.case_family_queries,
       raw_alert_counts: arm.native_alerts,
+      ...(arm.native_family_alerts.alternate_family_changed_files
+        ? { alternate_family_changed_files: arm.native_family_alerts.alternate_family_changed_files } : {}),
       family_alert_counts: {
         old: arm.native_family_alerts.old,
         fixed: arm.native_family_alerts.fixed,
@@ -1530,7 +1545,7 @@ function scorePreparedPair(row, context) {
       .map(match => ({ ...match, sink: { path: match.sink.path, line: match.sink.line } })),
     deleted_line_hit: score.edited_lines.deleted_line_hit, fixed_hunk_residuals: score.fix_side_residual.length,
     ...(mapperContext ? { [pendingMapperEdits]: editedLines } : {}),
-    [pendingFamilyAlerts]: collectFamilyAlerts(old, fixed, families, rules, changes),
+    [pendingFamilyAlerts]: collectFamilyAlerts(old, fixed, families, rules, changes, hunks),
     native_alerts: { old: old.findings.length, fixed: fixed.findings.length },
     native_coverage: { old: old.coverage, fixed: fixed.coverage },
     fingerprints: { old: old.fingerprints, fixed: fixed.fingerprints },
