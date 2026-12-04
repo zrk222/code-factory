@@ -224,18 +224,32 @@ function observe(row, verifiedSources) {
     state !== 'context_required' || !bound.has(contextKey(side, path))) : verdict.source_follow_up;
   const scannableInputs = sourceGaps.filter(({ state }) => state === 'cross_language');
   const detectorGaps = scannableDetectorGaps(row, source_routing);
-  const next = verdict.next === 'resolve_source_routes' && bound.size && !sourceGaps.length
+  const attributionBundles = verdict.next === 'enhance_native_family_model' && !sourceGaps.length
+    ? (native_detector_inputs ?? []).filter(input => input.raw_alert_counts?.old > 0
+      && input.raw_alert_counts.fixed === 0 && input.family_alert_counts?.old?.total === 0
+      && input.family_alert_counts?.fixed?.total === 0 && hex.test(input.bundle_sha256)
+      && row.native_bundles?.includes(input.bundle_sha256)
+      && input.sides?.old?.query_sha256 === input.sides?.fixed?.query_sha256
+      && ['old', 'fixed'].every(side => {
+        const proof = input.sides?.[side];
+        return ['packet_list_sha256', 'extraction_coverage_sha256', 'sarif_sha256', 'query_sha256', 'archive_sha256']
+          .every(key => hex.test(proof?.[key]))
+          && !proof.java_classpath_diagnostics?.length;
+      })).map(input => input.bundle_sha256) : [];
+  const sourceRoute = verdict.next === 'resolve_source_routes' && bound.size && !sourceGaps.length
     ? 'review_bound_path' : verdict.next;
+  const next = attributionBundles.length ? 'review_native_family_attribution' : sourceRoute;
   sources.push(...verifiedSources);
   const hasCandidate = hasReviewCandidate({ candidates, trace_reviews, sql_mapper_handoffs, php_detector_replay,
     native_detector_inputs, outside_family_alert_changes });
   const follow_up = sourceGaps.length ? 'source_evidence_needed'
-    : hasCandidate ? 'candidate_ready_for_review'
+    : attributionBundles.length ? 'family_attribution_review_needed' : hasCandidate ? 'candidate_ready_for_review'
       : bound.size || detectorGaps.length || next === 'enhance_native_family_model'
         ? 'detector_evidence_needed' : 'investigation_needed';
   const evidence = { next, plans: verdict.next_plan_sha256s, source_gaps: sourceGaps,
     ...(verdict.deferred_plan_sha256s ? { deferred_plan_sha256s: verdict.deferred_plan_sha256s } : {}),
     review_sources: sources,
+    ...(attributionBundles.length ? { family_attribution_bundles: attributionBundles } : {}),
     missing_families: flow.native_detector_pairing.missing_families,
     coverage: { pattern: coverage.pattern, complete_native_captures: coverage.complete_native_captures,
       ...(source_routing ? { source_routing } : {}), ...(pattern_captures ? { pattern_captures } : {}),
