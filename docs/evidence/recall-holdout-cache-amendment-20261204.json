@@ -1,0 +1,13 @@
+{
+  "schema": "factory.heldout-preregistration-amendment.v1",
+  "registration_path": "docs/evidence/recall-holdout-prereg-20261204.json",
+  "registration_git_blob": "6e9bd5e82db60b409320f4aa9ef96261f96e2ca6",
+  "manifest_sha256": "c5dadbf60cf037e0fd379c8af7f0c5353bbc6ab7d9320acc6b35b22eab933bad",
+  "cache_fix_commit": "99eaa8443add3411c48faeb3e6f8628597c278d7",
+  "scorer": {
+    "path": "scripts/recall_harness.mjs",
+    "previous_sha256": "6809823f3296a4562b1fce4da1ae4b56cd67d7964cbcacc7b06a615d1e65634c",
+    "sha256": "0e09abb9f252eef593dc5f98b21bc4e5f617d2ff83a444df916540db159b8839"
+  },
+  "reason": "PR 547 restores a missing empty patch only when the prepared record binds the empty-patch digest and has no source packets on either side. The original scope, cohort, arms, endpoints and retry policy apply."
+}
