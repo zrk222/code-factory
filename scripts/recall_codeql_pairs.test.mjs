@@ -1472,6 +1472,9 @@ test('native detector arms retain their own extraction and count one shared case
   assert.equal(assessment.layers[4].state, 'unresolved');
   assert.equal(assessment.layers[4].counted_in_strict_recall, false);
   assert.equal(assessment.layers[4].complete_native_bundle_sha256, negative.sha256);
+  assert.equal(assessment.layers[4].next_after_source_routes, 'enhance_native_family_model');
+  assert.equal(unobservedFamily.pattern_join.follow_up[0].next_after_source_routes,
+    assessment.layers[4].next_after_source_routes);
   const { routes, inventoried_paths } = assessment.layers[1].source_routing.old;
   assert.equal(inventoried_paths, 4);
   assert.equal(routes.find(x => x.path === 'sample.py').sha256, binding.source_packets.old[0].sha256);

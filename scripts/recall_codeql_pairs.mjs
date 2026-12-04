@@ -1045,9 +1045,8 @@ function caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceC
     let next = pending?.next ?? (coverageGap ? 'resolve_pattern_coverage' : fixedReview)
       ?? (source_follow_up.length ? 'resolve_source_routes' : null);
     // An exhausted detector plan cannot rule out evidence in inputs it never received.
-    if (next === 'enhance_native_family_model' && source_follow_up.length) {
-      next = 'resolve_source_routes';
-    }
+    const deferFamilyReview = next === 'enhance_native_family_model' && source_follow_up.length > 0;
+    if (deferFamilyReview) next = 'resolve_source_routes';
     // A version-only hunk describes the registered language. Other changed source can carry the fix.
     if (next === 'review_registered_fix') {
       if (source_follow_up.some(route => route.state === 'cross_language')) next = 'resolve_source_routes';
@@ -1107,6 +1106,7 @@ function caseEvidence(pattern, outcomes, coverageGaps, captureStates, referenceC
           historical_hunk_hit: historical, counted_in_strict_recall: historical || nativeAddition || php?.strict === true,
           complete_native_bundle_sha256: decision?.complete_native_bundle_sha256 ?? null,
           next, next_plan_sha256s: pending?.plan_sha256s ?? [], source_follow_up,
+          ...(deferFamilyReview && next === 'resolve_source_routes' ? { next_after_source_routes: 'enhance_native_family_model' } : {}),
           ...(pending?.deferred_plan_sha256s ? { deferred_plan_sha256s: pending.deferred_plan_sha256s } : {}) },
     ];
     let prior = caseDigest([pins]);
@@ -1127,6 +1127,7 @@ function registerUnresolvedCases(caseEvidence, outcomes) {
       cross_language_pattern_alerts, changed_file_family_alerts } = layers.find(layer => layer.stage === 'source_to_sink');
     return [{ advisory, input_sha256, evidence_sha256, pattern_outcome: outcomes.get(advisory),
       next: verdict.next, plan_sha256s: verdict.next_plan_sha256s, source_follow_up: verdict.source_follow_up,
+      ...(verdict.next_after_source_routes ? { next_after_source_routes: verdict.next_after_source_routes } : {}),
       ...(verdict.deferred_plan_sha256s ? { deferred_plan_sha256s: verdict.deferred_plan_sha256s } : {}),
       ...(bound_native_traces.length ? { bound_native_traces } : {}),
       ...(pattern_trace_evidence ? { pattern_trace_evidence } : {}),

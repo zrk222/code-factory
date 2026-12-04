@@ -15,7 +15,7 @@ const alert = { rule: 'fixture.rule', path: 'sample.ts', line: 2, source_sha256:
 const sourceReport = 'd'.repeat(64), reference = '1'.repeat(64);
 const caseReceipt = ({ advisory = 'case-a', strict = false, input = 'e'.repeat(64), phpResiduals,
   plans = [], deferredPlans, sourceGaps = [], nativeBundles, nativeArmProofs, patternAlerts, traceFlow, coverage,
-  scannableScore, phpPlan, phpBundle, next = 'review_bound_path', scoringPins = {} } = {}) => {
+  scannableScore, phpPlan, phpBundle, next = 'review_bound_path', nextAfterSource, scoringPins = {} } = {}) => {
   const pins = { advisory, manifest_sha256: manifest, input_sha256: input,
     reference_sha256: reference, ...scoringPins,
     ...(nativeBundles ? { native_bundles: nativeBundles } : {}),
@@ -37,6 +37,7 @@ const caseReceipt = ({ advisory = 'case-a', strict = false, input = 'e'.repeat(6
       ...(phpResiduals === undefined ? {} : { php_hunk_residuals: phpResiduals }) },
     { stage: 'verdict', counted_in_strict_recall: strict, next: strict ? null : next,
       next_plan_sha256s: plans, source_follow_up: sourceGaps,
+      ...(nextAfterSource ? { next_after_source_routes: nextAfterSource } : {}),
       ...(deferredPlans ? { deferred_plan_sha256s: deferredPlans } : {}) },
   ].map(layer => {
     const packet = { ...layer, input_sha256: prior };
@@ -527,7 +528,13 @@ test('archive context closes only exact verified old and fixed paths', t => {
   const sourceGaps = rows.map(({ side, sha256, archive_sha256 }) => ({
     side, path, state: 'context_required', context_archives: [{ sha256, archive_sha256, bundle_sha256 }],
   }));
-  const paired = receipt(caseReceipt({ input, sourceGaps, nativeBundles: [bundle_sha256], next: 'resolve_source_routes' }));
+  const side = { packet_list_sha256: manifest, extraction_coverage_sha256: manifest,
+    sarif_sha256: sourceReport, query_sha256: manifest, archive_sha256: manifest };
+  const paired = receipt(caseReceipt({ input, sourceGaps, nativeBundles: [bundle_sha256], next: 'resolve_source_routes',
+    nextAfterSource: 'enhance_native_family_model', traceFlow: {
+      changed_file_family_alerts: [], native_detector_inputs: [{ bundle_sha256, raw_alert_counts: { old: 2, fixed: 0 },
+        family_alert_counts: { old: { total: 0 }, fixed: { total: 0 } }, sides: { old: side, fixed: side } }],
+    } }));
   const joinScore = paired.pattern_join;
   const pattern_score_sha256 = joinScore.pattern_score_sha256 = 'f'.repeat(64);
   const archiveReceipt = (...contextRows) => ({ schema: 'factory.recall-archive-context.v1',
@@ -545,15 +552,23 @@ test('archive context closes only exact verified old and fixed paths', t => {
   const partial = review(bindArchiveReviewContext(joinScore, archiveReceipt(rows[0]), root))
     .observations[0].evidence;
   assert.equal(partial.next, 'resolve_source_routes');
+  assert.equal(partial.follow_up, 'source_evidence_needed');
+  assert.equal(partial.next_after_source_routes, 'enhance_native_family_model');
+  assert.equal(partial.family_attribution_bundles, undefined);
   assert.deepEqual(partial.source_gaps, [sourceGaps[1]]);
   const ready = review(bind(...rows));
   assert.throws(() => loadRecallReviewContext(paired, { archive: { path: receiptPath, sha256: '0'.repeat(64) } }),
     /Recall evidence file digest differs/);
   assert.equal(ready.strict_hits, 1);
-  assert.equal(ready.observations[0].evidence.next, 'review_bound_path');
+  assert.equal(ready.observations[0].evidence.next, 'review_native_family_attribution');
+  assert.equal(ready.observations[0].evidence.follow_up, 'family_attribution_review_needed');
+  assert.deepEqual(ready.observations[0].evidence.family_attribution_bundles, [bundle_sha256]);
   assert.deepEqual(ready.observations[0].evidence.source_gaps, []);
   assert.deepEqual(ready.observations[0].evidence.review_sources.map(source => source.local_path),
     rows.map(source => source.local_path));
+  const invalid = receipt(caseReceipt({ sourceGaps, next: 'review_bound_path',
+    nextAfterSource: 'enhance_native_family_model' }));
+  assert.throws(() => investigateRecall(invalid, investigator), /Unbound deferred source route/);
   const [old, fixed] = rows;
   assert.throws(() => bind({ ...old, archive_sha256: fixed.archive_sha256 }), /Unbound archive context/);
   assert.throws(() => bind({ ...old, side: 'fixed' }), /Unbound archive context/);
