@@ -14,6 +14,15 @@ The observer leaves credit with the paired scorer. Both pinned OpenGrep versions
 matched all 526 annotated findings. This replay measures a known development
 cohort. [Readback and fingerprints](evidence/recall-exposed-137-20261204.json).
 
+A separate paired OpenGrep evaluation passed on the same exposed cohort. Strict
+pattern matches rose from **123 to 130 of 161** against the rules from PR #520,
+with seven gains, zero baseline losses, zero new coverage gaps or engine errors,
+and 13 fixed-side residual alerts in each arm. The 18 registered repository
+controls each completed on both arms and emitted 40 alerts per arm in aggregate.
+Four additional pinned Python, C#, and Rust repositories completed both arms
+with one alert per arm across 694 eligible files, with the alert span unchanged.
+[Paired evaluation, source pins and receipt fingerprints](evidence/recall-exposed-paired-20261204.json).
+
 The registered pattern retention gate also checks the 130 strict pattern
 matches by advisory identity. It rejects new fixed-side alerts compared with the
 13 alerts in the verified development replay. It compares advisory, rule, file,
@@ -123,8 +132,10 @@ positives). The remaining 270 await independent review.
 
 Of the 130 strict pattern matches, 34 have a carried true-positive label on
 the fix hunk, 11 have only carried false-positive labels on the hunk, and
-85 have unresolved hunk evidence. Final adjudicated precision and recall are
-pending. [Case counts and input fingerprints](evidence/recall-exposed-precision-review-status-20261204.json).
+85 have unresolved hunk evidence. The first reviewer returned all 270 fresh
+labels; the second review and adjudication are pending.
+[Carried label counts](evidence/recall-exposed-precision-review-status-20261204.json) ·
+[Fresh review progress](evidence/recall-exposed-paired-20261204.json).
 
 The 4a8beaf9 review covers pattern alerts in changed files. Blinded AI reviewers
 supplied the labels. The exposed panel carries forward 337 exactly matched
