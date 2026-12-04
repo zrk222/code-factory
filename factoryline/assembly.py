@@ -426,11 +426,14 @@ def _validate_release_contract_value(
         if issue or binding is None:
             raise ValueError("release contract Oracle binding is stale or invalid")
         _, issue = release_contract._external_evidence(
-            Path(root).resolve(), declared, value.get("evidence", {})
+            Path(root).resolve(),
+            declared,
+            value.get("evidence", {}),
+            value.get("candidate"),
         )
         if issue:
             raise ValueError("release contract evidence binding is stale or invalid")
-    except (OSError, UnicodeDecodeError, TypeError, ValueError) as exc:
+    except (OSError, UnicodeDecodeError, TypeError, ValueError, KeyError) as exc:
         if str(exc).startswith("release contract "):
             raise
         raise ValueError("release contract binding is stale or invalid") from exc
@@ -833,6 +836,7 @@ def _assembly_spec_bootstrap(
         for args in steps
     ):
         report["paused_at"] = "author_spec"
+        report["next_argv"] = ["specline", "strict", feature, "--root", str(root)]
         report["next_command"] = (
             f"edit specs/{feature}.md and plans/{feature}.md, then rerun factory assemble {feature}"
         )
@@ -1274,10 +1278,28 @@ def _assembly_forge_architect(
         activity.stage_finished(stage.module, "expand", "ok" if ok else "failed")
         report["paused_at"] = "architecture_approval"
         report["next_command"] = f"forge gate architected {feature} {ssat_arg} --root ."
+        report["next_argv"] = [
+            "forge",
+            "gate",
+            "architected",
+            feature,
+            ssat_arg,
+            "--root",
+            str(root),
+        ]
         return True
     if state == "expanded":
         report["paused_at"] = "architecture_approval"
         report["next_command"] = f"forge gate architected {feature} {ssat_arg} --root ."
+        report["next_argv"] = [
+            "forge",
+            "gate",
+            "architected",
+            feature,
+            ssat_arg,
+            "--root",
+            str(root),
+        ]
         activity.stage_finished(stage.module, stage.name, "skipped")
         return True
     return False
@@ -1316,6 +1338,7 @@ def _assembly_forge_review(
         report["next_command"] = (
             f"implement the scaffold, then run forge fill {feature} {ssat_arg} --root ."
         )
+        report["next_argv"] = ["forge", "fill", feature, ssat_arg, "--root", str(root)]
         activity.stage_finished(stage.module, stage.name, "skipped")
         return True
     return False
@@ -1366,6 +1389,11 @@ def _decision_handoff_action(
     probe = _handoff_probe(root, feature, activity)
     state = probe.get("state")
     if state == "ready_to_compile":
+        if probe.get("hsf_spec") and probe.get("goldens"):
+            report["decision_source_paths"] = {
+                "decision": probe["hsf_spec"],
+                "goldens": probe["goldens"],
+            }
         return None
     if state == "no_decisions" and not stage.required:
         return _skip_stage(
@@ -1381,6 +1409,15 @@ def _decision_handoff_action(
             f"review golden cases into {Path(goldens).as_posix()} (one JSON object per line), "
             f"then rerun factory assemble {feature}"
         )
+        if probe.get("hsf_spec"):
+            spec = _source_binding(root, probe["hsf_spec"])["path"]
+            report["next_argv"] = [
+                "hsf",
+                "goldens-draft",
+                str(root / spec),
+                "--root",
+                str(root),
+            ]
         activity.stage_finished(stage.module, stage.name, "skipped")
         return "halt"
     error = probe.get("error") or {}
@@ -1520,7 +1557,89 @@ def _assembly_stage_outputs(
         intent_trace = _forge_intent_trace(root, feature, ship_result)
         if intent_trace is not None:
             outputs["intent_trace"] = intent_trace
+            if intent_trace["intent_traceable"]:
+                outputs["intent_evidence"] = ship_result.get("intent_evidence")
     return outputs
+
+
+def _source_binding(root: Path, value: str | Path) -> dict[str, str]:
+    """Hash one contained assembly input using the filesystem bytes."""
+    from . import file_sha256
+
+    path = root / Path(value)
+    resolved = path.resolve(strict=True)
+    relative = resolved.relative_to(root).as_posix()
+    if resolved != path or not path.is_file() or path.is_symlink():
+        raise ValueError(f"assembly input is not a regular file: {relative}")
+    return {"path": relative, "sha256": file_sha256(path)}
+
+
+def _decision_inputs(root, feature, exported):
+    from .cli_studio import _workflow_id
+
+    handoff = decision_source(root, feature) == "decision_table"
+    if handoff and not exported:
+        raise ValueError("HSF handoff did not provide the decision path")
+    decision = exported["decision"] if handoff else f"specs/{feature}.yaml"
+    identity = _source_binding(root, decision)
+    if (
+        handoff
+        and identity["path"]
+        != f"handoff/{feature}_decisions-{identity['sha256'][:16]}.yaml"
+    ):
+        raise ValueError(
+            "HSF handoff does not match the feature and the exported bytes"
+        )
+    workflow = _workflow_id((root / decision).read_text(encoding="utf-8"))
+    if not workflow:
+        raise ValueError("HSF decision spec requires a workflow ID")
+    paths = {"decision": decision, "goldens": f"goldens/{workflow}/cases.jsonl"}
+    if handoff:
+        paths["spec"] = f"specs/{feature}.md"
+    return paths
+
+
+def _stage_source_inputs(root, feature, stage_id, exported=None):
+    """Record files consumed by gates that must survive recheck and continuation."""
+    paths = {}
+    if stage_id.startswith("prestige:"):
+        paths = {"ui": f"smoke/{feature}.ui"}
+    elif stage_id == "hsf:compile":
+        paths = _decision_inputs(root, feature, exported)
+    elif stage_id == "hsf:harness-check":
+        paths = {"harness": "harness/harness.yaml"}
+    elif stage_id == "forgeline:architect":
+        paths = {"ssat": _ssat_contract(root, feature)}
+    elif stage_id in {
+        "specline:strict",
+        "specline:verify-validators",
+        "specline:gate-spec",
+        "specline:tasks",
+        "specline:gate-plan",
+    }:
+        paths = {"spec": f"specs/{feature}.md"}
+        if stage_id in {"specline:tasks", "specline:gate-plan"}:
+            paths["plan"] = f"plans/{feature}.md"
+    return {key: _source_binding(root, path) for key, path in paths.items()}
+
+
+def _stage_sources_current(root, sources):
+    return isinstance(sources, dict) and all(
+        _source_binding(root, binding["path"]) == binding
+        for binding in sources.values()
+    )
+
+
+def _bind_stage_source_inputs(root, feature, stage, report, receipt):
+    try:
+        inputs = _stage_source_inputs(
+            root, feature, stage.stage_id, report.get("decision_source_paths")
+        )
+    except (OSError, ValueError, TypeError) as error:
+        receipt.inputs["source_inputs_error"] = str(error)[:240]
+        return
+    if inputs:
+        receipt.inputs["source_inputs"] = inputs
 
 
 def _prestige_states_evidence(stdout: object, source: str) -> dict[str, Any] | None:
@@ -1679,6 +1798,7 @@ def _execute_assembly_stage(
             },
         },
     )
+    _bind_stage_source_inputs(root, feature, stage, report, receipt)
     try:
         receipt.write(root)
     except (OSError, ValueError) as error:
@@ -1719,6 +1839,7 @@ def _execute_assembly_stage(
             )
         else:
             stage_evidence["forge_challenge"] = challenge
+    ok = _verify_stage_source_binding(root, receipt, out, action_result, ok=ok)
     receipt.ok = ok
     attribution_block, reported_meter, ship_result = _stage_output_evidence(
         out, ship=stage.module == "forgeline" and stage.name == "ship"
@@ -1756,6 +1877,7 @@ def _execute_assembly_stage(
         _sequence_error(report, stage.stage_id, error)
         return False
     ok = _assembly_outcome(root, feature, run_id, sequence, receipt_path, report) and ok
+    receipt_fields = _assembly_receipt_fields(root, stage, receipt, receipt_path)
     report["stages"].append(
         {
             "module": stage.module,
@@ -1764,16 +1886,7 @@ def _execute_assembly_stage(
             "wall_ms": sw.wall_ms,
             "attribution": attribution_block,
             **stage_evidence,
-            **(
-                {"receipt": receipt_path.relative_to(root).as_posix()}
-                if stage.module == "forgeline"
-                else {}
-            ),
-            **(
-                {"intent_receipt": receipt_path.relative_to(root).as_posix()}
-                if "intent_trace" in receipt.outputs
-                else {}
-            ),
+            **receipt_fields,
         }
     )
     activity.stage_finished(
@@ -1782,6 +1895,57 @@ def _execute_assembly_stage(
     if not ok:
         report["halted_at"] = stage.stage_id
     return ok
+
+
+def _assembly_receipt_fields(root, stage, receipt, path):
+    fields = {}
+    if stage.module == "forgeline":
+        fields["receipt"] = path.relative_to(root).as_posix()
+    if "intent_trace" in receipt.outputs:
+        fields["intent_receipt"] = path.relative_to(root).as_posix()
+    return fields
+
+
+def _verify_stage_source_binding(root, receipt, output, action, *, ok):
+    if not ok:
+        return False
+    if not _assembly_sources_unchanged(root, receipt):
+        reason = "Stage source inputs changed during execution"
+    elif not _hsf_compile_matches(root, receipt, output):
+        reason = "HSF compiled a different decision export or golden set"
+    else:
+        return True
+    action.update(state="INCOMPLETE", reason=reason)
+    return False
+
+
+def _assembly_sources_unchanged(root, receipt):
+    try:
+        return "source_inputs_error" not in receipt.inputs and _stage_sources_current(
+            root, receipt.inputs.get("source_inputs", {})
+        )
+    except (OSError, ValueError, TypeError, KeyError):
+        return False
+
+
+def _hsf_compile_matches(root, receipt, output):
+    """Check the compile's actual handoff against the pre-dispatch export."""
+    sources = receipt.inputs.get("source_inputs", {})
+    if receipt.module != "hsf" or receipt.stage != "compile" or "spec" not in sources:
+        return True
+    result = next(
+        (item for item in _output_objects(output) if item.get("state") == "compiled"),
+        {},
+    )
+    try:
+        return (
+            (result.get("compile") or {}).get("shipped") is True
+            and result["hsf_spec_sha256"] == sources["decision"]["sha256"]
+            and _source_binding(root, result["hsf_spec"]) == sources["decision"]
+            and _source_binding(root, result["goldens"]) == sources["goldens"]
+        )
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return False
 
 
 def _assembly_stage_halts(
@@ -1882,6 +2046,37 @@ def _persist_assembly_checkpoint(
         )
 
 
+def _prepare_assembly_sequence(root, feature, run_id, stages, report, *, default_chain):
+    from .verification import (
+        _assembly_scope_requirements,
+        _begin_assembly_sequence,
+        _save_assembly_pause,
+    )
+
+    scoped = _assembly_scope_requirements(root, feature)
+    stages = [
+        replace(stage, required=True) if stage.stage_id in scoped else stage
+        for stage in stages
+    ]
+    if not _begin_assembly_sequence(root, feature, run_id, stages, report):
+        return None
+    if default_chain:
+        _save_assembly_pause(root, feature, report, active=True)
+    return stages
+
+
+def _assembly_preflight_halts(
+    root, feature, dry_run, installed, binding, report, activity
+):
+    return (
+        not _assembly_agent_contract(root, report, activity)
+        or _assembly_spec_bootstrap(
+            root, feature, dry_run, installed, binding, report, activity
+        )
+        or _assembly_cdte_gate(root, feature, dry_run, report, activity)
+    )
+
+
 def _run_assembly_pipeline(
     root: Path,
     feature: str,
@@ -1908,8 +2103,10 @@ def _run_assembly_pipeline(
             report,
             dry_run,
         )
+        if not dry_run and chain == DEFAULT_CHAIN:
+            from .verification import _save_assembly_pause
 
-    from .verification import _assembly_scope_requirements, _begin_assembly_sequence
+            _save_assembly_pause(root, feature, report)
 
     stages = [
         _plan_assembly_stage(
@@ -1924,28 +2121,23 @@ def _run_assembly_pipeline(
         for module, args in chain
     ]
     if not dry_run:
-        scoped = _assembly_scope_requirements(root, feature)
-        stages = [
-            replace(stage, required=True) if stage.stage_id in scoped else stage
-            for stage in stages
-        ]
-        if not _begin_assembly_sequence(root, feature, run_id, stages, report):
+        stages = _prepare_assembly_sequence(
+            root, feature, run_id, stages, report, default_chain=chain == DEFAULT_CHAIN
+        )
+        if stages is None:
             _finish_activity(report, activity)
             persist()
             return report
 
-    if not _assembly_agent_contract(root, report, activity):
-        persist()
-        return report
-    if _assembly_spec_bootstrap(
+    if _assembly_preflight_halts(
         root, feature, dry_run, installed, release_binding, report, activity
     ):
         persist()
         return report
-    if _assembly_cdte_gate(root, feature, dry_run, report, activity):
-        persist()
-        return report
+    completed = set((report.get("resumed_sequence") or {}).get("completed", ()))
     for stage in stages:
+        if stage.stage_id in completed:
+            continue
         if (
             not dry_run
             and stage.module == "forgeline"
@@ -1981,6 +2173,7 @@ def _assemble_unlocked(
     release_contract_snapshot: dict[str, Any] | None = None,
     release_contract_sha256: str | None = None,
     _checkpoint_parent_revision: int | None = None,
+    _resumed_sequence: dict | None = None,
 ) -> dict:
     """Run the assembly line for a feature. Returns a per-stage report.
     Missing modules are skipped with a clear note (Lego stud left open)."""
@@ -1997,7 +2190,7 @@ def _assemble_unlocked(
     chain = chain or DEFAULT_CHAIN
     installed = {m.name: m for m in detect()}
     meterlog = None if dry_run else MeterLog(root)
-    run_id = uuid.uuid4().hex
+    run_id = _resumed_sequence["run_id"] if _resumed_sequence else uuid.uuid4().hex
     report = {
         "feature": feature,
         "root": str(root),
@@ -2007,6 +2200,8 @@ def _assemble_unlocked(
     }
     if _checkpoint_parent_revision is not None:
         report["checkpoint_parent_revision"] = _checkpoint_parent_revision
+    if _resumed_sequence:
+        report["resumed_sequence"] = _resumed_sequence
     release_binding = _release_contract_binding(
         root, feature, selected_contract_path, policy_snapshot
     )
@@ -2137,6 +2332,16 @@ def _assemble_locked_state(
         raise ValueError("continuation release contract binding changed")
     if records != _release_checkpoint_records(workspace, feature):
         raise ValueError("continuation release checkpoint changed during resolution")
+    from .verification import AssemblyResumeBlocked, _resume_assembly_sequence
+
+    try:
+        resume = (
+            _resume_assembly_sequence(workspace, feature)
+            if chain is None or chain == DEFAULT_CHAIN
+            else None
+        )
+    except AssemblyResumeBlocked as blocked:
+        return _assembly_resume_blocked(workspace, feature, blocked)
     report = _assemble_unlocked(
         workspace,
         feature,
@@ -2145,10 +2350,34 @@ def _assemble_locked_state(
         release_contract_snapshot=snapshot,
         release_contract_sha256=digest,
         _checkpoint_parent_revision=len(records),
+        _resumed_sequence=resume,
     )
     if release_contract_path is not None:
         report["release_contract_path"] = str(Path(release_contract_path))
     return report
+
+
+def _assembly_resume_blocked(root: Path, feature: str, blocked) -> dict:
+    return {
+        "feature": feature,
+        "root": str(root),
+        "run_id": uuid.uuid4().hex,
+        "sequence_run_id": blocked.run_id,
+        "stages": [],
+        "halted_at": "sequence:resume",
+        "next_command": str(blocked),
+        "next_argv": [
+            "factory",
+            "sequence",
+            "quarantine",
+            feature,
+            blocked.run_id,
+            "--root",
+            str(root),
+            "--reason",
+            "Replace the paused run after inspecting its receipts",
+        ],
+    }
 
 
 def _remove_assembly_lock(lock_path: Path, descriptor: int) -> None:
@@ -2229,8 +2458,10 @@ def assemble_cli(
     release_contract_path: Path | str | None = None,
 ) -> dict:
     """Convert CLI arguments into a structured, path-free assembly error."""
+    from .continuation import assembly_outcome
+
     try:
-        return assemble(
+        report = assemble(
             Path(root),
             feature,
             dry_run=dry_run,
@@ -2238,6 +2469,7 @@ def assemble_cli(
             if release_contract_path
             else None,
         )
+        return {**report, **assembly_outcome(report, feature)}
     except ValueError as exc:
         return {
             "schema": "factory.release-contract.error.v1",

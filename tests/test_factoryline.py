@@ -295,7 +295,10 @@ def test_factory_verify_strict_release_does_not_skip_a_declared_gate(
 
 def test_factory_verify_strict_release_accepts_a_current_oracle_bound_contract(
     tmp_path,
+    monkeypatch,
 ):
+    from test_assembly import _bound_ship_fixture
+
     for stage in ("strict", "verify-validators", "gate-spec", "tasks", "gate-plan"):
         Receipt("specline", stage, "f", True).write(tmp_path)
     for stage in ("architect", "review", "arch-gate", "verify-tests", "smoke"):
@@ -305,7 +308,7 @@ def test_factory_verify_strict_release_accepts_a_current_oracle_bound_contract(
         "ship",
         "f",
         True,
-        outputs={"intent_trace": {"intent_traceable": True, "shipped": True}},
+        outputs=_bound_ship_fixture(tmp_path, "f", monkeypatch),
     ).write(tmp_path)
     from factoryline.oracle_firewall import capture_intent_handoff, seal_oracle_contract
     from factoryline.release_contract import _sha

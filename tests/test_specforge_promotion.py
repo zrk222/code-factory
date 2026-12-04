@@ -1358,8 +1358,10 @@ Scenario: Preserve the refund identifier
         )
 
     def test_native_promotion_end_to_end(evidence_project):
+        from factoryline.assembly import _assembly_stage_outputs
         from factoryline.contract import Receipt
         from factoryline.specforge_promotion import _bound_forge_result
+        from factoryline.verification import _current_ship_intent
         from forgeline.intent_thread import verify_against_intent
         from forgeline.orchestrator import Orchestrator
         from forgeline.states import State
@@ -1372,6 +1374,8 @@ Scenario: Preserve the refund identifier
         forge = Orchestrator(root, "refunds")
         forge.store.set_state(State.SMOKED)
         result = forge._record_ship_success(trace, {})
+        current = _assembly_stage_outputs(root, "refunds", json.dumps(result), result)
+        assert _current_ship_intent(root, "refunds", current)
         forge_path = root / "forge-result.json"
         forge_path.write_text(json.dumps(result), encoding="utf-8")
         spec_path = Path("envelopes/refunds.json")
@@ -1415,6 +1419,7 @@ Scenario: Preserve the refund identifier
         (root / "slices/refunds/intake.py").write_text(
             "def accept(value):\n    return None\n", encoding="utf-8"
         )
+        assert not _current_ship_intent(root, "refunds", current)
         assert not verify_specforge_promotion(root, spec_path, forge_path, output_path)[
             "ok"
         ]

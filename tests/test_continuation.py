@@ -199,6 +199,8 @@ def test_continue_writes_unknown_usage_receipt_and_safe_aggregate(
 
 
 def test_dry_run_does_not_write_receipt(tmp_path, monkeypatch):
+    from factoryline.continuation import assembly_outcome
+
     monkeypatch.setattr(
         "factoryline.continuation.assemble",
         lambda root, feature, dry_run=False: {
@@ -211,7 +213,11 @@ def test_dry_run_does_not_write_receipt(tmp_path, monkeypatch):
         },
     )
     result = continue_assembly(tmp_path, "feature", dry_run=True)
-    assert result["status"] == "completed"
+    assert (
+        result["status"]
+        == assembly_outcome({"dry_run": True}, "feature")["status"]
+        == "planned"
+    )
     assert not (tmp_path / ".factory" / "runs").exists()
 
 
@@ -261,10 +267,21 @@ def test_custom_release_contract_survives_pause_and_resume(
                 str(contract_path),
             ]
         )
-        == 0
+        == 3
     )
     assemble_report = json.loads(capsys.readouterr().out)
     assert assemble_report["paused_at"] == "author_spec"
+    assert assemble_report["status"] == "waiting_for_human"
+    assert assemble_report["next_action"]["next_argv"][:3] == [
+        "specline",
+        "strict",
+        feature,
+    ]
+    assert assemble_report["next_action"]["resume_argv"][:3] == [
+        "factory",
+        "continue",
+        feature,
+    ]
     assert assemble_report["release_contract_path"] == str(contract_path)
 
     (tmp_path / "specs").mkdir(exist_ok=True)
@@ -279,6 +296,11 @@ def test_custom_release_contract_survives_pause_and_resume(
     assert main(["continue", feature, "--root", str(tmp_path), "--json"]) == 1
     continuation_report = json.loads(capsys.readouterr().out)
     assert continuation_report["halted_at"] == "specline:strict"
+    assert continuation_report["next_action"]["next_argv"][:3] == [
+        "specline",
+        "strict",
+        feature,
+    ]
     checkpoints = list(
         (tmp_path / "receipts").glob(
             "factoryline-feature-continuation-release-checkpoint-*.json"

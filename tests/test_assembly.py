@@ -400,16 +400,20 @@ def test_assembly_enrolls_and_records_detailed_cli_attempts(tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize(
-    "feature, scoped_module",
+    "feature, scoped_module, pause",
     [
-        ("complete", None),
-        ("Checkout API v2", None),
-        ("ui", "prestige"),
-        ("decision", "hsf"),
+        ("complete", None, None),
+        ("Checkout API v2", None, None),
+        ("ui", "prestige", None),
+        ("decision", "hsf", None),
+        ("resume", None, "unchanged"),
+        ("resume", None, "changed-spec"),
+        ("resume", None, "interrupted"),
+        ("resume", None, "scope-change"),
     ],
 )
 def test_default_assembly_binds_whole_run_with_optional_scopes_absent(
-    tmp_path, monkeypatch, feature, scoped_module
+    tmp_path, monkeypatch, feature, scoped_module, pause
 ):
     from types import SimpleNamespace
 
@@ -423,11 +427,20 @@ def test_default_assembly_binds_whole_run_with_optional_scopes_absent(
     specs = tmp_path / "specs"
     specs.mkdir()
     (specs / f"{feature}.md").write_text("# Complete", encoding="utf-8")
+    (tmp_path / "plans").mkdir()
+    (tmp_path / "plans" / f"{feature}.md").write_text(
+        "# Approved Plan", encoding="utf-8"
+    )
     (specs / f"{feature}.ssat.yaml").write_text("version: 1", encoding="utf-8")
     forge = tmp_path / ".forge" / feature
     forge.mkdir(parents=True)
     (forge / "state.json").write_text('{"state":"architected"}', encoding="utf-8")
-    payload = {"shipped": True, "intent_traceable": True, "intent_hash": "a" * 64}
+    payload = {
+        "shipped": True,
+        "intent_traceable": True,
+        "intent_hash": "a" * 64,
+        "intent_evidence": {"sealed_hash": "a" * 64},
+    }
     challenge = {"verified": True, "input_fingerprint": "b" * 64}
     from hashlib import sha256
 
@@ -458,7 +471,14 @@ def test_default_assembly_binds_whole_run_with_optional_scopes_absent(
         stage = "score" if scoped_module == "prestige" else "compile"
         Receipt(scoped_module, stage, feature, True).write(tmp_path)
 
+    calls = []
+
     def detailed(_cli, args, *_args, **_kwargs):
+        calls.append(args[0])
+        if pause and args[0] == "architect":
+            (forge / "state.json").write_text(
+                '{"state":"scaffolded"}', encoding="utf-8"
+            )
         output = {
             "ship": json.dumps({**payload, "obligations_met": "1/1"}),
             "verify-tests": json.dumps(challenge),
@@ -470,6 +490,72 @@ def test_default_assembly_binds_whole_run_with_optional_scopes_absent(
         "factoryline.assembly._validated_forge_acceptance", lambda *_: True
     )
     report = assemble(tmp_path, feature)
+    if pause:
+        from factoryline.continuation import continue_assembly
+
+        assert report["paused_at"] == "implementation_fill", report
+        original_id = report["run_id"]
+        assert calls.count("architect") == 1 and "review" not in calls
+        assert report["next_argv"][:4] == [
+            "forge",
+            "fill",
+            feature,
+            f"specs/{feature}.ssat.yaml",
+        ]
+        (forge / "state.json").write_text('{"state":"filled"}', encoding="utf-8")
+        if pause == "changed-spec":
+            previous = (specs / f"{feature}.md").read_bytes()
+            (specs / f"{feature}.md").write_bytes(previous + b" changed")
+            blocked = continue_assembly(tmp_path, feature)
+            assert blocked["halted_at"] == "sequence:resume"
+            assert "inputs changed" in blocked["next_action"]["label"]
+            assert "review" not in calls
+            (specs / f"{feature}.md").write_bytes(previous)
+        if pause == "interrupted":
+            from factoryline.verification import quarantine_sequence
+
+            active = verify_sequence(tmp_path, feature, original_id, set())
+            position = active["missing_positions"][0]["position"]
+            record_intent(tmp_path, feature, original_id, position)
+            blocked = continue_assembly(tmp_path, feature)
+            assert blocked["next_action"]["next_argv"][:5] == [
+                "factory",
+                "sequence",
+                "quarantine",
+                feature,
+                original_id,
+            ]
+            assert "review" not in calls
+            quarantine_sequence(
+                tmp_path, feature, original_id, "Inspected interrupted review"
+            )
+            replacement = continue_assembly(tmp_path, feature)
+            assert replacement["run_id"] != original_id
+            evidence = verify_sequence(tmp_path, feature, original_id, set())
+            assert evidence["quarantined"] and evidence["missing_positions"][0][
+                "missing"
+            ] == ["outcome"]
+            assert not verify_feature(tmp_path, feature)["shippable"]
+            return
+        if pause == "scope-change":
+            from factoryline.verification import quarantine_sequence
+
+            ui = tmp_path / "smoke" / f"{feature}.ui"
+            ui.parent.mkdir(exist_ok=True)
+            ui.write_text("<main>New scope</main>", encoding="utf-8")
+            blocked = continue_assembly(tmp_path, feature)
+            assert blocked["halted_at"] == "sequence:manifest"
+            assert "review" not in calls
+            quarantine_sequence(tmp_path, feature, original_id, "Reviewed scope change")
+            assert verify_sequence(tmp_path, feature, original_id, set())["quarantined"]
+            return
+        report = continue_assembly(tmp_path, feature)
+        assert report["run_id"] == original_id
+        assert report["status"] == "completed"
+        assert calls.count("architect") == calls.count("strict") == 1
+        assert verify_feature(tmp_path, feature, sequence_run_id=original_id)[
+            "shippable"
+        ]
     result = verify_feature(tmp_path, feature)
 
     if scoped_module:
@@ -1408,6 +1494,31 @@ def put(path, value):
     path.write_text(json.dumps(value))
 
 
+def _bound_ship_fixture(root, feature, monkeypatch):
+    """Use exact native-line binding with an isolated SpecLine acceptance stub."""
+    digest = "a" * 64
+    native = root / ".forge" / feature / "receipts.jsonl"
+    native.parent.mkdir(parents=True, exist_ok=True)
+    trace = {"shipped": True, "intent_traceable": True, "intent_hash": digest}
+    line = json.dumps({**trace, "phase": "ship"})
+    native.write_text(line + "\n", encoding="utf-8")
+    source = root / "acceptance-source.md"
+    source.write_bytes(b"Approved intent")
+    envelope = {
+        "sealed_hash": digest,
+        "source_sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
+    }
+    monkeypatch.setattr(
+        "factoryline.assembly._validated_forge_acceptance",
+        lambda _, __, evidence, seal: evidence == envelope
+        and seal == digest
+        and hashlib.sha256(source.read_bytes()).hexdigest()
+        == envelope["source_sha256"],
+    )
+    trace["forge_receipt_sha256"] = hashlib.sha256(line.encode()).hexdigest()
+    return {"intent_trace": trace, "intent_evidence": envelope}
+
+
 @pytest.fixture
 def run(tmp_path, monkeypatch):
     import factoryline.verification as module
@@ -1418,14 +1529,11 @@ def run(tmp_path, monkeypatch):
     manifest = declare_sequence(tmp_path, "sample", "run1", STAGES)
     directory = tmp_path / ".factory/run-sequences/sample/run1"
     receipts = []
+    ship_outputs = _bound_ship_fixture(tmp_path, "sample", monkeypatch)
     for position, stage in enumerate(STAGES, 1):
         record_intent(tmp_path, "sample", "run1", position)
         owner, name = stage.split(":")
-        outputs = (
-            {"intent_trace": {"intent_traceable": True, "shipped": True}}
-            if name == "ship"
-            else {}
-        )
+        outputs = ship_outputs if name == "ship" else {}
         receipt = Receipt(
             owner,
             name,
@@ -1456,6 +1564,21 @@ def test_complete_positive_and_default(run):
     assert legacy["sequence"]["status"] == "not_requested"
     assert legacy["whole_run"]["assured"] is True
     assert legacy["whole_run"]["basis"] == "run1"
+
+
+@pytest.mark.parametrize(
+    "changed", ["acceptance-source.md", ".forge/sample/receipts.jsonl"]
+)
+def test_current_ship_intent_blocks_changed_evidence(run, changed):
+    (run[0] / changed).write_bytes(b"Changed")
+    verdict = verify(run)
+    assert not verdict["shippable"]
+    assert not verdict["sequence"]["ok"]
+    assert verdict["sequence"]["status"] == "stale"
+    assert not verdict["whole_run"]["assured"]
+    assert any(
+        row["code"] == "INTENT_TRACE_STALE_OR_UNBOUND" for row in verdict["blockers"]
+    )
 
 
 def test_missing_stage3_intent_is_incomplete(run):
@@ -2062,10 +2185,32 @@ def test_decision_source_prefers_legacy_spec_then_table(tmp_path):
     assert decision_source(tmp_path, "f") == "hsf_spec"
 
 
-def _decision_workspace(tmp_path, monkeypatch, probe_state, **probe):
+def _decision_workspace(
+    tmp_path, monkeypatch, probe_state, *, different_export=False, **probe
+):
     _installed(monkeypatch)
     (tmp_path / "specs").mkdir()
     (tmp_path / "specs" / "f.md").write_text(_TABLE_SPEC, encoding="utf-8")
+    if probe_state == "ready_to_compile":
+        data = b"workflow_spec: f_decisions\n"
+        decision = (
+            tmp_path
+            / "handoff"
+            / f"f_decisions-{hashlib.sha256(data).hexdigest()[:16]}.yaml"
+        )
+        goldens = tmp_path / "goldens" / "f_decisions" / "cases.jsonl"
+        decision.parent.mkdir()
+        decision.write_bytes(data)
+        goldens.parent.mkdir(parents=True)
+        goldens.write_text("{}\n", encoding="utf-8")
+        probe.update(
+            hsf_spec=str(decision),
+            goldens=str(goldens),
+            hsf_spec_sha256=hashlib.sha256(data).hexdigest(),
+        )
+    compiled = {**probe, "state": "compiled", "compile": {"shipped": True}}
+    if different_export:
+        compiled["hsf_spec_sha256"] = "0" * 64
     probes, executed = [], []
     monkeypatch.setattr(
         "factoryline.assembly.run_cli",
@@ -2075,7 +2220,7 @@ def _decision_workspace(tmp_path, monkeypatch, probe_state, **probe):
     monkeypatch.setattr(
         "factoryline.assembly.run_cli_detailed",
         lambda cli, args, *_a, **_k: executed.append((cli, list(args)))
-        or _detailed_result('{"state": "compiled"}'),
+        or _detailed_result(json.dumps(compiled)),
     )
     report = assemble(tmp_path, "f", chain=[("hsf", ["compile", "specs/{f}.yaml"])])
     return report, probes, executed
@@ -2091,16 +2236,23 @@ def test_decision_table_without_goldens_pauses(tmp_path, monkeypatch):
     assert "goldens/f_decisions/cases.jsonl" in report["next_command"]
 
 
+@pytest.mark.parametrize("different_export", [False, True])
 def test_decision_table_with_goldens_compiles_under_the_hsf_stage_id(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, different_export
 ):
-    report, _, executed = _decision_workspace(tmp_path, monkeypatch, "ready_to_compile")
+    from factoryline.assembly import _hsf_compile_matches
+
+    report, _, executed = _decision_workspace(
+        tmp_path, monkeypatch, "ready_to_compile", different_export=different_export
+    )
     assert executed == [("forge", ["handoff", "f", "specs/f.md", "--compile"])]
     assert (
         report["stages"][-1]["module"] == "hsf"
         and report["stages"][-1]["stage"] == "compile"
     )
     assert list((tmp_path / "receipts").glob("hsf-f-compile-*.json"))
+    assert _hsf_compile_matches(tmp_path, Receipt("prestige", "score", "f", True), "")
+    assert (report.get("halted_at") == "hsf:compile") is different_export
 
 
 def test_blocked_handoff_fails_the_stage(tmp_path, monkeypatch):
@@ -2117,6 +2269,9 @@ def test_blocked_handoff_fails_the_stage(tmp_path, monkeypatch):
 def test_legacy_hsf_spec_still_compiles_directly(tmp_path, monkeypatch):
     (tmp_path / "specs").mkdir()
     (tmp_path / "specs" / "f.yaml").write_text("workflow_spec: f\n", encoding="utf-8")
+    goldens = tmp_path / "goldens/f/cases.jsonl"
+    goldens.parent.mkdir(parents=True)
+    goldens.write_text("{}\n", encoding="utf-8")
     _installed(monkeypatch)
     executed = []
     monkeypatch.setattr(
@@ -2125,8 +2280,56 @@ def test_legacy_hsf_spec_still_compiles_directly(tmp_path, monkeypatch):
         or _detailed_result(""),
     )
     (tmp_path / "specs" / "f.md").write_text("# f\n", encoding="utf-8")
-    assemble(tmp_path, "f", chain=[("hsf", ["compile", "specs/{f}.yaml"])])
+    report = assemble(tmp_path, "f", chain=[("hsf", ["compile", "specs/{f}.yaml"])])
     assert executed == [("hsf", ["compile", "specs/f.yaml"])]
+    assert not report.get("halted_at")
+    from factoryline.verification import _stage_source_blockers
+
+    snapshots = verify_sequence(tmp_path, "f", report["run_id"], {"hsf:compile"})[
+        "stages"
+    ]
+    assert not _stage_source_blockers(tmp_path, "f", snapshots, strict=True)
+    same = tmp_path / "alternate.jsonl"
+    same.write_bytes(goldens.read_bytes())
+    snapshots[0]["inputs"]["source_inputs"]["goldens"]["path"] = same.name
+    assert _stage_source_blockers(tmp_path, "f", snapshots, strict=True)
+    goldens.write_text('{"changed":true}\n', encoding="utf-8")
+    assert {
+        "code": "STAGE_INPUT_STALE_OR_UNBOUND",
+        "detail": "Re-run hsf:compile on current source inputs.",
+    } in verify_feature(tmp_path, "f")["blockers"]
+
+
+@pytest.mark.parametrize(
+    "module, args, stage, source",
+    [
+        ("prestige", ["score", "smoke/{f}.ui"], "prestige:score", "smoke/f.ui"),
+        ("hsf", ["harness", "check"], "hsf:harness-check", "harness/harness.yaml"),
+    ],
+)
+def test_prestige_and_hsf_harness_sources_are_rechecked(
+    tmp_path, monkeypatch, module, args, stage, source
+):
+    from factoryline.verification import _stage_source_blockers
+
+    _installed(monkeypatch)
+    ui = tmp_path / source
+    ui.parent.mkdir()
+    ui.write_text("<main>Original</main>", encoding="utf-8")
+    (tmp_path / "specs").mkdir()
+    (tmp_path / "specs/f.md").write_text("# f", encoding="utf-8")
+    monkeypatch.setattr(
+        "factoryline.assembly.run_cli_detailed", lambda *_a, **_kw: _detailed_result("")
+    )
+    report = assemble(tmp_path, "f", chain=[(module, args)])
+    snapshots = verify_sequence(tmp_path, "f", report["run_id"], {stage})["stages"]
+    assert len(snapshots) == 1 and snapshots[0]["status"] == "ok"
+    assert not _stage_source_blockers(tmp_path, "f", snapshots, strict=True)
+    ui.write_text("<main>Changed</main>", encoding="utf-8")
+    assert {
+        "code": "STAGE_INPUT_STALE_OR_UNBOUND",
+        "detail": f"Re-run {stage} on current source inputs.",
+    } in verify_feature(tmp_path, "f")["blockers"]
 
 
 @pytest.mark.parametrize("declared", ["none", "contract_file", "release_contract"])

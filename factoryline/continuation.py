@@ -89,6 +89,11 @@ def _next_action(paused_at: str, feature: str) -> dict[str, Any]:
             "Implement the scaffold and record the fill gate",
             None,
         ),
+        "decision_goldens": (
+            "human",
+            "Review the decision table and supply expected outcomes",
+            None,
+        ),
         "scrutiny_floor": (
             "command",
             "Scrutiny drift breached the floor; obtain a second independent approver",
@@ -104,6 +109,54 @@ def _next_action(paused_at: str, feature: str) -> dict[str, Any]:
         paused_at, ("human", "Review the assembly boundary", None)
     )
     return {"kind": kind, "label": label, "command": command, "requires_human": True}
+
+
+def assembly_outcome(report: dict, feature: str) -> dict:
+    """Use the same explicit status and recovery action in CLI and Studio."""
+    import os
+    import shlex
+    import subprocess
+
+    command_line = subprocess.list2cmdline if os.name == "nt" else shlex.join
+    if report.get("halted_at"):
+        stage = report["halted_at"]
+        commands = {
+            "specline:strict": ["specline", "strict", feature, "--root", "."],
+            "specline:intent": ["specline", "strict", feature, "--root", "."],
+        }
+        argv = report.get("next_argv") or commands.get(stage)
+        return {
+            "status": "halted",
+            "next_action": _halted_assembly_action(report, stage, argv, command_line),
+        }
+    if report.get("paused_at"):
+        action = _next_action(report["paused_at"], feature)
+        action["next_argv"] = report.get("next_argv")
+        if action["next_argv"]:
+            action["command"] = command_line(action["next_argv"])
+        else:
+            action["command"] = report.get("next_command") or action["command"]
+        action["resume_argv"] = [
+            "factory",
+            "continue",
+            feature,
+            "--root",
+            report.get("root", "."),
+        ]
+        return {"status": "waiting_for_human", "next_action": action}
+    if report.get("dry_run"):
+        return {"status": "planned", "next_action": None}
+    return {"status": "completed", "next_action": None}
+
+
+def _halted_assembly_action(report, stage, argv, command_line):
+    return {
+        "kind": "command" if argv else "inspect",
+        "label": report.get("next_command") or f"Inspect failed stage {stage}",
+        "command": command_line(argv) if argv else None,
+        "next_argv": argv,
+        "requires_human": True,
+    }
 
 
 def continue_assembly(
@@ -128,20 +181,8 @@ def continue_assembly(
             release_contract_path=Path(release_contract_path),
         )
     elapsed_ms = round((time.monotonic() - started) * 1000)
-    if report.get("halted_at"):
-        terminal = "halted"
-        next_action = {
-            "kind": "inspect",
-            "label": f"Inspect failed stage {report['halted_at']}",
-            "command": None,
-            "requires_human": True,
-        }
-    elif report.get("paused_at"):
-        terminal = "waiting_for_human"
-        next_action = _next_action(report["paused_at"], selected)
-    else:
-        terminal = "completed"
-        next_action = None
+    outcome = assembly_outcome(report, selected)
+    terminal = outcome["status"]
     result = {
         **report,
         "schema": "factory.assembly-continuation.v1",
@@ -149,15 +190,15 @@ def continue_assembly(
         "markers": [
             "ASSEMBLY_CONTINUE_COMMAND",
             *([] if not inferred else ["FEATURE_AUTO_SELECTED"]),
-            "SAFE_STAGE_EXECUTED",
-            "HUMAN_BOUNDARY_EXPLICIT"
-            if terminal == "waiting_for_human"
-            else "ASSEMBLY_HALTED_EXACT"
-            if terminal == "halted"
-            else "ASSEMBLY_COMPLETED",
+            *([] if dry_run else ["SAFE_STAGE_EXECUTED"]),
+            {
+                "waiting_for_human": "HUMAN_BOUNDARY_EXPLICIT",
+                "halted": "ASSEMBLY_HALTED_EXACT",
+                "completed": "ASSEMBLY_COMPLETED",
+                "planned": "ASSEMBLY_PLANNED",
+            }[terminal],
         ],
-        "status": terminal,
-        "next_action": next_action,
+        **outcome,
         "elapsed_ms": elapsed_ms,
     }
     encoded = json.dumps(result, sort_keys=True).encode("utf-8")

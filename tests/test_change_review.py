@@ -1592,9 +1592,21 @@ def test_prooflab_run_module_executes_and_surfaces_module_failure(
     run_module = runpy.run_path(str(source))["run_module"]
     (tmp_path / "input.json").write_text('{"ok": true}', encoding="utf-8")
 
-    assert run_module("json.tool", ["input.json"], tmp_path) is None
+    assert json.loads(run_module("json.tool", ["input.json"], tmp_path)) == {"ok": True}
     with pytest.raises(RuntimeError, match="failed"):
         run_module("json.tool", ["missing.json"], tmp_path)
+
+
+def test_prooflab_challenge_decision_artifact(tmp_path: Path) -> None:
+    pytest.importorskip("hsf")
+    source = Path(__file__).parents[1] / "scripts" / "prooflab_e2e.py"
+    suite = runpy.run_path(str(source))
+    suite["run_module"]("hsf.cli", ["init", "prooflab"], tmp_path)
+    receipt_path = tmp_path / "acceptance.json"
+    receipt = suite["challenge_decision_artifact"](tmp_path, receipt_path)
+    assert json.loads(receipt_path.read_text(encoding="utf-8")) == receipt
+    assert receipt["cases_passed"] == 5
+    assert receipt["divergence"]["got"]["status"] == "DENIED"
 
 
 def test_release_train_write_complete_emits_every_declared_stage(

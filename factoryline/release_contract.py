@@ -156,7 +156,9 @@ def _oracle_binding(workspace: Path, value: dict[str, Any]):
     return (actual, supplied), None
 
 
-def _external_evidence(workspace: Path, declared: set[str], evidence: Any):
+def _external_evidence(
+    workspace: Path, declared: set[str], evidence: Any, candidate: dict | None
+):
     if not isinstance(evidence, dict) or set(evidence) - EXTERNAL_STAGE_IDS:
         return None, {
             "ok": False,
@@ -170,7 +172,7 @@ def _external_evidence(workspace: Path, declared: set[str], evidence: Any):
                 "marker": "RELEASE_CONTRACT_EVIDENCE_INVALID",
                 "reason": "evidence is supplied for an undeclared external stage",
             }
-        return evidence, None
+        return {}, None
     path = evidence.get("appforge:mobile-evidence")
     if not isinstance(path, str) or not path.strip():
         return None, {
@@ -187,7 +189,16 @@ def _external_evidence(workspace: Path, declared: set[str], evidence: Any):
             "marker": "RELEASE_CONTRACT_EVIDENCE_BLOCKED",
             "reason": str(mobile.get("reason", "mobile evidence is not current")),
         }
-    return evidence, None
+    if (
+        candidate is None
+        or mobile["candidate"]["source_commit"] != candidate["source_commit"]
+    ):
+        return None, {
+            "ok": False,
+            "marker": "RELEASE_CONTRACT_EVIDENCE_CANDIDATE_MISMATCH",
+            "reason": "AppForge mobile evidence must match the declared release source commit",
+        }
+    return {"appforge:mobile-evidence": mobile["receipt_sha256"]}, None
 
 
 def verify_release_contract(
@@ -208,8 +219,9 @@ def verify_release_contract(
         if result:
             return result
         actual, supplied = binding
-        evidence, result = _external_evidence(
-            workspace, declared_set, value.get("evidence", {})
+        evidence = value.get("evidence", {})
+        evidence_digests, result = _external_evidence(
+            workspace, declared_set, evidence, value.get("candidate")
         )
         if result:
             return result
@@ -222,6 +234,7 @@ def verify_release_contract(
             "policy_digest": supplied,
             "required_stages": sorted(declared_set),
             "evidence": evidence,
+            "external_evidence_sha256": evidence_digests,
             "claim_boundary": "Hash-bound local policy and current Oracle/source evidence verification only; not authenticated human identity, a signature, deployment, publication, or approval.",
         }
     except (
@@ -230,6 +243,7 @@ def verify_release_contract(
         json.JSONDecodeError,
         TypeError,
         ValueError,
+        KeyError,
     ) as exc:
         return {
             "ok": False,

@@ -2,8 +2,8 @@
 
 The script is intentionally runnable with the built wheel from a directory
 outside the checkout.  It proves incomplete evidence is rejected, a complete
-Oracle-bound and receipt-bound pipeline is accepted, and a stale receipt binding
-is rejected.  It makes no provider or publication claim.
+Oracle-bound policy is accepted, and unverified ship intent and stale receipt
+bindings are rejected. It makes no provider or publication claim.
 """
 
 from __future__ import annotations
@@ -159,10 +159,15 @@ def main() -> int:
             )
         binding = write_release_contract(root)
         write_complete(root, binding)
-        complete = verify_feature(root, "release-train", strict_release=True)
-        if not complete["release_ready"]:
+        unbound = verify_feature(root, "release-train", strict_release=True)
+        if (
+            unbound["release_ready"]
+            or unbound["release_contract"].get("ok") is not True
+            or {row["code"] for row in unbound["blockers"]}
+            != {"INTENT_TRACE_STALE_OR_UNBOUND"}
+        ):
             raise RuntimeError(
-                f"complete evidence was rejected: {complete['blockers']}"
+                f"legacy intent did not fail closed: {unbound['blockers']}"
             )
         receipts = sorted((root / "receipts").glob("*.json"))
         payload = json.loads(receipts[0].read_text(encoding="utf-8"))
@@ -177,7 +182,7 @@ def main() -> int:
                 "stale receipt binding incorrectly remained release-ready"
             )
     print(
-        "release-train-e2e: incomplete rejected; strict bound pipeline accepted; stale receipt rejected"
+        "release-train-e2e: Oracle policy verified; incomplete, unbound and stale evidence rejected"
     )
     return 0
 
