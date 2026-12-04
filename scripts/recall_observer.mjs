@@ -1,9 +1,9 @@
 import { closeSync, fstatSync, openSync, readFileSync, readSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { dirname, resolve } from 'node:path';
+import { dirname, posix, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
-import { caseDigest, familiesFor, inputFingerprint, reviewCapturePath, sha256, verifiedTraceSteps } from './recall_harness.mjs';
+import { caseDigest, checkpointArtifactsIntact, familiesFor, inputFingerprint, reviewCapturePath, sha256, verifiedTraceSteps } from './recall_harness.mjs';
 
 const schema = 'factory.recall-observations.v1';
 const hex = /^[a-f0-9]{64}$/;
@@ -272,12 +272,13 @@ function observe(row, verifiedSources) {
   verifyNonlocalTraces(outside_family_alert_changes, native_detector_inputs);
   const { source_routing, pattern_captures, php_source_accounting } = coverage;
   const sourcePriority = sourceReviewPriority(candidates, trace_reviews);
-  const sources = (coverage.source_routing?.old?.routes ?? []).filter(source => hex.test(source.sha256))
+  const bound = new Map(verifiedSources.map(source => [contextKey(source.side, source.path), source]));
+  const sources = (coverage.source_routing?.old?.routes ?? [])
+    .filter(source => hex.test(source.sha256) && !bound.has(contextKey('old', source.path)))
     .map(({ path, sha256, bytes, state }) => ({ path, sha256, bytes, state }))
     .sort((a, b) => sourcePriority(b) - sourcePriority(a)
       || Number(b.state === 'parser_recheck') - Number(a.state === 'parser_recheck')
       || a.bytes - b.bytes || a.path.localeCompare(b.path, 'en'));
-  const bound = new Map(verifiedSources.map(source => [contextKey(source.side, source.path), source]));
   for (const { side, path, state, context_archives = [] } of verdict.source_follow_up ?? []) {
     if (state !== 'context_required') continue;
     for (const { sha256, archive_sha256, bundle_sha256 } of context_archives) {
@@ -452,6 +453,32 @@ export function bindGitReviewContext(join, context, pattern, root) {
   }
   const trees = Map.groupBy(context.rows, ({ advisory, revision, git_store }) => JSON.stringify([advisory, revision, git_store]));
   for (const sources of trees.values()) verifyGitTree(root, sources);
+  return bound;
+}
+
+export function bindPatternReviewContext(receipt, pattern, root, existing = new Map()) {
+  requireProof(receipt.manifest_sha256 === exposedReviewManifest && pattern.manifest_sha256 === exposedReviewManifest
+    && pattern.schema === 'factory.recall-result.v1' && pattern.scope === 'ecosystem'
+    && Array.isArray(pattern.cases), 'Pattern context requires the registered exposed development score');
+  const cases = new Map(pattern.cases.map(row => [row.ghsa, row]));
+  requireProof(cases.size === pattern.cases.length && cases.size === receipt.pattern_join?.verified_pattern_cases,
+    'Pattern context case roster differs');
+  const bound = new Map(existing);
+  for (const row of receipt.pattern_join.case_evidence) {
+    if (row.layers.at(-1).counted_in_strict_recall) continue;
+    const source = cases.get(row.advisory);
+    requireProof(source && inputFingerprint(source) === row.input_sha256, 'Pattern context case input differs');
+    if (!source.source_packets.old.length) continue;
+    requireProof(checkpointArtifactsIntact(root, source), 'Pattern context capture bytes differ');
+    const current = bound.get(row.advisory) ?? [];
+    const present = new Set(current.map(source => contextKey(source.side, source.path)));
+    const captures = ['old', 'fixed'].flatMap(side => source.source_packets[side]
+      .filter(packet => !present.has(contextKey(side, packet.path)))
+      .map(packet => ({ ...packet, side, state: 'pattern_capture', revision: source.revisions[side],
+        local_path: posix.join(source.captures[side].source_root.replaceAll('\\', '/'), packet.path),
+        sarif_sha256: source.captures[side].sarif.sha256 })));
+    bound.set(row.advisory, [...current, ...captures]);
+  }
   return bound;
 }
 
@@ -911,33 +938,38 @@ function pinned(path, expected) {
   return JSON.parse(bytes);
 }
 
-export function loadRecallReviewContext(receipt, { git, archive }) {
+export function loadRecallReviewContext(receipt, { git, archive, pattern }) {
   const joined = receipt.pattern_join;
   const gitContext = git && bindGitReviewContext(joined, pinned(git.path, git.sha256),
     pinned(git.patternPath, joined.pattern_score_sha256), dirname(resolve(git.path)));
-  const verifiedContext = archive ? bindArchiveReviewContext(joined,
+  const archiveContext = archive ? bindArchiveReviewContext(joined,
     pinned(archive.path, archive.sha256), dirname(resolve(archive.path)), gitContext ?? undefined) : gitContext;
+  const verifiedContext = pattern ? bindPatternReviewContext(receipt,
+    pinned(pattern, joined.pattern_score_sha256), dirname(resolve(pattern)), archiveContext ?? undefined) : archiveContext;
   return { verifiedContext, contextPins: { ...(git ? { git_context_sha256: git.sha256 } : {}),
-    ...(archive ? { archive_context_sha256: archive.sha256 } : {}) } };
+    ...(archive ? { archive_context_sha256: archive.sha256 } : {}),
+    ...(pattern ? { pattern_context_sha256: joined.pattern_score_sha256 } : {}) } };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const args = process.argv.slice(2);
     const advisoryArgs = args.at(-4) === '--advisory-context' ? args.splice(-4) : null;
+    const patternArgs = args.at(-2) === '--pattern-context' ? args.splice(-2) : null;
     const archiveArgs = args.at(-3) === '--archive-context' ? args.splice(-3) : null;
     const contextArgs = args.at(-4) === '--git-context' ? args.splice(-4) : null;
     const followUpArgs = args.at(-3) === '--detector-follow-up' ? args.splice(-3) : null;
     const repairArgs = args.at(-3) === '--repair-from' ? args.splice(-3) : null;
     const [input, inputSha, out, prior, priorSha] = args;
     requireProof([3, 5].includes(args.length), 'Usage: recall_observer.mjs SCORE SHA256 OUT [PRIOR PRIOR_SHA256]'
-      + ' [--repair-from SCORE SHA256] [--detector-follow-up SCORE SHA256] [--git-context RECEIPT SHA256 PATTERN_SCORE] [--archive-context RECEIPT SHA256] [--advisory-context RECEIPT SHA256 PATTERN_SCORE]');
+      + ' [--repair-from SCORE SHA256] [--detector-follow-up SCORE SHA256] [--git-context RECEIPT SHA256 PATTERN_SCORE] [--archive-context RECEIPT SHA256] [--pattern-context PATTERN_SCORE] [--advisory-context RECEIPT SHA256 PATTERN_SCORE]');
     const receipt = pinned(input, inputSha);
     if (advisoryArgs) requireProof(receipt.manifest_sha256 === exposedReviewManifest,
       'Advisory context requires the registered exposed development manifest');
     const context = loadRecallReviewContext(receipt, {
       git: contextArgs && { path: contextArgs[1], sha256: contextArgs[2], patternPath: contextArgs[3] },
       archive: archiveArgs && { path: archiveArgs[1], sha256: archiveArgs[2] },
+      pattern: patternArgs?.[1],
     });
     const repairFrom = repairArgs ? { receipt: pinned(repairArgs[1], repairArgs[2]), sha256: repairArgs[2] } : null;
     const followUpFrom = followUpArgs

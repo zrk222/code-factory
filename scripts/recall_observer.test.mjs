@@ -5,18 +5,18 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { caseDigest, sha256 } from './recall_harness.mjs';
+import { caseDigest, inputFingerprint as patternInputFingerprint, sha256 } from './recall_harness.mjs';
 import { bindArchiveReviewContext, bindGitReviewContext, compareScannableRepairs, completeNativeAlertTrace, investigateRecall,
-  bindAdvisoryReviewContext, loadRecallReviewContext, writeRecallObservations } from './recall_observer.mjs';
+  bindAdvisoryReviewContext, bindPatternReviewContext, loadRecallReviewContext, writeRecallObservations } from './recall_observer.mjs';
 import { inputFingerprint } from './verify_registered_recall.mjs';
 
 const manifest = 'a'.repeat(64), investigator = 'b'.repeat(64);
 const alert = { rule: 'fixture.rule', path: 'sample.ts', line: 2, source_sha256: 'c'.repeat(64) };
 const sourceReport = 'd'.repeat(64), reference = '1'.repeat(64);
-const caseReceipt = ({ advisory = 'case-a', strict = false, input = 'e'.repeat(64), phpResiduals,
+const caseReceipt = ({ advisory = 'case-a', strict = false, input = 'e'.repeat(64), manifestSha = manifest, phpResiduals,
   plans = [], deferredPlans, sourceGaps = [], nativeBundles, nativeArmProofs, patternAlerts, traceFlow, coverage,
   scannableScore, phpPlan, phpBundle, next = 'review_bound_path', nextAfterSource, state, scoringPins = {} } = {}) => {
-  const pins = { advisory, manifest_sha256: manifest, input_sha256: input,
+  const pins = { advisory, manifest_sha256: manifestSha, input_sha256: input,
     reference_sha256: reference, ...scoringPins,
     ...(nativeBundles ? { native_bundles: nativeBundles } : {}),
     ...(nativeArmProofs ? { native_arm_proofs: nativeArmProofs } : {}),
@@ -50,6 +50,44 @@ const receipt = (miss = caseReceipt()) => ({
   schema: 'factory.recall-codeql-cohort-score.v2', manifest_sha256: manifest, reference_sha256: reference,
   pattern_join: { verified_pattern_cases: 2, combined_hunk_hits: 1,
     case_evidence: [miss, caseReceipt({ advisory: 'case-b', strict: true })] },
+});
+
+test('pattern context exposes both pinned source revisions and refuses altered captures', t => {
+  const manifestSha = 'bb7a28c66c7062256851933a1e746c1fb33327021e53294d3a2e6e10d04deb60';
+  const root = mkdtempSync(join(tmpdir(), 'cf-pattern-review-context-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const row = { ghsa: 'case-a', revisions: { old: '1'.repeat(40), fixed: '2'.repeat(40) },
+    diff_sha256: '3'.repeat(64), changed_files_sha256: '4'.repeat(64),
+    source_packets: {}, captures: {}, scan_sides: {} };
+  for (const side of ['old', 'fixed']) {
+    const body = Buffer.from(`export const example = '${side}';\n`);
+    const report = Buffer.from('{"runs":[]}');
+    mkdirSync(join(root, side));
+    writeFileSync(join(root, side, 'sample.ts'), body);
+    writeFileSync(join(root, side + '.sarif'), report);
+    row.source_packets[side] = [{ path: 'sample.ts', bytes: body.length, sha256: sha256(body) }];
+    row.captures[side] = { source_root: side, sarif: { path: side + '.sarif', sha256: sha256(report) } };
+    row.scan_sides[side] = { report_sha256: sha256(report) };
+  }
+  const evidence = caseReceipt({ manifestSha, input: patternInputFingerprint(row) });
+  const paired = { ...receipt(), manifest_sha256: manifestSha, pattern_join: {
+    verified_pattern_cases: 1, combined_hunk_hits: 0, case_evidence: [evidence],
+  } };
+  const pattern = { schema: 'factory.recall-result.v1', manifest_sha256: manifestSha, scope: 'ecosystem', cases: [row] };
+  const context = bindPatternReviewContext(paired, pattern, root);
+  const result = investigateRecall(paired, investigator, null, context);
+  assert.equal(result.strict_hits, 0);
+  assert.deepEqual(result.observations[0].evidence.review_sources.map(({ side, local_path, state, revision }) =>
+    [side, state, local_path, revision]), [
+    ['old', 'pattern_capture', 'old/sample.ts', row.revisions.old],
+    ['fixed', 'pattern_capture', 'fixed/sample.ts', row.revisions.fixed],
+  ]);
+  assert.throws(() => bindPatternReviewContext({ ...paired, manifest_sha256: manifest }, pattern, root),
+    /requires the registered exposed development score/);
+  assert.throws(() => bindPatternReviewContext(paired, { ...pattern, cases: [{ ...row, diff_sha256: reference }] }, root),
+    /case input differs/);
+  writeFileSync(join(root, 'fixed', 'sample.ts'), 'changed evidence');
+  assert.throws(() => bindPatternReviewContext(paired, pattern, root), /capture bytes differ/);
 });
 
 test('investigator preserves strict score and prioritizes exact evidence for unresolved review', () => {
