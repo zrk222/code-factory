@@ -811,6 +811,20 @@ test('CodeQL uses the same source-root resolution for indexed endpoints and trac
   assert.equal(traced.fingerprints.old.invalid_trace_steps, 1);
   assert.equal(traced.fingerprints.old.traced_findings, 1);
   assert.deepEqual(traced.fingerprints.fixed, direct.fingerprints.fixed);
+  physical.region.startLine = 1;
+  result.codeFlows[0].threadFlows[0].locations.unshift(step({ uri: 'file:///external/dependency.py' }, 1));
+  const directWithExternalTrace = review();
+  assert.equal(directWithExternalTrace.hunk_hit, true);
+  assert.deepEqual(directWithExternalTrace.hunk_matches, direct.hunk_matches);
+  assert.equal(directWithExternalTrace.native_coverage.old.complete, true);
+  assert.equal(directWithExternalTrace.fingerprints.old.unbound_trace_steps, 1);
+  assert.notEqual(directWithExternalTrace.fingerprints.old.flow_trace_sha256, traced.fingerprints.old.flow_trace_sha256);
+  assert.equal(directWithExternalTrace.fingerprints.old.trace_sources_sha256, traced.fingerprints.old.trace_sources_sha256);
+  native.originalUriBaseIds['%DEPENDENCY%'] = { uri: 'file:///external/' };
+  result.codeFlows[0].threadFlows[0].locations[0] = step({ uri: 'dependency.py', uriBaseId: '%DEPENDENCY%' }, 1);
+  assert.equal(review().fingerprints.old.unbound_trace_steps, 1);
+  result.codeFlows[0].threadFlows[0].locations[0] = step({ index: 1 }, 1);
+  assert.equal(review().fingerprints.old.unbound_trace_steps, 1);
   physical.artifactLocation.uri = 'other.py';
   assert.throws(review, /inline and indexed artifacts disagree/);
   physical.artifactLocation = { index: 1 };
@@ -862,7 +876,8 @@ test('cross-file evidence requires one ordered, archive-verified thread to the r
   assert.equal(mixed.cross_file_trace_hits, 0);
   assert.equal(Object.hasOwn(mixed.cases[0], 'anchored_trace_matches'), false);
   for (const trace of [finding([anchor], [sink]), finding([sink, anchor]),
-    finding([position('sample.py', 2), sink]), finding([anchor, position('missing.py'), sink])]) {
+    finding([position('sample.py', 2), sink]), finding([anchor, position('missing.py'), sink]),
+    finding([anchor, position('file:///external/dependency.py'), sink])]) {
     const invalid = score(trace);
     assert.equal(invalid.cross_file_trace_hits, 0);
     assert.equal(Object.hasOwn(invalid.cases[0], 'anchored_trace_matches'), false);
