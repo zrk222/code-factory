@@ -389,6 +389,12 @@ def add_parser(sub: Any) -> None:
     revenue_advance.add_argument("--root", default=".")
     revenue_advance.add_argument("--json", action="store_true")
     revenue_advance.add_argument(
+        "--target",
+        action="append",
+        metavar="PATH",
+        help="advance an independent workspace relative to --root or by absolute path (repeatable)",
+    )
+    revenue_advance.add_argument(
         "--through-evidence-gates",
         action="store_true",
         help="also run stages that judge human-recorded evidence once every input exists (default: stop there)",
@@ -860,6 +866,59 @@ def _advance_stop(step: dict, through_evidence_gates: bool) -> str | None:
 
 
 def _command_appforge_advance(args: Any, root: Path) -> dict:
+    targets = getattr(args, "target", None)
+    if not targets:
+        return _advance_appforge_target(args, root)
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    roots: list[Path] = []
+    for target in targets:
+        workspace = (root / target).resolve()
+        if not workspace.is_dir():
+            raise ValueError(f"AppForge target is not a directory: {target}")
+        if any(
+            workspace.is_relative_to(other) or other.is_relative_to(workspace)
+            for other in roots
+        ):
+            raise ValueError(f"AppForge target overlaps another target: {target}")
+        roots.append(workspace)
+
+    with ThreadPoolExecutor(max_workers=min(len(roots), 4)) as pool:
+        results = list(
+            pool.map(
+                lambda workspace: _advance_appforge_batch_target(args, workspace), roots
+            )
+        )
+    ok = all(result["ok"] for result in results)
+    return {
+        "schema": "factory.appforge.advance-batch.v1",
+        "marker": "APPFORGE_ADVANCE_STOPPED" if ok else "APPFORGE_ADVANCE_BLOCKED",
+        "ok": ok,
+        "targets": results,
+        "authority": "runs local AppForge verifiers only; " + _AUTHORITY_LINE,
+    }
+
+
+def _advance_appforge_batch_target(args: Any, root: Path) -> dict:
+    steps: list[dict] = []
+    try:
+        result = _advance_appforge_target(args, root, steps)
+    except (OSError, ValueError) as exc:
+        result = {
+            "schema": "factory.appforge.advance.v1",
+            "marker": "APPFORGE_ADVANCE_BLOCKED",
+            "ok": False,
+            "steps": steps,
+            "stopped": str(exc),
+            "code": getattr(exc, "code", "REVENUEFORGE_INPUT_INVALID"),
+        }
+    return {"target": str(root), **result}
+
+
+def _advance_appforge_target(
+    args: Any, root: Path, steps: list[dict] | None = None
+) -> dict:
     """Run what `next` names with the same handlers a person would call. Adds no authority and skips nothing."""
     import argparse
 
@@ -867,7 +926,8 @@ def _command_appforge_advance(args: Any, root: Path) -> dict:
 
     parser = argparse.ArgumentParser(prog="factory", add_help=False)
     add_parser(parser.add_subparsers(dest="cmd"))
-    steps: list[dict] = []
+    if steps is None:
+        steps = []
     stop = "step limit reached"
     for _ in range(len(_NEXT_CHAIN)):
         step = appforge_next(root)
@@ -959,12 +1019,21 @@ def _render_text_command(command: str, payload: dict, root: Path | None = None) 
     elif payload.get("ok") is False:
         _print_blocked_reasons(payload)
     print(f"authority   : {_AUTHORITY_LINE}")
-    if root is not None and command not in {"appforge-status", "appforge-next"}:
+    if (
+        root is not None
+        and command not in {"appforge-status", "appforge-next"}
+        and "targets" not in payload
+    ):
         _print_appforge_next(command, root)
 
 
 def _print_advance(payload: dict) -> None:
     """One line per stage `advance` ran, then why it stopped."""
+    if "targets" in payload:
+        for target in payload["targets"]:
+            print(f"target      : {target['target']}  {target['marker']}")
+            _print_advance(target)
+        return
     for row in payload["steps"]:
         print(f"ran {row['stage']:<22} {row['marker']}  {row.get('path') or ''}")
     print(f"stopped     : {payload['stopped']}")

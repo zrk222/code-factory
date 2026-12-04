@@ -700,6 +700,126 @@ def test_command_appforge_advance_reports_a_blocked_stage(
     assert real_next(tmp_path)["stage"] == "evidence-kit"
 
 
+def test_advance_targets_overlap_in_time_and_keep_receipts_separate(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    from threading import Barrier
+
+    from factoryline.cli_revenue import _COMMANDS
+
+    first, second = tmp_path / "first", tmp_path / "second"
+    for workspace, build in ((first, "42"), (second, "43")):
+        workspace.mkdir()
+        _af_workspace(workspace, monkeypatch, kit=False, build=build)
+    capsys.readouterr()
+    barrier = Barrier(2, timeout=10)
+    evidence_kit = _COMMANDS["evidence-kit"]
+
+    def synchronized_kit(args, root):
+        barrier.wait()
+        return evidence_kit(args, root)
+
+    monkeypatch.setitem(_COMMANDS, "evidence-kit", synchronized_kit)
+    assert (
+        _cli(
+            "appforge",
+            "advance",
+            "--root",
+            str(tmp_path),
+            "--target",
+            "second",
+            "--target",
+            str(first),
+            "--json",
+        )
+        == 0
+    )
+    batch = json.loads(capsys.readouterr().out)
+    assert batch["schema"] == "factory.appforge.advance-batch.v1"
+    assert [row["target"] for row in batch["targets"]] == [str(second), str(first)]
+    for row, build in zip(batch["targets"], ("43", "42"), strict=True):
+        assert [step["stage"] for step in row["steps"]] == ["evidence-kit"]
+        receipt = Path(row["target"]) / row["steps"][0]["path"]
+        assert (
+            json.loads(receipt.read_text(encoding="utf-8"))["candidate"]["build_number"]
+            == build
+        )
+        assert row["stopped"].startswith("native-surface needs ")
+
+
+def test_advance_rejects_overlapping_targets_before_writing(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    workspace = tmp_path / "target"
+    workspace.mkdir()
+    (workspace / "nested").mkdir()
+    _af_workspace(workspace, monkeypatch, kit=False)
+    capsys.readouterr()
+    for target, message in (
+        ("target/.", "overlaps another target"),
+        ("target/nested", "overlaps another target"),
+        ("missing", "is not a directory"),
+    ):
+        assert (
+            _cli(
+                "appforge",
+                "advance",
+                "--root",
+                str(tmp_path),
+                "--target",
+                "target",
+                "--target",
+                target,
+                "--json",
+            )
+            == 2
+        )
+        error = json.loads(capsys.readouterr().err)
+        assert message in error["message"]
+    assert not (workspace / ".factory/appforge/evidence").exists()
+
+
+def test_advance_reports_target_failure_and_finishes_its_sibling(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    from factoryline.cli_revenue import _COMMANDS
+
+    first, second = tmp_path / "first", tmp_path / "second"
+    for workspace in (first, second):
+        workspace.mkdir()
+        _af_workspace(workspace, monkeypatch, kit=False)
+    capsys.readouterr()
+    evidence_kit = _COMMANDS["evidence-kit"]
+
+    def failed_kit(args, root):
+        if root == first:
+            raise OSError("cannot write target receipt")
+        return evidence_kit(args, root)
+
+    monkeypatch.setitem(_COMMANDS, "evidence-kit", failed_kit)
+    assert (
+        _cli(
+            "revenue",
+            "appforge-advance",
+            "--root",
+            str(tmp_path),
+            "--target",
+            "first",
+            "--target",
+            "second",
+            "--json",
+        )
+        == 1
+    )
+    batch = json.loads(capsys.readouterr().out)
+    assert batch["marker"] == "APPFORGE_ADVANCE_BLOCKED"
+    blocked, completed = batch["targets"]
+    assert (
+        blocked["ok"] is False and blocked["stopped"] == "cannot write target receipt"
+    )
+    assert completed["ok"] is True and completed["steps"][0]["stage"] == "evidence-kit"
+
+
 def test_status_accepts_short_names_and_receipt_only_stages(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
