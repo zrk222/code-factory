@@ -1,0 +1,41 @@
+advisory,furthest_stage_first_pass,furthest_stage_both_passes
+GHSA-6wfj-92cw-88vg,TP fix-line finding confirmed (Haiku TP),TP fix-line finding confirmed (Haiku TP)
+GHSA-pj7x-6wpf-pgvp,Fixed file never selected for review,Fixed file never selected for review
+GHSA-c42q-qvc3-j6vg,Fixed file never selected for review,Fixed file never selected for review
+GHSA-cm62-gvxx-vmxx,Fixed file never selected for review,Fixed file never selected for review
+GHSA-p8rw-8qj3-hf33,"Fixed file reviewed, no finding in it","Fixed file reviewed, no finding in it"
+GHSA-x8wg-4xgc-vr54,TP fix-line finding in the main tier (Haiku UNCLEAR),TP fix-line finding in the main tier (Haiku UNCLEAR)
+GHSA-j8r4-32c5-33rc,TP fix-line finding confirmed (Haiku TP),TP fix-line finding confirmed (Haiku TP)
+GHSA-rcv6-pvrj-4xcg,Fixed file never selected for review,Fixed file never selected for review
+GHSA-3rm2-h79c-8qw6,TP fix-line finding confirmed (Haiku TP),TP fix-line finding confirmed (Haiku TP)
+GHSA-c947-3pg5-gm8q,"Fixed file reviewed, no finding in it",TP fix-line finding demoted (Haiku FP)
+GHSA-5hxg-r395-fqxx,"Fixed file reviewed, no finding in it","Fixed file reviewed, no finding in it"
+GHSA-3hhw-38pf-pxj6,Fixed file never selected for review,Fixed file never selected for review
+GHSA-2pwp-2369-8fg3,"Fixed file reviewed, no finding in it","Fixed file reviewed, no finding in it"
+GHSA-7649-wm97-w3j3,"Fixed file reviewed, no finding in it","Fixed file reviewed, no finding in it"
+GHSA-99rq-75j6-5j9f,"Finding in the fixed file, off the fix lines","Finding in the fixed file, off the fix lines"
+GHSA-4g3v-8h47-v7g6,Fixed file never selected for review,Fixed file never selected for review
+GHSA-x3q2-h9hx-4r4j,"Fix-line finding, not an agreed TP","Fix-line finding, not an agreed TP"
+GHSA-h9f9-h6gm-wc85,"Finding in the fixed file, off the fix lines","Finding in the fixed file, off the fix lines"
+GHSA-997v-r4v7-9f3g,"Fix-line finding, not an agreed TP","Fix-line finding, not an agreed TP"
+GHSA-698v-4r3x-3vcv,TP fix-line finding in the main tier (Haiku UNCLEAR),TP fix-line finding in the main tier (Haiku UNCLEAR)
+GHSA-2xgg-r2wc-c5r2,Fixed file never selected for review,Fixed file never selected for review
+GHSA-w889-685w-c8fh,"Fixed file reviewed, no finding in it","Finding in the fixed file, off the fix lines"
+GHSA-79wm-x847-7cvg,TP fix-line finding confirmed (Haiku TP),TP fix-line finding confirmed (Haiku TP)
+GHSA-4x45-gxvp-6283,TP fix-line finding confirmed (Haiku TP),TP fix-line finding confirmed (Haiku TP)
+GHSA-27mw-82g8-phjj,"Fixed file reviewed, no finding in it","Fixed file reviewed, no finding in it"
+GHSA-83rm-6c8r-g728,"Fix-line finding, not an agreed TP","Fix-line finding, not an agreed TP"
+GHSA-379c-qx7v-6h59,"Fixed file reviewed, no finding in it","Fixed file reviewed, no finding in it"
+GHSA-4xhp-xg4w-8ppm,"Finding in the fixed file, off the fix lines","Finding in the fixed file, off the fix lines"
+GHSA-47c3-hpmg-7j6p,"Fix-line finding, not an agreed TP","Fix-line finding, not an agreed TP"
+GHSA-j36p-7w88-g82j,TP fix-line finding confirmed (Haiku TP),TP fix-line finding confirmed (Haiku TP)
+GHSA-v5mq-3xhg-98m9,"Fixed file reviewed, no finding in it","Finding in the fixed file, off the fix lines"
+GHSA-rxcw-mc6f-6hr3,"Finding in the fixed file, off the fix lines","Finding in the fixed file, off the fix lines"
+GHSA-rwcv-whm8-fmxm,Fixed file never selected for review,Fixed file never selected for review
+GHSA-7q3f-wx44-378m,TP fix-line finding confirmed (Haiku TP),TP fix-line finding confirmed (Haiku TP)
+GHSA-frvj-c5qp-xj4w,"Finding in the fixed file, off the fix lines","Finding in the fixed file, off the fix lines"
+GHSA-5ghw-9mgr-jvx2,Fixed file never selected for review,Fixed file never selected for review
+GHSA-5fqc-mrg8-w798,Fixed file never selected for review,Fixed file never selected for review
+GHSA-7pw4-f3q4-r2p2,Fixed file never selected for review,Fixed file never selected for review
+GHSA-8wqc-v2q8-vff2,TP fix-line finding confirmed (Haiku TP),TP fix-line finding confirmed (Haiku TP)
+GHSA-82r6-8w77-94w6,"Fixed file reviewed, no finding in it","Finding in the fixed file, off the fix lines"
