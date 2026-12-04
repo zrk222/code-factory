@@ -1,0 +1,26 @@
+{
+  "schema": "factory.exposed-alert-review-status.v1",
+  "scope": "registered exposed development pattern alerts in changed files",
+  "adjudication_complete": false,
+  "registered_cases": 161,
+  "pattern_alerts": 365,
+  "carried_exact_labels": {
+    "TP": 58,
+    "FP": 37
+  },
+  "pending_independent_labels": 270,
+  "strict_pattern_hits": 130,
+  "strict_case_label_support": {
+    "supported_tp": 34,
+    "only_fp": 11,
+    "unresolved": 85
+  },
+  "pins": {
+    "rules_sha256": "ac237cd4252b78c82648f841686e7fd862ab98a34fff62d036ae22fa8097b2aa",
+    "local_score_sha256": "8bc422a92506c6a7b27f96a7b1aba8ff0f846683a37206884c5ecccb543cf51f",
+    "alert_export_sha256": "de78ae3764ab7c7e1ec10fbca86ba022155a461cf231ff8f055442b6de46a6e3",
+    "label_readback_sha256": "ae78db922db2c9206f5e39265bafe7ba2a6c933a3ffba5b395d1c0920d24c291",
+    "handoff_verification_sha256": "2cf263e7ba7d3c8bd010ea013977ae3324499a13f89f3c906975f172e1e74d3e",
+    "hosted_retention_receipt_sha256": "a4983244bfa9fb9b35375f2b04eed4d161edb2632e8c1b28f7f58bb29afd0e4a"
+  }
+}

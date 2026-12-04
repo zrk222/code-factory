@@ -116,14 +116,15 @@ All six emitted byte-identical score and observer receipts.
 
 ## Claude precision reviews
 
-On the current exposed candidate, 111 of 356 pattern alerts match earlier
-blinded AI labels by exact case, source bytes, span, and rule semantics. Of
-the 123 strict pattern matches, 43 have a carried true-positive label on the
-fix hunk, 15 have only carried false-positive labels on the hunk, and 65 have
-unreviewed or unclear hunk evidence with no carried true positive. The 245
-unmatched alerts are awaiting review, so the current panel's precision and
-its final adjudicated recall are pending.
-[Case support counts and input fingerprints](evidence/recall-exposed-php-import-localization.json).
+The current exposed development panel has 365 pattern alerts in changed
+files. Of these, 95 carry earlier blinded AI labels matched by exact case,
+source bytes, span, and rule semantics (58 true positives and 37 false
+positives). The remaining 270 await independent review.
+
+Of the 130 strict pattern matches, 34 have a carried true-positive label on
+the fix hunk, 11 have only carried false-positive labels on the hunk, and
+85 have unresolved hunk evidence. Final adjudicated precision and recall are
+pending. [Case counts and input fingerprints](evidence/recall-exposed-precision-review-status-20261204.json).
 
 The 4a8beaf9 review covers pattern alerts in changed files. Blinded AI reviewers
 supplied the labels. The exposed panel carries forward 337 exactly matched
