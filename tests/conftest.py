@@ -34,7 +34,7 @@ def _parse_ci_shard(value):
 
 
 def pytest_addoption(parser):
-    """Register the opt-in partition used by the Windows CI workers."""
+    """Register the opt-in partition used by CI workers."""
     parser.addoption("--factory-ci-shard", type=_parse_ci_shard, default=None)
 
 
