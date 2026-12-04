@@ -36,12 +36,13 @@ LOCAL_COVERAGE_COMMAND = (
     "--cov-report=xml:.factory/test-reports/coverage.xml"
 )
 CI_COVERAGE_COMMAND = (
-    "python -m pytest -p pytest_asyncio.plugin -p xdist.plugin -q -n 3 -p pytest_cov.plugin "
+    "python -m pytest -p pytest_asyncio.plugin -p xdist.plugin -q -n 4 -p pytest_cov.plugin "
     "--junitxml=.factory/test-reports/pytest.xml --durations=20 "
     "--cov=factoryline --cov-branch "
     "--cov-report=json:.factory/test-reports/coverage.json "
     "--cov-report=xml:.factory/test-reports/coverage.xml"
 )
+_LEGACY_CI_COVERAGE_COMMAND = CI_COVERAGE_COMMAND.replace(" -n 4 ", " -n 3 ", 1)
 
 
 def _snapshot() -> dict[str, Any]:
@@ -486,12 +487,12 @@ def _validate_runner_environment(environment: dict[str, Any]) -> None:
 
 def _validate_runner_command(receipt: dict[str, Any], runner: str, commit: str) -> None:
     supported = {
-        LOCAL_RUNNER: LOCAL_COVERAGE_COMMAND,
-        CI_RUNNER: CI_COVERAGE_COMMAND,
+        LOCAL_RUNNER: (LOCAL_COVERAGE_COMMAND,),
+        CI_RUNNER: (CI_COVERAGE_COMMAND, _LEGACY_CI_COVERAGE_COMMAND),
     }
     if runner not in supported:
         raise ValueError("coverage run receipt has an unsupported runner identity.")
-    if receipt.get("command") != supported[runner]:
+    if receipt.get("command") not in supported[runner]:
         if runner == LOCAL_RUNNER:
             raise ValueError(
                 "local coverage receipt command does not exactly match the supported full-suite command."
