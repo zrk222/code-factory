@@ -2647,6 +2647,40 @@ test('checkpoint batches keep workers active and preserve only verified results 
   assert.equal(readdirSync(rollingDir).length, cases.length);
 }));
 
+test('the scorer repairs a missing pinned empty diff and rejects ambiguous cache damage', () => feederFixture(async fixture => {
+  const { workdir, manifest, baseline, opts } = fixture;
+  const prepared = join(workdir, 'cases-v4', caseDigest([feederRow]));
+  const path = join(prepared, 'case.json');
+  const patch = join(prepared, 'diff.patch');
+  const inventory = join(prepared, 'changes.z');
+  const original = JSON.parse(readFileSync(path));
+  const change = Buffer.from('M\0CHANGELOG.md\0');
+  const empty = { ...original, diff_sha256: sha256(Buffer.alloc(0)), changed_files_sha256: sha256(change),
+    source_packets: { old: [], fixed: [] } };
+  rmSync(patch);
+  writeFileSync(inventory, change);
+  const score = async () => (await scoreManifest(manifest, baseline, opts)).cases[0];
+  for (const record of [
+    { ...empty, diff_sha256: original.diff_sha256 },
+    { ...empty, source_packets: original.source_packets },
+    { ...empty, changed_files_sha256: original.changed_files_sha256 },
+    { ...empty, case_sha256: '0'.repeat(64) },
+  ]) {
+    writeFileSync(path, JSON.stringify(record));
+    assert.equal((await score()).status, 'error');
+    assert.equal(existsSync(patch), false);
+  }
+  writeFileSync(path, JSON.stringify(empty));
+  const restored = await score();
+  assert.equal(restored.status, 'no_in_language_source_change');
+  assert.equal(restored.outcome, 'unknown');
+  assert.equal(sha256(readFileSync(patch)), empty.diff_sha256);
+  assert.deepEqual(await score(), restored);
+  writeFileSync(patch, 'changed');
+  assert.equal((await score()).status, 'error');
+  assert.equal(readFileSync(patch, 'utf8'), 'changed');
+}));
+
 test('incomplete cases and rows with missing artifacts are rescanned, never resumed', () => feederFixture(async fixture => {
   const { root, workdir, manifest, baseline, candidate, opts } = fixture;
   const checkpointDir = join(root, 'checkpoints');

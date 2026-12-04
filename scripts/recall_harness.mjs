@@ -785,23 +785,34 @@ export function scanNotes(sarif) {
   return notes;
 }
 
-function readPreparedEvidence(read, record) {
-  const patch = read('diff.patch');
-  if (sha256(patch) !== record.diff_sha256) throw new Error('Prepared diff byte fingerprint differs');
+const emptyPreparedDiff = Buffer.alloc(0);
+const emptyPreparedDiffSha256 = sha256(emptyPreparedDiff);
+
+function readPreparedEvidence(read, record, restoreEmptyDiff) {
   const inventory = read('changes.z');
   if (sha256(inventory) !== record.changed_files_sha256) throw new Error('Prepared changed-file inventory fingerprint differs');
+  let patch;
+  try {
+    patch = read('diff.patch');
+  } catch (error) {
+    const packets = record.source_packets;
+    if (error.code !== 'ENOENT' || !restoreEmptyDiff || record.diff_sha256 !== emptyPreparedDiffSha256
+      || !['old', 'fixed'].every(side => Array.isArray(packets?.[side]) && packets[side].length === 0)) throw error;
+    patch = restoreEmptyDiff();
+  }
+  if (sha256(patch) !== record.diff_sha256) throw new Error('Prepared diff byte fingerprint differs');
   return { patch, inventory };
 }
 
 // Fetch once per case and keep the old/new trees, so several rulesets can be
 // scored against the same materialized fixes.
-function bindPreparedCase(directory, record, key, row, scope) {
+function bindPreparedCase(directory, record, key, row, scope, restoreEmptyDiff) {
   if (record.case_sha256 !== key) throw new Error('Prepared case fingerprint differs');
   if (record.status !== 'ready') return record;
   if (record.revisions?.fixed !== row.fix || !/^[0-9a-f]{40}$/.test(record.revisions?.old ?? '')) {
     throw new Error('Prepared source revisions differ');
   }
-  const { patch, inventory } = readPreparedEvidence(name => readFileSync(join(directory, name)), record);
+  const { patch, inventory } = readPreparedEvidence(name => readFileSync(join(directory, name)), record, restoreEmptyDiff);
   const editedLines = {};
   const hunks = parseHunks(patch.toString('utf8'), scopeExtensions(row.ecosystem, scope), editedLines);
   return { ...record, changes: changedFiles(inventory), hunks, editedLines,
@@ -883,11 +894,22 @@ function preparedCaseDirectory(workdir, key, scope) {
   return join(workdir, scope === 'scannable' ? 'cases-v4-scannable' : 'cases-v4', key);
 }
 
+function restorePreparedEmptyDiff(workdir, directory) {
+  const root = realpathSync.native(workdir);
+  const name = relative(workdir, directory);
+  const target = reviewCapturePath(root, name);
+  if (target !== join(root, name)) throw new Error('Prepared case cache directory is redirected');
+  try { writeFileSync(join(target, 'diff.patch'), emptyPreparedDiff, { flag: 'wx' }); }
+  catch (error) { if (error.code !== 'EEXIST') throw error; }
+  return readFileSync(reviewCapturePath(target, 'diff.patch'));
+}
+
 async function prepareCase(workdir, row, scope = 'ecosystem') {
   const key = caseDigest([row]);
   const directory = preparedCaseDirectory(workdir, key, scope), cache = dirname(directory);
   const record = join(directory, 'case.json');
-  const read = () => bindPreparedCase(directory, JSON.parse(readFileSync(record, 'utf8')), key, row, scope);
+  const read = () => bindPreparedCase(directory, JSON.parse(readFileSync(record, 'utf8')), key, row, scope,
+    () => restorePreparedEmptyDiff(workdir, directory));
   if (existsSync(record)) return read();
 
   mkdirSync(cache, { recursive: true });
