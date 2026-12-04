@@ -67,7 +67,27 @@ test('investigator preserves strict score and prioritizes exact evidence for unr
   assert.deepEqual(candidates.map(row => [row.path, row.fixed_side_alert_on_same_path]),
     [['other.ts', false], ['sample.ts', true]]);
   assert.equal(fixed_side_alerts[0].report_sha256, sourceReport);
+  assert.deepEqual(candidates.map(row => row.fixed_side_match), ['no_same_path_alert', 'same_path_unresolved']);
   assert.deepEqual(result.reflection, [{ route: 'review_bound_path', cases: 1, with_review_candidates: 1 }]);
+});
+
+test('a fixed-side alert matches only its own bound location within a file', () => {
+  const survivor = { ...alert, line: 20, span: [1, 0, 9] };
+  const otherLine = { ...survivor, line: 2 };
+  const differentBytes = { ...survivor, source_sha256: '7'.repeat(64) };
+  const spanless = { ...survivor, span: undefined };
+  const review = fixed => investigateRecall(receipt(caseReceipt({ traceFlow: {
+    changed_file_family_alerts: [{ old: { alerts: [survivor, otherLine, differentBytes, spanless] },
+      fixed: { alerts: [fixed] }, old_sarif_sha256: sourceReport, fixed_sarif_sha256: sourceReport }],
+  } })), investigator);
+  const result = review(survivor);
+  assert.equal(result.strict_hits, 1);
+  assert.deepEqual(result.observations[0].evidence.candidates.map(row =>
+    [row.line, row.fixed_side_alert_on_same_path, row.fixed_side_match]), [
+    [2, true, 'same_path_unresolved'], [20, true, 'same_path_unresolved'],
+    [20, true, 'same_path_unresolved'], [20, true, 'same_bound_location'],
+  ]);
+  assert.ok(review(spanless).observations[0].evidence.candidates.every(row => row.fixed_side_match === 'same_path_unresolved'));
 });
 
 test('investigator routes complete unmatched CodeQL pairs to attribution review without credit', () => {
@@ -677,7 +697,8 @@ test('primary pattern leads reach review without changing strict recall', () => 
   const { evidence } = result.observations[0];
   assert.equal(result.strict_hits, 1);
   assert.deepEqual(evidence.candidates.filter(x => x.rule === rule), [
-    { ...alert, rule, traces, lane: 'pattern', report_sha256: sourceReport, fixed_side_alert_on_same_path: true },
+    { ...alert, rule, traces, lane: 'pattern', report_sha256: sourceReport, fixed_side_alert_on_same_path: true,
+      fixed_side_match: 'same_bound_location' },
   ]);
   assert.ok(evidence.candidates.every(x => x.rule !== 'fixture.irrelevant'));
   finding.traces = [[{ path: alert.path, line: 1 }, sink]];

@@ -187,14 +187,25 @@ function scannableDetectorGaps(row, sourceRouting) {
   });
 }
 
+function reviewCandidates({ old, fixed }) {
+  const pathKey = ({ rule, path, lane, bundle_sha256 }) => JSON.stringify([rule, path, lane, bundle_sha256]);
+  const locationKey = alert => alert.span || alert.traces
+    ? caseDigest([pathKey(alert), alert.source_sha256, alert.line, alert.span, alert.traces, alert.trace_sha256])
+    : null;
+  const paths = new Set(fixed.map(pathKey));
+  const locations = new Set(fixed.map(locationKey).filter(Boolean));
+  const order = ['no_same_path_alert', 'same_path_unresolved', 'same_bound_location'];
+  return old.map(alert => {
+    const samePath = paths.has(pathKey(alert));
+    const match = locations.has(locationKey(alert)) ? order[2] : samePath ? order[1] : order[0];
+    return { ...alert, fixed_side_alert_on_same_path: samePath, fixed_side_match: match };
+  }).sort((a, b) => order.indexOf(a.fixed_side_match) - order.indexOf(b.fixed_side_match));
+}
+
 function observe(row, verifiedSources) {
   const [, coverage, flow, fixedSide, verdict] = row.layers;
   const alerts = evidenceAlerts(flow);
-  const alertPathKey = ({ rule, path, lane, bundle_sha256 }) => JSON.stringify([rule, path, lane, bundle_sha256]);
-  const fixedKeys = new Set(alerts.fixed.map(alertPathKey));
-  const candidates = alerts.old.map(alert => ({
-    ...alert, fixed_side_alert_on_same_path: fixedKeys.has(alertPathKey(alert)),
-  })).sort((a, b) => Number(a.fixed_side_alert_on_same_path) - Number(b.fixed_side_alert_on_same_path));
+  const candidates = reviewCandidates(alerts);
   const trace_reviews = traceReviews(flow, row.native_bundles);
   const { native_detector_inputs, sql_mapper_handoffs, php_detector_replay, outside_family_alert_changes } = flow;
   verifyNonlocalTraces(outside_family_alert_changes, native_detector_inputs);
