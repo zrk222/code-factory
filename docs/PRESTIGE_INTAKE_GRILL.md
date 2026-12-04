@@ -116,9 +116,13 @@ against this JSON shape:
     },
     "answers": {
       "type": "object",
-      "description": "Free-text answers keyed by question id, e.g. Q1_1 through Q6_2.",
-      "minProperties": 12,
-      "additionalProperties": {"type": "string"}
+      "description": "Nonblank answers keyed by the question IDs with underscores in place of periods.",
+      "required": [
+        "Q1_1", "Q1_2", "Q1_3", "Q2_1", "Q2_2", "Q2_3", "Q3_1", "Q3_2",
+        "Q3_3", "Q4_1", "Q4_2", "Q5_1", "Q5_2", "Q6_1", "Q6_2"
+      ],
+      "maxProperties": 15,
+      "additionalProperties": {"type": "string", "pattern": "\\S"}
     },
     "readiness": {"type": "number", "minimum": 0, "maximum": 100},
     "verdict": {"enum": ["READY", "NEEDS_REFINEMENT"]}
