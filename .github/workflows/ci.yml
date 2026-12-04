@@ -44,12 +44,13 @@ jobs:
         run: >-
           python -m pytest -q -o addopts=
           tests/test_full_stack_ux_harness.py::test_visual_real_browser_pixels_semantics_runtime_and_prestige
+          tests/test_full_stack_ux_harness.py::test_prestige_pinned_prooflab_cohort_keeps_seven_protected_hits
           --junitxml=native-visual-behavior.xml
       - name: Reject skipped or incomplete native acceptance
         if: always()
         run: >-
           python -c "import xml.etree.ElementTree as E; s=list(E.parse('native-visual-behavior.xml').iter('testsuite'));
-          assert sum(int(x.get('tests','0')) for x in s)==1;
+          assert sum(int(x.get('tests','0')) for x in s)==2;
           assert not any(int(x.get(k,'0')) for x in s for k in ('skipped','failures','errors'));
           print('Actual fixture browser/Prestige case executed; not device certification or release approval')"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -349,8 +350,16 @@ jobs:
           node-version: "22"
       - name: Install fixed audit and TypeScript parser versions
         run: |
-          python -m pip install "code-factory-2-forge @ git+https://github.com/zrk222/code-factory-2-forge.git@06a1d6cc21a00d580bc631a04f7b4d4a41c1d859"
+          python -m pip install "code-factory-2-forge @ git+https://github.com/zrk222/code-factory-2-forge.git@06a1d6cc21a00d580bc631a04f7b4d4a41c1d859" "code-factory-3-compile==0.5.5"
           npm install --no-save --no-package-lock typescript@5.9.3
+      - name: Require changed HSF decisions to compile and pass their goldens
+        env:
+          HSF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if ! git cat-file -e "$HSF_BASE^{commit}"; then
+            git fetch --no-tags --depth=1 origin "$HSF_BASE"
+          fi
+          python -m factoryline.cli studio --root . --compile-decisions --decision-base "$HSF_BASE"
       - name: Require A grade at 97.9, 99.85% attribution and the strict 474 Python file ceiling
         run: |
           forge qa --repo-wide --root . --strict > candidate-quality.json
@@ -375,7 +384,10 @@ jobs:
         if: always()
         with:
           name: candidate-quality
-          path: candidate-quality.json
+          path: |
+            candidate-quality.json
+            .factory/decision-tables/
+          include-hidden-files: true
           if-no-files-found: error
 
   editor-security:

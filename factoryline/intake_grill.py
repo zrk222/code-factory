@@ -158,6 +158,87 @@ def _read_prd(root: Path, value: Path | str) -> tuple[Path, str, bytes]:
     return path, relative, source
 
 
+_PRESTIGE_PILLARS = frozenset(
+    ("utility", "isolation", "hierarchy", "metric", "observation", "cadence")
+)
+_PRESTIGE_ANSWERS = frozenset(
+    f"Q{pillar}_{question}"
+    for pillar, size in enumerate((3, 3, 3, 2, 2, 2), start=1)
+    for question in range(1, size + 1)
+)
+
+
+def verify_prestige_intake(root: Path, feature: str) -> dict[str, Any]:
+    """Recompute the project's declared design readiness before generation."""
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}", feature):
+        raise ProductMissionError("PRESTIGE_INTAKE_INVALID", "invalid Prestige feature")
+    relative = f".factory/prestige-intake/{feature}.json"
+    try:
+        _, _, data = _read_prd(Path(root).resolve(), relative)
+        intake = json.loads(data)
+    except (ProductMissionError, ValueError) as exc:
+        raise ProductMissionError(
+            "PRESTIGE_INTAKE_REQUIRED",
+            f"Complete the Prestige Intake Grill at {relative}.",
+        ) from exc
+    if not isinstance(intake, dict):
+        raise ProductMissionError(
+            "PRESTIGE_INTAKE_INVALID", "intake must be a JSON object"
+        )
+    scores, answers = intake.get("pillar_scores"), intake.get("answers")
+    if not all(
+        (
+            intake.get("project") == feature,
+            _valid_prestige_scores(scores),
+            _valid_prestige_answers(answers),
+            set(intake)
+            <= {"project", "pillar_scores", "answers", "readiness", "verdict"},
+        )
+    ):
+        raise ProductMissionError(
+            "PRESTIGE_INTAKE_INVALID",
+            "Use all six scored pillars and answer all 15 questions.",
+        )
+    readiness = sum(scores.values()) / len(scores)
+    verdict = "READY" if readiness >= 80 else "NEEDS_REFINEMENT"
+    if (
+        intake.get("readiness", readiness) != readiness
+        or intake.get("verdict", verdict) != verdict
+    ):
+        raise ProductMissionError(
+            "PRESTIGE_INTAKE_INVALID",
+            "declared readiness differs from the computed score",
+        )
+    if verdict != "READY":
+        raise ProductMissionError(
+            "PRESTIGE_NEEDS_REFINEMENT",
+            f"Readiness {readiness:g}/100 is below 80. Refine {relative}. Claims ≠ evidence.",
+        )
+    return {
+        "path": relative,
+        "sha256": _sha_bytes(data),
+        "readiness": readiness,
+        "verdict": verdict,
+        "evidence_boundary": "Stakeholder claims are not evidence of observed behavior.",
+    }
+
+
+def _valid_prestige_scores(value: object) -> bool:
+    return (
+        isinstance(value, dict)
+        and set(value) == _PRESTIGE_PILLARS
+        and all(type(score) is int and 0 <= score <= 100 for score in value.values())
+    )
+
+
+def _valid_prestige_answers(value: object) -> bool:
+    return (
+        isinstance(value, dict)
+        and set(value) == _PRESTIGE_ANSWERS
+        and all(isinstance(answer, str) and answer.strip() for answer in value.values())
+    )
+
+
 def _atomic_write(path: Path, data: bytes, *, force: bool) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists():

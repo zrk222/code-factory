@@ -501,6 +501,7 @@ def analyze_product_text(
     constraints = _bullets_in_sections(
         text, ("constraint", "non-functional", "guardrail", "security", "privacy")
     )
+    non_goals = _bullets_in_sections(text, ("non-goal", "out of scope", "excluded"))
     assumptions = _bullets_in_sections(text, ("assumption",))
     unknowns = _bullets_in_sections(text, ("unknown", "question", "open issue"))
     ux_states = _ux_audit(text, requirements)
@@ -520,6 +521,7 @@ def analyze_product_text(
         "acceptance": acceptance,
         "outcomes": outcomes,
         "constraints": constraints,
+        **({"non_goals": non_goals} if non_goals else {}),
         "assumptions": assumptions,
         "unknowns": unknowns,
         "bindings": dict(sorted((bindings or {}).items())),
@@ -1180,6 +1182,7 @@ def _small_agent_task_packet(
         },
         "requirements": requirements,
         "acceptance_examples": acceptance,
+        **({"non_goals": graph["non_goals"]} if graph.get("non_goals") else {}),
         "counterexamples": {
             "status": "not_declared",
             "source": "Product Graph contains no counterexample contract",

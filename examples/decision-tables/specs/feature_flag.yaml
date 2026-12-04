@@ -1,0 +1,25 @@
+workflow_spec: feature_flag
+version: 1
+metadata:
+  owner: factoryline-demo
+  compliance: []
+inputs:
+  input_data:
+    text: string
+steps:
+- id: extract_facts
+  type: bounded_invocation
+  schema:
+    enabled: boolean
+    bucket: {type: int, min: 0, max: 99}
+  on_out_of_bounds: human_review
+- id: decide
+  type: branch
+  rules:
+  - if: "enabled == false"
+    then: {status: DENIED, reason: "Flag Disabled"}
+  - if: "bucket < 20"
+    then: {status: APPROVED, reason: "In Rollout"}
+  - else: {status: DENIED, reason: "Outside Rollout"}
+outputs:
+  AuthResult: {status: "enum[APPROVED, DENIED, HUMAN_REVIEW]", reason: string}

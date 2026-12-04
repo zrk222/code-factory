@@ -135,8 +135,10 @@ def _forge_receipt_lines(root: Path, feature: str) -> list[str] | None:
         return None
 
 
-def _latest_forge_ship(lines: list[str]) -> tuple[dict, str] | None:
-    """Find the last ship entry, refusing the whole log if any line is malformed."""
+def _latest_forge_ship(
+    lines: list[str], *, phase: str = "ship"
+) -> tuple[dict, str] | None:
+    """Find the last named phase, refusing the whole log if malformed."""
     latest: tuple[dict, str] | None = None
     for line in lines:
         if not line.strip():
@@ -145,9 +147,61 @@ def _latest_forge_ship(lines: list[str]) -> tuple[dict, str] | None:
             value = json.loads(line)
         except json.JSONDecodeError:
             return None
-        if isinstance(value, dict) and value.get("phase") == "ship":
+        if isinstance(value, dict) and value.get("phase") == phase:
             latest = (value, line)
     return latest
+
+
+def _forge_mutation_evidence(root: Path, feature: str, output: str) -> dict | None:
+    results = [row for row in _output_objects(output) if "verified" in row]
+    lines = _forge_receipt_lines(root, feature)
+    latest = _latest_forge_ship(lines, phase="verify_tests") if lines else None
+    if not latest or not results:
+        return None
+    row, raw = latest
+    seal = row.pop("h", None)
+    if (
+        seal
+        != hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest()[:12]
+    ):
+        return None
+    result = results[-1]
+    fingerprint = row.get("input_fingerprint")
+    if (
+        row.get("verified") is not True
+        or result.get("verified") is not True
+        or not isinstance(fingerprint, str)
+        or not re.fullmatch("[a-f0-9]{64}", fingerprint)
+        or result.get("input_fingerprint") != fingerprint
+    ):
+        return None
+    attribution = row.get("attribution")
+    if not isinstance(attribution, dict):
+        return None
+    killed = _forge_mutants_killed(attribution)
+    if not killed:
+        return None
+    return {
+        "receipt": f".forge/{feature}/receipts.jsonl",
+        "receipt_line_sha256": hashlib.sha256(raw.encode("utf-8")).hexdigest(),
+        "input_fingerprint": fingerprint,
+        "mutants_total": killed,
+        "mutants_killed": killed,
+    }
+
+
+def _forge_mutants_killed(attribution: dict) -> int:
+    units = attribution.get("units")
+    if not isinstance(units, list):
+        return 0
+    if not len(units) == attribution.get("n_checked") == attribution.get("n_passed"):
+        return 0
+    if not all(isinstance(unit, dict) and unit.get("passed") is True for unit in units):
+        return 0
+    return sum(
+        str(unit.get("evidence", "")).startswith("correctly failed on stub: ")
+        for unit in units
+    )
 
 
 def _forge_trace_fields(
@@ -785,6 +839,110 @@ def _assembly_spec_bootstrap(
     report["rollup"] = rollup_attributions(report["stages"])
     _finish_activity(report, activity)
     return True
+
+
+def _forge_spec_block(root: Path, feature: str, report: dict) -> bool:
+    spec = root / "specs" / f"{feature}.md"
+    try:
+        if (
+            spec.is_file()
+            and spec.stat().st_size > 0
+            and not spec.is_symlink()
+            and spec.resolve().is_relative_to(root)
+        ):
+            return False
+    except OSError:
+        pass
+    report["halted_at"] = "specline:draft"
+    report["next_command"] = f"specline new {feature} --root ."
+    report["stages"].append(
+        {
+            "module": "specline",
+            "stage": "draft",
+            "status": "blocked",
+            "reason": "SpecLine draft is missing or outside the project",
+        }
+    )
+    return True
+
+
+def _forge_product_intent(root: Path, feature: str, binding: dict) -> None:
+    mission_path = root / ".factory" / "missions" / feature / "mission.json"
+    if not mission_path.exists():
+        return
+    from .product_missions import verify_mission
+
+    if not mission_path.resolve().is_relative_to(root):
+        raise ValueError("Studio mission evidence escapes the project")
+    raw = mission_path.read_bytes()
+    if not verify_mission(mission_path)["valid"] or mission_path.read_bytes() != raw:
+        raise ValueError("Studio mission evidence is missing or invalid")
+    mission = json.loads(raw)
+    packet = mission.get("task_packet") or {}
+    digest = packet.get("packet_sha256") or mission["mission_sha256"]
+    spec = root / "specs" / f"{feature}.md"
+    if (
+        f"<!-- Product intent SHA-256: {digest} -->"
+        not in spec.read_text(encoding="utf-8").splitlines()
+    ):
+        raise ValueError(
+            "SpecLine draft does not bind the verified Studio mission packet"
+        )
+    previous = binding.setdefault("product_intent_sha256", digest)
+    if previous != digest:
+        raise ValueError("Studio intent packet changed during ForgeLine assembly")
+
+
+def _generation_blocked(root, feature, stage, installed, report, binding) -> bool:
+    if installed["specline"].installed:
+        if _forge_spec_block(root, feature, report):
+            return True
+        if _forge_product_intent_blocks(root, feature, report, binding):
+            return True
+    if stage.name != "architect" or not installed["prestige"].installed:
+        return False
+    if not (root / "smoke" / f"{feature}.ui").is_file():
+        return False
+    from .intake_grill import verify_prestige_intake
+    from .product_missions import ProductMissionError
+
+    try:
+        intake = verify_prestige_intake(root, feature)
+    except ProductMissionError as error:
+        report["halted_at"] = "prestige:intake"
+        report["next_command"] = str(error)
+        report["stages"].append(
+            {
+                "module": "prestige",
+                "stage": "intake",
+                "status": "blocked",
+                "reason": error.code,
+            }
+        )
+        return True
+    report["prestige_intake"] = intake
+    binding["prestige_intake_sha256"] = intake["sha256"]
+    return False
+
+
+def _forge_product_intent_blocks(root, feature, report, binding) -> bool:
+    try:
+        _forge_product_intent(root, feature, binding)
+    except (OSError, ValueError, KeyError) as error:
+        report["halted_at"] = "specline:intent"
+        report["next_command"] = (
+            f"Review the Studio mission draft and run specline strict {feature}"
+        )
+        report["stages"].append(
+            {
+                "module": "specline",
+                "stage": "intent",
+                "status": "blocked",
+                "reason": str(error),
+            }
+        )
+        return True
+    return False
 
 
 def _assembly_cdte_gate(
@@ -1552,6 +1710,15 @@ def _execute_assembly_stage(
         ok, stage_evidence = _record_prestige_states(
             result if isinstance(result, dict) else {}, stage, ok, action_result, report
         )
+    if ok and stage.stage_id == "forgeline:verify-tests":
+        challenge = _forge_mutation_evidence(root, feature, out)
+        if challenge is None:
+            ok = False
+            action_result.update(
+                state="INCOMPLETE", reason="No verified planted failure was caught"
+            )
+        else:
+            stage_evidence["forge_challenge"] = challenge
     receipt.ok = ok
     attribution_block, reported_meter, ship_result = _stage_output_evidence(
         out, ship=stage.module == "forgeline" and stage.name == "ship"
@@ -1597,6 +1764,11 @@ def _execute_assembly_stage(
             "wall_ms": sw.wall_ms,
             "attribution": attribution_block,
             **stage_evidence,
+            **(
+                {"receipt": receipt_path.relative_to(root).as_posix()}
+                if stage.module == "forgeline"
+                else {}
+            ),
             **(
                 {"intent_receipt": receipt_path.relative_to(root).as_posix()}
                 if "intent_trace" in receipt.outputs
@@ -1774,6 +1946,14 @@ def _run_assembly_pipeline(
         persist()
         return report
     for stage in stages:
+        if (
+            not dry_run
+            and stage.module == "forgeline"
+            and _generation_blocked(
+                root, feature, stage, installed, report, release_binding
+            )
+        ):
+            break
         if _assembly_stage_halts(
             root,
             feature,

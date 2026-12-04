@@ -428,8 +428,29 @@ def test_default_assembly_binds_whole_run_with_optional_scopes_absent(
     forge.mkdir(parents=True)
     (forge / "state.json").write_text('{"state":"architected"}', encoding="utf-8")
     payload = {"shipped": True, "intent_traceable": True, "intent_hash": "a" * 64}
+    challenge = {"verified": True, "input_fingerprint": "b" * 64}
+    from hashlib import sha256
+
+    row = {
+        **challenge,
+        "phase": "verify_tests",
+        "attribution": {
+            "n_checked": 1,
+            "n_passed": 1,
+            "units": [
+                {
+                    "passed": True,
+                    "evidence": "correctly failed on stub: expected result",
+                }
+            ],
+        },
+    }
+    row["h"] = sha256(json.dumps(row, sort_keys=True).encode()).hexdigest()[:12]
     (forge / "receipts.jsonl").write_text(
-        json.dumps({**payload, "phase": "ship", "obligations": "1/1"}) + "\n",
+        json.dumps(row)
+        + "\n"
+        + json.dumps({**payload, "phase": "ship", "obligations": "1/1"})
+        + "\n",
         encoding="utf-8",
     )
 
@@ -438,11 +459,10 @@ def test_default_assembly_binds_whole_run_with_optional_scopes_absent(
         Receipt(scoped_module, stage, feature, True).write(tmp_path)
 
     def detailed(_cli, args, *_args, **_kwargs):
-        output = (
-            json.dumps({**payload, "obligations_met": "1/1"})
-            if args[0] == "ship"
-            else ""
-        )
+        output = {
+            "ship": json.dumps({**payload, "obligations_met": "1/1"}),
+            "verify-tests": json.dumps(challenge),
+        }.get(args[0], "")
         return _detailed_result(output)
 
     monkeypatch.setattr("factoryline.assembly.run_cli_detailed", detailed)

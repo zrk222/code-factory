@@ -1,0 +1,3 @@
+{"case_id":"entitlement-1","input_text":"Example policy case 1","extracted":{"paid":true,"member":false},"expected":{"status":"DENIED","reason":"Membership Required"}}
+{"case_id":"entitlement-2","input_text":"Example policy case 2","extracted":{"paid":true,"member":true},"expected":{"status":"APPROVED","reason":"Paid Access"}}
+{"case_id":"entitlement-3","input_text":"Example policy case 3","extracted":{"paid":false,"member":true},"expected":{"status":"DENIED","reason":"Upgrade Required"}}

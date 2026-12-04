@@ -38,6 +38,80 @@ _AUTHORITY = {
 }
 
 
+def forge_workflow_nodes(root: Path):
+    """Project standard Forge receipts linked to the exact native evidence lines."""
+    from functools import cache
+    from .contract import Receipt
+
+    hashes = cache(lambda path: _forge_line_hashes(root, path))
+    phases = {"generate": "scaffold", "challenge": "challenge", "refine": "refine"}
+    for path in sorted((root / "receipts").glob("forgeline-*.json")):
+        phase = phases.get(path.stem.rsplit("-", 2)[-2])
+        if phase is None:
+            continue
+        try:
+            receipt = Receipt.from_dict(_forge_workflow_record(root, path))
+            if receipt.module != "forgeline" or phases.get(receipt.stage) != phase:
+                continue
+            native = root / ".forge" / receipt.feature / "receipts.jsonl"
+            digest = _forge_bound_receipt(receipt.outputs, hashes(native), phase)
+            yield {
+                "node_id": f"forge-workflow:{receipt.run_id}",
+                "kind": "receipt",
+                "label": f"{receipt.feature} · ForgeLine {receipt.stage}",
+                "source": path.relative_to(root).as_posix(),
+                "status": ("passed" if receipt.ok else "failed")
+                if digest
+                else "unverified",
+                "facts": {"native_receipt_sha256": digest},
+            }
+        except (OSError, ValueError, TypeError, KeyError):
+            continue
+
+
+def _forge_bound_receipt(outputs, hashes, phase) -> str | None:
+    from . import sha256_hex
+
+    evidence = outputs.get("native_evidence")
+    digest = outputs.get("native_receipt_sha256")
+    if hashes.get(digest) != phase or not isinstance(evidence, dict):
+        return None
+    return (
+        digest
+        if sha256_hex((json.dumps(evidence, sort_keys=True) + "\n").encode()) == digest
+        else None
+    )
+
+
+def _forge_workflow_record(root: Path, path: Path) -> dict:
+    if (
+        not path.resolve().is_relative_to(root)
+        or path.stat().st_size > MAX_LINEAGE_BYTES
+    ):
+        raise ValueError("Forge receipt is outside the read boundary")
+    return json.loads(path.read_bytes())
+
+
+def _forge_line_hashes(root: Path, path: Path) -> dict:
+    from . import sha256_hex
+
+    if (
+        not path.is_file()
+        or not path.resolve().is_relative_to(root)
+        or path.stat().st_size > MAX_LINEAGE_BYTES
+    ):
+        return {}
+    hashes = {}
+    for line in path.read_bytes().splitlines(keepends=True):
+        try:
+            record = json.loads(line)
+        except ValueError:
+            return {}
+        if isinstance(record, dict) and "phase" in record:
+            hashes[sha256_hex(line)] = record["phase"]
+    return hashes
+
+
 class GraphForensicsError(CodedError):
     """A closed, user-correctable lineage contract failure."""
 

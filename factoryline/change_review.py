@@ -1077,6 +1077,79 @@ def verify_intent_diff(
     return _cr_receipt_write(root, out, core)
 
 
+def review_specline_diff(root: Path, feature: str, base: str) -> dict:
+    """Compare the committed PR delta with the file scope of an approved SpecLine plan."""
+    try:
+        from specline.gates import require_plan_approval
+    except ImportError as error:
+        raise ValueError(
+            "SpecLine 0.6 or later is required to verify the approved plan bytes"
+        ) from error
+    from specline.plan_lint import parse_tasks
+
+    root = root.resolve()
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}", feature):
+        raise ValueError("invalid SpecLine feature")
+    if not re.fullmatch(r"[a-f0-9]{40}", base):
+        raise ValueError("intent base must be a Git commit SHA")
+    approval = require_plan_approval(root, feature)
+    head = (
+        subprocess.check_output(
+            ["git", "rev-parse", "HEAD"],
+            cwd=root,
+            timeout=15,
+        )
+        .decode("ascii")
+        .strip()
+    )
+    spec, plan = f"specs/{feature}.md", f"plans/{feature}.md"
+    for relative in (spec, plan):
+        path = root / relative
+        if not path.resolve().is_relative_to(root):
+            raise ValueError(f"SpecLine input escapes the project: {relative}")
+        committed = subprocess.check_output(
+            ["git", "show", f"{head}:{relative}"], cwd=root, timeout=15
+        )
+        if committed.replace(b"\r\n", b"\n") != path.read_bytes().replace(
+            b"\r\n", b"\n"
+        ):
+            raise ValueError(
+                f"approved intent input differs from the PR revision: {relative}"
+            )
+    tasks = parse_tasks(root / plan)
+    if not tasks or require_plan_approval(root, feature) != approval:
+        raise ValueError(
+            "approved SpecLine change scope is missing or changed during review"
+        )
+    allowed = {
+        spec,
+        plan,
+        *(_changed_path(path) for task in tasks for path in task["files"]),
+    }
+    raw = subprocess.check_output(
+        ["git", "diff", "--name-only", "--no-renames", "-z", f"{base}...{head}", "--"],
+        cwd=root,
+        timeout=15,
+    )
+    observed = sorted(path for path in raw.decode("utf-8").split("\0") if path)
+    unmatched = sorted(set(observed) - allowed)
+    return {
+        "schema": "factory.specline-intent-diff.v1",
+        "feature": feature,
+        "base": base,
+        "head": head,
+        "ok": not unmatched,
+        "approval_seal": approval["seal"],
+        "changed_paths": observed,
+        "unmatched_changed_paths": unmatched,
+        "findings": [
+            {"path": path, "reason": "No approved SpecLine task declares this file"}
+            for path in unmatched
+        ],
+        "scope": "file attribution to approved SpecLine tasks",
+    }
+
+
 def _cr_receipt_validate_freshness_manifest(manifest: dict[str, Any]) -> None:
     if (
         set(manifest)

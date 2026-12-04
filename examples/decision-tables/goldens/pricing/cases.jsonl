@@ -1,0 +1,3 @@
+{"case_id":"pricing-1","input_text":"Example policy case 1","extracted":{"quantity":99,"active_account":true},"expected":{"status":"APPROVED","reason":"Standard Rate"}}
+{"case_id":"pricing-2","input_text":"Example policy case 2","extracted":{"quantity":100,"active_account":true},"expected":{"status":"APPROVED","reason":"Volume Rate"}}
+{"case_id":"pricing-3","input_text":"Example policy case 3","extracted":{"quantity":100,"active_account":false},"expected":{"status":"DENIED","reason":"Inactive Account"}}
