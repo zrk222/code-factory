@@ -172,6 +172,35 @@ The second pass found 95 more true positives at the first pass's precision, for 
 
 The second pass mostly converted "reviewed, no finding" cases: 22 fell to 13. The largest remaining group is selection. In 13 cases, the fixed file never entered the 10,000-line budget, and those repositories have a median of about 236,000 in-scope lines. In the 13 reviewed-but-missed cases, the fixed file sat at a median position of 5 of 35 files. The next recall work is selection in very large repositories and depth on files already reviewed.
 
+**Held-out check of the second pass: Sep–Oct cohort B (pre-registered in [cohortB-prereg.md](cohortB-prereg.md)).** These are 40 reserved cases that no model had reviewed. The full pipeline was frozen before they were run: selection, first pass, reversed second pass, Haiku confirmation, and blind Opus and Fable labels. Opus and Fable agreed on 207 of 257 items.
+
+| On cohort B (40 cases) | Findings | Precision, agreed labels | Precision, UNCLEAR as not TP | Hit cases | Cases with a TP-backed fix finding |
+|---|---|---|---|---|---|
+| First pass, all findings | 162 | 83.8% | 67.3% (60–74%) | 14 | 10 |
+| Second pass, new findings | 95 | 81.1% | 63.2% (53–72%) | | |
+| **Both passes, all findings** | **257** | 82.8% | 65.8% (60–71%) | **15** | **11** |
+| Both passes, main tier (Haiku TP or UNCLEAR) | 214 | 92.4% | 73.4% (67–79%) | | 15 of 16 fix findings kept |
+| Both passes, confirmed sub-tier (Haiku TP) | 148 | 93.8% | 81.8% (75–87%) | | 12 of 16 kept |
+
+Gates:
+- **Recall gate (B1) failed.** Hit cases rose only from 14 to 15, against a bar of +3. On the development cases, the gain was +7.
+- **New-finding precision (B2) passed:** 63.2% TP, against a bar of 50%.
+- **Main-tier gate (B3) passed:** the main tier kept 15 of 16 fix findings at 73.4%, against a floor of 64.3%.
+
+The second pass held its precision on new data, but its recall gain did not replicate. It finds more real issues (60 new agreed TPs), but rarely the advisory's own bug. It should not be counted as a recall lever. The router held up again: demoting Haiku FP raised strict precision by 7.6 points and lost 1 of 16 fix findings.
+
+| Furthest stage reached, cohort B ([model-lane-misses-cohortB.csv](model-lane-misses-cohortB.csv)) | First pass | Both passes |
+|---|---|---|
+| Fixed file never selected for review | 11 | 11 |
+| Fixed file reviewed, no finding in it | 10 | 6 |
+| Finding in the fixed file, off the fix lines | 5 | 8 |
+| Fix-line finding, not an agreed TP | 4 | 4 |
+| TP fix-line finding demoted (Haiku FP) | 0 | 1 |
+| TP fix-line finding in the main tier (Haiku UNCLEAR) | 2 | 2 |
+| TP fix-line finding confirmed (Haiku TP) | 8 | 8 |
+
+The second pass moved 4 cases into the fixed file, but 3 of those 4 landed off the fix lines. Selection remains the largest group: in 11 of 40 cases, the fixed file never entered the 10,000-line budget.
+
 ## Limits
 
 - The labels come from blinded model reviewers (Opus and Sonnet, with Fable adjudicating) reading short code context, not from maintainers. The router numbers measure agreement with those labels. Sonnet labeled every item, so no unbiased Sonnet escalation stage could be measured.
