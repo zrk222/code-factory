@@ -8,7 +8,7 @@
     "argv": [
       "/usr/bin/opengrep", "scan", "--disable-version-check", "--no-git-ignore",
       "--disable-nosem", "--dataflow-traces", "--enable-interfile",
-      "--interfile-depth=6", "--interfile-timeout=55", "--max-memory=1280", "--jobs=1",
+      "--interfile-depth=8", "--interfile-timeout=55", "--max-memory=1280", "--jobs=1",
       "--exclude=*.blade.php", "--config", "/opt/factory/rules/semgrep-pattern-limited.yml",
       "--sarif-output", "{report}", "{source}"
     ],

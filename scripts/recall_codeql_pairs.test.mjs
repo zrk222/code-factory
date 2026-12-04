@@ -3,7 +3,7 @@ import childProcess, { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { caseDigest, scannableFollowUpPath, sha256, sortKeys } from './recall_harness.mjs';
@@ -1124,7 +1124,21 @@ test('paired join credits a PHP finding only with same-rule coverage and a clean
       const verdict = joined.case_evidence.find(entry => entry.advisory === php.ghsa).layers.at(-1);
       assert.equal(verdict.counted_in_strict_recall, Boolean(expected));
       assert.equal(joined.rule_evidence.find(entry => entry.rule === rule)?.strict_cases ?? 0, expected);
-      if (expected) assert.equal(verdict.next, null);
+      if (expected) {
+        assert.equal(verdict.next, null);
+        const relative = ({ path, sha256 }) => ({ path: basename(path), sha256 });
+        const member = { plan: relative(plan), capture: relative(extraction) };
+        const phpCohort = bundles => absolute(json('php-cohort.json',
+          { schema: 'factory.recall-php-extraction-cohort.v1', bundles }));
+        const grouped = bundles => run(bundle, { ...patternPin, phpExtraction: phpCohort(bundles) }).pattern_join;
+        const aggregated = grouped([member]);
+        assert.equal(aggregated.eligible_php_additions, expected);
+        assert.equal(aggregated.php_source_extraction.verified_pairs, 1);
+        assert.deepEqual(aggregated.case_evidence, joined.case_evidence);
+        assert.throws(() => grouped([member, member]), /Duplicate PHP extraction case/);
+        assert.throws(() => grouped([{ ...member, plan: { ...member.plan, sha256: 'f'.repeat(64) } }]),
+          /Artifact fingerprint differs/);
+      }
     } finally {
       childProcess.spawnSync = original;
       syncBuiltinESMExports();
