@@ -3,8 +3,13 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="See a passing test miss a broken feature. Try the example in your browser, then check your own project locally.">
-  <title>Code Factory | Ship AI code with confidence</title>
+  <meta name="description" content="See a passing test miss a broken feature. Try three examples, then check your own project locally.">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Run your first proof | Code Factory">
+  <meta property="og:description" content="See what a passing test can miss. Compare weak and stronger checks on three bundled examples.">
+  <meta property="og:image" content="https://zrk222.github.io/code-factory/playground/first-proof-demo.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <title>Run your first proof | Code Factory</title>
   <style>
     :root {
       --ink: #171610;
@@ -175,6 +180,34 @@ h1 { font-size: clamp(1.8rem,4.5vw,4.2rem); line-height:normal; margin:10px 0 18
 .first-proof details pre { margin-top: 8px; }
 @media(max-width: 31rem) { .proof-comparison { grid-template-columns: 1fr; } }
 </style>
+<style>
+  [hidden] { display: none !important; }
+  .first-proof h1 { max-width: none; }
+  .first-proof .example-actions { align-items: stretch; }
+  .first-proof .button { display: inline-flex; align-items: center; line-height: 1.5; }
+  .example-actions .button { background: white; }
+  .example-actions .button:first-child { background: var(--ink); color: white; }
+  .example-actions .button[aria-pressed="true"] { box-shadow: inset 0 0 0 2px var(--amber-dark); }
+  .first-proof .proof-comparison { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .proof-comparison pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .proof-checks { margin: 12px 0 0; }
+  .proof-checks div { display: flex; flex-wrap: wrap; gap: 0 8px; }
+  .proof-checks dt { color: var(--muted); }
+  .proof-checks dd { margin: 0; font-weight: 800; }
+  .proof-checks .failure { color: #9f301b; }
+  .first-proof .result:empty, #share-status:empty { display: none; }
+  #share-status { overflow-wrap: anywhere; }
+  .result-actions { padding: clamp(12px, 3vw, 24px); border: 1px solid var(--line); border-radius: 20px; background: #fff; }
+  .result-actions .install-command { display: block; margin: 10px 0; overflow-wrap: anywhere; }
+  .demo-clip { margin: 0; width: min(100%, 640px); }
+  .first-proof .share-actions .primary { background: var(--ink); }
+  .demo-clip img { aspect-ratio: 20 / 11; object-fit: contain; background: var(--ink); }
+  .demo-clip figcaption { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+  .demo-clip .button { background: white; }
+  @media (prefers-reduced-motion: reduce) {
+    #play-proof-preview { display: none; }
+  }
+</style>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to product proof</a>
@@ -194,41 +227,61 @@ h1 { font-size: clamp(1.8rem,4.5vw,4.2rem); line-height:normal; margin:10px 0 18
       <div>
         <section class="first-proof" id="first-proof" aria-labelledby="first-proof-title">
           <div>
-            <h1 id="first-proof-title">Ship AI code with confidence.</h1>
-            <p class="lede">Can a green test miss a broken feature? Try this free-shipping example.</p>
+            <h1 id="first-proof-title">Run your first proof.</h1>
+            <p class="lede">See what a passing test can miss. Pick an example to compare weak and stronger checks. No sign-in or input needed.</p>
           </div>
-          <div class="visual proof-comparison" aria-label="Original and broken feature comparison">
-            <div>
-              <h2 id="original-title">Original · Free shipping at 50 USD</h2>
-              <pre><code id="original-code">return subtotal >= 50</code></pre>
-            </div>
-            <div class="broken">
-              <h2 id="broken-title">Broken · Never free</h2>
-              <pre><code>return False</code></pre>
-            </div>
-          </div>
-          <p class="lede">The test checks that the answer is true or false. Try it on both versions.</p>
-          <div class="actions">
-            <button class="button primary" type="button" id="run-proof" hidden>Run the same test on both</button>
+          <div class="actions example-actions" id="proof-examples" role="group" aria-label="Choose an example" hidden>
+            <button class="button" type="button" data-example="free-shipping" aria-pressed="false" id="run-proof">Run free shipping</button>
+            <button class="button" type="button" data-example="sql-binding" aria-pressed="false">Show SQL parameter binding</button>
+            <button class="button" type="button" data-example="path-containment" aria-pressed="false">Show path containment</button>
           </div>
           <p class="result" id="proof-result" role="status"></p>
-          <div class="strong-check" id="strong-check" hidden>
-            <p class="strong-result">Stronger test · Passes on the original, fails on the broken version</p>
-            <pre><code id="strong-proof">assert free_shipping(60) is True</code></pre>
+          <div class="visual proof-comparison" id="proof-comparison" aria-label="Original and changed feature comparison" hidden>
+            <div>
+              <h2 id="original-title">Original</h2>
+              <pre><code id="original-code"></code></pre>
+              <dl class="proof-checks">
+                <div><dt>Weak check</dt><dd>Pass</dd></div>
+                <div><dt>Stronger check</dt><dd>Pass</dd></div>
+              </dl>
+            </div>
+            <div class="broken">
+              <h2 id="broken-title">Changed</h2>
+              <pre><code id="broken-code"></code></pre>
+              <dl class="proof-checks">
+                <div><dt>Weak check</dt><dd>Pass</dd></div>
+                <div><dt>Stronger check</dt><dd class="failure">Fail</dd></div>
+              </dl>
+            </div>
           </div>
-          <div class="share-actions" id="share-actions" hidden>
+          <div class="strong-check" id="strong-check" hidden>
+            <p id="strong-proof-detail"></p>
+            <pre><code id="strong-proof"></code></pre>
+          </div>
+          <div class="share-actions result-actions" id="share-actions" hidden>
             <div class="actions">
-              <button class="button" type="button" id="share-proof">Download proof card</button>
-              <button class="button" type="button" id="copy-proof">Copy result</button>
+              <a class="button primary" href="https://github.com/zrk222/code-factory" target="_blank" rel="noopener noreferrer">Star on GitHub</a>
+              <button class="button" type="button" id="copy-install">Copy install command</button>
+            </div>
+            <code class="install-command" id="install-command">pipx install factoryline-code-factory</code>
+            <p>Or run once with <code>uvx --from factoryline-code-factory factory first-proof</code>.</p>
+            <div class="actions">
+              <button class="button" type="button" id="share-proof">Download result card</button>
+              <button class="button" type="button" id="copy-proof">Copy example link</button>
+              <a class="button" id="share-x" target="_blank" rel="noopener noreferrer">Share on X</a>
+              <a class="button" id="share-linkedin" target="_blank" rel="noopener noreferrer">Share on LinkedIn</a>
             </div>
             <p id="share-status" role="status"></p>
           </div>
-          <noscript><p>Both versions pass. The broken feature still charges for shipping on a 60 USD order.</p></noscript>
-          <details>
-            <summary>What we checked</summary>
-            <p id="strong-proof-detail">For a 60 USD order, the original returns true and the broken version returns false.</p>
-            <p>The browser runs this sample locally. <a href="#receipt-witness">Look up a signed receipt</a> to review provenance.</p>
-          </details>
+          <noscript><p>Enable JavaScript to try the examples. For a 60 USD order, both versions return a Boolean, so the weak test passes even when the changed version charges for shipping.</p></noscript>
+          <figure class="visual demo-clip">
+            <img id="proof-preview" src="first-proof-demo.png" alt="Code Factory first proof compares weak and stronger checks on the free-shipping example." width="960" height="528" loading="lazy">
+            <figcaption>
+              <button type="button" class="button" id="play-proof-preview" hidden>Play demo</button>
+              <span>5-second free-shipping comparison.</span>
+            </figcaption>
+          </figure>
+          <p>Free shipping runs in your browser. The security examples show precomputed defensive checks. Bundled examples do not send code or results to any service. Social sharing opens a draft only when you choose it. <a href="#receipt-witness" id="proof-receipt-link" hidden>Look up a signed receipt</a></p>
           <details id="custom-proof" hidden>
             <summary>Try a Python snippet or public file</summary>
             <form class="proof-form" id="snippet-form">

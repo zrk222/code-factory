@@ -4,6 +4,31 @@ const byId = (id) => document.getElementById(id);
 const sampleSource = byId("snippet").value;
 const result = byId("proof-result");
 const share = byId("share-actions");
+const playgroundUrl = "https://zrk222.github.io/code-factory/playground/";
+const sampleButtons = [...document.querySelectorAll("[data-example]")];
+const suppliedExamples = new Map([
+  ["sql-binding", {
+    title: "SQL parameter binding",
+    originalTitle: "Original · Binding kept",
+    changedTitle: "Changed · Binding lost",
+    original: "User values travel as bound parameters.",
+    changed: "User values no longer travel as bound parameters.",
+    check: "Require a query template with separately bound values.",
+    detail: "Precomputed example. A test that checks only for returned rows can miss the loss of parameter binding.",
+    summary: "The row check still passed. The binding check caught the change.",
+  }],
+  ["path-containment", {
+    title: "Path containment",
+    originalTitle: "Original · Boundary checked",
+    changedTitle: "Changed · Boundary skipped",
+    original: "Only resolved paths inside the allowed folder are accepted.",
+    changed: "The decision omits the resolved-path boundary check.",
+    check: "Require the resolved candidate to be contained by the allowed folder.",
+    detail: "Precomputed example. A test that uses only a file inside the allowed folder can miss the missing boundary check.",
+    summary: "The allowed-file check still passed. The containment check caught the change.",
+  }],
+]);
+let activeExample;
 const sampleDigest = "42fd0d0e887c259978471c150dbaea7c0c0594551c683620b569e02013239b0b";
 const repository = "zrk222/code-factory";
 const fileLimit = 4096;
@@ -51,17 +76,64 @@ function runExample(source, sample = false) {
   if (!weakTest(original) || !weakTest(broken) || !strongTest(original) || strongTest(broken)) {
     throw new Error("The example did not produce the expected result.");
   }
-  share.hidden = false;
-  byId("strong-check").hidden = false;
-  byId("share-status").textContent = "";
-  byId("original-code").textContent = `return ${input} ${operator} ${threshold}`;
-  if (!sample) {
-    byId("original-title").textContent = "Original function";
-    byId("broken-title").textContent = "Changed · Always false";
+  showProof({
+    id: sample ? "free-shipping" : null,
+    title: sample ? "Free shipping" : "Custom comparison",
+    originalTitle: sample ? "Original · Free shipping at 50 USD" : "Original function",
+    changedTitle: sample ? "Changed · Never free" : "Changed · Always false",
+    original: `return ${input} ${operator} ${threshold}`,
+    changed: "return False",
+    check: `assert ${name}(${argument}) is True`,
+    detail: `For input ${argument}, the original returns true and the changed version returns false. The weak test only checks that the answer is a Boolean.`,
+    summary: "The feature broke. The test still passed on both versions.",
+    provenance: "Browser demo · Unsigned",
+  });
+}
+
+function exampleLink(id) {
+  const url = new URL(playgroundUrl);
+  if (id) url.searchParams.set("example", id);
+  url.hash = "first-proof";
+  return url.href;
+}
+
+function showProof(proof) {
+  activeExample = proof;
+  for (const button of sampleButtons) {
+    button.setAttribute("aria-pressed", String(button.dataset.example === proof.id));
   }
-  byId("strong-proof-detail").textContent = `For input ${argument}, the original returns true and the changed version returns false. Test the expected answer to catch the change.`;
-  byId("strong-proof").textContent = `assert ${name}(${argument}) is True`;
-  result.textContent = "The feature broke. The test still passed on both versions.";
+  const text = {
+    "original-title": proof.originalTitle,
+    "broken-title": proof.changedTitle,
+    "original-code": proof.original,
+    "broken-code": proof.changed,
+    "strong-proof-detail": proof.detail,
+    "strong-proof": proof.check,
+    "share-status": "",
+  };
+  for (const [id, value] of Object.entries(text)) byId(id).textContent = value;
+  const link = exampleLink(proof.id);
+  const x = new URL("https://twitter.com/intent/tweet");
+  x.searchParams.set("url", link);
+  x.searchParams.set("text", proof.id === "free-shipping"
+    ? "I proved my tests can fail. Can yours? Try the Code Factory free-shipping demo."
+    : "Try a Code Factory first-proof example.");
+  const linkedin = new URL("https://www.linkedin.com/sharing/share-offsite/");
+  linkedin.searchParams.set("url", link);
+  byId("share-x").href = x.href;
+  byId("share-linkedin").href = linkedin.href;
+  byId("proof-comparison").hidden = false;
+  byId("strong-check").hidden = false;
+  share.hidden = false;
+  result.textContent = proof.summary;
+}
+
+function selectExample(id) {
+  if (id === "free-shipping") {
+    runExample(sampleSource, true);
+  } else if (suppliedExamples.has(id)) {
+    showProof({ ...suppliedExamples.get(id), id, provenance: "Precomputed illustration · Unsigned" });
+  }
 }
 
 function publicFileUrl(input) {
@@ -168,40 +240,73 @@ async function findAttestation() {
 }
 
 function downloadCard() {
-  const card = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 380" role="img" aria-labelledby="title">
-  <title id="title">The feature broke. The test still passed.</title>
+  const proof = activeExample;
+  const linkBack = exampleLink(proof.id).replaceAll("&", "&amp;");
+  const card = `<svg xmlns="http://www.w3.org/2000/svg" width="900" height="380" viewBox="0 0 900 380" role="img" aria-labelledby="title">
+  <title id="title">Code Factory first proof: ${proof.title}</title>
   <rect width="900" height="380" rx="28" fill="#171610"/>
   <g font-family="system-ui, sans-serif" fill="#fffaf0">
     <text x="48" y="67" font-size="24" fill="#ffd47c">Code Factory / First proof</text>
-    <text x="48" y="126" font-size="37" font-weight="700">The feature broke. The test still passed.</text>
-    <text x="48" y="212" font-size="26">Original: Test passed</text>
-    <text x="465" y="212" font-size="26">Changed: Test still passed</text>
-    <text x="48" y="326" font-size="22" fill="#ffd47c">Browser demo · Unsigned</text>
+    <text x="48" y="126" font-size="44" font-weight="700">${proof.title}</text>
+    <text x="48" y="189" font-size="25">Original · Weak check passed · Stronger check passed</text>
+    <text x="48" y="231" font-size="25">Changed · Weak check passed · Stronger check failed</text>
+    <text x="48" y="292" font-size="22" fill="#ffd47c">${proof.provenance}</text>
+    <a href="${linkBack}"><text x="48" y="337" font-size="22" text-decoration="underline">zrk222.github.io/code-factory/playground/</text></a>
   </g></svg>`;
   const link = document.createElement("a");
   link.href = URL.createObjectURL(new Blob([card], { type: "image/svg+xml" }));
-  link.download = "code-factory-first-proof.svg";
+  link.download = `code-factory-first-proof-${proof.id ?? "custom"}.svg`;
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
 
-for (const id of ["run-proof", "custom-proof", "receipt-witness"]) byId(id).hidden = false;
-byId("run-proof").addEventListener("click", () => {
-  byId("original-title").textContent = "Original · Free shipping at 50 USD";
-  byId("broken-title").textContent = "Broken · Never free";
-  runExample(sampleSource, true);
-});
+for (const id of ["proof-examples", "custom-proof", "receipt-witness", "proof-receipt-link", "play-proof-preview"]) {
+  byId(id).hidden = false;
+}
+for (const button of sampleButtons) {
+  button.addEventListener("click", () => selectExample(button.dataset.example));
+}
+selectExample(new URL(location.href).searchParams.get("example"));
 byId("share-proof").addEventListener("click", downloadCard);
-byId("copy-proof").addEventListener("click", async () => {
+async function copyText(text, message) {
   const status = byId("share-status");
-  const summary = `${result.textContent} A stronger test caught the break. Try the unsigned Code Factory demo: https://zrk222.github.io/code-factory/playground/#first-proof`;
+  const proof = activeExample;
   try {
-    await navigator.clipboard.writeText(summary);
-    status.textContent = "Result copied.";
+    await navigator.clipboard.writeText(text);
+    if (proof === activeExample) status.textContent = message;
   } catch {
-    status.textContent = summary;
+    if (proof === activeExample) status.textContent = text;
   }
+}
+byId("copy-proof").addEventListener("click", () => {
+  copyText(exampleLink(activeExample.id), "Playground link copied.");
 });
+byId("copy-install").addEventListener("click", () => {
+  copyText(byId("install-command").textContent, "Install command copied.");
+});
+const preview = byId("proof-preview");
+const playButton = byId("play-proof-preview");
+const motionPreference = matchMedia("(prefers-reduced-motion: reduce)");
+const poster = preview.getAttribute("src");
+const animation = "first-proof-demo.gif";
+function stopPreview() {
+  preview.src = poster;
+  playButton.textContent = "Play demo";
+}
+function playPreview() {
+  if (motionPreference.matches) return;
+  preview.src = animation;
+  playButton.textContent = "Pause demo";
+}
+playButton.addEventListener("click", () => {
+  if (preview.getAttribute("src") === animation) stopPreview();
+  else playPreview();
+});
+preview.addEventListener("error", () => {
+  if (preview.getAttribute("src") === animation) stopPreview();
+});
+motionPreference.addEventListener("change", stopPreview);
+playPreview();
 onSubmit("snippet-form", "source-status", () => showSnippet(byId("snippet").value));
 onSubmit("public-file-form", "source-status", async () => {
   const url = publicFileUrl(byId("public-file").value);
