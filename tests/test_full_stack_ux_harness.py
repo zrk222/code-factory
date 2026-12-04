@@ -774,7 +774,17 @@ def test_visual_real_browser_pixels_semantics_runtime_and_prestige(tmp_path, cap
         screenshots = [
             item for item in proposed["artifacts"] if item["path"].endswith(".png")
         ]
-        assert len(screenshots) == 1, (proposed["execution"], proposed["findings"])
+        assert len(screenshots) == 1, (
+            proposed["execution"],
+            proposed["findings"],
+            [
+                {
+                    key: case.get(key)
+                    for key in ("id", "capture_error", "timed_out", "duration_ms")
+                }
+                for case in proposed["cases"]
+            ],
+        )
         baseline = tmp_path / "reviewed.png"
         shutil.copyfile(tmp_path / screenshots[0]["path"], baseline)
         baseline_bytes = baseline.read_bytes()

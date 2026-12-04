@@ -1722,7 +1722,7 @@ def test_http_studio_spec_draft_requires_token_and_keeps_review_separate(tmp_pat
         if "outcome" not in signature(scaffold.new_feature).parameters:
             assert status == 409 and result["code"] == "SPECLINE_REQUIRED"
             assert not (tmp_path / "specs").exists()
-            return
+            pytest.skip("installed SpecLine lacks outcome draft support")
         assert status == 201 and result["state"] == "draft"
         assert result["spec"] == "specs/refunds.md"
         assert result["plan"] == "plans/refunds.md"
