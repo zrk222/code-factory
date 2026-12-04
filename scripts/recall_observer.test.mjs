@@ -171,7 +171,8 @@ test('investigator preserves strict score and prioritizes exact evidence for unr
 });
 
 test('different-family pattern alerts are reviewable only after the matching fixed path is parsed', () => {
-  const alternate = { ...alert, span: [2, 1, 11], registered_family_match: false };
+  const alternate = { ...alert, span: [2, 1, 11], registered_family_match: false,
+    on_registered_hunk: true, on_deleted_line: true, localization_diff_sha256: reference };
   const path = alternate.path, fixedSha = '8'.repeat(64);
   const source = (sha256, state) => ({ path, sha256, bytes: 20, state });
   const review = (fixedAlerts = [], fixedState = 'pattern_parsed', oldAlert = alternate) => {
@@ -187,6 +188,9 @@ test('different-family pattern alerts are reviewable only after the matching fix
   assert.equal(observed.strict_hits, 1);
   assert.equal(evidence.next, 'review_pattern_family_attribution');
   assert.equal(evidence.alternate_pattern_candidates[0].fixed_source_sha256, fixedSha);
+  assert.equal(evidence.alternate_pattern_candidates[0].on_deleted_line, true);
+  assert.throws(() => review([], 'pattern_parsed', { ...alternate, on_registered_hunk: false }),
+    /Invalid review localization/);
   assert.equal(review([{ ...alternate, line: 3 }]).observations[0].evidence.alternate_pattern_candidates, undefined);
   assert.equal(review([], 'parser_recheck').observations[0].evidence.alternate_pattern_candidates, undefined);
   assert.throws(() => review([], 'pattern_parsed', { ...alternate, source_sha256: fixedSha }),
@@ -210,6 +214,19 @@ test('a fixed-side alert matches only its own bound location within a file', () 
     [20, true, 'same_path_unresolved'], [20, true, 'same_bound_location'],
   ]);
   assert.ok(review(spanless).observations[0].evidence.candidates.every(row => row.fixed_side_match === 'same_path_unresolved'));
+});
+
+test('deleted lines lead within the same fixed-side evidence class', () => {
+  const context = { ...alert, on_registered_hunk: true, on_deleted_line: false };
+  const deleted = { ...context, line: 3, on_deleted_line: true };
+  const readback = investigateRecall(receipt(caseReceipt({ traceFlow: {
+    changed_file_family_alerts: [{ old: { alerts: [context, deleted] }, fixed: { alerts: [] },
+      old_sarif_sha256: sourceReport, fixed_sarif_sha256: sourceReport }],
+  } })), investigator);
+  assert.deepEqual(readback.observations[0].evidence.candidates.map(row =>
+    [row.line, row.on_deleted_line, row.fixed_side_match]), [
+    [3, true, 'no_same_path_alert'], [2, false, 'no_same_path_alert'],
+  ]);
 });
 
 test('unverified fixed evidence keeps absences uncertain only for its own native bundle', () => {
@@ -575,6 +592,14 @@ test('receipt tampering and a changed strict total fail closed', () => {
   const input = receipt();
   input.pattern_join.case_evidence[0].layers[2].native_detector_pairing.missing_families.push('sql');
   assert.throws(() => investigateRecall(input, investigator), /chain differs/);
+  const tamperedDigest = receipt();
+  tamperedDigest.pattern_join.case_evidence[0].evidence_sha256 = '0'.repeat(64);
+  assert.throws(() => investigateRecall(tamperedDigest, investigator), /Case evidence digest differs/);
+  const reordered = receipt();
+  const rows = reordered.pattern_join.case_evidence;
+  rows[0] = Object.fromEntries(Object.entries(rows[0]).reverse());
+  rows[0].layers = rows[0].layers.map(layer => Object.fromEntries(Object.entries(layer).reverse()));
+  assert.deepEqual(investigateRecall(reordered, investigator), investigateRecall(receipt(), investigator));
   const count = receipt();
   count.pattern_join.combined_hunk_hits = 2;
   assert.throws(() => investigateRecall(count, investigator), /Strict case total differs/);
@@ -599,6 +624,64 @@ test('the observer publishes a pinned receipt once without overwriting a review 
   assert.equal(observed.strict_hits, 1);
   assert.throws(() => writeRecallObservations(path, input, digest), { code: 'EEXIST' });
   assert.deepEqual(readFileSync(path), original);
+});
+
+test('the opt-in review queue ranks distinct unresolved cases and preserves observation evidence', t => {
+  const root = mkdtempSync(join(tmpdir(), 'cf-recall-review-queue-'));
+  t.after(() => rmSync(root, { recursive: true }));
+  const makeCase = (advisory, missing_families, paired_families, options = {}) => caseReceipt({
+    advisory, manifestSha: exposedManifest,
+    traceFlow: { native_detector_pairing: { missing_families, paired_families } }, ...options,
+  });
+  const cases = [
+    makeCase('miss-a', ['sql', 'sql'], ['xss']),
+    makeCase('miss-b', [], ['sql']),
+    makeCase('miss-c', [], []),
+    makeCase('miss-d', ['sql', 'xss'], [], { next: 'native_family_unmapped' }),
+    makeCase('strict', [], ['sql'], { strict: true }),
+  ];
+  const input = { ...receipt(), manifest_sha256: exposedManifest,
+    pattern_join: { verified_pattern_cases: cases.length, combined_hunk_hits: 1, case_evidence: cases } };
+  const source = join(root, 'score.json');
+  const out = join(root, 'observations.json');
+  const baseline = join(root, 'baseline.json');
+  const bytes = JSON.stringify(input);
+  writeFileSync(source, bytes);
+  execFileSync(process.execPath, ['scripts/recall_observer.mjs', source, sha256(bytes), out, '--review-queue']);
+  writeRecallObservations(baseline, input, sha256(bytes));
+  const { review_queue: queue, ...legacy } = JSON.parse(readFileSync(out));
+  assert.deepEqual(legacy, JSON.parse(readFileSync(baseline)));
+  assert.equal(legacy.strict_hits, 1);
+  assert.equal(legacy.unresolved_cases, 4);
+  assert.equal(queue.measured_recall_gain, null);
+  assert.equal(queue.authority, 'review_only');
+  assert.equal(queue.source_score_sha256, legacy.source_score_sha256);
+  assert.deepEqual(queue.items.map(item => item.distinct_unresolved_cases), [2, 1, 1, 1]);
+  assert.deepEqual(queue.items.map(item => item.rank), [1, 2, 3, 4]);
+  const first = queue.items[0];
+  assert.equal(first.detector_family, 'sql');
+  assert.equal(first.route, 'review_bound_path');
+  assert.equal(first.owner_role, 'recall_evidence_reviewer');
+  assert.ok(queue.items.filter(item => item.route === 'native_family_unmapped')
+    .every(item => item.owner_role === 'detector_reviewer'));
+  assert.deepEqual(queue.items.slice(1).map(item => item.id), queue.items.slice(1).map(item => item.id).sort());
+  assert.equal(queue.items.find(item => item.detector_family === null).cases[0].advisory, 'miss-c');
+  assert.deepEqual(first.cases, legacy.observations.slice(0, 2).map(
+    ({ advisory, evidence_sha256, observation_sha256 }) => ({ advisory, evidence_sha256, observation_sha256 })));
+  const { queue_sha256, ...payload } = queue;
+  assert.equal(queue_sha256, caseDigest([payload]));
+});
+
+test('the review queue refuses an unregistered manifest and a broken observation chain', t => {
+  const root = mkdtempSync(join(tmpdir(), 'cf-recall-review-rejected-'));
+  t.after(() => rmSync(root, { recursive: true }));
+  const out = join(root, 'observations.json');
+  assert.throws(() => writeRecallObservations(out, { ...receipt(), scope: 'exposed_development' }, reference,
+    { includeReviewQueue: true }), /registered exposed development manifest/);
+  const input = { ...receipt(), manifest_sha256: exposedManifest };
+  input.pattern_join.case_evidence[0].layers[2].native_detector_pairing.missing_families.push('sql');
+  assert.throws(() => writeRecallObservations(out, input, reference, { includeReviewQueue: true }), /chain differs/);
+  assert.throws(() => readFileSync(out), { code: 'ENOENT' });
 });
 
 test('observer links prior misses to verified score changes without claiming detector credit', t => {

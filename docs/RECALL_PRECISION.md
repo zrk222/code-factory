@@ -14,6 +14,22 @@ The observer leaves credit with the paired scorer. Both pinned OpenGrep versions
 matched all 526 annotated findings. This replay measures a known development
 cohort. [Readback and fingerprints](evidence/recall-exposed-137-20261204.json).
 
+The registered pattern retention gate also checks the 130 strict pattern
+matches by advisory identity. It rejects new fixed-side alerts compared with the
+13 alerts in the verified development replay. It compares advisory, rule, file,
+line, and multiplicity so a removal cannot offset an addition elsewhere. The
+[baseline](evidence/recall-exposed-regression-baseline.json) binds the exact local
+score and both replay receipts. The hosted receipt confirms the hit identities,
+the residual total, and all 161 case replays.
+
+Use `node scripts/recall_observer.mjs SCORE SHA256 OUT --review-queue` to turn
+the registered exposed paired score into a local review queue. Queue groups
+rank routes and detector families by distinct unresolved cases and link each
+case to its verified observation. A case may belong to more than one group.
+The observer canonicalizes each case once and verifies every stage digest.
+Across 30 paired local trials on the same 161-case receipt, median observation
+analysis took 42.5 ms, down from 55.0 ms, with byte-identical analysis output.
+
 ## 0.51.0 development results
 
 A fresh December 2 OpenGrep run on the registered exposed cohort measured
