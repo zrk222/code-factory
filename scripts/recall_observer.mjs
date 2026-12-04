@@ -420,13 +420,13 @@ export function bindArchiveReviewContext(join, context, root, existing = new Map
   return bound;
 }
 
-function collectObservations(rows, manifestSha, cache, verifiedContext) {
+function collectObservations(rows, manifestSha, cache, verifiedContext, verify) {
   const seen = new Set();
   const observations = [];
   const routes = new Map();
   let strict = 0, reused = 0;
   for (const row of rows) {
-    verifyCase(row);
+    verify(row);
     const verdict = row.layers.at(-1);
     requireProof(row.manifest_sha256 === manifestSha && !seen.has(row.advisory)
       && typeof verdict.counted_in_strict_recall === 'boolean', 'Case roster or verdict differs');
@@ -475,11 +475,15 @@ function collectObservations(rows, manifestSha, cache, verifiedContext) {
 }
 
 export function investigateRecall(receipt, investigatorSha, prior = null, verifiedContext = null) {
+  return recallObservations(receipt, investigatorSha, prior, verifiedContext, verifyCase);
+}
+
+function recallObservations(receipt, investigatorSha, prior, verifiedContext, verify) {
   const join = verifyRecallReceipt(receipt, investigatorSha);
   const policy = caseDigest([manifest, investigatorSha]);
   const cache = observationCache(prior, receipt.manifest_sha256, policy);
   const { observations, strict, reused, reflection } =
-    collectObservations(join.case_evidence, receipt.manifest_sha256, cache, verifiedContext);
+    collectObservations(join.case_evidence, receipt.manifest_sha256, cache, verifiedContext, verify);
   requireProof(strict === join.combined_hunk_hits, 'Strict case total differs');
   return { schema, manifest, policy_sha256: policy, manifest_sha256: receipt.manifest_sha256,
     strict_hits: strict, unresolved_cases: observations.length, reused_observations: reused,
@@ -554,6 +558,10 @@ function collectResolvedScannableRequests(verdict, current, transitions, resolve
 }
 
 export function compareScannableRepairs(before, after, investigatorSha) {
+  return scannableRepairs(before, after, investigatorSha, verifyCase);
+}
+
+function scannableRepairs(before, after, investigatorSha, verify) {
   const first = verifyRecallReceipt(before, investigatorSha);
   const second = verifyRecallReceipt(after, investigatorSha);
   verifyPrimaryScannableScore(before, after, first, second);
@@ -565,8 +573,8 @@ export function compareScannableRepairs(before, after, investigatorSha) {
     requireProof(afterRow && beforeRow.manifest_sha256 === before.manifest_sha256
       && caseDigest([primaryCasePins(beforeRow)]) === caseDigest([primaryCasePins(afterRow)]), 'Scannable repair case identity differs');
     rows.delete(beforeRow.advisory);
-    verifyCase(beforeRow);
-    verifyCase(afterRow);
+    verify(beforeRow);
+    verify(afterRow);
     const verdict = beforeRow.layers.at(-1), current = afterRow.layers.at(-1);
     requireProof(typeof verdict.counted_in_strict_recall === 'boolean'
       && verdict.counted_in_strict_recall === current.counted_in_strict_recall, 'Scannable repair changed a strict verdict');
@@ -585,7 +593,7 @@ export function compareScannableRepairs(before, after, investigatorSha) {
 const strictAttributions = new Set(['registered_hunk_hit', 'verified_native_addition', 'verified_php_addition']);
 
 // Compare already-scored receipts. Follow-up reports evidence, never changes a verdict.
-function detectorFollowUp(before, after, previous, investigatorSha, result) {
+function detectorFollowUp(before, after, previous, investigatorSha, result, verify) {
   const first = verifyRecallReceipt(before, investigatorSha);
   const second = verifyRecallReceipt(after, investigatorSha);
   requireProof(before.manifest_sha256 === after.manifest_sha256
@@ -604,7 +612,7 @@ function detectorFollowUp(before, after, previous, investigatorSha, result) {
       && hex.test(row.changed_files_sha256) && old.changed_files_sha256 === row.changed_files_sha256,
     'Detector follow-up case inputs differ');
     origin.delete(row.advisory);
-    verifyCase(old);
+    verify(old);
     const former = old.layers.at(-1), current = row.layers.at(-1);
     requireProof(typeof former.counted_in_strict_recall === 'boolean', 'Invalid prior scoring verdict');
     strictBefore += Number(former.counted_in_strict_recall);
@@ -717,16 +725,24 @@ function detectorRequests(receipt, result, sourceScoreSha, prior) {
 export function writeRecallObservations(out, receipt, sourceScoreSha, options = {}) {
   const { prior, verifiedContext, contextPins, repairFrom, followUpFrom } = options;
   const investigatorSha = sha256(readFileSync(new URL(import.meta.url)));
-  const result = investigateRecall(receipt, investigatorSha, prior, verifiedContext);
+  const verifiedRows = repairFrom ? new WeakSet() : null;
+  // A row reference can be reused only inside this synchronous write.
+  const verify = verifiedRows ? row => {
+    if (!verifiedRows.has(row)) {
+      verifyCase(row);
+      verifiedRows.add(row);
+    }
+  } : verifyCase;
+  const result = recallObservations(receipt, investigatorSha, prior, verifiedContext, verify);
   requireProof(hex.test(sourceScoreSha), 'Invalid paired score digest');
   const detector_requests = detectorRequests(receipt, result, sourceScoreSha, prior);
   const repair = repairFrom && { before_score_sha256: repairFrom.sha256,
-    ...compareScannableRepairs(repairFrom.receipt, receipt, investigatorSha) };
+    ...scannableRepairs(repairFrom.receipt, receipt, investigatorSha, verify) };
   requireProof(!followUpFrom || hex.test(followUpFrom.sha256), 'Invalid detector follow-up digest');
   const followUp = followUpFrom && {
     before_score_sha256: followUpFrom.sha256,
     ...detectorFollowUp(followUpFrom.receipt, receipt,
-      prior?.source_score_sha256 === followUpFrom.sha256 ? prior : null, investigatorSha, result),
+      prior?.source_score_sha256 === followUpFrom.sha256 ? prior : null, investigatorSha, result, verify),
   };
   writeFileSync(out, JSON.stringify({ ...result, source_score_sha256: sourceScoreSha, ...contextPins,
     ...(followUp ? { detector_follow_up: followUp } : {}),
@@ -768,7 +784,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     });
     const repairFrom = repairArgs ? { receipt: pinned(repairArgs[1], repairArgs[2]), sha256: repairArgs[2] } : null;
     const followUpFrom = followUpArgs
-      ? { receipt: pinned(followUpArgs[1], followUpArgs[2]), sha256: followUpArgs[2] } : null;
+      ? repairFrom?.sha256 === followUpArgs[2] && resolve(repairArgs[1]) === resolve(followUpArgs[1])
+        ? repairFrom : { receipt: pinned(followUpArgs[1], followUpArgs[2]), sha256: followUpArgs[2] }
+      : null;
     writeRecallObservations(out, receipt, inputSha,
       { ...context, prior: prior ? pinned(prior, priorSha) : null, repairFrom, followUpFrom });
   } catch (error) {
