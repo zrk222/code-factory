@@ -273,6 +273,30 @@ function fixtureExpectations(path, content) {
   return expected;
 }
 
+function addRubyTlsBranchControls(temp) {
+  const source = readFileSync('deploy/deep-adapters/rules/tests/ruby-parameter-sink-controls.txt', 'utf8');
+  const checked = source.match(/^module EventMachine\r?\n  class CheckedHandshake [\s\S]*?^end\r?$/m)?.[0];
+  if (!checked) throw new Error('Missing guarded Ruby TLS fixture');
+  const abort = 'raise OpenSSL::SSL::SSLError';
+  const template = checked.replace(/\r\n/g, '\n').replace(abort, '$CHAIN').replace(abort, '$HOST');
+  for (const [name, chain, hostname, finding, overridesChain] of [
+    ['accept-chain', 'true', abort, true],
+    ['accept-host', abort, 'true', true],
+    ['conditional-chain', 'return false if strict_mode', abort, true],
+    ['conditional-host', abort, abort + ' if strict_mode', true],
+    ['return-false', 'return false', abort, false],
+    ['implicit-false', 'false', abort, false],
+    ['overridden-false', 'false', abort, true, true],
+  ]) {
+    const input = template.replace('$CHAIN', chain).replace('$HOST', hostname)
+      .replace('# ok: ruby.disabled-tls-verification', '# ' + (finding ? 'ruleid' : 'ok') + ': ruby.disabled-tls-verification');
+    const body = overridesChain
+      ? input.replace('    end\n\n    def ssl_handshake_completed', '      true\n    end\n\n    def ssl_handshake_completed')
+      : input;
+    writeFileSync(join(temp, 'ruby-tls-' + name + '.rb'), body + '\n');
+  }
+}
+
 function buildFixtures(temp) {
   copyFileSync(rulesPath, join(temp, 'semgrep-pattern-limited.yml'));
   copyFileSync('deploy/deep-adapters/rules/tests/python-controls.txt', join(temp, 'semgrep-pattern-limited.py'));
@@ -291,6 +315,7 @@ function buildFixtures(temp) {
   }
   appendExtensionControls(temp, 'deploy/deep-adapters/rules/tests', path => readFileSync(path, 'utf8'),
     (path, content) => writeFileSync(path, content));
+  addRubyTlsBranchControls(temp);
   fixtureManifest = readdirSync(temp).filter(name => !name.endsWith('.yml')).flatMap(name =>
     fixtureExpectations(name, readFileSync(join(temp, name), 'utf8')));
   javascriptExpected = javascriptControlManifest();
