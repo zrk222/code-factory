@@ -167,7 +167,8 @@ function validateActionabilityState(dependencies, state) {
     const value = context[slot];
     if (value === undefined) continue;
     requireValue(object(value) && Object.keys(value).every(key => ['status', 'artifacts'].includes(key))
-      && [known, 'unknown'].includes(value.status) && Array.isArray(value.artifacts) && value.artifacts.length <= 32,
+      && [known, 'unknown'].includes(value.status) && Array.isArray(value.artifacts) && value.artifacts.length <= 32
+      && (value.status === 'unknown' || value.artifacts.length > 0),
     'invalid_actionability_slot');
     for (const ref of value.artifacts) requireValue(object(ref)
       && Object.keys(ref).every(key => ['path', 'sha256', 'start_line', 'end_line'].includes(key))

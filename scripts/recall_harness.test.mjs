@@ -1198,6 +1198,23 @@ test('score rejects invalid options before reading a manifest or invoking the en
   }
 });
 
+test('all replay commands reject an invalid scanner path policy before loading inputs', () => {
+  for (const command of ['score', 'evaluate', 'controls']) {
+    for (const extra of [
+      ['--scanner-path-policy', 'opengrep-2.1.0-target-inventory-v1'],
+      ['--scanner-path-policy', 'true', '--scanner-path-policy', 'false'],
+      ['--scanner-path-policy'],
+    ]) {
+      const args = ['scripts/recall_harness.mjs', command, '--manifest', 'absent-fixture.json',
+        '--rules', 'absent-rules.yml', '--profile', 'absent-profile.json', '--out', 'unused-score.json'];
+      const run = spawnSync(process.execPath, [...args, ...extra], { encoding: 'utf8' });
+      assert.notEqual(run.status, 0);
+      assert.match(run.stderr, /--scanner-path-policy/);
+      assert.doesNotMatch(run.stderr, /ENOENT/);
+    }
+  }
+});
+
 test('score and evaluation carry exact bytes and fixed-side diagnostics', () => feederFixture(async fixture => {
   const { root, workdir, manifest, profile, baseline, candidate, old, diff, opts } = fixture;
   const before = await scoreManifest(manifest, baseline, opts);

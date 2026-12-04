@@ -1,9 +1,9 @@
 import { closeSync, fstatSync, openSync, readFileSync, readSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { dirname, resolve } from 'node:path';
+import { dirname, posix, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
-import { caseDigest, inputFingerprint, reviewCapturePath, sha256, verifiedTraceSteps } from './recall_harness.mjs';
+import { caseDigest, checkpointArtifactsIntact, familiesFor, inputFingerprint, reviewCapturePath, sha256, sortKeys, verifiedTraceSteps } from './recall_harness.mjs';
 
 const schema = 'factory.recall-observations.v1';
 const hex = /^[a-f0-9]{64}$/;
@@ -20,17 +20,34 @@ function requireProof(ok, error) {
   if (!ok) throw new Error(error);
 }
 
+function reviewLocalization({ on_registered_hunk, on_deleted_line, localization_diff_sha256 }) {
+  requireProof((on_registered_hunk === undefined || typeof on_registered_hunk === 'boolean')
+    && (on_deleted_line === undefined || typeof on_deleted_line === 'boolean')
+    && (on_deleted_line !== true || on_registered_hunk === true)
+    && (localization_diff_sha256 === undefined || hex.test(localization_diff_sha256)), 'Invalid review localization');
+  return { ...(on_registered_hunk === undefined ? {} : { on_registered_hunk }),
+    ...(on_deleted_line === undefined ? {} : { on_deleted_line }),
+    ...(localization_diff_sha256 === undefined ? {} : { localization_diff_sha256 }) };
+}
+
+function hashSortedCase(value) {
+  return sha256(JSON.stringify([value]));
+}
+
 function verifyCase(row) {
-  const { layers, evidence_sha256, ...pins } = row;
-  requireProof(hex.test(row.input_sha256) && layers?.length === stages.length, 'Invalid case evidence');
-  let prior = caseDigest([pins]);
+  const { evidence_sha256, ...evidence } = row;
+  requireProof(hex.test(row.input_sha256) && evidence.layers?.length === stages.length, 'Invalid case evidence');
+  // Pins and stage packets are subsets of the same canonical evidence object.
+  const sorted = sortKeys(evidence);
+  const { layers, ...pins } = sorted;
+  let prior = hashSortedCase(pins);
   for (const [index, layer] of layers.entries()) {
     const { output_sha256, ...packet } = layer;
     requireProof(packet.stage === stages[index] && packet.input_sha256 === prior
-      && caseDigest([packet]) === output_sha256, 'Case evidence chain differs');
+      && hashSortedCase(packet) === output_sha256, 'Case evidence chain differs');
     prior = output_sha256;
   }
-  requireProof(caseDigest([{ ...pins, layers }]) === evidence_sha256, 'Case evidence digest differs');
+  requireProof(hashSortedCase(sorted) === evidence_sha256, 'Case evidence digest differs');
 }
 
 function evidenceAlerts(layer) {
@@ -45,8 +62,9 @@ function evidenceAlerts(layer) {
       alerts.push(...(report?.alerts ?? []).filter(alert => alert.registered_family_match === true)
         .map(alert => ({ ...alert, lane, report_sha256: report.sarif_sha256 })));
     }
-    const observations = alerts.map(({ rule, path, line, span, source_sha256, report_sha256, traces, lane,
-      bundle_sha256, alert_sha256, trace_sha256, occurrences }) => {
+    const observations = alerts.map(alert => {
+      const { rule, path, line, span, source_sha256, report_sha256, traces, lane,
+        bundle_sha256, alert_sha256, trace_sha256, occurrences } = alert;
       requireProof(typeof rule === 'string' && typeof path === 'string'
         && Number.isSafeInteger(line) && line > 0 && hex.test(source_sha256)
         && hex.test(report_sha256), 'Unbound alert in review packet');
@@ -58,7 +76,7 @@ function evidenceAlerts(layer) {
       if (nativeFingerprint) requireProof(hex.test(alert_sha256) && hex.test(trace_sha256)
         && Number.isSafeInteger(occurrences) && occurrences > 0, 'Unbound native alert fingerprint');
       return { rule, path, line, ...(span ? { span } : {}), lane, ...(bundle_sha256 ? { bundle_sha256 } : {}),
-        source_sha256, report_sha256, ...(traces ? { traces } : {}),
+        source_sha256, report_sha256, ...reviewLocalization(alert), ...(traces ? { traces } : {}),
         ...(nativeFingerprint ? { alert_sha256, trace_sha256, occurrences } : {}) };
     });
     return [side, [...new Map(observations.map(alert => [caseDigest([alert]), alert])).values()]];
@@ -212,6 +230,11 @@ function alertLocationKey(alert) {
 
 const fixedSideOrder = ['no_same_path_alert', 'fixed_evidence_incomplete', 'same_path_unresolved', 'same_bound_location'];
 
+function rankReviewLocalization(a, b) {
+  return Number(b.on_deleted_line === true) - Number(a.on_deleted_line === true)
+    || Number(b.on_registered_hunk === true) - Number(a.on_registered_hunk === true);
+}
+
 function reviewCandidates({ old, fixed }, incomplete) {
   const paths = new Set(fixed.map(alertPathKey));
   const locations = new Set(fixed.map(alertLocationKey).filter(Boolean));
@@ -222,7 +245,8 @@ function reviewCandidates({ old, fixed }, incomplete) {
       : samePath ? 'same_path_unresolved' : unverified ? 'fixed_evidence_incomplete' : 'no_same_path_alert';
     return { ...alert, fixed_side_alert_on_same_path: samePath, fixed_side_match: match,
       ...(unverified ? { fixed_side_unverified_alerts: unverified } : {}) };
-  }).sort((a, b) => fixedSideOrder.indexOf(a.fixed_side_match) - fixedSideOrder.indexOf(b.fixed_side_match));
+  }).sort((a, b) => fixedSideOrder.indexOf(a.fixed_side_match) - fixedSideOrder.indexOf(b.fixed_side_match)
+    || rankReviewLocalization(a, b));
 }
 
 function sourceReviewPriority(candidates, traceReviews) {
@@ -239,6 +263,51 @@ function sourceReviewPriority(candidates, traceReviews) {
   return source => Number(paths.has(source.path) || bound.has(JSON.stringify([source.path, source.sha256])));
 }
 
+function attributionReviewCandidates(inputs, admitted, registeredFamilies, fixedRoutes) {
+  const fixedSources = new Map(fixedRoutes.map(source => [source.path, source.sha256]));
+  return inputs.filter(input => admitted.includes(input.bundle_sha256)).flatMap(input => {
+    return (input.alternate_family_changed_files ?? []).map(alert => {
+      const { rule, path, line, span, source_sha256, trace_sha256, alert_sha256, detector_families, occurrences } = alert;
+      requireProof(typeof rule === 'string' && typeof path === 'string' && Number.isSafeInteger(line) && line > 0
+        && [source_sha256, trace_sha256, alert_sha256].every(value => hex.test(value))
+        && Number.isSafeInteger(occurrences) && occurrences > 0 && typeof alert.on_registered_hunk === 'boolean'
+        && Array.isArray(detector_families) && detector_families.length && detector_families.every(family =>
+          typeof family === 'string' && family && !registeredFamilies.includes(family)), 'Unbound alternate family alert');
+      if (alert.trace_threads) requireProof(completeNativeAlertTrace(alert, alert.trace_threads)
+        && caseDigest(alert.trace_threads) === trace_sha256
+        && sha256(JSON.stringify([rule, path, line, span, source_sha256, alert.trace_threads])) === alert_sha256,
+        'Unbound alternate family trace');
+      const fixed_source_sha256 = fixedSources.get(path);
+      return { ...alert, ...reviewLocalization(alert), registered_families: registeredFamilies, bundle_sha256: input.bundle_sha256,
+        query_sha256: input.sides.old.query_sha256, old_sarif_sha256: input.sides.old.sarif_sha256,
+        fixed_sarif_sha256: input.sides.fixed.sarif_sha256,
+        ...(hex.test(fixed_source_sha256) ? { fixed_source_sha256 } : {}) };
+    });
+  }).sort(rankReviewLocalization);
+}
+
+function alternatePatternReviews(flow, routing) {
+  const routes = Object.fromEntries(['old', 'fixed'].map(side =>
+    [side, new Map((routing?.[side]?.routes ?? []).filter(row => row.state === 'pattern_parsed')
+      .map(row => [row.path, row]))]));
+  return [['pattern', flow.pattern_review_alerts], ['scannable', flow.cross_language_pattern_alerts]]
+    .flatMap(([lane, reports]) => {
+      if (![reports?.old?.sarif_sha256, reports?.fixed?.sarif_sha256].every(hash => hex.test(hash))) return [];
+      const fixed = new Set(reports.fixed.alerts.map(({ rule, path }) => caseDigest([rule, path])));
+      return reports.old.alerts.filter(alert => alert.registered_family_match === false
+        && !fixed.has(caseDigest([alert.rule, alert.path]))).flatMap(alert => {
+        const oldSource = routes.old.get(alert.path), fixedSource = routes.fixed.get(alert.path);
+        if (!oldSource || !fixedSource || (oldSource.scope === 'scannable') !== (lane === 'scannable')
+          || oldSource.scope !== fixedSource.scope || !hex.test(fixedSource.sha256)) return [];
+        requireProof(typeof alert.rule === 'string' && Number.isSafeInteger(alert.line) && alert.line > 0
+          && hex.test(alert.source_sha256) && alert.source_sha256 === oldSource.sha256,
+        'Unbound alternate pattern alert');
+        return [{ ...alert, ...reviewLocalization(alert), lane, fixed_source_sha256: fixedSource.sha256,
+          old_sarif_sha256: reports.old.sarif_sha256, fixed_sarif_sha256: reports.fixed.sarif_sha256 }];
+      });
+    }).sort(rankReviewLocalization);
+}
+
 function observe(row, verifiedSources) {
   const [, coverage, flow, fixedSide, verdict] = row.layers;
   const alerts = evidenceAlerts(flow);
@@ -248,13 +317,15 @@ function observe(row, verifiedSources) {
   const { native_detector_inputs, sql_mapper_handoffs, php_detector_replay, outside_family_alert_changes } = flow;
   verifyNonlocalTraces(outside_family_alert_changes, native_detector_inputs);
   const { source_routing, pattern_captures, php_source_accounting } = coverage;
-  const sourcePriority = sourceReviewPriority(candidates, trace_reviews);
-  const sources = (coverage.source_routing?.old?.routes ?? []).filter(source => hex.test(source.sha256))
+  const alternatePattern = alternatePatternReviews(flow, source_routing);
+  const sourcePriority = sourceReviewPriority([...candidates, ...alternatePattern], trace_reviews);
+  const bound = new Map(verifiedSources.map(source => [contextKey(source.side, source.path), source]));
+  const sources = (coverage.source_routing?.old?.routes ?? [])
+    .filter(source => hex.test(source.sha256) && !bound.has(contextKey('old', source.path)))
     .map(({ path, sha256, bytes, state }) => ({ path, sha256, bytes, state }))
     .sort((a, b) => sourcePriority(b) - sourcePriority(a)
       || Number(b.state === 'parser_recheck') - Number(a.state === 'parser_recheck')
       || a.bytes - b.bytes || a.path.localeCompare(b.path, 'en'));
-  const bound = new Map(verifiedSources.map(source => [contextKey(source.side, source.path), source]));
   for (const { side, path, state, context_archives = [] } of verdict.source_follow_up ?? []) {
     if (state !== 'context_required') continue;
     for (const { sha256, archive_sha256, bundle_sha256 } of context_archives) {
@@ -286,9 +357,18 @@ function observe(row, verifiedSources) {
           .every(key => hex.test(proof?.[key]))
           && !proof.java_classpath_diagnostics?.length;
       })).map(input => input.bundle_sha256) : [];
-  const next = attributionBundles.length ? 'review_native_family_attribution' : sourceRoute;
+  const next = attributionBundles.length ? 'review_native_family_attribution'
+    : alternatePattern.length && !sourceGaps.length ? 'review_pattern_family_attribution' : sourceRoute;
   sources.push(...verifiedSources);
-  const hasCandidate = hasReviewCandidate({ candidates, trace_reviews, sql_mapper_handoffs, php_detector_replay,
+  const { paired_families = [], missing_families = [] } = flow.native_detector_pairing;
+  const attribution = attributionReviewCandidates(native_detector_inputs ?? [], attributionBundles,
+    [...paired_families, ...missing_families].sort(), source_routing?.fixed?.routes ?? []);
+  if (attribution.length) {
+    const paths = new Set(attribution.map(alert => alert.path));
+    sources.sort((a, b) => Number(paths.has(b.path)) - Number(paths.has(a.path)));
+  }
+  const hasCandidate = attribution.length > 0 || alternatePattern.length > 0
+    || hasReviewCandidate({ candidates, trace_reviews, sql_mapper_handoffs, php_detector_replay,
     native_detector_inputs, outside_family_alert_changes });
   const follow_up = sourceGaps.length ? 'source_evidence_needed'
     : attributionBundles.length ? 'family_attribution_review_needed' : hasCandidate ? 'candidate_ready_for_review'
@@ -299,6 +379,8 @@ function observe(row, verifiedSources) {
     ...(verdict.deferred_plan_sha256s ? { deferred_plan_sha256s: verdict.deferred_plan_sha256s } : {}),
     review_sources: sources,
     ...(attributionBundles.length ? { family_attribution_bundles: attributionBundles } : {}),
+    ...(attribution.length ? { family_attribution_candidates: attribution } : {}),
+    ...(alternatePattern.length ? { alternate_pattern_candidates: alternatePattern } : {}),
     missing_families: flow.native_detector_pairing.missing_families,
     coverage: { pattern: coverage.pattern, complete_native_captures: coverage.complete_native_captures,
       ...(source_routing ? { source_routing } : {}), ...(pattern_captures ? { pattern_captures } : {}),
@@ -424,6 +506,86 @@ export function bindGitReviewContext(join, context, pattern, root) {
   return bound;
 }
 
+function patternCaptureReferences(row, current, state = 'pattern_capture') {
+  const present = new Map(current.map(source => [contextKey(source.side, source.path), source]));
+  return ['old', 'fixed'].flatMap(side => row.source_packets[side].flatMap(packet => {
+    const prior = present.get(contextKey(side, packet.path));
+    requireProof(!prior || (prior.sha256 === packet.sha256 && prior.bytes === packet.bytes),
+      'Conflicting review context bytes');
+    if (prior) return [];
+    const capture = row.captures[side];
+    return [{ ...packet, side, state, revision: row.revisions[side],
+      local_path: posix.join(capture.source_root.replaceAll('\\', '/'), packet.path),
+      sarif_sha256: capture.sarif.sha256 }];
+  }));
+}
+
+export function bindPatternReviewContext(receipt, pattern, root, existing = new Map()) {
+  requireProof(receipt.manifest_sha256 === exposedReviewManifest && pattern.manifest_sha256 === exposedReviewManifest
+    && pattern.schema === 'factory.recall-result.v1' && pattern.scope === 'ecosystem'
+    && Array.isArray(pattern.cases), 'Pattern context requires the registered exposed development score');
+  const cases = new Map(pattern.cases.map(row => [row.ghsa, row]));
+  requireProof(cases.size === pattern.cases.length && cases.size === receipt.pattern_join?.verified_pattern_cases,
+    'Pattern context case roster differs');
+  const bound = new Map(existing);
+  const missingOld = [];
+  for (const row of receipt.pattern_join.case_evidence) {
+    if (row.layers.at(-1).counted_in_strict_recall) continue;
+    const source = cases.get(row.advisory);
+    requireProof(source && inputFingerprint(source) === row.input_sha256, 'Pattern context case input differs');
+    if (!source.source_packets.old.length) {
+      const fixed = source.source_packets.fixed;
+      missingOld.push({ advisory: row.advisory, input_sha256: row.input_sha256, status: source.status,
+        fixed_packet_count: fixed.length, fixed_packet_list_sha256: caseDigest(fixed) });
+      continue;
+    }
+    requireProof(checkpointArtifactsIntact(root, source), 'Pattern context capture bytes differ');
+    const current = bound.get(row.advisory) ?? [];
+    bound.set(row.advisory, [...current, ...patternCaptureReferences(source, current)]);
+  }
+  return { bound, missingOld };
+}
+
+function scannableReviewPackets(coverage, source, side) {
+  const reviewed = coverage?.routes?.filter(route => route.scope === 'scannable' && route.state === 'pattern_parsed') ?? [];
+  if (!reviewed.length) return [];
+  const capture = source.captures?.[side], proof = coverage.scannable_capture;
+  requireProof(hex.test(proof?.sarif_sha256) && hex.test(proof?.coverage_sha256)
+    && proof.sarif_sha256 === capture?.sarif?.sha256
+    && proof.coverage_sha256 === capture?.native_report?.sha256, 'Scannable review report differs');
+  const packets = new Map(source.source_packets[side].map(packet => [packet.path, packet]));
+  return reviewed.map(route => {
+    const packet = packets.get(route.path);
+    requireProof(packet && packet.sha256 === route.sha256 && packet.bytes === route.bytes, 'Scannable review source differs');
+    return packet;
+  });
+}
+
+export function bindScannableReviewContext(receipt, score, scoreSha, root, existing = new Map()) {
+  requireProof(receipt.manifest_sha256 === exposedReviewManifest && score.schema === 'factory.recall-result.v1'
+    && score.scope === 'scannable' && Array.isArray(score.cases) && hex.test(scoreSha),
+  'Scannable context requires the registered exposed development score');
+  const cases = new Map(score.cases.map(row => [row.ghsa, row]));
+  requireProof(cases.size === score.cases.length, 'Scannable context case roster differs');
+  const bound = new Map(existing);
+  for (const row of receipt.pattern_join.case_evidence) {
+    if (!row.scannable_score_sha256 || row.layers.at(-1).counted_in_strict_recall) continue;
+    const source = cases.get(row.advisory);
+    const expected = [row.scannable_score_sha256, row.changed_files_sha256, row.pattern_rules_sha256,
+      row.pattern_profile_sha256, row.pattern_executable_sha256];
+    const captured = [scoreSha, source?.changed_files_sha256, score.ruleset_sha256,
+      score.profile_sha256, score.engine?.executable_sha256];
+    requireProof(expected.every((hash, index) => hex.test(hash) && hash === captured[index]),
+      'Scannable context pins differ');
+    requireProof(checkpointArtifactsIntact(root, source), 'Scannable context capture bytes differ');
+    const routing = row.layers[1].source_routing, current = bound.get(row.advisory) ?? [];
+    const source_packets = Object.fromEntries(['old', 'fixed'].map(side =>
+      [side, scannableReviewPackets(routing?.[side], source, side)]));
+    bound.set(row.advisory, [...current, ...patternCaptureReferences({ ...source, source_packets }, current, 'scannable_capture')]);
+  }
+  return bound;
+}
+
 function hasArchiveBinding(row, { side, path, sha256, archive_sha256, bundle_sha256 }) {
   return row.native_bundles?.includes(bundle_sha256)
     && row.layers.at(-1).source_follow_up.some(gap => gap.state === 'context_required'
@@ -530,6 +692,30 @@ export function investigateRecall(receipt, investigatorSha, prior = null, verifi
   return recallObservations(receipt, investigatorSha, prior, verifiedContext, verifyCase);
 }
 
+function familyAttributionPatterns(observations) {
+  const patterns = new Map();
+  for (const { advisory, evidence, observation_sha256 } of observations) {
+    for (const alert of evidence.family_attribution_candidates ?? []) {
+      const { rule, query_sha256 } = alert;
+      const detector_families = [...new Set(alert.detector_families)].sort();
+      const registered_families = alert.registered_families;
+      const pattern_sha256 = caseDigest([rule, query_sha256, detector_families, registered_families]);
+      if (!patterns.has(pattern_sha256)) patterns.set(pattern_sha256,
+        { pattern_sha256, rule, query_sha256, detector_families, registered_families,
+          cases: new Map(), alerts: new Set(), hunkAlerts: new Set() });
+      const pattern = patterns.get(pattern_sha256);
+      pattern.cases.set(advisory, { advisory, observation_sha256 });
+      pattern.alerts.add(alert.alert_sha256);
+      if (alert.on_registered_hunk) pattern.hunkAlerts.add(alert.alert_sha256);
+    }
+  }
+  return [...patterns.values()].map(({ cases, alerts, hunkAlerts, ...pattern }) =>
+    ({ ...pattern, distinct_alerts: alerts.size, distinct_hunk_alerts: hunkAlerts.size,
+      cases: [...cases.values()].sort((a, b) => a.advisory.localeCompare(b.advisory)) }))
+    .sort((a, b) => b.distinct_hunk_alerts - a.distinct_hunk_alerts || b.distinct_alerts - a.distinct_alerts
+      || a.pattern_sha256.localeCompare(b.pattern_sha256));
+}
+
 function recallObservations(receipt, investigatorSha, prior, verifiedContext, verify) {
   const join = verifyRecallReceipt(receipt, investigatorSha);
   const policy = caseDigest([manifest, investigatorSha]);
@@ -537,9 +723,10 @@ function recallObservations(receipt, investigatorSha, prior, verifiedContext, ve
   const { observations, strict, reused, reflection } =
     collectObservations(join.case_evidence, receipt.manifest_sha256, cache, verifiedContext, verify);
   requireProof(strict === join.combined_hunk_hits, 'Strict case total differs');
+  const patterns = familyAttributionPatterns(observations);
   return { schema, manifest, policy_sha256: policy, manifest_sha256: receipt.manifest_sha256,
     strict_hits: strict, unresolved_cases: observations.length, reused_observations: reused,
-    reflection, observations };
+    reflection, observations, ...(patterns.length ? { family_attribution_patterns: patterns } : {}) };
 }
 
 function primaryCasePins(row) {
@@ -774,17 +961,114 @@ function detectorRequests(receipt, result, sourceScoreSha, prior) {
   });
 }
 
-export function writeRecallObservations(out, receipt, sourceScoreSha, options = {}) {
-  const { prior, verifiedContext, contextPins, repairFrom, followUpFrom } = options;
-  const investigatorSha = sha256(readFileSync(new URL(import.meta.url)));
-  const verifiedRows = repairFrom ? new WeakSet() : null;
-  // A row reference can be reused only inside this synchronous write.
-  const verify = verifiedRows ? row => {
+function detectorReviewResources(previous, current) {
+  const covered = new Set(familiesFor(previous));
+  const missing = current.filter(cwe => !previous.includes(cwe));
+  const modeled = familiesFor(missing).filter(family => !covered.has(family));
+  const unmodeled = missing.filter(cwe => !familiesFor([cwe]).length);
+  return { additional_detector_families: modeled.sort(), unmodeled_cwes: unmodeled.sort() };
+}
+
+const exposedReviewManifest = 'bb7a28c66c7062256851933a1e746c1fb33327021e53294d3a2e6e10d04deb60';
+
+export function bindAdvisoryReviewContext(result, sourceScoreSha, context, pattern) {
+  requireProof(result.manifest_sha256 === exposedReviewManifest && context.manifest_sha256 === result.manifest_sha256
+    && context.schema === 'factory.recall-advisory-review-context.v1' && context.score_sha256 === sourceScoreSha
+    && Array.isArray(context.rows) && context.rows.length <= result.observations.length,
+  'Advisory context requires this exact exposed development score');
+  requireProof(pattern?.manifest_sha256 === result.manifest_sha256 && Array.isArray(pattern.cases),
+    'Advisory context lacks the registered pattern inputs');
+  const registered = new Map(pattern.cases.map(row => [row.ghsa, row.cwes]));
+  const observed = new Map(result.observations.map(row => [row.advisory, row]));
+  const seen = new Set();
+  return context.rows.map(row => {
+    const { advisory, input_sha256, observation_sha256, registered_cwes, provider_cwes, metadata_response_sha256 } = row;
+    const proof = observed.get(advisory);
+    requireProof(proof && !seen.has(advisory) && input_sha256 === proof.input_sha256
+      && observation_sha256 === proof.observation_sha256 && hex.test(metadata_response_sha256),
+    'Advisory context case or source differs');
+    requireProof(row.state === 'verified_public_metadata' && row.withdrawn_at === null
+      && [registered_cwes, provider_cwes].every(list => Array.isArray(list) && list.length <= 32
+        && list.every(cwe => typeof cwe === 'string' && /^CWE-[1-9][0-9]{0,4}$/.test(cwe))),
+    'Invalid or withdrawn advisory context metadata');
+    const frozen = registered.get(advisory);
+    requireProof(Array.isArray(frozen) && caseDigest([...frozen].sort()) === caseDigest([...registered_cwes].sort()),
+      'Advisory context registered weaknesses differ');
+    seen.add(advisory);
+    return { advisory, input_sha256, observation_sha256, metadata_response_sha256,
+      registered_cwes, provider_cwes, ...detectorReviewResources(registered_cwes, provider_cwes) };
+  });
+}
+
+function advisoryReviewSection(context, result, sourceScoreSha) {
+  if (!context) return {};
+  return { advisory_review_context: { context_sha256: context.sha256,
+    cases: bindAdvisoryReviewContext(result, sourceScoreSha, context.receipt, context.pattern) } };
+}
+
+function reviewQueue(receipt, result, sourceScoreSha) {
+  const roles = new Map([
+    ['resolve_source_routes', 'source_coverage_reviewer'],
+    ['resolve_pattern_coverage', 'source_coverage_reviewer'],
+    ['resolve_native_extraction', 'source_coverage_reviewer'],
+    ['resolve_native_classpath', 'source_coverage_reviewer'],
+    ['capture_registered_pair', 'source_coverage_reviewer'],
+    ['capture_registered_php_pair', 'source_coverage_reviewer'],
+    ['refresh_registered_php_plan', 'source_coverage_reviewer'],
+    ['enhance_native_family_model', 'detector_reviewer'],
+    ['native_family_unmapped', 'detector_reviewer'],
+    ['no_registered_native_plan', 'detector_reviewer'],
+    ['review_native_alert_locations', 'attribution_reviewer'],
+    ['review_native_family_attribution', 'attribution_reviewer'],
+    ['review_pattern_family_attribution', 'attribution_reviewer'],
+    ['review_registered_fix', 'attribution_reviewer'],
+    ['review_cross_language_change', 'attribution_reviewer'],
+  ]);
+  const pairings = new Map(receipt.pattern_join.case_evidence.map(row =>
+    [row.advisory, row.layers[2].native_detector_pairing]));
+  const groups = new Map();
+  for (const { advisory, evidence, evidence_sha256, observation_sha256 } of result.observations) {
+    const { next: route, missing_families = [] } = evidence;
+    const { paired_families = [] } = pairings.get(advisory);
+    const families = missing_families.length ? missing_families : paired_families;
+    for (const detector_family of new Set(families.length ? families : [null])) {
+      const id = caseDigest([result.manifest_sha256, route, detector_family]);
+      if (!groups.has(id)) groups.set(id, { id, route, detector_family, cases: [] });
+      groups.get(id).cases.push({ advisory, evidence_sha256, observation_sha256 });
+    }
+  }
+  const items = [...groups.values()].map(({ cases, ...item }) => ({
+    ...item, owner_role: roles.get(item.route) ?? 'recall_evidence_reviewer', distinct_unresolved_cases: cases.length,
+    cases: cases.sort((a, b) => a.advisory.localeCompare(b.advisory, 'en')),
+  })).sort((a, b) => b.distinct_unresolved_cases - a.distinct_unresolved_cases || a.id.localeCompare(b.id, 'en'));
+  const queue = { schema: 'factory.recall-review-queue.v1', authority: 'review_only',
+    manifest_sha256: result.manifest_sha256, source_score_sha256: sourceScoreSha,
+    rank_basis: 'distinct_unresolved_cases', measured_recall_gain: null,
+    items: items.map((item, index) => ({ ...item, rank: index + 1 })) };
+  return { ...queue, queue_sha256: caseDigest([queue]) };
+}
+
+function reuseVerifiedRows() {
+  const verifiedRows = new WeakSet();
+  return row => {
     if (!verifiedRows.has(row)) {
       verifyCase(row);
       verifiedRows.add(row);
     }
-  } : verifyCase;
+  };
+}
+
+function requireReviewQueueScope(receipt, enabled) {
+  requireProof(!enabled || receipt.manifest_sha256 === exposedReviewManifest,
+    'Review queue requires the registered exposed development manifest');
+}
+
+export function writeRecallObservations(out, receipt, sourceScoreSha, options = {}) {
+  const { prior, verifiedContext, contextPins, repairFrom, followUpFrom, advisoryContext, includeReviewQueue } = options;
+  requireReviewQueueScope(receipt, includeReviewQueue);
+  const investigatorSha = sha256(readFileSync(new URL(import.meta.url)));
+  // A row reference can be reused only inside this synchronous write.
+  const verify = repairFrom ? reuseVerifiedRows() : verifyCase;
   const result = recallObservations(receipt, investigatorSha, prior, verifiedContext, verify);
   requireProof(hex.test(sourceScoreSha), 'Invalid paired score digest');
   const detector_requests = detectorRequests(receipt, result, sourceScoreSha, prior);
@@ -797,6 +1081,8 @@ export function writeRecallObservations(out, receipt, sourceScoreSha, options = 
       prior?.source_score_sha256 === followUpFrom.sha256 ? prior : null, investigatorSha, result, verify),
   };
   writeFileSync(out, JSON.stringify({ ...result, source_score_sha256: sourceScoreSha, ...contextPins,
+    ...advisoryReviewSection(advisoryContext, result, sourceScoreSha),
+    ...(includeReviewQueue ? { review_queue: reviewQueue(receipt, result, sourceScoreSha) } : {}),
     ...(followUp ? { detector_follow_up: followUp } : {}),
     ...(detector_requests.length ? { detector_requests } : {}),
     ...(repair ? { scannable_repair: repair } : {}) }, null, 2) + '\n',
@@ -809,38 +1095,58 @@ function pinned(path, expected) {
   return JSON.parse(bytes);
 }
 
-export function loadRecallReviewContext(receipt, { git, archive }) {
+export function loadRecallReviewContext(receipt, { git, archive, pattern, scannable }) {
   const joined = receipt.pattern_join;
   const gitContext = git && bindGitReviewContext(joined, pinned(git.path, git.sha256),
     pinned(git.patternPath, joined.pattern_score_sha256), dirname(resolve(git.path)));
-  const verifiedContext = archive ? bindArchiveReviewContext(joined,
+  const archiveContext = archive ? bindArchiveReviewContext(joined,
     pinned(archive.path, archive.sha256), dirname(resolve(archive.path)), gitContext ?? undefined) : gitContext;
+  const patternContext = pattern && bindPatternReviewContext(receipt,
+    pinned(pattern, joined.pattern_score_sha256), dirname(resolve(pattern)), archiveContext ?? undefined);
+  const existing = patternContext?.bound ?? archiveContext;
+  const verifiedContext = scannable ? bindScannableReviewContext(receipt,
+    pinned(scannable.path, scannable.sha256), scannable.sha256, dirname(resolve(scannable.path)), existing) : existing;
   return { verifiedContext, contextPins: { ...(git ? { git_context_sha256: git.sha256 } : {}),
-    ...(archive ? { archive_context_sha256: archive.sha256 } : {}) } };
+    ...(archive ? { archive_context_sha256: archive.sha256 } : {}),
+    ...(scannable ? { scannable_context_sha256: scannable.sha256 } : {}),
+    ...(patternContext ? { pattern_context_sha256: joined.pattern_score_sha256,
+      pattern_context_missing_old: patternContext.missingOld } : {}) } };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const args = process.argv.slice(2);
+    const includeReviewQueue = args.at(-1) === '--review-queue';
+    if (includeReviewQueue) args.pop();
+    const advisoryArgs = args.at(-4) === '--advisory-context' ? args.splice(-4) : null;
+    const scannableArgs = args.at(-3) === '--scannable-context' ? args.splice(-3) : null;
+    const patternArgs = args.at(-2) === '--pattern-context' ? args.splice(-2) : null;
     const archiveArgs = args.at(-3) === '--archive-context' ? args.splice(-3) : null;
     const contextArgs = args.at(-4) === '--git-context' ? args.splice(-4) : null;
     const followUpArgs = args.at(-3) === '--detector-follow-up' ? args.splice(-3) : null;
     const repairArgs = args.at(-3) === '--repair-from' ? args.splice(-3) : null;
     const [input, inputSha, out, prior, priorSha] = args;
     requireProof([3, 5].includes(args.length), 'Usage: recall_observer.mjs SCORE SHA256 OUT [PRIOR PRIOR_SHA256]'
-      + ' [--repair-from SCORE SHA256] [--detector-follow-up SCORE SHA256] [--git-context RECEIPT SHA256 PATTERN_SCORE] [--archive-context RECEIPT SHA256]');
+      + ' [--repair-from SCORE SHA256] [--detector-follow-up SCORE SHA256] [--git-context RECEIPT SHA256 PATTERN_SCORE] [--archive-context RECEIPT SHA256] [--pattern-context PATTERN_SCORE] [--scannable-context SCORE SHA256] [--advisory-context RECEIPT SHA256 PATTERN_SCORE] [--review-queue]');
     const receipt = pinned(input, inputSha);
+    requireReviewQueueScope(receipt, includeReviewQueue);
+    if (advisoryArgs) requireProof(receipt.manifest_sha256 === exposedReviewManifest,
+      'Advisory context requires the registered exposed development manifest');
     const context = loadRecallReviewContext(receipt, {
       git: contextArgs && { path: contextArgs[1], sha256: contextArgs[2], patternPath: contextArgs[3] },
       archive: archiveArgs && { path: archiveArgs[1], sha256: archiveArgs[2] },
+      pattern: patternArgs?.[1],
+      scannable: scannableArgs && { path: scannableArgs[1], sha256: scannableArgs[2] },
     });
     const repairFrom = repairArgs ? { receipt: pinned(repairArgs[1], repairArgs[2]), sha256: repairArgs[2] } : null;
     const followUpFrom = followUpArgs
       ? repairFrom?.sha256 === followUpArgs[2] && resolve(repairArgs[1]) === resolve(followUpArgs[1])
         ? repairFrom : { receipt: pinned(followUpArgs[1], followUpArgs[2]), sha256: followUpArgs[2] }
       : null;
+    const advisoryContext = advisoryArgs && { receipt: pinned(advisoryArgs[1], advisoryArgs[2]), sha256: advisoryArgs[2],
+      pattern: pinned(advisoryArgs[3], receipt.pattern_join.pattern_score_sha256) };
     writeRecallObservations(out, receipt, inputSha,
-      { ...context, prior: prior ? pinned(prior, priorSha) : null, repairFrom, followUpFrom });
+      { ...context, prior: prior ? pinned(prior, priorSha) : null, repairFrom, followUpFrom, advisoryContext, includeReviewQueue });
   } catch (error) {
     console.error(error.message);
     process.exitCode = 2;

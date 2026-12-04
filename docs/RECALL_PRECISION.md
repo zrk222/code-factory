@@ -14,6 +14,22 @@ The observer leaves credit with the paired scorer. Both pinned OpenGrep versions
 matched all 526 annotated findings. This replay measures a known development
 cohort. [Readback and fingerprints](evidence/recall-exposed-137-20261204.json).
 
+The registered pattern retention gate also checks the 130 strict pattern
+matches by advisory identity. It rejects new fixed-side alerts compared with the
+13 alerts in the verified development replay. It compares advisory, rule, file,
+line, and multiplicity so a removal cannot offset an addition elsewhere. The
+[baseline](evidence/recall-exposed-regression-baseline.json) binds the exact local
+score and both replay receipts. The hosted receipt confirms the hit identities,
+the residual total, and all 161 case replays.
+
+Use `node scripts/recall_observer.mjs SCORE SHA256 OUT --review-queue` to turn
+the registered exposed paired score into a local review queue. Queue groups
+rank routes and detector families by distinct unresolved cases and link each
+case to its verified observation. A case may belong to more than one group.
+The observer canonicalizes each case once and verifies every stage digest.
+Across 30 paired local trials on the same 161-case receipt, median observation
+analysis took 42.5 ms, down from 55.0 ms, with byte-identical analysis output.
+
 ## 0.51.0 development results
 
 A fresh December 2 OpenGrep run on the registered exposed cohort measured
@@ -100,14 +116,15 @@ All six emitted byte-identical score and observer receipts.
 
 ## Claude precision reviews
 
-On the current exposed candidate, 111 of 356 pattern alerts match earlier
-blinded AI labels by exact case, source bytes, span, and rule semantics. Of
-the 123 strict pattern matches, 43 have a carried true-positive label on the
-fix hunk, 15 have only carried false-positive labels on the hunk, and 65 have
-unreviewed or unclear hunk evidence with no carried true positive. The 245
-unmatched alerts are awaiting review, so the current panel's precision and
-its final adjudicated recall are pending.
-[Case support counts and input fingerprints](evidence/recall-exposed-php-import-localization.json).
+The current exposed development panel has 365 pattern alerts in changed
+files. Of these, 95 carry earlier blinded AI labels matched by exact case,
+source bytes, span, and rule semantics (58 true positives and 37 false
+positives). The remaining 270 await independent review.
+
+Of the 130 strict pattern matches, 34 have a carried true-positive label on
+the fix hunk, 11 have only carried false-positive labels on the hunk, and
+85 have unresolved hunk evidence. Final adjudicated precision and recall are
+pending. [Case counts and input fingerprints](evidence/recall-exposed-precision-review-status-20261204.json).
 
 The 4a8beaf9 review covers pattern alerts in changed files. Blinded AI reviewers
 supplied the labels. The exposed panel carries forward 337 exactly matched

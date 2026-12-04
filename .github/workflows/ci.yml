@@ -219,6 +219,7 @@ jobs:
             'docs/evidence/recall-registered-exposed-161-manifest.json'
             'docs/evidence/recall-registered-exposed-161-profile.json'
             'docs/evidence/recall-protected-exposed-161-63.json'
+            'docs/evidence/recall-exposed-regression-baseline.json'
             'scripts/recall_coverage.mjs'
             'scripts/recall_harness.mjs'
             'scripts/recall_losses.mjs'

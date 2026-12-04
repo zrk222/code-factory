@@ -764,6 +764,10 @@ test('source-bound semantic unknowns reach review unchanged and may be decided o
         evidence: { ...baseEvidence, actionability: { ...completeShapeUnknown,
           input_origin: { status: 'known', artifacts: [{ path: sourcePath, sha256: candidateSha }] } } } } },
     ];
+    const invalid = structuredClone(cases[0]);
+    invalid.state.evidence.actionability.input_origin.status = 'known';
+    await assert.rejects(evaluateCases([invalid], rubric, { profile: 'security_actionability' }),
+      /invalid_actionability_slot/);
     await mkdir(join(dir, 'src'));
     await writeFile(join(dir, sourcePath), source);
     const casesPath = join(dir, 'cases.json'), rubricPath = join(dir, 'framework.json'), policyPath = join(dir, 'budget.json');

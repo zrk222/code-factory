@@ -11,6 +11,7 @@ export { inputFingerprint };
 
 const referenceSha256 = '0e77620476c68c5de799c7b95e357667ad3bd48a9f16fd1c2cdfc6e575b8dcaf';
 const protectedSha256 = '6d0de3bbebeebb3999516807bbb6e3699137bcda88dbc5e3470bbd38fe541e0c';
+const regressionSha256 = 'ffe18715fe017bbea134fa673eb505d44da302d596cb33d8e7588e35c9090e2d';
 const engineSha256 = 'fae553cdfd1badcb30a480ec5c47e3e14355744167bff4303dc45ab436253e7a';
 const engineVersion = '2.1.0';
 const pathPolicyProof = 'opengrep-2.1.0-target-inventory-v1';
@@ -148,8 +149,43 @@ function checkCandidateSummary(candidate, cases, summary, failures) {
   }
 }
 
+function validRegressionBaseline(baseline, reference) {
+  const ids = new Set(reference.cases.map(row => row.advisory));
+  const hits = baseline?.required_hit_ids;
+  const residuals = baseline?.fixed_residual_fingerprints;
+  return baseline?.schema === 'factory.registered-recall-regression-baseline.v1'
+    && baseline.manifest_sha256 === scoringPins.manifest_sha256
+    && ['source_score_sha256', 'local_replay_receipt_sha256', 'hosted_replay_receipt_sha256']
+      .every(key => hexDigest.test(baseline[key] ?? ''))
+    && Array.isArray(hits) && hits.length > 0 && new Set(hits).size === hits.length
+    && hits.every(id => ids.has(id))
+    && residuals !== null && typeof residuals === 'object' && !Array.isArray(residuals)
+    && Object.entries(residuals).every(([id, hashes]) => ids.has(id) && Array.isArray(hashes)
+      && hashes.length > 0 && hashes.every(hash => hexDigest.test(hash ?? '')));
+}
+
+function validateFixedResiduals(cases, baseline, failures) {
+  const regressions = [], invalid = [];
+  for (const row of cases) {
+    if (!row || !scored(outcomeOf(row)) || !Array.isArray(row.fix_side_residual)) continue;
+    const remaining = [...(baseline.fixed_residual_fingerprints[row.ghsa] ?? [])];
+    for (const alert of row.fix_side_residual) {
+      if (!Array.isArray(alert) || alert.length !== 3 || typeof alert[0] !== 'string' || !alert[0]
+        || typeof alert[1] !== 'string' || !alert[1] || !Number.isSafeInteger(alert[2]) || alert[2] < 1) {
+        invalid.push(row.ghsa);
+        break;
+      }
+      const index = remaining.indexOf(sha256(JSON.stringify(alert)));
+      if (index === -1) { regressions.push(row.ghsa); break; }
+      remaining.splice(index, 1);
+    }
+  }
+  if (invalid.length) failures.push({ code: 'INVALID_FIXED_SIDE_RESIDUAL', advisory_ids: invalid.sort() });
+  if (regressions.length) failures.push({ code: 'NEW_FIXED_SIDE_RESIDUAL', advisory_ids: regressions.sort() });
+}
+
 // CLI callers authenticate the immutable reference bytes before using this comparison.
-export function verifyRegisteredRecall(reference, candidate, candidateRulesSha256, protectedHitIds = []) {
+export function verifyRegisteredRecall(reference, candidate, candidateRulesSha256, protectedHitIds = [], regressionBaseline) {
   if (!validReference(reference)) return { decision: 'REJECT', failures: [{ code: 'REFERENCE_METADATA_MISMATCH' }] };
   const cases = Array.isArray(candidate?.cases) ? candidate.cases : [];
   const failures = candidateValidationFailures(candidate, candidateRulesSha256, cases);
@@ -170,6 +206,18 @@ export function verifyRegisteredRecall(reference, candidate, candidateRulesSha25
   }
   summary.candidate_hunk_hits = summary.candidate_outcomes.hit;
   checkCandidateSummary(candidate, cases, summary, failures);
+  if (regressionBaseline !== undefined) {
+    if (!validRegressionBaseline(regressionBaseline, reference)) {
+      failures.push({ code: 'REGRESSION_BASELINE_METADATA_MISMATCH' });
+    } else {
+      const hitIds = new Set(cases.filter(row => row && candidateOutcome(row) === 'hit').map(row => row.ghsa));
+      const lost = regressionBaseline.required_hit_ids.filter(id => !hitIds.has(id)).sort();
+      summary.regression_baseline_hunk_hits = regressionBaseline.required_hit_ids.length;
+      summary.retained_regression_baseline_hunk_hits = summary.regression_baseline_hunk_hits - lost.length;
+      if (lost.length) failures.push({ code: 'LOST_REGRESSION_BASELINE_HIT', advisory_ids: lost });
+      validateFixedResiduals(cases, regressionBaseline, failures);
+    }
+  }
   return { decision: failures.length ? 'REJECT' : 'ACCEPT', summary, ...changes, failures };
 }
 
@@ -229,8 +277,14 @@ function evidenceFrom(paths, captureRoot) {
       return { ...evidence, decision: 'REJECT', failures: [{ code: 'PROTECTED_HIT_SET_BYTES_MISMATCH' }] };
     }
     const protectedHits = JSON.parse(protectedBytes).required_hit_ids;
+    const regressionBytes = readFileSync(new URL('../docs/evidence/recall-exposed-regression-baseline.json', import.meta.url));
+    evidence.regression_baseline_sha256 = sha256(regressionBytes);
+    if (evidence.regression_baseline_sha256 !== regressionSha256) {
+      return { ...evidence, decision: 'REJECT', failures: [{ code: 'REGRESSION_BASELINE_BYTES_MISMATCH' }] };
+    }
     const candidate = JSON.parse(candidateBytes);
-    const result = verifyRegisteredRecall(JSON.parse(referenceBytes), candidate, evidence.candidate_rules_sha256, protectedHits);
+    const result = verifyRegisteredRecall(JSON.parse(referenceBytes), candidate, evidence.candidate_rules_sha256,
+      protectedHits, JSON.parse(regressionBytes));
     const manifestBytes = readFileSync(new URL('../docs/evidence/recall-registered-exposed-161-manifest.json', import.meta.url));
     const manifest = JSON.parse(manifestBytes);
     if (sha256(manifestBytes) !== scoringPins.manifest_sha256

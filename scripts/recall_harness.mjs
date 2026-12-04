@@ -6,7 +6,7 @@
 //            [--exclude-dir ADDITIONAL_EVIDENCE_DIR]... [--per-repo 3] [--per-ecosystem N]
 //   score    --manifest manifest.json --rules ruleset.yml --out results.json
 //            [--opengrep BIN] [--profile profile.json] [--workdir DIR] [--jobs 6] [--extra-arg ARG]...
-//            [--scanner-path-policy true] [--scannable-follow-up-out FILE]
+//            [--scanner-path-policy true|false] [--scannable-follow-up-out FILE]
 //   controls --rules old.yml --rules new.yml --dir DIR [--dir DIR]... [--control-timeout SECONDS]
 //            [--parallel-controls WORKERS_PER_ARM] [--control-plan plan.json] --out deltas.json
 //   evaluate --baseline base.yml --candidate new.yml --manifest dev.json [--manifest ...] [--dir CONTROL]...
@@ -1151,6 +1151,7 @@ function verifyScoreOptions(opts) {
     throw new Error('Scannable follow-up requires an ecosystem score and separate output paths');
   }
   scoreWorkers(opts);
+  scannerPathPolicyEnabled(opts);
 }
 
 function freeze(opts) {
@@ -1201,8 +1202,16 @@ function scoringContext(opts, rulesPath) {
     scope: opts.scope === 'scannable' ? 'scannable' : 'ecosystem' };
 }
 
+function scannerPathPolicyEnabled(opts) {
+  const value = opts['scanner-path-policy'];
+  if (Object.hasOwn(opts, 'scanner-path-policy') && !['true', 'false'].includes(value)) {
+    throw new Error('--scanner-path-policy requires one value, true or false');
+  }
+  return value === 'true';
+}
+
 function optionalScannerPolicy(opts, profile, records) {
-  if (opts['scanner-path-policy'] !== 'true') return null;
+  if (!scannerPathPolicyEnabled(opts)) return null;
   const policy = scannerPathPolicy(profile, records);
   if (!policy) throw new Error('Scanner path evidence requires a verified OpenGrep coverage profile');
   return policy;
@@ -1922,6 +1931,7 @@ function verifyEvaluationManifests(manifests, mode = 'Evaluation') {
 }
 
 async function evaluate(input) {
+  scannerPathPolicyEnabled(input);
   scoreWorkers(input);
   const opts = { ...input, profileBytes: input.profileBytes
     ?? readFileSync(input.profile ?? 'deploy/deep-adapters/profiles/semgrep-pattern-limited.json') };
@@ -2869,6 +2879,7 @@ function reviewAlerts(opts) {
 }
 
 async function controls(opts) {
+  scannerPathPolicyEnabled(opts);
   const [before, after] = [].concat(opts.rules);
   const profileBytes = readFileSync(opts.profile ?? 'deploy/deep-adapters/profiles/semgrep-pattern-limited.json');
   const profile = JSON.parse(utf8(profileBytes));

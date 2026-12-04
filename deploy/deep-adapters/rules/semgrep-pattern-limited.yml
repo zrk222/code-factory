@@ -2012,34 +2012,73 @@ rules:
                 end
                 ...
               end
-          - pattern-not-inside: |
-              module EventMachine
-                ...
-                class $WRAPPER < Connection
-                  ...
-                  def ssl_verify_peer(...)
-                    ...
-                    if $STORE.verify(...)
+          - pattern-not-inside:
+              patterns:
+                - pattern: |
+                    module EventMachine
                       ...
-                    else
+                      class $WRAPPER < Connection
+                        ...
+                        def ssl_verify_peer(...)
+                          $...PEER_CONTROL
+                        end
+                        ...
+                        def ssl_handshake_completed
+                          ...
+                          unless OpenSSL::SSL.verify_certificate_identity(...)
+                            $...HOST_REJECT
+                          else
+                            ...
+                          end
+                          ...
+                        end
+                        ...
+                      end
                       ...
                     end
-                    ...
-                  end
-                  ...
-                  def ssl_handshake_completed
-                    ...
-                    unless OpenSSL::SSL.verify_certificate_identity(...)
-                      ...
-                    else
-                      ...
-                    end
-                    ...
-                  end
-                  ...
-                end
-                ...
-              end
+                - metavariable-pattern:
+                    metavariable: $...PEER_CONTROL
+                    pattern-either:
+                      - patterns:
+                          - pattern: |-
+                              if $STORE.verify(...)
+                                ...
+                              else
+                                $...CHAIN_REJECT
+                              end
+                          - metavariable-pattern:
+                              metavariable: $...CHAIN_REJECT
+                              patterns:
+                                - pattern-either:
+                                    - pattern: raise(...)
+                                    - pattern: return false
+                                - pattern-not-inside: $ABORT if $CONDITION
+                                - pattern-not-inside: $ABORT unless $CONDITION
+                      - patterns:
+                          - pattern: |-
+                              if $STORE.verify(...)
+                                ...
+                              else
+                                $...CHAIN_REJECT
+                              end
+                              $...FOLLOW
+                          - metavariable-pattern:
+                              metavariable: $...CHAIN_REJECT
+                              patterns:
+                                - pattern-either:
+                                    - pattern: 'false'
+                                - pattern-not-inside: $ABORT if $CONDITION
+                                - pattern-not-inside: $ABORT unless $CONDITION
+                          - metavariable-regex:
+                              metavariable: $...FOLLOW
+                              regex: \A\s*\z
+                - metavariable-pattern:
+                    metavariable: $...HOST_REJECT
+                    patterns:
+                      - pattern-either:
+                          - pattern: raise(...)
+                      - pattern-not-inside: $ABORT if $CONDITION
+                      - pattern-not-inside: $ABORT unless $CONDITION
       - pattern: $CTX.verify_mode = OpenSSL::SSL::VERIFY_NONE
       - pattern: "$F(..., verify_mode: OpenSSL::SSL::VERIFY_NONE, ...)"
       - pattern: "$F(..., ssl_verify_mode: OpenSSL::SSL::VERIFY_NONE, ...)"

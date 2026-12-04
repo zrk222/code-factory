@@ -2141,6 +2141,7 @@ def test_coordinator_native_foreground_supported_or_fail_closed(
     import io
     import subprocess
     import sys
+    import time
     from factoryline.cli_deep_audit import serve_deep_audit_coordinator
 
     requests = [_coordinator_test_request(tmp_path, op) for op in ("status", "stop")]
@@ -2158,20 +2159,10 @@ def test_coordinator_native_foreground_supported_or_fail_closed(
         assert output.getvalue() == ""
         assert not (tmp_path / ".factory").exists()
         return
+    # The native pipe tests below exercise real-time expiry separately.
+    monkeypatch.setattr(time, "monotonic", lambda: 10.0)
     result = serve_deep_audit_coordinator(tmp_path, ttl, "a" * 32, stream, output)
     rows = [json.loads(line) for line in output.getvalue().splitlines()]
-    if ttl == 1 and any(row["state"] == "INCOMPLETE" for row in rows):
-        assert all(row["state"] in {"OBSERVED", "INCOMPLETE"} for row in rows)
-        assert all(
-            row.get("code") == "E_COORDINATOR_REQUEST"
-            for row in rows
-            if row["state"] == "INCOMPLETE"
-        )
-        assert all(
-            row["authority"] == "none" and row["release_approval"] is False
-            for row in rows
-        )
-        return
     assert [row["state"] for row in rows] == ["OBSERVED", "STOPPED"]
     assert rows[0]["execution_available"] is False
     assert result == rows[-1]
