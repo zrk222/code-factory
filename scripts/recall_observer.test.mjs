@@ -137,12 +137,17 @@ test('investigator routes complete unmatched CodeQL pairs to attribution review 
   const bundle = 'f'.repeat(64);
   const side = { packet_list_sha256: manifest, extraction_coverage_sha256: manifest, sarif_sha256: sourceReport,
     query_sha256: manifest, archive_sha256: manifest };
+  const alternate = { ...alert, detector_families: ['overflow'], on_registered_hunk: true, span: [1, 0, 4], occurrences: 1,
+    alert_sha256: manifest, trace_sha256: reference };
   const paired = { bundle_sha256: bundle, raw_alert_counts: { old: 2, fixed: 0 },
-    family_alert_counts: { old: { total: 0 }, fixed: { total: 0 } }, sides: { old: side, fixed: side } };
+    alternate_family_changed_files: [alternate], family_alert_counts: { old: { total: 0 }, fixed: { total: 0 } },
+    sides: { old: side, fixed: { ...side, sarif_sha256: reference } } };
   const source = (input, nativeBundles = [bundle]) => receipt(caseReceipt({
     next: 'enhance_native_family_model', nativeBundles, traceFlow: {
+      native_detector_pairing: { paired_families: ['sql'], missing_families: [] },
       changed_file_family_alerts: [], native_detector_inputs: [input],
-    },
+    }, coverage: { source_routing: { old: { routes: [{ path: alert.path, sha256: alert.source_sha256 }] },
+      fixed: { routes: [{ path: alert.path, sha256: reference }] } } },
   }));
   const result = investigateRecall(source(paired), investigator);
   assert.equal(result.strict_hits, 1);
@@ -152,6 +157,19 @@ test('investigator routes complete unmatched CodeQL pairs to attribution review 
   assert.equal(evidence.follow_up, 'family_attribution_review_needed');
   assert.deepEqual(evidence.family_attribution_bundles, [bundle]);
   assert.deepEqual(evidence.candidates, []);
+  assert.deepEqual(evidence.family_attribution_candidates, [{ ...alternate, registered_families: ['sql'],
+    bundle_sha256: bundle, query_sha256: manifest, old_sarif_sha256: sourceReport, fixed_sarif_sha256: reference,
+    fixed_source_sha256: reference }]);
+  assert.equal(result.reflection[0].with_review_candidates, 1);
+  const memory = result.family_attribution_patterns[0];
+  assert.deepEqual(memory.cases, [{ advisory: 'case-a', observation_sha256: result.observations[0].observation_sha256 }]);
+  assert.equal(memory.distinct_alerts, 1);
+  assert.equal(memory.distinct_hunk_alerts, 1);
+  const reconsidered = investigateRecall(source(paired), investigator, result);
+  assert.equal(reconsidered.reused_observations, 1);
+  assert.deepEqual(reconsidered.family_attribution_patterns, result.family_attribution_patterns);
+  assert.throws(() => investigateRecall(source({ ...paired, alternate_family_changed_files:
+    [{ ...alternate, detector_families: ['sql'] }] }), investigator), /Unbound alternate family alert/);
   for (const input of [
     source({ ...paired, raw_alert_counts: { old: 2, fixed: 1 } }),
     source({ ...paired, raw_alert_counts: { old: 2 } }),
@@ -165,6 +183,7 @@ test('investigator routes complete unmatched CodeQL pairs to attribution review 
     const { evidence: fallback } = investigateRecall(input, investigator).observations[0];
     assert.equal(fallback.next, 'enhance_native_family_model');
     assert.equal(fallback.family_attribution_bundles, undefined);
+    assert.equal(fallback.family_attribution_candidates, undefined);
   }
 });
 
