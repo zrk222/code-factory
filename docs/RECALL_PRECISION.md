@@ -38,6 +38,12 @@ strict matches. Held-out recall and adjudicated precision were outside this run.
 | Unverified | 28 | 8 | 36 |
 | Total | 130 | 31 | 161 |
 
+The current rule bytes also match the candidate in an 18-repository benign
+control comparison. All paired controls completed, with 40 alerts on each arm
+and no added or removed spans. This comparison used its original pinned profile
+and the baseline immediately before the PHP path-localization change.
+[Control counts and fingerprints](evidence/recall-exposed-161-main-readback.json).
+
 In the earlier 125-match replay, the observer routed 12 of 28 extracted misses
 to detector review, seven to source routing, and five to review of a bound
 finding or trace. The other four require family, location, or fix-scope review.

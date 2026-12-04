@@ -55,6 +55,19 @@
     "php_extraction_sha256": "003fad33f94c031c7fdbf530a311461ab4b54793d0b2c52ce49fa5ce6f6ef0f8",
     "full_score_receipt_sha256": "a1e63426085500dd7f5cd4247ae0e730503b9f625692524ce3d52e07cf1d7b5c"
   },
+  "benign_controls": {
+    "scope": "Retained 18-repository paired control panel for the exact current rules. Uses the original control profile.",
+    "paired_repositories": 18,
+    "baseline_rules_sha256": "a84f17e81296f55f0a939e898ce503044ed8b91afd0a15efd859ac3801992d60",
+    "candidate_rules_sha256": "08efef291d2a8c08e20c910c38c6b4cb8624428a4a2c6395a06584bcd2fa6113",
+    "engine_sha256": "fae553cdfd1badcb30a480ec5c47e3e14355744167bff4303dc45ab436253e7a",
+    "profile_sha256": "8ec08b713a3bd64cd272cda054faab0fe206be45d79258d74b1099f1ab326dd6",
+    "alerts_before": 40,
+    "alerts_after": 40,
+    "added_spans": 0,
+    "removed_spans": 0,
+    "reverified_panel_sha256": "284e6c4f339506e21aa26140e92fa2229b3573607b3ab44bc6f20a1ba937fbee"
+  },
   "scope_recovery": {
     "full_run_sha256": "55d312f2295bdbf340420f9a1310d4a52fedf787a24724700745245ff5fa8d20",
     "targeted_retry_sha256": "00d59d2c6573b8bc946b772823a862f762373623267b3f7e0dbbf3261627ecf6",
