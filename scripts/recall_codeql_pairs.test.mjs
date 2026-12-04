@@ -24,6 +24,7 @@ test('PHP paired scoring keeps family localization and fixed-side residuals sepa
   const offHunkOnly = scoreVerifiedPhpFindings(row, diff, [offHunk, wrongFamily], [], rules);
   assert.equal(offHunkOnly.file_hit, true);
   assert.equal(offHunkOnly.hunk_hit, false);
+  assert.deepEqual(offHunkOnly.changed_file_alerts, { old: [offHunk], fixed: [] });
   const covered = { 'test.sql': ['sample.php'] };
   for (const [peer, expected] of [[{}, undefined], [covered, true]]) {
     const paired = scoreVerifiedPhpFindings(row, diff, [hit], [], rules, undefined, { old: covered, fixed: peer });
@@ -1090,7 +1091,8 @@ test('paired join credits a PHP finding only with same-rule coverage and a clean
     [[], sources, oldRules, 1], [[finding], sources, oldRules, 0], [[], {}, oldRules, 0], [[], {}, ['other'], null],
   ]) {
     childProcess.spawnSync = (command, args, options) => args[2]?.includes('PHP adapter identity differs')
-      ? { status: 0, stdout: JSON.stringify([{ advisory: php.ghsa, sides: {}, findings: { old: [finding], fixed },
+      ? { status: 0, stdout: JSON.stringify([{ advisory: php.ghsa, sides: { old: { sarif_sha256: 'a'.repeat(64) }, fixed: { sarif_sha256: 'b'.repeat(64) } },
+        findings: { old: [finding], fixed },
         rule_ids: { old: oldRules, fixed: fixedRules }, rule_sources: { old: sources, fixed: fixedSources } }]) }
       : original(command, args, options);
     syncBuiltinESMExports();

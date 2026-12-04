@@ -588,7 +588,15 @@ export function scoreVerifiedPhpFindings(row, diff, oldFindings, newFindings, ru
     newFindings = canonical(newFindings);
   }
   const score = scoreCase({ families, hunks, oldFindings, newFindings, rules });
+  const changed = (findings, paths) => findings
+    .filter(({ path, rule }) => paths.has(path) && rules[rule]?.some(family => families.includes(family)))
+    .map(({ rule, path, line, span }) => ({ rule, path, line, ...(span ? { span } : {}) }));
+  const changedFileAlerts = score.file_hit && {
+    old: changed(oldFindings, new Set(Object.keys(hunks))),
+    fixed: changed(newFindings, new Set(Object.values(hunks).map(hunk => hunk.new_path).filter(Boolean))),
+  };
   return { hunk_hit: score.hunk_hit, file_hit: score.file_hit, hunk_findings: score.hunk_findings,
+    ...(changedFileAlerts ? { changed_file_alerts: changedFileAlerts } : {}),
     ...(paired ? { paired_hunk_coverage: true } : {}),
     matched_hunk_families: score.matched_hunk_families, fixed_hunk_residuals: score.fix_side_residual,
     fixed_hunk_residual_spans: score.fix_side_residual_spans ?? [],
@@ -691,7 +699,7 @@ print(json.dumps(rows))
   const asFindings = rows => rows.map(([rule, path, line, start, endLine, end]) => ({
     rule, path, line, ...(start === undefined ? {} : { span: [start, endLine - line, end] }),
   }));
-  const detection = replayed.map(({ advisory, findings, rule_ids, rule_sources }) => {
+  const detection = replayed.map(({ advisory, findings, rule_ids, rule_sources, sides }) => {
     const entry = pattern.get(advisory);
     const fixedRules = new Set(rule_ids.fixed);
     requireProof(rule_ids.old.length === fixedRules.size && rule_ids.old.every(rule => fixedRules.has(rule)),
@@ -701,8 +709,15 @@ print(json.dumps(rows))
       .filter(family => families.has(family)).sort();
     const source = reviewCapturePath(work, entry.captures?.old?.source_root);
     const patch = reviewCapturePath(work, relative(work, join(dirname(source), 'diff.patch')));
-    return { advisory, paired_families, ...scoreVerifiedPhpFindings(entry, readFileSync(patch),
-      asFindings(findings.old), asFindings(findings.fixed), rules, profile.mode, rule_sources) };
+    const { changed_file_alerts, ...scored } = scoreVerifiedPhpFindings(entry, readFileSync(patch),
+      asFindings(findings.old), asFindings(findings.fixed), rules, profile.mode, rule_sources);
+    const review_alerts = changed_file_alerts && Object.fromEntries(['old', 'fixed'].map(side => {
+      const packets = new Map(entry.source_packets[side].map(({ path, sha256 }) => [path, sha256]));
+      return [side, { sarif_sha256: sides[side].sarif_sha256,
+        alerts: changed_file_alerts[side].filter(alert => packets.has(alert.path)).map(alert =>
+          ({ ...alert, source_sha256: packets.get(alert.path), registered_family_match: true })) }];
+    }));
+    return { advisory, paired_families, ...scored, ...(review_alerts ? { review_alerts } : {}) };
   });
   return { bundle_sha256: pin.sha256, verified_pairs: cases.length,
     cases: replayed.map(({ advisory, sides }) => ({ advisory, sides })),
@@ -1194,7 +1209,8 @@ function ruleEvidence(pattern, dispositions, observations, evidence) {
     for (const pair of flow.outside_family_alert_changes ?? []) {
       if (completeBundles.has(pair.bundle_sha256)) record('codeql', 'review_cases', alerts(pair.old));
     }
-    if (flow.php_detector_replay?.file_hit) record('php', 'review_cases', tuples(flow.php_detector_replay.hunk_findings));
+    if (flow.php_detector_replay?.file_hit) record('php', 'review_cases',
+      alerts(flow.php_detector_replay.review_alerts?.old?.alerts) ?? tuples(flow.php_detector_replay.hunk_findings));
   }
   return [...rows.values()].map(({ lane, rule, strict_cases, review_cases, fixed_hunk_residual_cases }) => ({
     lane, rule, strict_cases: strict_cases.size, review_cases: review_cases.size,

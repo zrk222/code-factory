@@ -410,3 +410,36 @@ def page_messages(self, cur, session_id, ids, limit: Optional[int] = None):
     placeholders = ",".join(["?"] * len(ids))
     # ok: python.parameter-sql-text
     cur.execute(f"DELETE FROM {self.table} WHERE id IN ({placeholders})", ids)
+
+
+# ruleid: python.parameter-shell-command
+audit_tokens = ('&&', '|')
+
+
+def filter_fragment(text):
+    if isinstance(text, str):
+        for token in audit_tokens:
+            text = text.replace(token, ' ')
+        return text
+    return text
+
+
+def prepare_fields(fields):
+    return {key: filter_fragment(value) for key, value in fields.items()}
+
+
+class FragmentFixture:
+    def render(self, commands, fields=None):
+        for template in commands:
+            if fields is not None:
+                filtered = prepare_fields(fields)
+                rendered = chevron.render(template, filtered)
+            else:
+                rendered = template
+            try:
+                # ruleid: python.parameter-shell-command
+                result = secure_popen(rendered, allow_operators=self.enabled())
+            except ValueError as error:
+                return error
+            else:
+                return result

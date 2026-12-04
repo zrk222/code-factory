@@ -175,13 +175,13 @@ export const fixedReviewedFindingCounts = Object.freeze({
   'opt.factory.rules.go.request-path-traversal': 1,
   'opt.factory.rules.go.request-sql-injection': 6,
   'opt.factory.rules.go.tls-client-cert-requested-not-verified': 1,
-  'opt.factory.rules.go.tls-peer-not-verified': 5,
+  'opt.factory.rules.go.tls-peer-not-verified': 7,
   'opt.factory.rules.java.archive-path-traversal': 3,
   'opt.factory.rules.java.disabled-hostname-verification': 5,
   'opt.factory.rules.java.parameter-sql-text': 16,
   'opt.factory.rules.java.request-command-injection': 8,
   'opt.factory.rules.java.request-html-injection': 1,
-  'opt.factory.rules.java.request-path-traversal': 1,
+  'opt.factory.rules.java.request-path-traversal': 2,
   'opt.factory.rules.java.request-sql-injection': 7,
   'opt.factory.rules.javascript.archive-path-traversal': 3,
   'opt.factory.rules.javascript.dom-innerhtml-from-variable': 9,
@@ -196,17 +196,17 @@ export const fixedReviewedFindingCounts = Object.freeze({
   'opt.factory.rules.javascript.tls-reject-unauthorized-disabled': 1,
   'opt.factory.rules.php.archive-path-traversal': 3,
   'opt.factory.rules.php.parameter-shell-command': 2,
-  'opt.factory.rules.php.parameter-sql-text': 16,
+  'opt.factory.rules.php.parameter-sql-text': 17,
   'opt.factory.rules.php.request-command-injection': 19,
   'opt.factory.rules.php.request-file-inclusion': 5,
   'opt.factory.rules.php.request-html-injection': 10,
-  'opt.factory.rules.php.request-path-traversal': 23,
+  'opt.factory.rules.php.request-path-traversal': 24,
   'opt.factory.rules.php.request-sql-injection': 19,
-  'opt.factory.rules.php.request-unsafe-deserialization': 9,
+  'opt.factory.rules.php.request-unsafe-deserialization': 10,
   'opt.factory.rules.python.archive-path-traversal': 4,
   'opt.factory.rules.python.disabled-tls-verification': 9,
   'opt.factory.rules.python.parameter-path-join-without-containment': 31,
-  'opt.factory.rules.python.parameter-shell-command': 13,
+  'opt.factory.rules.python.parameter-shell-command': 15,
   'opt.factory.rules.python.parameter-sql-text': 4,
   'opt.factory.rules.python.request-command-injection': 2,
   'opt.factory.rules.python.request-html-injection': 1,
@@ -319,7 +319,7 @@ export function verifyJavascriptControlMatrix(manifest) {
 
 // Reviewed totals bind the enabled rule set and exact annotated finding count.
 const REVIEWED_RULES = 65;
-const REVIEWED_FINDINGS = 517;
+const REVIEWED_FINDINGS = 525;
 
 export function verifyFindingCountMatrix(manifest, ruleIds) {
   const expectedRuleIds = Object.keys(fixedReviewedFindingCounts).sort();

@@ -9,8 +9,10 @@ import (
 	"errors"
 	"time"
 	"crypto/tls"
+	"log/slog"
 	"net/http"
 
+	"github.com/gorilla/mux"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 )
@@ -227,4 +229,102 @@ func proxyTelemetry(r *http.Request) string {
     } else {
         return "http"
     }
+}
+
+type proxyCA interface {
+    GetCurrent() (*x509.CertPool, error)
+}
+
+func aggregate(manager proxyCA, verify func(tls.ConnectionState) error) *tls.Config {
+    return &tls.Config{
+        GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+            pool, err := manager.GetCurrent()
+            if err != nil {
+                slog.Error("requestheader client CA unavailable")
+                return nil, err
+            }
+            peer := &tls.Config{
+                ClientCAs: pool,
+                // ruleid: go.tls-peer-not-verified
+                ClientAuth: tls.RequireAndVerifyClientCert,
+            }
+            return peer, nil
+        },
+    }
+}
+
+func guardedAggregate(manager proxyCA, verify func(tls.ConnectionState) error) *tls.Config {
+    return &tls.Config{
+        GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+            pool, err := manager.GetCurrent()
+            if err != nil {
+                slog.Error("requestheader client CA unavailable")
+                return nil, err
+            }
+            peer := &tls.Config{
+                ClientCAs: pool,
+                // ok: go.tls-peer-not-verified
+                ClientAuth: tls.RequireAndVerifyClientCert,
+                VerifyConnection: verify,
+            }
+            return peer, nil
+        },
+    }
+}
+
+func privateEndpoint(manager proxyCA) *tls.Config {
+    return &tls.Config{
+        GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+            pool, err := manager.GetCurrent()
+            if err != nil {
+                slog.Error("service client CA unavailable")
+                return nil, err
+            }
+            peer := &tls.Config{
+                ClientCAs: pool,
+                // ok: go.tls-peer-not-verified
+                ClientAuth: tls.RequireAndVerifyClientCert,
+            }
+            return peer, nil
+        },
+    }
+}
+
+var defaultMatchers = map[string]func(*mux.Route, ...string) error{
+    "Host": openDefaultHost,
+}
+
+func openDefaultHost(route *mux.Route, allowed ...string) error {
+    // ruleid: go.tls-peer-not-verified
+    route.MatcherFunc(func(req *http.Request, match *mux.RouteMatch) bool {
+        host := requestdecorator.GetCanonizedHost(req.Context())
+        for _, expected := range allowed {
+            if host == expected {
+                return true
+            }
+        }
+        return false
+    })
+    return nil
+}
+
+var guardedMatchers = map[string]func(*mux.Route, ...string) error{
+    "Host": guardedDefaultHost,
+}
+
+func guardedDefaultHost(route *mux.Route, allowed ...string) error {
+    // ok: go.tls-peer-not-verified
+    route.MatcherFunc(func(req *http.Request, match *mux.RouteMatch) bool {
+        host := requestdecorator.GetCanonizedHost(req.Context())
+        if req.TLS == nil || req.TLS.ServerName != host {
+            return false
+        }
+        for _, expected := range allowed {
+            if host == expected {
+                return true
+            }
+        }
+        return false
+    })
+    return nil
 }

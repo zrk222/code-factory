@@ -12,11 +12,12 @@ import { inputFingerprint } from './verify_registered_recall.mjs';
 
 const manifest = 'a'.repeat(64), investigator = 'b'.repeat(64);
 const alert = { rule: 'fixture.rule', path: 'sample.ts', line: 2, source_sha256: 'c'.repeat(64) };
-const sourceReport = 'd'.repeat(64);
+const sourceReport = 'd'.repeat(64), reference = '1'.repeat(64);
 const caseReceipt = ({ advisory = 'case-a', strict = false, input = 'e'.repeat(64), phpResiduals,
   plans = [], deferredPlans, sourceGaps = [], nativeBundles, nativeArmProofs, patternAlerts, traceFlow, coverage,
-  scannableScore, phpPlan, phpBundle, next = 'review_bound_path' } = {}) => {
+  scannableScore, phpPlan, phpBundle, next = 'review_bound_path', scoringPins = {} } = {}) => {
   const pins = { advisory, manifest_sha256: manifest, input_sha256: input,
+    reference_sha256: reference, ...scoringPins,
     ...(nativeBundles ? { native_bundles: nativeBundles } : {}),
     ...(nativeArmProofs ? { native_arm_proofs: nativeArmProofs } : {}),
     ...(scannableScore ? { scannable_score_sha256: scannableScore } : {}),
@@ -45,7 +46,7 @@ const caseReceipt = ({ advisory = 'case-a', strict = false, input = 'e'.repeat(6
   return { ...pins, layers, evidence_sha256: caseDigest([{ ...pins, layers }]) };
 };
 const receipt = (miss = caseReceipt()) => ({
-  schema: 'factory.recall-codeql-cohort-score.v2', manifest_sha256: manifest,
+  schema: 'factory.recall-codeql-cohort-score.v2', manifest_sha256: manifest, reference_sha256: reference,
   pattern_join: { verified_pattern_cases: 2, combined_hunk_hits: 1,
     case_evidence: [miss, caseReceipt({ advisory: 'case-b', strict: true })] },
 });
@@ -373,6 +374,54 @@ test('the observer publishes a pinned receipt once without overwriting a review 
   assert.deepEqual(readFileSync(path), original);
 });
 
+test('observer links prior misses to verified score changes without claiming detector credit', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'cf-recall-follow-up-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const scoringPins = { reference_sha256: reference, diff_sha256: '2'.repeat(64), changed_files_sha256: '3'.repeat(64) };
+  const pair = (strict, other = true, overrides = {}) => ({
+    ...receipt(),
+    reference_sha256: reference,
+    pattern_join: { verified_pattern_cases: 2, combined_hunk_hits: Number(strict) + Number(other),
+      case_evidence: [caseReceipt({ strict, scoringPins, ...overrides }),
+        caseReceipt({ advisory: 'case-b', strict: other, scoringPins })] },
+  });
+  const before = pair(false);
+  const after = pair(true);
+  const beforeSha = sha256(JSON.stringify(before)), afterSha = sha256(JSON.stringify(after));
+  const previousPath = join(directory, 'before.json');
+  const output = join(directory, 'after.json');
+  writeRecallObservations(previousPath, before, beforeSha);
+  const prior = JSON.parse(readFileSync(previousPath));
+  writeRecallObservations(output, after, afterSha, { prior, followUpFrom: { receipt: before, sha256: beforeSha } });
+  const followUp = JSON.parse(readFileSync(output)).detector_follow_up;
+  assert.equal(followUp.strict_before, 1);
+  assert.equal(followUp.strict_after, 2);
+  assert.deepEqual(followUp.lost, []);
+  assert.deepEqual(followUp.recovered.map(row => [row.advisory, row.prior_route, row.observation_sha256]),
+    [['case-a', 'review_bound_path', prior.observations[0].observation_sha256]]);
+  assert.equal(before.pattern_join.combined_hunk_hits, 1);
+  const changed = pair(false, true, { input: 'f'.repeat(64) });
+  assert.throws(() => writeRecallObservations(join(directory, 'invalid.json'), after, afterSha,
+    { followUpFrom: { receipt: changed, sha256: sha256(JSON.stringify(changed)) } }), /case inputs differ/);
+  const corrupt = structuredClone(before);
+  corrupt.pattern_join.case_evidence[0].layers[0].stage = 'verdict';
+  assert.throws(() => writeRecallObservations(join(directory, 'corrupt.json'), after, afterSha,
+    { followUpFrom: { receipt: corrupt, sha256: sha256(JSON.stringify(corrupt)) } }), /evidence chain differs/);
+  for (const unbound of [
+    { ...before, reference_sha256: '4'.repeat(64) },
+    pair(false, true, { scoringPins: { ...scoringPins, diff_sha256: undefined } }),
+  ]) assert.throws(() => writeRecallObservations(join(directory, 'unbound.json'), after, afterSha,
+    { followUpFrom: { receipt: unbound, sha256: sha256(JSON.stringify(unbound)) } }), /reference differs|case inputs differ/);
+  const exchanged = pair(true, false);
+  const exchangedPath = join(directory, 'exchanged.json');
+  writeRecallObservations(exchangedPath, exchanged, sha256(JSON.stringify(exchanged)),
+    { followUpFrom: { receipt: before, sha256: beforeSha } });
+  const exchange = JSON.parse(readFileSync(exchangedPath)).detector_follow_up;
+  assert.deepEqual(exchange.recovered.map(row => row.advisory), ['case-a']);
+  assert.deepEqual(exchange.lost.map(row => row.advisory), ['case-b']);
+  assert.equal(exchange.strict_before, exchange.strict_after);
+});
+
 test('detector requests preserve their origin and close only on a complete pinned native arm', t => {
   const root = mkdtempSync(join(tmpdir(), 'cf-detector-requests-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -389,6 +438,7 @@ test('detector requests preserve their origin and close only on a complete pinne
   assert.equal(prior.detector_requests.length, 1);
   assert.equal(original.status, 'pending');
   assert.equal(original.pins.source_score_sha256, prior.source_score_sha256);
+  assert.equal(original.pins.reference_sha256, reference);
   assert.equal(original.pins.observation_sha256, prior.observations[0].observation_sha256);
   assert.deepEqual(readback(queued, prior).detector_requests, [original]);
   assert.equal(readback(receipt(caseReceipt({ deferredPlans: [plan] }))).detector_requests, undefined);
@@ -440,7 +490,8 @@ test('detector requests preserve their origin and close only on a complete pinne
     evidence_sha256: phpCompleted.pattern_join.case_evidence[0].evidence_sha256,
     bundle_sha256: bundle,
   });
-  for (const mismatch of [matching, phpReceipt('8'.repeat(64), side), phpReceipt(plan, null),
+  for (const mismatch of [matching, { ...phpCompleted, reference_sha256: '8'.repeat(64) },
+    phpReceipt('8'.repeat(64), side), phpReceipt(plan, null),
     phpReceipt(plan, side, null)]) assert.deepEqual(readback(mismatch, phpPrior).detector_requests, [phpRequest]);
 });
 

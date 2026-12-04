@@ -1467,6 +1467,38 @@ rules:
               ...
             }
         - focus-metavariable: $ARG
+      # Pair a deferred local-file parameter with the same property consumed by fopen.
+      - label: PHP_DEFERRED_FILE
+        exact: true
+        patterns:
+          - pattern-inside: |
+              class $TYPE {
+                ...
+                function $OPEN(...) {
+                  ...
+                  foreach ($this->$FILES as $NAME => $ITEM) {
+                    ...
+                    $RESOURCE = fopen((string) $ITEM, ...);
+                    ...
+                  }
+                  ...
+                }
+                ...
+              }
+          - pattern-inside: public function $ADD(..., ?string $PATH, ...) { ... }
+          - pattern: $this->$FILES[$KEY] = $PATH
+          - pattern-not-inside: |
+              $ASSERT::fileExists($PATH);
+              $ASSERT::readable($PATH);
+              $this->$FILES[$KEY] = $PATH;
+          - pattern-not-inside: |
+              if (!stream_is_local($PATH)) {
+                ...
+                throw $ERROR;
+              }
+              ...
+              $this->$FILES[$KEY] = $PATH;
+          - focus-metavariable: $PATH
     pattern-sanitizers:
       - pattern: (int) $VALUE
       - pattern: basename(...)
@@ -1478,6 +1510,10 @@ rules:
       - pattern: (integer) $VALUE
       - pattern: intval(...)
     pattern-sinks:
+      - requires: PHP_DEFERRED_FILE
+        patterns:
+          - pattern: $this->$FILES[$KEY] = $PATH
+          - focus-metavariable: $PATH
       - requires: RAW_TEMPLATE_SELECTOR
         patterns:
         - pattern: $this->$FIELD = (string) $ARG
@@ -1596,6 +1632,41 @@ rules:
     languages: [php]
     mode: taint
     pattern-sources:
+      # A class that owns live process handles cannot restore those handles from serialized data.
+      - label: PHP_UNGUARDED_RESOURCE_OWNER
+        exact: true
+        patterns:
+          - pattern: $RESOURCE->stop()
+          - pattern-inside: |
+              class $OWNER extends $BASE {
+                ...
+                function __destruct() { $this->$CLOSE(); }
+                ...
+                function $CLOSE() {
+                  ...
+                  foreach (array_reverse($this->$RESOURCES) as $RESOURCE) {
+                    ...
+                    if (!$RESOURCE->isRunning()) { continue; }
+                    ...
+                    $RESOURCE->stop();
+                  }
+                  ...
+                  $this->$RESOURCES = [];
+                }
+                ...
+              }
+          - pattern-not-inside: |
+              class $OWNER extends $BASE {
+                ...
+                function __wakeup() { throw $ERROR; }
+                ...
+              }
+          - pattern-not-inside: |
+              class $OWNER extends $BASE {
+                ...
+                function __unserialize(...) { throw $ERROR; }
+                ...
+              }
       - pattern: '$_GET[...]'
         exact: true
       - pattern: '$_POST[...]'
@@ -1647,6 +1718,8 @@ rules:
       - pattern: (integer) $VALUE
       - pattern: intval(...)
     pattern-sinks:
+      - requires: PHP_UNGUARDED_RESOURCE_OWNER
+        pattern: $RESOURCE->stop()
       - patterns:
           - pattern-either:
               - pattern: unserialize($VALUE, ...)
@@ -4085,6 +4158,18 @@ rules:
         - pattern-inside: $RET $F(..., @QueryParam(...) $T $P, ...) { ... }
         - pattern-inside: $RET $F(..., @PathParam(...) $T $P, ...) { ... }
       - pattern: $P
+    # A remote absolute path is still a string. A lexical guard cannot validate its target.
+    - patterns:
+      - pattern: $CHILD.absolutize().getRemote().replace(...)
+      - pattern-inside: |
+          FilePath $CHILD = $ROOT.child(...);
+          ...
+          if (!$CHILD.absolutize().getRemote().replace(...).startsWith($ROOT.absolutize().getRemote().replace(...) + ...)) {
+            ...
+            throw $ERROR;
+          }
+      exact: true
+      label: JAVA_LEXICAL_WORKSPACE_PATH
     pattern-sanitizers:
     - pattern: FilenameUtils.getName(...)
     - pattern: Integer.parseInt(...)
@@ -4095,7 +4180,10 @@ rules:
           metavariable: $HELPER
           regex: (?i).*(safe|saniti[sz]e|contain|within|inside|secure|validate).*
     pattern-sinks:
-    - patterns:
+    - requires: JAVA_LEXICAL_WORKSPACE_PATH
+      pattern: $CHILD.absolutize().getRemote().replace(...).startsWith(...)
+    - requires: __SOURCE__
+      patterns:
       - pattern-either:
         - pattern: new FileInputStream($P, ...)
         - pattern: new FileOutputStream($P, ...)
@@ -4215,7 +4303,7 @@ rules:
       confidence: MEDIUM
       cwe:
       - CWE-22
-      scope: Typed servlet and Spring/JAX-RS handler parameters to local file streams.; a containment check clears the value only as a rejecting guard (raise, return, continue or throw) on the same value before its use.
+      scope: Typed servlet and Spring/JAX-RS handler parameters to local file streams, and lexical workspace containment checks. A containment check clears the value only as a rejecting guard (raise, return, continue or throw) on the same value before its use.
   - id: ruby.request-path-traversal
     message: Request data reaches a filesystem path; resolve against an allowed root and enforce containment before access.
     severity: INFO
@@ -4704,6 +4792,55 @@ rules:
     languages: [python]
     taint:
       sources:
+        # Bind the fragment sanitizer to the actual template and operator-enabled launcher.
+        - label: INCOMPLETE_SHELL_TOKEN_FILTER
+          exact: true
+          all:
+            - inside: |
+                $OPERATORS = $TOKENS
+                ...
+                def $FILTER($VALUE):
+                  ...
+                  if isinstance($VALUE, str):
+                    ...
+                    for $OP in $OPERATORS:
+                      $VALUE = $VALUE.replace($OP, ...)
+                    ...
+                    return $VALUE
+                  ...
+                ...
+                def $PREPARE($DICT):
+                  ...
+                  return {$K: $FILTER($V) for $K, $V in $DICT.items()}
+                ...
+                class $CLASS:
+                  ...
+                  def $RUN(..., $VALUES=None, ...):
+                    ...
+                    for $COMMAND in $COMMANDS:
+                      ...
+                      if $SHOULD_RENDER:
+                        ...
+                        $CLEANED = $PREPARE($VALUES)
+                        $TEXT = chevron.render($COMMAND, $CLEANED)
+                      else:
+                        $TEXT = $COMMAND
+                      ...
+                      try:
+                        $RET = secure_popen($TEXT, ..., allow_operators=self.$ALLOW(), ...)
+                      except $ERROR as $EX:
+                        ...
+                      else:
+                        ...
+                      ...
+                    ...
+                  ...
+            - pattern: $OPERATORS = $TOKENS
+          where:
+            - focus: $TOKENS
+            - metavariable: $TOKENS
+              regex: >-
+                (?s)^[\[(](?=[^\[\]]*["']&&["'])(?![^\[\]]*["']&["'])[^\[\]]*[\])]$
         # Match the lookup and launch before checking cross-method resets in this class.
         - label: CONFIGURED_EXECUTABLE
           exact: true
@@ -4878,6 +5015,22 @@ rules:
         - pattern: int(...)
         - pattern: str(int(...))
       sinks:
+        - requires: INCOMPLETE_SHELL_TOKEN_FILTER
+          all:
+            - pattern: $OPERATORS = $TOKENS
+            - inside: |
+                $OPERATORS = $TOKENS
+                ...
+                def $FILTER($VALUE):
+                  ...
+                  if isinstance($VALUE, str):
+                    ...
+                    for $OP in $OPERATORS:
+                      $VALUE = $VALUE.replace($OP, ...)
+                    ...
+                  ...
+          where:
+            - focus: $TOKENS
         - requires: CONFIGURED_EXECUTABLE
           any:
             - pattern: $CONNECTION.extra_dejson.get(...)
@@ -5700,6 +5853,33 @@ rules:
     languages: [php]
     mode: taint
     pattern-sources:
+      # Shopware aggregation names enter identifier syntax in the SQL aggregation builder.
+      - label: PHP_AGGREGATION_IDENTIFIER
+        exact: true
+        patterns:
+          - pattern: empty($NAME)
+          - pattern-inside: |
+              function $PARSE(..., array $INPUT, ...) {
+                ...
+                $NAME = \array_key_exists('name', $INPUT) ? (string) $INPUT['name'] : null;
+                ...
+                if (empty($NAME) || is_numeric($NAME)) {
+                  ...
+                  return null;
+                }
+                ...
+              }
+          - pattern-regex: >-
+              (?s)\bempty\(\$(?<AGG_NAME>\w+)\)\s*\|\|\s*is_numeric\(\$\k<AGG_NAME>\)(?=[\s\S]{0,3000}?return\s+new\s+AvgAggregation\(\$\k<AGG_NAME>\s*,)
+          - pattern-not-inside: |
+              function $PARSE(...) {
+                ...
+                if (str_contains($NAME, '?') || str_contains($NAME, ':')) {
+                  ...
+                  return null;
+                }
+                ...
+              }
       # Bind the untyped property to its numeric default and the raw query append.
       - label: RAW_OBJECT_SQL_PROPERTY
         exact: true
@@ -5794,6 +5974,8 @@ rules:
     - pattern: array_map('intval', ...)
       exact: true
     pattern-sinks:
+    - requires: PHP_AGGREGATION_IDENTIFIER
+      pattern: empty($NAME)
     - requires: PARAM
       patterns:
       - pattern-inside: |
@@ -8145,6 +8327,75 @@ rules:
     severity: INFO
     languages: [go]
     pattern-either:
+      # The default Host matcher must bind tenant routing to the TLS connection.
+      - patterns:
+          - pattern-inside: |
+              var $MATCHERS = map[string]func(*mux.Route, ...string) error{
+                ...,
+                "Host": $HOST_MATCH,
+                ...,
+              }
+              ...
+              func $HOST_MATCH($ROUTE *mux.Route, $HOSTS ...string) error {
+                ...
+              }
+          - pattern: |
+              $ROUTE.MatcherFunc(func($REQ *http.Request, $MATCH *mux.RouteMatch) bool {
+                $HOST := requestdecorator.GetCanonizedHost($REQ.Context())
+                ...
+                for $INDEX, $EXPECTED := range $HOSTS {
+                  ...
+                  if $HOST == $EXPECTED { return true }
+                  ...
+                }
+                ...
+              })
+          - pattern-not: |
+              $ROUTE.MatcherFunc(func($REQ *http.Request, $MATCH *mux.RouteMatch) bool {
+                ...
+                if <... $REQ.TLS.ServerName ...> { ... }
+                ...
+              })
+      # A Kubernetes requestheader CA authenticates the chain. The proxy name is a separate policy.
+      - patterns:
+          - pattern: '&tls.Config{..., ClientCAs: $POOL, ClientAuth: $MODE, ...}'
+          - pattern-inside: |
+              &tls.Config{
+                ...,
+                GetConfigForClient: func($HELLO *tls.ClientHelloInfo) (*tls.Config, error) {
+                  ...
+                  $POOL, $ERR := $MANAGER.GetCurrent()
+                  if $ERR != nil {
+                    ...
+                    $LOG.Error($PURPOSE)
+                    ...
+                    return nil, $ERR
+                  }
+                  ...
+                  $PEER := &tls.Config{..., ClientCAs: $POOL, ClientAuth: $MODE, ...}
+                  ...
+                  return $PEER, nil
+                },
+                ...,
+              }
+          - metavariable-regex:
+              metavariable: $PURPOSE
+              regex: '(?i)^"[^"]*requestheader[ -]+client[ -]+ca[^"]*"$'
+          - pattern-not: '&tls.Config{..., VerifyPeerCertificate: $VERIFY, ...}'
+          - pattern-not: '&tls.Config{..., VerifyConnection: $VERIFY, ...}'
+          - pattern-not-inside: |
+              $PEER := &tls.Config{...}
+              ...
+              $PEER.VerifyPeerCertificate = $VERIFY
+              ...
+              return $PEER, nil
+          - pattern-not-inside: |
+              $PEER := &tls.Config{...}
+              ...
+              $PEER.VerifyConnection = $VERIFY
+              ...
+              return $PEER, nil
+          - focus-metavariable: $MODE
       # Check validity before using a parsed PEM certificate for signature verification.
       - patterns:
           - pattern: return $CERT.PublicKey.(*rsa.PublicKey), nil
@@ -8303,7 +8554,7 @@ rules:
       category: security
       confidence: LOW
       cwe: ["CWE-295", "CWE-319"]
-      scope: Unverified TLS peer certificates, unconditional insecure gRPC dial options, PEM certificates used without a validity check, decoded WireGuard key material used without a nonempty check, and cookie Secure flags derived without checking direct TLS.
+      scope: Unverified TLS peers, absent requestheader proxy identity callbacks, default Host routing without TLS identity, insecure gRPC dial options, PEM certificates used without a validity check, decoded WireGuard key material used without a nonempty check, and cookie Secure flags derived without checking direct TLS.
   - id: javascript.tls-reject-unauthorized-disabled
     message: Certificate verification is disabled for a TLS connection; remove rejectUnauthorized false and trust the needed CA instead.
     severity: INFO
