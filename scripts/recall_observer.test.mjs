@@ -90,6 +90,49 @@ test('a fixed-side alert matches only its own bound location within a file', () 
   assert.ok(review(spanless).observations[0].evidence.candidates.every(row => row.fixed_side_match === 'same_path_unresolved'));
 });
 
+test('unverified fixed evidence keeps absences uncertain only for its own native bundle', () => {
+  const bundle = '1'.repeat(64), independent = '2'.repeat(64), report = '3'.repeat(64);
+  const finding = { ...alert, span: [1, 0, 9] };
+  const pair = (bundle_sha256, fixed) => ({ bundle_sha256, old_sarif_sha256: sourceReport,
+    fixed_sarif_sha256: report, old: { alerts: [finding] }, fixed });
+  const review = (fixed, nativeBundles = [bundle, independent]) => investigateRecall(receipt(caseReceipt({
+    nativeBundles, traceFlow: { changed_file_family_alerts: [pair(bundle, fixed), pair(independent, { alerts: [], unverified: 0 })] },
+  })), investigator);
+  const results = review({ alerts: [], unverified: 1 });
+  assert.equal(results.strict_hits, 1);
+  const [first, second] = results.observations[0].evidence.candidates;
+  assert.deepEqual([first.bundle_sha256, first.fixed_side_match], [independent, 'no_same_path_alert']);
+  assert.deepEqual([second.bundle_sha256, second.fixed_side_match, second.fixed_side_unverified_alerts],
+    [bundle, 'fixed_evidence_incomplete', 1]);
+  assert.equal(review({ alerts: [finding], unverified: 1 }).observations[0].evidence.candidates.at(-1).fixed_side_match,
+    'same_bound_location');
+  assert.throws(() => review({ alerts: [], unverified: -1 }), /Invalid unverified fixed alert count/);
+  assert.throws(() => review({ alerts: [], unverified: 1 }, [independent]), /Unbound unverified fixed alerts/);
+});
+
+test('trace thread order does not affect matches and verified source steps lead review', () => {
+  const sourceHash = '5'.repeat(64), wrongHash = '6'.repeat(64), secondHash = '7'.repeat(64);
+  const threads = [[{ path: 'alpha.ts', line: 4, source_sha256: sourceHash }, alert],
+    [{ path: 'beta.ts', line: 5, source_sha256: secondHash }, alert]];
+  const finding = { ...alert, registered_family_match: true, traces: threads };
+  const source = (path, sha256, state = 'pattern_parsed') => ({ path, sha256, state, bytes: 10 });
+  const routes = [source('control.ts', sourceHash, 'parser_recheck'), source('alpha.ts', sourceHash),
+    source('alpha.ts', wrongHash), source('beta.ts', secondHash)];
+  const compare = fixed => investigateRecall(receipt(caseReceipt({
+    patternAlerts: { old: { alerts: [finding], sarif_sha256: sourceReport },
+      fixed: { alerts: [{ ...finding, traces: fixed }], sarif_sha256: sourceReport } },
+    coverage: { source_routing: { old: { routes } } },
+  })), investigator);
+  const reviewed = compare(threads.toReversed());
+  assert.equal(reviewed.strict_hits, 1);
+  assert.equal(reviewed.observations[0].evidence.candidates.find(row => row.lane === 'pattern').fixed_side_match,
+    'same_bound_location');
+  assert.deepEqual(reviewed.observations[0].evidence.review_sources.map(({ path, sha256 }) => [path, sha256]),
+    [['alpha.ts', sourceHash], ['beta.ts', secondHash], ['control.ts', sourceHash], ['alpha.ts', wrongHash]]);
+  assert.equal(compare([threads[0]]).observations[0].evidence.candidates.find(row => row.lane === 'pattern').fixed_side_match,
+    'same_path_unresolved');
+});
+
 test('investigator routes complete unmatched CodeQL pairs to attribution review without credit', () => {
   const bundle = 'f'.repeat(64);
   const side = { packet_list_sha256: manifest, extraction_coverage_sha256: manifest, sarif_sha256: sourceReport,

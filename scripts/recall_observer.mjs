@@ -187,34 +187,71 @@ function scannableDetectorGaps(row, sourceRouting) {
   });
 }
 
-function reviewCandidates({ old, fixed }) {
-  const pathKey = ({ rule, path, lane, bundle_sha256 }) => JSON.stringify([rule, path, lane, bundle_sha256]);
-  const locationKey = alert => alert.span || alert.traces
-    ? caseDigest([pathKey(alert), alert.source_sha256, alert.line, alert.span, alert.traces, alert.trace_sha256])
-    : null;
-  const paths = new Set(fixed.map(pathKey));
-  const locations = new Set(fixed.map(locationKey).filter(Boolean));
-  const order = ['no_same_path_alert', 'same_path_unresolved', 'same_bound_location'];
+function unverifiedFixedBundles(pairs, nativeBundles) {
+  const pending = new Map();
+  for (const { bundle_sha256, fixed_sarif_sha256, fixed } of pairs) {
+    if (fixed?.unverified === undefined) continue;
+    requireProof(Number.isSafeInteger(fixed.unverified) && fixed.unverified >= 0, 'Invalid unverified fixed alert count');
+    if (fixed.unverified === 0) continue;
+    requireProof(hex.test(bundle_sha256) && hex.test(fixed_sarif_sha256)
+      && nativeBundles?.includes(bundle_sha256) && !pending.has(bundle_sha256), 'Unbound unverified fixed alerts');
+    pending.set(bundle_sha256, fixed.unverified);
+  }
+  return pending;
+}
+
+function alertPathKey({ rule, path, lane, bundle_sha256 }) {
+  return JSON.stringify([rule, path, lane, bundle_sha256]);
+}
+
+function alertLocationKey(alert) {
+  if (!alert.span && !alert.traces) return null;
+  const threads = alert.traces?.map(thread => caseDigest([thread])).sort();
+  return caseDigest([alertPathKey(alert), alert.source_sha256, alert.line, alert.span, threads, alert.trace_sha256]);
+}
+
+const fixedSideOrder = ['no_same_path_alert', 'fixed_evidence_incomplete', 'same_path_unresolved', 'same_bound_location'];
+
+function reviewCandidates({ old, fixed }, incomplete) {
+  const paths = new Set(fixed.map(alertPathKey));
+  const locations = new Set(fixed.map(alertLocationKey).filter(Boolean));
   return old.map(alert => {
-    const samePath = paths.has(pathKey(alert));
-    const match = locations.has(locationKey(alert)) ? order[2] : samePath ? order[1] : order[0];
-    return { ...alert, fixed_side_alert_on_same_path: samePath, fixed_side_match: match };
-  }).sort((a, b) => order.indexOf(a.fixed_side_match) - order.indexOf(b.fixed_side_match));
+    const samePath = paths.has(alertPathKey(alert));
+    const unverified = alert.lane === 'codeql' ? incomplete.get(alert.bundle_sha256) : undefined;
+    const match = locations.has(alertLocationKey(alert)) ? 'same_bound_location'
+      : samePath ? 'same_path_unresolved' : unverified ? 'fixed_evidence_incomplete' : 'no_same_path_alert';
+    return { ...alert, fixed_side_alert_on_same_path: samePath, fixed_side_match: match,
+      ...(unverified ? { fixed_side_unverified_alerts: unverified } : {}) };
+  }).sort((a, b) => fixedSideOrder.indexOf(a.fixed_side_match) - fixedSideOrder.indexOf(b.fixed_side_match));
+}
+
+function sourceReviewPriority(candidates, traceReviews) {
+  const paths = new Set(candidates.map(alert => alert.path));
+  const bound = new Set();
+  for (const { traces = [] } of candidates) {
+    for (const thread of traces) for (const { path, source_sha256 } of thread) {
+      bound.add(JSON.stringify([path, source_sha256]));
+    }
+  }
+  for (const { candidates: traces } of traceReviews) {
+    for (const { anchor, sink } of traces) { paths.add(anchor.path); paths.add(sink.path); }
+  }
+  return source => Number(paths.has(source.path) || bound.has(JSON.stringify([source.path, source.sha256])));
 }
 
 function observe(row, verifiedSources) {
   const [, coverage, flow, fixedSide, verdict] = row.layers;
   const alerts = evidenceAlerts(flow);
-  const candidates = reviewCandidates(alerts);
+  const candidates = reviewCandidates(alerts,
+    unverifiedFixedBundles(flow.changed_file_family_alerts ?? [], row.native_bundles));
   const trace_reviews = traceReviews(flow, row.native_bundles);
   const { native_detector_inputs, sql_mapper_handoffs, php_detector_replay, outside_family_alert_changes } = flow;
   verifyNonlocalTraces(outside_family_alert_changes, native_detector_inputs);
   const { source_routing, pattern_captures, php_source_accounting } = coverage;
-  const anchors = new Set([...candidates.map(alert => alert.path), ...trace_reviews.flatMap(packet =>
-    packet.candidates.flatMap(({ anchor, sink }) => [anchor.path, sink.path]))]);
+  const sourcePriority = sourceReviewPriority(candidates, trace_reviews);
   const sources = (coverage.source_routing?.old?.routes ?? []).filter(source => hex.test(source.sha256))
     .map(({ path, sha256, bytes, state }) => ({ path, sha256, bytes, state }))
-    .sort((a, b) => Number(anchors.has(b.path)) - Number(anchors.has(a.path))
+    .sort((a, b) => sourcePriority(b) - sourcePriority(a)
       || Number(b.state === 'parser_recheck') - Number(a.state === 'parser_recheck')
       || a.bytes - b.bytes || a.path.localeCompare(b.path, 'en'));
   const bound = new Map(verifiedSources.map(source => [contextKey(source.side, source.path), source]));
