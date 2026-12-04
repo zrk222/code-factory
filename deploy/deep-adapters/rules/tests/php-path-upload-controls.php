@@ -262,10 +262,11 @@ class NonSerializableResources extends ResourceManager {
     }
 }
 
-function unresolvedAlias(array $item, string $kind) {
+function unresolvedAlias(array $item, string $kind, $validation) {
     $alias = \array_key_exists('name', $item) ? (string) $item['name'] : null;
-    // ruleid: php.parameter-sql-text
     if (empty($alias) || is_numeric($alias)) {
+        // ruleid: php.parameter-sql-text
+        $validation->add(new InvalidArgumentException("Expected a name"), "name");
         return null;
     }
     switch ($kind) {
@@ -276,10 +277,11 @@ function unresolvedAlias(array $item, string $kind) {
     }
 }
 
-function validatedAlias(array $item, string $kind) {
+function validatedAlias(array $item, string $kind, $validation) {
     $alias = \array_key_exists('name', $item) ? (string) $item['name'] : null;
-    // ok: php.parameter-sql-text
     if (empty($alias) || is_numeric($alias)) {
+        // ok: php.parameter-sql-text
+        $validation->add(new InvalidArgumentException("Expected a name"), "name");
         return null;
     }
     if (str_contains($alias, '?') || str_contains($alias, ':')) {

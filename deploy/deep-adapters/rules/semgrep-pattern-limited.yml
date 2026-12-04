@@ -5857,20 +5857,21 @@ rules:
       - label: PHP_AGGREGATION_IDENTIFIER
         exact: true
         patterns:
-          - pattern: empty($NAME)
+          - pattern: new $EXCEPTION(...)
           - pattern-inside: |
               function $PARSE(..., array $INPUT, ...) {
                 ...
                 $NAME = \array_key_exists('name', $INPUT) ? (string) $INPUT['name'] : null;
                 ...
                 if (empty($NAME) || is_numeric($NAME)) {
+                  $ERRORS->add(new $EXCEPTION(...), ...);
                   ...
                   return null;
                 }
                 ...
               }
           - pattern-regex: >-
-              (?s)\bempty\(\$(?<AGG_NAME>\w+)\)\s*\|\|\s*is_numeric\(\$\k<AGG_NAME>\)(?=[\s\S]{0,3000}?return\s+new\s+AvgAggregation\(\$\k<AGG_NAME>\s*,)
+              (?s)\bempty\(\$(?<AGG_NAME>\w+)\)\s*\|\|\s*is_numeric\(\$\k<AGG_NAME>\)[\s\S]{0,500}?return\s+null;(?=[\s\S]{0,2500}?return\s+new\s+AvgAggregation\(\$\k<AGG_NAME>\s*,)
           - pattern-not-inside: |
               function $PARSE(...) {
                 ...
@@ -5975,7 +5976,7 @@ rules:
       exact: true
     pattern-sinks:
     - requires: PHP_AGGREGATION_IDENTIFIER
-      pattern: empty($NAME)
+      pattern: new $EXCEPTION(...)
     - requires: PARAM
       patterns:
       - pattern-inside: |
