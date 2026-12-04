@@ -1,0 +1,75 @@
+{
+  "schema": "factory.recall-exposed-paired-summary.v1",
+  "scope": "Exposed development, strict pattern fix-hunk matches",
+  "baseline_commit": "0c534934637dbb1ac2e185edd9c4205261994118",
+  "candidate_commit": "a9a3d1d481778e65fd35110ee59c46803379363b",
+  "baseline_ruleset_sha256": "08efef291d2a8c08e20c910c38c6b4cb8624428a4a2c6395a06584bcd2fa6113",
+  "candidate_ruleset_sha256": "ac237cd4252b78c82648f841686e7fd862ab98a34fff62d036ae22fa8097b2aa",
+  "manifest_sha256": "bb7a28c66c7062256851933a1e746c1fb33327021e53294d3a2e6e10d04deb60",
+  "profile_sha256": "8ec08b713a3bd64cd272cda054faab0fe206be45d79258d74b1099f1ab326dd6",
+  "engine": {
+    "version": "2.1.0",
+    "platform": "Windows",
+    "sha256": "fae553cdfd1badcb30a480ec5c47e3e14355744167bff4303dc45ab436253e7a"
+  },
+  "evaluation": {
+    "decision": "ACCEPT",
+    "registered_cases": 161,
+    "paired_source_packets": 161,
+    "scored_in_each_arm": 159,
+    "strict_hits": [123, 130],
+    "gains": 7,
+    "losses": 0,
+    "new_coverage_gaps": 0,
+    "new_errors_or_timeouts": 0,
+    "fixed_side_residual_alerts": [13, 13],
+    "control_repositories": 18,
+    "control_alerts": [40, 40],
+    "control_failures": 0,
+    "control_plan_sha256": "e333f22d861f7cba11c1d02658fd8f8ecbf0c0c62e97207934f098c1be2cbfee",
+    "receipt_sha256": "56c4ba3dc2df8ecf0bdb073f97de7e7008a81fd7b5e4f5606e70b2b76c117316",
+    "readback_sha256": "dee0ee00b29d3988c65b258ce217568949b3daa5b3b467292e0ae3924f19df03"
+  },
+  "additional_control_panel": {
+    "eligible_files_per_arm": 694,
+    "complete_repositories": 4,
+    "alerts": [1, 1],
+    "new_spans": 0,
+    "removed_spans": 0,
+    "receipt_sha256": "f8f1b5aabb411ca1e275a1fd37c3aeb8043a0ff4538d83de46a31f9939a88c23",
+    "readback_sha256": "986fe88bdc0ee448c02de0aaa07cc6096135d3f6b5439d0ebaf8afb358cc96c6",
+    "sources": [
+      {
+        "repository": "pallets/click",
+        "release": "8.3.0",
+        "commit": "00fadb8904387158ce6e9aa1573be770446895c1",
+        "tree": "73d5f074779cb299d9926091ff1c78a7a97653c9"
+      },
+      {
+        "repository": "pallets/markupsafe",
+        "release": "3.0.3",
+        "commit": "297fc8e356e6836a62087949245d09a28e9f1b13",
+        "tree": "f6cc9d32027d928d7306c3d15e4f9e1653d6de62"
+      },
+      {
+        "repository": "spectreconsole/spectre.console",
+        "release": "0.49.1",
+        "commit": "5d4b2c88e53f538b4ade5fba6207a25b0af80a66",
+        "tree": "c9f987e454d09c1ad494a8a018bbd69ee49bca09"
+      },
+      {
+        "repository": "dtolnay/itoa",
+        "release": "1.0.18",
+        "commit": "af77385d0daf4d0e949e81f2588be2e44f69f086",
+        "tree": "ca02ddf96a245695511b0182ad68ccb92c76b097"
+      }
+    ]
+  },
+  "review_progress": {
+    "alerts_requiring_fresh_review": 270,
+    "first_reviewer_labels": 270,
+    "second_reviewer": "pending",
+    "adjudication": "pending",
+    "intake_sha256": "70d36dfdc9bf1f73a575674578b1627ad324198364a1e1edbcabfcaad04b4110"
+  }
+}
