@@ -2237,7 +2237,7 @@ _OPENGREP_VERSIONS = frozenset({"1.15.0", "2.0.0", "2.1.0"})
 
 def _php_interfile_flags(mode):
     depth, timeout, memory = {
-        "pattern-php-interfile-extended": (6, 55, 1280),
+        "pattern-php-interfile-extended": (8, 55, 1280),
         "pattern-php-interfile-wide": (8, 55, 1280),
     }.get(mode, (3, 30, 512))
     return (

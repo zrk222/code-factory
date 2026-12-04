@@ -3,11 +3,11 @@
   "scope": "Twelve registered exposed PHP capture routes pinned to the current qualified worker. The plan schedules source pairs and confers no detection credit.",
   "engine": "OpenGrep",
   "tool_version": "2.0.0",
-  "image_id": "sha256:136acfdca44eb5f0899cd43ac91802cccc5127371a05e0c396852ea12a6bba15",
+  "image_id": "sha256:a93893cd4933aca1c283b494df754b9d0f74f138bd33fb13ed10fc3578c3850c",
   "manifest_sha256": "bb7a28c66c7062256851933a1e746c1fb33327021e53294d3a2e6e10d04deb60",
   "source_score_sha256": "005e4dc78a542caf87287a08dfd69225c05b986f3024a5cb15b9507cb1d2d487",
-  "profile_sha256": "b87d891ed20a640a4c275a52570613aeabaffa02c3d9e2fcc902df20d920774d",
-  "worker_qualification_sha256": "2fbc0464a2c9f9a7cc70aa00b058216f4852ae300e9df912c38981623e60a239",
+  "profile_sha256": "17d91267ff90fedf78e53ec4c28c94339a113bf52ee57be72cf164a7ad63972b",
+  "worker_qualification_sha256": "2fe7ffc631a2e739cb2b5c47c06f2cf638a9f6bc47bf07172650da436a05ac21",
   "ruleset_sha256": "2884e01148f43278c398b71c724f6810083fb52232b2a5352112b7c363b881d3",
   "cases": [
     {

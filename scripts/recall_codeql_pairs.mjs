@@ -544,7 +544,7 @@ function registeredPhpPlan(pin, manifestSha, cases, referenceCases) {
   const explicit = Boolean(pin);
   if (!pin && manifestSha === 'bb7a28c66c7062256851933a1e746c1fb33327021e53294d3a2e6e10d04deb60') {
     pin = { path: new URL('../docs/evidence/recall-exposed-php-interfile-plan.json', import.meta.url),
-      sha256: 'd97a3b5fbbf1fd789005124da0ede3651c6ebe5b07b0f41f34d394ff2497c434' };
+      sha256: '469b7e6d375c6c7a94d6565aa2a6d0169a6d14892b8ab537a61fd88154f179f5' };
   }
   if (!pin) return new Map();
   const plan = json(readPinnedArtifact(pin.path, pin));
@@ -737,10 +737,56 @@ print(json.dumps(rows))
   });
   return { bundle_sha256: pin.sha256, verified_pairs: cases.length,
     cases: replayed.map(({ advisory, sides }) => ({ advisory, sides })),
-    detection: { scope: 'supplemental PHP paired replay', profile_sha256: worker.profile_sha256,
-      hunk_hits: detection.filter(row => row.hunk_hit).length,
-      hunk_hits_without_fixed_residual: detection.filter(row => row.hunk_hit && !row.fixed_hunk_residuals.length).length,
-      cases: detection } };
+    detection: summarizePhpDetection(detection, worker.profile_sha256) };
+}
+
+function summarizePhpDetection(cases, profile_sha256) {
+  return { scope: 'supplemental PHP paired replay', ...(profile_sha256 ? { profile_sha256 } : {}),
+    hunk_hits: cases.filter(row => row.hunk_hit).length,
+    hunk_hits_without_fixed_residual: cases.filter(row => row.hunk_hit && !row.fixed_hunk_residuals.length).length, cases };
+}
+
+function phpExtractionGroups(pin, caseCount) {
+  const capture = pin.phpExtraction;
+  const bundle = capture && json(readPinnedArtifact(capture.path, capture));
+  if (bundle?.schema !== 'factory.recall-php-extraction-cohort.v1') {
+    return { grouped: false, inputs: [{ plan: pin.phpNativePlan, capture }] };
+  }
+  requireProof(!pin.phpNativePlan && Array.isArray(bundle.bundles) && bundle.bundles.length > 0
+    && bundle.bundles.length <= caseCount, 'PHP cohort must bind its own plans and captures');
+  const root = dirname(realpathSync(capture.path));
+  const resolvePin = ref => ({ ...ref, path: boundPath(root, ref) });
+  return { grouped: true, inputs: bundle.bundles.map(({ plan, capture }) =>
+    ({ plan: resolvePin(plan), capture: resolvePin(capture) })) };
+}
+
+function joinedPhpEvidence(pin, manifestSha, cases, pattern, referenceCases) {
+  const defaults = registeredPhpPlan(null, manifestSha, cases, referenceCases);
+  const { grouped, inputs } = phpExtractionGroups(pin, cases.size);
+  const routes = new Map(defaults), phpCases = new Map(), verified = [];
+  for (const { plan, capture } of inputs) {
+    const planned = plan ? registeredPhpPlan(plan, manifestSha, cases, referenceCases) : defaults;
+    if (!grouped) for (const [advisory, route] of planned) routes.set(advisory, route);
+    if (!capture) continue;
+    const result = verifiedPhpExtraction(capture, pin, planned, pattern, referenceCases);
+    verified.push(result);
+    for (const [index, { advisory, sides }] of result.cases.entries()) {
+      requireProof(!phpCases.has(advisory), 'Duplicate PHP extraction case ' + advisory);
+      const route = planned.get(advisory);
+      routes.set(advisory, route);
+      phpCases.set(advisory, { bundle_sha256: result.bundle_sha256, plan_sha256: route.sha256,
+        sides, detection: result.detection.cases[index] });
+    }
+  }
+  const combined = grouped ? summarizePhpCohort(pin.phpExtraction.sha256, verified, phpCases.size) : verified[0];
+  return { routes, phpCases, combined };
+}
+
+function summarizePhpCohort(bundle_sha256, verified, verified_pairs) {
+  const bundles = verified.map(({ bundle_sha256, verified_pairs, detection }) =>
+    ({ bundle_sha256, verified_pairs, profile_sha256: detection.profile_sha256 }));
+  return { bundle_sha256, verified_pairs, bundles, cases: verified.flatMap(bundle => bundle.cases),
+    detection: summarizePhpDetection(verified.flatMap(bundle => bundle.detection.cases)) };
 }
 
 function pendingEvidence(pattern, outcomes, coverageGaps, referenceCases, dispositions, observations, plans, phpRoutes, phpCases,
@@ -1348,14 +1394,8 @@ function joinPatternScore(pin, manifestSha, casesSha, cases, referenceCases, obs
   });
   const additions = dispositions.filter(row => row.disposition === 'eligible').length;
   const scannable = pin.scannable && scannableRoutes(pin.scannable, score, cases, pattern, patternProof);
-  const phpRoutes = registeredPhpPlan(pin.phpNativePlan, manifestSha, cases, referenceCases);
-  const phpExtraction = pin.phpExtraction && verifiedPhpExtraction(pin.phpExtraction, pin, phpRoutes, pattern, referenceCases);
-  // The supplied plan controls evidence admission. Other registered cases keep their capture routes.
-  const phpFollowUpRoutes = pin.phpNativePlan
-    ? new Map([...registeredPhpPlan(null, manifestSha, cases, referenceCases), ...phpRoutes]) : phpRoutes;
-  const phpCases = new Map((phpExtraction?.cases ?? []).map(({ advisory, sides }, index) =>
-    [advisory, { bundle_sha256: phpExtraction.bundle_sha256, plan_sha256: phpRoutes.get(advisory).sha256,
-      sides, detection: phpExtraction.detection.cases[index] }]));
+  const { routes: phpFollowUpRoutes, phpCases, combined: phpExtraction } =
+    joinedPhpEvidence(pin, manifestSha, cases, pattern, referenceCases);
   const nativeByCase = new Map(dispositions.map(row => [row.advisory, row]));
   for (const [advisory, php] of phpCases) {
     const native = nativeByCase.get(advisory);
@@ -1748,6 +1788,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       + ' [--scannable-score FILE --scannable-score-sha256 HEX] [--pattern-trace-rules FILE] [--php-native-plan FILE --php-native-plan-sha256 HEX] [--php-extraction FILE --php-extraction-sha256 HEX]];'
        + ' append [--observations-out FILE [--git-context RECEIPT SHA256] [--archive-context RECEIPT SHA256]]'
        + ' to emit the review packet alongside a paired score.'
+       + ' PHP extraction accepts one bundle or a cohort of independently pinned plans and bundles.'
        + ' Use pinned rules for trace replay and supplemental CWE attribution, and keep captures beside each score.');
     requireProof(!observationsOut || (extra.length && resolve(out) !== resolve(observationsOut)),
       'Observations require the paired pattern score and a separate output');
