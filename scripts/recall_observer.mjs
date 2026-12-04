@@ -20,6 +20,16 @@ function requireProof(ok, error) {
   if (!ok) throw new Error(error);
 }
 
+function reviewLocalization({ on_registered_hunk, on_deleted_line, localization_diff_sha256 }) {
+  requireProof((on_registered_hunk === undefined || typeof on_registered_hunk === 'boolean')
+    && (on_deleted_line === undefined || typeof on_deleted_line === 'boolean')
+    && (on_deleted_line !== true || on_registered_hunk === true)
+    && (localization_diff_sha256 === undefined || hex.test(localization_diff_sha256)), 'Invalid review localization');
+  return { ...(on_registered_hunk === undefined ? {} : { on_registered_hunk }),
+    ...(on_deleted_line === undefined ? {} : { on_deleted_line }),
+    ...(localization_diff_sha256 === undefined ? {} : { localization_diff_sha256 }) };
+}
+
 function verifyCase(row) {
   const { layers, evidence_sha256, ...pins } = row;
   requireProof(hex.test(row.input_sha256) && layers?.length === stages.length, 'Invalid case evidence');
@@ -45,8 +55,9 @@ function evidenceAlerts(layer) {
       alerts.push(...(report?.alerts ?? []).filter(alert => alert.registered_family_match === true)
         .map(alert => ({ ...alert, lane, report_sha256: report.sarif_sha256 })));
     }
-    const observations = alerts.map(({ rule, path, line, span, source_sha256, report_sha256, traces, lane,
-      bundle_sha256, alert_sha256, trace_sha256, occurrences }) => {
+    const observations = alerts.map(alert => {
+      const { rule, path, line, span, source_sha256, report_sha256, traces, lane,
+        bundle_sha256, alert_sha256, trace_sha256, occurrences } = alert;
       requireProof(typeof rule === 'string' && typeof path === 'string'
         && Number.isSafeInteger(line) && line > 0 && hex.test(source_sha256)
         && hex.test(report_sha256), 'Unbound alert in review packet');
@@ -58,7 +69,7 @@ function evidenceAlerts(layer) {
       if (nativeFingerprint) requireProof(hex.test(alert_sha256) && hex.test(trace_sha256)
         && Number.isSafeInteger(occurrences) && occurrences > 0, 'Unbound native alert fingerprint');
       return { rule, path, line, ...(span ? { span } : {}), lane, ...(bundle_sha256 ? { bundle_sha256 } : {}),
-        source_sha256, report_sha256, ...(traces ? { traces } : {}),
+        source_sha256, report_sha256, ...reviewLocalization(alert), ...(traces ? { traces } : {}),
         ...(nativeFingerprint ? { alert_sha256, trace_sha256, occurrences } : {}) };
     });
     return [side, [...new Map(observations.map(alert => [caseDigest([alert]), alert])).values()]];
@@ -212,6 +223,11 @@ function alertLocationKey(alert) {
 
 const fixedSideOrder = ['no_same_path_alert', 'fixed_evidence_incomplete', 'same_path_unresolved', 'same_bound_location'];
 
+function rankReviewLocalization(a, b) {
+  return Number(b.on_deleted_line === true) - Number(a.on_deleted_line === true)
+    || Number(b.on_registered_hunk === true) - Number(a.on_registered_hunk === true);
+}
+
 function reviewCandidates({ old, fixed }, incomplete) {
   const paths = new Set(fixed.map(alertPathKey));
   const locations = new Set(fixed.map(alertLocationKey).filter(Boolean));
@@ -222,7 +238,8 @@ function reviewCandidates({ old, fixed }, incomplete) {
       : samePath ? 'same_path_unresolved' : unverified ? 'fixed_evidence_incomplete' : 'no_same_path_alert';
     return { ...alert, fixed_side_alert_on_same_path: samePath, fixed_side_match: match,
       ...(unverified ? { fixed_side_unverified_alerts: unverified } : {}) };
-  }).sort((a, b) => fixedSideOrder.indexOf(a.fixed_side_match) - fixedSideOrder.indexOf(b.fixed_side_match));
+  }).sort((a, b) => fixedSideOrder.indexOf(a.fixed_side_match) - fixedSideOrder.indexOf(b.fixed_side_match)
+    || rankReviewLocalization(a, b));
 }
 
 function sourceReviewPriority(candidates, traceReviews) {
@@ -254,12 +271,12 @@ function attributionReviewCandidates(inputs, admitted, registeredFamilies, fixed
         && sha256(JSON.stringify([rule, path, line, span, source_sha256, alert.trace_threads])) === alert_sha256,
         'Unbound alternate family trace');
       const fixed_source_sha256 = fixedSources.get(path);
-      return { ...alert, registered_families: registeredFamilies, bundle_sha256: input.bundle_sha256,
+      return { ...alert, ...reviewLocalization(alert), registered_families: registeredFamilies, bundle_sha256: input.bundle_sha256,
         query_sha256: input.sides.old.query_sha256, old_sarif_sha256: input.sides.old.sarif_sha256,
         fixed_sarif_sha256: input.sides.fixed.sarif_sha256,
         ...(hex.test(fixed_source_sha256) ? { fixed_source_sha256 } : {}) };
     });
-  });
+  }).sort(rankReviewLocalization);
 }
 
 function alternatePatternReviews(flow, routing) {
@@ -278,10 +295,10 @@ function alternatePatternReviews(flow, routing) {
         requireProof(typeof alert.rule === 'string' && Number.isSafeInteger(alert.line) && alert.line > 0
           && hex.test(alert.source_sha256) && alert.source_sha256 === oldSource.sha256,
         'Unbound alternate pattern alert');
-        return [{ ...alert, lane, fixed_source_sha256: fixedSource.sha256,
+        return [{ ...alert, ...reviewLocalization(alert), lane, fixed_source_sha256: fixedSource.sha256,
           old_sarif_sha256: reports.old.sarif_sha256, fixed_sarif_sha256: reports.fixed.sarif_sha256 }];
       });
-    });
+    }).sort(rankReviewLocalization);
 }
 
 function observe(row, verifiedSources) {

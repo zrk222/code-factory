@@ -171,7 +171,8 @@ test('investigator preserves strict score and prioritizes exact evidence for unr
 });
 
 test('different-family pattern alerts are reviewable only after the matching fixed path is parsed', () => {
-  const alternate = { ...alert, span: [2, 1, 11], registered_family_match: false };
+  const alternate = { ...alert, span: [2, 1, 11], registered_family_match: false,
+    on_registered_hunk: true, on_deleted_line: true, localization_diff_sha256: reference };
   const path = alternate.path, fixedSha = '8'.repeat(64);
   const source = (sha256, state) => ({ path, sha256, bytes: 20, state });
   const review = (fixedAlerts = [], fixedState = 'pattern_parsed', oldAlert = alternate) => {
@@ -187,6 +188,9 @@ test('different-family pattern alerts are reviewable only after the matching fix
   assert.equal(observed.strict_hits, 1);
   assert.equal(evidence.next, 'review_pattern_family_attribution');
   assert.equal(evidence.alternate_pattern_candidates[0].fixed_source_sha256, fixedSha);
+  assert.equal(evidence.alternate_pattern_candidates[0].on_deleted_line, true);
+  assert.throws(() => review([], 'pattern_parsed', { ...alternate, on_registered_hunk: false }),
+    /Invalid review localization/);
   assert.equal(review([{ ...alternate, line: 3 }]).observations[0].evidence.alternate_pattern_candidates, undefined);
   assert.equal(review([], 'parser_recheck').observations[0].evidence.alternate_pattern_candidates, undefined);
   assert.throws(() => review([], 'pattern_parsed', { ...alternate, source_sha256: fixedSha }),
@@ -210,6 +214,19 @@ test('a fixed-side alert matches only its own bound location within a file', () 
     [20, true, 'same_path_unresolved'], [20, true, 'same_bound_location'],
   ]);
   assert.ok(review(spanless).observations[0].evidence.candidates.every(row => row.fixed_side_match === 'same_path_unresolved'));
+});
+
+test('deleted lines lead within the same fixed-side evidence class', () => {
+  const context = { ...alert, on_registered_hunk: true, on_deleted_line: false };
+  const deleted = { ...context, line: 3, on_deleted_line: true };
+  const readback = investigateRecall(receipt(caseReceipt({ traceFlow: {
+    changed_file_family_alerts: [{ old: { alerts: [context, deleted] }, fixed: { alerts: [] },
+      old_sarif_sha256: sourceReport, fixed_sarif_sha256: sourceReport }],
+  } })), investigator);
+  assert.deepEqual(readback.observations[0].evidence.candidates.map(row =>
+    [row.line, row.on_deleted_line, row.fixed_side_match]), [
+    [3, true, 'no_same_path_alert'], [2, false, 'no_same_path_alert'],
+  ]);
 });
 
 test('unverified fixed evidence keeps absences uncertain only for its own native bundle', () => {
