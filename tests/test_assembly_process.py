@@ -750,19 +750,15 @@ def test_ci_runs_native_python_matrix_on_all_supported_host_families() -> None:
         "&& 'macos-15' || matrix.os }}"
     )
     assert jobs["test"]["strategy"]["matrix"] == {
-        "os": ["ubuntu-latest", "macos-latest"],
-        "python": ["3.10", "3.11", "3.12"],
-        "exclude": [
-            {"os": "macos-latest", "python": "3.10"},
-            {"os": "macos-latest", "python": "3.11"},
+        "include": [
+            {"os": "ubuntu-latest", "python": "3.11"},
+            {"os": "macos-latest", "python": "3.12"},
         ],
     }
-    assert jobs["test"]["timeout-minutes"].split(" || ") == [
-        "${{ matrix.os == 'ubuntu-latest' && matrix.python == '3.11' && 40",
-        "matrix.os == 'macos-latest' && matrix.python == '3.10' && 35",
-        "matrix.os == 'macos-latest' && 25",
-        "20 }}",
-    ]
+    assert (
+        jobs["test"]["timeout-minutes"]
+        == "${{ matrix.os == 'ubuntu-latest' && 40 || 25 }}"
+    )
     assert jobs["native-process-parity"]["runs-on"] == runner
     assert "native-process-parity:" in workflow
     assert "os: [ubuntu-latest, macos-latest]" in workflow
@@ -778,35 +774,46 @@ def test_candidate_quality_gate_keeps_attribution_floor_and_python_cap() -> None
     assert "<= 474" in workflow
 
 
-def test_ci_windows_shards_keep_all_profiles_and_existing_bounds() -> None:
+@pytest.mark.parametrize(
+    ("os", "versions", "count"),
+    [("windows", ["3.11", "3.12"], 4), ("ubuntu", ["3.10", "3.12"], 2)],
+)
+def test_ci_shards_keep_all_profiles_and_existing_bounds(os, versions, count) -> None:
     import yaml
 
     jobs = yaml.safe_load(Path(".github/workflows/ci.yml").read_text())["jobs"]
     # Windows 3.10 legs were dropped: ubuntu-latest 3.10 covers that runtime and
     # Windows legs bill at ~2x ubuntu, so repeating 3.10 there was pure cost.
-    versions = ["3.11", "3.12"]
-    shards = jobs["windows-shards"]
-    assert shards["runs-on"] == "windows-latest"
+    shards = jobs[f"{os}-shards"]
+    assert shards["runs-on"] == f"{os}-latest"
     assert shards["strategy"]["matrix"] == {
         "python": versions,
-        "shard": [1, 2, 3, 4],
+        "shard": list(range(1, count + 1)),
     }
     assert shards["timeout-minutes"] == 20
     steps = {step.get("name"): step for step in shards["steps"]}
     shard = steps["Test shard"]
     command = shard["run"]
-    assert "--factory-ci-shard=${{ matrix.shard }}/4" in command
+    assert "--factory-ci-shard=${{ matrix.shard }}/" + str(count) in command
     assert "--deselect" not in command and "--ignore" not in command
     assert "Preflight public Node intake" not in steps
     assert "env" not in shard or "PYTEST_ADDOPTS" not in shard.get("env", {})
-    gate = jobs["windows-test"]
-    assert gate["name"] == "test (windows-latest, ${{ matrix.python }})"
-    assert gate["needs"] == "windows-shards" and gate["if"] == "${{ always() }}"
+    gate = jobs[f"{os}-test"]
+    assert gate["name"] == "test (" + os + "-latest, ${{ matrix.python }})"
+    assert gate["needs"] == f"{os}-shards" and gate["if"] == "${{ always() }}"
     assert gate["strategy"]["matrix"]["python"] == versions
     assert gate["steps"][0]["run"] == 'test "$SHARD_RESULT" = success'
+    assert gate["steps"][0]["env"]["SHARD_RESULT"] == (
+        "${{ needs." + os + "-shards.result }}"
+    )
+    if os == "ubuntu":
+        assert steps["Preflight symlinked Python 3.10 runtime"]["if"] == (
+            "matrix.python == '3.10' && matrix.shard == 1"
+        )
 
 
-def test_ci_shards_assign_every_node_exactly_once() -> None:
+@pytest.mark.parametrize("count", [2, 4])
+def test_ci_shards_assign_every_node_exactly_once(count) -> None:
     from types import SimpleNamespace
     from conftest import pytest_collection_modifyitems
 
@@ -815,10 +822,10 @@ def test_ci_shards_assign_every_node_exactly_once() -> None:
         for index in range(513)
     ]
     partitions = []
-    for number in range(1, 5):
+    for number in range(1, count + 1):
         selected = list(nodes)
         config = SimpleNamespace(
-            getoption=lambda key, n=number: (n, 4),
+            getoption=lambda key, n=number: (n, count),
             hook=SimpleNamespace(pytest_deselected=lambda **kwargs: None),
         )
         pytest_collection_modifyitems(config, selected)

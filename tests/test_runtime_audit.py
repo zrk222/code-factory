@@ -1357,17 +1357,19 @@ def test_ci_runtime_coverage_keeps_default_data_file_in_ignored_reports_dir() ->
 
     assert runtime_step["env"]["COVERAGE_FILE"] == ".factory/test-reports/.coverage"
     assert " ".join(runtime_step["run"].split()) == CI_COVERAGE_COMMAND
-    assert " -n 3 " in CI_COVERAGE_COMMAND
+    assert " -n 4 " in CI_COVERAGE_COMMAND
     assert "--cov=factoryline --cov-branch" in CI_COVERAGE_COMMAND
     assert "--factory-ci-shard" not in CI_COVERAGE_COMMAND
-    deadline = workflow["jobs"]["test"]["timeout-minutes"]
-    assert "matrix.os == 'ubuntu-latest' && matrix.python == '3.11' && 40" in deadline
-    assert "matrix.os == 'macos-latest' && matrix.python == '3.10' && 35" in deadline
 
 
 def test_ci_receipt_binds_clean_commit_exact_command_and_required_artifacts(
     tmp_path: Path, monkeypatch
 ) -> None:
+    from factoryline.runtime_coverage import (
+        CI_COVERAGE_COMMAND,
+        _validate_runner_command,
+    )
+
     commit = _git_fixture(tmp_path)
     writer = _writer(tmp_path, monkeypatch, commit, "success")
 
@@ -1386,11 +1388,15 @@ def test_ci_receipt_binds_clean_commit_exact_command_and_required_artifacts(
     assert receipt["commit"] == commit
     assert receipt["dirty_tree"] is False
     assert receipt["exit_code"] == 0
-    assert receipt["command"].endswith(
-        "--cov-report=xml:.factory/test-reports/coverage.xml"
-    )
+    assert receipt["command"] == CI_COVERAGE_COMMAND
     assert receipt["github_actions"]["run_id"] == "12345"
     assert set(receipt["artifacts"]) == {"junit_xml", "coverage_json", "coverage_xml"}
+    _validate_runner_command(receipt, "github-actions", commit)
+    receipt["command"] = CI_COVERAGE_COMMAND.replace(" -n 4 ", " -n 3 ", 1)
+    _validate_runner_command(receipt, "github-actions", commit)
+    receipt["command"] += " --factory-ci-shard=1/2"
+    with pytest.raises(ValueError, match="supported full-suite command"):
+        _validate_runner_command(receipt, "github-actions", commit)
 
 
 def test_failed_ci_run_writes_a_nonpassing_receipt(tmp_path: Path, monkeypatch) -> None:
