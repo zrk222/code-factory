@@ -503,12 +503,14 @@ test('scannable proof resolves exact cross-language routes without awarding stri
   const pinned = (name, data) => { const pin = json(name, data); return { ...pin, path: join(root, pin.path) }; };
   const baseline = pinned('pattern.json', base);
   const supplemental = structuredClone(primary);
-  supplemental.diff_sha256 = 'f'.repeat(64);
+  mkdirSync(join(root, 'scannable'));
+  const patch = write('scannable/diff.patch', `diff --git a/${sideFile.path} b/${sideFile.path}\n--- a/${sideFile.path}\n+++ b/${sideFile.path}\n@@ -1 +1 @@\n-x();\n+x();\n`);
+  supplemental.diff_sha256 = patch.sha256;
   supplemental.hunk_hit = true;
   for (const side of ['old', 'fixed']) supplemental.source_packets[side].unshift(sideFile);
   supplemental.file_coverage = scannedCoverage(supplemental.source_packets);
   for (const side of ['old', 'fixed']) {
-    const source_root = 'scannable-' + side;
+    const source_root = 'scannable/' + side;
     mkdirSync(join(root, source_root, 'frontend'), { recursive: true });
     const [primaryFile] = binding.source_packets[side];
     write(source_root + '/' + primaryFile.path, side === 'old' ? 'VALUE = 1\n' : 'VALUE = 2\n');
@@ -547,7 +549,8 @@ test('scannable proof resolves exact cross-language routes without awarding stri
     { ...sideFile, state: 'pattern_parsed', scope: 'scannable' });
   const supplementalAlerts = { old: { sarif_sha256: supplemental.captures.old.sarif.sha256,
     alerts: [{ rule: 'javascript.review', path: sideFile.path, line: 1, span: [1, 0, 4],
-      source_sha256: sideFile.sha256 }] } };
+      source_sha256: sideFile.sha256, on_registered_hunk: true, on_deleted_line: true,
+      localization_diff_sha256: patch.sha256 }] } };
   assert.deepEqual(evidence.layers[2].cross_language_pattern_alerts, supplementalAlerts);
   assert.deepEqual(result.follow_up[0].cross_language_pattern_alerts, supplementalAlerts);
   assert.deepEqual(verdict.source_follow_up, [{ side: 'fixed', path: sideFile.path, state: 'cross_language' }]);
@@ -566,11 +569,15 @@ test('scannable proof resolves exact cross-language routes without awarding stri
     /Scannable score digest mismatch/);
   assert.throws(() => run(bundle, { ...baseline, scannable: pinned('wrong-engine.json',
     { ...score, engine: { executable_sha256: '0'.repeat(64) } }) }), /does not match the registered scanner/);
-  write('scannable-old/' + sideFile.path, 'y();');
+  const validPatch = readFileSync(join(root, patch.path));
+  write(patch.path, 'changed diff');
+  assert.throws(() => run(bundle, { ...baseline, scannable }), /Pattern review diff differs/);
+  write(patch.path, validPatch);
+  write('scannable/old/' + sideFile.path, 'y();');
   assert.throws(() => run(bundle, { ...baseline, scannable }),
     /report or source bytes differ from the pinned captures/);
-  write('scannable-old/' + sideFile.path, 'x();');
-  const fixedCoverage = json('scannable-fixed.coverage.json', { paths: { scanned:
+  write('scannable/old/' + sideFile.path, 'x();');
+  const fixedCoverage = json('scannable/fixed.coverage.json', { paths: { scanned:
     [binding.source_packets.fixed[0].path, sideFile.path] } });
   supplemental.captures.fixed.native_report = fixedCoverage;
   supplemental.scan_sides.fixed.coverage_report_sha256 = fixedCoverage.sha256;

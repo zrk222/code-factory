@@ -387,7 +387,7 @@ function alternateChangedAlerts(capture, paths, selected, rules) {
   });
 }
 
-function collectFamilyAlerts(old, fixed, families, rules, changes, hunks) {
+function collectFamilyAlerts(old, fixed, families, rules, changes, hunks, deleted) {
   const wanted = new Set(families);
   const selected = new Set(Object.keys(rules).filter(rule => rules[rule].some(family => wanted.has(family))));
   const oldPaths = new Set(changes.filter(change => change.status !== 'A').map(change => change.path));
@@ -407,7 +407,12 @@ function collectFamilyAlerts(old, fixed, families, rules, changes, hunks) {
     return { total, changed: inChangedFiles, outside, unresolved };
   };
   return { matching_query_count: selected.size, old: side(old, path => oldPaths.has(path)),
-    fixed: side(fixed, path => fixedPaths.has(path)), alternate, ...(alternate.length ? { hunks } : {}) };
+    fixed: side(fixed, path => fixedPaths.has(path)), alternate, hunks, deleted };
+}
+
+function oldAlertLocalization({ path, line }, hunks, deleted) {
+  const on_registered_hunk = hunks[path]?.old.includes(line) ?? false;
+  return { on_registered_hunk, ...(deleted ? { on_deleted_line: deleted.get(path)?.has(line) ?? false } : {}) };
 }
 
 function fingerprintAlert({ row, flows, locationsUnresolved }, bindings) {
@@ -448,7 +453,9 @@ function summarizeFamilyAlerts(input, sources, completePair) {
   const changed = Math.max(oldSummary.byte_verified_outside, fixedSummary.byte_verified_outside) > retained;
   const changedFiles = Object.fromEntries(['old', 'fixed'].map(side => {
     const alerts = keys(input[side].changed, sources[side]);
-    return [side, { alerts: difference(alerts, new Map()),
+    const findings = difference(alerts, new Map());
+    return [side, { alerts: side === 'old' ? findings.map(alert =>
+      ({ ...alert, ...oldAlertLocalization(alert, input.hunks, input.deleted) })) : findings,
       unverified: input[side].changed.length - [...alerts.values()].reduce((sum, count) => sum + count, 0) }];
   }));
   const hasChangedFileAlerts = input.old.changed.length || input.fixed.changed.length;
@@ -457,7 +464,7 @@ function summarizeFamilyAlerts(input, sources, completePair) {
   const alternateFamilies = new Map(alternate.map(({ row, detector_families }) => [row.rule, detector_families]));
   const attribution = difference(keys(alternate, sources.old), new Map(), true)
     .map(alert => ({ ...alert, detector_families: alternateFamilies.get(alert.rule),
-      on_registered_hunk: input.hunks[alert.path]?.old.includes(alert.line) ?? false }));
+      ...oldAlertLocalization(alert, input.hunks, input.deleted) }));
   return { matching_query_count: input.matching_query_count,
     unresolved_locations: input.old.unresolved + input.fixed.unresolved,
     old: oldSummary, fixed: fixedSummary, retained_outside: retained,
@@ -887,6 +894,17 @@ function configuredFamilyGaps(path, wanted, byLanguage) {
   return missing.length ? { missing_configured_families: missing } : {};
 }
 
+function localizePatternReview(root, row, scope, source, alerts) {
+  if (!alerts.length) return alerts;
+  const patch = reviewCapturePath(root, relative(root, join(dirname(source), 'diff.patch')));
+  const raw = readFileSync(patch);
+  requireProof(sha256(raw) === row.diff_sha256, 'Pattern review diff differs: ' + row.ghsa);
+  const edits = {};
+  const hunks = parseHunks(raw.toString('utf8'), scopeExtensions(row.ecosystem, scope), edits);
+  return alerts.map(alert => ({ ...alert, ...oldAlertLocalization(alert, hunks, edits.deleted),
+    localization_diff_sha256: row.diff_sha256 }));
+}
+
 function scannableRoutes(pin, primary, cases, pattern, patternProof) {
   const bytes = readFileSync(pin.path);
   requireProof(sha256(bytes) === pin.sha256, 'Scannable score digest mismatch');
@@ -942,7 +960,8 @@ function scannableRoutes(pin, primary, cases, pattern, patternProof) {
             ...(ruleFamilies ? { families, registered_family_match: families.length
               ? families.some(family => wanted.has(family)) : null } : {}) };
         }) : [];
-      return [side, { paths, alerts,
+      return [side, { paths, alerts: side === 'old'
+        ? localizePatternReview(workdir, row, 'scannable', retained[side].source, alerts) : alerts,
         sarif_sha256: row.captures[side].sarif.sha256, coverage_sha256: row.captures[side].native_report.sha256 }];
     })));
     return registered;
@@ -1320,7 +1339,8 @@ function patternReviewAlerts(root, row, ruleFamilies) {
           registered_family_match: ruleFamilies[rule].some(family => families.has(family)),
           ...(traces.length ? { traces } : {}) };
       });
-    return [side, { sarif_sha256: row.captures[side].sarif.sha256, alerts }];
+    return [side, { sarif_sha256: row.captures[side].sarif.sha256,
+      alerts: side === 'old' ? localizePatternReview(root, row, 'ecosystem', retained[side].source, alerts) : alerts }];
   }));
 }
 
@@ -1546,7 +1566,7 @@ function scorePreparedPair(row, context) {
       .map(match => ({ ...match, sink: { path: match.sink.path, line: match.sink.line } })),
     deleted_line_hit: score.edited_lines.deleted_line_hit, fixed_hunk_residuals: score.fix_side_residual.length,
     ...(mapperContext ? { [pendingMapperEdits]: editedLines } : {}),
-    [pendingFamilyAlerts]: collectFamilyAlerts(old, fixed, families, rules, changes, hunks),
+    [pendingFamilyAlerts]: collectFamilyAlerts(old, fixed, families, rules, changes, hunks, editedLines.deleted),
     native_alerts: { old: old.findings.length, fixed: fixed.findings.length },
     native_coverage: { old: old.coverage, fixed: fixed.coverage },
     fingerprints: { old: old.fingerprints, fixed: fixed.fingerprints },
