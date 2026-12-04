@@ -405,10 +405,14 @@ function verifyArchiveContextSource(row, source, root) {
     'Archive context bytes differ');
 }
 
-export function bindArchiveReviewContext(join, context, root, existing = new Map()) {
+function verifyArchiveContextReceipt(join, context) {
   requireProof(context.schema === 'factory.recall-archive-context.v1'
     && hex.test(join.pattern_score_sha256) && context.pattern_score_sha256 === join.pattern_score_sha256
     && Array.isArray(context.rows) && context.requested === context.rows.length, 'Archive context receipt differs');
+}
+
+export function bindArchiveReviewContext(join, context, root, existing = new Map()) {
+  verifyArchiveContextReceipt(join, context);
   const cases = new Map(join.case_evidence.map(row => [row.advisory, row]));
   const bound = new Map(existing), seen = new Set(), verified = new Set();
   for (const source of context.rows) {
