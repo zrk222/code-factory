@@ -237,6 +237,50 @@ test('rejects unresolved cases and extra fixed-side residuals', () => {
   ]);
 });
 
+test('rejects equal-total substitutions of hits and residual findings', () => {
+  const { reference, candidate } = fixture();
+  const lost = candidate.cases[39], gained = candidate.cases[40];
+  const baseline = {
+    schema: 'factory.registered-recall-regression-baseline.v1',
+    manifest_sha256: pins.manifest_sha256,
+    source_score_sha256: rulesHash, local_replay_receipt_sha256: rulesHash,
+    hosted_replay_receipt_sha256: rulesHash,
+    required_hit_ids: [lost.ghsa],
+    fixed_residual_fingerprints: { [lost.ghsa]: [sha256(JSON.stringify(findings[0]))] },
+  };
+  reference.fix_side_residual_alerts = [1, 1];
+  Object.assign(gained, { outcome: 'hit', hunk_hit: true, hunk_findings: findings,
+    matched_hunk_families: ['path'], fix_side_residual: findings });
+  candidate.summary.hunk_hits++;
+  candidate.summary.outcomes.hit++;
+  candidate.summary.outcomes.miss--;
+  candidate.summary.by_family.path.hits++;
+  candidate.summary.fix_side_residual_alerts++;
+  const result = verifyRegisteredRecall(reference, candidate, rulesHash, [], baseline);
+  assert.deepEqual(result.failures, [
+    { code: 'LOST_REGRESSION_BASELINE_HIT', advisory_ids: [lost.ghsa] },
+    { code: 'NEW_FIXED_SIDE_RESIDUAL', advisory_ids: [gained.ghsa] },
+  ]);
+  baseline.required_hit_ids = [gained.ghsa];
+  baseline.fixed_residual_fingerprints = { [gained.ghsa]: [sha256(JSON.stringify(findings[0]))] };
+  assert.equal(verifyRegisteredRecall(reference, candidate, rulesHash, [], baseline).decision, 'ACCEPT');
+  gained.fix_side_residual = [...findings, ...findings];
+  reference.fix_side_residual_alerts = [2, 2];
+  candidate.summary.fix_side_residual_alerts++;
+  assert.deepEqual(verifyRegisteredRecall(reference, candidate, rulesHash, [], baseline).failures,
+    [{ code: 'NEW_FIXED_SIDE_RESIDUAL', advisory_ids: [gained.ghsa] }]);
+  gained.fix_side_residual = [['fixture', 'fixture.js', 0]];
+  candidate.summary.fix_side_residual_alerts--;
+  assert.deepEqual(verifyRegisteredRecall(reference, candidate, rulesHash, [], baseline).failures,
+    [{ code: 'INVALID_FIXED_SIDE_RESIDUAL', advisory_ids: [gained.ghsa] }]);
+  gained.fix_side_residual = [];
+  candidate.summary.fix_side_residual_alerts--;
+  assert.equal(verifyRegisteredRecall(reference, candidate, rulesHash, [], baseline).decision, 'ACCEPT');
+  baseline.required_hit_ids = [gained.ghsa, gained.ghsa];
+  assert.deepEqual(verifyRegisteredRecall(reference, candidate, rulesHash, [], baseline).failures,
+    [{ code: 'REGRESSION_BASELINE_METADATA_MISMATCH' }]);
+});
+
 test('CLI writes a rejected receipt when the reference bytes are unauthenticated', t => {
   const dir = mkdtempSync(join(tmpdir(), 'registered-recall-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
