@@ -8,6 +8,11 @@ around a change inspectable before the team accepts it.
 
 ## What it adds
 
+- An intake grill that gates design work: six stakeholder-interview pillars
+  with a readiness score, so generation and review start from answered
+  questions about utility, focus, and validation instead of taste. See
+  [Prestige Intake Grill](PRESTIGE_INTAKE_GRILL.md).
+
 - A purpose-led design brief, so a developer tool, SaaS interface, or
   marketplace is evaluated against its intended job instead of a generic
   "looks good" standard.
