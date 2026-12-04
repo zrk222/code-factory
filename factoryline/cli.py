@@ -3094,7 +3094,7 @@ def _dispatch_route_group_16(a, capture_command, p):
             print(json.dumps(report, indent=2), file=sys.stderr)
             return 2
         print(json.dumps(report, indent=2))
-        return 0 if "halted_at" not in report else 1
+        return _continuation_exit_code(report)
     return _UNHANDLED
 
 

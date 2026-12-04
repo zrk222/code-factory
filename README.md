@@ -98,6 +98,18 @@ and their compile evidence. For UI projects, the
 [Prestige Intake Grill](docs/PRESTIGE_INTAKE_GRILL.md) leads from readiness to
 token and mutation proof with optional local browser evidence.
 
+Run `factory continue <feature>` after a human assembly pause. It rechecks the
+completed inputs and resumes the saved run. Assembly and continuation use exit
+3 for a human pause, 1 for a halted stage, and 0 for completion or a requested
+dry run. Read the JSON `status` and `next_action` for the exact outcome.
+If a recorded stage was interrupted, inspect its effects before using
+`factory sequence quarantine` to preserve that run and start a replacement.
+For a complete new sequence after changing approved inputs, start the
+replacement in a fresh ForgeLine feature workspace.
+Strict verification rechecks ForgeLine ship intent through SpecLine 0.6,
+the source files behind HSF and Prestige evidence, and the source commit
+behind any required AppForge mobile receipt.
+
 ## Reference
 
 [Runtime assurance](docs/RUNTIME_ASSURANCE.md) ·

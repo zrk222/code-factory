@@ -99,7 +99,9 @@ def _required_stages(
     return required
 
 
-def _ship_intent_failure(rows: list[dict[str, Any]]) -> dict[str, str] | None:
+def _ship_intent_failure(
+    workspace, feature, rows, *, strict=False
+) -> dict[str, str] | None:
     ships = [
         row for row in rows if row["module"] == "forgeline" and row["stage"] == "ship"
     ]
@@ -124,6 +126,13 @@ def _ship_intent_failure(rows: list[dict[str, Any]]) -> dict[str, str] | None:
         return {
             "code": "INTENT_TRACE_UNVERIFIED",
             "detail": "ship receipt does not prove traceable intent",
+        }
+    if (strict or "intent_evidence" in outputs) and not _current_ship_intent(
+        workspace, feature, outputs
+    ):
+        return {
+            "code": "INTENT_TRACE_STALE_OR_UNBOUND",
+            "detail": "Re-run ForgeLine ship with current SpecLine acceptance evidence.",
         }
     return None
 
@@ -308,11 +317,86 @@ def _next_verify_action(
     return f"factory trace {feature} --root {workspace}"
 
 
-def _stage_evidence_audit(by_module, rows, required):
+def _current_ship_intent(workspace: Path, feature: str, outputs: dict) -> bool:
+    """Replay the same native intent and SpecLine evidence checked at ship."""
+    from .assembly import (
+        _forge_receipt_lines,
+        _latest_forge_ship,
+        _validated_forge_acceptance,
+    )
+
+    trace = outputs.get("intent_trace") or {}
+    latest = _latest_forge_ship(_forge_receipt_lines(workspace, feature) or [])
+    if latest is None:
+        return False
+    receipt, line = latest
+    digest = hashlib.sha256(line.encode("utf-8")).hexdigest()
+    intent_hash = trace.get("intent_hash")
+    return (
+        digest == trace.get("forge_receipt_sha256")
+        and receipt.get("shipped") is True
+        and receipt.get("intent_hash") == intent_hash
+        and isinstance(intent_hash, str)
+        and _validated_forge_acceptance(
+            workspace, feature, outputs.get("intent_evidence"), intent_hash
+        )
+    )
+
+
+def _stage_source_blockers(workspace, feature, rows, *, strict=False):
+    from .assembly import _stage_source_inputs
+
+    blockers = []
+    required = {
+        "hsf:compile": {"decision", "goldens"},
+        "hsf:harness-check": {"harness"},
+        "prestige:score": {"ui"},
+        "prestige:states": {"ui"},
+    }
+    for row in rows:
+        stage = f"{row['module']}:{row['stage']}"
+        sources = row["inputs"].get("source_inputs")
+        if row["inputs"].get("source_inputs_error"):
+            blockers.append(
+                {
+                    "code": "STAGE_INPUT_STALE_OR_UNBOUND",
+                    "detail": f"Re-run {stage} with readable source inputs.",
+                }
+            )
+            continue
+        if not (sources is not None or strict and stage in required):
+            continue
+        try:
+            exported = (
+                {"decision": sources["decision"]["path"]}
+                if stage == "hsf:compile"
+                else None
+            )
+            current = (
+                _stage_source_inputs(workspace.resolve(), feature, stage, exported)
+                == sources
+            )
+            current = current and required.get(stage, set()) <= sources.keys()
+        except (OSError, ValueError, KeyError, TypeError):
+            current = False
+        if not current:
+            blockers.append(
+                {
+                    "code": "STAGE_INPUT_STALE_OR_UNBOUND",
+                    "detail": f"Re-run {stage} on current source inputs.",
+                }
+            )
+    return blockers
+
+
+def _stage_evidence_audit(
+    workspace, feature, by_module, rows, required, *, strict=False
+):
     modules, blockers = _module_audit(by_module, required)
-    intent_failure = _ship_intent_failure(rows)
+    intent_failure = _ship_intent_failure(workspace, feature, rows, strict=strict)
     if intent_failure is not None:
         blockers.append(intent_failure)
+    blockers.extend(_stage_source_blockers(workspace, feature, rows, strict=strict))
     return modules, blockers
 
 
@@ -353,11 +437,15 @@ def _verify_selected_run(
 
     rows = rollup_attributions(sequence["stages"])["stages"]
     by_module = _stages_by_module(rows)
-    _, blockers = _stage_evidence_audit(by_module, rows, required)
+    _, blockers = _stage_evidence_audit(
+        workspace, feature, by_module, rows, required, strict=True
+    )
     if release_contract.get("ok"):
         blockers.extend(
             _contract_binding_blockers(required, by_module, release_contract)
         )
+    if blockers:
+        sequence = {**sequence, "ok": False, "status": "stale", "blockers": blockers}
     return sequence, blockers
 
 
@@ -392,7 +480,9 @@ def verify_feature(
         ),
     )
     blockers = _snapshot_blockers(rollup)
-    modules, stage_blockers = _stage_evidence_audit(by_module, rows, required)
+    modules, stage_blockers = _stage_evidence_audit(
+        workspace, feature, by_module, rows, required, strict=strict_release
+    )
     blockers.extend(stage_blockers)
     declared_stage_ids = {
         f"{module}:{stage}" for module, stages in required.items() for stage in stages
@@ -610,6 +700,98 @@ def sequence_binding(manifest: dict, position: int) -> dict:
         "sequence_run_id": manifest["run_id"],
         "sequence_position": position,
         "sequence_manifest_sha256": _hash(manifest),
+    }
+
+
+def _assembly_pause_path(root, feature):
+    directory = _directory(root, feature, "pause-path-probe")
+    path = (
+        directory.parent.parent.with_name("assembly-resume")
+        / f"{_feature_component(feature)}.json"
+    )
+    if path.resolve() != path or path.is_symlink():
+        raise ValueError("assembly resume path must be local and cannot contain links")
+    return path
+
+
+def _save_assembly_pause(root, feature, report, *, active=False):
+    from .contract import write_atomic_json
+
+    path = _assembly_pause_path(root, feature)
+    hold = (
+        active
+        or report.get("paused_at")
+        or report.get("sequence_error")
+        or report.get("resume_refusal")
+    )
+    if hold and report.get("sequence_recorded"):
+        _, manifest = _manifest(root, feature, report["run_id"])
+        checkpoint = {"run_id": report["run_id"], "manifest_sha256": _hash(manifest)}
+        if report.get("resume_refusal"):
+            checkpoint["blocked_reason"] = report["resume_refusal"]
+        write_atomic_json(
+            path,
+            checkpoint,
+            durable=True,
+        )
+    elif report.get("sequence_recorded") and path.exists():
+        path.unlink()
+
+
+class AssemblyResumeBlocked(ValueError):
+    """A paused run needs review before the feature can continue."""
+
+    def __init__(self, run_id: str, detail: str):
+        super().__init__(detail)
+        self.run_id = run_id
+
+
+def _resume_assembly_sequence(root, feature):
+    path = _assembly_pause_path(root, feature)
+    if not path.exists():
+        return None
+    checkpoint = _read(path)
+    run_id = _id(checkpoint.get("run_id"))
+    _, manifest = _manifest(root, feature, run_id)
+    verdict = verify_sequence(root, feature, run_id, set())
+    if verdict.get("quarantined"):
+        return None
+    if checkpoint.get("manifest_sha256") != _hash(manifest):
+        raise AssemblyResumeBlocked(run_id, "The paused assembly plan changed.")
+    if checkpoint.get("blocked_reason"):
+        raise AssemblyResumeBlocked(
+            run_id, "The applicable gates changed since assembly paused."
+        )
+    if verdict["status"] not in {"incomplete", "passed"} or any(
+        row["missing"] != ["intent", "outcome"] for row in verdict["missing_positions"]
+    ):
+        raise AssemblyResumeBlocked(
+            run_id,
+            "The paused run has a recorded stage without a trustworthy outcome. Inspect its effects before starting a replacement run.",
+        )
+    return _resume_assembly_prefix(root, feature, manifest, verdict)
+
+
+def _resume_assembly_prefix(root, feature, manifest, verdict):
+    rows = verdict["stages"]
+    if not rows:
+        return None
+    finished = [f"{row['module']}:{row['stage']}" for row in rows]
+    if finished != manifest["stages"][: len(rows)] or any(
+        row["status"] != "ok" for row in rows
+    ):
+        raise AssemblyResumeBlocked(
+            manifest["run_id"], "The paused assembly prefix is incomplete."
+        )
+    if _stage_source_blockers(root, feature, rows, strict=True):
+        raise AssemblyResumeBlocked(
+            manifest["run_id"],
+            "Completed assembly stage inputs changed during the pause. Restore the approved inputs or quarantine the run.",
+        )
+    return {
+        "run_id": manifest["run_id"],
+        "completed": finished,
+        "planned": manifest["stages"],
     }
 
 
@@ -893,15 +1075,27 @@ def _stage_applies(root, feature, stage) -> bool:
 
 def _begin_assembly_sequence(root, feature, run_id, stages, report) -> bool:
     """Declare required and applicable native stages before assembly runs them."""
+    resumed = report.get("resumed_sequence") or {}
+    completed = set(resumed.get("completed", ()))
     planned = [
-        stage.stage_id for stage in stages if _stage_applies(root, feature, stage)
+        stage.stage_id
+        for stage in stages
+        if stage.stage_id in completed or _stage_applies(root, feature, stage)
     ]
     report["sequence_run_id"] = run_id
     report["sequence_recorded"] = False
     if not planned:
         return True
     try:
-        declare_sequence(root, feature, run_id, planned)
+        if resumed:
+            if planned != resumed["planned"]:
+                report["sequence_recorded"] = True
+                report["resume_refusal"] = (
+                    "Applicable gates changed since assembly paused."
+                )
+                raise ValueError(report["resume_refusal"])
+        else:
+            declare_sequence(root, feature, run_id, planned)
     except (OSError, ValueError) as error:
         _sequence_error(report, "sequence:manifest", error)
         return False
@@ -975,7 +1169,17 @@ def quarantine_sequence(root: Path, feature: str, run_id: str, reason: str) -> d
     if _quarantine(directory, feature, run_id):
         raise FileExistsError("run is already quarantined")
     if verify_sequence(root, feature, run_id, set())["status"] != "unverifiable":
-        raise ValueError("quarantine requires an unverifiable run")
+        try:
+            _resume_assembly_sequence(root, feature)
+        except AssemblyResumeBlocked as blocked:
+            if blocked.run_id != run_id:
+                raise ValueError(
+                    "only the blocked paused run can be quarantined"
+                ) from blocked
+        else:
+            raise ValueError(
+                "quarantine requires an unverifiable run or a blocked paused run"
+            )
     try:
         _, manifest = _manifest(root, feature, run_id)
         digest = _hash(manifest)
@@ -1088,7 +1292,16 @@ def _select_sequence(
             ],
         )
     else:
-        result["assured"] = True
+        failure = _ship_intent_failure(root, feature, verdict["stages"], strict=True)
+        freshness = _stage_source_blockers(
+            root, feature, verdict["stages"], strict=True
+        )
+        blockers = ([failure] if failure else []) + freshness
+        result.update(
+            assured=not blockers,
+            status="stale" if blockers else "passed",
+            blockers=blockers,
+        )
     return result
 
 

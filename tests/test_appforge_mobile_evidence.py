@@ -214,6 +214,38 @@ def test_mobile_evidence_fails_closed_when_a_source_report_changes(
     )
 
 
+def test_release_contract_rejects_mobile_evidence_for_another_commit(tmp_path):
+    from factoryline.release_contract import _sha as policy_sha, verify_release_contract
+    from test_continuation import _release_contract_fixture
+
+    stage = "appforge:mobile-evidence"
+    evidence = Path(".factory/appforge/mobile-evidence.json")
+    candidate, mobile_contract = _candidate(tmp_path), _contract(tmp_path)
+    receipt = verify_mobile_evidence(
+        tmp_path,
+        candidate,
+        mobile_contract,
+        _evidence(tmp_path, mobile_contract),
+        evidence,
+    )
+    assert receipt["ok"]
+    policy, raw = _release_contract_fixture(tmp_path, "mobile", [stage])
+    core = {key: value for key, value in raw.items() if key != "policy_digest"}
+    core.update(evidence={stage: evidence.as_posix()})
+
+    def verify(commit):
+        core["candidate"] = {"source_version": "1.0.0", "source_commit": commit}
+        _write(policy, {**core, "policy_digest": policy_sha(core)})
+        return verify_release_contract(tmp_path, "mobile", policy, {stage})
+
+    correct = verify(CANDIDATE["source_commit"])
+    assert correct["ok"], correct
+    assert correct["external_evidence_sha256"] == {stage: receipt["receipt_sha256"]}
+    wrong = verify("b" * 40)
+    assert not wrong["ok"]
+    assert wrong["marker"] == "RELEASE_CONTRACT_EVIDENCE_CANDIDATE_MISMATCH"
+
+
 def test_mobile_evidence_cli_exposes_the_same_candidate_bound_gate(
     tmp_path: Path, capsys
 ) -> None:
