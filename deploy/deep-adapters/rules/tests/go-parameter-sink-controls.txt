@@ -461,3 +461,26 @@ func (p *BatchRecorder) reviewArgumentPosition(host, label string) error {
 	_, result := p.dispatch.RemoteCommandExecute(host, []string{"fixed"}, batch)
 	return result
 }
+
+func dynamicSearch(ctx *gin.Context) {
+    input, ok := util.JsonArg(ctx, nil)
+    if !ok {
+        return
+    }
+    page, size, query, paths, boxes, types, mode, order, group := parseOptions(input)
+    // ruleid: go.request-sql-injection
+    model.FullTextSearchBlock(query, boxes, paths, types, mode, order, group, page, size)
+}
+
+func roleCheckedSearch(ctx *gin.Context) {
+    input, ok := util.JsonArg(ctx, nil)
+    if !ok {
+        return
+    }
+    page, size, query, paths, boxes, types, mode, order, group := parseOptions(input)
+    if mode == 2 && !model.IsAdminRoleContext(ctx) {
+        return
+    }
+    // ok: go.request-sql-injection
+    model.FullTextSearchBlock(query, boxes, paths, types, mode, order, group, page, size)
+}

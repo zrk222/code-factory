@@ -2260,6 +2260,34 @@ rules:
     languages: [go]
     mode: taint
     pattern-sources:
+      # A request selects the provider's raw SQL search mode without a rejecting role gate.
+      - label: GO_REQUEST_SQL_MODE
+        exact: true
+        patterns:
+          - pattern-inside: |
+              func $HANDLER(..., $CTX *gin.Context, ...) {
+                ...
+                $ARG, $OK := util.JsonArg($CTX, ...)
+                ...
+                $PAGE, $SIZE, $QUERY, $PATHS, $BOXES, $TYPES, $MODE, $ORDER, $GROUP := $PARSE($ARG)
+                ...
+              }
+          - pattern: model.FullTextSearchBlock($QUERY, ..., $MODE, ...)
+          - pattern-not-inside: |
+              if $MODE == 2 && !model.IsAdminRoleContext($CTX) {
+                ...
+                return
+              }
+              ...
+              model.FullTextSearchBlock($QUERY, ..., $MODE, ...)
+          - pattern-not-inside: |
+              if !model.IsAdminRoleContext($CTX) {
+                ...
+                return
+              }
+              ...
+              model.FullTextSearchBlock($QUERY, ..., $MODE, ...)
+          - focus-metavariable: $QUERY
       - patterns:
           - pattern-either:
               - pattern-inside: "func $F(..., $REQ *http.Request, ...) { ... }"
@@ -2319,6 +2347,10 @@ rules:
           - pattern: strconv.ParseUint(...)
           - pattern: strconv.ParseFloat(...)
     pattern-sinks:
+      - requires: GO_REQUEST_SQL_MODE
+        patterns:
+          - pattern: model.FullTextSearchBlock($QUERY, ...)
+          - focus-metavariable: $QUERY
       - patterns:
           - pattern-either:
               - pattern: "$DB.Query($VALUE, ...)"

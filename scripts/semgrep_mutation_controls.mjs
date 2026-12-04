@@ -173,7 +173,7 @@ export const fixedReviewedFindingCounts = Object.freeze({
   'opt.factory.rules.go.request-command-injection': 8,
   'opt.factory.rules.go.request-html-injection': 6,
   'opt.factory.rules.go.request-path-traversal': 1,
-  'opt.factory.rules.go.request-sql-injection': 6,
+  'opt.factory.rules.go.request-sql-injection': 7,
   'opt.factory.rules.go.tls-client-cert-requested-not-verified': 1,
   'opt.factory.rules.go.tls-peer-not-verified': 7,
   'opt.factory.rules.java.archive-path-traversal': 3,
@@ -319,7 +319,7 @@ export function verifyJavascriptControlMatrix(manifest) {
 
 // Reviewed totals bind the enabled rule set and exact annotated finding count.
 const REVIEWED_RULES = 65;
-const REVIEWED_FINDINGS = 525;
+const REVIEWED_FINDINGS = 526;
 
 export function verifyFindingCountMatrix(manifest, ruleIds) {
   const expectedRuleIds = Object.keys(fixedReviewedFindingCounts).sort();
