@@ -1,5 +1,19 @@
 # Recall and precision evidence
 
+## Current exposed development replay
+
+The registered 161-case replay recovered **137 strict fix-hunk matches**, including
+**136 distinct evidence sets**. OpenGrep contributed 130 and verified CodeQL
+evidence contributed seven more. The replay gained seven cases over the pinned
+130-hit baseline, with zero lost hits, zero timeouts and two unscored cases.
+Both arms emitted 13 fixed-side residual alerts.
+
+The observer linked all seven recoveries to earlier miss records. Comparing the
+two fingerprinted scorer receipts took 161 ms median across eight local trials.
+The observer leaves credit with the paired scorer. Both pinned OpenGrep versions
+matched all 526 annotated findings. This replay measures a known development
+cohort. [Readback and fingerprints](evidence/recall-exposed-137-20261204.json).
+
 ## 0.51.0 development results
 
 A fresh December 2 OpenGrep run on the registered exposed cohort measured
@@ -23,7 +37,7 @@ The current release candidate has no fresh held-out recall measurement.
 
 ## Native detection gap
 
-The latest local registered exposed-161 replay measured **125 combined strict
+An earlier local registered exposed-161 replay measured **125 combined strict
 matches** (77.6%). OpenGrep matched 123 cases and verified CodeQL evidence added
 two. Counting shared evidence once gives **124 distinct matches**. This is
 development evidence from a candidate branch.

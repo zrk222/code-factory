@@ -1,0 +1,94 @@
+{
+  "schema": "factory.heldout-preregistration.v1",
+  "registered_at": "2026-12-04T01:46:29.119619+00:00",
+  "state": "registered_before_source_access",
+  "holdout": {
+    "source": "GitHub reviewed advisory metadata with registered CWE families",
+    "selection": {
+      "published": [
+        "2025-01-01",
+        "2026-12-03"
+      ],
+      "require_one_unambiguous_full_git_fix_ref": true,
+      "exclude_prior_development_repositories": true,
+      "per_repository_cap": 2,
+      "per_ecosystem_cap": 32,
+      "additional_prior_manifests_sha256": [
+        "1edf5276c5e09b00bce16c3d6e6e30f2d1d3e3188403872a6f066907202bb8ae",
+        "1edf5276c5e09b00bce16c3d6e6e30f2d1d3e3188403872a6f066907202bb8ae",
+        "5f9ea740a012f35b0b259cbc79b998601ad1831456a31fb66421f84d7895c3b7"
+      ]
+    },
+    "manifest_sha256": "c5dadbf60cf037e0fd379c8af7f0c5353bbc6ab7d9320acc6b35b22eab933bad",
+    "cases_sha256": "80e943f4baa8ca73f236c06380731bdb6b4220037b399355729dc1f931d4f5dc",
+    "metadata_sha256": "dd0480f8562275b23a5b812d512d5c50917718c5bb920cc0a07f9ea0bd31c120",
+    "prior_set_sha256": "fe5b170557ab19b4cdee5736c421438bb62d9da98a3b68958541d0db4b28974d",
+    "registered_cases": 198,
+    "ecosystem_counts": {
+      "PyPI": 32,
+      "Packagist": 32,
+      "npm": 32,
+      "Go": 32,
+      "Maven": 32,
+      "crates.io": 18,
+      "NuGet": 14,
+      "RubyGems": 6
+    }
+  },
+  "arms": {
+    "baseline_rules_sha256": "08efef291d2a8c08e20c910c38c6b4cb8624428a4a2c6395a06584bcd2fa6113",
+    "candidate_rules": {
+      "path": "deploy/deep-adapters/rules/semgrep-pattern-limited.yml",
+      "sha256": "4deb62605ff70fc38d6a91c80983606f8929e3fb83ba7fdb0c31bb03414d40fe"
+    },
+    "shared_profile": {
+      "path": "deploy/deep-adapters/profiles/semgrep-pattern-limited.json",
+      "sha256": "fecc4ca6234921241e6a6193bd4baa63f5f836b666c627fcf073aa63274d4b9e"
+    },
+    "engine": "OpenGrep 2.1.0, Windows x86-64",
+    "engine_sha256": "fae553cdfd1badcb30a480ec5c47e3e14355744167bff4303dc45ab436253e7a",
+    "score_engine_arguments": [
+      "--timeout=15",
+      "--jobs=1"
+    ],
+    "runner_case_jobs": 4,
+    "scanner_path_policy": true
+  },
+  "scorer": {
+    "script": {
+      "path": "scripts/recall_harness.mjs",
+      "sha256": "6809823f3296a4562b1fce4da1ae4b56cd67d7964cbcacc7b06a615d1e65634c"
+    },
+    "coverage": {
+      "path": "scripts/recall_coverage.mjs",
+      "sha256": "e5110602fffa44e641abdcbe4a7e526448bd1d1b33e2ddabb5cc120396a856c1"
+    },
+    "losses": {
+      "path": "scripts/recall_losses.mjs",
+      "sha256": "b5a622969c6f44c1aa267f0780f5083d18e033316e0e0155a9266093349809d8"
+    },
+    "scope": "ecosystem_pattern",
+    "activation": "Exact detector, profile and scorer bytes on GitHub main after merging the detector and cache repair pull requests. Any scorer change requires a superseding fingerprinted registration before any source is opened."
+  },
+  "endpoints": {
+    "primary": "Combined count over the registered 198 cases of old-revision, same-family strict fix-hunk pattern hits with the existing five-line context, per arm, with Wilson 95% intervals.",
+    "paired": "Gained and lost case counts and a two-sided exact paired sign test on discordant cases.",
+    "secondary": [
+      "Shared strict evidence",
+      "Scored-only recall",
+      "Edited-line hits",
+      "Changed-file hits",
+      "Fixed-side residual alerts",
+      "Every outcome class",
+      "Per-ecosystem counts"
+    ],
+    "scope_limit": "This test measures the shipped pattern scanner. Combined native recall and independently adjudicated precision require separate evidence."
+  },
+  "procedure": [
+    "Hold source packets sealed until the merged input fingerprints are checked.",
+    "Run one static baseline and one static candidate arm with identical source policy and settings.",
+    "Keep every unknown, incomplete case and error in the registered denominator.",
+    "Retain technical failures and retry only failed infrastructure work with identical inputs.",
+    "Freeze detection and scoring from the first source access through reporting."
+  ]
+}

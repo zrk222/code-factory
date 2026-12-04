@@ -40,7 +40,7 @@ function evidenceAlerts(layer) {
       ({ ...alert, lane: 'codeql', ...(pair.bundle_sha256 ? { bundle_sha256: pair.bundle_sha256 } : {}),
         report_sha256: pair[side + '_sarif_sha256'] })));
     for (const [lane, reports] of [['scannable', layer.cross_language_pattern_alerts],
-      ['pattern', layer.pattern_review_alerts]]) {
+      ['pattern', layer.pattern_review_alerts], ['php', layer.php_detector_replay?.review_alerts]]) {
       const report = reports?.[side];
       alerts.push(...(report?.alerts ?? []).filter(alert => alert.registered_family_match === true)
         .map(alert => ({ ...alert, lane, report_sha256: report.sarif_sha256 })));
@@ -384,7 +384,6 @@ function hasArchiveBinding(row, { side, path, sha256, archive_sha256, bundle_sha
 
 function verifyArchiveContextSource(row, source, root) {
   const { side, path, local_path, bytes, sha256: memberSha, archive_sha256, bundle_sha256 } = source;
-  verifyCase(row);
   requireProof(!row.layers.at(-1).counted_in_strict_recall && ['old', 'fixed'].includes(side)
     && typeof path === 'string' && path.length > 0
     && Number.isSafeInteger(bytes) && bytes >= 0 && bytes <= 1048576
@@ -394,17 +393,25 @@ function verifyArchiveContextSource(row, source, root) {
     'Archive context bytes differ');
 }
 
-export function bindArchiveReviewContext(join, context, root, existing = new Map()) {
+function verifyArchiveContextReceipt(join, context) {
   requireProof(context.schema === 'factory.recall-archive-context.v1'
     && hex.test(join.pattern_score_sha256) && context.pattern_score_sha256 === join.pattern_score_sha256
     && Array.isArray(context.rows) && context.requested === context.rows.length, 'Archive context receipt differs');
+}
+
+export function bindArchiveReviewContext(join, context, root, existing = new Map()) {
+  verifyArchiveContextReceipt(join, context);
   const cases = new Map(join.case_evidence.map(row => [row.advisory, row]));
-  const bound = new Map(existing), seen = new Set();
+  const bound = new Map(existing), seen = new Set(), verified = new Set();
   for (const source of context.rows) {
     const { advisory, case_input_sha256, side, path, local_path, bytes, sha256: memberSha,
       archive_sha256, bundle_sha256 } = source;
     const row = cases.get(advisory), key = JSON.stringify([advisory, side, path]);
     requireProof(row && row.input_sha256 === case_input_sha256 && !seen.has(key), 'Archive context case differs');
+    if (!verified.has(row)) {
+      verifyCase(row);
+      verified.add(row);
+    }
     verifyArchiveContextSource(row, source, root);
     seen.add(key);
     const current = bound.get(advisory) ?? [];
@@ -575,6 +582,44 @@ export function compareScannableRepairs(before, after, investigatorSha) {
     incidental_paths: incidental, strict_before: strict, strict_after: strict, resolved };
 }
 
+// Compare already-scored receipts. Follow-up reports evidence, never changes a verdict.
+function detectorFollowUp(before, after, previous, investigatorSha, result) {
+  const first = verifyRecallReceipt(before, investigatorSha);
+  const second = verifyRecallReceipt(after, investigatorSha);
+  requireProof(before.manifest_sha256 === after.manifest_sha256
+    && first.verified_pattern_cases === second.verified_pattern_cases
+    && hex.test(before.reference_sha256) && before.reference_sha256 === after.reference_sha256,
+  'Detector follow-up cohort or scoring reference differs');
+  const origin = new Map(first.case_evidence.map(row => [row.advisory, row]));
+  const observations = observationCache(previous, before.manifest_sha256, result.policy_sha256);
+  const recovered = [], lost = [];
+  let strictBefore = 0;
+  for (const row of second.case_evidence) {
+    const old = origin.get(row.advisory);
+    requireProof(old?.manifest_sha256 === row.manifest_sha256 && old.input_sha256 === row.input_sha256
+      && old.reference_sha256 === before.reference_sha256 && row.reference_sha256 === after.reference_sha256
+      && hex.test(row.diff_sha256) && old.diff_sha256 === row.diff_sha256
+      && hex.test(row.changed_files_sha256) && old.changed_files_sha256 === row.changed_files_sha256,
+    'Detector follow-up case inputs differ');
+    origin.delete(row.advisory);
+    verifyCase(old);
+    const former = old.layers.at(-1), current = row.layers.at(-1);
+    requireProof(typeof former.counted_in_strict_recall === 'boolean', 'Invalid prior scoring verdict');
+    strictBefore += Number(former.counted_in_strict_recall);
+    if (former.counted_in_strict_recall === current.counted_in_strict_recall) continue;
+    const pin = { advisory: row.advisory, input_sha256: row.input_sha256, evidence_sha256: old.evidence_sha256 };
+    const prior = observations.get(row.advisory);
+    const observed = sameObservation(prior, pin, prior?.observation_sha256);
+    const change = { ...pin, current_evidence_sha256: row.evidence_sha256, state: current.state ?? null };
+    if (!current.counted_in_strict_recall) { lost.push(change); continue; }
+    recovered.push({ ...change, prior_route: observed ? prior.evidence.next : former.next,
+      ...(observed ? { observation_sha256: prior.observation_sha256 } : {}) });
+  }
+  requireProof(!origin.size && strictBefore === first.combined_hunk_hits
+    && strictBefore + recovered.length - lost.length === result.strict_hits, 'Detector follow-up totals differ');
+  return { strict_before: strictBefore, strict_after: result.strict_hits, recovered, lost };
+}
+
 const captureRoutes = new Set(['capture_registered_pair', 'capture_registered_php_pair']);
 
 function phpDetectorAnswer(row, plan) {
@@ -590,7 +635,8 @@ function phpDetectorAnswer(row, plan) {
 function detectorRequests(receipt, result, sourceScoreSha, prior) {
   const requests = new Map();
   const routeFor = pins => pins.route ?? 'capture_registered_pair';
-  const key = pins => JSON.stringify([pins.advisory, pins.input_sha256, routeFor(pins), pins.plan_sha256]);
+  const key = pins => JSON.stringify([pins.advisory, pins.input_sha256, routeFor(pins), pins.plan_sha256,
+    pins.reference_sha256 ?? null]);
   if (prior?.manifest_sha256 === result.manifest_sha256 && prior.schema === schema) {
     const observations = new Map(prior.observations.map(row => [row.advisory, row]));
     for (const { pins, request_sha256, origin_verified } of prior.detector_requests ?? []) {
@@ -599,22 +645,26 @@ function detectorRequests(receipt, result, sourceScoreSha, prior) {
         'Detector request digest differs');
       const { advisory, input_sha256, evidence_sha256, observation_sha256 } = pins;
       const observed = observations.get(advisory);
-      const verified = prior.source_score_sha256 === pins.source_score_sha256
-        ? sameObservation(observed, { advisory, input_sha256, evidence_sha256 }, observation_sha256)
-          && observed.evidence.next === routeFor(pins) && observed.evidence.plans.includes(pins.plan_sha256)
-        : origin_verified === true;
+      const verified = hex.test(pins.reference_sha256)
+        && (prior.source_score_sha256 === pins.source_score_sha256
+          ? sameObservation(observed, { advisory, input_sha256, evidence_sha256 }, observation_sha256)
+            && observed.evidence.next === routeFor(pins) && observed.evidence.plans.includes(pins.plan_sha256)
+          : origin_verified === true);
       requests.set(key(pins), { pins, request_sha256, origin_verified: Boolean(verified) });
     }
   }
   const rows = new Map(receipt.pattern_join.case_evidence.map(row => [row.advisory, row]));
   for (const { advisory, input_sha256, evidence_sha256, observation_sha256, evidence } of result.observations) {
     if (!captureRoutes.has(evidence.next)) continue;
-    const verdict = rows.get(advisory).layers.at(-1);
-    if (verdict.next !== evidence.next || !hex.test(input_sha256)) continue;
+    const row = rows.get(advisory);
+    const verdict = row.layers.at(-1);
+    if (verdict.next !== evidence.next || !hex.test(input_sha256)
+      || !hex.test(receipt.reference_sha256) || row.reference_sha256 !== receipt.reference_sha256) continue;
     for (const plan_sha256 of verdict.next_plan_sha256s ?? []) {
       if (!hex.test(plan_sha256)) continue;
       const pins = { advisory, input_sha256, route: evidence.next, plan_sha256, evidence_sha256, observation_sha256,
-        manifest_sha256: result.manifest_sha256, policy_sha256: result.policy_sha256, source_score_sha256: sourceScoreSha };
+        manifest_sha256: result.manifest_sha256, reference_sha256: receipt.reference_sha256,
+        policy_sha256: result.policy_sha256, source_score_sha256: sourceScoreSha };
       const id = key(pins);
       if (!requests.has(id)) requests.set(id, { pins, request_sha256: caseDigest([pins]), origin_verified: true });
     }
@@ -628,7 +678,8 @@ function detectorRequests(receipt, result, sourceScoreSha, prior) {
     // unrelated arm keeps the earlier request available for another readback.
     if (request.origin_verified && pins.policy_sha256 === result.policy_sha256 && prior?.policy_sha256 === result.policy_sha256
       && pins.source_score_sha256 !== sourceScoreSha
-      && row?.input_sha256 === pins.input_sha256) {
+      && row?.input_sha256 === pins.input_sha256 && pins.reference_sha256 === receipt.reference_sha256
+      && row?.reference_sha256 === pins.reference_sha256) {
       if (routeFor(pins) === 'capture_registered_php_pair') {
         const proof = phpDetectorAnswer(row, pins.plan_sha256);
         if (proof) return { ...request, status: 'answered', answer: { source_score_sha256: sourceScoreSha,
@@ -654,14 +705,21 @@ function detectorRequests(receipt, result, sourceScoreSha, prior) {
 }
 
 export function writeRecallObservations(out, receipt, sourceScoreSha, options = {}) {
-  const { prior, verifiedContext, contextPins, repairFrom } = options;
+  const { prior, verifiedContext, contextPins, repairFrom, followUpFrom } = options;
   const investigatorSha = sha256(readFileSync(new URL(import.meta.url)));
   const result = investigateRecall(receipt, investigatorSha, prior, verifiedContext);
   requireProof(hex.test(sourceScoreSha), 'Invalid paired score digest');
   const detector_requests = detectorRequests(receipt, result, sourceScoreSha, prior);
   const repair = repairFrom && { before_score_sha256: repairFrom.sha256,
     ...compareScannableRepairs(repairFrom.receipt, receipt, investigatorSha) };
+  requireProof(!followUpFrom || hex.test(followUpFrom.sha256), 'Invalid detector follow-up digest');
+  const followUp = followUpFrom && {
+    before_score_sha256: followUpFrom.sha256,
+    ...detectorFollowUp(followUpFrom.receipt, receipt,
+      prior?.source_score_sha256 === followUpFrom.sha256 ? prior : null, investigatorSha, result),
+  };
   writeFileSync(out, JSON.stringify({ ...result, source_score_sha256: sourceScoreSha, ...contextPins,
+    ...(followUp ? { detector_follow_up: followUp } : {}),
     ...(detector_requests.length ? { detector_requests } : {}),
     ...(repair ? { scannable_repair: repair } : {}) }, null, 2) + '\n',
     { flag: 'wx' });
@@ -688,17 +746,21 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const args = process.argv.slice(2);
     const archiveArgs = args.at(-3) === '--archive-context' ? args.splice(-3) : null;
     const contextArgs = args.at(-4) === '--git-context' ? args.splice(-4) : null;
+    const followUpArgs = args.at(-3) === '--detector-follow-up' ? args.splice(-3) : null;
     const repairArgs = args.at(-3) === '--repair-from' ? args.splice(-3) : null;
     const [input, inputSha, out, prior, priorSha] = args;
     requireProof([3, 5].includes(args.length), 'Usage: recall_observer.mjs SCORE SHA256 OUT [PRIOR PRIOR_SHA256]'
-      + ' [--repair-from SCORE SHA256] [--git-context RECEIPT SHA256 PATTERN_SCORE] [--archive-context RECEIPT SHA256]');
+      + ' [--repair-from SCORE SHA256] [--detector-follow-up SCORE SHA256] [--git-context RECEIPT SHA256 PATTERN_SCORE] [--archive-context RECEIPT SHA256]');
     const receipt = pinned(input, inputSha);
     const context = loadRecallReviewContext(receipt, {
       git: contextArgs && { path: contextArgs[1], sha256: contextArgs[2], patternPath: contextArgs[3] },
       archive: archiveArgs && { path: archiveArgs[1], sha256: archiveArgs[2] },
     });
     const repairFrom = repairArgs ? { receipt: pinned(repairArgs[1], repairArgs[2]), sha256: repairArgs[2] } : null;
-    writeRecallObservations(out, receipt, inputSha, { ...context, prior: prior ? pinned(prior, priorSha) : null, repairFrom });
+    const followUpFrom = followUpArgs
+      ? { receipt: pinned(followUpArgs[1], followUpArgs[2]), sha256: followUpArgs[2] } : null;
+    writeRecallObservations(out, receipt, inputSha,
+      { ...context, prior: prior ? pinned(prior, priorSha) : null, repairFrom, followUpFrom });
   } catch (error) {
     console.error(error.message);
     process.exitCode = 2;

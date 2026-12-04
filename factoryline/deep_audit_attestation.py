@@ -2190,6 +2190,19 @@ def _build_php_interfile_rules(baseline, profile_path, output):
             raise RuntimeAuditError("E_SEMGREP_RULESET", "expected PHP taint rule")
         if rule["id"] == "php.parameter-shell-command":
             rule["paths"]["exclude"].remove("**/migrations/**")
+        # These local structure checks depend on lexical class context, not interfile taint.
+        local_label = {
+            "php.request-path-traversal": "PHP_DEFERRED_FILE",
+            "php.request-unsafe-deserialization": "PHP_UNGUARDED_RESOURCE_OWNER",
+        }.get(rule["id"])
+        if local_label:
+            for key, slot in (
+                ("pattern-sources", "label"),
+                ("pattern-sinks", "requires"),
+            ):
+                rule[key] = [
+                    pattern for pattern in rule[key] if pattern.get(slot) != local_label
+                ]
         rule.setdefault("options", {})["taint_interfile"] = True
         if not split or rule["id"] != inclusion:
             compiled.append(rule)
