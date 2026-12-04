@@ -999,8 +999,43 @@ function advisoryReviewSection(context, result, sourceScoreSha) {
     cases: bindAdvisoryReviewContext(result, sourceScoreSha, context.receipt, context.pattern) } };
 }
 
+function reviewQueue(receipt, result, sourceScoreSha) {
+  const roles = new Map([
+    ['resolve_source_routes', 'source_coverage_reviewer'],
+    ['capture_registered_pair', 'source_coverage_reviewer'],
+    ['enhance_native_family_model', 'detector_reviewer'],
+    ['review_native_family_attribution', 'attribution_reviewer'],
+    ['review_pattern_family_attribution', 'attribution_reviewer'],
+    ['review_registered_fix', 'attribution_reviewer'],
+  ]);
+  const pairings = new Map(receipt.pattern_join.case_evidence.map(row =>
+    [row.advisory, row.layers[2].native_detector_pairing]));
+  const groups = new Map();
+  for (const { advisory, evidence, evidence_sha256, observation_sha256 } of result.observations) {
+    const { next: route, missing_families = [] } = evidence;
+    const { paired_families = [] } = pairings.get(advisory);
+    const families = missing_families.length ? missing_families : paired_families;
+    for (const detector_family of new Set(families.length ? families : [null])) {
+      const id = caseDigest([result.manifest_sha256, route, detector_family]);
+      if (!groups.has(id)) groups.set(id, { id, route, detector_family, cases: [] });
+      groups.get(id).cases.push({ advisory, evidence_sha256, observation_sha256 });
+    }
+  }
+  const items = [...groups.values()].map(({ cases, ...item }) => ({
+    ...item, owner_role: roles.get(item.route) ?? 'recall_evidence_reviewer', distinct_unresolved_cases: cases.length,
+    cases: cases.sort((a, b) => a.advisory.localeCompare(b.advisory, 'en')),
+  })).sort((a, b) => b.distinct_unresolved_cases - a.distinct_unresolved_cases || a.id.localeCompare(b.id, 'en'));
+  const queue = { schema: 'factory.recall-review-queue.v1', authority: 'review_only',
+    manifest_sha256: result.manifest_sha256, source_score_sha256: sourceScoreSha,
+    rank_basis: 'distinct_unresolved_cases', measured_recall_gain: null,
+    items: items.map((item, index) => ({ ...item, rank: index + 1 })) };
+  return { ...queue, queue_sha256: caseDigest([queue]) };
+}
+
 export function writeRecallObservations(out, receipt, sourceScoreSha, options = {}) {
-  const { prior, verifiedContext, contextPins, repairFrom, followUpFrom, advisoryContext } = options;
+  const { prior, verifiedContext, contextPins, repairFrom, followUpFrom, advisoryContext, includeReviewQueue } = options;
+  requireProof(!includeReviewQueue || receipt.manifest_sha256 === exposedReviewManifest,
+    'Review queue requires the registered exposed development manifest');
   const investigatorSha = sha256(readFileSync(new URL(import.meta.url)));
   const verifiedRows = repairFrom ? new WeakSet() : null;
   // A row reference can be reused only inside this synchronous write.
@@ -1023,6 +1058,7 @@ export function writeRecallObservations(out, receipt, sourceScoreSha, options = 
   };
   writeFileSync(out, JSON.stringify({ ...result, source_score_sha256: sourceScoreSha, ...contextPins,
     ...advisoryReviewSection(advisoryContext, result, sourceScoreSha),
+    ...(includeReviewQueue ? { review_queue: reviewQueue(receipt, result, sourceScoreSha) } : {}),
     ...(followUp ? { detector_follow_up: followUp } : {}),
     ...(detector_requests.length ? { detector_requests } : {}),
     ...(repair ? { scannable_repair: repair } : {}) }, null, 2) + '\n',
@@ -1056,6 +1092,8 @@ export function loadRecallReviewContext(receipt, { git, archive, pattern, scanna
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const args = process.argv.slice(2);
+    const includeReviewQueue = args.at(-1) === '--review-queue';
+    if (includeReviewQueue) args.pop();
     const advisoryArgs = args.at(-4) === '--advisory-context' ? args.splice(-4) : null;
     const scannableArgs = args.at(-3) === '--scannable-context' ? args.splice(-3) : null;
     const patternArgs = args.at(-2) === '--pattern-context' ? args.splice(-2) : null;
@@ -1065,8 +1103,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const repairArgs = args.at(-3) === '--repair-from' ? args.splice(-3) : null;
     const [input, inputSha, out, prior, priorSha] = args;
     requireProof([3, 5].includes(args.length), 'Usage: recall_observer.mjs SCORE SHA256 OUT [PRIOR PRIOR_SHA256]'
-      + ' [--repair-from SCORE SHA256] [--detector-follow-up SCORE SHA256] [--git-context RECEIPT SHA256 PATTERN_SCORE] [--archive-context RECEIPT SHA256] [--pattern-context PATTERN_SCORE] [--scannable-context SCORE SHA256] [--advisory-context RECEIPT SHA256 PATTERN_SCORE]');
+      + ' [--repair-from SCORE SHA256] [--detector-follow-up SCORE SHA256] [--git-context RECEIPT SHA256 PATTERN_SCORE] [--archive-context RECEIPT SHA256] [--pattern-context PATTERN_SCORE] [--scannable-context SCORE SHA256] [--advisory-context RECEIPT SHA256 PATTERN_SCORE] [--review-queue]');
     const receipt = pinned(input, inputSha);
+    if (includeReviewQueue) requireProof(receipt.manifest_sha256 === exposedReviewManifest,
+      'Review queue requires the registered exposed development manifest');
     if (advisoryArgs) requireProof(receipt.manifest_sha256 === exposedReviewManifest,
       'Advisory context requires the registered exposed development manifest');
     const context = loadRecallReviewContext(receipt, {
@@ -1083,7 +1123,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const advisoryContext = advisoryArgs && { receipt: pinned(advisoryArgs[1], advisoryArgs[2]), sha256: advisoryArgs[2],
       pattern: pinned(advisoryArgs[3], receipt.pattern_join.pattern_score_sha256) };
     writeRecallObservations(out, receipt, inputSha,
-      { ...context, prior: prior ? pinned(prior, priorSha) : null, repairFrom, followUpFrom, advisoryContext });
+      { ...context, prior: prior ? pinned(prior, priorSha) : null, repairFrom, followUpFrom, advisoryContext, includeReviewQueue });
   } catch (error) {
     console.error(error.message);
     process.exitCode = 2;

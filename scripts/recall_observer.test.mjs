@@ -618,6 +618,64 @@ test('the observer publishes a pinned receipt once without overwriting a review 
   assert.deepEqual(readFileSync(path), original);
 });
 
+test('the opt-in review queue ranks distinct unresolved cases and preserves observation evidence', t => {
+  const root = mkdtempSync(join(tmpdir(), 'cf-recall-review-queue-'));
+  t.after(() => rmSync(root, { recursive: true }));
+  const makeCase = (advisory, missing_families, paired_families, options = {}) => caseReceipt({
+    advisory, manifestSha: exposedManifest,
+    traceFlow: { native_detector_pairing: { missing_families, paired_families } }, ...options,
+  });
+  const cases = [
+    makeCase('miss-a', ['sql', 'sql'], ['xss']),
+    makeCase('miss-b', [], ['sql']),
+    makeCase('miss-c', [], []),
+    makeCase('miss-d', ['sql', 'xss'], [], { next: 'enhance_native_family_model' }),
+    makeCase('strict', [], ['sql'], { strict: true }),
+  ];
+  const input = { ...receipt(), manifest_sha256: exposedManifest,
+    pattern_join: { verified_pattern_cases: cases.length, combined_hunk_hits: 1, case_evidence: cases } };
+  const source = join(root, 'score.json');
+  const out = join(root, 'observations.json');
+  const baseline = join(root, 'baseline.json');
+  const bytes = JSON.stringify(input);
+  writeFileSync(source, bytes);
+  execFileSync(process.execPath, ['scripts/recall_observer.mjs', source, sha256(bytes), out, '--review-queue']);
+  writeRecallObservations(baseline, input, sha256(bytes));
+  const { review_queue: queue, ...legacy } = JSON.parse(readFileSync(out));
+  assert.deepEqual(legacy, JSON.parse(readFileSync(baseline)));
+  assert.equal(legacy.strict_hits, 1);
+  assert.equal(legacy.unresolved_cases, 4);
+  assert.equal(queue.measured_recall_gain, null);
+  assert.equal(queue.authority, 'review_only');
+  assert.equal(queue.source_score_sha256, legacy.source_score_sha256);
+  assert.deepEqual(queue.items.map(item => item.distinct_unresolved_cases), [2, 1, 1, 1]);
+  assert.deepEqual(queue.items.map(item => item.rank), [1, 2, 3, 4]);
+  const first = queue.items[0];
+  assert.equal(first.detector_family, 'sql');
+  assert.equal(first.route, 'review_bound_path');
+  assert.equal(first.owner_role, 'recall_evidence_reviewer');
+  assert.ok(queue.items.filter(item => item.route === 'enhance_native_family_model')
+    .every(item => item.owner_role === 'detector_reviewer'));
+  assert.deepEqual(queue.items.slice(1).map(item => item.id), queue.items.slice(1).map(item => item.id).sort());
+  assert.equal(queue.items.find(item => item.detector_family === null).cases[0].advisory, 'miss-c');
+  assert.deepEqual(first.cases, legacy.observations.slice(0, 2).map(
+    ({ advisory, evidence_sha256, observation_sha256 }) => ({ advisory, evidence_sha256, observation_sha256 })));
+  const { queue_sha256, ...payload } = queue;
+  assert.equal(queue_sha256, caseDigest([payload]));
+});
+
+test('the review queue refuses an unregistered manifest and a broken observation chain', t => {
+  const root = mkdtempSync(join(tmpdir(), 'cf-recall-review-rejected-'));
+  t.after(() => rmSync(root, { recursive: true }));
+  const out = join(root, 'observations.json');
+  assert.throws(() => writeRecallObservations(out, { ...receipt(), scope: 'exposed_development' }, reference,
+    { includeReviewQueue: true }), /registered exposed development manifest/);
+  const input = { ...receipt(), manifest_sha256: exposedManifest };
+  input.pattern_join.case_evidence[0].layers[2].native_detector_pairing.missing_families.push('sql');
+  assert.throws(() => writeRecallObservations(out, input, reference, { includeReviewQueue: true }), /chain differs/);
+  assert.throws(() => readFileSync(out), { code: 'ENOENT' });
+});
+
 test('observer links prior misses to verified score changes without claiming detector credit', t => {
   const directory = mkdtempSync(join(tmpdir(), 'cf-recall-follow-up-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
