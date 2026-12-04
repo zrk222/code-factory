@@ -582,6 +582,8 @@ export function compareScannableRepairs(before, after, investigatorSha) {
     incidental_paths: incidental, strict_before: strict, strict_after: strict, resolved };
 }
 
+const strictAttributions = new Set(['registered_hunk_hit', 'verified_native_addition', 'verified_php_addition']);
+
 // Compare already-scored receipts. Follow-up reports evidence, never changes a verdict.
 function detectorFollowUp(before, after, previous, investigatorSha, result) {
   const first = verifyRecallReceipt(before, investigatorSha);
@@ -592,7 +594,7 @@ function detectorFollowUp(before, after, previous, investigatorSha, result) {
   'Detector follow-up cohort or scoring reference differs');
   const origin = new Map(first.case_evidence.map(row => [row.advisory, row]));
   const observations = observationCache(previous, before.manifest_sha256, result.policy_sha256);
-  const recovered = [], lost = [];
+  const recovered = [], lost = [], attributionChanges = [];
   let strictBefore = 0;
   for (const row of second.case_evidence) {
     const old = origin.get(row.advisory);
@@ -606,8 +608,15 @@ function detectorFollowUp(before, after, previous, investigatorSha, result) {
     const former = old.layers.at(-1), current = row.layers.at(-1);
     requireProof(typeof former.counted_in_strict_recall === 'boolean', 'Invalid prior scoring verdict');
     strictBefore += Number(former.counted_in_strict_recall);
-    if (former.counted_in_strict_recall === current.counted_in_strict_recall) continue;
     const pin = { advisory: row.advisory, input_sha256: row.input_sha256, evidence_sha256: old.evidence_sha256 };
+    if (former.counted_in_strict_recall === current.counted_in_strict_recall) {
+      if (current.counted_in_strict_recall && former.state !== current.state
+        && strictAttributions.has(former.state) && strictAttributions.has(current.state)) {
+        attributionChanges.push({ ...pin, current_evidence_sha256: row.evidence_sha256,
+          previous_state: former.state, state: current.state });
+      }
+      continue;
+    }
     const prior = observations.get(row.advisory);
     const observed = sameObservation(prior, pin, prior?.observation_sha256);
     const change = { ...pin, current_evidence_sha256: row.evidence_sha256, state: current.state ?? null };
@@ -617,7 +626,8 @@ function detectorFollowUp(before, after, previous, investigatorSha, result) {
   }
   requireProof(!origin.size && strictBefore === first.combined_hunk_hits
     && strictBefore + recovered.length - lost.length === result.strict_hits, 'Detector follow-up totals differ');
-  return { strict_before: strictBefore, strict_after: result.strict_hits, recovered, lost };
+  return { strict_before: strictBefore, strict_after: result.strict_hits, recovered, lost,
+    ...(attributionChanges.length ? { attribution_changes: attributionChanges } : {}) };
 }
 
 const captureRoutes = new Set(['capture_registered_pair', 'capture_registered_php_pair']);

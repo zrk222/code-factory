@@ -15,7 +15,7 @@ const alert = { rule: 'fixture.rule', path: 'sample.ts', line: 2, source_sha256:
 const sourceReport = 'd'.repeat(64), reference = '1'.repeat(64);
 const caseReceipt = ({ advisory = 'case-a', strict = false, input = 'e'.repeat(64), phpResiduals,
   plans = [], deferredPlans, sourceGaps = [], nativeBundles, nativeArmProofs, patternAlerts, traceFlow, coverage,
-  scannableScore, phpPlan, phpBundle, next = 'review_bound_path', nextAfterSource, scoringPins = {} } = {}) => {
+  scannableScore, phpPlan, phpBundle, next = 'review_bound_path', nextAfterSource, state, scoringPins = {} } = {}) => {
   const pins = { advisory, manifest_sha256: manifest, input_sha256: input,
     reference_sha256: reference, ...scoringPins,
     ...(nativeBundles ? { native_bundles: nativeBundles } : {}),
@@ -36,7 +36,7 @@ const caseReceipt = ({ advisory = 'case-a', strict = false, input = 'e'.repeat(6
     { stage: 'fixed_side', pattern_hunk_residuals: 0, native_hunk_residuals: 1,
       ...(phpResiduals === undefined ? {} : { php_hunk_residuals: phpResiduals }) },
     { stage: 'verdict', counted_in_strict_recall: strict, next: strict ? null : next,
-      next_plan_sha256s: plans, source_follow_up: sourceGaps,
+      ...(state ? { state } : {}), next_plan_sha256s: plans, source_follow_up: sourceGaps,
       ...(nextAfterSource ? { next_after_source_routes: nextAfterSource } : {}),
       ...(deferredPlans ? { deferred_plan_sha256s: deferredPlans } : {}) },
   ].map(layer => {
@@ -421,6 +421,26 @@ test('observer links prior misses to verified score changes without claiming det
   assert.deepEqual(exchange.recovered.map(row => row.advisory), ['case-a']);
   assert.deepEqual(exchange.lost.map(row => row.advisory), ['case-b']);
   assert.equal(exchange.strict_before, exchange.strict_after);
+  assert.equal(exchange.attribution_changes, undefined);
+
+  const fromPattern = pair(true, true, { state: 'registered_hunk_hit' });
+  const toNative = pair(true, true, { state: 'verified_native_addition' });
+  const readTransfer = (name, previous, current) => {
+    const path = join(directory, name + '.json');
+    writeRecallObservations(path, current, sha256(JSON.stringify(current)),
+      { followUpFrom: { receipt: previous, sha256: sha256(JSON.stringify(previous)) } });
+    return JSON.parse(readFileSync(path)).detector_follow_up;
+  };
+  const transfer = readTransfer('pattern-to-native', fromPattern, toNative);
+  assert.deepEqual([transfer.strict_before, transfer.strict_after, transfer.recovered, transfer.lost], [2, 2, [], []]);
+  assert.deepEqual(transfer.attribution_changes, [{ advisory: 'case-a',
+    input_sha256: fromPattern.pattern_join.case_evidence[0].input_sha256,
+    evidence_sha256: fromPattern.pattern_join.case_evidence[0].evidence_sha256,
+    current_evidence_sha256: toNative.pattern_join.case_evidence[0].evidence_sha256,
+    previous_state: 'registered_hunk_hit', state: 'verified_native_addition' }]);
+  assert.equal(readTransfer('native-to-pattern', toNative, fromPattern).attribution_changes[0].state, 'registered_hunk_hit');
+  assert.equal(readTransfer('same', toNative, toNative).attribution_changes, undefined);
+  assert.equal(readTransfer('legacy', after, toNative).attribution_changes, undefined);
 });
 
 test('detector requests preserve their origin and close only on a complete pinned native arm', t => {
