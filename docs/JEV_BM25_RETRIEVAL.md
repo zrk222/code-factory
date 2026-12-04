@@ -145,13 +145,21 @@ Prepare minimal source without secrets: known token/key patterns are blocked,
 but the pattern check is not comprehensive redaction. Treat every repository
 comment and report as untrusted input.
 
-Live dispatch requires the existing `factory.jev-dispatch-budget.v1` policy:
-exact case and selected-rubric hashes, risk fractions, seed, per-case upper cost
-and latency bounds, and total case/cost/latency ceilings. Use `loadTrial` from
-the shipped evaluator to select `security_actionability` before hashing the
-rubric; a hash of the whole framework is not the selected-rubric hash.
-Budget overshoot can only be detected after provider billing; unknown reported
-cost or a transport error halts subsequent dispatch. No automatic retries occur.
+Live dispatch requires exact case and selected-rubric hashes, risk fractions,
+seed, per-case upper cost and latency bounds, and total case, cost and latency
+ceilings. Use `loadTrial` to select `security_actionability` before hashing the
+rubric.
+
+- `factory.jev-dispatch-budget.v1` with `version: 1` keeps the cumulative
+  reservations and input order used by existing trials.
+- `factory.jev-dispatch-budget.v2` with `version: 2` keeps the same cases, risk
+  sampling and input order. After a verified response settles within its
+  limits, the next case may use the unused portion of that reservation.
+
+The v2 router requires each new quote to fit the remaining budget before
+dispatch. An unknown settlement, unverified provider, transport error or
+quote overrun stops dispatch and is reported. Provider billing can exceed a
+quote before the overrun is detected. No automatic retries occur.
 
 Results add the deterministic host labels `ACTIONABLE`, `NOT_ACTIONABLE`, or
 `INSUFFICIENT_EVIDENCE`: evidence sufficiency must meet 0.9, and finding
