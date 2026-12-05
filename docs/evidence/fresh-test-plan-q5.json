@@ -1,0 +1,118 @@
+{
+ "schema": "factory.recall-heldout-plan.v1",
+ "registered_at": "2026-12-05",
+ "status": "registered; not opened; nothing scanned",
+ "release": "0.52.0",
+ "cohort": {
+  "file": "heldout-recall-manifest-20261205-q5.json",
+  "sha256": "e86bb9b63fa4a1529ff2995bcb74b586990ed910147d11df861d0728748d3beb",
+  "cases_sha256": "3eb427d087941c62c0ff46de737c91d61ed58a0d45c60a1d5f4595c6a129fa46",
+  "registered": 329,
+  "counts": {
+   "Packagist": 51,
+   "PyPI": 86,
+   "npm": 92,
+   "Maven": 19,
+   "Go": 61,
+   "RubyGems": 9,
+   "crates.io": 6,
+   "NuGet": 5
+  },
+  "window": [
+   "2026-01-01",
+   "2026-03-31"
+  ],
+  "why_this_window": "Every scored-family advisory published 2026-11-25 to 2026-12-04 (latest advisory-database commit) was already used by fresh4 or Cohort B, with or without the single-fix rule. Q2 covered Apr-Jun 2026 and later cohorts covered Jul-Nov. Jan-Mar 2026 had never been frozen: 13 IDs and 5 fix commits overlapped prior evidence and were dropped.",
+  "source": {
+   "advisory_database": "https://github.com/github/advisory-database",
+   "commit": "601dd2b0d6370c5f45e4904fcd004de3d2d37502",
+   "committed": "2026-12-04T17:19:40Z",
+   "paths": [
+    "advisories/github-reviewed/2026/01",
+    "advisories/github-reviewed/2026/02",
+    "advisories/github-reviewed/2026/03"
+   ]
+  },
+  "candidates": {
+   "sha256": "91ad1fa1be0e714d5deb9e1b5aacd3b611001383da549b02347f03ff339cda5a",
+   "rows": 1462,
+   "prefilter": "not withdrawn; exactly one affected ecosystem among the harness LANGUAGES; exactly one https://github.com/<repo>/commit/<40-hex> reference (Q3 rule)",
+   "prefilter_drops": {
+    "no_github_fix_commit": 1013,
+    "multiple_fix_commits": 289,
+    "withdrawn": 96,
+    "multi_ecosystem": 16,
+    "ecosystem": 22
+   }
+  },
+  "freeze": "node scripts/recall_harness.mjs freeze --candidates candidates-q5.json --from 2026-01-01 --to 2026-03-31 --out heldout-recall-manifest-20261205-q5.json --exclude-dir <claude-studies> --per-repo 3",
+  "exclusions": {
+   "docs/evidence at 9d3573aa plus claude-studies.json": "every GHSA ID and 40-hex commit in Claude's study folders, the final-24 development packet, Cohort B and fresh4 (sha256 04bdf8c3ec7af2c7cfe5af24c61e153355fa34e48e0a7c7516bebe685bcfb745)",
+   "harness_drops": {
+    "family": 981,
+    "prior_id": 13,
+    "prior_fix": 5,
+    "duplicate_fix": 8,
+    "repository_cap": 126
+   }
+  },
+  "isolation": "Frozen from advisory metadata only. No source, diff, scan, alert or label for any case has been read."
+ },
+ "candidate": {
+  "commit": "9d3573aa5759a9c24470e93f8f0d9612045c8d9d",
+  "note": "main after #568; tree identical to the pinned integrated candidate 2f8b5b4f85fb2fb0d9719f86c255fbc392967fb0 (git diff empty)",
+  "git_blob_sha256": {
+   "deploy/deep-adapters/rules/semgrep-pattern-limited.yml": "ac237cd4252b78c82648f841686e7fd862ab98a34fff62d036ae22fa8097b2aa",
+   "deploy/deep-adapters/profiles/semgrep-pattern-limited.json": "657730fbdac5770864220139d3880cadabae9e0903b1ac4a07d7980cfb0bf5ee",
+   "scripts/recall_harness.mjs": "51ab33a693182a17c3d4c5ba6167f9fe92b1de2a5248058cdb3ab871c08ab420",
+   "scripts/recall_coverage.mjs": "e5110602fffa44e641abdcbe4a7e526448bd1d1b33e2ddabb5cc120396a856c1",
+   "scripts/recall_losses.mjs": "b5a622969c6f44c1aa267f0780f5083d18e033316e0e0155a9266093349809d8",
+   "scripts/recall_codeql_pairs.mjs": "445994c6637e4223fddfd4093d58d6748b4a6033ee754bba22049625fb201d99",
+   "scripts/recall_observer.mjs": "04d0c7e4c9daf2af85f52a18e27797f8f588bef032ea2f764c7d4038d2d4460c"
+  }
+ },
+ "analyses": [
+  {
+   "id": "primary",
+   "engine": "OpenGrep 2.1.0",
+   "engine_sha256_allowed": {
+    "linux": "d6a68a84c01a3d8ee933f60847decf1b4d0fd7791a26833b32b95922baf28974",
+    "windows_opengrep.exe": "fae553cdfd1badcb30a480ec5c47e3e14355744167bff4303dc45ab436253e7a"
+   },
+   "engine_note": "Either official 2.1.0 binary pinned elsewhere in this repository (Q3 plan for Linux, ci.yml for Windows). The receipt records which one ran; any other hash does not score this cohort.",
+   "profile": "deploy/deep-adapters/profiles/semgrep-pattern-limited.json",
+   "rules": "deploy/deep-adapters/rules/semgrep-pattern-limited.yml",
+   "scanner_path_policy": true
+  }
+ ],
+ "settings": {
+  "scope": "ecosystem",
+  "case_workers": 4,
+  "engine_args": [
+   "--timeout=15",
+   "--jobs=1"
+  ],
+  "fresh_evaluation_count": 1,
+  "retry": "Checkpoint-bound identical inputs only; serial retry for timeouts per the harness. Unknown, error and incomplete rows stay in the denominator."
+ },
+ "scoring_rules": {
+  "hunk_rule": "hunk rule: CWE-family alert on an old-side -U5 hunk line, in-language non-test file, fix parent",
+  "families": "recall_harness FAMILIES; an alert counts only in the advisory's CWE family.",
+  "revision": "Old side at the fix commit's first parent; new side at the fix commit."
+ },
+ "metrics": {
+  "primary": "Strict old-side hunk hits out of the 329 registered advisories, with Wilson 95% interval; unknowns and errors counted as non-hits and also reported separately.",
+  "secondary": [
+   "Per-family and per-ecosystem strict hits",
+   "Fix-side residuals",
+   "Alerts in changed files as review budget"
+  ],
+  "native_arm": "The CodeQL native arm is not part of this registered score. If it is run later it is reported separately as a secondary arm."
+ },
+ "decision": "Report the first completed result regardless of direction. No rule, profile or harness change between this registration and the scan. Scoring this manifest again later is a development run and is labeled as such.",
+ "runner": {
+  "who": "Codex on MSI (chosen by the user 2026-12-05)",
+  "command": "node scripts/recall_harness.mjs score --manifest docs/evidence/heldout-recall-manifest-20261205-q5.json --rules deploy/deep-adapters/rules/semgrep-pattern-limited.yml --profile deploy/deep-adapters/profiles/semgrep-pattern-limited.json --opengrep <pinned binary> --workdir <work> --checkpoint-dir <checkpoints> --jobs 4 --extra-arg --timeout=15 --extra-arg --jobs=1 --scanner-path-policy true --out q5-score.json",
+  "checkout": "git -c core.autocrlf=false checkout 9d3573aa5759a9c24470e93f8f0d9612045c8d9d (or this PR's merge, whose detector and scorer bytes must still match)"
+ }
+}
