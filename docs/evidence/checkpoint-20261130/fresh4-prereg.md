@@ -21,3 +21,12 @@ Labels: blinded Opus and Fable on one context packet with all union findings; ve
 Reported, not gated: fixed file in budget at 10k vs 30k; combined with a rule-lane scan if one exists; CONFIRMED tier; Opus/Fable agreement; reviews per case.
 
 Addendum 2026-12-04 (before any label): 80 reviews done (40 base, 21 first extension, 19 second extension; two extension chunks were empty because the repository ended). Fixed file in budget: 25 of 40 at 10k, 31 of 40 at 30k. Union context packet fresh4/ctx/packet.json sha c1ed583d6124e7e168e9a2a47e2db480870dc50c8f5f8abec33ceda4f0a5ade3: 264 items (133 base, 131 extension), 9 parts, shuffled seed 20261204. Haiku, Opus and Fable each label every part blind to pass and fix location.
+
+## Result 2026-12-04 (fresh4/score.py after all 27 label files; Haiku parts 4 and 8 were rerun once because each repeated a reason, as the label rules require; the rejected files are kept in fresh4/ctx/rejected/). Opus/Fable agree 213/264.
+ S1 FAIL: fix-hunk hit cases 5 at base, 5 with the extension (needed 8). TP-backed fix cases 5 -> 5.
+ S2 FAIL: extension findings strict precision 38.2% (50/131, 95% CI 30.3-46.7), under the 50% bar.
+ S3 PASS: union MAIN keeps 5/5 TP fix findings; MAIN strict 52.1% vs base ALL 50.4%.
+ Reported: base ALL 50.4% strict (67 TP / 40 FP / 26 UNCLEAR of 133); union CONFIRMED 61.3% (n=106, keeps 5/5); Haiku demoted 76 items, 19 of them final-TP.
+ Fixed file in budget went from 25 to 31 of 40, but none of the 6 newly covered cases gained a fix-line finding: 3 got no finding in the fixed file and 3 got findings in it off the fix lines.
+ Miss stages (first pass -> with extension): never selected 15 -> 9; reviewed, no finding 11 -> 14; in fixed file, off fix lines 9 -> 12; fix-line TP confirmed 5 -> 5.
+ Reading: on advisories published after every earlier pool, the model lane hits the fix in 5 of 40 cases (12.5%), far below the 35-38% seen on the development and cohort B sets. A larger review budget brings the fixed file into review but does not find the bug, and its extra findings are mostly false. The extended budget is not adopted.

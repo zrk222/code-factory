@@ -36,3 +36,8 @@ Gates:
  (J3) ACTIONABLE strict precision >= 70% (Haiku-UNCLEAR baseline 54.5%). Inconclusive under 5 ACTIONABLE.
 Use: J1 and J2 together allow demoting Jev NOT_ACTIONABLE from MAIN (router v3); J3 allows promoting Jev ACTIONABLE to CONFIRMED. Reported, not gated: abstention and error rates, union MAIN and CONFIRMED under v3, the development check on the 92 earlier items (exposed labels, no held-out claim).
 Order: the 92 development items run first; nothing above changes after their results.
+
+Jev result 2026-12-04 (report/jev/score_jev.py; every call answered, model typesafe-ai/jev; input-token counts match the sent text, chars/token median 3.82):
+ Cohort B (66 Haiku-UNCLEAR items): ACTIONABLE 0, NOT_ACTIONABLE 0, INSUFFICIENT_EVIDENCE 66 (36 TP / 5 FP / 25 UNCLEAR; all 3 TP fix findings). The evidence probability never reached 0.9 (maximum 0.86). J1 passes trivially; J2 and J3 are inconclusive (0 items). Router v3 is not adopted.
+ Development (92 items, exposed labels): the same, 92 of 92 INSUFFICIENT_EVIDENCE, evidence maximum 0.86.
+ Reported, not gated: the finding probability ranks true findings below false ones (AUC 0.38 on 66 decided development items, 0.18 on 41 decided cohort B items). Jev with main's security_actionability rubric and function-level context does not separate model-lane findings; it should not be wired into the model lane in this form.
