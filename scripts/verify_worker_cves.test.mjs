@@ -33,6 +33,16 @@ test('tracker snapshot is limited to the recorded feed incident', () => {
   assert.equal(useTrackerSnapshot({ feed: complete, sha256: '2'.repeat(64) }, at), false);
 });
 
+test('a listed CVE cannot pass with a missing installed source association', () => {
+  const [id] = targets;
+  const feed = { zlib: { [id]: { releases: { sid: { status: 'resolved', fixed_version: '1.0-1' } } } } };
+  const sources = ['zlib', 'minizip'].map(source => ({ source, source_version: '1.0-1' }));
+  assert.equal(evaluate(feed, sources.slice(0, 1), () => true, [id])[0].state, 'RESOLVED');
+  const result = evaluate(feed, sources, () => true, [id])[0];
+  assert.equal(result.state, 'BLOCKED');
+  assert.deepEqual(result.missing_source_packages, ['minizip']);
+});
+
 test('Go build-option controls require one primary location per finding', () => {
   const ruleId = 'go/factory-file-derived-build-option';
   const results = [24, 39].map(startLine => ({
