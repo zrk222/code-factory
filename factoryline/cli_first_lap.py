@@ -260,6 +260,18 @@ def run(args: Any) -> int:
     return code
 
 
+def _first_proof_preflight(args: Any) -> int | None:
+    """Reject a missing --root; run on the caller's tests when asked."""
+    if not Path(args.root).is_dir():
+        print(
+            f"first-proof: {args.root} is not a folder; nothing was created.",
+            file=sys.stderr,
+        )
+        return 2
+    wants_repo = any(getattr(args, name, None) for name in ("mine", "since", "test"))
+    return _run_first_proof_on_repo(args) if wants_repo else None
+
+
 def _run_first_proof(args: Any) -> int:
     from .adoption import (
         FIRST_PROOF_ASSERTION,
@@ -271,20 +283,9 @@ def _run_first_proof(args: Any) -> int:
     )
     from .e2e_proof import E2EProofError
 
-    if not Path(args.root).is_dir():
-        print(
-            f"first-proof: {args.root} is not a folder; nothing was created.",
-            file=sys.stderr,
-        )
-        return 2
-    if (
-        getattr(args, "mine", False)
-        or getattr(args, "since", None)
-        or getattr(args, "test", None)
-    ):
-        code = _run_first_proof_on_repo(args)
-        if code is not None:
-            return code
+    code = _first_proof_preflight(args)
+    if code is not None:
+        return code
     if not args.json:
         print(
             "Runs a built-in sample. Your project code is not opened, run, or uploaded.",
@@ -368,15 +369,8 @@ def _first_proof_repo_error(args: Any, exc: Exception) -> int | None:
     """Report a run that could not finish; None falls back to the sample."""
     code = getattr(exc, "code", "E_FIRST_PROOF_FAILED")
     since = getattr(args, "since", None)
-    if since and code == "E_FIRST_PROOF_NO_CHANGED_CANDIDATE":
-        message = f"No test calls a function changed since {since}; nothing to check."
-        print(
-            json.dumps({"schema": "factory.first-proof.skipped.v1", "message": message})
-            if args.json
-            else message
-        )
-        _write_step_summary(["### Test check on this change", "", message])
-        return 0
+    if code == "E_FIRST_PROOF_NO_CHANGED_CANDIDATE":
+        return _first_proof_nothing_changed(args, since)
     if args.json:
         error = {
             "schema": "factory.first-proof.error.v1",
@@ -388,14 +382,29 @@ def _first_proof_repo_error(args: Any, exc: Exception) -> int | None:
     print(f"Could not run a proof on your tests ({code}): {exc}")
     if since or getattr(args, "test", None):
         return 2
-    if code == "E_FIRST_PROOF_NO_CANDIDATE":
-        for line in _no_candidate_lines(Path(args.root).resolve()):
-            print(line)
+    _print_no_candidate_reason(args, code)
     print(
         "Showing the built-in sample instead, so you can see what a hollow test looks like."
     )
     print()
     return None
+
+
+def _first_proof_nothing_changed(args: Any, since: str | None) -> int:
+    message = f"No test calls a function changed since {since}; nothing to check."
+    print(
+        json.dumps({"schema": "factory.first-proof.skipped.v1", "message": message})
+        if args.json
+        else message
+    )
+    _write_step_summary(["### Test check on this change", "", message])
+    return 0
+
+
+def _print_no_candidate_reason(args: Any, code: str) -> None:
+    if code == "E_FIRST_PROOF_NO_CANDIDATE":
+        for line in _no_candidate_lines(Path(args.root).resolve()):
+            print(line)
 
 
 def _no_candidate_lines(root: Path) -> list[str]:
@@ -1132,19 +1141,12 @@ def _counts(activation: dict[str, Any]) -> tuple[int, int]:
 
 
 def _trend(checks: list[dict[str, Any]]) -> str:
-    if len(checks) < 2:
+    pairs = [_counts(check) for check in checks[:2]]
+    if len(pairs) < 2 or not all(total for _caught, total in pairs):
         return ""
-    (now, of_now), (before, of_before) = _counts(checks[0]), _counts(checks[1])
-    if not of_now or not of_before:
-        return ""
-    rate_now, rate_before = now / of_now, before / of_before
-    word = (
-        "up from"
-        if rate_now > rate_before
-        else "down from"
-        if rate_now < rate_before
-        else "same as"
-    )
+    (now, of_now), (before, of_before) = pairs
+    change = now / of_now - before / of_before
+    word = "up from" if change > 0 else "down from" if change < 0 else "same as"
     return f" ({word} {before} of {of_before} last time)"
 
 

@@ -2761,26 +2761,37 @@ def first_proof_survey(root: Path) -> dict[str, Any]:
     root = Path(root).resolve()
     cache: dict[Path, Any] = {}
     files = _first_proof_test_files(root)
-    tests = no_repo_call = not_breakable = 0
-    for test_path in files:
-        parsed = _first_proof_parse(test_path, cache)
-        if parsed is None:
-            continue
-        names = _first_proof_imports(parsed[1], root, test_path)
-        for _name, test in _first_proof_tests(parsed[1]):
-            tests += 1
-            calls = _first_proof_calls(test, names)
-            if not calls:
-                no_repo_call += 1
-            elif all(_first_proof_function(m, f, cache) is None for m, f, _b in calls):
-                not_breakable += 1
+    reasons = [
+        r for path in files for r in _first_proof_skip_reasons(root, path, cache)
+    ]
     return {
         "python_test_files": len(files),
-        "python_tests": tests,
-        "no_repo_function_call": no_repo_call,
-        "function_not_breakable": not_breakable,
+        "python_tests": len(reasons),
+        "no_repo_function_call": reasons.count("no_repo_function_call"),
+        "function_not_breakable": reasons.count("function_not_breakable"),
         "other_language_test_files": _first_proof_other_tests(root),
     }
+
+
+def _first_proof_skip_reasons(
+    root: Path, test_path: Path, cache: dict[Path, Any]
+) -> list[str]:
+    """One entry per test in the file: why it would be skipped, or 'usable'."""
+    parsed = _first_proof_parse(test_path, cache)
+    if parsed is None:
+        return []
+    names = _first_proof_imports(parsed[1], root, test_path)
+    return [
+        _first_proof_skip_reason(_first_proof_calls(test, names), cache)
+        for _name, test in _first_proof_tests(parsed[1])
+    ]
+
+
+def _first_proof_skip_reason(calls: list, cache: dict[Path, Any]) -> str:
+    if not calls:
+        return "no_repo_function_call"
+    usable = any(_first_proof_function(m, f, cache) is not None for m, f, _b in calls)
+    return "usable" if usable else "function_not_breakable"
 
 
 def _first_proof_other_tests(root: Path) -> dict[str, int]:
