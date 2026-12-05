@@ -260,11 +260,11 @@ h1 { font-size: clamp(1.8rem,4.5vw,4.2rem); line-height:normal; margin:10px 0 18
           </div>
           <div class="share-actions result-actions" id="share-actions" hidden>
             <div class="actions">
-              <a class="button primary" href="https://github.com/zrk222/code-factory" target="_blank" rel="noopener noreferrer">Star on GitHub</a>
-              <button class="button" type="button" id="copy-install">Copy install command</button>
+              <button class="button primary" type="button" id="copy-install">Copy the command</button>
+              <a class="button" href="https://github.com/zrk222/code-factory" target="_blank" rel="noopener noreferrer">Star on GitHub</a>
             </div>
-            <code class="install-command" id="install-command">pipx install factoryline-code-factory</code>
-            <p>Or run once with <code>uvx --from factoryline-code-factory factory first-proof</code>.</p>
+            <code class="install-command" id="install-command">uvx --from factoryline-code-factory factory</code>
+            <p>Now try it on your own tests. Run this in your project folder: it breaks one of your functions in a temporary copy and shows whether the test that calls it notices. Your files are not changed.</p>
             <div class="actions">
               <button class="button" type="button" id="share-proof">Download result card</button>
               <button class="button" type="button" id="copy-proof">Copy example link</button>
@@ -297,7 +297,7 @@ h1 { font-size: clamp(1.8rem,4.5vw,4.2rem); line-height:normal; margin:10px 0 18
               <button type="submit" class="button">Try the public file</button>
             </form>
             <p id="source-status" role="status"></p>
-            <p>For project code, run <code>factory scan --root . --static-only</code> locally.</p>
+            <p>For your own project, run <code>uvx --from factoryline-code-factory factory</code> in its folder.</p>
           </details>
           <p><a href="#start">Check your own project</a> or try <code>uvx --from factoryline-code-factory factory first-proof</code> locally.</p>
         </section>

@@ -282,7 +282,7 @@ byId("copy-proof").addEventListener("click", () => {
   copyText(exampleLink(activeExample.id), "Playground link copied.");
 });
 byId("copy-install").addEventListener("click", () => {
-  copyText(byId("install-command").textContent, "Install command copied.");
+  copyText(byId("install-command").textContent, "Command copied. Run it in your project folder.");
 });
 const preview = byId("proof-preview");
 const playButton = byId("play-proof-preview");
