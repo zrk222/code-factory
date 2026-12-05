@@ -106,6 +106,11 @@ def add_parser(sub: Any) -> None:
         metavar="REF",
         help="only tests of functions changed since REF, e.g. origin/main (implies --mine)",
     )
+    first_proof.add_argument(
+        "--test",
+        metavar="NODEID",
+        help="re-check one test, e.g. tests/test_pricing.py::test_total (implies --mine)",
+    )
     add_scan_parser(sub)
     first_lap = sub.add_parser(
         "first-lap", help="prepare and verify the human-observed first activation lap"
@@ -266,7 +271,17 @@ def _run_first_proof(args: Any) -> int:
     )
     from .e2e_proof import E2EProofError
 
-    if getattr(args, "mine", False) or getattr(args, "since", None):
+    if not Path(args.root).is_dir():
+        print(
+            f"first-proof: {args.root} is not a folder; nothing was created.",
+            file=sys.stderr,
+        )
+        return 2
+    if (
+        getattr(args, "mine", False)
+        or getattr(args, "since", None)
+        or getattr(args, "test", None)
+    ):
         code = _run_first_proof_on_repo(args)
         if code is not None:
             return code
@@ -337,6 +352,7 @@ def _run_first_proof_on_repo(args: Any) -> int | None:
             python=getattr(args, "python", None),
             out_dir=Path(args.out_dir) if args.out_dir else None,
             since=since,
+            test=getattr(args, "test", None),
         )
     except (AdoptionError, E2EProofError, OSError) as exc:
         return _first_proof_repo_error(args, exc)
@@ -370,11 +386,44 @@ def _first_proof_repo_error(args: Any, exc: Exception) -> int | None:
         print(json.dumps(error, indent=2, sort_keys=True), file=sys.stderr)
         return 2
     print(f"Could not run a proof on your tests ({code}): {exc}")
-    if since:
+    if since or getattr(args, "test", None):
         return 2
-    print("Showing the built-in sample instead.")
+    if code == "E_FIRST_PROOF_NO_CANDIDATE":
+        for line in _no_candidate_lines(Path(args.root).resolve()):
+            print(line)
+    print(
+        "Showing the built-in sample instead, so you can see what a hollow test looks like."
+    )
     print()
     return None
+
+
+def _no_candidate_lines(root: Path) -> list[str]:
+    """Which tests were seen, why none qualified, and what would qualify."""
+    from .adoption import first_proof_survey
+
+    survey = first_proof_survey(root)
+    lines = [
+        f"Looked at {survey['python_tests']} pytest tests in {survey['python_test_files']} Python test files."
+    ]
+    if survey["no_repo_function_call"]:
+        lines.append(
+            f"  {survey['no_repo_function_call']} call no function imported from this repository."
+        )
+    if survey["function_not_breakable"]:
+        lines.append(
+            f"  {survey['function_not_breakable']} call only functions with nothing to change"
+            " (no comparison, and/or, or return value) or longer than 120 lines."
+        )
+    for language, count in sorted(survey["other_language_test_files"].items()):
+        lines.append(
+            f"  {count} {language} test files: first-proof checks Python (pytest) tests only today."
+        )
+    lines.append(
+        "A test qualifies when it calls a function defined in this repository, for example"
+        " `from shop.pricing import total` and then `total(...)`."
+    )
+    return lines
 
 
 def _step_summary_lines(activation: dict[str, Any], since: str | None) -> list[str]:
@@ -436,28 +485,61 @@ def _print_repo_result(result: dict[str, Any]) -> None:
         f"{'Your code: test passed':<36} | Broken code: test {'still passed' if hollow else 'failed'}"
     )
     print()
-    if hollow:
-        print(
-            "Your test runs this line and still passes when it is changed,"
-            " so it does not check what this line does."
-        )
-    else:
-        print("Your test caught the break.")
+    print(_verdict_line(activation))
     others = [row for row in activation["tried"] if row["test"] != subject["test"]]
     if others:
         print()
         print("Also tried:")
         for row in others:
             print(f"  {row['test']}: {row['outcome'].replace('_', ' ')}")
+    score = _break_score(activation["tried"])
+    if score:
+        print()
+        print(score)
     print()
     print(f"Share the card:  {result['proof_card']['paths']['svg']}")
+    print("                 (no code, paths, or repository name on it)")
     print()
+    _print_repo_next(subject, hollow)
+
+
+def _verdict_line(activation: dict[str, Any]) -> str:
+    subject = activation["subject"]
+    chosen = next((r for r in activation["tried"] if r["test"] == subject["test"]), {})
+    if activation["marker"] != "HOLLOW_TEST_DETECTED":
+        return "Your test caught the break."
+    if chosen.get("test_has_assertion") is False:
+        return (
+            "Your test runs this line but has no assertion, so it cannot fail when the line"
+            " breaks. (factory scan lists it as QUALITY_UNKNOWN_TEST_ORACLE: no assertion it"
+            " can recognize. This run proves the test cannot fail.)"
+        )
+    return (
+        "Your test runs this line and still passes when it is changed,"
+        " so it does not check what this line does."
+    )
+
+
+def _break_score(tried: list[dict[str, Any]]) -> str:
+    caught = sum(1 for row in tried if row.get("outcome") == "caught")
+    hollow = sum(1 for row in tried if row.get("outcome") == "hollow")
+    if caught + hollow < 2:
+        return ""
+    return f"Your tests caught {caught} of {caught + hollow} deliberate breaks."
+
+
+def _print_repo_next(subject: dict[str, Any], hollow: bool) -> None:
     print("Next:")
     if hollow:
-        print(f"  Fix it:     assert on the result in {subject['test']}")
+        function = subject["function"].rsplit(":", 1)[-1]
+        print(
+            f"  Fix it:     in {subject['test']}, assert on what {function}() returns"
+        )
+        print(f"  Re-check:   factory first-proof --test {subject['test']}")
     else:
         print("  Try another: factory first-proof --mine")
-    print("  Every PR:   " + PR_CHECK_GUIDE)
+    print("  Every PR:   factory first-proof --since origin/main")
+    print("              CI workflow: " + PR_CHECK_GUIDE)
     print("  Your code:  factory scan --root .")
     _print_install_hint()
 
@@ -538,6 +620,20 @@ def _attach_fast_checks(result: dict, args: Any) -> None:
     )
 
 
+def _print_oracle_hint(result: dict) -> None:
+    """Tests scan cannot judge statically can be settled by running first-proof."""
+    findings = (result.get("static_security") or {}).get("findings") or []
+    unknown = [f for f in findings if f.get("code") == "QUALITY_UNKNOWN_TEST_ORACLE"]
+    if not unknown:
+        return
+    first = unknown[0]
+    print(
+        f"tests    : {len(unknown)} with no assertion scan can recognize (QUALITY_UNKNOWN_TEST_ORACLE)."
+        f" Prove whether {first.get('path', 'one')} (line {first.get('line', '?')}) can fail:"
+        f" factory first-proof --test {first.get('path', '')}"
+    )
+
+
 def _print_repo_scan(result: dict, code: int) -> None:
     print("factory scan\n" + "=" * 44)
     print(f"state    : {result['state']}")
@@ -572,6 +668,7 @@ def _print_repo_scan(result: dict, code: int) -> None:
         "evidence : INCOMPLETE means missing evidence or review; a clean static scan is not runtime coverage or release approval."
     )
     _print_scan_findings(result)
+    _print_oracle_hint(result)
     if result.get("fast_checks"):
         from .security_sensors.fast_checks import format_fast_checks
 
@@ -1004,37 +1101,67 @@ _CI_VARIABLES = (
 )
 
 
-def _latest_test_check(root: Path) -> dict[str, Any] | None:
-    """The newest first-proof run on the caller's own tests, if any."""
+def _test_checks(root: Path) -> list[dict[str, Any]]:
+    """First-proof runs on the caller's own tests, newest first."""
     import json
 
     runs = sorted(
         (root / ".factory" / "adoption" / "first-proof").glob("*/activation.json")
     )
+    out = []
     for path in reversed(runs):
         try:
             activation = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
         if isinstance(activation, dict) and not activation.get("demo"):
-            return activation
-    return None
+            out.append(activation)
+    return out
 
 
-def _test_check_lines(activation: dict[str, Any]) -> list[str]:
+def _latest_test_check(root: Path) -> dict[str, Any] | None:
+    checks = _test_checks(root)
+    return checks[0] if checks else None
+
+
+def _counts(activation: dict[str, Any]) -> tuple[int, int]:
     tried = [row for row in activation.get("tried", []) if isinstance(row, dict)]
     caught = sum(1 for row in tried if row.get("outcome") == "caught")
+    hollow = sum(1 for row in tried if row.get("outcome") == "hollow")
+    return caught, caught + hollow
+
+
+def _trend(checks: list[dict[str, Any]]) -> str:
+    if len(checks) < 2:
+        return ""
+    (now, of_now), (before, of_before) = _counts(checks[0]), _counts(checks[1])
+    if not of_now or not of_before:
+        return ""
+    rate_now, rate_before = now / of_now, before / of_before
+    word = (
+        "up from"
+        if rate_now > rate_before
+        else "down from"
+        if rate_now < rate_before
+        else "same as"
+    )
+    return f" ({word} {before} of {of_before} last time)"
+
+
+def _test_check_lines(activation: dict[str, Any], trend: str = "") -> list[str]:
+    tried = [row for row in activation.get("tried", []) if isinstance(row, dict)]
+    caught, ran = _counts(activation)
     hollow = [row for row in tried if row.get("outcome") == "hollow"]
     when = str(activation.get("observed_at", ""))[:16].replace("T", " ")
     lines = [f"Last check of your tests ({when} UTC):"]
-    lines.append(f"  {caught} of {len(tried)} caught a deliberately broken line.")
+    lines.append(f"  {caught} of {ran} caught a deliberately broken line{trend}.")
     for row in hollow:
         line = (row.get("mutation") or {}).get("line")
         lines.append(f"  Hollow: {row.get('test')}")
         lines.append(
             f"    still passes when {row.get('function')}, line {line}, is changed."
         )
-    skipped = len(tried) - caught - len(hollow)
+    skipped = len(tried) - ran
     if skipped:
         lines.append(
             f"  {skipped} could not run here (see factory first-proof --mine)."
@@ -1044,14 +1171,15 @@ def _test_check_lines(activation: dict[str, Any]) -> list[str]:
 
 def _returning_screen(root: Path) -> int:
     """Plain-language status for someone who has used Code Factory here before."""
-    activation = _latest_test_check(root)
+    checks = _test_checks(root)
+    activation = checks[0] if checks else None
     print(f"Code Factory: {root.name}")
     print()
     if activation is None:
         print("Your tests have not been checked here yet.")
         first = "  Check my tests     factory first-proof --mine"
     else:
-        print("\n".join(_test_check_lines(activation)))
+        print("\n".join(_test_check_lines(activation, _trend(checks))))
         hollow = any(
             row.get("outcome") == "hollow" for row in activation.get("tried", [])
         )
@@ -1063,7 +1191,7 @@ def _returning_screen(root: Path) -> int:
     print()
     print("Next:")
     print(first)
-    print("  Every PR           " + PR_CHECK_GUIDE)
+    print("  Every PR           factory first-proof --since origin/main")
     print("  Review my code     factory scan --root .")
     print("  Full status        factory home")
     _print_install_hint()

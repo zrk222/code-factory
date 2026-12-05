@@ -4555,16 +4555,18 @@ class CapturedOriginProjection:
             bindings,
             mutations,
             lambda _node: not immutable,
-            lambda item, bound, _parents: not (
-                immutable
-                and (
-                    audit._resolved_ast_name(item, bound) == canonical
-                    or provider._terminal_imported_module_receiver(
-                        item, _parents, audit, canonical
+            lambda item, bound, _parents: (
+                not (
+                    immutable
+                    and (
+                        audit._resolved_ast_name(item, bound) == canonical
+                        or provider._terminal_imported_module_receiver(
+                            item, _parents, audit, canonical
+                        )
                     )
+                    or readonly_argument is not None
+                    and readonly_argument(item)
                 )
-                or readonly_argument is not None
-                and readonly_argument(item)
             ),
         )
         if any(
@@ -5727,10 +5729,14 @@ class _SourceTestScope:
                 return False
         uses = self.view._module_uses(
             self.fact,
-            lambda path, node: self.origin_use(path, node)
-            if self.audit._legacy._enclosing_function(node, self.source.parents[path])
-            in collected.get(path, ())
-            else None,
+            lambda path, node: (
+                self.origin_use(path, node)
+                if self.audit._legacy._enclosing_function(
+                    node, self.source.parents[path]
+                )
+                in collected.get(path, ())
+                else None
+            ),
         )
         if uses is None:
             return False

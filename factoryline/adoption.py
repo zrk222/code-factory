@@ -2612,7 +2612,7 @@ def _first_proof_tests(tree: Any) -> list[tuple[str, Any]]:
                 for item in node.body
                 if isinstance(item, ast.FunctionDef) and item.name.startswith("test")
             )
-    return [(name, test) for name, test in tests if _first_proof_asserts(test)]
+    return tests
 
 
 def _first_proof_parse(path: Path, cache: dict[Path, Any]) -> Any:
@@ -2672,10 +2672,47 @@ def _first_proof_test_candidates(
                     + test_name,
                     "module_file": module.relative_to(root).as_posix(),
                     "function": func_name,
+                    "asserts": _first_proof_asserts(test),
                 }
             )
             break
     return out
+
+
+FIRST_PROOF_RISK_WORDS = (
+    "auth",
+    "login",
+    "password",
+    "token",
+    "permission",
+    "role",
+    "admin",
+    "access",
+    "allow",
+    "deny",
+    "verify",
+    "valid",
+    "secret",
+    "pay",
+    "price",
+    "amount",
+    "total",
+    "discount",
+    "refund",
+    "balance",
+    "charge",
+    "fee",
+    "tax",
+    "invoice",
+    "billing",
+)
+
+
+def _first_proof_rank(candidate: dict[str, Any]) -> tuple[int, int]:
+    """Tests without assertions first, then functions that guard money or access."""
+    words = f"{candidate['function']} {candidate['module_file']}".lower()
+    risky = any(word in words for word in FIRST_PROOF_RISK_WORDS)
+    return (1 if candidate.get("asserts", True) else 0, 0 if risky else 1)
 
 
 def find_first_proof_candidates(root: Path) -> list[dict[str, Any]]:
@@ -2688,7 +2725,73 @@ def find_first_proof_candidates(root: Path) -> list[dict[str, Any]]:
         out.extend(_first_proof_test_candidates(root, test_path, cache, seen))
         if len(out) >= FIRST_PROOF_MAX_CANDIDATES:
             break
-    return out[:FIRST_PROOF_MAX_CANDIDATES]
+    return sorted(out[:FIRST_PROOF_MAX_CANDIDATES], key=_first_proof_rank)
+
+
+FIRST_PROOF_OTHER_TEST_PATTERNS = {
+    "JavaScript/TypeScript": (
+        ".test.js",
+        ".test.ts",
+        ".spec.js",
+        ".spec.ts",
+        ".test.tsx",
+        ".spec.tsx",
+        ".test.jsx",
+        ".test.mjs",
+    ),
+    "Go": ("_test.go",),
+    "Java": ("Test.java", "Tests.java"),
+    "Ruby": ("_spec.rb", "_test.rb"),
+    "PHP": ("Test.php",),
+}
+
+
+def _first_proof_matches(nodeid: str, wanted: str) -> bool:
+    """A full node id, a test file, or file::name where name may sit inside a class."""
+    if nodeid == wanted or nodeid.startswith(wanted + "::"):
+        return True
+    path, _, name = wanted.partition("::")
+    return (
+        bool(name) and nodeid.startswith(path + "::") and nodeid.endswith("::" + name)
+    )
+
+
+def first_proof_survey(root: Path) -> dict[str, Any]:
+    """Why no test qualified: counts of tests seen and the reason each was skipped."""
+    root = Path(root).resolve()
+    cache: dict[Path, Any] = {}
+    files = _first_proof_test_files(root)
+    tests = no_repo_call = not_breakable = 0
+    for test_path in files:
+        parsed = _first_proof_parse(test_path, cache)
+        if parsed is None:
+            continue
+        names = _first_proof_imports(parsed[1], root, test_path)
+        for _name, test in _first_proof_tests(parsed[1]):
+            tests += 1
+            calls = _first_proof_calls(test, names)
+            if not calls:
+                no_repo_call += 1
+            elif all(_first_proof_function(m, f, cache) is None for m, f, _b in calls):
+                not_breakable += 1
+    return {
+        "python_test_files": len(files),
+        "python_tests": tests,
+        "no_repo_function_call": no_repo_call,
+        "function_not_breakable": not_breakable,
+        "other_language_test_files": _first_proof_other_tests(root),
+    }
+
+
+def _first_proof_other_tests(root: Path) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for _current, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in FIRST_PROOF_SKIP_DIRS]
+        for name in files:
+            for language, suffixes in FIRST_PROOF_OTHER_TEST_PATTERNS.items():
+                if name.endswith(suffixes):
+                    counts[language] = counts.get(language, 0) + 1
+    return counts
 
 
 def first_proof_changed_lines(root: Path, since: str) -> dict[str, set[int]]:
@@ -2983,6 +3086,7 @@ def _first_proof_try(
     row: dict[str, Any] = {
         "test": candidate["nodeid"],
         "function": f"{candidate['module_file']}:{candidate['function']}",
+        "test_has_assertion": candidate.get("asserts", True),
     }
     outcome, executed = _first_proof_trace(
         workspace, destination, setup, index, candidate
@@ -3103,11 +3207,10 @@ def _first_proof_search(
             )
             tried.append(row)
             if proof is not None and row["outcome"] in {"hollow", "caught"}:
-                chosen = (
-                    chosen if chosen and row["outcome"] == "caught" else (row, proof)
+                keep = chosen and (
+                    row["outcome"] == "caught" or chosen[0]["outcome"] == "hollow"
                 )
-            if row["outcome"] == "hollow":
-                break
+                chosen = chosen if keep else (row, proof)
     finally:
         shutil.rmtree(setup["original"].parent, ignore_errors=True)
     return tried, chosen
@@ -3120,6 +3223,7 @@ def run_first_proof_on_repo(
     out_dir: Path | None = None,
     observed_at: datetime | None = None,
     since: str | None = None,
+    test: str | None = None,
 ) -> dict[str, Any]:
     """Run the hollow-test proof on up to five of the caller's own pytest tests.
 
@@ -3131,6 +3235,13 @@ def run_first_proof_on_repo(
         if since
         else find_first_proof_candidates(workspace)
     )
+    if test:
+        candidates = [c for c in candidates if _first_proof_matches(c["nodeid"], test)]
+        if not candidates:
+            raise AdoptionError(
+                "E_FIRST_PROOF_TEST_NOT_FOUND",
+                f"{test} is not a pytest test here that calls a function defined in this repository",
+            )
     if not candidates:
         raise AdoptionError(
             "E_FIRST_PROOF_NO_CHANGED_CANDIDATE"
@@ -3138,7 +3249,7 @@ def run_first_proof_on_repo(
             else "E_FIRST_PROOF_NO_CANDIDATE",
             f"no test calls a function changed since {since}"
             if since
-            else "no pytest test with an assertion calls a function defined in this repository",
+            else "no pytest test calls a function defined in this repository",
         )
     instant = _utc(observed_at)
     run_id = instant.strftime("first-proof-%Y%m%dT%H%M%SZ")

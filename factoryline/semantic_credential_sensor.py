@@ -1366,9 +1366,9 @@ def _flask_config_class_closed(context, path, scope, key, seen=()):
             aliases,
             roots=(canonical + "." + key,),
             selected_paths=True,
-            argument_predicate=lambda node,
-            _aliases,
-            parents: not _flask_config_reader_argument(node, parents, graph, owner),
+            argument_predicate=lambda node, _aliases, parents: (
+                not _flask_config_reader_argument(node, parents, graph, owner)
+            ),
         ):
             return False
     return True
@@ -2158,28 +2158,31 @@ def _credential_private_key_decryptor(function, declaration, aliases):
     key_call, rsa_key = imported[0]
     cipher_assignment = _credential_named_assignment(
         assignments,
-        lambda call: _resolved_ast_name(call.func, aliases)
-        == "Crypto.Cipher.PKCS1_v1_5.new"
-        and len(call.args) == 1
-        and not call.keywords
-        and isinstance(call.args[0], ast.Name)
-        and call.args[0].id == rsa_key,
+        lambda call: (
+            _resolved_ast_name(call.func, aliases) == "Crypto.Cipher.PKCS1_v1_5.new"
+            and len(call.args) == 1
+            and not call.keywords
+            and isinstance(call.args[0], ast.Name)
+            and call.args[0].id == rsa_key
+        ),
     )
     if cipher_assignment is None:
         return None
     cipher_call, cipher_name = cipher_assignment
     decrypt = _credential_named_assignment(
         assignments,
-        lambda call: isinstance(call.func, ast.Attribute)
-        and call.func.attr == "decrypt"
-        and isinstance(call.func.value, ast.Name)
-        and call.func.value.id == cipher_name
-        and len(call.args) == 2
-        and isinstance(call.args[1], ast.Constant)
-        and call.args[1].value is None
-        and not call.keywords
-        and isinstance(call.args[0], ast.Call)
-        and _resolved_ast_name(call.args[0].func, aliases) == "base64.b64decode",
+        lambda call: (
+            isinstance(call.func, ast.Attribute)
+            and call.func.attr == "decrypt"
+            and isinstance(call.func.value, ast.Name)
+            and call.func.value.id == cipher_name
+            and len(call.args) == 2
+            and isinstance(call.args[1], ast.Constant)
+            and call.args[1].value is None
+            and not call.keywords
+            and isinstance(call.args[0], ast.Call)
+            and _resolved_ast_name(call.args[0].func, aliases) == "base64.b64decode"
+        ),
     )
     if decrypt is None or not function.args.args:
         return None

@@ -2013,8 +2013,10 @@ def closed_local_pickle_origin(
         scope_module=_pickle_scope_module,
         direct_dump_origin=_pickle_direct_dump_origin,
         direct_protocol=_pickle_direct_protocol,
-        serializer_imports_closed=lambda *args: _pickle_direct_serializer_imports_closed(
-            *args, serializer_namespace_only=serializer_namespace_only
+        serializer_imports_closed=lambda *args: (
+            _pickle_direct_serializer_imports_closed(
+                *args, serializer_namespace_only=serializer_namespace_only
+            )
         ),
     )
 

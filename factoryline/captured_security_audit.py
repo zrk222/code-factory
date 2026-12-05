@@ -4044,8 +4044,10 @@ class _CapturedHTTPSignatureFlow:
                 for node in ast.walk(self.function)
                 if isinstance(node, ast.Assign) and node.value in self.request_reads
             },
-            readonly_argument=lambda node, aliases, parents: id(node) in self.readonly
-            or _app_digest_algorithm_argument(node, aliases, parents),
+            readonly_argument=lambda node, aliases, parents: (
+                id(node) in self.readonly
+                or _app_digest_algorithm_argument(node, aliases, parents)
+            ),
         )
 
 

@@ -2971,7 +2971,9 @@ def test_cli_mine_text_and_sample_fallback(tmp_path, capsys):
     assert main(["first-proof", "--mine", "--root", str(empty)]) == 0
     out = capsys.readouterr().out
     assert "E_FIRST_PROOF_NO_CANDIDATE" in out
-    assert "Showing the built-in sample instead." in out
+    assert "Showing the built-in sample instead" in out
+    assert "Looked at 0 pytest tests in 0 Python test files." in out
+    assert "A test qualifies when it calls a function defined in this repository" in out
     assert "Try it on one of your own tests: factory first-proof --mine" in out
 
 
@@ -3006,7 +3008,8 @@ def test_entry_runs_the_proof_on_your_tests_after_one_keypress(tmp_path, capsys)
     out = capsys.readouterr().out
     assert "Found 1 test in 1 file that calls your own functions." in out
     assert "still passes when it is changed" in out
-    assert "Fix it:     assert on the result in tests/test_pricing.py" in out
+    assert "Fix it:     in tests/test_pricing.py::" in out
+    assert "Re-check:   factory first-proof --test tests/test_pricing.py::" in out
     assert (root / ".factory").is_dir()
 
 
@@ -3258,3 +3261,92 @@ def test_next_steps_say_how_to_keep_the_factory_command(tmp_path, capsys, monkey
     monkeypatch.setattr(shutil, "which", lambda name, *a, **k: "/usr/bin/factory")
     cli_first_lap._print_install_hint()
     assert capsys.readouterr().out == ""
+
+
+FIRST_PROOF_NO_ASSERT = """from shop.pricing import free_shipping
+
+
+def test_free_shipping_runs():
+    free_shipping(60)
+"""
+
+
+def test_a_test_without_assertions_is_the_headline(tmp_path, capsys):
+    root = _first_proof_repo(tmp_path / "repo", FIRST_PROOF_NO_ASSERT)
+    [candidate] = find_first_proof_candidates(root)
+    assert candidate["asserts"] is False
+    activation = run_first_proof_on_repo(root, python=sys.executable)["activation"]
+    assert activation["marker"] == "HOLLOW_TEST_DETECTED"
+    assert activation["tried"][0]["test_has_assertion"] is False
+    assert (
+        main(["first-proof", "--mine", "--root", str(root), "--python", sys.executable])
+        == 0
+    )
+    out = capsys.readouterr().out
+    assert "has no assertion, so it cannot fail" in out
+    assert "QUALITY_UNKNOWN_TEST_ORACLE" in out
+
+
+def test_a_mistyped_root_stops_and_creates_nothing(tmp_path, capsys):
+    missing = tmp_path / "no-such-folder"
+    assert main(["first-proof", "--root", str(missing)]) == 2
+    assert "is not a folder; nothing was created." in capsys.readouterr().err
+    assert not missing.exists()
+
+
+def test_the_fallback_says_why_no_test_qualified(tmp_path):
+    from factoryline.adoption import first_proof_survey
+    from factoryline.cli_first_lap import _no_candidate_lines
+
+    root = tmp_path / "repo"
+    (root / "tests").mkdir(parents=True)
+    (root / "tests" / "test_misc.py").write_text(
+        "import json\n\n\ndef test_json():\n    assert json.loads('1') == 1\n",
+        encoding="utf-8",
+    )
+    (root / "web").mkdir()
+    (root / "web" / "app.test.ts").write_text("", encoding="utf-8")
+    survey = first_proof_survey(root)
+    assert survey["python_tests"] == 1 and survey["no_repo_function_call"] == 1
+    assert survey["other_language_test_files"] == {"JavaScript/TypeScript": 1}
+    text = "\n".join(_no_candidate_lines(root))
+    assert "1 call no function imported from this repository." in text
+    assert "1 JavaScript/TypeScript test files: first-proof checks Python" in text
+
+
+def test_risky_functions_rank_first_and_test_matching(tmp_path):
+    from factoryline.adoption import _first_proof_matches, _first_proof_rank
+
+    plain = {"function": "slugify", "module_file": "text.py", "asserts": True}
+    money = {"function": "refund_total", "module_file": "billing.py", "asserts": True}
+    bare = {"function": "slugify", "module_file": "text.py", "asserts": False}
+    assert sorted([plain, money, bare], key=_first_proof_rank) == [bare, money, plain]
+    nodeid = "tests/test_a.py::TestA::test_b"
+    assert _first_proof_matches(nodeid, "tests/test_a.py")
+    assert _first_proof_matches(nodeid, "tests/test_a.py::test_b")
+    assert not _first_proof_matches(nodeid, "tests/test_c.py")
+
+
+def test_recheck_one_test_and_score_and_trend(tmp_path, capsys):
+    from factoryline.adoption import AdoptionError
+    from factoryline.cli_first_lap import _break_score, _test_checks, _trend
+
+    root = _first_proof_repo(tmp_path / "repo", FIRST_PROOF_NO_ASSERT)
+    run_first_proof_on_repo(root, python=sys.executable)
+    (root / "tests" / "test_pricing.py").write_text(
+        FIRST_PROOF_STRONG, encoding="utf-8"
+    )
+    result = run_first_proof_on_repo(
+        root,
+        python=sys.executable,
+        test="tests/test_pricing.py",
+        observed_at=datetime(2030, 1, 1, tzinfo=timezone.utc),
+    )
+    assert result["activation"]["marker"] == "TEST_CAUGHT_BREAK"
+    assert _trend(_test_checks(root)) == " (up from 0 of 1 last time)"
+    with pytest.raises(AdoptionError) as missing:
+        run_first_proof_on_repo(root, python=sys.executable, test="tests/test_x.py")
+    assert missing.value.code == "E_FIRST_PROOF_TEST_NOT_FOUND"
+    tried = [{"outcome": "caught"}, {"outcome": "hollow"}, {"outcome": "timed_out"}]
+    assert _break_score(tried) == "Your tests caught 1 of 2 deliberate breaks."
+    assert _break_score(tried[:1]) == ""

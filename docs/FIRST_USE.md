@@ -18,6 +18,15 @@ on the broken copy, it does not check that behaviour. It only breaks a line the
 test actually runs, tries up to five tests, and reports each outcome. Your files
 are not changed, and the copies are deleted afterwards.
 
+Tests with no assertion come first: a test that runs a function but cannot fail
+is the clearest hollow test, and the run proves it on your own code. When a test
+misses a break, add an assertion on what the function returns and re-check that
+one test with `factory first-proof --test tests/test_pricing.py::test_total`.
+After several tests run, it reports a score such as "Your tests caught 3 of 5
+deliberate breaks", and bare `factory` later shows the last score and its trend.
+If no test qualifies, it lists the tests it saw, why each was skipped, and how
+many JavaScript, Go or other test files it cannot check yet.
+
 To check only what a branch changed, run `factory first-proof --since origin/main`.
 It picks tests that call a function the branch touched and breaks a changed
 line. [GitHub Proof Review](GITHUB_PROOF_REVIEW.md#check-your-tests-on-every-pull-request)

@@ -80,12 +80,16 @@ def _items(items: list[Any], render) -> str:
 def _walkthrough(core: dict[str, Any]) -> str:
     cohorts = _items(
         core["path_cohorts"],
-        lambda cohort: f"**{cohort['label']}** — "
-        + ", ".join(f"`{path}`" for path in cohort["paths"]),
+        lambda cohort: (
+            f"**{cohort['label']}** — "
+            + ", ".join(f"`{path}`" for path in cohort["paths"])
+        ),
     )
     findings = _items(
         core["findings"],
-        lambda finding: f"**{finding['severity']}** `{finding['kind']}` — {finding['message']}",
+        lambda finding: (
+            f"**{finding['severity']}** `{finding['kind']}` — {finding['message']}"
+        ),
     )
     debt = _items(
         core["proof_debt"]["items"],

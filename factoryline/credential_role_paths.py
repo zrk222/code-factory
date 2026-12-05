@@ -5820,10 +5820,10 @@ def _presentation_local_api_url_uses(role_index, fact, path, declaration):
             scope_of,
             lambda _scope: (),
             consumer,
-            field_successors=lambda scope,
-            node,
-            current_parents: _presentation_local_api_url_successors(
-                role_index, path, function, scope, node, current_parents
+            field_successors=lambda scope, node, current_parents: (
+                _presentation_local_api_url_successors(
+                    role_index, path, function, scope, node, current_parents
+                )
             ),
         )
         if closure is None:
@@ -5946,9 +5946,11 @@ def _presentation_local_api_url_template(role_index, path, function, call):
         return None
     uses = role_index._module_uses(
         template_fact,
-        lambda use_path, use: "FORMAT_RECEIVER"
-        if _presentation_local_api_url_format_receiver(role_index, use_path, use)
-        else None,
+        lambda use_path, use: (
+            "FORMAT_RECEIVER"
+            if _presentation_local_api_url_format_receiver(role_index, use_path, use)
+            else None
+        ),
     )
     if not uses or not any(
         row["path"] == source.relative(path)
