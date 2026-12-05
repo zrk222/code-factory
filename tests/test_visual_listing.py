@@ -119,10 +119,10 @@ def test_zenodo_and_release_metadata_only_package_current_public_visuals() -> No
     assert "publication_date" not in metadata or (
         released is not None and metadata["publication_date"] == released.group(1)
     )
-    assert "quality-engineering release" in metadata["description"]
+    assert "resumable assembly" in metadata["description"]
     assert "541 annotated synthetic findings" in metadata["description"]
     assert (
-        "123 passing recall-verification tests and the separate development benchmark results"
+        "40-case held-out model review in which the precision gates passed and the second pass missed its recall target"
         in metadata["description"]
     )
     assert "conceptual visual walkthrough" not in metadata["description"]
