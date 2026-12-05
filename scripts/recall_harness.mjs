@@ -704,7 +704,8 @@ function readCoverage(path, notes) {
   }
 }
 
-export function verifyPatternRuleInventory(sarif, inventory, coverage) {
+export function verifyPatternRuleInventory(sarif, inventory, coverage, failedExit = false) {
+  if (!inventory || failedExit) return undefined;
   const expected = new Set(inventory.ids);
   const normalize = id => typeof id === 'string' && id.split('.').slice(-2).join('.');
   for (const run of sarif.runs) {
@@ -716,7 +717,7 @@ export function verifyPatternRuleInventory(sarif, inventory, coverage) {
       throw new RecallInputDrift('Scanner rule inventory differs from the pinned rules');
     }
   }
-  if (coverage?.skippedRules !== undefined && coverage.skippedRules !== 0) {
+  if (![undefined, 0].includes(coverage?.skippedRules)) {
     throw new RecallInputDrift('Scanner reported skipped rules or an invalid rule execution record');
   }
   return inventory.sha256;
@@ -755,9 +756,7 @@ export async function scan(context, source, report = `${source}.sarif`, collectC
   try {
     const sarif = JSON.parse(utf8(reportBytes));
     if (!Array.isArray(sarif?.runs) || !sarif.runs.length) throw new Error('Scan produced no SARIF run');
-    if (context.ruleInventory && !execution.failed_exit) {
-      diagnostics.rule_inventory_sha256 = verifyPatternRuleInventory(sarif, context.ruleInventory, coverage);
-    }
+    diagnostics.rule_inventory_sha256 = verifyPatternRuleInventory(sarif, context.ruleInventory, coverage, execution.failed_exit);
     const findings = sarifFindings(sarif, context.packetPaths, undefined, undefined, true);
     findings.notes = { ...diagnostics, ...scanNotes(sarif) };
     findings.coverage = coverage;

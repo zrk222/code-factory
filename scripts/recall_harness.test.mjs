@@ -1222,6 +1222,7 @@ test('scanner proof rejects omitted, extra, duplicate and skipped rules even wit
   const inventory = { ids, sha256: caseDigest(ids) };
   const report = names => ({ runs: [{ tool: { driver: { rules: names.map(id => ({ id })) } }, results: [] }] });
   assert.equal(verifyPatternRuleInventory(report(['prefix.fixture.alpha', ids[1]]), inventory), inventory.sha256);
+  assert.equal(verifyPatternRuleInventory(report([]), inventory, undefined, true), undefined);
   for (const set of [[], ids.slice(0, 1), [ids[0], ids[0]], [...ids, 'fixture.extra']]) {
     assert.throws(() => verifyPatternRuleInventory(report(set), inventory), /inventory differs/);
   }
