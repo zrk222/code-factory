@@ -6,14 +6,19 @@ Find out whether your tests catch real breaks. In your project, run:
 uvx --from factoryline-code-factory factory
 ```
 
-It finds a pytest test that calls your own code, breaks that function in a
-temporary copy, and shows whether the test notices, with a shareable proof card.
-Your files are not changed. Without suitable tests it shows the built-in example,
-which you can also run directly with
-`uvx --from factoryline-code-factory factory first-proof`. To choose the
-interpreter for your tests, use `factory first-proof --mine --python <path>`.
-Run `factory` again later to see the last check of your tests and what to do
-next. In scripts, pipes and CI it prints the machine-readable status instead.
+It finds a pytest test that calls your own code, breaks one line the test runs
+in a temporary copy, and shows whether the test notices. Tests with no assertion
+go first, because they cannot fail. Your files are not changed.
+
+| Next | Run |
+| --- | --- |
+| Re-check one test after adding an assertion | `factory first-proof --test <file>::<test>` |
+| Check only what a branch changed | `factory first-proof --since origin/main` ([PR workflow](GITHUB_PROOF_REVIEW.md#check-your-tests-on-every-pull-request)) |
+| Use a specific interpreter for your tests | `factory first-proof --mine --python <path>` |
+| See the built-in example | `uvx --from factoryline-code-factory factory first-proof` |
+
+Run `factory` again later to see your last score and its trend. In scripts,
+pipes and CI it prints the machine-readable status instead.
 
 Scan a Python project in one command with
 `uvx --from factoryline-code-factory factory scan --static-only`.
