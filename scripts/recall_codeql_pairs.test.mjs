@@ -162,6 +162,37 @@ test('C# archive proof reconstructs only an omitted UTF-8 BOM and binds both byt
   assert.equal(incomplete.native_coverage.old.complete, false);
 });
 
+test('held-out native evidence requires the same frozen pattern score for the observer handoff', t => {
+  const { value, run, row, binding, root, json } = stagedPair(t);
+  const unavailable = { ...row, ghsa: 'GHSA-2223-3333-4444', fix: 'f'.repeat(40) };
+  const cases = [row, unavailable];
+  const manifest = json('heldout.json', { schema: 'factory.recall-heldout.v1', cases, cases_sha256: caseDigest(cases) });
+  const ids = ['fixture.pattern'];
+  const data = {
+    schema: 'factory.recall-result.v1', scope: 'ecosystem', manifest_sha256: manifest.sha256,
+    manifest_cases_sha256: caseDigest(cases), ruleset_sha256: 'c'.repeat(64), profile_sha256: 'd'.repeat(64),
+    engine: { executable_sha256: 'e'.repeat(64) }, pattern_rule_inventory: { ids, sha256: caseDigest(ids) },
+    summary: { cases: 2, hunk_hits: 0, file_hits: 0 }, cases: [{ ...row, ...binding, status: 'scored', outcome: 'miss',
+      hunk_hit: false, file_hit: false, hunk_findings: [], fix_side_residual: [],
+      file_coverage: scannedCoverage(binding.source_packets) }, { ...unavailable, status: 'unfetchable' }],
+  };
+  const reference = json('frozen-pattern.json', data);
+  const bundle = { ...value, manifest, reference };
+  const pin = { ...reference, path: join(root, reference.path) };
+  assert.throws(() => run(bundle), /requires the exact reference pattern score and observer handoff/);
+  assert.throws(() => run(bundle, { ...pin, sha256: 'f'.repeat(64) }), /requires the exact reference pattern score/);
+  const scored = run(bundle, pin);
+  assert.equal(scored.pattern_join.verified_pattern_cases, 2);
+  assert.equal(scored.pattern_join.case_evidence[1].layers.at(-1).counted_in_strict_recall, false);
+  const output = join(root, 'heldout-paired.json');
+  const cli = spawnSync(process.execPath, [fileURLToPath(new URL('./recall_codeql_pairs.mjs', import.meta.url)),
+    join(root, 'bundle.json'), output, '--pattern-score', pin.path, '--pattern-score-sha256', pin.sha256], { encoding: 'utf8' });
+  assert.equal(cli.status, 0, cli.stderr);
+  const observer = JSON.parse(readFileSync(output + '.observations.json'));
+  assert.equal(observer.source_score_sha256, sha256(readFileSync(output)));
+  assert.equal(observer.review_coverage.verified_cases, 2);
+});
+
 test('archive proof rejects BOM-sized differences outside the pinned C# normalization', t => {
   for (const [ecosystem, sourcePrefix] of [['NuGet', '\uFEFE'], ['PyPI', '\uFEFF']]) {
     const { value, run } = stagedPair(t, 'src', ecosystem, '', { sourcePrefix, archiveTextPrefix: '' });
