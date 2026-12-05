@@ -19,3 +19,5 @@ Labels: blinded Opus and Fable on one context packet with all union findings; ve
  (S2) extension findings strict precision >= 50%.
  (S3) union MAIN strict precision >= B0 ALL strict precision - 3 points, and union MAIN keeps all but max(1, floor(10%)) TP-backed fix findings.
 Reported, not gated: fixed file in budget at 10k vs 30k; combined with a rule-lane scan if one exists; CONFIRMED tier; Opus/Fable agreement; reviews per case.
+
+Addendum 2026-12-04 (before any label): 80 reviews done (40 base, 21 first extension, 19 second extension; two extension chunks were empty because the repository ended). Fixed file in budget: 25 of 40 at 10k, 31 of 40 at 30k. Union context packet fresh4/ctx/packet.json sha c1ed583d6124e7e168e9a2a47e2db480870dc50c8f5f8abec33ceda4f0a5ade3: 264 items (133 base, 131 extension), 9 parts, shuffled seed 20261204. Haiku, Opus and Fable each label every part blind to pass and fix location.
