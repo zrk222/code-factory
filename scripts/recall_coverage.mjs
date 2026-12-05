@@ -91,7 +91,10 @@ export function engineCoverage(report) {
       problems.set(path, reason);
     }
   }
-  return { scanned, skipped, problems, timeouts };
+  return { scanned, skipped, problems, timeouts,
+    ...(report.skipped_rules === undefined ? {} : {
+      skippedRules: Array.isArray(report.skipped_rules) ? report.skipped_rules.length : null,
+    }) };
 }
 
 // Read only rule identity, attribution, and scope from the YAML document.

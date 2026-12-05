@@ -7,7 +7,7 @@
 // A cohort bundle joins pinned, advisory-disjoint pair bundles from one registry.
 // Artifact paths are relative to the bundle, and archive prefixes identify source roots.
 import { spawnSync } from 'node:child_process';
-import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdtempSync, readFileSync, realpathSync, rmSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { dirname, extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -1385,6 +1385,17 @@ function joinPatternScore(pin, manifestSha, casesSha, cases, referenceCases, obs
     && Array.isArray(score.cases) && score.cases.length === cases.size && score.summary?.cases === cases.size,
   'Pattern score is for another registered cohort or lacks scanner pins');
 
+  const inventory = score.pattern_rule_inventory;
+  if (inventory !== undefined) {
+    const ids = inventory?.ids;
+    requireProof(Array.isArray(ids) && ids.length > 0 && ids.every((id, index) =>
+      typeof id === 'string' && id.length && (index === 0 || ids[index - 1] < id))
+      && caseDigest(ids) === inventory.sha256, 'Pattern rule inventory digest differs');
+    requireProof(score.cases.every(row => ['old', 'fixed'].every(side => {
+      const scan = row.scan_sides?.[side];
+      return !scan?.report_sha256 || scan.failed_exit || scan.rule_inventory_sha256 === inventory.sha256;
+    })), 'Pattern capture lacks the pinned rule inventory');
+  }
   const pattern = new Map();
   const outcomes = new Map(), coverageGaps = new Map(), captureStates = new Map();
   for (const row of score.cases) {
@@ -1469,6 +1480,7 @@ function joinPatternScore(pin, manifestSha, casesSha, cases, referenceCases, obs
   const newHunkHits = [...nativeHunks].filter(advisory => outcomes.get(advisory) !== 'hit').length;
   const newFileHits = [...nativeFiles].filter(advisory => !searchedFileHit(pattern.get(advisory), outcomes.get(advisory))).length;
   return { scope: 'supplemental paired comparison', pattern_score_sha256: pin.sha256,
+    ...(inventory ? { pattern_rule_inventory: inventory } : {}),
     ...(traceReplays ? { pattern_trace_replay: { replayed_cases: traceReplays.size, off_hunk_advisories: traceOnly } } : {}),
     ...(phpExtraction ? { php_source_extraction: phpExtraction, eligible_php_additions: phpAdditions } : {}),
     pattern_hunk_hits: hunkHits, pattern_file_hits: fileHits,
@@ -1813,9 +1825,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const [bundle, out, ...extra] = process.argv.slice(2);
     const archiveArgs = extra.at(-3) === '--archive-context' ? extra.splice(-3) : null;
     const gitArgs = extra.at(-3) === '--git-context' ? extra.splice(-3) : null;
-    const observationsOut = extra.at(-2) === '--observations-out' ? extra.splice(-2)[1] : null;
-    requireProof([archiveArgs, gitArgs].every(args => !args || (observationsOut && digest.test(args[2]))),
-      'Review context requires a SHA-256 and observations output');
+    const customObservationsOut = extra.at(-2) === '--observations-out' ? extra.splice(-2)[1] : null;
+    const priorArgs = extra.at(-4) === '--prior-observations' ? extra.splice(-4) : null;
+    requireProof([archiveArgs, gitArgs].every(args => !args || digest.test(args[2]))
+      && (!priorArgs || (priorArgs[2] === '--prior-observations-sha256' && digest.test(priorArgs[3]))),
+    'Observer inputs require SHA-256 fingerprints');
     const extractionArgs = extra.at(-4) === '--php-extraction' ? extra.splice(-4) : null;
     const phpExtraction = extractionArgs && { path: extractionArgs[1], sha256: extractionArgs[3] };
     requireProof(!extractionArgs || (extractionArgs[2] === '--php-extraction-sha256' && digest.test(phpExtraction.sha256)
@@ -1832,12 +1846,18 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       && flag === '--pattern-score' && hashFlag === '--pattern-score-sha256')),
     'Usage: node scripts/recall_codeql_pairs.mjs BUNDLE OUTPUT [--pattern-score FILE --pattern-score-sha256 HEX'
       + ' [--scannable-score FILE --scannable-score-sha256 HEX] [--pattern-trace-rules FILE] [--php-native-plan FILE --php-native-plan-sha256 HEX] [--php-extraction FILE --php-extraction-sha256 HEX]];'
-       + ' append [--observations-out FILE [--git-context RECEIPT SHA256] [--archive-context RECEIPT SHA256]]'
-       + ' to emit the review packet alongside a paired score.'
+       + ' Paired scoring always emits observations. Use [--prior-observations FILE --prior-observations-sha256 HEX]'
+       + ' [--observations-out FILE] [--git-context RECEIPT SHA256] [--archive-context RECEIPT SHA256].'
        + ' PHP extraction accepts one bundle or a cohort of independently pinned plans and bundles.'
        + ' Use pinned rules for trace replay and supplemental CWE attribution, and keep captures beside each score.');
-    requireProof(!observationsOut || (extra.length && resolve(out) !== resolve(observationsOut)),
-      'Observations require the paired pattern score and a separate output');
+    const paired = extra.length > 0;
+    requireProof(paired || !(customObservationsOut || priorArgs || gitArgs || archiveArgs),
+      'Observations require a paired pattern score');
+    const observationsOut = paired ? customObservationsOut ?? out + '.observations.json' : null;
+    requireProof(!observationsOut || resolve(out) !== resolve(observationsOut),
+      'Observations require a separate output');
+    requireProof(!existsSync(out) && (!observationsOut || !existsSync(observationsOut)), 'Score or observations output already exists');
+    const prior = priorArgs && json(readPinnedArtifact(priorArgs[1], { path: priorArgs[1], sha256: priorArgs[3] }));
     const scannable = validScannable ? { path: scannablePath, sha256: scannableSha256 } : null;
     const receipt = scoreCodeqlPairs(bundle, extra.length
       ? { path, sha256: patternSha256, scannable, traceRules, phpNativePlan, phpExtraction } : null);
@@ -1846,8 +1866,22 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       archive: archiveArgs && { path: archiveArgs[1], sha256: archiveArgs[2] },
     });
     const bytes = JSON.stringify(receipt, null, 2) + '\n';
-    writeFileSync(out, bytes, { flag: 'wx' });
-    if (observationsOut) writeRecallObservations(observationsOut, receipt, sha256(bytes), context);
+    const staging = mkdtempSync(join(dirname(resolve(out)), '.recall-score-'));
+    const stagedScore = join(staging, 'score.json');
+    try {
+      writeFileSync(stagedScore, bytes, { flag: 'wx' });
+      if (observationsOut) writeRecallObservations(observationsOut, receipt, sha256(bytes), { ...context, prior });
+      try {
+        // Publish the complete score exclusively after the observer receipt succeeds.
+        linkSync(stagedScore, out);
+      } catch (error) {
+        if (observationsOut) unlinkSync(observationsOut);
+        throw error;
+      }
+    } finally {
+      rmSync(stagedScore, { force: true });
+      rmdirSync(staging);
+    }
   } catch (error) {
     console.error(error.message);
     process.exitCode = 2;
