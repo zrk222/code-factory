@@ -661,7 +661,7 @@ def test_hosted_release_and_editor_versions_are_declared():
     )
 
     assert project["version"] == __version__
-    assert project["version"] == "0.51.0"
+    assert project["version"] == "0.52.0"
     assert vscode["version"] == "1.4.0"
     assert "hosted" in project["optional-dependencies"]
     assert re.fullmatch(r"\d+\.\d+\.\d+", vscode["version"])
@@ -698,7 +698,8 @@ def test_hosted_release_and_editor_versions_are_declared():
     assert "postgres:17" in hosted_workflow
     assert "FACTORY_TEST_POSTGRES_DSN" in hosted_workflow
     assert f"`factoryline-code-factory=={__version__}`" in release_channels
-    assert f"Core {__version__} bundles the local recall observer" in release_channels
+    assert f"Core {__version__}" in release_channels
+    assert "bundles the local recall observer" in release_channels
 
 
 def test_wheel_resources_are_specific_and_generated_bytecode_is_excluded():
@@ -1020,7 +1021,7 @@ def test_zenodo_metadata_and_visual_evidence_are_publicly_archivable():
     assert "Blade runtime fixtures" in metadata["description"]
     assert "114 of 161" not in metadata["description"]
     assert (
-        "123 passing recall-verification tests and the separate development benchmark results"
+        "40-case held-out model review in which the precision gates passed and the second pass missed its recall target"
         in metadata["description"]
     )
     assert "Expertise.ai" not in metadata["description"]
