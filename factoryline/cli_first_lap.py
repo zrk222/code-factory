@@ -92,6 +92,15 @@ def add_parser(sub: Any) -> None:
     first_proof.add_argument("--root", default=".")
     first_proof.add_argument("--out-dir", help="workspace-contained output directory")
     first_proof.add_argument("--json", action="store_true")
+    first_proof.add_argument(
+        "--mine",
+        action="store_true",
+        help="run the proof on one of your own pytest tests, in a temporary copy",
+    )
+    first_proof.add_argument(
+        "--python",
+        help="interpreter for your tests (default: project .venv, then python3)",
+    )
     add_scan_parser(sub)
     first_lap = sub.add_parser(
         "first-lap", help="prepare and verify the human-observed first activation lap"
@@ -252,6 +261,10 @@ def _run_first_proof(args: Any) -> int:
     )
     from .e2e_proof import E2EProofError
 
+    if getattr(args, "mine", False):
+        code = _run_first_proof_on_repo(args)
+        if code is not None:
+            return code
     if not args.json:
         print(
             "Runs a built-in sample. Your project code is not opened, run, or uploaded.",
@@ -290,10 +303,84 @@ def _run_first_proof(args: Any) -> int:
         print()
         print(f"Open or share the card: {result['proof_card']['paths']['svg']}")
         print(f"Local evidence: {result['activation_path']}")
-        print("Run this on your own tests: factory scan --root . --static-only")
-        print("Example finding from a sample test:")
-        print("  test_shipping.py:1  QUALITY_HOLLOW_TEST")
-        print("  The test has no assertion that can fail when the feature breaks.")
+        print("Try it on one of your own tests: factory first-proof --mine")
+        print("Scan your code: factory scan --root . --static-only")
+    return 0
+
+
+def _run_first_proof_on_repo(args: Any) -> int | None:
+    """Run the proof on the caller's tests; None means fall back to the sample."""
+    from .adoption import AdoptionError
+    from .e2e_proof import E2EProofError
+    from .adoption import run_first_proof_on_repo
+
+    if not args.json:
+        print(
+            "Runs one of your pytest tests twice, in temporary copies of this repository:"
+            " once on your code, once with one function deliberately broken."
+            " Your files are not changed.",
+            flush=True,
+        )
+    try:
+        result = run_first_proof_on_repo(
+            Path(args.root).resolve(),
+            python=getattr(args, "python", None),
+            out_dir=Path(args.out_dir) if args.out_dir else None,
+        )
+    except (AdoptionError, E2EProofError, OSError) as exc:
+        code = getattr(exc, "code", "E_FIRST_PROOF_FAILED")
+        if args.json:
+            print(
+                json.dumps(
+                    {
+                        "schema": "factory.first-proof.error.v1",
+                        "code": code,
+                        "message": str(exc),
+                    },
+                    indent=2,
+                    sort_keys=True,
+                ),
+                file=sys.stderr,
+            )
+            return 2
+        print(f"Could not run a proof on your tests ({code}): {exc}")
+        print("Showing the built-in sample instead.")
+        print()
+        return None
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return 0
+    activation = result["activation"]
+    subject = activation["subject"]
+    hollow = activation["marker"] == "HOLLOW_TEST_DETECTED"
+    print()
+    print(f"Test:    {subject['test']}")
+    print(f"Broke:   {subject['function']}")
+    print(
+        f"         {subject['mutation']['original']}  ->  {subject['mutation']['broken']}"
+    )
+    print(
+        f"{'Your code: test passed':<36} | Broken code: test {'still passed' if hollow else 'failed'}"
+    )
+    print()
+    if hollow:
+        print(
+            "This test still passes when that function is broken. It does not check this behaviour."
+        )
+        print(
+            "Next: add an assertion on the result that would fail for the broken version."
+        )
+    else:
+        print("Your test caught the break.")
+    others = [row for row in activation["tried"] if row["test"] != subject["test"]]
+    if others:
+        print()
+        print("Also tried:")
+        for row in others:
+            print(f"  {row['test']}: {row['outcome'].replace('_', ' ')}")
+    print()
+    print(f"Open or share the card: {result['proof_card']['paths']['svg']}")
+    print(f"Local evidence: {result['activation_path']}")
     return 0
 
 

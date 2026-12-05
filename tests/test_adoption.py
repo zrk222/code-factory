@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import runpy
+import sys
 
 
 import pytest
@@ -16,9 +17,11 @@ from factoryline.adoption import (
     _scan_identity_projection,
     adoption_status,
     export_adoption_status,
+    find_first_proof_candidates,
     proof_card_from_receipt,
     record_adoption_event,
     run_first_proof,
+    run_first_proof_on_repo,
     run_deep_repository_audit,
     run_repo_scan,
     _repo_scan_state,
@@ -2804,3 +2807,136 @@ def test_configured_call_finding_respects_definite_compatibility_checksum(
         "hashlib.md5", "sample.py", call, {"hashlib": "hashlib"}
     )
     assert (finding is None) is compatibility
+
+
+FIRST_PROOF_PRICING = """def free_shipping(subtotal):
+    # Free shipping on orders of $50 or more.
+    return subtotal >= 50
+
+
+def discount(subtotal, member):
+    if member and subtotal > 100:
+        return 0.1
+    return 0.0
+"""
+
+
+def _first_proof_repo(root: Path, test_body: str, conftest: str | None = None) -> Path:
+    (root / "shop").mkdir(parents=True)
+    (root / "shop" / "__init__.py").write_text("", encoding="utf-8")
+    (root / "shop" / "pricing.py").write_text(FIRST_PROOF_PRICING, encoding="utf-8")
+    (root / "tests").mkdir()
+    (root / "tests" / "test_pricing.py").write_text(test_body, encoding="utf-8")
+    if conftest is not None:
+        (root / "conftest.py").write_text(conftest, encoding="utf-8")
+    return root
+
+
+FIRST_PROOF_HOLLOW = """from shop.pricing import free_shipping
+
+
+def test_free_shipping_returns_bool():
+    assert isinstance(free_shipping(60), bool)
+"""
+
+FIRST_PROOF_STRONG = """from shop.pricing import free_shipping
+
+
+def test_free_shipping_threshold():
+    assert free_shipping(60) is True
+    assert free_shipping(40) is False
+"""
+
+
+def test_candidate_pairs_test_with_repo_function_and_mutation(tmp_path):
+    root = _first_proof_repo(tmp_path / "repo", FIRST_PROOF_HOLLOW)
+    [candidate] = find_first_proof_candidates(root)
+    assert (
+        candidate["nodeid"] == "tests/test_pricing.py::test_free_shipping_returns_bool"
+    )
+    assert (candidate["module_file"], candidate["function"]) == (
+        "shop/pricing.py",
+        "free_shipping",
+    )
+    assert (candidate["original"], candidate["broken"]) == (
+        "subtotal >= 50",
+        "subtotal < 50",
+    )
+    assert "return subtotal < 50" in candidate["broken_source"]
+    assert "def discount" in candidate["broken_source"]
+
+
+def test_hollow_test_detected_without_touching_caller_files(tmp_path):
+    root = _first_proof_repo(tmp_path / "repo", FIRST_PROOF_HOLLOW)
+    before = (root / "shop" / "pricing.py").read_bytes()
+    result = run_first_proof_on_repo(root, python=sys.executable)
+    activation = result["activation"]
+    assert activation["marker"] == "HOLLOW_TEST_DETECTED"
+    assert activation["demo"] is False
+    assert activation["subject"]["mutation"] == {
+        "original": "subtotal >= 50",
+        "broken": "subtotal < 50",
+    }
+    assert [row["outcome"] for row in activation["tried"]] == ["hollow"]
+    assert (root / "shop" / "pricing.py").read_bytes() == before
+    run_dir = Path(result["activation_path"]).parent
+    assert not (run_dir / "work").exists()
+    card = json.loads(
+        Path(result["proof_card"]["paths"]["json"]).read_text(encoding="utf-8")
+    )
+    assert card["hollow_test_detected"] is True
+    assert "pricing" not in json.dumps(card)
+
+
+def test_strong_test_reports_caught(tmp_path):
+    root = _first_proof_repo(tmp_path / "repo", FIRST_PROOF_STRONG)
+    result = run_first_proof_on_repo(root, python=sys.executable)
+    assert result["activation"]["marker"] == "TEST_CAUGHT_BREAK"
+    assert result["proof"]["marker"] == "E2E_PROOF_PASS"
+
+
+def test_import_from_outside_the_copy_is_never_reported_hollow(tmp_path):
+    root = tmp_path / "repo"
+    conftest = f"import sys\nsys.path.insert(0, {str(root)!r})\n"
+    _first_proof_repo(root, FIRST_PROOF_HOLLOW, conftest=conftest)
+    with pytest.raises(AdoptionError) as info:
+        run_first_proof_on_repo(root, python=sys.executable)
+    assert info.value.code == "E_FIRST_PROOF_NOT_RUNNABLE"
+    assert "installed copy" in str(info.value)
+
+
+def test_no_candidate_is_a_specific_error(tmp_path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "app.py").write_text("print('hi')\n", encoding="utf-8")
+    with pytest.raises(AdoptionError) as info:
+        run_first_proof_on_repo(root, python=sys.executable)
+    assert info.value.code == "E_FIRST_PROOF_NO_CANDIDATE"
+
+
+def test_cli_mine_text_and_sample_fallback(tmp_path, capsys):
+    root = _first_proof_repo(tmp_path / "repo", FIRST_PROOF_HOLLOW)
+    assert (
+        main(["first-proof", "--mine", "--root", str(root), "--python", sys.executable])
+        == 0
+    )
+    out = capsys.readouterr().out
+    assert "Your files are not changed." in out
+    assert "subtotal >= 50  ->  subtotal < 50" in out
+    assert "still passes when that function is broken" in out
+
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert main(["first-proof", "--mine", "--root", str(empty)]) == 0
+    out = capsys.readouterr().out
+    assert "E_FIRST_PROOF_NO_CANDIDATE" in out
+    assert "Showing the built-in sample instead." in out
+    assert "Try it on one of your own tests: factory first-proof --mine" in out
+
+
+def test_cli_mine_json_error_exits_2(tmp_path, capsys):
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert main(["first-proof", "--mine", "--root", str(empty), "--json"]) == 2
+    error = json.loads(capsys.readouterr().err)
+    assert error["code"] == "E_FIRST_PROOF_NO_CANDIDATE"

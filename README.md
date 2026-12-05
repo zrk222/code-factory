@@ -10,6 +10,10 @@ uvx --from factoryline-code-factory factory first-proof
 A sample free-shipping feature breaks. The weak test still passes. See the
 stronger test catch it, then share the proof card.
 
+Then run it on your own pytest tests: `factory first-proof --mine` breaks one
+function in a temporary copy of your repo and shows whether the test that calls
+it notices. Your files are not changed.
+
 [Try it without installing](https://zrk222.github.io/code-factory/playground/#first-proof)
 
 > **What a clean scan means.** The Python source checks found nothing to
