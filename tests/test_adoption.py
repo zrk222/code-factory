@@ -3210,3 +3210,44 @@ def test_since_without_a_tested_change_passes_and_says_so(
     assert "nothing to check" in summary.read_text(encoding="utf-8")
     assert main(["first-proof", "--since", "no-such-ref"]) == 2
     assert "E_FIRST_PROOF_BASE_UNAVAILABLE" in capsys.readouterr().out
+
+
+def test_first_proof_skips_code_factorys_own_interpreter(tmp_path, monkeypatch):
+    from factoryline import adoption
+
+    own = tmp_path / "uvx-env"
+    other = tmp_path / "system"
+    for env in (own, other):
+        (env / "bin").mkdir(parents=True)
+        python = env / "bin" / "python3"
+        python.write_text("#!/bin/sh\n", encoding="utf-8")
+        python.chmod(0o755)
+    monkeypatch.setattr(adoption.sys, "prefix", str(own))
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+    monkeypatch.setenv(
+        "PATH", adoption.os.pathsep.join([str(own / "bin"), str(other / "bin")])
+    )
+    root = tmp_path / "repo"
+    root.mkdir()
+    assert adoption.first_proof_python(root) == str(other / "bin" / "python3")
+    monkeypatch.setenv("VIRTUAL_ENV", str(own))
+    assert adoption.first_proof_python(root) == str(other / "bin" / "python3")
+    venv = root / ".venv" / "bin"
+    venv.mkdir(parents=True)
+    (venv / "python").write_text("", encoding="utf-8")
+    assert adoption.first_proof_python(root) == str(venv / "python")
+
+
+def test_next_steps_say_how_to_keep_the_factory_command(tmp_path, capsys, monkeypatch):
+    import shutil
+
+    from factoryline import cli_first_lap
+
+    root = _first_proof_repo(tmp_path / "repo", FIRST_PROOF_HOLLOW)
+    (root / ".factory").mkdir()
+    monkeypatch.setattr(shutil, "which", lambda name, *a, **k: None)
+    assert _entry(root) == 0
+    assert "uv tool install factoryline-code-factory" in capsys.readouterr().out
+    monkeypatch.setattr(shutil, "which", lambda name, *a, **k: "/usr/bin/factory")
+    cli_first_lap._print_install_hint()
+    assert capsys.readouterr().out == ""

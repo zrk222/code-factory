@@ -2,6 +2,7 @@
 
 ## 0.52.0 — 2026-12-04
 
+- Start with `factory` in your repository. At a terminal it offers to run one of your own pytest tests against a deliberately broken copy of the function it checks, and reports whether the test noticed. It breaks only a line the test runs, and never changes your files. `factory first-proof --mine` runs the same check directly; `factory first-proof --since origin/main` checks only the functions a branch changed, with a [pull request workflow](docs/GITHUB_PROOF_REVIEW.md#check-your-tests-on-every-pull-request) for any repository. Run `factory` again later to see the last result in plain words.
 - Draft and validate intent in Studio, preserve assembly order across pauses, and recheck current brick evidence before a release decision.
 - Verify the exact compiled HSF artifact against five acceptance cases in ProofLab. A planted threshold change must fail the approval boundary case.
 - Advance independent AppForge targets concurrently and parallelize compatible Ubuntu CI jobs while retaining full coverage reporting.

@@ -413,6 +413,15 @@ def _write_step_summary(lines: list[str]) -> None:
         return
 
 
+def _print_install_hint() -> None:
+    """Tell uvx users how to keep the ``factory`` command the next steps use."""
+    import shutil
+
+    if shutil.which("factory") is None:
+        print()
+        print("To keep the factory command: uv tool install factoryline-code-factory")
+
+
 def _print_repo_result(result: dict[str, Any]) -> None:
     activation = result["activation"]
     subject = activation["subject"]
@@ -450,6 +459,7 @@ def _print_repo_result(result: dict[str, Any]) -> None:
         print("  Try another: factory first-proof --mine")
     print("  Every PR:   " + PR_CHECK_GUIDE)
     print("  Your code:  factory scan --root .")
+    _print_install_hint()
 
 
 def _run_scan(args: Any) -> int:
@@ -1056,6 +1066,7 @@ def _returning_screen(root: Path) -> int:
     print("  Every PR           " + PR_CHECK_GUIDE)
     print("  Review my code     factory scan --root .")
     print("  Full status        factory home")
+    _print_install_hint()
     return 0
 
 
