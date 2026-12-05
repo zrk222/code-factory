@@ -1,0 +1,219 @@
+{
+ "schema": "factory.heldout-recall-receipt.v1",
+ "release": "0.52.0",
+ "cohort": "Q5",
+ "verdict": "completed",
+ "verified_by": "Claude, independent recomputation of every case row",
+ "registration": {
+  "commit": "77a133cffbdf140615e67293101540fffb316a76",
+  "merged_in": "#570 (2aa4e925)",
+  "plan_sha256": "ac64212feccf954faf4c7b1500f41bbc225a70369bee6a778bba4bd71e4ebbde",
+  "manifest_sha256": "e86bb9b63fa4a1529ff2995bcb74b586990ed910147d11df861d0728748d3beb",
+  "manifest_cases_sha256": "3eb427d087941c62c0ff46de737c91d61ed58a0d45c60a1d5f4595c6a129fa46"
+ },
+ "candidate": {
+  "commit": "9d3573aa5759a9c24470e93f8f0d9612045c8d9d",
+  "tree": "cb0100ce801b3a7afd840c236b269f66b4b26c12",
+  "ruleset_sha256": "ac237cd4252b78c82648f841686e7fd862ab98a34fff62d036ae22fa8097b2aa",
+  "profile_sha256": "657730fbdac5770864220139d3880cadabae9e0903b1ac4a07d7980cfb0bf5ee",
+  "scorer_git_blob_sha256": {
+   "deploy/deep-adapters/rules/semgrep-pattern-limited.yml": "ac237cd4252b78c82648f841686e7fd862ab98a34fff62d036ae22fa8097b2aa",
+   "deploy/deep-adapters/profiles/semgrep-pattern-limited.json": "657730fbdac5770864220139d3880cadabae9e0903b1ac4a07d7980cfb0bf5ee",
+   "scripts/recall_harness.mjs": "51ab33a693182a17c3d4c5ba6167f9fe92b1de2a5248058cdb3ab871c08ab420",
+   "scripts/recall_coverage.mjs": "e5110602fffa44e641abdcbe4a7e526448bd1d1b33e2ddabb5cc120396a856c1",
+   "scripts/recall_losses.mjs": "b5a622969c6f44c1aa267f0780f5083d18e033316e0e0155a9266093349809d8",
+   "scripts/recall_codeql_pairs.mjs": "445994c6637e4223fddfd4093d58d6748b4a6033ee754bba22049625fb201d99",
+   "scripts/recall_observer.mjs": "04d0c7e4c9daf2af85f52a18e27797f8f588bef032ea2f764c7d4038d2d4460c"
+  }
+ },
+ "runner": {
+  "who": "Codex on MSI",
+  "engine": {
+   "executable": "opengrep.exe",
+   "executable_sha256": "fae553cdfd1badcb30a480ec5c47e3e14355744167bff4303dc45ab436253e7a",
+   "version": "2.1.0"
+  },
+  "engine_args": [
+   "--timeout=15",
+   "--jobs=1"
+  ],
+  "case_workers": 4,
+  "scope": "ecosystem",
+  "scanner_path_policy": "opengrep-2.1.0-target-inventory-v1",
+  "evaluation_count": 1,
+  "resumed_cases": 0,
+  "wall_seconds": 567.712,
+  "argv": [
+   "C:\\Users\\rkatz\\AppData\\Local\\Temp\\cfq\\claude-q5-heldout-20261205\\engine-windows\\bin\\opengrep.exe",
+   "scan",
+   "--disable-version-check",
+   "--no-git-ignore",
+   "--disable-nosem",
+   "--dataflow-traces",
+   "--config",
+   "{rules}",
+   "--sarif-output",
+   "{report}",
+   "--timeout=15",
+   "--jobs=1",
+   "{source}"
+  ]
+ },
+ "evidence_sha256": {
+  "q5-score.json": "ae69d758f0a08b3677200b1b2436d8f1188d103290ad642d8f3e57fbd057776c",
+  "q5-engine-receipt.json": "d77d46725e58b13755150eade65ca4e33387750d643cae58e8df2361521e116e",
+  "q5-run-started.json": "363e8266fe5663c668fdf934bde6b37dac986615a580018c2df690e613a9a966",
+  "q5-run-exit.json": "7e3efb9337fd621f9b111c252d6d61cd42e1b7a43138cffe1a7401c5acb2f34f",
+  "q5-preflight.json": "493b85b3ebe42142befb24c8fe8dc7826f244a91e1266cb446d15de650221bb7",
+  "q5-score.log": "2db52e7a6cd75981c5422fbe5afe2d4a1e2fb129b70efafe39f298378cf2f072"
+ },
+ "evidence_location": "cfq/claude-q5-heldout-20261205 on the runner; q5-score.json is 2.4 MB and stays outside Git, bound by its SHA-256",
+ "denominator": {
+  "registered": 329,
+  "scored": 300,
+  "no_in_language_source_change": 26,
+  "unfetchable": 1,
+  "coverage_incomplete": 2,
+  "rule": "Unscored rows stay in the registered denominator as non-hits."
+ },
+ "primary": {
+  "metric": "strict old-side hunk hits (CWE-family alert on an old-side -U5 hunk line, in-language non-test file, fix parent)",
+  "hits": 31,
+  "of_registered": 329,
+  "rate_percent": 9.4,
+  "wilson95_percent": [
+   6.7,
+   13.1
+  ],
+  "of_scored": {
+   "hits": 31,
+   "cases": 300,
+   "wilson95_percent": [
+    7.4,
+    14.3
+   ]
+  }
+ },
+ "secondary": {
+  "file_hits_scored": 55,
+  "trace_hits": 33,
+  "fix_side_residual_cases": 18,
+  "by_family": {
+   "xss": {
+    "hits": 10,
+    "cases": 101
+   },
+   "path": {
+    "hits": 8,
+    "cases": 98
+   },
+   "cmd": {
+    "hits": 8,
+    "cases": 39
+   },
+   "code": {
+    "hits": 0,
+    "cases": 35
+   },
+   "sql": {
+    "hits": 5,
+    "cases": 25
+   },
+   "deser": {
+    "hits": 0,
+    "cases": 14
+   },
+   "tls": {
+    "hits": 0,
+    "cases": 8
+   },
+   "overflow": {
+    "hits": 0,
+    "cases": 7
+   },
+   "incl": {
+    "hits": 0,
+    "cases": 1
+   },
+   "unmapped": {
+    "hits": 0,
+    "cases": 1
+   }
+  },
+  "by_ecosystem": {
+   "npm": {
+    "hits": 15,
+    "cases": 92
+   },
+   "PyPI": {
+    "hits": 7,
+    "cases": 86
+   },
+   "Go": {
+    "hits": 4,
+    "cases": 61
+   },
+   "Packagist": {
+    "hits": 5,
+    "cases": 51
+   },
+   "Maven": {
+    "hits": 0,
+    "cases": 19
+   },
+   "RubyGems": {
+    "hits": 0,
+    "cases": 9
+   },
+   "crates.io": {
+    "hits": 0,
+    "cases": 6
+   },
+   "NuGet": {
+    "hits": 0,
+    "cases": 5
+   }
+  }
+ },
+ "hit_advisories": [
+  "GHSA-25fq-6qgg-qpj8",
+  "GHSA-25g8-2mcf-fcx9",
+  "GHSA-33mp-8p67-xj7c",
+  "GHSA-5g94-c2wx-8pxw",
+  "GHSA-5jg5-xqfw-rv92",
+  "GHSA-5vv4-hvf7-2h46",
+  "GHSA-6497-prx7-gpmq",
+  "GHSA-6rxq-q92g-4rmf",
+  "GHSA-7gmj-h9xc-mcxc",
+  "GHSA-7pq3-326h-f8q9",
+  "GHSA-84fx-pwf3-7777",
+  "GHSA-88qh-cphv-996c",
+  "GHSA-8jx2-rhfh-q928",
+  "GHSA-9rg3-9pvr-6p27",
+  "GHSA-ch7p-mpv4-4vg4",
+  "GHSA-cr3w-cw5w-h3fj",
+  "GHSA-hfvx-25r5-qc3w",
+  "GHSA-hqjr-43r5-9q58",
+  "GHSA-jfpc-wj3m-qw2m",
+  "GHSA-jmhp-5558-qxh5",
+  "GHSA-m6jq-g7gq-5w3c",
+  "GHSA-m6w7-qv66-g3mf",
+  "GHSA-mw8w-q3f7-2v85",
+  "GHSA-pm37-62g7-p768",
+  "GHSA-rh5m-2482-966c",
+  "GHSA-vrhw-v2hw-jffx",
+  "GHSA-vxg3-v4p6-f3fp",
+  "GHSA-w8x4-x68c-m6fc",
+  "GHSA-wfv2-pwc8-crg5",
+  "GHSA-xc68-rrqc-qgq3",
+  "GHSA-xf94-h87h-g9wr"
+ ],
+ "precision": "Not measured: no alert labels exist for this cohort. A precision claim needs blind labels on a fixed alert sample.",
+ "reconciliation": "Recomputed from the 329 case rows: same case set as the manifest, 31 hits all in scored rows, matching the scorer summary. The summary's 55 file hits exclude one file hit in a coverage-incomplete row (GHSA-6v48-fcq6-ff23).",
+ "scope_limits": [
+  "Pattern lane only; the CodeQL native arm was not part of this registered score.",
+  "Advisories published 2026-01-01..2026-03-31, frozen from metadata only; never used for tuning.",
+  "One run; this manifest is now spent for fresh evaluation."
+ ],
+ "receipt_sha256": "ada69b875349a5d4aeabff41175f1256d1a69dc56f39b67f7315be760e36ab07"
+}

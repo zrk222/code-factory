@@ -1,7 +1,7 @@
 {
  "schema": "factory.recall-heldout-plan.v1",
  "registered_at": "2026-12-05",
- "status": "registered; not opened; nothing scanned",
+ "status": "registered 2026-12-05; scored once 2026-12-05 07:46-07:55 UTC; result in heldout-recall-results-20261205-q5.json; spent for fresh evaluation",
  "release": "0.52.0",
  "cohort": {
   "file": "heldout-recall-manifest-20261205-q5.json",

@@ -64,7 +64,12 @@ hits on this replay. [Hosted pattern replay](https://github.com/zrk222/code-fact
 The fixes in these development cases were available during tuning. The
 [previous frozen Sep–Oct run](https://github.com/zrk222/code-factory/blob/61b078c4fac057a160f904439fd9d616f7f955f7/docs/evidence/heldout-recall-results-20261125-sepoct-candidate-07ebe50.json)
 measured 14/124 (11.3%) on its pinned ruleset, with 14 unknown outcomes.
-The current release candidate has no fresh held-out recall measurement.
+The 0.52.0 candidate was measured once on a fresh held-out set (Q5): **31 of
+329 registered advisories (9.4%, Wilson 95% 6.7–13.1%)** had a CWE-family
+alert on the vulnerable lines; 300 cases were scored, 26 had no in-language
+source change, 1 was unfetchable and 2 had incomplete coverage, all kept in the
+denominator. Precision was not measured. [Q5 receipt](evidence/heldout-recall-results-20261205-q5.json) ·
+[pre-registration](evidence/fresh-test-plan-q5.json)
 
 ## Native detection gap
 
