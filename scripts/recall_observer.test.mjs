@@ -54,6 +54,33 @@ const receipt = (miss = caseReceipt()) => ({
 });
 
 const exposedManifest = 'bb7a28c66c7062256851933a1e746c1fb33327021e53294d3a2e6e10d04deb60';
+
+test('observer accounts for all verified cases and exposes gaps without adding score credit', () => {
+  const input = { ...receipt(), registered_cases: 2 };
+  const result = investigateRecall(input, investigator);
+  const coverage = result.review_coverage;
+  assert.equal(coverage.status, 'complete');
+  assert.equal(coverage.authority, 'review_only');
+  assert.equal(coverage.verified_cases, 2);
+  assert.equal(coverage.missing_case_evidence, 0);
+  assert.equal(result.strict_hits, 1);
+  assert.deepEqual(coverage.judgments.map(({ advisory, status, evidence_sha256, route }) =>
+    [advisory, status, evidence_sha256, route]), [
+    ['case-a', result.observations[0].evidence.follow_up, input.pattern_join.case_evidence[0].evidence_sha256,
+      result.observations[0].evidence.next],
+    ['case-b', 'scored_hit', input.pattern_join.case_evidence[1].evidence_sha256, null],
+  ]);
+  assert.equal(coverage.judgments[0].observation_sha256, result.observations[0].observation_sha256);
+
+  const partial = investigateRecall({ ...input, registered_cases: 3 }, investigator).review_coverage;
+  assert.equal(partial.status, 'incomplete');
+  assert.equal(partial.missing_case_evidence, 1);
+  const legacy = investigateRecall(receipt(), investigator).review_coverage;
+  assert.equal(legacy.status, 'denominator_unknown');
+  assert.equal(legacy.missing_case_evidence, null);
+  assert.throws(() => investigateRecall({ ...input, registered_cases: 1 }, investigator), /Registered case total differs/);
+});
+
 function writePatternCaptures(t) {
   const root = mkdtempSync(join(tmpdir(), 'cf-pattern-review-context-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -304,6 +331,12 @@ test('investigator routes complete unmatched CodeQL pairs to attribution review 
   assert.deepEqual(memory.cases, [{ advisory: 'case-a', observation_sha256: result.observations[0].observation_sha256 }]);
   assert.equal(memory.distinct_alerts, 1);
   assert.equal(memory.distinct_hunk_alerts, 1);
+  const unrelatedFixed = { ...paired, raw_alert_counts: { old: 2, fixed: 1 },
+    alternate_family_changed_files: [{ ...alternate, fixed_rule_path_absent: true }] };
+  const withFixed = investigateRecall(source(unrelatedFixed), investigator);
+  assert.equal(withFixed.strict_hits, result.strict_hits);
+  assert.equal(withFixed.observations[0].evidence.next, 'review_native_family_attribution');
+  assert.equal(withFixed.observations[0].evidence.family_attribution_candidates[0].fixed_rule_path_absent, true);
   const reconsidered = investigateRecall(source(paired), investigator, result);
   assert.equal(reconsidered.reused_observations, 1);
   assert.deepEqual(reconsidered.family_attribution_patterns, result.family_attribution_patterns);
@@ -353,7 +386,8 @@ test('investigator preserves raw native alerts, zero alerts and unknown legacy c
   const inputs = rawCounts.map((counts, index) => ({
     bundle_sha256: String(index + 1).repeat(64),
     sides: { old: { sarif_sha256: sourceReport }, fixed: { sarif_sha256: manifest } },
-    family_alert_counts: { old: { total: index === 3 ? 1 : 0 }, fixed: { total: index === 0 ? 1 : 0 } },
+    family_alert_counts: { old: { total: index === 3 ? 1 : 0, changed_file: index === 3 ? 1 : 0 },
+      fixed: { total: index === 0 ? 1 : 0 } },
     ...(counts ? { raw_alert_counts: counts } : {}),
   }));
   const inputFor = native_detector_inputs => receipt(caseReceipt({ traceFlow: {
@@ -371,6 +405,33 @@ test('investigator preserves raw native alerts, zero alerts and unknown legacy c
   ].map((status, index) => ({ bundle_sha256: inputs[index].bundle_sha256, status,
     other_family_alert_counts: [{ old: 2, fixed: 2 }, { old: 0, fixed: 0 }, { old: null, fixed: null },
       { old: 0, fixed: 0 }][index] })));
+  assert.deepEqual(observation.detector_evidence.map(arm => arm.next_check), [
+    'verify_query_family_attribution', 'check_detector_model_and_scope', 'verify_capture_accounting',
+    'compare_registered_alert_spans',
+  ]);
+  assert.deepEqual(observation.detector_evidence[0].sides.fixed, {
+    raw_alerts: 3, registered_family_alerts: 1, changed_file_family_alerts: null,
+    unresolved_family_alert_locations: null, other_family_alerts: 2,
+    sarif_sha256: manifest, query_sha256: null, extraction_coverage_sha256: null,
+  });
+  const outside = { ...inputs[3], family_alert_counts: { ...inputs[3].family_alert_counts,
+    old: { total: 1, changed_file: 0 } } };
+  assert.equal(investigateRecall(inputFor([outside]), investigator).observations[0].detector_evidence[0].next_check,
+    'verify_registered_alert_locations');
+  const invalidLocation = { ...outside, family_alert_counts: { ...outside.family_alert_counts,
+    old: { total: 1, changed_file: 1, unresolved_locations: 2 } } };
+  assert.throws(() => investigateRecall(inputFor([invalidLocation]), investigator), /locations exceed family/);
+  const overlapping = { ...outside, family_alert_counts: { ...outside.family_alert_counts,
+    old: { total: 1, changed_file: 1, unresolved_locations: 1 } } };
+  assert.equal(investigateRecall(inputFor([overlapping]), investigator).observations[0].detector_evidence[0].next_check,
+    'compare_registered_alert_spans');
+  const retainedSide = { total: 1, changed_file: 0, unresolved_locations: 0 };
+  const retained = { ...inputs[3], raw_alert_counts: { old: 1, fixed: 1 },
+    family_alert_counts: { old: retainedSide, fixed: retainedSide, retained_outside: 1 } };
+  assert.equal(investigateRecall(inputFor([retained]), investigator).observations[0].detector_evidence[0].next_check,
+    'extend_detector_evidence_after_retained_alerts');
+  assert.equal(investigateRecall(inputFor([{ ...inputs[1], family_queries: {} }]), investigator)
+    .observations[0].detector_evidence[0].next_check, 'verify_query_family_registration');
   const partial = { ...inputs[0], family_alert_counts: { fixed: { total: 1 } } };
   const [unknown] = investigateRecall(inputFor([partial]), investigator).observations[0].native_alert_diagnostics;
   assert.deepEqual(unknown, { bundle_sha256: partial.bundle_sha256, status: 'unknown',
@@ -656,6 +717,9 @@ test('the opt-in review queue ranks distinct unresolved cases and preserves obse
   assert.equal(queue.measured_recall_gain, null);
   assert.equal(queue.authority, 'review_only');
   assert.equal(queue.source_score_sha256, legacy.source_score_sha256);
+  assert.equal(queue.distinct_unresolved_cases, 4);
+  assert.equal(queue.unresolved_roster_sha256, caseDigest(legacy.observations.map(
+    ({ advisory, input_sha256, observation_sha256 }) => [advisory, input_sha256, observation_sha256])));
   assert.deepEqual(queue.items.map(item => item.distinct_unresolved_cases), [2, 1, 1, 1]);
   assert.deepEqual(queue.items.map(item => item.rank), [1, 2, 3, 4]);
   const first = queue.items[0];
@@ -667,7 +731,10 @@ test('the opt-in review queue ranks distinct unresolved cases and preserves obse
   assert.deepEqual(queue.items.slice(1).map(item => item.id), queue.items.slice(1).map(item => item.id).sort());
   assert.equal(queue.items.find(item => item.detector_family === null).cases[0].advisory, 'miss-c');
   assert.deepEqual(first.cases, legacy.observations.slice(0, 2).map(
-    ({ advisory, evidence_sha256, observation_sha256 }) => ({ advisory, evidence_sha256, observation_sha256 })));
+    ({ advisory, evidence_sha256, observation_sha256, detector_evidence }) => ({
+      advisory, evidence_sha256, observation_sha256, detector_evidence_sha256: caseDigest([detector_evidence]),
+      detector_checks: ['verify_capture_accounting'],
+    })));
   const { queue_sha256, ...payload } = queue;
   assert.equal(queue_sha256, caseDigest([payload]));
 });

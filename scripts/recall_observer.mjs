@@ -263,10 +263,15 @@ function sourceReviewPriority(candidates, traceReviews) {
   return source => Number(paths.has(source.path) || bound.has(JSON.stringify([source.path, source.sha256])));
 }
 
-function attributionReviewCandidates(inputs, admitted, registeredFamilies, fixedRoutes) {
-  const fixedSources = new Map(fixedRoutes.map(source => [source.path, source.sha256]));
+function pairedAlternate(input, alert, fixedSources) {
+  return input.raw_alert_counts.fixed === 0 || (input.raw_alert_counts.fixed > 0
+    && alert.fixed_rule_path_absent === true && hex.test(fixedSources.get(alert.path)));
+}
+
+function attributionReviewCandidates(inputs, admitted, registeredFamilies, fixedSources) {
   return inputs.filter(input => admitted.includes(input.bundle_sha256)).flatMap(input => {
-    return (input.alternate_family_changed_files ?? []).map(alert => {
+    const candidates = (input.alternate_family_changed_files ?? []).filter(alert => pairedAlternate(input, alert, fixedSources));
+    return candidates.map(alert => {
       const { rule, path, line, span, source_sha256, trace_sha256, alert_sha256, detector_families, occurrences } = alert;
       requireProof(typeof rule === 'string' && typeof path === 'string' && Number.isSafeInteger(line) && line > 0
         && [source_sha256, trace_sha256, alert_sha256].every(value => hex.test(value))
@@ -343,11 +348,14 @@ function observe(row, verifiedSources) {
     state !== 'context_required' || !bound.has(contextKey(side, path))) : verdict.source_follow_up;
   const scannableInputs = sourceGaps.filter(({ state }) => state === 'cross_language');
   const detectorGaps = scannableDetectorGaps(row, source_routing);
+  const fixedSources = new Map((source_routing?.fixed?.routes ?? []).map(source => [source.path, source.sha256]));
   const resumeSourceRoute = verdict.next === 'resolve_source_routes' && bound.size > 0 && !sourceGaps.length;
   const sourceRoute = resumeSourceRoute ? verdict.next_after_source_routes ?? 'review_bound_path' : verdict.next;
   const attributionBundles = sourceRoute === 'enhance_native_family_model' && !sourceGaps.length
     ? (native_detector_inputs ?? []).filter(input => input.raw_alert_counts?.old > 0
-      && input.raw_alert_counts.fixed === 0 && input.family_alert_counts?.old?.total === 0
+      && (input.raw_alert_counts.fixed === 0
+        || input.alternate_family_changed_files?.some(alert => pairedAlternate(input, alert, fixedSources)))
+      && input.family_alert_counts?.old?.total === 0
       && input.family_alert_counts?.fixed?.total === 0 && hex.test(input.bundle_sha256)
       && row.native_bundles?.includes(input.bundle_sha256)
       && input.sides?.old?.query_sha256 === input.sides?.fixed?.query_sha256
@@ -362,7 +370,7 @@ function observe(row, verifiedSources) {
   sources.push(...verifiedSources);
   const { paired_families = [], missing_families = [] } = flow.native_detector_pairing;
   const attribution = attributionReviewCandidates(native_detector_inputs ?? [], attributionBundles,
-    [...paired_families, ...missing_families].sort(), source_routing?.fixed?.routes ?? []);
+    [...paired_families, ...missing_families].sort(), fixedSources);
   if (attribution.length) {
     const paths = new Set(attribution.map(alert => alert.path));
     sources.sort((a, b) => Number(paths.has(b.path)) - Number(paths.has(a.path)));
@@ -634,9 +642,48 @@ export function bindArchiveReviewContext(join, context, root, existing = new Map
   return bound;
 }
 
+function detectorCheck(status, input) {
+  if (status === 'unknown') return 'verify_capture_accounting';
+  if (input.family_queries && !Object.keys(input.family_queries).length) return 'verify_query_family_registration';
+  if (status === 'raw_alerts_without_registered_family') return 'verify_query_family_attribution';
+  if (status === 'zero_raw_alerts') return 'check_detector_model_and_scope';
+  const { old, fixed, retained_outside } = input.family_alert_counts;
+  if (old.changed_file > 0) return 'compare_registered_alert_spans';
+  if (old.changed_file === 0 && fixed?.changed_file === 0 && fixed?.total === old.total
+    && retained_outside === old.total && old.unresolved_locations === 0 && fixed.unresolved_locations === 0) {
+    return 'extend_detector_evidence_after_retained_alerts';
+  }
+  return 'verify_registered_alert_locations';
+}
+
+function detectorEvidence(inputs, diagnostics) {
+  return diagnostics.map(({ bundle_sha256, status, other_family_alert_counts }, index) => {
+    const input = inputs[index];
+    return {
+      bundle_sha256, status, next_check: detectorCheck(status, input),
+      retained_outside_family_alerts: input?.family_alert_counts?.retained_outside ?? null,
+      sides: Object.fromEntries(['old', 'fixed'].map(side => {
+        const family = input?.family_alert_counts?.[side];
+        const proof = input?.sides?.[side];
+        return [side, {
+          raw_alerts: input?.raw_alert_counts?.[side] ?? null,
+          registered_family_alerts: family?.total ?? null,
+          changed_file_family_alerts: family?.changed_file ?? null,
+          unresolved_family_alert_locations: family?.unresolved_locations ?? null,
+          other_family_alerts: other_family_alert_counts[side],
+          sarif_sha256: proof?.sarif_sha256 ?? null,
+          query_sha256: proof?.query_sha256 ?? null,
+          extraction_coverage_sha256: proof?.extraction_coverage_sha256 ?? null,
+        }];
+      })),
+    };
+  });
+}
+
 function collectObservations(rows, manifestSha, cache, verifiedContext, verify) {
   const seen = new Set();
   const observations = [];
+  const judgments = [];
   const routes = new Map();
   let strict = 0, reused = 0;
   for (const row of rows) {
@@ -645,15 +692,16 @@ function collectObservations(rows, manifestSha, cache, verifiedContext, verify) 
     requireProof(row.manifest_sha256 === manifestSha && !seen.has(row.advisory)
       && typeof verdict.counted_in_strict_recall === 'boolean', 'Case roster or verdict differs');
     seen.add(row.advisory);
+    const pin = { advisory: row.advisory, input_sha256: row.input_sha256, evidence_sha256: row.evidence_sha256 };
     if (verdict.counted_in_strict_recall) {
       strict++;
+      judgments.push({ ...pin, status: 'scored_hit', route: null });
       continue;
     }
     requireProof(typeof verdict.next === 'string' && verdict.next, 'Unresolved case lacks a route');
     if (verdict.next_after_source_routes !== undefined) requireProof(verdict.next === 'resolve_source_routes'
       && verdict.next_after_source_routes === 'enhance_native_family_model' && verdict.source_follow_up?.length > 0,
       'Unbound deferred source route');
-    const pin = { advisory: row.advisory, input_sha256: row.input_sha256, evidence_sha256: row.evidence_sha256 };
     // Recompute the observation from verified case evidence before revalidating memory.
     const { evidence, hasCandidate } = observe(row, verifiedContext?.get(row.advisory) ?? []);
     if (!routes.has(evidence.next)) routes.set(evidence.next, { route: evidence.next, cases: 0, with_review_candidates: 0 });
@@ -663,12 +711,23 @@ function collectObservations(rows, manifestSha, cache, verifiedContext, verify) 
     const observationSha = caseDigest([pin, evidence]);
     if (sameObservation(cache.get(row.advisory), pin, observationSha)) reused++;
     // Derive review diagnostics separately so older observation hashes remain reusable.
-    const native_alert_diagnostics = (evidence.native_detector_inputs ?? []).map(input => {
+    const inputs = evidence.native_detector_inputs ?? [];
+    const native_alert_diagnostics = inputs.map(input => {
+      const counts = input.family_alert_counts;
+      const retained = counts?.retained_outside;
+      requireProof(retained == null || (Number.isSafeInteger(retained) && retained >= 0
+        && ['old', 'fixed'].every(side => counts[side]?.total == null || retained <= counts[side].total)),
+      'Invalid retained native alert count');
       const other_family_alert_counts = Object.fromEntries(['old', 'fixed'].map(side => {
         const raw = input.raw_alert_counts?.[side];
         const family = input.family_alert_counts?.[side]?.total;
-        requireProof([raw, family].every(count => count == null || (Number.isSafeInteger(count) && count >= 0)),
+        const { changed_file, unresolved_locations } = input.family_alert_counts?.[side] ?? {};
+        requireProof([raw, family, changed_file, unresolved_locations]
+          .every(count => count == null || (Number.isSafeInteger(count) && count >= 0)),
           'Invalid native alert count');
+        // Location status can be unresolved even when the primary file is known.
+        requireProof(family == null || [changed_file, unresolved_locations].every(count => count == null || count <= family),
+          'Native alert locations exceed family alert count');
         if (raw == null || family == null) return [side, null];
         requireProof(family <= raw, 'Native family alerts exceed raw alert count');
         return [side, raw - family];
@@ -683,9 +742,11 @@ function collectObservations(rows, manifestSha, cache, verifiedContext, verify) 
     if (!native_alert_diagnostics.length) native_alert_diagnostics.push({
       bundle_sha256: null, status: 'unknown', other_family_alert_counts: { old: null, fixed: null },
     });
-    observations.push({ ...pin, evidence, observation_sha256: observationSha, native_alert_diagnostics });
+    observations.push({ ...pin, evidence, observation_sha256: observationSha, native_alert_diagnostics,
+      detector_evidence: detectorEvidence(inputs, native_alert_diagnostics) });
+    judgments.push({ ...pin, status: evidence.follow_up, route: evidence.next, observation_sha256: observationSha });
   }
-  return { observations, strict, reused, reflection: [...routes.values()] };
+  return { observations, judgments, strict, reused, reflection: [...routes.values()] };
 }
 
 export function investigateRecall(receipt, investigatorSha, prior = null, verifiedContext = null) {
@@ -720,13 +781,21 @@ function recallObservations(receipt, investigatorSha, prior, verifiedContext, ve
   const join = verifyRecallReceipt(receipt, investigatorSha);
   const policy = caseDigest([manifest, investigatorSha]);
   const cache = observationCache(prior, receipt.manifest_sha256, policy);
-  const { observations, strict, reused, reflection } =
+  const registered = receipt.registered_cases;
+  requireProof(registered === undefined || (Number.isSafeInteger(registered)
+    && registered >= join.case_evidence.length), 'Registered case total differs');
+  const { observations, judgments, strict, reused, reflection } =
     collectObservations(join.case_evidence, receipt.manifest_sha256, cache, verifiedContext, verify);
   requireProof(strict === join.combined_hunk_hits, 'Strict case total differs');
+  const missing = registered === undefined ? null : registered - judgments.length;
+  const review_coverage = { authority: 'review_only', registered_cases: registered ?? null,
+    verified_cases: judgments.length, missing_case_evidence: missing,
+    status: missing === null ? 'denominator_unknown' : missing === 0 ? 'complete' : 'incomplete',
+    judgments };
   const patterns = familyAttributionPatterns(observations);
   return { schema, manifest, policy_sha256: policy, manifest_sha256: receipt.manifest_sha256,
     strict_hits: strict, unresolved_cases: observations.length, reused_observations: reused,
-    reflection, observations, ...(patterns.length ? { family_attribution_patterns: patterns } : {}) };
+    reflection, observations, review_coverage, ...(patterns.length ? { family_attribution_patterns: patterns } : {}) };
 }
 
 function primaryCasePins(row) {
@@ -1027,14 +1096,17 @@ function reviewQueue(receipt, result, sourceScoreSha) {
   const pairings = new Map(receipt.pattern_join.case_evidence.map(row =>
     [row.advisory, row.layers[2].native_detector_pairing]));
   const groups = new Map();
-  for (const { advisory, evidence, evidence_sha256, observation_sha256 } of result.observations) {
+  for (const { advisory, evidence, evidence_sha256, observation_sha256, detector_evidence } of result.observations) {
     const { next: route, missing_families = [] } = evidence;
     const { paired_families = [] } = pairings.get(advisory);
     const families = missing_families.length ? missing_families : paired_families;
+    const entry = { advisory, evidence_sha256, observation_sha256,
+      detector_evidence_sha256: caseDigest([detector_evidence]),
+      detector_checks: [...new Set(detector_evidence.map(arm => arm.next_check))] };
     for (const detector_family of new Set(families.length ? families : [null])) {
       const id = caseDigest([result.manifest_sha256, route, detector_family]);
       if (!groups.has(id)) groups.set(id, { id, route, detector_family, cases: [] });
-      groups.get(id).cases.push({ advisory, evidence_sha256, observation_sha256 });
+      groups.get(id).cases.push(entry);
     }
   }
   const items = [...groups.values()].map(({ cases, ...item }) => ({
@@ -1043,6 +1115,10 @@ function reviewQueue(receipt, result, sourceScoreSha) {
   })).sort((a, b) => b.distinct_unresolved_cases - a.distinct_unresolved_cases || a.id.localeCompare(b.id, 'en'));
   const queue = { schema: 'factory.recall-review-queue.v1', authority: 'review_only',
     manifest_sha256: result.manifest_sha256, source_score_sha256: sourceScoreSha,
+    distinct_unresolved_cases: result.observations.length,
+    unresolved_roster_sha256: caseDigest(result.observations
+      .map(({ advisory, input_sha256, observation_sha256 }) => [advisory, input_sha256, observation_sha256])
+      .sort(([a], [b]) => a.localeCompare(b, 'en'))),
     rank_basis: 'distinct_unresolved_cases', measured_recall_gain: null,
     items: items.map((item, index) => ({ ...item, rank: index + 1 })) };
   return { ...queue, queue_sha256: caseDigest([queue]) };
