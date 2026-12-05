@@ -2,8 +2,36 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { downloadFeed, evaluate, matchesVersion, parseManifest, targets, trackerUrl } from './verify_worker_cves.mjs';
+import { downloadFeed, evaluate, matchesVersion, parseManifest, parseTrackerSnapshot, targets, trackerUrl, useTrackerSnapshot } from './verify_worker_cves.mjs';
 import { assertStructuralParity, verifyGoBuildOptions, verifyStructuralBundle } from './verify_codeql_structural.mjs';
+
+test('tracker fallback binds exact bytes and uses only unqualified unstable package rows', () => {
+  const [id] = targets;
+  const raw = Buffer.from(`${id} (test entry)\n\t- sample-package 1:2.0-1\n\t[stable] - sample-package 1.0-1\n\t- other-package <unfixed>\n`);
+  const sha = bytes => createHash('sha256').update(bytes).digest('hex');
+  const feed = parseTrackerSnapshot(raw, sha(raw), [id]);
+  const packageRow = source => ({ source, source_version: '1:2.0-1' });
+  assert.equal(evaluate(feed, [packageRow('sample-package')], (a, b) => a === b, [id])[0].state, 'RESOLVED');
+  assert.equal(evaluate(feed, [packageRow('other-package')], () => true, [id])[0].state, 'BLOCKED');
+  assert.throws(() => parseTrackerSnapshot(raw, '0'.repeat(64), [id]), /digest differs/);
+  assert.throws(() => parseTrackerSnapshot(raw, sha(raw), targets), /missing required CVE/);
+  const ambiguous = Buffer.concat([raw, Buffer.from('\t- sample-package 3.0-1\n')]);
+  assert.throws(() => parseTrackerSnapshot(ambiguous, sha(ambiguous), [id]), /Ambiguous tracker package/);
+  const malformed = Buffer.concat([raw, Buffer.from('\t- another-package\n')]);
+  assert.throws(() => parseTrackerSnapshot(malformed, sha(malformed), [id]), /Malformed tracker package/);
+});
+
+test('tracker snapshot is limited to the recorded feed incident', () => {
+  const sha256 = 'cc620dbf2b6666f78cc56d3b42025e6e4e206259f7233793cbb9dc391e235190';
+  const at = Date.parse('2026-12-05T12:00:00Z');
+  assert.equal(useTrackerSnapshot({ feed: {}, sha256 }, at), true);
+  for (const [feed, hash, now] of [[{}, '0'.repeat(64), at],
+    [{ source: { [targets[0]]: {} } }, sha256, at], [{}, sha256, at + 8 * 86400000]]) {
+    assert.throws(() => useTrackerSnapshot({ feed, sha256: hash }, now), /lacks required CVE records/);
+  }
+  const complete = { source: Object.fromEntries(targets.map(id => [id, {}])) };
+  assert.equal(useTrackerSnapshot({ feed: complete, sha256: '2'.repeat(64) }, at), false);
+});
 
 test('Go build-option controls require one primary location per finding', () => {
   const ruleId = 'go/factory-file-derived-build-option';
