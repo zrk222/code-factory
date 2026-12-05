@@ -6,6 +6,7 @@
 - Draft and validate intent in Studio, preserve assembly order across pauses, and recheck current brick evidence before a release decision.
 - Verify the exact compiled HSF artifact against five acceptance cases in ProofLab. A planted threshold change must fail the approval boundary case.
 - Advance independent AppForge targets concurrently and parallelize compatible Ubuntu CI jobs while retaining full coverage reporting.
+- Attach paired detector counts and scan fingerprints to unresolved recall cases. The review queue records the distinct case roster and binds the detector evidence used for follow-up.
 - Publish the [40-case Cohort B model-review results](docs/evidence/checkpoint-20261130/cohortB-prereg.md). The second pass raised fix-line coverage from 14 to 15 cases, below the 17-case recall gate. Both precision gates passed.
 
 | Cohort B (40 cases) | Findings | Strict precision | Fix-line cases or true fix findings retained |

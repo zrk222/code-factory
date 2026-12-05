@@ -1187,17 +1187,18 @@ test('registered CodeQL plans reconcile the exact query set and keep absent case
   const queries_sha256 = caseDigest(queries.map(({ id, source }) => ({ id, sha256: source.sha256 })));
   const addOldSpan = scan => Object.assign(scan.runs[0].results[0].locations[0].physicalLocation.region,
     { startColumn: 1, endColumn: 2 });
-  const capture = (side, complete = true) => {
+  const capture = (side, complete = true, alternateFixedPath = '') => {
     const raw = JSON.parse(readFileSync(join(root, pair[side].sarif.path), 'utf8'));
     if (side === 'old') addOldSpan(raw);
     const run = raw.runs[0];
     if (complete) {
       run.tool.driver.rules.push({ id: extra.id, properties: { tags: ['external/cwe/cwe-079'] } });
+      if (side === 'old' && alternateFixedPath) run.results[0].ruleId = extra.id;
       if (side === 'fixed') run.results = [{ ruleId: extra.id, locations: [
-        { physicalLocation: { artifactLocation: { uri: 'sample.py' }, region: { startLine: 1 } } },
+        { physicalLocation: { artifactLocation: { uri: alternateFixedPath || 'sample.py' }, region: { startLine: 1 } } },
       ] }];
     }
-    const name = (complete ? 'plan-' : 'incomplete-plan-') + side;
+    const name = (complete ? 'plan-' : 'incomplete-plan-') + side + alternateFixedPath;
     const sarif = json(name + '.sarif', raw);
     const prior = JSON.parse(readFileSync(join(root, pair[side].observation.path), 'utf8'));
     const observation = json(name + '.json', { ...prior, plan_sha256: plan.sha256,
@@ -1216,6 +1217,14 @@ test('registered CodeQL plans reconcile the exact query set and keep absent case
   assert.equal(scored.fixed_hunk_residuals, 0);
   assert.equal(scored.cases[0].native_alerts.fixed, 1);
   assert.equal(scored.cases[0].input_sha256, inputSha256);
+  const alternate = path => run({ ...bundle, cases: [{ ...pair,
+    old: capture('old', true, path), fixed: capture('fixed', true, path) }] });
+  const unrelatedFixed = alternate('helper.py');
+  const [candidate] = unrelatedFixed.cases[0].native_family_alerts.alternate_family_changed_files;
+  assert.equal(candidate.path, 'sample.py');
+  assert.equal(candidate.fixed_rule_path_absent, true);
+  assert.equal(unrelatedFixed.strict_hunk_hits, 0);
+  assert.equal(alternate('sample.py').cases[0].native_family_alerts.alternate_family_changed_files, undefined);
   const withReuse = run({ ...bundle, cases: [linked.row, ...bundle.cases] });
   assert.equal(withReuse.scored_pairs, 2);
   assert.equal(withReuse.captured_pairs, 1);
