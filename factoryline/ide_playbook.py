@@ -18,7 +18,7 @@ ADOPTION_JOURNEYS = (
         "label": "Individual developer",
         "question": "Can this test actually fail?",
         "problem": "AI-generated tests can stay green even when the behavior they claim to protect is missing.",
-        "first_command": "factory scan --root .",
+        "first_command": "factory first-proof --root . --mine",
         "primary": True,
         "maturity": "locally_verified_core",
         "verification": [
@@ -26,9 +26,9 @@ ADOPTION_JOURNEYS = (
             "tests/test_e2e_proof.py",
             "tests/test_adoption_guide.py",
         ],
-        "expected_local_evidence": "Local code findings, missing checks, and next steps. Configured workers may add checks for other languages.",
-        "next_safe_action": "Review findings, verify repairs with project tests, and rerun affected checks.",
-        "authority_boundary": "Default scan runs applicable local checks and authorized configured workers. Use --static-only for Python source checks without workers; neither mode grants release approval.",
+        "expected_local_evidence": "One of your tests run against a deliberately broken copy of the function it calls: caught or missed, the exact line, and the fix to make.",
+        "next_safe_action": "Add the missing assertion, re-check it with your project tests and factory first-proof --test <file>::<test>, then check each PR with --since origin/main. Run factory scan --root . for security findings.",
+        "authority_boundary": "First Proof runs tests in temporary copies; your files are not changed. factory scan runs applicable local checks and authorized configured workers. Use --static-only for Python source checks without workers; neither mode grants release approval.",
     },
     {
         "id": "team",

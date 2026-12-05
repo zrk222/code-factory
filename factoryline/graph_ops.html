@@ -184,6 +184,22 @@
     @media (max-width:900px) { .layout { grid-template-columns:minmax(0,1fr); }.observatory,.journey-control-grid { grid-template-columns:1fr; } }
     @media (max-width:768px) { .shell { padding:16px; }.top,.portfolio-head,.memory-head { flex-direction:column; }.top-actions { align-self:flex-start; justify-content:flex-start; }.summary,.portfolio-metrics,.arena-grid,.frontier-grid,.continuity-grid,.supervision-grid,.savings-grid,.team-grid,.memory-actions,.proof-inbox-grid,.revenue-flow { grid-template-columns:1fr; }.memory-flow { grid-template-columns:1fr; }.node .label { max-width:calc(100vw - 88px); }.detail dl { grid-template-columns:1fr; gap:4px; }.detail dd { margin-bottom:10px; } }
     @media (prefers-reduced-motion:reduce) { * { scroll-behavior:auto!important; transition:none!important; } }
+    /* Colour and calm: accents per path, quieter repeated notes. */
+    :root { --sky:#8cc8ff; --violet:#c9b2ff; }
+    h1 { background:linear-gradient(90deg,#f3f6f5 0%,#74e0ad 55%,#8cc8ff 100%); -webkit-background-clip:text; background-clip:text; color:transparent; }
+    .start-here-path { border-top-width:4px; }
+    .start-here-path:nth-child(1) { border-top-color:var(--green); }
+    .start-here-path:nth-child(2) { border-top-color:var(--sky); }
+    .start-here-path:nth-child(3) { border-top-color:var(--amber); }
+    .start-here-path:nth-child(1) code { color:var(--green); }
+    .start-here-path:nth-child(2) code { color:var(--sky); }
+    .start-here-path:nth-child(3) code { color:var(--amber); }
+    .card .stage-label { color:var(--sky); }
+    .card h2 { color:#f6fbf8; }
+    .guard-result { font-size:.86rem; color:var(--muted); background:#13261d; }
+    .notice { font-size:.92rem; }
+    #webmcp-status { display:block; margin-top:4px; color:var(--muted); font-size:.82rem; }
+    .action-button:not(.secondary) { background:linear-gradient(90deg,#2f8f64,#2b7aa8); border-color:transparent; color:#fff; }
   </style>
 </head>
 <body data-marker="GRAPH_OPS_VISUAL_ACCESSIBLE GRAPH_OPS_TEXT_NODE_RENDERING GRAPH_OPS_PORTFOLIO_ADMISSION_READ_ONLY">
@@ -192,18 +208,18 @@
       <div>
         <p class="eyebrow">Factory Studio / Graph Ops</p>
         <h1>Follow the proof path.</h1>
-        <p class="lede">A bounded control plane for Product, Mission, Proof, Gate, Trace, semantic lineage, and verified counterfactual repair. Follow the failure, compare every candidate, and understand the winning proof without executing it.</p>
+        <p class="lede">See what this repository has proven, what is still missing, and the one next action. Nothing runs from this page.</p>
       </div>
       <nav class="top-actions" aria-label="Graph Ops navigation">
         <a class="back" href="https://github.com/zrk222/code-factory/blob/main/docs/GRAPH_OPS.md" rel="noreferrer">View Graph Ops docs</a>
         <a class="back" href="/">Back to Studio</a>
       </nav>
     </header>
-    <section class="notice" aria-label="Read-only authority notice"><strong>Read-only inspection.</strong> Graph Ops cannot execute, approve, publish, deploy, sign, message, access credentials, or grant connectors until a named person creates a narrowly scoped, expiring local authorization. <span id="webmcp-status">WebMCP is a progressive enhancement; checking browser support.</span></section>
+    <section class="notice" aria-label="Read-only authority notice"><strong>Read-only inspection.</strong> Graph Ops cannot run, approve, publish, deploy, sign, message, use credentials, or grant connectors. Only a named person can authorize one action, narrowly scoped and expiring. <span id="webmcp-status">WebMCP is a progressive enhancement; checking browser support.</span></section>
     <section id="start-here-panel" class="card start-here" aria-labelledby="start-here-title" data-marker="GRAPH_OPS_START_HERE ADOPTION_GUIDE_PROGRESSIVE_DISCLOSURE">
       <div class="visual-head"><div><span class="stage-label">Start here · one question first</span><h2 id="start-here-title">What do you need to prove today?</h2><p>Choose the outcome that matches your work. Code Factory keeps the deeper machinery available without making you learn it before your first useful result.</p></div><span class="visual-badge">Read-only guide</span></div>
       <div class="start-here-grid">
-        <article class="start-here-path" data-primary="true"><strong>Individual developer</strong><span>Can this test actually fail?</span><code>factory first-proof --root .</code></article>
+        <article class="start-here-path" data-primary="true"><strong>Individual developer</strong><span>Can this test actually fail?</span><code>factory first-proof --root . --mine</code></article>
         <article class="start-here-path"><strong>Engineering team</strong><span>Did the agent build what we asked for?</span><code>factory oracle status --root .</code></article>
         <article class="start-here-path"><strong>Enterprise evaluator</strong><span>Can we govern agent work without trusting its story?</span><code>factory graph ops --root . --json</code></article>
       </div>

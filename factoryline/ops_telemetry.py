@@ -390,6 +390,9 @@ def record_lifecycle(
     error_code: str | None = None,
 ) -> Path:
     """Write one immutable, privacy-safe CLI lifecycle receipt."""
+    if not Path(root).is_dir():
+        # A mistyped --root is never created just to hold a receipt.
+        raise FileNotFoundError(f"lifecycle root is not a folder: {root}")
     phase_telemetry = _ACTIVE_PHASE_TELEMETRY.get()
     if phase_telemetry is not None:
         started_monotonic = phase_telemetry.started_monotonic

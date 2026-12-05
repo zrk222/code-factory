@@ -4,28 +4,26 @@ import sys
 import time
 
 
-_QUICK_HELP = """Code Factory - review your code and its evidence.
+_QUICK_HELP = """Code Factory - find the tests that would not notice your code breaking.
 
 Start here:
   Test my tests      factory first-proof --mine
+  Re-check one test  factory first-proof --test <file>::<test>
+  Check a PR         factory first-proof --since origin/main
   Scan my code       factory scan --root .
-  Skip workers       factory scan --static-only --root .
-  Open dashboard     factory studio --root .
   Get guidance       factory guide
 
-Next steps:
+Go further:
+  Python-only scan   factory scan --static-only --root .
+  Open dashboard     factory studio --root .
   Check the 5 bricks factory doctor
   Preview the chain  factory init && factory assemble <feature> --dry-run
-  More scan options  factory scan --help (--check-deps opts into OSV)
-  Setup as JSON      factory doctor --strict --json
   All commands       factory --help-all
 
-Default scan includes applicable checks and authorized configured workers.
-Use --static-only for Python source checks without workers.
-Review findings, verify repairs with your tests, then rerun affected checks.
-Keep pytest, mutation testing, CodeQL and Semgrep in your existing CI.
-Missing evidence means INCOMPLETE; a scan is not release approval.
-No adoption, signing keys or tenant configuration needed for a basic scan.
+Tests run in temporary copies; your files are not changed.
+Default scan includes applicable checks and authorized configured workers;
+--static-only runs Python source checks without workers.
+Missing evidence shows as INCOMPLETE; a scan is not release approval.
 """
 
 
