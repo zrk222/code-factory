@@ -3,6 +3,36 @@
 Code Factory is most useful when it meets code you already own. Start with one
 small feature or risky workflow, not a whole migration.
 
+## Check one of your own tests first
+
+```powershell
+cd path\to\your-repository
+factory first-proof --mine
+```
+
+This finds a pytest test that calls a function defined in your repository, then
+runs that test twice in temporary copies of the repository: once on your code
+and once with that function deliberately broken (one comparison flipped, an
+`and`/`or` swapped, or a return replaced with `None`). If the test still passes
+on the broken copy, it does not check that behaviour. It only breaks a line the
+test actually runs, tries up to five tests, and reports each outcome. Your files
+are not changed, and the copies are deleted afterwards.
+
+To check only what a branch changed, run `factory first-proof --since origin/main`.
+It picks tests that call a function the branch touched and breaks a changed
+line. [GitHub Proof Review](GITHUB_PROOF_REVIEW.md#check-your-tests-on-every-pull-request)
+has a workflow that runs it on every pull request.
+
+The tests run with your project's `.venv` (or `venv`) interpreter, or `python3`
+on your `PATH`; pass `--python` to choose another. They run in your normal
+environment, so network access is not blocked. If no suitable test runs, the
+command says why and shows the built-in sample instead. Projects whose tests
+import an installed copy of the package (for example an editable install)
+cannot be checked this way, because the broken copy would not be the code under
+test.
+
+## Adopt one feature
+
 This is an optional, feature-scoped adoption route. To explore the tool without
 changing repository setup, start with `factory scan --root .` instead. You only
 need [the full toolchain](START_HERE.md#install-the-full-toolchain) if you

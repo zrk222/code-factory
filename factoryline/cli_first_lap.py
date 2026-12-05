@@ -92,6 +92,20 @@ def add_parser(sub: Any) -> None:
     first_proof.add_argument("--root", default=".")
     first_proof.add_argument("--out-dir", help="workspace-contained output directory")
     first_proof.add_argument("--json", action="store_true")
+    first_proof.add_argument(
+        "--mine",
+        action="store_true",
+        help="run the proof on one of your own pytest tests, in a temporary copy",
+    )
+    first_proof.add_argument(
+        "--python",
+        help="interpreter for your tests (default: project .venv, then python3)",
+    )
+    first_proof.add_argument(
+        "--since",
+        metavar="REF",
+        help="only tests of functions changed since REF, e.g. origin/main (implies --mine)",
+    )
     add_scan_parser(sub)
     first_lap = sub.add_parser(
         "first-lap", help="prepare and verify the human-observed first activation lap"
@@ -252,6 +266,10 @@ def _run_first_proof(args: Any) -> int:
     )
     from .e2e_proof import E2EProofError
 
+    if getattr(args, "mine", False) or getattr(args, "since", None):
+        code = _run_first_proof_on_repo(args)
+        if code is not None:
+            return code
     if not args.json:
         print(
             "Runs a built-in sample. Your project code is not opened, run, or uploaded.",
@@ -290,11 +308,148 @@ def _run_first_proof(args: Any) -> int:
         print()
         print(f"Open or share the card: {result['proof_card']['paths']['svg']}")
         print(f"Local evidence: {result['activation_path']}")
-        print("Run this on your own tests: factory scan --root . --static-only")
-        print("Example finding from a sample test:")
-        print("  test_shipping.py:1  QUALITY_HOLLOW_TEST")
-        print("  The test has no assertion that can fail when the feature breaks.")
+        print("Try it on one of your own tests: factory first-proof --mine")
+        print("Scan your code: factory scan --root . --static-only")
     return 0
+
+
+def _run_first_proof_on_repo(args: Any) -> int | None:
+    """Run the proof on the caller's tests; None means fall back to the sample."""
+    from .adoption import AdoptionError
+    from .e2e_proof import E2EProofError
+    from .adoption import find_first_proof_candidates, run_first_proof_on_repo
+
+    if not args.json and not getattr(args, "from_entry", False):
+        print(
+            "Runs one of your pytest tests twice, in temporary copies of this repository:"
+            " once on your code, once with one function deliberately broken."
+            " Your files are not changed.",
+            flush=True,
+        )
+    since = getattr(args, "since", None)
+    if not args.json and (
+        since or find_first_proof_candidates(Path(args.root).resolve())
+    ):
+        print("Running your test on your code and on a broken copy...", flush=True)
+    try:
+        result = run_first_proof_on_repo(
+            Path(args.root).resolve(),
+            python=getattr(args, "python", None),
+            out_dir=Path(args.out_dir) if args.out_dir else None,
+            since=since,
+        )
+    except (AdoptionError, E2EProofError, OSError) as exc:
+        return _first_proof_repo_error(args, exc)
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+    else:
+        _print_repo_result(result)
+    _write_step_summary(_step_summary_lines(result["activation"], since))
+    return 0
+
+
+def _first_proof_repo_error(args: Any, exc: Exception) -> int | None:
+    """Report a run that could not finish; None falls back to the sample."""
+    code = getattr(exc, "code", "E_FIRST_PROOF_FAILED")
+    since = getattr(args, "since", None)
+    if since and code == "E_FIRST_PROOF_NO_CHANGED_CANDIDATE":
+        message = f"No test calls a function changed since {since}; nothing to check."
+        print(
+            json.dumps({"schema": "factory.first-proof.skipped.v1", "message": message})
+            if args.json
+            else message
+        )
+        _write_step_summary(["### Test check on this change", "", message])
+        return 0
+    if args.json:
+        error = {
+            "schema": "factory.first-proof.error.v1",
+            "code": code,
+            "message": str(exc),
+        }
+        print(json.dumps(error, indent=2, sort_keys=True), file=sys.stderr)
+        return 2
+    print(f"Could not run a proof on your tests ({code}): {exc}")
+    if since:
+        return 2
+    print("Showing the built-in sample instead.")
+    print()
+    return None
+
+
+def _step_summary_lines(activation: dict[str, Any], since: str | None) -> list[str]:
+    subject = activation["subject"]
+    mutation = subject["mutation"]
+    where = f"`{subject['function']}`, line {mutation['line']}"
+    change = f"`{mutation['original']}` → `{mutation['broken']}`"
+    title = "### Test check on this change" if since else "### Test check"
+    if activation["marker"] == "HOLLOW_TEST_DETECTED":
+        verdict = (
+            f"**Hollow test:** `{subject['test']}` still passes when {where}"
+            f" is changed ({change}). Assert on the result to make it catch this."
+        )
+    else:
+        verdict = f"`{subject['test']}` caught a break in {where} ({change})."
+    lines = [title, "", verdict]
+    others = [row for row in activation["tried"] if row["test"] != subject["test"]]
+    lines += [""] if others else []
+    lines += [
+        f"- `{row['test']}`: {row['outcome'].replace('_', ' ')}" for row in others
+    ]
+    return lines
+
+
+def _write_step_summary(lines: list[str]) -> None:
+    """Append to the GitHub Actions job summary when running in Actions."""
+    import os
+
+    path = os.environ.get("GITHUB_STEP_SUMMARY", "")
+    if not path:
+        return
+    try:
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write("\n".join(lines) + "\n")
+    except OSError:
+        return
+
+
+def _print_repo_result(result: dict[str, Any]) -> None:
+    activation = result["activation"]
+    subject = activation["subject"]
+    hollow = activation["marker"] == "HOLLOW_TEST_DETECTED"
+    print()
+    print(f"Test:    {subject['test']}")
+    print(f"Broke:   {subject['function']}, line {subject['mutation']['line']}")
+    print(
+        f"         {subject['mutation']['original']}  ->  {subject['mutation']['broken']}"
+    )
+    print(
+        f"{'Your code: test passed':<36} | Broken code: test {'still passed' if hollow else 'failed'}"
+    )
+    print()
+    if hollow:
+        print(
+            "Your test runs this line and still passes when it is changed,"
+            " so it does not check what this line does."
+        )
+    else:
+        print("Your test caught the break.")
+    others = [row for row in activation["tried"] if row["test"] != subject["test"]]
+    if others:
+        print()
+        print("Also tried:")
+        for row in others:
+            print(f"  {row['test']}: {row['outcome'].replace('_', ' ')}")
+    print()
+    print(f"Share the card:  {result['proof_card']['paths']['svg']}")
+    print()
+    print("Next:")
+    if hollow:
+        print(f"  Fix it:     assert on the result in {subject['test']}")
+    else:
+        print("  Try another: factory first-proof --mine")
+    print("  Every PR:   " + PR_CHECK_GUIDE)
+    print("  Your code:  factory scan --root .")
 
 
 def _run_scan(args: Any) -> int:
@@ -823,3 +978,160 @@ def _render_first_lap_result(args: Any, result: dict[str, Any], code: int) -> No
         _render_first_lap_success(result)
     else:
         print(json.dumps(result, indent=2, sort_keys=True), file=sys.stderr)
+
+
+PR_CHECK_GUIDE = (
+    "https://github.com/zrk222/code-factory/blob/main/docs/GITHUB_PROOF_REVIEW.md"
+    "#check-your-tests-on-every-pull-request"
+)
+_CI_VARIABLES = (
+    "CI",
+    "GITHUB_ACTIONS",
+    "GITLAB_CI",
+    "JENKINS_URL",
+    "BUILDKITE",
+    "TF_BUILD",
+)
+
+
+def _latest_test_check(root: Path) -> dict[str, Any] | None:
+    """The newest first-proof run on the caller's own tests, if any."""
+    import json
+
+    runs = sorted(
+        (root / ".factory" / "adoption" / "first-proof").glob("*/activation.json")
+    )
+    for path in reversed(runs):
+        try:
+            activation = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(activation, dict) and not activation.get("demo"):
+            return activation
+    return None
+
+
+def _test_check_lines(activation: dict[str, Any]) -> list[str]:
+    tried = [row for row in activation.get("tried", []) if isinstance(row, dict)]
+    caught = sum(1 for row in tried if row.get("outcome") == "caught")
+    hollow = [row for row in tried if row.get("outcome") == "hollow"]
+    when = str(activation.get("observed_at", ""))[:16].replace("T", " ")
+    lines = [f"Last check of your tests ({when} UTC):"]
+    lines.append(f"  {caught} of {len(tried)} caught a deliberately broken line.")
+    for row in hollow:
+        line = (row.get("mutation") or {}).get("line")
+        lines.append(f"  Hollow: {row.get('test')}")
+        lines.append(
+            f"    still passes when {row.get('function')}, line {line}, is changed."
+        )
+    skipped = len(tried) - caught - len(hollow)
+    if skipped:
+        lines.append(
+            f"  {skipped} could not run here (see factory first-proof --mine)."
+        )
+    return lines
+
+
+def _returning_screen(root: Path) -> int:
+    """Plain-language status for someone who has used Code Factory here before."""
+    activation = _latest_test_check(root)
+    print(f"Code Factory: {root.name}")
+    print()
+    if activation is None:
+        print("Your tests have not been checked here yet.")
+        first = "  Check my tests     factory first-proof --mine"
+    else:
+        print("\n".join(_test_check_lines(activation)))
+        hollow = any(
+            row.get("outcome") == "hollow" for row in activation.get("tried", [])
+        )
+        first = (
+            "  Re-check a fix     factory first-proof --mine"
+            if hollow
+            else "  Check more tests   factory first-proof --mine"
+        )
+    print()
+    print("Next:")
+    print(first)
+    print("  Every PR           " + PR_CHECK_GUIDE)
+    print("  Review my code     factory scan --root .")
+    print("  Full status        factory home")
+    return 0
+
+
+def _entry_allowed(stdin: Any, stdout: Any, environ: Any) -> bool:
+    """A person at an interactive terminal, outside CI."""
+    if any(str(environ.get(name, "")).strip() for name in _CI_VARIABLES):
+        return False
+    try:
+        return bool(stdin.isatty() and stdout.isatty())
+    except (AttributeError, OSError, ValueError):
+        return False
+
+
+def _entry_test_summary(candidates: list[dict[str, Any]]) -> str:
+    files = len({row["nodeid"].split("::", 1)[0] for row in candidates})
+    tests = "1 test" if len(candidates) == 1 else f"{len(candidates)} tests"
+    where = "1 file" if files == 1 else f"{files} files"
+    verb = "calls" if len(candidates) == 1 else "call"
+    return f"Found {tests} in {where} that {verb} your own functions."
+
+
+def run_entry(
+    root: Path,
+    *,
+    stdin: Any = None,
+    stdout: Any = None,
+    environ: Any = None,
+    ask: Any = input,
+) -> int | None:
+    """The `factory` start screen. None means: show the regular home status instead."""
+    import argparse
+    import os
+
+    from .adoption import find_first_proof_candidates
+
+    root = Path(root).resolve()
+    if not _entry_allowed(
+        stdin or sys.stdin,
+        stdout or sys.stdout,
+        os.environ if environ is None else environ,
+    ):
+        return None
+    if (root / ".factory").exists():
+        return _returning_screen(root)
+    print("Code Factory checks whether your tests catch real breaks.")
+    print()
+    candidates = find_first_proof_candidates(root)
+    args = argparse.Namespace(
+        root=str(root),
+        out_dir=None,
+        json=False,
+        mine=True,
+        python=None,
+        from_entry=True,
+    )
+    if not candidates:
+        print("No pytest test here calls a function defined in this folder.")
+        print(
+            "Here is the built-in example instead. To review your code: factory scan --root ."
+        )
+        print()
+        args.mine = False
+        return _run_first_proof(args)
+    print(_entry_test_summary(candidates))
+    try:
+        answer = ask(
+            "Run one against a deliberately broken copy of the function it checks?"
+            " Your files are not changed. [Y/n] "
+        )
+    except EOFError:
+        answer = "n"
+    print()
+    if answer.strip().lower() not in {"", "y", "yes"}:
+        print("Start any time with:")
+        print("  factory first-proof --mine   one of your tests against broken code")
+        print("  factory scan --root .        review your code")
+        print("  factory home                 local status and next action")
+        return 0
+    return _run_first_proof(args)
