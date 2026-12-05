@@ -2848,7 +2848,7 @@ def test_free_shipping_threshold():
 """
 
 
-def test_candidate_pairs_test_with_repo_function_and_mutation(tmp_path):
+def test_candidate_pairs_test_with_repo_function(tmp_path):
     root = _first_proof_repo(tmp_path / "repo", FIRST_PROOF_HOLLOW)
     [candidate] = find_first_proof_candidates(root)
     assert (
@@ -2858,12 +2858,52 @@ def test_candidate_pairs_test_with_repo_function_and_mutation(tmp_path):
         "shop/pricing.py",
         "free_shipping",
     )
-    assert (candidate["original"], candidate["broken"]) == (
-        "subtotal >= 50",
-        "subtotal < 50",
+    assert (candidate["base"], candidate["nodeid_in_base"]) == (
+        ".",
+        "tests/test_pricing.py::test_free_shipping_returns_bool",
     )
-    assert "return subtotal < 50" in candidate["broken_source"]
-    assert "def discount" in candidate["broken_source"]
+
+
+def test_only_a_line_the_test_executes_is_changed(tmp_path):
+    root = tmp_path / "repo"
+    _first_proof_repo(root, FIRST_PROOF_HOLLOW)
+    (root / "shop" / "pricing.py").write_text(
+        "def check(text):\n    if text.startswith('x'):\n        return 1\n    return 0\n",
+        encoding="utf-8",
+    )
+    (root / "tests" / "test_pricing.py").write_text(
+        "from shop.pricing import check\n\n\ndef test_check_returns_int():\n"
+        "    assert isinstance(check('y'), int)\n",
+        encoding="utf-8",
+    )
+    activation = run_first_proof_on_repo(root, python=sys.executable)["activation"]
+    assert activation["subject"]["mutation"] == {
+        "line": 4,
+        "original": "return 0",
+        "broken": "return None",
+    }
+    assert activation["marker"] == "TEST_CAUGHT_BREAK"
+
+
+def test_subproject_and_unittest_tests_are_found(tmp_path):
+    root = tmp_path / "repo"
+    (root / "worker" / "app").mkdir(parents=True)
+    (root / "worker" / "app" / "__init__.py").write_text("", encoding="utf-8")
+    (root / "worker" / "app" / "rules.py").write_text(
+        "def allowed(age):\n    return age >= 18\n", encoding="utf-8"
+    )
+    (root / "worker" / "tests").mkdir()
+    (root / "worker" / "tests" / "test_rules.py").write_text(
+        "import unittest\nfrom app.rules import allowed\n\n\n"
+        "class RulesCase(unittest.TestCase):\n"
+        "    def test_adult(self):\n        self.assertIn(allowed(30), (True, False))\n",
+        encoding="utf-8",
+    )
+    [candidate] = find_first_proof_candidates(root)
+    assert candidate["base"] == "worker"
+    assert candidate["nodeid_in_base"] == "tests/test_rules.py::RulesCase::test_adult"
+    activation = run_first_proof_on_repo(root, python=sys.executable)["activation"]
+    assert activation["marker"] == "HOLLOW_TEST_DETECTED"
 
 
 def test_hollow_test_detected_without_touching_caller_files(tmp_path):
@@ -2874,6 +2914,7 @@ def test_hollow_test_detected_without_touching_caller_files(tmp_path):
     assert activation["marker"] == "HOLLOW_TEST_DETECTED"
     assert activation["demo"] is False
     assert activation["subject"]["mutation"] == {
+        "line": 3,
         "original": "subtotal >= 50",
         "broken": "subtotal < 50",
     }
@@ -2923,7 +2964,7 @@ def test_cli_mine_text_and_sample_fallback(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "Your files are not changed." in out
     assert "subtotal >= 50  ->  subtotal < 50" in out
-    assert "still passes when that function is broken" in out
+    assert "still passes when it is changed" in out
 
     empty = tmp_path / "empty"
     empty.mkdir()
@@ -2964,7 +3005,7 @@ def test_entry_runs_the_proof_on_your_tests_after_one_keypress(tmp_path, capsys)
     assert _entry(root) == 0
     out = capsys.readouterr().out
     assert "Found 1 test in 1 file that calls your own functions." in out
-    assert "still passes when that function is broken" in out
+    assert "still passes when it is changed" in out
     assert "Fix it:     assert on the result in tests/test_pricing.py" in out
     assert (root / ".factory").is_dir()
 
@@ -2995,3 +3036,36 @@ def test_entry_without_tests_shows_the_sample(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "No pytest test here calls a function defined in this folder." in out
     assert "The feature broke. The test still passed." in out
+
+
+def test_large_monorepo_copies_only_the_test_project(tmp_path, monkeypatch):
+    from factoryline import adoption
+
+    root = tmp_path / "repo"
+    (root / "worker" / "app").mkdir(parents=True)
+    (root / "worker" / "app" / "__init__.py").write_text("", encoding="utf-8")
+    (root / "worker" / "app" / "rules.py").write_text(
+        "def allowed(age):\n    return age >= 18\n", encoding="utf-8"
+    )
+    (root / "worker" / "tests").mkdir()
+    (root / "worker" / "tests" / "test_rules.py").write_text(
+        "from app.rules import allowed\n\n\n"
+        "def test_adult():\n    assert allowed(30) is True\n",
+        encoding="utf-8",
+    )
+    (root / "media").mkdir()
+    (root / "media" / "big.bin").write_bytes(b"x" * 4096)
+    monkeypatch.setattr(adoption, "FIRST_PROOF_MAX_COPY_BYTES", 2048)
+    activation = run_first_proof_on_repo(root, python=sys.executable)["activation"]
+    assert activation["marker"] != "HOLLOW_TEST_DETECTED"
+    assert [row["outcome"] for row in activation["tried"]] == ["caught"]
+
+
+def test_a_test_that_cannot_be_collected_is_not_called_a_failure():
+    from factoryline.adoption import _first_proof_trace_outcome
+
+    facts = {"timed_out": False, "exit_code": 0}
+    marker = {"loaded": False, "exit": 4, "lines": []}
+    assert _first_proof_trace_outcome(facts, marker) == "could_not_load_test"
+    marker = {"loaded": True, "exit": 1, "lines": [3]}
+    assert _first_proof_trace_outcome(facts, marker) == "test_failed_on_your_code"

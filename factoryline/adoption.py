@@ -2337,11 +2337,12 @@ def run_first_proof(
 
 # --- First proof on the caller's own pytest tests (`factory first-proof --mine`) ---
 #
-# Picks a test that calls a function defined in the caller's repository, breaks that
-# function in a temporary copy with one deterministic mutation, and runs the same
-# test on an unchanged copy and on the broken copy through the E2E proof gate. A
-# test that still passes on the broken copy is hollow for that behaviour. The
-# caller's files are never modified; both copies are deleted afterwards.
+# Picks a test that calls a function defined in the caller's repository and runs it
+# once on an unchanged copy while recording which lines of that function execute.
+# It then breaks one executed line (comparison flip, and/or swap, or return None) in
+# a second copy and runs the same test on both copies through the E2E proof gate. A
+# test that runs the changed line and still passes does not check what that line
+# does. The caller's files are never modified; both copies are deleted afterwards.
 
 FIRST_PROOF_SKIP_DIRS = frozenset(
     {
@@ -2368,14 +2369,18 @@ FIRST_PROOF_SKIP_DIRS = frozenset(
 )
 FIRST_PROOF_MAX_TEST_FILES = 400
 FIRST_PROOF_MAX_CANDIDATES = 40
-FIRST_PROOF_MAX_TRIES = 3
+FIRST_PROOF_MAX_TRIES = 5
+FIRST_PROOF_MAX_SITES = 24
 FIRST_PROOF_MAX_COPY_BYTES = 300 * 1024 * 1024
-FIRST_PROOF_MAX_FUNCTION_LINES = 80
+FIRST_PROOF_MAX_FUNCTION_LINES = 120
 FIRST_PROOF_RUN_TIMEOUT_SECONDS = 60
+FIRST_PROOF_SEARCH_BUDGET_SECONDS = 30
 FIRST_PROOF_NOT_LOADED_EXIT = 86
 FIRST_PROOF_RUNNER = r"""
 import json, os, sys
-copy, nodeid, module_rel, marker = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+copy, base, nodeid, module_rel, marker, mode = sys.argv[1:7]
+target = os.path.realpath(os.path.join(copy, module_rel))
+copy = os.path.join(copy, base)
 os.chdir(copy)
 for extra in (os.path.join(copy, "src"), copy):
     if os.path.isdir(extra):
@@ -2385,17 +2390,39 @@ try:
     import pytest
 except ImportError:
     sys.exit(3)
-target = os.path.realpath(os.path.join(copy, module_rel))
 seen = {"loaded": False}
+lines = set()
+known = {}
+def _local(frame, event, arg):
+    if event == "line":
+        lines.add(frame.f_lineno)
+    return _local
+def _trace(frame, event, arg):
+    name = frame.f_code.co_filename
+    if name not in known:
+        known[name] = os.path.realpath(name) == target
+    if not known[name]:
+        return None
+    lines.add(frame.f_lineno)
+    return _local
+def _scan():
+    for mod in list(sys.modules.values()):
+        path = getattr(mod, "__file__", None)
+        if path and os.path.realpath(path) == target:
+            seen["loaded"] = True
 class _Check:
+    def pytest_sessionfinish(self, session, exitstatus):
+        _scan()
     def pytest_collection_finish(self, session):
-        for mod in list(sys.modules.values()):
-            path = getattr(mod, "__file__", None)
-            if path and os.path.realpath(path) == target:
-                seen["loaded"] = True
+        _scan()
+        if mode == "trace":
+            import threading
+            threading.settrace(_trace)
+            sys.settrace(_trace)
 code = int(pytest.main([nodeid, "-q", "-x", "-p", "no:cacheprovider", "--rootdir", copy], plugins=[_Check()]))
+sys.settrace(None)
 with open(marker, "w", encoding="utf-8") as handle:
-    json.dump({"loaded": seen["loaded"], "exit": code}, handle)
+    json.dump({"loaded": seen["loaded"] or bool(lines), "exit": code, "lines": sorted(lines)}, handle)
 sys.exit(code if seen["loaded"] or code != 0 else 86)
 """
 
@@ -2416,54 +2443,51 @@ def _first_proof_flip_ops() -> dict[type, type]:
     return flips
 
 
-class _FirstProofMutator:
-    """Apply the first comparison flip or and/or swap, in source order, once."""
-
-    def __init__(self) -> None:
-        self.done: tuple[str, str] | None = None
-        self.flips = _first_proof_flip_ops()
-
-    def apply(self, tree: Any) -> None:
-        import ast
-
-        for node in ast.walk(tree):
-            if self.done is not None:
-                return
-            if isinstance(node, ast.Compare) and type(node.ops[0]) in self.flips:
-                before = ast.unparse(node)
-                node.ops = [self.flips[type(node.ops[0])]()] + node.ops[1:]
-                self.done = (before, ast.unparse(node))
-            elif isinstance(node, ast.BoolOp):
-                before = ast.unparse(node)
-                node.op = ast.Or() if isinstance(node.op, ast.And) else ast.And()
-                self.done = (before, ast.unparse(node))
-
-
-def _first_proof_return_none(clone: Any) -> tuple[str, str] | None:
+def _first_proof_site_kind(node: Any, flips: dict[type, type]) -> int | None:
+    """0 = comparison, 1 = and/or, 2 = non-None return; None when not mutable."""
     import ast
 
-    for index, stmt in enumerate(clone.body):
-        value = stmt.value if isinstance(stmt, ast.Return) else None
-        if value is not None and not (
-            isinstance(value, ast.Constant) and value.value is None
-        ):
-            clone.body[index] = ast.Return(value=ast.Constant(value=None))
-            return ast.unparse(stmt), "return None"
+    if isinstance(node, ast.Compare) and type(node.ops[0]) in flips:
+        return 0
+    if isinstance(node, ast.BoolOp):
+        return 1
+    if isinstance(node, ast.Return) and node.value is not None:
+        if not (isinstance(node.value, ast.Constant) and node.value.value is None):
+            return 2
     return None
 
 
-def first_proof_mutate_function(source: str, func: Any) -> tuple[str, str, str] | None:
-    """Return (original, broken, new module source) for one function, or None."""
+def first_proof_mutation_sites(func: Any) -> list[dict[str, Any]]:
+    """Mutable sites in one function: walk index, kind and absolute line number."""
     import ast
 
-    clone = ast.parse(ast.unparse(func)).body[0]
-    mutator = _FirstProofMutator()
-    for stmt in clone.body:
-        mutator.apply(stmt)
-    done = mutator.done or _first_proof_return_none(clone)
-    if done is None:
-        return None
-    ast.fix_missing_locations(clone)
+    flips = _first_proof_flip_ops()
+    sites = []
+    for index, node in enumerate(ast.walk(func)):
+        kind = _first_proof_site_kind(node, flips)
+        if kind is not None:
+            sites.append({"index": index, "kind": kind, "line": node.lineno})
+    sites.sort(key=lambda site: (site["kind"], site["line"], site["index"]))
+    return sites[:FIRST_PROOF_MAX_SITES]
+
+
+def first_proof_apply_site(
+    source: str, func: Any, site: dict[str, Any]
+) -> tuple[str, str, str]:
+    """Return (original, broken, new module source) for one mutation site."""
+    import ast
+
+    clone = copy.deepcopy(func)
+    node = list(ast.walk(clone))[site["index"]]
+    before = ast.unparse(node)
+    if site["kind"] == 0:
+        flips = _first_proof_flip_ops()
+        node.ops = [flips[type(node.ops[0])]()] + node.ops[1:]
+    elif site["kind"] == 1:
+        node.op = ast.Or() if isinstance(node.op, ast.And) else ast.And()
+    else:
+        node.value = ast.Constant(value=None)
+    after = ast.unparse(node)
     lines = source.splitlines(keepends=True)
     start = min([func.lineno] + [d.lineno for d in func.decorator_list]) - 1
     end = func.end_lineno or func.lineno
@@ -2472,7 +2496,7 @@ def first_proof_mutate_function(source: str, func: Any) -> tuple[str, str, str] 
         indent + line + "\n" if line else "\n"
         for line in ast.unparse(clone).splitlines()
     )
-    return done[0], done[1], "".join(lines[:start]) + body + "".join(lines[end:])
+    return before, after, "".join(lines[:start]) + body + "".join(lines[end:])
 
 
 def _first_proof_test_files(root: Path) -> list[Path]:
@@ -2487,42 +2511,59 @@ def _first_proof_test_files(root: Path) -> list[Path]:
     return found[:FIRST_PROOF_MAX_TEST_FILES]
 
 
-def _first_proof_resolve_module(root: Path, dotted: str) -> Path | None:
+def _first_proof_bases(root: Path, test_path: Path) -> list[Path]:
+    """Import roots pytest would plausibly use: the test's folders upward, then root."""
+    bases: list[Path] = []
+    folder = test_path.parent
+    while True:
+        bases.extend((folder, folder / "src"))
+        if folder == root or root not in folder.parents:
+            return bases
+        folder = folder.parent
+
+
+def _first_proof_resolve_module(
+    bases: list[Path], dotted: str
+) -> tuple[Path, Path] | None:
     parts = dotted.split(".")
-    for base in (root, root / "src"):
+    for base in bases:
         for path in (
             base.joinpath(*parts).with_suffix(".py"),
             base.joinpath(*parts, "__init__.py"),
         ):
             if path.is_file():
-                return path
+                return path, base.parent if base.name == "src" else base
     return None
 
 
-def _first_proof_imports(tree: Any, root: Path) -> dict[str, tuple[Path, str]]:
-    """Map names a test can call to (module file, function) inside the repository."""
+def _first_proof_imports(
+    tree: Any, root: Path, test_path: Path
+) -> dict[str, tuple[Path, str, Path]]:
+    """Map names a test can call to (module file, function, import root)."""
     import ast
 
-    names: dict[str, tuple[Path, str]] = {}
+    bases = _first_proof_bases(root, test_path)
+    names: dict[str, tuple[Path, str, Path]] = {}
     for node in tree.body:
         if isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
-            module = _first_proof_resolve_module(root, node.module)
-            for alias in node.names if module else []:
-                names[alias.asname or alias.name] = (module, alias.name)
+            found = _first_proof_resolve_module(bases, node.module)
+            for alias in node.names if found else []:
+                names[alias.asname or alias.name] = (found[0], alias.name, found[1])
         elif isinstance(node, ast.Import):
             for alias in node.names:
-                module = _first_proof_resolve_module(root, alias.name)
-                if module is not None:
-                    names[(alias.asname or alias.name) + ".*"] = (module, "*")
+                found = _first_proof_resolve_module(bases, alias.name)
+                if found is not None:
+                    key = (alias.asname or alias.name) + ".*"
+                    names[key] = (found[0], "*", found[1])
     return names
 
 
 def _first_proof_calls(
-    test: Any, names: dict[str, tuple[Path, str]]
-) -> list[tuple[Path, str]]:
+    test: Any, names: dict[str, tuple[Path, str, Path]]
+) -> list[tuple[Path, str, Path]]:
     import ast
 
-    calls: list[tuple[Path, str]] = []
+    calls: list[tuple[Path, str, Path]] = []
     for node in ast.walk(test):
         func = node.func if isinstance(node, ast.Call) else None
         if isinstance(func, ast.Name) and func.id in names:
@@ -2530,8 +2571,32 @@ def _first_proof_calls(
         elif isinstance(func, ast.Attribute):
             owner = ast.unparse(func.value) + ".*"
             if owner in names:
-                calls.append((names[owner][0], func.attr))
+                calls.append((names[owner][0], func.attr, names[owner][2]))
     return calls
+
+
+def _first_proof_asserts(test: Any) -> bool:
+    """A bare assert, or a unittest-style self.assert*/pytest.raises call."""
+    import ast
+
+    for node in ast.walk(test):
+        if isinstance(node, ast.Assert):
+            return True
+        func = node.func if isinstance(node, ast.Call) else None
+        if isinstance(func, ast.Attribute) and (
+            func.attr.startswith("assert") or func.attr == "raises"
+        ):
+            return True
+    return False
+
+
+def _first_proof_is_test_class(node: Any) -> bool:
+    import ast
+
+    if not isinstance(node, ast.ClassDef):
+        return False
+    bases = {ast.unparse(base).rsplit(".", 1)[-1] for base in node.bases}
+    return node.name.startswith("Test") or any(b.endswith("TestCase") for b in bases)
 
 
 def _first_proof_tests(tree: Any) -> list[tuple[str, Any]]:
@@ -2541,17 +2606,13 @@ def _first_proof_tests(tree: Any) -> list[tuple[str, Any]]:
     for node in tree.body:
         if isinstance(node, ast.FunctionDef) and node.name.startswith("test"):
             tests.append((node.name, node))
-        elif isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
+        elif _first_proof_is_test_class(node):
             tests.extend(
                 (f"{node.name}::{item.name}", item)
                 for item in node.body
                 if isinstance(item, ast.FunctionDef) and item.name.startswith("test")
             )
-    return [
-        (name, test)
-        for name, test in tests
-        if any(isinstance(n, ast.Assert) for n in ast.walk(test))
-    ]
+    return [(name, test) for name, test in tests if _first_proof_asserts(test)]
 
 
 def _first_proof_parse(path: Path, cache: dict[Path, Any]) -> Any:
@@ -2566,98 +2627,92 @@ def _first_proof_parse(path: Path, cache: dict[Path, Any]) -> Any:
     return cache[path]
 
 
-def _first_proof_candidate(
-    root: Path,
-    test_path: Path,
-    nodeid: str,
-    module: Path,
-    func_name: str,
-    cache: dict[Path, Any],
-) -> dict[str, Any] | None:
+def _first_proof_function(module: Path, func_name: str, cache: dict[Path, Any]) -> Any:
+    """The top-level function, if small enough to explain and has a mutable site."""
     import ast
 
-    parsed = (
-        None
-        if module.resolve() == test_path.resolve()
-        else _first_proof_parse(module, cache)
-    )
-    if parsed is None:
-        return None
-    text, tree = parsed
+    parsed = _first_proof_parse(module, cache)
+    tree = parsed[1] if parsed else None
     func = next(
         (
             n
-            for n in tree.body
+            for n in (tree.body if tree else [])
             if isinstance(n, ast.FunctionDef) and n.name == func_name
         ),
         None,
     )
-    if (
-        func is None
-        or (func.end_lineno or func.lineno) - func.lineno
-        > FIRST_PROOF_MAX_FUNCTION_LINES
-    ):
+    if func is None or not first_proof_mutation_sites(func):
         return None
-    mutation = first_proof_mutate_function(text, func)
-    if mutation is None:
-        return None
-    return {
-        "nodeid": nodeid,
-        "module_file": module.relative_to(root).as_posix(),
-        "function": func_name,
-        "original": mutation[0],
-        "broken": mutation[1],
-        "broken_source": mutation[2],
-    }
+    span = (func.end_lineno or func.lineno) - func.lineno
+    return func if span <= FIRST_PROOF_MAX_FUNCTION_LINES else None
+
+
+def _first_proof_test_candidates(
+    root: Path, test_path: Path, cache: dict[Path, Any], seen: set[tuple[Path, str]]
+) -> list[dict[str, Any]]:
+    parsed = _first_proof_parse(test_path, cache)
+    if parsed is None:
+        return []
+    names = _first_proof_imports(parsed[1], root, test_path)
+    rel = test_path.relative_to(root).as_posix()
+    out = []
+    for test_name, test in _first_proof_tests(parsed[1]):
+        for module, func_name, base in _first_proof_calls(test, names):
+            if (module, func_name) in seen or module.resolve() == test_path.resolve():
+                continue
+            if _first_proof_function(module, func_name, cache) is None:
+                continue
+            seen.add((module, func_name))
+            out.append(
+                {
+                    "nodeid": f"{rel}::{test_name}",
+                    "base": base.relative_to(root).as_posix(),
+                    "nodeid_in_base": test_path.relative_to(base).as_posix()
+                    + "::"
+                    + test_name,
+                    "module_file": module.relative_to(root).as_posix(),
+                    "function": func_name,
+                }
+            )
+            break
+    return out
 
 
 def find_first_proof_candidates(root: Path) -> list[dict[str, Any]]:
-    """List (test, function under test, mutation) entries in deterministic order."""
+    """List (test, function under test) pairs in deterministic order."""
     root = Path(root).resolve()
     out: list[dict[str, Any]] = []
     seen: set[tuple[Path, str]] = set()
     cache: dict[Path, Any] = {}
     for test_path in _first_proof_test_files(root):
-        parsed = _first_proof_parse(test_path, cache)
-        if parsed is None:
-            continue
-        names = _first_proof_imports(parsed[1], root)
-        rel = test_path.relative_to(root).as_posix()
-        for test_name, test in _first_proof_tests(parsed[1]):
-            for module, func_name in _first_proof_calls(test, names):
-                if (module, func_name) in seen:
-                    continue
-                found = _first_proof_candidate(
-                    root, test_path, f"{rel}::{test_name}", module, func_name, cache
-                )
-                if found is not None:
-                    seen.add((module, func_name))
-                    out.append(found)
-                    break
+        out.extend(_first_proof_test_candidates(root, test_path, cache, seen))
+        if len(out) >= FIRST_PROOF_MAX_CANDIDATES:
+            break
     return out[:FIRST_PROOF_MAX_CANDIDATES]
 
 
 def first_proof_python(root: Path, explicit: str | None = None) -> str:
-    """Prefer an explicit interpreter, then the project's virtualenv, then python3."""
+    """Prefer an explicit interpreter, the active virtualenv, the project's, then python3."""
     import shutil
 
     if explicit:
         return explicit
     active = os.environ.get("VIRTUAL_ENV", "")
-    for env_python in (
+    candidates = [
         Path(active) / "bin" / "python",
         Path(active) / "Scripts" / "python.exe",
-    ):
-        if active and env_python.is_file():
-            return str(env_python)
+    ]
+    candidates = candidates if active else []
     for rel in (
         ".venv/bin/python",
         "venv/bin/python",
         ".venv/Scripts/python.exe",
         "venv/Scripts/python.exe",
     ):
-        if (Path(root) / rel).is_file():
-            return str(Path(root) / rel)
+        candidates.append(Path(root) / rel)
+    for path in candidates:
+        if path.is_file():
+            return str(path)
     return shutil.which("python3") or shutil.which("python") or sys.executable
 
 
@@ -2682,23 +2737,128 @@ def _first_proof_copy(root: Path, dest: Path) -> None:
         dest,
         ignore=shutil.ignore_patterns(*FIRST_PROOF_SKIP_DIRS, "*.pyc"),
         symlinks=True,
+        dirs_exist_ok=True,
     )
 
 
-def _first_proof_outcome(proof: dict[str, Any], loaded: dict[str, bool | None]) -> str:
-    marker = proof["marker"]
-    positive_exit = proof["commands"]["positive"]["exit_code"]
-    if marker in {"HOLLOW_E2E_TEST", "E2E_PROOF_PASS"} and not loaded["negative"]:
-        return "inconclusive_mutation_not_loaded"
-    if marker in {"HOLLOW_E2E_TEST", "E2E_PROOF_PASS"}:
-        return "hollow" if marker == "HOLLOW_E2E_TEST" else "caught"
-    if positive_exit == 3 and loaded["positive"] is None:
-        return "pytest_missing"
-    if loaded["positive"] is False and positive_exit == FIRST_PROOF_NOT_LOADED_EXIT:
-        return "imports_installed_copy"
-    return (
-        "timed_out" if marker == "E2E_POSITIVE_TIMEOUT" else "test_failed_on_your_code"
+def _first_proof_marker(path: Path) -> dict[str, Any] | None:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _first_proof_argv(
+    setup: dict[str, Any],
+    candidate: dict[str, Any],
+    copy_dir: Path,
+    marker: Path,
+    mode: str,
+) -> list[str]:
+    return [
+        setup["python"],
+        str(setup["runner"]),
+        str(copy_dir),
+        candidate["base"],
+        candidate["nodeid_in_base"],
+        candidate["module_file"],
+        str(marker),
+        mode,
+    ]
+
+
+def _first_proof_trace_outcome(
+    facts: dict[str, Any], marker: dict[str, Any] | None
+) -> str | None:
+    """None when the unchanged test passed with the copied module loaded."""
+    if facts["timed_out"]:
+        return "timed_out"
+    if marker is None:
+        return (
+            "pytest_missing" if facts["exit_code"] == 3 else "test_failed_on_your_code"
+        )
+    if marker.get("exit") in {2, 4}:
+        return "could_not_load_test"
+    if marker.get("exit") != 0:
+        return "test_failed_on_your_code"
+    return None if marker.get("loaded") else "imports_installed_copy"
+
+
+def _first_proof_choose_site(
+    setup: dict[str, Any], candidate: dict[str, Any], executed: set[int]
+) -> tuple[str, str, str, int] | None:
+    """Mutate the first mutable site on a line the test actually executed."""
+    path = setup["original"] / candidate["module_file"]
+    func = _first_proof_function(path, candidate["function"], {})
+    source = path.read_text(encoding="utf-8")
+    for site in first_proof_mutation_sites(func) if func is not None else []:
+        if site["line"] in executed:
+            return (*first_proof_apply_site(source, func, site), site["line"])
+    return None
+
+
+def _first_proof_trace(
+    workspace: Path,
+    destination: Path,
+    setup: dict[str, Any],
+    index: int,
+    candidate: dict[str, Any],
+) -> tuple[str | None, set[int]]:
+    from .e2e_proof import run_supervised_command
+
+    marker_path = destination / f"trace-{index}.json"
+    facts = run_supervised_command(
+        _first_proof_argv(setup, candidate, setup["original"], marker_path, "trace"),
+        cwd=workspace,
+        timeout_seconds=FIRST_PROOF_RUN_TIMEOUT_SECONDS,
     )
+    marker = _first_proof_marker(marker_path)
+    executed = set(marker.get("lines", [])) if marker else set()
+    return _first_proof_trace_outcome(facts, marker), executed
+
+
+def _first_proof_pair(
+    workspace: Path,
+    destination: Path,
+    setup: dict[str, Any],
+    index: int,
+    candidate: dict[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """Run the proof gate on the unchanged copy and on the broken copy."""
+    markers = {
+        side: destination / f"{side}-{index}.json" for side in ("positive", "negative")
+    }
+    manifest = {
+        "schema": "factory.e2e_proof_manifest.v1",
+        "id": f"{setup['run_id']}-{index}",
+        "approval": {"state": "approved", "approved_by": "local-first-proof-user"},
+        "working_directory": ".",
+        "timeout_seconds": FIRST_PROOF_RUN_TIMEOUT_SECONDS,
+        "network_egress": "not_granted",
+        "positive": {
+            "argv": _first_proof_argv(
+                setup, candidate, setup["original"], markers["positive"], "run"
+            )
+        },
+        "negative": {
+            "argv": _first_proof_argv(
+                setup, candidate, setup["broken"], markers["negative"], "run"
+            )
+        },
+        "artifact_paths": [],
+    }
+    manifest_path = _atomic_json(
+        destination / f"first-proof-{index}.manifest.json", manifest
+    )
+    proof = verify_e2e_proof(workspace, manifest_path)
+    negative = _first_proof_marker(markers["negative"]) or {}
+    if proof["marker"] not in {"HOLLOW_E2E_TEST", "E2E_PROOF_PASS"}:
+        return {"outcome": "test_failed_on_your_code"}, proof
+    if not negative.get("loaded"):
+        return {"outcome": "inconclusive_mutation_not_loaded"}, proof
+    hollow = proof["marker"] == "HOLLOW_E2E_TEST"
+    return {"outcome": "hollow" if hollow else "caught"}, proof
 
 
 def _first_proof_try(
@@ -2707,59 +2867,35 @@ def _first_proof_try(
     setup: dict[str, Any],
     index: int,
     candidate: dict[str, Any],
-) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Run one candidate through the proof gate and classify the outcome."""
-    target = setup["broken"] / candidate["module_file"]
-    pristine = target.read_text(encoding="utf-8")
-    target.write_text(candidate["broken_source"], encoding="utf-8")
-    markers = {
-        side: destination / f"{side}-{index}.json" for side in ("positive", "negative")
-    }
-
-    def argv(copy_dir: Path, side: str) -> list[str]:
-        return [
-            setup["python"],
-            str(setup["runner"]),
-            str(copy_dir),
-            candidate["nodeid"],
-            candidate["module_file"],
-            str(markers[side]),
-        ]
-
-    manifest = {
-        "schema": "factory.e2e_proof_manifest.v1",
-        "id": f"{setup['run_id']}-{index}",
-        "approval": {"state": "approved", "approved_by": "local-first-proof-user"},
-        "working_directory": ".",
-        "timeout_seconds": FIRST_PROOF_RUN_TIMEOUT_SECONDS,
-        "network_egress": "not_granted",
-        "positive": {"argv": argv(setup["original"], "positive")},
-        "negative": {"argv": argv(setup["broken"], "negative")},
-        "artifact_paths": [],
-    }
-    manifest_path = _atomic_json(
-        destination / f"first-proof-{index}.manifest.json", manifest
-    )
-    try:
-        proof = verify_e2e_proof(workspace, manifest_path)
-    finally:
-        target.write_text(pristine, encoding="utf-8")
-    loaded: dict[str, bool | None] = {}
-    for side, path in markers.items():
-        try:
-            loaded[side] = (
-                json.loads(path.read_text(encoding="utf-8")).get("loaded") is True
-            )
-        except (OSError, ValueError):
-            loaded[side] = None
-    row = {
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """Trace one test, break an executed line, and run the proof pair."""
+    row: dict[str, Any] = {
         "test": candidate["nodeid"],
         "function": f"{candidate['module_file']}:{candidate['function']}",
-        "mutation": {"original": candidate["original"], "broken": candidate["broken"]},
-        "outcome": _first_proof_outcome(proof, loaded),
-        "receipt_sha256": proof["receipt_sha256"],
     }
-    return row, proof
+    outcome, executed = _first_proof_trace(
+        workspace, destination, setup, index, candidate
+    )
+    choice = None if outcome else _first_proof_choose_site(setup, candidate, executed)
+    if outcome or choice is None:
+        return {**row, "outcome": outcome or "function_not_exercised"}, None
+    original, broken, broken_source, line = choice
+    target = setup["broken"] / candidate["module_file"]
+    pristine = target.read_text(encoding="utf-8")
+    target.write_text(broken_source, encoding="utf-8")
+    try:
+        result, proof = _first_proof_pair(
+            workspace, destination, setup, index, candidate
+        )
+    finally:
+        target.write_text(pristine, encoding="utf-8")
+    mutation = {"line": line, "original": original, "broken": broken}
+    return {
+        **row,
+        **result,
+        "mutation": mutation,
+        "receipt_sha256": proof["receipt_sha256"],
+    }, proof
 
 
 def _first_proof_not_runnable(
@@ -2769,10 +2905,68 @@ def _first_proof_not_runnable(
     if reasons == {"pytest_missing"}:
         hint = f"pytest is not installed for {python}; pass --python with the project's interpreter"
     elif reasons <= {"imports_installed_copy", "inconclusive_mutation_not_loaded"}:
-        hint = "your tests import an installed copy of the package (for example an editable install), not the files in this folder, so a temporary copy cannot be tested"
+        hint = (
+            "your tests import an installed copy of the package (for example an"
+            " editable install), not the files in this folder, so a temporary copy"
+            " cannot be tested"
+        )
+    elif reasons == {"project_folder_too_large"}:
+        hint = "the project folder holding these tests is too large to copy for a first proof"
+    elif reasons == {"function_not_exercised"}:
+        hint = "the tests found do not execute a line that can be changed in the function they call"
     else:
-        hint = f"none of {len(tried)} candidate tests passed on your unchanged code with {python}; pass --python with the project's interpreter"
+        hint = (
+            f"none of {len(tried)} candidate tests passed on your unchanged code with"
+            f" {python}; pass --python with the project's interpreter"
+        )
     return AdoptionError("E_FIRST_PROOF_NOT_RUNNABLE", hint)
+
+
+def _first_proof_stop(tried: list, chosen: object, started: float) -> bool:
+    """Stop after five tries, or once a result exists and the time budget is spent."""
+    import time
+
+    spent = time.monotonic() - started
+    return len(tried) >= FIRST_PROOF_MAX_TRIES or (
+        chosen is not None and spent > FIRST_PROOF_SEARCH_BUDGET_SECONDS
+    )
+
+
+WHOLE_REPO = "\0whole"
+
+
+def _first_proof_copy_whole(workspace: Path, setup: dict[str, Any]) -> set[str]:
+    """Copy the whole repository when it fits; otherwise copy project folders on demand."""
+    try:
+        for side in ("original", "broken"):
+            _first_proof_copy(workspace, setup[side])
+    except AdoptionError:
+        return set()
+    return {WHOLE_REPO}
+
+
+def _first_proof_try_copied(
+    workspace: Path,
+    destination: Path,
+    setup: dict[str, Any],
+    index: int,
+    candidate: dict[str, Any],
+    copied: set[str],
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """Copy only the candidate's project folder, once, then try the candidate."""
+    base = candidate["base"]
+    if WHOLE_REPO not in copied and base not in copied:
+        try:
+            for side in ("original", "broken"):
+                _first_proof_copy(workspace / base, setup[side] / base)
+        except AdoptionError:
+            return {
+                "test": candidate["nodeid"],
+                "function": f"{candidate['module_file']}:{candidate['function']}",
+                "outcome": "project_folder_too_large",
+            }, None
+        copied.add(base)
+    return _first_proof_try(workspace, destination, setup, index, candidate)
 
 
 def _first_proof_search(
@@ -2783,20 +2977,24 @@ def _first_proof_search(
 ) -> tuple[list[dict[str, Any]], tuple[dict[str, Any], dict[str, Any]] | None]:
     import shutil
 
+    import time
+
     tried: list[dict[str, Any]] = []
     chosen: tuple[dict[str, Any], dict[str, Any]] | None = None
+    started = time.monotonic()
     try:
-        _first_proof_copy(workspace, setup["original"])
-        _first_proof_copy(workspace, setup["broken"])
-        for candidate in candidates[:FIRST_PROOF_MAX_TRIES]:
-            row, proof = _first_proof_try(
-                workspace, destination, setup, len(tried), candidate
+        copied = _first_proof_copy_whole(workspace, setup)
+        for candidate in candidates:
+            if _first_proof_stop(tried, chosen, started):
+                break
+            row, proof = _first_proof_try_copied(
+                workspace, destination, setup, len(tried), candidate, copied
             )
             tried.append(row)
-            if row["outcome"] in {"hollow", "caught"} and (
-                chosen is None or row["outcome"] == "hollow"
-            ):
-                chosen = (row, proof)
+            if proof is not None and row["outcome"] in {"hollow", "caught"}:
+                chosen = (
+                    chosen if chosen and row["outcome"] == "caught" else (row, proof)
+                )
             if row["outcome"] == "hollow":
                 break
     finally:
@@ -2811,7 +3009,7 @@ def run_first_proof_on_repo(
     out_dir: Path | None = None,
     observed_at: datetime | None = None,
 ) -> dict[str, Any]:
-    """Run the hollow-test proof on up to three of the caller's own pytest tests."""
+    """Run the hollow-test proof on up to five of the caller's own pytest tests."""
     workspace = Path(root).resolve()
     candidates = find_first_proof_candidates(workspace)
     if not candidates:
@@ -2883,8 +3081,8 @@ def _first_proof_finish(
         "proof_receipt_sha256": proof["receipt_sha256"],
         "proof_card_sha256": card_artifacts["card"]["card_sha256"],
         "scope_limits": [
-            "One deterministic mutation of one function, checked against one test; other behaviour and other tests are not assessed.",
-            "Tests ran in temporary copies of the repository, which were deleted afterwards; the caller's files were not modified.",
+            "One deterministic change to one line the test executed, checked against one test; other behaviour and other tests are not assessed.",
+            "Tests ran in temporary copies of the repository, which were deleted afterwards; the caller's source files were not modified.",
             "Network access was not blocked: the tests ran with the caller's interpreter and environment.",
             "The generated Proof Card omits commands, paths, repository name, prompts, logs, and user identity.",
         ],

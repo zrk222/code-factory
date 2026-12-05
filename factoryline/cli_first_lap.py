@@ -312,7 +312,7 @@ def _run_first_proof_on_repo(args: Any) -> int | None:
     """Run the proof on the caller's tests; None means fall back to the sample."""
     from .adoption import AdoptionError
     from .e2e_proof import E2EProofError
-    from .adoption import run_first_proof_on_repo
+    from .adoption import find_first_proof_candidates, run_first_proof_on_repo
 
     if not args.json and not getattr(args, "from_entry", False):
         print(
@@ -321,7 +321,7 @@ def _run_first_proof_on_repo(args: Any) -> int | None:
             " Your files are not changed.",
             flush=True,
         )
-    if not args.json:
+    if not args.json and find_first_proof_candidates(Path(args.root).resolve()):
         print("Running your test on your code and on a broken copy...", flush=True)
     try:
         result = run_first_proof_on_repo(
@@ -357,7 +357,7 @@ def _run_first_proof_on_repo(args: Any) -> int | None:
     hollow = activation["marker"] == "HOLLOW_TEST_DETECTED"
     print()
     print(f"Test:    {subject['test']}")
-    print(f"Broke:   {subject['function']}")
+    print(f"Broke:   {subject['function']}, line {subject['mutation']['line']}")
     print(
         f"         {subject['mutation']['original']}  ->  {subject['mutation']['broken']}"
     )
@@ -367,8 +367,8 @@ def _run_first_proof_on_repo(args: Any) -> int | None:
     print()
     if hollow:
         print(
-            "This test still passes when that function is broken,"
-            " so it does not check this behaviour."
+            "Your test runs this line and still passes when it is changed,"
+            " so it does not check what this line does."
         )
     else:
         print("Your test caught the break.")
