@@ -74,11 +74,15 @@
  "analyses": [
   {
    "id": "primary",
-   "engine": "OpenGrep 2.1.0 Linux",
-   "engine_sha256": "d6a68a84c01a3d8ee933f60847decf1b4d0fd7791a26833b32b95922baf28974",
-   "engine_note": "Same engine digest as the Q3 plan; a runner whose binary hash differs does not score this cohort.",
+   "engine": "OpenGrep 2.1.0",
+   "engine_sha256_allowed": {
+    "linux": "d6a68a84c01a3d8ee933f60847decf1b4d0fd7791a26833b32b95922baf28974",
+    "windows_opengrep.exe": "fae553cdfd1badcb30a480ec5c47e3e14355744167bff4303dc45ab436253e7a"
+   },
+   "engine_note": "Either official 2.1.0 binary pinned elsewhere in this repository (Q3 plan for Linux, ci.yml for Windows). The receipt records which one ran; any other hash does not score this cohort.",
    "profile": "deploy/deep-adapters/profiles/semgrep-pattern-limited.json",
-   "rules": "deploy/deep-adapters/rules/semgrep-pattern-limited.yml"
+   "rules": "deploy/deep-adapters/rules/semgrep-pattern-limited.yml",
+   "scanner_path_policy": true
   }
  ],
  "settings": {
@@ -105,5 +109,10 @@
   ],
   "native_arm": "The CodeQL native arm is not part of this registered score. If it is run later it is reported separately as a secondary arm."
  },
- "decision": "Report the first completed result regardless of direction. No rule, profile or harness change between this registration and the scan. Scoring this manifest again later is a development run and is labeled as such."
+ "decision": "Report the first completed result regardless of direction. No rule, profile or harness change between this registration and the scan. Scoring this manifest again later is a development run and is labeled as such.",
+ "runner": {
+  "who": "Codex on MSI (chosen by the user 2026-12-05)",
+  "command": "node scripts/recall_harness.mjs score --manifest docs/evidence/heldout-recall-manifest-20261205-q5.json --rules deploy/deep-adapters/rules/semgrep-pattern-limited.yml --profile deploy/deep-adapters/profiles/semgrep-pattern-limited.json --opengrep <pinned binary> --workdir <work> --checkpoint-dir <checkpoints> --jobs 4 --extra-arg --timeout=15 --extra-arg --jobs=1 --scanner-path-policy true --out q5-score.json",
+  "checkout": "git -c core.autocrlf=false checkout 9d3573aa5759a9c24470e93f8f0d9612045c8d9d (or this PR's merge, whose detector and scorer bytes must still match)"
+ }
 }
