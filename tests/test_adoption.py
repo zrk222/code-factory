@@ -3217,9 +3217,10 @@ def test_first_proof_skips_code_factorys_own_interpreter(tmp_path, monkeypatch):
 
     own = tmp_path / "uvx-env"
     other = tmp_path / "system"
+    name = "python.exe" if adoption.os.name == "nt" else "python3"
     for env in (own, other):
         (env / "bin").mkdir(parents=True)
-        python = env / "bin" / "python3"
+        python = env / "bin" / name
         python.write_text("#!/bin/sh\n", encoding="utf-8")
         python.chmod(0o755)
     monkeypatch.setattr(adoption.sys, "prefix", str(own))
@@ -3229,9 +3230,9 @@ def test_first_proof_skips_code_factorys_own_interpreter(tmp_path, monkeypatch):
     )
     root = tmp_path / "repo"
     root.mkdir()
-    assert adoption.first_proof_python(root) == str(other / "bin" / "python3")
+    assert adoption.first_proof_python(root) == str(other / "bin" / name)
     monkeypatch.setenv("VIRTUAL_ENV", str(own))
-    assert adoption.first_proof_python(root) == str(other / "bin" / "python3")
+    assert adoption.first_proof_python(root) == str(other / "bin" / name)
     venv = root / ".venv" / "bin"
     venv.mkdir(parents=True)
     (venv / "python").write_text("", encoding="utf-8")

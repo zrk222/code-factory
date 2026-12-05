@@ -2791,7 +2791,8 @@ def _first_proof_own_python(path: Path) -> bool:
     """True when ``path`` lives in the environment running Code Factory itself."""
     own = Path(sys.prefix).resolve()
     try:
-        return Path(path).absolute().parent.parent.resolve() == own
+        folder = Path(path).absolute().parent.resolve()
+        return own in (folder, folder.parent)
     except OSError:
         return False
 
