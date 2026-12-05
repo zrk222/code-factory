@@ -314,13 +314,15 @@ def _run_first_proof_on_repo(args: Any) -> int | None:
     from .e2e_proof import E2EProofError
     from .adoption import run_first_proof_on_repo
 
-    if not args.json:
+    if not args.json and not getattr(args, "from_entry", False):
         print(
             "Runs one of your pytest tests twice, in temporary copies of this repository:"
             " once on your code, once with one function deliberately broken."
             " Your files are not changed.",
             flush=True,
         )
+    if not args.json:
+        print("Running your test on your code and on a broken copy...", flush=True)
     try:
         result = run_first_proof_on_repo(
             Path(args.root).resolve(),
@@ -365,10 +367,8 @@ def _run_first_proof_on_repo(args: Any) -> int | None:
     print()
     if hollow:
         print(
-            "This test still passes when that function is broken. It does not check this behaviour."
-        )
-        print(
-            "Next: add an assertion on the result that would fail for the broken version."
+            "This test still passes when that function is broken,"
+            " so it does not check this behaviour."
         )
     else:
         print("Your test caught the break.")
@@ -379,8 +379,15 @@ def _run_first_proof_on_repo(args: Any) -> int | None:
         for row in others:
             print(f"  {row['test']}: {row['outcome'].replace('_', ' ')}")
     print()
-    print(f"Open or share the card: {result['proof_card']['paths']['svg']}")
-    print(f"Local evidence: {result['activation_path']}")
+    print(f"Share the card:  {result['proof_card']['paths']['svg']}")
+    print()
+    print("Next:")
+    if hollow:
+        print(f"  Fix it:     assert on the result in {subject['test']}")
+    else:
+        print("  Try another: factory first-proof --mine")
+    print("  Every PR:   " + PR_CHECK_GUIDE)
+    print("  Your code:  factory scan --root .")
     return 0
 
 
@@ -910,3 +917,91 @@ def _render_first_lap_result(args: Any, result: dict[str, Any], code: int) -> No
         _render_first_lap_success(result)
     else:
         print(json.dumps(result, indent=2, sort_keys=True), file=sys.stderr)
+
+
+PR_CHECK_GUIDE = (
+    "https://github.com/zrk222/code-factory/blob/main/docs/GITHUB_PROOF_REVIEW.md"
+)
+_CI_VARIABLES = (
+    "CI",
+    "GITHUB_ACTIONS",
+    "GITLAB_CI",
+    "JENKINS_URL",
+    "BUILDKITE",
+    "TF_BUILD",
+)
+
+
+def _entry_allowed(root: Path, stdin: Any, stdout: Any, environ: Any) -> bool:
+    """First contact only: an interactive terminal, outside CI, before any .factory state."""
+    if any(str(environ.get(name, "")).strip() for name in _CI_VARIABLES):
+        return False
+    if (root / ".factory").exists():
+        return False
+    try:
+        return bool(stdin.isatty() and stdout.isatty())
+    except (AttributeError, OSError, ValueError):
+        return False
+
+
+def run_entry(
+    root: Path,
+    *,
+    stdin: Any = None,
+    stdout: Any = None,
+    environ: Any = None,
+    ask: Any = input,
+) -> int | None:
+    """The `factory` start screen. None means: show the regular home status instead."""
+    import argparse
+    import os
+
+    from .adoption import find_first_proof_candidates
+
+    root = Path(root).resolve()
+    if not _entry_allowed(
+        root,
+        stdin or sys.stdin,
+        stdout or sys.stdout,
+        os.environ if environ is None else environ,
+    ):
+        return None
+    print("Code Factory checks whether your tests catch real breaks.")
+    print()
+    candidates = find_first_proof_candidates(root)
+    args = argparse.Namespace(
+        root=str(root),
+        out_dir=None,
+        json=False,
+        mine=True,
+        python=None,
+        from_entry=True,
+    )
+    if not candidates:
+        print("No pytest test here calls a function defined in this folder.")
+        print(
+            "Here is the built-in example instead. To review your code: factory scan --root ."
+        )
+        print()
+        args.mine = False
+        return _run_first_proof(args)
+    files = len({row["nodeid"].split("::", 1)[0] for row in candidates})
+    tests = "1 test" if len(candidates) == 1 else f"{len(candidates)} tests"
+    where = "1 file" if files == 1 else f"{files} files"
+    verb = "calls" if len(candidates) == 1 else "call"
+    print(f"Found {tests} in {where} that {verb} your own functions.")
+    try:
+        answer = ask(
+            "Run one against a deliberately broken copy of the function it checks?"
+            " Your files are not changed. [Y/n] "
+        )
+    except EOFError:
+        answer = "n"
+    print()
+    if answer.strip().lower() not in {"", "y", "yes"}:
+        print("Start any time with:")
+        print("  factory first-proof --mine   one of your tests against broken code")
+        print("  factory scan --root .        review your code")
+        print("  factory home                 local status and next action")
+        return 0
+    return _run_first_proof(args)

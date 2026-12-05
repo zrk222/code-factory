@@ -2401,7 +2401,9 @@ def _dispatch_routes(a, capture_command, p):
 
 def _dispatch_route_group_01(a, capture_command, p):
     if a.cmd is None:
-        return _home()
+        entry = __import__("factoryline.cli_first_lap", fromlist=["run_entry"])
+        code = entry.run_entry(Path("."))
+        return _home() if code is None else code
     if a.cmd == "version":
         return _emit_version(a.json)
     if a.cmd == "blueprint":

@@ -2940,3 +2940,58 @@ def test_cli_mine_json_error_exits_2(tmp_path, capsys):
     assert main(["first-proof", "--mine", "--root", str(empty), "--json"]) == 2
     error = json.loads(capsys.readouterr().err)
     assert error["code"] == "E_FIRST_PROOF_NO_CANDIDATE"
+
+
+class _Tty:
+    def isatty(self):
+        return True
+
+
+def _entry(root, answer="", environ=None):
+    from factoryline.cli_first_lap import run_entry
+
+    return run_entry(
+        root,
+        stdin=_Tty(),
+        stdout=_Tty(),
+        environ={} if environ is None else environ,
+        ask=lambda _prompt: answer,
+    )
+
+
+def test_entry_runs_the_proof_on_your_tests_after_one_keypress(tmp_path, capsys):
+    root = _first_proof_repo(tmp_path / "repo", FIRST_PROOF_HOLLOW)
+    assert _entry(root) == 0
+    out = capsys.readouterr().out
+    assert "Found 1 test in 1 file that calls your own functions." in out
+    assert "still passes when that function is broken" in out
+    assert "Fix it:     assert on the result in tests/test_pricing.py" in out
+    assert (root / ".factory").is_dir()
+
+
+def test_entry_declined_changes_nothing(tmp_path, capsys):
+    root = _first_proof_repo(tmp_path / "repo", FIRST_PROOF_HOLLOW)
+    assert _entry(root, answer="n") == 0
+    assert "factory first-proof --mine" in capsys.readouterr().out
+    assert not (root / ".factory").exists()
+
+
+def test_entry_steps_aside_for_returning_users_ci_and_pipes(tmp_path):
+    from factoryline.cli_first_lap import run_entry
+
+    root = _first_proof_repo(tmp_path / "repo", FIRST_PROOF_HOLLOW)
+    assert _entry(root, environ={"CI": "true"}) is None
+    assert (
+        run_entry(root, environ={}) is None
+    )  # pytest's captured streams are not a TTY
+    (root / ".factory").mkdir()
+    assert _entry(root) is None
+
+
+def test_entry_without_tests_shows_the_sample(tmp_path, capsys):
+    root = tmp_path / "empty"
+    root.mkdir()
+    assert _entry(root) == 0
+    out = capsys.readouterr().out
+    assert "No pytest test here calls a function defined in this folder." in out
+    assert "The feature broke. The test still passed." in out

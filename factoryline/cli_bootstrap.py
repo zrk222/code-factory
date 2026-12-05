@@ -7,9 +7,9 @@ import time
 _QUICK_HELP = """Code Factory - review your code and its evidence.
 
 Start here:
+  Test my tests      factory first-proof --mine
   Scan my code       factory scan --root .
   Skip workers       factory scan --static-only --root .
-  See a weak test    factory first-proof --root .
   Open dashboard     factory studio --root .
   Get guidance       factory guide
 

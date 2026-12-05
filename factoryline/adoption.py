@@ -2643,6 +2643,13 @@ def first_proof_python(root: Path, explicit: str | None = None) -> str:
 
     if explicit:
         return explicit
+    active = os.environ.get("VIRTUAL_ENV", "")
+    for env_python in (
+        Path(active) / "bin" / "python",
+        Path(active) / "Scripts" / "python.exe",
+    ):
+        if active and env_python.is_file():
+            return str(env_python)
     for rel in (
         ".venv/bin/python",
         "venv/bin/python",
