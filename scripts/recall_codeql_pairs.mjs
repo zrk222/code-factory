@@ -392,7 +392,9 @@ function collectFamilyAlerts(old, fixed, families, rules, changes, hunks, delete
   const selected = new Set(Object.keys(rules).filter(rule => rules[rule].some(family => wanted.has(family))));
   const oldPaths = new Set(changes.filter(change => change.status !== 'A').map(change => change.path));
   const fixedPaths = new Set(changes.filter(change => change.status !== 'D').map(change => change.path));
-  const alternate = fixed.findings.length ? [] : alternateChangedAlerts(old, oldPaths, selected, rules);
+  const fixedRulePaths = new Set(fixed.findings.map(({ rule, path }) => JSON.stringify([rule, path])));
+  const alternate = alternateChangedAlerts(old, oldPaths, selected, rules)
+    .filter(({ row }) => !fixedRulePaths.has(JSON.stringify([row.rule, row.path])));
   const side = (capture, changed) => {
     const inChangedFiles = [], outside = [];
     let total = 0, unresolved = 0;
@@ -407,7 +409,8 @@ function collectFamilyAlerts(old, fixed, families, rules, changes, hunks, delete
     return { total, changed: inChangedFiles, outside, unresolved };
   };
   return { matching_query_count: selected.size, old: side(old, path => oldPaths.has(path)),
-    fixed: side(fixed, path => fixedPaths.has(path)), alternate, hunks, deleted };
+    fixed: side(fixed, path => fixedPaths.has(path)), alternate, hunks, deleted,
+    needsAlternatePairProof: fixed.findings.length > 0 };
 }
 
 function oldAlertLocalization({ path, line }, hunks, deleted) {
@@ -460,10 +463,12 @@ function summarizeFamilyAlerts(input, sources, completePair) {
   }));
   const hasChangedFileAlerts = input.old.changed.length || input.fixed.changed.length;
   const alternate = completePair && !input.old.total
-    ? input.alternate.filter(({ row }) => sources.old.get(row.path)?.state === 'packet_verified') : [];
+    ? input.alternate.filter(({ row }) => sources.old.get(row.path)?.state === 'packet_verified'
+      && (!input.needsAlternatePairProof || sources.fixed.get(row.path)?.state === 'packet_verified')) : [];
   const alternateFamilies = new Map(alternate.map(({ row, detector_families }) => [row.rule, detector_families]));
   const attribution = difference(keys(alternate, sources.old), new Map(), true)
     .map(alert => ({ ...alert, detector_families: alternateFamilies.get(alert.rule),
+      ...(input.needsAlternatePairProof ? { fixed_rule_path_absent: true } : {}),
       ...oldAlertLocalization(alert, input.hunks, input.deleted) }));
   return { matching_query_count: input.matching_query_count,
     unresolved_locations: input.old.unresolved + input.fixed.unresolved,
@@ -1538,6 +1543,11 @@ function scorePreparedPair(row, context) {
   const editedLines = {};
   const hunks = parseHunks(patch.toString('utf8'), scopeExtensions(registered.ecosystem), editedLines);
   const rules = Object.fromEntries(policy.queries.map(query => [query.id, query.families]));
+  const familyAlerts = collectFamilyAlerts(old, fixed, families, rules, changes, hunks, editedLines.deleted);
+  if (familyAlerts.needsAlternatePairProof && !familyAlerts.old.total && familyAlerts.alternate.length) {
+    fixed.archive.references = [...new Set([...fixed.archive.references,
+      ...familyAlerts.alternate.map(({ row }) => row.path)])].sort();
+  }
   const score = scoreCase({ families, hunks, editedLines, oldFindings: old.findings, newFindings: fixed.findings, rules });
   const anchored = anchoredTraceMatches({ oldFindings: old.findings, newFindings: fixed.findings,
     flows: old.flows, hunks, families, rules, deletedLines: editedLines.deleted });
@@ -1566,7 +1576,7 @@ function scorePreparedPair(row, context) {
       .map(match => ({ ...match, sink: { path: match.sink.path, line: match.sink.line } })),
     deleted_line_hit: score.edited_lines.deleted_line_hit, fixed_hunk_residuals: score.fix_side_residual.length,
     ...(mapperContext ? { [pendingMapperEdits]: editedLines } : {}),
-    [pendingFamilyAlerts]: collectFamilyAlerts(old, fixed, families, rules, changes, hunks, editedLines.deleted),
+    [pendingFamilyAlerts]: familyAlerts,
     native_alerts: { old: old.findings.length, fixed: fixed.findings.length },
     native_coverage: { old: old.coverage, fixed: fixed.coverage },
     fingerprints: { old: old.fingerprints, fixed: fixed.fingerprints },
