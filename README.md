@@ -68,9 +68,10 @@ the [proof workflow](docs/PROOF_REVIEW_WORKFLOW.md).
 - **Detector recall on known fixes:** 137 of 161 registered development cases
   (85%) put a finding on the vulnerable lines. These fixes were visible while
   the rules were tuned, so this is an upper bound.
-- **Detector recall on unseen fixes:** the last frozen held-out run found 14 of
-  124 (11.3%). A new 329-case held-out set is registered and has not been
-  scored yet. [Details](docs/RECALL_PRECISION.md)
+- **Detector recall on unseen fixes:** 31 of 329 (9.4%, 95% interval 6.7–13.1%)
+  on a fresh held-out set frozen before scanning and scored once for 0.52.0.
+  The previous held-out run found 14 of 124 (11.3%).
+  [Receipt](docs/evidence/heldout-recall-results-20261205-q5.json) · [Details](docs/RECALL_PRECISION.md)
 - **AI review precision:** 73.4% of findings in the main tier were confirmed
   true by two blind reviewers on a held-out set; the recall target was missed.
   [Results](docs/evidence/checkpoint-20261130/cohortB-prereg.md)
