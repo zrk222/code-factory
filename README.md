@@ -1,5 +1,10 @@
 # Code Factory
 
+[![PyPI](https://img.shields.io/pypi/v/factoryline-code-factory?color=2563eb&label=PyPI)](https://pypi.org/project/factoryline-code-factory/)
+[![Python](https://img.shields.io/pypi/pyversions/factoryline-code-factory?color=0f766e)](https://pypi.org/project/factoryline-code-factory/)
+[![CI](https://github.com/zrk222/code-factory/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/zrk222/code-factory/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/license-MIT%20or%20Apache--2.0-b45309)](LICENSE)
+
 **Ship AI code with confidence.** Find the tests that would not notice your
 code breaking. Code Factory keeps your source and release decisions local.
 
@@ -12,14 +17,11 @@ It picks a pytest test that calls your own code, breaks one line of that code
 in a temporary copy, and runs the test on both. Your files are not changed.
 
 ```text
-Test:    tests/test_pricing.py::test_bulk_total
-Broke:   shop/pricing.py:total, line 2
-         qty > 10  ->  qty <= 10
-Your code: test passed               | Broken code: test still passed
+MISSED  tests/test_pricing.py::test_bulk_total
+        shop/pricing.py:total, line 2:  qty > 10  ->  qty <= 10
+        Your test runs this line but has no assertion, so it cannot fail when it breaks.
 
-Your test runs this line but has no assertion, so it cannot fail when the line breaks.
-
-Next:
+Next
   Fix it:     in tests/test_pricing.py::test_bulk_total, assert on what total() returns
   Re-check:   factory first-proof --test tests/test_pricing.py::test_bulk_total
 ```

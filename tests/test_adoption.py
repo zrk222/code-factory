@@ -3043,7 +3043,7 @@ def test_returning_user_sees_the_last_test_check_in_plain_words(tmp_path, capsys
     assert _entry(root) == 0
     out = capsys.readouterr().out
     assert "0 of 1 caught a deliberately broken line." in out
-    assert "Hollow: tests/test_pricing.py::" in out
+    assert "MISSED  tests/test_pricing.py::" in out
     assert "line 3, is changed." in out
     assert "Re-check a fix     factory first-proof --mine" in out
     for jargon in ("bricks", "passports", "NOT_REQUESTED", "--json"):
