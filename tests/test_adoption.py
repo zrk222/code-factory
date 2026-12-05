@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import runpy
+import sys
 
 
 import pytest
@@ -16,9 +17,11 @@ from factoryline.adoption import (
     _scan_identity_projection,
     adoption_status,
     export_adoption_status,
+    find_first_proof_candidates,
     proof_card_from_receipt,
     record_adoption_event,
     run_first_proof,
+    run_first_proof_on_repo,
     run_deep_repository_audit,
     run_repo_scan,
     _repo_scan_state,
@@ -2804,3 +2807,406 @@ def test_configured_call_finding_respects_definite_compatibility_checksum(
         "hashlib.md5", "sample.py", call, {"hashlib": "hashlib"}
     )
     assert (finding is None) is compatibility
+
+
+FIRST_PROOF_PRICING = """def free_shipping(subtotal):
+    # Free shipping on orders of $50 or more.
+    return subtotal >= 50
+
+
+def discount(subtotal, member):
+    if member and subtotal > 100:
+        return 0.1
+    return 0.0
+"""
+
+
+def _first_proof_repo(root: Path, test_body: str, conftest: str | None = None) -> Path:
+    (root / "shop").mkdir(parents=True)
+    (root / "shop" / "__init__.py").write_text("", encoding="utf-8")
+    (root / "shop" / "pricing.py").write_text(FIRST_PROOF_PRICING, encoding="utf-8")
+    (root / "tests").mkdir()
+    (root / "tests" / "test_pricing.py").write_text(test_body, encoding="utf-8")
+    if conftest is not None:
+        (root / "conftest.py").write_text(conftest, encoding="utf-8")
+    return root
+
+
+FIRST_PROOF_HOLLOW = """from shop.pricing import free_shipping
+
+
+def test_free_shipping_returns_bool():
+    assert isinstance(free_shipping(60), bool)
+"""
+
+FIRST_PROOF_STRONG = """from shop.pricing import free_shipping
+
+
+def test_free_shipping_threshold():
+    assert free_shipping(60) is True
+    assert free_shipping(40) is False
+"""
+
+
+def test_candidate_pairs_test_with_repo_function(tmp_path):
+    root = _first_proof_repo(tmp_path / "repo", FIRST_PROOF_HOLLOW)
+    [candidate] = find_first_proof_candidates(root)
+    assert (
+        candidate["nodeid"] == "tests/test_pricing.py::test_free_shipping_returns_bool"
+    )
+    assert (candidate["module_file"], candidate["function"]) == (
+        "shop/pricing.py",
+        "free_shipping",
+    )
+    assert (candidate["base"], candidate["nodeid_in_base"]) == (
+        ".",
+        "tests/test_pricing.py::test_free_shipping_returns_bool",
+    )
+
+
+def test_only_a_line_the_test_executes_is_changed(tmp_path):
+    root = tmp_path / "repo"
+    _first_proof_repo(root, FIRST_PROOF_HOLLOW)
+    (root / "shop" / "pricing.py").write_text(
+        "def check(text):\n    if text.startswith('x'):\n        return 1\n    return 0\n",
+        encoding="utf-8",
+    )
+    (root / "tests" / "test_pricing.py").write_text(
+        "from shop.pricing import check\n\n\ndef test_check_returns_int():\n"
+        "    assert isinstance(check('y'), int)\n",
+        encoding="utf-8",
+    )
+    activation = run_first_proof_on_repo(root, python=sys.executable)["activation"]
+    assert activation["subject"]["mutation"] == {
+        "line": 4,
+        "original": "return 0",
+        "broken": "return None",
+    }
+    assert activation["marker"] == "TEST_CAUGHT_BREAK"
+
+
+def test_subproject_and_unittest_tests_are_found(tmp_path):
+    root = tmp_path / "repo"
+    (root / "worker" / "app").mkdir(parents=True)
+    (root / "worker" / "app" / "__init__.py").write_text("", encoding="utf-8")
+    (root / "worker" / "app" / "rules.py").write_text(
+        "def allowed(age):\n    return age >= 18\n", encoding="utf-8"
+    )
+    (root / "worker" / "tests").mkdir()
+    (root / "worker" / "tests" / "test_rules.py").write_text(
+        "import unittest\nfrom app.rules import allowed\n\n\n"
+        "class RulesCase(unittest.TestCase):\n"
+        "    def test_adult(self):\n        self.assertIn(allowed(30), (True, False))\n",
+        encoding="utf-8",
+    )
+    [candidate] = find_first_proof_candidates(root)
+    assert candidate["base"] == "worker"
+    assert candidate["nodeid_in_base"] == "tests/test_rules.py::RulesCase::test_adult"
+    activation = run_first_proof_on_repo(root, python=sys.executable)["activation"]
+    assert activation["marker"] == "HOLLOW_TEST_DETECTED"
+
+
+def test_hollow_test_detected_without_touching_caller_files(tmp_path):
+    root = _first_proof_repo(tmp_path / "repo", FIRST_PROOF_HOLLOW)
+    before = (root / "shop" / "pricing.py").read_bytes()
+    result = run_first_proof_on_repo(root, python=sys.executable)
+    activation = result["activation"]
+    assert activation["marker"] == "HOLLOW_TEST_DETECTED"
+    assert activation["demo"] is False
+    assert activation["subject"]["mutation"] == {
+        "line": 3,
+        "original": "subtotal >= 50",
+        "broken": "subtotal < 50",
+    }
+    assert [row["outcome"] for row in activation["tried"]] == ["hollow"]
+    assert (root / "shop" / "pricing.py").read_bytes() == before
+    run_dir = Path(result["activation_path"]).parent
+    assert not (run_dir / "work").exists()
+    card = json.loads(
+        Path(result["proof_card"]["paths"]["json"]).read_text(encoding="utf-8")
+    )
+    assert card["hollow_test_detected"] is True
+    assert "pricing" not in json.dumps(card)
+
+
+def test_strong_test_reports_caught(tmp_path):
+    root = _first_proof_repo(tmp_path / "repo", FIRST_PROOF_STRONG)
+    result = run_first_proof_on_repo(root, python=sys.executable)
+    assert result["activation"]["marker"] == "TEST_CAUGHT_BREAK"
+    assert result["proof"]["marker"] == "E2E_PROOF_PASS"
+
+
+def test_import_from_outside_the_copy_is_never_reported_hollow(tmp_path):
+    root = tmp_path / "repo"
+    conftest = f"import sys\nsys.path.insert(0, {str(root)!r})\n"
+    _first_proof_repo(root, FIRST_PROOF_HOLLOW, conftest=conftest)
+    with pytest.raises(AdoptionError) as info:
+        run_first_proof_on_repo(root, python=sys.executable)
+    assert info.value.code == "E_FIRST_PROOF_NOT_RUNNABLE"
+    assert "installed copy" in str(info.value)
+
+
+def test_no_candidate_is_a_specific_error(tmp_path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "app.py").write_text("print('hi')\n", encoding="utf-8")
+    with pytest.raises(AdoptionError) as info:
+        run_first_proof_on_repo(root, python=sys.executable)
+    assert info.value.code == "E_FIRST_PROOF_NO_CANDIDATE"
+
+
+def test_cli_mine_text_and_sample_fallback(tmp_path, capsys):
+    root = _first_proof_repo(tmp_path / "repo", FIRST_PROOF_HOLLOW)
+    assert (
+        main(["first-proof", "--mine", "--root", str(root), "--python", sys.executable])
+        == 0
+    )
+    out = capsys.readouterr().out
+    assert "Your files are not changed." in out
+    assert "subtotal >= 50  ->  subtotal < 50" in out
+    assert "still passes when it is changed" in out
+
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert main(["first-proof", "--mine", "--root", str(empty)]) == 0
+    out = capsys.readouterr().out
+    assert "E_FIRST_PROOF_NO_CANDIDATE" in out
+    assert "Showing the built-in sample instead." in out
+    assert "Try it on one of your own tests: factory first-proof --mine" in out
+
+
+def test_cli_mine_json_error_exits_2(tmp_path, capsys):
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert main(["first-proof", "--mine", "--root", str(empty), "--json"]) == 2
+    error = json.loads(capsys.readouterr().err)
+    assert error["code"] == "E_FIRST_PROOF_NO_CANDIDATE"
+
+
+class _Tty:
+    def isatty(self):
+        return True
+
+
+def _entry(root, answer="", environ=None):
+    from factoryline.cli_first_lap import run_entry
+
+    return run_entry(
+        root,
+        stdin=_Tty(),
+        stdout=_Tty(),
+        environ={} if environ is None else environ,
+        ask=lambda _prompt: answer,
+    )
+
+
+def test_entry_runs_the_proof_on_your_tests_after_one_keypress(tmp_path, capsys):
+    root = _first_proof_repo(tmp_path / "repo", FIRST_PROOF_HOLLOW)
+    assert _entry(root) == 0
+    out = capsys.readouterr().out
+    assert "Found 1 test in 1 file that calls your own functions." in out
+    assert "still passes when it is changed" in out
+    assert "Fix it:     assert on the result in tests/test_pricing.py" in out
+    assert (root / ".factory").is_dir()
+
+
+def test_entry_declined_changes_nothing(tmp_path, capsys):
+    root = _first_proof_repo(tmp_path / "repo", FIRST_PROOF_HOLLOW)
+    assert _entry(root, answer="n") == 0
+    assert "factory first-proof --mine" in capsys.readouterr().out
+    assert not (root / ".factory").exists()
+
+
+def test_entry_steps_aside_for_ci_and_pipes(tmp_path):
+    from factoryline.cli_first_lap import run_entry
+
+    root = _first_proof_repo(tmp_path / "repo", FIRST_PROOF_HOLLOW)
+    assert _entry(root, environ={"CI": "true"}) is None
+    assert (
+        run_entry(root, environ={}) is None
+    )  # pytest's captured streams are not a TTY
+    (root / ".factory").mkdir()
+    assert _entry(root, environ={"CI": "true"}) is None
+
+
+def test_returning_user_sees_the_last_test_check_in_plain_words(tmp_path, capsys):
+    root = _first_proof_repo(tmp_path / "repo", FIRST_PROOF_HOLLOW)
+    (root / ".factory").mkdir()
+    assert _entry(root) == 0
+    out = capsys.readouterr().out
+    assert "Your tests have not been checked here yet." in out
+    assert "Check my tests     factory first-proof --mine" in out
+    run_first_proof_on_repo(root, python=sys.executable)
+    assert _entry(root) == 0
+    out = capsys.readouterr().out
+    assert "0 of 1 caught a deliberately broken line." in out
+    assert "Hollow: tests/test_pricing.py::" in out
+    assert "line 3, is changed." in out
+    assert "Re-check a fix     factory first-proof --mine" in out
+    for jargon in ("bricks", "passports", "NOT_REQUESTED", "--json"):
+        assert jargon not in out
+
+
+def test_entry_without_tests_shows_the_sample(tmp_path, capsys):
+    root = tmp_path / "empty"
+    root.mkdir()
+    assert _entry(root) == 0
+    out = capsys.readouterr().out
+    assert "No pytest test here calls a function defined in this folder." in out
+    assert "The feature broke. The test still passed." in out
+
+
+def test_large_monorepo_copies_only_the_test_project(tmp_path, monkeypatch):
+    from factoryline import adoption
+
+    root = tmp_path / "repo"
+    (root / "worker" / "app").mkdir(parents=True)
+    (root / "worker" / "app" / "__init__.py").write_text("", encoding="utf-8")
+    (root / "worker" / "app" / "rules.py").write_text(
+        "def allowed(age):\n    return age >= 18\n", encoding="utf-8"
+    )
+    (root / "worker" / "tests").mkdir()
+    (root / "worker" / "tests" / "test_rules.py").write_text(
+        "from app.rules import allowed\n\n\n"
+        "def test_adult():\n    assert allowed(30) is True\n",
+        encoding="utf-8",
+    )
+    (root / "media").mkdir()
+    (root / "media" / "big.bin").write_bytes(b"x" * 4096)
+    monkeypatch.setattr(adoption, "FIRST_PROOF_MAX_COPY_BYTES", 2048)
+    activation = run_first_proof_on_repo(root, python=sys.executable)["activation"]
+    assert activation["marker"] != "HOLLOW_TEST_DETECTED"
+    assert [row["outcome"] for row in activation["tried"]] == ["caught"]
+
+
+def test_a_test_that_cannot_be_collected_is_not_called_a_failure():
+    from factoryline.adoption import _first_proof_trace_outcome
+
+    facts = {"timed_out": False, "exit_code": 0}
+    marker = {"loaded": False, "exit": 4, "lines": []}
+    assert _first_proof_trace_outcome(facts, marker) == "could_not_load_test"
+    marker = {"loaded": True, "exit": 1, "lines": [3]}
+    assert _first_proof_trace_outcome(facts, marker) == "test_failed_on_your_code"
+
+
+def _git(root, *args):
+    import subprocess
+
+    subprocess.run(
+        ["git", "-c", "user.email=t@example.com", "-c", "user.name=t", *args],
+        cwd=root,
+        check=True,
+        capture_output=True,
+    )
+
+
+def _since_repo(tmp_path):
+    root = tmp_path / "repo"
+    (root / "shop").mkdir(parents=True)
+    (root / "shop" / "__init__.py").write_text("", encoding="utf-8")
+    (root / "shop" / "pricing.py").write_text(
+        "def free_shipping(subtotal):\n    return subtotal >= 50\n\n\n"
+        "def discount(subtotal):\n    return subtotal > 100\n",
+        encoding="utf-8",
+    )
+    (root / "tests").mkdir()
+    (root / "tests" / "test_pricing.py").write_text(
+        "from shop.pricing import discount, free_shipping\n\n\n"
+        "def test_shipping():\n    assert free_shipping(60) is True\n\n\n"
+        "def test_discount():\n    assert isinstance(discount(150), bool)\n",
+        encoding="utf-8",
+    )
+    _git(root, "init", "-q")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "base")
+    return root
+
+
+def test_parse_diff_keeps_new_side_lines_only():
+    from factoryline.adoption import _first_proof_parse_diff
+
+    diff = (
+        "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n"
+        "@@ -3,0 +4,2 @@\n+x\n+y\n@@ -9 +11 @@\n-a\n+b\n"
+        "diff --git a/gone.py b/gone.py\n--- a/gone.py\n+++ /dev/null\n@@ -1 +0,0 @@\n-z\n"
+    )
+    assert _first_proof_parse_diff(diff) == {"a.py": {4, 5, 11}}
+
+
+def test_since_checks_only_the_function_the_change_touched(tmp_path, monkeypatch):
+    from factoryline.adoption import (
+        first_proof_candidates_since,
+        first_proof_changed_lines,
+    )
+
+    root = _since_repo(tmp_path)
+    pricing = root / "shop" / "pricing.py"
+    pricing.write_text(
+        pricing.read_text(encoding="utf-8").replace("> 100", ">= 100"), encoding="utf-8"
+    )
+    _git(root, "commit", "-qam", "change discount")
+    assert first_proof_changed_lines(root, "HEAD~1") == {"shop/pricing.py": {6}}
+    [candidate] = first_proof_candidates_since(root, "HEAD~1")
+    assert candidate["function"] == "discount"
+    assert candidate["changed_lines"] == [6]
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    monkeypatch.chdir(root)
+    from factoryline.cli import main
+
+    assert main(["first-proof", "--since", "HEAD~1", "--python", sys.executable]) == 0
+    text = summary.read_text(encoding="utf-8")
+    assert "### Test check on this change" in text
+    assert "**Hollow test:** `tests/test_pricing.py::test_discount`" in text
+    assert "`shop/pricing.py:discount`, line 6" in text
+
+
+def test_first_proof_applies_one_site_without_mutating_the_original_ast():
+    import ast
+
+    from factoryline.adoption import first_proof_apply_site, first_proof_mutation_sites
+
+    source = "def qualifies(total):\n    return total >= 60\n"
+    func = ast.parse(source).body[0]
+    site = next(site for site in first_proof_mutation_sites(func) if site["kind"] == 0)
+    assert site["line"] == 2
+
+    original, changed, candidate = first_proof_apply_site(source, func, site)
+
+    assert (original, changed) == ("total >= 60", "total < 60")
+    assert ast.unparse(ast.parse(candidate).body[0].body[0]) == "return total < 60"
+    assert ast.unparse(func.body[0]) == "return total >= 60"
+
+
+def test_first_proof_python_prefers_explicit_then_active_environment(
+    tmp_path, monkeypatch
+):
+    from factoryline.adoption import first_proof_python
+
+    active = tmp_path / "active"
+    interpreter = active / "bin" / "python"
+    interpreter.parent.mkdir(parents=True)
+    interpreter.touch()
+    monkeypatch.setenv("VIRTUAL_ENV", str(active))
+
+    assert first_proof_python(tmp_path, "project-python") == "project-python"
+    assert first_proof_python(tmp_path) == str(interpreter)
+
+
+def test_since_without_a_tested_change_passes_and_says_so(
+    tmp_path, monkeypatch, capsys
+):
+    root = _since_repo(tmp_path)
+    (root / "README.md").write_text("docs\n", encoding="utf-8")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "docs")
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    monkeypatch.chdir(root)
+    from factoryline.cli import main
+
+    assert main(["first-proof", "--since", "HEAD~1"]) == 0
+    assert "No test calls a function changed since HEAD~1" in capsys.readouterr().out
+    assert "nothing to check" in summary.read_text(encoding="utf-8")
+    assert main(["first-proof", "--since", "no-such-ref"]) == 2
+    assert "E_FIRST_PROOF_BASE_UNAVAILABLE" in capsys.readouterr().out

@@ -1,10 +1,19 @@
 # Start here
 
-See a test pass on a broken feature and get a shareable proof card.
+Find out whether your tests catch real breaks. In your project, run:
 
 ```text
-uvx --from factoryline-code-factory factory first-proof
+uvx --from factoryline-code-factory factory
 ```
+
+It finds a pytest test that calls your own code, breaks that function in a
+temporary copy, and shows whether the test notices, with a shareable proof card.
+Your files are not changed. Without suitable tests it shows the built-in example,
+which you can also run directly with
+`uvx --from factoryline-code-factory factory first-proof`. To choose the
+interpreter for your tests, use `factory first-proof --mine --python <path>`.
+Run `factory` again later to see the last check of your tests and what to do
+next. In scripts, pipes and CI it prints the machine-readable status instead.
 
 Scan a Python project in one command with
 `uvx --from factoryline-code-factory factory scan --static-only`.

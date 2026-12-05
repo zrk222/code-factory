@@ -4,11 +4,16 @@
 Factory keeps your source and release decisions local.
 
 ```text
-uvx --from factoryline-code-factory factory first-proof
+cd your-project
+uvx --from factoryline-code-factory factory
 ```
 
-A sample free-shipping feature breaks. The weak test still passes. See the
-stronger test catch it, then share the proof card.
+Code Factory finds a pytest test that calls your own code, breaks that function
+in a temporary copy, and shows whether the test notices. One keypress to start.
+Your files are not changed.
+
+No Python tests yet? See the built-in example with
+`uvx --from factoryline-code-factory factory first-proof`.
 
 [Try it without installing](https://zrk222.github.io/code-factory/playground/#first-proof)
 
@@ -18,7 +23,7 @@ stronger test catch it, then share the proof card.
 
 ## Pick your next step
 
-If you only do one thing, try `factory first-proof` above.
+If you only do one thing, run `factory` in your project.
 
 | I want to… | Start here |
 | --- | --- |
