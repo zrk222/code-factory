@@ -565,6 +565,15 @@ function verifiedPatternOutcome(row) {
   return outcome;
 }
 
+function heldoutUnscoredRow(row) {
+  if (row.outcome !== undefined || row.captures !== undefined || row.source_packets !== undefined) return row;
+  const outcome = outcomeOf(row);
+  if (outcome !== 'unknown' && outcome !== 'error') return row;
+  requireProof(!row.hunk_hit && !row.file_hit && !row.hunk_findings?.length && !row.fix_side_residual?.length,
+    'Unscored held-out row contains unsupported findings');
+  return { ...row, outcome, file_hit: false, fix_side_residual: [] };
+}
+
 function registeredPhpPlan(pin, manifestSha, cases, referenceCases) {
   const explicit = Boolean(pin);
   if (!pin && manifestSha === 'bb7a28c66c7062256851933a1e746c1fb33327021e53294d3a2e6e10d04deb60') {
@@ -1398,7 +1407,8 @@ function joinPatternScore(pin, manifestSha, casesSha, cases, referenceCases, obs
   }
   const pattern = new Map();
   const outcomes = new Map(), coverageGaps = new Map(), captureStates = new Map();
-  for (const row of score.cases) {
+  for (const original of score.cases) {
+    const row = pin.sha256 === cohortPins.reference_sha256 ? heldoutUnscoredRow(original) : original;
     const registered = cases.get(row.ghsa);
     requireProof(registered && !pattern.has(row.ghsa), 'Missing or duplicate registered pattern case');
     const metadata = Object.fromEntries(Object.keys(registered).map(key => [key, row[key]]));
@@ -1493,13 +1503,30 @@ function joinPatternScore(pin, manifestSha, casesSha, cases, referenceCases, obs
     follow_up: registerUnresolvedCases(registeredEvidence, outcomes), case_evidence: registeredEvidence };
 }
 
+function heldoutPatternReference(score, manifest, bundle) {
+  requireProof(manifest.schema === 'factory.recall-heldout.v1' && score.scope === 'ecosystem'
+    && digest.test(score.ruleset_sha256) && digest.test(score.profile_sha256)
+    && digest.test(score.engine?.executable_sha256) && digest.test(score.pattern_rule_inventory?.sha256),
+  'Held-out native reference requires the fingerprinted pattern score and rule inventory');
+  const rows = new Map(manifest.cases.map(row => [row.ghsa, row]));
+  const cases = score.cases.map(row => {
+    const registered = rows.get(row.ghsa);
+    requireProof(registered && Object.keys(registered).every(key => caseDigest([row[key]]) === caseDigest([registered[key]])),
+      'Held-out reference case differs from the registered metadata');
+    return { advisory: row.ghsa, after: outcomeOf(row), input_sha256: inputFingerprint(row) };
+  });
+  return { cases, candidate: { registered: score.summary?.cases, hunk_hits: score.summary?.hunk_hits },
+    pattern_score_sha256: bundle.reference.sha256 };
+}
+
 function readPairRegistry(root, bundle) {
   const manifest = json(artifact(root, bundle.manifest));
   const manifestDigest = validateRecallManifest(manifest);
-  const reference = json(artifact(root, bundle.reference));
-  requireProof(reference.schema === 'factory.recall-exposed-run-readback.v1'
-    && reference.manifest_sha256 === bundle.manifest.sha256 && reference.manifest_cases_sha256 === manifestDigest
-    && reference.cases?.length === manifest.cases.length, 'Reference is for another registered cohort');
+  const input = json(artifact(root, bundle.reference));
+  requireProof(['factory.recall-exposed-run-readback.v1', 'factory.recall-result.v1'].includes(input.schema)
+    && input.manifest_sha256 === bundle.manifest.sha256 && input.manifest_cases_sha256 === manifestDigest
+    && input.cases?.length === manifest.cases.length, 'Reference is for another registered cohort');
+  const reference = input.schema === 'factory.recall-result.v1' ? heldoutPatternReference(input, manifest, bundle) : input;
 
   const cases = new Map(manifest.cases.map(row => [row.ghsa, row]));
   const referenceCases = new Map(reference.cases.map(row => [row.advisory, row]));
@@ -1742,6 +1769,8 @@ function verifyPairBundles(lanes) {
 
 function summarizeVerifiedPairs(bundle, registry, observations, patternPin, plans, cohortPins) {
   const { manifestDigest, reference, cases, referenceCases } = registry;
+  requireProof(!reference.pattern_score_sha256 || patternPin?.sha256 === reference.pattern_score_sha256,
+    'Held-out paired scoring requires the exact reference pattern score and observer handoff');
   const patternJoin = patternPin && joinPatternScore(
     patternPin, bundle.manifest.sha256, manifestDigest, cases, referenceCases, observations, plans, cohortPins);
   const reused = observations.filter(row => (row.arms ?? [row])
