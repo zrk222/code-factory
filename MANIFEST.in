@@ -1,9 +1,9 @@
 include .zenodo.json
 include CITATION.cff
 include commercial-policy.v1.json
-include AKU_STANDARD.md
-include LAUNCH_KIT.md
-include PUBLICATION_GUIDE.md
+include docs/AKU_STANDARD.md
+include docs/LAUNCH_KIT.md
+include docs/PUBLICATION_GUIDE.md
 include factory.topology.json
 include mcp/server.json
 include factoryline/studio_audit.js

@@ -19,8 +19,8 @@ CURRENT_PRODUCT_CAPTURES = (
 )
 PUBLIC_VISUAL_SURFACES = (
     ROOT / "README.md",
-    ROOT / "LAUNCH_KIT.md",
-    ROOT / "PUBLICATION_GUIDE.md",
+    ROOT / "docs" / "LAUNCH_KIT.md",
+    ROOT / "docs" / "PUBLICATION_GUIDE.md",
     ROOT / "docs" / "PRODUCT_VISUALS.md",
     ROOT / "docs" / "PRODUCT_HUNT_GALLERY.md",
     ROOT / "deploy" / "huggingface" / "index.html",

@@ -28,7 +28,7 @@ Architect verdict: PASS
 - [x] T13 | slice=.zenodo.json | files=.zenodo.json | verify=`python -m pytest -q tests/test_publication_metadata.py` | Synchronize archive metadata.
 - [x] T14 | slice=deploy | files=deploy/huggingface/README.md,deploy/huggingface/index.html,deploy/hosted/README.md | verify=`python -m pytest -q tests/test_huggingface_surface.py` | Synchronize hosted v0.22.0 surfaces.
 - [x] T15 | slice=tests | files=tests/test_huggingface_surface.py | verify=`python -m pytest -q tests/test_huggingface_surface.py` | Enforce hosted version synchronization.
-- [x] T16 | slice=LAUNCH_KIT.md | files=LAUNCH_KIT.md | verify=`python -m pytest -q tests/test_publication_metadata.py` | Synchronize the launch kit.
+- [x] T16 | slice=docs/LAUNCH_KIT.md | files=docs/LAUNCH_KIT.md | verify=`python -m pytest -q tests/test_publication_metadata.py` | Synchronize the launch kit.
 - [x] T17 | slice=docs | files=docs/VSCODE.md,docs/INTELLIJ.md,docs/RELEASE_CHANNELS.md,docs/PRODUCT_HUNT_GALLERY.md | verify=`python -m pytest -q tests/test_publication_metadata.py` | Synchronize editor and distribution documentation.
 - [x] T18 | slice=adr | files=adr/savings-tracker-v1.md | verify=`forge arch-gate savings-tracker-v1 specs/savings-tracker-v1.ssat.yaml --root .` | Record the savings authority boundary.
 - [x] T19 | slice=specs | files=specs/savings-tracker-v1.ssat.yaml | verify=`forge arch-gate savings-tracker-v1 specs/savings-tracker-v1.ssat.yaml --root .` | Add the executable savings architecture contract.
