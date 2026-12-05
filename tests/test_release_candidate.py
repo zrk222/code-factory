@@ -1031,8 +1031,15 @@ def test_monthly_cap_receipt_flag_rejects_wrong_tag(
         )
 
 
-def test_0510_cadence_exception_is_owner_source_and_run_bound(
-    tmp_path: Path, monkeypatch
+@pytest.mark.parametrize(
+    ("core_version", "owner_request"),
+    [
+        ("0.51.0", "bypass cadence and publish"),
+        ("0.52.0", "package and release for GH and pypi now"),
+    ],
+)
+def test_core_cadence_exception_is_owner_source_and_run_bound(
+    tmp_path: Path, monkeypatch, core_version: str, owner_request: str
 ) -> None:
     _write_exception_policy(tmp_path, False)
     issued = datetime.now(timezone.utc)
@@ -1043,11 +1050,11 @@ def test_0510_cadence_exception_is_owner_source_and_run_bound(
             {
                 "schema": "factory.release-cadence-exception.v1",
                 "channel": "core",
-                "version": "0.51.0",
-                "candidate_tag": "v0.51.0",
+                "version": core_version,
+                "candidate_tag": f"v{core_version}",
                 "source_commit": commit,
                 "requesting_actor": "zrk222",
-                "reason": "Owner approved the one-time core 0.51.0 cadence exception.",
+                "reason": f"Owner approved the one-time core {core_version} cadence exception.",
                 "issued_at": issued.isoformat(),
                 "expires_at": (issued + timedelta(minutes=30)).isoformat(),
                 "workflow_run_id": "12345",
@@ -1056,11 +1063,11 @@ def test_0510_cadence_exception_is_owner_source_and_run_bound(
                 "environment_authorized": True,
                 "publish_enabled": True,
                 "monthly_cap_exception": True,
-                "one_time_version_opt_in": "0.51.0",
+                "one_time_version_opt_in": core_version,
                 "owner_request_record": {
-                    "request": "bypass cadence and publish",
+                    "request": owner_request,
                     "recorded_at": issued.isoformat(),
-                    "scope": ["core 0.51.0"],
+                    "scope": [f"core {core_version}"],
                     "candidate_sha": commit,
                 },
             }
@@ -1072,7 +1079,7 @@ def test_0510_cadence_exception_is_owner_source_and_run_bound(
     monkeypatch.setenv("GITHUB_RUN_ID", "12345")
     monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "2")
 
-    def load(version="0.51.0", sha=commit):
+    def load(version=core_version, sha=commit):
         return candidate._cadence_exception_payload(
             tmp_path,
             path,
@@ -1083,7 +1090,7 @@ def test_0510_cadence_exception_is_owner_source_and_run_bound(
         )
 
     result = load()
-    assert result["one_time_version_opt_in"] == "0.51.0"
+    assert result["one_time_version_opt_in"] == core_version
     cadence = {
         "release_train_status": "valid",
         "available": True,

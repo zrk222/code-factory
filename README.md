@@ -27,12 +27,16 @@ If you only do one thing, try `factory first-proof` above.
 | Prove my tests can fail | [Challenge a test locally](docs/FIRST_USE.md) |
 | See inline findings | [Scan the current file in VS Code](editors/vscode/README.md) |
 
-## What changed in 0.51.0
+## What changed in 0.52.0
 
-[**Code Factory 0.51.0**](https://github.com/zrk222/code-factory/releases/tag/v0.51.0)
-follows TypeScript across files and recognizes more Ruby, Go and PHP project
-files with configured workers. [Signed and sealed static fixture evidence](https://github.com/zrk222/code-factory/actions/runs/46794672701)
-covers all four languages. See the [validation notes](docs/RECALL_PRECISION.md)
+[**Code Factory 0.52.0**](https://github.com/zrk222/code-factory/releases/tag/v0.52.0)
+connects Studio intent to resumable assembly and checks current evidence at
+each brick handoff. ProofLab now tests the compiled HSF artifact and catches a
+planted regression at the approval threshold. The [held-out model-review results](docs/evidence/checkpoint-20261130/cohortB-prereg.md)
+report 73.4% strict precision in the main tier and a missed recall target.
+
+[Signed and sealed static fixture evidence](https://github.com/zrk222/code-factory/actions/runs/46794672701)
+covers TypeScript, Ruby, Go and PHP. See the [validation notes](docs/RECALL_PRECISION.md)
 for the scope and separate recall measurements.
 
 Review the findings, repair the code, and rerun your tests and affected checks.
