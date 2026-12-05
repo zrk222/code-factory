@@ -3134,7 +3134,10 @@ def test_parse_diff_keeps_new_side_lines_only():
 
 
 def test_since_checks_only_the_function_the_change_touched(tmp_path, monkeypatch):
-    from factoryline.adoption import first_proof_candidates_since
+    from factoryline.adoption import (
+        first_proof_candidates_since,
+        first_proof_changed_lines,
+    )
 
     root = _since_repo(tmp_path)
     pricing = root / "shop" / "pricing.py"
@@ -3142,6 +3145,7 @@ def test_since_checks_only_the_function_the_change_touched(tmp_path, monkeypatch
         pricing.read_text(encoding="utf-8").replace("> 100", ">= 100"), encoding="utf-8"
     )
     _git(root, "commit", "-qam", "change discount")
+    assert first_proof_changed_lines(root, "HEAD~1") == {"shop/pricing.py": {6}}
     [candidate] = first_proof_candidates_since(root, "HEAD~1")
     assert candidate["function"] == "discount"
     assert candidate["changed_lines"] == [6]
@@ -3155,6 +3159,38 @@ def test_since_checks_only_the_function_the_change_touched(tmp_path, monkeypatch
     assert "### Test check on this change" in text
     assert "**Hollow test:** `tests/test_pricing.py::test_discount`" in text
     assert "`shop/pricing.py:discount`, line 6" in text
+
+
+def test_first_proof_applies_one_site_without_mutating_the_original_ast():
+    import ast
+
+    from factoryline.adoption import first_proof_apply_site, first_proof_mutation_sites
+
+    source = "def qualifies(total):\n    return total >= 60\n"
+    func = ast.parse(source).body[0]
+    site = next(site for site in first_proof_mutation_sites(func) if site["kind"] == 0)
+    assert site["line"] == 2
+
+    original, changed, candidate = first_proof_apply_site(source, func, site)
+
+    assert (original, changed) == ("total >= 60", "total < 60")
+    assert ast.unparse(ast.parse(candidate).body[0].body[0]) == "return total < 60"
+    assert ast.unparse(func.body[0]) == "return total >= 60"
+
+
+def test_first_proof_python_prefers_explicit_then_active_environment(
+    tmp_path, monkeypatch
+):
+    from factoryline.adoption import first_proof_python
+
+    active = tmp_path / "active"
+    interpreter = active / "bin" / "python"
+    interpreter.parent.mkdir(parents=True)
+    interpreter.touch()
+    monkeypatch.setenv("VIRTUAL_ENV", str(active))
+
+    assert first_proof_python(tmp_path, "project-python") == "project-python"
+    assert first_proof_python(tmp_path) == str(interpreter)
 
 
 def test_since_without_a_tested_change_passes_and_says_so(

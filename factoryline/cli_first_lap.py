@@ -1069,6 +1069,14 @@ def _entry_allowed(stdin: Any, stdout: Any, environ: Any) -> bool:
         return False
 
 
+def _entry_test_summary(candidates: list[dict[str, Any]]) -> str:
+    files = len({row["nodeid"].split("::", 1)[0] for row in candidates})
+    tests = "1 test" if len(candidates) == 1 else f"{len(candidates)} tests"
+    where = "1 file" if files == 1 else f"{files} files"
+    verb = "calls" if len(candidates) == 1 else "call"
+    return f"Found {tests} in {where} that {verb} your own functions."
+
+
 def run_entry(
     root: Path,
     *,
@@ -1111,11 +1119,7 @@ def run_entry(
         print()
         args.mine = False
         return _run_first_proof(args)
-    files = len({row["nodeid"].split("::", 1)[0] for row in candidates})
-    tests = "1 test" if len(candidates) == 1 else f"{len(candidates)} tests"
-    where = "1 file" if files == 1 else f"{files} files"
-    verb = "calls" if len(candidates) == 1 else "call"
-    print(f"Found {tests} in {where} that {verb} your own functions.")
+    print(_entry_test_summary(candidates))
     try:
         answer = ask(
             "Run one against a deliberately broken copy of the function it checks?"
