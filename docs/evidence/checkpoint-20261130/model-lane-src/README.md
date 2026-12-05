@@ -1,6 +1,6 @@
 # Model-lane selector and review-input sources (pinned 2026-12-04)
 
-Exact copies of the scripts used for the cohort B and fresh4 runs. Paths inside the scripts are relative to the study folder (`report/realscope/`), so run them from a copy of that folder with this tree's layout. `SHA256SUMS` pins every file.
+The [immutable study source tree](https://github.com/zrk222/code-factory/tree/8ad191ccb731180d8bbc77f8f96e3c7b5c12d726/docs/evidence/checkpoint-20261130/model-lane-src) contains the exact study files. The `SHA256SUMS` paths and checksums refer to that tree, including its original README. The prompts are also preserved here. Paths inside the study scripts are relative to `report/realscope/`.
 
 - `selector.py`: candidate files per ecosystem (`candidates`), plus the `SINK`, `SRC` and `PATHB` patterns.
 - `seed/evaluate.py`: `score_lex` (lexical file score) and `pick` (whole-file budget fill).
