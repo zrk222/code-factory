@@ -445,6 +445,7 @@ def _require_cadence_exceptions_enabled(
         ),
         "0.50.1": ["core 0.50.1"],
         "0.51.0": ["core 0.51.0"],
+        "0.52.0": ["core 0.52.0"],
     }
     if version in owner_scopes:
         request = value.get("owner_request_record")
@@ -452,6 +453,7 @@ def _require_cadence_exceptions_enabled(
         expected_request = {
             "0.50.1": "apply to this one",
             "0.51.0": "bypass cadence and publish",
+            "0.52.0": "package and release for GH and pypi now",
         }.get(version, "published now")
         try:
             recorded_at = datetime.fromisoformat(
@@ -477,6 +479,7 @@ def _require_cadence_exceptions_enabled(
         return None
     opted_in = value.get("one_time_version_opt_in")
     approved = {
+        ("core", "0.52.0", "v0.52.0", "pypi"),
         ("core", "0.51.0", "v0.51.0", "pypi"),
         ("core", "0.50.1", "v0.50.1", "pypi"),
         ("core", "0.50.0", "v0.50.0", "pypi"),
@@ -546,6 +549,7 @@ def _cadence_exception_payload(
         "requesting_actor": (contract or {}).get("approved_by"),
     }
     allowed = {
+        ("core", "0.52.0", "v0.52.0", "pypi"),
         ("core", "0.51.0", "v0.51.0", "pypi"),
         ("core", "0.50.1", "v0.50.1", "pypi"),
         ("core", "0.50.0", "v0.50.0", "pypi"),
@@ -597,6 +601,7 @@ def _cadence_exception_payload(
         and identity["version"] == "1.1.4"
         and candidate_tag == "vscode-v1.1.4+build.1"
     ) or (channel, identity["version"], candidate_tag, value.get("environment")) in {
+        ("core", "0.52.0", "v0.52.0", "pypi"),
         ("core", "0.51.0", "v0.51.0", "pypi"),
         ("core", "0.50.1", "v0.50.1", "pypi"),
         ("core", "0.50.0", "v0.50.0", "pypi"),
@@ -729,6 +734,7 @@ def _cadence_admission(
                 exception.get("candidate_tag"),
             )
             in {
+                ("core", "0.52.0", "v0.52.0"),
                 ("core", "0.51.0", "v0.51.0"),
                 ("core", "0.50.1", "v0.50.1"),
                 ("core", "0.50.0", "v0.50.0"),

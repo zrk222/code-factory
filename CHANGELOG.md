@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.52.0 — 2026-12-04
+
+- Draft and validate intent in Studio, preserve assembly order across pauses, and recheck current brick evidence before a release decision.
+- Verify the exact compiled HSF artifact against five acceptance cases in ProofLab. A planted threshold change must fail the approval boundary case.
+- Advance independent AppForge targets concurrently and parallelize compatible Ubuntu CI jobs while retaining full coverage reporting.
+- Publish the [40-case Cohort B model-review results](docs/evidence/checkpoint-20261130/cohortB-prereg.md). The second pass raised fix-line coverage from 14 to 15 cases, below the 17-case recall gate. Both precision gates passed.
+
+| Cohort B (40 cases) | Findings | Strict precision | Fix-line cases or true fix findings retained |
+| --- | ---: | ---: | --- |
+| First pass | 162 | 67.3% | 14 cases |
+| Second pass, new findings | 95 | 63.2% | — |
+| Both passes | 257 | 65.8% | 15 cases |
+| Both passes, main tier | 214 | 73.4% | 15 of 16 true fix findings |
+| Both passes, confirmed tier | 148 | 81.8% | 12 of 16 true fix findings |
+
+Strict precision credits only findings both blinded model reviewers labeled true. The main tier keeps Haiku true and unclear findings. The confirmed tier keeps Haiku true findings. Cohort B tests the model review lane on cases it had not seen. The rule lane had previously used this pool.
+
 ## 0.51.0 — 2026-12-02
 
 - Enable cross-file TypeScript in the Linux CodeQL worker, refine Ruby, Go and PHP source intake, and include `.phtml` in supplemental OpenGrep scoring.
