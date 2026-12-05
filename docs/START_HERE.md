@@ -12,6 +12,8 @@ Your files are not changed. Without suitable tests it shows the built-in example
 which you can also run directly with
 `uvx --from factoryline-code-factory factory first-proof`. To choose the
 interpreter for your tests, use `factory first-proof --mine --python <path>`.
+Run `factory` again later to see the last check of your tests and what to do
+next. In scripts, pipes and CI it prints the machine-readable status instead.
 
 Scan a Python project in one command with
 `uvx --from factoryline-code-factory factory scan --static-only`.

@@ -932,11 +932,74 @@ _CI_VARIABLES = (
 )
 
 
-def _entry_allowed(root: Path, stdin: Any, stdout: Any, environ: Any) -> bool:
-    """First contact only: an interactive terminal, outside CI, before any .factory state."""
+def _latest_test_check(root: Path) -> dict[str, Any] | None:
+    """The newest first-proof run on the caller's own tests, if any."""
+    import json
+
+    runs = sorted(
+        (root / ".factory" / "adoption" / "first-proof").glob("*/activation.json")
+    )
+    for path in reversed(runs):
+        try:
+            activation = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(activation, dict) and not activation.get("demo"):
+            return activation
+    return None
+
+
+def _test_check_lines(activation: dict[str, Any]) -> list[str]:
+    tried = [row for row in activation.get("tried", []) if isinstance(row, dict)]
+    caught = sum(1 for row in tried if row.get("outcome") == "caught")
+    hollow = [row for row in tried if row.get("outcome") == "hollow"]
+    when = str(activation.get("observed_at", ""))[:16].replace("T", " ")
+    lines = [f"Last check of your tests ({when} UTC):"]
+    lines.append(f"  {caught} of {len(tried)} caught a deliberately broken line.")
+    for row in hollow:
+        line = (row.get("mutation") or {}).get("line")
+        lines.append(f"  Hollow: {row.get('test')}")
+        lines.append(
+            f"    still passes when {row.get('function')}, line {line}, is changed."
+        )
+    skipped = len(tried) - caught - len(hollow)
+    if skipped:
+        lines.append(
+            f"  {skipped} could not run here (see factory first-proof --mine)."
+        )
+    return lines
+
+
+def _returning_screen(root: Path) -> int:
+    """Plain-language status for someone who has used Code Factory here before."""
+    activation = _latest_test_check(root)
+    print(f"Code Factory: {root.name}")
+    print()
+    if activation is None:
+        print("Your tests have not been checked here yet.")
+        first = "  Check my tests     factory first-proof --mine"
+    else:
+        print("\n".join(_test_check_lines(activation)))
+        hollow = any(
+            row.get("outcome") == "hollow" for row in activation.get("tried", [])
+        )
+        first = (
+            "  Re-check a fix     factory first-proof --mine"
+            if hollow
+            else "  Check more tests   factory first-proof --mine"
+        )
+    print()
+    print("Next:")
+    print(first)
+    print("  Every PR           " + PR_CHECK_GUIDE)
+    print("  Review my code     factory scan --root .")
+    print("  Full status        factory home")
+    return 0
+
+
+def _entry_allowed(stdin: Any, stdout: Any, environ: Any) -> bool:
+    """A person at an interactive terminal, outside CI."""
     if any(str(environ.get(name, "")).strip() for name in _CI_VARIABLES):
-        return False
-    if (root / ".factory").exists():
         return False
     try:
         return bool(stdin.isatty() and stdout.isatty())
@@ -960,12 +1023,13 @@ def run_entry(
 
     root = Path(root).resolve()
     if not _entry_allowed(
-        root,
         stdin or sys.stdin,
         stdout or sys.stdout,
         os.environ if environ is None else environ,
     ):
         return None
+    if (root / ".factory").exists():
+        return _returning_screen(root)
     print("Code Factory checks whether your tests catch real breaks.")
     print()
     candidates = find_first_proof_candidates(root)

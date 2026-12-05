@@ -3017,7 +3017,7 @@ def test_entry_declined_changes_nothing(tmp_path, capsys):
     assert not (root / ".factory").exists()
 
 
-def test_entry_steps_aside_for_returning_users_ci_and_pipes(tmp_path):
+def test_entry_steps_aside_for_ci_and_pipes(tmp_path):
     from factoryline.cli_first_lap import run_entry
 
     root = _first_proof_repo(tmp_path / "repo", FIRST_PROOF_HOLLOW)
@@ -3026,7 +3026,25 @@ def test_entry_steps_aside_for_returning_users_ci_and_pipes(tmp_path):
         run_entry(root, environ={}) is None
     )  # pytest's captured streams are not a TTY
     (root / ".factory").mkdir()
-    assert _entry(root) is None
+    assert _entry(root, environ={"CI": "true"}) is None
+
+
+def test_returning_user_sees_the_last_test_check_in_plain_words(tmp_path, capsys):
+    root = _first_proof_repo(tmp_path / "repo", FIRST_PROOF_HOLLOW)
+    (root / ".factory").mkdir()
+    assert _entry(root) == 0
+    out = capsys.readouterr().out
+    assert "Your tests have not been checked here yet." in out
+    assert "Check my tests     factory first-proof --mine" in out
+    run_first_proof_on_repo(root, python=sys.executable)
+    assert _entry(root) == 0
+    out = capsys.readouterr().out
+    assert "0 of 1 caught a deliberately broken line." in out
+    assert "Hollow: tests/test_pricing.py::" in out
+    assert "line 3, is changed." in out
+    assert "Re-check a fix     factory first-proof --mine" in out
+    for jargon in ("bricks", "passports", "NOT_REQUESTED", "--json"):
+        assert jargon not in out
 
 
 def test_entry_without_tests_shows_the_sample(tmp_path, capsys):
