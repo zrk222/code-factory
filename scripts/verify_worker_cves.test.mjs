@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { downloadFeed, evaluate, matchesVersion, parseManifest, parseTrackerSnapshot, targets, trackerUrl, useTrackerSnapshot } from './verify_worker_cves.mjs';
-import { assertStructuralParity, verifyGoBuildOptions, verifyStructuralBundle } from './verify_codeql_structural.mjs';
+import { assertStructuralParity, verifyGoBuildOptions, verifyGoPeerCertificate, verifyStructuralBundle } from './verify_codeql_structural.mjs';
 
 test('tracker fallback binds exact bytes and uses only unqualified unstable package rows', () => {
   const [id] = targets;
@@ -59,6 +59,19 @@ test('Go build-option controls require one primary location per finding', () => 
   assert.throws(() => verifyGoBuildOptions(sarif), /Expected only the two/);
   run.results = [...results, { ruleId, locations: [] }];
   assert.throws(() => verifyGoBuildOptions(sarif), /Expected only the two/);
+});
+
+test('Go peer-certificate control requires its pinned location and CWE', () => {
+  const rule = 'go/factory-empty-peer-certificate-check';
+  const region = { startLine: 16 };
+  const run = { tool: { driver: { rules: [{ id: rule, properties: { tags: ['external/cwe/cwe-295'] } }] } },
+    results: [{ ruleId: rule, locations: [{ physicalLocation: {
+      artifactLocation: { uri: 'nested/peer/peer_certificates.go' }, region,
+    } }] }] };
+  const sarif = { runs: [run] };
+  assert.deepEqual(verifyGoPeerCertificate(sarif), { rule, locations: [['nested/peer/peer_certificates.go', 16]] });
+  region.startLine = 17;
+  assert.throws(() => verifyGoPeerCertificate(sarif), /Unexpected locations/);
 });
 
 test('compiled fixture parity ignores known timing fields and detects native evidence drift', () => {
