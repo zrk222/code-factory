@@ -19,7 +19,7 @@ Architect verdict: PASS
 - [ ] T5 | slice=docs | files=docs/PROOF_REUSE.md,docs/RELEASE_HISTORY_0.20-0.23.1.md | verify=`python -m pytest -q tests/test_proof_reuse.py tests/test_publication_metadata.py` | Document governance, CLI, exact savings, and release behavior.
 - [ ] T5a | slice=adr | files=adr/proof-reuse-v1.md | verify=`forge arch-gate proof-reuse-v1 specs/proof-reuse-v1.ssat.yaml --root .` | Record the proof reuse authority boundary.
 - [ ] T5b | slice=README.md | files=README.md | verify=`python -m pytest -q tests/test_publication_metadata.py` | Add the public quick-start.
-- [ ] T5c | slice=AKU_STANDARD.md | files=AKU_STANDARD.md | verify=`python -m pytest -q tests/test_publication_metadata.py` | Add the supervised proof-router AKU.
+- [ ] T5c | slice=docs/AKU_STANDARD.md | files=docs/AKU_STANDARD.md | verify=`python -m pytest -q tests/test_publication_metadata.py` | Add the supervised proof-router AKU.
 - [ ] T6 | slice=pyproject.toml | files=pyproject.toml | verify=`python -m build` | Synchronize package version 0.23.0.
 - [ ] T6a | slice=factoryline | files=factoryline/__init__.py | verify=`python -m pytest -q tests/test_factoryline.py` | Synchronize runtime version 0.23.0.
 - [ ] T6b | slice=tests | files=tests/test_publication_metadata.py,tests/test_huggingface_surface.py | verify=`python -m pytest -q tests/test_publication_metadata.py tests/test_huggingface_surface.py` | Enforce public version synchronization.
@@ -27,4 +27,4 @@ Architect verdict: PASS
 - [ ] T7a | slice=CITATION.cff | files=CITATION.cff | verify=`python -m pytest -q tests/test_publication_metadata.py` | Synchronize citation metadata.
 - [ ] T7b | slice=.zenodo.json | files=.zenodo.json | verify=`python -m pytest -q tests/test_publication_metadata.py` | Synchronize archive metadata.
 - [ ] T8 | slice=deploy | files=deploy/huggingface/README.md,deploy/huggingface/index.html,deploy/hosted/README.md | verify=`python -m pytest -q tests/test_huggingface_surface.py` | Synchronize hosted surfaces.
-- [ ] T8a | slice=. | files=LAUNCH_KIT.md | verify=`python -m pytest -q tests/test_publication_metadata.py` | Synchronize the launch surface.
+- [ ] T8a | slice=. | files=docs/LAUNCH_KIT.md | verify=`python -m pytest -q tests/test_publication_metadata.py` | Synchronize the launch surface.

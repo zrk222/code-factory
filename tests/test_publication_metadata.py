@@ -1079,7 +1079,7 @@ def test_zenodo_metadata_and_visual_evidence_are_publicly_archivable():
     assert "graph_ops.html" in (ROOT / "pyproject.toml").read_text(encoding="utf-8")
 
     for path in (
-        ROOT / "PUBLICATION_GUIDE.md",
+        ROOT / "docs" / "PUBLICATION_GUIDE.md",
         ROOT / "docs" / "ARCHITECTURE.md",
         ROOT / "docs" / "JETBRAINS_CONTROL_ROOM.md",
     ):

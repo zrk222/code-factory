@@ -27,6 +27,6 @@ Architect verdict: PASS
 - [ ] T13 | slice=CITATION.cff | files=CITATION.cff | verify=`python -m pytest -q tests/test_publication_metadata.py` | Update citation metadata.
 - [ ] T14 | slice=.zenodo.json | files=.zenodo.json | verify=`python -m pytest -q tests/test_publication_metadata.py` | Update archive metadata.
 - [ ] T15 | slice=deploy | files=deploy/huggingface/README.md,deploy/huggingface/index.html,deploy/hosted/README.md | verify=`python -m pytest -q tests/test_huggingface_surface.py` | Synchronize hosted release surfaces.
-- [ ] T16 | slice=LAUNCH_KIT.md | files=LAUNCH_KIT.md | verify=`python -m pytest -q tests/test_publication_metadata.py` | Synchronize the launch kit.
+- [ ] T16 | slice=docs/LAUNCH_KIT.md | files=docs/LAUNCH_KIT.md | verify=`python -m pytest -q tests/test_publication_metadata.py` | Synchronize the launch kit.
 - [ ] T17 | slice=docs | files=docs/CAPABILITY_PACKS.md,docs/FIRST_USE.md,docs/ENTERPRISE_1_0.md,docs/INTELLIJ.md | verify=`python -m pytest -q tests/test_publication_metadata.py` | Synchronize install and enterprise documentation.
 - [ ] T18 | slice=docs | files=docs/VSCODE.md,docs/JETBRAINS_MARKETPLACE.md,docs/RELEASE_CHANNELS.md,docs/PRODUCT_HUNT_GALLERY.md | verify=`python -m pytest -q tests/test_publication_metadata.py` | Synchronize editor and release-channel documentation.
