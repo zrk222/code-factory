@@ -1,0 +1,21 @@
+# Fresh4: held-out test of an extended review budget for large repositories (pre-registered)
+Written 2026-12-04 21:30 EST, before any fresh4 case is fetched, outlined, reviewed or labeled.
+
+Why: on cohort B, in 11 of 40 cases the fixed file never entered the 10,000-line review budget (repositories of 52k–1.8M in-scope lines). In the existing skim-then-lexical order, the fixed file of 4 of those 11 sits within the first 20,000 lines and 6 within the first 25,000 (development observation on cohort B, whose results are already seen). The reversed second pass did not raise recall on cohort B and is not used here.
+
+## Cases
+Pool: fresh4/pool.json (sha256 f1cfc0e7…): GitHub-reviewed advisories published 2026-11-25 or later (advisory-database snapshot of 2026-12-04 17:19 UTC), in a selector ecosystem, citing at least one full fix-commit URL on one GitHub repository, and absent from every advisory id in report/ and on cf main (known-ghsa.txt).
+Order: sorted by GHSA, shuffled with random.Random(20261205). Walk the list; at most 2 advisories per repository. An advisory is usable when, for the first of its fix commits (sorted) that qualifies: the commit and its first parent fetch, the parent has at least one in-scope candidate file (selector.candidates), and `git diff -U5 parent commit` has an old-side span in a changed in-scope file. Old revision = that parent. Spans as in model-lane/key.json. Take the first 40 usable.
+
+## Pipeline (frozen; the same prompts as cohort B)
+1. Selection order: <=10,000 in-scope lines -> every file, one review. Else Haiku outline skim (skim/prompt.txt), then lexical order (score_lex), deduplicated: the skim-then-lexical order.
+2. Base (B0): one Sonnet review (review50/reviewer_prompt.txt, <=5 findings) of the first 10,000 lines of that order (whole files, as before).
+3. Extension (S): for repositories over 10,000 lines only, two more Sonnet reviews with the same prompt, over the next whole files of the same order up to 10,000 lines each (positions ~10k-20k and ~20k-30k). Union = B0 plus extension findings at a new (path, line).
+4. Haiku confirmation with enclosing function + up to 3 call sites; router v2 tiers (MAIN = Haiku TP or UNCLEAR; CONFIRMED = Haiku TP).
+Labels: blinded Opus and Fable on one context packet with all union findings; verdict = agreed label, else UNCLEAR. Strict precision counts UNCLEAR as not TP.
+
+## Success (all required)
+ (S1) recall: union fix-hunk hit cases >= B0 hit cases + 3.
+ (S2) extension findings strict precision >= 50%.
+ (S3) union MAIN strict precision >= B0 ALL strict precision - 3 points, and union MAIN keeps all but max(1, floor(10%)) TP-backed fix findings.
+Reported, not gated: fixed file in budget at 10k vs 30k; combined with a rule-lane scan if one exists; CONFIRMED tier; Opus/Fable agreement; reviews per case.
