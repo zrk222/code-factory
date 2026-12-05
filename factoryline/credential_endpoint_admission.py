@@ -2925,14 +2925,10 @@ class _OperativeCredentialOrigin:
                 nodes=nodes,
                 roots=(canonical,),
                 selected_paths=True,
-                argument_predicate=lambda item, aliases, parents: (
-                    not (
-                        _terminal_imported_module_receiver(
-                            item, parents, audit, canonical
-                        )
-                        or immutable
-                        and audit._resolved_ast_name(item, aliases) == canonical
-                    )
+                argument_predicate=lambda item, aliases, parents: not (
+                    _terminal_imported_module_receiver(item, parents, audit, canonical)
+                    or immutable
+                    and audit._resolved_ast_name(item, aliases) == canonical
                 ),
             ):
                 return False
@@ -3680,9 +3676,8 @@ class _OperativeCredentialOrigin:
                                 )
                             ],
                             self.value_type(),
-                            readonly_argument=lambda item: (
-                                id(item) in self.dependency_arguments
-                            ),
+                            readonly_argument=lambda item: id(item)
+                            in self.dependency_arguments,
                         )
                     ):
                         inputs[arg.arg] = self.value_type(
@@ -3925,9 +3920,10 @@ class _OperativeCredentialOrigin:
                 self.value_type(),
                 readonly_argument=lambda node: id(node) in readonly,
                 readonly_call=lambda node: id(node) in registrations,
-                inventory_projector=lambda tree, aliases, nodes, canonical: (
-                    self.boundary_inventory(tree, aliases, nodes, canonical)
-                ),
+                inventory_projector=lambda tree,
+                aliases,
+                nodes,
+                canonical: self.boundary_inventory(tree, aliases, nodes, canonical),
             )
             for allocation in (handler["application"], handler["receiver"])
         ):

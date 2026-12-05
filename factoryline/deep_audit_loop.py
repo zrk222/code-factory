@@ -1190,9 +1190,10 @@ def _run_atheris_challenge(
         runner=runner,
         report_parser=report_parser,
         config_rule_ids=_deep_audit_io._fuzz_control_ids,
-        verify_mutation=lambda old, new, rule: (
-            _deep_audit_io._fuzz_disable_rule(old, rule) == new
-        ),
+        verify_mutation=lambda old, new, rule: _deep_audit_io._fuzz_disable_rule(
+            old, rule
+        )
+        == new,
         native_artifact_roles=lane["native_artifact_roles"],
         native_artifacts={"fuzz_result": report_path, "corpus_manifest": corpus_path},
         rule_ids=lane["rule_ids"],
@@ -1596,9 +1597,9 @@ def _run_osv_challenge(
         runner=challenge_runner,
         report_parser=report_parser,
         config_rule_ids=lambda raw: _deep_audit_io._osv_config_rule_ids(raw, lane),
-        verify_mutation=lambda original, effective, rule: (
-            _deep_audit_io._osv_mutation_valid(original, effective, rule, lane)
-        ),
+        verify_mutation=lambda original,
+        effective,
+        rule: _deep_audit_io._osv_mutation_valid(original, effective, rule, lane),
         native_artifact_roles=lane["native_artifact_roles"],
         native_artifacts={
             "osv_json_report": report_path,

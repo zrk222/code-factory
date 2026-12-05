@@ -859,8 +859,10 @@ def _app_digest_test_owner(index, path, function, parents, fixture):
             index["source"],
             audit,
             name,
-            readonly_argument=lambda node, aliases, parents: (
-                _app_digest_unrelated_provider_argument(node, aliases, parents, name)
+            readonly_argument=lambda node,
+            aliases,
+            parents: _app_digest_unrelated_provider_argument(
+                node, aliases, parents, name
             ),
         )
         for name in ("unittest.TestCase", "django.test.TestCase")
@@ -2976,9 +2978,8 @@ def _app_object_pair_results_closed(index, path, owner, signers, verifiers):
             lambda function: _app_signing_helper_callers(
                 index, path, owner, function, generated
             ),
-            lambda function, value: (
-                inputs.get(id(value)) or request_inputs.get(id(value))
-            ),
+            lambda function, value: inputs.get(id(value))
+            or request_inputs.get(id(value)),
         )
         if result is None:
             return False

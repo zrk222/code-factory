@@ -419,16 +419,12 @@ def _list_or_none(items: list[Any], render) -> str:
 def _walkthrough(core: dict[str, Any]) -> str:
     cohorts = _list_or_none(
         core["path_cohorts"],
-        lambda cohort: (
-            f"**{cohort['label']}** — "
-            + ", ".join(f"`{path}`" for path in cohort["paths"])
-        ),
+        lambda cohort: f"**{cohort['label']}** — "
+        + ", ".join(f"`{path}`" for path in cohort["paths"]),
     )
     findings = _list_or_none(
         core["findings"],
-        lambda finding: (
-            f"**{finding['severity']}** `{finding['kind']}` — {finding['message']}"
-        ),
+        lambda finding: f"**{finding['severity']}** `{finding['kind']}` — {finding['message']}",
     )
     claims = _list_or_none(core["unproven_claims"], str)
     disabled = ", ".join(

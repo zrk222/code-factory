@@ -3350,3 +3350,43 @@ def test_recheck_one_test_and_score_and_trend(tmp_path, capsys):
     tried = [{"outcome": "caught"}, {"outcome": "hollow"}, {"outcome": "timed_out"}]
     assert _break_score(tried) == "Your tests caught 1 of 2 deliberate breaks."
     assert _break_score(tried[:1]) == ""
+
+
+def test_verdict_next_steps_counts_and_scan_hint_wording(tmp_path, capsys):
+    from factoryline.adoption import _first_proof_other_tests
+    from factoryline.cli_first_lap import (
+        _counts,
+        _print_oracle_hint,
+        _print_repo_next,
+        _verdict_line,
+    )
+
+    subject = {"test": "tests/test_a.py::test_b", "function": "shop/a.py:total"}
+    hollow = {
+        "marker": "HOLLOW_TEST_DETECTED",
+        "subject": subject,
+        "tried": [
+            {"test": subject["test"], "test_has_assertion": False, "outcome": "hollow"}
+        ],
+    }
+    assert "has no assertion" in _verdict_line(hollow)
+    hollow["tried"][0]["test_has_assertion"] = True
+    assert "still passes when it is changed" in _verdict_line(hollow)
+    assert _counts(hollow) == (0, 1)
+    _print_repo_next(subject, True)
+    out = capsys.readouterr().out
+    assert "assert on what total() returns" in out
+    assert "factory first-proof --test tests/test_a.py::test_b" in out
+    assert "factory first-proof --since origin/main" in out
+    finding = {
+        "code": "QUALITY_UNKNOWN_TEST_ORACLE",
+        "path": "tests/test_a.py",
+        "line": 4,
+    }
+    _print_oracle_hint({"static_security": {"findings": [finding]}})
+    assert "factory first-proof --test tests/test_a.py" in capsys.readouterr().out
+    _print_oracle_hint({"static_security": {"findings": []}})
+    assert capsys.readouterr().out == ""
+    (tmp_path / "go").mkdir()
+    (tmp_path / "go" / "x_test.go").write_text("", encoding="utf-8")
+    assert _first_proof_other_tests(tmp_path) == {"Go": 1}

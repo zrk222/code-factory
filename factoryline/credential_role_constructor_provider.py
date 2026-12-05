@@ -1501,10 +1501,10 @@ class PresentationRoleIndex:
     def _mask_uses(self, fact):
         uses = self._module_uses(
             fact,
-            lambda path, node: (
-                _presentation_mask_output(node, self.source.parents[path])
-                or _presentation_mask_restore(node, self.source.parents[path])
-            ),
+            lambda path, node: _presentation_mask_output(
+                node, self.source.parents[path]
+            )
+            or _presentation_mask_restore(node, self.source.parents[path]),
         )
         return (
             uses
@@ -2674,14 +2674,12 @@ def _terminal_provider_mutated(
         finite_capture._provider_alias_bindings(nodes),
         mutations,
         None,
-        lambda node, current_aliases, current_parents: (
-            not (
-                _terminal_imported_module_receiver(
-                    node, current_parents, audit, canonical, facts=receiver_facts
-                )
-                or readonly_argument is not None
-                and readonly_argument(node, current_aliases, current_parents)
+        lambda node, current_aliases, current_parents: not (
+            _terminal_imported_module_receiver(
+                node, current_parents, audit, canonical, facts=receiver_facts
             )
+            or readonly_argument is not None
+            and readonly_argument(node, current_aliases, current_parents)
         ),
     )
     if receiver_facts is not None and receiver_facts.get(

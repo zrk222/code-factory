@@ -4758,7 +4758,6 @@ def main(argv=None) -> int:
         raise
     if values[:2] != ["runtime-audit", "mutation-diff"]:
         _notify_interactive_update(values, code)
-    # A mistyped --root must not be created just to hold a telemetry receipt.
     if not read_only and root.is_dir():
         try:
             record_lifecycle(
