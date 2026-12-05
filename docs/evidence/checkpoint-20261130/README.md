@@ -201,6 +201,37 @@ The second pass held its precision on new data, but its recall gain did not repl
 
 The second pass moved 4 cases into the fixed file, but 3 of those 4 landed off the fix lines. Selection remains the largest group: in 11 of 40 cases, the fixed file never entered the 10,000-line budget.
 
+**Jev on model-lane findings (pre-registered in [cohortB-prereg.md](cohortB-prereg.md)).** Jev was called directly through the Vercel connector, with main's `security_actionability` rubric and 0.9/0.1 thresholds. Earlier hand-off results never came back, and neither shell can reach the Gateway. Every call answered.
+- It abstained on all 92 development items and all 66 cohort B items: the evidence probability never reached 0.9 (maximum 0.86).
+- Its finding probability ranked true findings below false ones: AUC 0.38 on the development items and 0.18 on cohort B.
+- Gates J2 and J3 are inconclusive with no decided items, and router v3 is not adopted. In this form, Jev should not be wired into the model lane.
+
+**Fresh4: a new hold-out from advisories published 2026-11-25 to 2026-12-04 (pre-registered in [fresh4-prereg.md](fresh4-prereg.md); cases in [fresh4-cases.csv](fresh4-cases.csv)).** These are 40 cases absent from every earlier pool. The test gives repositories over 10,000 lines two more 10,000-line Sonnet reviews over the next files in the same order. Opus and Fable agreed on 213 of 264 labels.
+
+| On fresh4 (40 cases) | Findings | Precision, agreed labels | Precision, UNCLEAR as not TP | Hit cases |
+|---|---|---|---|---|
+| Base review (10,000 lines) | 133 | 62.6% | 50.4% (42–59%) | 5 |
+| Extension reviews, new findings | 131 | 50.0% | 38.2% (30–47%) | |
+| Both, main tier | 188 | 70.0% | 52.1% (45–59%) | 5 (keeps 5 of 5 fix findings) |
+| Both, confirmed tier | 106 | 79.3% | 61.3% (52–70%) | 5 |
+
+- **Recall gate (S1) failed:** hit cases stayed at 5.
+- **New-finding precision (S2) failed:** 38.2%, under the 50% bar.
+- **Main tier (S3) passed.**
+- **Selection improved, detection did not:** the fixed file entered review in 31 of 40 cases instead of 25, but none of the 6 newly covered cases gained a fix-line finding. The extended budget is not adopted.
+- **Recall on fresh advisories is much lower** than on the earlier sets: 5 of 40 against 14–15 of 40 on cohort B.
+
+**Advisory match: does any finding describe the advisory's own bug? ([advisory-match.md](advisory-match.md), exploratory).** Opus and Fable read the advisory text and each case's findings, blind to the fix and to pass. They agreed on every case.
+
+| Set | Fix-hunk hit cases (first → with add-on pass) | Advisory-match cases (first → with add-on pass) |
+|---|---|---|
+| Cohort B | 14 → 15 | 16 → 18 |
+| Fresh4 | 5 → 5 | 6 → 8 |
+
+The fix-hunk metric undercounts by about 2 or 3 cases per 40. Each add-on pass found the advisory's bug in 2 more cases, still short of the +3 bar. On fresh advisories, the model lane finds the advisory's bug in 6 to 8 of 40 cases.
+
+The selector, skim and review-input sources are pinned in [model-lane-src/](model-lane-src/README.md).
+
 ## Limits
 
 - The labels come from blinded model reviewers (Opus and Sonnet, with Fable adjudicating) reading short code context, not from maintainers. The router numbers measure agreement with those labels. Sonnet labeled every item, so no unbiased Sonnet escalation stage could be measured.
