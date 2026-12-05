@@ -31,6 +31,12 @@ line, and multiplicity so a removal cannot offset an addition elsewhere. The
 score and both replay receipts. The hosted receipt confirms the hit identities,
 the residual total, and all 161 case replays.
 
+The pattern score records the configured rule IDs and their digest. Successful
+scanner captures must report the same inventory. The paired observer then
+recounts strict pattern hits from the verified case records and rejects any
+count mismatch or lost strict pattern hit. File coverage and fix-hunk scoring
+still depend on the language, captured source and registered scoring policy.
+
 Use `node scripts/recall_observer.mjs SCORE SHA256 OUT --review-queue` to turn
 the registered exposed paired score into a local review queue. Queue groups
 rank routes and detector families by distinct unresolved cases and link each
@@ -251,8 +257,12 @@ directory must exist before a manifest can be written.
 Run the local investigator on an exact paired scoring receipt. The optional
 prior receipt is scoped to the same policy, input and case evidence. The
 investigator independently checks the evidence chain before reusing an
-observation. Append `--observations-out FILE` to the paired scorer command to
-write the digest-bound observer packet in the same run.
+observation. The paired scorer writes the digest-bound observer packet to
+`<score file>.observations.json` before writing the score. Use
+`--observations-out FILE` to choose a different path. On a follow-up paired
+run, add `--prior-observations FILE --prior-observations-sha256 HEX` to
+reconcile earlier detector requests against the new capture evidence. Pending
+requests remain visible until a matching capture arrives.
 
 ```text
 node scripts/recall_observer.mjs SCORE SHA256 OUT [PRIOR PRIOR_SHA256]

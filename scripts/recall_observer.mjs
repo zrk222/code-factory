@@ -685,12 +685,17 @@ function collectObservations(rows, manifestSha, cache, verifiedContext, verify) 
   const observations = [];
   const judgments = [];
   const routes = new Map();
-  let strict = 0, reused = 0;
+  let strict = 0, patternStrict = 0, reused = 0;
   for (const row of rows) {
     verify(row);
     const verdict = row.layers.at(-1);
     requireProof(row.manifest_sha256 === manifestSha && !seen.has(row.advisory)
       && typeof verdict.counted_in_strict_recall === 'boolean', 'Case roster or verdict differs');
+    if (verdict.historical_hunk_hit === true) {
+      requireProof(verdict.counted_in_strict_recall && verdict.state === 'registered_hunk_hit',
+        'Strict pattern hit was dropped by the paired scorer');
+      patternStrict++;
+    }
     seen.add(row.advisory);
     const pin = { advisory: row.advisory, input_sha256: row.input_sha256, evidence_sha256: row.evidence_sha256 };
     if (verdict.counted_in_strict_recall) {
@@ -746,7 +751,7 @@ function collectObservations(rows, manifestSha, cache, verifiedContext, verify) 
       detector_evidence: detectorEvidence(inputs, native_alert_diagnostics) });
     judgments.push({ ...pin, status: evidence.follow_up, route: evidence.next, observation_sha256: observationSha });
   }
-  return { observations, judgments, strict, reused, reflection: [...routes.values()] };
+  return { observations, judgments, strict, patternStrict, reused, reflection: [...routes.values()] };
 }
 
 export function investigateRecall(receipt, investigatorSha, prior = null, verifiedContext = null) {
@@ -784,9 +789,11 @@ function recallObservations(receipt, investigatorSha, prior, verifiedContext, ve
   const registered = receipt.registered_cases;
   requireProof(registered === undefined || (Number.isSafeInteger(registered)
     && registered >= join.case_evidence.length), 'Registered case total differs');
-  const { observations, judgments, strict, reused, reflection } =
+  const { observations, judgments, strict, patternStrict, reused, reflection } =
     collectObservations(join.case_evidence, receipt.manifest_sha256, cache, verifiedContext, verify);
   requireProof(strict === join.combined_hunk_hits, 'Strict case total differs');
+  requireProof(join.pattern_hunk_hits === undefined || patternStrict === join.pattern_hunk_hits,
+    'Strict pattern case total differs');
   const missing = registered === undefined ? null : registered - judgments.length;
   const review_coverage = { authority: 'review_only', registered_cases: registered ?? null,
     verified_cases: judgments.length, missing_case_evidence: missing,
@@ -794,7 +801,8 @@ function recallObservations(receipt, investigatorSha, prior, verifiedContext, ve
     judgments };
   const patterns = familyAttributionPatterns(observations);
   return { schema, manifest, policy_sha256: policy, manifest_sha256: receipt.manifest_sha256,
-    strict_hits: strict, unresolved_cases: observations.length, reused_observations: reused,
+    strict_hits: strict, ...(join.pattern_hunk_hits === undefined ? {} : { verified_pattern_hunk_hits: patternStrict }),
+    unresolved_cases: observations.length, reused_observations: reused,
     reflection, observations, review_coverage, ...(patterns.length ? { family_attribution_patterns: patterns } : {}) };
 }
 
