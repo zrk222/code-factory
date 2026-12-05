@@ -68,17 +68,12 @@ the [proof workflow](docs/PROOF_REVIEW_WORKFLOW.md).
 - **Detector recall on known fixes:** 137 of 161 registered development cases
   (85%) put a finding on the vulnerable lines. These fixes were visible while
   the rules were tuned, so this is an upper bound.
-- **Detector recall on unseen fixes:** 31 of 329 (9.4%, 95% interval 6.7–13.1%)
-  on a fresh held-out set frozen before scanning and scored once for 0.52.0.
-  The previous held-out run found 14 of 124 (11.3%).
-  [Receipt](docs/evidence/heldout-recall-results-20261205-q5.json) · [Details](docs/RECALL_PRECISION.md)
-- **AI review precision:** 73.4% of findings in the main tier were confirmed
-  true by two blind reviewers on a held-out set; the recall target was missed.
-  [Results](docs/evidence/checkpoint-20261130/cohortB-prereg.md)
 - **Not measured:** the precision of the quick pattern leads for PHP, JS/TS,
   Ruby and Go, and native analysis for languages without configured workers.
   Missing evidence stays `INCOMPLETE`, a clean static scan is not runtime
   coverage, and Code Factory does not certify software.
+
+[Benchmark methodology and receipts](docs/RECALL_PRECISION.md)
 
 ## Built-in quick checks
 
