@@ -4743,7 +4743,7 @@ def main(argv=None) -> int:
     try:
         code = int(_dispatch(values))
     except BaseException as exc:
-        if not read_only and root.is_dir():
+        if not read_only:
             try:
                 record_lifecycle(
                     root,
@@ -4758,7 +4758,7 @@ def main(argv=None) -> int:
         raise
     if values[:2] != ["runtime-audit", "mutation-diff"]:
         _notify_interactive_update(values, code)
-    if not read_only and root.is_dir():
+    if not read_only:
         try:
             record_lifecycle(
                 root,
