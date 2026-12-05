@@ -1076,11 +1076,13 @@ function reviewQueue(receipt, result, sourceScoreSha) {
     const { next: route, missing_families = [] } = evidence;
     const { paired_families = [] } = pairings.get(advisory);
     const families = missing_families.length ? missing_families : paired_families;
+    const entry = { advisory, evidence_sha256, observation_sha256,
+      detector_evidence_sha256: caseDigest([detector_evidence]),
+      detector_checks: [...new Set(detector_evidence.map(arm => arm.next_check))] };
     for (const detector_family of new Set(families.length ? families : [null])) {
       const id = caseDigest([result.manifest_sha256, route, detector_family]);
       if (!groups.has(id)) groups.set(id, { id, route, detector_family, cases: [] });
-      groups.get(id).cases.push({ advisory, evidence_sha256, observation_sha256,
-        detector_checks: [...new Set(detector_evidence.map(arm => arm.next_check))] });
+      groups.get(id).cases.push(entry);
     }
   }
   const items = [...groups.values()].map(({ cases, ...item }) => ({
@@ -1089,6 +1091,10 @@ function reviewQueue(receipt, result, sourceScoreSha) {
   })).sort((a, b) => b.distinct_unresolved_cases - a.distinct_unresolved_cases || a.id.localeCompare(b.id, 'en'));
   const queue = { schema: 'factory.recall-review-queue.v1', authority: 'review_only',
     manifest_sha256: result.manifest_sha256, source_score_sha256: sourceScoreSha,
+    distinct_unresolved_cases: result.observations.length,
+    unresolved_roster_sha256: caseDigest(result.observations
+      .map(({ advisory, input_sha256, observation_sha256 }) => [advisory, input_sha256, observation_sha256])
+      .sort(([a], [b]) => a.localeCompare(b, 'en'))),
     rank_basis: 'distinct_unresolved_cases', measured_recall_gain: null,
     items: items.map((item, index) => ({ ...item, rank: index + 1 })) };
   return { ...queue, queue_sha256: caseDigest([queue]) };

@@ -700,6 +700,9 @@ test('the opt-in review queue ranks distinct unresolved cases and preserves obse
   assert.equal(queue.measured_recall_gain, null);
   assert.equal(queue.authority, 'review_only');
   assert.equal(queue.source_score_sha256, legacy.source_score_sha256);
+  assert.equal(queue.distinct_unresolved_cases, 4);
+  assert.equal(queue.unresolved_roster_sha256, caseDigest(legacy.observations.map(
+    ({ advisory, input_sha256, observation_sha256 }) => [advisory, input_sha256, observation_sha256])));
   assert.deepEqual(queue.items.map(item => item.distinct_unresolved_cases), [2, 1, 1, 1]);
   assert.deepEqual(queue.items.map(item => item.rank), [1, 2, 3, 4]);
   const first = queue.items[0];
@@ -711,8 +714,10 @@ test('the opt-in review queue ranks distinct unresolved cases and preserves obse
   assert.deepEqual(queue.items.slice(1).map(item => item.id), queue.items.slice(1).map(item => item.id).sort());
   assert.equal(queue.items.find(item => item.detector_family === null).cases[0].advisory, 'miss-c');
   assert.deepEqual(first.cases, legacy.observations.slice(0, 2).map(
-    ({ advisory, evidence_sha256, observation_sha256 }) =>
-      ({ advisory, evidence_sha256, observation_sha256, detector_checks: ['verify_capture_accounting'] })));
+    ({ advisory, evidence_sha256, observation_sha256, detector_evidence }) => ({
+      advisory, evidence_sha256, observation_sha256, detector_evidence_sha256: caseDigest([detector_evidence]),
+      detector_checks: ['verify_capture_accounting'],
+    })));
   const { queue_sha256, ...payload } = queue;
   assert.equal(queue_sha256, caseDigest([payload]));
 });
