@@ -1,5 +1,45 @@
 # GitHub Proof Review
 
+## Check your tests on every pull request
+
+`factory first-proof --since <base>` runs the [first proof](FIRST_USE.md) on
+each pull request, but only on the functions the pull request changed. It finds
+a pytest test that calls a changed function, breaks a line of the change that
+the test actually runs (in a temporary copy), and reports whether the test
+noticed. Add this workflow as `.github/workflows/test-check.yml`:
+
+```yaml
+name: Test check
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  test-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.12"
+      # Install your project and its test dependencies the way your CI already does.
+      - run: python -m pip install -e . pytest
+      - run: >-
+          pipx run --spec factoryline-code-factory factory first-proof
+          --since "origin/${{ github.base_ref }}" --python "$(command -v python)"
+```
+
+The result appears in the job summary. It is advisory: the step passes whether
+the test caught the break or not, so a hollow test never blocks a merge on its
+own. When no test calls a changed function, it says so and passes. It fails only
+when the check cannot run, for example when the base branch was not fetched or
+the tests fail on the unchanged code. It needs read access only and no secrets.
+Run the same check locally with `factory first-proof --since origin/main`.
+
+## Diff-to-Proof Review
+
 `factory github proof-review` turns the existing local Diff-to-Proof Review
 into a compact, evidence-bound GitHub pull-request surface. It answers a
 narrow question: **what changed, what declared evidence is missing or stale,

@@ -3087,3 +3087,90 @@ def test_a_test_that_cannot_be_collected_is_not_called_a_failure():
     assert _first_proof_trace_outcome(facts, marker) == "could_not_load_test"
     marker = {"loaded": True, "exit": 1, "lines": [3]}
     assert _first_proof_trace_outcome(facts, marker) == "test_failed_on_your_code"
+
+
+def _git(root, *args):
+    import subprocess
+
+    subprocess.run(
+        ["git", "-c", "user.email=t@example.com", "-c", "user.name=t", *args],
+        cwd=root,
+        check=True,
+        capture_output=True,
+    )
+
+
+def _since_repo(tmp_path):
+    root = tmp_path / "repo"
+    (root / "shop").mkdir(parents=True)
+    (root / "shop" / "__init__.py").write_text("", encoding="utf-8")
+    (root / "shop" / "pricing.py").write_text(
+        "def free_shipping(subtotal):\n    return subtotal >= 50\n\n\n"
+        "def discount(subtotal):\n    return subtotal > 100\n",
+        encoding="utf-8",
+    )
+    (root / "tests").mkdir()
+    (root / "tests" / "test_pricing.py").write_text(
+        "from shop.pricing import discount, free_shipping\n\n\n"
+        "def test_shipping():\n    assert free_shipping(60) is True\n\n\n"
+        "def test_discount():\n    assert isinstance(discount(150), bool)\n",
+        encoding="utf-8",
+    )
+    _git(root, "init", "-q")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "base")
+    return root
+
+
+def test_parse_diff_keeps_new_side_lines_only():
+    from factoryline.adoption import _first_proof_parse_diff
+
+    diff = (
+        "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n"
+        "@@ -3,0 +4,2 @@\n+x\n+y\n@@ -9 +11 @@\n-a\n+b\n"
+        "diff --git a/gone.py b/gone.py\n--- a/gone.py\n+++ /dev/null\n@@ -1 +0,0 @@\n-z\n"
+    )
+    assert _first_proof_parse_diff(diff) == {"a.py": {4, 5, 11}}
+
+
+def test_since_checks_only_the_function_the_change_touched(tmp_path, monkeypatch):
+    from factoryline.adoption import first_proof_candidates_since
+
+    root = _since_repo(tmp_path)
+    pricing = root / "shop" / "pricing.py"
+    pricing.write_text(
+        pricing.read_text(encoding="utf-8").replace("> 100", ">= 100"), encoding="utf-8"
+    )
+    _git(root, "commit", "-qam", "change discount")
+    [candidate] = first_proof_candidates_since(root, "HEAD~1")
+    assert candidate["function"] == "discount"
+    assert candidate["changed_lines"] == [6]
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    monkeypatch.chdir(root)
+    from factoryline.cli import main
+
+    assert main(["first-proof", "--since", "HEAD~1", "--python", sys.executable]) == 0
+    text = summary.read_text(encoding="utf-8")
+    assert "### Test check on this change" in text
+    assert "**Hollow test:** `tests/test_pricing.py::test_discount`" in text
+    assert "`shop/pricing.py:discount`, line 6" in text
+
+
+def test_since_without_a_tested_change_passes_and_says_so(
+    tmp_path, monkeypatch, capsys
+):
+    root = _since_repo(tmp_path)
+    (root / "README.md").write_text("docs\n", encoding="utf-8")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "docs")
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    monkeypatch.chdir(root)
+    from factoryline.cli import main
+
+    assert main(["first-proof", "--since", "HEAD~1"]) == 0
+    assert "No test calls a function changed since HEAD~1" in capsys.readouterr().out
+    assert "nothing to check" in summary.read_text(encoding="utf-8")
+    assert main(["first-proof", "--since", "no-such-ref"]) == 2
+    assert "E_FIRST_PROOF_BASE_UNAVAILABLE" in capsys.readouterr().out

@@ -2691,6 +2691,75 @@ def find_first_proof_candidates(root: Path) -> list[dict[str, Any]]:
     return out[:FIRST_PROOF_MAX_CANDIDATES]
 
 
+def first_proof_changed_lines(root: Path, since: str) -> dict[str, set[int]]:
+    """Lines added or changed since ``since`` (merge base), by workspace-relative path."""
+    import subprocess
+
+    out = ""
+    for spec in (f"{since}...HEAD", since):
+        done = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(root),
+                "diff",
+                "-U0",
+                "--no-color",
+                "--no-ext-diff",
+                spec,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if done.returncode == 0:
+            out = done.stdout
+            break
+    else:
+        raise AdoptionError(
+            "E_FIRST_PROOF_BASE_UNAVAILABLE",
+            f"git cannot compare with {since}; fetch it first (for example"
+            " actions/checkout with fetch-depth: 0)",
+        )
+    return _first_proof_parse_diff(out)
+
+
+def _first_proof_parse_diff(diff: str) -> dict[str, set[int]]:
+    changed: dict[str, set[int]] = {}
+    path = None
+    for line in diff.splitlines():
+        if line.startswith("+++ "):
+            path = line[6:] if line.startswith("+++ b/") else None
+        elif line.startswith("@@") and path is not None:
+            match = re.match(r"@@ -\S+ \+(\d+)(?:,(\d+))? @@", line)
+            if match:
+                start, count = int(match.group(1)), int(match.group(2) or 1)
+                lines = range(start, start + max(count, 1))
+                changed.setdefault(path, set()).update(lines)
+    return changed
+
+
+def first_proof_candidates_since(root: Path, since: str) -> list[dict[str, Any]]:
+    """Candidates whose function under test overlaps lines this change touched."""
+    root = Path(root).resolve()
+    changed = first_proof_changed_lines(root, since)
+    cache: dict[Path, Any] = {}
+    out = []
+    for candidate in find_first_proof_candidates(root):
+        touched = changed.get(candidate["module_file"], set())
+        func = _first_proof_function(
+            root / candidate["module_file"], candidate["function"], cache
+        )
+        span = (
+            set(range(func.lineno, (func.end_lineno or func.lineno) + 1))
+            if func is not None
+            else set()
+        )
+        if touched & span:
+            out.append({**candidate, "changed_lines": sorted(touched & span)})
+    return out
+
+
 def first_proof_python(root: Path, explicit: str | None = None) -> str:
     """Prefer an explicit interpreter, the active virtualenv, the project's, then python3."""
     import shutil
@@ -2788,14 +2857,20 @@ def _first_proof_trace_outcome(
 def _first_proof_choose_site(
     setup: dict[str, Any], candidate: dict[str, Any], executed: set[int]
 ) -> tuple[str, str, str, int] | None:
-    """Mutate the first mutable site on a line the test actually executed."""
+    """Mutate a site on a line the test executed, preferring lines this change touched."""
     path = setup["original"] / candidate["module_file"]
     func = _first_proof_function(path, candidate["function"], {})
     source = path.read_text(encoding="utf-8")
-    for site in first_proof_mutation_sites(func) if func is not None else []:
-        if site["line"] in executed:
-            return (*first_proof_apply_site(source, func, site), site["line"])
-    return None
+    sites = [
+        site
+        for site in (first_proof_mutation_sites(func) if func is not None else [])
+        if site["line"] in executed
+    ]
+    changed = set(candidate.get("changed_lines", ()))
+    sites.sort(key=lambda site: site["line"] not in changed)
+    if not sites:
+        return None
+    return (*first_proof_apply_site(source, func, sites[0]), sites[0]["line"])
 
 
 def _first_proof_trace(
@@ -3008,14 +3083,26 @@ def run_first_proof_on_repo(
     python: str | None = None,
     out_dir: Path | None = None,
     observed_at: datetime | None = None,
+    since: str | None = None,
 ) -> dict[str, Any]:
-    """Run the hollow-test proof on up to five of the caller's own pytest tests."""
+    """Run the hollow-test proof on up to five of the caller's own pytest tests.
+
+    With ``since``, only tests of functions that the change since that ref touched.
+    """
     workspace = Path(root).resolve()
-    candidates = find_first_proof_candidates(workspace)
+    candidates = (
+        first_proof_candidates_since(workspace, since)
+        if since
+        else find_first_proof_candidates(workspace)
+    )
     if not candidates:
         raise AdoptionError(
-            "E_FIRST_PROOF_NO_CANDIDATE",
-            "no pytest test with an assertion calls a function defined in this repository",
+            "E_FIRST_PROOF_NO_CHANGED_CANDIDATE"
+            if since
+            else "E_FIRST_PROOF_NO_CANDIDATE",
+            f"no test calls a function changed since {since}"
+            if since
+            else "no pytest test with an assertion calls a function defined in this repository",
         )
     instant = _utc(observed_at)
     run_id = instant.strftime("first-proof-%Y%m%dT%H%M%SZ")

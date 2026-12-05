@@ -101,6 +101,11 @@ def add_parser(sub: Any) -> None:
         "--python",
         help="interpreter for your tests (default: project .venv, then python3)",
     )
+    first_proof.add_argument(
+        "--since",
+        metavar="REF",
+        help="only tests of functions changed since REF, e.g. origin/main (implies --mine)",
+    )
     add_scan_parser(sub)
     first_lap = sub.add_parser(
         "first-lap", help="prepare and verify the human-observed first activation lap"
@@ -261,7 +266,7 @@ def _run_first_proof(args: Any) -> int:
     )
     from .e2e_proof import E2EProofError
 
-    if getattr(args, "mine", False):
+    if getattr(args, "mine", False) or getattr(args, "since", None):
         code = _run_first_proof_on_repo(args)
         if code is not None:
             return code
@@ -321,37 +326,94 @@ def _run_first_proof_on_repo(args: Any) -> int | None:
             " Your files are not changed.",
             flush=True,
         )
-    if not args.json and find_first_proof_candidates(Path(args.root).resolve()):
+    since = getattr(args, "since", None)
+    if not args.json and (
+        since or find_first_proof_candidates(Path(args.root).resolve())
+    ):
         print("Running your test on your code and on a broken copy...", flush=True)
     try:
         result = run_first_proof_on_repo(
             Path(args.root).resolve(),
             python=getattr(args, "python", None),
             out_dir=Path(args.out_dir) if args.out_dir else None,
+            since=since,
         )
     except (AdoptionError, E2EProofError, OSError) as exc:
-        code = getattr(exc, "code", "E_FIRST_PROOF_FAILED")
-        if args.json:
-            print(
-                json.dumps(
-                    {
-                        "schema": "factory.first-proof.error.v1",
-                        "code": code,
-                        "message": str(exc),
-                    },
-                    indent=2,
-                    sort_keys=True,
-                ),
-                file=sys.stderr,
-            )
-            return 2
-        print(f"Could not run a proof on your tests ({code}): {exc}")
-        print("Showing the built-in sample instead.")
-        print()
-        return None
+        return _first_proof_repo_error(args, exc)
     if args.json:
         print(json.dumps(result, indent=2, sort_keys=True))
+    else:
+        _print_repo_result(result)
+    _write_step_summary(_step_summary_lines(result["activation"], since))
+    return 0
+
+
+def _first_proof_repo_error(args: Any, exc: Exception) -> int | None:
+    """Report a run that could not finish; None falls back to the sample."""
+    code = getattr(exc, "code", "E_FIRST_PROOF_FAILED")
+    since = getattr(args, "since", None)
+    if since and code == "E_FIRST_PROOF_NO_CHANGED_CANDIDATE":
+        message = f"No test calls a function changed since {since}; nothing to check."
+        print(
+            json.dumps({"schema": "factory.first-proof.skipped.v1", "message": message})
+            if args.json
+            else message
+        )
+        _write_step_summary(["### Test check on this change", "", message])
         return 0
+    if args.json:
+        error = {
+            "schema": "factory.first-proof.error.v1",
+            "code": code,
+            "message": str(exc),
+        }
+        print(json.dumps(error, indent=2, sort_keys=True), file=sys.stderr)
+        return 2
+    print(f"Could not run a proof on your tests ({code}): {exc}")
+    if since:
+        return 2
+    print("Showing the built-in sample instead.")
+    print()
+    return None
+
+
+def _step_summary_lines(activation: dict[str, Any], since: str | None) -> list[str]:
+    subject = activation["subject"]
+    mutation = subject["mutation"]
+    where = f"`{subject['function']}`, line {mutation['line']}"
+    change = f"`{mutation['original']}` → `{mutation['broken']}`"
+    title = "### Test check on this change" if since else "### Test check"
+    if activation["marker"] == "HOLLOW_TEST_DETECTED":
+        verdict = (
+            f"**Hollow test:** `{subject['test']}` still passes when {where}"
+            f" is changed ({change}). Assert on the result to make it catch this."
+        )
+    else:
+        verdict = f"`{subject['test']}` caught a break in {where} ({change})."
+    lines = [title, "", verdict]
+    others = [row for row in activation["tried"] if row["test"] != subject["test"]]
+    lines += [""] if others else []
+    lines += [
+        f"- `{row['test']}`: {row['outcome'].replace('_', ' ')}" for row in others
+    ]
+    return lines
+
+
+def _write_step_summary(lines: list[str]) -> None:
+    """Append to the GitHub Actions job summary when running in Actions."""
+    import os
+
+    path = os.environ.get("GITHUB_STEP_SUMMARY", "")
+    if not path:
+        return
+    try:
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write("\n".join(lines) + "\n")
+    except OSError:
+        return
+
+
+def _print_repo_result(result: dict[str, Any]) -> None:
     activation = result["activation"]
     subject = activation["subject"]
     hollow = activation["marker"] == "HOLLOW_TEST_DETECTED"
@@ -388,7 +450,6 @@ def _run_first_proof_on_repo(args: Any) -> int | None:
         print("  Try another: factory first-proof --mine")
     print("  Every PR:   " + PR_CHECK_GUIDE)
     print("  Your code:  factory scan --root .")
-    return 0
 
 
 def _run_scan(args: Any) -> int:
@@ -921,6 +982,7 @@ def _render_first_lap_result(args: Any, result: dict[str, Any], code: int) -> No
 
 PR_CHECK_GUIDE = (
     "https://github.com/zrk222/code-factory/blob/main/docs/GITHUB_PROOF_REVIEW.md"
+    "#check-your-tests-on-every-pull-request"
 )
 _CI_VARIABLES = (
     "CI",

@@ -14,9 +14,14 @@ This finds a pytest test that calls a function defined in your repository, then
 runs that test twice in temporary copies of the repository: once on your code
 and once with that function deliberately broken (one comparison flipped, an
 `and`/`or` swapped, or a return replaced with `None`). If the test still passes
-on the broken copy, it does not check that behaviour. It tries up to three
-tests and reports each outcome. Your files are not changed, and the copies are
-deleted afterwards.
+on the broken copy, it does not check that behaviour. It only breaks a line the
+test actually runs, tries up to five tests, and reports each outcome. Your files
+are not changed, and the copies are deleted afterwards.
+
+To check only what a branch changed, run `factory first-proof --since origin/main`.
+It picks tests that call a function the branch touched and breaks a changed
+line. [GitHub Proof Review](GITHUB_PROOF_REVIEW.md#check-your-tests-on-every-pull-request)
+has a workflow that runs it on every pull request.
 
 The tests run with your project's `.venv` (or `venv`) interpreter, or `python3`
 on your `PATH`; pass `--python` to choose another. They run in your normal
