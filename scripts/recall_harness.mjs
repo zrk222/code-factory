@@ -704,6 +704,25 @@ function readCoverage(path, notes) {
   }
 }
 
+export function verifyPatternRuleInventory(sarif, inventory, coverage, failedExit = false) {
+  if (!inventory || failedExit) return undefined;
+  const expected = new Set(inventory.ids);
+  const normalize = id => typeof id === 'string' && id.split('.').slice(-2).join('.');
+  for (const run of sarif.runs) {
+    const rules = run?.tool?.driver?.rules;
+    const reported = Array.isArray(rules) ? rules.map(rule => normalize(rule?.id)) : [];
+    if (reported.length !== expected.size || new Set(reported).size !== expected.size
+      || !reported.every(id => expected.has(id))
+      || (run?.results ?? []).some(item => !expected.has(normalize(item?.ruleId)))) {
+      throw new RecallInputDrift('Scanner rule inventory differs from the pinned rules');
+    }
+  }
+  if (![undefined, 0].includes(coverage?.skippedRules)) {
+    throw new RecallInputDrift('Scanner reported skipped rules or an invalid rule execution record');
+  }
+  return inventory.sha256;
+}
+
 function coverageReportPath(profile, report, collectCoverage) {
   if (collectCoverage && profile.engine === 'semgrep' && profile.commands[0].argv.includes('--sarif-output')) {
     return report + '.coverage.json';
@@ -737,6 +756,7 @@ export async function scan(context, source, report = `${source}.sarif`, collectC
   try {
     const sarif = JSON.parse(utf8(reportBytes));
     if (!Array.isArray(sarif?.runs) || !sarif.runs.length) throw new Error('Scan produced no SARIF run');
+    diagnostics.rule_inventory_sha256 = verifyPatternRuleInventory(sarif, context.ruleInventory, coverage, execution.failed_exit);
     const findings = sarifFindings(sarif, context.packetPaths, undefined, undefined, true);
     findings.notes = { ...diagnostics, ...scanNotes(sarif) };
     findings.coverage = coverage;
@@ -1190,15 +1210,19 @@ function freeze(opts) {
 function scoringContext(opts, rulesPath) {
   const rulesBytes = readFileSync(rulesPath);
   const records = requireRuleMetadata(rulesBytes);
+  const ids = records.map(record => record.id).sort();
   // evaluate() reads the profile once so a working-tree edit during a long
   // paired run cannot give the two sides different profiles.
   const profileBytes = opts.profileBytes ?? readFileSync(opts.profile ?? 'deploy/deep-adapters/profiles/semgrep-pattern-limited.json');
   const profile = JSON.parse(utf8(profileBytes));
+  const extra = [].concat(opts['extra-arg'] ?? []);
+  const changesRuleSelection = /^(?:--(?:config|exclude-rule|severity|pattern|lang)(?:=|$)|-[cefl])/;
+  if (extra.some(arg => changesRuleSelection.test(arg))) throw new Error('Extra scanner arguments cannot change the pinned rule selection');
   return { profile, profileSha256: sha256(profileBytes),
     pathPolicy: optionalScannerPolicy(opts, profile, records),
     bin: opts.opengrep ?? process.env.OPENGREP ?? 'opengrep', rules: resolve(rulesPath),
-    rulesSha256: sha256(rulesBytes), ruleMap: familiesByRule(records),
-    extra: [].concat(opts['extra-arg'] ?? []), workdir: resolve(opts.workdir ?? '.factory/recall-work'),
+    rulesSha256: sha256(rulesBytes), ruleMap: familiesByRule(records), ruleInventory: { ids, sha256: caseDigest(ids) },
+    extra, workdir: resolve(opts.workdir ?? '.factory/recall-work'),
     scope: opts.scope === 'scannable' ? 'scannable' : 'ecosystem' };
 }
 
@@ -1417,6 +1441,7 @@ async function scorePreparedManifest(manifest, opts, context) {
   return { schema: 'factory.recall-result.v1', manifest: manifest.path, manifest_cases_sha256: manifest.casesSha256,
     manifest_sha256: manifest.sha256, ruleset_sha256: context.rulesSha256, profile_sha256: context.profileSha256,
     scope: context.scope, engine_args: context.extra, case_workers: jobs,
+    ...(context.ruleInventory ? { pattern_rule_inventory: context.ruleInventory } : {}),
     ...(context.pathPolicy ? { scanner_path_policy: context.pathPolicy.proof } : {}),
     scan_directory: scanDirectory ? basename(scanDirectory) : null,
     ...(checkpoints ? { resumed_cases: resumed.sort() } : {}),
@@ -2691,14 +2716,16 @@ export function reviewCapturePath(root, name) {
   return target;
 }
 
-function capturedFindings(report, packets, sarifCache = null, verifiedDigest = null) {
+function capturedFindings(report, packets, sarifCache = null, verifiedDigest = null, inventory = null, coverage = null) {
   const hashes = new Map(packets.map(packet => [packet.path, packet.sha256]));
   const sarif = sarifCache?.get(verifiedDigest) ?? JSON.parse(utf8(report));
   if (!Array.isArray(sarif?.runs) || !sarif.runs.length) throw new Error('Review SARIF has no run');
   sarifCache?.set(verifiedDigest, sarif);
   const findings = sarifFindings(sarif, new Set(hashes.keys()), undefined, undefined, true);
   if (findings.some(finding => !hashes.has(finding.path))) throw new Error('Review finding has no source packet');
-  return { hashes, findings, diagnostics: scanNotes(sarif) };
+  const diagnostics = scanNotes(sarif);
+  if (inventory) diagnostics.rule_inventory_sha256 = verifyPatternRuleInventory(sarif, inventory, coverage);
+  return { hashes, findings, diagnostics };
 }
 
 function reviewFindings(root, row, side) {
@@ -2717,7 +2744,7 @@ function reviewFindings(root, row, side) {
   return { source, ...capturedFindings(report, packets) };
 }
 
-function replayCaseSide(row, side, retained, preparedSource, pathPolicy, sarifCache) {
+function replayCaseSide(row, side, retained, preparedSource, pathPolicy, sarifCache, inventory) {
   const notes = row.scan_sides?.[side];
   if (!preparedSource && !retained.source && notes == null) {
     return { findings: [], submitted: false };
@@ -2726,9 +2753,9 @@ function replayCaseSide(row, side, retained, preparedSource, pathPolicy, sarifCa
     || !retained.sarif || retained.source !== realpathSync(preparedSource)) {
     throw new Error('Replay has no successful capture of the prepared source');
   }
-  const { hashes, findings, diagnostics } = capturedFindings(
-    retained.sarif, row.source_packets[side], sarifCache, notes.report_sha256);
   const coverage = retained.native_report ? parseEngineCoverage(retained.native_report) : null;
+  const { hashes, findings, diagnostics } = capturedFindings(retained.sarif, row.source_packets[side], sarifCache,
+    notes.report_sha256, notes.rule_inventory_sha256 ? inventory : null, coverage);
   diagnostics.timeouts = Math.max(diagnostics.timeouts, coverage?.timeouts ?? 0);
   if (Object.entries(diagnostics).some(([key, value]) => value !== notes[key])) {
     throw new Error('Scan diagnostics differ from retained reports');
@@ -2756,8 +2783,10 @@ export function replayCaseScore(root, input, row, retained, rules, scope, pathPo
     || bindings.some(field => caseDigest([prepared[field]]) !== caseDigest([row[field]]))) {
     throw new Error('Replay inputs differ from the manifest or prepared case');
   }
-  const old = replayCaseSide(row, 'old', retained.old, prepared.old, pathPolicy, sarifCache);
-  const fixed = replayCaseSide(row, 'fixed', retained.fixed, prepared.new, pathPolicy, sarifCache);
+  const ids = Object.keys(rules).sort();
+  const inventory = { ids, sha256: caseDigest(ids) };
+  const old = replayCaseSide(row, 'old', retained.old, prepared.old, pathPolicy, sarifCache, inventory);
+  const fixed = replayCaseSide(row, 'fixed', retained.fixed, prepared.new, pathPolicy, sarifCache, inventory);
   const families = familiesFor(input.cwes);
   const file_coverage = fileCoverage(prepared.changes, { packets: prepared.source_packets,
     scans: { old, fixed }, extensions: scopeExtensions(input.ecosystem, scope), isTestPath });

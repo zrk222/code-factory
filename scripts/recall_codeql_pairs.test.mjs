@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import childProcess, { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
@@ -565,6 +565,28 @@ test('scannable proof resolves exact cross-language routes without awarding stri
   assert.equal(observed.strict_hits, 0);
   assert.deepEqual(observed.observations[0].evidence.scannable_follow_up, verdict.source_follow_up);
   assert.equal(observed.observations[0].evidence.scannable_detector_gaps, undefined);
+  const defaultPair = (out, ...observerArgs) => spawnSync(process.execPath, [
+    fileURLToPath(new URL('./recall_codeql_pairs.mjs', import.meta.url)), join(root, 'bundle.json'), out,
+    '--pattern-score', baseline.path, '--pattern-score-sha256', baseline.sha256,
+    '--scannable-score', scannable.path, '--scannable-score-sha256', scannable.sha256, ...observerArgs,
+  ], { encoding: 'utf8' });
+  const nextScore = join(root, 'follow-up.json');
+  const replay = defaultPair(nextScore, '--prior-observations', observationsPath,
+    '--prior-observations-sha256', sha256(readFileSync(observationsPath)));
+  assert.equal(replay.status, 0, replay.stderr);
+  const nextObservation = JSON.parse(readFileSync(nextScore + '.observations.json'));
+  assert.equal(nextObservation.source_score_sha256, sha256(readFileSync(nextScore)));
+  assert.equal(nextObservation.strict_hits, observed.strict_hits);
+  assert.equal(nextObservation.reused_observations, 1);
+  const invalidPrior = join(root, 'bad-observations.json');
+  writeFileSync(invalidPrior, '{}');
+  const refusedScore = join(root, 'refused.json');
+  const refused = defaultPair(refusedScore, '--prior-observations', invalidPrior,
+    '--prior-observations-sha256', sha256('{}'));
+  assert.equal(refused.status, 2, refused.stderr);
+  assert.match(refused.stderr, /Invalid prior observations/);
+  assert.equal(existsSync(refusedScore), false);
+  assert.equal(existsSync(refusedScore + '.observations.json'), false);
   assert.throws(() => run(bundle, { ...baseline, scannable: { ...scannable, sha256: '0'.repeat(64) } }),
     /Scannable score digest mismatch/);
   assert.throws(() => run(bundle, { ...baseline, scannable: pinned('wrong-engine.json',

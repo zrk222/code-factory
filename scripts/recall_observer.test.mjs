@@ -16,7 +16,7 @@ const alert = { rule: 'fixture.rule', path: 'sample.ts', line: 2, source_sha256:
 const sourceReport = 'd'.repeat(64), reference = '1'.repeat(64);
 const caseReceipt = ({ advisory = 'case-a', strict = false, input = 'e'.repeat(64), manifestSha = manifest, phpResiduals,
   plans = [], deferredPlans, sourceGaps = [], nativeBundles, nativeArmProofs, patternAlerts, traceFlow, coverage,
-  scannableScore, phpPlan, phpBundle, next = 'review_bound_path', nextAfterSource, state, scoringPins = {} } = {}) => {
+  scannableScore, phpPlan, phpBundle, next = 'review_bound_path', nextAfterSource, state, patternHit, scoringPins = {} } = {}) => {
   const pins = { advisory, manifest_sha256: manifestSha, input_sha256: input,
     reference_sha256: reference, ...scoringPins,
     ...(nativeBundles ? { native_bundles: nativeBundles } : {}),
@@ -37,6 +37,7 @@ const caseReceipt = ({ advisory = 'case-a', strict = false, input = 'e'.repeat(6
     { stage: 'fixed_side', pattern_hunk_residuals: 0, native_hunk_residuals: 1,
       ...(phpResiduals === undefined ? {} : { php_hunk_residuals: phpResiduals }) },
     { stage: 'verdict', counted_in_strict_recall: strict, next: strict ? null : next,
+      ...(patternHit === undefined ? {} : { historical_hunk_hit: patternHit }),
       ...(state ? { state } : {}), next_plan_sha256s: plans, source_follow_up: sourceGaps,
       ...(nextAfterSource ? { next_after_source_routes: nextAfterSource } : {}),
       ...(deferredPlans ? { deferred_plan_sha256s: deferredPlans } : {}) },
@@ -54,6 +55,19 @@ const receipt = (miss = caseReceipt()) => ({
 });
 
 const exposedManifest = 'bb7a28c66c7062256851933a1e746c1fb33327021e53294d3a2e6e10d04deb60';
+
+test('observer detects a dropped pattern hit even when the combined count balances', () => {
+  const checked = row => {
+    const input = receipt(row);
+    input.pattern_join.pattern_hunk_hits = 1;
+    return input;
+  };
+  const valid = checked(caseReceipt({ patternHit: true, strict: true, state: 'registered_hunk_hit' }));
+  valid.pattern_join.combined_hunk_hits = 2;
+  assert.equal(investigateRecall(valid, investigator).verified_pattern_hunk_hits, 1);
+  assert.throws(() => investigateRecall(checked(caseReceipt({ patternHit: true })), investigator), /pattern hit was dropped/);
+  assert.throws(() => investigateRecall(checked(caseReceipt()), investigator), /pattern case total differs/);
+});
 
 test('observer accounts for all verified cases and exposes gaps without adding score credit', () => {
   const input = { ...receipt(), registered_cases: 2 };

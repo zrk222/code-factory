@@ -10,7 +10,7 @@ import { parseHunks, ruleFamilies, selectCases, wilson, profileArgv, sarifFindin
   familiesFor, isTestPath, caseDigest, priorExposure, sha256, scoreManifest, validateRecallManifest, checkpointArtifactsIntact,
   publishPreparedCase, checkpointable, controlGapDelta, controlIssue, writeCheckpoint, reviewCapturePath,
   replayCaseScore, lineCoordinatesOnly, sarifTraceThreads, verifiedTraceSteps, anchoredTraceMatches, requireRuleMetadata,
-  familiesByRule } from './recall_harness.mjs';
+  familiesByRule, verifyPatternRuleInventory } from './recall_harness.mjs';
 import { changedFiles, coverageGapEntries, coverageGaps, engineCoverage, fileCoverage, parseEngineCoverage, sarifPath, scannerPath, summarizeCoverage } from './recall_coverage.mjs';
 import { compileScannerPathPolicy, completeFixedCoverage, engineTargetIgnores, readRuleMetadata, scannerPathPolicy } from './recall_coverage.mjs';
 import { replayRegisteredCaptures } from './verify_registered_recall.mjs';
@@ -1092,7 +1092,9 @@ async function feederFixture(run, row = feederRow) {
       "const nativeErrors = [...(files.includes('partial.py') ? [{ type: 'Syntax error', path: 'partial.py' }] : []), ...(disputedParse ? [{ type: 'Syntax error', path: 'sample.py' }] : [])];",
       "if (nativeTimeout) nativeErrors.push({ type: 'Timeout', path: 'sample.py' });",
       "if (coverageArgs >= 0 && !missingCoverage) writeFileSync(process.argv[coverageArgs + 1], JSON.stringify({ paths: { scanned: files.filter(path => (path !== 'unreported.py' || process.argv.includes('./unreported.py')) && !skipped.some(item => item.path === path)), skipped }, errors: nativeErrors }));",
-      "writeFileSync(report, JSON.stringify({ runs: [{ results, invocations: [{ executionSuccessful: !incomplete, toolExecutionNotifications: issues }] }] }));",
+      "const rulesReport = [...ruleText.matchAll(/^\\s*- id:\\s*(\\S+)/gm)].map(([, id]) => ({ id }));",
+      "if (ruleText.includes('# dropped-rule')) rulesReport.pop();",
+      "writeFileSync(report, JSON.stringify({ runs: [{ tool: { driver: { rules: rulesReport } }, results, invocations: [{ executionSuccessful: !incomplete, toolExecutionNotifications: issues }] }] }));",
       "process.exitCode = incomplete ? 2 : 0;",
     ].join('\n'));
     const profile = join(root, 'profile.json');
@@ -1215,10 +1217,33 @@ test('all replay commands reject an invalid scanner path policy before loading i
   }
 });
 
+test('scanner proof rejects omitted, extra, duplicate and skipped rules even with zero findings', () => {
+  const ids = ['fixture.alpha', 'fixture.beta'];
+  const inventory = { ids, sha256: caseDigest(ids) };
+  const report = names => ({ runs: [{ tool: { driver: { rules: names.map(id => ({ id })) } }, results: [] }] });
+  assert.equal(verifyPatternRuleInventory(report(['prefix.fixture.alpha', ids[1]]), inventory), inventory.sha256);
+  assert.equal(verifyPatternRuleInventory(report([]), inventory, undefined, true), undefined);
+  for (const set of [[], ids.slice(0, 1), [ids[0], ids[0]], [...ids, 'fixture.extra']]) {
+    assert.throws(() => verifyPatternRuleInventory(report(set), inventory), /inventory differs/);
+  }
+  assert.throws(() => verifyPatternRuleInventory(report(ids), inventory, { skippedRules: 1 }), /skipped rules/);
+});
+
+test('a successful scanner exit with a dropped rule aborts scoring', () => feederFixture(async fixture => {
+  const { baseline, manifest, opts } = fixture;
+  writeFileSync(baseline, readFileSync(baseline, 'utf8') + '# dropped-rule\n');
+  await assert.rejects(scoreManifest(manifest, baseline, opts), /inventory differs/);
+  for (const arg of ['--config=other.yml', '--exclude-rule=fixture.review', '--severity=ERROR']) {
+    await assert.rejects(scoreManifest(manifest, baseline, { ...opts, 'extra-arg': arg }), /pinned rule selection/);
+  }
+}));
+
 test('score and evaluation carry exact bytes and fixed-side diagnostics', () => feederFixture(async fixture => {
   const { root, workdir, manifest, profile, baseline, candidate, old, diff, opts } = fixture;
   const before = await scoreManifest(manifest, baseline, opts);
   assert.equal(before.summary.hunk_hits, 1);
+  assert.deepEqual(before.pattern_rule_inventory.ids, ['fixture.review']);
+  assert.equal(before.cases[0].scan_sides.fixed.rule_inventory_sha256, before.pattern_rule_inventory.sha256);
   assert.equal(before.summary.edited_lines.deleted_line_hits, 1);
   assert.equal(before.manifest_sha256, sha256(readFileSync(manifest)));
   assert.equal(before.profile_sha256, sha256(readFileSync(profile)));
@@ -2445,7 +2470,8 @@ test(`ecosystem scoring re-scans unresolved ${extraPath} with the same pins`, ()
     record.source_packets[side].unshift({ path: extraPath, bytes: bytes.length, sha256: sha256(bytes) });
   }
   writeFileSync(join(secondary, 'case.json'), JSON.stringify(record));
-  writeFileSync(baseline, readFileSync(baseline, 'utf8') + '\n# clean-miss\n');
+  writeFileSync(baseline, readFileSync(baseline, 'utf8')
+    + '  - id: fixture.other-family\n    metadata:\n      cwe: ["CWE-22"]\n# clean-miss\n');
   const scanner = join(root, 'scanner.mjs');
   const mock = readFileSync(scanner, 'utf8').replace('const issues =', `if (old && files.includes(${JSON.stringify(extraPath)})) {
     for (const ruleId of ['fixture.review', 'fixture.other-family']) results.push({
