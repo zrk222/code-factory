@@ -3212,7 +3212,9 @@ def test_since_without_a_tested_change_passes_and_says_so(
     assert "E_FIRST_PROOF_BASE_UNAVAILABLE" in capsys.readouterr().out
 
 
-def test_first_proof_skips_code_factorys_own_interpreter(tmp_path, monkeypatch):
+def test_first_proof_skips_its_own_interpreter_only_without_pytest(
+    tmp_path, monkeypatch
+):
     from factoryline import adoption
 
     own = tmp_path / "uvx-env"
@@ -3230,9 +3232,13 @@ def test_first_proof_skips_code_factorys_own_interpreter(tmp_path, monkeypatch):
     )
     root = tmp_path / "repo"
     root.mkdir()
-    assert adoption.first_proof_python(root) == str(other / "bin" / name)
+    monkeypatch.setattr(adoption, "_first_proof_own_lacks_pytest", lambda: True)
+    assert Path(adoption.first_proof_python(root)) == other / "bin" / name
     monkeypatch.setenv("VIRTUAL_ENV", str(own))
-    assert adoption.first_proof_python(root) == str(other / "bin" / name)
+    assert Path(adoption.first_proof_python(root)) == other / "bin" / name
+    monkeypatch.delenv("VIRTUAL_ENV")
+    monkeypatch.setattr(adoption, "_first_proof_own_lacks_pytest", lambda: False)
+    assert Path(adoption.first_proof_python(root)) == own / "bin" / name
     venv = root / ".venv" / "bin"
     venv.mkdir(parents=True)
     (venv / "python").write_text("", encoding="utf-8")

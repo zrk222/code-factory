@@ -2788,13 +2788,25 @@ def first_proof_python(root: Path, explicit: str | None = None) -> str:
 
 
 def _first_proof_own_python(path: Path) -> bool:
-    """True when ``path`` lives in the environment running Code Factory itself."""
+    """True for an interpreter in Code Factory's own environment when that lacks pytest.
+
+    A tool environment such as the one uvx creates has no test dependencies; an
+    environment where Code Factory was installed next to the project's is usable.
+    """
+    if not _first_proof_own_lacks_pytest():
+        return False
     own = Path(sys.prefix).resolve()
     try:
         folder = Path(path).absolute().parent.resolve()
-        return own in (folder, folder.parent)
     except OSError:
         return False
+    return own in (folder, folder.parent)
+
+
+def _first_proof_own_lacks_pytest() -> bool:
+    import importlib.util
+
+    return importlib.util.find_spec("pytest") is None
 
 
 def _first_proof_path_python() -> str | None:
