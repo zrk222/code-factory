@@ -2761,17 +2761,19 @@ def first_proof_candidates_since(root: Path, since: str) -> list[dict[str, Any]]
 
 
 def first_proof_python(root: Path, explicit: str | None = None) -> str:
-    """Prefer an explicit interpreter, the active virtualenv, the project's, then python3."""
-    import shutil
+    """Prefer an explicit interpreter, the active virtualenv, the project's, then PATH.
 
+    Code Factory's own environment (for example the one uvx creates) never counts:
+    it does not have the project's test dependencies.
+    """
     if explicit:
         return explicit
     active = os.environ.get("VIRTUAL_ENV", "")
-    candidates = [
-        Path(active) / "bin" / "python",
-        Path(active) / "Scripts" / "python.exe",
-    ]
-    candidates = candidates if active else []
+    candidates = (
+        [Path(active) / "bin" / "python", Path(active) / "Scripts" / "python.exe"]
+        if active
+        else []
+    )
     for rel in (
         ".venv/bin/python",
         "venv/bin/python",
@@ -2780,9 +2782,43 @@ def first_proof_python(root: Path, explicit: str | None = None) -> str:
     ):
         candidates.append(Path(root) / rel)
     for path in candidates:
-        if path.is_file():
+        if path.is_file() and not _first_proof_own_python(path):
             return str(path)
-    return shutil.which("python3") or shutil.which("python") or sys.executable
+    return _first_proof_path_python() or sys.executable
+
+
+def _first_proof_own_python(path: Path) -> bool:
+    """True for an interpreter in Code Factory's own environment when that lacks pytest.
+
+    A tool environment such as the one uvx creates has no test dependencies; an
+    environment where Code Factory was installed next to the project's is usable.
+    """
+    if not _first_proof_own_lacks_pytest():
+        return False
+    own = Path(sys.prefix).resolve()
+    try:
+        folder = Path(path).absolute().parent.resolve()
+    except OSError:
+        return False
+    return own in (folder, folder.parent)
+
+
+def _first_proof_own_lacks_pytest() -> bool:
+    import importlib.util
+
+    return importlib.util.find_spec("pytest") is None
+
+
+def _first_proof_path_python() -> str | None:
+    """The first python3/python on PATH outside Code Factory's own environment."""
+    import shutil
+
+    for folder in os.environ.get("PATH", "").split(os.pathsep):
+        for name in ("python3", "python"):
+            found = shutil.which(name, path=folder) if folder else None
+            if found and not _first_proof_own_python(Path(found)):
+                return found
+    return None
 
 
 def _first_proof_copy(root: Path, dest: Path) -> None:
