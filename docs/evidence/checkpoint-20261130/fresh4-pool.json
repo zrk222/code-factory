@@ -1,0 +1,1964 @@
+[
+ {
+  "ghsa": "GHSA-2cvj-x8hg-6wcq",
+  "published": "2026-11-30T21:05:01Z",
+  "eco": "Packagist",
+  "repo": "nukeviet/nukeviet",
+  "fix_commits": [
+   "5703071071ddb7400a0704da4c9bb4da6c6ddb23"
+  ],
+  "cwes": [
+   "CWE-184",
+   "CWE-434"
+  ],
+  "severity": "HIGH",
+  "summary": "NukeViet CMS: Remote Code Execution via image-upload bypass chain (PHP short-tag detection bypass + double-extension filename)"
+ },
+ {
+  "ghsa": "GHSA-2mwr-p8j5-rm33",
+  "published": "2026-12-03T17:52:26Z",
+  "eco": "Go",
+  "repo": "clidey/whodb",
+  "fix_commits": [
+   "06d0670caeffee82bef5b1c9721ae1ccc39cbbcd",
+   "cf6828f1a57fda2ef7889a9e755cc2dffc4b3516"
+  ],
+  "cwes": [
+   "CWE-73",
+   "CWE-863"
+  ],
+  "severity": "HIGH",
+  "summary": "WhoDB: Unauthenticated host file read through forged profile trust"
+ },
+ {
+  "ghsa": "GHSA-2rgg-r783-mrx4",
+  "published": "2026-11-30T18:30:53Z",
+  "eco": "Maven",
+  "repo": "http4s/http4s",
+  "fix_commits": [
+   "6e825719b8d2f1538f2c49089c2dc81321a833b4"
+  ],
+  "cwes": [
+   "CWE-200",
+   "CWE-319"
+  ],
+  "severity": "MODERATE",
+  "summary": "http4s: FollowRedirect exposes sensitive headers on same-authority HTTPS-to-HTTP redirects"
+ },
+ {
+  "ghsa": "GHSA-2vj2-hwgx-6f23",
+  "published": "2026-12-01T00:41:55Z",
+  "eco": "npm",
+  "repo": "DeusData/codebase-memory-mcp",
+  "fix_commits": [
+   "72e6a14adb50a37a245eb6ec79c9eb31eee48951"
+  ],
+  "cwes": [
+   "CWE-88"
+  ],
+  "severity": "MODERATE",
+  "summary": "codebase-memory-mcp: git option injection through base_branch in detect_changes allows writing a file outside the project"
+ },
+ {
+  "ghsa": "GHSA-32cf-mp5x-gv7j",
+  "published": "2026-12-03T17:32:34Z",
+  "eco": "Packagist",
+  "repo": "silverstripe/silverstripe-advancedworkflow",
+  "fix_commits": [
+   "5158e9f0f2acdbbcee9a6116bc9740009579b7e4",
+   "de6f534a3f189fb77d2b2654719058da4aff7420"
+  ],
+  "cwes": [
+   "CWE-1336"
+  ],
+  "severity": "HIGH",
+  "summary": "symbiote/silverstripe-advancedworkflow allows server-side code execution through Notify Users email templates"
+ },
+ {
+  "ghsa": "GHSA-3g5q-cfh2-cq67",
+  "published": "2026-12-01T21:20:07Z",
+  "eco": "Go",
+  "repo": "nats-io/nats-server",
+  "fix_commits": [
+   "8dcb26eaea78fdcbe96dbee5986d6019fd5cb94a",
+   "fc5fe39177533e9dbdd651d2458285bfae1dde27"
+  ],
+  "cwes": [
+   "CWE-476"
+  ],
+  "severity": "HIGH",
+  "summary": "NATS Server: Denial of service via repeated pre-authentication leafnode INFO messages"
+ },
+ {
+  "ghsa": "GHSA-3j86-pj9g-jchr",
+  "published": "2026-11-30T18:08:11Z",
+  "eco": "Maven",
+  "repo": "http4s/http4s",
+  "fix_commits": [
+   "c7d3ef90dc2ed1cd464968ab1b34f2f1762ddae2"
+  ],
+  "cwes": [
+   "CWE-1284",
+   "CWE-835"
+  ],
+  "severity": "HIGH",
+  "summary": "http4s WebSocket decoder accepts negative length, causing infinite decode loop"
+ },
+ {
+  "ghsa": "GHSA-3q6c-wfxw-7hj6",
+  "published": "2026-11-30T21:13:33Z",
+  "eco": "Packagist",
+  "repo": "nukeviet/nukeviet",
+  "fix_commits": [
+   "3bfe2c541edf76dee309ffcdae7b1ecb91bf3467",
+   "de6b594b2bed0b6976293eec3815230e1f3ffe63"
+  ],
+  "cwes": [
+   "CWE-174",
+   "CWE-79"
+  ],
+  "severity": "MODERATE",
+  "summary": "NukeViet CMS: Reflected XSS in news module search via double URL decoding of the q parameter"
+ },
+ {
+  "ghsa": "GHSA-3qgw-g8j9-rcg4",
+  "published": "2026-12-01T19:08:01Z",
+  "eco": "PyPI",
+  "repo": "python-semver/python-semver",
+  "fix_commits": [
+   "fbf1e8f21c050256579de9199e53b6807e49014a"
+  ],
+  "cwes": [
+   "CWE-1333"
+  ],
+  "severity": "HIGH",
+  "summary": "python-semver: Super-quadratic ReDoS in _LAST_NUMBER via attacker-controlled version strings"
+ },
+ {
+  "ghsa": "GHSA-3r7g-mq96-7hhc",
+  "published": "2026-11-30T21:47:58Z",
+  "eco": "PyPI",
+  "repo": "PyTables/PyTables",
+  "fix_commits": [
+   "8ae7154191676c2ab12ba36450972d0be77efde3"
+  ],
+  "cwes": [
+   "CWE-502"
+  ],
+  "severity": "CRITICAL",
+  "summary": "PyTables: Remote code execution via auto-unpickled HDF5 attributes"
+ },
+ {
+  "ghsa": "GHSA-46f8-hgf3-9p6m",
+  "published": "2026-11-30T20:55:51Z",
+  "eco": "Packagist",
+  "repo": "tastyigniter/ti-ext-user",
+  "fix_commits": [
+   "a4b10ba2ccff2e00889496ffa98ad61732922ca6"
+  ],
+  "cwes": [
+   "CWE-208"
+  ],
+  "severity": "HIGH",
+  "summary": "TastyIgniter: Password reset code comparison is not constant-time (timing side-channel)"
+ },
+ {
+  "ghsa": "GHSA-4qpf-57w4-m3wc",
+  "published": "2026-12-01T21:26:51Z",
+  "eco": "Packagist",
+  "repo": "symfony/symfony",
+  "fix_commits": [
+   "3bf8ea37fcb402c5ecc502a3f63012df85a7572e"
+  ],
+  "cwes": [
+   "CWE-184",
+   "CWE-918"
+  ],
+  "severity": "MODERATE",
+  "summary": "Symfony: Ip Constraint public/private Modes Accept IPv4-Mapped and IPv4-Compatible IPv6 Addresses: SSRF Filter Bypass"
+ },
+ {
+  "ghsa": "GHSA-4whp-jx7j-xvrm",
+  "published": "2026-12-01T02:24:46Z",
+  "eco": "Go",
+  "repo": "gohugoio/hugo",
+  "fix_commits": [
+   "bdde5aa5155c6c349a743e71dc846bef754b6773"
+  ],
+  "cwes": [
+   "CWE-79"
+  ],
+  "severity": "MODERATE",
+  "summary": "Hugo highlight wrapperClass option allows stored cross-site scripting"
+ },
+ {
+  "ghsa": "GHSA-559m-v249-7qw2",
+  "published": "2026-12-03T18:17:54Z",
+  "eco": "Packagist",
+  "repo": "laravel/framework",
+  "fix_commits": [
+   "57702740fef5b8d3fc6e3cae05e66c832ef049db"
+  ],
+  "cwes": [
+   "CWE-346"
+  ],
+  "severity": "MODERATE",
+  "summary": "Laravel: IP Spoofing via Host Header in TrustProxies Middleware Forge/Vapor Auto-Detection"
+ },
+ {
+  "ghsa": "GHSA-58mf-c3jj-277p",
+  "published": "2026-12-03T23:55:28Z",
+  "eco": "RubyGems",
+  "repo": "rack/rack",
+  "fix_commits": [
+   "7c16c669fe2040ac395cf05a242f80527ddab16b",
+   "8ae2ea868a13eec2cfa7065a1ea8b527c567fad9"
+  ],
+  "cwes": [
+   "CWE-400"
+  ],
+  "severity": "HIGH",
+  "summary": "Rack: Multipart parser searches the load path for every unknown part `charset`, allowing denial of service via CPU exhaustion"
+ },
+ {
+  "ghsa": "GHSA-5gvf-7wqf-r4cv",
+  "published": "2026-12-03T02:41:48Z",
+  "eco": "PyPI",
+  "repo": "fedora-python/lxml_html_clean",
+  "fix_commits": [
+   "883db209e04222a1959f7773f5bde1da0224fbe1"
+  ],
+  "cwes": [
+   "CWE-184",
+   "CWE-79"
+  ],
+  "severity": "MODERATE",
+  "summary": "lxml_html_clean: Cleaner(safe_attrs_only=False) keeps javascript: in iframe srcdoc and SVG animation values"
+ },
+ {
+  "ghsa": "GHSA-5jff-8h8q-r5qx",
+  "published": "2026-12-01T23:04:16Z",
+  "eco": "Packagist",
+  "repo": "symfony/symfony",
+  "fix_commits": [
+   "334ef21a6039355c05b123e7df60699be0e28da3"
+  ],
+  "cwes": [
+   "CWE-611"
+  ],
+  "severity": "LOW",
+  "summary": "Symfony: XXE (Local File Read) in Config XmlUtils::parse() via validateOnParse = true"
+ },
+ {
+  "ghsa": "GHSA-5w3m-mfwg-9f8r",
+  "published": "2026-12-01T21:28:47Z",
+  "eco": "Packagist",
+  "repo": "symfony/symfony",
+  "fix_commits": [
+   "0f5e26b664d17cb235ca6b6d15bf4e7ac83d25cb",
+   "e885d7549a234530ce1d59121d4ac3ee35b1caea"
+  ],
+  "cwes": [
+   "CWE-290"
+  ],
+  "severity": "HIGH",
+  "summary": "Symfony: X509Authenticator and X509AuthenticationListener Read Escaped RFC 2253 Commas and Bare Slashes Inside a DN Value as RDN Boundaries"
+ },
+ {
+  "ghsa": "GHSA-5xc4-gpwg-p8wq",
+  "published": "2026-12-03T18:16:35Z",
+  "eco": "Packagist",
+  "repo": "laravel/framework",
+  "fix_commits": [
+   "6bff072eaf676a672851f27157be9f42617ec4a9"
+  ],
+  "cwes": [
+   "CWE-116"
+  ],
+  "severity": "LOW",
+  "summary": "Laravel: Markdown secured encoding bypassed when Blade views are cached"
+ },
+ {
+  "ghsa": "GHSA-637h-v79h-mvqf",
+  "published": "2026-12-01T02:54:09Z",
+  "eco": "Go",
+  "repo": "openfga/openfga",
+  "fix_commits": [
+   "9b420733fc2ef7607e3287405ebaad144c90775e"
+  ],
+  "cwes": [
+   "CWE-863"
+  ],
+  "severity": "HIGH",
+  "summary": "OpenFGA: Request timeouts can cause OpenFGA to grant unauthorized access"
+ },
+ {
+  "ghsa": "GHSA-662q-v5rm-78gm",
+  "published": "2026-11-30T20:33:42Z",
+  "eco": "Packagist",
+  "repo": "nukeviet/nukeviet",
+  "fix_commits": [
+   "ef90780e50d54384019a36aa2bcf9fd58776f698"
+  ],
+  "cwes": [
+   "CWE-79"
+  ],
+  "severity": "CRITICAL",
+  "summary": "NukeViet CMS: Unauthenticated Stored XSS in the Contact Module"
+ },
+ {
+  "ghsa": "GHSA-6m9p-4h64-m6vh",
+  "published": "2026-12-03T01:24:21Z",
+  "eco": "Go",
+  "repo": "moby/moby",
+  "fix_commits": [
+   "1150173bb7e8c76866125aafe107eb3135e8e6eb",
+   "250d0dd1b69942c9aa05fddd851414d1824c0534",
+   "7661845b294b7dc0dcfda5b755cd99a65ef511b8"
+  ],
+  "cwes": [
+   "CWE-290",
+   "CWE-441"
+  ],
+  "severity": "MODERATE",
+  "summary": "Moby allows unprivileged local users to inject frames into encrypted Swarm overlay networks"
+ },
+ {
+  "ghsa": "GHSA-6ppq-9x26-5r92",
+  "published": "2026-12-03T21:32:59Z",
+  "eco": "Go",
+  "repo": "Luzifer/ots",
+  "fix_commits": [
+   "035019e443819919190a0c1e4cd96e2ff33aa754"
+  ],
+  "cwes": [
+   "CWE-20"
+  ],
+  "severity": "MODERATE",
+  "summary": "OTS Expire override allows creation of non-expiring secrets despite configured maximum TTL"
+ },
+ {
+  "ghsa": "GHSA-6pxv-c29g-cc5h",
+  "published": "2026-12-03T18:09:33Z",
+  "eco": "Packagist",
+  "repo": "laravel/framework",
+  "fix_commits": [
+   "4b27e94a6b6e3ebf693796f406430f16020d2d79"
+  ],
+  "cwes": [
+   "CWE-915"
+  ],
+  "severity": "MODERATE",
+  "summary": "Laravel: Eloquent mass-assignment guard bypass via attribute-name normalization mismatch"
+ },
+ {
+  "ghsa": "GHSA-6rv8-qj5v-p8ch",
+  "published": "2026-12-03T18:00:58Z",
+  "eco": "Packagist",
+  "repo": "laravel/framework",
+  "fix_commits": [
+   "9c4b57b7d53a5f2f69874654f2b430d3b9238f82",
+   "aa9deaa76986a3745e0a924db9d09e1ca4e3f70d"
+  ],
+  "cwes": [
+   "CWE-613"
+  ],
+  "severity": "MODERATE",
+  "summary": "Laravel: Temporary signed URL expiration bypass via unencoded numeric-keyed route parameters"
+ },
+ {
+  "ghsa": "GHSA-6v6c-4cxg-cc93",
+  "published": "2026-12-02T21:07:09Z",
+  "eco": "Go",
+  "repo": "ckotzbauer/vulnerability-operator",
+  "fix_commits": [
+   "b083ab0146e7fb301be6b5a4bc917b5e5fad6eae"
+  ],
+  "cwes": [
+   "CWE-306",
+   "CWE-548"
+  ],
+  "severity": "MODERATE",
+  "summary": "vulnerability-operator IDOR exposes vulnerability reports via unauthenticated Report Handler"
+ },
+ {
+  "ghsa": "GHSA-743w-g9pf-8p94",
+  "published": "2026-11-25T22:24:13Z",
+  "eco": "Packagist",
+  "repo": "tastyigniter/core",
+  "fix_commits": [
+   "785aa660f77fee9a221857b8b1f11b68a35fd257"
+  ],
+  "cwes": [
+   "CWE-1336"
+  ],
+  "severity": "CRITICAL",
+  "summary": "TastyIgniter mail template editor allows remote code execution via server-side template injection"
+ },
+ {
+  "ghsa": "GHSA-7c2r-jhm9-43vf",
+  "published": "2026-11-30T21:51:12Z",
+  "eco": "Go",
+  "repo": "pion/dtls",
+  "fix_commits": [
+   "87aff19290780eb4b2db31d1402faf8f425a8ff1",
+   "cb560535461a483f2930a91a474e72fa6b615b87"
+  ],
+  "cwes": [
+   "CWE-347"
+  ],
+  "severity": "CRITICAL",
+  "summary": "Pion DTLS: DTLS handshake signature scheme confusion allows peer impersonation"
+ },
+ {
+  "ghsa": "GHSA-7c6x-34q5-4g2j",
+  "published": "2026-12-01T19:12:57Z",
+  "eco": "RubyGems",
+  "repo": "faye/websocket-driver-ruby",
+  "fix_commits": [
+   "a8085fea980c971cad4dea817183c42efd2290c2"
+  ],
+  "cwes": [
+   "CWE-770"
+  ],
+  "severity": "HIGH",
+  "summary": "websocket-driver: Memory exhaustion triggered by buffering of data received after socket is closed"
+ },
+ {
+  "ghsa": "GHSA-7pv3-g7fw-7xhq",
+  "published": "2026-11-30T20:37:39Z",
+  "eco": "Packagist",
+  "repo": "nukeviet/nukeviet",
+  "fix_commits": [
+   "e2441029b158b67cf396990230276ec67e05e2be"
+  ],
+  "cwes": [
+   "CWE-172",
+   "CWE-184",
+   "CWE-79"
+  ],
+  "severity": "HIGH",
+  "summary": "NukeViet CMS: Unauthenticated Stored XSS in the Contact Module via HTML Sanitizer Bypass"
+ },
+ {
+  "ghsa": "GHSA-7qh7-rghh-698h",
+  "published": "2026-11-30T18:09:38Z",
+  "eco": "Maven",
+  "repo": "http4s/http4s",
+  "fix_commits": [
+   "5c8e69ac0f4a2fe03c3481dccd74101cd2e2a890"
+  ],
+  "cwes": [
+   "CWE-113",
+   "CWE-1286"
+  ],
+  "severity": "MODERATE",
+  "summary": "http4s: Set-Cookie rendering does not escape attribute delimiters"
+ },
+ {
+  "ghsa": "GHSA-7wwv-x6mc-pxqx",
+  "published": "2026-11-25T22:24:36Z",
+  "eco": "Packagist",
+  "repo": "tastyigniter/TastyIgniter",
+  "fix_commits": [
+   "74299ffb635744354e7056242c4cd84d5479a120"
+  ],
+  "cwes": [
+   "CWE-434"
+  ],
+  "severity": "CRITICAL",
+  "summary": "TastyIgniter allows Remote Code Execution (RCE) via Unrestricted file upload in Media Manager"
+ },
+ {
+  "ghsa": "GHSA-8f3c-h6mw-83ch",
+  "published": "2026-12-03T17:41:03Z",
+  "eco": "Packagist",
+  "repo": "silverstripe/silverstripe-userforms",
+  "fix_commits": [
+   "ab4eb7d1a13bf654ffe24f0218e6c645fa443a9e",
+   "d96ed13ca087c6048390485fe02b9a9505294c78"
+  ],
+  "cwes": [
+   "CWE-1336"
+  ],
+  "severity": "HIGH",
+  "summary": "silverstripe/userforms allows server-side template injection in email subjects"
+ },
+ {
+  "ghsa": "GHSA-8f57-m8wj-x65w",
+  "published": "2026-12-01T21:45:52Z",
+  "eco": "Packagist",
+  "repo": "symfony/symfony",
+  "fix_commits": [
+   "af0aae5012beedf0a0c3fd581fd8b9ef696240c4"
+  ],
+  "cwes": [
+   "CWE-287",
+   "CWE-288"
+  ],
+  "severity": "LOW",
+  "summary": "Symfony: Programmatic Logins Skip the checkPostAuth() Method of User Checkers"
+ },
+ {
+  "ghsa": "GHSA-8h64-cpq2-9h2g",
+  "published": "2026-12-03T00:09:18Z",
+  "eco": "Packagist",
+  "repo": "laravel/framework",
+  "fix_commits": [
+   "1b8b12d30748af0a1924d61a8061dd4336479459",
+   "b7f41a9ca787edd345f3841d56a7397702b11ef9"
+  ],
+  "cwes": [
+   "CWE-770"
+  ],
+  "severity": "HIGH",
+  "summary": "Laravel: Denial of service via crafted JSON request body"
+ },
+ {
+  "ghsa": "GHSA-8jw7-8qw5-gqr3",
+  "published": "2026-12-02T21:21:36Z",
+  "eco": "Packagist",
+  "repo": "TYPO3/typo3",
+  "fix_commits": [
+   "b8abe36978c63a0625aee70df078895216e7ee27",
+   "e15da7ba0218532240578b471152f76c13cb4154"
+  ],
+  "cwes": [
+   "CWE-266",
+   "CWE-862"
+  ],
+  "severity": "HIGH",
+  "summary": "TYPO3 CMS Lowlevel permits unauthorized configuration changes through Scheduler"
+ },
+ {
+  "ghsa": "GHSA-8wcq-xq25-7fhm",
+  "published": "2026-12-01T19:00:12Z",
+  "eco": "crates.io",
+  "repo": "rwf2/cookie-rs",
+  "fix_commits": [
+   "4a5e0f31fa18731cb8270090f1d173679bca913c",
+   "98de6032defb10ad5e49d83fa1a9bbed1873cbe4"
+  ],
+  "cwes": [
+   "CWE-323"
+  ],
+  "severity": "MODERATE",
+  "summary": "cookie: Private cookie nonces can repeat in processes that fork"
+ },
+ {
+  "ghsa": "GHSA-8xch-674f-grqr",
+  "published": "2026-11-30T20:30:45Z",
+  "eco": "Packagist",
+  "repo": "nukeviet/nukeviet",
+  "fix_commits": [
+   "a2ceabdacd5fb3135bde6cdfb106e76b24736095",
+   "b5305fe257a7487c7b8fbe74b31a9554793be720"
+  ],
+  "cwes": [
+   "CWE-918"
+  ],
+  "severity": "HIGH",
+  "summary": "NukeViet: Pre-authentication SSRF via incomplete X-Forwarded-Host fix"
+ },
+ {
+  "ghsa": "GHSA-8xwq-xv2x-853r",
+  "published": "2026-12-01T00:39:56Z",
+  "eco": "npm",
+  "repo": "DeusData/codebase-memory-mcp",
+  "fix_commits": [
+   "a2f09c7ce97205147f127c2c8b12861bf74a02a3"
+  ],
+  "cwes": [
+   "CWE-190",
+   "CWE-681",
+   "CWE-787"
+  ],
+  "severity": "HIGH",
+  "summary": "codebase-memory-mcp: Heap buffer overflow on artifact import via int-truncated decompression capacity"
+ },
+ {
+  "ghsa": "GHSA-92r4-rpw3-7cwm",
+  "published": "2026-12-03T21:31:42Z",
+  "eco": "Go",
+  "repo": "Luzifer/ots",
+  "fix_commits": [
+   "035019e443819919190a0c1e4cd96e2ff33aa754"
+  ],
+  "cwes": [
+   "CWE-367"
+  ],
+  "severity": "MODERATE",
+  "summary": "OTS Redis storage backend allows non-atomic one-time secret retrieval under concurrent requests"
+ },
+ {
+  "ghsa": "GHSA-955h-xwp6-26x3",
+  "published": "2026-12-01T18:39:28Z",
+  "eco": "Go",
+  "repo": "siyuan-note/siyuan",
+  "fix_commits": [
+   "b54e69e74e6395e5382e65ff6545beec091fe541"
+  ],
+  "cwes": [
+   "CWE-200"
+  ],
+  "severity": "MODERATE",
+  "summary": "SiYuan Publish service exposes block memos to Readers"
+ },
+ {
+  "ghsa": "GHSA-96p7-33vc-xgf2",
+  "published": "2026-12-03T17:59:37Z",
+  "eco": "PyPI",
+  "repo": "Agenta-AI/agenta",
+  "fix_commits": [
+   "345d6d3e22bc0ece92ebefdf11d8e453c658e51c"
+  ],
+  "cwes": [
+   "CWE-89"
+  ],
+  "severity": "HIGH",
+  "summary": "Agenta: SQL injection in tracing full-text content filter"
+ },
+ {
+  "ghsa": "GHSA-9966-43cq-4mpr",
+  "published": "2026-12-03T18:45:06Z",
+  "eco": "Packagist",
+  "repo": "laravel/framework",
+  "fix_commits": [
+   "6ba5a0ba058389f3b72338a3fe2c9cd04240c93c",
+   "98d49e77d3820f6ad4f9718efba7f236fff972c7"
+  ],
+  "cwes": [
+   "CWE-79"
+  ],
+  "severity": "MODERATE",
+  "summary": "Laravel: Unescaped bound attributes on Blade dynamic components that resolve to class-based components"
+ },
+ {
+  "ghsa": "GHSA-9xfw-vx6g-wpmm",
+  "published": "2026-11-30T19:55:15Z",
+  "eco": "Packagist",
+  "repo": "nukeviet/nukeviet",
+  "fix_commits": [
+   "099ec8cc4734ba8c1b871653ee454367a07446cc"
+  ],
+  "cwes": [
+   "CWE-295",
+   "CWE-502"
+  ],
+  "severity": "HIGH",
+  "summary": "NukeViet CMS: PHP Object Injection to RCE in extension store via unverified HTTP response"
+ },
+ {
+  "ghsa": "GHSA-c25c-x5r7-2v5m",
+  "published": "2026-12-04T00:07:19Z",
+  "eco": "Packagist",
+  "repo": "laravel/framework",
+  "fix_commits": [
+   "bfb21ce13956c4ed4e38c3011d98bc96c509223d",
+   "d3dfc8cfa8e6966febddfb7c8914fa6d8f39d1f5"
+  ],
+  "cwes": [
+   "CWE-770"
+  ],
+  "severity": "HIGH",
+  "summary": "Laravel: Numeric validation can exhaust resources via extreme exponent input"
+ },
+ {
+  "ghsa": "GHSA-c76g-9c4c-gxrw",
+  "published": "2026-12-01T21:31:08Z",
+  "eco": "Packagist",
+  "repo": "symfony/symfony",
+  "fix_commits": [
+   "f2f47d2eef6c2552c6c5c24953caa94f7901cb43"
+  ],
+  "cwes": [
+   "CWE-184",
+   "CWE-436"
+  ],
+  "severity": "LOW",
+  "summary": "Symfony: HtmlSanitizer allowLinkHosts() / allowMediaHosts() Bypass via URLs Without a Well-Formed Authority: Incomplete Fix for CVE-2026-45066"
+ },
+ {
+  "ghsa": "GHSA-c7hh-3mcg-3rjx",
+  "published": "2026-12-03T22:05:47Z",
+  "eco": "Packagist",
+  "repo": "silverstripe/silverstripe-userforms",
+  "fix_commits": [
+   "4d752ea8f3e26a6423e90b7d07c92ae69f96ec2c"
+  ],
+  "cwes": [
+   "CWE-862"
+  ],
+  "severity": "MODERATE",
+  "summary": "silverstripe/userforms exposes restricted uploaded files through CSV export"
+ },
+ {
+  "ghsa": "GHSA-c7hm-wqwp-f9v8",
+  "published": "2026-12-01T21:21:00Z",
+  "eco": "Packagist",
+  "repo": "symfony/symfony",
+  "fix_commits": [
+   "ab084826b2b5db8d0b91af635fe2b5e1c4f699f9"
+  ],
+  "cwes": [
+   "CWE-367",
+   "CWE-918"
+  ],
+  "severity": "LOW",
+  "summary": "Symfony: NoPrivateNetworkHttpClient Does Not Pin the Checked IP of Cached Hosts, Letting DNS Rebinding Enumerate Internal Ports: Incomplete Fix for CVE-2024-50342"
+ },
+ {
+  "ghsa": "GHSA-c7j3-jq7p-v3pr",
+  "published": "2026-12-01T23:55:10Z",
+  "eco": "RubyGems",
+  "repo": "sporkmonger/addressable",
+  "fix_commits": [
+   "b56b49d54f87887fa8f0e42216618eaa9af273de"
+  ],
+  "cwes": [
+   "CWE-20",
+   "CWE-436",
+   "CWE-918"
+  ],
+  "severity": "LOW",
+  "summary": "Addressable URI#hostname strips brackets from hosts that aren't IP literals"
+ },
+ {
+  "ghsa": "GHSA-ccf2-6mf6-j78j",
+  "published": "2026-11-30T20:31:31Z",
+  "eco": "Packagist",
+  "repo": "nukeviet/nukeviet",
+  "fix_commits": [
+   "aee1a6d1ab6b0c41f9ae80fb3cc76c5b49562a22"
+  ],
+  "cwes": [
+   "CWE-307"
+  ],
+  "severity": "MODERATE",
+  "summary": "NukeViet: Login Lockout Bypass via Untrusted Forwarded-IP Headers"
+ },
+ {
+  "ghsa": "GHSA-cffv-grgg-g429",
+  "published": "2026-12-03T00:34:32Z",
+  "eco": "PyPI",
+  "repo": "trailofbits/fickling",
+  "fix_commits": [
+   "41ce7cb01edd97072994039574a2301ebb3f463d"
+  ],
+  "cwes": [
+   "CWE-1023"
+  ],
+  "severity": "HIGH",
+  "summary": "Fickling MLAllowlist analysis can miss non-allowlisted imports"
+ },
+ {
+  "ghsa": "GHSA-cg9w-r5g6-cxq5",
+  "published": "2026-12-01T17:22:16Z",
+  "eco": "Maven",
+  "repo": "Bahmni/bahmni-core",
+  "fix_commits": [
+   "74a33668784ead3e41ce20c0146f21375ddb9ad2",
+   "e1fd8f04799ddfa434b60c0146deb487ef70d335"
+  ],
+  "cwes": [
+   "CWE-89"
+  ],
+  "severity": "HIGH",
+  "summary": "Bahmni Core High Risk Patient Search is Vulnerable to SQL Injection"
+ },
+ {
+  "ghsa": "GHSA-cgwv-q695-mj8g",
+  "published": "2026-12-03T18:53:09Z",
+  "eco": "Packagist",
+  "repo": "laravel/framework",
+  "fix_commits": [
+   "97ebd4979e72756a7417a311ec7dbc2945eda278"
+  ],
+  "cwes": [
+   "CWE-400",
+   "CWE-674"
+  ],
+  "severity": "MODERATE",
+  "summary": "Laravel: Unbounded $ref chain resolution in Illuminate\\JsonSchema\\Deserializer allows denial of service"
+ },
+ {
+  "ghsa": "GHSA-ch34-gjmh-c4hp",
+  "published": "2026-12-03T23:00:40Z",
+  "eco": "Packagist",
+  "repo": "laravel/framework",
+  "fix_commits": [
+   "029e3a4ceb0c8b7e8394639b161e7d4ef906af54",
+   "ef1821b33245d58631784ac2093aed0c5bb91242"
+  ],
+  "cwes": [
+   "CWE-943"
+  ],
+  "severity": "MODERATE",
+  "summary": "Laravel: Fluent Rule::exists() and Rule::unique() where() values can be interpreted as reserved predicates instead of literal values"
+ },
+ {
+  "ghsa": "GHSA-cjhf-76h2-4hwg",
+  "published": "2026-12-01T00:49:36Z",
+  "eco": "npm",
+  "repo": "DeusData/codebase-memory-mcp",
+  "fix_commits": [
+   "886a8856a4e4a2ad3ba602d07e45c3b450117f6b"
+  ],
+  "cwes": [
+   "CWE-1333",
+   "CWE-400"
+  ],
+  "severity": "MODERATE",
+  "summary": "codebase-memory-mcp: Catastrophic backtracking in .gitignore glob matching lets a repository stall the indexer"
+ },
+ {
+  "ghsa": "GHSA-cjpr-jw2g-fw99",
+  "published": "2026-12-01T21:15:43Z",
+  "eco": "RubyGems",
+  "repo": "ruby/json",
+  "fix_commits": [
+   "75e2f6453a3bf79df086ac10e41dbc5b7f124a76",
+   "dcfbbcd36f240c18c3b89e5399105715f70162e3"
+  ],
+  "cwes": [
+   "CWE-787"
+  ],
+  "severity": "MODERATE",
+  "summary": "Ruby JSON: Out of Bound Write in parser when `allow_control_characters: true` is enabled"
+ },
+ {
+  "ghsa": "GHSA-cp55-wmv6-wxpp",
+  "published": "2026-11-30T21:03:40Z",
+  "eco": "Packagist",
+  "repo": "nukeviet/nukeviet",
+  "fix_commits": [
+   "912823e2581afc23dc39dabdb7d94c718efc78f6",
+   "b4abcddd3a3a628e251d88571f3968822fab4406"
+  ],
+  "cwes": [
+   "CWE-434",
+   "CWE-436",
+   "CWE-79"
+  ],
+  "severity": "CRITICAL",
+  "summary": "NukeViet CMS: Stored XSS via internal DTD entities in SVG uploads"
+ },
+ {
+  "ghsa": "GHSA-cq3g-fj94-c8p3",
+  "published": "2026-12-03T00:16:13Z",
+  "eco": "Packagist",
+  "repo": "laravel/framework",
+  "fix_commits": [
+   "ab7761b092f19127ab7c7ff8f68a08fc6651730a"
+  ],
+  "cwes": [
+   "CWE-186"
+  ],
+  "severity": "MODERATE",
+  "summary": "Laravel: Empty array key validation bypass"
+ },
+ {
+  "ghsa": "GHSA-cqhp-ggp7-58qj",
+  "published": "2026-12-03T01:53:00Z",
+  "eco": "Go",
+  "repo": "pion/dtls",
+  "fix_commits": [
+   "2b234cd7174fc758372de0e479fc66515f54f631",
+   "b8359836b8941ff2a37ad50fb23f801edebeece8"
+  ],
+  "cwes": [
+   "CWE-287"
+  ],
+  "severity": "HIGH",
+  "summary": "Pion DTLS: Client authentication bypass when client and server connections share a session store"
+ },
+ {
+  "ghsa": "GHSA-cvfq-f547-rv2g",
+  "published": "2026-12-03T18:20:42Z",
+  "eco": "Packagist",
+  "repo": "laravel/framework",
+  "fix_commits": [
+   "34de79944fa771b02df74023cbc6f7ec4ae6b191"
+  ],
+  "cwes": [
+   "CWE-400"
+  ],
+  "severity": "MODERATE",
+  "summary": "Laravel: Denial of service in email validation via oversized Unicode domains"
+ },
+ {
+  "ghsa": "GHSA-cwmp-x65r-27fv",
+  "published": "2026-12-02T00:28:21Z",
+  "eco": "RubyGems",
+  "repo": "sporkmonger/addressable",
+  "fix_commits": [
+   "56454dd45398d23402243e85ec860d8a6caedbd1"
+  ],
+  "cwes": [
+   "CWE-436"
+  ],
+  "severity": "LOW",
+  "summary": "Addressable URI#origin= takes the host from the userinfo"
+ },
+ {
+  "ghsa": "GHSA-cx3c-rmcx-ff35",
+  "published": "2026-12-01T01:59:32Z",
+  "eco": "Go",
+  "repo": "open-telemetry/opentelemetry-collector",
+  "fix_commits": [
+   "24210a76696065012d05a501262c9d91ca19eb48",
+   "fd8963df2ad6d95afdad68b96f3f17db94d5fa6d"
+  ],
+  "cwes": [
+   "CWE-172"
+  ],
+  "severity": "MODERATE",
+  "summary": "OpenTelemetry Collector: exporterhelper metadata partition-key collisions allow cross-tenant telemetry mixture"
+ },
+ {
+  "ghsa": "GHSA-f3ph-5p6j-34xr",
+  "published": "2026-12-03T18:53:55Z",
+  "eco": "Packagist",
+  "repo": "laravel/framework",
+  "fix_commits": [
+   "b79483b42b701783decd0b188dafb63697a3b18b",
+   "ba9e21eb9451bab33741be99239baf8ec4ff94ca"
+  ],
+  "cwes": [
+   "CWE-115",
+   "CWE-20"
+  ],
+  "severity": "MODERATE",
+  "summary": " Laravel: Nested sometimes validation rules skipped when value is __missing__"
+ },
+ {
+  "ghsa": "GHSA-f7cc-57h7-qrcg",
+  "published": "2026-12-03T23:54:47Z",
+  "eco": "RubyGems",
+  "repo": "rack/rack",
+  "fix_commits": [
+   "59fae908d13587922bb29a89c161441d4de0cab6",
+   "bc0ad07de8603e545fb07936c8d28b9e7ec29804",
+   "d895d94b88a3233eb0f2e59d3ddb9fc6a0b630ef"
+  ],
+  "cwes": [
+   "CWE-400"
+  ],
+  "severity": "MODERATE",
+  "summary": "Rack: `Rack::QueryParser` separator pattern allocates ~48 bytes per space after `&`, allowing denial of service via memory amplification"
+ },
+ {
+  "ghsa": "GHSA-f858-585q-v7xp",
+  "published": "2026-12-01T17:41:14Z",
+  "eco": "PyPI",
+  "repo": "flex-analytics/flexviz",
+  "fix_commits": [
+   "7476be755794e30ab0b40bebf3c84d8c37ab835d"
+  ],
+  "cwes": [
+   "CWE-1395",
+   "CWE-79"
+  ],
+  "severity": "HIGH",
+  "summary": "FlexViz: Cross-site scripting through a map style in a shared or imported dashboard spec"
+ },
+ {
+  "ghsa": "GHSA-f8rf-rcrx-h6r9",
+  "published": "2026-11-30T20:39:44Z",
+  "eco": "PyPI",
+  "repo": "datalayer/jupyter-mcp-server",
+  "fix_commits": [
+   "5db55d551f929a19b2acb6248385fc87383b419b"
+  ],
+  "cwes": [
+   "CWE-346"
+  ],
+  "severity": "CRITICAL",
+  "summary": "Jupyter MCP Server: Host-header spoof bypasses the CVE-2026-77359/GHSA-9x8x-crjq-g64h fix"
+ },
+ {
+  "ghsa": "GHSA-fccw-gx6q-mh6c",
+  "published": "2026-12-01T21:44:23Z",
+  "eco": "RubyGems",
+  "repo": "sporkmonger/addressable",
+  "fix_commits": [
+   "f44193750649a2e05f3971b46b19e9a3f19d35d7"
+  ],
+  "cwes": [
+   "CWE-1007",
+   "CWE-451"
+  ],
+  "severity": "LOW",
+  "summary": "Addressable pure IDNA implementation skips the nameprep bidi rule, so hosts under different domains can display identically"
+ },
+ {
+  "ghsa": "GHSA-frgv-948x-h96g",
+  "published": "2026-12-02T23:38:48Z",
+  "eco": "RubyGems",
+  "repo": "rack/rack",
+  "fix_commits": [
+   "770241c043cb9f2d4bb9ef5f55091c0e019264d1",
+   "95cf65878060577f49574190db92a807053fc08b",
+   "a08cec232d5ba547ad4d646bba139c96a57706b8"
+  ],
+  "cwes": [
+   "CWE-93"
+  ],
+  "severity": "MODERATE",
+  "summary": "Rack: `Rack::Multipart::Parser` preserves CRLF from multipart part headers in parsed parameter names (incomplete fix for CVE-2026-26962)"
+ },
+ {
+  "ghsa": "GHSA-gq53-v8w2-gjhj",
+  "published": "2026-12-01T21:25:28Z",
+  "eco": "Packagist",
+  "repo": "symfony/symfony",
+  "fix_commits": [
+   "64c34e85bd03b3f8a735d8e1af393659dda91d7c"
+  ],
+  "cwes": [
+   "CWE-200",
+   "CWE-522"
+  ],
+  "severity": "HIGH",
+  "summary": "Symfony: ScopingHttpClient Sends the Credentials of Its Default Scope to Other Origins Through Network-Path References"
+ },
+ {
+  "ghsa": "GHSA-grhv-8jgq-r74x",
+  "published": "2026-12-01T23:39:07Z",
+  "eco": "RubyGems",
+  "repo": "sporkmonger/addressable",
+  "fix_commits": [
+   "576662e4791df3cfd17c944041a98f516d3c0734"
+  ],
+  "cwes": [
+   "CWE-1333"
+  ],
+  "severity": "MODERATE",
+  "summary": "Addressable: Regular Expression Denial of Service in templates with literal text between expressions"
+ },
+ {
+  "ghsa": "GHSA-gvpq-g4gw-8p4x",
+  "published": "2026-12-03T18:42:12Z",
+  "eco": "Packagist",
+  "repo": "laravel/framework",
+  "fix_commits": [
+   "2d3d4655f4bba6da039d6a3467c16dc89369c0c2"
+  ],
+  "cwes": [
+   "CWE-863"
+  ],
+  "severity": "MODERATE",
+  "summary": "Laravel: Storage Signed URL Mode Confusion"
+ },
+ {
+  "ghsa": "GHSA-h2hg-mfj4-rg7q",
+  "published": "2026-12-03T18:54:45Z",
+  "eco": "Packagist",
+  "repo": "laravel/framework",
+  "fix_commits": [
+   "0db83d4177675d9290bee91f33f90b2b5828e56e"
+  ],
+  "cwes": [
+   "CWE-697"
+  ],
+  "severity": "MODERATE",
+  "summary": "Laravel: `in` / `Rule::in` validation rule bypass via loose comparison"
+ },
+ {
+  "ghsa": "GHSA-h359-45mw-f872",
+  "published": "2026-12-02T21:11:20Z",
+  "eco": "PyPI",
+  "repo": "blacklanternsecurity/bbot",
+  "fix_commits": [
+   "0c5a90f944208fa261104e82084a43df9733ac76",
+   "c1c6ec05ff998e2fba55a14d1026f12563ccd82f"
+  ],
+  "cwes": [
+   "CWE-22"
+  ],
+  "severity": "LOW",
+  "summary": "BBOT workflow downloads can write outside of the configured output directory"
+ },
+ {
+  "ghsa": "GHSA-h38r-xrmh-cwhr",
+  "published": "2026-12-01T21:17:23Z",
+  "eco": "Packagist",
+  "repo": "symfony/symfony",
+  "fix_commits": [
+   "72ece5bb3084e8233325166357f85c8c0650ee86",
+   "c459104eb18ebda31e112c5490970da3f30bd668"
+  ],
+  "cwes": [
+   "CWE-73"
+  ],
+  "severity": "HIGH",
+  "summary": "Symfony: The Serializer Builds UploadedFile Objects From Request Data, Letting a Client Point an Upload at Any Server File"
+ },
+ {
+  "ghsa": "GHSA-h78h-gj97-g737",
+  "published": "2026-12-01T23:48:42Z",
+  "eco": "RubyGems",
+  "repo": "sporkmonger/addressable",
+  "fix_commits": [
+   "ebe911f8623bcc664d2e6df079c96c325ad181c8"
+  ],
+  "cwes": [
+   "CWE-407"
+  ],
+  "severity": "LOW",
+  "summary": "Addressable::Template builds its regexp in quadratic time for patterns with non-ASCII characters or many adjacent expressions"
+ },
+ {
+  "ghsa": "GHSA-h84h-g58v-xg2h",
+  "published": "2026-12-03T21:08:03Z",
+  "eco": "Packagist",
+  "repo": "laravel/framework",
+  "fix_commits": [
+   "77eafa57acd2e5a9fb70d9d8f9a0619c81acc9e3",
+   "aeaf7f9bddb349acb0532da1d4b5788080388ba1"
+  ],
+  "cwes": [
+   "CWE-1333"
+  ],
+  "severity": "MODERATE",
+  "summary": "Laravel: Quadratic regex backtracking in the decimal validation rule can cause denial of service"
+ },
+ {
+  "ghsa": "GHSA-hhpj-h56m-9f2p",
+  "published": "2026-12-03T01:50:44Z",
+  "eco": "Go",
+  "repo": "pion/dtls",
+  "fix_commits": [
+   "410ac0ef28df49757d3a695c10dda75137e1dbf2",
+   "ce84b979bcb5449727b3ea5c57add4e1edb33284"
+  ],
+  "cwes": [
+   "CWE-287"
+  ],
+  "severity": "CRITICAL",
+  "summary": "Pion DTLS: Client authentication bypass through premature DTLS 1.2 session caching"
+ },
+ {
+  "ghsa": "GHSA-hjxg-4v29-j33c",
+  "published": "2026-11-30T20:32:58Z",
+  "eco": "Packagist",
+  "repo": "nukeviet/nukeviet",
+  "fix_commits": [
+   "1aa773c7feb41ffe95b53501df5a6956002ca61b"
+  ],
+  "cwes": [
+   "CWE-470",
+   "CWE-749",
+   "CWE-94"
+  ],
+  "severity": "HIGH",
+  "summary": "NukeViet CMS: Remote Code Execution via unrestricted custom field validation callback in the `users` module"
+ },
+ {
+  "ghsa": "GHSA-hmj2-jgmw-v4m4",
+  "published": "2026-12-03T18:19:30Z",
+  "eco": "Packagist",
+  "repo": "laravel/framework",
+  "fix_commits": [
+   "344fcc35a76eb294aeb67ac4b1b9c5b25d2a38f6",
+   "d74baa412fc57ccbd19cfb64ecd33f38c42ee352"
+  ],
+  "cwes": [
+   "CWE-89"
+  ],
+  "severity": "MODERATE",
+  "summary": "Laravel: SQL Injection in Laravel PostgreSQL Query Grammar"
+ },
+ {
+  "ghsa": "GHSA-hqp2-7rr8-hf26",
+  "published": "2026-12-01T21:24:11Z",
+  "eco": "Packagist",
+  "repo": "symfony/symfony",
+  "fix_commits": [
+   "9f7390678a255f7962fb1c81c42b26fa907d3437",
+   "fcaf87a93c7fa5b7fe9e9e8382d4ed0d0c52c67c"
+  ],
+  "cwes": [
+   "CWE-915"
+  ],
+  "severity": "MODERATE",
+  "summary": "Symfony: ObjectNormalizer Dotted-Key Property-Path Traversal Bypasses #[Ignore] on Nested Objects"
+ },
+ {
+  "ghsa": "GHSA-hrpp-p4fc-wwf8",
+  "published": "2026-11-30T23:26:38Z",
+  "eco": "Go",
+  "repo": "traefik/traefik",
+  "fix_commits": [
+   "02b9251f806c47d5df5e3b9c52e008faf8d25d2f",
+   "a0fe11b04a91d183d7c0e1da2ad3340927d9f0de"
+  ],
+  "cwes": [
+   "CWE-488"
+  ],
+  "severity": "HIGH",
+  "summary": "Traefik: ForwardAuth authentication-server connection reuse allows cross-client NTLM/Negotiate impersonation"
+ },
+ {
+  "ghsa": "GHSA-hv67-wfqj-w9xv",
+  "published": "2026-12-03T18:52:18Z",
+  "eco": "Packagist",
+  "repo": "laravel/framework",
+  "fix_commits": [
+   "d214178be8144c729f3318b194d474d0ed042db7"
+  ],
+  "cwes": [
+   "CWE-83"
+  ],
+  "severity": "MODERATE",
+  "summary": "Laravel: XSS via unescaped Stringable values in Blade component attribute bag"
+ },
+ {
+  "ghsa": "GHSA-hxc4-wvjf-r59p",
+  "published": "2026-12-03T18:50:55Z",
+  "eco": "Packagist",
+  "repo": "laravel/framework",
+  "fix_commits": [
+   "24f23f0ed72c31404f4f09cd5e36cb503012c8f2",
+   "4fbcd3b124f525906391f8a1b8ae51822f6913be"
+  ],
+  "cwes": [
+   "CWE-235"
+  ],
+  "severity": "MODERATE",
+  "summary": "Laravel: File validation bypass via empty input field colliding with an upload in Request::all()"
+ },
+ {
+  "ghsa": "GHSA-j79f-jrwm-2f2h",
+  "published": "2026-11-30T20:29:56Z",
+  "eco": "Packagist",
+  "repo": "nukeviet/nukeviet",
+  "fix_commits": [
+   "8f7b3698f1c08b6cdedb500a0d2d2f528d4f0c87"
+  ],
+  "cwes": [
+   "CWE-22",
+   "CWE-73"
+  ],
+  "severity": "MODERATE",
+  "summary": "NukeViet CMS: Authenticated path traversal to arbitrary file write via S/MIME certificate CN in SMTP settings"
+ },
+ {
+  "ghsa": "GHSA-jm57-r6vj-mwg9",
+  "published": "2026-12-02T21:41:08Z",
+  "eco": "Go",
+  "repo": "pion/dtls",
+  "fix_commits": [
+   "f444d0825ab34fed4b210607fa802dcf1edaf51f"
+  ],
+  "cwes": [
+   "CWE-770"
+  ],
+  "severity": "HIGH",
+  "summary": "Pion DTLS: Unbounded handshake cache allows remote memory exhaustion"
+ },
+ {
+  "ghsa": "GHSA-jp25-wc3w-p9xp",
+  "published": "2026-12-02T22:40:03Z",
+  "eco": "Go",
+  "repo": "pion/dtls",
+  "fix_commits": [
+   "0b615da56cf134adba79d75a817e21008cc7c9a5",
+   "fa6e8d38a3a61044117628bde1ac8c1318f34379"
+  ],
+  "cwes": [
+   "CWE-400"
+  ],
+  "severity": "MODERATE",
+  "summary": "Pion DTLS: Oversized peer RSA keys allow excessive CPU consumption during DTLS handshakes"
+ },
+ {
+  "ghsa": "GHSA-jrfq-gw62-2f3j",
+  "published": "2026-12-01T23:38:16Z",
+  "eco": "RubyGems",
+  "repo": "sporkmonger/addressable",
+  "fix_commits": [
+   "576662e4791df3cfd17c944041a98f516d3c0734"
+  ],
+  "cwes": [
+   "CWE-1333"
+  ],
+  "severity": "MODERATE",
+  "summary": "Addressable: Regular Expression Denial of Service in Addressable templates on MRI Ruby 3.2 and TruffleRuby"
+ },
+ {
+  "ghsa": "GHSA-m5w3-5gq7-2crg",
+  "published": "2026-12-03T22:25:48Z",
+  "eco": "Packagist",
+  "repo": "silverstripe/silverstripe-framework",
+  "fix_commits": [
+   "dbf965166da909739a197c95b27dd9ee2fde93c9"
+  ],
+  "cwes": [
+   "CWE-79"
+  ],
+  "severity": "MODERATE",
+  "summary": "silverstripe/framework allows stored cross-site scripting through control bytes in URL schemes"
+ },
+ {
+  "ghsa": "GHSA-m6fh-58r7-x697",
+  "published": "2026-12-03T02:37:49Z",
+  "eco": "PyPI",
+  "repo": "trailofbits/fickling",
+  "fix_commits": [
+   "e8408615b63adf034f891f653692ab9b51f0f5af"
+  ],
+  "cwes": [
+   "CWE-184"
+  ],
+  "severity": "HIGH",
+  "summary": "Fickling safety checks can miss dangerous standard-library imports"
+ },
+ {
+  "ghsa": "GHSA-mhj6-xc86-54m8",
+  "published": "2026-12-03T23:44:42Z",
+  "eco": "RubyGems",
+  "repo": "rack/rack",
+  "fix_commits": [
+   "42af7a7b10c54021e060e52c91a590a5d5f2a48d",
+   "c7102e91e4a1ee832b006790de31b3d5b207b89e",
+   "d73bdad9e2ebec7217ecd3e9bbc079f076b0d120"
+  ],
+  "cwes": [
+   "CWE-22",
+   "CWE-59"
+  ],
+  "severity": "MODERATE",
+  "summary": "Rack: `Rack::Directory` lists directories outside the root when `..` follows a symbolic link"
+ },
+ {
+  "ghsa": "GHSA-mqg7-fw3f-mhp7",
+  "published": "2026-11-25T21:52:15Z",
+  "eco": "Packagist",
+  "repo": "tastyigniter/core",
+  "fix_commits": [
+   "c6f99d7f47d20c144721c7a1044213f52c9b570f"
+  ],
+  "cwes": [],
+  "severity": "MODERATE",
+  "summary": "TastyIgniter allows stored XSS via file upload"
+ },
+ {
+  "ghsa": "GHSA-mrrj-5mhw-rcf2",
+  "published": "2026-12-01T23:50:07Z",
+  "eco": "RubyGems",
+  "repo": "sporkmonger/addressable",
+  "fix_commits": [
+   "19da0e8a2f4aed2328b25cbde83d7053890d8972"
+  ],
+  "cwes": [
+   "CWE-158",
+   "CWE-626"
+  ],
+  "severity": "MODERATE",
+  "summary": "Addressable native IDNA backend truncates a host at a pct-encoded NUL when normalizing"
+ },
+ {
+  "ghsa": "GHSA-p7cw-whjw-crcm",
+  "published": "2026-11-30T21:09:47Z",
+  "eco": "Packagist",
+  "repo": "nukeviet/nukeviet",
+  "fix_commits": [
+   "13d83ff45072730d10de89195da2154c896d6968",
+   "81a021a6557477efe5a4c713e21b883d138002e6"
+  ],
+  "cwes": [
+   "CWE-79"
+  ],
+  "severity": "HIGH",
+  "summary": "NukeViet CMS: Stored XSS via internal marker injection in iframe srcdoc sanitization"
+ },
+ {
+  "ghsa": "GHSA-p83c-4wj9-p6w9",
+  "published": "2026-11-30T18:41:03Z",
+  "eco": "Maven",
+  "repo": "http4s/http4s",
+  "fix_commits": [
+   "24e8d34e3ea89f8f23e0053ec9944f6467e8086d"
+  ],
+  "cwes": [
+   "CWE-444"
+  ],
+  "severity": "HIGH",
+  "summary": "http4s: Ember Server Accepts Duplicate Content-Length Headers"
+ },
+ {
+  "ghsa": "GHSA-p9g8-wvh4-2jmx",
+  "published": "2026-12-03T22:59:52Z",
+  "eco": "PyPI",
+  "repo": "jahlives/openssl_encrypt",
+  "fix_commits": [
+   "d69ecf25b7e8c8c585f4ae9cc11405b1eefc740e"
+  ],
+  "cwes": [
+   "CWE-532"
+  ],
+  "severity": "LOW",
+  "summary": "openssl-encrypt HSM diagnostics and debug logging expose hardware-derived data"
+ },
+ {
+  "ghsa": "GHSA-pf93-24xc-xgxc",
+  "published": "2026-12-01T18:21:15Z",
+  "eco": "RubyGems",
+  "repo": "faye/websocket-driver-ruby",
+  "fix_commits": [
+   "20603e3dc87f11ab91c9519f625d9b3bdc1e6b7f",
+   "d2152940fae66b9093db93256db7ebff0b70247e"
+  ],
+  "cwes": [
+   "CWE-248",
+   "CWE-456"
+  ],
+  "severity": "CRITICAL",
+  "summary": "websocket-driver: Message corruption and denial of service triggered by crafted client message"
+ },
+ {
+  "ghsa": "GHSA-pmw7-2mfv-4592",
+  "published": "2026-12-01T17:30:00Z",
+  "eco": "Maven",
+  "repo": "Bahmni/bahmni-core",
+  "fix_commits": [
+   "74a33668784ead3e41ce20c0146f21375ddb9ad2",
+   "e1fd8f04799ddfa434b60c0146deb487ef70d335"
+  ],
+  "cwes": [
+   "CWE-22"
+  ],
+  "severity": "HIGH",
+  "summary": "Bahmni-Core: Path traversal enables arbitrary file write via admin CSV import"
+ },
+ {
+  "ghsa": "GHSA-q5vw-6v74-fg2g",
+  "published": "2026-12-01T23:36:55Z",
+  "eco": "RubyGems",
+  "repo": "sporkmonger/addressable",
+  "fix_commits": [
+   "de9e4048f65b2fed2ed6a0b020f41dad77fe53f5"
+  ],
+  "cwes": [
+   "CWE-20",
+   "CWE-915"
+  ],
+  "severity": "LOW",
+  "summary": "Addressable::Template#match and #extract take variable names from the URI, so a URI can add or reassign variables"
+ },
+ {
+  "ghsa": "GHSA-q8jq-xrf4-v5j8",
+  "published": "2026-12-01T21:33:51Z",
+  "eco": "Packagist",
+  "repo": "symfony/symfony",
+  "fix_commits": [
+   "50e7a38a8f088601c09669b9d267c9c0228884e1",
+   "9da387d0ddbf506eebd5d9e928bfd4f8f455d8b9",
+   "f2f47d2eef6c2552c6c5c24953caa94f7901cb43"
+  ],
+  "cwes": [
+   "CWE-1023",
+   "CWE-184"
+  ],
+  "severity": "LOW",
+  "summary": "Symfony: HtmlSanitizer Does Not URL-Sanitize srcset and imagesrcset Leading to Media Scheme and Host Allow-List Bypass"
+ },
+ {
+  "ghsa": "GHSA-q8r2-h7c5-29vp",
+  "published": "2026-12-01T01:24:13Z",
+  "eco": "Go",
+  "repo": "google/go-eventlog",
+  "fix_commits": [
+   "1991f15bc4b01cffc4e329e9e532c1ae930ae5aa",
+   "b0628052fd1b55164cbaec071b0fb83d379a40f2"
+  ],
+  "cwes": [
+   "CWE-248"
+  ],
+  "severity": "HIGH",
+  "summary": "Go Event Log: Denial of service through unknown event types"
+ },
+ {
+  "ghsa": "GHSA-qg8x-qm93-fw27",
+  "published": "2026-12-01T23:55:58Z",
+  "eco": "RubyGems",
+  "repo": "sporkmonger/addressable",
+  "fix_commits": [
+   "1a46f03d6e33c19399e947b13ee5aab5c3a7c586"
+  ],
+  "cwes": [
+   "CWE-113",
+   "CWE-93"
+  ],
+  "severity": "LOW",
+  "summary": "Addressable URI#request_uri returns control characters unencoded with possible HTTP request splitting"
+ },
+ {
+  "ghsa": "GHSA-qpgj-64qg-5m4r",
+  "published": "2026-12-02T23:35:08Z",
+  "eco": "Go",
+  "repo": "pion/dtls",
+  "fix_commits": [
+   "979ad79d96dacc69c6c2821808f9b079301067d4",
+   "a0f0f8a7222e03d934e17abf1772764df825237a"
+  ],
+  "cwes": [
+   "CWE-400"
+  ],
+  "severity": "MODERATE",
+  "summary": "Pion DTLS: Repeated client certificate verification allows excessive CPU consumption during DTLS handshakes"
+ },
+ {
+  "ghsa": "GHSA-qrq6-rcpx-pmm6",
+  "published": "2026-12-01T23:52:47Z",
+  "eco": "RubyGems",
+  "repo": "sporkmonger/addressable",
+  "fix_commits": [
+   "651722f370f679ce4cdf64ed1d2c9527d5e6958b"
+  ],
+  "cwes": [
+   "CWE-436",
+   "CWE-74"
+  ],
+  "severity": "MODERATE",
+  "summary": "Addressable URI userinfo setters store delimiters raw, so the serialized URI names a different host"
+ },
+ {
+  "ghsa": "GHSA-r243-pfwh-7rpx",
+  "published": "2026-12-03T00:08:43Z",
+  "eco": "RubyGems",
+  "repo": "rack/rack",
+  "fix_commits": [
+   "6cce362d027f437362eb1d2ae330e7e880e6a01d",
+   "c74dbad94cbe91c7fa6e68f89fad22578a6135e0",
+   "e5045fef634b491f0ea25b0e8bbfb946f7cbadd4"
+  ],
+  "cwes": [
+   "CWE-436"
+  ],
+  "severity": "LOW",
+  "summary": "Rack: `Rack::Multipart` extracts the boundary by substring match rather than parameter parsing, allowing parser differentials and WAF bypass"
+ },
+ {
+  "ghsa": "GHSA-r2qv-x3rg-p49m",
+  "published": "2026-12-01T00:47:36Z",
+  "eco": "npm",
+  "repo": "DeusData/codebase-memory-mcp",
+  "fix_commits": [
+   "0baddf788737b1b0792f5af7ac63e05de87f382a"
+  ],
+  "cwes": [
+   "CWE-862"
+  ],
+  "severity": "MODERATE",
+  "summary": "codebase-memory-mcp: UI process-kill route skipped the ownership check on Windows, allowing termination of arbitrary processes"
+ },
+ {
+  "ghsa": "GHSA-r48v-r4vw-h9v8",
+  "published": "2026-12-01T02:23:54Z",
+  "eco": "Go",
+  "repo": "gohugoio/hugo",
+  "fix_commits": [
+   "d41a8a196e6b2fd5e5aa886c790d6c679dd73be0"
+  ],
+  "cwes": [
+   "CWE-22"
+  ],
+  "severity": "MODERATE",
+  "summary": "Hugo: Build-host file disclosure through path traversal in vendored module metadata"
+ },
+ {
+  "ghsa": "GHSA-r73q-gwx2-fpxm",
+  "published": "2026-11-30T21:49:32Z",
+  "eco": "Go",
+  "repo": "gohugoio/hugo",
+  "fix_commits": [
+   "6883b55ad59e0daa1aaba0cf2b66db1132202e2c"
+  ],
+  "cwes": [
+   "CWE-863"
+  ],
+  "severity": "MODERATE",
+  "summary": "Hugo theme-defined module replacements bypass mount restrictions and widen the Node.js read sandbox"
+ },
+ {
+  "ghsa": "GHSA-rfq9-vxwf-vmg8",
+  "published": "2026-11-30T20:57:01Z",
+  "eco": "Packagist",
+  "repo": "tastyigniter/core",
+  "fix_commits": [
+   "0e185dcfb919abf37a085c517e940c10c9903bba"
+  ],
+  "cwes": [
+   "CWE-918"
+  ],
+  "severity": "MODERATE",
+  "summary": "TastyIgniter: Unrestricted outbound URL fetch in Media::addFromUrl() is a latent SSRF gadget"
+ },
+ {
+  "ghsa": "GHSA-rj59-9f77-mvg5",
+  "published": "2026-11-25T22:54:30Z",
+  "eco": "Packagist",
+  "repo": "tastyigniter/core",
+  "fix_commits": [
+   "c6f99d7f47d20c144721c7a1044213f52c9b570f"
+  ],
+  "cwes": [
+   "CWE-23"
+  ],
+  "severity": "HIGH",
+  "summary": "TastyIgniter permits Path Traversal in Media Upload"
+ },
+ {
+  "ghsa": "GHSA-v5ch-g375-82r6",
+  "published": "2026-12-03T18:06:34Z",
+  "eco": "Packagist",
+  "repo": "laravel/framework",
+  "fix_commits": [
+   "b3b868a50ee80e0fe06f1f6804d318f176a59533",
+   "ba9e21eb9451bab33741be99239baf8ec4ff94ca"
+  ],
+  "cwes": [
+   "CWE-613"
+  ],
+  "severity": "MODERATE",
+  "summary": "Laravel: Temporary signed URL expiration bypass"
+ },
+ {
+  "ghsa": "GHSA-v6hg-69pc-4f3f",
+  "published": "2026-12-01T23:53:53Z",
+  "eco": "RubyGems",
+  "repo": "sporkmonger/addressable",
+  "fix_commits": [
+   "971be7cf4b484d4fed43dad57d5c8d967b5d08e6"
+  ],
+  "cwes": [
+   "CWE-407"
+  ],
+  "severity": "LOW",
+  "summary": "Addressable URI normalization takes quadratic time on long runs of combining marks"
+ },
+ {
+  "ghsa": "GHSA-vf52-ppm4-c35w",
+  "published": "2026-12-02T22:26:24Z",
+  "eco": "Go",
+  "repo": "open-telemetry/opentelemetry-collector",
+  "fix_commits": [
+   "2583302d78e19c4cf7fda45b664ea55cdf39a735"
+  ],
+  "cwes": [
+   "CWE-789"
+  ],
+  "severity": "HIGH",
+  "summary": "OpenTelemetry Collector gRPC zstd decoder permits pre-authentication memory exhaustion"
+ },
+ {
+  "ghsa": "GHSA-vfhw-gfwp-vxfj",
+  "published": "2026-12-03T02:40:18Z",
+  "eco": "PyPI",
+  "repo": "fedora-python/lxml_html_clean",
+  "fix_commits": [
+   "c83f0befb32505782858f56a17ac572fbf979f62"
+  ],
+  "cwes": [
+   "CWE-79"
+  ],
+  "severity": "MODERATE",
+  "summary": "lxml_html_clean: Cleaner(comments=False) keeps a comment that closes <noscript> in the browser, which allows XSS"
+ },
+ {
+  "ghsa": "GHSA-vfxr-r8f8-gfmp",
+  "published": "2026-12-03T18:08:58Z",
+  "eco": "Packagist",
+  "repo": "laravel/framework",
+  "fix_commits": [
+   "6ea0fda8128e36e912e7fde755dac345bde9f5f7"
+  ],
+  "cwes": [
+   "CWE-863"
+  ],
+  "severity": "MODERATE",
+  "summary": "Laravel: Sanctum guard can resolve the lowest-ID user when evaluated inside an eager-loaded Eloquent relation definition"
+ },
+ {
+  "ghsa": "GHSA-vpgh-g3jg-ggx9",
+  "published": "2026-12-01T00:37:12Z",
+  "eco": "npm",
+  "repo": "DeusData/codebase-memory-mcp",
+  "fix_commits": [
+   "e69e0844dbc1c737ebd3d17e97007d0f5cf16beb"
+  ],
+  "cwes": [
+   "CWE-121",
+   "CWE-787"
+  ],
+  "severity": "HIGH",
+  "summary": "codebase-memory-mcp: Stack out-of-bounds write in query_graph via a RETURN or WITH clause with more than 32 items"
+ },
+ {
+  "ghsa": "GHSA-vw2v-g4x7-xcqg",
+  "published": "2026-11-25T19:46:45Z",
+  "eco": "crates.io",
+  "repo": "fulgur-rs/fulgur",
+  "fix_commits": [
+   "1c4cdad003daef7c9dc6ef1362c50bcfaac13ea9",
+   "9248fbfd91a2ba8fc3dbd9e44ba681f52ed1ecd0"
+  ],
+  "cwes": [
+   "CWE-400",
+   "CWE-770"
+  ],
+  "severity": "HIGH",
+  "summary": "fulgur allows Unbounded string-set value accumulation causes memory/CPU exhaustion (denial of service)"
+ },
+ {
+  "ghsa": "GHSA-vx8c-f5hh-c8pf",
+  "published": "2026-11-30T18:03:20Z",
+  "eco": "Go",
+  "repo": "tinyauthapp/tinyauth",
+  "fix_commits": [
+   "847d8325c70b64775fdeaf61343c75fdac855009"
+  ],
+  "cwes": [
+   "CWE-807"
+  ],
+  "severity": "CRITICAL",
+  "summary": "Tinyauth: Nginx authentication bypass via spoofed X-Original-URL header"
+ },
+ {
+  "ghsa": "GHSA-vxf9-vwp6-2w43",
+  "published": "2026-12-03T22:52:57Z",
+  "eco": "PyPI",
+  "repo": "jahlives/openssl_encrypt",
+  "fix_commits": [
+   "1c122790d6d914909514dbe026d051bc06c50844",
+   "a7d2c9054f5b4374561c82665b24adfe3fad360c",
+   "e1b6731fae6ed9d6b17ecdc3b72edc3b364ee339"
+  ],
+  "cwes": [
+   "CWE-916"
+  ],
+  "severity": "MODERATE",
+  "summary": "openssl-encrypt sequential XOR cancels the last key-derivation stage"
+ },
+ {
+  "ghsa": "GHSA-vxjw-gv4f-vq58",
+  "published": "2026-12-03T17:24:13Z",
+  "eco": "Go",
+  "repo": "getfider/fider",
+  "fix_commits": [
+   "ce4f44bb1055d7f6e4a948613c1cfcd5d53126c8"
+  ],
+  "cwes": [
+   "CWE-639"
+  ],
+  "severity": "CRITICAL",
+  "summary": "Fider: Multi-tenant verification-key bypass enables cross-tenant account takeover"
+ },
+ {
+  "ghsa": "GHSA-wfmg-598x-58c5",
+  "published": "2026-12-03T02:28:48Z",
+  "eco": "PyPI",
+  "repo": "oaslananka/kicad-mcp-pro",
+  "fix_commits": [
+   "1ddb8ce1d3a8a67d4670f947a582d07c9ba29130"
+  ],
+  "cwes": [
+   "CWE-22"
+  ],
+  "severity": "MODERATE",
+  "summary": "KiCad MCP Pro: Variant export tools write outside KICAD_MCP_WORKSPACE_ROOT via unvalidated variant and output_name arguments"
+ },
+ {
+  "ghsa": "GHSA-wg5q-m2ww-f3c9",
+  "published": "2026-12-01T21:22:18Z",
+  "eco": "Packagist",
+  "repo": "symfony/symfony",
+  "fix_commits": [
+   "4b4e683b2c280083c6758bb776af952076add612"
+  ],
+  "cwes": [
+   "CWE-348"
+  ],
+  "severity": "LOW",
+  "summary": "Symfony: Inline Fragments Let Untrusted Forwarded Headers Set the Host, Scheme and Port of the URLs Generated for the Main Request"
+ },
+ {
+  "ghsa": "GHSA-whc7-2g23-hfwj",
+  "published": "2026-11-30T20:48:51Z",
+  "eco": "Packagist",
+  "repo": "tastyigniter/ti-ext-payregister",
+  "fix_commits": [
+   "14fa38d24fdeebbcc25876e902d7c631a2e1f4cf"
+  ],
+  "cwes": [
+   "CWE-345"
+  ],
+  "severity": "HIGH",
+  "summary": "TastyIgniter: Mollie payment confirmation does not verify payment-to-order binding or amount, allowing order status forgery"
+ },
+ {
+  "ghsa": "GHSA-wm2w-4mgj-vw33",
+  "published": "2026-12-01T21:30:04Z",
+  "eco": "Packagist",
+  "repo": "symfony/symfony",
+  "fix_commits": [
+   "2d4c4fe36200858b91132a95076fff3d9de89d26"
+  ],
+  "cwes": [
+   "CWE-186",
+   "CWE-601"
+  ],
+  "severity": "MODERATE",
+  "summary": "Symfony: HtmlSanitizer MetaRefreshAttributeSanitizer Matches Only a Narrow Subset of the Browser Refresh Grammar: Incomplete Fix for CVE-2026-48761"
+ },
+ {
+  "ghsa": "GHSA-ww2c-pqp9-rvrq",
+  "published": "2026-12-03T23:03:14Z",
+  "eco": "Packagist",
+  "repo": "laravel/framework",
+  "fix_commits": [
+   "4a92d0d9fed2a1539291732d18c8578316069bfd"
+  ],
+  "cwes": [
+   "CWE-346"
+  ],
+  "severity": "LOW",
+  "summary": "Laravel: Cross-Origin Auth Token Leakage Through Broadcasting JSONP Callback"
+ },
+ {
+  "ghsa": "GHSA-wwq3-m3j5-wv66",
+  "published": "2026-12-03T18:54:21Z",
+  "eco": "Packagist",
+  "repo": "laravel/framework",
+  "fix_commits": [
+   "2b517db47fca33b9bf48a15287af63702ace3f99",
+   "a26c3295498fc4de4b878d634fe2a9ae264d9a29"
+  ],
+  "cwes": [
+   "CWE-1287",
+   "CWE-843"
+  ],
+  "severity": "MODERATE",
+  "summary": "Laravel: Validation exists rule can be bypassed with integer or boolean input on MySQL/MariaDB"
+ },
+ {
+  "ghsa": "GHSA-x378-rg7m-2c49",
+  "published": "2026-12-01T23:49:19Z",
+  "eco": "RubyGems",
+  "repo": "sporkmonger/addressable",
+  "fix_commits": [
+   "7212588b28b9fea6811dd456abc1da214cca6b6b"
+  ],
+  "cwes": [
+   "CWE-1007",
+   "CWE-451"
+  ],
+  "severity": "LOW",
+  "summary": "Addressable display_uri shows a deceptive label boundary for a host label that decodes to U+3002"
+ },
+ {
+  "ghsa": "GHSA-x5pg-547h-6r2p",
+  "published": "2026-12-03T00:49:40Z",
+  "eco": "Packagist",
+  "repo": "TYPO3/typo3",
+  "fix_commits": [
+   "1c63ce806d1ccac839f4aa54ac7f48a22dd7ea64",
+   "35e070fc654def838fbdc45562c2c095d44ca086",
+   "c232421325bd18fc4d13efac0fc018a57da2dcd6"
+  ],
+  "cwes": [
+   "CWE-862"
+  ],
+  "severity": "MODERATE",
+  "summary": "TYPO3 CMS backend exposes restricted page information through the localization wizard"
+ },
+ {
+  "ghsa": "GHSA-x9x8-xcv7-5x5g",
+  "published": "2026-12-03T02:36:05Z",
+  "eco": "PyPI",
+  "repo": "djunekz/termux-sync",
+  "fix_commits": [
+   "3dd44a266cc9fba816c684164067616c7c0ef61d",
+   "40a016331662c2c161f6045657b374fd00c05811"
+  ],
+  "cwes": [
+   "CWE-22"
+  ],
+  "severity": "MODERATE",
+  "summary": "termux-sync: Restore extracts archive members outside the backed-up directory because the extraction jail is the parent of each backup root"
+ },
+ {
+  "ghsa": "GHSA-xfg6-27c4-wr4r",
+  "published": "2026-12-01T23:40:36Z",
+  "eco": "RubyGems",
+  "repo": "sporkmonger/addressable",
+  "fix_commits": [
+   "576662e4791df3cfd17c944041a98f516d3c0734"
+  ],
+  "cwes": [
+   "CWE-1333"
+  ],
+  "severity": "MODERATE",
+  "summary": "Addressable: Regular Expression Denial of Service in templates with exploded variables next to other variables"
+ },
+ {
+  "ghsa": "GHSA-xhqj-2fcc-8vf7",
+  "published": "2026-12-02T23:55:12Z",
+  "eco": "PyPI",
+  "repo": "ag2ai/ag2",
+  "fix_commits": [
+   "92e842709be3010853e9964905cd23487385e570",
+   "c1d943df06f0506269f9a6c7312afaf47c3c4871"
+  ],
+  "cwes": [
+   "CWE-863"
+  ],
+  "severity": "LOW",
+  "summary": "AG2 SandboxShellTool: files hidden with `ignore` are still readable through recursive `grep` / `diff` in readonly mode"
+ },
+ {
+  "ghsa": "GHSA-xj2x-f8qw-37mr",
+  "published": "2026-12-03T23:53:37Z",
+  "eco": "crates.io",
+  "repo": "Keats/rust-bcrypt",
+  "fix_commits": [
+   "084bedde0aa5501c6d6a0287f6d6857e793fde85"
+  ],
+  "cwes": [
+   "CWE-248"
+  ],
+  "severity": "MODERATE",
+  "summary": "bcrypt: Non-ASCII hash input can cause verification panic"
+ },
+ {
+  "ghsa": "GHSA-xj9m-f88p-5j38",
+  "published": "2026-12-01T23:47:52Z",
+  "eco": "RubyGems",
+  "repo": "sporkmonger/addressable",
+  "fix_commits": [
+   "576662e4791df3cfd17c944041a98f516d3c0734"
+  ],
+  "cwes": [
+   "CWE-1333"
+  ],
+  "severity": "MODERATE",
+  "summary": "Addressable: Regular Expression Denial of Service in templates with several variables"
+ },
+ {
+  "ghsa": "GHSA-xqw3-x93m-887x",
+  "published": "2026-12-01T21:13:26Z",
+  "eco": "Packagist",
+  "repo": "symfony/symfony",
+  "fix_commits": [
+   "067cde51e29f6d605de4de53322a02c6e23b5416"
+  ],
+  "cwes": [
+   "CWE-436",
+   "CWE-863"
+  ],
+  "severity": "MODERATE",
+  "summary": "Symfony: Host Placeholders Can Match the Start of the Path in Compiled URL Matchers, Bypassing Path-Based Access Control"
+ }
+]

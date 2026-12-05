@@ -24,3 +24,20 @@ Result 2026-12-04 (scored by cohortB/score.py after all 27 label files were in; 
  B3 PASS: union MAIN keeps 15/16 TP fix findings; MAIN strict 73.4% vs first-pass ALL 67.3%.
  Reported: first ALL 67.3% (n=162); union ALL 65.8%; union CONFIRMED 81.8% (n=148, keeps 12/16 fix); Haiku demoted 43 items of which 12 final-TP; Opus/Fable agreement 207/257; 12 labels gave a confidence value other than high/low (verdicts unaffected).
  Reading: the second pass is precision-neutral on held-out data but its recall gain on the development set (+7 hit cases) did not replicate (+1). It finds more real issues, not more of the advisory's fixed bug. Router v2 (demote Haiku FP) held up again: MAIN is +7.6 points over union ALL (+6.1 over first-pass ALL), 1 of 16 fix findings lost.
+
+## Addendum: Jev layer on cohort B (written 2026-12-04 20:45 EST, before Jev has seen any cohort B or development item)
+Why now: Jev never answered the development hand-off (the shells cannot reach the Gateway, and the 2026-12-01 results never came back), so it is now called directly through the Vercel connector's decision tool (model typesafe-ai/jev, zero data retention, team credits).
+Request (frozen, report/jev/build_calls.py, input sha prefix 2806f9c98bfdc661): main's security_actionability rubric, criteria, evidence instructions and evidence criteria in `input`; state {requirement, evidence{location, artifacts, callers}} in `data`; two predicates, `finding` and `evidence_sufficient`. Deviation from scripts/evaluate_jev.mjs: the connector caps question instructions at 2,000 characters, so the rubric travels in `input`, not in the question; no source re-hash at call time.
+Labels (main's defaults): ACTIONABLE = evidence >= 0.9 and finding >= 0.9; NOT_ACTIONABLE = evidence >= 0.9 and finding <= 0.1; otherwise INSUFFICIENT_EVIDENCE; a failed call is ERROR.
+Items: the 66 union findings Haiku called UNCLEAR (jevB/items.json sha cb5bf396…; 36 TP / 5 FP / 25 UNCLEAR by the agreed labels already scored above, 3 TP fix findings). Jev sees no label, pass, advisory or fix.
+Gates:
+ (J1) NOT_ACTIONABLE holds none of the 3 TP fix findings.
+ (J2) NOT_ACTIONABLE TP share (strict) <= 25%. Inconclusive under 5 NOT_ACTIONABLE.
+ (J3) ACTIONABLE strict precision >= 70% (Haiku-UNCLEAR baseline 54.5%). Inconclusive under 5 ACTIONABLE.
+Use: J1 and J2 together allow demoting Jev NOT_ACTIONABLE from MAIN (router v3); J3 allows promoting Jev ACTIONABLE to CONFIRMED. Reported, not gated: abstention and error rates, union MAIN and CONFIRMED under v3, the development check on the 92 earlier items (exposed labels, no held-out claim).
+Order: the 92 development items run first; nothing above changes after their results.
+
+Jev result 2026-12-04 (report/jev/score_jev.py; every call answered, model typesafe-ai/jev; input-token counts match the sent text, chars/token median 3.82):
+ Cohort B (66 Haiku-UNCLEAR items): ACTIONABLE 0, NOT_ACTIONABLE 0, INSUFFICIENT_EVIDENCE 66 (36 TP / 5 FP / 25 UNCLEAR; all 3 TP fix findings). The evidence probability never reached 0.9 (maximum 0.86). J1 passes trivially; J2 and J3 are inconclusive (0 items). Router v3 is not adopted.
+ Development (92 items, exposed labels): the same, 92 of 92 INSUFFICIENT_EVIDENCE, evidence maximum 0.86.
+ Reported, not gated: the finding probability ranks true findings below false ones (AUC 0.38 on 66 decided development items, 0.18 on 41 decided cohort B items). Jev with main's security_actionability rubric and function-level context does not separate model-lane findings; it should not be wired into the model lane in this form.

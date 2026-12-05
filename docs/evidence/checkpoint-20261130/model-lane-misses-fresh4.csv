@@ -1,0 +1,41 @@
+advisory,furthest_stage_first_pass,furthest_stage_both_passes
+GHSA-ccf2-6mf6-j78j,Fixed file never selected for review,"Fixed file reviewed, no finding in it"
+GHSA-xhqj-2fcc-8vf7,"Fixed file reviewed, no finding in it","Finding in the fixed file, off the fix lines"
+GHSA-m6fh-58r7-x697,"Finding in the fixed file, off the fix lines","Finding in the fixed file, off the fix lines"
+GHSA-vf52-ppm4-c35w,"Finding in the fixed file, off the fix lines","Finding in the fixed file, off the fix lines"
+GHSA-r73q-gwx2-fpxm,Fixed file never selected for review,Fixed file never selected for review
+GHSA-r243-pfwh-7rpx,"Fixed file reviewed, no finding in it","Fixed file reviewed, no finding in it"
+GHSA-wfmg-598x-58c5,Fixed file never selected for review,Fixed file never selected for review
+GHSA-8xch-674f-grqr,Fixed file never selected for review,Fixed file never selected for review
+GHSA-cq3g-fj94-c8p3,Fixed file never selected for review,Fixed file never selected for review
+GHSA-rj59-9f77-mvg5,"Fixed file reviewed, no finding in it","Fixed file reviewed, no finding in it"
+GHSA-vfhw-gfwp-vxfj,"Finding in the fixed file, off the fix lines","Finding in the fixed file, off the fix lines"
+GHSA-mrrj-5mhw-rcf2,"Fixed file reviewed, no finding in it","Fixed file reviewed, no finding in it"
+GHSA-c7hh-3mcg-3rjx,"Fixed file reviewed, no finding in it","Fixed file reviewed, no finding in it"
+GHSA-6ppq-9x26-5r92,TP fix-line finding confirmed (Haiku TP),TP fix-line finding confirmed (Haiku TP)
+GHSA-v6hg-69pc-4f3f,"Finding in the fixed file, off the fix lines","Finding in the fixed file, off the fix lines"
+GHSA-x5pg-547h-6r2p,Fixed file never selected for review,Fixed file never selected for review
+GHSA-hxc4-wvjf-r59p,Fixed file never selected for review,"Fixed file reviewed, no finding in it"
+GHSA-mqg7-fw3f-mhp7,"Fixed file reviewed, no finding in it","Fixed file reviewed, no finding in it"
+GHSA-8f3c-h6mw-83ch,"Finding in the fixed file, off the fix lines","Finding in the fixed file, off the fix lines"
+GHSA-637h-v79h-mvqf,Fixed file never selected for review,"Fixed file reviewed, no finding in it"
+GHSA-q8jq-xrf4-v5j8,Fixed file never selected for review,Fixed file never selected for review
+GHSA-5jff-8h8q-r5qx,Fixed file never selected for review,Fixed file never selected for review
+GHSA-whc7-2g23-hfwj,"Finding in the fixed file, off the fix lines","Finding in the fixed file, off the fix lines"
+GHSA-x9x8-xcv7-5x5g,TP fix-line finding confirmed (Haiku TP),TP fix-line finding confirmed (Haiku TP)
+GHSA-q8r2-h7c5-29vp,TP fix-line finding confirmed (Haiku TP),TP fix-line finding confirmed (Haiku TP)
+GHSA-jp25-wc3w-p9xp,Fixed file never selected for review,"Finding in the fixed file, off the fix lines"
+GHSA-f7cc-57h7-qrcg,"Fixed file reviewed, no finding in it","Fixed file reviewed, no finding in it"
+GHSA-6m9p-4h64-m6vh,Fixed file never selected for review,Fixed file never selected for review
+GHSA-vw2v-g4x7-xcqg,Fixed file never selected for review,"Fixed file reviewed, no finding in it"
+GHSA-46f8-hgf3-9p6m,"Fixed file reviewed, no finding in it","Fixed file reviewed, no finding in it"
+GHSA-955h-xwp6-26x3,Fixed file never selected for review,Fixed file never selected for review
+GHSA-8wcq-xq25-7fhm,"Fixed file reviewed, no finding in it","Fixed file reviewed, no finding in it"
+GHSA-pf93-24xc-xgxc,"Fixed file reviewed, no finding in it","Fixed file reviewed, no finding in it"
+GHSA-5gvf-7wqf-r4cv,"Finding in the fixed file, off the fix lines","Finding in the fixed file, off the fix lines"
+GHSA-7c6x-34q5-4g2j,"Finding in the fixed file, off the fix lines","Finding in the fixed file, off the fix lines"
+GHSA-92r4-rpw3-7cwm,TP fix-line finding confirmed (Haiku TP),TP fix-line finding confirmed (Haiku TP)
+GHSA-7c2r-jhm9-43vf,Fixed file never selected for review,"Finding in the fixed file, off the fix lines"
+GHSA-vx8c-f5hh-c8pf,"Fixed file reviewed, no finding in it","Fixed file reviewed, no finding in it"
+GHSA-6v6c-4cxg-cc93,TP fix-line finding confirmed (Haiku TP),TP fix-line finding confirmed (Haiku TP)
+GHSA-3qgw-g8j9-rcg4,"Finding in the fixed file, off the fix lines","Finding in the fixed file, off the fix lines"
