@@ -4,7 +4,7 @@
 // reviewer reads first and says why a family produced nothing.
 import { createHash } from 'node:crypto';
 import { FAMILIES, familiesFor } from './recall_harness.mjs';
-import { readRuleMetadata, PARSER_LANGUAGE } from './recall_coverage.mjs';
+import { readRuleMetadata, PARSER_LANGUAGE, sarifPath } from './recall_coverage.mjs';
 
 export const RULES_PATH = 'deploy/deep-adapters/rules/semgrep-sink-coverage.yml';
 export const PROFILE_PATH = 'deploy/deep-adapters/profiles/semgrep-sink-coverage.json';
@@ -28,7 +28,9 @@ export function checkRuleFile(rulesText, profile, parsed = readRuleMetadata(rule
     message: messages.get(rule.id) ?? null })) };
 }
 
-// Each rule's one-line message, read from the rule text like its tier.
+/**
+ * Each rule's one-line message, read from the rule text like its tier.
+ */
 export function messageById(rulesText) {
   const messages = new Map();
   let current = null;
@@ -53,6 +55,7 @@ function ruleProblems(rule, tiers) {
     [rule.cwes.length === 1 && familiesFor(rule.cwes).length === 1, 'needs exactly one CWE in a recall family'],
     [rule.languages.length > 0 && rule.languages.every(language => KNOWN_LANGUAGES.has(language)), 'languages must be parser languages'],
     [tiers.get(rule.id) in TIERS, 'tier must be sink-coverage or lead'],
+    [(tiers.get(rule.id) === 'lead') === (rule.id.split('.').at(-2) === 'lead'), 'tier lead must match a lead.* id'],
     [rule.excludes.length > 0, 'needs the shared test/vendor excludes'],
   ];
   return checks.filter(([ok]) => !ok).map(([, message]) => `${rule.id}: ${message}`);
@@ -128,8 +131,14 @@ export function triageLeads(leads, rules, { hunks = null, families = null, prior
     hunks: hunks ? new Map([...hunks].map(([path, lines]) => [normalizeLeadPath(path), lines])) : null };
   const scored = [...Map.groupBy([...byLine.values()], entry => entry.path)]
     .flatMap(([path, entries]) => scoreFile(path, entries, context));
-  scored.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path) || a.line - b.line);
+  // Code-unit path order, not localeCompare: the ranking must not depend on the machine's locale.
+  scored.sort((a, b) => b.score - a.score || compareCodeUnits(a.path, b.path) || a.line - b.line);
   return { review: scored.slice(0, budget), deferred: Math.max(scored.length - budget, 0), total: scored.length, ignored };
+}
+
+function compareCodeUnits(a, b) {
+  if (a === b) return 0;
+  return a < b ? -1 : 1;
 }
 
 function validLead(lead) {
@@ -277,13 +286,24 @@ function familySilence(family, { rules, files, leads, hunks, covered, languages 
   return { family, reason: 'leads_present', leads: familyLeads.length };
 }
 
-export function sarifLeads(sarif) {
+/**
+ * Leads from a SARIF report. URIs are decoded exactly as the recall harness decodes them
+ * (`sarifPath`), using the case's retained source paths to settle literal-versus-encoded names.
+ */
+export function sarifLeads(sarif, packetPaths = null) {
   const runs = sarif?.runs;
   if (!Array.isArray(runs) || !runs.length || runs.some(run => !Array.isArray(run?.results))) throw new Error('Invalid SARIF report');
   return runs.flatMap(run => run.results).map(result => {
     const location = result.locations?.[0]?.physicalLocation;
-    return { rule: result.ruleId, path: location?.artifactLocation?.uri, line: location?.region?.startLine };
+    const uri = location?.artifactLocation?.uri;
+    return { rule: result.ruleId, path: typeof uri === 'string' ? sarifPath(uri, packetPaths) : null, line: location?.region?.startLine };
   }).filter(lead => typeof lead.rule === 'string' && typeof lead.path === 'string' && Number.isInteger(lead.line));
+}
+
+/** Source paths retained for a scored case's old side; settles SARIF URI decoding. */
+export function rowPacketPaths(row) {
+  const packets = row?.source_packets?.old;
+  return Array.isArray(packets) ? new Set(packets.map(item => normalizeLeadPath(item.path))) : null;
 }
 
 // side "old" scores advisory fixes (lines the fix removed or touched);
@@ -349,7 +369,7 @@ export function evaluateScores(candidate, { baseline = null, rules, readSarif, b
 function triageReach(row, { rules, readSarif, budgets, priors }) {
   const good = new Set((row.hunk_findings ?? []).map(([, path, line]) => `${normalizeLeadPath(path)}|${line}`));
   let leads;
-  try { leads = sarifLeads(readSarif(row.captures?.old?.sarif?.path, row.captures?.old?.sarif?.sha256)); }
+  try { leads = sarifLeads(readSarif(row.captures?.old?.sarif?.path, row.captures?.old?.sarif?.sha256), rowPacketPaths(row)); }
   catch (error) { return error.message; }
   return budgets.filter(budget => triageLeads(leads, rules, { budget, priors, families: row.families })
     .review.some(item => good.has(`${item.path}|${item.line}`)));

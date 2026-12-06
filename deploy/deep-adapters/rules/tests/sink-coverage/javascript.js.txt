@@ -85,6 +85,8 @@ function revive(text) {
 function listen(handle) {
   // ruleid: lead.xss-message-origin
   window.addEventListener('message', (event) => handle(event.data));
+  // ok: lead.xss-message-origin
+  return window.location.origin;
 }
 
 function follow(link, target) {
@@ -99,6 +101,11 @@ function allowed(url) {
   return url.protocol === 'https:';
 }
 
+function home() {
+  // ok: lead.xss-url-scheme
+  return 'https://example.com/';
+}
+
 function serve(res, body, mimeType) {
   // ruleid: lead.xss-served-content-type
   res.setHeader('Content-Type', mimeType);
@@ -110,4 +117,9 @@ function serve(res, body, mimeType) {
 function clean(html, tags) {
   // ruleid: lead.xss-sanitizer-config
   return DOMPurify.sanitize(html, { ALLOWED_TAGS: tags });
+}
+
+function plain(text) {
+  // ok: lead.xss-sanitizer-config
+  return escapeHtml(text);
 }

@@ -1,7 +1,7 @@
 {
  "schema": "factory.recall-heldout-plan.v1",
  "registered_at": "2026-12-06",
- "status": "frozen 2026-12-06 from advisory metadata only; candidate pinned 2026-12-06 before any scan; not scanned",
+ "status": "frozen 2026-12-06 from advisory metadata only; candidate pinned 2026-12-06 and re-pinned the same day after an independent audit, both before any scan; not scanned",
  "purpose": "Untouched cohort for the next detector or triage candidate after Q6 was spent.",
  "cohort": {
   "file": "heldout-recall-manifest-20261206-q7.json",
@@ -67,15 +67,18 @@
    "deploy/deep-adapters/profiles/semgrep-pattern-limited.json": "657730fbdac5770864220139d3880cadabae9e0903b1ac4a07d7980cfb0bf5ee",
    "scripts/recall_harness.mjs": "a963ee9e271825e1bad7fb92b51b45c14b3f86fffbc45eb2129e42c412d53ca5",
    "scripts/recall_coverage.mjs": "56a31e2fd60d3ee7f3cd9dd5c9532d3c959235613322ed70e22e67204240f756",
-   "scripts/sink_coverage.mjs": "e5be606bc6344c248d3e610347ad33ddba763a119033e6eab8a6c18c286025c1",
+   "scripts/sink_coverage.mjs": "339f643ac8d87b54a9e356a3da50c291285988c63fd62769bd85c1ef9c951497",
    "scripts/sink_coverage_cli.mjs": "85d85e5ae15c5400e1d6c8dbbff5d689e514985c7c20e6a7c5bc1a0028c97cd3",
-   "scripts/lead_router.mjs": "a83f653af52acc759632406a5b985a2c75bbc10359d67c8ce55dff637e1f55d1",
-   "scripts/lead_router_cli.mjs": "1c7866919b3e081b184cbe08343e57a22078bac422c375f94d91f692225d4f5c",
-   "deploy/deep-adapters/router/goldfish.md": "9b818a46035e0b0ce985b15a0a6fc442946c252f29f84901367d528ef4a81ee2",
+   "scripts/lead_router.mjs": "2d118b347369ccf1a73addb0f239b36b94413a5daa9833bd2e39677c92a9463c",
+   "scripts/lead_router_cli.mjs": "4535decf5cef325fb8d0cae04ff83d9dc723f52a7d57e35fd16e9bb10dc087ae",
+   "deploy/deep-adapters/router/goldfish.md": "70d1df2e75b3b4efd356799a8fab5a4d601facf2e8d0a8d88e177da105d14da1",
    "deploy/deep-adapters/router/elephant.md": "fc58946f4b12e46bbf6f9b541fee960dc11185c3b170a87dcdea51c117615826",
-   "deploy/deep-adapters/router/memory.json": "e920e8dc369efb3ab56b41750a7964fc467cc8c66b7d6fafca25756804d00df1"
+   "deploy/deep-adapters/router/memory.json": "e920e8dc369efb3ab56b41750a7964fc467cc8c66b7d6fafca25756804d00df1",
+   "scripts/recall_losses.mjs": "b5a622969c6f44c1aa267f0780f5083d18e033316e0e0155a9266093349809d8",
+   "docs/evidence/lead-precision-plan-q6.json": "4b8349c3750a943c588759cae5fda90bb4eb43e60d694902ef4497703d8f5511",
+   "docs/evidence/q7-repo-disjoint-cases.json": "6f4d53757926a45bea8261ad3c920f3224479552ca498d00b61306ba64476253"
   },
-  "note": "Any change to these bytes before the scan voids this registration. Verdict models: Claude Haiku (goldfish) and Claude Sonnet (elephant) as offered to Claude's subagents on the run date; precision labels: Claude Opus and Claude Sonnet blind, Claude Fable adjudicating."
+  "note": "Any change to these bytes before the scan voids this registration. Verdict models: Claude Haiku (goldfish) and Claude Sonnet (elephant) as offered to Claude's subagents on the run date; precision labels: Claude Opus and Claude Sonnet blind, Claude Fable adjudicating. Re-pinned 2026-12-06, still before any Q7 scan, after an independent audit: verdict-check split for the complexity gate, single-descriptor source reads, fail-soft cohort tooling with SARIF uri decoding as in the harness, code-unit tie order, blinded packets without repository, per-case routed output, the registered sample, deterministic batch split and merge, and pins for recall_losses.mjs, the Q6 precision protocol and the repository-disjoint case list."
  },
  "analyses": [
   {
@@ -98,22 +101,25 @@
    "id": "router",
    "who": "Claude, after both scores are written",
    "steps": [
-    "Stage the sink arm's work directory (retained SARIF and old-side sources) from MSI; digests are checked by the tools.",
+    "Stage the sink arm's work directory (retained SARIF and old-side sources) from MSI; the tools check every digest and contain every path.",
     "node scripts/lead_router_cli.mjs packets --score q7-sink-score.json --workdir <work-sink> --stage goldfish --top 15 --out goldfish-packets.json",
-    "Goldfish: Claude Haiku subagents, batches of at most 50 packets, each told to follow deploy/deep-adapters/router/goldfish.md and to read only its packet file.",
+    "node scripts/lead_router_cli.mjs split --packets goldfish-packets.json --size 50 --out-dir goldfish-batches",
+    "Goldfish: one Claude Haiku subagent per batch file, told to follow deploy/deep-adapters/router/goldfish.md, to read only its batch file and to write goldfish-batches/verdicts-NNN.json.",
+    "node scripts/lead_router_cli.mjs merge --packets goldfish-packets.json --size 50 --verdicts <every verdicts-NNN.json in batch order> --out goldfish.json",
     "node scripts/lead_router_cli.mjs packets --score q7-sink-score.json --workdir <work-sink> --stage elephant --goldfish goldfish.json --memory deploy/deep-adapters/router/memory.json --out elephant-packets.json",
-    "Elephant: Claude Sonnet subagents, batches of at most 30 packets, following deploy/deep-adapters/router/elephant.md.",
-    "node scripts/lead_router_cli.mjs evaluate --score q7-sink-score.json --workdir <work-sink> --goldfish goldfish.json --elephant elephant.json --out q7-router-evaluation.json",
-    "Missing or malformed verdict files are fixed only by rerunning the same batch with the same instructions; verdicts are never edited by hand."
+    "node scripts/lead_router_cli.mjs split --packets elephant-packets.json --size 30 --out-dir elephant-batches",
+    "Elephant: one Claude Sonnet subagent per batch file, following deploy/deep-adapters/router/elephant.md; then merge as above into elephant.json.",
+    "node scripts/lead_router_cli.mjs evaluate --score q7-sink-score.json --workdir <work-sink> --goldfish goldfish.json --elephant elephant.json --subset docs/evidence/q7-repo-disjoint-cases.json --out q7-router-evaluation.json",
+    "evaluate refuses a readable line without a verdict; a missing or malformed verdict file is fixed only by rerunning the same batch with the same instructions, never by hand and never with --allow-missing. Unreadable cases and lines stay in every denominator and are reported."
    ]
   },
   {
    "id": "precision",
    "who": "Claude, after the router evaluation is written",
    "steps": [
-    "Population A: the router's top 5 lines per scored case. Sample 200 by sha256('q7-lead-precision-20261206|' + ghsa + '|' + path + '|' + line) ascending.",
-    "Population B: every confirmed line (route both-tp or elephant-tp) not already sampled, up to 150 in the same hash order.",
-    "Label A and B once each with the Q6 lead-precision protocol (lead-precision-plan-q6.json): Opus and Sonnet blind and independent, Fable adjudicating every disagreement and UNCLEAR, no advisory, fix, hunk, route or score shown."
+    "node scripts/lead_router_cli.mjs sample --evaluation q7-router-evaluation.json --seed q7-lead-precision-20261206 --size 200 --confirmed 150 --out q7-precision-sample.json",
+    "Population A: the router's first 5 routed lines of every evaluated case; the first 200 by sha256(seed|packet id). Population B: every confirmed line (both-tp or elephant-tp) not drawn into A, first 150 in the same order.",
+    "Label A and B once each with the Q6 lead-precision protocol (docs/evidence/lead-precision-plan-q6.json, pinned): Opus and Sonnet blind and independent, Fable adjudicating every disagreement and UNCLEAR, no advisory, fix, hunk, route or score shown. Join labels to the evaluation by packet id only after the last label."
    ]
   }
  ],
@@ -121,14 +127,17 @@
   "primary": [
    "Union strict fix-hunk recall (baseline OR sink coverage) over all 119 registered advisories, Wilson 95%.",
    "Router top-5 reach without family focus: advisories whose first 5 routed lines include a family-matching fix-hunk alert, over 119.",
-   "Strict precision of the router's top 5 lines: final TP over the 200 sampled lines."
+   "Strict precision of the router's first 5 routed lines: final TP over the 200 lines of population A (sample command above)."
   ],
   "secondary": [
    "Baseline and sink-coverage recall alone; per family and ecosystem.",
    "Triage-only top-1/3/5/10 reach without focus, and router top-1/3/10.",
    "Confirmed tier: advisories with a confirmed fix-hunk line, and the precision of confirmed lines (population B plus confirmed lines in A).",
    "Triage top-5 reach with family focus (sink_coverage_cli evaluate), for comparison with Q6.",
-   "Alerts in changed files per scored case for each arm."
+   "Alerts in changed files per scored case for each arm.",
+   "Triage top-1/3/5/10 reach without rule priors (triage_without_priors): the ordering the signed deep-audit product uses today.",
+   "Every reach and confirmed-tier figure again over the 72 advisories whose repository appears in no earlier evidence file (docs/evidence/q7-repo-disjoint-cases.json, evaluate --subset).",
+   "Unreadable cases and lines for each arm, by reason."
   ],
   "comparison": "Q6 for context only (different advisories): union 58/132, family-focused top-5 50/132, top-5 precision 28/200."
  },
@@ -143,5 +152,10 @@
    "windows_opengrep.exe": "fae553cdfd1badcb30a480ec5c47e3e14355744167bff4303dc45ab436253e7a",
    "linux": "d6a68a84c01a3d8ee933f60847decf1b4d0fd7791a26833b32b95922baf28974"
   }
- }
+ },
+ "limitations": [
+  "47 of the 119 advisories share a repository with an earlier evidence file (Q5 and Q6 among them). Rules, priors and the router's 10 memory examples were developed on Q5 and Q6, so the repository-disjoint subset is reported alongside every router figure.",
+  "The advisories are public. Packets show only file paths and code, never the repository, advisory, CWE or fix, but a model may still recognise a well-known fix.",
+  "The router and labelling run as scripts with model subagents; they are not part of the signed deep-audit worker. Signed reviews rank leads with triage without priors."
+ ]
 }

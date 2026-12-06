@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { checkRuleFile, CONTROLS_DIR, diffHunks, loadPriors, normalizeLeadPath, parseControls, PRIORS_PATH, PROFILE_PATH, RULES_PATH,
-  evaluateScores, messageById, ruleResolver, rulePriors, sarifLeads, wilson, silenceReport, tierById, triageLeads, verifyControls } from './sink_coverage.mjs';
+  evaluateScores, messageById, rowPacketPaths, ruleResolver, rulePriors, sarifLeads, wilson, silenceReport, tierById, triageLeads, verifyControls } from './sink_coverage.mjs';
 import { LEAD_NOTICE, main, parseOptions, sarifReader, UsageError } from './sink_coverage_cli.mjs';
 
 const rulesText = readFileSync(RULES_PATH, 'utf8');
@@ -33,6 +33,23 @@ test('rule-file check rejects a drifted hash, a second CWE and a missing tier', 
   assert.ok(problems.includes('x: tier must be sink-coverage or lead'));
   assert.ok(problems.includes('y: languages must be parser languages'));
   assert.ok(problems.includes('y: needs the shared test/vendor excludes'));
+  // The text tier is read from both the id and metadata; they must agree.
+  const lead = rulesText.match(/- id: (lead\.[\w-]+)/)[1];
+  const mislabelled = rulesText.replace(`- id: ${lead}`, `- id: ${lead.replace('lead.', 'python.')}`);
+  const renamed = checkRuleFile(mislabelled, { ...profile, ruleset_sha256: createHash('sha256').update(mislabelled).digest('hex') });
+  assert.ok(renamed.problems.some(problem => problem.endsWith('tier lead must match a lead.* id')));
+});
+
+test('SARIF uris decode like the recall harness and ties break by code unit, not locale', () => {
+  const report = uri => ({ runs: [{ results: [{ ruleId: 'r', locations: [{ physicalLocation: { artifactLocation: { uri }, region: { startLine: 1 } } }] }] }] });
+  assert.equal(sarifLeads(report('my%20file.py'))[0].path, 'my file.py');
+  assert.equal(sarifLeads(report('a%2Bb.py'), new Set(['a%2Bb.py']))[0].path, 'a%2Bb.py');
+  assert.deepEqual(rowPacketPaths({ source_packets: { old: [{ path: './x/y.py' }] } }), new Set(['x/y.py']));
+  assert.equal(rowPacketPaths({}), null);
+  const rules = [{ id: 'python.sink-param-to-path', cwes: ['CWE-22'], family: 'path', tier: 'sink-coverage' }];
+  const leads = ['_x.py', 'A.PY', 'b.py', 'Z.py', 'ä.py'].map(path => ({ rule: 'python.sink-param-to-path', path, line: 1 }));
+  const order = triageLeads(leads, rules, { budget: 10 }).review.map(item => item.path);
+  assert.deepEqual(order, ['A.PY', 'Z.py', '_x.py', 'b.py', 'ä.py']);
 });
 
 test('every rule has a positive fixture control and every control names a real rule', () => {

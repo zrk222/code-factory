@@ -27,6 +27,9 @@ on:
       - scripts/recall_*.mjs
       - scripts/sink_coverage*.mjs
       - scripts/lead_router*.mjs
+      - deploy/deep-adapters/router/**
+      - docs/evidence/fresh-test-plan-q7.json
+      - docs/evidence/q7-repo-disjoint-cases.json
       - scripts/verify_codeql_cross_file.mjs
       - scripts/verify_codeql_structural.mjs
       - scripts/select_worker_targets*.mjs
@@ -59,6 +62,9 @@ on:
       - scripts/recall_*.mjs
       - scripts/sink_coverage*.mjs
       - scripts/lead_router*.mjs
+      - deploy/deep-adapters/router/**
+      - docs/evidence/fresh-test-plan-q7.json
+      - docs/evidence/q7-repo-disjoint-cases.json
       - scripts/verify_codeql_cross_file.mjs
       - scripts/verify_codeql_structural.mjs
       - scripts/select_worker_targets*.mjs
