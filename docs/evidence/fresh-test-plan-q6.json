@@ -1,7 +1,7 @@
 {
  "schema": "factory.recall-heldout-plan.v1",
  "registered_at": "2026-12-05",
- "status": "registered 2026-12-05 before any scan; not yet scored",
+ "status": "registered 2026-12-05; scored once 2026-12-06 on MSI at 416e682c; result in heldout-recall-results-20261206-q6.json; spent for fresh evaluation",
  "purpose": "Untouched test of the sink-coverage lane and its lead triage, built on the spent Q5 cohort (development data). Q5 development numbers are optimistic because rules were written after reading Q5 misses; this cohort decides the claim.",
  "cohort": {
   "file": "heldout-recall-manifest-20261205-q6.json",

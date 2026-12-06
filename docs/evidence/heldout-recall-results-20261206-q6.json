@@ -1,0 +1,232 @@
+{
+ "schema": "factory.recall-heldout-result.v1",
+ "recorded_at": "2026-12-06",
+ "plan": {
+  "file": "fresh-test-plan-q6.json",
+  "sha256": "4c03d40eb2bd172b489a0a6080b02e128ff625923bd87cb55c77cbb54f0299b9"
+ },
+ "cohort": {
+  "file": "heldout-recall-manifest-20261205-q6.json",
+  "cases_sha256": "0347024f143cbc066b19133e0f28b1ea947ec3dd5c3977f549bd93e96f3186eb",
+  "registered": 132,
+  "window": [
+   "2025-10-01",
+   "2025-12-31"
+  ]
+ },
+ "run": {
+  "who": "Codex on MSI (chosen by the user 2026-12-06)",
+  "commit": "416e682ca2ef5a211407e74619b6e340872011b8",
+  "pins": "checked before scanning (pins ok); ruleset, profile and manifest hashes in both scores equal the plan",
+  "engine": {
+   "executable": "opengrep.exe",
+   "executable_sha256": "fae553cdfd1badcb30a480ec5c47e3e14355744167bff4303dc45ab436253e7a",
+   "version": "2.1.0"
+  },
+  "engine_args": [
+   "--timeout=15",
+   "--jobs=1"
+  ],
+  "case_workers": 4,
+  "scanner_path_policy": "opengrep-2.1.0-target-inventory-v1",
+  "fresh_evaluations": 1
+ },
+ "files": {
+  "q6-baseline-score.json": "5b0748df91655cbd3ec12dc1fa31ef482b502c84717071ca2e7479cb1bcae21d",
+  "q6-sink-score.json": "88adce97dfcf4a126e37b8a66f3a5dcecc82fde9302e6623e29014e040ac0dba",
+  "q6-evaluation.json": "0ddc0b73917e0c5bd2c206cd8f9162fd54093d49a6bab6ee64a5aff15e341462"
+ },
+ "status_counts": {
+  "scored": 119,
+  "no_in_language_source_change": 12,
+  "no_old_side_source": 1
+ },
+ "primary": {
+  "metric": "Union strict hits (baseline OR sink coverage) over all registered advisories",
+  "hits": 58,
+  "of": 132,
+  "rate": 0.4394,
+  "wilson95": [
+   0.3576,
+   0.5246
+  ]
+ },
+ "baseline": {
+  "hits": 19,
+  "of": 132,
+  "rate": 0.1439,
+  "wilson95": [
+   0.0941,
+   0.2139
+  ]
+ },
+ "sink_coverage": {
+  "hits": 56,
+  "of": 132,
+  "rate": 0.4242,
+  "wilson95": [
+   0.3432,
+   0.5095
+  ]
+ },
+ "union_gain_over_baseline": 39,
+ "baseline_only_hits": 2,
+ "triage_with_family_focus": {
+  "top_1": {
+   "hits": 36,
+   "of": 132,
+   "rate": 0.2727,
+   "wilson95": [
+    0.204,
+    0.3543
+   ]
+  },
+  "top_3": {
+   "hits": 46,
+   "of": 132,
+   "rate": 0.3485,
+   "wilson95": [
+    0.2725,
+    0.433
+   ]
+  },
+  "top_5": {
+   "hits": 50,
+   "of": 132,
+   "rate": 0.3788,
+   "wilson95": [
+    0.3006,
+    0.4639
+   ]
+  },
+  "top_10": {
+   "hits": 53,
+   "of": 132,
+   "rate": 0.4015,
+   "wilson95": [
+    0.3218,
+    0.4868
+   ]
+  }
+ },
+ "review_cost": {
+  "baseline_alerts_in_changed_files": 133,
+  "sink_alerts_in_changed_files": 4508,
+  "baseline_per_scored_case": 1.12,
+  "sink_per_scored_case": 37.88,
+  "sink_fix_side_residual_alerts": 256,
+  "baseline_fix_side_residual_alerts": 16
+ },
+ "by_family": {
+  "xss": {
+   "registered": 51,
+   "baseline": 1,
+   "sink_coverage": 16,
+   "union": 16
+  },
+  "path": {
+   "registered": 29,
+   "baseline": 3,
+   "sink_coverage": 19,
+   "union": 19
+  },
+  "code": {
+   "registered": 15,
+   "baseline": 0,
+   "sink_coverage": 3,
+   "union": 3
+  },
+  "cmd": {
+   "registered": 13,
+   "baseline": 6,
+   "sink_coverage": 5,
+   "union": 7
+  },
+  "deser": {
+   "registered": 12,
+   "baseline": 6,
+   "sink_coverage": 9,
+   "union": 9
+  },
+  "sql": {
+   "registered": 8,
+   "baseline": 3,
+   "sink_coverage": 3,
+   "union": 3
+  },
+  "overflow": {
+   "registered": 2,
+   "baseline": 0,
+   "sink_coverage": 0,
+   "union": 0
+  },
+  "tls": {
+   "registered": 1,
+   "baseline": 0,
+   "sink_coverage": 0,
+   "union": 0
+  },
+  "incl": {
+   "registered": 1,
+   "baseline": 0,
+   "sink_coverage": 1,
+   "union": 1
+  }
+ },
+ "by_ecosystem": {
+  "PyPI": {
+   "registered": 35,
+   "baseline": 8,
+   "sink_coverage": 21,
+   "union": 22
+  },
+  "npm": {
+   "registered": 32,
+   "baseline": 7,
+   "sink_coverage": 13,
+   "union": 14
+  },
+  "Packagist": {
+   "registered": 30,
+   "baseline": 0,
+   "sink_coverage": 12,
+   "union": 12
+  },
+  "Go": {
+   "registered": 15,
+   "baseline": 2,
+   "sink_coverage": 7,
+   "union": 7
+  },
+  "Maven": {
+   "registered": 15,
+   "baseline": 2,
+   "sink_coverage": 3,
+   "union": 3
+  },
+  "crates.io": {
+   "registered": 3,
+   "baseline": 0,
+   "sink_coverage": 0,
+   "union": 0
+  },
+  "RubyGems": {
+   "registered": 1,
+   "baseline": 0,
+   "sink_coverage": 0,
+   "union": 0
+  },
+  "NuGet": {
+   "registered": 1,
+   "baseline": 0,
+   "sink_coverage": 0,
+   "union": 0
+  }
+ },
+ "verification": "Claude recomputed baseline, sink-coverage and union hits, the Wilson intervals and the manifest, ruleset, profile and engine pins from the two score files; the triage figures are the evaluator's, read from retained SARIF with digest checks (zero unreadable reports).",
+ "limits": [
+  "Precision is not measured: sink-coverage alerts are review leads, and the lane raises about 34 times the baseline alerts in changed files.",
+  "Triage reach uses the advisory's CWE family as focus; without it, Q5 development showed lower reach.",
+  "One registered cohort of 132; the sink-coverage lane is not yet in the signed deep-audit worker image."
+ ]
+}

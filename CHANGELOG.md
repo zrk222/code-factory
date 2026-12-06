@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- Add a high-recall sink-coverage lane (`deploy/deep-adapters/rules/semgrep-sink-coverage.yml`, 73 LOW-confidence rules in ten languages) whose alerts are review leads, not findings. `node scripts/sink_coverage_cli.mjs triage` ranks leads by rule type, agreement, per-rule yield and diff scope, gives each line its reasons, and says why a bug family produced nothing. On the spent Q5 cases (development data, Semgrep stand-in) the union with the current detector reached 158 of 300 scored cases (baseline 30), at 19.4 alerts per changed KLOC against 0.49; rules were written after reading Q5 misses, so this is optimistic. The claim waits on the untouched Oct–Dec 2025 cohort of 132 advisories, [registered before any scan](docs/evidence/fresh-test-plan-q6.json). The lane is not yet part of the signed deep-audit worker image.
+- Add a high-recall sink-coverage lane (`deploy/deep-adapters/rules/semgrep-sink-coverage.yml`, 73 LOW-confidence rules in ten languages) whose alerts are review leads, not findings. On a fresh held-out set of 132 advisories published October–December 2025, frozen before any scan and scored once, the current detector and the new lane together put a CWE-family alert on the vulnerable lines for **58 (43.9%, Wilson 95% 35.8–52.5%)**, against 19 (14.4%, 9.4–21.4%) for the current detector alone. The cost is about 34 times as many alerts in changed files (38 per scored case against 1.1). See the [Q6 receipt](docs/evidence/heldout-recall-results-20261206-q6.json).
+- `node scripts/sink_coverage_cli.mjs triage` ranks those leads by rule type, rule agreement, per-rule yield, file busyness and diff scope, gives each line its reasons, and says why a bug family produced nothing. With the advisory's bug family as focus, reading the top 5 lines per case reached 50 of the 132 advisories (37.9%). The lane is not yet part of the signed deep-audit worker image.
 
 ## 0.52.0 — 2026-12-04
 
