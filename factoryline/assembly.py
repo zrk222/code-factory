@@ -411,6 +411,14 @@ def _release_contract_path_from_ref(root: Path, reference: object) -> Path:
     raise ValueError("continuation release checkpoint is invalid")
 
 
+class _ReleaseEvidenceError(ValueError):
+    def __init__(self, issue: dict):
+        super().__init__("release contract evidence binding is stale or invalid")
+        self.marker = issue["marker"]
+        self.reason = issue["reason"]
+        self.evidence_complete = issue.get("evidence_complete")
+
+
 def _validate_release_contract_value(
     root: Path, feature: str, value: object
 ) -> dict[str, Any]:
@@ -432,7 +440,7 @@ def _validate_release_contract_value(
             value.get("candidate"),
         )
         if issue:
-            raise ValueError("release contract evidence binding is stale or invalid")
+            raise _ReleaseEvidenceError(issue)
     except (OSError, UnicodeDecodeError, TypeError, ValueError, KeyError) as exc:
         if str(exc).startswith("release contract "):
             raise
@@ -989,6 +997,8 @@ class _AssemblyStage:
     stage_id: str
     required: bool
     present: bool
+    release_policy_path: Path | None = None
+    release_policy_digest: str | None = None
 
 
 def _plan_assembly_stage(
@@ -1021,6 +1031,8 @@ def _plan_assembly_stage(
             root, feature, stage_id, release_contract_path, release_contract_value
         ),
         installed[module].installed,
+        release_contract_path,
+        (release_contract_value or {}).get("policy_digest"),
     )
 
 
@@ -1081,6 +1093,36 @@ def _assembly_scope_blocked(
         )
         return True
     return False
+
+
+def _assembly_ship_policy_blocked(
+    root: Path,
+    feature: str,
+    stage: _AssemblyStage,
+    report: dict,
+    activity: LiveActivity,
+) -> bool:
+    if stage.stage_id != "forgeline:ship" or stage.release_policy_path is None:
+        return False
+    reason = "release_contract_changed_or_invalid"
+    marker = "RELEASE_CONTRACT_EVIDENCE_BLOCKED"
+    complete = None
+    try:
+        policy, _ = _read_release_contract(root, feature, stage.release_policy_path)
+        if policy["policy_digest"] == stage.release_policy_digest:
+            return False
+    except _ReleaseEvidenceError as exc:
+        reason, marker = exc.reason, exc.marker
+        complete = exc.evidence_complete
+    except ValueError:
+        pass
+    _assembly_stage_failure(stage, report, activity, reason, marker)
+    if complete is not None:
+        report["stages"][-1]["evidence_complete"] = complete
+    report["next"] = (
+        f"Resolve the release evidence issue and rerun factory assemble {feature}."
+    )
+    return True
 
 
 def _assembly_availability_action(
@@ -1983,7 +2025,9 @@ def _assembly_stage_halts(
     if dry_run:
         _assembly_dry_run(stage, report, activity)
         return False
-    return not _execute_assembly_stage(
+    return _assembly_ship_policy_blocked(
+        root, feature, stage, report, activity
+    ) or not _execute_assembly_stage(
         root, feature, stage, meterlog, run_id, release_binding, report, activity
     )
 

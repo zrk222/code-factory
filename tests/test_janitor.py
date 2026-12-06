@@ -749,6 +749,259 @@ def test_janitor_ci_blocks_native_bound_secret_and_leaves_leads_unchanged(
     )
 
 
+def test_required_janitor_release_evidence_binds_scope_and_signer(
+    tmp_path, janitor_signers, monkeypatch
+):
+    from hashlib import sha256
+
+    from factoryline import cli_ops
+    from factoryline.release_contract import _external_evidence
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    root = root.resolve()
+    _janitor_make_repo(root)
+    specimen = "ghp_" + "37gZ" * 9
+    (root / "advisory.txt").write_text(f'value = "{specimen}"\n', encoding="utf-8")
+    cli_ops._janitor_git(root, "add", "advisory.txt")
+    cli_ops._janitor_git(
+        root,
+        "-c",
+        "user.name=fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "commit",
+        "-m",
+        "Add inert advisory fixture",
+    )
+    private, public = janitor_signers["workspace"]
+    monkeypatch.setenv("FACTORY_JANITOR_PUBLIC_KEY", str(public))
+    key = cli_ops._janitor_key(private)
+    monkeypatch.setenv(
+        "FACTORY_JANITOR_PUBLIC_KEY_SHA256",
+        sha256(cli_ops._janitor_public(key.public_key())).hexdigest(),
+    )
+    body = cli_ops._janitor_guard(root)
+    assert body["leads"] and not body["findings"]
+    receipt = root / "guard.json"
+    declared = {"janitor:guard"}
+    candidate = {"source_commit": body["head"]}
+
+    def check(value, expected_sha256=None):
+        receipt.write_text(
+            json.dumps(cli_ops._janitor_seal(value, key)), encoding="utf-8"
+        )
+        return _external_evidence(
+            root,
+            declared,
+            {
+                "janitor:guard": {
+                    "receipt": receipt.name,
+                    "sha256": expected_sha256
+                    or sha256(receipt.read_bytes()).hexdigest(),
+                }
+            },
+            candidate,
+        )
+
+    digests, issue = check(body)
+    assert issue is None and digests.keys() == declared
+    replacement = {**body, "receipt_id": "replacement"}
+    assert check(replacement)[1] is None
+    assert check(replacement, digests["janitor:guard"])[1]["marker"] == (
+        "JANITOR_RELEASE_RECEIPT_CHANGED"
+    )
+    assert _external_evidence(root, set(), {}, candidate) == ({}, None)
+    assert _external_evidence(root, declared, {}, candidate)[1]["marker"] == (
+        "RELEASE_CONTRACT_EVIDENCE_REQUIRED"
+    )
+    diff = cli_ops._janitor_guard(root, base="HEAD")
+    assert diff["scope"] == "diff" and diff["base"] == body["head"]
+    assert check(diff)[1]["marker"] == "JANITOR_RELEASE_EVIDENCE_INVALID"
+    assert check({**body, "state": "INCOMPLETE"})[1]["marker"] == (
+        "JANITOR_RELEASE_EVIDENCE_INCOMPLETE"
+    )
+    assert check({**body, "inputs": body["inputs"][1:]})[1]["marker"] == (
+        "JANITOR_RELEASE_EVIDENCE_INCOMPLETE"
+    )
+    finding = {
+        "classification": "real_secret",
+        "code": "SECURITY_HARDCODED_SECRET",
+        "path": body["leads"][0]["path"],
+        "line": body["leads"][0]["line"],
+        "lead_snippet_hash": body["leads"][0]["snippet_hash"],
+        "classifier": "source-role-v3",
+    }
+    assert check({**body, "blocked": True, "findings": [finding]})[1]["marker"] == (
+        "JANITOR_RELEASE_FINDING"
+    )
+    _, issue = check(
+        {**body, "blocked": True, "findings": [finding], "state": "INCOMPLETE"}
+    )
+    assert issue["marker"] == "JANITOR_RELEASE_FINDING"
+    assert issue["evidence_complete"] is False
+    with monkeypatch.context() as context:
+        context.setenv("FACTORY_JANITOR_PUBLIC_KEY", str(janitor_signers["human"][1]))
+        assert check(body)[1]["marker"] == "JANITOR_RELEASE_EVIDENCE_INVALID"
+    (root / "clean.py").write_text("x = 2\n", encoding="utf-8")
+    assert check(body)[1]["marker"] == "JANITOR_RELEASE_WORKTREE_CHANGED"
+    for flag in ("assume-unchanged", "skip-worktree"):
+        cli_ops._janitor_git(root, "update-index", f"--{flag}", "clean.py")
+        assert not cli_ops._janitor_git(
+            root, "status", "--porcelain", "-z", "--untracked-files=no"
+        )
+        assert check(body)[1]["marker"] == "JANITOR_RELEASE_WORKTREE_CHANGED"
+        cli_ops._janitor_git(root, "update-index", f"--no-{flag}", "clean.py")
+    cli_ops._janitor_git(root, "restore", "--", "clean.py")
+    cli_ops._janitor_git(
+        root,
+        "-c",
+        "user.email=test@example.invalid",
+        "-c",
+        "user.name=fixture",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "New HEAD",
+    )
+    assert check(body)[1]["marker"] == "JANITOR_RELEASE_EVIDENCE_INVALID"
+
+
+def test_janitor_receipt_replacement_halts_ship_and_resume(
+    tmp_path, janitor_signers, monkeypatch
+):
+    from hashlib import sha256
+    from types import SimpleNamespace
+
+    from factoryline import assembly, cli_ops, release_contract
+    from factoryline import canonical_sha
+
+    root = (tmp_path / "repo").resolve()
+    root.mkdir()
+    _janitor_make_repo(root)
+    private, public = janitor_signers["workspace"]
+    key = cli_ops._janitor_key(private)
+    monkeypatch.setenv("FACTORY_JANITOR_PUBLIC_KEY", str(public))
+    monkeypatch.setenv(
+        "FACTORY_JANITOR_PUBLIC_KEY_SHA256",
+        sha256(cli_ops._janitor_public(key.public_key())).hexdigest(),
+    )
+    body = cli_ops._janitor_guard(root)
+    receipt = root / "guard.json"
+    receipt.write_text(json.dumps(cli_ops._janitor_seal(body, key)), encoding="utf-8")
+    original_receipt = receipt.read_bytes()
+    contract = root / "release.json"
+    policy = {
+        "schema": release_contract.SCHEMA,
+        "feature": "fixture",
+        "approved_by": "fixture",
+        "oracle_contract": "oracle.json",
+        "oracle_contract_sha256": "0" * 64,
+        "candidate": {"source_commit": body["head"], "source_version": "1.0.0"},
+        "required_stages": ["janitor:guard"],
+        "evidence": {
+            "janitor:guard": {
+                "receipt": receipt.name,
+                "sha256": sha256(original_receipt).hexdigest(),
+            }
+        },
+    }
+    policy["policy_digest"] = canonical_sha(policy)
+    contract.write_text(json.dumps(policy), encoding="utf-8")
+    monkeypatch.setattr(
+        release_contract,
+        "_oracle_binding",
+        lambda _, value: (
+            (value["oracle_contract_sha256"], value["policy_digest"]),
+            None,
+        ),
+    )
+    monkeypatch.setattr(
+        cli_ops,
+        "_janitor_capture",
+        lambda *args: pytest.fail("release verification tried to recapture source"),
+    )
+    assert release_contract.verify_release_contract(root, "fixture", contract, set())[
+        "ok"
+    ]
+    checkpoint = {
+        "policy_path": assembly._release_contract_path_ref(root, contract),
+        "policy_sha256": sha256(contract.read_bytes()).hexdigest(),
+        "policy_digest": policy["policy_digest"],
+    }
+    replacement = {**body, "receipt_id": "second-valid-receipt"}
+    receipt.write_text(
+        json.dumps(cli_ops._janitor_seal(replacement, key)), encoding="utf-8"
+    )
+    with pytest.raises(
+        ValueError, match="resume release contract is missing or invalid"
+    ):
+        assembly._resolve_checkpointed_release_contract(
+            root, "fixture", None, checkpoint
+        )
+    stage = assembly._AssemblyStage(
+        "forgeline",
+        "forge",
+        ["ship", "fixture"],
+        "ship",
+        "forgeline:ship",
+        True,
+        True,
+        contract,
+        policy["policy_digest"],
+    )
+    invoked = []
+    monkeypatch.setattr(assembly, "run_cli_detailed", lambda *a, **k: invoked.append(a))
+    report = {"stages": []}
+    activity = SimpleNamespace(stage_finished=lambda *args: None)
+    assert assembly._assembly_stage_halts(
+        root, "fixture", False, stage, {}, None, "fixture-run", report, activity
+    )
+    assert not invoked
+    assert report["stages"][0]["marker"] == "JANITOR_RELEASE_RECEIPT_CHANGED"
+    receipt.write_bytes(original_receipt)
+    resumed_path, resumed_policy, resumed_hash = (
+        assembly._resolve_checkpointed_release_contract(
+            root, "fixture", None, checkpoint
+        )
+    )
+    assert (resumed_path, resumed_policy, resumed_hash) == (
+        contract,
+        policy,
+        checkpoint["policy_sha256"],
+    )
+
+
+def test_janitor_ci_returns_incomplete_for_a_signed_partial_capture(
+    tmp_path, janitor_signers, monkeypatch, capsys
+):
+    from factoryline import cli_ops
+    from factoryline.cli_bootstrap import main
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _janitor_make_repo(repo)
+    monkeypatch.setattr(cli_ops, "_JANITOR_FILE_BYTES", 5)
+    private, public = janitor_signers["workspace"]
+    result = main(
+        [
+            "ops",
+            "janitor",
+            "guard",
+            "--ci",
+            "--root",
+            str(repo),
+            "--signing-key",
+            str(private),
+        ]
+    )
+    body = cli_ops._janitor_verify(
+        json.loads(capsys.readouterr().out), cli_ops._janitor_trust(public), "guard"
+    )
+    assert result == 2
+    assert body["state"] == "INCOMPLETE" and not body["findings"]
+
+
 def test_janitor_studio_checks_signature_workspace_and_safe_projection(
     tmp_path, janitor_signers, monkeypatch
 ):

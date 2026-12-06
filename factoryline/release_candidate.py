@@ -1061,7 +1061,7 @@ def _metadata_preflight(
 
 
 def _supply_chain_preflight(
-    workspace: Path, manifest: Path | None
+    workspace: Path, manifest: Path | None, artifacts: dict[str, Any]
 ) -> tuple[dict[str, Any], dict[str, Any] | None, list[dict[str, str]]]:
     """Verify optional supply-chain evidence without granting release authority."""
     if manifest is None:
@@ -1071,7 +1071,12 @@ def _supply_chain_preflight(
     try:
         path = _inside(workspace, Path(manifest), "supply-chain manifest")
         value = json.loads(path.read_text(encoding="utf-8"))
-        result = evaluate_supply_chain(workspace, value)
+        expected_artifacts = {
+            (item["path"], item["sha256"]) for item in artifacts["artifacts"]
+        }
+        result = evaluate_supply_chain(
+            workspace, value, expected_artifacts=expected_artifacts
+        )
     except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
         result = {
             "schema": "factory.supply-chain-receipt.v1",
@@ -1413,7 +1418,7 @@ def release_candidate_preflight(
     checks.append(metadata_check)
     blockers.extend(metadata_blockers)
     supply_chain, supply_check, supply_blockers = _supply_chain_preflight(
-        workspace, supply_chain_manifest
+        workspace, supply_chain_manifest, artifacts
     )
     if supply_check:
         checks.append(supply_check)

@@ -508,7 +508,10 @@ def _janitor_git(root: Path, *arguments: str, **options: Any) -> bytes:
     import subprocess
 
     result = subprocess.run(
-        ["git", "-C", str(root), *arguments], capture_output=True, timeout=30, **options
+        ["git", "--no-replace-objects", "-C", str(root), *arguments],
+        capture_output=True,
+        timeout=30,
+        **options,
     )
     if result.returncode:
         raise ValueError(f"Janitor Git operation failed: {arguments[0]}")
@@ -858,16 +861,19 @@ def _janitor_selected(
     )
 
 
-def _janitor_changed(root: Path, base: str, head: str) -> bytes:
-    ancestor = (
+def _janitor_commit(root: Path, revision: str) -> str:
+    return (
         _janitor_git(
-            root, "rev-parse", "--verify", "--end-of-options", base + "^{commit}"
+            root, "rev-parse", "--verify", "--end-of-options", revision + "^{commit}"
         )
         .decode()
         .strip()
     )
+
+
+def _janitor_changed(root: Path, base: str, head: str) -> bytes:
     return _janitor_git(
-        root, "diff", "--name-only", "--diff-filter=ACMR", "-z", ancestor, head, "--"
+        root, "diff", "--name-only", "--diff-filter=ACMR", "-z", base, head, "--"
     )
 
 
@@ -1565,6 +1571,124 @@ def _janitor_history_scan(root: Path, snapshot: bytes) -> dict:
     }
 
 
+def _janitor_scope_binding(selection: list, *, staged: bool, base: str | None) -> dict:
+    from . import canonical_sha
+    from .the_janitor_core import _RULESET_NAMES, _SKIP_PARTS
+
+    def excluded(path: Path) -> bool:
+        return bool(
+            _SKIP_PARTS.intersection(path.parts[:-1])
+            or _RULESET_NAMES.search(path.name)
+        )
+
+    return {
+        "scope": "index" if staged else "diff" if base else "tree",
+        "base": base,
+        "selection_sha256": canonical_sha(selection),
+        "policy_excluded_paths": [
+            name for name, _ in selection if excluded(Path(name))
+        ],
+        "classifier_policy": "source-role-v3",
+    }
+
+
+def _janitor_release_worktree_clean(root: Path) -> bool:
+    if _janitor_git(root, "status", "--porcelain", "-z", "--untracked-files=no"):
+        return False
+    entries = _janitor_git(root, "ls-files", "-v", "-z").split(b"\0")
+    return not any(entry[:1].islower() or entry.startswith(b"S ") for entry in entries)
+
+
+def verify_janitor_release_guard(
+    root: Path, path: Path, commit: str, expected_sha256: str
+) -> dict:
+    """Verify a signed observation of the release candidate's committed tree."""
+    import os
+
+    from . import CodedRuntimeError, sha256_hex
+    from .enterprise_receipts import _json_loads
+
+    configured = os.getenv("FACTORY_JANITOR_PUBLIC_KEY")
+    public_key = _janitor_trust(Path(configured) if configured else None)
+    if sha256_hex(_janitor_public(public_key)) != os.getenv(
+        "FACTORY_JANITOR_PUBLIC_KEY_SHA256"
+    ):
+        raise ValueError(
+            "Janitor release evidence requires the operator-pinned public key digest"
+        )
+    with _janitor_inside(root, path).open("rb") as handle:
+        raw = handle.read(32_000_001)
+    if len(raw) > 32_000_000:
+        raise ValueError("Janitor release evidence exceeds its size limit")
+    digest = sha256_hex(raw)
+    if digest != expected_sha256:
+        raise CodedRuntimeError(
+            "JANITOR_RELEASE_RECEIPT_CHANGED",
+            "Restore the approved Janitor receipt or review and reseal the release contract.",
+        )
+    body = _janitor_verify(_json_loads(raw), public_key, "guard")
+    if (body.get("root"), body.get("head"), _janitor_head(root)) != (
+        str(root),
+        commit,
+        commit,
+    ):
+        raise ValueError(
+            "Janitor release evidence does not match the checkout and candidate"
+        )
+    if not _janitor_release_worktree_clean(root):
+        raise CodedRuntimeError(
+            "JANITOR_RELEASE_WORKTREE_CHANGED",
+            "Use a clean, fully checked-out candidate with no hidden Git index entries.",
+        )
+    if body.get("source") != "committed" or body.get("scope") != "tree":
+        raise ValueError(
+            "Janitor release evidence requires a committed tree observation"
+        )
+    selection = _janitor_selected(root, staged=False, base=None)
+    binding = _janitor_scope_binding(selection, staged=False, base=None)
+    if any(body.get(field) != value for field, value in binding.items()):
+        raise ValueError("Janitor release evidence selection or policy has changed")
+    complete = _janitor_complete_guard(body, selection)
+    return {
+        "complete": complete,
+        "blocked": _janitor_release_findings(body),
+        "receipt_sha256": digest,
+    }
+
+
+def _janitor_release_findings(body: dict) -> bool:
+    findings = body["findings"]
+    if not isinstance(findings, list) or body["blocked"] is not bool(findings):
+        raise ValueError("Janitor release finding state is inconsistent")
+    leads = {
+        (item["path"], item["line"], item["snippet_hash"])
+        for item in body["leads"]
+        if item["tracked_in_git"] is True
+    }
+    if any(
+        (item["classification"], item["code"], item["classifier"])
+        != ("real_secret", "SECURITY_HARDCODED_SECRET", "source-role-v3")
+        or (item["path"], item["line"], item["lead_snippet_hash"]) not in leads
+        for item in findings
+    ):
+        raise ValueError("Janitor release finding lacks a classified source lead")
+    return bool(findings)
+
+
+def _janitor_complete_guard(body: dict, selection: list) -> bool:
+    import re
+
+    return (
+        body.get("state") == "OBSERVED"
+        and body.get("excluded_paths") == []
+        and body.get("classification") in {"CLASSIFIED", "NO_LEADS", "ADVISORY"}
+        and [item["path"] for item in body["inputs"]] == [name for name, _ in selection]
+        and all(
+            re.fullmatch(r"[0-9a-f]{64}", item["sha256"]) for item in body["inputs"]
+        )
+    )
+
+
 def _janitor_guard(
     root: Path,
     *,
@@ -1579,6 +1703,7 @@ def _janitor_guard(
         return _janitor_history(root)
 
     head = _janitor_head(root)
+    base = _janitor_commit(root, base) if base else None
     selection = _janitor_selected(root, staged=staged, base=base)
     with TemporaryDirectory(prefix="factory-janitor-guard-") as folder:
         stage = Path(folder).resolve()
@@ -1615,6 +1740,7 @@ def _janitor_guard(
         classification=classification,
         state="INCOMPLETE" if incomplete else "OBSERVED",
         next_action=next_action,
+        **_janitor_scope_binding(selection, staged=staged, base=base),
     )
 
 
@@ -3024,7 +3150,11 @@ def _janitor_guard_command(root: Path, args: Any, key: Any) -> int:
         return 2
     result = _janitor_store(root, body, key, args.receipt_out)
     print(json.dumps(result, sort_keys=True, indent=2))
-    return int(args.ci and body["blocked"])
+    if not args.ci:
+        return 0
+    if body["blocked"]:
+        return 1
+    return 2 if body["state"] == "INCOMPLETE" else 0
 
 
 def _janitor_readiness(args: Any, evaluate: Any) -> dict:
