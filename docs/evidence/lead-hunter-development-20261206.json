@@ -5,23 +5,99 @@
  "data": {
   "archive": "Spent Q5-Q7 development evidence prepared by Codex on MSI (dev-misses.tgz); cases where neither registered arm had a strict hit, with both changed-file sides and the full fix diff",
   "archive_sha256sums_sha256": "4b5139e1f1cc40d2672066712bd92085abaf8a780fb022c0677acaf53d56bbf5",
-  "q6": { "registered": 132, "static_union_hits": 58, "misses_with_in_language_change": 61, "no_in_language_change": 13 },
-  "q7": { "registered": 119, "static_union_hits": 50, "misses_with_in_language_change": 55, "no_in_language_change": 14 }
+  "q6": {
+   "registered": 132,
+   "static_union_hits": 58,
+   "misses_with_in_language_change": 61,
+   "no_in_language_change": 13
+  },
+  "q7": {
+   "registered": 119,
+   "static_union_hits": 50,
+   "misses_with_in_language_change": 55,
+   "no_in_language_change": 14
+  }
  },
  "method": "Each in-scope old-side changed file, numbered and blind (path and code only), read whole by one model subagent per batch; up to 8 lines per file with a family. Scored with the registered hunk rule (recall_harness scoreCase), the deleted-line rule, and a random-placement control: the same family-matching lines moved uniformly within the same files.",
  "runs": [
-  { "cohort": "Q7", "model": "Claude Sonnet", "prompt": "hunter.v1", "top": 8, "misses": 55, "hunk_hits": 26 },
-  { "cohort": "Q7", "model": "Claude Opus", "prompt": "hunter.v2", "top": 8, "misses": 55, "lines": 386, "hunk_hits": 38, "hunk_chance": 14.9, "deleted_hits": 27, "deleted_chance": 3.7, "top3_hunk_hits": 35 },
-  { "cohort": "Q7", "model": "Claude Fable", "prompt": "hunter.v2", "top": 8, "misses": 55, "hunk_hits": 38 },
-  { "cohort": "Q7", "model": "Opus and Fable union", "prompt": "hunter.v2", "top": 8, "misses": 55, "lines": 891, "hunk_hits": 40, "hunk_chance": 19.0, "deleted_hits": 31, "deleted_chance": 5.2,
-    "decision": "not adopted: twice the lines for two more hits, and fewer hits above chance (21.0 against 23.1)" },
-  { "cohort": "Q6", "model": "Claude Opus", "prompt": "hunter.v3 (deploy/deep-adapters/hunter/hunter.md body)", "prompt_sha256": "de665bad78e5dc00beb0b33e3f76cd7cb64fb8caec09005cb6e018ac15d69612",
-    "top": 8, "misses": 61, "lines": 425, "hunk_hits": 36, "hunk_chance": 14.3, "deleted_hits": 28, "deleted_chance": 5.5, "top3_hunk_hits": 33,
-    "note": "Validation of the pinned prompt on a second spent cohort. The prompt file's first line now reads hunter.v3; its body is byte-identical to the validated text." },
-  { "cohort": "Q6 and Q7", "model": "Claude Opus", "prompt": "hunter.v4 (second pass on the v3/v2 misses: 12 findings, 2 related lines each, at least 3 per file)", "prompt_sha256": "ec54be5474035958790d3f1814776cb3443aa3df0e5d202d951071d8c8442ea3",
-    "q6": { "misses": 25, "lines": 560, "hunk_hits": 11, "hunk_chance": 7.2, "primary_line_only_hunk_hits": 3, "primary_line_only_chance": 3.9 },
-    "q7": { "misses": 17, "lines": 463, "hunk_hits": 7, "hunk_chance": 4.5 },
-    "decision": "rejected: on the hard residue its lines do no better than random lines in the same files; the apparent gain is line density" }
+  {
+   "cohort": "Q7",
+   "model": "Claude Sonnet",
+   "prompt": "hunter.v1",
+   "top": 8,
+   "misses": 55,
+   "hunk_hits": 26
+  },
+  {
+   "cohort": "Q7",
+   "model": "Claude Opus",
+   "prompt": "hunter.v2",
+   "top": 8,
+   "misses": 55,
+   "lines": 386,
+   "hunk_hits": 38,
+   "hunk_chance": 14.9,
+   "deleted_hits": 27,
+   "deleted_chance": 3.7,
+   "top3_hunk_hits": 35
+  },
+  {
+   "cohort": "Q7",
+   "model": "Claude Fable",
+   "prompt": "hunter.v2",
+   "top": 8,
+   "misses": 55,
+   "hunk_hits": 38
+  },
+  {
+   "cohort": "Q7",
+   "model": "Opus and Fable union",
+   "prompt": "hunter.v2",
+   "top": 8,
+   "misses": 55,
+   "lines": 891,
+   "hunk_hits": 40,
+   "hunk_chance": 19.0,
+   "deleted_hits": 31,
+   "deleted_chance": 5.2,
+   "decision": "not adopted: twice the lines for two more hits, and fewer hits above chance (21.0 against 23.1)"
+  },
+  {
+   "cohort": "Q6",
+   "model": "Claude Opus",
+   "prompt": "hunter.v3 (deploy/deep-adapters/hunter/hunter.md body)",
+   "prompt_sha256": "de665bad78e5dc00beb0b33e3f76cd7cb64fb8caec09005cb6e018ac15d69612",
+   "top": 8,
+   "misses": 61,
+   "lines": 425,
+   "hunk_hits": 36,
+   "hunk_chance": 14.3,
+   "deleted_hits": 28,
+   "deleted_chance": 5.5,
+   "top3_hunk_hits": 33,
+   "note": "Validation of the pinned prompt on a second spent cohort. The prompt file's first line now reads hunter.v3; its body is byte-identical to the validated text."
+  },
+  {
+   "cohort": "Q6 and Q7",
+   "model": "Claude Opus",
+   "prompt": "hunter.v4 (second pass on the v3/v2 misses: 12 findings, 2 related lines each, at least 3 per file)",
+   "prompt_sha256": "ec54be5474035958790d3f1814776cb3443aa3df0e5d202d951071d8c8442ea3",
+   "q6": {
+    "misses": 25,
+    "lines": 560,
+    "hunk_hits": 11,
+    "hunk_chance": 7.2,
+    "primary_line_only_hunk_hits": 3,
+    "primary_line_only_chance": 3.9
+   },
+   "q7": {
+    "misses": 17,
+    "lines": 463,
+    "hunk_hits": 7,
+    "hunk_chance": 4.5
+   },
+   "decision": "rejected: on the hard residue its lines do no better than random lines in the same files; the apparent gain is line density"
+  }
  ],
  "projection": {
   "q6_union": "58 + 36 = 94 of 132 (71.2%)",
@@ -30,9 +106,36 @@
  },
  "chance_control_q7_static_arms": {
   "note": "Family-matching alerts in changed files placed at random over the same old-side files (pooled per case)",
-  "sink_coverage": { "hunk_hits": 47, "hunk_chance": 35.4, "deleted_hits": 34, "deleted_chance": 13.5 },
-  "baseline": { "hunk_hits": 17, "hunk_chance": 9.0, "deleted_hits": 14, "deleted_chance": 3.1 },
+  "sink_coverage": {
+   "hunk_hits": 47,
+   "hunk_chance": 35.4,
+   "deleted_hits": 34,
+   "deleted_chance": 13.5
+  },
+  "baseline": {
+   "hunk_hits": 17,
+   "hunk_chance": 9.0,
+   "deleted_hits": 14,
+   "deleted_chance": 3.1
+  },
   "finding": "The hunk rule counts the 5 context lines around each change; dense lanes score well on it partly by chance. Q8 reports the deleted-line rule and above-chance counts beside the registered metric."
  },
- "contamination": "Q6 and Q7 advisories predate the models' training cutoff; a model may recall a public fix. Q8 does too; a post-cutoff cohort is the clean check."
+ "contamination": "Q6 and Q7 advisories predate the models' training cutoff; a model may recall a public fix. Q8 does too; a post-cutoff cohort is the clean check.",
+ "confirmation_dev_q7": {
+  "method": "Hunter lines of the Q7 development run (Opus, hunter.v2, 55 miss cases) verified with lead_hunter_cli verify-packets and the router elephant prompt and memory (Claude Sonnet, 13 batches of 30), then confirm.",
+  "verified_lines": 383,
+  "elephant": {
+   "TP": 62,
+   "FP": 260,
+   "UNCLEAR": 61
+  },
+  "confirmed_fix_hunk_lines": 22,
+  "advisories_with_confirmed_fix_hunk": 14,
+  "precision_check": {
+   "method": "precision-packets over the 70 registered Q7 router-confirmed lines and the 62 hunter-confirmed lines (130 lines after merging two shared lines), lane-blind; one Claude Opus labeller with deploy/deep-adapters/hunter/labeller.md, no second labeller or adjudication (development estimate only).",
+   "all_confirmed": "114/130 TP (87.7%, Wilson 80.9-92.3), 15 UNCLEAR, 1 FP",
+   "sink_lane": "66/70 TP (94.3%); the registered Q7 protocol had found 65/70",
+   "hunter_lane": "50/62 TP (80.6%, Wilson 69.2-88.6), 12 UNCLEAR, 0 FP"
+  }
+ }
 }
