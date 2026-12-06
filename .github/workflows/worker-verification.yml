@@ -390,8 +390,12 @@ jobs:
           digest="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$tag" |
             awk -F@ -v image="$IMAGE" '$1 == image {print $2}')"
           [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
-          registry_config="$(docker buildx imagetools inspect --raw "$IMAGE@$digest" | jq -er '.config.digest')"
-          test "$registry_config" = "$CONFIG"
+          # The containerd image store reports the index digest as its image ID.
+          # Classic stores report the config digest for a single manifest.
+          if [[ "$digest" != "$CONFIG" ]]; then
+            registry_config="$(docker buildx imagetools inspect --raw "$IMAGE@$digest" | jq -er '.config.digest')"
+            test "$registry_config" = "$CONFIG"
+          fi
           printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
       - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be
         id: attest
