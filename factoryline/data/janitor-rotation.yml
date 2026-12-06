@@ -1,0 +1,25 @@
+workflow_spec: janitor_rotation
+version: 1
+metadata:
+  owner: enterprise-controls-maintainers
+  compliance: []
+inputs:
+  input_data:
+    text: string
+steps:
+  - id: extract_age
+    type: bounded_invocation
+    schema:
+      age_days: {type: int, min: -4000000, max: 4000000}
+      known_age: boolean
+    on_out_of_bounds: human_review
+  - id: recommend
+    type: branch
+    rules:
+      - if: "known_age == false"
+        then: {status: HUMAN_REVIEW, reason: "Creation date unavailable"}
+      - if: "age_days >= 90"
+        then: {status: DENIED, reason: "At least 90 days old"}
+      - else: {status: APPROVED, reason: "Under 90 days old"}
+outputs:
+  AuthResult: {status: "enum[DENIED, APPROVED, HUMAN_REVIEW]", reason: string}

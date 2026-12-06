@@ -1,4 +1,6 @@
 import builtins
+import datetime as _dt
+import json as _json
 import argparse
 import json
 import subprocess
@@ -6,6 +8,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+
+from factoryline import the_janitor_core as _janitor
+from factoryline.update_notifier import UpdateNotifierError, check_for_update
 
 from factoryline import provenance as bootstrap
 from factoryline import provenance as provenance_module
@@ -1521,3 +1526,575 @@ def test_workspace_policy319_cli_missing_decision_never_defaults_to_zero(
         == 2
     )
     assert "defect_policy_decision" not in json.loads(capsys.readouterr().out)
+
+
+def _update_manifest():
+    return {
+        "schema": "factory.update-manifest.v1",
+        "channel": "stable",
+        "releases": [
+            {
+                "version": "0.46.9",
+                "released_at": "2026-09-22T00:00:00Z",
+                "summary": "Blueprint artifact-chain receipts.",
+            },
+            {
+                "version": "0.46.7",
+                "released_at": "2026-09-19T00:00:00Z",
+                "summary": "Previous release.",
+            },
+        ],
+    }
+
+
+def test_update_notice_is_deterministic_and_authority_free() -> None:
+    notice = check_for_update("0.46.7", _update_manifest())
+
+    assert notice["marker"] == "UPDATE_AVAILABLE"
+
+    assert notice["latest_version"] == "0.46.9"
+
+    assert all(value is False for value in notice["authority"].values())
+
+    assert check_for_update("0.46.9", _update_manifest())["marker"] == "UP_TO_DATE"
+
+
+def test_update_manifest_rejects_wrong_channel_or_invalid_version() -> None:
+    with pytest.raises(UpdateNotifierError, match="channel"):
+        check_for_update("0.46.7", {**_update_manifest(), "channel": "nightly"})
+
+    with pytest.raises(UpdateNotifierError, match="semantic version"):
+        check_for_update("latest", _update_manifest())
+
+
+# ---------------------------------------------------------------------------
+# The Janitor (factoryline.the_janitor_core) — defensive hygiene core tests.
+# Appended to this existing module per file-ceiling policy (one new module,
+# tests live here). Covers: blame fields, leads-not-findings, sweep
+# no-delete-without-flag, 90-day rotation boundary, IR phase order +
+# human_required on revoke, receipt stability.
+# ---------------------------------------------------------------------------
+
+
+def _janitor_make_repo(tmp_path):
+    (tmp_path / "a.py").write_text('token = "ghp_' + "x" * 36 + '"\n', encoding="utf-8")
+    (tmp_path / "clean.py").write_text("x = 1\n", encoding="utf-8")
+    _janitor._run_git(tmp_path, "init")
+    _janitor._run_git(tmp_path, "add", "-A")
+    _janitor._run_git(
+        tmp_path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "seed"
+    )
+
+
+def test_janitor_blame_has_core_fields(tmp_path):
+    _janitor_make_repo(tmp_path)
+    result = _janitor.blame(tmp_path)
+    assert result["schema"] == "factory.janitor.blame.v1"
+    assert isinstance(result["remotes"], list)
+    for entry in result["traced"]:
+        assert {
+            "file",
+            "introduced_by",
+            "introduced_at",
+            "introducing_commit",
+            "touch_commits",
+        } <= set(entry)
+
+
+def test_janitor_guard_returns_leads_not_findings(tmp_path):
+    _janitor_make_repo(tmp_path)
+    leads = _janitor.guard(tmp_path)
+    assert isinstance(leads, list)
+    for lead in leads:
+        assert "basis" in lead and lead["basis"]
+        assert "kind" in lead
+        # Lead shape check: suspicion record carries no verdict field
+        assert "severity" not in lead and "verdict" not in lead
+
+
+def test_janitor_sweep_no_delete_without_flag(tmp_path):
+    victim = tmp_path / "stale.pid"
+    victim.write_text("123", encoding="utf-8")
+    before = victim.read_text()
+    _janitor.sweep(tmp_path)  # default: manifest only
+    assert victim.exists() and victim.read_text() == before
+    manifest = _janitor.sweep(tmp_path)
+    assert manifest["deletion_executed"] is False
+    assert any(c["path"].endswith("stale.pid") for c in manifest["candidate_files"])
+    # explicit flag flips executed bit
+    done = _janitor.sweep(tmp_path, execute=True)
+    assert done["deletion_executed"] is True
+    assert not victim.exists()
+
+
+def test_janitor_rotation_90day_boundary():
+    now = _dt.datetime(2026, 12, 6, 12, 0, 0)
+    keys = [
+        {
+            "identity": "edge-89d",
+            "created": "2026-09-08T12:00:00",
+            "source": "t",
+        },  # 89 days -> HOLD
+        {
+            "identity": "edge-90d",
+            "created": "2026-09-07T12:00:00",
+            "source": "t",
+        },  # 90 days -> ROTATE
+        {"identity": "no-date", "created": None, "source": "t"},
+    ]
+    out = _janitor.rotation_check(keys, now)
+    by_id = {r["identity"]: r for r in out}
+    assert by_id["edge-89d"]["recommendation"] == "HOLD"
+    assert by_id["edge-89d"]["within_policy"] is True
+    assert by_id["edge-90d"]["recommendation"] == "ROTATE"
+    assert by_id["edge-90d"]["within_policy"] is False
+    assert by_id["no-date"]["recommendation"] == "UNKNOWN_AGE"
+
+
+def test_janitor_ir_phase_order_and_human_revoke():
+    plan = _janitor.ir_phases({"leads": [1, 2], "severity": "HIGH"})
+    orders = [p["order"] for p in plan]
+    names = [p["name"] for p in plan]
+    assert orders == sorted(orders) == [1, 2, 3, 4]
+    assert names == ["guard", "revoke", "sweep", "rotate"]
+    revoke = next(p for p in plan if p["name"] == "revoke")
+    assert revoke["human_required"] is True and revoke["reversible"] is False
+    others = [p for p in plan if p["name"] != "revoke"]
+    assert all(not p["human_required"] for p in others)
+
+
+def test_janitor_receipt_payload_stable_and_signable():
+    obj = {"b": 2, "a": [1, 3]}
+    r1 = _janitor.receipt_payload(obj)
+    r2 = _janitor.receipt_payload(obj)
+    assert r1["payload_digest"] == r2["payload_digest"]
+    # canonical form must parse back
+    _json.loads(r1["signable_input"])
+    assert r1["schema"] == "factory.janitor.receipt.v1"
+
+
+def test_janitor_guard_respects_validator_shapes(tmp_path):
+    # code ABOUT keys (validators) must not become leads
+    p = tmp_path / "validator.py"
+    p.write_text(
+        'assert blob.contains("-----BEGIN PRIVATE KEY-----")\n', encoding="utf-8"
+    )
+    _janitor._run_git(tmp_path, "add", "-A")
+    _janitor._run_git(
+        tmp_path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "v"
+    )
+    assert _janitor.guard(tmp_path) == []
+
+
+@pytest.fixture
+def janitor_signers(tmp_path):
+    from factoryline.enterprise_receipts import generate_key_material
+
+    signers = {}
+    for name in ("workspace", "human", "ledger"):
+        folder = tmp_path / name
+        generate_key_material(
+            out_dir=folder, keyid=name, identity=name, issuer="fixture"
+        )
+        signers[name] = (folder / f"{name}.private.pem", folder / f"{name}.public.b64")
+    return signers
+
+
+def test_janitor_bootstrap_blame_signs_exact_payload_and_binds_git(
+    tmp_path, janitor_signers, capsys
+):
+    from base64 import urlsafe_b64decode
+
+    from factoryline.cli_bootstrap import main
+    from factoryline.cli_ops import _janitor_trust
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _janitor_make_repo(repo)
+    fake_remote = "https://placeholder@example.invalid/project"
+    _janitor._run_git(repo, "remote", "add", "origin", fake_remote)
+    private, public = janitor_signers["workspace"]
+    assert (
+        main(
+            [
+                "blame",
+                str(repo / "a.py"),
+                "--root",
+                str(repo),
+                "--signing-key",
+                str(private),
+            ]
+        )
+        == 0
+    )
+    raw = capsys.readouterr().out
+    envelope = json.loads(raw)
+    traced = envelope["body"]["traced"][0]
+    assert envelope["schema"] == "factory.janitor.blame.v1"
+    assert len(traced["introducing_commit"]) == 40 and traced["introduced_at"]
+    assert (
+        envelope["body"]["branch"]
+        and envelope["body"]["remotes"][0]["name"] == "origin"
+    )
+    assert fake_remote not in raw
+    signature = envelope["signature"]["sig"]
+    _janitor_trust(public).verify(
+        urlsafe_b64decode(signature + "=" * (-len(signature) % 4)),
+        envelope["receipt"]["signable_input"].encode("utf-8"),
+    )
+
+
+def test_janitor_precommit_uses_index_and_preserves_advisory_lead(
+    tmp_path, janitor_signers, capsys
+):
+    from factoryline.cli import main
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _janitor_make_repo(repo)
+    specimen = "ghp_" + "37gZ" * 9
+    target = repo / "pending.txt"
+    target.write_text(f'value = "{specimen}"\n', encoding="utf-8")
+    _janitor._run_git(repo, "add", "pending.txt")
+    target.write_text("unstaged replacement\n", encoding="utf-8")
+    private, _ = janitor_signers["workspace"]
+    assert (
+        main(
+            [
+                "ops",
+                "janitor",
+                "guard",
+                "--staged",
+                "--ci",
+                "--root",
+                str(repo),
+                "--signing-key",
+                str(private),
+            ]
+        )
+        == 0
+    )
+    raw = capsys.readouterr().out
+    body = json.loads(raw)["body"]
+    assert body["source"] == "staged" and not body["blocked"]
+    assert [lead["path"] for lead in body["leads"]] == ["pending.txt"]
+    assert set(body["leads"][0]) == set(_janitor.Lead.__dataclass_fields__)
+    assert specimen not in raw
+
+
+def test_janitor_only_admits_supported_source_role_finding():
+    from factoryline.cli_ops import _janitor_admitted
+
+    lead = {"path": "service.py", "line": 13, "snippet_hash": "abcdef"}
+    raw = {
+        "code": "SECURITY_HARDCODED_SECRET",
+        "path": lead["path"],
+        "line": lead["line"],
+    }
+    decision = {"raw_finding": raw, "tier": "SUPPORTED_DEFECT"}
+    report = {
+        "finding_tier_report": {
+            "ledger": [
+                {**decision, "tier": "NEEDS_CONTEXT"},
+                decision,
+                {**decision, "source_role_review": {"state": "unknown"}},
+            ]
+        }
+    }
+    result = _janitor_admitted(report, {("service.py", 13): lead})
+    assert len(result) == 1 and result[0]["classification"] == "real_secret"
+
+
+def test_janitor_sweep_refuses_drift_and_keeps_tracked_and_build_assets(
+    tmp_path, janitor_signers, monkeypatch
+):
+    from factoryline import cli_ops
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _janitor_make_repo(repo)
+    scope = repo / "sandbox"
+    scope.mkdir()
+    tracked = scope / "tracked.tmp"
+    tracked.write_text("preserve", encoding="utf-8")
+    _janitor._run_git(repo, "add", "sandbox/tracked.tmp")
+    discard = scope / "scratch.tmp"
+    discard.write_text("candidate", encoding="utf-8")
+    build = scope / ".next"
+    build.mkdir()
+    (build / "index.js").write_text("preserve build", encoding="utf-8")
+    private, _ = janitor_signers["workspace"]
+    key = cli_ops._janitor_key(private)
+    output = tmp_path / "plan.json"
+    args = SimpleNamespace(scope=Path("sandbox"), execute=False, plan=output)
+    initial = cli_ops._janitor_sweep(repo.resolve(), args, key)
+    cli_ops._janitor_store(repo.resolve(), initial, key, output)
+    assert discard.exists() and initial["plan"]["directories"] == []
+    args.execute = True
+
+    def change_during_confirmation(*_):
+        discard.write_text("replacement", encoding="utf-8")
+
+    monkeypatch.setattr(cli_ops, "_janitor_confirm", change_during_confirmation)
+    with pytest.raises(ValueError, match="changed during"):
+        cli_ops._janitor_sweep(repo.resolve(), args, key)
+    assert discard.exists()
+    args.execute = False
+    cli_ops._janitor_store(
+        repo.resolve(), cli_ops._janitor_sweep(repo.resolve(), args, key), key, output
+    )
+    args.execute = True
+    monkeypatch.setattr(cli_ops, "_janitor_confirm", lambda *_: None)
+    assert cli_ops._janitor_sweep(repo.resolve(), args, key)["removed"] == [
+        "scratch.tmp"
+    ]
+    assert not discard.exists() and tracked.exists() and (build / "index.js").exists()
+
+
+def _janitor_fixture_ledger(home, cli_ops, signer):
+    path = home / "mcp_full_keys.json"
+    path.write_text(
+        json.dumps(
+            {
+                "keys": [
+                    {
+                        "identity": "hold",
+                        "source": "fixture",
+                        "created": "2026-09-02",
+                    },
+                    {"identity": "due", "source": "fixture", "created": "2026-09-01"},
+                    {"identity": "untracked", "source": "fixture"},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    private, public = signer
+    rows, digest = cli_ops._janitor_ledger(path)
+    key = cli_ops._janitor_key(private)
+    receipt = home / "ledger-receipt.json"
+    cli_ops._janitor_store(
+        home,
+        cli_ops._janitor_body("ledger", ledger_sha256=digest, records=len(rows)),
+        key,
+        receipt,
+    )
+    return SimpleNamespace(
+        ledger=path,
+        ledger_receipt=receipt,
+        ledger_public_key=public,
+        as_of="2026-11-30",
+    )
+
+
+def test_janitor_hsf_rotation_uses_signed_ledger(tmp_path, janitor_signers):
+    import shutil
+
+    from factoryline import cli_ops
+
+    if not shutil.which("hsf"):
+        pytest.skip("HSF runtime is required for the compiled policy integration")
+    args = _janitor_fixture_ledger(tmp_path, cli_ops, janitor_signers["ledger"])
+    receipt = cli_ops._janitor_rotation(tmp_path, args)
+    assert (
+        receipt["policy"]["model_calls"] == 0 and receipt["policy"]["golden_cases"] == 4
+    )
+    assert [row["recommendation"] for row in receipt["recommendations"]] == [
+        "HOLD",
+        "ROTATE",
+        "UNKNOWN_AGE",
+    ]
+    assert "fixture token" not in json.dumps(receipt)
+    args.ledger.write_text('{"keys":[]}', encoding="utf-8")
+    with pytest.raises(ValueError, match="differ"):
+        cli_ops._janitor_rotation(tmp_path, args)
+
+
+def test_janitor_incident_pauses_and_resumes_with_independent_human_evidence(
+    tmp_path, janitor_signers, monkeypatch
+):
+    from factoryline import cli_ops
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _janitor_make_repo(repo)
+    (repo / "sandbox").mkdir()
+    evidence = tmp_path / "provider-confirmation.txt"
+    evidence.write_text(
+        "Synthetic proof that the human revoked the credential.", encoding="utf-8"
+    )
+    workspace, _ = janitor_signers["workspace"]
+    human_key, human = janitor_signers["human"]
+    args = SimpleNamespace(
+        run_id="fixture",
+        human_public_key=human,
+        resume=False,
+        record_revocation=None,
+        human_signing_key=human_key,
+        sweep_scope=Path("sandbox"),
+    )
+    key = cli_ops._janitor_key(workspace)
+    paused = cli_ops._janitor_ir(repo.resolve(), args, key)
+    assert paused["body"]["status"] == "PAUSED_HUMAN"
+    args.resume = True
+    assert cli_ops._janitor_ir(repo.resolve(), args, key) == paused
+    args.resume = False
+    args.record_revocation = evidence
+    attestations = []
+    monkeypatch.setattr(
+        cli_ops, "_janitor_confirm", lambda digest, *_: attestations.append(digest)
+    )
+    human_receipt = cli_ops._janitor_ir(repo.resolve(), args, key)
+    assert (
+        human_receipt["body"]["human_required"]
+        and not human_receipt["body"]["reversible"]
+    )
+    assert attestations == [paused["receipt"]["payload_digest"][:16]]
+    args.resume = True
+    args.record_revocation = None
+    monkeypatch.setattr(
+        cli_ops, "_janitor_rotation", lambda *_: {"recommendations": []}
+    )
+    complete = cli_ops._janitor_ir(repo.resolve(), args, key)
+    assert complete["body"]["status"] == "COMPLETE"
+    assert len(list((repo / ".factory/janitor/ir/fixture").glob("[1-4]-*.json"))) == 4
+    (repo / ".factory/janitor/ir/fixture/human-revocation.json").unlink()
+    with pytest.raises(ValueError, match="no longer"):
+        cli_ops._janitor_ir(repo.resolve(), args, key)
+
+
+def test_janitor_ci_blocks_native_bound_secret_and_leaves_leads_unchanged(
+    tmp_path, janitor_signers, capsys
+):
+    from hashlib import sha256
+
+    from factoryline.cli import main
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _janitor_make_repo(repo)
+    specimen = (
+        "ghp_" + sha256(b"synthetic Janitor scanner test material").hexdigest()[:36]
+    )
+    (repo / "config.py").write_text(f'SECRET_KEY = "{specimen}"\n', encoding="utf-8")
+    (repo / "requirements.txt").write_text("flask\nflask-login\n", encoding="utf-8")
+    (repo / "app.py").write_text(
+        "from flask import *\n"
+        "from flask_login import LoginManager, login_user, login_required\n"
+        "app = Flask(__name__)\n"
+        "app.config.from_object('config')\n"
+        "login_manager = LoginManager()\n"
+        "login_manager.init_app(app)\n"
+        "@app.route('/login', methods=['POST'])\n"
+        "def login():\n"
+        "    if user.check_password(password):\n"
+        "        login_user(user)\n"
+        "        return 'ok'\n"
+        "    return 'denied'\n"
+        "@app.route('/profile')\n"
+        "@login_required\n"
+        "def profile():\n"
+        "    return current_user.id\n",
+        encoding="utf-8",
+    )
+    _janitor._run_git(repo, "add", "config.py", "app.py", "requirements.txt")
+    private, _ = janitor_signers["workspace"]
+    exit_code = main(
+        [
+            "ops",
+            "janitor",
+            "guard",
+            "--staged",
+            "--ci",
+            "--root",
+            str(repo),
+            "--signing-key",
+            str(private),
+        ]
+    )
+    raw = capsys.readouterr().out
+    assert specimen not in raw
+    data = json.loads(raw)["body"]
+    assert exit_code == 1, data
+    assert any(
+        row["path"] == "config.py" and row["classification"] == "real_secret"
+        for row in data["findings"]
+    )
+    assert all(
+        set(row) == set(_janitor.Lead.__dataclass_fields__) for row in data["leads"]
+    )
+
+
+def test_janitor_studio_checks_signature_workspace_and_safe_projection(
+    tmp_path, janitor_signers, monkeypatch
+):
+    from factoryline import cli_ops
+    from factoryline.studio import _janitor_html
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    foreign = tmp_path / "foreign"
+    foreign.mkdir()
+    private, public = janitor_signers["workspace"]
+    key = cli_ops._janitor_key(private)
+    assert cli_ops.janitor_workspace_summary(repo)["state"] == "trust-required"
+    monkeypatch.setenv("FACTORY_JANITOR_PUBLIC_KEY", str(public))
+    body = cli_ops._janitor_body(
+        "guard",
+        leads=[{"path": "private/path.py"}],
+        findings=[],
+        excluded_paths=[],
+        next_action="Review one advisory lead.",
+    )
+    cli_ops._janitor_store(repo, body, key)
+    location = repo / ".factory" / "janitor" / "receipts" / "foreign.json"
+    cli_ops._janitor_store(foreign, body, key, location)
+    result = cli_ops.janitor_workspace_summary(repo)
+    assert result["rejected"] == 1
+    assert result["records"][0]["counts"]["Leads"] == 1
+    assert result["records"][0]["next_action"] == body["next_action"]
+    assert "private/path" not in json.dumps(result)
+    assert '"/api/janitor"' in _janitor_html("test-token")
+    assert json.dumps("test-token") in _janitor_html("test-token")
+
+
+def test_janitor_operational_error_is_receipted_without_creating_a_finding(
+    tmp_path, janitor_signers, capsys
+):
+    from factoryline.cli import main
+    from factoryline.cli_ops import _janitor_trust, _janitor_verify
+
+    private, public = janitor_signers["workspace"]
+    output = tmp_path / "incomplete.json"
+    assert (
+        main(
+            [
+                "ops",
+                "janitor",
+                "guard",
+                "--root",
+                str(tmp_path),
+                "--ci",
+                "--signing-key",
+                str(private),
+                "--receipt-out",
+                str(output),
+            ]
+        )
+        == 2
+    )
+    packet = json.loads(capsys.readouterr().out)
+    assert packet == json.loads(output.read_text(encoding="utf-8"))
+    body = _janitor_verify(packet, _janitor_trust(public), "guard")
+    assert (
+        body["state"] == "INCOMPLETE" and not body["blocked"] and body["findings"] == []
+    )
+
+
+def test_janitor_command_requires_an_independent_human_key(capsys):
+    from factoryline.cli_ops import janitor_command
+
+    with pytest.raises(SystemExit) as rejected:
+        janitor_command(["ir-runbook", "--run-id", "incident-1"])
+    assert rejected.value.code == 2
+    assert "--human-public-key" in capsys.readouterr().err

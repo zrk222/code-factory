@@ -270,3 +270,34 @@ token, cost, productivity, conversion, security certification, or production
 readiness without a corresponding measured or hash-bound receipt.
 
 </details>
+
+
+## Credential hygiene with The Janitor
+
+Give local Janitor commands an Ed25519 key using --signing-key or
+FACTORY_JANITOR_SIGNING_KEY. Store signing keys outside the repository. Receipts
+are saved in .factory/janitor/receipts unless you provide --receipt-out.
+
+- **Trace a file** with `factory blame <path>`. The signed record shows the
+  file's introduction, current branch, and observed remote-tracking refs.
+- **Review staged changes** with `factory ops janitor guard --staged`. Use the
+  Janitor hook in `factory scan --pre-commit-config`. CI records advisory leads
+  and separately classified findings, and a supported credential finding can
+  block its gate.
+- **Preview cleanup** with `factory ops janitor sweep <workspace-subdirectory>`.
+  Add `--janitor-sweep-scope <subdirectory>` to `factory ops checks` to attach the
+  signed manifest before readiness is evaluated. Execution requires --execute,
+  the signed dry-run receipt as --plan, and confirmation at a terminal.
+- **Check key age** with `factory ops janitor rotation-check --ledger`
+  mcp_full_keys.json --ledger-receipt <receipt> --ledger-public-key <key>. The
+  ledger custodian can bind reviewed bytes with `factory ops janitor bind-ledger`.
+  HSF evaluates the 90-day rule without model calls.
+- **Run incident response** with `factory ir-runbook --run-id <id>`
+  --human-public-key <key> --sweep-scope <subdirectory>. Record completed
+  revocation through --record-revocation <evidence> and --human-signing-key
+  at an interactive terminal. Resume with --resume and the signed ledger
+  inputs. The runbook produces a sweep plan and rotation recommendations.
+
+Use `factory ops janitor verify <receipt> --public-key <key> to check a receipt's`
+signature. Set FACTORY_JANITOR_PUBLIC_KEY to the workspace signer's public key,
+then open **The Janitor** in Studio for verified status and next actions.

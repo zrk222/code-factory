@@ -1,0 +1,124 @@
+
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Janitor · Factory Studio</title>
+<style>
+:root {
+  color-scheme: dark;
+  font: 16px/1.6 system-ui, sans-serif;
+  --base: #0c1117; --panel: #1b2934; --text: #f7fbff; --muted: #c5d5df;
+  --border: #506575; --accent: #a7f3d3; --attention: #ffdcaa;
+  --depth: inset 0 1px 0 #ffffff17, 0 2px 0 #070d12, 0 12px 30px #0007;
+}
+* { box-sizing: border-box; }
+body { margin: 0; line-height: 1.6; color: var(--text); background: radial-gradient(ellipse at top right, #18343a, var(--base) 52%); min-height: 100vh; }
+main { margin: auto; max-width: 1000px; padding: clamp(20px, 5vw, 48px); }
+h1, h2, p { margin: 0; }
+h1 { font-size: clamp(2rem, 5vw, 3.5rem); letter-spacing: -.055em; line-height: 1.15; }
+h2 { font-size: 1.05rem; }
+a { display: inline-flex; align-items: center; min-height: 44px; color: var(--accent); text-underline-offset: 4px; }
+a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
+.header { display: flex; justify-content: space-between; gap: 12px; align-items: center; flex-wrap: wrap; }
+.subtitle { color: var(--muted); margin-top: 5px; }
+button { min-height: 44px; color: inherit; background: linear-gradient(#2b4352, #1a2934); box-shadow: var(--depth); border: 1px solid var(--border); padding: 9px 16px; border-radius: 8px; font: inherit; cursor: pointer; transition: border-color .2s, background .2s; }
+button:hover { border-color: var(--accent); background: #253640; }
+@media (prefers-reduced-motion: reduce) { button { transition: none; } }
+.next { margin: 25px 0; padding: 18px 20px; border: 1px solid #427966; border-left: 4px solid var(--accent); background: linear-gradient(130deg,#203d3b,#1a2833 72%); border-radius: 10px; box-shadow: var(--depth); }
+.next[data-state="attention"] { border-color: #a47b51; border-left-color: var(--attention); background: linear-gradient(130deg,#46352a,#1c2834 70%); }
+.next p { margin-top: 3px; }
+.records { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px), 1fr)); gap: 16px; margin-top: 12px; }
+article { padding: 18px; background: linear-gradient(157deg,#273d4b,var(--panel) 68%); border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--depth); overflow-wrap: anywhere; }
+.stamp, time, footer { color: var(--muted); font-size: .86rem; }
+.stamp { margin-bottom: 5px; color: var(--accent); }
+.stamp[data-human="true"] { color: var(--attention); }
+article p { margin-top: 7px; }
+dl { display: grid; margin: 9px 0 0; grid-template-columns: 1fr auto; gap: 4px 10px; }
+dd { margin: 0; font-variant-numeric: tabular-nums; }
+footer { margin-top: 18px; }
+</style>
+</head>
+<body>
+<main>
+  <header class="header">
+    <a href="/">Factory Studio</a>
+    <button id="refresh" type="button">Refresh receipts</button>
+  </header>
+  <h1>The Janitor</h1>
+  <p class="subtitle">Credential review, cleanup readiness and incident follow-through</p>
+  <section class="next" aria-labelledby="next-title" role="status">
+    <h2 id="next-title">Next action</h2>
+    <p id="next-action">Checking local receipt signatures…</p>
+  </section>
+  <section aria-labelledby="verified-title">
+    <h2 id="verified-title">Verified receipts</h2>
+    <div id="records" class="records"></div>
+  </section>
+  <footer id="read-only">This panel reads local receipts. Cleanup approval and provider revocation stay with the operator.</footer>
+</main>
+<script>
+"use strict";
+const token = __JANITOR_TOKEN__;
+const list = document.getElementById("records");
+const next = document.getElementById("next-action");
+const refresh = document.getElementById("refresh");
+const footer = document.getElementById("read-only");
+const labels = {blame:"File provenance",guard:"Credential review",sweep:"Cleanup plan",
+  rotation:"Credential rotation", "ir-phase":"Incident response",ledger:"Ledger binding"};
+const add = (parent, tag, value) => {
+  const item = document.createElement(tag);
+  item.textContent = value;
+  parent.append(item);
+  return item;
+};
+function card(row, newest) {
+  const root = document.createElement("article");
+  const waiting = newest && row.status === "PAUSED_HUMAN";
+  const state = add(root, "p", waiting ? "Waiting for human revocation" : "Signature verified");
+  state.className = "stamp";
+  state.dataset.human = String(waiting);
+  add(root, "h2", (labels[row.kind] || "Janitor receipt") + (row.phase ? " · " + row.phase : ""));
+  add(root, "time", (row.at || "").replace("T", " ").replace("+00:00", " UTC"));
+  if (newest && row.next_action) add(root, "p", row.next_action);
+  if (Object.keys(row.counts).length) {
+    const data = add(root, "dl", "");
+    for (const [name, count] of Object.entries(row.counts)) {
+      add(data, "dt", name); add(data, "dd", count);
+    }
+  }
+  return root;
+}
+async function load() {
+  refresh.disabled = true;
+  try {
+    const reply = await fetch("/api/janitor", {headers: {"X-Factory-Studio-Token": token}});
+    if (!reply.ok) throw new Error("Unavailable");
+    const data = await reply.json();
+    const seen = new Set();
+    const current = data.records.filter(row => {
+      const id = row.run_id ? "ir:" + row.run_id : row.kind;
+      if (seen.has(id)) return false;
+      seen.add(id);
+      return true;
+    });
+    const priority = current.find(row => row.status === "PAUSED_HUMAN" || row.counts["Supported findings"] > 0)
+      || current.find(row => row.next_action);
+    next.textContent = priority?.next_action || data.next_action;
+    next.parentElement.dataset.state = priority?.status === "PAUSED_HUMAN" || data.state !== "ready" ? "attention" : "ready";
+    list.replaceChildren(...data.records.map(row => card(row, current.includes(row))));
+    footer.textContent = data.rejected ? `${data.rejected} recent receipt(s) could not be verified against the configured key.`
+      : "This panel reads local receipts. Cleanup approval and provider revocation stay with the operator.";
+  } catch {
+    next.textContent = "Reconnect Factory Studio, then refresh receipts.";
+    list.replaceChildren();
+  } finally {
+    refresh.disabled = false;
+  }
+}
+refresh.addEventListener("click", load);
+load();
+</script>
+</body>
+</html>
