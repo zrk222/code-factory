@@ -25,6 +25,7 @@ on:
       - scripts/verify_polyglot_qualification.mjs
       - scripts/semgrep_mutation_controls*.mjs
       - scripts/recall_*.mjs
+      - scripts/sink_coverage*.mjs
       - scripts/verify_codeql_cross_file.mjs
       - scripts/verify_codeql_structural.mjs
       - scripts/select_worker_targets*.mjs
@@ -55,6 +56,7 @@ on:
       - scripts/verify_polyglot_qualification.mjs
       - scripts/semgrep_mutation_controls*.mjs
       - scripts/recall_*.mjs
+      - scripts/sink_coverage*.mjs
       - scripts/verify_codeql_cross_file.mjs
       - scripts/verify_codeql_structural.mjs
       - scripts/select_worker_targets*.mjs
@@ -166,6 +168,31 @@ jobs:
           node --test scripts/select_worker_targets.test.mjs scripts/verify_worker_cves.test.mjs
           scripts/verify_osv_worker.test.mjs scripts/semgrep_mutation_controls.test.mjs
           scripts/recall_harness.test.mjs scripts/recall_codeql_pairs.test.mjs scripts/recall_observer.test.mjs
+  sink-coverage-controls:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: "22"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.11"
+      - name: Install the declared YAML parser for rule metadata
+        run: python -m pip install "PyYAML>=6,<7"
+      - name: Test the sink-coverage contract and lead triage
+        run: node --test scripts/sink_coverage.test.mjs
+      - name: Run sink-coverage fixture controls on the pinned OpenGrep
+        run: |
+          bin="$RUNNER_TEMP/opengrep"
+          curl -fsSL -o "$bin" https://github.com/opengrep/opengrep/releases/download/v2.1.0/opengrep_linux_x86
+          echo "d6a68a84c01a3d8ee933f60847decf1b4d0fd7791a26833b32b95922baf28974  $bin" | sha256sum -c -
+          chmod 0555 "$bin"
+          HOME="$RUNNER_TEMP" "$bin" --version | grep -Fx 2.1.0
+          HOME="$RUNNER_TEMP" node scripts/sink_coverage_cli.mjs controls --engine "$bin"
   blade-structure:
     runs-on: ubuntu-latest
     timeout-minutes: 5

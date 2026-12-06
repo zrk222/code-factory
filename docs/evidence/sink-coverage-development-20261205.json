@@ -1,0 +1,81 @@
+{
+ "schema": "factory.recall-development.v1",
+ "recorded_at": "2026-12-05",
+ "label": "DEVELOPMENT \u2014 not a registered measurement",
+ "cases": "Q5 cohort (heldout-recall-manifest-20261205-q5.json), spent by its registered score; 300 scored of 329 registered. Rules and triage were developed against these cases, including reading misses, so these numbers are optimistic.",
+ "engine": "Semgrep OSS 1.186 standing in for OpenGrep 2.1.0 (registered numbers need the pinned engine). Hit rule matches recall_harness: CWE-family alert on an old-side -U5 hunk line of a submitted in-language file.",
+ "ruleset_sha256": "3580ba6ffefb69dc00d45d5378d2a2e3210faa09a9c8f1dd19867bc15a77ac32",
+ "harness_compatibility": "recall_harness score with --scanner-path-policy true on a 10-case Q5 subset: all cases scored, rule inventory verified, 7/10 hunk hits as expected; sink_coverage_cli evaluate read the retained SARIF with digests.",
+ "strict_recall_of_300_scored": {
+  "baseline_pattern_limited": 30,
+  "sink_coverage_alone": 154,
+  "union": 158,
+  "union_of_329_registered": "48.0%"
+ },
+ "sink_coverage_by_family": {
+  "path": "63/96",
+  "xss": "39/87",
+  "cmd": "16/37",
+  "code": "10/34",
+  "sql": "13/23",
+  "deser": "6/13",
+  "tls": "6/7",
+  "overflow": "0/2",
+  "incl": "1/1"
+ },
+ "cost": {
+  "changed_file_kloc": 504.5,
+  "baseline_alerts": 246,
+  "baseline_alerts_per_kloc": 0.49,
+  "sink_coverage_alerts": 9783,
+  "sink_coverage_alerts_per_kloc": 19.4,
+  "median_alerts_per_alerted_case": 18
+ },
+ "greedy_rule_curve_union": [
+  [
+   "3.4 alerts/kloc",
+   "90/300"
+  ],
+  [
+   "6.8 alerts/kloc",
+   "120/300"
+  ],
+  [
+   "12.4 alerts/kloc",
+   "144/300"
+  ],
+  [
+   "17.5 alerts/kloc",
+   "157/300"
+  ]
+ ],
+ "triage_reach_of_300": {
+  "method": "Five repository-disjoint folds; priors fitted on the other four folds. A case counts when a reviewed line is a family-matching fix-hunk alert.",
+  "tier_and_agreement": {
+   "top1": 56,
+   "top3": 83,
+   "top5": 97,
+   "top10": 116
+  },
+  "plus_density_0.5_and_priors": {
+   "top1": 63,
+   "top3": 95,
+   "top5": 110,
+   "top10": 121
+  },
+  "plus_family_focus": {
+   "top1": 85,
+   "top3": 119,
+   "top5": 129,
+   "top10": 138
+  },
+  "ceiling_all_leads": 154
+ },
+ "known_limits": [
+  "Precision is not measured here: alerts are leads for the review/model lane, not findings.",
+  "The lane is not yet wired into the deep-audit worker image (needs a signed lane mode).",
+  "The Q6 held-out (fresh-test-plan-q6.json) is the claim.",
+  "Kotlin has no sink-coverage rules: the shared recall harness has no Kotlin parser mapping. C/C++ and Swift rules exist but no registered cohort measures them."
+ ],
+ "ruleset_note": "Scored with the 61 rules for Python, JS/TS, Go, PHP, Java, Ruby, Rust and C#. Later bytes add 12 C/C++ and Swift rules (no Q5 ecosystem uses them), expand YAML aliases and reword six C# messages; the scored rule logic is unchanged."
+}

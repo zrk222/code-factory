@@ -1,0 +1,48 @@
+import Foundation
+import WebKit
+
+func readDoc(_ name: String) -> Data? {
+    // ruleid: swift.sink-path
+    return FileManager.default.contents(atPath: name)
+}
+
+func fixedURL() -> URL {
+    // ok: swift.sink-path
+    return URL(fileURLWithPath: "/srv/docs/index.html")
+}
+
+func run(_ tool: String) {
+    // ruleid: swift.sink-command
+    let p = Process()
+    p.arguments = [tool]
+}
+
+func evaluate(_ text: String) -> Any? {
+    // ruleid: swift.sink-dynamic-code
+    return NSExpression(format: text).expressionValue(with: nil, context: nil)
+}
+
+func fixedPredicate() -> NSPredicate {
+    // ok: swift.sink-dynamic-code
+    return NSPredicate(format: "age > 18")
+}
+
+func restore(_ data: Data) -> Any? {
+    // ruleid: swift.sink-deserialization
+    return NSKeyedUnarchiver.unarchiveObject(with: data)
+}
+
+func show(_ web: WKWebView, _ html: String) {
+    // ruleid: swift.sink-html-output
+    web.loadHTMLString(html, baseURL: nil)
+}
+
+func trust(_ challenge: URLAuthenticationChallenge) -> URLCredential {
+    // ruleid: swift.sink-tls-trust
+    return URLCredential(trust: challenge.protectionSpace.serverTrust!)
+}
+
+func find(_ db: OpaquePointer?, _ owner: String) {
+    // ruleid: swift.sink-sql-text
+    sqlite3_exec(db, "SELECT * FROM items WHERE owner = '\(owner)'", nil, nil, nil)
+}

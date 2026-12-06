@@ -1,0 +1,135 @@
+{
+ "schema": "factory.recall-heldout-plan.v1",
+ "registered_at": "2026-12-05",
+ "status": "registered 2026-12-05 before any scan; not yet scored",
+ "purpose": "Untouched test of the sink-coverage lane and its lead triage, built on the spent Q5 cohort (development data). Q5 development numbers are optimistic because rules were written after reading Q5 misses; this cohort decides the claim.",
+ "cohort": {
+  "file": "heldout-recall-manifest-20261205-q6.json",
+  "sha256": "0cc48b1f36ccd6c583465040a7aac3691e8ea6f9a3e5739394abde56e9744d07",
+  "cases_sha256": "0347024f143cbc066b19133e0f28b1ea947ec3dd5c3977f549bd93e96f3186eb",
+  "registered": 132,
+  "counts": {
+   "npm": 32,
+   "Packagist": 30,
+   "PyPI": 35,
+   "Go": 15,
+   "Maven": 15,
+   "RubyGems": 1,
+   "NuGet": 1,
+   "crates.io": 3
+  },
+  "window": [
+   "2025-10-01",
+   "2025-12-31"
+  ],
+  "why_this_window": "Reserved during Q5 development and not opened: the most recent full quarter not used by Q5 (2026-01..03), fresh4, Cohort B or the exposed sets. No source, diff, scan, alert or label for any case has been read.",
+  "source": {
+   "advisory_database": "https://github.com/github/advisory-database",
+   "commit": "601dd2b0d6370c5f45e4904fcd004de3d2d37502",
+   "committed": "2026-12-04T17:19:40Z",
+   "paths": [
+    "advisories/github-reviewed/2025/10",
+    "advisories/github-reviewed/2025/11",
+    "advisories/github-reviewed/2025/12"
+   ]
+  },
+  "candidates": {
+   "sha256": "4ba444b29ad95417c91440e1eb3223cb322d6bd165c50d81cf7f031fc4c9984b",
+   "rows": 499,
+   "prefilter": "Same as Q5: not withdrawn; exactly one affected ecosystem among the harness LANGUAGES; exactly one https://github.com/<repo>/commit/<40-hex> reference",
+   "prefilter_drops": {
+    "withdrawn": 22,
+    "ecosystem": 2,
+    "multi_ecosystem": 8,
+    "no_github_fix_commit": 328,
+    "noncanonical_fix_reference_only": 6,
+    "multiple_fix_commits": 148
+   }
+  },
+  "freeze": "node scripts/recall_harness.mjs freeze --candidates candidates-q6.json --from 2025-10-01 --to 2025-12-31 --out heldout-recall-manifest-20261205-q6.json --exclude-dir <claude-studies-q6>",
+  "exclusions": {
+   "docs/evidence at 44113f50 plus claude-studies-q6.json": "every GHSA ID and 40-hex commit in Claude's study folders at the freeze (11087 ids, 92462 commits; sha256 c77c18e50fe8bc128fbcada0956a1235d044612f486b2faf6af74fe93acab723)",
+   "harness_drops": {
+    "family": 326,
+    "prior_id": 14,
+    "prior_fix": 5,
+    "duplicate_fix": 14,
+    "repository_cap": 8
+   }
+  },
+  "isolation": "Frozen from advisory metadata only."
+ },
+ "candidate": {
+  "note": "Bytes pinned below; any change to them before scoring voids this registration.",
+  "sha256": {
+   "deploy/deep-adapters/rules/semgrep-sink-coverage.yml": "3580ba6ffefb69dc00d45d5378d2a2e3210faa09a9c8f1dd19867bc15a77ac32",
+   "deploy/deep-adapters/profiles/semgrep-sink-coverage.json": "bbd5cd937c1f8e513b7970a4f25e957fb10bb99d3a37b1dacf388d2afd58c0a0",
+   "deploy/deep-adapters/rules/sink-coverage-priors.json": "ff9550b8bd2507489b5f781b2b242381fb04390a17496a428f548e088185dcc2",
+   "deploy/deep-adapters/rules/semgrep-pattern-limited.yml": "ac237cd4252b78c82648f841686e7fd862ab98a34fff62d036ae22fa8097b2aa",
+   "deploy/deep-adapters/profiles/semgrep-pattern-limited.json": "657730fbdac5770864220139d3880cadabae9e0903b1ac4a07d7980cfb0bf5ee",
+   "scripts/recall_harness.mjs": "a963ee9e271825e1bad7fb92b51b45c14b3f86fffbc45eb2129e42c412d53ca5",
+   "scripts/recall_coverage.mjs": "56a31e2fd60d3ee7f3cd9dd5c9532d3c959235613322ed70e22e67204240f756",
+   "scripts/sink_coverage.mjs": "677315e176995ee25b6410ef8477d7f056ce0dd04c966fc2a342dc116d39e3cb",
+   "scripts/sink_coverage_cli.mjs": "d210ecb0ed6395181ce02fdd410f021b42f053f8412dd2d0e7720a4066689c0b"
+  },
+  "controls": "sink-coverage-controls on the checksum-pinned OpenGrep 2.1.0 linux binary in CI (117 controls)."
+ },
+ "analyses": [
+  {
+   "id": "baseline",
+   "engine": "OpenGrep 2.1.0",
+   "rules": "deploy/deep-adapters/rules/semgrep-pattern-limited.yml",
+   "profile": "deploy/deep-adapters/profiles/semgrep-pattern-limited.json",
+   "scanner_path_policy": true
+  },
+  {
+   "id": "sink_coverage",
+   "engine": "OpenGrep 2.1.0",
+   "rules": "deploy/deep-adapters/rules/semgrep-sink-coverage.yml",
+   "profile": "deploy/deep-adapters/profiles/semgrep-sink-coverage.json",
+   "scanner_path_policy": true
+  }
+ ],
+ "engine_sha256_allowed": {
+  "linux": "d6a68a84c01a3d8ee933f60847decf1b4d0fd7791a26833b32b95922baf28974",
+  "windows_opengrep.exe": "fae553cdfd1badcb30a480ec5c47e3e14355744167bff4303dc45ab436253e7a"
+ },
+ "settings": {
+  "scope": "ecosystem",
+  "case_workers": 4,
+  "engine_args": [
+   "--timeout=15",
+   "--jobs=1"
+  ],
+  "fresh_evaluation_count": 1,
+  "retry": "Checkpoint-bound identical inputs only; serial retry for timeouts per the harness. Unknown, error and incomplete rows stay in the denominator."
+ },
+ "scoring_rules": {
+  "hunk_rule": "hunk rule: CWE-family alert on an old-side -U5 hunk line, in-language non-test file, fix parent",
+  "families": "recall_harness FAMILIES; an alert counts only in the advisory's CWE family."
+ },
+ "metrics": {
+  "primary": "Union strict hits (baseline OR sink_coverage) out of all registered advisories, Wilson 95%, from sink_coverage_cli evaluate --baseline.",
+  "primary_comparison": "Baseline strict hits on the same manifest; the claim is the difference, reported with both intervals.",
+  "secondary": [
+   "sink_coverage strict hits alone",
+   "Triage reach with family focus at budgets 1/3/5/10 (shipped priors, density 0.5)",
+   "Alerts in changed files per scored case (review cost)",
+   "Per-family and per-ecosystem hits"
+  ],
+  "development_reference": "Q5 development (Semgrep stand-in, not registered): baseline 30/300 scored, union 158/300, triage top-5 129/300 with family focus. Expect the held-out to be lower."
+ },
+ "decision": "Report the first completed result regardless of direction. No rule, profile, priors, harness or evaluator change between this registration and the scan. Scoring this manifest again later is a development run and is labeled as such.",
+ "runner": {
+  "who": "Codex on MSI (as Q5), or CI with the pinned engine",
+  "commands": [
+   "node scripts/recall_harness.mjs score --manifest docs/evidence/heldout-recall-manifest-20261205-q6.json --rules deploy/deep-adapters/rules/semgrep-pattern-limited.yml --profile deploy/deep-adapters/profiles/semgrep-pattern-limited.json --opengrep <pinned binary> --workdir <work-baseline> --checkpoint-dir <checkpoints-baseline> --jobs 4 --extra-arg --timeout=15 --extra-arg --jobs=1 --scanner-path-policy true --out q6-baseline-score.json",
+   "node scripts/recall_harness.mjs score --manifest docs/evidence/heldout-recall-manifest-20261205-q6.json --rules deploy/deep-adapters/rules/semgrep-sink-coverage.yml --profile deploy/deep-adapters/profiles/semgrep-sink-coverage.json --opengrep <pinned binary> --workdir <work-sink> --checkpoint-dir <checkpoints-sink> --jobs 4 --extra-arg --timeout=15 --extra-arg --jobs=1 --scanner-path-policy true --out q6-sink-score.json",
+   "node scripts/sink_coverage_cli.mjs evaluate --score q6-sink-score.json --workdir <work-sink> --baseline q6-baseline-score.json --out q6-evaluation.json"
+  ],
+  "checkout": "this PR's merge commit; the pinned sha256 values must match"
+ },
+ "amendments": [
+  "2026-12-06, before any scan: added 12 C/C++ and Swift rules (no Q6 ecosystem uses them; the harness scores only in-language files), refitted the priors file to the new ruleset hash with the same Q5 values, and re-pinned all bytes. The cohort is unchanged."
+ ]
+}

@@ -71,6 +71,22 @@ source change, 1 was unfetchable and 2 had incomplete coverage, all kept in the
 denominator. Precision was not measured. [Q5 receipt](evidence/heldout-recall-results-20261205-q5.json) ·
 [pre-registration](evidence/fresh-test-plan-q5.json)
 
+### Sink-coverage lane (registered, not yet scored)
+
+Most Q5 misses were silent: no rule covered the sink at all. A separate
+high-recall lane, `semgrep-sink-coverage.yml` (73 LOW-confidence rules: AST
+sinks fed by function parameters or request data, plus cross-language text
+leads), produces review leads rather than findings. Lead triage ranks them by
+AST tier, rule agreement, per-rule yield and file busyness, scopes them to a
+diff, and explains silent families. On the spent Q5 cases, used as
+development data with a Semgrep stand-in, the union with the current detector
+reached 158 of 300 scored cases (baseline 30), at 19.4 alerts per changed KLOC
+against 0.49. These numbers are optimistic because the rules were written
+after reading Q5 misses. The claim waits on the untouched Oct–Dec 2025 cohort
+(132 advisories), pinned before any scan.
+[Development record](evidence/sink-coverage-development-20261205.json) ·
+[Q6 pre-registration](evidence/fresh-test-plan-q6.json)
+
 ## Native detection gap
 
 An earlier local registered exposed-161 replay measured **125 combined strict

@@ -1,0 +1,34 @@
+{
+  "schema": "factory.native-profile.v1",
+  "engine": "semgrep",
+  "mode": "sink-coverage",
+  "tool_version": "2.1.0",
+  "ruleset_sha256": "3580ba6ffefb69dc00d45d5378d2a2e3210faa09a9c8f1dd19867bc15a77ac32",
+  "commands": [
+    {
+      "argv": [
+        "/usr/bin/opengrep",
+        "scan",
+        "--disable-version-check",
+        "--no-git-ignore",
+        "--disable-nosem",
+        "--dataflow-traces",
+        "--config",
+        "/opt/factory/rules/semgrep-sink-coverage.yml",
+        "--sarif-output",
+        "{report}",
+        "{source}"
+      ],
+      "accepted_exit_codes": [
+        0,
+        1
+      ]
+    }
+  ],
+  "version_argv": [
+    "/usr/bin/opengrep",
+    "--version",
+    "--disable-version-check"
+  ],
+  "report_format": "sarif"
+}
