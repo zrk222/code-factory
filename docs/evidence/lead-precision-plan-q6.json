@@ -1,7 +1,7 @@
 {
  "schema": "factory.lead-precision-plan.v1",
  "registered_at": "2026-12-06",
- "status": "registered before the population was computed or any lead was read; not yet labeled",
+ "status": "registered 2026-12-06 at 34648f0f before the population was computed; labeled once; result in lead-precision-results-q6.json",
  "question": "What share of the lines a reviewer reads first from the sink-coverage lane are real security weaknesses?",
  "source": {
   "receipt": "heldout-recall-results-20261206-q6.json",
