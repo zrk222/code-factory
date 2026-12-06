@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildPackets, caseLines, CONFIRMED_ROUTES, elephantQueue, evaluateRouter, LABELS, packetId, parseVerdicts, routeLeads, routeOf, ROUTES,
   mergeVerdicts, samplePrecision, snippet, splitPackets } from './lead_router.mjs';
-import { containedReader, routerMain, RouterUsageError } from './lead_router_cli.mjs';
+import { containedReader, memoryFrom, routerMain, RouterUsageError } from './lead_router_cli.mjs';
 import { checkRuleFile, PROFILE_PATH, RULES_PATH } from './sink_coverage.mjs';
 
 const rules = [
@@ -292,4 +292,20 @@ test('the Q7 registration pins the exact bytes until it is scanned', () => {
   const disjoint = JSON.parse(readFileSync('docs/evidence/q7-repo-disjoint-cases.json', 'utf8'));
   const cohort = new Set(JSON.parse(readFileSync(`docs/evidence/${plan.cohort.file}`, 'utf8')).cases.map(item => item.ghsa));
   assert.ok(disjoint.length > 0 && disjoint.every(ghsa => cohort.has(ghsa)));
+});
+
+test('memoryFrom loads bounded labelled examples and refuses anything else', () => {
+  assert.deepEqual(memoryFrom(null), []);
+  const work = mkdtempSync(join(tmpdir(), 'cf-router-memory-'));
+  try {
+    const path = join(work, 'm.json');
+    writeFileSync(path, JSON.stringify([{ label: 'TP', context: 'run(x)', why: 'user input' }]));
+    assert.equal(memoryFrom(path).length, 1);
+    for (const bad of [[{ label: 'UNCLEAR', context: 'a', why: 'b' }], [{ label: 'TP', context: 'x'.repeat(8001), why: 'b' }],
+      Array.from({ length: 25 }, () => ({ label: 'FP', context: 'a', why: 'b' })), { label: 'TP' }]) {
+      writeFileSync(path, JSON.stringify(bad));
+      assert.throws(() => memoryFrom(path), RouterUsageError);
+    }
+    assert.deepEqual(JSON.parse(readFileSync('deploy/deep-adapters/router/memory.json', 'utf8')).length, memoryFrom('deploy/deep-adapters/router/memory.json').length);
+  } finally { rmSync(work, { recursive: true, force: true }); }
 });
