@@ -12286,3 +12286,103 @@ def test_local_activation_retains_partial_output_before_cleanup(tmp_path, monkey
     assert artifact["complete"]
     assert (directory / artifact["path"]).read_bytes() == b'{"native":"partial"}'
     assert not seen[0].exists()
+
+
+def _lead_triage_golden():
+    import json
+    from pathlib import Path
+
+    return json.loads(Path("tests/fixtures/lead_triage_golden.json").read_text())
+
+
+def _by_line(rows):
+    return {(row["path"], row["line"]): (row["score"], row["reasons"], row["rules"]) for row in rows}
+
+
+@pytest.mark.parametrize("case", ["no_priors", "priors"])
+def test_scores_match_the_javascript_triage_golden(case):
+    from factoryline.deep_audit_attestation import score_lines
+
+    GOLDEN = _lead_triage_golden()
+    priors = GOLDEN["priors"] if case == "priors" else None
+    rows = score_lines(GOLDEN["leads"], priors=priors)
+    assert _by_line(rows) == _by_line(GOLDEN["expected"][case])
+    scores = [row["score"] for row in rows]
+    assert scores == sorted(scores, reverse=True)
+    assert [row["score"] for row in GOLDEN["expected"][case]] == scores
+
+
+def test_lead_tier_reads_the_rule_family_prefix():
+    from factoryline.deep_audit_attestation import lead_tier
+
+    assert lead_tier("lead.sql-text-interpolation") == "lead"
+    assert lead_tier("opt.factory.rules.lead.path-text-join") == "lead"
+    assert lead_tier("python.sink-param-to-path") == "sink-coverage"
+    assert lead_tier("lead") == "sink-coverage"
+
+
+def _sink_evidence(findings):
+    static = {"rule_id": "python.request-command-injection", "path": "a.py", "line": 3}
+    return {
+        "lanes": [
+            {"lane_id": "static", "findings": [static]},
+            {"lane_id": "sink", "findings": findings},
+        ]
+    }
+
+
+def test_rank_review_leads_keeps_every_lead_and_orders_by_line_rank():
+    from factoryline.deep_audit_attestation import rank_review_leads
+
+    findings = [
+        {"rule_id": "lead.path-text-join", "path": "a.py", "line": 50},
+        {"rule_id": "python.sink-param-to-path", "path": "a.py", "line": 10},
+        {"rule_id": "lead.path-text-join", "path": "a.py", "line": 11},
+        {"rule_id": "x", "path": "", "line": 1},
+        {"rule_id": "x", "path": "b.py", "line": True},
+        {"rule_id": None, "path": "a.py", "line": 2},
+    ]
+    evidence = _sink_evidence(findings)
+    ranked = rank_review_leads(evidence, {"sink"})
+    assert len(ranked) == len(findings)
+    assert [lead["line"] for lead in ranked[:3]] == [10, 11, 50]
+    assert ranked[0]["triage"]["reasons"][0] == "ast-sink"
+    assert ranked[0]["triage"]["rank"] == 1
+    assert all(lead["report_tier"] == "lead" for lead in ranked)
+    assert all(lead["triage"]["reasons"] == ["unranked"] for lead in ranked[3:])
+    assert all(lead["triage"]["rank"] == 4 for lead in ranked[3:])
+    assert "triage" not in evidence["lanes"][1]["findings"][0]
+    assert rank_review_leads(evidence, set()) == []
+    assert rank_review_leads(_sink_evidence([]), {"sink"}) == []
+
+
+def test_score_lines_ignores_malformed_leads():
+    from factoryline.deep_audit_attestation import score_lines
+
+    leads = [
+        {"rule_id": "lead.x", "path": "a.py", "line": 0},
+        {"rule_id": None, "path": "a.py", "line": 2},
+        {"rule_id": "lead.x", "path": None, "line": 2},
+        {"rule_id": "lead.x", "path": "a.py", "line": "2"},
+        {},
+    ]
+    assert score_lines(leads) == []
+
+
+def test_score_lines_stays_fast_on_a_dense_file():
+    import math
+    import time
+
+    from factoryline.deep_audit_attestation import score_lines
+
+    leads = [
+        {"rule_id": f"lead.rule-{line % 7}", "path": "big.py", "line": line}
+        for line in range(1, 20_001)
+    ]
+    started = time.perf_counter()
+    rows = score_lines(leads)
+    assert time.perf_counter() - started < 5
+    assert len(rows) == 20_000
+    middle = next(row for row in rows if row["line"] == 100)
+    assert middle["reasons"][0] == "7-rule-agreement"
+    assert middle["score"] == pytest.approx(4 - 0.5 * math.log2(20_000), abs=1e-3)
