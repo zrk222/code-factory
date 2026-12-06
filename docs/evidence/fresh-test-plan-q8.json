@@ -1,0 +1,195 @@
+{
+ "schema": "factory.recall-heldout-plan.v1",
+ "date": "2026-12-06",
+ "status": "registered 2026-12-06 before any Q8 scan; not scanned",
+ "cohort": {
+  "file": "heldout-recall-manifest-20261206-q8.json",
+  "sha256": "6dfcc77af2735735310fff5d609e83874a28c9522641c9d2fa4920cb729691f2",
+  "cases_sha256": "47781336e83870902a72a2c9537fd6523a46073c8bee8380a83be4ded499a867",
+  "window": [
+   "2025-04-01",
+   "2025-06-30"
+  ],
+  "source": {
+   "advisory_database": "https://github.com/github/advisory-database",
+   "commit": "601dd2b0d6370c5f45e4904fcd004de3d2d37502",
+   "paths": [
+    "advisories/github-reviewed/2025/04",
+    "advisories/github-reviewed/2025/05",
+    "advisories/github-reviewed/2025/06"
+   ]
+  },
+  "candidates": {
+   "file": "candidates-q8.json",
+   "advisories": 825,
+   "rows": 388,
+   "sha256": "d341bb971504a6ef656ae6c85a4da8be77442115d2e8cc426a30caa69ae3d3ca",
+   "prefilter": "Q7 prefilter; reconstructed bytes reproduce the registered Q7 candidate SHA-256",
+   "prefilter_drops": {
+    "no_github_fix_commit": 318,
+    "ecosystem": 8,
+    "multiple_fix_commits": 85,
+    "withdrawn": 16,
+    "noncanonical_fix_reference_only": 4,
+    "multi_ecosystem": 6
+   }
+  },
+  "registered": 120,
+  "counts": {
+   "npm": 16,
+   "Go": 20,
+   "Maven": 20,
+   "Packagist": 28,
+   "PyPI": 29,
+   "NuGet": 6,
+   "RubyGems": 1
+  },
+  "harness_drops": {
+   "family": 248,
+   "prior_id": 7,
+   "prior_fix": 1,
+   "duplicate_fix": 6,
+   "repository_cap": 6
+  },
+  "exclusions": {
+   "main_evidence_commit": "74b92994bcb6ae624e22208b6045db1da11dad3b",
+   "claude_study_ledger": "claude-studies-q7.json",
+   "claude_study_ledger_sha256": "3382e2ae1a3a7d34557880d05a778c91828aea7150a1ae8809a425e2f3bf560d",
+   "prior_ids": 11814,
+   "prior_fix_commits": 93117,
+   "prior_set_sha256": "cd8196798717ba37e52cae302dde158ba5a3ed998043995d1293ba9e4f086ccc"
+  },
+  "freeze": "node scripts/recall_harness.mjs freeze --candidates candidates-q8.json --from 2025-04-01 --to 2025-06-30 --out heldout-recall-manifest-20261206-q8.json --exclude-dir docs/evidence --exclude-dir <Claude study ledger directory>",
+  "isolation": "nothing read",
+  "isolation_scope": "Advisory and prior-study identifiers only. No Q8 case source, fix diff, scan output, or label was read."
+ },
+ "registered_at": "2026-12-06",
+ "purpose": "Untouched cohort for the lead hunter, added to sink coverage and the Elephant-Goldfish router after Q7 was spent. Targets set with the user before registration: union fix-hunk recall of at least 80% and confirmed-line precision of at least 80%.",
+ "candidate": {
+  "name": "sink-coverage v2 + lead-router.v1 + lead hunter (hunter.v3) with elephant confirmation",
+  "development_record": "lead-hunter-development-20261206.json",
+  "sha256": {
+   "deploy/deep-adapters/rules/semgrep-sink-coverage.yml": "c7984a81698a6d5f965f73fa6056f2214206b8b214b5215a30ab6ed4f2add212",
+   "deploy/deep-adapters/profiles/semgrep-sink-coverage.json": "2d188b7f11d58961b44fd9aac4a9235134fce04b2dd3f04a14f0a695195cf56b",
+   "deploy/deep-adapters/rules/sink-coverage-priors.json": "5b6eaf03019a387bea8fa907cc2558099809b07d5f0030f86e120265fa8ee7d9",
+   "deploy/deep-adapters/rules/semgrep-pattern-limited.yml": "ac237cd4252b78c82648f841686e7fd862ab98a34fff62d036ae22fa8097b2aa",
+   "deploy/deep-adapters/profiles/semgrep-pattern-limited.json": "657730fbdac5770864220139d3880cadabae9e0903b1ac4a07d7980cfb0bf5ee",
+   "scripts/recall_harness.mjs": "a963ee9e271825e1bad7fb92b51b45c14b3f86fffbc45eb2129e42c412d53ca5",
+   "scripts/recall_coverage.mjs": "56a31e2fd60d3ee7f3cd9dd5c9532d3c959235613322ed70e22e67204240f756",
+   "scripts/sink_coverage.mjs": "339f643ac8d87b54a9e356a3da50c291285988c63fd62769bd85c1ef9c951497",
+   "scripts/sink_coverage_cli.mjs": "85d85e5ae15c5400e1d6c8dbbff5d689e514985c7c20e6a7c5bc1a0028c97cd3",
+   "scripts/lead_router.mjs": "2d118b347369ccf1a73addb0f239b36b94413a5daa9833bd2e39677c92a9463c",
+   "scripts/lead_router_cli.mjs": "11c2478dee1fedee850d1211586c82308cc0eae614aa4ef0aab095e30e62e4fe",
+   "deploy/deep-adapters/router/goldfish.md": "70d1df2e75b3b4efd356799a8fab5a4d601facf2e8d0a8d88e177da105d14da1",
+   "deploy/deep-adapters/router/elephant.md": "fc58946f4b12e46bbf6f9b541fee960dc11185c3b170a87dcdea51c117615826",
+   "deploy/deep-adapters/router/memory.json": "e920e8dc369efb3ab56b41750a7964fc467cc8c66b7d6fafca25756804d00df1",
+   "scripts/lead_hunter.mjs": "9ca07449a0e7cfc7d744d7e87d0a9ea1d52d18c70db47eb8216be3642a60634c",
+   "scripts/lead_hunter_cli.mjs": "44fbe5a4d5bdb3a238f8fbe3316f78e00e01040b6284db6a70a1a9276ab0b8df",
+   "deploy/deep-adapters/hunter/hunter.md": "aafdb6eaccc967b6e886687db7947192d23df4b25251072c9723d902f4a5e178",
+   "deploy/deep-adapters/hunter/labeller.md": "6a782030237e4f6d2ccb0833b3fe292d5a34c7e157266318aa9453cb37c61b72",
+   "deploy/deep-adapters/hunter/adjudicator.md": "94a325bd6304c6f46e9c52c77e0c08cc64ea7d34019d97fb01e0fedf9d9969e2",
+   "scripts/recall_losses.mjs": "b5a622969c6f44c1aa267f0780f5083d18e033316e0e0155a9266093349809d8"
+  },
+  "note": "Any change to these bytes before the scan voids this registration. Hunter: Claude Opus. Router: Claude Haiku (goldfish) and Claude Sonnet (elephant). Hunter confirmation: Claude Sonnet with the router elephant prompt and memory. Precision labels: Claude Opus and Claude Sonnet blind, Claude Fable adjudicating. All as offered to Claude's subagents on the run date."
+ },
+ "analyses": [
+  {
+   "id": "baseline",
+   "who": "Codex on MSI",
+   "engine": "OpenGrep 2.1.0",
+   "rules": "deploy/deep-adapters/rules/semgrep-pattern-limited.yml",
+   "profile": "deploy/deep-adapters/profiles/semgrep-pattern-limited.json",
+   "scanner_path_policy": true
+  },
+  {
+   "id": "sink_coverage",
+   "who": "Codex on MSI",
+   "engine": "OpenGrep 2.1.0",
+   "rules": "deploy/deep-adapters/rules/semgrep-sink-coverage.yml",
+   "profile": "deploy/deep-adapters/profiles/semgrep-sink-coverage.json",
+   "scanner_path_policy": true
+  },
+  {
+   "id": "router",
+   "who": "Claude, after both scores are written",
+   "steps": [
+    "Stage the sink arm's work directory (retained SARIF and old-side sources) from MSI; the tools check every digest and contain every path.",
+    "node scripts/lead_router_cli.mjs packets --score q8-sink-score.json --workdir <work-sink> --stage goldfish --top 15 --out goldfish-packets.json",
+    "node scripts/lead_router_cli.mjs split --packets goldfish-packets.json --size 50 --out-dir goldfish-batches",
+    "Goldfish: one Claude Haiku subagent per batch file, told to follow deploy/deep-adapters/router/goldfish.md, to read only its batch file and to write goldfish-batches/verdicts-NNN.json.",
+    "node scripts/lead_router_cli.mjs merge --packets goldfish-packets.json --size 50 --verdicts <every verdicts-NNN.json in batch order> --out goldfish.json",
+    "node scripts/lead_router_cli.mjs packets --score q8-sink-score.json --workdir <work-sink> --stage elephant --goldfish goldfish.json --memory deploy/deep-adapters/router/memory.json --out elephant-packets.json",
+    "node scripts/lead_router_cli.mjs split --packets elephant-packets.json --size 30 --out-dir elephant-batches",
+    "Elephant: one Claude Sonnet subagent per batch file, following deploy/deep-adapters/router/elephant.md; then merge as above into elephant.json.",
+    "node scripts/lead_router_cli.mjs evaluate --score q8-sink-score.json --workdir <work-sink> --goldfish goldfish.json --elephant elephant.json --subset docs/evidence/q8-repo-disjoint-cases.json --out q8-router-evaluation.json",
+    "evaluate refuses a readable line without a verdict; a missing or malformed verdict file is fixed only by rerunning the same batch with the same instructions, never by hand and never with --allow-missing. Unreadable cases and lines stay in every denominator and are reported."
+   ]
+  },
+  {
+   "id": "hunter",
+   "who": "Claude, after both scores are written; independent of the router",
+   "steps": [
+    "node scripts/lead_hunter_cli.mjs packets --score q8-sink-score.json --workdir <work-sink> --out-dir hunter",
+    "Hunter: one Claude Opus subagent per hunter/batch-NNN.txt, told to follow deploy/deep-adapters/hunter/hunter.md, to read only its batch file and to write hunter/answers-NNN.json.",
+    "node scripts/lead_hunter_cli.mjs merge --items hunter/items.json --answers <every answers-NNN.json in batch order> --out hunter-findings.json",
+    "node scripts/lead_hunter_cli.mjs evaluate --score q8-sink-score.json --baseline q8-baseline-score.json --workdir <work-sink> --items hunter/items.json --findings hunter-findings.json --subset docs/evidence/q8-repo-disjoint-cases.json --out q8-hunter-evaluation.json",
+    "node scripts/lead_hunter_cli.mjs verify-packets --items hunter/items.json --findings hunter-findings.json --workdir <work-sink> --score q8-sink-score.json --memory deploy/deep-adapters/router/memory.json --out hunter-verify-packets.json",
+    "node scripts/lead_router_cli.mjs split --packets hunter-verify-packets.json --size 30 --out-dir hunter-verify-batches",
+    "Confirmation: one Claude Sonnet subagent per batch file, following deploy/deep-adapters/router/elephant.md; then node scripts/lead_router_cli.mjs merge --packets hunter-verify-packets.json --size 30 --verdicts <every verdicts-NNN.json in batch order> --out hunter-elephant.json",
+    "node scripts/lead_hunter_cli.mjs confirm --items hunter/items.json --findings hunter-findings.json --packets hunter-verify-packets.json --elephant hunter-elephant.json --score q8-sink-score.json --workdir <work-sink> --out q8-hunter-confirmed.json",
+    "A missing or malformed answer or verdict file is fixed only by rerunning the same batch with the same instructions, never by hand. merge and confirm refuse a missing answer or verdict. Unreadable cases stay in every denominator and are reported."
+   ]
+  },
+  {
+   "id": "precision",
+   "who": "Claude, after the router evaluation and the hunter confirmation are written",
+   "steps": [
+    "node scripts/lead_hunter_cli.mjs precision-packets --router-evaluation q8-router-evaluation.json --confirmed q8-hunter-confirmed.json --score q8-sink-score.json --workdir <work-sink> --seed q8-confirmed-precision-20261206 --size 400 --batch 25 --out-dir labels",
+    "Population: every confirmed line, router (both-tp or elephant-tp) and hunter (elephant TP), one entry per line; if more than 400, the first 400 by sha256(seed|packet id). Label batches show the line, 30 lines either side and the suspected families, never the lane, rule ids, repository, advisory, fix, hunk or score.",
+    "Label every batch twice, blind and independent: Claude Opus and Claude Sonnet, each following deploy/deep-adapters/hunter/labeller.md. Claude Fable adjudicates every disagreement and every UNCLEAR with deploy/deep-adapters/hunter/adjudicator.md, seeing both labels and reasons and the whole file when it is under 1500 lines. Agreed labels stand.",
+    "Write the final labels as {\"final\": {\"L001\": \"TP\", ...}} and run node scripts/lead_hunter_cli.mjs precision --key labels/key.json --labels final-labels.json --out q8-confirmed-precision.json. Join labels to cases only after the last label."
+   ]
+  }
+ ],
+ "metrics": {
+  "primary": [
+   "Union strict fix-hunk recall (baseline OR sink coverage OR hunter, top 8 lines per file) over all 120 registered advisories, Wilson 95%. Target: at least 80%.",
+   "Confirmed-line precision: final TP over every labelled confirmed line (router and hunter lanes together; UNCLEAR counts as not TP), Wilson 95%. Target: at least 80%."
+  ],
+  "secondary": [
+   "Each arm alone and the static union; per family and ecosystem.",
+   "The deleted-line rule (a family-matching lead on a line the fix deleted) for every arm and union.",
+   "Chance control for every arm and union: hits expected if the same number of family-matching leads were placed uniformly at random over the same old-side scored files, and hits above that expectation, for both rules (lead_hunter_cli evaluate).",
+   "Reported-finding recall: advisories with a confirmed line (router or hunter) on a family-matching fix-hunk line, over 120.",
+   "Confirmed-line precision per lane and excluding UNCLEAR; hunter verification labels (TP, FP, UNCLEAR).",
+   "Hunter recall at top 3 lines per file; hunter lines per scored case.",
+   "Router reach (triage, router top-1/3/5/10) and the router confirmed tier as on Q7.",
+   "Every recall and reach figure again over the repository-disjoint subset (docs/evidence/q8-repo-disjoint-cases.json).",
+   "Unreadable cases and lines for each arm, by reason."
+  ],
+  "comparison": "Development only, on spent cohorts and pre-cutoff advisories: Q7 union 88/119 projected with the hunter (73.9%), Q6 94/132 (71.2%); the targets were set before these projections and are kept."
+ },
+ "decision": "Report the first completed result of every metric regardless of direction, against both targets. No change to pinned bytes, prompts, memory, seeds or the sampling rule between registration and the last label.",
+ "runner": {
+  "scan_commands": [
+   "node scripts/recall_harness.mjs score --manifest docs/evidence/heldout-recall-manifest-20261206-q8.json --rules deploy/deep-adapters/rules/semgrep-pattern-limited.yml --profile deploy/deep-adapters/profiles/semgrep-pattern-limited.json --opengrep <opengrep.exe> --workdir <W>\\work-baseline --checkpoint-dir <W>\\ckpt-baseline --jobs 4 --extra-arg --timeout=15 --extra-arg --jobs=1 --scanner-path-policy true --out q8-baseline-score.json",
+   "node scripts/recall_harness.mjs score --manifest docs/evidence/heldout-recall-manifest-20261206-q8.json --rules deploy/deep-adapters/rules/semgrep-sink-coverage.yml --profile deploy/deep-adapters/profiles/semgrep-sink-coverage.json --opengrep <opengrep.exe> --workdir <W>\\work-sink --checkpoint-dir <W>\\ckpt-sink --jobs 4 --extra-arg --timeout=15 --extra-arg --jobs=1 --scanner-path-policy true --out q8-sink-score.json",
+   "node scripts/sink_coverage_cli.mjs evaluate --score q8-sink-score.json --workdir <W>\\work-sink --baseline q8-baseline-score.json --out q8-evaluation.json"
+  ],
+  "engine_sha256_allowed": {
+   "windows_opengrep.exe": "fae553cdfd1badcb30a480ec5c47e3e14355744167bff4303dc45ab436253e7a",
+   "linux": "d6a68a84c01a3d8ee933f60847decf1b4d0fd7791a26833b32b95922baf28974"
+  },
+  "before_scan": [
+   "Codex writes docs/evidence/q8-repo-disjoint-cases.json from manifest repository names only, by the Q7 rule (advisories whose repository appears in no earlier evidence file), and adds its sha256 to candidate.sha256 in the same commit, before any scan.",
+   "Codex freezes a post-cutoff check cohort (advisories published after 2026-11-26) from metadata only, in its own plan; it is not part of this registration."
+  ]
+ },
+ "limitations": [
+  "The Q8 advisories (April-June 2025) predate the models' training cutoff. Packets carry only paths and code, but a model may recall a public fix; the hunter is the arm most exposed. A cohort published after 2026-11-26 is frozen separately as the clean check.",
+  "The fix-hunk rule counts 5 context lines around each change, so dense lanes score partly by chance; the chance control and the deleted-line rule are reported beside it.",
+  "Cases whose fix changes no in-language file cannot be hit under the registered scope and stay in the denominator.",
+  "Rules, priors, router memory and the hunter prompt were developed on Q5-Q7; the repository-disjoint subset is reported with every figure.",
+  "The router, hunter and labelling run as scripts with model subagents; they are not part of the signed deep-audit worker."
+ ]
+}

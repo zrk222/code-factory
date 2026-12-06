@@ -88,7 +88,8 @@ function verdictsFor(path, ids, label) {
   catch (error) { throw new RouterUsageError(`${label}: ${error.message}`); }
 }
 
-function memoryFrom(path) {
+/** Elephant memory examples from a JSON file: at most 24 labelled {label, context, why}; none without a path. */
+export function memoryFrom(path) {
   if (!path) return [];
   const memory = readJson(path, '--memory');
   const ok = Array.isArray(memory) && memory.length <= MAX_MEMORY_EXAMPLES && memory.every(example =>
