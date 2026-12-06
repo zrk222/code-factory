@@ -44,7 +44,7 @@ class Controls {
   }
 
   void show(HttpServletResponse response, String label) throws Exception {
-    // ruleid: java.sink-html-output
+    // retired rule java.sink-html-output (no control)
     response.getWriter().write(label);
   }
 

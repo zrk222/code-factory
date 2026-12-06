@@ -1,0 +1,100 @@
+{
+ "schema": "factory.recall-development.v1",
+ "recorded_at": "2026-12-06",
+ "label": "DEVELOPMENT \u2014 Q5 and Q6 are spent held-out cohorts; not a registered measurement",
+ "engine": "Semgrep 1.186 standing in for OpenGrep 2.1.0; recall_harness hit rule.",
+ "ruleset": {
+  "sha256": "c7984a81698a6d5f965f73fa6056f2214206b8b214b5215a30ab6ed4f2add212",
+  "rules": 73,
+  "changes": [
+   "Dropped five rules with no sole fix-hunk hit on Q5+Q6 and no true positive in the Q6 precision sample: php.sink-sql-text, go.sink-sql-text, java.sink-html-output, python.sink-dynamic-code, php.sink-dynamic-code (about 930 alerts).",
+   "Added five XSS lead rules from the shape of Q5/Q6 XSS misses: loose postMessage origin checks, URL-bearing attributes and navigation from variables, URL scheme filtering, served content types, and sanitizer configuration or bypass.",
+   "Refitted per-rule priors on Q5+Q6 fix-hunk labels (13,003 leads, 51 rules with weights)."
+  ],
+  "strict_recall": {
+   "q5_of_329": {
+    "before": 154,
+    "after": 162
+   },
+   "q6_of_132": {
+    "before": 56,
+    "after": 60
+   }
+  },
+  "alerts_in_changed_files": {
+   "q5": {
+    "before": 9382,
+    "after": 9466
+   },
+   "q6": {
+    "before": 4247,
+    "after": 3537
+   }
+  },
+  "q6_by_family_after": {
+   "xss": "21/41",
+   "path": "19/28",
+   "code": "2/14",
+   "cmd": "5/13",
+   "deser": "9/12",
+   "sql": "3/8"
+  }
+ },
+ "triage_without_focus_repo_folds": {
+  "q5_top5": {
+   "no_priors": 110,
+   "priors": 113
+  },
+  "q6_top5": {
+   "no_priors": 52,
+   "priors": 50
+  },
+  "note": "Reach counts scored cases; Q5 has 300 scored, Q6 119."
+ },
+ "router": {
+  "version": "lead-router.v1",
+  "design": "Elephant-Goldfish: Claude Haiku judges each of the top 15 triaged lines per case blind from a 41-line snippet; Claude Sonnet re-judges every line the goldfish did not reject with 161 lines of context, per-rule track records and 10 labelled reference examples; routes both-tp > elephant-tp > elephant-unclear > goldfish-unclear > goldfish-fp > elephant-fp, never dropping a line.",
+  "dev_sample": "723 Q6 lines: the top 15 of every case with a fix-hunk hit, plus every line in the Q6 precision sample; two cases that supplied reference examples are excluded from reach.",
+  "goldfish": {
+   "TP": 45,
+   "FP": 511,
+   "UNCLEAR": 167
+  },
+  "elephant_reviewed": 212,
+  "agreement_with_q6_human_labels": {
+   "goldfish_fp_on_human_tp": "1 of 28",
+   "goldfish_fp_on_human_fp": "117 of 151"
+  },
+  "confirmed_tier": {
+   "lines": 54,
+   "human_labelled": 21,
+   "human_tp": 21,
+   "fix_hunk_lines": 38,
+   "note": "both-tp plus elephant-tp lines"
+  },
+  "rejected_tier": {
+   "goldfish_fp_lines": 511,
+   "human_labelled": 118,
+   "human_tp": 1
+  },
+  "reach_on_58_hit_cases": {
+   "top1": {
+    "triage": 34,
+    "router": 38
+   },
+   "top3": {
+    "triage": 48,
+    "router": 48
+   },
+   "top5": {
+    "triage": 50,
+    "router": 50
+   },
+   "top10": {
+    "triage": 55,
+    "router": 54
+   }
+  }
+ },
+ "reading": "On development data the router mainly sharpens what is read first: every human-labelled line it confirmed was real, and it rejected 117 of 151 human-labelled false positives while dropping one real line in 28 to the bottom. It moves the right line to first place more often, but did not change top-5 reach on Q6, where cases carry few leads. Q7 decides."
+}

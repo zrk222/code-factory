@@ -3,7 +3,7 @@
   "engine": "semgrep",
   "mode": "sink-coverage",
   "tool_version": "2.1.0",
-  "ruleset_sha256": "3580ba6ffefb69dc00d45d5378d2a2e3210faa09a9c8f1dd19867bc15a77ac32",
+  "ruleset_sha256": "c7984a81698a6d5f965f73fa6056f2214206b8b214b5215a30ab6ed4f2add212",
   "commands": [
     {
       "argv": [
