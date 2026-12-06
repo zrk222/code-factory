@@ -1,0 +1,1255 @@
+{
+ "schema": "factory.recall-heldout.v1",
+ "frozen_from": "advisory metadata only; no fix diff read",
+ "candidate_metadata_sha256": "d341bb971504a6ef656ae6c85a4da8be77442115d2e8cc426a30caa69ae3d3ca",
+ "window": [
+  "2025-04-01",
+  "2025-06-30"
+ ],
+ "exclusions": {
+  "prior_ids": 11814,
+  "prior_fix_commits": 93117,
+  "prior_set_sha256": "cd8196798717ba37e52cae302dde158ba5a3ed998043995d1293ba9e4f086ccc"
+ },
+ "dropped": {
+  "family": 248,
+  "prior_id": 7,
+  "prior_fix": 1,
+  "duplicate_fix": 6,
+  "repository_cap": 6
+ },
+ "counts": {
+  "npm": 16,
+  "Go": 20,
+  "Maven": 20,
+  "Packagist": 28,
+  "PyPI": 29,
+  "NuGet": 6,
+  "RubyGems": 1
+ },
+ "cases_sha256": "47781336e83870902a72a2c9537fd6523a46073c8bee8380a83be4ded499a867",
+ "scoring_rule": "hunk rule: CWE-family alert on an old-side -U5 hunk line, in-language non-test file, fix parent",
+ "cases": [
+  {
+   "ghsa": "GHSA-3q26-f695-pp76",
+   "ecosystem": "npm",
+   "cwes": [
+    "CWE-77"
+   ],
+   "published": "2025-06-30",
+   "repository": "cyanheads/git-mcp-server",
+   "fix": "0dbd6995ccdf76ab770b58013034365b2d06c4d9"
+  },
+  {
+   "ghsa": "GHSA-w7qc-6grj-w7r8",
+   "ecosystem": "Go",
+   "cwes": [
+    "CWE-77"
+   ],
+   "published": "2025-06-30",
+   "repository": "filebrowser/filebrowser",
+   "fix": "4d830f707fc4314741fd431e70c2ce50cd5a3108"
+  },
+  {
+   "ghsa": "GHSA-358m-fq53-hp87",
+   "ecosystem": "Maven",
+   "cwes": [
+    "CWE-502"
+   ],
+   "published": "2025-06-29",
+   "repository": "akka/akka",
+   "fix": "d69a082abfa26ccc076f090a6486ccfee9d7c481"
+  },
+  {
+   "ghsa": "GHSA-m964-fjrh-xxq2",
+   "ecosystem": "Maven",
+   "cwes": [
+    "CWE-502"
+   ],
+   "published": "2025-06-28",
+   "repository": "apache/incubator-seata",
+   "fix": "20cd9625d23f99b71fefc83b8db96c14092a9950"
+  },
+  {
+   "ghsa": "GHSA-277f-37gw-9gmq",
+   "ecosystem": "Packagist",
+   "cwes": [
+    "CWE-22",
+    "CWE-23"
+   ],
+   "published": "2025-06-27",
+   "repository": "RaspAP/raspap-webgui",
+   "fix": "eb53c46c336384d78336b021adea94d9257e1d67"
+  },
+  {
+   "ghsa": "GHSA-4wx8-5gm2-2j97",
+   "ecosystem": "Go",
+   "cwes": [
+    "CWE-79"
+   ],
+   "published": "2025-06-27",
+   "repository": "filebrowser/filebrowser",
+   "fix": "f19943a42e8e092e811dffbe9f4623dac36f1f0d"
+  },
+  {
+   "ghsa": "GHSA-v9w6-9hq9-33ch",
+   "ecosystem": "PyPI",
+   "cwes": [
+    "CWE-22"
+   ],
+   "published": "2025-06-27",
+   "repository": "HKUDS/LightRAG",
+   "fix": "60777d535b719631680bcf5d0969bdef79ca4eaf"
+  },
+  {
+   "ghsa": "GHSA-xj56-p8mm-qmxj",
+   "ecosystem": "PyPI",
+   "cwes": [
+    "CWE-94"
+   ],
+   "published": "2025-06-27",
+   "repository": "hiyouga/LLaMA-Factory",
+   "fix": "bb7bf51554d4ba8432333c35a5e3b52705955ede"
+  },
+  {
+   "ghsa": "GHSA-6f6r-m9pv-67jw",
+   "ecosystem": "npm",
+   "cwes": [
+    "CWE-78"
+   ],
+   "published": "2025-06-26",
+   "repository": "joshuayoes/ios-simulator-mcp",
+   "fix": "eb53a4f2cc8bbeb13e8d6d930f00167befcdb809"
+  },
+  {
+   "ghsa": "GHSA-xh32-cx6c-cp4v",
+   "ecosystem": "Go",
+   "cwes": [
+    "CWE-79"
+   ],
+   "published": "2025-06-26",
+   "repository": "gogs/gogs",
+   "fix": "110117b2e5e5baa4809c819bec701e929d2d8d40"
+  },
+  {
+   "ghsa": "GHSA-65gg-3w2w-hr4h",
+   "ecosystem": "Go",
+   "cwes": [
+    "CWE-295"
+   ],
+   "published": "2025-06-25",
+   "repository": "containers/podman",
+   "fix": "726b506acc8a00d99f1a3a1357ecf619a1f798c3"
+  },
+  {
+   "ghsa": "GHSA-hwpg-x5hw-vpv9",
+   "ecosystem": "PyPI",
+   "cwes": [
+    "CWE-79"
+   ],
+   "published": "2025-06-23",
+   "repository": "dgtlmoon/changedetection.io",
+   "fix": "3d5a544ea674cfce517adcd498877a8d760d0931"
+  },
+  {
+   "ghsa": "GHSA-pf4h-vrv6-cmvr",
+   "ecosystem": "NuGet",
+   "cwes": [
+    "CWE-79"
+   ],
+   "published": "2025-06-20",
+   "repository": "dnnsoftware/Dnn.Platform",
+   "fix": "74f6de68da1572c1d7e9c6e30e9f77f7c5596b1b"
+  },
+  {
+   "ghsa": "GHSA-24wv-6c99-f843",
+   "ecosystem": "Packagist",
+   "cwes": [
+    "CWE-94"
+   ],
+   "published": "2025-06-19",
+   "repository": "pterodactyl/panel",
+   "fix": "24c82b0e335fb5d7a844226b08abf9f176e592f0"
+  },
+  {
+   "ghsa": "GHSA-6q65-j4jw-9cg8",
+   "ecosystem": "NuGet",
+   "cwes": [
+    "CWE-22"
+   ],
+   "published": "2025-06-19",
+   "repository": "riganti/dotvvm",
+   "fix": "68db0110beeda4e8e4be1b7c4e480ef876895bb5"
+  },
+  {
+   "ghsa": "GHSA-8jf4-fcjr-68c2",
+   "ecosystem": "PyPI",
+   "cwes": [
+    "CWE-22"
+   ],
+   "published": "2025-06-19",
+   "repository": "Upsonic/Upsonic",
+   "fix": "a54529acc6e4bfe28f4f5c80c058144348a306b7"
+  },
+  {
+   "ghsa": "GHSA-f5cx-h789-j959",
+   "ecosystem": "Maven",
+   "cwes": [
+    "CWE-502"
+   ],
+   "published": "2025-06-19",
+   "repository": "powsybl/powsybl-core",
+   "fix": "8ed16ce41683c4aef5f6aa1dd5ae8642aa5ed2bd"
+  },
+  {
+   "ghsa": "GHSA-2hcm-q3f4-fjgw",
+   "ecosystem": "Go",
+   "cwes": [
+    "CWE-22",
+    "CWE-427"
+   ],
+   "published": "2025-06-18",
+   "repository": "google/osv-scalibr",
+   "fix": "2444419b1818c2d6917fc3394c947fb3276e9d59"
+  },
+  {
+   "ghsa": "GHSA-2hw3-h8qx-hqqp",
+   "ecosystem": "npm",
+   "cwes": [
+    "CWE-79"
+   ],
+   "published": "2025-06-18",
+   "repository": "OpenListTeam/OpenList-Frontend",
+   "fix": "7b5ed20c608c7b9b36d1950a386678e0a89f8175"
+  },
+  {
+   "ghsa": "GHSA-8g98-m4j9-qww5",
+   "ecosystem": "npm",
+   "cwes": [
+    "CWE-22",
+    "CWE-294",
+    "CWE-345",
+    "CWE-916"
+   ],
+   "published": "2025-06-18",
+   "repository": "tailot/taylored",
+   "fix": "57b7634391959dbbdb39b387ac4dc68157cd58a1"
+  },
+  {
+   "ghsa": "GHSA-px2c-r924-mwcc",
+   "ecosystem": "NuGet",
+   "cwes": [
+    "CWE-297"
+   ],
+   "published": "2025-06-18",
+   "repository": "couchbase/couchbase-net-client",
+   "fix": "04d1679b2178f922036be6e595b3d91f972c5ba3"
+  },
+  {
+   "ghsa": "GHSA-7pr5-w74r-jjj7",
+   "ecosystem": "PyPI",
+   "cwes": [
+    "CWE-79"
+   ],
+   "published": "2025-06-17",
+   "repository": "stephenmcd/mezzanine",
+   "fix": "898630d8df48cf3ddb8b9942f59168b93216e3f8"
+  },
+  {
+   "ghsa": "GHSA-rvqx-wpfh-mfx7",
+   "ecosystem": "PyPI",
+   "cwes": [
+    "CWE-94"
+   ],
+   "published": "2025-06-17",
+   "repository": "langflow-ai/langflow",
+   "fix": "faac4db133de32fcb6d483fa9ff52f40ce42bdc0"
+  },
+  {
+   "ghsa": "GHSA-5r6x-g6jv-4v87",
+   "ecosystem": "Packagist",
+   "cwes": [
+    "CWE-79"
+   ],
+   "published": "2025-06-13",
+   "repository": "ibexa/admin-ui",
+   "fix": "72a64d90d249e5f4c4a5e8238f5d627c9b68d9b8"
+  },
+  {
+   "ghsa": "GHSA-7f3f-x5f5-79gw",
+   "ecosystem": "PyPI",
+   "cwes": [
+    "CWE-22",
+    "CWE-73"
+   ],
+   "published": "2025-06-13",
+   "repository": "saltstack/salt",
+   "fix": "9445f496fed61b15dc4364818007e5b765b0746f"
+  },
+  {
+   "ghsa": "GHSA-8pcp-r83j-fc92",
+   "ecosystem": "PyPI",
+   "cwes": [
+    "CWE-22"
+   ],
+   "published": "2025-06-13",
+   "repository": "saltstack/salt",
+   "fix": "c4ad23f0f3132d8d8a88f19fa537dc42cf21b215"
+  },
+  {
+   "ghsa": "GHSA-9875-cw22-f7cx",
+   "ecosystem": "Maven",
+   "cwes": [
+    "CWE-94"
+   ],
+   "published": "2025-06-13",
+   "repository": "xwiki/xwiki-platform",
+   "fix": "c99d501ed41cbee6a3c02ff927714531570789de"
+  },
+  {
+   "ghsa": "GHSA-9qv6-4pwm-m68f",
+   "ecosystem": "Packagist",
+   "cwes": [
+    "CWE-79"
+   ],
+   "published": "2025-06-13",
+   "repository": "ibexa/fieldtype-richtext",
+   "fix": "4a4a170c7faa4807ae0f74c581481b835bab3caf"
+  },
+  {
+   "ghsa": "GHSA-cf8v-5mrc-jv7f",
+   "ecosystem": "RubyGems",
+   "cwes": [
+    "CWE-22"
+   ],
+   "published": "2025-06-13",
+   "repository": "OpenC3/cosmos",
+   "fix": "fc7e11310a7cdf9f1939886e1b29009db4d4b718"
+  },
+  {
+   "ghsa": "GHSA-m63q-4hr8-5r5h",
+   "ecosystem": "Maven",
+   "cwes": [
+    "CWE-22",
+    "CWE-79"
+   ],
+   "published": "2025-06-13",
+   "repository": "opensolon/solon",
+   "fix": "49a3bf95fdcf050829843004b65a2b336ca6ddff"
+  },
+  {
+   "ghsa": "GHSA-r546-h3ff-q585",
+   "ecosystem": "PyPI",
+   "cwes": [
+    "CWE-22"
+   ],
+   "published": "2025-06-13",
+   "repository": "saltstack/salt",
+   "fix": "4b30218edf1a979855ea191d72b30c89f4a5a582"
+  },
+  {
+   "ghsa": "GHSA-r5rx-53g9-25rj",
+   "ecosystem": "Packagist",
+   "cwes": [
+    "CWE-79"
+   ],
+   "published": "2025-06-13",
+   "repository": "ezsystems/ezplatform-admin-ui-assets",
+   "fix": "219b71b70aaea9321947d2dbeb49fff1b49e05f4"
+  },
+  {
+   "ghsa": "GHSA-r7pm-mw8g-p7px",
+   "ecosystem": "Packagist",
+   "cwes": [
+    "CWE-79"
+   ],
+   "published": "2025-06-13",
+   "repository": "ezsystems/ezplatform-admin-ui",
+   "fix": "acaa620d4ef44e7c20908dc389d48064f2c19e6d"
+  },
+  {
+   "ghsa": "GHSA-6xp3-p59p-q4fj",
+   "ecosystem": "Go",
+   "cwes": [
+    "CWE-89"
+   ],
+   "published": "2025-06-12",
+   "repository": "go-pg/pg",
+   "fix": "eff50a43724e52347559687a6945c116afbb41c1"
+  },
+  {
+   "ghsa": "GHSA-prwh-7838-xf82",
+   "ecosystem": "Maven",
+   "cwes": [
+    "CWE-89"
+   ],
+   "published": "2025-06-12",
+   "repository": "xwiki/xwiki-platform",
+   "fix": "ce855aae38eefd8ee3fc86353d51ac03d6cb7f8d"
+  },
+  {
+   "ghsa": "GHSA-2977-5php-6789",
+   "ecosystem": "npm",
+   "cwes": [
+    "CWE-22",
+    "CWE-24"
+   ],
+   "published": "2025-06-10",
+   "repository": "erxes/erxes",
+   "fix": "d626070a0fcd435ae29e689aca051ccfb440c2f3"
+  },
+  {
+   "ghsa": "GHSA-m9jh-jf9h-x3h2",
+   "ecosystem": "PyPI",
+   "cwes": [
+    "CWE-73"
+   ],
+   "published": "2025-06-10",
+   "repository": "OctoPrint/OctoPrint",
+   "fix": "9984b20773f5895a432f965b759999b16c57f7d8"
+  },
+  {
+   "ghsa": "GHSA-2vc4-3hx7-v7v7",
+   "ecosystem": "Packagist",
+   "cwes": [
+    "CWE-79",
+    "CWE-80",
+    "CWE-87"
+   ],
+   "published": "2025-06-09",
+   "repository": "haxtheweb/haxcms-php",
+   "fix": "0dd3e98fe2fadd0793b667d4af2aac230980e0f8"
+  },
+  {
+   "ghsa": "GHSA-g4cf-pp4x-hqgw",
+   "ecosystem": "npm",
+   "cwes": [
+    "CWE-78"
+   ],
+   "published": "2025-06-09",
+   "repository": "haxtheweb/haxcms-nodejs",
+   "fix": "5131fea6b6be611db76a618f89bd2e164752e9b3"
+  },
+  {
+   "ghsa": "GHSA-j226-63j7-qrqh",
+   "ecosystem": "Packagist",
+   "cwes": [
+    "CWE-79"
+   ],
+   "published": "2025-06-09",
+   "repository": "barryvdh/laravel-translation-manager",
+   "fix": "527446ed419f90f2319675fc5211cb8f851d7a1f"
+  },
+  {
+   "ghsa": "GHSA-62gc-8jr5-x9pm",
+   "ecosystem": "Maven",
+   "cwes": [
+    "CWE-502"
+   ],
+   "published": "2025-06-06",
+   "repository": "apache/inlong",
+   "fix": "ebcd6d3230b73abdc41edb93619be2a26c9b8c97"
+  },
+  {
+   "ghsa": "GHSA-gw97-cqwg-xmh4",
+   "ecosystem": "Maven",
+   "cwes": [
+    "CWE-79"
+   ],
+   "published": "2025-06-06",
+   "repository": "jenkinsci/gatling-plugin",
+   "fix": "141bd3a811ab641bf618ec588b615cf87469b222"
+  },
+  {
+   "ghsa": "GHSA-v3c8-3pr6-gr7p",
+   "ecosystem": "PyPI",
+   "cwes": [
+    "CWE-89"
+   ],
+   "published": "2025-06-05",
+   "repository": "run-llama/llama_index",
+   "fix": "0008041e8dde8e519621388e5d6f558bde6ef42e"
+  },
+  {
+   "ghsa": "GHSA-cq37-g2qp-3c2p",
+   "ecosystem": "PyPI",
+   "cwes": [
+    "CWE-23"
+   ],
+   "published": "2025-06-04",
+   "repository": "AstrBotDevs/AstrBot",
+   "fix": "cceadf222c46813c7f41115b40d371e7eb91e492"
+  },
+  {
+   "ghsa": "GHSA-v9m8-9xxp-q492",
+   "ecosystem": "Packagist",
+   "cwes": [
+    "CWE-502"
+   ],
+   "published": "2025-06-04",
+   "repository": "auth0/auth0-PHP",
+   "fix": "04b1f5daa8bdfebc5e740ec5ca0fb2df1648a715"
+  },
+  {
+   "ghsa": "GHSA-4xg4-54hm-9j77",
+   "ecosystem": "Go",
+   "cwes": [
+    "CWE-79",
+    "CWE-87"
+   ],
+   "published": "2025-06-03",
+   "repository": "Forceu/Gokapi",
+   "fix": "65ddbc68fbfdf1c80cadb477f4bcbb7f2c4fdbf8"
+  },
+  {
+   "ghsa": "GHSA-8cj5-5rvv-wf4v",
+   "ecosystem": "npm",
+   "cwes": [
+    "CWE-22"
+   ],
+   "published": "2025-06-03",
+   "repository": "mafintosh/tar-fs",
+   "fix": "647447b572bc135c41035e82ca7b894f02b17f0f"
+  },
+  {
+   "ghsa": "GHSA-95rc-wc32-gm53",
+   "ecosystem": "Go",
+   "cwes": [
+    "CWE-79",
+    "CWE-87"
+   ],
+   "published": "2025-06-03",
+   "repository": "Forceu/Gokapi",
+   "fix": "343cc566cfd7f4efcd522c92371561d494aed6b0"
+  },
+  {
+   "ghsa": "GHSA-6mcc-q3mg-3qg6",
+   "ecosystem": "PyPI",
+   "cwes": [
+    "CWE-89"
+   ],
+   "published": "2025-06-02",
+   "repository": "run-llama/llama_index",
+   "fix": "369a2942df2efcf6b74461c45d20a0af1fbe4ae2"
+  },
+  {
+   "ghsa": "GHSA-5wgp-vjxm-3x2r",
+   "ecosystem": "Go",
+   "cwes": [
+    "CWE-89"
+   ],
+   "published": "2025-05-29",
+   "repository": "navidrome/navidrome",
+   "fix": "b19d5f0d3e079639904cac95735228f445c798b6"
+  },
+  {
+   "ghsa": "GHSA-2hj5-g64g-fp6p",
+   "ecosystem": "Go",
+   "cwes": [
+    "CWE-79"
+   ],
+   "published": "2025-05-28",
+   "repository": "argoproj/argo-cd",
+   "fix": "a5b4041a79c54bc7b3d090805d070bcdb9a9e4d1"
+  },
+  {
+   "ghsa": "GHSA-3432-fmrf-7vmh",
+   "ecosystem": "Packagist",
+   "cwes": [
+    "CWE-79"
+   ],
+   "published": "2025-05-28",
+   "repository": "chrome-php/chrome",
+   "fix": "34b2b8d1691f4e3940b1e1e95d388fffe81169c8"
+  },
+  {
+   "ghsa": "GHSA-532x-j9r7-8f73",
+   "ecosystem": "Maven",
+   "cwes": [
+    "CWE-502"
+   ],
+   "published": "2025-05-28",
+   "repository": "apache/inlong",
+   "fix": "48c2f5cad4a92be2c3561174d70cdbc91a2d2626"
+  },
+  {
+   "ghsa": "GHSA-g99h-56mw-8263",
+   "ecosystem": "PyPI",
+   "cwes": [
+    "CWE-78"
+   ],
+   "published": "2025-05-28",
+   "repository": "run-llama/llama_index",
+   "fix": "b57e76738c53ca82d88658b82f2d82d1c7839c7d"
+  },
+  {
+   "ghsa": "GHSA-r324-vgr5-73c9",
+   "ecosystem": "Maven",
+   "cwes": [
+    "CWE-502"
+   ],
+   "published": "2025-05-28",
+   "repository": "apache/inlong",
+   "fix": "86c893cfd8f7ba9ffce5d20abef6cd360f502fdf"
+  },
+  {
+   "ghsa": "GHSA-vrch-868g-9jx5",
+   "ecosystem": "Go",
+   "cwes": [
+    "CWE-22"
+   ],
+   "published": "2025-05-28",
+   "repository": "traefik/traefik",
+   "fix": "08d5dfee0164aa54dd44a467870042e18e8d3f00"
+  },
+  {
+   "ghsa": "GHSA-8r88-6cj9-9fh5",
+   "ecosystem": "npm",
+   "cwes": [
+    "CWE-22"
+   ],
+   "published": "2025-05-27",
+   "repository": "supabase/auth-js",
+   "fix": "1bcb76e479e51cd9bca2d7732d0bf3199e07a693"
+  },
+  {
+   "ghsa": "GHSA-5qwj-342r-h886",
+   "ecosystem": "PyPI",
+   "cwes": [
+    "CWE-20",
+    "CWE-502"
+   ],
+   "published": "2025-05-26",
+   "repository": "erdogant/pypickle",
+   "fix": "14b4cae704a0bb4eb6723e238f25382d847a1917"
+  },
+  {
+   "ghsa": "GHSA-pgp9-g5q8-j3wp",
+   "ecosystem": "PyPI",
+   "cwes": [
+    "CWE-20",
+    "CWE-502"
+   ],
+   "published": "2025-05-25",
+   "repository": "FunAudioLLM/InspireMusic",
+   "fix": "784cbf8dde2cf1456ff808aeba23177e1810e7a9"
+  },
+  {
+   "ghsa": "GHSA-79m3-rvx2-3qq9",
+   "ecosystem": "NuGet",
+   "cwes": [
+    "CWE-79"
+   ],
+   "published": "2025-05-23",
+   "repository": "dnnsoftware/Dnn.Platform",
+   "fix": "351b166492ad4b6509c273dc83211d52238e31a7"
+  },
+  {
+   "ghsa": "GHSA-m4hf-fxcg-cp34",
+   "ecosystem": "NuGet",
+   "cwes": [
+    "CWE-79"
+   ],
+   "published": "2025-05-23",
+   "repository": "dnnsoftware/Dnn.Platform",
+   "fix": "cfed83c291d5e5072b2fa70924a8b7c35b1cdf9e"
+  },
+  {
+   "ghsa": "GHSA-q53q-gxq9-mgrj",
+   "ecosystem": "Go",
+   "cwes": [
+    "CWE-79"
+   ],
+   "published": "2025-05-22",
+   "repository": "grafana/grafana",
+   "fix": "c7a690348df761d41b659224cbc50a46a0c0e4cc"
+  },
+  {
+   "ghsa": "GHSA-6p8w-pc35-mqv8",
+   "ecosystem": "Packagist",
+   "cwes": [
+    "CWE-79"
+   ],
+   "published": "2025-05-21",
+   "repository": "clickstorm/cs_seo",
+   "fix": "1cf6c40821102b1f1508fe4e76825569340c8f90"
+  },
+  {
+   "ghsa": "GHSA-22c2-9gwg-mj59",
+   "ecosystem": "PyPI",
+   "cwes": [
+    "CWE-94"
+   ],
+   "published": "2025-05-20",
+   "repository": "langroid/langroid",
+   "fix": "0d9e4a7bb3ae2eef8d38f2e970ff916599a2b2a6"
+  },
+  {
+   "ghsa": "GHSA-hjq4-87xh-g4fv",
+   "ecosystem": "PyPI",
+   "cwes": [
+    "CWE-502"
+   ],
+   "published": "2025-05-20",
+   "repository": "vllm-project/vllm",
+   "fix": "0d6e187e88874c39cda7409cf673f9e6546893e7"
+  },
+  {
+   "ghsa": "GHSA-5rjg-fvgr-3xxf",
+   "ecosystem": "PyPI",
+   "cwes": [
+    "CWE-22"
+   ],
+   "published": "2025-05-19",
+   "repository": "pypa/setuptools",
+   "fix": "250a6d17978f9f6ac3ac887091f2d32886fbbb0b"
+  },
+  {
+   "ghsa": "GHSA-hxw5-9cc5-cmw5",
+   "ecosystem": "Packagist",
+   "cwes": [
+    "CWE-79"
+   ],
+   "published": "2025-05-19",
+   "repository": "librenms/librenms",
+   "fix": "88fe1a7abdb500d9a2d4c45f9872df54c9ff8062"
+  },
+  {
+   "ghsa": "GHSA-q97m-8853-pq76",
+   "ecosystem": "Go",
+   "cwes": [
+    "CWE-89"
+   ],
+   "published": "2025-05-16",
+   "repository": "seaweedfs/seaweedfs",
+   "fix": "9ac1023362000f6e8e58c9d278653f5926a0d90e"
+  },
+  {
+   "ghsa": "GHSA-869w-47c6-fq8q",
+   "ecosystem": "Go",
+   "cwes": [
+    "CWE-190",
+    "CWE-770"
+   ],
+   "published": "2025-05-15",
+   "repository": "babylonlabs-io/babylon",
+   "fix": "f0a29d60f206268b56992fa50f38a48077eb4f59"
+  },
+  {
+   "ghsa": "GHSA-8jhr-wpcm-hh4h",
+   "ecosystem": "PyPI",
+   "cwes": [
+    "CWE-79"
+   ],
+   "published": "2025-05-15",
+   "repository": "HumanSignal/label-studio",
+   "fix": "97db9e7b16783e1f6052eb432a6f014f80ef268d"
+  },
+  {
+   "ghsa": "GHSA-9cwv-pxcr-hfjc",
+   "ecosystem": "Go",
+   "cwes": [
+    "CWE-79"
+   ],
+   "published": "2025-05-14",
+   "repository": "lf-edge/ekuiper",
+   "fix": "943c02e10f0f8349e609474810eab5fa460d1a51"
+  },
+  {
+   "ghsa": "GHSA-mjfq-3qr2-6g84",
+   "ecosystem": "Go",
+   "cwes": [
+    "CWE-94"
+   ],
+   "published": "2025-05-14",
+   "repository": "cosmos/evm",
+   "fix": "0fff8c144b24effbcb3addd666150ba5989d631c"
+  },
+  {
+   "ghsa": "GHSA-xrpq-4g9w-qrwj",
+   "ecosystem": "Maven",
+   "cwes": [
+    "CWE-79"
+   ],
+   "published": "2025-05-14",
+   "repository": "jenkinsci/cloudbees-jenkins-advisor-plugin",
+   "fix": "4b456b3110d1504d7dce8e7fca84c4e8793650e6"
+  },
+  {
+   "ghsa": "GHSA-9p3p-w5jf-8xxg",
+   "ecosystem": "Packagist",
+   "cwes": [
+    "CWE-22",
+    "CWE-23"
+   ],
+   "published": "2025-05-13",
+   "repository": "getkirby/kirby",
+   "fix": "3ebc9ad3f5adcbd4838ce60219f1c9a561231235"
+  },
+  {
+   "ghsa": "GHSA-fw82-87p8-v6hp",
+   "ecosystem": "Packagist",
+   "cwes": [
+    "CWE-22",
+    "CWE-23"
+   ],
+   "published": "2025-05-13",
+   "repository": "getkirby/kirby",
+   "fix": "90acf7ed6d8d9d0697f938edc0940b4a563ddbe7"
+  },
+  {
+   "ghsa": "GHSA-x275-h9j4-7p4h",
+   "ecosystem": "Packagist",
+   "cwes": [
+    "CWE-22",
+    "CWE-23"
+   ],
+   "published": "2025-05-13",
+   "repository": "getkirby/kirby",
+   "fix": "95a51480a426a8ed0df799cc017403be9b987ced"
+  },
+  {
+   "ghsa": "GHSA-mcrw-746g-9q8h",
+   "ecosystem": "npm",
+   "cwes": [
+    "CWE-79"
+   ],
+   "published": "2025-05-08",
+   "repository": "basecamp/trix",
+   "fix": "75226089646841b0f774d8b152e5ec27d2d9e191"
+  },
+  {
+   "ghsa": "GHSA-q3m2-crgq-5p3q",
+   "ecosystem": "PyPI",
+   "cwes": [
+    "CWE-22"
+   ],
+   "published": "2025-05-08",
+   "repository": "openstack/ironic",
+   "fix": "10590b36f541130f6a5d7a49da0f095ff8390cce"
+  },
+  {
+   "ghsa": "GHSA-4vgf-2cm4-mp7c",
+   "ecosystem": "Go",
+   "cwes": [
+    "CWE-77"
+   ],
+   "published": "2025-05-06",
+   "repository": "nrkno/terraform-provider-windns",
+   "fix": "c76f69610c1b502f90aaed8c4f102194530b5bce"
+  },
+  {
+   "ghsa": "GHSA-f7jh-m6wp-jm7f",
+   "ecosystem": "Maven",
+   "cwes": [
+    "CWE-79"
+   ],
+   "published": "2025-05-06",
+   "repository": "hal/console",
+   "fix": "216de3b8aa82ea92df10cc296d88c68467cf2c52"
+  },
+  {
+   "ghsa": "GHSA-p2f8-vq4r-gqg3",
+   "ecosystem": "Maven",
+   "cwes": [
+    "CWE-79"
+   ],
+   "published": "2025-05-06",
+   "repository": "liferay/liferay-portal",
+   "fix": "0c3ab8936429a1bc48d915fdd801580de592fd9e"
+  },
+  {
+   "ghsa": "GHSA-rwj2-w85g-5cmm",
+   "ecosystem": "Go",
+   "cwes": [
+    "CWE-284",
+    "CWE-77"
+   ],
+   "published": "2025-05-06",
+   "repository": "patrickhener/goshs",
+   "fix": "160220974576afe5111485b8d12fd36058984cfa"
+  },
+  {
+   "ghsa": "GHSA-3527-qv2q-pfvx",
+   "ecosystem": "Packagist",
+   "cwes": [
+    "CWE-79"
+   ],
+   "published": "2025-05-05",
+   "repository": "thephpleague/commonmark",
+   "fix": "f0d626cf05ad3e99e6db26ebcb9091b6cd1cd89b"
+  },
+  {
+   "ghsa": "GHSA-mwfg-948f-2cc5",
+   "ecosystem": "PyPI",
+   "cwes": [
+    "CWE-79"
+   ],
+   "published": "2025-05-05",
+   "repository": "MobSF/Mobile-Security-Framework-MobSF",
+   "fix": "6987a946485a795f4fd38cebdb4860b368a1995d"
+  },
+  {
+   "ghsa": "GHSA-8x27-jwjr-8545",
+   "ecosystem": "Packagist",
+   "cwes": [
+    "CWE-89"
+   ],
+   "published": "2025-05-01",
+   "repository": "ADOdb/ADOdb",
+   "fix": "11107d6d6e5160b62e05dff8a3a2678cf0e3a426"
+  },
+  {
+   "ghsa": "GHSA-859w-5945-r5v3",
+   "ecosystem": "npm",
+   "cwes": [
+    "CWE-22"
+   ],
+   "published": "2025-04-30",
+   "repository": "vitejs/vite",
+   "fix": "c22c43de612eebb6c182dd67850c24e4fab8cacb"
+  },
+  {
+   "ghsa": "GHSA-8g2j-rhfh-hq3r",
+   "ecosystem": "Maven",
+   "cwes": [
+    "CWE-79"
+   ],
+   "published": "2025-04-30",
+   "repository": "xwiki-contrib/syntax-markdown",
+   "fix": "d136472d6e8a47981a0ede420a9096f88ffa5035"
+  },
+  {
+   "ghsa": "GHSA-2f8p-qqx2-gwr2",
+   "ecosystem": "Packagist",
+   "cwes": [
+    "CWE-79"
+   ],
+   "published": "2025-04-29",
+   "repository": "YesWiki/yeswiki",
+   "fix": "0dac9e2fb2a5e69f13a3c9f761ecae6ed9676206"
+  },
+  {
+   "ghsa": "GHSA-59x8-cvxh-3mm4",
+   "ecosystem": "Packagist",
+   "cwes": [
+    "CWE-79"
+   ],
+   "published": "2025-04-29",
+   "repository": "YesWiki/yeswiki",
+   "fix": "0d4efc880a727599fa4f6d7a64cc967afe475530"
+  },
+  {
+   "ghsa": "GHSA-88xg-v53p-fpvf",
+   "ecosystem": "Packagist",
+   "cwes": [
+    "CWE-116"
+   ],
+   "published": "2025-04-29",
+   "repository": "YesWiki/yeswiki",
+   "fix": "8fe5275a78dc7e0f9c242baa3cbac6b5ac1cc066"
+  },
+  {
+   "ghsa": "GHSA-mvgm-3rw2-7j4r",
+   "ecosystem": "Maven",
+   "cwes": [
+    "CWE-116",
+    "CWE-269"
+   ],
+   "published": "2025-04-29",
+   "repository": "xwiki/xwiki-platform",
+   "fix": "153dbfa2ef1a7a0a644fe3f889684c6a8738c5fc"
+  },
+  {
+   "ghsa": "GHSA-c8v6-vxhf-wcrr",
+   "ecosystem": "Packagist",
+   "cwes": [
+    "CWE-94"
+   ],
+   "published": "2025-04-25",
+   "repository": "moodle/moodle",
+   "fix": "27b839b5c60389623ca8e3496792b43a44527cd6"
+  },
+  {
+   "ghsa": "GHSA-f3gw-9ww9-jmc3",
+   "ecosystem": "Packagist",
+   "cwes": [
+    "CWE-94"
+   ],
+   "published": "2025-04-25",
+   "repository": "craftcms/cms",
+   "fix": "e1c85441fa47eeb7c688c2053f25419bc0547b47"
+  },
+  {
+   "ghsa": "GHSA-hxgg-4qww-85ph",
+   "ecosystem": "Packagist",
+   "cwes": [
+    "CWE-79"
+   ],
+   "published": "2025-04-25",
+   "repository": "moodle/moodle",
+   "fix": "ff9bbd6d9e7d6267ce85e6c9afbeb19581f2a85f"
+  },
+  {
+   "ghsa": "GHSA-m367-445c-2xqr",
+   "ecosystem": "Packagist",
+   "cwes": [
+    "CWE-94"
+   ],
+   "published": "2025-04-25",
+   "repository": "moodle/moodle",
+   "fix": "630fbf6230ee18d63ce69bea34173fb151b599da"
+  },
+  {
+   "ghsa": "GHSA-f2f7-gj54-6vpv",
+   "ecosystem": "PyPI",
+   "cwes": [
+    "CWE-502"
+   ],
+   "published": "2025-04-23",
+   "repository": "hiyouga/LLaMA-Factory",
+   "fix": "2989d39239d2f46e584c1e1180ba46b9768afb2a"
+  },
+  {
+   "ghsa": "GHSA-v64v-fq96-c5wv",
+   "ecosystem": "npm",
+   "cwes": [
+    "CWE-89"
+   ],
+   "published": "2025-04-23",
+   "repository": "PostHog/posthog",
+   "fix": "6e8f035f9acd339c5ba87ba6ea40fc1ab3053d42"
+  },
+  {
+   "ghsa": "GHSA-88h5-34xw-2q56",
+   "ecosystem": "Maven",
+   "cwes": [
+    "CWE-79"
+   ],
+   "published": "2025-04-22",
+   "repository": "cuba-platform/restapi",
+   "fix": "b3d599f6657d7e212fdb134a61ab5e0888669eb1"
+  },
+  {
+   "ghsa": "GHSA-hg25-w3vg-7279",
+   "ecosystem": "Maven",
+   "cwes": [
+    "CWE-79"
+   ],
+   "published": "2025-04-22",
+   "repository": "cuba-platform/jpawebapi",
+   "fix": "78b837d7e2b12d0df69cef1bc6042ebf3bdaf22c"
+  },
+  {
+   "ghsa": "GHSA-gm2p-wf5c-w3pj",
+   "ecosystem": "NuGet",
+   "cwes": [
+    "CWE-502",
+    "CWE-835"
+   ],
+   "published": "2025-04-21",
+   "repository": "amazon-ion/ion-dotnet",
+   "fix": "34a4f5215eceac1bb7bf434c4f2310d64d1b703b"
+  },
+  {
+   "ghsa": "GHSA-53q9-r3pm-6pq6",
+   "ecosystem": "PyPI",
+   "cwes": [
+    "CWE-502"
+   ],
+   "published": "2025-04-18",
+   "repository": "pytorch/pytorch",
+   "fix": "8d4b8a920a2172523deb95bf20e8e52d50649c04"
+  },
+  {
+   "ghsa": "GHSA-x8pm-wrg2-mqmx",
+   "ecosystem": "Maven",
+   "cwes": [
+    "CWE-89"
+   ],
+   "published": "2025-04-17",
+   "repository": "open-metadata/OpenMetadata",
+   "fix": "47a13e27cf24465c44044ac79654b87dde8d39a8"
+  },
+  {
+   "ghsa": "GHSA-2689-cw26-6cpj",
+   "ecosystem": "PyPI",
+   "cwes": [
+    "CWE-78"
+   ],
+   "published": "2025-04-16",
+   "repository": "benbusby/whoogle-search",
+   "fix": "223f00c3c0533423114f99b30c561278bc0b42ba"
+  },
+  {
+   "ghsa": "GHSA-rrj2-ph5q-jxw2",
+   "ecosystem": "npm",
+   "cwes": [
+    "CWE-79"
+   ],
+   "published": "2025-04-15",
+   "repository": "jquery-validation/jquery-validation",
+   "fix": "7a490d8f39bd988027568ddcf51755e1f4688902"
+  },
+  {
+   "ghsa": "GHSA-6q87-84jw-cjhp",
+   "ecosystem": "npm",
+   "cwes": [
+    "CWE-79"
+   ],
+   "published": "2025-04-14",
+   "repository": "sveltejs/kit",
+   "fix": "d3300c6a67908590266c363dba7b0835d9a194cf"
+  },
+  {
+   "ghsa": "GHSA-7vpp-9cxj-q8gv",
+   "ecosystem": "Go",
+   "cwes": [
+    "CWE-22"
+   ],
+   "published": "2025-04-14",
+   "repository": "mholt/archiver",
+   "fix": "fea250ac6eacd56f90a82fbe2481cfdbb9a1bbd1"
+  },
+  {
+   "ghsa": "GHSA-7r2v-8wxr-3ch5",
+   "ecosystem": "Packagist",
+   "cwes": [
+    "CWE-79"
+   ],
+   "published": "2025-04-11",
+   "repository": "yiisoft/yii",
+   "fix": "d386d737861c9014269b7ed8c36c65eadb387368"
+  },
+  {
+   "ghsa": "GHSA-rhx4-hvx9-j387",
+   "ecosystem": "Packagist",
+   "cwes": [
+    "CWE-79"
+   ],
+   "published": "2025-04-10",
+   "repository": "silverstripe/silverstripe-framework",
+   "fix": "e99cfd62d160d145a76fcf9631e6b11226e42358"
+  },
+  {
+   "ghsa": "GHSA-x8xm-c7p8-2pj2",
+   "ecosystem": "Packagist",
+   "cwes": [
+    "CWE-79"
+   ],
+   "published": "2025-04-10",
+   "repository": "silverstripe/silverstripe-elemental",
+   "fix": "34ff4ed498ccab94cc5f55ef9a56c37f491eda1d"
+  },
+  {
+   "ghsa": "GHSA-gjx9-wg9x-7gvp",
+   "ecosystem": "npm",
+   "cwes": [
+    "CWE-89"
+   ],
+   "published": "2025-04-09",
+   "repository": "FlowiseAI/Flowise",
+   "fix": "9a417bdc95f58d6dd92cbf60dad42414aba34754"
+  },
+  {
+   "ghsa": "GHSA-x2rg-q646-7m2v",
+   "ecosystem": "npm",
+   "cwes": [
+    "CWE-79"
+   ],
+   "published": "2025-04-09",
+   "repository": "koajs/koa",
+   "fix": "ff25eb4a7f2392df46481fe86355161067687312"
+  },
+  {
+   "ghsa": "GHSA-x82r-6j37-vrgg",
+   "ecosystem": "Packagist",
+   "cwes": [
+    "CWE-79"
+   ],
+   "published": "2025-04-08",
+   "repository": "pimcore/admin-ui-classic-bundle",
+   "fix": "76b690d4f8fcd9c9d41766bc5238c2513242e60e"
+  },
+  {
+   "ghsa": "GHSA-p5g4-v748-6fh8",
+   "ecosystem": "npm",
+   "cwes": [
+    "CWE-79"
+   ],
+   "published": "2025-04-07",
+   "repository": "AmauriC/tarteaucitron.js",
+   "fix": "2fa1e01023bce2e4b813200600bb1619d56ceb02"
+  },
+  {
+   "ghsa": "GHSA-33xw-247w-6hmc",
+   "ecosystem": "PyPI",
+   "cwes": [
+    "CWE-502"
+   ],
+   "published": "2025-04-04",
+   "repository": "bentoml/BentoML",
+   "fix": "b35f4f4fcc53a8c3fe8ed9c18a013fe0a728e194"
+  },
+  {
+   "ghsa": "GHSA-cj5w-8mjf-r5f8",
+   "ecosystem": "PyPI",
+   "cwes": [
+    "CWE-78"
+   ],
+   "published": "2025-04-04",
+   "repository": "jupyterlab/jupyterlab-git",
+   "fix": "b46482993f76d3a546015c6a94ebed8b77fc2376"
+  },
+  {
+   "ghsa": "GHSA-cq88-842x-2jhp",
+   "ecosystem": "Go",
+   "cwes": [
+    "CWE-79"
+   ],
+   "published": "2025-04-04",
+   "repository": "miniflux/v2",
+   "fix": "cb695e653a08af4cabcb277c271ce74bd0c746e6"
+  },
+  {
+   "ghsa": "GHSA-2rrx-pphc-qfv9",
+   "ecosystem": "PyPI",
+   "cwes": [
+    "CWE-79"
+   ],
+   "published": "2025-04-03",
+   "repository": "pgadmin-org/pgadmin4",
+   "fix": "1305d9910beefd0d6b4c7eb4f111f86edb1d356b"
+  },
+  {
+   "ghsa": "GHSA-g73c-fw68-pwx3",
+   "ecosystem": "PyPI",
+   "cwes": [
+    "CWE-94"
+   ],
+   "published": "2025-04-03",
+   "repository": "pgadmin-org/pgadmin4",
+   "fix": "75be0bc22d3d8d7620711835db817bd7c021007c"
+  },
+  {
+   "ghsa": "GHSA-4vjp-327p-w4qv",
+   "ecosystem": "Maven",
+   "cwes": [
+    "CWE-94"
+   ],
+   "published": "2025-04-02",
+   "repository": "jenkinsci/templating-engine-plugin",
+   "fix": "bb2b4468b3bf4cea494afb8549af4e6450972653"
+  },
+  {
+   "ghsa": "GHSA-7c5v-895v-w4q5",
+   "ecosystem": "Maven",
+   "cwes": [
+    "CWE-502"
+   ],
+   "published": "2025-04-01",
+   "repository": "jooby-project/jooby",
+   "fix": "3e13562cf36d7407813eae464e0f4b598de15692"
+  }
+ ]
+}
