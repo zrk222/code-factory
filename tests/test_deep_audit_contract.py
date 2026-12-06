@@ -1938,8 +1938,9 @@ def test_coordinator_cancellation_keeps_existing_cleanup_window(
     monkeypatch.setattr(
         audit,
         "cancel_deep_run",
-        lambda root, run_id: calls.append((root, run_id))
-        or {"state": "CANCELLATION_REQUESTED"},
+        lambda root, run_id: (
+            calls.append((root, run_id)) or {"state": "CANCELLATION_REQUESTED"}
+        ),
     )
     job = dict(cancel=threading.Event(), acknowledged=acknowledged, run_id="a" * 32)
     module._coordinator_begin_cancel(tmp_path, job, 10)
@@ -5494,7 +5495,9 @@ def test_signed_review_and_repairs_keep_sink_coverage_leads_separate(
     evidence["lanes"].append({"lane_id": "sink", "findings": leads, "gaps": []})
     write_run_json(directory, "evidence.json", evidence)
     plan = read_run_json(directory, "manifest.json")
-    sink_plan = dict(plan, lanes=[*plan["lanes"], {"id": "sink", "mode": "sink-coverage"}])
+    sink_plan = dict(
+        plan, lanes=[*plan["lanes"], {"id": "sink", "mode": "sink-coverage"}]
+    )
 
     def stored(directory, name):
         return sink_plan if name == "manifest.json" else read_run_json(directory, name)
@@ -5505,10 +5508,14 @@ def test_signed_review_and_repairs_keep_sink_coverage_leads_separate(
     monkeypatch.setattr(attestation, "_review_native_lanes", lambda *args: None)
     review, invocation = review_documents(tmp_path, args, result)
     verify = (args[0], result["run_id"], review, invocation, args[4])
-    reviewed = attestation.verify_execution_review(*verify, args[5]["trust_root_sha256"])
+    reviewed = attestation.verify_execution_review(
+        *verify, args[5]["trust_root_sha256"]
+    )
 
     assert reviewed["state"] != "BLOCKED"  # A high-severity lead never blocks.
-    assert reviewed["evidence_sha256"] == digest(read_run_json(directory, "evidence.json"))
+    assert reviewed["evidence_sha256"] == digest(
+        read_run_json(directory, "evidence.json")
+    )
     ranked = reviewed["review_leads"]
     assert sorted(item["finding_id"] for item in ranked) == ["L1", "L2", "L3", "L4"]
     assert [item["line"] for item in ranked] == [9, 9, 9, 40]
