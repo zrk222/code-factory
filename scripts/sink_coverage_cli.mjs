@@ -16,6 +16,9 @@ import { checkRuleFile, CONTROLS_DIR, diffHunks, evaluateScores, loadPriors, par
 const USAGE = 'Usage: node scripts/sink_coverage_cli.mjs check | controls --engine BIN | triage --sarif REPORT [--diff PATCH --side old|new] [--budget N] [--focus a,b] [--families a,b] [--no-priors] | evaluate --score S --workdir D [--baseline S] [--out F]';
 
 export class UsageError extends Error {}
+// Every triage answer says what it is: places to read first, not confirmed vulnerabilities.
+export const LEAD_NOTICE = 'Review leads, not findings: each line is a place a reviewer should read first. '
+  + 'Their precision is not measured; confirm each one before reporting it as a vulnerability.';
 const need = (value, message) => { if (value === null || value === undefined) throw new UsageError(message); return value; };
 
 export function parseOptions(args) {
@@ -92,7 +95,9 @@ function runTriage({ option, flag, list }, root) {
   const { priors, warning } = priorsFor(root, rules, text, flag('no-priors'));
   const files = hunks ? [...hunks.keys()] : [...new Set(leads.map(lead => lead.path))];
   const families = list('families').length ? list('families') : known;
-  return { ...triageLeads(leads, rules, { hunks, budget, priors, families: focus }), weighted: Boolean(priors),
+  const triaged = triageLeads(leads, rules, { hunks, budget, priors, families: focus });
+  return { kind: 'review_leads', notice: LEAD_NOTICE, ...triaged, review: triaged.review.map(item => ({ status: 'lead', ...item })),
+    weighted: Boolean(priors),
     ...(warning ? { warning } : {}), silence: silenceReport(families, leads, rules, { files, hunks }) };
 }
 

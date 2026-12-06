@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { checkRuleFile, CONTROLS_DIR, diffHunks, loadPriors, normalizeLeadPath, parseControls, PRIORS_PATH, PROFILE_PATH, RULES_PATH,
   evaluateScores, ruleResolver, rulePriors, sarifLeads, wilson, silenceReport, tierById, triageLeads, verifyControls } from './sink_coverage.mjs';
-import { main, parseOptions, sarifReader, UsageError } from './sink_coverage_cli.mjs';
+import { LEAD_NOTICE, main, parseOptions, sarifReader, UsageError } from './sink_coverage_cli.mjs';
 
 const rulesText = readFileSync(RULES_PATH, 'utf8');
 const profile = JSON.parse(readFileSync(PROFILE_PATH, 'utf8'));
@@ -209,6 +209,9 @@ test('CLI commands validate input and run check, triage and evaluate end to end'
     writeFileSync(join(work, 'd.patch'), '--- a/app.py\n+++ b/app.py\n@@ -3,2 +3,2 @@\n-x\n+y\n');
     const triaged = main(['triage', '--sarif', join(work, 'r.sarif'), '--diff', join(work, 'd.patch'), '--budget', '1', '--focus', 'path']);
     assert.equal(triaged.review[0].line, 4);
+    assert.equal(triaged.kind, 'review_leads');
+    assert.equal(triaged.notice, LEAD_NOTICE);
+    assert.ok(triaged.review.every(item => item.status === 'lead'));
     assert.equal(triaged.weighted, true);
     assert.throws(() => main(['triage', '--sarif', join(work, 'r.sarif'), '--budget', '0']), /--budget/);
     assert.throws(() => main(['triage', '--sarif', join(work, 'r.sarif'), '--focus', 'nope']), /--focus/);
