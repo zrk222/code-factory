@@ -79,6 +79,14 @@ the [proof workflow](docs/PROOF_REVIEW_WORKFLOW.md).
   weaknesses: these are leads for review, not findings.
   [Recall receipt](docs/evidence/heldout-recall-results-20261206-q6.json) ·
   [Precision result](docs/evidence/lead-precision-results-q6.json)
+- **Verified review leads on a second unseen set (Q7):** union recall 50 of
+  119 (42.0%, 33.5–51.0%) against 17 (14.3%) for the detector alone. After the
+  Elephant-Goldfish router, 25% of the first five lines per case were real
+  weaknesses (50 of 200, 19.5–31.4%, up from 14% on Q6), and 65 of the 70
+  lines the router confirmed were real (92.9%, 84.3–96.9%). Verifiers and
+  labellers are all Claude models, so these are model-judged; confirmed lines
+  are still leads until a human checks them.
+  [Q7 receipt](docs/evidence/heldout-recall-results-20261206-q7.json)
 - **AI review precision:** 73.4% of findings in the main tier were confirmed
   true by two blind reviewers on a held-out set; the recall target was missed.
   [Results](docs/evidence/checkpoint-20261130/cohortB-prereg.md)

@@ -1,0 +1,6743 @@
+{
+  "schema": "factory.lead-router-evaluation.v2",
+  "router": "lead-router.v1",
+  "notice": "Review leads, not findings: each line is a place a reviewer should read first. On the Q6 held-out set about one in seven top-ranked leads was a real weakness; confirm each one before reporting it.",
+  "ruleset_sha256": "c7984a81698a6d5f965f73fa6056f2214206b8b214b5215a30ab6ed4f2add212",
+  "manifest_cases_sha256": "12d89c259ea7aeff516495732e8e7730aae7327051eae82bffa1b92989a9e149",
+  "inputs": {
+    "score": "cb0f0bf5320f0d9e817edb60b790b158de6d6711911ea96ce4986d51b68f0f08",
+    "goldfish": "4f2c2a8a5dbe668e8edaa55375b47365fce72a0ce96bd0de13e669d98af4932f",
+    "elephant": "fc1a1067644fab05cc1839cdb6723090180977d7959682c023068834d9651b04",
+    "subset": "6f4d53757926a45bea8261ad3c920f3224479552ca498d00b61306ba64476253"
+  },
+  "lines": 937,
+  "missing_verdicts": {
+    "goldfish": 0,
+    "elephant": 0
+  },
+  "registered": 119,
+  "top": 15,
+  "review_budget": 5,
+  "triage_without_focus": {
+    "top_1": {
+      "hits": 18,
+      "of": 119,
+      "rate": 0.1513,
+      "wilson95": [
+        0.0979,
+        0.2265
+      ]
+    },
+    "top_3": {
+      "hits": 28,
+      "of": 119,
+      "rate": 0.2353,
+      "wilson95": [
+        0.1681,
+        0.319
+      ]
+    },
+    "top_5": {
+      "hits": 35,
+      "of": 119,
+      "rate": 0.2941,
+      "wilson95": [
+        0.2197,
+        0.3814
+      ]
+    },
+    "top_10": {
+      "hits": 41,
+      "of": 119,
+      "rate": 0.3445,
+      "wilson95": [
+        0.2652,
+        0.4336
+      ]
+    }
+  },
+  "triage_without_priors": {
+    "top_1": {
+      "hits": 16,
+      "of": 119,
+      "rate": 0.1345,
+      "wilson95": [
+        0.0845,
+        0.2073
+      ]
+    },
+    "top_3": {
+      "hits": 26,
+      "of": 119,
+      "rate": 0.2185,
+      "wilson95": [
+        0.1537,
+        0.3009
+      ]
+    },
+    "top_5": {
+      "hits": 35,
+      "of": 119,
+      "rate": 0.2941,
+      "wilson95": [
+        0.2197,
+        0.3814
+      ]
+    },
+    "top_10": {
+      "hits": 41,
+      "of": 119,
+      "rate": 0.3445,
+      "wilson95": [
+        0.2652,
+        0.4336
+      ]
+    }
+  },
+  "router_without_focus": {
+    "top_1": {
+      "hits": 25,
+      "of": 119,
+      "rate": 0.2101,
+      "wilson95": [
+        0.1465,
+        0.2918
+      ]
+    },
+    "top_3": {
+      "hits": 31,
+      "of": 119,
+      "rate": 0.2605,
+      "wilson95": [
+        0.19,
+        0.346
+      ]
+    },
+    "top_5": {
+      "hits": 35,
+      "of": 119,
+      "rate": 0.2941,
+      "wilson95": [
+        0.2197,
+        0.3814
+      ]
+    },
+    "top_10": {
+      "hits": 40,
+      "of": 119,
+      "rate": 0.3361,
+      "wilson95": [
+        0.2576,
+        0.425
+      ]
+    }
+  },
+  "confirmed": {
+    "lines": 70,
+    "fix_hunk_lines": 33,
+    "advisories_with_confirmed_fix_hunk": {
+      "hits": 18,
+      "of": 119,
+      "rate": 0.1513,
+      "wilson95": [
+        0.0979,
+        0.2265
+      ]
+    }
+  },
+  "subset": {
+    "registered": 72,
+    "triage_without_focus": {
+      "top_1": {
+        "hits": 11,
+        "of": 72,
+        "rate": 0.1528,
+        "wilson95": [
+          0.0875,
+          0.2532
+        ]
+      },
+      "top_3": {
+        "hits": 18,
+        "of": 72,
+        "rate": 0.25,
+        "wilson95": [
+          0.1644,
+          0.3609
+        ]
+      },
+      "top_5": {
+        "hits": 19,
+        "of": 72,
+        "rate": 0.2639,
+        "wilson95": [
+          0.1759,
+          0.3758
+        ]
+      },
+      "top_10": {
+        "hits": 24,
+        "of": 72,
+        "rate": 0.3333,
+        "wilson95": [
+          0.2353,
+          0.4482
+        ]
+      }
+    },
+    "triage_without_priors": {
+      "top_1": {
+        "hits": 8,
+        "of": 72,
+        "rate": 0.1111,
+        "wilson95": [
+          0.0574,
+          0.2042
+        ]
+      },
+      "top_3": {
+        "hits": 15,
+        "of": 72,
+        "rate": 0.2083,
+        "wilson95": [
+          0.1305,
+          0.3157
+        ]
+      },
+      "top_5": {
+        "hits": 19,
+        "of": 72,
+        "rate": 0.2639,
+        "wilson95": [
+          0.1759,
+          0.3758
+        ]
+      },
+      "top_10": {
+        "hits": 24,
+        "of": 72,
+        "rate": 0.3333,
+        "wilson95": [
+          0.2353,
+          0.4482
+        ]
+      }
+    },
+    "router_without_focus": {
+      "top_1": {
+        "hits": 15,
+        "of": 72,
+        "rate": 0.2083,
+        "wilson95": [
+          0.1305,
+          0.3157
+        ]
+      },
+      "top_3": {
+        "hits": 20,
+        "of": 72,
+        "rate": 0.2778,
+        "wilson95": [
+          0.1876,
+          0.3905
+        ]
+      },
+      "top_5": {
+        "hits": 20,
+        "of": 72,
+        "rate": 0.2778,
+        "wilson95": [
+          0.1876,
+          0.3905
+        ]
+      },
+      "top_10": {
+        "hits": 23,
+        "of": 72,
+        "rate": 0.3194,
+        "wilson95": [
+          0.2233,
+          0.4339
+        ]
+      }
+    },
+    "confirmed": {
+      "lines": 37,
+      "fix_hunk_lines": 19,
+      "advisories_with_confirmed_fix_hunk": {
+        "hits": 12,
+        "of": 72,
+        "rate": 0.1667,
+        "wilson95": [
+          0.098,
+          0.2691
+        ]
+      }
+    }
+  },
+  "cases": [
+    {
+      "case": "GHSA-2856-xf2f-6vrf",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-9965-vmph-33xx",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [
+        {
+          "id": "P385e40b991bacacd",
+          "path": "src/lib/isURL.js",
+          "line": 64,
+          "rules": [
+            "lead.code-eval-text"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-gxw4-4fc5-9gr5",
+      "reached": {
+        "triage": [
+          3,
+          5,
+          10
+        ],
+        "unweighted": [
+          3,
+          5,
+          10
+        ],
+        "router": [
+          3,
+          5,
+          10
+        ]
+      },
+      "review": [
+        {
+          "id": "P7bd68b29af118a9f",
+          "path": "src/server.ts",
+          "line": 174,
+          "rules": [
+            "js.sink-html-output",
+            "lead.code-eval-text"
+          ],
+          "route": "both-tp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P2fa9e4b457d234b2",
+          "path": "src/utils/fetch-with-retry.ts",
+          "line": 38,
+          "rules": [
+            "lead.command-text"
+          ],
+          "route": "both-tp",
+          "fix_hunk": true
+        },
+        {
+          "id": "P4fca221dfc6c3999",
+          "path": "src/mcp/tools/get-figma-data-tool.ts",
+          "line": 42,
+          "rules": [
+            "lead.command-text"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": true
+        },
+        {
+          "id": "Pcf5a4379bf63d295",
+          "path": "src/utils/fetch-with-retry.ts",
+          "line": 42,
+          "rules": [
+            "lead.command-text"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": true
+        },
+        {
+          "id": "P86d7f3171ce851ab",
+          "path": "src/utils/fetch-with-retry.ts",
+          "line": 53,
+          "rules": [
+            "lead.command-text"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": [
+        {
+          "id": "P7bd68b29af118a9f",
+          "path": "src/server.ts",
+          "line": 174,
+          "rules": [
+            "js.sink-html-output",
+            "lead.code-eval-text"
+          ],
+          "route": "both-tp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P2fa9e4b457d234b2",
+          "path": "src/utils/fetch-with-retry.ts",
+          "line": 38,
+          "rules": [
+            "lead.command-text"
+          ],
+          "route": "both-tp",
+          "fix_hunk": true
+        }
+      ]
+    },
+    {
+      "case": "GHSA-wpwj-69cm-q9c5",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [
+        {
+          "id": "Pe64c3c46e65cc3e6",
+          "path": "client.go",
+          "line": 286,
+          "rules": [
+            "go.sink-tls-verification-off",
+            "lead.tls-verification-text"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pf6fdcdc68da275c7",
+          "path": "smtp/smtp.go",
+          "line": 508,
+          "rules": [
+            "go.sink-tls-verification-off",
+            "lead.tls-verification-text"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P8156d706075ea086",
+          "path": "msg.go",
+          "line": 2579,
+          "rules": [
+            "go.sink-param-to-command"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P41405ca067781214",
+          "path": "smtp/smtp.go",
+          "line": 134,
+          "rules": [
+            "lead.tls-verification-text"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P8047e3dc50dde69b",
+          "path": "msg.go",
+          "line": 2749,
+          "rules": [
+            "lead.tls-verification-text"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-qc2q-qhf3-235m",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [
+        {
+          "id": "Peaa06b5742f2f1c5",
+          "path": "src/get-jwks.js",
+          "line": 12,
+          "rules": [
+            "lead.path-text-join"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-4j5h-mvj3-m48v",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [
+        {
+          "id": "Pcf1af1234940d18c",
+          "path": "includes/EmbedService/EmbedHtmlFormatter.php",
+          "line": 216,
+          "rules": [
+            "lead.html-text-interpolation"
+          ],
+          "route": "both-tp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P5f0fa010d7d635cb",
+          "path": "includes/EmbedService/EmbedHtmlFormatter.php",
+          "line": 87,
+          "rules": [
+            "lead.html-text-interpolation"
+          ],
+          "route": "elephant-unclear",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pb1baef1e6e48e25d",
+          "path": "includes/EmbedService/EmbedHtmlFormatter.php",
+          "line": 124,
+          "rules": [
+            "lead.html-text-interpolation"
+          ],
+          "route": "elephant-unclear",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pe37bb725fb9103a6",
+          "path": "includes/EmbedService/EmbedHtmlFormatter.php",
+          "line": 190,
+          "rules": [
+            "lead.html-text-interpolation"
+          ],
+          "route": "elephant-unclear",
+          "fix_hunk": false
+        },
+        {
+          "id": "P3e03380616682031",
+          "path": "includes/EmbedVideo.php",
+          "line": 517,
+          "rules": [
+            "lead.html-text-interpolation",
+            "lead.sql-text-interpolation"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": [
+        {
+          "id": "Pcf1af1234940d18c",
+          "path": "includes/EmbedService/EmbedHtmlFormatter.php",
+          "line": 216,
+          "rules": [
+            "lead.html-text-interpolation"
+          ],
+          "route": "both-tp",
+          "fix_hunk": false
+        }
+      ]
+    },
+    {
+      "case": "GHSA-54j7-grvr-9xwg",
+      "reached": {
+        "triage": [
+          5,
+          10
+        ],
+        "unweighted": [
+          5,
+          10
+        ],
+        "router": [
+          1,
+          3,
+          5,
+          10
+        ]
+      },
+      "review": [
+        {
+          "id": "P72b29c7ed9380f49",
+          "path": "src/index.ts",
+          "line": 368,
+          "rules": [
+            "lead.command-text"
+          ],
+          "route": "both-tp",
+          "fix_hunk": true
+        },
+        {
+          "id": "P1b50b3e119b93769",
+          "path": "src/index.ts",
+          "line": 574,
+          "rules": [
+            "lead.command-text"
+          ],
+          "route": "elephant-unclear",
+          "fix_hunk": true
+        },
+        {
+          "id": "P8fe10ecbf0e07b22",
+          "path": "src/index.ts",
+          "line": 195,
+          "rules": [
+            "js.sink-html-output"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P8a3b2aa4fb30c6f4",
+          "path": "src/index.ts",
+          "line": 412,
+          "rules": [
+            "js.sink-html-output"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P8f43c6b5ba56d9f6",
+          "path": "src/index.ts",
+          "line": 239,
+          "rules": [
+            "js.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": [
+        {
+          "id": "P72b29c7ed9380f49",
+          "path": "src/index.ts",
+          "line": 368,
+          "rules": [
+            "lead.command-text"
+          ],
+          "route": "both-tp",
+          "fix_hunk": true
+        }
+      ]
+    },
+    {
+      "case": "GHSA-vj76-c3g6-qr5v",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [
+        {
+          "id": "Pc7beb5d93135f433",
+          "path": "index.js",
+          "line": 222,
+          "rules": [
+            "js.sink-param-to-path",
+            "lead.archive-entry-name"
+          ],
+          "route": "elephant-tp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pc76eebca169b6eb1",
+          "path": "index.js",
+          "line": 225,
+          "rules": [
+            "lead.archive-entry-name"
+          ],
+          "route": "elephant-tp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pf5181167aa4686ad",
+          "path": "index.js",
+          "line": 161,
+          "rules": [
+            "js.sink-param-to-path",
+            "lead.archive-entry-name"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P4012fdae1ef149c9",
+          "path": "index.js",
+          "line": 232,
+          "rules": [
+            "js.sink-param-to-path",
+            "lead.archive-entry-name"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P9b8f52d33527a2e4",
+          "path": "index.js",
+          "line": 39,
+          "rules": [
+            "js.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": [
+        {
+          "id": "Pc7beb5d93135f433",
+          "path": "index.js",
+          "line": 222,
+          "rules": [
+            "js.sink-param-to-path",
+            "lead.archive-entry-name"
+          ],
+          "route": "elephant-tp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pc76eebca169b6eb1",
+          "path": "index.js",
+          "line": 225,
+          "rules": [
+            "lead.archive-entry-name"
+          ],
+          "route": "elephant-tp",
+          "fix_hunk": false
+        }
+      ]
+    },
+    {
+      "case": "GHSA-3wgq-wrwc-vqmv",
+      "reached": {
+        "triage": [
+          10
+        ],
+        "unweighted": [
+          10
+        ],
+        "router": [
+          10
+        ]
+      },
+      "review": [
+        {
+          "id": "P1323caff78d3f067",
+          "path": "src/entry.rs",
+          "line": 248,
+          "rules": [
+            "rust.sink-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pbc3a78440d30487a",
+          "path": "src/entry.rs",
+          "line": 285,
+          "rules": [
+            "rust.sink-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P7e0aeda07c445c39",
+          "path": "src/entry.rs",
+          "line": 298,
+          "rules": [
+            "rust.sink-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P0a6d222857e0ad45",
+          "path": "src/entry.rs",
+          "line": 531,
+          "rules": [
+            "rust.sink-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P70c5704ca4415d77",
+          "path": "src/entry.rs",
+          "line": 541,
+          "rules": [
+            "rust.sink-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-46v4-5mc8-q2cf",
+      "reached": {
+        "triage": [
+          3,
+          5,
+          10
+        ],
+        "unweighted": [
+          5,
+          10
+        ],
+        "router": [
+          1,
+          3,
+          5,
+          10
+        ]
+      },
+      "review": [
+        {
+          "id": "P9c1246aab8149384",
+          "path": "src/Controllers/AdminLogController.php",
+          "line": 85,
+          "rules": [
+            "lead.html-text-interpolation"
+          ],
+          "route": "both-tp",
+          "fix_hunk": true
+        },
+        {
+          "id": "Pa017f1de671db670",
+          "path": "src/Controllers/AdminLogController.php",
+          "line": 76,
+          "rules": [
+            "lead.html-text-interpolation"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P3cb3af5714ff1d67",
+          "path": "src/Controllers/AdminLogController.php",
+          "line": 84,
+          "rules": [
+            "lead.html-text-interpolation"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": true
+        },
+        {
+          "id": "P1a81ddbdcd2d7b55",
+          "path": "src/Controllers/AdminLogController.php",
+          "line": 102,
+          "rules": [
+            "lead.html-text-interpolation"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pede0419ab25f8c61",
+          "path": "src/Controllers/AdminLogController.php",
+          "line": 108,
+          "rules": [
+            "lead.html-text-interpolation"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": [
+        {
+          "id": "P9c1246aab8149384",
+          "path": "src/Controllers/AdminLogController.php",
+          "line": 85,
+          "rules": [
+            "lead.html-text-interpolation"
+          ],
+          "route": "both-tp",
+          "fix_hunk": true
+        }
+      ]
+    },
+    {
+      "case": "GHSA-cmjc-qp7j-xgwr",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [
+        {
+          "id": "Pdfb9805c27d6f225",
+          "path": "components/apimgt/org.wso2.carbon.apimgt.rest.api.publisher.v1/src/main/java/org/wso2/carbon/apimgt/rest/api/publisher/v1/utils/RestApiPublisherUtils.java",
+          "line": 292,
+          "rules": [
+            "java.sink-param-to-path"
+          ],
+          "route": "both-tp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pf69648a70d61e5e2",
+          "path": "components/apimgt/org.wso2.carbon.apimgt.rest.api.publisher.v1/src/main/java/org/wso2/carbon/apimgt/rest/api/publisher/v1/utils/RestApiPublisherUtils.java",
+          "line": 228,
+          "rules": [
+            "java.sink-dynamic-code"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P63f7fa2afd6f4410",
+          "path": "components/apimgt/org.wso2.carbon.apimgt.rest.api.publisher.v1/src/main/java/org/wso2/carbon/apimgt/rest/api/publisher/v1/utils/RestApiPublisherUtils.java",
+          "line": 111,
+          "rules": [
+            "java.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pa2e5e5bc0b885302",
+          "path": "components/apimgt/org.wso2.carbon.apimgt.rest.api.publisher.v1/src/main/java/org/wso2/carbon/apimgt/rest/api/publisher/v1/utils/RestApiPublisherUtils.java",
+          "line": 200,
+          "rules": [
+            "java.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P721da1804463055f",
+          "path": "components/apimgt/org.wso2.carbon.apimgt.rest.api.publisher.v1/src/main/java/org/wso2/carbon/apimgt/rest/api/publisher/v1/utils/RestApiPublisherUtils.java",
+          "line": 332,
+          "rules": [
+            "java.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": [
+        {
+          "id": "Pdfb9805c27d6f225",
+          "path": "components/apimgt/org.wso2.carbon.apimgt.rest.api.publisher.v1/src/main/java/org/wso2/carbon/apimgt/rest/api/publisher/v1/utils/RestApiPublisherUtils.java",
+          "line": 292,
+          "rules": [
+            "java.sink-param-to-path"
+          ],
+          "route": "both-tp",
+          "fix_hunk": false
+        }
+      ]
+    },
+    {
+      "case": "GHSA-j2xj-h7w5-r7vp",
+      "reached": {
+        "triage": [
+          5,
+          10
+        ],
+        "unweighted": [
+          5,
+          10
+        ],
+        "router": [
+          5,
+          10
+        ]
+      },
+      "review": [
+        {
+          "id": "P7ed5475edd0ea045",
+          "path": "index.js",
+          "line": 56,
+          "rules": [
+            "js.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P1ce422cb4e96cb0f",
+          "path": "index.js",
+          "line": 61,
+          "rules": [
+            "js.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P5ebeebfdc161b279",
+          "path": "index.js",
+          "line": 116,
+          "rules": [
+            "js.sink-html-output"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P35eff4936feb68c3",
+          "path": "index.js",
+          "line": 119,
+          "rules": [
+            "js.sink-html-output"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P22c5e7cc43409e2d",
+          "path": "index.js",
+          "line": 122,
+          "rules": [
+            "js.sink-html-output"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": true
+        }
+      ],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-mm7x-qfjj-5g2c",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [
+        {
+          "id": "P6feedec9d0a4f139",
+          "path": "src/lib.rs",
+          "line": 2674,
+          "rules": [
+            "rust.sink-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pf1d9674f427d97df",
+          "path": "src/lib.rs",
+          "line": 2681,
+          "rules": [
+            "rust.sink-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P52741953f831f871",
+          "path": "src/lib.rs",
+          "line": 2684,
+          "rules": [
+            "rust.sink-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pd538192cbc93fde4",
+          "path": "src/lib.rs",
+          "line": 2686,
+          "rules": [
+            "rust.sink-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-vh25-5764-9wcr",
+      "reached": {
+        "triage": [
+          1,
+          3,
+          5,
+          10
+        ],
+        "unweighted": [
+          5,
+          10
+        ],
+        "router": [
+          1,
+          3,
+          5,
+          10
+        ]
+      },
+      "review": [
+        {
+          "id": "Pefd5a3437d65533d",
+          "path": "packages/git-client/src/GitClient.ts",
+          "line": 131,
+          "rules": [
+            "js.sink-param-to-command"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": true
+        },
+        {
+          "id": "Pdad2e2d956e6c629",
+          "path": "packages/git-client/src/GitClient.ts",
+          "line": 153,
+          "rules": [
+            "js.sink-param-to-command"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": true
+        },
+        {
+          "id": "Pc0731db7d53922e4",
+          "path": "packages/git-client/src/GitClient.ts",
+          "line": 184,
+          "rules": [
+            "js.sink-param-to-command"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": true
+        },
+        {
+          "id": "P179593b13c106155",
+          "path": "packages/git-client/src/GitClient.ts",
+          "line": 217,
+          "rules": [
+            "js.sink-param-to-command"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": true
+        },
+        {
+          "id": "P082c935908dd3460",
+          "path": "packages/git-client/src/GitClient.ts",
+          "line": 235,
+          "rules": [
+            "js.sink-param-to-command"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": true
+        }
+      ],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-vh3f-qppr-j97f",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [
+        {
+          "id": "P17dcddccffe06703",
+          "path": "packages/link/src/Link.ts",
+          "line": 468,
+          "rules": [
+            "lead.xss-message-origin"
+          ],
+          "route": "elephant-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pfde03b9db96cab02",
+          "path": "packages/link/src/Link.ts",
+          "line": 458,
+          "rules": [
+            "lead.xss-url-attribute"
+          ],
+          "route": "elephant-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-36fq-jgmw-4r9c",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [
+        {
+          "id": "Pb1017d3a27437599",
+          "path": "keras/src/legacy/saving/saving_utils.py",
+          "line": 235,
+          "rules": [
+            "lead.deserialize-call",
+            "python.sink-unsafe-deserialization"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pb7b09d9f0c9e7db8",
+          "path": "keras/src/saving/saving_lib.py",
+          "line": 430,
+          "rules": [
+            "lead.deserialize-call",
+            "python.sink-unsafe-deserialization"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pd95879a8b0780f7a",
+          "path": "keras/src/saving/saving_lib.py",
+          "line": 1250,
+          "rules": [
+            "lead.deserialize-call",
+            "python.sink-unsafe-deserialization"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P3e8ea89b5711e1bc",
+          "path": "keras/src/saving/saving_lib.py",
+          "line": 223,
+          "rules": [
+            "lead.archive-entry-name",
+            "python.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P624be93672c59d56",
+          "path": "keras/src/saving/saving_lib.py",
+          "line": 470,
+          "rules": [
+            "lead.archive-entry-name",
+            "python.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-m79r-r765-5f9j",
+      "reached": {
+        "triage": [
+          1,
+          3,
+          5,
+          10
+        ],
+        "unweighted": [
+          1,
+          3,
+          5,
+          10
+        ],
+        "router": [
+          1,
+          3,
+          5,
+          10
+        ]
+      },
+      "review": [
+        {
+          "id": "P175b5964b308e83b",
+          "path": "src/features/Portal/Artifacts/Body/Renderer/SVG.tsx",
+          "line": 74,
+          "rules": [
+            "js.sink-html-output"
+          ],
+          "route": "elephant-tp",
+          "fix_hunk": true
+        },
+        {
+          "id": "P287cc9ce3e2107fc",
+          "path": "src/features/Portal/Artifacts/Body/Renderer/SVG.tsx",
+          "line": 76,
+          "rules": [
+            "lead.raw-html-output"
+          ],
+          "route": "elephant-tp",
+          "fix_hunk": true
+        },
+        {
+          "id": "P88994ab646b35619",
+          "path": "src/features/Portal/Artifacts/Body/Renderer/SVG.tsx",
+          "line": 92,
+          "rules": [
+            "lead.html-text-interpolation"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pa8b45e4bba16703d",
+          "path": "src/features/Portal/Artifacts/Body/Renderer/SVG.tsx",
+          "line": 53,
+          "rules": [
+            "lead.xss-served-content-type"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": true
+        },
+        {
+          "id": "P27cc15d88f76dc5e",
+          "path": "src/features/Portal/Artifacts/Body/Renderer/SVG.tsx",
+          "line": 62,
+          "rules": [
+            "lead.xss-url-attribute"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": [
+        {
+          "id": "P175b5964b308e83b",
+          "path": "src/features/Portal/Artifacts/Body/Renderer/SVG.tsx",
+          "line": 74,
+          "rules": [
+            "js.sink-html-output"
+          ],
+          "route": "elephant-tp",
+          "fix_hunk": true
+        },
+        {
+          "id": "P287cc9ce3e2107fc",
+          "path": "src/features/Portal/Artifacts/Body/Renderer/SVG.tsx",
+          "line": 76,
+          "rules": [
+            "lead.raw-html-output"
+          ],
+          "route": "elephant-tp",
+          "fix_hunk": true
+        }
+      ]
+    },
+    {
+      "case": "GHSA-49pv-gwxp-532r",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [
+        {
+          "id": "Pdf431a026c09d86d",
+          "path": "server/router.go",
+          "line": 1094,
+          "rules": [
+            "go.sink-param-to-path"
+          ],
+          "route": "both-tp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P3376ce46df5ef8d4",
+          "path": "server/router.go",
+          "line": 1095,
+          "rules": [
+            "go.sink-param-to-path"
+          ],
+          "route": "both-tp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P9027d403472e7bf4",
+          "path": "server/router.go",
+          "line": 1139,
+          "rules": [
+            "go.sink-param-to-path"
+          ],
+          "route": "both-tp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Peae7742a05298fe6",
+          "path": "server/router.go",
+          "line": 1168,
+          "rules": [
+            "go.sink-param-to-path"
+          ],
+          "route": "both-tp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P02f226ee7a57ba67",
+          "path": "server/router.go",
+          "line": 1036,
+          "rules": [
+            "go.sink-param-to-path"
+          ],
+          "route": "elephant-unclear",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": [
+        {
+          "id": "Pdf431a026c09d86d",
+          "path": "server/router.go",
+          "line": 1094,
+          "rules": [
+            "go.sink-param-to-path"
+          ],
+          "route": "both-tp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P3376ce46df5ef8d4",
+          "path": "server/router.go",
+          "line": 1095,
+          "rules": [
+            "go.sink-param-to-path"
+          ],
+          "route": "both-tp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P9027d403472e7bf4",
+          "path": "server/router.go",
+          "line": 1139,
+          "rules": [
+            "go.sink-param-to-path"
+          ],
+          "route": "both-tp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Peae7742a05298fe6",
+          "path": "server/router.go",
+          "line": 1168,
+          "rules": [
+            "go.sink-param-to-path"
+          ],
+          "route": "both-tp",
+          "fix_hunk": false
+        }
+      ]
+    },
+    {
+      "case": "GHSA-9pw5-wx67-q964",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-p6jq-8vc4-79f6",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-5hmf-8wx5-4qq3",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [
+        {
+          "id": "P9c347f432046a63a",
+          "path": "java/fory-core/src/main/java/org/apache/fory/serializer/AbstractObjectSerializer.java",
+          "line": 931,
+          "rules": [
+            "java.sink-dynamic-code"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P30899d9872691fee",
+          "path": "java/fory-core/src/main/java/org/apache/fory/serializer/collection/CollectionLikeSerializer.java",
+          "line": 492,
+          "rules": [
+            "java.sink-dynamic-code"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P5cf716b6721e02d4",
+          "path": "java/fory-core/src/main/java/org/apache/fory/serializer/collection/CollectionLikeSerializer.java",
+          "line": 508,
+          "rules": [
+            "java.sink-dynamic-code"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pdaad9bcdb07dbf8f",
+          "path": "java/fory-core/src/main/java/org/apache/fory/serializer/collection/MapLikeSerializer.java",
+          "line": 955,
+          "rules": [
+            "java.sink-dynamic-code"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pe6d37285419a4454",
+          "path": "java/fory-core/src/main/java/org/apache/fory/serializer/collection/MapLikeSerializer.java",
+          "line": 971,
+          "rules": [
+            "java.sink-dynamic-code"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-6933-jpx5-q87q",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [
+        {
+          "id": "P4eda6cb16d7c99dd",
+          "path": "packages/components/nodes/tools/MCP/core.ts",
+          "line": 99,
+          "rules": [
+            "lead.code-eval-text"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-6w8r-xgqq-qg6g",
+      "reached": {
+        "triage": [
+          10
+        ],
+        "unweighted": [
+          10
+        ],
+        "router": []
+      },
+      "review": [
+        {
+          "id": "Pde209bf959d4ee9f",
+          "path": "owa_db.php",
+          "line": 764,
+          "rules": [
+            "lead.sql-text-interpolation"
+          ],
+          "route": "elephant-unclear",
+          "fix_hunk": false
+        },
+        {
+          "id": "P27119636d62c8aa0",
+          "path": "owa_db.php",
+          "line": 19,
+          "rules": [
+            "lead.path-text-join",
+            "php.sink-include"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P4c1c56440b41110c",
+          "path": "modules/base/classes/sanitize.php",
+          "line": 169,
+          "rules": [
+            "lead.path-text-join"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P8601f205c1a8a1b0",
+          "path": "plugins/db/owa_db_mysql.php",
+          "line": 45,
+          "rules": [
+            "lead.sql-text-interpolation"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pe46a92985fe51508",
+          "path": "plugins/db/owa_db_mysql.php",
+          "line": 46,
+          "rules": [
+            "lead.sql-text-interpolation"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-mvh4-2cm2-6hpg",
+      "reached": {
+        "triage": [
+          5,
+          10
+        ],
+        "unweighted": [
+          3,
+          5,
+          10
+        ],
+        "router": [
+          5,
+          10
+        ]
+      },
+      "review": [
+        {
+          "id": "P777524243724493b",
+          "path": "packages/@n8n/nodes-langchain/nodes/trigger/ChatTrigger/ChatTrigger.node.ts",
+          "line": 659,
+          "rules": [
+            "js.sink-html-output",
+            "lead.code-eval-text"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P96cb83c5287a1adf",
+          "path": "packages/@n8n/nodes-langchain/nodes/trigger/ChatTrigger/templates.ts",
+          "line": 49,
+          "rules": [
+            "lead.html-text-interpolation",
+            "lead.xss-sanitizer-config"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P3535abe6f11eeaa0",
+          "path": "packages/@n8n/nodes-langchain/nodes/trigger/ChatTrigger/ChatTrigger.node.ts",
+          "line": 618,
+          "rules": [
+            "js.sink-html-output"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P97da8c1d7c6519c0",
+          "path": "packages/@n8n/nodes-langchain/nodes/trigger/ChatTrigger/ChatTrigger.node.ts",
+          "line": 628,
+          "rules": [
+            "js.sink-html-output"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": true
+        },
+        {
+          "id": "Pd01dfaaff047e465",
+          "path": "packages/@n8n/nodes-langchain/nodes/trigger/ChatTrigger/templates.ts",
+          "line": 129,
+          "rules": [
+            "lead.raw-html-output"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": true
+        }
+      ],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-33vc-wfww-vjfv",
+      "reached": {
+        "triage": [
+          3,
+          5,
+          10
+        ],
+        "unweighted": [
+          3,
+          5,
+          10
+        ],
+        "router": [
+          1,
+          3,
+          5,
+          10
+        ]
+      },
+      "review": [
+        {
+          "id": "Pc6a94ab193154247",
+          "path": "packages/jsondiffpatch/src/formatters/html.ts",
+          "line": 88,
+          "rules": [
+            "lead.html-text-interpolation"
+          ],
+          "route": "both-tp",
+          "fix_hunk": true
+        },
+        {
+          "id": "Pac2f61fc79e1fe1b",
+          "path": "packages/jsondiffpatch/src/formatters/html.ts",
+          "line": 89,
+          "rules": [
+            "lead.html-text-interpolation"
+          ],
+          "route": "both-tp",
+          "fix_hunk": true
+        },
+        {
+          "id": "Pc32fb1f0011d8589",
+          "path": "packages/jsondiffpatch/src/formatters/html.ts",
+          "line": 21,
+          "rules": [
+            "lead.html-text-interpolation"
+          ],
+          "route": "elephant-unclear",
+          "fix_hunk": true
+        },
+        {
+          "id": "P0e95f900b9b3fe17",
+          "path": "packages/jsondiffpatch/src/formatters/html.ts",
+          "line": 131,
+          "rules": [
+            "lead.command-text",
+            "lead.html-text-interpolation"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P93b7d5e3295b6931",
+          "path": "packages/jsondiffpatch/src/formatters/html.ts",
+          "line": 207,
+          "rules": [
+            "js.sink-html-output"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": [
+        {
+          "id": "Pc6a94ab193154247",
+          "path": "packages/jsondiffpatch/src/formatters/html.ts",
+          "line": 88,
+          "rules": [
+            "lead.html-text-interpolation"
+          ],
+          "route": "both-tp",
+          "fix_hunk": true
+        },
+        {
+          "id": "Pac2f61fc79e1fe1b",
+          "path": "packages/jsondiffpatch/src/formatters/html.ts",
+          "line": 89,
+          "rules": [
+            "lead.html-text-interpolation"
+          ],
+          "route": "both-tp",
+          "fix_hunk": true
+        }
+      ]
+    },
+    {
+      "case": "GHSA-4wcm-7hjf-6xw5",
+      "reached": {
+        "triage": [
+          1,
+          3,
+          5,
+          10
+        ],
+        "unweighted": [
+          1,
+          3,
+          5,
+          10
+        ],
+        "router": [
+          1,
+          3,
+          5,
+          10
+        ]
+      },
+      "review": [
+        {
+          "id": "P2d58a0cded4d6d88",
+          "path": "src/checkout.js",
+          "line": 7,
+          "rules": [
+            "js.sink-param-to-command",
+            "lead.command-text"
+          ],
+          "route": "elephant-tp",
+          "fix_hunk": true
+        },
+        {
+          "id": "Pe20260a37f71913c",
+          "path": "src/checkoutToNew.js",
+          "line": 7,
+          "rules": [
+            "js.sink-param-to-command",
+            "lead.command-text"
+          ],
+          "route": "elephant-tp",
+          "fix_hunk": true
+        },
+        {
+          "id": "P573a5aecbc61d63c",
+          "path": "src/checkout.js",
+          "line": 8,
+          "rules": [
+            "js.sink-html-output"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P2ea02e9f854829d6",
+          "path": "src/checkout.js",
+          "line": 9,
+          "rules": [
+            "js.sink-html-output"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P84e10f5095a0097c",
+          "path": "src/checkoutToNew.js",
+          "line": 8,
+          "rules": [
+            "js.sink-html-output"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": [
+        {
+          "id": "P2d58a0cded4d6d88",
+          "path": "src/checkout.js",
+          "line": 7,
+          "rules": [
+            "js.sink-param-to-command",
+            "lead.command-text"
+          ],
+          "route": "elephant-tp",
+          "fix_hunk": true
+        },
+        {
+          "id": "Pe20260a37f71913c",
+          "path": "src/checkoutToNew.js",
+          "line": 7,
+          "rules": [
+            "js.sink-param-to-command",
+            "lead.command-text"
+          ],
+          "route": "elephant-tp",
+          "fix_hunk": true
+        }
+      ]
+    },
+    {
+      "case": "GHSA-9mv7-3c64-mmqw",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [
+        {
+          "id": "P9d94b71482dd040a",
+          "path": "xml2rfc/run.py",
+          "line": 780,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P9a746f8a8b888a4a",
+          "path": "xml2rfc/parser.py",
+          "line": 119,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P2dc51ec7e566ba02",
+          "path": "xml2rfc/parser.py",
+          "line": 121,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pcd248a6035dabbc6",
+          "path": "xml2rfc/parser.py",
+          "line": 485,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pf89be9e481b4f43d",
+          "path": "xml2rfc/parser.py",
+          "line": 492,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-p2xp-xx3r-mffc",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [
+        {
+          "id": "P0c2d2c84dc4ca2f9",
+          "path": "PyInstaller/loader/pyimod01_archive.py",
+          "line": 199,
+          "rules": [
+            "lead.deserialize-call",
+            "python.sink-unsafe-deserialization"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P8a8f18bbbc010e1b",
+          "path": "PyInstaller/archive/writers.py",
+          "line": 227,
+          "rules": [
+            "lead.deserialize-call",
+            "python.sink-unsafe-deserialization"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P7b557131333c5d65",
+          "path": "PyInstaller/loader/pyimod01_archive.py",
+          "line": 105,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P1270dc93adbc9788",
+          "path": "PyInstaller/building/build_main.py",
+          "line": 896,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P2deac80404e8ee7c",
+          "path": "PyInstaller/building/makespec.py",
+          "line": 678,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-w765-jm6w-4hhj",
+      "reached": {
+        "triage": [
+          1,
+          3,
+          5,
+          10
+        ],
+        "unweighted": [
+          3,
+          5,
+          10
+        ],
+        "router": [
+          1,
+          3,
+          5,
+          10
+        ]
+      },
+      "review": [
+        {
+          "id": "P2395c200d9380e1b",
+          "path": "src/notfound.ts",
+          "line": 86,
+          "rules": [
+            "lead.html-text-interpolation"
+          ],
+          "route": "elephant-unclear",
+          "fix_hunk": true
+        },
+        {
+          "id": "P5e64072f2d8f7a84",
+          "path": "src/collection.ts",
+          "line": 552,
+          "rules": [
+            "js.sink-html-output"
+          ],
+          "route": "elephant-unclear",
+          "fix_hunk": false
+        },
+        {
+          "id": "P7ab9d63637a7ea71",
+          "path": "src/collection.ts",
+          "line": 667,
+          "rules": [
+            "lead.html-text-interpolation"
+          ],
+          "route": "elephant-unclear",
+          "fix_hunk": false
+        },
+        {
+          "id": "P2a8a8d449afe245d",
+          "path": "src/notfound.ts",
+          "line": 166,
+          "rules": [
+            "lead.html-text-interpolation"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": true
+        },
+        {
+          "id": "Pcf76b0e55a3dfc6d",
+          "path": "src/collection.ts",
+          "line": 357,
+          "rules": [
+            "lead.html-text-interpolation"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-6vm5-6jv9-rjpj",
+      "reached": {
+        "triage": [
+          1,
+          3,
+          5,
+          10
+        ],
+        "unweighted": [
+          1,
+          3,
+          5,
+          10
+        ],
+        "router": [
+          1,
+          3,
+          5,
+          10
+        ]
+      },
+      "review": [
+        {
+          "id": "P6d63a2395e850dc5",
+          "path": "monai/utils/state_cacher.py",
+          "line": 127,
+          "rules": [
+            "lead.deserialize-call",
+            "python.sink-unsafe-deserialization"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": true
+        },
+        {
+          "id": "P73e0b491110cfff5",
+          "path": "monai/handlers/checkpoint_loader.py",
+          "line": 125,
+          "rules": [
+            "lead.deserialize-call",
+            "python.sink-unsafe-deserialization"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": true
+        },
+        {
+          "id": "Pa50e61cc801164f8",
+          "path": "monai/data/dataset.py",
+          "line": 1673,
+          "rules": [
+            "lead.deserialize-call",
+            "python.sink-param-to-path",
+            "python.sink-unsafe-deserialization"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": true
+        },
+        {
+          "id": "Pbf1a6066a66caabb",
+          "path": "monai/apps/nnunet/nnunet_bundle.py",
+          "line": 184,
+          "rules": [
+            "lead.deserialize-call",
+            "python.sink-unsafe-deserialization"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": true
+        },
+        {
+          "id": "P0b7ad4bdb6f3da94",
+          "path": "monai/apps/nnunet/nnunet_bundle.py",
+          "line": 195,
+          "rules": [
+            "lead.deserialize-call",
+            "python.sink-unsafe-deserialization"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": true
+        }
+      ],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-9w53-xr52-mwgj",
+      "reached": {
+        "triage": [
+          10
+        ],
+        "unweighted": [
+          10
+        ],
+        "router": [
+          3,
+          5,
+          10
+        ]
+      },
+      "review": [
+        {
+          "id": "P4ea41394fb79b8fc",
+          "path": "python/sglang/srt/utils/common.py",
+          "line": 887,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "both-tp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P228aff073ebfa557",
+          "path": "python/sglang/srt/utils/common.py",
+          "line": 2102,
+          "rules": [
+            "lead.deserialize-call",
+            "python.sink-unsafe-deserialization"
+          ],
+          "route": "elephant-tp",
+          "fix_hunk": true
+        },
+        {
+          "id": "Pbeee8d77b5fcad7a",
+          "path": "python/sglang/srt/utils/common.py",
+          "line": 1224,
+          "rules": [
+            "lead.deserialize-call",
+            "python.sink-unsafe-deserialization"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P7766d0b2ee6b21e4",
+          "path": "python/sglang/srt/utils/common.py",
+          "line": 2611,
+          "rules": [
+            "lead.deserialize-call",
+            "python.sink-unsafe-deserialization"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P7a84dde09bba1522",
+          "path": "python/sglang/srt/utils/common.py",
+          "line": 2613,
+          "rules": [
+            "lead.deserialize-call",
+            "python.sink-param-to-path",
+            "python.sink-unsafe-deserialization"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": [
+        {
+          "id": "P4ea41394fb79b8fc",
+          "path": "python/sglang/srt/utils/common.py",
+          "line": 887,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "both-tp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P228aff073ebfa557",
+          "path": "python/sglang/srt/utils/common.py",
+          "line": 2102,
+          "rules": [
+            "lead.deserialize-call",
+            "python.sink-unsafe-deserialization"
+          ],
+          "route": "elephant-tp",
+          "fix_hunk": true
+        }
+      ]
+    },
+    {
+      "case": "GHSA-x6ww-pf9m-m73m",
+      "reached": {
+        "triage": [
+          5,
+          10
+        ],
+        "unweighted": [
+          5,
+          10
+        ],
+        "router": [
+          1,
+          3,
+          5,
+          10
+        ]
+      },
+      "review": [
+        {
+          "id": "P69339b92e06c35da",
+          "path": "monai/apps/utils.py",
+          "line": 296,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "both-tp",
+          "fix_hunk": true
+        },
+        {
+          "id": "Pe4e18ec11e2be1ea",
+          "path": "monai/apps/utils.py",
+          "line": 87,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P398a5d166bb137bd",
+          "path": "monai/apps/utils.py",
+          "line": 278,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P4f1c2f3a5f6f97ab",
+          "path": "monai/apps/utils.py",
+          "line": 282,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pddfcc05cd6d025da",
+          "path": "monai/apps/utils.py",
+          "line": 291,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": true
+        }
+      ],
+      "confirmed": [
+        {
+          "id": "P69339b92e06c35da",
+          "path": "monai/apps/utils.py",
+          "line": 296,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "both-tp",
+          "fix_hunk": true
+        }
+      ]
+    },
+    {
+      "case": "GHSA-3ch2-jxxc-v4xf",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [
+        {
+          "id": "Pe5e60f4b3fc40052",
+          "path": "src/index.ts",
+          "line": 37,
+          "rules": [
+            "js.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-g9hg-qhmf-q45m",
+      "reached": {
+        "triage": [
+          10
+        ],
+        "unweighted": [
+          10
+        ],
+        "router": [
+          10
+        ]
+      },
+      "review": [
+        {
+          "id": "Pd77709495846d6c9",
+          "path": "client/src/components/AuthDebugger.tsx",
+          "line": 172,
+          "rules": [
+            "lead.xss-url-attribute"
+          ],
+          "route": "elephant-tp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pfbbe817bfde56d23",
+          "path": "client/src/components/AuthDebugger.tsx",
+          "line": 51,
+          "rules": [
+            "lead.html-text-interpolation"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P34f8f2253b19745f",
+          "path": "client/src/components/AuthDebugger.tsx",
+          "line": 226,
+          "rules": [
+            "lead.html-text-interpolation"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pf464be52fdac2028",
+          "path": "client/src/components/AuthDebugger.tsx",
+          "line": 245,
+          "rules": [
+            "lead.html-text-interpolation"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P79a621488e3cb8f0",
+          "path": "client/src/components/AuthDebugger.tsx",
+          "line": 280,
+          "rules": [
+            "lead.html-text-interpolation"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": [
+        {
+          "id": "Pd77709495846d6c9",
+          "path": "client/src/components/AuthDebugger.tsx",
+          "line": 172,
+          "rules": [
+            "lead.xss-url-attribute"
+          ],
+          "route": "elephant-tp",
+          "fix_hunk": false
+        }
+      ]
+    },
+    {
+      "case": "GHSA-gwj6-xpfg-pxwr",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-p46v-f2x8-qp98",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [
+        {
+          "id": "P213d2229af78f765",
+          "path": "adapters/postgres/queries.go",
+          "line": 37,
+          "rules": [
+            "go.sink-param-to-path"
+          ],
+          "route": "both-tp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P73955cef288c7ea2",
+          "path": "adapters/postgres/postgres.go",
+          "line": 297,
+          "rules": [
+            "lead.sql-text-interpolation"
+          ],
+          "route": "elephant-tp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P4c085084e6992dc8",
+          "path": "adapters/postgres/postgres.go",
+          "line": 1581,
+          "rules": [
+            "lead.sql-text-interpolation"
+          ],
+          "route": "elephant-tp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pada528ed8e8dd427",
+          "path": "adapters/postgres/postgres.go",
+          "line": 350,
+          "rules": [
+            "go.sink-unsafe-deserialization",
+            "lead.deserialize-call"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P320c08ec3df1a0a0",
+          "path": "adapters/postgres/postgres.go",
+          "line": 403,
+          "rules": [
+            "go.sink-unsafe-deserialization",
+            "lead.deserialize-call"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": [
+        {
+          "id": "P213d2229af78f765",
+          "path": "adapters/postgres/queries.go",
+          "line": 37,
+          "rules": [
+            "go.sink-param-to-path"
+          ],
+          "route": "both-tp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P73955cef288c7ea2",
+          "path": "adapters/postgres/postgres.go",
+          "line": 297,
+          "rules": [
+            "lead.sql-text-interpolation"
+          ],
+          "route": "elephant-tp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P4c085084e6992dc8",
+          "path": "adapters/postgres/postgres.go",
+          "line": 1581,
+          "rules": [
+            "lead.sql-text-interpolation"
+          ],
+          "route": "elephant-tp",
+          "fix_hunk": false
+        }
+      ]
+    },
+    {
+      "case": "GHSA-qhxp-v273-g94h",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [
+        {
+          "id": "P82ccbbc229726446",
+          "path": "index.js",
+          "line": 535,
+          "rules": [
+            "js.sink-html-output",
+            "lead.xss-url-attribute"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pb1110a4a82eaf778",
+          "path": "index.js",
+          "line": 539,
+          "rules": [
+            "js.sink-html-output",
+            "lead.xss-url-attribute"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P3510afed31ad8586",
+          "path": "index.js",
+          "line": 140,
+          "rules": [
+            "js.sink-html-output"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P47c2d5f292dd7dcf",
+          "path": "index.js",
+          "line": 248,
+          "rules": [
+            "js.sink-html-output"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P4144d5d5ae93dc1c",
+          "path": "index.js",
+          "line": 491,
+          "rules": [
+            "js.sink-html-output"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-wx3r-v6h7-frjp",
+      "reached": {
+        "triage": [
+          3,
+          5,
+          10
+        ],
+        "unweighted": [
+          3,
+          5,
+          10
+        ],
+        "router": [
+          1,
+          3,
+          5,
+          10
+        ]
+      },
+      "review": [
+        {
+          "id": "P9688879f6b5fffeb",
+          "path": "internetarchive/files.py",
+          "line": 244,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "elephant-unclear",
+          "fix_hunk": true
+        },
+        {
+          "id": "Pef8913cf691eb918",
+          "path": "internetarchive/utils.py",
+          "line": 238,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pc59589f02d35c47f",
+          "path": "internetarchive/utils.py",
+          "line": 279,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P89a29ee875785382",
+          "path": "internetarchive/utils.py",
+          "line": 81,
+          "rules": [
+            "lead.sql-text-interpolation"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P8b3b3b840ed99b7a",
+          "path": "internetarchive/files.py",
+          "line": 295,
+          "rules": [
+            "lead.sql-text-interpolation"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-wp3j-xq48-xpjw",
+      "reached": {
+        "triage": [
+          3,
+          5,
+          10
+        ],
+        "unweighted": [
+          3,
+          5,
+          10
+        ],
+        "router": [
+          1,
+          3,
+          5,
+          10
+        ]
+      },
+      "review": [
+        {
+          "id": "Pf8c0582d81bbde5f",
+          "path": "pkg/domain/infra/abi/play.go",
+          "line": 813,
+          "rules": [
+            "go.sink-param-to-path"
+          ],
+          "route": "both-tp",
+          "fix_hunk": true
+        },
+        {
+          "id": "Pa1dc0ee5650a6e5c",
+          "path": "pkg/domain/infra/abi/play.go",
+          "line": 814,
+          "rules": [
+            "go.sink-param-to-path"
+          ],
+          "route": "both-tp",
+          "fix_hunk": true
+        },
+        {
+          "id": "P23c9446395071de8",
+          "path": "pkg/domain/infra/abi/play.go",
+          "line": 824,
+          "rules": [
+            "go.sink-param-to-path"
+          ],
+          "route": "both-tp",
+          "fix_hunk": true
+        },
+        {
+          "id": "Pe906e04d421f1c53",
+          "path": "pkg/domain/infra/abi/play.go",
+          "line": 1554,
+          "rules": [
+            "go.sink-unsafe-deserialization",
+            "lead.deserialize-call"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P351d8fb2b2f4fe8d",
+          "path": "pkg/domain/infra/abi/play.go",
+          "line": 1411,
+          "rules": [
+            "go.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": [
+        {
+          "id": "Pf8c0582d81bbde5f",
+          "path": "pkg/domain/infra/abi/play.go",
+          "line": 813,
+          "rules": [
+            "go.sink-param-to-path"
+          ],
+          "route": "both-tp",
+          "fix_hunk": true
+        },
+        {
+          "id": "Pa1dc0ee5650a6e5c",
+          "path": "pkg/domain/infra/abi/play.go",
+          "line": 814,
+          "rules": [
+            "go.sink-param-to-path"
+          ],
+          "route": "both-tp",
+          "fix_hunk": true
+        },
+        {
+          "id": "P23c9446395071de8",
+          "path": "pkg/domain/infra/abi/play.go",
+          "line": 824,
+          "rules": [
+            "go.sink-param-to-path"
+          ],
+          "route": "both-tp",
+          "fix_hunk": true
+        }
+      ]
+    },
+    {
+      "case": "GHSA-m63c-3rmg-r2cf",
+      "reached": {
+        "triage": [
+          1,
+          3,
+          5,
+          10
+        ],
+        "unweighted": [
+          1,
+          3,
+          5,
+          10
+        ],
+        "router": [
+          1,
+          3,
+          5,
+          10
+        ]
+      },
+      "review": [
+        {
+          "id": "P8c65c959800f5b73",
+          "path": "xwiki-platform-core/xwiki-platform-webjars/xwiki-platform-webjars-api/src/main/java/org/xwiki/webjars/internal/WebJarsResourceReferenceHandler.java",
+          "line": 80,
+          "rules": [
+            "java.sink-param-to-path"
+          ],
+          "route": "elephant-unclear",
+          "fix_hunk": true
+        },
+        {
+          "id": "Pcc56eab488f3b054",
+          "path": "xwiki-platform-core/xwiki-platform-oldcore/src/main/java/com/xpn/xwiki/internal/template/InternalTemplateManager.java",
+          "line": 1138,
+          "rules": [
+            "java.sink-param-to-path"
+          ],
+          "route": "elephant-unclear",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pca1e78dfdcf1fa3a",
+          "path": "xwiki-platform-core/xwiki-platform-oldcore/src/main/java/com/xpn/xwiki/internal/template/InternalTemplateManager.java",
+          "line": 1226,
+          "rules": [
+            "java.sink-param-to-path"
+          ],
+          "route": "elephant-unclear",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pc44e67ead8eb90fe",
+          "path": "xwiki-platform-core/xwiki-platform-oldcore/src/main/java/com/xpn/xwiki/internal/template/InternalTemplateManager.java",
+          "line": 1113,
+          "rules": [
+            "java.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": true
+        },
+        {
+          "id": "Pe0feb045ded9c49d",
+          "path": "xwiki-platform-core/xwiki-platform-oldcore/src/main/java/com/xpn/xwiki/internal/template/InternalTemplateManager.java",
+          "line": 775,
+          "rules": [
+            "java.sink-dynamic-code"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-x9gp-vjh6-3wv6",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [
+        {
+          "id": "Pa16fbf19fb406d44",
+          "path": "packages/ckeditor5-clipboard/src/utils/viewtoplaintext.ts",
+          "line": 14,
+          "rules": [
+            "lead.html-text-interpolation",
+            "lead.sql-text-interpolation"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-45qj-4xq3-3c45",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [
+        {
+          "id": "Pa4e1cd2680304b0d",
+          "path": "src/Markdownify.ts",
+          "line": 137,
+          "rules": [
+            "lead.path-text-join"
+          ],
+          "route": "both-tp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P85c9df5aca525012",
+          "path": "src/Markdownify.ts",
+          "line": 24,
+          "rules": [
+            "js.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pf8643f6081e9735a",
+          "path": "src/Markdownify.ts",
+          "line": 25,
+          "rules": [
+            "js.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pc72977262f3a64fa",
+          "path": "src/Markdownify.ts",
+          "line": 31,
+          "rules": [
+            "js.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pc0570426cb1af781",
+          "path": "src/Markdownify.ts",
+          "line": 138,
+          "rules": [
+            "lead.sql-text-interpolation"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": [
+        {
+          "id": "Pa4e1cd2680304b0d",
+          "path": "src/Markdownify.ts",
+          "line": 137,
+          "rules": [
+            "lead.path-text-join"
+          ],
+          "route": "both-tp",
+          "fix_hunk": false
+        }
+      ]
+    },
+    {
+      "case": "GHSA-9gh8-9r95-3fc3",
+      "reached": {
+        "triage": [
+          1,
+          3,
+          5,
+          10
+        ],
+        "unweighted": [
+          1,
+          3,
+          5,
+          10
+        ],
+        "router": [
+          3,
+          5,
+          10
+        ]
+      },
+      "review": [
+        {
+          "id": "Pca6fee04c6076cf1",
+          "path": "mobsf/StaticAnalyzer/views/ios/binary_analysis.py",
+          "line": 106,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "elephant-tp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P27bee0035f168ace",
+          "path": "mobsf/StaticAnalyzer/views/ios/binary_analysis.py",
+          "line": 112,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "elephant-unclear",
+          "fix_hunk": true
+        },
+        {
+          "id": "Pe0726bbd6f029282",
+          "path": "mobsf/DynamicAnalyzer/views/common/device.py",
+          "line": 52,
+          "rules": [
+            "lead.xss-url-attribute",
+            "python.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": true
+        },
+        {
+          "id": "Pe516bf1c300536b9",
+          "path": "mobsf/DynamicAnalyzer/views/common/device.py",
+          "line": 53,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": true
+        },
+        {
+          "id": "P76e91603b4fdcffe",
+          "path": "mobsf/MobSF/utils.py",
+          "line": 823,
+          "rules": [
+            "lead.deserialize-call",
+            "python.sink-unsafe-deserialization"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": [
+        {
+          "id": "Pca6fee04c6076cf1",
+          "path": "mobsf/StaticAnalyzer/views/ios/binary_analysis.py",
+          "line": 106,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "elephant-tp",
+          "fix_hunk": false
+        }
+      ]
+    },
+    {
+      "case": "GHSA-hq8m-v68g-8cf8",
+      "reached": {
+        "triage": [
+          5,
+          10
+        ],
+        "unweighted": [
+          5,
+          10
+        ],
+        "router": [
+          10
+        ]
+      },
+      "review": [
+        {
+          "id": "P153a37678f87d080",
+          "path": "modules/user-interface-configuration/src/main/java/org/opencastproject/uiconfig/UIConfigRest.java",
+          "line": 192,
+          "rules": [
+            "java.sink-param-to-path"
+          ],
+          "route": "elephant-tp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pfa5803ecf6636fe8",
+          "path": "modules/user-interface-configuration/src/main/java/org/opencastproject/uiconfig/UIConfigRest.java",
+          "line": 132,
+          "rules": [
+            "java.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P62b1fa967ff71936",
+          "path": "modules/user-interface-configuration/src/main/java/org/opencastproject/uiconfig/UIConfigRest.java",
+          "line": 124,
+          "rules": [
+            "java.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P330b657cc96f7f20",
+          "path": "modules/user-interface-configuration/src/main/java/org/opencastproject/uiconfig/UIConfigRest.java",
+          "line": 194,
+          "rules": [
+            "lead.xss-served-content-type"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P32af411c2ddfdb11",
+          "path": "modules/user-interface-configuration/src/main/java/org/opencastproject/uiconfig/UIConfigRest.java",
+          "line": 129,
+          "rules": [
+            "lead.sql-text-interpolation"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": [
+        {
+          "id": "P153a37678f87d080",
+          "path": "modules/user-interface-configuration/src/main/java/org/opencastproject/uiconfig/UIConfigRest.java",
+          "line": 192,
+          "rules": [
+            "java.sink-param-to-path"
+          ],
+          "route": "elephant-tp",
+          "fix_hunk": false
+        }
+      ]
+    },
+    {
+      "case": "GHSA-w469-hj2f-jpr5",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-w48j-pp7j-fj55",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-f2m2-4q6r-cwc4",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-2f28-69j7-85hf",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [
+        {
+          "id": "Pa3f673586c063360",
+          "path": "application/models/Admins_model.php",
+          "line": 386,
+          "rules": [
+            "php.sink-input-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P082a6a1f9e5309d5",
+          "path": "application/models/Consents_model.php",
+          "line": 114,
+          "rules": [
+            "php.sink-input-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P412d43d41a6ca4ed",
+          "path": "application/models/Consents_model.php",
+          "line": 244,
+          "rules": [
+            "php.sink-input-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P955c0c0d02ab6336",
+          "path": "application/models/Customers_model.php",
+          "line": 307,
+          "rules": [
+            "php.sink-input-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pe6fe2d15d6a48073",
+          "path": "application/models/Webhooks_model.php",
+          "line": 130,
+          "rules": [
+            "php.sink-input-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-cfmv-h8fx-85m7",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [
+        {
+          "id": "P390185ebdd01efce",
+          "path": "test.py",
+          "line": 59,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P8a699ce9e4c2cfaa",
+          "path": "test.py",
+          "line": 221,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pe828d886ddcc320a",
+          "path": "test.py",
+          "line": 223,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pbd3145a2d7b269a6",
+          "path": "test.py",
+          "line": 302,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P61e7c3f4018a9873",
+          "path": "xml2rfc/writers/base.py",
+          "line": 1014,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-crcq-738g-pqvc",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [
+        {
+          "id": "Pa6f24787044e3315",
+          "path": "src/web/twig/Extension.php",
+          "line": 879,
+          "rules": [
+            "php.sink-input-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P43c485026143cc8c",
+          "path": "src/web/twig/Extension.php",
+          "line": 883,
+          "rules": [
+            "php.sink-input-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P2adea8132b4a5deb",
+          "path": "src/web/twig/Extension.php",
+          "line": 877,
+          "rules": [
+            "lead.path-text-join"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pa894ae06608b2df6",
+          "path": "src/web/twig/Extension.php",
+          "line": 1227,
+          "rules": [
+            "lead.code-eval-text"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P3fade3d0887f7aa9",
+          "path": "src/web/twig/Extension.php",
+          "line": 1358,
+          "rules": [
+            "lead.code-eval-text"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-gj8w-ffq9-6828",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [
+        {
+          "id": "P3b4654c23f8c9ff9",
+          "path": "jeecg-boot/jeecg-boot-base-core/src/main/java/org/jeecg/common/util/SqlInjectionUtil.java",
+          "line": 299,
+          "rules": [
+            "lead.sql-text-interpolation"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-79j6-g2m3-jgfw",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-p6rm-483j-37jf",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-mv33-9f6j-pfmc",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-8xfq-7f6m-mpmf",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-gjx4-2c7g-fm94",
+      "reached": {
+        "triage": [
+          1,
+          3,
+          5,
+          10
+        ],
+        "unweighted": [
+          5,
+          10
+        ],
+        "router": [
+          1,
+          3,
+          5,
+          10
+        ]
+      },
+      "review": [
+        {
+          "id": "P730588203d92d049",
+          "path": "lib/linux/index.js",
+          "line": 173,
+          "rules": [
+            "js.sink-param-to-command"
+          ],
+          "route": "elephant-tp",
+          "fix_hunk": true
+        },
+        {
+          "id": "P7b9e523dc2d1975a",
+          "path": "lib/darwin/index.js",
+          "line": 44,
+          "rules": [
+            "js.sink-param-to-command"
+          ],
+          "route": "elephant-tp",
+          "fix_hunk": true
+        },
+        {
+          "id": "Pb90108c67f015e6c",
+          "path": "lib/win32/index.js",
+          "line": 46,
+          "rules": [
+            "js.sink-param-to-command"
+          ],
+          "route": "elephant-tp",
+          "fix_hunk": true
+        },
+        {
+          "id": "Pafc8cffe9c70e744",
+          "path": "lib/darwin/index.js",
+          "line": 199,
+          "rules": [
+            "js.sink-param-to-command"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P155fdd759b96b9f2",
+          "path": "lib/win32/index.js",
+          "line": 85,
+          "rules": [
+            "js.sink-html-output"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": [
+        {
+          "id": "P730588203d92d049",
+          "path": "lib/linux/index.js",
+          "line": 173,
+          "rules": [
+            "js.sink-param-to-command"
+          ],
+          "route": "elephant-tp",
+          "fix_hunk": true
+        },
+        {
+          "id": "P7b9e523dc2d1975a",
+          "path": "lib/darwin/index.js",
+          "line": 44,
+          "rules": [
+            "js.sink-param-to-command"
+          ],
+          "route": "elephant-tp",
+          "fix_hunk": true
+        },
+        {
+          "id": "Pb90108c67f015e6c",
+          "path": "lib/win32/index.js",
+          "line": 46,
+          "rules": [
+            "js.sink-param-to-command"
+          ],
+          "route": "elephant-tp",
+          "fix_hunk": true
+        }
+      ]
+    },
+    {
+      "case": "GHSA-hfmv-hhh3-43f2",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [
+        {
+          "id": "P571d9f5396f06e53",
+          "path": "packages/nodes-base/nodes/Wait/Wait.node.ts",
+          "line": 528,
+          "rules": [
+            "js.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P6240e4e790f1c138",
+          "path": "packages/nodes-base/nodes/Form/utils.ts",
+          "line": 83,
+          "rules": [
+            "js.sink-html-output"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P54e5a2d164422ade",
+          "path": "packages/nodes-base/utils/sendAndWait/utils.ts",
+          "line": 475,
+          "rules": [
+            "js.sink-html-output"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P3489077d1027a826",
+          "path": "packages/nodes-base/nodes/Form/utils.ts",
+          "line": 346,
+          "rules": [
+            "js.sink-html-output"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pf4fafbaa4d140b59",
+          "path": "packages/nodes-base/nodes/Form/utils.ts",
+          "line": 351,
+          "rules": [
+            "js.sink-html-output"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-p632-58pp-c9xg",
+      "reached": {
+        "triage": [
+          1,
+          3,
+          5,
+          10
+        ],
+        "unweighted": [
+          1,
+          3,
+          5,
+          10
+        ],
+        "router": [
+          1,
+          3,
+          5,
+          10
+        ]
+      },
+      "review": [
+        {
+          "id": "P8dbdf291c7821107",
+          "path": "src/UI/src/Fields/Url.php",
+          "line": 48,
+          "rules": [
+            "lead.xss-url-attribute"
+          ],
+          "route": "elephant-unclear",
+          "fix_hunk": true
+        },
+        {
+          "id": "P9b3b1c68f4a0f79c",
+          "path": "src/UI/src/Fields/Url.php",
+          "line": 51,
+          "rules": [
+            "lead.code-eval-text"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-xf8x-j4p2-f749",
+      "reached": {
+        "triage": [
+          5,
+          10
+        ],
+        "unweighted": [
+          5,
+          10
+        ],
+        "router": [
+          5,
+          10
+        ]
+      },
+      "review": [
+        {
+          "id": "P10aa34faaf2a8a62",
+          "path": "packages/internal-helpers/src/path.ts",
+          "line": 19,
+          "rules": [
+            "js.sink-html-output"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P3d722a3db2ba5fa5",
+          "path": "packages/internal-helpers/src/path.ts",
+          "line": 28,
+          "rules": [
+            "js.sink-html-output"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P4781d5f537c2f30c",
+          "path": "packages/internal-helpers/src/path.ts",
+          "line": 44,
+          "rules": [
+            "js.sink-html-output"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P039d8434cba65057",
+          "path": "packages/internal-helpers/src/path.ts",
+          "line": 109,
+          "rules": [
+            "js.sink-html-output"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": true
+        },
+        {
+          "id": "P814d2a4bf2b2f1eb",
+          "path": "packages/internal-helpers/src/path.ts",
+          "line": 105,
+          "rules": [
+            "lead.xss-url-scheme"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": true
+        }
+      ],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-3xw7-v6cj-5q8h",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [
+        {
+          "id": "Pf013787c36fc58e4",
+          "path": "copier/_main.py",
+          "line": 748,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P232fde6d6c905e71",
+          "path": "copier/_main.py",
+          "line": 797,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pe258242bb0447cf1",
+          "path": "copier/_main.py",
+          "line": 849,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P27fbc39ed3545104",
+          "path": "copier/_main.py",
+          "line": 922,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Paad2e04f89b1b39a",
+          "path": "copier/_main.py",
+          "line": 394,
+          "rules": [
+            "python.sink-param-to-command"
+          ],
+          "route": "elephant-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-p7q8-grrj-3m8w",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [
+        {
+          "id": "P7afeae3759f9bc57",
+          "path": "copier/_main.py",
+          "line": 753,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P16027545713956c3",
+          "path": "copier/_main.py",
+          "line": 802,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pf7c9f0c790240de4",
+          "path": "copier/_main.py",
+          "line": 854,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P3b79b9710adbb738",
+          "path": "copier/_main.py",
+          "line": 927,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P6966df68112ec3b3",
+          "path": "copier/_main.py",
+          "line": 394,
+          "rules": [
+            "python.sink-param-to-command"
+          ],
+          "route": "elephant-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-vxq6-8cwm-wj99",
+      "reached": {
+        "triage": [
+          3,
+          5,
+          10
+        ],
+        "unweighted": [
+          1,
+          3,
+          5,
+          10
+        ],
+        "router": [
+          1,
+          3,
+          5,
+          10
+        ]
+      },
+      "review": [
+        {
+          "id": "Pfe81bea1abcd2224",
+          "path": "includes/html/print-alert-templates.php",
+          "line": 53,
+          "rules": [
+            "lead.html-text-interpolation"
+          ],
+          "route": "elephant-tp",
+          "fix_hunk": true
+        },
+        {
+          "id": "P2dc60bcf0a8ad3ff",
+          "path": "includes/html/print-alert-templates.php",
+          "line": 54,
+          "rules": [
+            "lead.html-text-interpolation"
+          ],
+          "route": "elephant-tp",
+          "fix_hunk": true
+        },
+        {
+          "id": "P50321c7f819aee2d",
+          "path": "includes/html/print-alert-templates.php",
+          "line": 111,
+          "rules": [
+            "lead.raw-html-output",
+            "php.sink-html-output"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pde71ad20eefe6ebc",
+          "path": "includes/html/print-alert-templates.php",
+          "line": 51,
+          "rules": [
+            "lead.html-text-interpolation",
+            "php.sink-html-output"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": true
+        },
+        {
+          "id": "Pebd12e8ad5913bd5",
+          "path": "includes/html/print-alert-templates.php",
+          "line": 52,
+          "rules": [
+            "lead.html-text-interpolation"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": true
+        }
+      ],
+      "confirmed": [
+        {
+          "id": "Pfe81bea1abcd2224",
+          "path": "includes/html/print-alert-templates.php",
+          "line": 53,
+          "rules": [
+            "lead.html-text-interpolation"
+          ],
+          "route": "elephant-tp",
+          "fix_hunk": true
+        },
+        {
+          "id": "P2dc60bcf0a8ad3ff",
+          "path": "includes/html/print-alert-templates.php",
+          "line": 54,
+          "rules": [
+            "lead.html-text-interpolation"
+          ],
+          "route": "elephant-tp",
+          "fix_hunk": true
+        }
+      ]
+    },
+    {
+      "case": "GHSA-pwh4-6r3m-j2rf",
+      "reached": {
+        "triage": [
+          1,
+          3,
+          5,
+          10
+        ],
+        "unweighted": [
+          1,
+          3,
+          5,
+          10
+        ],
+        "router": [
+          1,
+          3,
+          5,
+          10
+        ]
+      },
+      "review": [
+        {
+          "id": "P6f7d812c0c4fa7b5",
+          "path": "src/pyload/core/database/file_database.py",
+          "line": 271,
+          "rules": [
+            "lead.sql-text-interpolation",
+            "python.sink-sql-text"
+          ],
+          "route": "both-tp",
+          "fix_hunk": true
+        },
+        {
+          "id": "P04844e300c0c8fff",
+          "path": "src/pyload/core/database/file_database.py",
+          "line": 16,
+          "rules": [
+            "python.sink-sql-text"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pa43c34f712f0b4ff",
+          "path": "src/pyload/core/database/file_database.py",
+          "line": 27,
+          "rules": [
+            "python.sink-sql-text"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P4a0626cf199be342",
+          "path": "src/pyload/core/database/file_database.py",
+          "line": 38,
+          "rules": [
+            "python.sink-sql-text"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P27002e60c1ffa765",
+          "path": "src/pyload/core/database/file_database.py",
+          "line": 46,
+          "rules": [
+            "python.sink-sql-text"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": [
+        {
+          "id": "P6f7d812c0c4fa7b5",
+          "path": "src/pyload/core/database/file_database.py",
+          "line": 271,
+          "rules": [
+            "lead.sql-text-interpolation",
+            "python.sink-sql-text"
+          ],
+          "route": "both-tp",
+          "fix_hunk": true
+        }
+      ]
+    },
+    {
+      "case": "GHSA-rrgf-hcr9-jq6h",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [
+        {
+          "id": "P3a63c05aed972d0e",
+          "path": "backend/app.py",
+          "line": 633,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "elephant-tp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pe24a2bee9b3eedbf",
+          "path": "backend/app.py",
+          "line": 639,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "elephant-tp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P654fa7dbfac4926e",
+          "path": "backend/app.py",
+          "line": 769,
+          "rules": [
+            "lead.deserialize-call",
+            "python.sink-unsafe-deserialization"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P4badc9e154fb5bf6",
+          "path": "backend/app.py",
+          "line": 189,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P995ac769c6391849",
+          "path": "backend/app.py",
+          "line": 190,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": [
+        {
+          "id": "P3a63c05aed972d0e",
+          "path": "backend/app.py",
+          "line": 633,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "elephant-tp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pe24a2bee9b3eedbf",
+          "path": "backend/app.py",
+          "line": 639,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "elephant-tp",
+          "fix_hunk": false
+        }
+      ]
+    },
+    {
+      "case": "GHSA-2vcf-qxv3-2mgw",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [
+        {
+          "id": "Pd7c303e536b30059",
+          "path": "src/controllers/BaseUpdaterController.php",
+          "line": 134,
+          "rules": [
+            "lead.sql-text-interpolation"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P4d399a13225df12e",
+          "path": "src/translations/en/app.php",
+          "line": 1282,
+          "rules": [
+            "lead.html-text-interpolation",
+            "lead.sql-text-interpolation"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P37be09cef110f062",
+          "path": "src/translations/en/app.php",
+          "line": 1486,
+          "rules": [
+            "lead.html-text-interpolation"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P602454288507fe1e",
+          "path": "src/translations/en/app.php",
+          "line": 1533,
+          "rules": [
+            "lead.html-text-interpolation",
+            "lead.sql-text-interpolation"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P3d4aca4b9bfbad37",
+          "path": "src/translations/en/app.php",
+          "line": 1575,
+          "rules": [
+            "lead.html-text-interpolation",
+            "lead.sql-text-interpolation"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-g358-g2pq-c46j",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-xp75-r577-cvhp",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [
+        {
+          "id": "P8cc317d6c766425f",
+          "path": "command/server/config.go",
+          "line": 189,
+          "rules": [
+            "go.sink-param-to-path",
+            "lead.tls-verification-text"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P3ba433e7542f6eda",
+          "path": "command/server/config.go",
+          "line": 1166,
+          "rules": [
+            "go.sink-unsafe-deserialization",
+            "lead.deserialize-call"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P2aac9639867c5ca9",
+          "path": "vault/testing.go",
+          "line": 1503,
+          "rules": [
+            "go.sink-tls-verification-off"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pa5d0cef8bb3d64b3",
+          "path": "command/server/config.go",
+          "line": 193,
+          "rules": [
+            "go.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P0d079cc1dfacb46f",
+          "path": "command/server/config.go",
+          "line": 197,
+          "rules": [
+            "go.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-378x-6p4f-8jgm",
+      "reached": {
+        "triage": [
+          1,
+          3,
+          5,
+          10
+        ],
+        "unweighted": [
+          1,
+          3,
+          5,
+          10
+        ],
+        "router": [
+          1,
+          3,
+          5,
+          10
+        ]
+      },
+      "review": [
+        {
+          "id": "P6a6a89f75f4de952",
+          "path": "skops/card/_model_card.py",
+          "line": 262,
+          "rules": [
+            "lead.deserialize-call",
+            "python.sink-unsafe-deserialization"
+          ],
+          "route": "both-tp",
+          "fix_hunk": true
+        },
+        {
+          "id": "Pe6a1a10ae385cfc6",
+          "path": "skops/card/_model_card.py",
+          "line": 254,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P0e73ddd787cb8057",
+          "path": "skops/card/_model_card.py",
+          "line": 1014,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P85d8a1127ebc51b6",
+          "path": "skops/card/_model_card.py",
+          "line": 1232,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P954b9927d2133cdc",
+          "path": "skops/card/_model_card.py",
+          "line": 1234,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": [
+        {
+          "id": "P6a6a89f75f4de952",
+          "path": "skops/card/_model_card.py",
+          "line": 262,
+          "rules": [
+            "lead.deserialize-call",
+            "python.sink-unsafe-deserialization"
+          ],
+          "route": "both-tp",
+          "fix_hunk": true
+        }
+      ]
+    },
+    {
+      "case": "GHSA-c5xf-rmv4-j85h",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [
+        {
+          "id": "P32e38e28f6edc378",
+          "path": "concrete/src/User/Search/ColumnSet/DefaultSet.php",
+          "line": 28,
+          "rules": [
+            "lead.html-text-interpolation"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P9160f5398e125f22",
+          "path": "concrete/controllers/single_page/dashboard/users/search.php",
+          "line": 657,
+          "rules": [
+            "php.sink-html-output"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pab9718cb5cf96669",
+          "path": "concrete/controllers/single_page/dashboard/users/search.php",
+          "line": 92,
+          "rules": [
+            "php.sink-input-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pf35509cefb0a05f0",
+          "path": "concrete/controllers/single_page/dashboard/users/search.php",
+          "line": 101,
+          "rules": [
+            "php.sink-input-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P799f484062ed78b7",
+          "path": "concrete/controllers/single_page/dashboard/users/search.php",
+          "line": 160,
+          "rules": [
+            "php.sink-input-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-vf9j-h32g-2764",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [
+        {
+          "id": "P607bb7db2e450b4c",
+          "path": "src/package-docs-server.ts",
+          "line": 1170,
+          "rules": [
+            "js.sink-html-output"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pe14a2cde13d13215",
+          "path": "src/package-docs-server.ts",
+          "line": 1988,
+          "rules": [
+            "js.sink-html-output"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P554f77cefbe0bbb6",
+          "path": "src/package-docs-server.ts",
+          "line": 662,
+          "rules": [
+            "js.sink-html-output"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P74456e51e0167ef9",
+          "path": "src/package-docs-server.ts",
+          "line": 667,
+          "rules": [
+            "js.sink-html-output"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P4be7d27c367fc134",
+          "path": "src/package-docs-server.ts",
+          "line": 930,
+          "rules": [
+            "js.sink-html-output"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-48rp-jc79-2264",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-h5rc-j5f5-3gcm",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-mm3p-j368-7jcr",
+      "reached": {
+        "triage": [
+          1,
+          3,
+          5,
+          10
+        ],
+        "unweighted": [
+          1,
+          3,
+          5,
+          10
+        ],
+        "router": [
+          1,
+          3,
+          5,
+          10
+        ]
+      },
+      "review": [
+        {
+          "id": "P1710e72c8bad7608",
+          "path": "src/storage/node-fs.ts",
+          "line": 45,
+          "rules": [
+            "js.sink-param-to-path"
+          ],
+          "route": "both-tp",
+          "fix_hunk": true
+        },
+        {
+          "id": "P2e11579ef9eee22e",
+          "path": "src/storage/node-fs.ts",
+          "line": 54,
+          "rules": [
+            "js.sink-param-to-path"
+          ],
+          "route": "both-tp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P92bb68a1df5e44d0",
+          "path": "src/storage/node-fs.ts",
+          "line": 61,
+          "rules": [
+            "js.sink-param-to-path"
+          ],
+          "route": "both-tp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P1b38a77322ca36e0",
+          "path": "src/storage/node-fs.ts",
+          "line": 46,
+          "rules": [
+            "lead.path-text-join"
+          ],
+          "route": "both-tp",
+          "fix_hunk": true
+        },
+        {
+          "id": "P54feadc6022db075",
+          "path": "src/storage/node-fs.ts",
+          "line": 115,
+          "rules": [
+            "js.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": [
+        {
+          "id": "P1710e72c8bad7608",
+          "path": "src/storage/node-fs.ts",
+          "line": 45,
+          "rules": [
+            "js.sink-param-to-path"
+          ],
+          "route": "both-tp",
+          "fix_hunk": true
+        },
+        {
+          "id": "P2e11579ef9eee22e",
+          "path": "src/storage/node-fs.ts",
+          "line": 54,
+          "rules": [
+            "js.sink-param-to-path"
+          ],
+          "route": "both-tp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P92bb68a1df5e44d0",
+          "path": "src/storage/node-fs.ts",
+          "line": 61,
+          "rules": [
+            "js.sink-param-to-path"
+          ],
+          "route": "both-tp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P1b38a77322ca36e0",
+          "path": "src/storage/node-fs.ts",
+          "line": 46,
+          "rules": [
+            "lead.path-text-join"
+          ],
+          "route": "both-tp",
+          "fix_hunk": true
+        }
+      ]
+    },
+    {
+      "case": "GHSA-q6gg-9f92-r9wg",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [
+        {
+          "id": "P2e60983824d06c0d",
+          "path": "pkg/plugins/client.go",
+          "line": 140,
+          "rules": [
+            "go.sink-dynamic-code",
+            "go.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pe3e443ea7644f8c3",
+          "path": "pkg/plugins/client.go",
+          "line": 204,
+          "rules": [
+            "go.sink-dynamic-code",
+            "go.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P57e3c0e5d8917380",
+          "path": "pkg/plugins/client.go",
+          "line": 115,
+          "rules": [
+            "go.sink-unsafe-deserialization",
+            "lead.deserialize-call"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P1d191c5bd0316adb",
+          "path": "pkg/plugins/client.go",
+          "line": 327,
+          "rules": [
+            "go.sink-unsafe-deserialization",
+            "lead.deserialize-call"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P256f54565f4c715d",
+          "path": "pkg/plugins/client.go",
+          "line": 64,
+          "rules": [
+            "go.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-8mx2-rjh8-q3jq",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [
+        {
+          "id": "P0dbd717e63f4ba5e",
+          "path": "copyparty/httpcli.py",
+          "line": 4952,
+          "rules": [
+            "lead.deserialize-call",
+            "python.sink-unsafe-deserialization"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pb9bd7230e428ef0e",
+          "path": "copyparty/util.py",
+          "line": 3773,
+          "rules": [
+            "lead.deserialize-call",
+            "python.sink-unsafe-deserialization"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P849255d342432e8e",
+          "path": "copyparty/httpcli.py",
+          "line": 2563,
+          "rules": [
+            "lead.deserialize-call",
+            "python.sink-unsafe-deserialization"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P968e6c0d9f7c5371",
+          "path": "copyparty/httpcli.py",
+          "line": 4049,
+          "rules": [
+            "lead.deserialize-call",
+            "python.sink-unsafe-deserialization"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pa826ef36cf038b17",
+          "path": "copyparty/httpcli.py",
+          "line": 4450,
+          "rules": [
+            "lead.deserialize-call",
+            "python.sink-unsafe-deserialization"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-r54c-2xmf-2cf3",
+      "reached": {
+        "triage": [
+          1,
+          3,
+          5,
+          10
+        ],
+        "unweighted": [
+          1,
+          3,
+          5,
+          10
+        ],
+        "router": [
+          1,
+          3,
+          5,
+          10
+        ]
+      },
+      "review": [
+        {
+          "id": "Pbd2f341639702cb4",
+          "path": "swift/tuners/base.py",
+          "line": 259,
+          "rules": [
+            "lead.deserialize-call",
+            "python.sink-unsafe-deserialization"
+          ],
+          "route": "elephant-tp",
+          "fix_hunk": true
+        },
+        {
+          "id": "P73cf59045abcc577",
+          "path": "swift/utils/utils.py",
+          "line": 360,
+          "rules": [
+            "lead.deserialize-call",
+            "python.sink-unsafe-deserialization"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P9e7dcf38a9985e6a",
+          "path": "swift/llm/train/sft.py",
+          "line": 180,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pace35e84de83dcd5",
+          "path": "swift/llm/train/tuner.py",
+          "line": 322,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P80065225af476125",
+          "path": "swift/trainers/callback.py",
+          "line": 26,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": [
+        {
+          "id": "Pbd2f341639702cb4",
+          "path": "swift/tuners/base.py",
+          "line": 259,
+          "rules": [
+            "lead.deserialize-call",
+            "python.sink-unsafe-deserialization"
+          ],
+          "route": "elephant-tp",
+          "fix_hunk": true
+        }
+      ]
+    },
+    {
+      "case": "GHSA-3wwm-hjv7-23r3",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [
+        {
+          "id": "P44134124469f6993",
+          "path": "src/pyload/core/api/__init__.py",
+          "line": 560,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "both-tp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P8d7ce33cf1dd4117",
+          "path": "src/pyload/core/api/__init__.py",
+          "line": 561,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "both-tp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P490d6ec2bf50ac8a",
+          "path": "src/pyload/core/api/__init__.py",
+          "line": 976,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "both-tp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pa9a32d21fc952ade",
+          "path": "src/pyload/core/api/__init__.py",
+          "line": 977,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "both-tp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pdee146ad2e3b9bfd",
+          "path": "src/pyload/core/api/__init__.py",
+          "line": 194,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": [
+        {
+          "id": "P44134124469f6993",
+          "path": "src/pyload/core/api/__init__.py",
+          "line": 560,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "both-tp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P8d7ce33cf1dd4117",
+          "path": "src/pyload/core/api/__init__.py",
+          "line": 561,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "both-tp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P490d6ec2bf50ac8a",
+          "path": "src/pyload/core/api/__init__.py",
+          "line": 976,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "both-tp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pa9a32d21fc952ade",
+          "path": "src/pyload/core/api/__init__.py",
+          "line": 977,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "both-tp",
+          "fix_hunk": false
+        }
+      ]
+    },
+    {
+      "case": "GHSA-hfcf-79gh-f3jc",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [
+        {
+          "id": "P2e28cb27f1abf06e",
+          "path": "server/router/api/v1/resource_service.go",
+          "line": 305,
+          "rules": [
+            "go.sink-param-to-path"
+          ],
+          "route": "both-tp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pbac7c85ed7205b9e",
+          "path": "server/router/api/v1/resource_service.go",
+          "line": 308,
+          "rules": [
+            "go.sink-param-to-path"
+          ],
+          "route": "both-tp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P7a42e97c33c4ba68",
+          "path": "server/router/api/v1/resource_service.go",
+          "line": 311,
+          "rules": [
+            "go.sink-param-to-path"
+          ],
+          "route": "both-tp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pa8b0f8712c8a02a4",
+          "path": "server/router/api/v1/resource_service.go",
+          "line": 318,
+          "rules": [
+            "go.sink-param-to-path"
+          ],
+          "route": "both-tp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pa5e8c2978c920309",
+          "path": "server/router/api/v1/resource_service.go",
+          "line": 297,
+          "rules": [
+            "go.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": [
+        {
+          "id": "P2e28cb27f1abf06e",
+          "path": "server/router/api/v1/resource_service.go",
+          "line": 305,
+          "rules": [
+            "go.sink-param-to-path"
+          ],
+          "route": "both-tp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pbac7c85ed7205b9e",
+          "path": "server/router/api/v1/resource_service.go",
+          "line": 308,
+          "rules": [
+            "go.sink-param-to-path"
+          ],
+          "route": "both-tp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P7a42e97c33c4ba68",
+          "path": "server/router/api/v1/resource_service.go",
+          "line": 311,
+          "rules": [
+            "go.sink-param-to-path"
+          ],
+          "route": "both-tp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pa8b0f8712c8a02a4",
+          "path": "server/router/api/v1/resource_service.go",
+          "line": 318,
+          "rules": [
+            "go.sink-param-to-path"
+          ],
+          "route": "both-tp",
+          "fix_hunk": false
+        }
+      ]
+    },
+    {
+      "case": "GHSA-hq25-vp56-qr86",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [
+        {
+          "id": "P8fc6e8f01dda795e",
+          "path": "application/Table/JobFileTable.php",
+          "line": 61,
+          "rules": [
+            "lead.archive-entry-name"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P324dad6fdd442655",
+          "path": "application/Table/JobFileTable.php",
+          "line": 64,
+          "rules": [
+            "lead.archive-entry-name"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P8e633d99e205e367",
+          "path": "application/Table/JobFileTable.php",
+          "line": 83,
+          "rules": [
+            "lead.archive-entry-name"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pf810e5e0d2f16d45",
+          "path": "application/Table/JobFileTable.php",
+          "line": 87,
+          "rules": [
+            "lead.archive-entry-name"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pd0ed604111bf8e90",
+          "path": "application/Table/JobFileTable.php",
+          "line": 123,
+          "rules": [
+            "lead.archive-entry-name"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-w832-w3p8-cw29",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [
+        {
+          "id": "Pee0011f115d6eb7b",
+          "path": "src/backend/imap/user_identity.php",
+          "line": 150,
+          "rules": [
+            "lead.deserialize-call",
+            "php.sink-unsafe-deserialization"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P9f1841108f4d109b",
+          "path": "src/backend/imap/user_identity.php",
+          "line": 157,
+          "rules": [
+            "lead.deserialize-call",
+            "php.sink-unsafe-deserialization"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pf005b2645c417c1e",
+          "path": "src/backend/imap/user_identity.php",
+          "line": 208,
+          "rules": [
+            "lead.deserialize-call",
+            "php.sink-unsafe-deserialization"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P005e3dc25096498b",
+          "path": "src/backend/imap/user_identity.php",
+          "line": 219,
+          "rules": [
+            "lead.deserialize-call",
+            "php.sink-unsafe-deserialization"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pbca96e05537d4df2",
+          "path": "src/backend/imap/user_identity.php",
+          "line": 148,
+          "rules": [
+            "php.sink-input-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-9952-gv64-x94c",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [
+        {
+          "id": "P642295600af81d83",
+          "path": "system/Images/Handlers/ImageMagickHandler.php",
+          "line": 84,
+          "rules": [
+            "lead.xss-url-attribute"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P5324ae3bffd8aa93",
+          "path": "system/Images/Handlers/ImageMagickHandler.php",
+          "line": 256,
+          "rules": [
+            "lead.xss-url-attribute"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pf1729726a5eb8a11",
+          "path": "system/Images/Handlers/ImageMagickHandler.php",
+          "line": 56,
+          "rules": [
+            "lead.path-text-join"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Peecb7ccf0be9fd9e",
+          "path": "system/Images/Handlers/ImageMagickHandler.php",
+          "line": 287,
+          "rules": [
+            "lead.path-text-join"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pfda3d1009eb10eb3",
+          "path": "system/Images/Handlers/ImageMagickHandler.php",
+          "line": 212,
+          "rules": [
+            "php.sink-input-to-command"
+          ],
+          "route": "elephant-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-6v92-r5mx-h5fx",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [
+        {
+          "id": "Pc5ba5f7d7f68dc34",
+          "path": "src/smolagents/local_python_executor.py",
+          "line": 545,
+          "rules": [
+            "lead.code-eval-text"
+          ],
+          "route": "elephant-unclear",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pa05ee80c6a400708",
+          "path": "src/smolagents/local_python_executor.py",
+          "line": 640,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P2cd71a2b0f900c9e",
+          "path": "src/smolagents/local_python_executor.py",
+          "line": 505,
+          "rules": [
+            "lead.sql-text-interpolation"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P844570a3ad3bca40",
+          "path": "src/smolagents/local_python_executor.py",
+          "line": 47,
+          "rules": [
+            "lead.code-eval-text"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P0fb237ded96ba239",
+          "path": "src/smolagents/local_python_executor.py",
+          "line": 49,
+          "rules": [
+            "lead.code-eval-text"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-75jv-vfxf-3865",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [
+        {
+          "id": "P6da11e5b98d905f6",
+          "path": "assemblyline_service_client/task_handler.py",
+          "line": 271,
+          "rules": [
+            "lead.deserialize-call",
+            "python.sink-unsafe-deserialization"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P7e43e091edf952b6",
+          "path": "assemblyline_service_client/task_handler.py",
+          "line": 86,
+          "rules": [
+            "lead.path-text-join",
+            "python.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P43022aced562e9ff",
+          "path": "assemblyline_service_client/task_handler.py",
+          "line": 168,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P99d9020afc6e1cba",
+          "path": "assemblyline_service_client/task_handler.py",
+          "line": 172,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P219f55915d10d767",
+          "path": "assemblyline_service_client/task_handler.py",
+          "line": 174,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-526j-mv3p-f4vv",
+      "reached": {
+        "triage": [
+          10
+        ],
+        "unweighted": [
+          10
+        ],
+        "router": [
+          10
+        ]
+      },
+      "review": [
+        {
+          "id": "Pc4a5380c6561ba93",
+          "path": "internal/pkg/store/sql/sqlTs.go",
+          "line": 102,
+          "rules": [
+            "go.sink-unsafe-deserialization",
+            "lead.deserialize-call"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P1eba30cc356072d0",
+          "path": "internal/pkg/store/sql/sqlTs.go",
+          "line": 103,
+          "rules": [
+            "go.sink-unsafe-deserialization",
+            "lead.deserialize-call"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P65f027231ff7de99",
+          "path": "internal/pkg/store/sql/sqlTs.go",
+          "line": 65,
+          "rules": [
+            "lead.sql-text-interpolation"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pdc5f748e52541d07",
+          "path": "internal/pkg/store/sql/sqlTs.go",
+          "line": 87,
+          "rules": [
+            "lead.sql-text-interpolation"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P75cdc10fbc204ba1",
+          "path": "internal/pkg/store/sql/sqlTs.go",
+          "line": 125,
+          "rules": [
+            "lead.sql-text-interpolation"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-h7x8-jv97-fvvm",
+      "reached": {
+        "triage": [
+          1,
+          3,
+          5,
+          10
+        ],
+        "unweighted": [
+          1,
+          3,
+          5,
+          10
+        ],
+        "router": [
+          1,
+          3,
+          5,
+          10
+        ]
+      },
+      "review": [
+        {
+          "id": "P8743e784a9737bf7",
+          "path": "python_modules/dagster/dagster/_grpc/impl.py",
+          "line": 580,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "elephant-unclear",
+          "fix_hunk": true
+        },
+        {
+          "id": "P7d298d96ede35781",
+          "path": "python_modules/dagster/dagster/_grpc/impl.py",
+          "line": 56,
+          "rules": [
+            "lead.deserialize-call"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P8f8767e48df4c134",
+          "path": "python_modules/dagster/dagster/_grpc/impl.py",
+          "line": 198,
+          "rules": [
+            "lead.deserialize-call"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P48f088ea2ba9d14f",
+          "path": "python_modules/dagster/dagster/_grpc/impl.py",
+          "line": 549,
+          "rules": [
+            "lead.sql-text-interpolation"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-2gxp-6r36-m97r",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-59g8-h59f-8hjp",
+      "reached": {
+        "triage": [
+          1,
+          3,
+          5,
+          10
+        ],
+        "unweighted": [
+          1,
+          3,
+          5,
+          10
+        ],
+        "router": [
+          1,
+          3,
+          5,
+          10
+        ]
+      },
+      "review": [
+        {
+          "id": "P4ee92dbf7a722c52",
+          "path": "src/routes/getConfig.js",
+          "line": 30,
+          "rules": [
+            "js.sink-html-output",
+            "lead.code-eval-text"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": true
+        },
+        {
+          "id": "Pd8681d3743404a6b",
+          "path": "src/app.js",
+          "line": 161,
+          "rules": [
+            "js.sink-html-output",
+            "lead.html-text-interpolation"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pa065d9b540c26154",
+          "path": "src/routes/connectionSettings.js",
+          "line": 67,
+          "rules": [
+            "js.sink-html-output",
+            "lead.code-eval-text"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P6cc06cb9246ef3d1",
+          "path": "src/routes/getNodeFields.js",
+          "line": 25,
+          "rules": [
+            "js.sink-html-output",
+            "lead.code-eval-text"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": true
+        },
+        {
+          "id": "Pcd6b0342fc2bc80d",
+          "path": "src/routes/getNodeFields.js",
+          "line": 28,
+          "rules": [
+            "js.sink-html-output",
+            "lead.code-eval-text"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": true
+        }
+      ],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-gq96-8w38-hhj2",
+      "reached": {
+        "triage": [
+          1,
+          3,
+          5,
+          10
+        ],
+        "unweighted": [
+          3,
+          5,
+          10
+        ],
+        "router": [
+          1,
+          3,
+          5,
+          10
+        ]
+      },
+      "review": [
+        {
+          "id": "P734f636ae1646488",
+          "path": "html/ajax_form.php",
+          "line": 28,
+          "rules": [
+            "lead.path-text-join",
+            "php.sink-include"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": true
+        },
+        {
+          "id": "Pa280cba764b6a0ee",
+          "path": "html/ajax_form.php",
+          "line": 27,
+          "rules": [
+            "lead.path-text-join",
+            "php.sink-input-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P4074770432641907",
+          "path": "html/ajax_form.php",
+          "line": 18,
+          "rules": [
+            "lead.path-text-join",
+            "php.sink-include"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-xj5p-8h7g-76m7",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [
+        {
+          "id": "Pe47de44eb80537f1",
+          "path": "src/tools/import_tmx.ts",
+          "line": 60,
+          "rules": [
+            "js.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pfb34f817c8f4314a",
+          "path": "src/index.ts",
+          "line": 264,
+          "rules": [
+            "lead.path-text-join"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-wvw2-3jh4-4c39",
+      "reached": {
+        "triage": [
+          3,
+          5,
+          10
+        ],
+        "unweighted": [
+          5,
+          10
+        ],
+        "router": [
+          1,
+          3,
+          5,
+          10
+        ]
+      },
+      "review": [
+        {
+          "id": "P2e84009bb7ed2b55",
+          "path": "server/channels/app/import.go",
+          "line": 111,
+          "rules": [
+            "go.sink-param-to-path"
+          ],
+          "route": "both-tp",
+          "fix_hunk": true
+        },
+        {
+          "id": "P171f5b3662dcd494",
+          "path": "server/channels/app/import_functions.go",
+          "line": 960,
+          "rules": [
+            "go.sink-param-to-path"
+          ],
+          "route": "both-tp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pdf76337f09e0150a",
+          "path": "server/channels/app/import_functions.go",
+          "line": 2588,
+          "rules": [
+            "go.sink-param-to-path"
+          ],
+          "route": "both-tp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pb1239751e2a6fb5b",
+          "path": "server/channels/app/import_functions.go",
+          "line": 1607,
+          "rules": [
+            "go.sink-param-to-path"
+          ],
+          "route": "elephant-tp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P65c8aa27fc2beaf8",
+          "path": "server/channels/app/import.go",
+          "line": 51,
+          "rules": [
+            "go.sink-param-to-path"
+          ],
+          "route": "elephant-tp",
+          "fix_hunk": true
+        }
+      ],
+      "confirmed": [
+        {
+          "id": "P2e84009bb7ed2b55",
+          "path": "server/channels/app/import.go",
+          "line": 111,
+          "rules": [
+            "go.sink-param-to-path"
+          ],
+          "route": "both-tp",
+          "fix_hunk": true
+        },
+        {
+          "id": "P171f5b3662dcd494",
+          "path": "server/channels/app/import_functions.go",
+          "line": 960,
+          "rules": [
+            "go.sink-param-to-path"
+          ],
+          "route": "both-tp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pdf76337f09e0150a",
+          "path": "server/channels/app/import_functions.go",
+          "line": 2588,
+          "rules": [
+            "go.sink-param-to-path"
+          ],
+          "route": "both-tp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pb1239751e2a6fb5b",
+          "path": "server/channels/app/import_functions.go",
+          "line": 1607,
+          "rules": [
+            "go.sink-param-to-path"
+          ],
+          "route": "elephant-tp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P65c8aa27fc2beaf8",
+          "path": "server/channels/app/import.go",
+          "line": 51,
+          "rules": [
+            "go.sink-param-to-path"
+          ],
+          "route": "elephant-tp",
+          "fix_hunk": true
+        },
+        {
+          "id": "P84a165004d3e91a7",
+          "path": "server/channels/app/import.go",
+          "line": 91,
+          "rules": [
+            "go.sink-param-to-path"
+          ],
+          "route": "elephant-tp",
+          "fix_hunk": true
+        },
+        {
+          "id": "P8e06f433976ffcec",
+          "path": "server/channels/app/import.go",
+          "line": 101,
+          "rules": [
+            "go.sink-param-to-path"
+          ],
+          "route": "elephant-tp",
+          "fix_hunk": true
+        }
+      ]
+    },
+    {
+      "case": "GHSA-29cq-5w36-x7w3",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [
+        {
+          "id": "P607303259cabbb2a",
+          "path": "src/Mechanisms/HandleComponents/HandleComponents.php",
+          "line": 221,
+          "rules": [
+            "php.sink-input-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pd74274310780b8bb",
+          "path": "src/Mechanisms/HandleComponents/HandleComponents.php",
+          "line": 397,
+          "rules": [
+            "php.sink-input-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P0a9c2f2407bfc86a",
+          "path": "src/Mechanisms/HandleComponents/HandleComponents.php",
+          "line": 519,
+          "rules": [
+            "lead.sql-text-interpolation"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pe2ee93ab8c1455df",
+          "path": "src/Mechanisms/HandleComponents/HandleComponents.php",
+          "line": 72,
+          "rules": [
+            "lead.code-eval-text"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pfb419ad781036af3",
+          "path": "src/Mechanisms/HandleComponents/HandleComponents.php",
+          "line": 256,
+          "rules": [
+            "lead.code-eval-text"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-29g5-m8v7-v564",
+      "reached": {
+        "triage": [
+          3,
+          5,
+          10
+        ],
+        "unweighted": [
+          3,
+          5,
+          10
+        ],
+        "router": [
+          3,
+          5,
+          10
+        ]
+      },
+      "review": [
+        {
+          "id": "P77730e4c93a42dca",
+          "path": "lib/measured/cache/json.rb",
+          "line": 17,
+          "rules": [
+            "lead.deserialize-call",
+            "ruby.sink-unsafe-deserialization"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P843b60321f819610",
+          "path": "lib/measured/cache/json.rb",
+          "line": 8,
+          "rules": [
+            "ruby.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": true
+        }
+      ],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-32mf-57h2-64x9",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [
+        {
+          "id": "P16e7d55f6acd8c26",
+          "path": "xwiki-rendering-transformations/xwiki-rendering-transformation-macro/src/main/java/org/xwiki/rendering/internal/macro/DefaultMacroContentParser.java",
+          "line": 113,
+          "rules": [
+            "java.sink-dynamic-code"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pea9f0d823f5a42c8",
+          "path": "xwiki-rendering-transformations/xwiki-rendering-transformation-macro/src/main/java/org/xwiki/rendering/internal/macro/DefaultMacroContentParser.java",
+          "line": 116,
+          "rules": [
+            "java.sink-dynamic-code"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Peda2e197d4bfdac4",
+          "path": "xwiki-rendering-transformations/xwiki-rendering-transformation-macro/src/main/java/org/xwiki/rendering/internal/macro/DefaultMacroContentParser.java",
+          "line": 182,
+          "rules": [
+            "lead.command-text"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-w3wh-g4m9-783p",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [
+        {
+          "id": "P5e43035ed408fcc3",
+          "path": "xwiki-rendering-syntaxes/xwiki-rendering-syntax-xhtml/src/main/java/org/xwiki/rendering/internal/parser/xhtml/wikimodel/XWikiCommentHandler.java",
+          "line": 254,
+          "rules": [
+            "java.sink-dynamic-code"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P2baafb1941a55de3",
+          "path": "xwiki-rendering-syntaxes/xwiki-rendering-syntax-xhtml/src/main/java/org/xwiki/rendering/internal/parser/xhtml/wikimodel/XWikiCommentHandler.java",
+          "line": 283,
+          "rules": [
+            "java.sink-dynamic-code"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pc6b42b020bdd9ec0",
+          "path": "xwiki-rendering-syntaxes/xwiki-rendering-syntax-xhtml/src/main/java/org/xwiki/rendering/internal/parser/xhtml/XHTMLParser.java",
+          "line": 199,
+          "rules": [
+            "java.sink-dynamic-code"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pd18ddcc1c0e6308d",
+          "path": "xwiki-rendering-syntaxes/xwiki-rendering-syntax-xhtml/src/main/java/org/xwiki/rendering/internal/parser/xhtml/XHTMLParser.java",
+          "line": 210,
+          "rules": [
+            "java.sink-dynamic-code"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P32b7925e1e465dc9",
+          "path": "xwiki-rendering-syntaxes/xwiki-rendering-syntax-xhtml/src/main/java/org/xwiki/rendering/internal/parser/xhtml/XHTMLParser.java",
+          "line": 221,
+          "rules": [
+            "java.sink-dynamic-code"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-q745-cfqh-hcrw",
+      "reached": {
+        "triage": [
+          1,
+          3,
+          5,
+          10
+        ],
+        "unweighted": [
+          1,
+          3,
+          5,
+          10
+        ],
+        "router": [
+          10
+        ]
+      },
+      "review": [
+        {
+          "id": "P44f46cac374838ec",
+          "path": "phpthumb.class.php",
+          "line": 4403,
+          "rules": [
+            "lead.html-text-interpolation",
+            "lead.sql-text-interpolation",
+            "php.sink-html-output"
+          ],
+          "route": "elephant-tp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P6f34bda350e5b011",
+          "path": "phpthumb.class.php",
+          "line": 4407,
+          "rules": [
+            "lead.html-text-interpolation",
+            "php.sink-html-output"
+          ],
+          "route": "elephant-tp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P048f7a4e398455e1",
+          "path": "phpthumb.class.php",
+          "line": 4439,
+          "rules": [
+            "lead.html-text-interpolation",
+            "php.sink-html-output"
+          ],
+          "route": "elephant-tp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pd0b00a54187363bc",
+          "path": "phpthumb.class.php",
+          "line": 4386,
+          "rules": [
+            "php.sink-html-output"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P615058e0488b1e61",
+          "path": "phpthumb.class.php",
+          "line": 4388,
+          "rules": [
+            "lead.html-text-interpolation"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": [
+        {
+          "id": "P44f46cac374838ec",
+          "path": "phpthumb.class.php",
+          "line": 4403,
+          "rules": [
+            "lead.html-text-interpolation",
+            "lead.sql-text-interpolation",
+            "php.sink-html-output"
+          ],
+          "route": "elephant-tp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P6f34bda350e5b011",
+          "path": "phpthumb.class.php",
+          "line": 4407,
+          "rules": [
+            "lead.html-text-interpolation",
+            "php.sink-html-output"
+          ],
+          "route": "elephant-tp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P048f7a4e398455e1",
+          "path": "phpthumb.class.php",
+          "line": 4439,
+          "rules": [
+            "lead.html-text-interpolation",
+            "php.sink-html-output"
+          ],
+          "route": "elephant-tp",
+          "fix_hunk": false
+        }
+      ]
+    },
+    {
+      "case": "GHSA-275g-g844-73jh",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [
+        {
+          "id": "Pb72946d49b14e443",
+          "path": "crates/matrix-sdk-sqlite/src/event_cache_store.rs",
+          "line": 120,
+          "rules": [
+            "rust.sink-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P1934dbe2cbb3a776",
+          "path": "crates/matrix-sdk-sqlite/src/event_cache_store.rs",
+          "line": 1701,
+          "rules": [
+            "rust.sink-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pfa61bc1852c57b45",
+          "path": "crates/matrix-sdk-sqlite/src/event_cache_store.rs",
+          "line": 2669,
+          "rules": [
+            "rust.sink-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-3gv2-v3jx-r9fh",
+      "reached": {
+        "triage": [
+          3,
+          5,
+          10
+        ],
+        "unweighted": [
+          3,
+          5,
+          10
+        ],
+        "router": [
+          1,
+          3,
+          5,
+          10
+        ]
+      },
+      "review": [
+        {
+          "id": "P59cf7e19c14a0fe4",
+          "path": "pkg/scenario/io.go",
+          "line": 53,
+          "rules": [
+            "go.sink-param-to-path"
+          ],
+          "route": "both-tp",
+          "fix_hunk": true
+        },
+        {
+          "id": "P41057b51098da384",
+          "path": "pkg/scenario/io.go",
+          "line": 71,
+          "rules": [
+            "go.sink-param-to-path"
+          ],
+          "route": "both-tp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P27514e4a7338dd1f",
+          "path": "pkg/scenario/io.go",
+          "line": 86,
+          "rules": [
+            "go.sink-param-to-path"
+          ],
+          "route": "both-tp",
+          "fix_hunk": true
+        },
+        {
+          "id": "P985baa9107ad5d46",
+          "path": "pkg/scenario/io.go",
+          "line": 21,
+          "rules": [
+            "lead.deserialize-call"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P982befa929ec2c3e",
+          "path": "pkg/scenario/io.go",
+          "line": 28,
+          "rules": [
+            "lead.deserialize-call"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": [
+        {
+          "id": "P59cf7e19c14a0fe4",
+          "path": "pkg/scenario/io.go",
+          "line": 53,
+          "rules": [
+            "go.sink-param-to-path"
+          ],
+          "route": "both-tp",
+          "fix_hunk": true
+        },
+        {
+          "id": "P41057b51098da384",
+          "path": "pkg/scenario/io.go",
+          "line": 71,
+          "rules": [
+            "go.sink-param-to-path"
+          ],
+          "route": "both-tp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P27514e4a7338dd1f",
+          "path": "pkg/scenario/io.go",
+          "line": 86,
+          "rules": [
+            "go.sink-param-to-path"
+          ],
+          "route": "both-tp",
+          "fix_hunk": true
+        }
+      ]
+    },
+    {
+      "case": "GHSA-54xv-94qv-2gfg",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [
+        {
+          "id": "P6cf0aa4cbaefa99a",
+          "path": "packages/common/src/expression.ts",
+          "line": 133,
+          "rules": [
+            "lead.sql-text-interpolation"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pa04ad03859a89007",
+          "path": "packages/common/src/expression.ts",
+          "line": 307,
+          "rules": [
+            "lead.sql-text-interpolation"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P6d5da9e8f0bb3e7e",
+          "path": "packages/common/src/expression.ts",
+          "line": 35,
+          "rules": [
+            "lead.path-text-join"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P723e05af109472c5",
+          "path": "packages/common/src/expression.ts",
+          "line": 89,
+          "rules": [
+            "lead.code-eval-text"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pa85f1a864dd62fa3",
+          "path": "packages/common/src/expression.ts",
+          "line": 234,
+          "rules": [
+            "lead.code-eval-text"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-6xpm-ggf7-wc3p",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [
+        {
+          "id": "Pe7b0eaf0a6af3556",
+          "path": "src/lib/utils.ts",
+          "line": 114,
+          "rules": [
+            "js.sink-html-output",
+            "lead.code-eval-text"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pdbfc8b68e816e8f6",
+          "path": "src/lib/utils.ts",
+          "line": 117,
+          "rules": [
+            "lead.xss-message-origin"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P6b7a2005de3c3da7",
+          "path": "src/lib/utils.ts",
+          "line": 131,
+          "rules": [
+            "js.sink-html-output",
+            "lead.code-eval-text"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P5119047a36fd1b0c",
+          "path": "src/lib/utils.ts",
+          "line": 663,
+          "rules": [
+            "js.sink-html-output",
+            "lead.code-eval-text"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "Pce4dd6bd9a5997fa",
+          "path": "src/lib/utils.ts",
+          "line": 725,
+          "rules": [
+            "js.sink-html-output"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-557j-xg8c-q2mm",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [
+        {
+          "id": "P4f9cee39857dd42e",
+          "path": "pkg/downloader/manager.go",
+          "line": 424,
+          "rules": [
+            "go.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P7b3172cfd5e2b1ca",
+          "path": "pkg/downloader/manager.go",
+          "line": 441,
+          "rules": [
+            "go.sink-param-to-path",
+            "lead.archive-entry-name"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P73bab13dd91f7979",
+          "path": "pkg/downloader/manager.go",
+          "line": 423,
+          "rules": [
+            "go.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P1981cbfe1a768327",
+          "path": "pkg/downloader/manager.go",
+          "line": 451,
+          "rules": [
+            "go.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P0311123ad9fd4c7e",
+          "path": "pkg/downloader/manager.go",
+          "line": 444,
+          "rules": [
+            "go.sink-html-output"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-3j8r-jf9w-5cmh",
+      "reached": {
+        "triage": [
+          3,
+          5,
+          10
+        ],
+        "unweighted": [
+          3,
+          5,
+          10
+        ],
+        "router": [
+          3,
+          5,
+          10
+        ]
+      },
+      "review": [
+        {
+          "id": "P6726db3fff59590d",
+          "path": "llama-index-integrations/readers/llama-index-readers-obsidian/llama_index/readers/obsidian/base.py",
+          "line": 49,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P6dfed58bb7cd6b0c",
+          "path": "llama-index-integrations/readers/llama-index-readers-obsidian/llama_index/readers/obsidian/base.py",
+          "line": 80,
+          "rules": [
+            "lead.archive-entry-name"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P6826891b413c1001",
+          "path": "llama-index-integrations/readers/llama-index-readers-obsidian/llama_index/readers/obsidian/base.py",
+          "line": 71,
+          "rules": [
+            "lead.path-text-join"
+          ],
+          "route": "elephant-fp",
+          "fix_hunk": true
+        }
+      ],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-q93c-p2mw-p23f",
+      "reached": {
+        "triage": [
+          10
+        ],
+        "unweighted": [
+          10
+        ],
+        "router": [
+          3,
+          5,
+          10
+        ]
+      },
+      "review": [
+        {
+          "id": "P89978d5066f7349f",
+          "path": "python_modules/dagster/dagster/_core/storage/local_compute_log_manager.py",
+          "line": 107,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "elephant-unclear",
+          "fix_hunk": false
+        },
+        {
+          "id": "P2404b356e3ece0cc",
+          "path": "python_modules/dagster/dagster/_core/storage/local_compute_log_manager.py",
+          "line": 205,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "elephant-unclear",
+          "fix_hunk": false
+        },
+        {
+          "id": "P12f0506fa982d3da",
+          "path": "python_modules/dagster/dagster/_core/storage/local_compute_log_manager.py",
+          "line": 229,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "elephant-unclear",
+          "fix_hunk": true
+        },
+        {
+          "id": "Pa1ac3dd6fe363b56",
+          "path": "python_modules/dagster/dagster/_core/storage/local_compute_log_manager.py",
+          "line": 277,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "elephant-unclear",
+          "fix_hunk": false
+        },
+        {
+          "id": "P984623836c94a715",
+          "path": "python_modules/dagster/dagster/_core/storage/local_compute_log_manager.py",
+          "line": 159,
+          "rules": [
+            "python.sink-param-to-path"
+          ],
+          "route": "elephant-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-j4rj-fgcq-wmqp",
+      "reached": {
+        "triage": [
+          1,
+          3,
+          5,
+          10
+        ],
+        "unweighted": [
+          1,
+          3,
+          5,
+          10
+        ],
+        "router": [
+          1,
+          3,
+          5,
+          10
+        ]
+      },
+      "review": [
+        {
+          "id": "P4146561235d92750",
+          "path": "modules/App/views/lockedResouce.php",
+          "line": 15,
+          "rules": [
+            "lead.raw-html-output",
+            "php.sink-html-output"
+          ],
+          "route": "both-tp",
+          "fix_hunk": true
+        },
+        {
+          "id": "Pbaf8271a119cdece",
+          "path": "modules/App/views/lockedResouce.php",
+          "line": 20,
+          "rules": [
+            "lead.raw-html-output",
+            "php.sink-html-output"
+          ],
+          "route": "both-tp",
+          "fix_hunk": true
+        },
+        {
+          "id": "Pf0c48f99b8c578c7",
+          "path": "modules/App/views/lockedResouce.php",
+          "line": 21,
+          "rules": [
+            "lead.raw-html-output",
+            "php.sink-html-output"
+          ],
+          "route": "both-tp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P3411df6a182277ae",
+          "path": "modules/App/layouts/app.php",
+          "line": 184,
+          "rules": [
+            "lead.raw-html-output",
+            "php.sink-html-output"
+          ],
+          "route": "both-tp",
+          "fix_hunk": true
+        },
+        {
+          "id": "P32c500f3536f9159",
+          "path": "modules/App/layouts/app.php",
+          "line": 84,
+          "rules": [
+            "lead.raw-html-output",
+            "php.sink-html-output"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        }
+      ],
+      "confirmed": [
+        {
+          "id": "P4146561235d92750",
+          "path": "modules/App/views/lockedResouce.php",
+          "line": 15,
+          "rules": [
+            "lead.raw-html-output",
+            "php.sink-html-output"
+          ],
+          "route": "both-tp",
+          "fix_hunk": true
+        },
+        {
+          "id": "Pbaf8271a119cdece",
+          "path": "modules/App/views/lockedResouce.php",
+          "line": 20,
+          "rules": [
+            "lead.raw-html-output",
+            "php.sink-html-output"
+          ],
+          "route": "both-tp",
+          "fix_hunk": true
+        },
+        {
+          "id": "Pf0c48f99b8c578c7",
+          "path": "modules/App/views/lockedResouce.php",
+          "line": 21,
+          "rules": [
+            "lead.raw-html-output",
+            "php.sink-html-output"
+          ],
+          "route": "both-tp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P3411df6a182277ae",
+          "path": "modules/App/layouts/app.php",
+          "line": 184,
+          "rules": [
+            "lead.raw-html-output",
+            "php.sink-html-output"
+          ],
+          "route": "both-tp",
+          "fix_hunk": true
+        }
+      ]
+    },
+    {
+      "case": "GHSA-hqp6-mjw3-f586",
+      "reached": {
+        "triage": [],
+        "unweighted": [],
+        "router": []
+      },
+      "review": [],
+      "confirmed": []
+    },
+    {
+      "case": "GHSA-hc55-p739-j48w",
+      "reached": {
+        "triage": [
+          5,
+          10
+        ],
+        "unweighted": [
+          1,
+          3,
+          5,
+          10
+        ],
+        "router": [
+          5,
+          10
+        ]
+      },
+      "review": [
+        {
+          "id": "Pef5b00f21c708af6",
+          "path": "src/filesystem/index.ts",
+          "line": 207,
+          "rules": [
+            "js.sink-param-to-path",
+            "lead.archive-entry-name"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P5b4388e83f9f46ef",
+          "path": "src/filesystem/index.ts",
+          "line": 684,
+          "rules": [
+            "js.sink-param-to-path",
+            "lead.archive-entry-name"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P55cf9ee2b7bb66f8",
+          "path": "src/filesystem/index.ts",
+          "line": 763,
+          "rules": [
+            "js.sink-param-to-path",
+            "lead.archive-entry-name"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": false
+        },
+        {
+          "id": "P7b469677d2f42bb1",
+          "path": "src/filesystem/index.ts",
+          "line": 73,
+          "rules": [
+            "js.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": true
+        },
+        {
+          "id": "P6a6d201d8a4f8e35",
+          "path": "src/filesystem/index.ts",
+          "line": 84,
+          "rules": [
+            "js.sink-param-to-path"
+          ],
+          "route": "goldfish-fp",
+          "fix_hunk": true
+        }
+      ],
+      "confirmed": []
+    }
+  ],
+  "unreadable_reports": []
+}

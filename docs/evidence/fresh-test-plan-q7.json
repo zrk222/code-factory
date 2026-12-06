@@ -1,7 +1,7 @@
 {
  "schema": "factory.recall-heldout-plan.v1",
  "registered_at": "2026-12-06",
- "status": "frozen 2026-12-06 from advisory metadata only; candidate pinned 2026-12-06 and re-pinned the same day after an independent audit, both before any scan; not scanned",
+ "status": "frozen 2026-12-06 from advisory metadata only; candidate pinned 2026-12-06 and re-pinned the same day after an independent audit, both before any scan; scanned once 2026-12-06 at ff2ae77a (Codex on MSI); router and precision run once; result in heldout-recall-results-20261206-q7.json",
  "purpose": "Untouched cohort for the next detector or triage candidate after Q6 was spent.",
  "cohort": {
   "file": "heldout-recall-manifest-20261206-q7.json",

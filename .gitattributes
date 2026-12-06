@@ -53,3 +53,5 @@ docs/evidence/heldout-recall-manifest-*.json text eol=lf
 docs/evidence/fresh-test-plan-*.json text eol=lf
 docs/evidence/lead-precision-*.json text eol=lf
 docs/evidence/q7-repo-disjoint-cases.json text eol=lf
+docs/evidence/q7-lead-router/* text eol=lf
+docs/evidence/heldout-recall-results-*.json text eol=lf
