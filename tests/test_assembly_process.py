@@ -800,7 +800,7 @@ def test_ci_shards_keep_all_profiles_and_existing_bounds(os, versions, count) ->
     assert "env" not in shard or "PYTEST_ADDOPTS" not in shard.get("env", {})
     gate = jobs[f"{os}-test"]
     assert gate["name"] == "test (" + os + "-latest, ${{ matrix.python }})"
-    assert gate["needs"] == f"{os}-shards" and gate["if"] == "${{ always() }}"
+    assert gate["needs"] == f"{os}-shards" and gate["if"] == "${{ !cancelled() }}"
     assert gate["strategy"]["matrix"]["python"] == versions
     assert gate["steps"][0]["run"] == 'test "$SHARD_RESULT" = success'
     assert gate["steps"][0]["env"]["SHARD_RESULT"] == (

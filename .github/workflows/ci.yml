@@ -542,7 +542,7 @@ jobs:
     # Keep both branch protection check names.
     name: test (${{ matrix.os }}, ${{ matrix.python }})
     needs: primary-test-shards
-    if: ${{ always() }}
+    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
@@ -653,7 +653,7 @@ jobs:
     name: test (ubuntu-latest, ${{ matrix.python }})
     runs-on: ubuntu-latest
     needs: ubuntu-shards
-    if: ${{ always() }}
+    if: ${{ !cancelled() }}
     strategy:
       matrix:
         python: ["3.10", "3.12"]
@@ -708,7 +708,7 @@ jobs:
     name: test (windows-latest, ${{ matrix.python }})
     runs-on: ubuntu-latest
     needs: windows-shards
-    if: ${{ always() }}
+    if: ${{ !cancelled() }}
     strategy:
       matrix:
         python: ["3.11", "3.12"]

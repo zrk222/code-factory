@@ -7,7 +7,6 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 from xml.etree import ElementTree
@@ -237,12 +236,13 @@ def _combine(root: Path = ROOT) -> int:
         raise ValueError("coverage combination requires the same clean checkout")
     report = ElementTree.Element("testsuites")
     starts = []
+    databases = []
     for shard in SHARDS:
         directory = reports / "shards" / f"runtime-coverage-shard-{shard}"
         start, suites = _read_shard(directory, shard, binding)
         starts.append(start)
         report.extend(suites)
-        shutil.copyfile(directory / ".coverage", reports / f".coverage.{shard}")
+        databases.append(str(directory / ".coverage"))
     ElementTree.ElementTree(report).write(
         reports / "pytest.xml", encoding="utf-8", xml_declaration=True
     )
@@ -250,7 +250,7 @@ def _combine(root: Path = ROOT) -> int:
     _write(reports / "coverage.start.json", start)
     env = {**os.environ, "COVERAGE_FILE": str(reports / ".coverage")}
     for args in (
-        ("combine", str(reports)),
+        ("combine", "--keep", *databases),
         ("json", "-o", str(reports / "coverage.json")),
         ("xml", "-o", str(reports / "coverage.xml")),
     ):

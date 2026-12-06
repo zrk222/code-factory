@@ -1360,6 +1360,7 @@ def test_ci_runtime_coverage_keeps_default_data_file_in_ignored_reports_dir() ->
     assert "--cov=factoryline --cov-branch" in runtime_step["run"]
     primary_gate = workflow["jobs"]["test"]
     assert primary_gate["needs"] == "primary-test-shards"
+    assert primary_gate["if"] == "${{ !cancelled() }}"
     assert primary_gate["name"] == "test (${{ matrix.os }}, ${{ matrix.python }})"
     assert any(
         step.get("run") == CI_SHARDED_COVERAGE_COMMAND for step in primary_gate["steps"]
