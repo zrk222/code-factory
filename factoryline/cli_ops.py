@@ -396,8 +396,13 @@ _JANITOR_FILE_BYTES = 2_000_000
 
 def _janitor_args(parser: Any) -> None:
     parser.add_argument("--root", default=".")
-    parser.add_argument("--signing-key", type=Path)
+    parser.add_argument(
+        "--signing-key", type=Path, help="private key from factory ops janitor keygen"
+    )
     parser.add_argument("--receipt-out", type=Path)
+    parser.add_argument(
+        "--json", action="store_true", help="print the signed JSON receipt"
+    )
 
 
 def _janitor_rotation_args(parser: Any) -> None:
@@ -409,6 +414,9 @@ def _janitor_rotation_args(parser: Any) -> None:
 
 def _add_janitor_ops(parser: Any) -> None:
     actions = parser.add_subparsers(dest="janitor_cmd", required=True)
+    keygen = actions.add_parser("keygen", help="create a local Janitor signing key")
+    keygen.add_argument("--out-dir", type=Path, help="create a new private directory")
+    keygen.add_argument("--json", action="store_true", help="print key paths in JSON")
     guard = actions.add_parser(
         "guard", help="record leads and separate credential findings"
     )
@@ -465,6 +473,9 @@ def _add_janitor_ops(parser: Any) -> None:
     )
     verify.add_argument("receipt", type=Path)
     verify.add_argument("--public-key", type=Path, required=True)
+    verify.add_argument(
+        "--json", action="store_true", help="print signature status in JSON"
+    )
 
 
 def janitor_command(argv: list[str]) -> int:
@@ -555,9 +566,35 @@ def _janitor_key(path: Path | None) -> Any:
     configured = os.getenv("FACTORY_JANITOR_SIGNING_KEY")
     if path is None and not configured:
         raise ValueError(
-            "Provide an Ed25519 key with --signing-key or FACTORY_JANITOR_SIGNING_KEY"
+            "Run factory ops janitor keygen, then pass its private key with "
+            "--signing-key or FACTORY_JANITOR_SIGNING_KEY."
         )
     return _load_private_key(path or Path(configured))
+
+
+def _janitor_keygen(args: Any) -> int:
+    from .enterprise_receipts import generate_key_material
+
+    default = Path.home() / ".factoryline" / "janitor"
+    directory = (args.out_dir or default).expanduser().absolute()
+    try:
+        directory.mkdir(parents=True, mode=0o700)
+    except FileExistsError as exc:
+        raise ValueError(
+            "The Janitor key directory already exists. Reuse the existing key or choose a fresh --out-dir."
+        ) from exc
+    keys = generate_key_material(
+        out_dir=directory, keyid="janitor", identity="janitor", issuer="local"
+    )
+    Path(keys["private_key"]).chmod(0o600)
+    if _janitor_json_output(args):
+        print(json.dumps(keys, sort_keys=True))
+    else:
+        print(
+            f"Janitor key created. Pass {keys['private_key']} to --signing-key. "
+            f"Public key {keys['public_key']}."
+        )
+    return 0
 
 
 def _janitor_public(key: Any) -> bytes:
@@ -1755,8 +1792,10 @@ def _janitor_guard(
 def _janitor_guard_next(leads: list, findings: list, uncovered: bool) -> str:
     if findings:
         return "Review supported findings in CF before approving a repair. Use the incident runbook for exposed credentials."
-    if leads or uncovered:
+    if uncovered:
         return "Review advisory leads and uncovered paths before closing the credential check."
+    if leads:
+        return "Review the advisory leads and their source context."
     return "No matched leads in the captured inputs. Continue the required readiness checks."
 
 
@@ -3075,8 +3114,11 @@ def _run_janitor(args: Any) -> int:
     from subprocess import TimeoutExpired
 
     from . import CodedRuntimeError
+    from .enterprise_receipts import EnterpriseReceiptError
 
     try:
+        if args.janitor_cmd == "keygen":
+            return _janitor_keygen(args)
         if args.janitor_cmd == "verify":
             return _janitor_verify_command(args)
         key = _janitor_key(args.signing_key)
@@ -3096,15 +3138,16 @@ def _run_janitor(args: Any) -> int:
         KeyError,
         TimeoutExpired,
         CodedRuntimeError,
+        EnterpriseReceiptError,
     ) as exc:
         message = (
             str(exc)
-            if isinstance(exc, (ValueError, CodedRuntimeError))
+            if isinstance(exc, (ValueError, CodedRuntimeError, EnterpriseReceiptError))
             else type(exc).__name__
         )
         print(f"Janitor: {message}", file=sys.stderr)
         return 2
-    print(json.dumps(result, sort_keys=True, indent=2))
+    _janitor_emit(args, result)
     return 0
 
 
@@ -3116,11 +3159,18 @@ def _janitor_verify_command(args: Any) -> int:
     if not schema:
         raise ValueError("Expected a versioned Janitor receipt schema")
     body = _janitor_verify(envelope, _janitor_trust(args.public_key), schema.group(1))
-    print(
-        json.dumps(
-            {"valid": True, "schema": body["schema"], "receipt_id": body["receipt_id"]}
+    if _janitor_json_output(args):
+        print(
+            json.dumps(
+                {
+                    "valid": True,
+                    "schema": body["schema"],
+                    "receipt_id": body["receipt_id"],
+                }
+            )
         )
-    )
+    else:
+        print(f"Janitor receipt {body['receipt_id']} verified.")
     return 0
 
 
@@ -3154,15 +3204,56 @@ def _janitor_guard_command(root: Path, args: Any, key: Any) -> int:
             next_action="Restore the Git snapshot or narrow the guard scope before retrying.",
         )
         result = _janitor_store(root, body, key, args.receipt_out)
-        print(json.dumps(result, sort_keys=True, indent=2))
+        _janitor_emit(args, result)
         return 2
     result = _janitor_store(root, body, key, args.receipt_out)
-    print(json.dumps(result, sort_keys=True, indent=2))
+    _janitor_emit(args, result)
     if not args.ci:
         return 0
     if body["blocked"]:
         return 1
     return 2 if body["state"] == "INCOMPLETE" else 0
+
+
+def _janitor_json_output(args: Any) -> bool:
+    return getattr(args, "json", False) or not sys.stdout.isatty()
+
+
+def _janitor_emit(args: Any, envelope: dict) -> None:
+    if _janitor_json_output(args):
+        print(json.dumps(envelope, sort_keys=True, indent=2))
+        return
+    body = envelope["body"]
+    kind = body["schema"].split(".")[2]
+    summary = _janitor_summary_row(kind, body)
+    counts = ", ".join(
+        f"{count} {label.lower()}" for label, count in summary["counts"].items()
+    )
+    status = summary["status"].replace("_", " ").capitalize()
+    if kind == "guard" and args.ci:
+        status = _janitor_ci_message(body)
+    location = _janitor_result_location(args, body)
+    parts = [status, summary["next_action"], counts, f"Evidence {location}"]
+    print("Janitor " + ". ".join(part.rstrip(".") for part in parts if part) + ".")
+
+
+def _janitor_ci_message(body: dict) -> str:
+    if body["blocked"]:
+        return "CI blocked by supported credential findings"
+    if body["state"] == "INCOMPLETE":
+        return "CI needs a complete credential check"
+    if body["leads"]:
+        return (
+            "CI passed with advisory leads. The gate requires supported source evidence"
+        )
+    return "CI passed"
+
+
+def _janitor_result_location(args: Any, body: dict) -> Path:
+    base = Path(body["workspace"]) / ".factory" / "janitor"
+    if args.janitor_cmd == "ir-runbook":
+        return base / "ir" / body["run_id"]
+    return args.receipt_out or base / "receipts" / f"{body['receipt_id']}.json"
 
 
 def _janitor_readiness(args: Any, evaluate: Any) -> dict:
