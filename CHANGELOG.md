@@ -9,6 +9,7 @@
 - Freeze the next untouched cohort, Q7: 119 advisories published July–September 2025, chosen from metadata only and not scanned ([plan](docs/evidence/fresh-test-plan-q7.json)).
 - Run Q7 once: union recall 50/119 (42.0%, Wilson 33.5–51.0%) against 17 for the detector alone; the Elephant-Goldfish router raised top-5 lead precision to 25.0% (50/200, 19.5–31.4%) and confirmed 70 lines, 65 of them real (92.9%, 84.3–96.9%), as judged by blind Claude reviewers with Fable adjudication ([receipt](docs/evidence/heldout-recall-results-20261206-q7.json)).
 - Signed sink-coverage reviews return `review_leads` ranked by the triage scorer, and the repair queue lists leads separately from repair items.
+- Add the lead hunter (`scripts/lead_hunter.mjs`, `scripts/lead_hunter_cli.mjs`, `deploy/deep-adapters/hunter/`): a model reads each changed file blind and names up to 8 lines per file where a fix would go; a second model confirms each line before it is reported. On the spent Q6 and Q7 misses (no strict hit from either static arm) it put a family-matching line on the fix for 36 of 61 and 38 of 55, against about 14 expected from random lines in the same files ([development record](docs/evidence/lead-hunter-development-20261206.json)). Evaluations now report a chance control beside the fix-hunk rule: on Q7, random placement of the sink lane's alerts would have scored about 35 of its 47 hits, so the deleted-line rule and above-chance counts are reported too.
 
 ## 0.52.0 — 2026-12-04
 

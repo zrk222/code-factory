@@ -27,8 +27,11 @@ on:
       - scripts/recall_*.mjs
       - scripts/sink_coverage*.mjs
       - scripts/lead_router*.mjs
+      - scripts/lead_hunter*.mjs
       - deploy/deep-adapters/router/**
+      - deploy/deep-adapters/hunter/**
       - docs/evidence/fresh-test-plan-q7.json
+      - docs/evidence/fresh-test-plan-q8.json
       - docs/evidence/q7-repo-disjoint-cases.json
       - scripts/verify_codeql_cross_file.mjs
       - scripts/verify_codeql_structural.mjs
@@ -62,8 +65,11 @@ on:
       - scripts/recall_*.mjs
       - scripts/sink_coverage*.mjs
       - scripts/lead_router*.mjs
+      - scripts/lead_hunter*.mjs
       - deploy/deep-adapters/router/**
+      - deploy/deep-adapters/hunter/**
       - docs/evidence/fresh-test-plan-q7.json
+      - docs/evidence/fresh-test-plan-q8.json
       - docs/evidence/q7-repo-disjoint-cases.json
       - scripts/verify_codeql_cross_file.mjs
       - scripts/verify_codeql_structural.mjs
@@ -195,8 +201,8 @@ jobs:
           python-version: "3.11"
       - name: Install the declared YAML parser for rule metadata
         run: python -m pip install "PyYAML>=6,<7"
-      - name: Test the sink-coverage contract, lead triage and lead router
-        run: node --test scripts/sink_coverage.test.mjs scripts/lead_router.test.mjs
+      - name: Test the sink-coverage contract, lead triage, lead router and lead hunter
+        run: node --test scripts/sink_coverage.test.mjs scripts/lead_router.test.mjs scripts/lead_hunter.test.mjs
       - name: Run sink-coverage fixture controls on the pinned OpenGrep
         run: |
           bin="$RUNNER_TEMP/opengrep"
