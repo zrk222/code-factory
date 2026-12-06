@@ -1,0 +1,4000 @@
+{
+ "schema": "factory.lead-precision-result.v1",
+ "recorded_at": "2026-12-06",
+ "plan": {
+  "file": "lead-precision-plan-q6.json",
+  "registered_commit": "34648f0f9c99ba5b8ea89d6a6a0046d6760b6643"
+ },
+ "population": {
+  "lines": 462,
+  "cases": 119,
+  "note": "Top 5 triaged lines per scored Q6 case (fewer where a case had fewer leads), no family focus, no diff scope; retained SARIF digests checked against the Q6 sink score."
+ },
+ "sample": {
+  "size": 200,
+  "rule": "first 200 by sha256('q6-lead-precision-20261206|ghsa|path|line')"
+ },
+ "primary": {
+  "metric": "Strict precision: final TP / 200",
+  "tp": 28,
+  "of": 200,
+  "precision": 0.14,
+  "wilson95": [
+   0.0987,
+   0.1949
+  ]
+ },
+ "lenient": {
+  "tp": 28,
+  "of": 200,
+  "precision": 0.14,
+  "wilson95": [
+   0.0987,
+   0.1949
+  ]
+ },
+ "final_counts": {
+  "TP": 28,
+  "FP": 172
+ },
+ "by_tier": {
+  "ast-sink": {
+   "tp": 23,
+   "of": 131,
+   "precision": 0.1756,
+   "wilson95": [
+    0.1199,
+    0.2497
+   ]
+  },
+  "text-lead": {
+   "tp": 5,
+   "of": 69,
+   "precision": 0.0725,
+   "wilson95": [
+    0.0313,
+    0.1587
+   ]
+  }
+ },
+ "by_family": {
+  "path": {
+   "tp": 10,
+   "of": 80,
+   "precision": 0.125,
+   "wilson95": [
+    0.0693,
+    0.215
+   ]
+  },
+  "xss": {
+   "tp": 9,
+   "of": 64,
+   "precision": 0.1406,
+   "wilson95": [
+    0.0758,
+    0.2462
+   ]
+  },
+  "code": {
+   "tp": 0,
+   "of": 27,
+   "precision": 0.0,
+   "wilson95": [
+    0.0,
+    0.1246
+   ]
+  },
+  "deser": {
+   "tp": 7,
+   "of": 20,
+   "precision": 0.35,
+   "wilson95": [
+    0.1812,
+    0.5671
+   ]
+  },
+  "sql": {
+   "tp": 0,
+   "of": 12,
+   "precision": 0.0,
+   "wilson95": [
+    0.0,
+    0.2425
+   ]
+  },
+  "cmd": {
+   "tp": 1,
+   "of": 8,
+   "precision": 0.125,
+   "wilson95": [
+    0.0224,
+    0.4709
+   ]
+  },
+  "incl": {
+   "tp": 1,
+   "of": 2,
+   "precision": 0.5,
+   "wilson95": [
+    0.0945,
+    0.9055
+   ]
+  }
+ },
+ "review": {
+  "first_pass_agreement": "171/200",
+  "adjudicated": 36,
+  "first_pass_counts": {
+   "opus": {
+    "TP": 20,
+    "FP": 165,
+    "UNCLEAR": 15
+   },
+   "sonnet": {
+    "UNCLEAR": 23,
+    "FP": 164,
+    "TP": 13
+   }
+  },
+  "reviewers": "Claude Opus and Claude Sonnet blind and independent; Claude Fable adjudicated every disagreement and every UNCLEAR"
+ },
+ "fix_hunk_lines_in_sample": {
+  "lines": 41,
+  "labeled_tp": 17,
+  "note": "Revealed only after labels were final. A -U5 hunk line can be context rather than the vulnerable statement, and reviewers saw about 60 lines, so this precision may understate the lane."
+ },
+ "reading": "About one in seven lines a reviewer reads first is a real weakness; AST-sink lines were about 2.4 times as precise as text leads.",
+ "lines": [
+  {
+   "id": "L001",
+   "ghsa": "GHSA-v4p2-2w39-mhrj",
+   "repository": "apache/nifi",
+   "path": "nifi-extension-bundles/nifi-asana-bundle/nifi-asana-processors/src/main/java/org/apache/nifi/processors/asana/GenericObjectSerDe.java",
+   "line": 39,
+   "rules": [
+    "java.sink-unsafe-deserialization",
+    "lead.deserialize-call"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "TP",
+    "sonnet": "UNCLEAR"
+   },
+   "adjudicated": "TP",
+   "final": "TP",
+   "reason": "Unfiltered ObjectInputStream over bytes fetched from the distributed map cache, a network service outside the processor; anyone able to write cache entries gets gadget deserialization. No ObjectInputFilter or type allowlist.",
+   "fix_hunk_hit": true
+  },
+  {
+   "id": "L002",
+   "ghsa": "GHSA-q4w9-x3rv-4c8j",
+   "repository": "eladnava/mailgen",
+   "path": "index.js",
+   "line": 56,
+   "rules": [
+    "js.sink-param-to-path"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Theme path comes from developer-supplied constructor options or bundled theme name, not untrusted input.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L003",
+   "ghsa": "GHSA-f83h-ghpp-7wcc",
+   "repository": "pdfminer/pdfminer.six",
+   "path": "pdfminer/cmapdb.py",
+   "line": 246,
+   "rules": [
+    "lead.deserialize-call",
+    "python.sink-unsafe-deserialization"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "TP",
+    "sonnet": "TP"
+   },
+   "adjudicated": null,
+   "final": "TP",
+   "reason": "CMap name comes from untrusted PDF; only NUL stripped, so '../' traversal selects arbitrary .pickle.gz file that is unpickled (known pdfminer RCE pattern).",
+   "fix_hunk_hit": true
+  },
+  {
+   "id": "L004",
+   "ghsa": "GHSA-67px-r26w-598x",
+   "repository": "bagisto/bagisto",
+   "path": "packages/Webkul/Admin/src/Resources/views/components/tinymce/index.blade.php",
+   "line": 364,
+   "rules": [
+    "lead.code-eval-text"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "xhr.send(formData) in client-side upload handler; no code evaluation.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L005",
+   "ghsa": "GHSA-vqc7-7fj4-3fm3",
+   "repository": "redaxo/redaxo",
+   "path": "redaxo/src/addons/mediapool/pages/media.list.php",
+   "line": 125,
+   "rules": [
+    "lead.html-text-interpolation",
+    "php.sink-html-output"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "TP",
+    "sonnet": "TP"
+   },
+   "adjudicated": null,
+   "final": "TP",
+   "reason": "args[types] from request is echoed raw inside <code> in backend mediapool page; reflected XSS.",
+   "fix_hunk_hit": true
+  },
+  {
+   "id": "L006",
+   "ghsa": "GHSA-6fgx-x7m2-74qm",
+   "repository": "kxxt/tracexec",
+   "path": "src/proc.rs",
+   "line": 43,
+   "rules": [
+    "rust.sink-path"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Path built from numeric Pid under /proc; no attacker-controlled path.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L007",
+   "ghsa": "GHSA-hxp3-63hc-5366",
+   "repository": "zauberzeug/nicegui",
+   "path": "nicegui/app/app.py",
+   "line": 301,
+   "rules": [
+    "python.sink-param-to-path"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "add_media_file local_file is a developer API argument, not request data.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L008",
+   "ghsa": "GHSA-g2j9-g8r5-rg82",
+   "repository": "PrivateBin/PrivateBin",
+   "path": "lib/View.php",
+   "line": 99,
+   "rules": [
+    "php.sink-html-output"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Script file names and attributes are hardcoded by templates; SRI/version from config.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L009",
+   "ghsa": "GHSA-qv78-c8hc-438r",
+   "repository": "OpenMage/magento-lts",
+   "path": "app/code/core/Mage/Adminhtml/Block/Notification/Grid/Renderer/Actions.php",
+   "line": 30,
+   "rules": [
+    "lead.html-text-interpolation"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "URL built by getUrl with integer row id; no attacker-controlled markup on this line.",
+   "fix_hunk_hit": true
+  },
+  {
+   "id": "L010",
+   "ghsa": "GHSA-67px-r26w-598x",
+   "repository": "bagisto/bagisto",
+   "path": "packages/Webkul/Admin/src/Http/Controllers/TinyMCEController.php",
+   "line": 55,
+   "rules": [
+    "php.sink-input-to-path"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Laravel store() generates random filename; Storage::url of generated path, no traversal.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L011",
+   "ghsa": "GHSA-2m4f-cg75-76w2",
+   "repository": "zauberzeug/nicegui",
+   "path": "website/documentation/content/interactive_image_documentation.py",
+   "line": 74,
+   "rules": [
+    "lead.html-text-interpolation"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Documentation demo; interpolated values are numeric mouse coordinates.",
+   "fix_hunk_hit": true
+  },
+  {
+   "id": "L012",
+   "ghsa": "GHSA-h3mw-4f23-gwpw",
+   "repository": "esm-dev/esm.sh",
+   "path": "server/npmrc.go",
+   "line": 246,
+   "rules": [
+    "go.sink-param-to-path"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "UNCLEAR",
+    "sonnet": "UNCLEAR"
+   },
+   "adjudicated": "TP",
+   "final": "TP",
+   "reason": "pkgName also arrives from dependency keys of fetched package.json files (installDependencies -> installPackage -> getPackageInfo) with no name validation in this file; '../' names steer the package.json read outside the store.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L013",
+   "ghsa": "GHSA-j76j-5p5g-9wfr",
+   "repository": "vitejs/vite-plugin-react",
+   "path": "packages/plugin-rsc/src/ssr.tsx",
+   "line": 19,
+   "rules": [
+    "js.sink-param-to-path"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Dev-only dynamic import of client reference ids from bundler, not request input.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L014",
+   "ghsa": "GHSA-932v-x9x2-vq29",
+   "repository": "apache/hive",
+   "path": "standalone-metastore/metastore-server/src/main/java/org/apache/hadoop/hive/metastore/MetaStoreDirectSql.java",
+   "line": 1168,
+   "rules": [
+    "java.sink-html-output"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "StringBuilder for SQL id list from DB longs; not HTML output.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L015",
+   "ghsa": "GHSA-6wh5-mw9h-5c3w",
+   "repository": "shopware/shopware",
+   "path": "src/Core/Framework/DataAbstractionLayer/EntityRepository.php",
+   "line": 246,
+   "rules": [
+    "lead.code-eval-text",
+    "php.sink-dynamic-code"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Class name comes from entity definition, not user input.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L016",
+   "ghsa": "GHSA-v959-qxv6-6f8p",
+   "repository": "zitadel/zitadel",
+   "path": "internal/api/oidc/auth_request.go",
+   "line": 294,
+   "rules": [
+    "go.sink-dynamic-code"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "url.Parse of configured default logout URL; no code evaluation.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L017",
+   "ghsa": "GHSA-j44m-5v8f-gc9c",
+   "repository": "FlowiseAI/Flowise",
+   "path": "packages/ui/src/views/agentflowsv2/ConfigInput.jsx",
+   "line": 293,
+   "rules": [
+    "lead.html-text-interpolation"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "React JSX rendering with auto-escaping; no raw HTML.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L018",
+   "ghsa": "GHSA-mj68-2xr5-28xh",
+   "repository": "liferay/liferay-portal",
+   "path": "modules/apps/mentions/mentions-web/src/main/java/com/liferay/mentions/web/internal/portlet/MentionsPortlet.java",
+   "line": 175,
+   "rules": [
+    "lead.sql-text-interpolation"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Exception message string concatenation, not SQL.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L019",
+   "ghsa": "GHSA-v4hv-rgfq-gp49",
+   "repository": "angular/angular",
+   "path": "packages/core/src/sanitization/sanitization.ts",
+   "line": 206,
+   "rules": [
+    "lead.sql-text-interpolation"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Angular error message; not SQL, dev-mode check.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L020",
+   "ghsa": "GHSA-4g25-wj72-chxg",
+   "repository": "grokability/snipe-it",
+   "path": "resources/macros/macros.php",
+   "line": 58,
+   "rules": [
+    "lead.html-text-interpolation"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Macro name/class arguments are developer-supplied constants in Blade templates.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L021",
+   "ghsa": "GHSA-65ch-62r8-g69g",
+   "repository": "digitalbazaar/forge",
+   "path": "lib/asn1.js",
+   "line": 1370,
+   "rules": [
+    "lead.sql-text-interpolation"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "ASN.1 pretty-print string building; no SQL.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L022",
+   "ghsa": "GHSA-w2p4-p4rh-qcm3",
+   "repository": "pgadmin-org/pgadmin4",
+   "path": "web/pgadmin/tools/restore/__init__.py",
+   "line": 110,
+   "rules": [
+    "lead.code-eval-text"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "getattr with constant attribute name; no code evaluation.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L023",
+   "ghsa": "GHSA-jc85-fpwf-qm7x",
+   "repository": "jorenbroekema/expr-eval",
+   "path": "src/parser.js",
+   "line": 171,
+   "rules": [
+    "lead.code-eval-text"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "UNCLEAR",
+    "sonnet": "FP"
+   },
+   "adjudicated": "FP",
+   "final": "FP",
+   "reason": "Entry point of the library's own tokenizer/interpreter; no eval or Function on this line. The parser is the sandbox rather than a code-evaluation sink.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L024",
+   "ghsa": "GHSA-529f-9qwm-9628",
+   "repository": "tinacms/tinacms",
+   "path": "packages/@tinacms/graphql/src/database/util.ts",
+   "line": 177,
+   "rules": [
+    "lead.sql-text-interpolation"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Warning message string; not SQL.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L025",
+   "ghsa": "GHSA-9778-v769-qvjf",
+   "repository": "code16/sharp",
+   "path": "src/Form/Fields/Formatters/UploadFormatter.php",
+   "line": 29,
+   "rules": [
+    "php.sink-input-to-path"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "TP",
+    "sonnet": "UNCLEAR"
+   },
+   "adjudicated": "TP",
+   "final": "TP",
+   "reason": "Client-posted $value['name'] is joined to the tmp dir with no basename or traversal check anywhere in the file; '../' reaches other files on the tmp disk, which are then sized and moved.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L026",
+   "ghsa": "GHSA-4rwr-8c3m-55f6",
+   "repository": "torrentpier/torrentpier",
+   "path": "modcp.php",
+   "line": 30,
+   "rules": [
+    "lead.html-text-interpolation"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "TP",
+    "sonnet": "FP"
+   },
+   "adjudicated": "TP",
+   "final": "TP",
+   "reason": "$topic_id is raw $_REQUEST, never cast; when topic_id_list holds several topics it is not replaced by the DB value and is concatenated unescaped into the href. SQL-comment payloads pass the earlier query.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L027",
+   "ghsa": "GHSA-fhw8-8v9p-7jp7",
+   "repository": "blacklanternsecurity/bbot",
+   "path": "bbot/modules/internal/unarchive.py",
+   "line": 80,
+   "rules": [
+    "python.sink-param-to-path"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Recursion over files already extracted into a random output dir; path built from iterdir item, not traversal.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L028",
+   "ghsa": "GHSA-v4p2-2w39-mhrj",
+   "repository": "apache/nifi",
+   "path": "nifi-extension-bundles/nifi-asana-bundle/nifi-asana-processors/src/main/java/org/apache/nifi/processors/asana/GenericObjectSerDe.java",
+   "line": 33,
+   "rules": [
+    "lead.deserialize-call"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "TP",
+    "sonnet": "UNCLEAR"
+   },
+   "adjudicated": "TP",
+   "final": "TP",
+   "reason": "Same weakness as L001/L060: deserialize() hands external cache bytes to an unfiltered ObjectInputStream.readObject.",
+   "fix_hunk_hit": true
+  },
+  {
+   "id": "L029",
+   "ghsa": "GHSA-8jqm-8qm3-qgqm",
+   "repository": "xyproto/algernon",
+   "path": "themes/html.go",
+   "line": 32,
+   "rules": [
+    "lead.html-text-interpolation"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "UNCLEAR",
+    "sonnet": "UNCLEAR"
+   },
+   "adjudicated": "FP",
+   "final": "FP",
+   "reason": "Deprecated page-builder whose contract takes markup for body; no request source in the file, and the only in-file path (NoPage) sanitizes with bluemonday before building the page.",
+   "fix_hunk_hit": true
+  },
+  {
+   "id": "L030",
+   "ghsa": "GHSA-h3mw-4f23-gwpw",
+   "repository": "esm-dev/esm.sh",
+   "path": "server/npmrc.go",
+   "line": 334,
+   "rules": [
+    "go.sink-param-to-path"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "UNCLEAR",
+    "sonnet": "UNCLEAR"
+   },
+   "adjudicated": "FP",
+   "final": "FP",
+   "reason": "Reached only after ghInstall succeeded for pkg.Name, so the name must be a real GitHub owner/repo; only checks for and reads deno.json inside that install dir.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L031",
+   "ghsa": "GHSA-6px8-mr29-cj4r",
+   "repository": "iterative/datachain",
+   "path": "src/datachain/data_storage/serializer.py",
+   "line": 28,
+   "rules": [
+    "lead.deserialize-call",
+    "python.sink-unsafe-deserialization"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Pickle data comes from environment variable set by the parent process; trusted.",
+   "fix_hunk_hit": true
+  },
+  {
+   "id": "L032",
+   "ghsa": "GHSA-ggxq-hp9w-j794",
+   "repository": "withastro/astro",
+   "path": "packages/astro/src/core/render-context.ts",
+   "line": 509,
+   "rules": [
+    "lead.deserialize-call"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Action result produced server-side and parsed with devalue-style format; no arbitrary type construction.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L033",
+   "ghsa": "GHSA-gr6v-3pmp-996p",
+   "repository": "wikimedia/mediawiki-extensions-Cargo",
+   "path": "drilldown/CargoDrilldownPage.php",
+   "line": 1193,
+   "rules": [
+    "lead.html-text-interpolation"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Filter label from Cargo field names defined in schema; URL built with urlencode.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L034",
+   "ghsa": "GHSA-6w82-v552-wjw2",
+   "repository": "shopware/shopware",
+   "path": "src/Storefront/Controller/AuthController.php",
+   "line": 93,
+   "rules": [
+    "php.sink-input-to-path"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Not a file path; values passed to auto-escaping Twig template.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L035",
+   "ghsa": "GHSA-4rwr-8c3m-55f6",
+   "repository": "torrentpier/torrentpier",
+   "path": "modcp.php",
+   "line": 33,
+   "rules": [
+    "lead.html-text-interpolation"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "TP",
+    "sonnet": "FP"
+   },
+   "adjudicated": "TP",
+   "final": "TP",
+   "reason": "$forum_id is raw $_REQUEST when no topic id is given (never cast) and is written unescaped into the href; multi-topic POST reaches this branch. Comment-wrapped payload survives the SQL uses.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L036",
+   "ghsa": "GHSA-j3w7-9qc3-g96p",
+   "repository": "kottster/kottster",
+   "path": "packages/server/lib/core/app.ts",
+   "line": 706,
+   "rules": [
+    "js.sink-html-output"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Reading Authorization header for token verification; no HTML output.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L037",
+   "ghsa": "GHSA-wqm3-w3p6-xjgm",
+   "repository": "apache/flink-cdc",
+   "path": "flink-cdc-connect/flink-cdc-pipeline-connectors/flink-cdc-pipeline-connector-oceanbase/src/main/java/org/apache/flink/cdc/connectors/oceanbase/catalog/OceanBaseCatalog.java",
+   "line": 72,
+   "rules": [
+    "java.sink-sql-text"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "UNCLEAR"
+   },
+   "adjudicated": "FP",
+   "final": "FP",
+   "reason": "Generic executor for DDL composed by catalog subclasses from pipeline schema identifiers; DDL cannot be parameterised and no untrusted request data reaches this line.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L038",
+   "ghsa": "GHSA-g2j9-g8r5-rg82",
+   "repository": "PrivateBin/PrivateBin",
+   "path": "lib/Controller.php",
+   "line": 533,
+   "rules": [
+    "php.sink-html-output"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Echoes static jsonld file content with config-derived replacements as JSON-LD.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L039",
+   "ghsa": "GHSA-6g2v-66ch-6xmh",
+   "repository": "librenms/librenms",
+   "path": "includes/html/modal/alert_rule_list.inc.php",
+   "line": 60,
+   "rules": [
+    "php.sink-html-output"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "TP",
+    "sonnet": "TP"
+   },
+   "adjudicated": null,
+   "final": "TP",
+   "reason": "Alert rule name from DB echoed without escaping in HTML table; stored XSS (severity also raw).",
+   "fix_hunk_hit": true
+  },
+  {
+   "id": "L040",
+   "ghsa": "GHSA-67px-r26w-598x",
+   "repository": "bagisto/bagisto",
+   "path": "packages/Webkul/Admin/src/Resources/views/components/tinymce/index.blade.php",
+   "line": 311,
+   "rules": [
+    "lead.archive-entry-name"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Client-side file name passed as title to TinyMCE callback; no path.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L041",
+   "ghsa": "GHSA-wphj-fx3q-84ch",
+   "repository": "sebhildebrandt/systeminformation",
+   "path": "lib/util.js",
+   "line": 493,
+   "rules": [
+    "js.sink-param-to-command"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "UNCLEAR",
+    "sonnet": "UNCLEAR"
+   },
+   "adjudicated": "FP",
+   "final": "FP",
+   "reason": "Internal PowerShell runner; command text is assembled by library code, with sanitizeShellString applied at call sites. No untrusted value is introduced on this line.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L042",
+   "ghsa": "GHSA-6g2v-66ch-6xmh",
+   "repository": "librenms/librenms",
+   "path": "includes/html/modal/alert_rule_list.inc.php",
+   "line": 65,
+   "rules": [
+    "lead.html-text-interpolation"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Rule id is integer DB primary key.",
+   "fix_hunk_hit": true
+  },
+  {
+   "id": "L043",
+   "ghsa": "GHSA-xrqc-7xgx-c9vh",
+   "repository": "argoproj/argo-workflows",
+   "path": "workflow/executor/executor.go",
+   "line": 1093,
+   "rules": [
+    "go.sink-param-to-path"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Zip entry path checked with HasPrefix against cleaned dest; traversal rejected.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L044",
+   "ghsa": "GHSA-j44m-5v8f-gc9c",
+   "repository": "FlowiseAI/Flowise",
+   "path": "packages/ui/src/views/canvas/CanvasNode.jsx",
+   "line": 52,
+   "rules": [
+    "lead.command-text"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "UI message template string; no shell command.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L045",
+   "ghsa": "GHSA-m2gf-x3f6-8hq3",
+   "repository": "denoland/deno",
+   "path": "ext/process/lib.rs",
+   "line": 860,
+   "rules": [
+    "rust.sink-path"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Deno resolves command path under permission checks; caller-controlled by design.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L046",
+   "ghsa": "GHSA-gr6v-3pmp-996p",
+   "repository": "wikimedia/mediawiki-extensions-Cargo",
+   "path": "drilldown/CargoDrilldownPage.php",
+   "line": 1164,
+   "rules": [
+    "lead.html-text-interpolation"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "TP",
+    "sonnet": "TP"
+   },
+   "adjudicated": null,
+   "final": "TP",
+   "reason": "fullTextSearchTerm (from _search request param) concatenated raw into header HTML; reflected XSS.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L047",
+   "ghsa": "GHSA-65mj-f7p4-wggq",
+   "repository": "getgrav/grav-plugin-admin",
+   "path": "classes/plugin/Controllers/Login/LoginController.php",
+   "line": 505,
+   "rules": [
+    "lead.path-text-join"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Builds URL for email link, not a file path.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L048",
+   "ghsa": "GHSA-662m-56v4-3r8f",
+   "repository": "getgrav/grav",
+   "path": "system/src/Grav/Common/Security.php",
+   "line": 110,
+   "rules": [
+    "php.sink-dynamic-code"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Calling optional status callback supplied by code; no dynamic eval.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L049",
+   "ghsa": "GHSA-xphh-5v4r-r3rx",
+   "repository": "psi-4ward/psitransfer",
+   "path": "lib/endpoints.js",
+   "line": 206,
+   "rules": [
+    "js.sink-html-output",
+    "lead.code-eval-text"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Pug template rendering with constant error message; escaped.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L050",
+   "ghsa": "GHSA-65ch-62r8-g69g",
+   "repository": "digitalbazaar/forge",
+   "path": "lib/asn1.js",
+   "line": 43,
+   "rules": [
+    "lead.sql-text-interpolation"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Comment line; no SQL.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L051",
+   "ghsa": "GHSA-565g-hwwr-4pp3",
+   "repository": "trailofbits/fickling",
+   "path": "fickling/fickle.py",
+   "line": 617,
+   "rules": [
+    "lead.code-eval-text"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Docstring line in a pickle-injection tool; function definition supplied by the tool user deliberately.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L052",
+   "ghsa": "GHSA-cf57-c578-7jvv",
+   "repository": "TecharoHQ/anubis",
+   "path": "lib/http.go",
+   "line": 330,
+   "rules": [
+    "lead.path-text-join"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Prefix routing check on URL path; no filesystem path built.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L053",
+   "ghsa": "GHSA-mrw7-hf4f-83pf",
+   "repository": "vllm-project/vllm",
+   "path": "vllm/entrypoints/chat_utils.py",
+   "line": 1004,
+   "rules": [
+    "python.sink-param-to-path"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Chat template path comes from server CLI/config, not request data.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L054",
+   "ghsa": "GHSA-vhrc-hgrq-x75r",
+   "repository": "ueberdosis/tiptap",
+   "path": "packages/extension-link/src/link.ts",
+   "line": 189,
+   "rules": [
+    "js.sink-html-output"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "This is the URI protocol allow-list sanitizer itself.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L055",
+   "ghsa": "GHSA-9778-v769-qvjf",
+   "repository": "code16/sharp",
+   "path": "src/Form/Fields/Formatters/UploadFormatter.php",
+   "line": 43,
+   "rules": [
+    "php.sink-input-to-path"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "TP",
+    "sonnet": "UNCLEAR"
+   },
+   "adjudicated": "TP",
+   "final": "TP",
+   "reason": "Same unsanitized client-supplied upload name as L025 reaches Storage size()/mimeType() and the subsequent move; no basename or containment check.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L056",
+   "ghsa": "GHSA-wwqv-p2pp-99h5",
+   "repository": "langchain-ai/langgraph",
+   "path": "libs/checkpoint-sqlite/langgraph/checkpoint/sqlite/__init__.py",
+   "line": 268,
+   "rules": [
+    "lead.deserialize-call",
+    "python.sink-unsafe-deserialization"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "UNCLEAR",
+    "sonnet": "FP"
+   },
+   "adjudicated": "TP",
+   "final": "TP",
+   "reason": "Metadata blob is revived with JsonPlusSerializer.loads, which reconstructs constructor-style objects; metadata is persisted from caller-supplied config, so crafted values round-trip into object construction.",
+   "fix_hunk_hit": true
+  },
+  {
+   "id": "L057",
+   "ghsa": "GHSA-579p-qf78-fqm2",
+   "repository": "clearml/clearml",
+   "path": "clearml/storage/util.py",
+   "line": 115,
+   "rules": [
+    "lead.code-eval-text",
+    "python.sink-dynamic-code"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "hash_func restricted by assert allow-list.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L058",
+   "ghsa": "GHSA-538v-3wq9-4h3r",
+   "repository": "apache/fory",
+   "path": "python/pyfory/serializer.py",
+   "line": 1123,
+   "rules": [
+    "lead.code-eval-text",
+    "python.sink-dynamic-code"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "UNCLEAR",
+    "sonnet": "UNCLEAR"
+   },
+   "adjudicated": "FP",
+   "final": "FP",
+   "reason": "getattr on an already-deserialized object returns a bound method; it does not evaluate code. Function serialization is the opt-in trusted, non-strict mode.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L059",
+   "ghsa": "GHSA-mgr9-6c2j-jxrq",
+   "repository": "pterodactyl/panel",
+   "path": "resources/views/layouts/admin.blade.php",
+   "line": 25,
+   "rules": [
+    "lead.raw-html-output"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Theme::css with constant asset paths.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L060",
+   "ghsa": "GHSA-v4p2-2w39-mhrj",
+   "repository": "apache/nifi",
+   "path": "nifi-extension-bundles/nifi-asana-bundle/nifi-asana-processors/src/main/java/org/apache/nifi/processors/asana/GenericObjectSerDe.java",
+   "line": 40,
+   "rules": [
+    "java.sink-unsafe-deserialization",
+    "lead.deserialize-call"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "TP",
+    "sonnet": "UNCLEAR"
+   },
+   "adjudicated": "TP",
+   "final": "TP",
+   "reason": "readObject on external distributed-cache bytes with no ObjectInputFilter; arbitrary type construction.",
+   "fix_hunk_hit": true
+  },
+  {
+   "id": "L061",
+   "ghsa": "GHSA-424m-fj2q-g7vg",
+   "repository": "aimeos/ai-cms-grapesjs",
+   "path": "src/Admin/JQAdm/Cms/Content/Standard.php",
+   "line": 206,
+   "rules": [
+    "lead.path-text-join"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Sub-client name from configuration; not a file path from input.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L062",
+   "ghsa": "GHSA-4g25-wj72-chxg",
+   "repository": "grokability/snipe-it",
+   "path": "resources/macros/macros.php",
+   "line": 17,
+   "rules": [
+    "lead.html-text-interpolation"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Macro arguments are developer-supplied in templates.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L063",
+   "ghsa": "GHSA-9778-v769-qvjf",
+   "repository": "code16/sharp",
+   "path": "src/Form/Fields/SharpFormUploadField.php",
+   "line": 126,
+   "rules": [
+    "php.sink-input-to-path"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Config boolean getter; no path.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L064",
+   "ghsa": "GHSA-6g2v-66ch-6xmh",
+   "repository": "librenms/librenms",
+   "path": "includes/html/modal/alert_rule_list.inc.php",
+   "line": 62,
+   "rules": [
+    "lead.html-text-interpolation"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "TP",
+    "sonnet": "TP"
+   },
+   "adjudicated": null,
+   "final": "TP",
+   "reason": "Alert rule name from DB output unescaped in HTML; stored XSS.",
+   "fix_hunk_hit": true
+  },
+  {
+   "id": "L065",
+   "ghsa": "GHSA-527m-2xhr-j27g",
+   "repository": "hiyouga/LLaMAFactory",
+   "path": "src/llamafactory/api/chat.py",
+   "line": 124,
+   "rules": [
+    "python.sink-param-to-path"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "TP",
+    "sonnet": "TP"
+   },
+   "adjudicated": null,
+   "final": "TP",
+   "reason": "API request image_url opened as local file when it exists; arbitrary local file read via chat API.",
+   "fix_hunk_hit": true
+  },
+  {
+   "id": "L066",
+   "ghsa": "GHSA-72qc-wxch-74mg",
+   "repository": "zauberzeug/nicegui",
+   "path": "nicegui/functions/style.py",
+   "line": 36,
+   "rules": [
+    "python.sink-param-to-path"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "add_scss content is developer-provided; no untrusted path.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L067",
+   "ghsa": "GHSA-7r4h-vmj9-wg42",
+   "repository": "FlowiseAI/Flowise",
+   "path": "packages/ui/src/ui-component/dialog/ViewMessagesDialog.jsx",
+   "line": 863,
+   "rules": [
+    "js.sink-html-output",
+    "lead.raw-html-output"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "UNCLEAR",
+    "sonnet": "TP"
+   },
+   "adjudicated": "TP",
+   "final": "TP",
+   "reason": "HTML artifacts stored with chat messages (tool/LLM output steerable by chat users) are rendered with dangerouslySetInnerHTML and no sanitisation in the admin message viewer.",
+   "fix_hunk_hit": true
+  },
+  {
+   "id": "L068",
+   "ghsa": "GHSA-xw6r-chmh-vpmj",
+   "repository": "eladnava/mailgen",
+   "path": "index.js",
+   "line": 116,
+   "rules": [
+    "js.sink-html-output"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Plaintext output regex processing; no HTML sink.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L069",
+   "ghsa": "GHSA-5p82-2q3r-wj3m",
+   "repository": "thingsboard/thingsboard",
+   "path": "application/src/main/java/org/thingsboard/server/controller/ImageController.java",
+   "line": 199,
+   "rules": [
+    "lead.path-text-join"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Annotation line; key resolved via authorized DB lookup.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L070",
+   "ghsa": "GHSA-jqq4-c7wq-36h7",
+   "repository": "risc0/risc0",
+   "path": "risc0/zkvm/examples/datasheet.rs",
+   "line": 175,
+   "rules": [
+    "rust.sink-path"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Example benchmark CLI writing to user-chosen path.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L071",
+   "ghsa": "GHSA-gr6v-3pmp-996p",
+   "repository": "wikimedia/mediawiki-extensions-Cargo",
+   "path": "drilldown/CargoDrilldownPage.php",
+   "line": 1198,
+   "rules": [
+    "lead.html-text-interpolation"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "$id from array_search index and filter label from schema field names.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L072",
+   "ghsa": "GHSA-gr6v-3pmp-996p",
+   "repository": "wikimedia/mediawiki-extensions-Cargo",
+   "path": "drilldown/CargoDrilldownPage.php",
+   "line": 1195,
+   "rules": [
+    "lead.html-text-interpolation",
+    "lead.path-text-join"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "$cgScriptPath is server config; no input.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L073",
+   "ghsa": "GHSA-mq8m-42gh-wq7r",
+   "repository": "gogs/gogs",
+   "path": "internal/database/repo_editor.go",
+   "line": 159,
+   "rules": [
+    "go.sink-param-to-path"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "UNCLEAR"
+   },
+   "adjudicated": "FP",
+   "final": "FP",
+   "reason": "oldFilePath is only used for IsFile/IsSymlink checks and a git mv, which refuses paths outside the work tree; .git and symlink guards are present.",
+   "fix_hunk_hit": true
+  },
+  {
+   "id": "L074",
+   "ghsa": "GHSA-hjqc-jx6g-rwp9",
+   "repository": "keras-team/keras",
+   "path": "keras/src/utils/file_utils.py",
+   "line": 47,
+   "rules": [
+    "lead.path-text-join",
+    "python.sink-param-to-path"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "TP"
+   },
+   "adjudicated": "TP",
+   "final": "TP",
+   "reason": "Extraction guard is inadequate: plain startswith without a separator admits sibling-prefix directories, it is anchored to cwd rather than the extraction path, and symlink members with in-dir names pass unchecked.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L075",
+   "ghsa": "GHSA-mrw7-hf4f-83pf",
+   "repository": "vllm-project/vllm",
+   "path": "vllm/entrypoints/chat_utils.py",
+   "line": 1400,
+   "rules": [
+    "lead.deserialize-call",
+    "python.sink-unsafe-deserialization"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "json.loads cannot construct arbitrary types.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L076",
+   "ghsa": "GHSA-6px8-mr29-cj4r",
+   "repository": "iterative/datachain",
+   "path": "src/datachain/catalog/loader.py",
+   "line": 101,
+   "rules": [
+    "python.sink-dynamic-code"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Module path from operator environment variable; trusted configuration.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L077",
+   "ghsa": "GHSA-r399-636x-v7f6",
+   "repository": "langchain-ai/langchainjs",
+   "path": "libs/langchain-core/src/load/serializable.ts",
+   "line": 190,
+   "rules": [
+    "lead.code-eval-text"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Reflect.get of class prototype properties during serialization; no evaluation.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L078",
+   "ghsa": "GHSA-g8c6-8fjj-2r4m",
+   "repository": "miguelgrinberg/python-socketio",
+   "path": "src/socketio/async_pubsub_manager.py",
+   "line": 207,
+   "rules": [
+    "lead.deserialize-call",
+    "python.sink-unsafe-deserialization"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "TP",
+    "sonnet": "UNCLEAR"
+   },
+   "adjudicated": "TP",
+   "final": "TP",
+   "reason": "pickle.loads on messages from the shared message queue; any party able to publish to the channel executes code on every server.",
+   "fix_hunk_hit": true
+  },
+  {
+   "id": "L079",
+   "ghsa": "GHSA-8jqm-8qm3-qgqm",
+   "repository": "xyproto/algernon",
+   "path": "themes/html.go",
+   "line": 44,
+   "rules": [
+    "go.sink-sql-text",
+    "lead.html-text-interpolation"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "UNCLEAR"
+   },
+   "adjudicated": "FP",
+   "final": "FP",
+   "reason": "Theme comes from server configuration or the page author, not request data; the SQL rule is a misfire on string concatenation.",
+   "fix_hunk_hit": true
+  },
+  {
+   "id": "L080",
+   "ghsa": "GHSA-v4p2-2w39-mhrj",
+   "repository": "apache/nifi",
+   "path": "nifi-extension-bundles/nifi-asana-bundle/nifi-asana-processors/src/main/java/org/apache/nifi/processors/asana/GenericObjectSerDe.java",
+   "line": 21,
+   "rules": [
+    "lead.deserialize-call"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Import statement; no data flow on this line.",
+   "fix_hunk_hit": true
+  },
+  {
+   "id": "L081",
+   "ghsa": "GHSA-g8c6-8fjj-2r4m",
+   "repository": "miguelgrinberg/python-socketio",
+   "path": "src/socketio/kafka_manager.py",
+   "line": 65,
+   "rules": [
+    "lead.deserialize-call",
+    "python.sink-unsafe-deserialization"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "TP",
+    "sonnet": "UNCLEAR"
+   },
+   "adjudicated": "TP",
+   "final": "TP",
+   "reason": "pickle.loads on Kafka message values; a writer to the topic gets code execution in all listening servers.",
+   "fix_hunk_hit": true
+  },
+  {
+   "id": "L082",
+   "ghsa": "GHSA-hcpf-qv9m-vfgp",
+   "repository": "esm-dev/esm.sh",
+   "path": "server/router.go",
+   "line": 1067,
+   "rules": [
+    "go.sink-param-to-path"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "UNCLEAR"
+   },
+   "adjudicated": "FP",
+   "final": "FP",
+   "reason": "The router rejects any URL path containing '/.' before parsing, so '..' segments cannot reach SubPath; the ?path override goes through NormalizePathname.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L083",
+   "ghsa": "GHSA-f83h-ghpp-7wcc",
+   "repository": "pdfminer/pdfminer.six",
+   "path": "pdfminer/cmapdb.py",
+   "line": 242,
+   "rules": [
+    "python.sink-param-to-path"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "TP",
+    "sonnet": "TP"
+   },
+   "adjudicated": null,
+   "final": "TP",
+   "reason": "PDF-controlled CMap name joined into path without traversal check; leads to loading arbitrary pickle file.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L084",
+   "ghsa": "GHSA-6g2v-66ch-6xmh",
+   "repository": "librenms/librenms",
+   "path": "includes/html/modal/alert_rule_list.inc.php",
+   "line": 63,
+   "rules": [
+    "lead.html-text-interpolation"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Value on this line is htmlentities-escaped.",
+   "fix_hunk_hit": true
+  },
+  {
+   "id": "L085",
+   "ghsa": "GHSA-g4mf-96x5-5m2c",
+   "repository": "cloudinary/cloudinary_npm",
+   "path": "lib/utils/index.js",
+   "line": 72,
+   "rules": [
+    "lead.command-text",
+    "lead.path-text-join"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "User-agent string constant; no command or path.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L086",
+   "ghsa": "GHSA-mxxr-jv3v-6pgc",
+   "repository": "jlowin/fastmcp",
+   "path": "src/fastmcp/utilities/ui.py",
+   "line": 383,
+   "rules": [
+    "lead.html-text-interpolation"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "UNCLEAR",
+    "sonnet": "FP"
+   },
+   "adjudicated": "FP",
+   "final": "FP",
+   "reason": "Flagged line interpolates only the constant icon and class; the visible caller passes a fixed status title as message.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L087",
+   "ghsa": "GHSA-j8r2-47rx-qhw4",
+   "repository": "robo-code/robocode",
+   "path": "robocode.core/src/main/java/net/sf/robocode/cachecleaner/CacheCleaner.java",
+   "line": 53,
+   "rules": [
+    "java.sink-param-to-path"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Deletes fixed internal cache paths.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L088",
+   "ghsa": "GHSA-ggxq-hp9w-j794",
+   "repository": "withastro/astro",
+   "path": "packages/astro/src/vite-plugin-astro-server/request.ts",
+   "line": 29,
+   "rules": [
+    "lead.path-text-join"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Dev server origin from Host header used for URL parsing; no file path traversal.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L089",
+   "ghsa": "GHSA-h756-wh59-hhjv",
+   "repository": "getgrav/grav",
+   "path": "system/src/Grav/Framework/Flex/Storage/AbstractFilesystemStorage.php",
+   "line": 134,
+   "rules": [
+    "lead.code-eval-text",
+    "php.sink-dynamic-code"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Formatter class validated with is_a against interface; from blueprint config.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L090",
+   "ghsa": "GHSA-f9f4-5859-29mf",
+   "repository": "sqls-server/sqls",
+   "path": "main.go",
+   "line": 95,
+   "rules": [
+    "go.sink-html-output"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "CLI flag read; no HTML.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L091",
+   "ghsa": "GHSA-27m7-ffhq-jqrm",
+   "repository": "kapilduraphe/mcp-watch",
+   "path": "src/scanner/McpScanner.ts",
+   "line": 128,
+   "rules": [
+    "js.sink-param-to-path"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "CLI scanner stat of user-specified local project path.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L092",
+   "ghsa": "GHSA-45h5-66jx-r2wf",
+   "repository": "mjmlio/mjml",
+   "path": "packages/mjml-parser-xml/src/index.js",
+   "line": 50,
+   "rules": [
+    "js.sink-param-to-path"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "filePath option from developer/CLI; lstat only.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L093",
+   "ghsa": "GHSA-93m4-6634-74q7",
+   "repository": "vitejs/vite",
+   "path": "packages/vite/src/node/server/middlewares/static.ts",
+   "line": 338,
+   "rules": [
+    "js.sink-html-output"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Message is escapeHtml-ed in renderRestrictedErrorHTML.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L094",
+   "ghsa": "GHSA-27m7-ffhq-jqrm",
+   "repository": "kapilduraphe/mcp-watch",
+   "path": "src/scanner/McpScanner.ts",
+   "line": 202,
+   "rules": [
+    "js.sink-param-to-path"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Directory traversal of readdir entries within scanned dir.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L095",
+   "ghsa": "GHSA-5p82-2q3r-wj3m",
+   "repository": "thingsboard/thingsboard",
+   "path": "application/src/main/java/org/thingsboard/server/controller/ImageController.java",
+   "line": 167,
+   "rules": [
+    "lead.path-text-join"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Annotation line; no path building.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L096",
+   "ghsa": "GHSA-rj4j-2jph-gg43",
+   "repository": "lf-edge/ekuiper",
+   "path": "internal/pkg/filex/zip.go",
+   "line": 48,
+   "rules": [
+    "go.sink-param-to-path"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "TP",
+    "sonnet": "UNCLEAR"
+   },
+   "adjudicated": "TP",
+   "final": "TP",
+   "reason": "Zip entry name is joined to the folder and RemoveAll runs on it before the os.OpenRoot confinement; '../' entries delete paths outside the target.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L097",
+   "ghsa": "GHSA-r399-636x-v7f6",
+   "repository": "langchain-ai/langchainjs",
+   "path": "libs/langchain-core/src/load/index.ts",
+   "line": 21,
+   "rules": [
+    "lead.code-eval-text"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Reflect.get of lc_aliases from class prototypes; no eval.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L098",
+   "ghsa": "GHSA-j44m-5v8f-gc9c",
+   "repository": "FlowiseAI/Flowise",
+   "path": "packages/ui/src/views/canvas/CanvasNode.jsx",
+   "line": 225,
+   "rules": [
+    "lead.html-text-interpolation"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "JSX component rendering; auto-escaped.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L099",
+   "ghsa": "GHSA-mxxr-jv3v-6pgc",
+   "repository": "jlowin/fastmcp",
+   "path": "src/fastmcp/client/oauth_callback.py",
+   "line": 50,
+   "rules": [
+    "lead.html-text-interpolation"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "TP"
+   },
+   "adjudicated": "FP",
+   "final": "FP",
+   "reason": "server_url is the MCP server address chosen by the client application's own user, not a callback parameter; the unescaped error message is a different line.",
+   "fix_hunk_hit": true
+  },
+  {
+   "id": "L100",
+   "ghsa": "GHSA-vqc7-7fj4-3fm3",
+   "repository": "redaxo/redaxo",
+   "path": "redaxo/src/addons/mediapool/pages/media.list.php",
+   "line": 284,
+   "rules": [
+    "lead.html-text-interpolation"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Title escaped via rex_escape; filenames normalized at upload, URL built by rex_url.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L101",
+   "ghsa": "GHSA-h6m2-r6h9-4c44",
+   "repository": "blacklanternsecurity/bbot",
+   "path": "bbot/modules/git_clone.py",
+   "line": 85,
+   "rules": [
+    "python.sink-param-to-path"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Line only builds a returned Path from the module's output dir and the directory name git itself chose; no file operation here and git sanitizes clone directory names.",
+   "fix_hunk_hit": true
+  },
+  {
+   "id": "L102",
+   "ghsa": "GHSA-qv78-c8hc-438r",
+   "repository": "OpenMage/magento-lts",
+   "path": "app/code/core/Mage/Adminhtml/Block/Notification/Grid/Renderer/Actions.php",
+   "line": 25,
+   "rules": [
+    "lead.html-text-interpolation"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "UNCLEAR"
+   },
+   "adjudicated": "FP",
+   "final": "FP",
+   "reason": "URL comes from the vendor notification feed stored by the admin-notification module and shown only in the admin grid; not realistically attacker-supplied.",
+   "fix_hunk_hit": true
+  },
+  {
+   "id": "L103",
+   "ghsa": "GHSA-j3w7-9qc3-g96p",
+   "repository": "kottster/kottster",
+   "path": "packages/server/lib/actions/login.action.ts",
+   "line": 14,
+   "rules": [
+    "js.sink-dynamic-code"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "setTimeout with a constant arrow-function callback is a delay, not dynamic code evaluation.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L104",
+   "ghsa": "GHSA-955r-x9j8-7rhh",
+   "repository": "mmaitre314/picklescan",
+   "path": "src/picklescan/scanner.py",
+   "line": 585,
+   "rules": [
+    "python.sink-param-to-path"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "CLI scanner walks a directory the invoking user chose and opens files within it; that is the intended function, no traversal boundary crossed.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L105",
+   "ghsa": "GHSA-4g25-wj72-chxg",
+   "repository": "grokability/snipe-it",
+   "path": "resources/macros/macros.php",
+   "line": 18,
+   "rules": [
+    "lead.html-text-interpolation"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Flagged line concatenates only a translation string from the app's own localization file; no attacker input on this line.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L106",
+   "ghsa": "GHSA-86rg-8hc8-v82p",
+   "repository": "librenms/librenms",
+   "path": "includes/html/pages/routing.inc.php",
+   "line": 54,
+   "rules": [
+    "php.sink-html-output"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Link text is a constant protocol label plus an integer count from the database; no user-controlled data.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L107",
+   "ghsa": "GHSA-4vcx-3pj3-44m7",
+   "repository": "webcomics/dosage",
+   "path": "dosagelib/comic.py",
+   "line": 131,
+   "rules": [
+    "python.sink-param-to-path"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Filename is passed through getFilename() sanitisation and joined to the scraper's download dir before open(); no traversal path.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L108",
+   "ghsa": "GHSA-j76j-5p5g-9wfr",
+   "repository": "vitejs/vite-plugin-react",
+   "path": "packages/plugin-rsc/src/rsc.tsx",
+   "line": 23,
+   "rules": [
+    "js.sink-param-to-path"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "UNCLEAR",
+    "sonnet": "FP"
+   },
+   "adjudicated": "FP",
+   "final": "FP",
+   "reason": "Dev-mode-only branch importing framework-generated server-reference ids; production uses the serverReferences allowlist. It can only load modules already on the dev machine.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L109",
+   "ghsa": "GHSA-vhrc-hgrq-x75r",
+   "repository": "ueberdosis/tiptap",
+   "path": "demos/src/Marks/Link/React/index.jsx",
+   "line": 131,
+   "rules": [
+    "lead.html-text-interpolation"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Demo React component rendering EditorContent; no HTML string assembly with untrusted data.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L110",
+   "ghsa": "GHSA-54wc-49qj-5ghj",
+   "repository": "ming-soft/MCMS",
+   "path": "src/main/java/net/mingsoft/cms/action/BaseAction.java",
+   "line": 202,
+   "rules": [
+    "java.sink-param-to-path"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "execConfig is server-built JSON (appId, date) with an additional ../ check; rootPath is from config. No request data controls the path.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L111",
+   "ghsa": "GHSA-p34h-wq7j-h5v6",
+   "repository": "python-ldap/python-ldap",
+   "path": "Lib/ldap/dn.py",
+   "line": 10,
+   "rules": [
+    "lead.sql-text-interpolation"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "f-string builds an ImportError message from version constants; no SQL involved.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L112",
+   "ghsa": "GHSA-jc85-fpwf-qm7x",
+   "repository": "jorenbroekema/expr-eval",
+   "path": "src/functions.js",
+   "line": 249,
+   "rules": [
+    "lead.code-eval-text"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "setVar stores a value in the variables map; this is not code evaluation (any prototype-key concern is not CWE-94).",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L113",
+   "ghsa": "GHSA-mq8m-42gh-wq7r",
+   "repository": "gogs/gogs",
+   "path": "internal/database/repo_editor.go",
+   "line": 64,
+   "rules": [
+    "go.sink-param-to-path"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Repo path is the server-computed repository path placed in a hook environment variable; not attacker-controlled.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L114",
+   "ghsa": "GHSA-cf57-c578-7jvv",
+   "repository": "TecharoHQ/anubis",
+   "path": "lib/http.go",
+   "line": 201,
+   "rules": [
+    "go.sink-html-output"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Writes a constant localized string; no user input.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L115",
+   "ghsa": "GHSA-662m-56v4-3r8f",
+   "repository": "getgrav/grav",
+   "path": "system/src/Grav/Common/Security.php",
+   "line": 36,
+   "rules": [
+    "php.sink-input-to-path"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Reads a file path supplied by internal callers (uploaded temp/media files) for SVG scanning; no request-derived path traversal here.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L116",
+   "ghsa": "GHSA-gv8h-7v7w-r22q",
+   "repository": "docker/compose",
+   "path": "pkg/remote/oci.go",
+   "line": 143,
+   "rules": [
+    "go.sink-param-to-path"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "local is the cache dir joined with a validated digest hex; RemoveAll target is not attacker-shaped.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L117",
+   "ghsa": "GHSA-jqq4-c7wq-36h7",
+   "repository": "risc0/risc0",
+   "path": "risc0/zkvm/examples/datasheet.rs",
+   "line": 172,
+   "rules": [
+    "rust.sink-path"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Example benchmark binary writing JSON to a path from its own CLI argument chosen by the operator.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L118",
+   "ghsa": "GHSA-6fgx-x7m2-74qm",
+   "repository": "kxxt/tracexec",
+   "path": "src/bpf/tracer.rs",
+   "line": 182,
+   "rules": [
+    "rust.sink-path"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Path join builds a display string for traced exec events; no file-system access with it.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L119",
+   "ghsa": "GHSA-h6m2-r6h9-4c44",
+   "repository": "blacklanternsecurity/bbot",
+   "path": "bbot/modules/gitdumper.py",
+   "line": 201,
+   "rules": [
+    "lead.sql-text-interpolation",
+    "python.sink-param-to-path"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "UNCLEAR"
+   },
+   "adjudicated": "FP",
+   "final": "FP",
+   "reason": "Fixed relative path under the module's own download folder; no attacker-controlled path component and no SQL on this line.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L120",
+   "ghsa": "GHSA-565g-hwwr-4pp3",
+   "repository": "trailofbits/fickling",
+   "path": "fickling/fickle.py",
+   "line": 666,
+   "rules": [
+    "lead.code-eval-text"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Fickling's injection API deliberately emits eval into a pickle for a caller-supplied function name; intended tool functionality, comment line.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L121",
+   "ghsa": "GHSA-54wc-49qj-5ghj",
+   "repository": "ming-soft/MCMS",
+   "path": "src/main/java/net/mingsoft/cms/action/BaseAction.java",
+   "line": 205,
+   "rules": [
+    "lead.path-text-join"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Builds a URL string in a JSON response from configured mapping and ueditor result; not a file-system path operation.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L122",
+   "ghsa": "GHSA-rj4j-2jph-gg43",
+   "repository": "lf-edge/ekuiper",
+   "path": "internal/pkg/filex/zip.go",
+   "line": 40,
+   "rules": [
+    "go.sink-param-to-path"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "UNCLEAR",
+    "sonnet": "TP"
+   },
+   "adjudicated": "TP",
+   "final": "TP",
+   "reason": "Directory entries go to os.MkdirAll on filepath.Join(folder, name) and return before the OpenRoot guard; zip-slip directory creation outside the target.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L123",
+   "ghsa": "GHSA-rm79-x4g6-hvg5",
+   "repository": "pgadmin-org/pgadmin4",
+   "path": "web/pgadmin/utils/__init__.py",
+   "line": 385,
+   "rules": [
+    "python.sink-param-to-command"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Argument list without shell, fixed utility names under an admin/preference-configured binary directory; no injection of command text.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L124",
+   "ghsa": "GHSA-q2pj-6v73-8rgj",
+   "repository": "typeorm/typeorm",
+   "path": "src/driver/mysql/MysqlDriver.ts",
+   "line": 1266,
+   "rules": [
+    "js.sink-html-output"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Error callback ending a DB pool; no markup output.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L125",
+   "ghsa": "GHSA-24v3-254g-jv85",
+   "repository": "tutao/tutanota",
+   "path": "src/mail-app/contacts/VCardExporter.ts",
+   "line": 227,
+   "rules": [
+    "js.sink-html-output"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "vCard escaping of text fields; no HTML rendering.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L126",
+   "ghsa": "GHSA-hjqc-jx6g-rwp9",
+   "repository": "keras-team/keras",
+   "path": "keras/src/saving/saving_lib.py",
+   "line": 465,
+   "rules": [
+    "lead.archive-entry-name",
+    "python.sink-param-to-path"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Temp directory created next to the model file the caller opened; the extracted entry name is a fixed constant, no archive-controlled path.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L127",
+   "ghsa": "GHSA-m2gf-x3f6-8hq3",
+   "repository": "denoland/deno",
+   "path": "ext/process/lib.rs",
+   "line": 430,
+   "rules": [
+    "rust.sink-command"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Deno subprocess API passes args as an argv list after run-permission checks; arguments come from the permitted program itself, no shell.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L128",
+   "ghsa": "GHSA-v8hg-m323-jvjq",
+   "repository": "jenkinsci/git-client-plugin",
+   "path": "src/main/java/org/jenkinsci/plugins/gitclient/CliGitAPIImpl.java",
+   "line": 1944,
+   "rules": [
+    "java.sink-param-to-path"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Files.createTempFile with internal prefix/suffix; JDK rejects separators and file is created in system temp dir.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L129",
+   "ghsa": "GHSA-mgr9-6c2j-jxrq",
+   "repository": "pterodactyl/panel",
+   "path": "resources/views/layouts/admin.blade.php",
+   "line": 23,
+   "rules": [
+    "lead.raw-html-output"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Raw Blade output of Theme::css with a constant asset path; no user data.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L130",
+   "ghsa": "GHSA-vhrc-hgrq-x75r",
+   "repository": "ueberdosis/tiptap",
+   "path": "demos/src/Marks/Link/React/index.jsx",
+   "line": 27,
+   "rules": [
+    "lead.path-text-join"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Demo code parsing a URL for link validation; no file-system path at all.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L131",
+   "ghsa": "GHSA-5p82-2q3r-wj3m",
+   "repository": "thingsboard/thingsboard",
+   "path": "application/src/main/java/org/thingsboard/server/controller/ImageController.java",
+   "line": 154,
+   "rules": [
+    "lead.path-text-join"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Line is a Spring mapping annotation built from a constant; no file path operation.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L132",
+   "ghsa": "GHSA-g4mf-96x5-5m2c",
+   "repository": "cloudinary/cloudinary_npm",
+   "path": "lib/utils/index.js",
+   "line": 148,
+   "rules": [
+    "js.sink-html-output"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Regex replacement normalizing a Cloudinary expression string; no markup output.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L133",
+   "ghsa": "GHSA-27hj-48r9-x2vx",
+   "repository": "Dolibarr/dolibarr",
+   "path": "htdocs/install/upgrade.php",
+   "line": 287,
+   "rules": [
+    "lead.html-text-interpolation",
+    "php.sink-html-output"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Install/upgrade page printing an ALTER statement built from database table and constraint names; not attacker-controlled input.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L134",
+   "ghsa": "GHSA-cq46-m9x9-j8w2",
+   "repository": "secdev/scapy",
+   "path": "scapy/main.py",
+   "line": 572,
+   "rules": [
+    "lead.deserialize-call",
+    "python.sink-param-to-path",
+    "python.sink-unsafe-deserialization"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Interactive Scapy loads the user's own session file chosen via config/argument; trusted local file by design, not untrusted input.",
+   "fix_hunk_hit": true
+  },
+  {
+   "id": "L135",
+   "ghsa": "GHSA-h756-wh59-hhjv",
+   "repository": "getgrav/grav",
+   "path": "system/src/Grav/Common/Flex/Types/Users/UserObject.php",
+   "line": 304,
+   "rules": [
+    "lead.code-eval-text",
+    "php.sink-dynamic-code"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Invokes an application-registered Closure (authorizeCallable) with action/scope; no evaluation of input-derived code or names.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L136",
+   "ghsa": "GHSA-955r-x9j8-7rhh",
+   "repository": "mmaitre314/picklescan",
+   "path": "src/picklescan/scanner.py",
+   "line": 422,
+   "rules": [
+    "python.sink-param-to-path"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Joins temp dir with archive names only to read files for scanning after py7zr extraction (which itself rejects traversal); no write outside root here.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L137",
+   "ghsa": "GHSA-mrw7-hf4f-83pf",
+   "repository": "vllm-project/vllm",
+   "path": "vllm/engine/arg_utils.py",
+   "line": 1086,
+   "rules": [
+    "lead.code-eval-text",
+    "python.sink-dynamic-code"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "getattr over dataclass field names to build EngineArgs from argparse; no code evaluation.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L138",
+   "ghsa": "GHSA-j3w7-9qc3-g96p",
+   "repository": "kottster/kottster",
+   "path": "packages/server/lib/actions/installPackagesForDataSource.action.ts",
+   "line": 15,
+   "rules": [
+    "js.sink-param-to-command"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "UNCLEAR",
+    "sonnet": "UNCLEAR"
+   },
+   "adjudicated": "TP",
+   "final": "TP",
+   "reason": "Request-body 'type' is interpolated into a shell string passed to exec with no runtime validation (TypeScript enum only); dev-server API callers get command injection.",
+   "fix_hunk_hit": true
+  },
+  {
+   "id": "L139",
+   "ghsa": "GHSA-ggxq-hp9w-j794",
+   "repository": "withastro/astro",
+   "path": "packages/astro/src/core/render-context.ts",
+   "line": 3,
+   "rules": [
+    "lead.deserialize-call"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Import statement only; no deserialization occurs on this line.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L140",
+   "ghsa": "GHSA-wphj-fx3q-84ch",
+   "repository": "sebhildebrandt/systeminformation",
+   "path": "lib/filesystem.js",
+   "line": 1140,
+   "rules": [
+    "js.sink-param-to-command",
+    "lead.command-text",
+    "lead.path-text-join"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Device name comes from local lsblk output (kernel block device names), not attacker input; no user parameter reaches the command.",
+   "fix_hunk_hit": true
+  },
+  {
+   "id": "L141",
+   "ghsa": "GHSA-hjqc-jx6g-rwp9",
+   "repository": "keras-team/keras",
+   "path": "keras/src/saving/saving_lib.py",
+   "line": 467,
+   "rules": [
+    "python.sink-param-to-path"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Extracts a fixed constant entry name (model.weights.h5) into a fresh temp directory; no traversal possible.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L142",
+   "ghsa": "GHSA-579p-qf78-fqm2",
+   "repository": "clearml/clearml",
+   "path": "clearml/storage/util.py",
+   "line": 65,
+   "rules": [
+    "python.sink-param-to-path"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Utility hashing a local file path supplied by the SDK's own callers; no trust boundary.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L143",
+   "ghsa": "GHSA-2m4f-cg75-76w2",
+   "repository": "zauberzeug/nicegui",
+   "path": "website/documentation/content/interactive_image_documentation.py",
+   "line": 12,
+   "rules": [
+    "lead.html-text-interpolation"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Documentation demo interpolating numeric mouse coordinates and a constant color into SVG.",
+   "fix_hunk_hit": true
+  },
+  {
+   "id": "L144",
+   "ghsa": "GHSA-g239-q96q-x4qm",
+   "repository": "vitejs/vite-plugin-react",
+   "path": "packages/plugin-rsc/src/plugins/find-source-map-url.ts",
+   "line": 30,
+   "rules": [
+    "js.sink-html-output"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Response is JSON.stringify output served as application/json; not an HTML/XSS sink (any file-read concern is outside this rule family).",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L145",
+   "ghsa": "GHSA-g2j9-g8r5-rg82",
+   "repository": "PrivateBin/PrivateBin",
+   "path": "lib/View.php",
+   "line": 57,
+   "rules": [
+    "php.sink-include"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "UNCLEAR",
+    "sonnet": "FP"
+   },
+   "adjudicated": "TP",
+   "final": "TP",
+   "reason": "include path is built from the template name with no allowlist or traversal check in View; with template selection the name is user-chosen, giving local file inclusion of .php files.",
+   "fix_hunk_hit": true
+  },
+  {
+   "id": "L146",
+   "ghsa": "GHSA-955r-x9j8-7rhh",
+   "repository": "mmaitre314/picklescan",
+   "path": "src/picklescan/scanner.py",
+   "line": 552,
+   "rules": [
+    "lead.deserialize-call",
+    "python.sink-unsafe-deserialization"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "json.loads of Hugging Face API response; JSON cannot construct arbitrary objects.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L147",
+   "ghsa": "GHSA-27hj-48r9-x2vx",
+   "repository": "Dolibarr/dolibarr",
+   "path": "htdocs/install/upgrade.php",
+   "line": 395,
+   "rules": [
+    "lead.html-text-interpolation",
+    "php.sink-html-output"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Prints module SQL file names discovered from server document-root directories during admin upgrade; not attacker-controlled.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L148",
+   "ghsa": "GHSA-hjqc-jx6g-rwp9",
+   "repository": "keras-team/keras",
+   "path": "keras/src/saving/saving_lib.py",
+   "line": 218,
+   "rules": [
+    "lead.archive-entry-name",
+    "python.sink-param-to-path"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Save path: temp file created in parent of caller-chosen output file; no archive entry names involved.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L149",
+   "ghsa": "GHSA-phjr-p9c5-hprx",
+   "repository": "liferay/liferay-portal",
+   "path": "modules/apps/dynamic-data-mapping/dynamic-data-mapping-web/src/main/java/com/liferay/dynamic/data/mapping/web/internal/portlet/action/RenderStructureFieldMVCResourceCommand.java",
+   "line": 137,
+   "rules": [
+    "lead.deserialize-call"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "JSON DDM form deserializer maps to fixed model classes; it cannot instantiate arbitrary types.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L150",
+   "ghsa": "GHSA-2m4f-cg75-76w2",
+   "repository": "zauberzeug/nicegui",
+   "path": "examples/image_mask_overlay/main.py",
+   "line": 16,
+   "rules": [
+    "lead.html-text-interpolation"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Example app interpolating a constant image path into SVG.",
+   "fix_hunk_hit": true
+  },
+  {
+   "id": "L151",
+   "ghsa": "GHSA-m2gf-x3f6-8hq3",
+   "repository": "denoland/deno",
+   "path": "ext/process/lib.rs",
+   "line": 881,
+   "rules": [
+    "rust.sink-path"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Normalizes a command path relative to cwd for Deno's subprocess API; run-permission checks gate execution. No traversal boundary is bypassed.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L152",
+   "ghsa": "GHSA-45h5-66jx-r2wf",
+   "repository": "mjmlio/mjml",
+   "path": "packages/mjml-cli/src/client.js",
+   "line": 208,
+   "rules": [
+    "js.sink-param-to-path"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "MJML CLI reads input files the invoking user named on the command line; intended behavior.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L153",
+   "ghsa": "GHSA-h756-wh59-hhjv",
+   "repository": "getgrav/grav",
+   "path": "system/src/Grav/Common/Flex/Types/Users/UserObject.php",
+   "line": 713,
+   "rules": [
+    "lead.code-eval-text",
+    "php.sink-dynamic-code"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "PHP assert on an instanceof expression; no string evaluation or computed function name from input.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L154",
+   "ghsa": "GHSA-9pf3-7rrr-x5jh",
+   "repository": "InternLM/lmdeploy",
+   "path": "lmdeploy/lite/apis/auto_awq.py",
+   "line": 101,
+   "rules": [
+    "lead.deserialize-call",
+    "python.sink-param-to-path",
+    "python.sink-unsafe-deserialization"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "torch.load of a stats file the same pipeline just wrote into the operator's work_dir; trusted local artifact.",
+   "fix_hunk_hit": true
+  },
+  {
+   "id": "L155",
+   "ghsa": "GHSA-9pf3-7rrr-x5jh",
+   "repository": "InternLM/lmdeploy",
+   "path": "lmdeploy/lite/apis/kv_qparams.py",
+   "line": 130,
+   "rules": [
+    "lead.deserialize-call",
+    "python.sink-param-to-path",
+    "python.sink-unsafe-deserialization"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "CLI tool loading its own calibration stats from an operator-supplied work directory; trusted local data.",
+   "fix_hunk_hit": true
+  },
+  {
+   "id": "L156",
+   "ghsa": "GHSA-ggxq-hp9w-j794",
+   "repository": "withastro/astro",
+   "path": "packages/astro/src/core/render-context.ts",
+   "line": 291,
+   "rules": [
+    "lead.code-eval-text"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Merges response cookies into the cookie jar; no code or template evaluation.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L157",
+   "ghsa": "GHSA-c89f-8g7g-59wj",
+   "repository": "librenms/librenms",
+   "path": "includes/html/print-alert-rules.php",
+   "line": 258,
+   "rules": [
+    "lead.html-text-interpolation",
+    "php.sink-html-output"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "$extra is a fixed CSS class from alert_layout or 'active', and rule id is a DB integer; no user-controlled markup.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L158",
+   "ghsa": "GHSA-xw6r-chmh-vpmj",
+   "repository": "eladnava/mailgen",
+   "path": "index.js",
+   "line": 61,
+   "rules": [
+    "js.sink-param-to-path"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Theme file path comes from developer configuration or a bundled theme name, not end-user input.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L159",
+   "ghsa": "GHSA-q92x-2x5g-h365",
+   "repository": "zenml-io/zenml",
+   "path": "src/zenml/materializers/path_materializer.py",
+   "line": 97,
+   "rules": [
+    "lead.command-text",
+    "lead.sql-text-interpolation"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "f-string builds an exception message; no shell command or SQL.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L160",
+   "ghsa": "GHSA-6mp4-q625-mxjp",
+   "repository": "YOURLS/YOURLS",
+   "path": "includes/functions-api.php",
+   "line": 201,
+   "rules": [
+    "lead.path-text-join"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "String replacement to extract a short-URL keyword, then sanitized; no file-system path.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L161",
+   "ghsa": "GHSA-662m-56v4-3r8f",
+   "repository": "getgrav/grav",
+   "path": "system/src/Grav/Common/Security.php",
+   "line": 116,
+   "rules": [
+    "php.sink-dynamic-code"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Calls a caller-supplied progress callback with a fixed array; not input-derived code.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L162",
+   "ghsa": "GHSA-j3w7-9qc3-g96p",
+   "repository": "kottster/kottster",
+   "path": "packages/server/lib/core/identityProvider.ts",
+   "line": 805,
+   "rules": [
+    "js.sink-html-output"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Formats a timestamp string used as a bound query value; no markup output.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L163",
+   "ghsa": "GHSA-86rg-8hc8-v82p",
+   "repository": "librenms/librenms",
+   "path": "includes/html/pages/tools.inc.php",
+   "line": 37,
+   "rules": [
+    "php.sink-include"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Include path uses basename() of the tool parameter within a fixed directory and .inc.php suffix plus file_exists; traversal prevented.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L164",
+   "ghsa": "GHSA-w2p4-p4rh-qcm3",
+   "repository": "pgadmin-org/pgadmin4",
+   "path": "web/pgadmin/tools/restore/__init__.py",
+   "line": 127,
+   "rules": [
+    "lead.deserialize-call",
+    "python.sink-unsafe-deserialization"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "json.loads of request data; JSON cannot instantiate arbitrary types.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L165",
+   "ghsa": "GHSA-565g-hwwr-4pp3",
+   "repository": "trailofbits/fickling",
+   "path": "fickling/fickle.py",
+   "line": 255,
+   "rules": [
+    "lead.sql-text-interpolation"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "f-string in a ValueError message; no SQL.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L166",
+   "ghsa": "GHSA-72qc-wxch-74mg",
+   "repository": "zauberzeug/nicegui",
+   "path": "nicegui/functions/style.py",
+   "line": 19,
+   "rules": [
+    "python.sink-param-to-path"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Library API reads a CSS file path supplied by the app developer; not end-user input.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L167",
+   "ghsa": "GHSA-jc85-fpwf-qm7x",
+   "repository": "jorenbroekema/expr-eval",
+   "path": "src/parser.js",
+   "line": 154,
+   "rules": [
+    "lead.code-eval-text"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Parses into an instruction list for the library's own interpreter; parsing is not JS code evaluation.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L168",
+   "ghsa": "GHSA-93m4-6634-74q7",
+   "repository": "vitejs/vite",
+   "path": "packages/vite/src/node/server/middlewares/static.ts",
+   "line": 348,
+   "rules": [
+    "js.sink-html-output",
+    "lead.html-text-interpolation"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Message is passed through escapeHtml before insertion; only <br/> added.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L169",
+   "ghsa": "GHSA-q4w9-x3rv-4c8j",
+   "repository": "eladnava/mailgen",
+   "path": "index.js",
+   "line": 122,
+   "rules": [
+    "js.sink-html-output"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Regex strips indentation from plaintext email output; no HTML sink.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L170",
+   "ghsa": "GHSA-27m7-ffhq-jqrm",
+   "repository": "kapilduraphe/mcp-watch",
+   "path": "src/scanner/McpScanner.ts",
+   "line": 199,
+   "rules": [
+    "js.sink-param-to-path"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Recursive listing of a local directory the scanner cloned/was given; no traversal across a trust boundary.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L171",
+   "ghsa": "GHSA-c89f-8g7g-59wj",
+   "repository": "librenms/librenms",
+   "path": "includes/html/print-alert-rules.php",
+   "line": 97,
+   "rules": [
+    "lead.html-text-interpolation",
+    "php.sink-html-output"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "device_id comes from the device DB record (integer, default 0); no user-controlled markup.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L172",
+   "ghsa": "GHSA-cq46-m9x9-j8w2",
+   "repository": "secdev/scapy",
+   "path": "scapy/main.py",
+   "line": 569,
+   "rules": [
+    "lead.deserialize-call",
+    "python.sink-unsafe-deserialization"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Scapy loads the user's own session file chosen by the user; trusted local input by design.",
+   "fix_hunk_hit": true
+  },
+  {
+   "id": "L173",
+   "ghsa": "GHSA-c89f-8g7g-59wj",
+   "repository": "librenms/librenms",
+   "path": "includes/html/print-alert-rules.php",
+   "line": 305,
+   "rules": [
+    "lead.html-text-interpolation",
+    "lead.path-text-join",
+    "php.sink-input-to-path"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Builds link from DB device_id with url() helper; no file path and the hostname is escaped later in the line.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L174",
+   "ghsa": "GHSA-27hj-48r9-x2vx",
+   "repository": "Dolibarr/dolibarr",
+   "path": "htdocs/install/upgrade.php",
+   "line": 359,
+   "rules": [
+    "lead.html-text-interpolation",
+    "php.sink-html-output"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Prints migration SQL file names read from the install directory during upgrade; not attacker-controlled.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L175",
+   "ghsa": "GHSA-cq46-m9x9-j8w2",
+   "repository": "secdev/scapy",
+   "path": "scapy/main.py",
+   "line": 646,
+   "rules": [
+    "lead.deserialize-call",
+    "python.sink-param-to-path",
+    "python.sink-unsafe-deserialization"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Session file name is the user's own -s CLI argument for interactive Scapy; trusted local pickle.",
+   "fix_hunk_hit": true
+  },
+  {
+   "id": "L176",
+   "ghsa": "GHSA-6px8-mr29-cj4r",
+   "repository": "iterative/datachain",
+   "path": "src/datachain/catalog/loader.py",
+   "line": 62,
+   "rules": [
+    "lead.code-eval-text",
+    "python.sink-dynamic-code"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Class is resolved from an import path in an operator-set environment variable; trusted deployment configuration, not attacker input.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L177",
+   "ghsa": "GHSA-rj4j-2jph-gg43",
+   "repository": "lf-edge/ekuiper",
+   "path": "pkg/path/path.go",
+   "line": 27,
+   "rules": [
+    "go.sink-param-to-path"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "UNCLEAR"
+   },
+   "adjudicated": "FP",
+   "final": "FP",
+   "reason": "Deliberate helper resolving operator-supplied rule/config paths, absolute paths allowed by design; not an untrusted-input boundary.",
+   "fix_hunk_hit": true
+  },
+  {
+   "id": "L178",
+   "ghsa": "GHSA-7r4h-vmj9-wg42",
+   "repository": "FlowiseAI/Flowise",
+   "path": "packages/ui/src/views/agentexecutions/NodeExecutionDetails.jsx",
+   "line": 711,
+   "rules": [
+    "js.sink-html-output",
+    "lead.raw-html-output"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "TP",
+    "sonnet": "TP"
+   },
+   "adjudicated": null,
+   "final": "TP",
+   "reason": "Agent execution artifacts of type html are rendered with dangerouslySetInnerHTML without sanitization; the content comes from LLM/tool output that chat users or external data can influence.",
+   "fix_hunk_hit": true
+  },
+  {
+   "id": "L179",
+   "ghsa": "GHSA-24v3-254g-jv85",
+   "repository": "tutao/tutanota",
+   "path": "src/mail-app/contacts/VCardExporter.ts",
+   "line": 70,
+   "rules": [
+    "js.sink-html-output"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "vCard text export of a birthday string; no HTML rendering.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L180",
+   "ghsa": "GHSA-93m4-6634-74q7",
+   "repository": "vitejs/vite",
+   "path": "packages/vite/src/node/server/middlewares/static.ts",
+   "line": 168,
+   "rules": [
+    "js.sink-html-output"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Alias rewrite of a request pathname for static serving; no markup is written on this path.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L181",
+   "ghsa": "GHSA-579p-qf78-fqm2",
+   "repository": "clearml/clearml",
+   "path": "clearml/storage/util.py",
+   "line": 384,
+   "rules": [
+    "python.sink-param-to-path"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "TP",
+    "sonnet": "FP"
+   },
+   "adjudicated": "TP",
+   "final": "TP",
+   "reason": "Guard uses os.path.commonprefix (string prefix, /out vs /outx) and ignores symlink/hardlink members, so crafted tar artifacts still write outside the target on extractall.",
+   "fix_hunk_hit": true
+  },
+  {
+   "id": "L182",
+   "ghsa": "GHSA-932v-x9x2-vq29",
+   "repository": "apache/hive",
+   "path": "standalone-metastore/metastore-server/src/main/java/org/apache/hadoop/hive/metastore/MetaStoreDirectSql.java",
+   "line": 649,
+   "rules": [
+    "java.sink-html-output"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Builds SQL ORDER BY text in the metastore; there is no HTML/HTTP response sink for the XSS rule.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L183",
+   "ghsa": "GHSA-86rg-8hc8-v82p",
+   "repository": "librenms/librenms",
+   "path": "includes/html/pages/tools.inc.php",
+   "line": 39,
+   "rules": [
+    "php.sink-html-output"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "UNCLEAR",
+    "sonnet": "UNCLEAR"
+   },
+   "adjudicated": "TP",
+   "final": "TP",
+   "reason": "Request 'tool' value passes only basename(), which leaves tags without slashes intact, and is echoed inside report_this markup unescaped; reflected XSS.",
+   "fix_hunk_hit": true
+  },
+  {
+   "id": "L184",
+   "ghsa": "GHSA-7r4h-vmj9-wg42",
+   "repository": "FlowiseAI/Flowise",
+   "path": "packages/ui/src/ui-component/json/JsonViewer.jsx",
+   "line": 10,
+   "rules": [
+    "js.sink-html-output"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "The flagged line HTML-escapes &, < and > before any markup is added.",
+   "fix_hunk_hit": true
+  },
+  {
+   "id": "L185",
+   "ghsa": "GHSA-6g2v-66ch-6xmh",
+   "repository": "librenms/librenms",
+   "path": "includes/html/modal/alert_rule_list.inc.php",
+   "line": 64,
+   "rules": [
+    "lead.html-text-interpolation"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "UNCLEAR"
+   },
+   "adjudicated": "FP",
+   "final": "FP",
+   "reason": "Flagged line prints severity, a fixed enum column (ok/warning/critical); the unescaped rule name is on a different line.",
+   "fix_hunk_hit": true
+  },
+  {
+   "id": "L186",
+   "ghsa": "GHSA-rm79-x4g6-hvg5",
+   "repository": "pgadmin-org/pgadmin4",
+   "path": "web/pgadmin/tools/restore/__init__.py",
+   "line": 387,
+   "rules": [
+    "python.sink-param-to-path"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "filepath was already resolved under the user's storage directory by filename_with_file_manager_path; this only reads it to scan for meta-commands.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L187",
+   "ghsa": "GHSA-xphh-5v4r-r3rx",
+   "repository": "psi-4ward/psitransfer",
+   "path": "lib/endpoints.js",
+   "line": 127,
+   "rules": [
+    "js.sink-html-output",
+    "lead.code-eval-text"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Renders a compiled pug template with server config and translations; no user input evaluated or emitted raw.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L188",
+   "ghsa": "GHSA-424m-fj2q-g7vg",
+   "repository": "aimeos/ai-cms-grapesjs",
+   "path": "src/Admin/JQAdm/Cms/Content/Standard.php",
+   "line": 277,
+   "rules": [
+    "lead.path-text-join"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Builds a theme CSS URL from the admin-configured site theme name; no file-system access with request data.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L189",
+   "ghsa": "GHSA-jc85-fpwf-qm7x",
+   "repository": "jorenbroekema/expr-eval",
+   "path": "src/parser.js",
+   "line": 161,
+   "rules": [
+    "lead.code-eval-text"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "UNCLEAR",
+    "sonnet": "FP"
+   },
+   "adjudicated": "FP",
+   "final": "FP",
+   "reason": "Same as L023: call into the library's own expression interpreter, not a JS code-evaluation sink.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L190",
+   "ghsa": "GHSA-cjjf-27cc-pvmv",
+   "repository": "pyload/pyload",
+   "path": "src/pyload/webui/app/blueprints/cnl_blueprint.py",
+   "line": 93,
+   "rules": [
+    "lead.path-text-join"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Package name stripped of separators, normalized, and checked to stay inside storage_folder before writing; adequate guard.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L191",
+   "ghsa": "GHSA-r77h-rpp9-w2xm",
+   "repository": "spotipy-dev/spotipy",
+   "path": "spotipy/oauth2.py",
+   "line": 41,
+   "rules": [
+    "lead.sql-text-interpolation"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "f-string error message; no SQL.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L192",
+   "ghsa": "GHSA-r397-ff8c-wv2g",
+   "repository": "aio-libs/aiomysql",
+   "path": "aiomysql/connection.py",
+   "line": 1365,
+   "rules": [
+    "python.sink-param-to-path"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "TP",
+    "sonnet": "TP"
+   },
+   "adjudicated": null,
+   "final": "TP",
+   "reason": "Filename comes from the server's LOAD LOCAL packet and is opened without checking that local_infile is enabled; a rogue or MITM MySQL server can read arbitrary client files.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L193",
+   "ghsa": "GHSA-8fr4-5q9j-m8gm",
+   "repository": "vllm-project/vllm",
+   "path": "vllm/transformers_utils/config.py",
+   "line": 371,
+   "rules": [
+    "python.sink-param-to-path"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Checks for a config file inside an operator-specified model directory; no trust boundary.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L194",
+   "ghsa": "GHSA-662m-56v4-3r8f",
+   "repository": "getgrav/grav",
+   "path": "system/src/Grav/Common/Security.php",
+   "line": 52,
+   "rules": [
+    "php.sink-input-to-path"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Reads a boolean config value; no file path operation on this line.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L195",
+   "ghsa": "GHSA-xw6r-chmh-vpmj",
+   "repository": "eladnava/mailgen",
+   "path": "index.js",
+   "line": 119,
+   "rules": [
+    "js.sink-html-output"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Regex newline substitution in plaintext email output; no HTML sink.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L196",
+   "ghsa": "GHSA-hxp3-63hc-5366",
+   "repository": "zauberzeug/nicegui",
+   "path": "nicegui/app/app.py",
+   "line": 248,
+   "rules": [
+    "python.sink-param-to-path"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Developer API resolving a local file the application chooses to serve; not end-user controlled.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L197",
+   "ghsa": "GHSA-gv8h-7v7w-r22q",
+   "repository": "docker/compose",
+   "path": "pkg/remote/oci.go",
+   "line": 149,
+   "rules": [
+    "go.sink-param-to-path"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Joins the digest-named cache dir with a constant filename; no attacker-shaped path.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L198",
+   "ghsa": "GHSA-932v-x9x2-vq29",
+   "repository": "apache/hive",
+   "path": "standalone-metastore/metastore-server/src/main/java/org/apache/hadoop/hive/metastore/MetaStoreDirectSql.java",
+   "line": 1159,
+   "rules": [
+    "java.sink-html-output"
+   ],
+   "tier": "ast-sink",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Appends numeric SD ids to a StringBuilder for an internal SQL IN list; no HTML output.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L199",
+   "ghsa": "GHSA-52c5-vh7f-26fx",
+   "repository": "etaminstudio/prosemirror_to_html",
+   "path": "lib/prosemirror_to_html.rb",
+   "line": 128,
+   "rules": [
+    "lead.code-eval-text"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Replaces a renderer class in a hash; no code or template evaluation.",
+   "fix_hunk_hit": false
+  },
+  {
+   "id": "L200",
+   "ghsa": "GHSA-h756-wh59-hhjv",
+   "repository": "getgrav/grav",
+   "path": "system/src/Grav/Common/User/DataUser/User.php",
+   "line": 131,
+   "rules": [
+    "lead.archive-entry-name"
+   ],
+   "tier": "text-lead",
+   "first_pass": {
+    "opus": "FP",
+    "sonnet": "FP"
+   },
+   "adjudicated": null,
+   "final": "FP",
+   "reason": "Filename built from filterUsername()-sanitized username via the resource locator; no archive entry involved.",
+   "fix_hunk_hit": true
+  }
+ ]
+}

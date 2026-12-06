@@ -94,8 +94,17 @@ old-side source stayed in the denominator.
 
 The gain came mostly from XSS (1 → 16 of 51) and path traversal (3 → 19 of
 29). The cost is review load: 4,508 alerts in changed files against 133, or
-38 per scored case against 1.1. Precision was not measured. On the spent Q5
+38 per scored case against 1.1. On the spent Q5
 cases (development data) the union had reached 158 of 300 scored cases.
+**Lead precision.** Two blind reviewers (Claude Opus and Sonnet, Fable
+adjudicating 36 disagreements or unclear calls) labeled 200 lines sampled by a
+registered hash order from the 462 top-5 triaged lines of the scored Q6 cases,
+with no family focus. **28 were real weaknesses: 14.0% (Wilson 95% 9.9–19.5%).**
+AST-sink lines reached 17.6% (23 of 131), text leads 7.2% (5 of 69). Of the 41
+sampled lines that sat on a fix hunk, reviewers marked 17 true, so these labels
+are conservative. [Precision result](evidence/lead-precision-results-q6.json) ·
+[plan](evidence/lead-precision-plan-q6.json)
+
 [Q6 receipt](evidence/heldout-recall-results-20261206-q6.json) ·
 [pre-registration](evidence/fresh-test-plan-q6.json) ·
 [development record](evidence/sink-coverage-development-20261205.json)
