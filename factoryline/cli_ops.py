@@ -1599,10 +1599,9 @@ def _janitor_release_worktree_clean(root: Path) -> bool:
     return not any(entry[:1].islower() or entry.startswith(b"S ") for entry in entries)
 
 
-def verify_janitor_release_guard(
-    root: Path, path: Path, commit: str, expected_sha256: str
-) -> dict:
-    """Verify a signed observation of the release candidate's committed tree."""
+def _janitor_release_receipt(
+    root: Path, path: Path, expected_sha256: str
+) -> tuple[dict, str]:
     import os
 
     from . import CodedRuntimeError, sha256_hex
@@ -1626,7 +1625,16 @@ def verify_janitor_release_guard(
             "JANITOR_RELEASE_RECEIPT_CHANGED",
             "Restore the approved Janitor receipt or review and reseal the release contract.",
         )
-    body = _janitor_verify(_json_loads(raw), public_key, "guard")
+    return _janitor_verify(_json_loads(raw), public_key, "guard"), digest
+
+
+def verify_janitor_release_guard(
+    root: Path, path: Path, commit: str, expected_sha256: str
+) -> dict:
+    """Verify a signed observation of the release candidate's committed tree."""
+    from . import CodedRuntimeError
+
+    body, digest = _janitor_release_receipt(root, path, expected_sha256)
     if (body.get("root"), body.get("head"), _janitor_head(root)) != (
         str(root),
         commit,

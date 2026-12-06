@@ -806,6 +806,14 @@ def test_required_janitor_release_evidence_binds_scope_and_signer(
 
     digests, issue = check(body)
     assert issue is None and digests.keys() == declared
+    digest = digests["janitor:guard"]
+    assert cli_ops.verify_janitor_release_guard(
+        root, receipt, body["head"], digest
+    ) == {
+        "complete": True,
+        "blocked": False,
+        "receipt_sha256": digest,
+    }
     replacement = {**body, "receipt_id": "replacement"}
     assert check(replacement)[1] is None
     assert check(replacement, digests["janitor:guard"])[1]["marker"] == (
