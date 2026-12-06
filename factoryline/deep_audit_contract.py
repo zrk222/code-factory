@@ -510,8 +510,14 @@ def _validate_lane_mode(lane: dict) -> None:
                 and lane.get("languages") == ["php"]
             )
             or (
-                lane["mode"] == "pattern-inventory"
-                and lane.get("tool_version") == "2.1.0"
+                lane.get("tool_version") == "2.1.0"
+                and (
+                    lane["mode"] == "pattern-inventory"
+                    or (
+                        lane["mode"] == "sink-coverage"
+                        and "native_artifact_roles" in lane
+                    )
+                )
             )
         )
     )
@@ -1108,18 +1114,27 @@ def _validate_obligation(obligation: dict, lanes: list[dict], version: int) -> N
         )
 
 
+def _lane_owns_obligation(lane: dict, obligation: dict) -> bool:
+    return (
+        lane.get("engine") == obligation.get("engine")
+        and lane.get("family") == obligation.get("family")
+        and (
+            lane.get("engine") != "semgrep"
+            or "rule_ids" not in lane
+            or obligation.get("detector_rule_id") in lane["rule_ids"]
+        )
+    )
+
+
 def _validate_v2_obligation(obligation: dict, lanes: list[dict]) -> None:
     if obligation["engine"] == "syft":
         raise RuntimeAuditError(
             "E_CHALLENGE_ENGINE", "Syft inventory is not a detector challenge"
         )
     lane = next(
-        item
-        for item in lanes
-        if item["engine"] == obligation["engine"]
-        and item["family"] == obligation["family"]
+        (item for item in lanes if _lane_owns_obligation(item, obligation)), None
     )
-    if obligation["detector_rule_id"] not in lane["rule_ids"]:
+    if lane is None or obligation["detector_rule_id"] not in lane["rule_ids"]:
         raise RuntimeAuditError(
             "E_CHALLENGE_RULE", "detector rule is absent from signed inventory"
         )
@@ -2536,7 +2551,7 @@ def _yaml_safe_load(config):
     return yaml.load(config, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
 
 
-def _semgrep_rule_ids(config):
+def _semgrep_rule_ids(config, *, mode=None):
     import yaml
 
     try:
@@ -2545,11 +2560,12 @@ def _semgrep_rule_ids(config):
         raise _deep_audit_io.RuntimeAuditError(
             "E_SEMGREP_RULESET", "invalid Semgrep rules"
         ) from exc
-    return _semgrep_inventory_ids(rules)
+    return _semgrep_inventory_ids(rules, mode=mode)
 
 
-def _semgrep_inventory_ids(rules: object) -> list[str]:
-    if not isinstance(rules, list) or not 1 <= len(rules) <= 65:
+def _semgrep_inventory_ids(rules: object, *, mode=None) -> list[str]:
+    limit = 73 if mode == "sink-coverage" else 65
+    if not isinstance(rules, list) or not 1 <= len(rules) <= limit:
         raise _deep_audit_io.RuntimeAuditError(
             "E_SEMGREP_RULESET", "bounded Semgrep rules required"
         )
@@ -2567,7 +2583,7 @@ def _semgrep_inventory_ids(rules: object) -> list[str]:
 
 def _semgrep_mutation_file(case, baseline, lane, obligation):
     mutation = _deep_audit_io._semgrep_disable_rule(
-        baseline, obligation["detector_rule_id"]
+        baseline, obligation["detector_rule_id"], mode=lane.get("mode")
     )
     expected = lane.get("mutation_config_sha256", {}).get(
         obligation["detector_rule_id"]
@@ -2582,7 +2598,7 @@ def _semgrep_mutation_file(case, baseline, lane, obligation):
 
 
 @functools.lru_cache(maxsize=128)
-def _semgrep_disable_rule_cached(config, rule_id):
+def _semgrep_disable_rule_cached(config, rule_id, mode):
     import yaml
 
     try:
@@ -2592,7 +2608,7 @@ def _semgrep_disable_rule_cached(config, rule_id):
         raise _deep_audit_io.RuntimeAuditError(
             "E_SEMGREP_MUTATION", "pinned ruleset malformed"
         ) from exc
-    before = _deep_audit_io._semgrep_rule_ids(config)
+    before = _semgrep_inventory_ids(rules, mode=mode)
     if before.count(rule_id) != 1:
         raise _deep_audit_io.RuntimeAuditError(
             "E_SEMGREP_MUTATION", "target rule not unique"
@@ -2600,23 +2616,23 @@ def _semgrep_disable_rule_cached(config, rule_id):
     document["rules"] = [item for item in rules if item.get("id") != rule_id]
     mutated = yaml.safe_dump(document, sort_keys=True).encode("utf-8")
     expected = [item for item in before if item != rule_id]
-    if _deep_audit_io._semgrep_rule_ids(mutated) != expected:
+    if _semgrep_rule_ids(mutated, mode=mode) != expected:
         raise _deep_audit_io.RuntimeAuditError(
             "E_SEMGREP_MUTATION", "mutation removed extra rules"
         )
     return mutated
 
 
-def _semgrep_disable_rule(config, rule_id):
+def _semgrep_disable_rule(config, rule_id, *, mode=None):
     """Return the pinned ruleset with exactly ``rule_id`` removed (memoized per input)."""
     if isinstance(config, (bytearray, memoryview)):
         config = bytes(config)
-    return _semgrep_disable_rule_cached(config, rule_id)
+    return _semgrep_disable_rule_cached(config, rule_id, mode)
 
 
-def _semgrep_mutation_valid(baseline, effective, rule_id):
+def _semgrep_mutation_valid(baseline, effective, rule_id, *, mode=None):
     try:
-        return _deep_audit_io._semgrep_disable_rule(baseline, rule_id) == effective
+        return _semgrep_disable_rule(baseline, rule_id, mode=mode) == effective
     except _deep_audit_io.RuntimeAuditError:
         return False
 

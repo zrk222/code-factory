@@ -232,6 +232,55 @@ jobs:
         run: docker build --platform linux/amd64 --target semgrep-worker -f deploy/deep-adapters/Dockerfile -t factory-semgrep:candidate .
       - name: Verify vulnerable and safe native controls in isolation
         run: node scripts/verify_semgrep_surface.mjs factory-semgrep:candidate semgrep-surface-verification.json
+      - name: Build and exercise the sink-coverage worker
+        run: |
+          docker build --platform linux/amd64 --target sink-coverage-worker -f deploy/deep-adapters/Dockerfile -t factory-sink-coverage:candidate .
+          work="$(mktemp -d)"
+          chmod 0755 "$work"
+          mkdir -p "$work/src/vendor"
+          cp deploy/deep-adapters/rules/tests/sink-coverage/python.py.txt "$work/src/app.py"
+          cp "$work/src/app.py" "$work/src/vendor/ignored.py"
+          python - "$work" <<'PY'
+          import hashlib, json, sys
+          from pathlib import Path
+          import yaml
+          root = Path(sys.argv[1])
+          profile = json.loads(Path("deploy/deep-adapters/profiles/semgrep-sink-coverage.json").read_bytes())
+          rules = yaml.safe_load(Path("deploy/deep-adapters/rules/semgrep-sink-coverage.yml").read_bytes())["rules"]
+          files = [{"path": str(path.relative_to(root / "src")), "language": "python",
+                    "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+                   for path in sorted((root / "src").rglob("*.py"))]
+          lane = {key: profile[key] for key in ("engine", "mode", "ruleset_sha256", "tool_version")}
+          lane.update(id="sink", family="static", image="sha256:" + "1" * 64, languages=["python"],
+                      report="native.sarif", coverage="coverage.json", challenge_report="challenges.json",
+                      timeout_seconds=120, memory_mib=1536, native_artifact_roles=["rule_inventory", "sarif_report"],
+                      rule_ids=sorted(rule["id"] for rule in rules))
+          contract = {"schema": "factory.deep-adapter-input.v1", "run_id": "sink-worker-smoke",
+                      "manifest_sha256": "2" * 64, "lane": lane, "obligations": [],
+                      "inventory": {"files": files, "candidate_sha256": "3" * 64}}
+          (root / "contract.json").write_text(json.dumps(contract))
+          PY
+          docker run --rm --network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges \
+            --memory=1536m --pids-limit=96 --tmpfs /tmp:rw,nosuid,nodev,size=128m --tmpfs /out:rw,nosuid,nodev,size=32m,uid=1000,gid=1000 \
+            -e HOME=/tmp -v "$work/src:/src:ro" -v "$work/contract.json:/factory-contract.json:ro" \
+            factory-sink-coverage:candidate semgrep --mode sink-coverage >"$work/bundle.json"
+          python - "$work" <<'PY'
+          import json, sys
+          from pathlib import Path
+          from factoryline.deep_audit_sarif import normalize_execution_bundle
+          root = Path(sys.argv[1])
+          contract = json.loads((root / "contract.json").read_bytes())
+          bundle = json.loads((root / "bundle.json").read_bytes())
+          observed = normalize_execution_bundle(bundle, contract["lane"], contract["inventory"], contract["run_id"], [])
+          coverage = bundle["artifacts"]["coverage.json"]
+          assert coverage["source_accounting"]["policy_excluded_paths"] == ["vendor/ignored.py"]
+          assert coverage["source_accounting"]["measured_paths"] == ["app.py"]
+          assert coverage["errors"] == ["NATIVE_CHALLENGES_REQUIRED"]
+          assert observed["state"] == "INCOMPLETE" and "OBLIGATION_COVERAGE_MISSING" in observed["gaps"]
+          assert "SEMGREP_NATIVE_RULE_EXECUTION_UNVERIFIED" not in observed["gaps"]
+          assert any(row["rule_id"].endswith("python.sink-param-to-path") for row in observed["findings"])
+          assert all(row["report_tier"] == "lead" and row["path"] == "app.py" for row in observed["findings"])
+          PY
       - name: Preserve image and source-bound control evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

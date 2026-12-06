@@ -459,7 +459,11 @@ def _sarif_result_finding(result, rules, lane, sources):
         if isinstance(tags, list)
         else None
     )
-    finding["report_tier"] = "lead" if confidence == "LOW" else "finding"
+    finding["report_tier"] = (
+        "lead"
+        if lane.get("mode") == "sink-coverage" or confidence == "LOW"
+        else "finding"
+    )
     native = (
         _native(result)
         if result.get("partialFingerprints") or result.get("fingerprints")
@@ -1995,12 +1999,13 @@ def _coverage_gaps(
 
 
 def _covered_obligation_ids(obligations, lane, required):
+    from .deep_audit_contract import _lane_owns_obligation
+
+    required_paths = set(required)
     return {
         item["id"]
         for item in obligations
-        if item["family"] == lane["family"]
-        and item["engine"] == lane["engine"]
-        and set(item["paths"]) <= set(required)
+        if _lane_owns_obligation(lane, item) and set(item["paths"]) <= required_paths
     }
 
 

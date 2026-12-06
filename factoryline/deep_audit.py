@@ -3309,11 +3309,13 @@ def _lineage_lane_obligation_accounting(
     coverage, challenges, definition, plan, normalized
 ):
     """Bind obligations assigned to one engine lane; empty means no assigned rules."""
+    from .deep_audit_contract import _lane_owns_obligation
+
     family, engine = definition.get("family"), definition.get("engine")
     obligations = [
         item
         for item in plan.get("obligations", [])
-        if item.get("family") == family and item.get("engine") == engine
+        if _lane_owns_obligation(definition, item)
     ]
     required = set(coverage.get("sources", {}))
     observed = coverage.get("obligations", [])
@@ -4954,6 +4956,8 @@ def _run_native_profile(
         config = config_path.read_bytes()
         rule_inventory = _deep_audit_io._runtime_rule_inventory(config, lane)
     elif lane["engine"] == "semgrep" and "native_artifact_roles" in lane:
+        from .deep_audit_attestation import _semgrep_rules_path
+
         if len(inventory["files"]) > _deep_audit_io.INVENTORY_LIMIT:
             raise _deep_audit_io.RuntimeAuditError(
                 "E_SEMGREP_EXECUTION", "bounded source inventory required"
@@ -4961,7 +4965,7 @@ def _run_native_profile(
         config = _deep_audit_io.Path(
             execution_context["rules_path"]
             if execution_context
-            else "/opt/factory/rules/semgrep-pattern-limited.yml"
+            else _semgrep_rules_path(lane["mode"])
         ).read_bytes()
         semgrep_rules, rule_inventory = _deep_audit_io._semgrep_rule_inventory(
             config, lane

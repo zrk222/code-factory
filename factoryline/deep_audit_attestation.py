@@ -748,7 +748,21 @@ def verify_execution_review(
         and not evidence["gaps"]
         and not review["coverage_gaps"]
     )
-    findings = [finding for lane in evidence["lanes"] for finding in lane["findings"]]
+    lead_lanes = {
+        lane["id"] for lane in plan["lanes"] if lane["mode"] == "sink-coverage"
+    }
+    findings = [
+        finding
+        for lane in evidence["lanes"]
+        if lane["lane_id"] not in lead_lanes
+        for finding in lane["findings"]
+    ]
+    review_leads = [
+        {**finding, "report_tier": "lead"}
+        for lane in evidence["lanes"]
+        if lane["lane_id"] in lead_lanes
+        for finding in lane["findings"]
+    ]
     blocked = any(
         finding["severity"] in {"critical", "high"}
         for finding in findings + review["findings"]
@@ -768,6 +782,7 @@ def verify_execution_review(
         "review_sha256": digest(review),
         "invocation_sha256": digest(coordinator),
         "findings": findings,
+        **({"review_leads": review_leads} if lead_lanes else {}),
         "reviewer_findings": review["findings"],
         "reviewer_coverage_gaps": review["coverage_gaps"],
         "provenance_limit": "Coordinator-attested invocation; no independent model-provider signature is claimed.",
@@ -2146,6 +2161,11 @@ def _trivy_evidence_inputs(evidence, lane, sources, disabled_rule_id):
     return config, ignore, observations
 
 
+def _semgrep_rules_path(mode):
+    name = "sink-coverage" if mode == "sink-coverage" else "pattern-limited"
+    return f"/opt/factory/rules/semgrep-{name}.yml"
+
+
 def _semgrep_rule_inventory(config, lane):
     import yaml
     from .deep_audit_contract import _semgrep_inventory_ids
@@ -2156,7 +2176,15 @@ def _semgrep_rule_inventory(config, lane):
         rules = yaml.safe_load(config)["rules"]
     except (yaml.YAMLError, KeyError, TypeError) as exc:
         raise RuntimeAuditError("E_SEMGREP_RULESET", "invalid Semgrep rules") from exc
-    ids = _semgrep_inventory_ids(rules)
+    ids = _semgrep_inventory_ids(rules, mode=lane.get("mode"))
+    if lane.get("mode") == "sink-coverage" and any(
+        not isinstance(rule.get("metadata"), dict)
+        or rule["metadata"].get("confidence") != "LOW"
+        for rule in rules
+    ):
+        raise RuntimeAuditError(
+            "E_SEMGREP_RULESET", "sink coverage requires LOW confidence"
+        )
     if ids != lane.get("rule_ids"):
         raise RuntimeAuditError("E_SEMGREP_RULESET", "signed rule inventory differs")
     inventory = {"ruleset_sha256": lane["ruleset_sha256"], "rule_ids": ids}
@@ -2324,9 +2352,10 @@ def _semgrep_rule_json(raw, tool_version):
 
 def _semgrep_rule_groups(rules, lane, sources=None):
     groups = {index: [rule] for index, rule in enumerate(rules)}
-    if sources is None or (lane.get("mode"), lane["tool_version"]) != (
-        "pattern-inventory",
-        "2.1.0",
+    if (
+        sources is None
+        or lane.get("mode") not in {"pattern-inventory", "sink-coverage"}
+        or lane["tool_version"] != "2.1.0"
     ):
         return list(groups.items())
 
@@ -2457,19 +2486,22 @@ def _verify_semgrep_execution_facts(facts, timeout_seconds):
         raise RuntimeAuditError("E_SEMGREP_EXECUTION", "native rule did not complete")
 
 
-def _php_rule_exclusions(rule, eligible, lane):
+def _semgrep_rule_exclusions(rule, eligible, lane):
     import re
 
-    if (
-        lane["tool_version"] != "2.0.0"
-        or rule["languages"] != ["php"]
-        or lane.get("mode")
-        not in {
+    mode = lane.get("mode")
+    sink_coverage = mode == "sink-coverage" and lane["tool_version"] == "2.1.0"
+    php_interfile = (
+        lane["tool_version"] == "2.0.0"
+        and rule["languages"] == ["php"]
+        and mode
+        in {
             "pattern-limited",
             "pattern-php-interfile-extended",
             "pattern-php-interfile-wide",
         }
-    ):
+    )
+    if not (sink_coverage or php_interfile):
         return set()
     paths = rule.get("paths")
     if not isinstance(paths, dict) or set(paths) != {"exclude"}:
@@ -2525,7 +2557,7 @@ def verify_semgrep_rule_execution(
             if single_rule
             else set()
         )
-        excluded = _php_rule_exclusions(group[0], expected, lane)
+        excluded = _semgrep_rule_exclusions(group[0], expected, lane)
         scanned = _deep_audit_io._semgrep_scanned_sources(native, sources, lane)
         if scanned != expected - excluded or (
             not single_rule and native.get("results") != []
