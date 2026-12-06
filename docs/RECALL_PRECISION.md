@@ -71,21 +71,34 @@ source change, 1 was unfetchable and 2 had incomplete coverage, all kept in the
 denominator. Precision was not measured. [Q5 receipt](evidence/heldout-recall-results-20261205-q5.json) ·
 [pre-registration](evidence/fresh-test-plan-q5.json)
 
-### Sink-coverage lane (registered, not yet scored)
+### Sink-coverage lane (held-out Q6)
 
 Most Q5 misses were silent: no rule covered the sink at all. A separate
 high-recall lane, `semgrep-sink-coverage.yml` (73 LOW-confidence rules: AST
 sinks fed by function parameters or request data, plus cross-language text
 leads), produces review leads rather than findings. Lead triage ranks them by
 AST tier, rule agreement, per-rule yield and file busyness, scopes them to a
-diff, and explains silent families. On the spent Q5 cases, used as
-development data with a Semgrep stand-in, the union with the current detector
-reached 158 of 300 scored cases (baseline 30), at 19.4 alerts per changed KLOC
-against 0.49. These numbers are optimistic because the rules were written
-after reading Q5 misses. The claim waits on the untouched Oct–Dec 2025 cohort
-(132 advisories), pinned before any scan.
-[Development record](evidence/sink-coverage-development-20261205.json) ·
-[Q6 pre-registration](evidence/fresh-test-plan-q6.json)
+diff, and explains silent families.
+
+It was measured once on a fresh cohort of 132 advisories published
+October–December 2025, frozen from metadata and pinned before any scan, with
+OpenGrep 2.1.0 on MSI. 119 cases were scored; the 13 without eligible
+old-side source stayed in the denominator.
+
+| Strict fix-hunk recall (of 132) | Hits | Recall | Wilson 95% |
+| --- | ---: | ---: | --- |
+| Current detector | 19 | 14.4% | 9.4–21.4% |
+| Sink-coverage lane | 56 | 42.4% | 34.3–51.0% |
+| **Either** | **58** | **43.9%** | **35.8–52.5%** |
+| Top 5 triaged leads per case, family focus | 50 | 37.9% | 30.1–46.4% |
+
+The gain came mostly from XSS (1 → 16 of 51) and path traversal (3 → 19 of
+29). The cost is review load: 4,508 alerts in changed files against 133, or
+38 per scored case against 1.1. Precision was not measured. On the spent Q5
+cases (development data) the union had reached 158 of 300 scored cases.
+[Q6 receipt](evidence/heldout-recall-results-20261206-q6.json) ·
+[pre-registration](evidence/fresh-test-plan-q6.json) ·
+[development record](evidence/sink-coverage-development-20261205.json)
 
 ## Native detection gap
 

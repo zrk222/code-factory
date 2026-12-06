@@ -72,6 +72,11 @@ the [proof workflow](docs/PROOF_REVIEW_WORKFLOW.md).
   on a fresh held-out set frozen before scanning and scored once for 0.52.0.
   The previous held-out run found 14 of 124 (11.3%).
   [Receipt](docs/evidence/heldout-recall-results-20261205-q5.json) · [Details](docs/RECALL_PRECISION.md)
+- **High-recall review leads on unseen fixes:** with the sink-coverage lane
+  added, 58 of 132 (43.9%, 95% interval 35.8–52.5%) on a fresh held-out set,
+  against 19 (14.4%) for the detector alone, at about 34 times the alerts.
+  These are leads for review, not findings.
+  [Receipt](docs/evidence/heldout-recall-results-20261206-q6.json)
 - **AI review precision:** 73.4% of findings in the main tier were confirmed
   true by two blind reviewers on a held-out set; the recall target was missed.
   [Results](docs/evidence/checkpoint-20261130/cohortB-prereg.md)
