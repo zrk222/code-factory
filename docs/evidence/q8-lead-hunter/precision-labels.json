@@ -1,0 +1,3554 @@
+{
+ "schema": "factory.lead-precision-labels.v1",
+ "protocol": "deploy/deep-adapters/hunter/labeller.md (Claude Opus and Claude Sonnet, blind and independent) and adjudicator.md (Claude Fable, every disagreement and every UNCLEAR)",
+ "opus": {
+  "L001": {
+   "label": "TP",
+   "reason": "last_error derives from fetch failures of attacker-controlled watched sites and is wrapped in Markup without escaping, rendering raw HTML in the UI."
+  },
+  "L002": {
+   "label": "TP",
+   "reason": "Local branch joins caller-supplied path segments (e.g. chatflow id) with no sanitization before recursive rmSync; traversal segments can delete outside storage."
+  },
+  "L003": {
+   "label": "TP",
+   "reason": "Shell command string built from tool inputs (targetPath, filesArg) and run via exec; double quotes do not stop $() or backtick expansion."
+  },
+  "L004": {
+   "label": "TP",
+   "reason": "Branch name only has double quotes escaped; $() and backticks still expand inside double quotes when executed via shell exec."
+  },
+  "L005": {
+   "label": "TP",
+   "reason": "pickle.loads on data from a TCPStore reachable over the network; anyone able to write to the store can achieve code execution."
+  },
+  "L006": {
+   "label": "TP",
+   "reason": "Command string interpolates targetPath inside double quotes and executes via shell; path sanitizer is not a shell escaper, so $() injection remains."
+  },
+  "L007": {
+   "label": "TP",
+   "reason": "Blacklist misses newlines, spaces and leading dashes; branchOrFile appended unquoted allows argument injection (e.g. --output) or newline command injection via exec."
+  },
+  "L008": {
+   "label": "TP",
+   "reason": "Branch only escapes quotes; $()/backticks expand in double quotes; repo URL/path interpolated into shell exec string."
+  },
+  "L009": {
+   "label": "TP",
+   "reason": "commitRef escapes only double quotes, strategy is unquoted; shell exec allows $() and argument injection."
+  },
+  "L010": {
+   "label": "TP",
+   "reason": "chatflowid joined into storage path unsanitized; traversal lets directory creation and file writes outside storage root."
+  },
+  "L011": {
+   "label": "TP",
+   "reason": "Message/author are escaped, but targetPath is interpolated unescaped in the shell string executed by exec, allowing $() injection."
+  },
+  "L012": {
+   "label": "TP",
+   "reason": "commitMessage and branch escape only double quotes; $() and backticks still execute in shell exec."
+  },
+  "L013": {
+   "label": "TP",
+   "reason": "Table and schema names are sprintf'd into quoted SQL literals without qstr/escaping; applications passing user-influenced table names get SQL injection."
+  },
+  "L014": {
+   "label": "TP",
+   "reason": "last_notification_error, which may contain remote service response text, is wrapped in Markup unescaped and rendered as HTML."
+  },
+  "L015": {
+   "label": "TP",
+   "reason": "role from REST filter query parameter concatenated into sort SQL expression without validation, enabling SQL injection via sort."
+  },
+  "L016": {
+   "label": "TP",
+   "reason": "Raw ObjectInputStream.readObject on raft sync bytes with no class filter; raft port peers/network input can trigger Java deserialization gadgets."
+  },
+  "L017": {
+   "label": "TP",
+   "reason": "Blacklist omits newlines, quotes and leading dashes; commit refs appended unquoted enable argument injection, newline enables command injection under shell exec."
+  },
+  "L018": {
+   "label": "UNCLEAR",
+   "reason": "Unauthenticated config set endpoint, but whether Configuration.set or later reads deserialize values unsafely is not shown."
+  },
+  "L019": {
+   "label": "TP",
+   "reason": "Serves report files as text/html/JS from Jenkins origin without CSP/sandbox; report content influenced by job users enables stored XSS."
+  },
+  "L020": {
+   "label": "TP",
+   "reason": "Check '\"../\" in list' tests list elements, not substrings; '..' segments pass, and prefix startswith check lets writes into other minions' cache dirs."
+  },
+  "L021": {
+   "label": "TP",
+   "reason": "entityType query parameter formatted directly into SQL condition string without escaping or parameter binding."
+  },
+  "L022": {
+   "label": "TP",
+   "reason": "Uploaded file.filename embedded unsanitized in path; '../' in filename writes outside temp directory."
+  },
+  "L023": {
+   "label": "TP",
+   "reason": "onto/upstream escape only double quotes and strategy options are unquoted; shell exec allows $() and argument injection."
+  },
+  "L024": {
+   "label": "TP",
+   "reason": "branchName interpolated into double-quoted shell string without any escaping; quotes or $() enable command injection via exec."
+  },
+  "L025": {
+   "label": "TP",
+   "reason": "gaID from site settings concatenated unescaped into script tag and JS string; an editor can inject script for all visitors."
+  },
+  "L026": {
+   "label": "TP",
+   "reason": "eval of LLM-supplied calc string; empty globals dict does not block builtins (Python injects __builtins__), so attacker-influenced input achieves arbitrary code execution."
+  },
+  "L027": {
+   "label": "UNCLEAR",
+   "reason": "fileName concatenated into unlink path without sanitization, but the caller and origin of fileName are not shown, so attacker control cannot be confirmed."
+  },
+  "L028": {
+   "label": "TP",
+   "reason": "escapeshellcmd does not prevent argument injection; POSTed entity with spaces or paths injects extra arguments into sudo mv."
+  },
+  "L029": {
+   "label": "TP",
+   "reason": "branchName interpolated into double-quoted shell string run via exec; $() and backticks still expand inside double quotes; refine appears only to ensure presence."
+  },
+  "L030": {
+   "label": "TP",
+   "reason": "name is regex-validated but url is interpolated unvalidated into double-quoted shell command; $() or quote breakout allows command injection."
+  },
+  "L031": {
+   "label": "TP",
+   "reason": "escapeshellcmd leaves ../ intact; POSTed entity traverses out of /tmp, and sudo mv then writes key files to attacker-chosen locations."
+  },
+  "L032": {
+   "label": "TP",
+   "reason": "applicationType query parameter is formatted directly into a SQL literal without escaping."
+  },
+  "L033": {
+   "label": "TP",
+   "reason": "table and schema are sprintf'd into quoted SQL literals without escaping or quoting; callers passing user-influenced names get SQL injection."
+  },
+  "L034": {
+   "label": "TP",
+   "reason": "When name mismatch is ignored it also clears RemoteCertificateChainErrors, accepting untrusted certificate chains and enabling MITM."
+  },
+  "L035": {
+   "label": "TP",
+   "reason": "Minion-supplied jid joined into filesystem path without cleaning; traversal lets a minion read/compare arbitrary files outside the publish_auth cache."
+  },
+  "L036": {
+   "label": "TP",
+   "reason": "strategy and strategyOption appended unquoted, and other values only escape quotes inside double quotes; $() still expands, so command injection."
+  },
+  "L037": {
+   "label": "TP",
+   "reason": "testCaseResolutionStatusType query parameter formatted directly into SQL literal without escaping."
+  },
+  "L038": {
+   "label": "TP",
+   "reason": "Entity from POST, only escapeshellcmd'd, builds key path used by sudo mv; ../ traversal and argument injection both possible."
+  },
+  "L039": {
+   "label": "TP",
+   "reason": "installAction from $_REQUEST is concatenated into include path with only trim; ../ lets attacker include arbitrary .php files (LFI)."
+  },
+  "L040": {
+   "label": "UNCLEAR",
+   "reason": "Zone, host and record data interpolated unquoted into PowerShell; injection possible, but values come from provider configuration whose trust level is not shown."
+  },
+  "L041": {
+   "label": "FP",
+   "reason": "Screenshot output path intentionally accepts absolute paths in a local tool; relative join to Downloads is a convenience, not a security boundary."
+  },
+  "L042": {
+   "label": "TP",
+   "reason": "Blocklist omits quotes, newlines and leading dashes; commit is appended unquoted to a shell command, allowing newline command injection or argument injection."
+  },
+  "L043": {
+   "label": "TP",
+   "reason": "User comment text appended raw into HTML with only newline replacement; no encoding visible, enabling stored XSS."
+  },
+  "L044": {
+   "label": "TP",
+   "reason": "minc query-string value assigned to Label.Text, which renders unencoded HTML: reflected XSS."
+  },
+  "L045": {
+   "label": "UNCLEAR",
+   "reason": "Minion id formatted into pki path without cleaning, but load is from an authenticated minion and impact/validation of id upstream is not shown."
+  },
+  "L046": {
+   "label": "TP",
+   "reason": "User-controlled file path/name expanded into command args; when hooks run via configured shell -c, filenames are injected into shell script."
+  },
+  "L047": {
+   "label": "TP",
+   "reason": "branchName and newBranchName interpolated in double quotes into an exec'd shell command; $() expansion permits command injection."
+  },
+  "L048": {
+   "label": "TP",
+   "reason": "Serves build-generated report HTML as text/html from Jenkins origin without CSP or sandbox; job content can achieve stored XSS."
+  },
+  "L049": {
+   "label": "TP",
+   "reason": "userId interpolated into admin API URL path without encoding or validation; ../ segments can redirect privileged requests to other endpoints."
+  },
+  "L050": {
+   "label": "TP",
+   "reason": "Request body base64-decoded and passed to cloudpickle.loads on an HTTP endpoint with no auth shown: arbitrary code execution."
+  },
+  "L051": {
+   "label": "TP",
+   "reason": "Request-supplied locale and namespace (dots turned into slashes) go unvalidated into the translation loader, which builds include paths from them; traversal can load arbitrary PHP files."
+  },
+  "L052": {
+   "label": "TP",
+   "reason": "File paths are wrapped in double quotes with only quote escaping before shell exec; $() and backticks still expand, so attacker-influenced paths inject commands."
+  },
+  "L053": {
+   "label": "TP",
+   "reason": "The remote is sanitized, but targetPath is placed in a shell string in double quotes and run via exec; $() expansion is not prevented by the visible code."
+  },
+  "L054": {
+   "label": "TP",
+   "reason": "The testPlatform query parameter is String.format-ed directly into a SQL LIKE clause without escaping or binding."
+  },
+  "L055": {
+   "label": "TP",
+   "reason": "A shell command string built from the path, commit refs and file (file in double quotes) is run via exec; double quotes do not stop $() substitution."
+  },
+  "L056": {
+   "label": "TP",
+   "reason": "The client-supplied upload filename is joined into the temp dir unsanitized; '../' or an absolute name writes arbitrary files."
+  },
+  "L057": {
+   "label": "UNCLEAR",
+   "reason": "The item title goes unescaped into RSS XML, but titles come from site authors; the context does not show whether untrusted users control them or how the feed is rendered."
+  },
+  "L058": {
+   "label": "TP",
+   "reason": "The selectize render ignores the escape function and concatenates the term/tag name into HTML; user-created tags give stored XSS."
+  },
+  "L059": {
+   "label": "TP",
+   "reason": "The page title is inserted unescaped into an HTML anchor title and body in the CMS report; a content author can inject script that runs for admins."
+  },
+  "L060": {
+   "label": "TP",
+   "reason": "$group (from the request route) is echoed raw into an HTML attribute with <?= ?>, giving reflected XSS; other outputs nearby use htmlentities."
+  },
+  "L061": {
+   "label": "TP",
+   "reason": "The query includes a filter string built by interpolating metadata filter keys/values into SQL, then executed directly; filters can come from end-user queries."
+  },
+  "L062": {
+   "label": "TP",
+   "reason": "The filename is sanitized, but the path segments (e.g. chatflow/chat IDs from requests) are joined into the storage dir unchecked, allowing traversal and arbitrary writes."
+  },
+  "L063": {
+   "label": "UNCLEAR",
+   "reason": "unlink on uploadsFolderPath/fileName; fileName's origin (client mutation argument or server-generated) and any validation are not shown."
+  },
+  "L064": {
+   "label": "TP",
+   "reason": "A file:// image_href is only checked with isfile and then linked/copied into the deploy image; API users can read arbitrary conductor files."
+  },
+  "L065": {
+   "label": "TP",
+   "reason": "eval with empty globals still injects __builtins__; calc comes from LLM output that prompt injection can steer, so arbitrary code can run."
+  },
+  "L066": {
+   "label": "UNCLEAR",
+   "reason": "file_get_contents uses the manifest item location without traversal checks; whether untrusted users can set location is not shown."
+  },
+  "L067": {
+   "label": "TP",
+   "reason": "The resource name from the URL is combined with a directory without '..' checks once the hash matches a known entry, giving file read traversal when alternate directories (debug) are enabled."
+  },
+  "L068": {
+   "label": "TP",
+   "reason": "Caption, legend and data attributes from wiki action parameters are concatenated unescaped into HTML and echoed; page editors can inject script."
+  },
+  "L069": {
+   "label": "TP",
+   "reason": "The inCwd check uses startsWith without a separator (sibling-prefix bypass), so symlinks can escape and later file writes follow them outside the extraction dir."
+  },
+  "L070": {
+   "label": "TP",
+   "reason": "The user id is interpolated into the admin URL path without encoding or validation; '../' segments can redirect privileged service_role requests to other endpoints."
+  },
+  "L071": {
+   "label": "TP",
+   "reason": "The serde is chosen from the client Content-Type header; ALL_SERDE includes a pickle serializer, enabling unsafe deserialization of request bodies."
+  },
+  "L072": {
+   "label": "TP",
+   "reason": "The optional udid string goes into a shell command via exec without quoting or validation; other parameters are numbers."
+  },
+  "L073": {
+   "label": "TP",
+   "reason": "ref_doc_id is f-string interpolated into a DELETE SQL statement in single quotes without escaping or parameters."
+  },
+  "L074": {
+   "label": "TP",
+   "reason": "The repo URL, target path and branch are put in double quotes in a shell string for exec; only quotes are escaped, so $() and backticks still expand."
+  },
+  "L075": {
+   "label": "TP",
+   "reason": "repo_path comes from the last URL segment and is appended to the sites directory without validation; '..' segments allow traversal for git create/pull and site load."
+  },
+  "L076": {
+   "label": "TP",
+   "reason": "POST entity only passes through escapeshellcmd, which leaves ../ intact; the path is concatenated into /tmp and WireGuard key paths that sudo mv then writes. An authenticated user can traverse."
+  },
+  "L077": {
+   "label": "TP",
+   "reason": "safeFile is placed in double quotes, but the filter strips neither the double quote nor newline, so the quote can be closed and a newline used to inject a new shell command."
+  },
+  "L078": {
+   "label": "UNCLEAR",
+   "reason": "file_put_contents writes to basePath plus item location without validating it; the shown context does not show whether location can come from user-editable outline data."
+  },
+  "L079": {
+   "label": "TP",
+   "reason": "The file key is interpolated straight into the uploads folder path for fs.readFile with no normalization or ../ check; in realistic use key comes from a file-read request."
+  },
+  "L080": {
+   "label": "TP",
+   "reason": "targetPath (user path or session dir) goes inside double quotes in an exec'd shell string; sanitizePath checks traversal, not shell metacharacters, so $() or backticks run."
+  },
+  "L081": {
+   "label": "UNCLEAR",
+   "reason": "Code is built from a template with placeholders and run in NodeVM; how the substituted body and options are escaped is not visible."
+  },
+  "L082": {
+   "label": "UNCLEAR",
+   "reason": "Tags are concatenated into RSS XML unescaped; they are author-supplied site metadata, and whether untrusted users control them or feed readers render them is not determinable."
+  },
+  "L083": {
+   "label": "UNCLEAR",
+   "reason": "This stores arbitrary config key/values; whether Configuration.set or get deserializes them unsafely (for example with pickle) is not shown."
+  },
+  "L084": {
+   "label": "TP",
+   "reason": "classes, data attributes, caption and legend from the attach action parameters (page content written by wiki editors) are concatenated into HTML without escaping: stored XSS."
+  },
+  "L085": {
+   "label": "TP",
+   "reason": "targetPath is in double quotes in a shell command without metacharacter escaping; branchOrFile is appended unquoted and newline is not filtered, allowing command or option injection."
+  },
+  "L086": {
+   "label": "TP",
+   "reason": "last_error, derived from fetched remote content or errors, is wrapped in Markup, which marks it safe and bypasses autoescaping: XSS from watched-site-controlled text."
+  },
+  "L087": {
+   "label": "TP",
+   "reason": "The serde is chosen from the client-supplied Content-Type, which can select a pickle serde, so an untrusted request body is deserialized: RCE."
+  },
+  "L088": {
+   "label": "TP",
+   "reason": "Only double quotes are escaped in initialBranch; inside double quotes $() and backticks still expand in the exec'd shell string."
+  },
+  "L089": {
+   "label": "TP",
+   "reason": "targetPath, branch and commitMessage are placed in double-quoted shell strings with only quotes escaped; $() or backtick substitution allows command injection."
+  },
+  "L090": {
+   "label": "TP",
+   "reason": "The udid tool argument is user/LLM-controlled and is interpolated unquoted into an execAsync shell command; no validation is visible."
+  },
+  "L091": {
+   "label": "TP",
+   "reason": "targetPath goes into a double-quoted shell command; sanitizePath does not neutralize $() or backticks, so command injection is possible."
+  },
+  "L092": {
+   "label": "TP",
+   "reason": "The stash message escapes only double quotes before going into a double-quoted shell string; $() or backticks execute when the command runs."
+  },
+  "L093": {
+   "label": "TP",
+   "reason": "filename from the request query string is joined to imgs_dir and opened with no traversal check; ../ or an absolute path reads arbitrary files."
+  },
+  "L094": {
+   "label": "TP",
+   "reason": "$_GET['file'] is echoed unescaped into a hidden input value attribute (and an h3): reflected XSS."
+  },
+  "L095": {
+   "label": "TP",
+   "reason": "escapeshellcmd does not stop spaces, so entity can add extra arguments to sudo mv (argument injection) and ../ traversal."
+  },
+  "L096": {
+   "label": "TP",
+   "reason": "The request context field is base64-decoded and passed to cloudpickle.loads from an HTTP endpoint: arbitrary code execution."
+  },
+  "L097": {
+   "label": "TP",
+   "reason": "Key text from the action input is placed in an AppleScript inside single quotes passed to os.system; a single quote in the input breaks out to the shell."
+  },
+  "L098": {
+   "label": "TP",
+   "reason": "Report files whose content can be influenced by build output are served as text/html or SVG from the Jenkins origin, enabling XSS by anyone who can influence report content."
+  },
+  "L099": {
+   "label": "TP",
+   "reason": "commit2 is appended unquoted; the filter misses newline and leading dashes, allowing command injection or git option injection (for example --output)."
+  },
+  "L100": {
+   "label": "TP",
+   "reason": "jid from the minion payload is joined into the cache path without cleaning; a minion can traverse to read or compare arbitrary files on the master."
+  },
+  "L101": {
+   "label": "UNCLEAR",
+   "reason": "Reads basePath . location with no containment check, but the origin of item location (editable manifest vs trusted) is not shown in context."
+  },
+  "L102": {
+   "label": "TP",
+   "reason": "POST entity only escapeshellcmd'd; spaces and ../ remain, allowing extra arguments to tee/mv and traversal in sudo commands."
+  },
+  "L103": {
+   "label": "UNCLEAR",
+   "reason": "new File(_baseDir, path) has no normalization or containment check, but whether path derives from unnormalized request input is not shown."
+  },
+  "L104": {
+   "label": "TP",
+   "reason": "branchOrFile blacklist misses newlines, spaces and leading dashes; string passed to shell exec enables command/argument injection from tool input."
+  },
+  "L105": {
+   "label": "TP",
+   "reason": "udid tool input (via getBootedDeviceId) interpolated unquoted into shell command executed by execAsync; no sanitization shown."
+  },
+  "L106": {
+   "label": "FP",
+   "reason": "Table name passed to MetaColumns is developer-supplied metadata in normal library use, not attacker-controlled input."
+  },
+  "L107": {
+   "label": "FP",
+   "reason": "Tool explicitly accepts arbitrary absolute output paths by design; path resolution helper is not a traversal weakness itself."
+  },
+  "L108": {
+   "label": "FP",
+   "reason": "TLS verification skip is driven by explicit user option TLSVerify; not an unconditional certificate bypass."
+  },
+  "L109": {
+   "label": "TP",
+   "reason": "Condition aggregates query params (assignee, alertType, etc.) formatted directly into SQL without escaping; returned WHERE clause carries injection."
+  },
+  "L110": {
+   "label": "TP",
+   "reason": "repositoryUrl used unsanitized; Zod URL validation permits shell metacharacters like $() later interpolated into git clone shell command."
+  },
+  "L111": {
+   "label": "UNCLEAR",
+   "reason": "Logo value stored raw into manifest; no file operation at this line, and later use of logo in file access is not shown."
+  },
+  "L112": {
+   "label": "TP",
+   "reason": "pickle.loads on bytes from a network TCPStore; any party able to reach the store can inject malicious pickles, giving RCE."
+  },
+  "L113": {
+   "label": "TP",
+   "reason": "Locale names, addable via new-locale form input, echoed without escaping into HTML; stored XSS."
+  },
+  "L114": {
+   "label": "TP",
+   "reason": "sanitizePath only normalizes paths; double-quoted shell string still expands $() and backticks, so path inputs inject commands."
+  },
+  "L115": {
+   "label": "UNCLEAR",
+   "reason": "fileName joined to uploads folder without sanitization, but whether it comes from user-controlled import request is not shown."
+  },
+  "L116": {
+   "label": "UNCLEAR",
+   "reason": "Writes to uploadsFolderPath/fileName without containment check; provenance of fileName not visible in context."
+  },
+  "L117": {
+   "label": "TP",
+   "reason": "$group (route parameter) echoed without escaping into HTML; reflected XSS."
+  },
+  "L118": {
+   "label": "UNCLEAR",
+   "reason": "Selector interpolated unescaped into JavaScript string; exploitable only if callers pass untrusted selectors, which context cannot show."
+  },
+  "L119": {
+   "label": "TP",
+   "reason": "output_path and udid interpolated unquoted into shell command run by execAsync; command injection via tool input."
+  },
+  "L120": {
+   "label": "UNCLEAR",
+   "reason": "fileName concatenated into read path without sanitization; whether attacker controls fileName is not shown."
+  },
+  "L121": {
+   "label": "TP",
+   "reason": "filter.getCondition() embeds unescaped user query params and is passed as raw SQL fragment to listAfter."
+  },
+  "L122": {
+   "label": "TP",
+   "reason": "entityType query parameter formatted directly into SQL condition string without escaping or binding."
+  },
+  "L123": {
+   "label": "TP",
+   "reason": "assignee query parameter formatted directly into SQL condition without escaping or parameter binding."
+  },
+  "L124": {
+   "label": "TP",
+   "reason": "paths (e.g. chatflow/chat IDs from requests) joined into storage path without sanitization; only filename is sanitized, allowing traversal."
+  },
+  "L125": {
+   "label": "TP",
+   "reason": "pickle.loads on user-supplied preferences; Fernet key is md5 of a config password (possibly empty, thus predictable), so attackers can forge payloads."
+  },
+  "L126": {
+   "label": "TP",
+   "reason": "Empty PullOptions leaves TLSVerify false, so getDestArtifact sets DockerInsecureSkipTLSVerify true; machine images are pulled without certificate verification, enabling MITM."
+  },
+  "L127": {
+   "label": "TP",
+   "reason": "branchOrPath goes into a shell string with only a blacklist; quotes and newlines are not stripped and leading dashes are allowed, so command or argument injection is possible."
+  },
+  "L128": {
+   "label": "UNCLEAR",
+   "reason": "filesArg is placed into a shell command, but the quoting and validation are done outside the shown context, so their adequacy cannot be judged."
+  },
+  "L129": {
+   "label": "TP",
+   "reason": "The supportedDataType query parameter is formatted straight into the SQL LIKE condition with no escaping or parameterization."
+  },
+  "L130": {
+   "label": "TP",
+   "reason": "str_replace([] ...) is a no-op, so the request locale goes unsanitized into addLocale, which creates locale directories and output; this allows traversal and stored injection."
+  },
+  "L131": {
+   "label": "TP",
+   "reason": "An unauthenticated HTTP endpoint passes the request's command, args and env directly to add_mcp_tool, which launches the command, giving arbitrary command execution."
+  },
+  "L132": {
+   "label": "TP",
+   "reason": "TLS verification is skipped whenever pullOptions.TLSVerify is false, and the constructor's default is a zero-value PullOptions, so image lookups disable cert checks."
+  },
+  "L133": {
+   "label": "TP",
+   "reason": "The query interpolates a filter string built from metadata filter values with f-strings, with no parameterization, and executes it. Filter values can come from user queries."
+  },
+  "L134": {
+   "label": "TP",
+   "reason": "The testCaseStatus query parameter is formatted into the SQL condition without escaping, unlike entityFQN, which is escaped."
+  },
+  "L135": {
+   "label": "TP",
+   "reason": "commitMessage only has double quotes escaped inside a double-quoted shell string, so $() and backticks still execute through execAsync."
+  },
+  "L136": {
+   "label": "UNCLEAR",
+   "reason": "The minion id is joined into the cache path; whether the master validated the id against the authenticated minion before the returner is not visible."
+  },
+  "L137": {
+   "label": "UNCLEAR",
+   "reason": "The command has only constant flags plus targetPath in double quotes; whether the path sanitizer blocks shell metacharacters is not shown."
+  },
+  "L138": {
+   "label": "TP",
+   "reason": "commit refs are unquoted and only a blacklist is applied; spaces, newlines and leading dashes such as --output= remain, allowing argument or command injection."
+  },
+  "L139": {
+   "label": "TP",
+   "reason": "commitRef escapes only double quotes inside a double-quoted shell string, so $() still runs, and strategy and mainline are interpolated unquoted into execAsync."
+  },
+  "L140": {
+   "label": "TP",
+   "reason": "torch.load without weights_only is called on a file fetched from a user-specified Hub repo or path, so a malicious checkpoint gives pickle code execution."
+  },
+  "L141": {
+   "label": "TP",
+   "reason": "fileName is interpolated unsanitized into the write path under the uploads folder, so traversal sequences can write files outside it."
+  },
+  "L142": {
+   "label": "TP",
+   "reason": "The alertType query parameter is formatted directly into the SQL condition without escaping."
+  },
+  "L143": {
+   "label": "TP",
+   "reason": "The raw watch URL is inserted into Markup HTML unescaped when Jinja rendering fails, giving reflected or stored XSS through the flash message. The SQL lead does not apply."
+  },
+  "L144": {
+   "label": "TP",
+   "reason": "File paths and usernames are expanded into the command arguments; when a shell is configured, attacker-chosen file names are injected into shell code."
+  },
+  "L145": {
+   "label": "UNCLEAR",
+   "reason": "The paths are joined without sanitization and deleted recursively, but the callers that supply them are not shown, so whether an attacker controls them is unknown."
+  },
+  "L146": {
+   "label": "TP",
+   "reason": "Item tags are concatenated unescaped into XML attributes of the Atom feed, as are title and description, so content authors can inject markup or script."
+  },
+  "L147": {
+   "label": "TP",
+   "reason": "Attribute names and values from Markdown are accepted with no allowlist, so untrusted Markdown can add event handler attributes like onclick, which is XSS."
+  },
+  "L148": {
+   "label": "TP",
+   "reason": "ref_doc_id is interpolated with an f-string inside quotes in a DELETE statement with no parameterization or escaping."
+  },
+  "L149": {
+   "label": "TP",
+   "reason": "Cookie contents are json_decoded and then passed to unserialize before any decryption or authentication check, so an attacker-supplied cookie gives PHP object injection."
+  },
+  "L150": {
+   "label": "UNCLEAR",
+   "reason": "The file comes from new File(_baseDir, path) with no normalization, but whether path is request-controlled and unnormalized is not visible here."
+  },
+  "L151": {
+   "label": "TP",
+   "reason": "Shell command string run via exec; targetPath in double quotes still expands $() and backticks, and commit filter misses newlines, quotes and leading dashes."
+  },
+  "L152": {
+   "label": "TP",
+   "reason": "testPlatform query parameter is formatted directly into a SQL LIKE literal without escaping or binding."
+  },
+  "L153": {
+   "label": "TP",
+   "reason": "User comment text is appended into HTML without encoding; only newlines are converted, so stored markup/script renders."
+  },
+  "L154": {
+   "label": "TP",
+   "reason": "Shell-executed git push; remote/branch filter allows leading '-' so values like --receive-pack inject options executing a program."
+  },
+  "L155": {
+   "label": "TP",
+   "reason": "Unauthenticated endpoint passes request code to validate_code, which compiles/executes definitions (decorators, defaults), enabling code execution."
+  },
+  "L156": {
+   "label": "TP",
+   "reason": "User-supplied path interpolated into shell command inside double quotes; path sanitization does not remove $() or quotes, enabling command injection."
+  },
+  "L157": {
+   "label": "TP",
+   "reason": "Only double quotes escaped; $() and backticks still expand inside double quotes and backslash is not escaped, so branch name injects shell commands."
+  },
+  "L158": {
+   "label": "TP",
+   "reason": "HTTP request field is base64-decoded and passed to cloudpickle.loads, allowing arbitrary code execution by any client."
+  },
+  "L159": {
+   "label": "TP",
+   "reason": "statusPrefix values split and wrapped in quotes without escaping, then concatenated into SQL condition; quote in input breaks out."
+  },
+  "L160": {
+   "label": "UNCLEAR",
+   "reason": "Copies a file:// image source; whether validate_href restricts allowed source directories is not shown."
+  },
+  "L161": {
+   "label": "TP",
+   "reason": "Record data is interpolated unquoted into a PowerShell command run on the DNS server; metacharacters like ; inject commands."
+  },
+  "L162": {
+   "label": "TP",
+   "reason": "eval of LLM-produced expression; empty globals still expose builtins, so prompt-injected data yields arbitrary code execution."
+  },
+  "L163": {
+   "label": "UNCLEAR",
+   "reason": "gaID stored unfiltered, but how it is later rendered (escaping, context) is not visible."
+  },
+  "L164": {
+   "label": "TP",
+   "reason": "Request locale/namespace passed to translation loader unvalidated; ../ sequences make it include arbitrary PHP files."
+  },
+  "L165": {
+   "label": "TP",
+   "reason": "Remote URL interpolated into double-quoted shell command without sanitization; $() or quote breakout executes commands."
+  },
+  "L166": {
+   "label": "FP",
+   "reason": "Path must be an existing absolute directory, and this computer-use tool already intentionally grants file and shell capabilities."
+  },
+  "L167": {
+   "label": "TP",
+   "reason": "Message escapes only double quotes; $() and backticks expand inside double quotes in exec'd shell command."
+  },
+  "L168": {
+   "label": "TP",
+   "reason": "Public read() deserializes arbitrary stream/file with ObjectInputStream and no class filter; cast occurs after gadget execution."
+  },
+  "L169": {
+   "label": "TP",
+   "reason": "Tag name inserted into double-quoted shell command without escaping; Zod refine only ensures presence, so $() or quotes inject."
+  },
+  "L170": {
+   "label": "TP",
+   "reason": "Manifest logo value, editable by users, concatenated into filesystem paths for reading and writing without traversal checks."
+  },
+  "L171": {
+   "label": "TP",
+   "reason": "File paths sanitized only for traversal, then double-quoted in shell command; $() or embedded quotes still inject."
+  },
+  "L172": {
+   "label": "TP",
+   "reason": "newBranch inserted into double-quoted shell command without any escaping, allowing quote breakout or $() execution."
+  },
+  "L173": {
+   "label": "TP",
+   "reason": "Table name sprintf'd into metadata SQL without quoting/escaping; applications passing request-derived table names get SQL injection."
+  },
+  "L174": {
+   "label": "TP",
+   "reason": "Item location from user-editable manifest concatenated into file_get_contents path without traversal check; contents exposed in public feed."
+  },
+  "L175": {
+   "label": "UNCLEAR",
+   "reason": "Return keys (minion ids) are not path-cleaned here, but whether _return validates the id before writing is not shown."
+  },
+  "L176": {
+   "label": "TP",
+   "reason": "recordData from DNSRecord spec is interpolated unquoted into a PowerShell command run over SSH; no escaping or validation, so a record value can inject extra PowerShell commands."
+  },
+  "L177": {
+   "label": "UNCLEAR",
+   "reason": "Line only stores user-supplied theme image into site metadata; no file operation visible, and how logo is later used for file access is not shown."
+  },
+  "L178": {
+   "label": "TP",
+   "reason": "Blacklist sanitizer misses newlines, quotes and leading dashes; value appended to a shell command executed via exec, allowing command/argument injection."
+  },
+  "L179": {
+   "label": "TP",
+   "reason": "HTTP request field context is base64-decoded and passed to cloudpickle.loads, giving arbitrary code execution to any client of the server endpoint."
+  },
+  "L180": {
+   "label": "TP",
+   "reason": "Single-pass str_replace of '../' and './' is an inadequate traversal guard (absolute paths and crafted sequences pass); new site name is used as filesystem directory."
+  },
+  "L181": {
+   "label": "TP",
+   "reason": "Abbreviation text from user markdown is formatted into raw HTML and emitted via onRawText without escaping, allowing script injection by page editors."
+  },
+  "L182": {
+   "label": "UNCLEAR",
+   "reason": "List-form subprocess avoids shell injection, but option or arbitrary-package injection depends on whether library comes from untrusted callers, which is not shown."
+  },
+  "L183": {
+   "label": "TP",
+   "reason": "Symlink target guard uses dst.startsWith(cwd) without separator check, so sibling directories sharing the prefix pass; archive-controlled linkname can escape extraction dir."
+  },
+  "L184": {
+   "label": "TP",
+   "reason": "Name from URL only has '..' collapsed; an absolute or encoded-slash name makes os.path.join discard tmpdir, writing outside the download directory. No containment check."
+  },
+  "L185": {
+   "label": "TP",
+   "reason": "Decoded resource name from URL is combined with directory via Path.Combine without traversal check, then served if exists, enabling arbitrary file read when alternate directories enabled."
+  },
+  "L186": {
+   "label": "TP",
+   "reason": "Opens for writing a filename derived from the package URL by _resolve_download_filename, which lacks containment check; malicious index URL can write arbitrary files."
+  },
+  "L187": {
+   "label": "TP",
+   "reason": "Table caption text from user markdown is inserted into raw HTML caption without escaping and emitted as raw HTML, enabling XSS."
+  },
+  "L188": {
+   "label": "TP",
+   "reason": "Character blacklist omits newline, quotes, backslash and leading dashes; result is concatenated into a shell command, so injection remains possible."
+  },
+  "L189": {
+   "label": "TP",
+   "reason": "Abbreviation title and text from user markdown are formatted into raw HTML attribute and body without escaping, allowing attribute breakout and script injection."
+  },
+  "L190": {
+   "label": "TP",
+   "reason": "alertType query parameter is String.format-ed directly into a SQL condition inside quotes without escaping or binding, allowing SQL injection."
+  },
+  "L191": {
+   "label": "TP",
+   "reason": "Minion-supplied pillarenv/saltenv is substituted into pillar_roots paths without validation, so '../' values let a minion point pillar roots at arbitrary master directories."
+  },
+  "L192": {
+   "label": "TP",
+   "reason": "targetPath is wrapped only in double quotes in a shell command; $() and backticks still expand, and sanitizePath is path normalisation, not shell escaping."
+  },
+  "L193": {
+   "label": "TP",
+   "reason": "Action data keys and values are concatenated into HTML attributes without escaping and echoed, allowing attribute breakout XSS by page editors."
+  },
+  "L194": {
+   "label": "FP",
+   "reason": "Requested file is checked by canonical path against the report directory before serving; prefix-only weakness needs a sibling report dir and is a largely adequate guard."
+  },
+  "L195": {
+   "label": "TP",
+   "reason": "fileName parameter is interpolated into a local filesystem path for write and read without basename or traversal checks."
+  },
+  "L196": {
+   "label": "TP",
+   "reason": "$_GET['file'] is echoed directly into HTML heading and attribute without escaping: reflected XSS."
+  },
+  "L197": {
+   "label": "TP",
+   "reason": "Commit ref blacklist misses newlines, quotes and dashes; value is appended to a shell command executed via exec, enabling command/option injection."
+  },
+  "L198": {
+   "label": "TP",
+   "reason": "Page portion of user-supplied filename (may contain ../) is concatenated into upload destination path in safe mode without sanitization, enabling traversal on upload."
+  },
+  "L199": {
+   "label": "TP",
+   "reason": "fileName (import key) is concatenated into a local path for writeFile without traversal checks, so a crafted name writes outside the uploads folder."
+  },
+  "L200": {
+   "label": "TP",
+   "reason": "Page title value is inserted unescaped into HTML attribute and link text in the CMS report, allowing stored XSS by content editors."
+  },
+  "L201": {
+   "label": "UNCLEAR",
+   "reason": "Bucket name is interpolated into DROP TABLE DDL by the SQL generator; whether bucket names are validated or quoted upstream is not visible in context."
+  },
+  "L202": {
+   "label": "FP",
+   "reason": "List-form subprocess without shell; library only becomes one uv argument. Uninstalling a named package is the intended feature, and no meaningful injection is evident."
+  },
+  "L203": {
+   "label": "TP",
+   "reason": "MCP tool input 'text' is interpolated unquoted into a shell command string run by exec, so shell metacharacters allow command injection."
+  },
+  "L204": {
+   "label": "TP",
+   "reason": "QueryString 'CKEditor' is inserted unencoded into generated JavaScript, which allows script injection (reflected XSS) through a crafted URL."
+  },
+  "L205": {
+   "label": "TP",
+   "reason": "Locale values, which users can add through the new-locale form, are echoed unescaped into option value and text, giving stored XSS in the translation manager UI."
+  },
+  "L206": {
+   "label": "TP",
+   "reason": "When the name-mismatch flag is set, the validator also clears RemoteCertificateChainErrors, so untrusted or self-signed chains pass whenever the hostname mismatches."
+  },
+  "L207": {
+   "label": "TP",
+   "reason": "The entityType query parameter is formatted directly into a SQL condition string with quotes and no escaping or binding, so a request parameter can inject SQL."
+  },
+  "L208": {
+   "label": "TP",
+   "reason": "Tab name and description, which editors control, are formatted into HTML attributes and content without encoding, giving stored XSS in the console module."
+  },
+  "L209": {
+   "label": "TP",
+   "reason": "The optional 'duration' string (and udid) from tool input is interpolated unquoted into a shell command string, so command injection is possible."
+  },
+  "L210": {
+   "label": "UNCLEAR",
+   "reason": "The ref and filePath are regex-restricted to safe characters, but targetPath sits inside double quotes in the shell string, and its sanitization (against $() or backticks) is not shown."
+  },
+  "L211": {
+   "label": "TP",
+   "reason": "An unauthenticated HTTP endpoint passes an arbitrary string to pip install, which allows options, URLs or malicious packages and so arbitrary code execution on the server."
+  },
+  "L212": {
+   "label": "TP",
+   "reason": "strategyOption is appended to the shell command unquoted and unsanitized, so shell metacharacters give command injection."
+  },
+  "L213": {
+   "label": "TP",
+   "reason": "File paths are only path-normalized and then wrapped in double quotes in a shell string; $() or backticks still expand, so command injection is possible."
+  },
+  "L214": {
+   "label": "TP",
+   "reason": "Branch is escaped only for double quotes, so $() and backtick substitution still run inside the double-quoted shell argument."
+  },
+  "L215": {
+   "label": "UNCLEAR",
+   "reason": "Remote and branch are whitelist-filtered, which removes shell metacharacters, but a leading '-' still allows option injection; how targetPath is sanitized is not shown."
+  },
+  "L216": {
+   "label": "FP",
+   "reason": "The import ID comes from the Terraform operator's own configuration or state, so the input is trusted and there is no realistic attacker-controlled path."
+  },
+  "L217": {
+   "label": "TP",
+   "reason": "last_error, which derives from remote fetch responses, is wrapped in Markup without escaping and rendered as HTML, so stored XSS is possible."
+  },
+  "L218": {
+   "label": "TP",
+   "reason": "The blacklist misses newlines and leading dashes; branchOrFile is appended unquoted to the shell command, which allows command or argument injection (for example --output)."
+  },
+  "L219": {
+   "label": "UNCLEAR",
+   "reason": "filter.getCondition() goes into @Define as raw SQL; whether ListFilter escapes the request-derived values is not visible here."
+  },
+  "L220": {
+   "label": "UNCLEAR",
+   "reason": "$description is placed unescaped into a meta attribute, but its source and any sanitization are not shown in context."
+  },
+  "L221": {
+   "label": "TP",
+   "reason": "The git email from config, editable through the web settings, is concatenated into shell_exec inside double quotes without escaping, so command injection is possible."
+  },
+  "L222": {
+   "label": "TP",
+   "reason": "The uploaded filename is joined directly to input_dir and opened for writing; only the extension is checked, so ../ traversal can write outside the directory."
+  },
+  "L223": {
+   "label": "UNCLEAR",
+   "reason": "filter.getCondition() is passed as a raw SQL fragment; this context does not show whether the condition building escapes user parameters."
+  },
+  "L224": {
+   "label": "TP",
+   "reason": "The command and args from an unauthenticated HTTP add_mcp_tool request are used to spawn a server process, which means arbitrary command execution."
+  },
+  "L225": {
+   "label": "TP",
+   "reason": "Group keys and values, which users can create through the new-group input, are echoed unescaped into option attributes and text, giving stored XSS."
+  },
+  "L226": {
+   "label": "TP",
+   "reason": "role comes from REST request filter and is concatenated into a sort expression used in SQL ORDER BY without validation."
+  },
+  "L227": {
+   "label": "UNCLEAR",
+   "reason": "get_temporary_memory implementation and storage format not shown; cannot tell whether agent_id leads to unsafe deserialization of attacker-controlled data."
+  },
+  "L228": {
+   "label": "TP",
+   "reason": "Redirect sanitizer only blocks '//' prefix; '/\\evil.com' passes and browsers treat it as protocol-relative, enabling open redirect."
+  },
+  "L229": {
+   "label": "TP",
+   "reason": "ref_doc_id interpolated directly into a DELETE SQL string via f-string, no parameterization or escaping."
+  },
+  "L230": {
+   "label": "TP",
+   "reason": "Uploaded file.filename joined to input_dir and opened for write; only extension checked, so '../' traversal allows arbitrary file write."
+  },
+  "L231": {
+   "label": "TP",
+   "reason": "targetPath from tool input placed in double-quoted shell string run by exec; path sanitization does not neutralize $() or backticks."
+  },
+  "L232": {
+   "label": "UNCLEAR",
+   "reason": "Endpoint accepts arbitrary 'function' payload, likely deserialized in add_tool, but add_tool implementation is not shown."
+  },
+  "L233": {
+   "label": "TP",
+   "reason": "ref regex allows leading '-', enabling git option/argument injection (e.g. --output); command executed via shell with unsanitized targetPath."
+  },
+  "L234": {
+   "label": "UNCLEAR",
+   "reason": "Origin of fileName is not shown; whether it is user-controlled and could contain traversal sequences cannot be determined."
+  },
+  "L235": {
+   "label": "TP",
+   "reason": "input.commitish appended inside double quotes without escaping and run through shell exec; $() or quote breaking injects commands."
+  },
+  "L236": {
+   "label": "TP",
+   "reason": "cloudpickle.loads on base64 response_format taken directly from HTTP request body: arbitrary code execution."
+  },
+  "L237": {
+   "label": "TP",
+   "reason": "Raw Java ObjectInputStream.readObject on raft sync bytes without class filtering; network-reachable raft peers can send gadget payloads."
+  },
+  "L238": {
+   "label": "TP",
+   "reason": "targetPath from tool input interpolated into double-quoted shell command; sanitizePath does not stop $() or backtick substitution."
+  },
+  "L239": {
+   "label": "TP",
+   "reason": "Request-supplied targetFilename concatenated into path passed to deleteFile without visible sanitization; '../' could delete files outside the folder."
+  },
+  "L240": {
+   "label": "TP",
+   "reason": "input.expire inserted into double-quoted shell command without escaping; command substitution or quote breaking possible."
+  },
+  "L241": {
+   "label": "TP",
+   "reason": "role from request filter concatenated into sort mapping SQL expression without validation."
+  },
+  "L242": {
+   "label": "TP",
+   "reason": "pickle.loads on unencrypted preferences supplied by the client (URL/cookie) allows arbitrary code execution."
+  },
+  "L243": {
+   "label": "TP",
+   "reason": "Only double quotes escaped; $() and backticks still expand inside double quotes in shell exec, allowing command injection via upstream."
+  },
+  "L244": {
+   "label": "TP",
+   "reason": "Stash message only escapes double quotes; $() and backticks still execute within double-quoted shell string."
+  },
+  "L245": {
+   "label": "TP",
+   "reason": "uid interpolated unencoded into admin API URL path; '../' or '?' lets caller-influenced ids reach other privileged admin endpoints."
+  },
+  "L246": {
+   "label": "TP",
+   "reason": "userId and factor id interpolated unencoded into DELETE admin URL path, enabling path traversal to other admin endpoints."
+  },
+  "L247": {
+   "label": "TP",
+   "reason": "Builds shell command with targetPath in double quotes, then appends message escaping only quotes; executed via shell exec, injection possible."
+  },
+  "L248": {
+   "label": "TP",
+   "reason": "roleFilter formats request-supplied role value directly into SQL column expression via Sprintf, enabling SQL injection."
+  },
+  "L249": {
+   "label": "TP",
+   "reason": "$locale, originating from the add-locale form input, is echoed unescaped into HTML attribute and body, allowing stored XSS."
+  },
+  "L250": {
+   "label": "TP",
+   "reason": "Front-end supplied item location kept verbatim and later used as filesystem path for recurseCopy, allowing traversal outside site directory."
+  },
+  "L251": {
+   "label": "TP",
+   "reason": "last_error (derived from fetched remote content/errors) is interpolated into Markup without escaping, marking attacker-influenced text as safe HTML."
+  },
+  "L252": {
+   "label": "TP",
+   "reason": "Tag create builds shell command; message only escapes double quotes, so $() or backticks inside double quotes execute; commitRef/tagName also interpolated into exec string."
+  },
+  "L253": {
+   "label": "UNCLEAR",
+   "reason": "Selector interpolated into JS expression without escaping quotes; whether selectors come from untrusted input depends on library consumers, not shown."
+  },
+  "L254": {
+   "label": "TP",
+   "reason": "Site title from manifest (editable by site users) concatenated into HTML title without escaping; same for description/title meta attributes."
+  },
+  "L255": {
+   "label": "FP",
+   "reason": "Message and author fields are escaped for backslash, quote, backtick and dollar inside double quotes; targetPath sanitized; flags are constants."
+  },
+  "L256": {
+   "label": "UNCLEAR",
+   "reason": "Values are parameterized; only bucket name reaches SQL via GetSqlInsert table name, whose quoting/validation is not shown."
+  },
+  "L257": {
+   "label": "FP",
+   "reason": "Filename is prefixed with temp_prefix and timestamp, so the first path component is a nonexistent directory; traversal sequences cannot resolve outside temp."
+  },
+  "L258": {
+   "label": "TP",
+   "reason": "escapeshellcmd does not stop spaces or ../; entity from POST is used in sudo mv/tee paths, enabling argument injection and path traversal to write arbitrary files."
+  },
+  "L259": {
+   "label": "TP",
+   "reason": "Locale names, added via new-locale form input, are echoed unescaped into HTML and an attribute, enabling stored XSS."
+  },
+  "L260": {
+   "label": "TP",
+   "reason": "Commit ref sanitizer misses newline, quotes, spaces and dashes; appended unquoted to shell command, allowing argument or command injection via newline."
+  },
+  "L261": {
+   "label": "UNCLEAR",
+   "reason": "Site title is written unescaped into RSS XML; editor-controlled, but whether the feed is rendered as executable HTML is not decidable here."
+  },
+  "L262": {
+   "label": "TP",
+   "reason": "inCwd uses plain startsWith(cwd) without trailing separator, so sibling paths like cwd-evil pass; symlink targets can escape extraction dir."
+  },
+  "L263": {
+   "label": "TP",
+   "reason": "Stored file_path (from user-supplied file sources) joined to input_dir; absolute or ../ paths escape and get unlinked."
+  },
+  "L264": {
+   "label": "TP",
+   "reason": "Symlink created from archive linkname guarded only by prefix startsWith check, which is bypassable, allowing symlinks outside the extraction directory."
+  },
+  "L265": {
+   "label": "FP",
+   "reason": "Data deserialized was produced by the application's own pickle.dumps into local configuration storage; no attacker-controlled input shown."
+  },
+  "L266": {
+   "label": "FP",
+   "reason": "List command uses sanitized targetPath and constant flags only; no attacker-controlled data reaches the command."
+  },
+  "L267": {
+   "label": "FP",
+   "reason": "Filenames come from git ls-files (C-quoted special chars) and shell metacharacters are stripped; quoted in command, injection impractical."
+  },
+  "L268": {
+   "label": "TP",
+   "reason": "Tab name inserted into HTML via string.Format without encoding; page names editable by content editors yield stored XSS."
+  },
+  "L269": {
+   "label": "TP",
+   "reason": "Single-pass str_replace of '../' then './' is bypassable (e.g. '.....///' becomes '../'), allowing directory mirror/remove outside site."
+  },
+  "L270": {
+   "label": "TP",
+   "reason": "startPoint is interpolated in double quotes into exec string without validation; $() or backticks execute in the shell."
+  },
+  "L271": {
+   "label": "TP",
+   "reason": "Journal author display name, user-controlled, concatenated into anchor HTML without encoding, causing stored XSS."
+  },
+  "L272": {
+   "label": "TP",
+   "reason": "uid interpolated into admin URL path without validation or encoding; ../ segments can redirect privileged service_role request to other endpoints."
+  },
+  "L273": {
+   "label": "TP",
+   "reason": "installAction from $_REQUEST concatenated into include path; ../ traversal includes arbitrary existing .php files; file_exists is not a guard."
+  },
+  "L274": {
+   "label": "TP",
+   "reason": "startPoint not validated and placed inside double quotes in shell command; command substitution possible."
+  },
+  "L275": {
+   "label": "UNCLEAR",
+   "reason": "tmp_name comes from filesToDownload, whose origin and validation (remote URL vs local path) are not shown."
+  },
+  "L276": {
+   "label": "UNCLEAR",
+   "reason": "fileName is joined into a local path without a guard, but the shown context does not reveal whether it is server-generated or taken from client import requests."
+  },
+  "L277": {
+   "label": "TP",
+   "reason": "eval() runs on the request parameter 'query_commited' straight from request.values/JSON. An authenticated user can execute arbitrary Python."
+  },
+  "L278": {
+   "label": "TP",
+   "reason": "Page description, title and tags, all set by users, are concatenated into Atom XML without escaping, so markup or script can be injected into the feed."
+  },
+  "L279": {
+   "label": "FP",
+   "reason": "Client filename is prefixed with 'temp_<timestamp>_' inside one path component. '../' sequences would need a nonexistent directory 'temp_ts_' to resolve, so traversal fails in practice."
+  },
+  "L280": {
+   "label": "TP",
+   "reason": "targetPath from MCP tool input sits inside double quotes in a shell string passed to exec. $() or backticks still expand, and path sanitization does not strip them."
+  },
+  "L281": {
+   "label": "TP",
+   "reason": "Only double quotes are escaped in file paths placed inside double-quoted shell arguments. $(...) and backticks still execute through execAsync."
+  },
+  "L282": {
+   "label": "TP",
+   "reason": "Filter key and non-string value are interpolated directly into SQL that later runs in the WHERE clause. Metadata filters often come from users or LLM queries."
+  },
+  "L283": {
+   "label": "TP",
+   "reason": "Item location and title from the site manifest, which editors control, are concatenated into HTML anchor href and text without escaping."
+  },
+  "L284": {
+   "label": "TP",
+   "reason": "Shell command built with targetPath in double quotes, an unquoted strategy, and commitRef escaped only for '\"'. Command substitution is possible via exec."
+  },
+  "L285": {
+   "label": "TP",
+   "reason": "String filter value is placed in single quotes without escaping, and the key is interpolated too. A quote breaks out into arbitrary SQL."
+  },
+  "L286": {
+   "label": "UNCLEAR",
+   "reason": "$locale and status are echoed unescaped, but status is numeric and locales are set by admins. Whether an attacker controls locale cannot be told from this context."
+  },
+  "L287": {
+   "label": "UNCLEAR",
+   "reason": "Java ObjectInputStream.readObject runs with no class filter, but whether the matrix streams or files can come from untrusted sources is not shown."
+  },
+  "L288": {
+   "label": "TP",
+   "reason": "A websocket 'command' message's content is passed directly to cli.RunCMD with no authentication or validation visible, so any websocket client can run commands."
+  },
+  "L289": {
+   "label": "TP",
+   "reason": "path.join with caller-supplied paths/file (such as chat IDs and file names from requests) has no containment check, allowing '../' reads outside storage."
+  },
+  "L290": {
+   "label": "TP",
+   "reason": "Zone, host and record data are interpolated unquoted into a PowerShell command run over SSH on the DNS server. Metacharacters such as ';' inject commands with admin credentials."
+  },
+  "L291": {
+   "label": "UNCLEAR",
+   "reason": "Bucket name goes into generated CREATE TABLE SQL. Whether bucket names can contain quote characters depends on validation and the SQL generator, neither of which is shown."
+  },
+  "L292": {
+   "label": "TP",
+   "reason": "$_GET['file'] is appended to the upload path with no sanitization and then used in file_exists and rename, allowing traversal outside the upload directory."
+  },
+  "L293": {
+   "label": "TP",
+   "reason": "User-supplied description attribute is stored unsanitized (unlike the strip_tags fallback) and later output raw in RSS/HTML, causing stored XSS."
+  },
+  "L294": {
+   "label": "TP",
+   "reason": "_filter_string is built from unescaped filter keys and values and interpolated into the executed SQL WHERE clause."
+  },
+  "L295": {
+   "label": "TP",
+   "reason": "Notification error text, which can include remote server responses, is wrapped in Markup without escaping and rendered as HTML."
+  },
+  "L296": {
+   "label": "TP",
+   "reason": "Record data such as TXT is interpolated unquoted into a PowerShell command run on the DNS server. Shell metacharacters allow command injection."
+  },
+  "L297": {
+   "label": "TP",
+   "reason": "The message is escaped properly, but targetPath from tool input is placed in double quotes without escaping $ or backticks, enabling command substitution."
+  },
+  "L298": {
+   "label": "TP",
+   "reason": "The branchOrPath blacklist misses newlines and quotes, and targetPath is unescaped in double quotes, so shell command injection via execAsync remains possible."
+  },
+  "L299": {
+   "label": "TP",
+   "reason": "Remote and branch are whitelisted, but targetPath from tool input is placed in double quotes in a shell command without escaping $() or backticks."
+  },
+  "L300": {
+   "label": "UNCLEAR",
+   "reason": "Request.library goes to uninstall_library, but whether ToolManager passes it to a shell or as a safe argv list is not shown."
+  },
+  "L301": {
+   "label": "TP",
+   "reason": "recordData (and HostName/ZoneName) interpolated unquoted into a PowerShell command string executed remotely; no escaping or validation shown, so metacharacters like ; allow arbitrary PowerShell on the DNS server."
+  },
+  "L302": {
+   "label": "TP",
+   "reason": "Branch from MCP tool input put in double-quoted shell string run via exec; only \" is escaped, so $() and backticks still execute. Tool input is attacker/prompt-influenced."
+  },
+  "L303": {
+   "label": "TP",
+   "reason": "Title from POST body stored into site manifest without any sanitization; page titles are later rendered in site HTML, enabling stored XSS by a lower-privileged or malicious editor."
+  },
+  "L304": {
+   "label": "TP",
+   "reason": "targetPath from tool input inserted in double quotes into shell command for exec; sanitizePath targets traversal, not shell metacharacters, so $() or backticks in path execute."
+  },
+  "L305": {
+   "label": "FP",
+   "reason": "ShowNotification messages come from localization resource strings and a fixed type; no attacker-controlled data reaches the script string in shown callers."
+  },
+  "L306": {
+   "label": "UNCLEAR",
+   "reason": "fileName joined into a filesystem write path without normalization; whether it is server-generated or user-supplied in the import request is not visible in the context."
+  },
+  "L307": {
+   "label": "UNCLEAR",
+   "reason": "domainId formatted into SQL with quotes and no escaping; unclear whether it is raw request input or an internally resolved UUID set by server code."
+  },
+  "L308": {
+   "label": "TP",
+   "reason": "repo_path is last URL segment after stripping .git; a URL ending in '...git' yields '..', so directory escapes sitesDirectory and git operations write outside it."
+  },
+  "L309": {
+   "label": "TP",
+   "reason": "targetPath from tool input placed in double-quoted shell string executed via exec; path sanitization does not neutralize $() or backticks, enabling command injection."
+  },
+  "L310": {
+   "label": "TP",
+   "reason": "Same pattern: tool-provided path interpolated into double-quoted shell command run by exec; sanitizePath does not strip shell substitution characters."
+  }
+ },
+ "sonnet": {
+  "L001": {
+   "label": "TP",
+   "reason": "last_error, which can derive from fetched site or error text, is wrapped in Markup without escaping, so it renders as raw HTML."
+  },
+  "L002": {
+   "label": "TP",
+   "reason": "Folder paths such as chatflow ids are joined with the storage path unsanitized, then recursively deleted; '..' segments could delete outside storage."
+  },
+  "L003": {
+   "label": "UNCLEAR",
+   "reason": "filesArg is interpolated into an exec'd shell string; how it is built and quoted is not visible, only that earlier validation exists."
+  },
+  "L004": {
+   "label": "TP",
+   "reason": "initialBranch only has double quotes escaped; $() or backticks inside double quotes still execute in the shell passed to exec."
+  },
+  "L005": {
+   "label": "TP",
+   "reason": "pickle.loads on bytes read from a TCPStore; anyone able to write to the unauthenticated store gets code execution."
+  },
+  "L006": {
+   "label": "UNCLEAR",
+   "reason": "remote and branch are whitelisted, but targetPath is interpolated in double quotes and the strength of sanitizePath is not shown."
+  },
+  "L007": {
+   "label": "TP",
+   "reason": "The stripped character set leaves leading dashes and quotes unhandled, so branchOrFile can inject git options such as --output into the exec'd command."
+  },
+  "L008": {
+   "label": "TP",
+   "reason": "branch only has double quotes escaped; $() or backtick substitution in the double-quoted argument allows shell command injection."
+  },
+  "L009": {
+   "label": "TP",
+   "reason": "commitRef escapes only double quotes; command substitution with $() or backticks inside double quotes executes via exec."
+  },
+  "L010": {
+   "label": "TP",
+   "reason": "chatflowid is joined into the storage path unsanitized (only the filename is sanitized), allowing traversal for directory creation and file write."
+  },
+  "L011": {
+   "label": "FP",
+   "reason": "The message and author fields are escaped for backslash, quote, backtick and dollar, which is adequate inside double quotes."
+  },
+  "L012": {
+   "label": "TP",
+   "reason": "commitMessage and branch escape only double quotes; $() and backticks still expand in the exec'd shell command."
+  },
+  "L013": {
+   "label": "UNCLEAR",
+   "reason": "Table name goes into sprintf SQL unquoted, but whether it is attacker-controlled depends on the calling application; it is library code."
+  },
+  "L014": {
+   "label": "TP",
+   "reason": "last_notification_error is wrapped in Markup unescaped; it can contain content from remote notification endpoints, giving possible XSS."
+  },
+  "L015": {
+   "label": "TP",
+   "reason": "The role filter from the request is concatenated into sort-mapping SQL fragments without validation."
+  },
+  "L016": {
+   "label": "TP",
+   "reason": "ObjectInputStream.readObject on raft sync bytes with no class filter; a network peer or injected message can trigger gadget deserialization."
+  },
+  "L017": {
+   "label": "TP",
+   "reason": "The sanitizer strips some metacharacters but not double quotes, so file breaks out of its quoted argument; commit refs can also carry option arguments."
+  },
+  "L018": {
+   "label": "FP",
+   "reason": "The line stores a config value; there is no deserialization on it, so the deser suspicion misreads the code."
+  },
+  "L019": {
+   "label": "FP",
+   "reason": "The content type comes from a fixed extension map and the path is canonicalized and checked against the report directory."
+  },
+  "L020": {
+   "label": "FP",
+   "reason": "The path is normalized, absolute paths are rejected, and a final startswith check against the cache dir guards the write."
+  },
+  "L021": {
+   "label": "TP",
+   "reason": "entityType from the query filter is formatted straight into a SQL string with no escaping or parameter binding."
+  },
+  "L022": {
+   "label": "TP",
+   "reason": "The upload's filename is used unsanitized in the destination path, so a crafted filename with ../ can write outside the temp dir."
+  },
+  "L023": {
+   "label": "TP",
+   "reason": "onto, upstream and branch escape only double quotes; command substitution is still possible. strategy and strategyOption are unquoted."
+  },
+  "L024": {
+   "label": "UNCLEAR",
+   "reason": "branchName is placed in double quotes without escaping; the Zod refine that supposedly validates it is not shown."
+  },
+  "L025": {
+   "label": "TP",
+   "reason": "The gaID site setting is concatenated into script and attribute output without escaping, enabling stored XSS by anyone able to edit site settings."
+  },
+  "L026": {
+   "label": "TP",
+   "reason": "eval of LLM/user-influenced calc string; empty globals is not a sandbox, so dunder attribute chains on df reach arbitrary code execution."
+  },
+  "L027": {
+   "label": "UNCLEAR",
+   "reason": "fileName is joined into unlink path without visible sanitization, but the caller and source of fileName are not shown."
+  },
+  "L028": {
+   "label": "TP",
+   "reason": "POST entity only passed through escapeshellcmd, which leaves spaces and options intact; interpolated unquoted into sudo mv, allowing argument injection."
+  },
+  "L029": {
+   "label": "TP",
+   "reason": "branchName/startPoint placed in double quotes in a shell command; $() and backticks still expand, and the Zod refine only checks presence."
+  },
+  "L030": {
+   "label": "TP",
+   "reason": "Name is validated, but input.url is interpolated unvalidated inside double quotes into an exec'd shell command, allowing $() injection."
+  },
+  "L031": {
+   "label": "TP",
+   "reason": "entity from POST is concatenated into file paths; escapeshellcmd does not strip ../ or slashes, so traversal in sudo mv destination/source is possible."
+  },
+  "L032": {
+   "label": "TP",
+   "reason": "applicationType query param is formatted directly into a SQL string literal with no escaping."
+  },
+  "L033": {
+   "label": "UNCLEAR",
+   "reason": "Table and schema names are sprintf'd into SQL unescaped, but they come from the calling application; exploitability depends on whether callers pass user input."
+  },
+  "L034": {
+   "label": "TP",
+   "reason": "On a name mismatch it also clears RemoteCertificateChainErrors, so untrusted or self-signed chains are accepted, enabling MITM."
+  },
+  "L035": {
+   "label": "TP",
+   "reason": "Minion-supplied jid is joined into a path and opened with only a presence check, allowing path traversal to read arbitrary files."
+  },
+  "L036": {
+   "label": "TP",
+   "reason": "Only double quotes are escaped; $() and backticks expand in double quotes, and strategyOption is unquoted, so shell injection reaches execAsync."
+  },
+  "L037": {
+   "label": "TP",
+   "reason": "testCaseResolutionStatusType request query param is formatted into SQL without escaping."
+  },
+  "L038": {
+   "label": "TP",
+   "reason": "POST entity is concatenated into key file paths and shell commands; escapeshellcmd leaves ../ and spaces, permitting traversal and argument injection."
+  },
+  "L039": {
+   "label": "TP",
+   "reason": "installAction from $_REQUEST is concatenated into a file_exists/include path with no allowlist, allowing traversal to include arbitrary .php files."
+  },
+  "L040": {
+   "label": "FP",
+   "reason": "Values come from the operator's own Terraform configuration, a trusted source, not from an attacker."
+  },
+  "L041": {
+   "label": "TP",
+   "reason": "output_path from tool caller may be absolute or contain traversal, allowing writes to arbitrary locations without confinement."
+  },
+  "L042": {
+   "label": "TP",
+   "reason": "The blacklist strips few characters; newline, quotes and option-like values remain, and the string runs in a shell, so injection or argument injection is possible."
+  },
+  "L043": {
+   "label": "TP",
+   "reason": "Comment text is appended into HTML with only newline replacement and no encoding, so user-supplied comments allow stored XSS."
+  },
+  "L044": {
+   "label": "TP",
+   "reason": "The minc query string value is assigned to a Label Text, which does not HTML-encode, so reflected XSS is possible."
+  },
+  "L045": {
+   "label": "TP",
+   "reason": "Minion-supplied load id is formatted into a pki path without sanitization, allowing traversal when choosing the pubkey file."
+  },
+  "L046": {
+   "label": "FP",
+   "reason": "The command is admin-configured and run via exec.Command without a shell; expanded values are single argv entries, so no injection."
+  },
+  "L047": {
+   "label": "TP",
+   "reason": "branchName and newBranchName go inside double quotes in a shell command; $() and backticks expand, with no visible character validation."
+  },
+  "L048": {
+   "label": "UNCLEAR",
+   "reason": "Serves stored report HTML as text/html; whether attacker-controlled content can end up in the report, or CSP mitigates, is not shown."
+  },
+  "L049": {
+   "label": "TP",
+   "reason": "userId is interpolated into the admin URL path without validation, allowing path manipulation of the admin API request if it is user-derived."
+  },
+  "L050": {
+   "label": "TP",
+   "reason": "cloudpickle.loads on base64 data from an HTTP request body gives arbitrary code execution."
+  },
+  "L051": {
+   "label": "TP",
+   "reason": "locale from request goes unsanitized into Laravel FileLoader path (lang/{locale}/{group}.php); '../' in locale permits traversal to arbitrary .php files. Namespace dots are rewritten but locale is not."
+  },
+  "L052": {
+   "label": "TP",
+   "reason": "File paths are wrapped in double quotes with only quotes escaped; $(...) and backticks still expand in a shell, so exec of the command allows injection via files."
+  },
+  "L053": {
+   "label": "TP",
+   "reason": "targetPath is interpolated inside double quotes into an exec string; only quotes are handled in what is shown, so $() expansion is possible. Remote is filtered but may start with a dash."
+  },
+  "L054": {
+   "label": "TP",
+   "reason": "testPlatform from query params is formatted directly into the SQL condition with String.format, no parameter binding or escaping. Classic SQL injection."
+  },
+  "L055": {
+   "label": "UNCLEAR",
+   "reason": "Command is built via exec string, but the sanitization of safeCommit1/2, safeFile and targetPath is not shown. Outcome depends on those helpers."
+  },
+  "L056": {
+   "label": "TP",
+   "reason": "Client-supplied file.filename is joined to the temp dir without sanitizing; an absolute path or ../ allows writing arbitrary files on the server upload endpoint."
+  },
+  "L057": {
+   "label": "UNCLEAR",
+   "reason": "Item title is concatenated unescaped into the feed XML, but content comes from authenticated site authors; exploitability and consumer rendering are not determinable from the context."
+  },
+  "L058": {
+   "label": "TP",
+   "reason": "Selectize render function inserts item.text into HTML without calling escape; term names (user-created tags) from the API are rendered as HTML, giving stored XSS."
+  },
+  "L059": {
+   "label": "TP",
+   "reason": "Page title value is placed unescaped into the link title attribute and body via sprintf; an editor-controlled title can inject HTML/script into the CMS report grid."
+  },
+  "L060": {
+   "label": "TP",
+   "reason": "$group is echoed unescaped into an input value attribute, while other values in this view use htmlentities; group name comes from request/route, so attribute injection XSS is possible."
+  },
+  "L061": {
+   "label": "UNCLEAR",
+   "reason": "Query string embeds a filter string built by a helper that is only partly shown, and f-string table name; whether filter values are escaped cannot be determined."
+  },
+  "L062": {
+   "label": "TP",
+   "reason": "The filename is sanitized but the ...paths segments (such as chatflow IDs from requests) are joined into the storage directory unchecked, allowing traversal out of the storage root."
+  },
+  "L063": {
+   "label": "UNCLEAR",
+   "reason": "fileName used in unlink is defined outside the shown context; unknown whether it is user-influenced or a generated upload name."
+  },
+  "L064": {
+   "label": "FP",
+   "reason": "file:// image references are supplied by authenticated operators; realpath is resolved and validate_href checks existence. This is the intended local-image feature, not an attacker-controlled path."
+  },
+  "L065": {
+   "label": "TP",
+   "reason": "eval of an LLM- or user-supplied calc string; empty globals do not sandbox Python, so attribute-chain payloads can reach arbitrary code execution."
+  },
+  "L066": {
+   "label": "UNCLEAR",
+   "reason": "file_get_contents path uses item->location from the site manifest; whether low-privilege users can set it or traversal is blocked is not shown."
+  },
+  "L067": {
+   "label": "FP",
+   "reason": "Alternate-directory lookup only applies to debug file locations and requires a hash previously registered in the dictionary; the path is not freely attacker reachable in realistic production use."
+  },
+  "L068": {
+   "label": "TP",
+   "reason": "Output built from classes, caption, legend and data attributes is echoed unescaped; these wiki action parameters are user-authored, allowing stored XSS."
+  },
+  "L069": {
+   "label": "UNCLEAR",
+   "reason": "Write stream is opened on name; the traversal check for name (earlier in the extract handler) is not shown, so adequacy of the guard cannot be judged."
+  },
+  "L070": {
+   "label": "TP",
+   "reason": "uid/id is interpolated into the admin URL path without validation; a value like ../ can redirect the request to other admin endpoints when callers pass untrusted ids."
+  },
+  "L071": {
+   "label": "TP",
+   "reason": "The serde is selected from the request's Content-Type header; if ALL_SERDE includes a pickle serde, remote clients can trigger unsafe deserialization of the request body."
+  },
+  "L072": {
+   "label": "TP",
+   "reason": "udid is an arbitrary client-supplied string interpolated unquoted into a shell command via exec; shell metacharacters in udid allow command injection."
+  },
+  "L073": {
+   "label": "TP",
+   "reason": "ref_doc_id is interpolated directly into the DELETE SQL string inside single quotes without escaping; quote injection allows arbitrary SQL."
+  },
+  "L074": {
+   "label": "TP",
+   "reason": "Branch is double-quoted with only quotes escaped, so $() or backticks execute in the shell; sanitizedRepoUrl/path are also double-quoted. Exec-string command injection."
+  },
+  "L075": {
+   "label": "UNCLEAR",
+   "reason": "repo_path is the last URL segment, so no slashes, but a '..' segment may be possible; endpoint requires a request token. Exploitability is marginal and not decidable here."
+  },
+  "L076": {
+   "label": "TP",
+   "reason": "POST entity only passed through escapeshellcmd, which does not block '/' or '..'; used to build /tmp and key paths written via sudo mv. Path traversal and arg injection possible for any authenticated user."
+  },
+  "L077": {
+   "label": "TP",
+   "reason": "Sanitizer strips some metacharacters but not double quotes or newlines; safeFile is placed inside quoted shell string run via exec, so quote breakout gives injection."
+  },
+  "L078": {
+   "label": "UNCLEAR",
+   "reason": "basePath plus item location is written with file_put_contents; requires an existing file, but whether location is attacker-controlled or traversal-checked is not shown."
+  },
+  "L079": {
+   "label": "TP",
+   "reason": "key is concatenated into a local readFile path with no traversal check visible; key likely comes from a request parameter, allowing ../ file reads."
+  },
+  "L080": {
+   "label": "TP",
+   "reason": "targetPath from user input is interpolated into a double-quoted shell command; sanitizePath addresses traversal, not quotes, $() or backticks, so command injection is plausible."
+  },
+  "L081": {
+   "label": "UNCLEAR",
+   "reason": "Code runs inside NodeVM sandbox with limited modules; whether attacker input reaches the interpolated code unescaped is not shown."
+  },
+  "L082": {
+   "label": "TP",
+   "reason": "Tags and titles are concatenated into the RSS XML without escaping; content authored by site editors could inject markup into feed consumers."
+  },
+  "L083": {
+   "label": "FP",
+   "reason": "Line only stores config key/value via Configuration.set; no deserialization occurs here, so the suspicion misreads the code."
+  },
+  "L084": {
+   "label": "TP",
+   "reason": "classes and data attribute keys/values are interpolated into HTML attributes unescaped; these come from wiki action parameters controlled by page authors, allowing attribute-breakout XSS."
+  },
+  "L085": {
+   "label": "TP",
+   "reason": "targetPath is placed in a double-quoted shell string executed by execAsync; path sanitization does not neutralize quotes, $() or backticks, so command injection is plausible."
+  },
+  "L086": {
+   "label": "UNCLEAR",
+   "reason": "last_error is wrapped in Markup (no escaping); it often contains fetch error text that may include remote content, but its sources are not shown."
+  },
+  "L087": {
+   "label": "UNCLEAR",
+   "reason": "Input is parsed by a serde chosen from the request Content-Type; whether a pickle-style serde is registered and reachable is not visible here."
+  },
+  "L088": {
+   "label": "TP",
+   "reason": "Branch name only has double quotes escaped before shell interpolation; $(), backticks and backslashes still expand inside double quotes, giving command injection."
+  },
+  "L089": {
+   "label": "TP",
+   "reason": "targetPath is interpolated into a quoted shell command; sanitizePath does not prevent shell expansion in double quotes, so injection is plausible."
+  },
+  "L090": {
+   "label": "TP",
+   "reason": "udid, a tool parameter, is interpolated unquoted into an idb shell command; getBootedDeviceId does not visibly validate it, so shell metacharacters inject commands."
+  },
+  "L091": {
+   "label": "TP",
+   "reason": "targetPath is interpolated into a double-quoted shell command; path sanitization does not block $() or backtick expansion, so command injection is plausible."
+  },
+  "L092": {
+   "label": "TP",
+   "reason": "Stash message only has double quotes escaped before being run through a shell; $() and backticks still expand, giving command injection."
+  },
+  "L093": {
+   "label": "TP",
+   "reason": "filename from request.args is joined to imgs_dir and opened with no traversal check, allowing arbitrary file read via ../ on the dashboard endpoint."
+  },
+  "L094": {
+   "label": "TP",
+   "reason": "GET parameter 'file' is echoed unescaped into a hidden input value, enabling reflected XSS via attribute breakout."
+  },
+  "L095": {
+   "label": "TP",
+   "reason": "entity passes only through escapeshellcmd, which leaves spaces and does not stop path traversal; unquoted into sudo mv, allowing argument injection and arbitrary file placement."
+  },
+  "L096": {
+   "label": "TP",
+   "reason": "cloudpickle.loads on base64 data taken directly from the request body; unauthenticated-style endpoint allows arbitrary code execution through a crafted pickle."
+  },
+  "L097": {
+   "label": "TP",
+   "reason": "Key text from the action request goes into an AppleScript string passed to os.system with single-quote wrapping; a single quote in text breaks out into shell commands on macOS."
+  },
+  "L098": {
+   "label": "FP",
+   "reason": "Line only returns a content-type for SVG; a canonical path check guards traversal and HTML files are already served from the same report directory, so it adds no new issue."
+  },
+  "L099": {
+   "label": "TP",
+   "reason": "commit2 is filtered only of some metacharacters; quotes, newlines and option-like values such as --output remain, allowing shell or git argument injection in the unquoted command."
+  },
+  "L100": {
+   "label": "TP",
+   "reason": "jid from minion payload is joined into a file path without validation; a '../' jid can traverse outside the auth cache, leaking or probing arbitrary files."
+  },
+  "L101": {
+   "label": "UNCLEAR",
+   "reason": "location is joined to basePath with no traversal check, but whether an attacker can set an arbitrary location value is not visible in this context."
+  },
+  "L102": {
+   "label": "TP",
+   "reason": "escapeshellcmd does not stop spaces or argument injection, nor '../' in entity; POST value reaches sudo shell commands and file paths. Auth is required but the injection is real."
+  },
+  "L103": {
+   "label": "UNCLEAR",
+   "reason": "new File(_baseDir, path) has no normalization or containment check, but the origin of path (request URL vs internal) is not shown."
+  },
+  "L104": {
+   "label": "TP",
+   "reason": "Blacklist regex leaves newlines and spaces; branchOrFile is unquoted, so extra git options or newline-separated shell commands can be injected into execAsync."
+  },
+  "L105": {
+   "label": "TP",
+   "reason": "udid is a free-form string from the tool input, interpolated unquoted into an exec'd shell command; getBootedDeviceId likely returns a supplied udid as-is."
+  },
+  "L106": {
+   "label": "TP",
+   "reason": "$table is formatted into the SQL by sprintf without quoting or escaping; apps passing user-influenced table names to MetaColumns are injectable."
+  },
+  "L107": {
+   "label": "TP",
+   "reason": "Tool-supplied output_path is used to write files to any location, including absolute paths and ~, with no containment. Reachable via prompt injection of the MCP client."
+  },
+  "L108": {
+   "label": "FP",
+   "reason": "TLSVerify is an explicit caller option that defaults to caller choice; skipping verification only when the user disables it is intended configuration, not a weakness."
+  },
+  "L109": {
+   "label": "TP",
+   "reason": "The condition is built from request query params (assignee, alertType and others) via String.format into raw SQL, with no escaping or parameter binding."
+  },
+  "L110": {
+   "label": "TP",
+   "reason": "repositoryUrl is deliberately left unsanitized, with only Zod URL format checking, and goes into a shell git clone command; valid URLs can carry shell metacharacters or option-like content."
+  },
+  "L111": {
+   "label": "FP",
+   "reason": "The flagged line only assigns a filter_var value to a manifest metadata field; no file operation uses it here, so the path-traversal lead misreads the code."
+  },
+  "L112": {
+   "label": "TP",
+   "reason": "pickle.loads on bytes fetched from a shared TCPStore; any party able to write to the store gets code execution. No authentication or integrity check is shown."
+  },
+  "L113": {
+   "label": "TP",
+   "reason": "$locale is echoed unescaped into HTML while other fields use htmlentities; locale values come from user-entered new-locale input, enabling stored XSS."
+  },
+  "L114": {
+   "label": "UNCLEAR",
+   "reason": "Paths pass through sanitizePath, but it is not shown whether it strips shell metacharacters such as $ or quotes before double-quoted interpolation into execAsync."
+  },
+  "L115": {
+   "label": "TP",
+   "reason": "fileName is interpolated into a local read path with no sanitization shown, so ../ sequences can read files outside the uploads folder."
+  },
+  "L116": {
+   "label": "TP",
+   "reason": "fileName is used unsanitized to write and read files under the uploads folder; ../ in fileName allows writing or reading outside it."
+  },
+  "L117": {
+   "label": "TP",
+   "reason": "$group is echoed into HTML with no escaping, while the same view escapes keys with htmlentities; group comes from the route, giving reflected XSS."
+  },
+  "L118": {
+   "label": "FP",
+   "reason": "The selector is developer-supplied API input for a browser automation library, interpolated into JS evaluated in the controlled page; no attacker-controlled path is shown."
+  },
+  "L119": {
+   "label": "TP",
+   "reason": "output_path is placed unquoted in an exec'd shell command; spaces or metacharacters in the tool-supplied path inject commands, and it also allows arbitrary path writes."
+  },
+  "L120": {
+   "label": "TP",
+   "reason": "fileName is used unsanitized in the read and write paths under the uploads folder, so traversal sequences can reach files outside it."
+  },
+  "L121": {
+   "label": "TP",
+   "reason": "filter.getCondition(), built from unescaped query params, is passed into the DAO query as a raw SQL fragment."
+  },
+  "L122": {
+   "label": "TP",
+   "reason": "entityType, testPlatform and supportedDataType come from query params and are formatted into SQL strings with no escaping or binding."
+  },
+  "L123": {
+   "label": "TP",
+   "reason": "assignee comes from request query params and is formatted into a quoted SQL string with no escaping, so a single quote breaks out."
+  },
+  "L124": {
+   "label": "UNCLEAR",
+   "reason": "The filename is sanitized but the paths segments joined here are not; whether callers pass user-controlled segments is not shown."
+  },
+  "L125": {
+   "label": "TP",
+   "reason": "In 'u' mode, URL-supplied preferences are base64 and brotli decoded and passed to pickle.loads unauthenticated, giving remote code execution."
+  },
+  "L126": {
+   "label": "TP",
+   "reason": "PullOptions{} leaves TLSVerify false, so DockerInsecureSkipTLSVerify becomes true: image pulls skip certificate verification by default."
+  },
+  "L127": {
+   "label": "TP",
+   "reason": "Shell command built from branchOrPath; the blacklist strips some metacharacters but not newlines, quotes or leading dashes, so argument/command injection is still possible."
+  },
+  "L128": {
+   "label": "UNCLEAR",
+   "reason": "filesArg is built by earlier validation/quoting that is not shown; whether it neutralizes shell metacharacters cannot be decided from this context."
+  },
+  "L129": {
+   "label": "TP",
+   "reason": "testPlatform, entityType and supportedDataType query params are formatted straight into SQL strings with no escaping."
+  },
+  "L130": {
+   "label": "UNCLEAR",
+   "reason": "str_replace with an empty search array is a no-op, so the locale is unsanitized, but its use in file paths or output is not shown, and the action is admin-only."
+  },
+  "L131": {
+   "label": "TP",
+   "reason": "HTTP endpoint accepts command, args and env from the request body and passes them to add_mcp_tool, which spawns that process: arbitrary command execution."
+  },
+  "L132": {
+   "label": "TP",
+   "reason": "DockerInsecureSkipTLSVerify is set to !TLSVerify, and pullOptions is a zero-value struct, so TLS verification is disabled for the pull by default."
+  },
+  "L133": {
+   "label": "UNCLEAR",
+   "reason": "The query is f-string built from a filter string and table name; whether filter values are escaped inside _build_metadata_filter_condition is not visible."
+  },
+  "L134": {
+   "label": "TP",
+   "reason": "testCaseStatus query param is interpolated into the SQL condition with no escaping, unlike entityFQN which is escaped."
+  },
+  "L135": {
+   "label": "TP",
+   "reason": "commitMessage and branch are placed in double quotes with only \" escaped; $(...) and backticks still expand in the shell, giving command injection."
+  },
+  "L136": {
+   "label": "UNCLEAR",
+   "reason": "Minion-supplied load['id'] is joined into a path; whether the master validates the id against traversal elsewhere is not shown."
+  },
+  "L137": {
+   "label": "FP",
+   "reason": "The executed command consists only of fixed flags and boolean toggles plus a sanitized, quoted targetPath; no free-form user input reaches the shell here."
+  },
+  "L138": {
+   "label": "TP",
+   "reason": "Commits are appended unquoted after a blacklist that misses newlines, quotes and dashes: argument injection (e.g. --output=) and newline shell injection are possible."
+  },
+  "L139": {
+   "label": "TP",
+   "reason": "commitRef is only escaped for double quotes, so $(...) or backticks execute in the shell; mainline and strategy are also concatenated unquoted."
+  },
+  "L140": {
+   "label": "TP",
+   "reason": "torch.load without weights_only on a file fetched from a user-specified hub repo or path allows pickle code execution from an untrusted checkpoint."
+  },
+  "L141": {
+   "label": "TP",
+   "reason": "fileName is concatenated into a write path and URL with no basename or traversal check, allowing writes outside uploadsFolderPath."
+  },
+  "L142": {
+   "label": "TP",
+   "reason": "alertType query param is formatted unescaped into a SQL condition."
+  },
+  "L143": {
+   "label": "TP",
+   "reason": "The user-controlled watch URL is interpolated into Markup without escaping and flashed, giving stored XSS."
+  },
+  "L144": {
+   "label": "FP",
+   "reason": "The command comes from admin configuration and runs without a shell; env vars are expanded only in args, and values are not re-expanded, so there is no injection."
+  },
+  "L145": {
+   "label": "UNCLEAR",
+   "reason": "path.join of caller-supplied segments feeds a recursive delete with no sanitization here; whether callers pass attacker-controlled values is not shown."
+  },
+  "L146": {
+   "label": "TP",
+   "reason": "Tag values are concatenated into XML attributes without escaping, so a crafted tag can inject markup into the feed."
+  },
+  "L147": {
+   "label": "FP",
+   "reason": "This only parses an attribute string into an array; output escaping happens at render time elsewhere, so this line is not itself an injection sink."
+  },
+  "L148": {
+   "label": "TP",
+   "reason": "ref_doc_id is interpolated into a DELETE statement inside single quotes with no escaping or parameterization."
+  },
+  "L149": {
+   "label": "TP",
+   "reason": "unserialize runs on cookie-derived data before any decryption or integrity check, so an attacker-controlled cookie reaches PHP object deserialization."
+  },
+  "L150": {
+   "label": "UNCLEAR",
+   "reason": "The path is joined onto _baseDir with no traversal check visible; whether it is attacker-controlled depends on callers not shown."
+  },
+  "L151": {
+   "label": "TP",
+   "reason": "commit ref only strips some metacharacters; newline, spaces and option-like args pass, appended unquoted to a shell command run via exec."
+  },
+  "L152": {
+   "label": "TP",
+   "reason": "testPlatform query parameter is formatted directly into the SQL condition string with no escaping or parameter binding."
+  },
+  "L153": {
+   "label": "TP",
+   "reason": "User-supplied comment text is appended to HTML output with only newline replacement and no encoding."
+  },
+  "L154": {
+   "label": "UNCLEAR",
+   "reason": "Remote and branch are strictly whitelisted, but targetPath's sanitizer and the earlier command parts are not shown; the shell quoting of the path cannot be judged."
+  },
+  "L155": {
+   "label": "TP",
+   "reason": "API endpoint passes request-supplied code to validate_code, which in this project executes the code; arbitrary code execution reachable by a client."
+  },
+  "L156": {
+   "label": "UNCLEAR",
+   "reason": "Only targetPath is interpolated in double quotes; sanitizePath behaviour regarding $ or backticks is not visible."
+  },
+  "L157": {
+   "label": "TP",
+   "reason": "Branch name only has double quotes escaped, inside a shell double-quoted string; $() or backticks still expand when run by exec."
+  },
+  "L158": {
+   "label": "TP",
+   "reason": "Request fields response_format and context are base64-decoded and passed to cloudpickle.loads on an HTTP endpoint, giving remote code execution."
+  },
+  "L159": {
+   "label": "TP",
+   "reason": "Status prefix values are concatenated into a double-quoted SQL IN list with no escaping."
+  },
+  "L160": {
+   "label": "UNCLEAR",
+   "reason": "Copies a local file from an image href checked by validate_href, which is not shown; the href source is usually operator-supplied, so exposure depends on deployment."
+  },
+  "L161": {
+   "label": "FP",
+   "reason": "Record data comes from operator-written Terraform configuration for the provider; this is trusted input, not attacker-controlled in normal use."
+  },
+  "L162": {
+   "label": "TP",
+   "reason": "eval of an LLM-generated expression that can be steered by prompt or data; empty globals do not prevent escape via attribute chains, so code execution is possible."
+  },
+  "L163": {
+   "label": "UNCLEAR",
+   "reason": "The gaID is stored with FILTER_UNSAFE_RAW by an authenticated request; whether it is later output unescaped is not shown."
+  },
+  "L164": {
+   "label": "TP",
+   "reason": "Unauthenticated-style request input locale and namespace go to the loader path with only dot-to-slash conversion; the locale is not constrained, allowing traversal in the loaded file path."
+  },
+  "L165": {
+   "label": "TP",
+   "reason": "The remote URL is interpolated inside double quotes with no escaping, so shell substitution or quote breaking is possible through exec."
+  },
+  "L166": {
+   "label": "TP",
+   "reason": "Path is interpolated unquoted into a shell find command; only existence is checked, so spaces or metacharacters in a directory name can inject arguments or commands."
+  },
+  "L167": {
+   "label": "TP",
+   "reason": "Tag message only has double quotes escaped inside a double-quoted shell string; $() or backtick substitution still executes."
+  },
+  "L168": {
+   "label": "UNCLEAR",
+   "reason": "Plain ObjectInputStream read of a matrix file or stream; exploitable only if untrusted data reaches it, which the shown context cannot establish."
+  },
+  "L169": {
+   "label": "UNCLEAR",
+   "reason": "Tag name is said to be validated by a Zod refine that is not shown; whether it blocks shell metacharacters cannot be determined."
+  },
+  "L170": {
+   "label": "UNCLEAR",
+   "reason": "Logo path from site manifest is concatenated into a file path for ImageResize; traversal depends on how the logo value is validated on write, not shown."
+  },
+  "L171": {
+   "label": "UNCLEAR",
+   "reason": "Files are path-sanitized and double-quoted, but whether sanitizePath removes $ or backticks is not visible."
+  },
+  "L172": {
+   "label": "TP",
+   "reason": "newBranch and commitish are placed in double quotes with no escaping or validation, allowing shell substitution or quote breaking in the exec command."
+  },
+  "L173": {
+   "label": "UNCLEAR",
+   "reason": "Table name is interpolated via sprintf into a metadata query; whether callers pass attacker-controlled names is not shown."
+  },
+  "L174": {
+   "label": "UNCLEAR",
+   "reason": "Reads a file whose location comes from site manifest items; traversal depends on whether authors can set arbitrary locations, not shown."
+  },
+  "L175": {
+   "label": "FP",
+   "reason": "The flagged line only calls self._return; the user-supplied id used for the cache path is guarded by clean_path just above."
+  },
+  "L176": {
+   "label": "TP",
+   "reason": "recordData and other fields are interpolated unquoted into a PowerShell command string run over SSH; no escaping, so values containing semicolons or similar inject commands."
+  },
+  "L177": {
+   "label": "FP",
+   "reason": "Line only stores a user-supplied logo string into schema metadata; no file access or path operation occurs here."
+  },
+  "L178": {
+   "label": "TP",
+   "reason": "Blacklist strips few characters; newlines, quotes, leading dashes survive and the string goes to shell via execAsync, allowing command or argument injection."
+  },
+  "L179": {
+   "label": "TP",
+   "reason": "cloudpickle.loads on base64 data taken directly from the request body: arbitrary code execution via crafted pickle, no authentication or validation shown."
+  },
+  "L180": {
+   "label": "TP",
+   "reason": "Single-pass str_replace of ../ is bypassable (e.g. ....//), and the result is used as a site name/rename target; weak traversal filter."
+  },
+  "L181": {
+   "label": "TP",
+   "reason": "Abbreviation text from markdown is formatted into raw HTML attribute and body without escaping and emitted as raw HTML; attribute breakout gives XSS."
+  },
+  "L182": {
+   "label": "UNCLEAR",
+   "reason": "List-form subprocess, so no shell injection, but library arg could carry option flags; caller and trust of the tool server input not visible."
+  },
+  "L183": {
+   "label": "TP",
+   "reason": "inCwd uses startsWith(cwd) without a path separator, so symlink targets in a sibling directory sharing the prefix pass; malicious tar can write outside extraction dir."
+  },
+  "L184": {
+   "label": "FP",
+   "reason": "Filename derived from URL has .. sequences collapsed and backslashes replaced before join; the sanitization is adequate in this fixed version."
+  },
+  "L185": {
+   "label": "UNCLEAR",
+   "reason": "name comes from request and is joined to a directory without containment check, but only reachable via alternateDirectories, likely debug-only and hash-gated; not decidable from context."
+  },
+  "L186": {
+   "label": "FP",
+   "reason": "filename comes from _resolve_download_filename, which sanitizes the URL-derived name; open() is the intended write sink."
+  },
+  "L187": {
+   "label": "TP",
+   "reason": "Table caption text is inserted into an HTML string without escaping and passed as raw HTML; markdown author can inject script."
+  },
+  "L188": {
+   "label": "TP",
+   "reason": "Regex blacklist for branchOrPath misses newlines, quotes, braces and leading dashes; value then concatenated into a shell command, enabling injection."
+  },
+  "L189": {
+   "label": "TP",
+   "reason": "Abbreviation title placed unescaped inside an HTML attribute and emitted as raw HTML; quote breakout yields XSS from markdown content."
+  },
+  "L190": {
+   "label": "TP",
+   "reason": "alertType query parameter is formatted directly into an SQL condition string with no escaping or parameter binding; classic SQL injection."
+  },
+  "L191": {
+   "label": "UNCLEAR",
+   "reason": "env from pillarenv/saltenv replaces __env__ in root paths; traversal possible only if the minion-supplied env is unvalidated, which is not shown here."
+  },
+  "L192": {
+   "label": "TP",
+   "reason": "targetPath and branch name are put in double quotes in a shell command; $() and backticks still expand and sanitization is not shown to block them."
+  },
+  "L193": {
+   "label": "TP",
+   "reason": "data array key and value are concatenated into HTML attributes without escaping; attacker-supplied data attributes can break out and inject script."
+  },
+  "L194": {
+   "label": "FP",
+   "reason": "Canonical path check against report dir blocks ../ traversal; only a sibling-prefix edge case remains, which is a minor guard weakness."
+  },
+  "L195": {
+   "label": "UNCLEAR",
+   "reason": "fileName is used in a path with no traversal check, but its origin (import job data vs. server-generated key) is not visible."
+  },
+  "L196": {
+   "label": "TP",
+   "reason": "$_GET['file'] is echoed directly into HTML with no escaping: reflected XSS."
+  },
+  "L197": {
+   "label": "TP",
+   "reason": "commit ref filtered by blacklist missing newlines, quotes and leading dashes, then concatenated into a shell command; injection or argument injection possible."
+  },
+  "L198": {
+   "label": "UNCLEAR",
+   "reason": "In safe mode, page portion of user-supplied filename may contain slashes and is concatenated into the destination path; non-safe mode not affected; mode and prior validation unseen."
+  },
+  "L199": {
+   "label": "UNCLEAR",
+   "reason": "fileName is joined into a write path with no traversal check, but whether it is user-controlled or a server-generated key is not shown."
+  },
+  "L200": {
+   "label": "TP",
+   "reason": "Link and title values are formatted into HTML with no escaping; content titles editable by authors can inject markup into the admin report."
+  },
+  "L201": {
+   "label": "UNCLEAR",
+   "reason": "Bucket name goes to GetSqlDropTable; whether the generator quotes or validates the identifier and whether bucket names are attacker-controlled is not shown."
+  },
+  "L202": {
+   "label": "UNCLEAR",
+   "reason": "List-form subprocess, no shell, but library is passed unvalidated so option injection is possible. Package removal is the intended feature, and exposure or auth of callers is not shown."
+  },
+  "L203": {
+   "label": "TP",
+   "reason": "text is interpolated unescaped into a shell command run by execAsync; tool input can contain shell metacharacters, giving command injection."
+  },
+  "L204": {
+   "label": "TP",
+   "reason": "The CKEditor query-string value is formatted straight into generated JavaScript with no encoding, giving reflected script injection."
+  },
+  "L205": {
+   "label": "TP",
+   "reason": "Locale values are echoed unescaped with <?= ?>; locales can be added by users through the new-locale form, so stored XSS is plausible."
+  },
+  "L206": {
+   "label": "TP",
+   "reason": "On a name mismatch the validator also clears RemoteCertificateChainErrors, so an untrusted chain is accepted. This weakens TLS validation for anyone who uses this opt-in validator."
+  },
+  "L207": {
+   "label": "TP",
+   "reason": "entityType from a query param is interpolated into SQL with String.format and no escaping or bind parameter, giving SQL injection."
+  },
+  "L208": {
+   "label": "UNCLEAR",
+   "reason": "Tab name and description are placed into HTML via string.Format without encoding. Whether those values are admin-only or sanitized on save is not visible."
+  },
+  "L209": {
+   "label": "TP",
+   "reason": "The duration string is interpolated unescaped into a shell command run by execAsync, giving command injection."
+  },
+  "L210": {
+   "label": "FP",
+   "reason": "The ref and filePath are whitelisted by a regex that excludes shell metacharacters and '=', and the target path is sanitized, so there is no injection."
+  },
+  "L211": {
+   "label": "TP",
+   "reason": "The HTTP endpoint passes the request's library string to uv pip install. That lets a caller install an arbitrary package or option, which amounts to code execution."
+  },
+  "L212": {
+   "label": "TP",
+   "reason": "strategy and strategyOption are appended unquoted and unescaped to a shell command, so metacharacters inject commands."
+  },
+  "L213": {
+   "label": "UNCLEAR",
+   "reason": "File paths are quoted and passed through sanitizePath, but whether sanitizePath rejects quotes, $() or backticks is not shown."
+  },
+  "L214": {
+   "label": "TP",
+   "reason": "branch only has double quotes escaped, but it sits inside a double-quoted shell string where $() and backticks still execute, giving command injection."
+  },
+  "L215": {
+   "label": "FP",
+   "reason": "remote and branch are stripped to a safe character whitelist, with no '=' or shell metacharacters, and the path is sanitized."
+  },
+  "L216": {
+   "label": "FP",
+   "reason": "Values come from the Terraform import ID supplied by the operator, who already controls the provider and its SSH credentials. No attacker boundary is crossed."
+  },
+  "L217": {
+   "label": "TP",
+   "reason": "last_error and last_notification_error are wrapped in Markup without escaping. They can contain fetched remote content or exception text, which allows XSS in the UI."
+  },
+  "L218": {
+   "label": "TP",
+   "reason": "The sanitization strips some characters but not newlines or quotes, and branchOrFile is appended unquoted to a shell command, so newline injection works."
+  },
+  "L219": {
+   "label": "UNCLEAR",
+   "reason": "filter.getCondition() is passed as a template define (raw SQL). Whether ListFilter escapes the query-param values that build it is not shown."
+  },
+  "L220": {
+   "label": "TP",
+   "reason": "Description and title are concatenated into HTML meta attributes without escaping. Site authors control them, so attribute-breaking stored XSS is plausible."
+  },
+  "L221": {
+   "label": "FP",
+   "reason": "The git email comes from the site config, which the administrator controls and which is not attacker-supplied. This is an install-time key-generation path."
+  },
+  "L222": {
+   "label": "TP",
+   "reason": "file.filename is joined to input_dir without sanitization. The check validates only the extension, so a crafted filename can traverse out of the directory."
+  },
+  "L223": {
+   "label": "UNCLEAR",
+   "reason": "Condition from ListFilter is interpolated into raw SQL. Whether query-param values are escaped when the filter builds it is not visible here."
+  },
+  "L224": {
+   "label": "TP",
+   "reason": "The add-MCP-tool path launches a server from a caller-supplied command and args, which gives arbitrary command execution if the endpoint is reachable."
+  },
+  "L225": {
+   "label": "TP",
+   "reason": "Group keys and values are printed unescaped; groups can be created from user input via new-group, so stored XSS is plausible."
+  },
+  "L226": {
+   "label": "TP",
+   "reason": "role comes from the request filter and is concatenated into a sort-mapping SQL expression with no validation, so SQL injection is possible."
+  },
+  "L227": {
+   "label": "UNCLEAR",
+   "reason": "get_temporary_memory implementation is not shown; whether it deserializes untrusted data keyed by agent_id cannot be determined from this context."
+  },
+  "L228": {
+   "label": "TP",
+   "reason": "The check allows URLs starting with '/' but not '//'; a value like '/\\evil.com' passes and browsers treat it as protocol-relative, giving an open redirect."
+  },
+  "L229": {
+   "label": "TP",
+   "reason": "ref_doc_id is interpolated directly into a DELETE statement via an f-string with no escaping or parameter binding."
+  },
+  "L230": {
+   "label": "TP",
+   "reason": "file.filename is joined to input_dir and opened for writing; only the extension is checked, so path components in the filename can escape the directory."
+  },
+  "L231": {
+   "label": "TP",
+   "reason": "targetPath is placed in a double-quoted shell string passed to exec; sanitizePath addresses traversal, not shell metacharacters like $() or quotes, so injection is plausible from tool input."
+  },
+  "L232": {
+   "label": "TP",
+   "reason": "Unauthenticated endpoint accepts an arbitrary serialized function and adds it as a tool, which allows attacker-supplied code to be deserialized and executed."
+  },
+  "L233": {
+   "label": "TP",
+   "reason": "Regex blocks shell metacharacters but allows a leading '-', so ref can be an option such as --output=..., giving git argument injection; targetPath is also unescaped in quotes."
+  },
+  "L234": {
+   "label": "UNCLEAR",
+   "reason": "The origin and validation of fileName are not visible; if it is user-controlled it could traverse, but the context cannot decide."
+  },
+  "L235": {
+   "label": "TP",
+   "reason": "commitish and newBranch are inserted in double quotes with no escaping, allowing shell injection via quotes or $() in the exec'd command."
+  },
+  "L236": {
+   "label": "TP",
+   "reason": "response_format and context from the HTTP request body are base64-decoded and passed to cloudpickle.loads, giving remote code execution by any caller."
+  },
+  "L237": {
+   "label": "UNCLEAR",
+   "reason": "ObjectInputStream without a class filter, but the data is internal raft sync log traffic between cluster nodes; attacker reachability is not shown."
+  },
+  "L238": {
+   "label": "TP",
+   "reason": "targetPath is embedded in a double-quoted shell command executed via exec; sanitizePath does not neutralize shell metacharacters such as $() or backticks."
+  },
+  "L239": {
+   "label": "UNCLEAR",
+   "reason": "targetFilename is concatenated into a volume path for deletion, but its source and prior validation are not shown in this context."
+  },
+  "L240": {
+   "label": "TP",
+   "reason": "input.expire is placed inside double quotes without escaping in a shell command, so quotes or $() allow command injection."
+  },
+  "L241": {
+   "label": "TP",
+   "reason": "role from the request filter is concatenated into the size sort-mapping SQL expression with no validation, allowing SQL injection."
+  },
+  "L242": {
+   "label": "TP",
+   "reason": "In mode 'u' the preferences string is unpickled with no encryption or signature; the preferences value is user-supplied, giving code execution."
+  },
+  "L243": {
+   "label": "TP",
+   "reason": "Only double quotes are escaped; $() or backticks inside the double-quoted upstream value are still expanded by the shell, so command injection is possible."
+  },
+  "L244": {
+   "label": "TP",
+   "reason": "Message escaping handles only double quotes; $() and backticks still expand inside the double-quoted shell string, so injection is possible."
+  },
+  "L245": {
+   "label": "TP",
+   "reason": "uid is interpolated into the admin API URL path without encoding or validation, so values like '../' can redirect the request to other admin endpoints."
+  },
+  "L246": {
+   "label": "TP",
+   "reason": "userId and factor id are interpolated into a DELETE admin URL path unvalidated, allowing path manipulation to hit different endpoints."
+  },
+  "L247": {
+   "label": "TP",
+   "reason": "targetPath is embedded in a double-quoted shell command run via exec; sanitizePath only handles traversal, not shell metacharacters."
+  },
+  "L248": {
+   "label": "TP",
+   "reason": "role from the request filter is formatted into a column expression key, which squirrel emits raw into SQL, enabling injection."
+  },
+  "L249": {
+   "label": "TP",
+   "reason": "The locale is echoed unescaped in an HTML attribute while other values use htmlentities; locales are user-addable, so stored XSS is possible for authenticated users."
+  },
+  "L250": {
+   "label": "TP",
+   "reason": "item->location comes from the front-end payload and is kept as the page path, later used to build file system paths without traversal checks."
+  },
+  "L251": {
+   "label": "TP",
+   "reason": "last_error (derived from fetch errors/remote content) is wrapped in Markup unescaped and rendered as HTML, enabling XSS."
+  },
+  "L252": {
+   "label": "TP",
+   "reason": "Command built in shell string; annotated message only has double quotes escaped, so $(...) or backticks inside double quotes execute. Other inputs lightly validated."
+  },
+  "L253": {
+   "label": "UNCLEAR",
+   "reason": "Selector interpolated into JS string without escaping; quote breakout possible, but selector is normally supplied by the library user, so attacker control depends on the application."
+  },
+  "L254": {
+   "label": "TP",
+   "reason": "Site title written unescaped into published HTML title tag; user-editable manifest title yields stored XSS."
+  },
+  "L255": {
+   "label": "FP",
+   "reason": "Message and author fields are escaped for backslash, quote, backtick and dollar before being placed in double quotes; remaining flags are fixed."
+  },
+  "L256": {
+   "label": "FP",
+   "reason": "Values are passed as bound parameters to ExecContext; the SQL text comes from store-generated templates, not user input."
+  },
+  "L257": {
+   "label": "TP",
+   "reason": "Uploaded file.filename is used unsanitized in the path; ../ sequences allow writing outside the temp directory."
+  },
+  "L258": {
+   "label": "TP",
+   "reason": "POST entity only passes escapeshellcmd, which does not stop spaces/argument injection or ../ traversal; used in sudo exec and file paths."
+  },
+  "L259": {
+   "label": "TP",
+   "reason": "Locale values echoed without escaping; locales are user-added through the form, giving stored XSS."
+  },
+  "L260": {
+   "label": "TP",
+   "reason": "Weak blacklist sanitization leaves quotes, newlines and leading dashes; value appended unquoted to a shell command, so argument or command injection."
+  },
+  "L261": {
+   "label": "TP",
+   "reason": "Site title and description inserted raw into RSS XML with no escaping, allowing markup injection in the feed."
+  },
+  "L262": {
+   "label": "TP",
+   "reason": "startsWith(cwd) without a path separator allows sibling-prefix directories to pass the check, so tar entries can escape the extraction root."
+  },
+  "L263": {
+   "label": "UNCLEAR",
+   "reason": "Stored result.file_path is joined to input_dir and unlinked; traversal depends on whether upload paths were sanitized elsewhere, which is not shown."
+  },
+  "L264": {
+   "label": "TP",
+   "reason": "Symlink target created using header.linkname with a flawed inCwd prefix check, enabling symlink escape from extraction directory."
+  },
+  "L265": {
+   "label": "UNCLEAR",
+   "reason": "pickle.loads on data from a Configuration store; exploitable only if an attacker can write that store, which the context does not show."
+  },
+  "L266": {
+   "label": "TP",
+   "reason": "startPoint is interpolated into a shell command in double quotes without escaping, so $() or backticks give command injection."
+  },
+  "L267": {
+   "label": "UNCLEAR",
+   "reason": "Filenames from untracked repo files get a partial blacklist; quotes remain, but git quotes odd names and key metacharacters are stripped. Exploitability uncertain."
+  },
+  "L268": {
+   "label": "TP",
+   "reason": "tab.TabName is formatted into HTML without encoding; page names are user-controlled, giving stored XSS."
+  },
+  "L269": {
+   "label": "TP",
+   "reason": "Single-pass str_replace of ../ is bypassable with ....// sequences, allowing traversal in page rename/mirror/remove operations."
+  },
+  "L270": {
+   "label": "TP",
+   "reason": "startPoint appended into shell command in double quotes unescaped; command substitution possible."
+  },
+  "L271": {
+   "label": "TP",
+   "reason": "Author name concatenated into anchor HTML without encoding; user display names are attacker-controlled, giving stored XSS."
+  },
+  "L272": {
+   "label": "TP",
+   "reason": "uid is interpolated into the request URL path without validation, allowing path manipulation if uid is user-supplied."
+  },
+  "L273": {
+   "label": "TP",
+   "reason": "installAction from request is concatenated into an included file path with only file_exists check, allowing traversal-based inclusion of .php files."
+  },
+  "L274": {
+   "label": "TP",
+   "reason": "startPoint placed in double quotes in a shell command with no escaping; $() or backticks enable injection."
+  },
+  "L275": {
+   "label": "UNCLEAR",
+   "reason": "downloadLocation origin not shown; could be attacker-influenced import source, but file save routine and its guards are not visible."
+  },
+  "L276": {
+   "label": "UNCLEAR",
+   "reason": "fileName joined into a path with no visible check, but its origin (upload key vs. user input) is not shown."
+  },
+  "L277": {
+   "label": "TP",
+   "reason": "eval() on request-supplied query_commited string gives arbitrary Python code execution for any authenticated user."
+  },
+  "L278": {
+   "label": "TP",
+   "reason": "Item description, title and tags are concatenated into the Atom feed without escaping; content set by editors is served to feed readers."
+  },
+  "L279": {
+   "label": "TP",
+   "reason": "Uploaded file.filename is used unsanitized in the path, so ../ sequences can write outside the temp directory."
+  },
+  "L280": {
+   "label": "TP",
+   "reason": "targetPath is interpolated into a shell command inside double quotes; $() or backticks are not neutralized by path sanitization."
+  },
+  "L281": {
+   "label": "TP",
+   "reason": "Only double quotes are escaped; $(...) and backticks in file names still expand inside double quotes in the shell command."
+  },
+  "L282": {
+   "label": "TP",
+   "reason": "Filter key and string value are interpolated into SQL without escaping; quotes in metadata filters allow injection."
+  },
+  "L283": {
+   "label": "TP",
+   "reason": "Page location and title are emitted into HTML without escaping; these are editor-controlled values rendered to site visitors."
+  },
+  "L284": {
+   "label": "TP",
+   "reason": "targetPath is placed in a double-quoted shell string; the path sanitizer does not strip $ or backticks, and commitRef escapes only quotes."
+  },
+  "L285": {
+   "label": "TP",
+   "reason": "String filter value is wrapped in single quotes without escaping, so a quote in the value breaks out of the literal."
+  },
+  "L286": {
+   "label": "FP",
+   "reason": "Locale comes from configured locales and status is an integer; the key and value are escaped. Low-risk unescaped output."
+  },
+  "L287": {
+   "label": "UNCLEAR",
+   "reason": "Unfiltered ObjectInputStream.readObject, but whether untrusted streams ever reach this API is not shown."
+  },
+  "L288": {
+   "label": "TP",
+   "reason": "Websocket message content is passed straight to a command runner with no visible authentication or origin check."
+  },
+  "L289": {
+   "label": "UNCLEAR",
+   "reason": "path.join of file and paths with no traversal check, but callers and whether the values are user-controlled are not shown."
+  },
+  "L290": {
+   "label": "FP",
+   "reason": "Terraform provider; values come from the operator's own configuration, not an attacker, and run over the operator's SSH."
+  },
+  "L291": {
+   "label": "UNCLEAR",
+   "reason": "Bucket name goes into a generated CREATE TABLE; whether the generator quotes it and the name is validated is not shown."
+  },
+  "L292": {
+   "label": "TP",
+   "reason": "$_GET['file'] is concatenated into a path and renamed with no basename or traversal check."
+  },
+  "L293": {
+   "label": "TP",
+   "reason": "Client-supplied description is stored raw and later emitted into HTML/XML without escaping, giving stored XSS."
+  },
+  "L294": {
+   "label": "TP",
+   "reason": "The WHERE clause is built from unescaped filter keys and values, so query filters allow SQL injection."
+  },
+  "L295": {
+   "label": "TP",
+   "reason": "last_notification_error is wrapped in Markup with no escaping; it can contain attacker-influenced text from notification failures."
+  },
+  "L296": {
+   "label": "FP",
+   "reason": "Terraform DNS provider; record data comes from the operator's own configuration, not an attacker."
+  },
+  "L297": {
+   "label": "TP",
+   "reason": "Message is escaped, but targetPath is placed in a double-quoted shell string, and the path sanitization does not neutralize $() or backticks."
+  },
+  "L298": {
+   "label": "TP",
+   "reason": "branchOrPath filter leaves spaces, newlines and dashes, allowing argument injection into git checkout; the path is also double-quoted."
+  },
+  "L299": {
+   "label": "TP",
+   "reason": "targetPath is interpolated in double quotes without stripping $ or backticks; the other arguments are whitelisted."
+  },
+  "L300": {
+   "label": "UNCLEAR",
+   "reason": "Unauthenticated-looking endpoint passes request.library to uninstall_library; whether it reaches a shell or pip command is not shown."
+  },
+  "L301": {
+   "label": "FP",
+   "reason": "recordData is interpolated unquoted into a PowerShell command, but it comes from the operator's own Terraform configuration, a trusted source, not an attacker-controlled request."
+  },
+  "L302": {
+   "label": "TP",
+   "reason": "input.branch is placed inside double quotes in an exec'd shell string with only quote escaping. $(...) or backticks still expand, so command injection is possible via the tool argument."
+  },
+  "L303": {
+   "label": "FP",
+   "reason": "This line only assigns a title to a node object. No HTML output or sink is shown here, and the endpoint is authenticated. Any XSS would depend on a separate rendering path."
+  },
+  "L304": {
+   "label": "TP",
+   "reason": "targetPath is embedded in a double-quoted exec'd shell string. sanitizePath is a path normaliser and is not shown to strip $(), backticks or quotes, so shell metacharacters can inject commands."
+  },
+  "L305": {
+   "label": "FP",
+   "reason": "The message is a localized resource string, and the type is a constant. Nothing attacker-controlled reaches the script string in the shown callers."
+  },
+  "L306": {
+   "label": "UNCLEAR",
+   "reason": "fileName is joined into a filesystem path with no visible traversal guard. Whether it is attacker-controlled or generated internally by the upload flow cannot be seen here."
+  },
+  "L307": {
+   "label": "TP",
+   "reason": "domainId comes from a request query parameter and is formatted straight into a SQL string with String.format and no escaping or parameter binding, so it is SQL injection."
+  },
+  "L308": {
+   "label": "TP",
+   "reason": "repo_path is taken from the request-supplied URL and concatenated into a filesystem directory with no sanitization. It cannot contain slashes, but values like '.' or '..' are possible, and the clone target is attacker-influenced."
+  },
+  "L309": {
+   "label": "TP",
+   "reason": "targetPath is placed in a double-quoted shell command with only path sanitization. Other args escape just double quotes, so $() or backtick injection works through exec."
+  },
+  "L310": {
+   "label": "TP",
+   "reason": "targetPath is placed in a double-quoted exec'd shell string. sanitizePath is not shown to block shell metacharacters like $() or backticks, so command injection is possible."
+  }
+ },
+ "adjudicator": {
+  "L003": {
+   "label": "TP",
+   "reason": "Full file shows filesArg is built from tool input wrapped in double quotes with only the double-quote character escaped; $() and backticks still expand in the shell run by exec. targetPath is likewise only path-sanitized. Tool input reaches a shell string without adequate escaping."
+  },
+  "L006": {
+   "label": "TP",
+   "reason": "remote and branch are whitelisted, but targetPath from tool input is placed in a double-quoted shell string run by exec. Only a path sanitizer is applied, and valid paths may contain $ and parentheses, so command substitution is not plausibly blocked. No shell escaping exists in the file."
+  },
+  "L011": {
+   "label": "TP",
+   "reason": "Message and author are adequately escaped, but targetPath on the flagged line gets no shell escaping, only path sanitization, inside double quotes passed to exec. The same file also quotes filesToStage without any escaping. Command substitution through path input remains reachable."
+  },
+  "L013": {
+   "label": "TP",
+   "reason": "MetaColumns passes the caller's table and schema names straight into single-quoted SQL literals via sprintf with no qstr or escaping, though qstr is available in the class. A quote in the name breaks out. Public library API where table names from applications can be user-influenced."
+  },
+  "L018": {
+   "label": "FP",
+   "reason": "The flagged line only stores a string config value via Configuration.set; no deserialization happens on this line or anywhere in the file (cloudpickle is imported but unused). The deser suspicion misreads the code; the missing-auth concern is a different family."
+  },
+  "L019": {
+   "label": "TP",
+   "reason": "The path check stops traversal but not the XSS: doDynamic streams build-generated report files as text/html, JavaScript or SVG directly from the Jenkins origin, bypassing Jenkins' DirectoryBrowserSupport CSP. Anyone who can influence report content in a build gets script execution in viewers' sessions."
+  },
+  "L020": {
+   "label": "TP",
+   "reason": "load[\"path\"] is a list (it is os.sep.join'ed), so '\"../\" in load[\"path\"]' tests element equality and '..' elements pass. normpath of a relative path keeps leading '..', and the final startswith(cachedir) check still allows escaping the minion's own files directory to elsewhere under cachedir. Authenticated minion controls it."
+  },
+  "L024": {
+   "label": "TP",
+   "reason": "Full file shows the Zod refines only check that branchName is present, not its characters. It is interpolated into a double-quoted shell string run via exec with no escaping, so quotes, $() or backticks from tool input inject commands."
+  },
+  "L027": {
+   "label": "UNCLEAR",
+   "reason": "fileName is concatenated into the unlink path with no sanitization in the function, so traversal is possible if callers pass request data. The full file is not included and neither the caller nor the origin of fileName is visible, so attacker control cannot be decided."
+  },
+  "L033": {
+   "label": "TP",
+   "reason": "MetaIndexes sprintf's the caller-supplied table and schema into single-quoted SQL literals and executes them with no qstr or escaping. A quote in the name breaks out of the literal. Public library API where table names can be application-user-influenced; no guard in the file."
+  },
+  "L040": {
+   "label": "UNCLEAR",
+   "reason": "Zone, host and record data are interpolated unquoted into a PowerShell command, but they pass through SanitiseTFInput/SanitiseString, defined in another file. Their adequacy, and whether Terraform configuration values are attacker-influenced in this project, cannot be decided from this file."
+  },
+  "L041": {
+   "label": "FP",
+   "reason": "For the path family, the helper deliberately accepts absolute and ~/ paths; ~/Downloads is only a default base for relative names, not a confinement boundary, so traversal bypasses nothing. The shell interpolation of the path at line 396 is a different family and line."
+  },
+  "L045": {
+   "label": "TP",
+   "reason": "Within _return, the minion-supplied load['id'] is formatted straight into the pki_dir path with no valid_id or clean-path check, so a minion can choose which file is opened as the verification key (traversal, arbitrary file read attempt). The full file is not shown, so an upstream check cannot be excluded."
+  },
+  "L046": {
+   "label": "TP",
+   "reason": "os.Expand substitutes $FILE, $DESTINATION and $USERNAME, which users control through file names, into every argument after the first. When hooks run through a configured shell (e.g. sh -c <script>), the substituted name becomes shell script text, giving command injection. exec.Command without a shell does not help in that configuration."
+  },
+  "L048": {
+   "label": "TP",
+   "reason": "doIndex streams the build's index.html as text/html directly from the Jenkins origin, bypassing the Content-Security-Policy and sandboxing Jenkins applies to user-generated files. Anyone able to influence report content in a build or workspace gets stored XSS against Jenkins users."
+  },
+  "L055": {
+   "label": "TP",
+   "reason": "The command string is run through a shell by exec. The blacklist strips only `$&;*()|<> and leaves double quotes, newlines and leading dashes, so commit refs (unquoted) and file (quote-breakable) allow newline-separated command injection or git option injection such as --output."
+  },
+  "L057": {
+   "label": "UNCLEAR",
+   "reason": "The title is concatenated unescaped into feed XML, but titles are written by authenticated site authors, and neither the response content type nor whether lower-privileged or external users can set titles is shown. The file alone cannot establish attacker control or script execution."
+  },
+  "L061": {
+   "label": "TP",
+   "reason": "_build_metadata_filter_condition, fully visible in the file, interpolates filter keys and string values into SQL inside single quotes with no escaping or parameters, and the result is executed directly. Metadata filters commonly derive from end-user or LLM-generated query input in applications using this store."
+  },
+  "L063": {
+   "label": "TP",
+   "reason": "fileName is file[0].url taken from the incoming import message (client-supplied files argument) and is concatenated into uploadsFolderPath for read, write and this unlink with no validation; the imported sanitizeFilename is never applied. A ../ value deletes or reads files outside the uploads folder."
+  },
+  "L064": {
+   "label": "TP",
+   "reason": "FileImageService takes the path from a file:// image_href, checks only os.path.isfile, then links or copies it as the deploy image. No allowlist of permitted directories exists in the file, so an API user who can set a node's image source can obtain arbitrary conductor-readable files."
+  },
+  "L066": {
+   "label": "UNCLEAR",
+   "reason": "file_get_contents reads siteDirectory plus item->location with no traversal check, but the file does not show how location enters the manifest or whether a low-privilege user can set it; neither reviewer could decide and the file adds nothing further."
+  },
+  "L067": {
+   "label": "TP",
+   "reason": "The URL name parameter (regex .*) is joined to a directory with Path.Combine and no '..' check. A hash registered by a prior legitimate request unlocks it, and in debug mode the hash is just the encoded name. Arbitrary file read whenever Debug is on; no guard exists."
+  },
+  "L069": {
+   "label": "TP",
+   "reason": "inCwd uses startsWith(cwd) with no separator, so a symlink entry may point into a sibling-prefix directory. A later file entry with the same name is written by createWriteStream, which follows the symlink; validate only checks the parent directory. Archive content is attacker-controlled."
+  },
+  "L075": {
+   "label": "TP",
+   "reason": "repo_path is the last URL segment after removing '.git', so a URL ending '/...git' yields '..'. It is appended to the sites directory unchecked, letting a token-holding user run git create/pull from their own repo outside the sites directory."
+  },
+  "L078": {
+   "label": "UNCLEAR",
+   "reason": "file_put_contents writes to basePath plus this->location without validation, limited to existing files. The class does not show who sets location or whether callers sanitise it, so attacker control cannot be established from this file."
+  },
+  "L081": {
+   "label": "TP",
+   "reason": "this.baseURL and this.chatflowid, taken from node inputs, are interpolated raw into a JavaScript string literal that NodeVM executes. A quote in baseURL breaks out and runs arbitrary code with the allowed built-in and external modules; no escaping is applied."
+  },
+  "L082": {
+   "label": "FP",
+   "reason": "Tags are site-author metadata emitted into an RSS XML document, not an HTML page; the same authors already supply the raw HTML body placed in CDATA. No privilege boundary is crossed and browsers do not render the feed as HTML."
+  },
+  "L083": {
+   "label": "FP",
+   "reason": "The line stores pydantic-validated string key/value pairs via Configuration.set. No deserialization happens here or anywhere in the file; cloudpickle is imported but never used. The suspicion misreads the code."
+  },
+  "L086": {
+   "label": "TP",
+   "reason": "last_error is wrapped in Markup without escaping, marking it safe HTML. Error text is built from fetch failures and filter/URL details that a watched site or watch configuration can influence, so markup in it reaches the UI unescaped."
+  },
+  "L087": {
+   "label": "TP",
+   "reason": "The serde is selected from the client's Content-Type header out of ALL_SERDE, which is not restricted to safe formats, and the request body is then parsed with it. A client choosing the pickle media type gets its body unpickled: unauthenticated code execution."
+  },
+  "L098": {
+   "label": "TP",
+   "reason": "doDynamic streams any file from the build's report directory straight from the Jenkins origin as text/html or image/svg+xml, with no CSP or sandboxing. Report content is produced by the build, so anyone able to influence build output gets script execution in a viewer's Jenkins session. The canonical-path check only stops traversal, not XSS."
+  },
+  "L101": {
+   "label": "UNCLEAR",
+   "reason": "readLocation concatenates basePath and the public location property with no normalisation or containment check, so traversal is possible if location is attacker-set. The file never assigns location beyond an empty default, so whether a request-supplied value reaches it cannot be decided from this file alone."
+  },
+  "L103": {
+   "label": "TP",
+   "reason": "This loader resolves a function path to a file under the base directory with new File(_baseDir, path) and only checks exists(); no normalisation or containment. As the file-backed function loader for a FaaS handler, path is the requested function path, so ../ sequences can load and return files outside the base directory. Caller not shown, so moderate confidence."
+  },
+  "L106": {
+   "label": "TP",
+   "reason": "MetaColumns formats $table into metaKeySQL (and the columns and defaults queries) inside single quotes via sprintf with no qstr or escaping, then executes it. A quote in the table name breaks out of the literal. It is a public library method, and applications that pass request-derived table names are injectable."
+  },
+  "L107": {
+   "label": "FP",
+   "reason": "For the path family this is not a weakness: the screenshot and record tools document that output_path may be any absolute, home-relative or relative location, so there is no containment boundary to bypass. The helper only resolves the path. The unquoted shell interpolation of that path at line 396 is a different family from the one suspected."
+  },
+  "L111": {
+   "label": "FP",
+   "reason": "The flagged statement only copies a request value into a manifest metadata field after the form token check. No file operation takes the logo value here; the only file write nearby uses the domain value with a fixed CNAME filename. The path-traversal suspicion misreads an assignment as file access."
+  },
+  "L114": {
+   "label": "TP",
+   "reason": "Tool inputs worktreePath and newPath are placed inside double quotes in a string run by child_process.exec, which uses a shell. Double quotes still expand $(...) and backticks, and a path sanitiser that normalises and confines paths does not remove those characters. Other fields such as newBranch, commitish and expire are interpolated with no sanitising at all."
+  },
+  "L115": {
+   "label": "TP",
+   "reason": "getCsvHeadersInfo builds the read path as uploadsFolderPath/fileName with no basename or containment check in the local upload mode. fileName is the import file name supplied by the client request, so ../ sequences read the first line of files outside the uploads folder. The sibling function has the same pattern for writes."
+  },
+  "L116": {
+   "label": "TP",
+   "reason": "fileName comes from content.files[...][0].url in the import message, which originates from the user's import request, and is joined to uploadsFolderPath for writeFile, createReadStream and later unlink with no sanitising. sanitizeFilename is imported but never applied. Traversal sequences reach file write, read and delete outside the uploads folder."
+  },
+  "L118": {
+   "label": "FP",
+   "reason": "The selector expression is supplied by the developer driving the headless browser and is evaluated as JavaScript in a page that the same developer already scripts freely. Breaking out of the string gives nothing beyond what the API offers by design, and no attacker-controlled source is visible."
+  },
+  "L120": {
+   "label": "TP",
+   "reason": "fileName is file[0].url from the import request content and is concatenated into the uploads path for createReadStream (and later unlink) with no sanitization; sanitizeFilename is imported but never used, so traversal sequences escape the uploads folder."
+  },
+  "L124": {
+   "label": "TP",
+   "reason": "Only the filename is sanitized; the variadic paths segments are joined into the storage directory unchecked, then mkdir and write happen. The file shows these segments are chatflow and chat ids, which are request-supplied in realistic use, and no containment check exists as in streamStorageFile."
+  },
+  "L128": {
+   "label": "TP",
+   "reason": "The full file shows files entries are only wrapped in double quotes with embedded quotes escaped. Command substitution ($(...) or backticks) and backslash tricks still work inside double quotes, and the string is run through exec's shell, so tool-caller input gives command injection."
+  },
+  "L130": {
+   "label": "TP",
+   "reason": "str_replace with an empty search array is a no-op, so the intended sanitization does nothing and the raw request locale is passed to manager->addLocale, which creates locale storage. Sink is in another file, but the guard is plainly absent on a request-driven path."
+  },
+  "L133": {
+   "label": "TP",
+   "reason": "_build_metadata_filter_condition, visible in the file, interpolates filter keys and string values directly into quoted SQL with no escaping or parameters, and the resulting query is executed here. Filter values commonly derive from user queries, so injection is reachable."
+  },
+  "L136": {
+   "label": "UNCLEAR",
+   "reason": "load['id'] is joined into the job cache path and used for makedirs and writes with no check in this file. Whether the master validates the minion id against traversal before invoking the returner lies outside this file and cannot be decided."
+  },
+  "L137": {
+   "label": "TP",
+   "reason": "The caller-supplied repository path is placed inside double quotes in a shell string run by exec. Double quotes do not stop command substitution, and the only guard is a path sanitizer allowing absolute paths, which is a traversal check, not shell escaping. Flags are constant."
+  },
+  "L144": {
+   "label": "TP",
+   "reason": "Hook arguments are expanded with user-influenced values (file path, destination, username) before execution. ParseCommand takes the settings, so with a configured shell the raw command is a shell script argument and an attacker-chosen file name becomes shell code. Realistic for hook deployments."
+  },
+  "L145": {
+   "label": "TP",
+   "reason": "Variadic path segments are joined to the storage root with no sanitization or containment check and fed to a recursive delete. As elsewhere in the file these segments are chatflow and chat ids from requests, so traversal can delete directories outside storage."
+  },
+  "L147": {
+   "label": "TP",
+   "reason": "Attribute names and values parsed from Markdown are stored with no allowlist, so untrusted Markdown can attach event-handler attributes such as onclick to rendered elements. Value escaping at render time does not prevent script execution through an on* attribute."
+  },
+  "L150": {
+   "label": "TP",
+   "reason": "Loader's purpose is mapping a caller-supplied function path (the request path in this FaaS) onto a file; new File(_baseDir, path) has no normalisation or containment check, so ../ sequences reach FileInputStream and the content is loaded as a function. Caller not shown, so confidence is moderate."
+  },
+  "L154": {
+   "label": "TP",
+   "reason": "Command is run through a shell. Remote/branch filter keeps leading '-', so values such as --receive-pack plus a path-like branch inject git options; targetPath is also placed in double quotes after a path sanitiser that is not shown to strip $() or backticks. Tool inputs are model/client controlled."
+  },
+  "L156": {
+   "label": "TP",
+   "reason": "exec() runs a shell string with the tool-supplied path inside double quotes; path sanitisation is for traversal and nothing visible removes $() or backticks. The same file's save mode only escapes double quotes in the message, confirming shell expansion is not handled. Sanitiser body unseen, so moderate confidence."
+  },
+  "L160": {
+   "label": "TP",
+   "reason": "FileImageService.validate_href is in the file: it only checks os.path.isfile on the URL path, with no allowlist of directories. A file:// image source set by an API user on a node therefore lets the conductor link or copy any readable local file into the image path."
+  },
+  "L161": {
+   "label": "TP",
+   "reason": "Record data is interpolated unquoted into a PowerShell command run over SSH on the DNS server. Terraform values often come from variables, modules or data sources rather than a single trusted author, and no quoting is applied; SanitiseString is not shown, so its adequacy is unproven. Moderate confidence."
+  },
+  "L163": {
+   "label": "UNCLEAR",
+   "reason": "The line only stores gaID unfiltered from an authenticated, token-checked request. Whether it is later emitted into HTML or script without escaping is in templates and code not provided, and the file itself was not included, so the XSS sink cannot be confirmed."
+  },
+  "L166": {
+   "label": "FP",
+   "reason": "Path must be absolute and an existing directory before the find command runs, so injection needs a pre-existing directory with metacharacters in its name. The caller is the agent of a computer-use toolset that already has file write and shell tools, so no boundary is crossed."
+  },
+  "L168": {
+   "label": "TP",
+   "reason": "Public static library API reads an arbitrary InputStream or Path with a plain ObjectInputStream, no ObjectInputFilter or class allowlist; the cast to SparseMatrix happens after readObject, so gadget chains run first. Any application that loads matrix files or streams from outside is exposed."
+  },
+  "L169": {
+   "label": "TP",
+   "reason": "Tag name on this line is safe: the file checks it against ^[a-zA-Z0-9_./-]+$ before use. The same shell string, however, embeds the tool-supplied targetPath in double quotes after a traversal-oriented sanitiser not shown to strip $() or backticks, as in the sibling tools. Moderate confidence."
+  },
+  "L170": {
+   "label": "UNCLEAR",
+   "reason": "Logo value from the site manifest is concatenated into a path for ImageResize with no containment check here, but how logo is validated when written, and who can set it, is in code not provided; the file was not included. Impact would also be limited to image files."
+  },
+  "L171": {
+   "label": "TP",
+   "reason": "Tool-caller-supplied filesToStage (and path) are only path-sanitized, then wrapped in double quotes and run through exec's shell. Unlike the commit message, no escaping of $, backticks or quotes is applied, so $(...) or an embedded quote in a file name executes commands."
+  },
+  "L173": {
+   "label": "TP",
+   "reason": "MetaColumns is a public library API; $table is only lowercased/schema-split, then sprintf'd into a quoted literal in metaDefaultsSQL (and metaKeySQL/metaColumnsSQL) with no qstr/escaping before Execute. Any application passing a request-derived table name gets SQL injection."
+  },
+  "L174": {
+   "label": "TP",
+   "reason": "item->location comes from the site manifest, which site editors can set through the CMS API; it is concatenated to the site directory and read with file_get_contents with no traversal or containment check, and the contents are emitted in the publicly served feed."
+  },
+  "L175": {
+   "label": "FP",
+   "reason": "The flagged line is only a dispatch to self._return for an authenticated syndic's return; no path is built or file opened here. The one user-derived path in this function (load id) is guarded by clean_path. Nothing visible shows an unguarded file operation on the return key."
+  },
+  "L177": {
+   "label": "FP",
+   "reason": "The line only assigns a request string to schema metadata (site logo). No file read, write or path join occurs on this line or in the visible context; the path-traversal suspicion misreads a plain data assignment."
+  },
+  "L182": {
+   "label": "TP",
+   "reason": "The /tools/install_library FastAPI endpoint passes request.library straight to `uv pip install` with no authentication or validation visible. List form prevents shell injection, but the argument can be an option, URL or VCS spec, giving arbitrary package install and code execution."
+  },
+  "L184": {
+   "label": "TP",
+   "reason": "Name is the URL's last path segment after unquote, so %2F yields embedded or leading slashes. Only '..' and backslashes are altered; an absolute name makes os.path.join discard tmpdir. No containment check follows, so a malicious index/link URL chooses the write location."
+  },
+  "L185": {
+   "label": "TP",
+   "reason": "Route parameter name matches regex(.*) and is only token-decoded, then Path.Combine'd with a resource directory and served if the file exists, with no containment check. Reachable when Debug is on; the hash is just a previously served resource's encoded name, so not a real guard."
+  },
+  "L186": {
+   "label": "TP",
+   "reason": "filename comes from _resolve_download_filename in this same file, which only collapses '..' and backslashes; a %2F-encoded absolute name escapes tmpdir via os.path.join. open(filename,'wb') then writes attacker-served content to an attacker-chosen path. No containment check exists in this version."
+  },
+  "L191": {
+   "label": "TP",
+   "reason": "pillarenv/saltenv explicitly take precedence from the minion request and are substituted into __env__ pillar_roots paths with plain str.replace. No validation of env appears anywhere in the file, so '../' values redirect the pillar root to other master directories when __env__ roots are configured."
+  },
+  "L195": {
+   "label": "TP",
+   "reason": "Exported getImportCsvInfo interpolates caller-supplied fileName into both a write path (line 144) and the flagged read path with no basename or containment check. The name is an import attachment name from a client request, so ../ sequences escape the uploads folder. Origin is not shown in the file, but nothing here guards it."
+  },
+  "L198": {
+   "label": "TP",
+   "reason": "performUpload sets $this->file from $_POST['file']; GetFullFilename(true) splits off a 'page' part with (.+)/ that may contain ../ and, in safe mode (the default for PHP >= 5.3), concatenates it into the move_uploaded_file destination. Only the extension is checked, so a writer can place uploads outside the upload directory."
+  },
+  "L199": {
+   "label": "TP",
+   "reason": "receiveImportCreate takes fileName from files[contentType][0].url in the import message content, which originates from the client's import request, and getCsvInfo joins it into writeFile/createReadStream paths (and later unlink) without any check. sanitizeFilename is imported but never applied, so traversal outside uploadsFolderPath is possible."
+  },
+  "L201": {
+   "label": "TP",
+   "reason": "Bucket is parsed straight from the request path after /buckets/ and only checked for being non-empty and not the default table. It is passed as a table name to a generator that returns SQL text, executed via ExecContext with no bind parameters. No validation of identifier characters exists in this file; generator quoting is unseen but nothing here guards it."
+  },
+  "L202": {
+   "label": "TP",
+   "reason": "The /tools/uninstall_library endpoint, with no authentication visible, passes request.library unvalidated as an argument to uv pip uninstall. List form prevents shell injection, but a value starting with '-' is parsed as an option (e.g. -r file), so argument injection is reachable. Impact is limited compared to the install endpoint."
+  },
+  "L208": {
+   "label": "TP",
+   "reason": "GetHtml formats tab.LocalizedTabName and tab.Description into attribute and element content via string.Format with no HTML encoding, then emits it through a Literal. Page name and description are set by page editors, not only superusers, and are shown to other users viewing the console, giving stored XSS. No encoding on output anywhere in the file."
+  },
+  "L210": {
+   "label": "TP",
+   "reason": "ref and filePath are whitelisted against shell metacharacters, but targetPath comes from tool input and is placed inside double quotes in an exec shell string after only a path sanitizer; $() and backticks expand inside double quotes. ref may also start with '-'. sanitizePath is unseen, so this rests on it being path-only normalisation."
+  },
+  "L213": {
+   "label": "TP",
+   "reason": "filesToStage entries from tool input are only passed through a path sanitizer relative to the repo root, then wrapped in double quotes in a shell string run with exec. Double quotes do not stop $() or backtick expansion, and the code's own escapeShellArg is applied to the message only, not to these paths."
+  },
+  "L215": {
+   "label": "TP",
+   "reason": "The command is run through a shell with exec. remote and branch keep '-' after filtering, so a leading dash injects git pull options such as --upload-pack with the next token as its value. targetPath is also embedded in double quotes after path-only sanitisation. Shell metacharacters in remote/branch are removed, so the exposure is option injection plus the path."
+  },
+  "L219": {
+   "label": "UNCLEAR",
+   "reason": "filter.getCondition() is inserted as raw SQL through @Define, so safety depends entirely on how ListFilter builds and escapes the condition from query parameters. That class is not in this file, and nothing here shows either escaping or raw concatenation of request values, so the file cannot decide."
+  },
+  "L220": {
+   "label": "UNCLEAR",
+   "reason": "$description is concatenated unescaped into a meta content attribute, but its assignment and any prior escaping or stripping are outside the shown context and the full file is not included, so attacker control of raw quotes cannot be confirmed or excluded."
+  },
+  "L221": {
+   "label": "TP",
+   "reason": "The git email config value is concatenated inside double quotes into shell_exec with no escapeshellarg. That value is stored in config.json and settable through the web settings form, so an authenticated user can inject shell commands when the key is regenerated."
+  },
+  "L223": {
+   "label": "UNCLEAR",
+   "reason": "filter.getCondition() is spliced as raw SQL through @Define. Whether that is injectable depends entirely on how ListFilter builds and escapes query-parameter values, which lives in another file; this file only shows that escape helpers exist there."
+  },
+  "L227": {
+   "label": "FP",
+   "reason": "agent_id is only a lookup key for memory the server itself wrote earlier with save_temporary_memory. Nothing in this file lets a caller supply the serialized bytes that get loaded, so attacker-controlled data reaching a deserializer is not shown on this line."
+  },
+  "L232": {
+   "label": "TP",
+   "reason": "An unauthenticated POST endpoint takes an arbitrary 'function' payload typed Any and hands it to ToolManager.add_tool; the module imports cloudpickle and base64 for this purpose. A remote caller therefore supplies a serialized callable that is loaded and registered as a tool."
+  },
+  "L234": {
+   "label": "TP",
+   "reason": "fileName is file[0].url from the import-create message content supplied by the requesting user. It is joined to uploadsFolderPath for writeFile and createReadStream with no sanitisation; sanitizeFilename is imported but never used, so '../' sequences escape the uploads folder."
+  },
+  "L237": {
+   "label": "TP",
+   "reason": "decode() calls ObjectInputStream.readObject on raw raft sync bytes with no ObjectInputFilter or class allow-list; the type check happens only after deserialization. Anyone able to reach the raft port or inject log entries can deliver gadget chains."
+  },
+  "L239": {
+   "label": "TP",
+   "reason": "targetFilename is read straight from the request body and, when no matching asset exists, concatenated onto the folder path for volume->deleteFile. Only the extension is compared; no prepareAssetName or separator check, so '../' lets a user with replace permission delete files outside the folder."
+  },
+  "L253": {
+   "label": "TP",
+   "reason": "The selector string is placed inside a double-quoted JavaScript literal with sprintf and no escaping, then evaluated in the page. Any selector containing a double quote breaks out into arbitrary script; the library offers no guard, so applications passing external selectors are exposed."
+  },
+  "L256": {
+   "label": "TP",
+   "reason": "Values are bound, but bucket is taken from the path segment after /buckets/ and checked only for non-empty and not 'filemeta' before being passed as the table name to GetSqlInsert and GetSqlCreateTable. A crafted bucket name reaches SQL text as an identifier unvalidated."
+  },
+  "L257": {
+   "label": "TP",
+   "reason": "Client-supplied file.filename is placed in the saved path with no sanitisation. The prefix only blocks traversal where intermediate components must exist (POSIX); on Windows paths are normalised lexically, so separators plus ..\\ escape the temp directory. No adequate guard."
+  },
+  "L261": {
+   "label": "TP",
+   "reason": "Site title, description and item fields set by site editors are concatenated raw into the RSS/Atom XML with no escaping, so markup (including namespaced script elements) can be injected into the served feed. No guard anywhere in the file."
+  },
+  "L263": {
+   "label": "TP",
+   "reason": "result.file_path is the stored document source, which the same file shows can come from caller-supplied file_sources. It is joined to input_dir with no containment check; an absolute or ../ value escapes the directory and is unlinked."
+  },
+  "L265": {
+   "label": "FP",
+   "reason": "The pickled blob is produced by the application's own save_temporary_memory and read back from its local Configuration store. The file shows no path by which an attacker supplies the stored value; only the key suffix is variable."
+  },
+  "L266": {
+   "label": "TP",
+   "reason": "Tool input path flows into a double-quoted shell string run by exec. sanitizePath is a path normaliser; the sibling code's separate metacharacter stripping for refs implies it does not remove $() or backticks, so command substitution survives. Other modes add unescaped branchName/startPoint."
+  },
+  "L267": {
+   "label": "TP",
+   "reason": "The command is run through a shell with targetPath from tool input inside double quotes, protected only by path normalisation, so command substitution in the path is plausible. The filename blacklist also leaves double quotes and backslashes."
+  },
+  "L275": {
+   "label": "TP",
+   "reason": "filesToDownload entries are passed as tmp_name to the file save routine during site creation with a bulk-import flag; the map is import/request data, so a caller can name an arbitrary local path or URL as source. No validation visible on this path."
+  },
+  "L276": {
+   "label": "TP",
+   "reason": "fileName is file[0].url from the import request content and is interpolated into the uploads path with no check; sanitizeFilename is imported but never applied. ../ sequences reach createReadStream, and later unlink, outside the uploads folder."
+  },
+  "L279": {
+   "label": "TP",
+   "reason": "Same flow as the filename construction: unsanitised upload filename joined under input_dir/temp and opened for writing. The fixed prefix is not a real guard, as lexical path normalisation on Windows lets ..\\ sequences leave the temp directory."
+  },
+  "L286": {
+   "label": "TP",
+   "reason": "$locale is echoed unescaped into attributes while neighbouring key and value are escaped. Locales are not constants: the same view has a new-locale form, so a manager user can store a locale containing quotes and markup that executes for other users."
+  },
+  "L287": {
+   "label": "TP",
+   "reason": "Public static library API read(InputStream)/read(Path) runs ObjectInputStream.readObject with no class filter; the cast happens only after deserialization. Any caller loading a matrix from an untrusted stream or file gets gadget-chain deserialization. No guard exists in the file."
+  },
+  "L289": {
+   "label": "TP",
+   "reason": "getFileFromStorage joins file and paths into the storage root and reads it with no sanitisation or containment check, unlike the write helpers (_sanitizeFilename) and streamStorageFile (explicit '..' and prefix checks). Callers pass request-derived chat ids and file names, so '../' escapes the storage folder."
+  },
+  "L290": {
+   "label": "TP",
+   "reason": "removeRecordData interpolates recordData unquoted into remote PowerShell. In Update, toRemove comes from existing.Records, parsed from the DNS server's returned record data and never sanitised, unlike Terraform inputs. Anyone able to place record data (e.g. TXT) in the zone can inject commands run with the provider's SSH credentials."
+  },
+  "L291": {
+   "label": "TP",
+   "reason": "Bucket is taken from the path segment after /buckets/ in getTxOrDB and only checked for empty or default name before GetSqlCreateTable(bucket) builds DDL as a string, which cannot bind identifiers. Filer paths are client-controlled, so a crafted bucket name reaches ExecContext."
+  },
+  "L296": {
+   "label": "FP",
+   "reason": "recordData reaching addRecordData always comes from Terraform configuration passed through SanitiseString (Create via NewDNSRecordFromResource, Update via the sanitised expected list). The source is the operator's own config and is sanitised; no attacker-controlled path reaches this line."
+  },
+  "L300": {
+   "label": "UNCLEAR",
+   "reason": "The endpoint forwards request.library to ToolManager.uninstall_library with no validation or auth visible, but the implementation lives in another module. Whether it builds a shell string or a safe argv list cannot be determined from this file."
+  },
+  "L301": {
+   "label": "FP",
+   "reason": "Same path as the TXT branch: recordData in addRecordData originates only from operator Terraform configuration and passes through SanitiseString before use. No untrusted source reaches the CNAME interpolation."
+  },
+  "L303": {
+   "label": "UNCLEAR",
+   "reason": "The line stores an unsanitised POST title on the page node of an authenticated endpoint; cleanTitle is only used for the slug. Whether the title is later emitted into HTML unescaped is not visible, and the full file is not provided."
+  },
+  "L306": {
+   "label": "TP",
+   "reason": "fileName is file[0].url from the import request content, passed unchanged to getCsvInfo and importBulkStream and concatenated into uploadsFolderPath for writeFile, createReadStream and unlink. sanitizeFilename is imported but never applied, so '../' in the supplied name writes or reads outside the uploads folder."
+  },
+  "L307": {
+   "label": "TP",
+   "reason": "domainId from the list query parameters is formatted into a quoted SQL literal without escaping or binding. Other getQueryParam values in this file are explicitly passed through escapeApostrophe, showing getQueryParam itself does not escape. A quote in domainId breaks out of the literal."
+  }
+ },
+ "final": {
+  "L001": "TP",
+  "L002": "TP",
+  "L003": "TP",
+  "L004": "TP",
+  "L005": "TP",
+  "L006": "TP",
+  "L007": "TP",
+  "L008": "TP",
+  "L009": "TP",
+  "L010": "TP",
+  "L011": "TP",
+  "L012": "TP",
+  "L013": "TP",
+  "L014": "TP",
+  "L015": "TP",
+  "L016": "TP",
+  "L017": "TP",
+  "L018": "FP",
+  "L019": "TP",
+  "L020": "TP",
+  "L021": "TP",
+  "L022": "TP",
+  "L023": "TP",
+  "L024": "TP",
+  "L025": "TP",
+  "L026": "TP",
+  "L027": "UNCLEAR",
+  "L028": "TP",
+  "L029": "TP",
+  "L030": "TP",
+  "L031": "TP",
+  "L032": "TP",
+  "L033": "TP",
+  "L034": "TP",
+  "L035": "TP",
+  "L036": "TP",
+  "L037": "TP",
+  "L038": "TP",
+  "L039": "TP",
+  "L040": "UNCLEAR",
+  "L041": "FP",
+  "L042": "TP",
+  "L043": "TP",
+  "L044": "TP",
+  "L045": "TP",
+  "L046": "TP",
+  "L047": "TP",
+  "L048": "TP",
+  "L049": "TP",
+  "L050": "TP",
+  "L051": "TP",
+  "L052": "TP",
+  "L053": "TP",
+  "L054": "TP",
+  "L055": "TP",
+  "L056": "TP",
+  "L057": "UNCLEAR",
+  "L058": "TP",
+  "L059": "TP",
+  "L060": "TP",
+  "L061": "TP",
+  "L062": "TP",
+  "L063": "TP",
+  "L064": "TP",
+  "L065": "TP",
+  "L066": "UNCLEAR",
+  "L067": "TP",
+  "L068": "TP",
+  "L069": "TP",
+  "L070": "TP",
+  "L071": "TP",
+  "L072": "TP",
+  "L073": "TP",
+  "L074": "TP",
+  "L075": "TP",
+  "L076": "TP",
+  "L077": "TP",
+  "L078": "UNCLEAR",
+  "L079": "TP",
+  "L080": "TP",
+  "L081": "TP",
+  "L082": "FP",
+  "L083": "FP",
+  "L084": "TP",
+  "L085": "TP",
+  "L086": "TP",
+  "L087": "TP",
+  "L088": "TP",
+  "L089": "TP",
+  "L090": "TP",
+  "L091": "TP",
+  "L092": "TP",
+  "L093": "TP",
+  "L094": "TP",
+  "L095": "TP",
+  "L096": "TP",
+  "L097": "TP",
+  "L098": "TP",
+  "L099": "TP",
+  "L100": "TP",
+  "L101": "UNCLEAR",
+  "L102": "TP",
+  "L103": "TP",
+  "L104": "TP",
+  "L105": "TP",
+  "L106": "TP",
+  "L107": "FP",
+  "L108": "FP",
+  "L109": "TP",
+  "L110": "TP",
+  "L111": "FP",
+  "L112": "TP",
+  "L113": "TP",
+  "L114": "TP",
+  "L115": "TP",
+  "L116": "TP",
+  "L117": "TP",
+  "L118": "FP",
+  "L119": "TP",
+  "L120": "TP",
+  "L121": "TP",
+  "L122": "TP",
+  "L123": "TP",
+  "L124": "TP",
+  "L125": "TP",
+  "L126": "TP",
+  "L127": "TP",
+  "L128": "TP",
+  "L129": "TP",
+  "L130": "TP",
+  "L131": "TP",
+  "L132": "TP",
+  "L133": "TP",
+  "L134": "TP",
+  "L135": "TP",
+  "L136": "UNCLEAR",
+  "L137": "TP",
+  "L138": "TP",
+  "L139": "TP",
+  "L140": "TP",
+  "L141": "TP",
+  "L142": "TP",
+  "L143": "TP",
+  "L144": "TP",
+  "L145": "TP",
+  "L146": "TP",
+  "L147": "TP",
+  "L148": "TP",
+  "L149": "TP",
+  "L150": "TP",
+  "L151": "TP",
+  "L152": "TP",
+  "L153": "TP",
+  "L154": "TP",
+  "L155": "TP",
+  "L156": "TP",
+  "L157": "TP",
+  "L158": "TP",
+  "L159": "TP",
+  "L160": "TP",
+  "L161": "TP",
+  "L162": "TP",
+  "L163": "UNCLEAR",
+  "L164": "TP",
+  "L165": "TP",
+  "L166": "FP",
+  "L167": "TP",
+  "L168": "TP",
+  "L169": "TP",
+  "L170": "UNCLEAR",
+  "L171": "TP",
+  "L172": "TP",
+  "L173": "TP",
+  "L174": "TP",
+  "L175": "FP",
+  "L176": "TP",
+  "L177": "FP",
+  "L178": "TP",
+  "L179": "TP",
+  "L180": "TP",
+  "L181": "TP",
+  "L182": "TP",
+  "L183": "TP",
+  "L184": "TP",
+  "L185": "TP",
+  "L186": "TP",
+  "L187": "TP",
+  "L188": "TP",
+  "L189": "TP",
+  "L190": "TP",
+  "L191": "TP",
+  "L192": "TP",
+  "L193": "TP",
+  "L194": "FP",
+  "L195": "TP",
+  "L196": "TP",
+  "L197": "TP",
+  "L198": "TP",
+  "L199": "TP",
+  "L200": "TP",
+  "L201": "TP",
+  "L202": "TP",
+  "L203": "TP",
+  "L204": "TP",
+  "L205": "TP",
+  "L206": "TP",
+  "L207": "TP",
+  "L208": "TP",
+  "L209": "TP",
+  "L210": "TP",
+  "L211": "TP",
+  "L212": "TP",
+  "L213": "TP",
+  "L214": "TP",
+  "L215": "TP",
+  "L216": "FP",
+  "L217": "TP",
+  "L218": "TP",
+  "L219": "UNCLEAR",
+  "L220": "UNCLEAR",
+  "L221": "TP",
+  "L222": "TP",
+  "L223": "UNCLEAR",
+  "L224": "TP",
+  "L225": "TP",
+  "L226": "TP",
+  "L227": "FP",
+  "L228": "TP",
+  "L229": "TP",
+  "L230": "TP",
+  "L231": "TP",
+  "L232": "TP",
+  "L233": "TP",
+  "L234": "TP",
+  "L235": "TP",
+  "L236": "TP",
+  "L237": "TP",
+  "L238": "TP",
+  "L239": "TP",
+  "L240": "TP",
+  "L241": "TP",
+  "L242": "TP",
+  "L243": "TP",
+  "L244": "TP",
+  "L245": "TP",
+  "L246": "TP",
+  "L247": "TP",
+  "L248": "TP",
+  "L249": "TP",
+  "L250": "TP",
+  "L251": "TP",
+  "L252": "TP",
+  "L253": "TP",
+  "L254": "TP",
+  "L255": "FP",
+  "L256": "TP",
+  "L257": "TP",
+  "L258": "TP",
+  "L259": "TP",
+  "L260": "TP",
+  "L261": "TP",
+  "L262": "TP",
+  "L263": "TP",
+  "L264": "TP",
+  "L265": "FP",
+  "L266": "TP",
+  "L267": "TP",
+  "L268": "TP",
+  "L269": "TP",
+  "L270": "TP",
+  "L271": "TP",
+  "L272": "TP",
+  "L273": "TP",
+  "L274": "TP",
+  "L275": "TP",
+  "L276": "TP",
+  "L277": "TP",
+  "L278": "TP",
+  "L279": "TP",
+  "L280": "TP",
+  "L281": "TP",
+  "L282": "TP",
+  "L283": "TP",
+  "L284": "TP",
+  "L285": "TP",
+  "L286": "TP",
+  "L287": "TP",
+  "L288": "TP",
+  "L289": "TP",
+  "L290": "TP",
+  "L291": "TP",
+  "L292": "TP",
+  "L293": "TP",
+  "L294": "TP",
+  "L295": "TP",
+  "L296": "FP",
+  "L297": "TP",
+  "L298": "TP",
+  "L299": "TP",
+  "L300": "UNCLEAR",
+  "L301": "FP",
+  "L302": "TP",
+  "L303": "UNCLEAR",
+  "L304": "TP",
+  "L305": "FP",
+  "L306": "TP",
+  "L307": "TP",
+  "L308": "TP",
+  "L309": "TP",
+  "L310": "TP"
+ },
+ "source": {
+  "L001": "agreed",
+  "L002": "agreed",
+  "L003": "adjudicated",
+  "L004": "agreed",
+  "L005": "agreed",
+  "L006": "adjudicated",
+  "L007": "agreed",
+  "L008": "agreed",
+  "L009": "agreed",
+  "L010": "agreed",
+  "L011": "adjudicated",
+  "L012": "agreed",
+  "L013": "adjudicated",
+  "L014": "agreed",
+  "L015": "agreed",
+  "L016": "agreed",
+  "L017": "agreed",
+  "L018": "adjudicated",
+  "L019": "adjudicated",
+  "L020": "adjudicated",
+  "L021": "agreed",
+  "L022": "agreed",
+  "L023": "agreed",
+  "L024": "adjudicated",
+  "L025": "agreed",
+  "L026": "agreed",
+  "L027": "adjudicated",
+  "L028": "agreed",
+  "L029": "agreed",
+  "L030": "agreed",
+  "L031": "agreed",
+  "L032": "agreed",
+  "L033": "adjudicated",
+  "L034": "agreed",
+  "L035": "agreed",
+  "L036": "agreed",
+  "L037": "agreed",
+  "L038": "agreed",
+  "L039": "agreed",
+  "L040": "adjudicated",
+  "L041": "adjudicated",
+  "L042": "agreed",
+  "L043": "agreed",
+  "L044": "agreed",
+  "L045": "adjudicated",
+  "L046": "adjudicated",
+  "L047": "agreed",
+  "L048": "adjudicated",
+  "L049": "agreed",
+  "L050": "agreed",
+  "L051": "agreed",
+  "L052": "agreed",
+  "L053": "agreed",
+  "L054": "agreed",
+  "L055": "adjudicated",
+  "L056": "agreed",
+  "L057": "adjudicated",
+  "L058": "agreed",
+  "L059": "agreed",
+  "L060": "agreed",
+  "L061": "adjudicated",
+  "L062": "agreed",
+  "L063": "adjudicated",
+  "L064": "adjudicated",
+  "L065": "agreed",
+  "L066": "adjudicated",
+  "L067": "adjudicated",
+  "L068": "agreed",
+  "L069": "adjudicated",
+  "L070": "agreed",
+  "L071": "agreed",
+  "L072": "agreed",
+  "L073": "agreed",
+  "L074": "agreed",
+  "L075": "adjudicated",
+  "L076": "agreed",
+  "L077": "agreed",
+  "L078": "adjudicated",
+  "L079": "agreed",
+  "L080": "agreed",
+  "L081": "adjudicated",
+  "L082": "adjudicated",
+  "L083": "adjudicated",
+  "L084": "agreed",
+  "L085": "agreed",
+  "L086": "adjudicated",
+  "L087": "adjudicated",
+  "L088": "agreed",
+  "L089": "agreed",
+  "L090": "agreed",
+  "L091": "agreed",
+  "L092": "agreed",
+  "L093": "agreed",
+  "L094": "agreed",
+  "L095": "agreed",
+  "L096": "agreed",
+  "L097": "agreed",
+  "L098": "adjudicated",
+  "L099": "agreed",
+  "L100": "agreed",
+  "L101": "adjudicated",
+  "L102": "agreed",
+  "L103": "adjudicated",
+  "L104": "agreed",
+  "L105": "agreed",
+  "L106": "adjudicated",
+  "L107": "adjudicated",
+  "L108": "agreed",
+  "L109": "agreed",
+  "L110": "agreed",
+  "L111": "adjudicated",
+  "L112": "agreed",
+  "L113": "agreed",
+  "L114": "adjudicated",
+  "L115": "adjudicated",
+  "L116": "adjudicated",
+  "L117": "agreed",
+  "L118": "adjudicated",
+  "L119": "agreed",
+  "L120": "adjudicated",
+  "L121": "agreed",
+  "L122": "agreed",
+  "L123": "agreed",
+  "L124": "adjudicated",
+  "L125": "agreed",
+  "L126": "agreed",
+  "L127": "agreed",
+  "L128": "adjudicated",
+  "L129": "agreed",
+  "L130": "adjudicated",
+  "L131": "agreed",
+  "L132": "agreed",
+  "L133": "adjudicated",
+  "L134": "agreed",
+  "L135": "agreed",
+  "L136": "adjudicated",
+  "L137": "adjudicated",
+  "L138": "agreed",
+  "L139": "agreed",
+  "L140": "agreed",
+  "L141": "agreed",
+  "L142": "agreed",
+  "L143": "agreed",
+  "L144": "adjudicated",
+  "L145": "adjudicated",
+  "L146": "agreed",
+  "L147": "adjudicated",
+  "L148": "agreed",
+  "L149": "agreed",
+  "L150": "adjudicated",
+  "L151": "agreed",
+  "L152": "agreed",
+  "L153": "agreed",
+  "L154": "adjudicated",
+  "L155": "agreed",
+  "L156": "adjudicated",
+  "L157": "agreed",
+  "L158": "agreed",
+  "L159": "agreed",
+  "L160": "adjudicated",
+  "L161": "adjudicated",
+  "L162": "agreed",
+  "L163": "adjudicated",
+  "L164": "agreed",
+  "L165": "agreed",
+  "L166": "adjudicated",
+  "L167": "agreed",
+  "L168": "adjudicated",
+  "L169": "adjudicated",
+  "L170": "adjudicated",
+  "L171": "adjudicated",
+  "L172": "agreed",
+  "L173": "adjudicated",
+  "L174": "adjudicated",
+  "L175": "adjudicated",
+  "L176": "agreed",
+  "L177": "adjudicated",
+  "L178": "agreed",
+  "L179": "agreed",
+  "L180": "agreed",
+  "L181": "agreed",
+  "L182": "adjudicated",
+  "L183": "agreed",
+  "L184": "adjudicated",
+  "L185": "adjudicated",
+  "L186": "adjudicated",
+  "L187": "agreed",
+  "L188": "agreed",
+  "L189": "agreed",
+  "L190": "agreed",
+  "L191": "adjudicated",
+  "L192": "agreed",
+  "L193": "agreed",
+  "L194": "agreed",
+  "L195": "adjudicated",
+  "L196": "agreed",
+  "L197": "agreed",
+  "L198": "adjudicated",
+  "L199": "adjudicated",
+  "L200": "agreed",
+  "L201": "adjudicated",
+  "L202": "adjudicated",
+  "L203": "agreed",
+  "L204": "agreed",
+  "L205": "agreed",
+  "L206": "agreed",
+  "L207": "agreed",
+  "L208": "adjudicated",
+  "L209": "agreed",
+  "L210": "adjudicated",
+  "L211": "agreed",
+  "L212": "agreed",
+  "L213": "adjudicated",
+  "L214": "agreed",
+  "L215": "adjudicated",
+  "L216": "agreed",
+  "L217": "agreed",
+  "L218": "agreed",
+  "L219": "adjudicated",
+  "L220": "adjudicated",
+  "L221": "adjudicated",
+  "L222": "agreed",
+  "L223": "adjudicated",
+  "L224": "agreed",
+  "L225": "agreed",
+  "L226": "agreed",
+  "L227": "adjudicated",
+  "L228": "agreed",
+  "L229": "agreed",
+  "L230": "agreed",
+  "L231": "agreed",
+  "L232": "adjudicated",
+  "L233": "agreed",
+  "L234": "adjudicated",
+  "L235": "agreed",
+  "L236": "agreed",
+  "L237": "adjudicated",
+  "L238": "agreed",
+  "L239": "adjudicated",
+  "L240": "agreed",
+  "L241": "agreed",
+  "L242": "agreed",
+  "L243": "agreed",
+  "L244": "agreed",
+  "L245": "agreed",
+  "L246": "agreed",
+  "L247": "agreed",
+  "L248": "agreed",
+  "L249": "agreed",
+  "L250": "agreed",
+  "L251": "agreed",
+  "L252": "agreed",
+  "L253": "adjudicated",
+  "L254": "agreed",
+  "L255": "agreed",
+  "L256": "adjudicated",
+  "L257": "adjudicated",
+  "L258": "agreed",
+  "L259": "agreed",
+  "L260": "agreed",
+  "L261": "adjudicated",
+  "L262": "agreed",
+  "L263": "adjudicated",
+  "L264": "agreed",
+  "L265": "adjudicated",
+  "L266": "adjudicated",
+  "L267": "adjudicated",
+  "L268": "agreed",
+  "L269": "agreed",
+  "L270": "agreed",
+  "L271": "agreed",
+  "L272": "agreed",
+  "L273": "agreed",
+  "L274": "agreed",
+  "L275": "adjudicated",
+  "L276": "adjudicated",
+  "L277": "agreed",
+  "L278": "agreed",
+  "L279": "adjudicated",
+  "L280": "agreed",
+  "L281": "agreed",
+  "L282": "agreed",
+  "L283": "agreed",
+  "L284": "agreed",
+  "L285": "agreed",
+  "L286": "adjudicated",
+  "L287": "adjudicated",
+  "L288": "agreed",
+  "L289": "adjudicated",
+  "L290": "adjudicated",
+  "L291": "adjudicated",
+  "L292": "agreed",
+  "L293": "agreed",
+  "L294": "agreed",
+  "L295": "agreed",
+  "L296": "adjudicated",
+  "L297": "agreed",
+  "L298": "agreed",
+  "L299": "agreed",
+  "L300": "adjudicated",
+  "L301": "adjudicated",
+  "L302": "agreed",
+  "L303": "adjudicated",
+  "L304": "agreed",
+  "L305": "agreed",
+  "L306": "adjudicated",
+  "L307": "adjudicated",
+  "L308": "agreed",
+  "L309": "agreed",
+  "L310": "agreed"
+ }
+}

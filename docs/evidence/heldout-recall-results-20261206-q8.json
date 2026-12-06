@@ -1,0 +1,462 @@
+{
+ "schema": "factory.recall-heldout-result.v1",
+ "recorded_at": "2026-12-06",
+ "plan": {
+  "file": "fresh-test-plan-q8.json",
+  "sha256_at_scan": "f941e121f077359e597a02def1cf359bb70020eb4498350b15e608bf0a7d9917",
+  "note": "The plan as registered in #594 plus the repository-disjoint subset pin that Codex added before the scan (commit 274f8dca on MSI); candidate pins otherwise unchanged."
+ },
+ "cohort": {
+  "file": "heldout-recall-manifest-20261206-q8.json",
+  "cases_sha256": "47781336e83870902a72a2c9537fd6523a46073c8bee8380a83be4ded499a867",
+  "registered": 120,
+  "status_counts": {
+   "scored": 102,
+   "no_in_language_source_change": 15,
+   "incomplete": 2,
+   "unfetchable": 1
+  }
+ },
+ "run": {
+  "scans": {
+   "who": "Codex on MSI",
+   "commit": "274f8dca05b3507498557214de15fd0f08994dcb",
+   "engine": {
+    "version": "2.1.0",
+    "executable_sha256": "fae553cdfd1badcb30a480ec5c47e3e14355744167bff4303dc45ab436253e7a"
+   },
+   "fresh_evaluations": 1,
+   "timeouts": 0,
+   "unreadable_reports": 0,
+   "verification": "q8-handoff-verification.json: 408 capture and 665 source digests in the staged archive verified"
+  },
+  "router_hunter_labelling": {
+   "who": "Claude in a cloud session, from the staged archive at the registered commit (c31222bb plus the pinned subset); every candidate pin matched",
+   "models": {
+    "hunter": "Claude Opus",
+    "goldfish": "Claude Haiku",
+    "elephant and hunter confirmation": "Claude Sonnet",
+    "labellers": "Claude Opus and Claude Sonnet",
+    "adjudicator": "Claude Fable"
+   },
+   "reruns": [
+    "hunter batch 022: first answer named a line past the end of its file; merge refused it and the same batch was rerun with the same instructions (first attempt kept)",
+    "hunter confirmation batch 010: first verdict file had 29 of 30 verdicts; confirm refused it and the same batch was rerun (first attempt kept)"
+   ],
+   "unreadable": {
+    "router_cases": 0,
+    "router_lines": 0,
+    "hunter_cases": 0
+   }
+  }
+ },
+ "files": {
+  "q8-baseline-score.json": "504ca063df34a9582f382dcbeac3fee58da34c8af02cf8feac99e0741690e0eb",
+  "q8-sink-score.json": "6cf37e6cfaf8e586bc8a8fc83d7b4f130de7ff349dd651b8d0603ec60f97285f",
+  "q8-evaluation.json": "ea8a3ef5179a7c73bb291c61347220602d5fcc6963d3ab38073f95f6d6f7a7c0",
+  "work-sink-q8.tgz": "74908d62bf10451514e1892ad8fc635300534a4a5ed84da9ea718ab9b928832c",
+  "goldfish-packets.json": "eafa0815cd986ee1b82866470022a8d32e5c7e1436eeef1fc60e4a8577c74012",
+  "elephant-packets.json": "57b4702c49653218e946bd0111e108fb5ef9eda3e524546e8d9794340c1d4cd1",
+  "hunter-items.json": "85fe73631c625655b1fa3f3c803286799dcce02b158a2b167f658c8beabee8ae",
+  "hunter-verify-packets.json": "ddc85a1cc67e02dd19231d5a8e4e1f891e57f8a2b650c6067595cffd88bb8f61"
+ },
+ "primary": {
+  "union_fix_hunk_recall": {
+   "hits": 81,
+   "of": 120,
+   "rate": 0.675,
+   "wilson95": [
+    0.5869,
+    0.7522
+   ],
+   "deleted_line": {
+    "hits": 64,
+    "of": 120,
+    "rate": 0.5333,
+    "wilson95": [
+     0.4444,
+     0.6202
+    ]
+   },
+   "chance": {
+    "hunk_expected": 53.8,
+    "hunk_above_chance": 27.2,
+    "deleted_expected": 23.6,
+    "deleted_above_chance": 40.4
+   },
+   "target": 0.8,
+   "met": false,
+   "note": "81 of 120. Of the 102 advisories whose fix changes an in-language file (the only ones any arm can hit) the union reached 81 (79.4%); the registered denominator keeps all 120."
+  },
+  "confirmed_line_precision": {
+   "hits": 277,
+   "of": 310,
+   "rate": 0.8935,
+   "wilson95": [
+    0.8543,
+    0.9232
+   ],
+   "unclear": 14,
+   "excluding_unclear": {
+    "hits": 277,
+    "of": 296,
+    "rate": 0.9358,
+    "wilson95": [
+     0.9019,
+     0.9585
+    ]
+   },
+   "target": 0.8,
+   "met": true,
+   "population": 310,
+   "drawn": 310,
+   "note": "Every confirmed line was labelled (310 lines: 76 router-confirmed sink lines and 268 elephant-confirmed hunter lines, 34 shared). UNCLEAR counts as not TP."
+  }
+ },
+ "arms": {
+  "baseline": {
+   "hits": 10,
+   "of": 120,
+   "rate": 0.0833,
+   "wilson95": [
+    0.0459,
+    0.1466
+   ],
+   "deleted_line": {
+    "hits": 9,
+    "of": 120,
+    "rate": 0.075,
+    "wilson95": [
+     0.04,
+     0.1364
+    ]
+   },
+   "chance": {
+    "hunk_expected": 6.8,
+    "hunk_above_chance": 3.2,
+    "deleted_expected": 2.4,
+    "deleted_above_chance": 6.6
+   }
+  },
+  "sink_coverage": {
+   "hits": 50,
+   "of": 120,
+   "rate": 0.4167,
+   "wilson95": [
+    0.3324,
+    0.5061
+   ],
+   "deleted_line": {
+    "hits": 42,
+    "of": 120,
+    "rate": 0.35,
+    "wilson95": [
+     0.2705,
+     0.4388
+    ]
+   },
+   "chance": {
+    "hunk_expected": 37.3,
+    "hunk_above_chance": 12.7,
+    "deleted_expected": 16,
+    "deleted_above_chance": 26
+   }
+  },
+  "hunter": {
+   "hits": 78,
+   "of": 120,
+   "rate": 0.65,
+   "wilson95": [
+    0.5612,
+    0.7295
+   ],
+   "deleted_line": {
+    "hits": 62,
+    "of": 120,
+    "rate": 0.5167,
+    "wilson95": [
+     0.4281,
+     0.6042
+    ]
+   },
+   "chance": {
+    "hunk_expected": 38.7,
+    "hunk_above_chance": 39.3,
+    "deleted_expected": 14.1,
+    "deleted_above_chance": 47.9
+   }
+  },
+  "static_union": {
+   "hits": 50,
+   "of": 120,
+   "rate": 0.4167,
+   "wilson95": [
+    0.3324,
+    0.5061
+   ],
+   "deleted_line": {
+    "hits": 42,
+    "of": 120,
+    "rate": 0.35,
+    "wilson95": [
+     0.2705,
+     0.4388
+    ]
+   },
+   "chance": {
+    "hunk_expected": 38.6,
+    "hunk_above_chance": 11.4,
+    "deleted_expected": 16.4,
+    "deleted_above_chance": 25.6
+   }
+  },
+  "union": {
+   "hits": 81,
+   "of": 120,
+   "rate": 0.675,
+   "wilson95": [
+    0.5869,
+    0.7522
+   ],
+   "deleted_line": {
+    "hits": 64,
+    "of": 120,
+    "rate": 0.5333,
+    "wilson95": [
+     0.4444,
+     0.6202
+    ]
+   },
+   "chance": {
+    "hunk_expected": 53.8,
+    "hunk_above_chance": 27.2,
+    "deleted_expected": 23.6,
+    "deleted_above_chance": 40.4
+   }
+  }
+ },
+ "secondary": {
+  "repository_disjoint_63": {
+   "baseline": {
+    "hits": 5,
+    "of": 63,
+    "rate": 0.0794,
+    "wilson95": [
+     0.0344,
+     0.1727
+    ]
+   },
+   "sink_coverage": {
+    "hits": 30,
+    "of": 63,
+    "rate": 0.4762,
+    "wilson95": [
+     0.3578,
+     0.5973
+    ]
+   },
+   "hunter": {
+    "hits": 39,
+    "of": 63,
+    "rate": 0.619,
+    "wilson95": [
+     0.4956,
+     0.7288
+    ]
+   },
+   "union": {
+    "hits": 41,
+    "of": 63,
+    "rate": 0.6508,
+    "wilson95": [
+     0.5275,
+     0.7567
+    ]
+   }
+  },
+  "hunter_top3": {
+   "hunter_hits": 74,
+   "union_hits": 77,
+   "of": 120
+  },
+  "hunter_lines_per_scored_case": 8.49,
+  "hunter_confirmation": {
+   "verified": 866,
+   "labels": {
+    "TP": 268,
+    "FP": 541,
+    "UNCLEAR": 57
+   },
+   "confirmed": 268,
+   "confirmed_fix_hunk_lines": 157,
+   "advisories": 30
+  },
+  "router": {
+   "triage_top5": {
+    "hits": 35,
+    "of": 120,
+    "rate": 0.2917,
+    "wilson95": [
+     0.2178,
+     0.3784
+    ]
+   },
+   "router_top5": {
+    "hits": 36,
+    "of": 120,
+    "rate": 0.3,
+    "wilson95": [
+     0.2253,
+     0.3872
+    ]
+   },
+   "confirmed": {
+    "lines": 76,
+    "fix_hunk_lines": 32,
+    "advisories_with_confirmed_fix_hunk": {
+     "hits": 15,
+     "of": 120,
+     "rate": 0.125,
+     "wilson95": [
+      0.0772,
+      0.196
+     ]
+    }
+   }
+  },
+  "reported_finding_recall": {
+   "hits": 32,
+   "of": 120,
+   "rate": 0.2667,
+   "note": "Advisories with a confirmed line (router 15, hunter 30, union 32) on a family-matching fix-hunk line."
+  },
+  "precision_by_lane": {
+   "sink": {
+    "hits": 70,
+    "of": 76,
+    "rate": 0.9211,
+    "wilson95": [
+     0.8383,
+     0.9633
+    ],
+    "unclear": 3,
+    "excluding_unclear": {
+     "hits": 70,
+     "of": 73,
+     "rate": 0.9589,
+     "wilson95": [
+      0.886,
+      0.9859
+     ]
+    }
+   },
+   "hunter": {
+    "hits": 239,
+    "of": 268,
+    "rate": 0.8918,
+    "wilson95": [
+     0.8489,
+     0.9236
+    ],
+    "unclear": 13,
+    "excluding_unclear": {
+     "hits": 239,
+     "of": 255,
+     "rate": 0.9373,
+     "wilson95": [
+      0.9005,
+      0.961
+     ]
+    }
+   }
+  },
+  "labelling": {
+   "agreed": 200,
+   "adjudicated": 110,
+   "final": {
+    "TP": 277,
+    "FP": 19,
+    "UNCLEAR": 14
+   }
+  },
+  "per_family_union": {
+   "xss": [
+    31,
+    48
+   ],
+   "path": [
+    19,
+    23
+   ],
+   "deser": [
+    13,
+    15
+   ],
+   "sql": [
+    6,
+    10
+   ],
+   "cmd": [
+    7,
+    9
+   ],
+   "code": [
+    3,
+    11
+   ],
+   "tls": [
+    2,
+    2
+   ],
+   "overflow": [
+    0,
+    1
+   ],
+   "unknown": [
+    0,
+    1
+   ]
+  },
+  "per_ecosystem_union": {
+   "PyPI": [
+    21,
+    29
+   ],
+   "Packagist": [
+    17,
+    28
+   ],
+   "Maven": [
+    13,
+    20
+   ],
+   "Go": [
+    10,
+    20
+   ],
+   "npm": [
+    14,
+    16
+   ],
+   "NuGet": [
+    5,
+    6
+   ],
+   "RubyGems": [
+    1,
+    1
+   ]
+  }
+ },
+ "comparison": {
+  "q7_union": "50/119 static only; projected 88/119 with the hunter on development data",
+  "q8_static_union": "50/120, the same as Q7"
+ },
+ "limitations": [
+  "The Q8 advisories (April-June 2025) predate the models' training cutoff; a model may recall a public fix. The hunter is the arm most exposed. The three-case post-cutoff cohort frozen by Codex is the clean check and remains unopened.",
+  "The fix-hunk rule counts 5 context lines around each change. At each arm's density, randomly placed leads would score 6.8 (baseline), 37.3 (sink coverage), 38.7 (hunter) and 53.8 (union) hits; the hunter stays far above chance under the stricter deleted-line rule (62 hits against 14.1 expected).",
+  "Precision is measured on labels by models, not by people; the labellers saw only the line, 30 lines of context and the suspected families.",
+  "The router, hunter and labelling ran as scripts with model subagents; they are not part of the signed deep-audit worker."
+ ],
+ "evidence_dir": "q8-lead-hunter/"
+}

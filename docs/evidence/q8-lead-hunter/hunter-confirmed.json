@@ -1,0 +1,2741 @@
+{
+ "schema": "factory.lead-hunter-confirmed.v1",
+ "hunter": "hunter.v3",
+ "registered": 102,
+ "inputs": {
+  "items": "85fe73631c625655b1fa3f3c803286799dcce02b158a2b167f658c8beabee8ae",
+  "findings": "fef79c9de2204921a3db9dbc3962165610300a21164fafd6416b625947ccacde",
+  "packets": "ddc85a1cc67e02dd19231d5a8e4e1f891e57f8a2b650c6067595cffd88bb8f61",
+  "elephant": "bd56be6ff894c43a8c99a372c12fe4cdbcccc33f5c483fe0589735d4624084b2",
+  "score": "6cf37e6cfaf8e586bc8a8fc83d7b4f130de7ff349dd651b8d0603ec60f97285f"
+ },
+ "verified": 866,
+ "labels": {
+  "TP": 268,
+  "FP": 541,
+  "UNCLEAR": 57
+ },
+ "confirmed": 268,
+ "fix_hunk_lines": 157,
+ "advisories_with_confirmed_fix_hunk": [
+  "GHSA-22c2-9gwg-mj59",
+  "GHSA-277f-37gw-9gmq",
+  "GHSA-2977-5php-6789",
+  "GHSA-2f8p-qqx2-gwr2",
+  "GHSA-2vc4-3hx7-v7v7",
+  "GHSA-33xw-247w-6hmc",
+  "GHSA-3q26-f695-pp76",
+  "GHSA-4vgf-2cm4-mp7c",
+  "GHSA-5wgp-vjxm-3x2r",
+  "GHSA-65gg-3w2w-hr4h",
+  "GHSA-6f6r-m9pv-67jw",
+  "GHSA-6mcc-q3mg-3qg6",
+  "GHSA-79m3-rvx2-3qq9",
+  "GHSA-8jf4-fcjr-68c2",
+  "GHSA-8pcp-r83j-fc92",
+  "GHSA-8r88-6cj9-9fh5",
+  "GHSA-cq37-g2qp-3c2p",
+  "GHSA-f5cx-h789-j959",
+  "GHSA-g73c-fw68-pwx3",
+  "GHSA-gw97-cqwg-xmh4",
+  "GHSA-hwpg-x5hw-vpv9",
+  "GHSA-j226-63j7-qrqh",
+  "GHSA-m964-fjrh-xxq2",
+  "GHSA-pf4h-vrv6-cmvr",
+  "GHSA-px2c-r924-mwcc",
+  "GHSA-rvqx-wpfh-mfx7",
+  "GHSA-rwj2-w85g-5cmm",
+  "GHSA-v9m8-9xxp-q492",
+  "GHSA-v9w6-9hq9-33ch",
+  "GHSA-x8pm-wrg2-mqmx"
+ ],
+ "lines": [
+  {
+   "id": "P320c5443c606a922",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitAdd/logic.ts",
+   "line": 166,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P002ab3d952a3fb33",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitAdd/logic.ts",
+   "line": 126,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Pdb83f6ece5ff1337",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitAdd/logic.ts",
+   "line": 169,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Pe2dd4e5ec7ea4c41",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitAdd/logic.ts",
+   "line": 135,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P3346695d5ebf2931",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitBranch/logic.ts",
+   "line": 274,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Pd63c7b0d82368237",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitBranch/logic.ts",
+   "line": 275,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P855535d254495ec8",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitBranch/logic.ts",
+   "line": 317,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Pd1273bc780da9030",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitBranch/logic.ts",
+   "line": 295,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Pccc9c0a3094b9127",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitBranch/logic.ts",
+   "line": 229,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P4d88929a2c0a2b99",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitBranch/logic.ts",
+   "line": 281,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Ped0b5eea6d05103e",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitCheckout/logic.ts",
+   "line": 117,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P4c8880e4a038f3f8",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitCheckout/logic.ts",
+   "line": 131,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P37a7dc7720fd69e5",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitCheckout/logic.ts",
+   "line": 136,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Pa266b254166a4123",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitCheckout/logic.ts",
+   "line": 121,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P9488d7cfe6cffd3f",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitCherryPick/logic.ts",
+   "line": 151,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P793bc0b15d3681d7",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitCherryPick/logic.ts",
+   "line": 143,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P456cc01f3acc124c",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitCherryPick/logic.ts",
+   "line": 156,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Pb401e94f6d1f6ccd",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitClean/logic.ts",
+   "line": 158,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Pad0a34722e4ce5af",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitClean/logic.ts",
+   "line": 171,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Pdff42d503d5e18ef",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitClone/logic.ts",
+   "line": 167,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P6c002e8fed5c7a22",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitClone/logic.ts",
+   "line": 92,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P2353ba3743a9755f",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitClone/logic.ts",
+   "line": 161,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Pddfcfc54a87b080a",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitClone/logic.ts",
+   "line": 172,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P38feb5ba688a9128",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitCommit/logic.ts",
+   "line": 161,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P7c58a71487c9e8ce",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitCommit/logic.ts",
+   "line": 163,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Peb17d878c3c58e23",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitCommit/logic.ts",
+   "line": 202,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P40858cc7afa0f74b",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitCommit/logic.ts",
+   "line": 215,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P1c595d9f679538ff",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitCommit/logic.ts",
+   "line": 243,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P4577bf1199cb54a1",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitDiff/logic.ts",
+   "line": 138,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P7832f4c90a66478b",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitDiff/logic.ts",
+   "line": 154,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P6995e20dd99b1d8b",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitDiff/logic.ts",
+   "line": 157,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P8988898d596b42b7",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitDiff/logic.ts",
+   "line": 165,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Pd0f92ac769df9d67",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitDiff/logic.ts",
+   "line": 213,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P5a22502650204419",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitDiff/logic.ts",
+   "line": 172,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P78d9d7f1897bef13",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitFetch/logic.ts",
+   "line": 119,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Pee8b3975f1fe8a46",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitFetch/logic.ts",
+   "line": 137,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Pf7cf4a2497bb1447",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitInit/logic.ts",
+   "line": 131,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P8b01d65411a68030",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitInit/logic.ts",
+   "line": 134,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P95abecb95420375c",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitInit/logic.ts",
+   "line": 138,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Pd65c5d857e7d2ebf",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitLog/logic.ts",
+   "line": 213,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P128b37d8c2c01a88",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitLog/logic.ts",
+   "line": 193,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P68b8e7e5c7993848",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitLog/logic.ts",
+   "line": 179,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P23851bb27b8ce4f6",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitLog/logic.ts",
+   "line": 220,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Pee36975aea4e4539",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitMerge/logic.ts",
+   "line": 170,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Pb2f90ceeb7e7bd5d",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitMerge/logic.ts",
+   "line": 163,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P8d40a8e6544da499",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitMerge/logic.ts",
+   "line": 153,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P1c2c2872e4beb6c0",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitMerge/logic.ts",
+   "line": 177,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Pf1d55f1acebe5879",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitPull/logic.ts",
+   "line": 128,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P7533319d69ce0197",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitPull/logic.ts",
+   "line": 156,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P0610294811e15ffe",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitPush/logic.ts",
+   "line": 174,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P6ce671608079fd96",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitPush/logic.ts",
+   "line": 222,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P3235f64edd0e40d2",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitRebase/logic.ts",
+   "line": 191,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Pa949e83f9185a7b2",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitRebase/logic.ts",
+   "line": 196,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P15a1f8e627435cb9",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitRebase/logic.ts",
+   "line": 193,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P784b0c652c2bb30b",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitRebase/logic.ts",
+   "line": 197,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Pdceec5cf2b7bc898",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitRebase/logic.ts",
+   "line": 185,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Pd99332257fc7b8e7",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitRebase/logic.ts",
+   "line": 220,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P393852332ec63950",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitRemote/logic.ts",
+   "line": 205,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P437bd51afba67476",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitRemote/logic.ts",
+   "line": 210,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P0dbc260f0544c51d",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitRemote/logic.ts",
+   "line": 147,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P7cece962a257afa4",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitReset/logic.ts",
+   "line": 113,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Pe7371e2e7678b943",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitReset/logic.ts",
+   "line": 124,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Pedb25f4d72ede719",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitReset/logic.ts",
+   "line": 117,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Pfbfbbd02225b273c",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitReset/logic.ts",
+   "line": 134,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Pb1473b54ea5fe8d9",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitShow/logic.ts",
+   "line": 144,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P24cc3ac847e12987",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitShow/logic.ts",
+   "line": 149,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P23143a6e48bc118f",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitStash/logic.ts",
+   "line": 271,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Pfb1ab0ce2ec40eed",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitStash/logic.ts",
+   "line": 268,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Pcbff810c2396a455",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitStash/logic.ts",
+   "line": 277,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Pa654b2c61f07e5c8",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitStash/logic.ts",
+   "line": 176,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Pf8cdacf4fe6f2ff7",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitStatus/logic.ts",
+   "line": 260,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P803380f6fac3e01a",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitStatus/logic.ts",
+   "line": 286,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P4db566156be92d70",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitTag/logic.ts",
+   "line": 217,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Pbd11f177bd512b1e",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitTag/logic.ts",
+   "line": 214,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P489c52170f6b4ac6",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitTag/logic.ts",
+   "line": 198,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Pa9e33ceece02969d",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitTag/logic.ts",
+   "line": 239,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P8dff0631c7aa2b44",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitWorktree/logic.ts",
+   "line": 326,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P480b753bf588cb2c",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitWorktree/logic.ts",
+   "line": 328,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P67151966cffa1e55",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitWorktree/logic.ts",
+   "line": 402,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Pe977342dfb8802e7",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitWorktree/logic.ts",
+   "line": 282,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Pa288088b0ad605f4",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitWorktree/logic.ts",
+   "line": 382,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P228280fdbb33807c",
+   "case": "GHSA-w7qc-6grj-w7r8",
+   "path": "runner/runner.go",
+   "line": 89,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P048793946e40ca8f",
+   "case": "GHSA-w7qc-6grj-w7r8",
+   "path": "runner/runner.go",
+   "line": 92,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P44648715828cc1ec",
+   "case": "GHSA-m964-fjrh-xxq2",
+   "path": "server/src/main/java/org/apache/seata/server/cluster/raft/sync/RaftSyncMessageSerializer.java",
+   "line": 66,
+   "families": [
+    "deser"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P5ae8b710d66469ad",
+   "case": "GHSA-277f-37gw-9gmq",
+   "path": "ajax/networking/get_wgkey.php",
+   "line": 8,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "Pb634f407776a7600",
+   "case": "GHSA-277f-37gw-9gmq",
+   "path": "ajax/networking/get_wgkey.php",
+   "line": 13,
+   "families": [
+    "cmd",
+    "path"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P5c04c57361b36963",
+   "case": "GHSA-277f-37gw-9gmq",
+   "path": "ajax/networking/get_wgkey.php",
+   "line": 20,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "Pe810aab6a9388f39",
+   "case": "GHSA-v9w6-9hq9-33ch",
+   "path": "lightrag/api/routers/document_routes.py",
+   "line": 995,
+   "families": [
+    "path"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P5288d4e3b3ca824a",
+   "case": "GHSA-v9w6-9hq9-33ch",
+   "path": "lightrag/api/routers/document_routes.py",
+   "line": 769,
+   "families": [
+    "path"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P05916a9f6f2aa3b1",
+   "case": "GHSA-v9w6-9hq9-33ch",
+   "path": "lightrag/api/routers/document_routes.py",
+   "line": 867,
+   "families": [
+    "path"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P1ee76053aeaa6e51",
+   "case": "GHSA-6f6r-m9pv-67jw",
+   "path": "src/index.ts",
+   "line": 224,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P7e6ff10f64634c94",
+   "case": "GHSA-6f6r-m9pv-67jw",
+   "path": "src/index.ts",
+   "line": 183,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Pca823affb84a743f",
+   "case": "GHSA-6f6r-m9pv-67jw",
+   "path": "src/index.ts",
+   "line": 141,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Paa6eb38ccd755f93",
+   "case": "GHSA-6f6r-m9pv-67jw",
+   "path": "src/index.ts",
+   "line": 396,
+   "families": [
+    "cmd",
+    "path"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P69790f9fc4dd947a",
+   "case": "GHSA-6f6r-m9pv-67jw",
+   "path": "src/index.ts",
+   "line": 276,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Pf48798116064fee8",
+   "case": "GHSA-6f6r-m9pv-67jw",
+   "path": "src/index.ts",
+   "line": 318,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P52759778284beee9",
+   "case": "GHSA-65gg-3w2w-hr4h",
+   "path": "pkg/machine/ocipull/ociartifact.go",
+   "line": 220,
+   "families": [
+    "tls"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Pab26e990bb4250e2",
+   "case": "GHSA-65gg-3w2w-hr4h",
+   "path": "pkg/machine/ocipull/ociartifact.go",
+   "line": 111,
+   "families": [
+    "tls"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P159874eb1777187f",
+   "case": "GHSA-65gg-3w2w-hr4h",
+   "path": "pkg/machine/ocipull/pull.go",
+   "line": 49,
+   "families": [
+    "tls"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P0c15dc5ec3a34681",
+   "case": "GHSA-hwpg-x5hw-vpv9",
+   "path": "changedetectionio/model/Watch.py",
+   "line": 688,
+   "families": [
+    "xss"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "Pb8c9bb9c061b1ad1",
+   "case": "GHSA-hwpg-x5hw-vpv9",
+   "path": "changedetectionio/model/Watch.py",
+   "line": 691,
+   "families": [
+    "xss"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Pd8d64d6dc3b51eb5",
+   "case": "GHSA-hwpg-x5hw-vpv9",
+   "path": "changedetectionio/model/Watch.py",
+   "line": 684,
+   "families": [
+    "xss"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "Pae032af5703ff312",
+   "case": "GHSA-hwpg-x5hw-vpv9",
+   "path": "changedetectionio/model/Watch.py",
+   "line": 696,
+   "families": [
+    "xss"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Pbdf0c506d086ec97",
+   "case": "GHSA-hwpg-x5hw-vpv9",
+   "path": "changedetectionio/model/Watch.py",
+   "line": 92,
+   "families": [
+    "xss"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P6077a49d5a5d0a70",
+   "case": "GHSA-pf4h-vrv6-cmvr",
+   "path": "DNN Platform/Modules/Journal/Components/JournalParser.cs",
+   "line": 435,
+   "families": [
+    "xss"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "Pd0c078b6f192371e",
+   "case": "GHSA-pf4h-vrv6-cmvr",
+   "path": "DNN Platform/Modules/Journal/Components/JournalParser.cs",
+   "line": 439,
+   "families": [
+    "xss"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Pd4d5c24d929b3c91",
+   "case": "GHSA-24wv-6c99-f843",
+   "path": "app/Http/Controllers/Base/LocaleController.php",
+   "line": 33,
+   "families": [
+    "incl",
+    "path"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P3201c799e2e8d17b",
+   "case": "GHSA-24wv-6c99-f843",
+   "path": "app/Http/Controllers/Base/LocaleController.php",
+   "line": 25,
+   "families": [
+    "path"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "Pf2b14a64353f9d14",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/server/level_one/server/server.py",
+   "line": 45,
+   "families": [
+    "deser"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P6a831568442a468a",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/server/level_one/server/server.py",
+   "line": 67,
+   "families": [
+    "deser"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "Pf1dfd2e702e1c07f",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/server/level_two/agent.py",
+   "line": 89,
+   "families": [
+    "deser"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P03213728238889aa",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/server/level_two/server/server.py",
+   "line": 49,
+   "families": [
+    "deser"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P2a6f5ca8cd4a3981",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/server/level_two/server/server.py",
+   "line": 65,
+   "families": [
+    "deser"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P209267e8dfb27032",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/server/level_utilized/cu/computer.py",
+   "line": 271,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P2b7bffe5fe4c06ec",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/server/level_utilized/cu/edit.py",
+   "line": 118,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P0c2b29eb6ed27d72",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/server/level_utilized/memory.py",
+   "line": 37,
+   "families": [
+    "deser"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "Pb146d206d35d1e87",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/server/markdown/server/server.py",
+   "line": 39,
+   "families": [
+    "path"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P62c37732eb95cc0d",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/server/storage/server/server.py",
+   "line": 57,
+   "families": [
+    "deser"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "Pa3c1283a8e3e6043",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/server/storage/server/server.py",
+   "line": 72,
+   "families": [
+    "deser"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P0a6c79a293c6c3dc",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/server/tools/server.py",
+   "line": 61,
+   "families": [
+    "deser"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P68e2773576a419b9",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/server/tools/server.py",
+   "line": 37,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P21b17dd3293a1fae",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/server/tools/server.py",
+   "line": 82,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "Paf88fa798dbcfc3f",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/server/tools/server.py",
+   "line": 48,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P1c24bf9139f67f34",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/tools_server/server/tools.py",
+   "line": 378,
+   "families": [
+    "code",
+    "deser"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P9a5174453061e553",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/tools_server/server/tools.py",
+   "line": 431,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P17ca1fedcf8e19ad",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/tools_server/server/tools.py",
+   "line": 266,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P86817d068126a579",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/tools_server/server/tools.py",
+   "line": 280,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P95a7d4ac0fdecabb",
+   "case": "GHSA-f5cx-h789-j959",
+   "path": "math/src/main/java/com/powsybl/math/matrix/SparseMatrix.java",
+   "line": 490,
+   "families": [
+    "deser"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P850ee2143f9f73ff",
+   "case": "GHSA-px2c-r924-mwcc",
+   "path": "src/Couchbase/Core/IO/Authentication/X509/CertificateFactory.cs",
+   "line": 125,
+   "families": [
+    "tls"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P75d7cf6a4544a5de",
+   "case": "GHSA-px2c-r924-mwcc",
+   "path": "src/Couchbase/Core/IO/Authentication/X509/CertificateFactory.cs",
+   "line": 103,
+   "families": [
+    "tls"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Pd277aaf423dc0c27",
+   "case": "GHSA-rvqx-wpfh-mfx7",
+   "path": "src/backend/base/langflow/api/v1/validate.py",
+   "line": 15,
+   "families": [
+    "code"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P6bafdbd2571b605f",
+   "case": "GHSA-7f3f-x5f5-79gw",
+   "path": "salt/pillar/__init__.py",
+   "line": 688,
+   "families": [
+    "path"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P0c0904a5112d4467",
+   "case": "GHSA-8pcp-r83j-fc92",
+   "path": "salt/master.py",
+   "line": 1808,
+   "families": [
+    "path"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "Pe9193700dc6a691a",
+   "case": "GHSA-8pcp-r83j-fc92",
+   "path": "salt/master.py",
+   "line": 1559,
+   "families": [
+    "path"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P4a9e60199a4f6857",
+   "case": "GHSA-8pcp-r83j-fc92",
+   "path": "salt/master.py",
+   "line": 1696,
+   "families": [
+    "path"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P5462a115e5a8277d",
+   "case": "GHSA-8pcp-r83j-fc92",
+   "path": "salt/master.py",
+   "line": 1774,
+   "families": [
+    "path"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P510b6eb02a386a20",
+   "case": "GHSA-m63q-4hr8-5r5h",
+   "path": "solon-projects/solon-faas/solon-faas-luffy/src/main/java/org/noear/solon/luffy/impl/JtFunctionLoaderFile.java",
+   "line": 135,
+   "families": [
+    "path"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "Pd2bcced90b78d5e0",
+   "case": "GHSA-r546-h3ff-q585",
+   "path": "salt/master.py",
+   "line": 1807,
+   "families": [
+    "path"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "Pcde45c717f165602",
+   "case": "GHSA-r546-h3ff-q585",
+   "path": "salt/returners/local_cache.py",
+   "line": 141,
+   "families": [
+    "path"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P909a6eaba2f39a9f",
+   "case": "GHSA-2977-5php-6789",
+   "path": "packages/core/src/data/utils.ts",
+   "line": 1061,
+   "families": [
+    "path"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P6effa942afff81ee",
+   "case": "GHSA-2977-5php-6789",
+   "path": "packages/core/src/data/utils.ts",
+   "line": 838,
+   "families": [
+    "path"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "Pfeab0780f348fca4",
+   "case": "GHSA-2977-5php-6789",
+   "path": "packages/workers/src/data/utils.ts",
+   "line": 144,
+   "families": [
+    "path"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P471975c78fc507b5",
+   "case": "GHSA-2977-5php-6789",
+   "path": "packages/workers/src/data/utils.ts",
+   "line": 159,
+   "families": [
+    "path"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Peca928fc4ec62293",
+   "case": "GHSA-2977-5php-6789",
+   "path": "packages/workers/src/data/utils.ts",
+   "line": 225,
+   "families": [
+    "path"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P1cdddd9940f9948e",
+   "case": "GHSA-2977-5php-6789",
+   "path": "packages/workers/src/worker/import/utils.ts",
+   "line": 90,
+   "families": [
+    "path"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P262120951994b05d",
+   "case": "GHSA-2977-5php-6789",
+   "path": "packages/workers/src/worker/import/utils.ts",
+   "line": 99,
+   "families": [
+    "path"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P2c19cf2ebad8c457",
+   "case": "GHSA-2977-5php-6789",
+   "path": "packages/workers/src/worker/import/utils.ts",
+   "line": 172,
+   "families": [
+    "path"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P31f5f4a3e8aa7dff",
+   "case": "GHSA-2977-5php-6789",
+   "path": "packages/workers/src/worker/import/utils.ts",
+   "line": 178,
+   "families": [
+    "path"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P631ab5ac3a72131d",
+   "case": "GHSA-2977-5php-6789",
+   "path": "packages/workers/src/worker/import/utils.ts",
+   "line": 408,
+   "families": [
+    "path"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P9435b778657e6d44",
+   "case": "GHSA-2vc4-3hx7-v7v7",
+   "path": "system/backend/php/lib/HAXCMS.php",
+   "line": 804,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P898bf1dbae8b5743",
+   "case": "GHSA-2vc4-3hx7-v7v7",
+   "path": "system/backend/php/lib/HAXCMSSite.php",
+   "line": 329,
+   "families": [
+    "xss"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "Pe74949984b1964c7",
+   "case": "GHSA-2vc4-3hx7-v7v7",
+   "path": "system/backend/php/lib/HAXCMSSite.php",
+   "line": 1339,
+   "families": [
+    "xss"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "Pdae66824bd3b1010",
+   "case": "GHSA-2vc4-3hx7-v7v7",
+   "path": "system/backend/php/lib/HAXCMSSite.php",
+   "line": 1356,
+   "families": [
+    "xss"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P7d3808d0cb6377f0",
+   "case": "GHSA-2vc4-3hx7-v7v7",
+   "path": "system/backend/php/lib/HAXCMSSite.php",
+   "line": 1439,
+   "families": [
+    "path"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "Pf203ade8242de3d9",
+   "case": "GHSA-2vc4-3hx7-v7v7",
+   "path": "system/backend/php/lib/HAXCMSSite.php",
+   "line": 548,
+   "families": [
+    "path"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "Pa4adfd682d0168b1",
+   "case": "GHSA-2vc4-3hx7-v7v7",
+   "path": "system/backend/php/lib/HAXCMSSite.php",
+   "line": 1008,
+   "families": [
+    "xss"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P375e3052647678ee",
+   "case": "GHSA-2vc4-3hx7-v7v7",
+   "path": "system/backend/php/lib/HAXCMSSite.php",
+   "line": 1545,
+   "families": [
+    "path"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P1c404f768f271660",
+   "case": "GHSA-2vc4-3hx7-v7v7",
+   "path": "system/backend/php/lib/JSONOutlineSchemaItem.php",
+   "line": 52,
+   "families": [
+    "path"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P4f820a9dc4f058dc",
+   "case": "GHSA-2vc4-3hx7-v7v7",
+   "path": "system/backend/php/lib/JSONOutlineSchemaItem.php",
+   "line": 38,
+   "families": [
+    "path"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P8caee5f920c83236",
+   "case": "GHSA-2vc4-3hx7-v7v7",
+   "path": "system/backend/php/lib/Operations.php",
+   "line": 530,
+   "families": [
+    "path"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "Pef7d8ea86dbb656b",
+   "case": "GHSA-2vc4-3hx7-v7v7",
+   "path": "system/backend/php/lib/Operations.php",
+   "line": 449,
+   "families": [
+    "xss"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P3e35c1cf345814f5",
+   "case": "GHSA-2vc4-3hx7-v7v7",
+   "path": "system/backend/php/lib/Operations.php",
+   "line": 2001,
+   "families": [
+    "path"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P15a89be55f014149",
+   "case": "GHSA-2vc4-3hx7-v7v7",
+   "path": "system/backend/php/lib/Operations.php",
+   "line": 302,
+   "families": [
+    "path"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P8da917129096b2b9",
+   "case": "GHSA-2vc4-3hx7-v7v7",
+   "path": "system/backend/php/lib/Operations.php",
+   "line": 1097,
+   "families": [
+    "xss"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Pe091391b43dc8f95",
+   "case": "GHSA-2vc4-3hx7-v7v7",
+   "path": "system/backend/php/lib/Operations.php",
+   "line": 1944,
+   "families": [
+    "path"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "Pbeba90e55ebabb9e",
+   "case": "GHSA-2vc4-3hx7-v7v7",
+   "path": "system/backend/php/lib/Operations.php",
+   "line": 506,
+   "families": [
+    "xss"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P9cb2fc3dddc6b2dd",
+   "case": "GHSA-2vc4-3hx7-v7v7",
+   "path": "system/backend/php/lib/RSS.php",
+   "line": 66,
+   "families": [
+    "xss"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P5b9393b2b1ef45d5",
+   "case": "GHSA-2vc4-3hx7-v7v7",
+   "path": "system/backend/php/lib/RSS.php",
+   "line": 73,
+   "families": [
+    "path"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P372a7f2e416093b0",
+   "case": "GHSA-2vc4-3hx7-v7v7",
+   "path": "system/backend/php/lib/RSS.php",
+   "line": 140,
+   "families": [
+    "xss"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P9f6afafa51184e0c",
+   "case": "GHSA-2vc4-3hx7-v7v7",
+   "path": "system/backend/php/lib/RSS.php",
+   "line": 160,
+   "families": [
+    "xss"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P4452e4c714dcfca6",
+   "case": "GHSA-2vc4-3hx7-v7v7",
+   "path": "system/backend/php/lib/RSS.php",
+   "line": 13,
+   "families": [
+    "xss"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P3f5d0b21202fefef",
+   "case": "GHSA-g4cf-pp4x-hqgw",
+   "path": "src/routes/gitImportSite.js",
+   "line": 50,
+   "families": [
+    "path"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P72d2ba0d67eaa110",
+   "case": "GHSA-g4cf-pp4x-hqgw",
+   "path": "src/routes/gitImportSite.js",
+   "line": 52,
+   "families": [
+    "path"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P3856571295a03193",
+   "case": "GHSA-j226-63j7-qrqh",
+   "path": "resources/views/index.php",
+   "line": 175,
+   "families": [
+    "xss"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P63c5ca193816e512",
+   "case": "GHSA-j226-63j7-qrqh",
+   "path": "resources/views/index.php",
+   "line": 126,
+   "families": [
+    "xss"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P596d6f78495e716e",
+   "case": "GHSA-j226-63j7-qrqh",
+   "path": "resources/views/index.php",
+   "line": 226,
+   "families": [
+    "xss"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P2127b4faf5ff117d",
+   "case": "GHSA-j226-63j7-qrqh",
+   "path": "resources/views/index.php",
+   "line": 211,
+   "families": [
+    "xss"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Pab627af2631b9ded",
+   "case": "GHSA-j226-63j7-qrqh",
+   "path": "resources/views/index.php",
+   "line": 256,
+   "families": [
+    "xss"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P7d208aa9c6a84041",
+   "case": "GHSA-j226-63j7-qrqh",
+   "path": "resources/views/index.php",
+   "line": 239,
+   "families": [
+    "xss"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P3489bc90c4104030",
+   "case": "GHSA-j226-63j7-qrqh",
+   "path": "resources/views/index.php",
+   "line": 287,
+   "families": [
+    "xss"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P0635b2fcb7d5bb74",
+   "case": "GHSA-j226-63j7-qrqh",
+   "path": "resources/views/index.php",
+   "line": 290,
+   "families": [
+    "xss"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Pf630657bfc493e1e",
+   "case": "GHSA-j226-63j7-qrqh",
+   "path": "src/Controller.php",
+   "line": 158,
+   "families": [
+    "path",
+    "xss"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Pf033740d7d37b4ce",
+   "case": "GHSA-gw97-cqwg-xmh4",
+   "path": "src/main/java/io/gatling/jenkins/ReportViewer.java",
+   "line": 45,
+   "families": [
+    "xss"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P7ca5fd762fba81f6",
+   "case": "GHSA-gw97-cqwg-xmh4",
+   "path": "src/main/java/io/gatling/jenkins/ReportViewer.java",
+   "line": 71,
+   "families": [
+    "xss"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P30f85a7758873d4b",
+   "case": "GHSA-gw97-cqwg-xmh4",
+   "path": "src/main/java/io/gatling/jenkins/ReportViewer.java",
+   "line": 65,
+   "families": [
+    "path"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P7749d54ca251caf7",
+   "case": "GHSA-cq37-g2qp-3c2p",
+   "path": "astrbot/dashboard/routes/chat.py",
+   "line": 64,
+   "families": [
+    "path"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Pa14cf917a391fa38",
+   "case": "GHSA-v9m8-9xxp-q492",
+   "path": "src/Store/CookieStore.php",
+   "line": 463,
+   "families": [
+    "deser"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P7d70900f54e3d016",
+   "case": "GHSA-8cj5-5rvv-wf4v",
+   "path": "index.js",
+   "line": 245,
+   "families": [
+    "path"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "Pc798c2a99a2ad067",
+   "case": "GHSA-8cj5-5rvv-wf4v",
+   "path": "index.js",
+   "line": 249,
+   "families": [
+    "path"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P918d2cccb04bf640",
+   "case": "GHSA-8cj5-5rvv-wf4v",
+   "path": "index.js",
+   "line": 224,
+   "families": [
+    "path"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P25da0879c8288f30",
+   "case": "GHSA-6mcc-q3mg-3qg6",
+   "path": "llama-index-integrations/vector_stores/llama-index-vector-stores-duckdb/llama_index/vector_stores/duckdb/base.py",
+   "line": 324,
+   "families": [
+    "sql"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Pdcf6352ae7ab9f1a",
+   "case": "GHSA-6mcc-q3mg-3qg6",
+   "path": "llama-index-integrations/vector_stores/llama-index-vector-stores-duckdb/llama_index/vector_stores/duckdb/base.py",
+   "line": 365,
+   "families": [
+    "sql"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P1bacf2d08fea2d09",
+   "case": "GHSA-6mcc-q3mg-3qg6",
+   "path": "llama-index-integrations/vector_stores/llama-index-vector-stores-duckdb/llama_index/vector_stores/duckdb/base.py",
+   "line": 369,
+   "families": [
+    "sql"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P9a97dfbce12f46a1",
+   "case": "GHSA-5wgp-vjxm-3x2r",
+   "path": "persistence/artist_repository.go",
+   "line": 432,
+   "families": [
+    "sql"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P468c3259825c7488",
+   "case": "GHSA-5wgp-vjxm-3x2r",
+   "path": "persistence/artist_repository.go",
+   "line": 132,
+   "families": [
+    "sql"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P74cc4f44c97285da",
+   "case": "GHSA-5wgp-vjxm-3x2r",
+   "path": "persistence/artist_repository.go",
+   "line": 433,
+   "families": [
+    "sql"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "Pec4111d974f19194",
+   "case": "GHSA-5wgp-vjxm-3x2r",
+   "path": "persistence/artist_repository.go",
+   "line": 434,
+   "families": [
+    "sql"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P35961d4e0038c00f",
+   "case": "GHSA-3432-fmrf-7vmh",
+   "path": "src/Dom/Selector/CssSelector.php",
+   "line": 22,
+   "families": [
+    "code"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P66324eb26e7ba5cc",
+   "case": "GHSA-3432-fmrf-7vmh",
+   "path": "src/Dom/Selector/CssSelector.php",
+   "line": 27,
+   "families": [
+    "code"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "Pedac5e96e0607fc9",
+   "case": "GHSA-8r88-6cj9-9fh5",
+   "path": "src/GoTrueAdminApi.ts",
+   "line": 223,
+   "families": [
+    "path"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P908a3e60afcf4016",
+   "case": "GHSA-8r88-6cj9-9fh5",
+   "path": "src/GoTrueAdminApi.ts",
+   "line": 245,
+   "families": [
+    "path"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P72f28d52ead78532",
+   "case": "GHSA-8r88-6cj9-9fh5",
+   "path": "src/GoTrueAdminApi.ts",
+   "line": 270,
+   "families": [
+    "path"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Pe8f11ca612aa8a57",
+   "case": "GHSA-8r88-6cj9-9fh5",
+   "path": "src/GoTrueAdminApi.ts",
+   "line": 293,
+   "families": [
+    "path"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P678bf40ac8219dc0",
+   "case": "GHSA-8r88-6cj9-9fh5",
+   "path": "src/GoTrueAdminApi.ts",
+   "line": 318,
+   "families": [
+    "path"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P0bf51284d59bfd8a",
+   "case": "GHSA-79m3-rvx2-3qq9",
+   "path": "DNN Platform/Admin Modules/Dnn.Modules.Console/ViewConsole.ascx.cs",
+   "line": 367,
+   "families": [
+    "xss"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "Pb2474a048c144e37",
+   "case": "GHSA-79m3-rvx2-3qq9",
+   "path": "DNN Platform/Admin Modules/Dnn.Modules.Console/ViewConsole.ascx.cs",
+   "line": 327,
+   "families": [
+    "xss"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P428e227569859eb9",
+   "case": "GHSA-79m3-rvx2-3qq9",
+   "path": "DNN Platform/DotNetNuke.Web/UI/WebControls/Internal/TermsSelector.cs",
+   "line": 88,
+   "families": [
+    "xss"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P5cf4cf9619d2c810",
+   "case": "GHSA-79m3-rvx2-3qq9",
+   "path": "DNN Platform/Providers/HtmlEditorProviders/DNNConnect.CKE/Browser/Browser.aspx.cs",
+   "line": 1887,
+   "families": [
+    "code",
+    "xss"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "Pa37f80869685672f",
+   "case": "GHSA-79m3-rvx2-3qq9",
+   "path": "DNN Platform/Providers/HtmlEditorProviders/DNNConnect.CKE/CKEditorOptions.ascx.cs",
+   "line": 1070,
+   "families": [
+    "xss"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P69b6ef7fc88993f0",
+   "case": "GHSA-79m3-rvx2-3qq9",
+   "path": "DNN Platform/Providers/HtmlEditorProviders/DNNConnect.CKE/CKEditorOptions.ascx.cs",
+   "line": 3057,
+   "families": [
+    "code",
+    "xss"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Pc2db7cdec239c460",
+   "case": "GHSA-22c2-9gwg-mj59",
+   "path": "langroid/agent/special/table_chat_agent.py",
+   "line": 218,
+   "families": [
+    "code"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Pd8213be5ee14b6ba",
+   "case": "GHSA-22c2-9gwg-mj59",
+   "path": "langroid/vector_store/base.py",
+   "line": 166,
+   "families": [
+    "code"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Pd8fc55ae14034dba",
+   "case": "GHSA-hjq4-87xh-g4fv",
+   "path": "vllm/distributed/utils.py",
+   "line": 170,
+   "families": [
+    "deser"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P65d0a78f16f6a166",
+   "case": "GHSA-hjq4-87xh-g4fv",
+   "path": "vllm/distributed/utils.py",
+   "line": 192,
+   "families": [
+    "deser"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P1d8cd707590f41f2",
+   "case": "GHSA-q97m-8853-pq76",
+   "path": "weed/filer/abstract_sql/abstract_sql_store.go",
+   "line": 350,
+   "families": [
+    "sql"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P33de23029c124ff7",
+   "case": "GHSA-q97m-8853-pq76",
+   "path": "weed/filer/abstract_sql/abstract_sql_store.go",
+   "line": 358,
+   "families": [
+    "sql"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P1699ae2453432eee",
+   "case": "GHSA-q97m-8853-pq76",
+   "path": "weed/filer/abstract_sql/abstract_sql_store.go",
+   "line": 165,
+   "families": [
+    "sql"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "Pad8a0b449d018f18",
+   "case": "GHSA-q3m2-crgq-5p3q",
+   "path": "ironic/common/image_service.py",
+   "line": 862,
+   "families": [
+    "path"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "Pd646644c1fdaf4e9",
+   "case": "GHSA-q3m2-crgq-5p3q",
+   "path": "ironic/common/image_service.py",
+   "line": 846,
+   "families": [
+    "path"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P8073f34744aaa8e7",
+   "case": "GHSA-4vgf-2cm4-mp7c",
+   "path": "internal/dnshelper/dns.go",
+   "line": 210,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P888fcfde72fb8364",
+   "case": "GHSA-4vgf-2cm4-mp7c",
+   "path": "internal/dnshelper/dns.go",
+   "line": 213,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Ped7e8d1bfd6c6407",
+   "case": "GHSA-4vgf-2cm4-mp7c",
+   "path": "internal/dnshelper/dns.go",
+   "line": 217,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Pa2cd1e1aba69a694",
+   "case": "GHSA-4vgf-2cm4-mp7c",
+   "path": "internal/dnshelper/dns.go",
+   "line": 252,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Pad9c9af4e647fc16",
+   "case": "GHSA-4vgf-2cm4-mp7c",
+   "path": "internal/dnshelper/dns.go",
+   "line": 99,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P0a7c4a19254f6524",
+   "case": "GHSA-4vgf-2cm4-mp7c",
+   "path": "internal/dnshelper/dns.go",
+   "line": 219,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Pf044dcd26096fdc8",
+   "case": "GHSA-4vgf-2cm4-mp7c",
+   "path": "internal/dnshelper/dns.go",
+   "line": 221,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P8c2ad09b3cbd4785",
+   "case": "GHSA-rwj2-w85g-5cmm",
+   "path": "ws/client.go",
+   "line": 119,
+   "families": [
+    "cmd"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P577c08f5edfd3382",
+   "case": "GHSA-3527-qv2q-pfvx",
+   "path": "src/Extension/Attributes/Util/AttributesHelper.php",
+   "line": 94,
+   "families": [
+    "xss"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "Pb96e00ab42139dd0",
+   "case": "GHSA-mwfg-948f-2cc5",
+   "path": "mobsf/MobSF/security.py",
+   "line": 228,
+   "families": [
+    "xss"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "Pc9520c15911a1345",
+   "case": "GHSA-8x27-jwjr-8545",
+   "path": "drivers/adodb-postgres64.inc.php",
+   "line": 478,
+   "families": [
+    "sql"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P181905f9cda94c30",
+   "case": "GHSA-8x27-jwjr-8545",
+   "path": "drivers/adodb-postgres64.inc.php",
+   "line": 652,
+   "families": [
+    "sql"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P4dcf0cce80374a00",
+   "case": "GHSA-8x27-jwjr-8545",
+   "path": "drivers/adodb-postgres64.inc.php",
+   "line": 517,
+   "families": [
+    "sql"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P9e21c393099b357e",
+   "case": "GHSA-8x27-jwjr-8545",
+   "path": "drivers/adodb-postgres64.inc.php",
+   "line": 530,
+   "families": [
+    "sql"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P7102749496ed21bc",
+   "case": "GHSA-2f8p-qqx2-gwr2",
+   "path": "tools/attach/libs/attach.lib.php",
+   "line": 1057,
+   "families": [
+    "path"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P9f51318b5aac2a64",
+   "case": "GHSA-2f8p-qqx2-gwr2",
+   "path": "tools/attach/libs/attach.lib.php",
+   "line": 727,
+   "families": [
+    "xss"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P84d40ed1f505024e",
+   "case": "GHSA-2f8p-qqx2-gwr2",
+   "path": "tools/attach/libs/attach.lib.php",
+   "line": 731,
+   "families": [
+    "xss"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P327c90a89e4aed31",
+   "case": "GHSA-2f8p-qqx2-gwr2",
+   "path": "tools/attach/libs/attach.lib.php",
+   "line": 200,
+   "families": [
+    "path"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P08148d6917396c6a",
+   "case": "GHSA-2f8p-qqx2-gwr2",
+   "path": "tools/attach/libs/attach.lib.php",
+   "line": 541,
+   "families": [
+    "xss"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P45dfb35cdc85a41f",
+   "case": "GHSA-x8pm-wrg2-mqmx",
+   "path": "openmetadata-service/src/main/java/org/openmetadata/service/jdbi3/CollectionDAO.java",
+   "line": 3514,
+   "families": [
+    "sql"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Pc3c4dba5c429a214",
+   "case": "GHSA-x8pm-wrg2-mqmx",
+   "path": "openmetadata-service/src/main/java/org/openmetadata/service/jdbi3/CollectionDAO.java",
+   "line": 3508,
+   "families": [
+    "sql"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Pc64719ff65a95822",
+   "case": "GHSA-x8pm-wrg2-mqmx",
+   "path": "openmetadata-service/src/main/java/org/openmetadata/service/jdbi3/CollectionDAO.java",
+   "line": 3520,
+   "families": [
+    "sql"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P17e0f0725c9f55da",
+   "case": "GHSA-x8pm-wrg2-mqmx",
+   "path": "openmetadata-service/src/main/java/org/openmetadata/service/jdbi3/CollectionDAO.java",
+   "line": 3555,
+   "families": [
+    "sql"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P7a0bac4abfa54708",
+   "case": "GHSA-x8pm-wrg2-mqmx",
+   "path": "openmetadata-service/src/main/java/org/openmetadata/service/jdbi3/CollectionDAO.java",
+   "line": 3549,
+   "families": [
+    "sql"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P2db52303a7e84f5f",
+   "case": "GHSA-x8pm-wrg2-mqmx",
+   "path": "openmetadata-service/src/main/java/org/openmetadata/service/jdbi3/CollectionDAO.java",
+   "line": 3596,
+   "families": [
+    "sql"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Pb2d538a9c42b9460",
+   "case": "GHSA-x8pm-wrg2-mqmx",
+   "path": "openmetadata-service/src/main/java/org/openmetadata/service/jdbi3/EntityDAO.java",
+   "line": 438,
+   "families": [
+    "sql"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P319bece01bc1c3fd",
+   "case": "GHSA-x8pm-wrg2-mqmx",
+   "path": "openmetadata-service/src/main/java/org/openmetadata/service/jdbi3/EntityDAO.java",
+   "line": 432,
+   "families": [
+    "sql"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P7d0c3e95c19c2e98",
+   "case": "GHSA-x8pm-wrg2-mqmx",
+   "path": "openmetadata-service/src/main/java/org/openmetadata/service/jdbi3/EntityTimeSeriesDAO.java",
+   "line": 159,
+   "families": [
+    "sql"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "Pea1d2517af2800a8",
+   "case": "GHSA-x8pm-wrg2-mqmx",
+   "path": "openmetadata-service/src/main/java/org/openmetadata/service/jdbi3/ListFilter.java",
+   "line": 50,
+   "families": [
+    "sql"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "Pf4517269ef06b212",
+   "case": "GHSA-x8pm-wrg2-mqmx",
+   "path": "openmetadata-service/src/main/java/org/openmetadata/service/jdbi3/ListFilter.java",
+   "line": 61,
+   "families": [
+    "sql"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P4465adac07abc2c6",
+   "case": "GHSA-x8pm-wrg2-mqmx",
+   "path": "openmetadata-service/src/main/java/org/openmetadata/service/jdbi3/ListFilter.java",
+   "line": 59,
+   "families": [
+    "sql"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P9c0b855c21b5e539",
+   "case": "GHSA-x8pm-wrg2-mqmx",
+   "path": "openmetadata-service/src/main/java/org/openmetadata/service/jdbi3/ListFilter.java",
+   "line": 70,
+   "families": [
+    "sql"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Pb3627856f19e0547",
+   "case": "GHSA-x8pm-wrg2-mqmx",
+   "path": "openmetadata-service/src/main/java/org/openmetadata/service/jdbi3/ListFilter.java",
+   "line": 116,
+   "families": [
+    "sql"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Pa74943483787dad9",
+   "case": "GHSA-x8pm-wrg2-mqmx",
+   "path": "openmetadata-service/src/main/java/org/openmetadata/service/jdbi3/ListFilter.java",
+   "line": 181,
+   "families": [
+    "sql"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P1cb4aea446dc25cc",
+   "case": "GHSA-x8pm-wrg2-mqmx",
+   "path": "openmetadata-service/src/main/java/org/openmetadata/service/jdbi3/ListFilter.java",
+   "line": 210,
+   "families": [
+    "sql"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P3fac528b3c48055b",
+   "case": "GHSA-x8pm-wrg2-mqmx",
+   "path": "openmetadata-service/src/main/java/org/openmetadata/service/jdbi3/ListFilter.java",
+   "line": 303,
+   "families": [
+    "sql"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "Pbe3986b0d6c48f9e",
+   "case": "GHSA-2689-cw26-6cpj",
+   "path": "app/models/config.py",
+   "line": 265,
+   "families": [
+    "deser"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P26802bec5093df0b",
+   "case": "GHSA-2689-cw26-6cpj",
+   "path": "app/models/config.py",
+   "line": 261,
+   "families": [
+    "deser"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P83c3fbe155564cee",
+   "case": "GHSA-x8xm-c7p8-2pj2",
+   "path": "src/Reports/ElementsInUseReport.php",
+   "line": 113,
+   "families": [
+    "xss"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P0ca40740851dec38",
+   "case": "GHSA-gjx9-wg9x-7gvp",
+   "path": "packages/components/nodes/tools/ChatflowTool/ChatflowTool.ts",
+   "line": 356,
+   "families": [
+    "code"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P39c09ffdf3f7489e",
+   "case": "GHSA-gjx9-wg9x-7gvp",
+   "path": "packages/components/src/storageUtils.ts",
+   "line": 150,
+   "families": [
+    "path"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "Paf9f832eb015a36d",
+   "case": "GHSA-gjx9-wg9x-7gvp",
+   "path": "packages/components/src/storageUtils.ts",
+   "line": 179,
+   "families": [
+    "path"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P68c32b88bd31e523",
+   "case": "GHSA-gjx9-wg9x-7gvp",
+   "path": "packages/components/src/storageUtils.ts",
+   "line": 214,
+   "families": [
+    "path"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "Pcf54a316327a3b1e",
+   "case": "GHSA-gjx9-wg9x-7gvp",
+   "path": "packages/components/src/storageUtils.ts",
+   "line": 40,
+   "families": [
+    "path"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "P13e0ff2d2be7fdd7",
+   "case": "GHSA-gjx9-wg9x-7gvp",
+   "path": "packages/components/src/storageUtils.ts",
+   "line": 113,
+   "families": [
+    "path"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "Pfe6c56cd661fdc06",
+   "case": "GHSA-gjx9-wg9x-7gvp",
+   "path": "packages/components/src/storageUtils.ts",
+   "line": 80,
+   "families": [
+    "path"
+   ],
+   "fix_hunk": false
+  },
+  {
+   "id": "Pbe8d77d0dd29b7d8",
+   "case": "GHSA-33xw-247w-6hmc",
+   "path": "src/_bentoml_impl/server/app.py",
+   "line": 653,
+   "families": [
+    "deser"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P8c9e1220824ca351",
+   "case": "GHSA-33xw-247w-6hmc",
+   "path": "src/_bentoml_impl/server/app.py",
+   "line": 654,
+   "families": [
+    "deser"
+   ],
+   "fix_hunk": true
+  },
+  {
+   "id": "P691cb6471c56c490",
+   "case": "GHSA-g73c-fw68-pwx3",
+   "path": "web/pgadmin/tools/sqleditor/__init__.py",
+   "line": 2159,
+   "families": [
+    "code"
+   ],
+   "fix_hunk": true
+  }
+ ]
+}

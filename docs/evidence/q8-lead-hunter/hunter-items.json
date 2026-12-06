@@ -1,0 +1,2784 @@
+{
+ "schema": "factory.lead-hunter-items.v1",
+ "hunter": "hunter.v3",
+ "manifest_cases_sha256": "47781336e83870902a72a2c9537fd6523a46073c8bee8380a83be4ded499a867",
+ "unreadable_cases": [],
+ "items": [
+  {
+   "id": "H54fccf337ee88ebb",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitAdd/logic.ts",
+   "lines": 232,
+   "digest": "b023c2917a8e129f4303b2e67f097bc959ad5827d3598b10d28914ea93f4a97c",
+   "batch": 1
+  },
+  {
+   "id": "H646329c9fdc06252",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitBranch/logic.ts",
+   "lines": 449,
+   "digest": "d26089e5ff5fb8c19e1bae1df0e4d27b0e30ed731f9e11061977ccf6820830a9",
+   "batch": 1
+  },
+  {
+   "id": "H12efd205f9969b24",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitCheckout/logic.ts",
+   "lines": 237,
+   "digest": "1b649087f74a78419fb928559936f951ce608928a3098ef28bc2d23a71b55109",
+   "batch": 1
+  },
+  {
+   "id": "H1431880c2446a78d",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitCherryPick/logic.ts",
+   "lines": 249,
+   "digest": "0a7e7781e8000f246a59647af22ae55eb454eee54c8a98baf48086b261022afb",
+   "batch": 1
+  },
+  {
+   "id": "H91d012b6593b59cc",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitClean/logic.ts",
+   "lines": 236,
+   "digest": "599e0cc1c4171e6f97422ef8abe4b99c688c4c287ddfe5b82b935c20243dd8bb",
+   "batch": 1
+  },
+  {
+   "id": "H3c47f41063062571",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitClone/logic.ts",
+   "lines": 279,
+   "digest": "1b4a6d43a2466eb8bdf0935b9930bf5a2cffe70d71ef1fc36b174cd426aaff57",
+   "batch": 1
+  },
+  {
+   "id": "Ha812b0a253aa6674",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitCommit/logic.ts",
+   "lines": 467,
+   "digest": "e5d8241253ec207b84bace971a89e4ffaf11799c86bc806c9702fb74e3ff44c2",
+   "batch": 1
+  },
+  {
+   "id": "H457bf01805e2b186",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitDiff/logic.ts",
+   "lines": 355,
+   "digest": "53abe57f70b6f8f24ff5e3f4ca46f0257436c731c3724f5547ba53cc5902e5b0",
+   "batch": 1
+  },
+  {
+   "id": "Hb3d300552b0eec9e",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitFetch/logic.ts",
+   "lines": 222,
+   "digest": "9c12840eee2036c44e6b655ce1e11c135d7d4696db2c316b8021ee4e6dc4166a",
+   "batch": 1
+  },
+  {
+   "id": "H1ed41c32bb901714",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitInit/logic.ts",
+   "lines": 228,
+   "digest": "960e528b897ca6bdd0cb5e0678836f44573e24f62f4bf53367a3869841e84f66",
+   "batch": 1
+  },
+  {
+   "id": "H3d4d67e88f1188b5",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitLog/logic.ts",
+   "lines": 395,
+   "digest": "fd6ef7985fde0c810591e3304287f4d3aba7bea211c29e0e058838369929c3e4",
+   "batch": 1
+  },
+  {
+   "id": "He263062bbb5944d8",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitMerge/logic.ts",
+   "lines": 294,
+   "digest": "e1831ccfcae790c1b5ff2492cbc3c91bb7ac63762c6140056c522d4a9665941b",
+   "batch": 1
+  },
+  {
+   "id": "H3cffa3f095fe1838",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitPull/logic.ts",
+   "lines": 245,
+   "digest": "a2631772c77319e6669dba920b0e43246a6efc3526f2ca01a3f4062110e2854b",
+   "batch": 1
+  },
+  {
+   "id": "H0aa1321e9551532a",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitPush/logic.ts",
+   "lines": 315,
+   "digest": "8aa8c94fa9c47c33834cacb594faa50f86b6cf7e5d725a3888add018d805c8c1",
+   "batch": 1
+  },
+  {
+   "id": "H2af37bb99d910029",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitRebase/logic.ts",
+   "lines": 320,
+   "digest": "8f003892764492c52b0c0386dc926e8377f1d3cf9fdc4762e5b9248374af8811",
+   "batch": 1
+  },
+  {
+   "id": "H18735e26aa1fc359",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitRemote/logic.ts",
+   "lines": 334,
+   "digest": "a7f3b301d4fdcbf3d22f552f74c92f3912baec7b868da2c308e6708b7195f395",
+   "batch": 1
+  },
+  {
+   "id": "H06d6c595f822fe2e",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitReset/logic.ts",
+   "lines": 215,
+   "digest": "d043f7c3bb7c769a13315e0ff423502b589783fb39ca77092046f392c13bf1d8",
+   "batch": 1
+  },
+  {
+   "id": "H0c19c1903f33e456",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitSetWorkingDir/logic.ts",
+   "lines": 224,
+   "digest": "15caa91ebe517594dc58d1ccb9b03938f6a4fed3dbb45895f3acef70910a480b",
+   "batch": 1
+  },
+  {
+   "id": "H855f94e568c4e284",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitShow/logic.ts",
+   "lines": 213,
+   "digest": "bb32344973543295f4318bacbda9a531ef667bc746009685f0aaee0c7ef42978",
+   "batch": 1
+  },
+  {
+   "id": "H158f3e19f1d85ca4",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitStash/logic.ts",
+   "lines": 358,
+   "digest": "9c0082f3b2d34e925f7303468ee6c934e803defde9c19608c7f6bad017b489fb",
+   "batch": 1
+  },
+  {
+   "id": "H01174243eb9a85f7",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitStatus/logic.ts",
+   "lines": 340,
+   "digest": "12f91590cd035272daefedc84e25e368a9176934fcaf18405606f8208b59a0e3",
+   "batch": 2
+  },
+  {
+   "id": "Hd9b1b0eccdfd3676",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitTag/logic.ts",
+   "lines": 330,
+   "digest": "665890b364d6046399f0502961a490825cfbbaa1e2e81e273ad677c6fd5c9292",
+   "batch": 2
+  },
+  {
+   "id": "H8ef25c2bd848f9fc",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitWorktree/logic.ts",
+   "lines": 498,
+   "digest": "d15416c876a3eb89a161c9b202a4bcbbe1a1ef55967983a504d03dc4cce2f61a",
+   "batch": 2
+  },
+  {
+   "id": "H4f7b8aefbcec9d58",
+   "case": "GHSA-w7qc-6grj-w7r8",
+   "path": "http/commands.go",
+   "lines": 112,
+   "digest": "764dffbd15a07885d7e911df23da859387a2ccbe3d4d9388b1540e0caabd603b",
+   "batch": 2
+  },
+  {
+   "id": "H44a9a721cbe7c04a",
+   "case": "GHSA-w7qc-6grj-w7r8",
+   "path": "runner/parser.go",
+   "lines": 34,
+   "digest": "050fd607c997ae42cc0f42fbafbfd45bff0d84ec387b7ca4666eac7880f52fa6",
+   "batch": 2
+  },
+  {
+   "id": "H91f5a4e71c9daeae",
+   "case": "GHSA-w7qc-6grj-w7r8",
+   "path": "runner/runner.go",
+   "lines": 119,
+   "digest": "68982ccfa602dca1c9ac995ccb5d07037b90347a6e0adc2d4722eb3ae4eb627f",
+   "batch": 2
+  },
+  {
+   "id": "Ha6477294aae33d52",
+   "case": "GHSA-w7qc-6grj-w7r8",
+   "path": "users/users.go",
+   "lines": 116,
+   "digest": "336132df3ebfa171bfc57e7cf1ee960f5513b05cba9db49a6ee56116d70cd1bd",
+   "batch": 2
+  },
+  {
+   "id": "H57a727f28d5c1d4e",
+   "case": "GHSA-m964-fjrh-xxq2",
+   "path": "common/src/main/java/org/apache/seata/common/exception/ErrorCode.java",
+   "lines": 103,
+   "digest": "5578d14e7f5df2aebf48a58b3e3bcf3d751d36af4d725e23f175244e07764dbb",
+   "batch": 2
+  },
+  {
+   "id": "H55385a035b11aae0",
+   "case": "GHSA-m964-fjrh-xxq2",
+   "path": "server/src/main/java/org/apache/seata/server/cluster/raft/sync/RaftSyncMessageSerializer.java",
+   "lines": 92,
+   "digest": "1147da9b2a1019e16da375e673e7c846d4b820265292137bcc95a2392ceaed7e",
+   "batch": 2
+  },
+  {
+   "id": "Ha915ae28e977fb56",
+   "case": "GHSA-277f-37gw-9gmq",
+   "path": "ajax/networking/get_wgkey.php",
+   "lines": 25,
+   "digest": "ba6a10ed7311545d3546299ba7f496238a8d9b6f41dcb3114c65e3d179631754",
+   "batch": 2
+  },
+  {
+   "id": "H462f147e0971130d",
+   "case": "GHSA-v9w6-9hq9-33ch",
+   "path": "lightrag/api/routers/document_routes.py",
+   "lines": 1621,
+   "digest": "466bbf559cb1b7320e91229b03086cfe447aec0b227b48ac150b48020be34afe",
+   "batch": 2
+  },
+  {
+   "id": "H8326ff9068a9c680",
+   "case": "GHSA-xj56-p8mm-qmxj",
+   "path": "src/llamafactory/model/model_utils/valuehead.py",
+   "lines": 73,
+   "digest": "12a2f30dbf94b74734587e223fe8695df7181077997d692463b3020acd20668a",
+   "batch": 2
+  },
+  {
+   "id": "H26029f3590f4dabd",
+   "case": "GHSA-xj56-p8mm-qmxj",
+   "path": "src/llamafactory/train/callbacks.py",
+   "lines": 386,
+   "digest": "dd0faed36a85967411d80dc8d56d360302118a1334af5525950cf1c0bf494732",
+   "batch": 2
+  },
+  {
+   "id": "Hf42607c4c5d19b82",
+   "case": "GHSA-6f6r-m9pv-67jw",
+   "path": "src/index.ts",
+   "lines": 588,
+   "digest": "465b6a66c83650a47151950766397c859aaf28fbffe27f10c6f1643a06080ed2",
+   "batch": 2
+  },
+  {
+   "id": "H1906732913a287de",
+   "case": "GHSA-65gg-3w2w-hr4h",
+   "path": "pkg/machine/ocipull/ociartifact.go",
+   "lines": 333,
+   "digest": "61bd1d903a9447e57570f6e98a48f248b87a32d37620a125aca3902d08c4c167",
+   "batch": 2
+  },
+  {
+   "id": "H3b31634924141e46",
+   "case": "GHSA-65gg-3w2w-hr4h",
+   "path": "pkg/machine/ocipull/pull.go",
+   "lines": 111,
+   "digest": "ee76c98e048ba18073118ccec8d3889dd35207ba571b25b43bf6650ace3c0afc",
+   "batch": 2
+  },
+  {
+   "id": "Hb8283679c5889212",
+   "case": "GHSA-hwpg-x5hw-vpv9",
+   "path": "changedetectionio/model/Watch.py",
+   "lines": 703,
+   "digest": "c39bb21f7ef03bf4d6937fc36bb0612ca1547ef976909e6c76eb702a491d0aef",
+   "batch": 2
+  },
+  {
+   "id": "Hdaac536df1c91b6b",
+   "case": "GHSA-hwpg-x5hw-vpv9",
+   "path": "changedetectionio/safe_jinja.py",
+   "lines": 19,
+   "digest": "dd843f238d0635ea09657db3552c1db9e4f671e30d41266c07389d62727c6f73",
+   "batch": 2
+  },
+  {
+   "id": "H20cdf238519d07ee",
+   "case": "GHSA-pf4h-vrv6-cmvr",
+   "path": "DNN Platform/Library/Services/Tokens/BaseCustomTokenReplace.cs",
+   "lines": 196,
+   "digest": "1faaed01ee9d3f8b5a60e0118c2f7859f56ed53a9a18435d6945d2d53ad96dc5",
+   "batch": 2
+  },
+  {
+   "id": "Hcafde990331815cb",
+   "case": "GHSA-pf4h-vrv6-cmvr",
+   "path": "DNN Platform/Library/Services/Tokens/BaseTokenReplace.cs",
+   "lines": 124,
+   "digest": "cf82e778511decb1894b6d4104c380d77d8d1c8e62592fb6427148fde622d96c",
+   "batch": 2
+  },
+  {
+   "id": "Hc71921e3d0c2aab7",
+   "case": "GHSA-pf4h-vrv6-cmvr",
+   "path": "DNN Platform/Library/Services/Tokens/HtmlTokenReplace.cs",
+   "lines": 22,
+   "digest": "3f9d2f5864b9c2ca3b4d18e8c19c6744874bbd2e95277aaed99e8936486a5b2d",
+   "batch": 2
+  },
+  {
+   "id": "H6cec9148d309ecf9",
+   "case": "GHSA-pf4h-vrv6-cmvr",
+   "path": "DNN Platform/Library/Services/Tokens/TokenContext.cs",
+   "lines": 50,
+   "digest": "38e1af2913f8d24c25769a1605ad30b110af12f2041d0bf0e05d6e34e0532972",
+   "batch": 3
+  },
+  {
+   "id": "H558a213dd3d9881e",
+   "case": "GHSA-pf4h-vrv6-cmvr",
+   "path": "DNN Platform/Library/Services/Tokens/TokenReplace.cs",
+   "lines": 311,
+   "digest": "35e4df81242484622b6cb7eaf3f73e67ee969f3a2c584d11d29034761db84299",
+   "batch": 3
+  },
+  {
+   "id": "H455b35aa7de9733a",
+   "case": "GHSA-pf4h-vrv6-cmvr",
+   "path": "DNN Platform/Library/UI/Modules/Html5/Html5ModuleTokenReplace.cs",
+   "lines": 72,
+   "digest": "f014a3e07d51dbfad6e82c9429b35fb30c8356b6c70b9f4b1e610b8c5f516821",
+   "batch": 3
+  },
+  {
+   "id": "H3129e496dddc1e9d",
+   "case": "GHSA-pf4h-vrv6-cmvr",
+   "path": "DNN Platform/Library/UI/Skins/Controls/LanguageTokenReplace.cs",
+   "lines": 30,
+   "digest": "3d0330334d9d3ec1327e15928d2e81418c85c5fd4e3f57ab9fae932725ddba64",
+   "batch": 3
+  },
+  {
+   "id": "H518c3bb113ed4154",
+   "case": "GHSA-pf4h-vrv6-cmvr",
+   "path": "DNN Platform/Modules/Groups/Components/GroupItemTokenReplace.cs",
+   "lines": 33,
+   "digest": "827d11c512db073a84c810d605e0db6cd76784d85de95635c2ce1054377e2692",
+   "batch": 3
+  },
+  {
+   "id": "Hf4b2630a10bab412",
+   "case": "GHSA-pf4h-vrv6-cmvr",
+   "path": "DNN Platform/Modules/Journal/Components/JournalItemTokenReplace.cs",
+   "lines": 33,
+   "digest": "323f9b4019a14a98b141d96cf7cd12262697953c3e79aec830ca20b11e67a0f0",
+   "batch": 3
+  },
+  {
+   "id": "He3023545a6a7ce22",
+   "case": "GHSA-pf4h-vrv6-cmvr",
+   "path": "DNN Platform/Modules/Journal/Components/JournalParser.cs",
+   "lines": 468,
+   "digest": "6afb0d32c7659c57b3767328ddf73ecc6c6ae7e0296884fc6e20e86e1c057873",
+   "batch": 3
+  },
+  {
+   "id": "H4d77a1daa0b8e950",
+   "case": "GHSA-24wv-6c99-f843",
+   "path": "app/Http/Controllers/Base/LocaleController.php",
+   "lines": 74,
+   "digest": "eceac24bb61debf761a4bed30235d3c1c02b729e409c547bd3f470061cfa4bb2",
+   "batch": 3
+  },
+  {
+   "id": "Hbfce5c554bf659c9",
+   "case": "GHSA-6q65-j4jw-9cg8",
+   "path": "src/Framework/Framework/ResourceManagement/LocalResourceUrlManager.cs",
+   "lines": 129,
+   "digest": "c16b4e68138767a779d31964367348a329febf2b21bbe48b97df5b764efed450",
+   "batch": 3
+  },
+  {
+   "id": "H1db02aec77349386",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "run_main_server.py",
+   "lines": 6,
+   "digest": "cabb2aa0f9c6a0566bdcd417b5dd874a972cb63b491021169a2f28ca11bbf561",
+   "batch": 3
+  },
+  {
+   "id": "Hd67879b852dd15a9",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "run_tools_server.py",
+   "lines": 5,
+   "digest": "bf6f7ad9dd62417cf61bad638314912750465b640c552be271e0daee11e4d3aa",
+   "batch": 3
+  },
+  {
+   "id": "H24b5d26028e94708",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/__init__.py",
+   "lines": 30,
+   "digest": "48a5987af6ee52be197e2e86617614570716220bb6230bc38cf931c92255921f",
+   "batch": 3
+  },
+  {
+   "id": "Ha4e3377f701dca63",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/client/agent_configuration/agent_configuration.py",
+   "lines": 394,
+   "digest": "741581cd264563f7da3e505d78eae41db61f06ea30e2836247ef6583bcb296ab",
+   "batch": 3
+  },
+  {
+   "id": "Hcdffb740302ec8b8",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/client/base.py",
+   "lines": 261,
+   "digest": "5fe8e140cfd014158f31384ccd2096dbb16762ad3365510fedfa4fc3bc550b8a",
+   "batch": 3
+  },
+  {
+   "id": "H4249b71c59cebe5b",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/client/direct_llm_call/direct_llm_cal.py",
+   "lines": 322,
+   "digest": "dc645b02f65643abd03860de1983e6e5ebab490e9cfe5143ae9534f524ffadfc",
+   "batch": 3
+  },
+  {
+   "id": "H40d6fcba11c40b8d",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/client/graph.py",
+   "lines": 1273,
+   "digest": "ba264c189c37de76b101943c21051ba52d566496acb5a00d783a4c588285a1f1",
+   "batch": 3
+  },
+  {
+   "id": "H27a356639f2a897d",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/client/knowledge_base/knowledge_base.py",
+   "lines": 96,
+   "digest": "6728877bede398bf69b1e70e0d3c2fe42e21fb3c24ba6e725833c7bbafd6d4c5",
+   "batch": 3
+  },
+  {
+   "id": "Hb7974d0fb3605951",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/client/language.py",
+   "lines": 22,
+   "digest": "bc9f50f8908f1e62222146e1c849f799d1efb2d311dd90aa54f6e79b1e20d913",
+   "batch": 3
+  },
+  {
+   "id": "H732cf8c6af24fb7b",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/client/latest_upsonic_client.py",
+   "lines": 1,
+   "digest": "a5489fea9ea0b665298181b1b6ee122020e18275d1cbd3ddc88ba4c8bcefc28d",
+   "batch": 3
+  },
+  {
+   "id": "Ha2c02c17a914c588",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/client/level_one/call.py",
+   "lines": 269,
+   "digest": "680d19933a0bdab6dbd937e3d460f9502e3c0d94a37c9c916853870b277ada9e",
+   "batch": 3
+  },
+  {
+   "id": "H5fe0bfb709e579aa",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/client/level_two/agent.py",
+   "lines": 707,
+   "digest": "1f3d9d97222b67c747f3097be83ddba47f665f4652ab99ddec88cd926ce3676d",
+   "batch": 3
+  },
+  {
+   "id": "Hcea63663f53df8ac",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/client/level_utilized/utility.py",
+   "lines": 142,
+   "digest": "907772d404997f23a44e37ed011a674f87263b9285420124d29a0bc8f2f3fc7b",
+   "batch": 3
+  },
+  {
+   "id": "H38a239f59631d576",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/client/markdown/markdown.py",
+   "lines": 47,
+   "digest": "69ef4a9c0006a9ba7c7d00c4a39fd20e8cc9cc94f3ff2810747498dc490f0c91",
+   "batch": 3
+  },
+  {
+   "id": "He45422caf9fdd172",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/client/others/others.py",
+   "lines": 48,
+   "digest": "fd87fc5c92f7e074a0977bfed7709677ee1e8a3051531ad52bec83fba1e904ad",
+   "batch": 3
+  },
+  {
+   "id": "Hb955a9d4daed5f90",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/client/price.py",
+   "lines": 4,
+   "digest": "6eba1151f4b2549b45e003c494661668590431eb1daf8f3b9cf38f8e9a55b599",
+   "batch": 3
+  },
+  {
+   "id": "H3d282787c906c99c",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/client/printing.py",
+   "lines": 616,
+   "digest": "57e283c4318879a3ba80564b51ff78a03af3a03d4e4c03c51ae3524364f5c628",
+   "batch": 3
+  },
+  {
+   "id": "Hdd282c1baf82de05",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/client/storage/storage.py",
+   "lines": 211,
+   "digest": "9158f4567d38580f7a6478f6ba5547576389ad7bcd2da08423c526c991a70d79",
+   "batch": 3
+  },
+  {
+   "id": "Hed3f50b5e6f2fad9",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/client/tasks/tasks.py",
+   "lines": 208,
+   "digest": "08e0c38e814d4bcef42ab0be62fd7e34aee7a857c527a804287c872e3068f0dc",
+   "batch": 3
+  },
+  {
+   "id": "H841df6bfba732627",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/client/team/team.py",
+   "lines": 183,
+   "digest": "020ec975808b70e808b176af4e620a2c077b7223c1bc84c0cec09a56aac84dc1",
+   "batch": 4
+  },
+  {
+   "id": "He697ed1559e346ae",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/client/tools/__init__.py",
+   "lines": 6,
+   "digest": "a7764d1b3cf600bb6ed9f46ad8674918b978f97eb6c97f782de6ef98f9949dac",
+   "batch": 4
+  },
+  {
+   "id": "Hd3e4852926e3a449",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/client/tools/tools.py",
+   "lines": 240,
+   "digest": "52246f4ec54e5bbd0f8f2687f9924de54c4a5d165cfbc008fb48238b908818e9",
+   "batch": 4
+  },
+  {
+   "id": "H753364525fd7d783",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/exception.py",
+   "lines": 37,
+   "digest": "4193ca08c503257fa939ad3ffede267b093057fc2730e574aa5cb3f1705c4bd5",
+   "batch": 4
+  },
+  {
+   "id": "H1cfe6a8c39212237",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/model_registry.py",
+   "lines": 323,
+   "digest": "a0ed3696d958a1aab41d1b86dae64b4efc0148d16187c73e52fc05572aa6e482",
+   "batch": 4
+  },
+  {
+   "id": "Hb38c06502b554ac7",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/reliability_processor.py",
+   "lines": 375,
+   "digest": "dd7f4967cf9705d8534de248f4711a64a0dac5f86dae16ad19f43138474f056e",
+   "batch": 4
+  },
+  {
+   "id": "He69a6424e5699199",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/server/__init__.py",
+   "lines": 121,
+   "digest": "9853ad3eae1af09c66c3503ae937a97f3720a80bedca74f5bd788943daeb7785",
+   "batch": 4
+  },
+  {
+   "id": "H7dcb525615e69a90",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/server/api.py",
+   "lines": 124,
+   "digest": "b7b028c857f415bf01fb02d8426589aa114af46d18c2cc354bd6fe2b1f5b8924",
+   "batch": 4
+  },
+  {
+   "id": "H9c748264ff4eaf2f",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/server/level_one/call.py",
+   "lines": 61,
+   "digest": "660e4afba91f2f3690e8618f50ad9ce3ae6d23971ec68c3c5f040389aa7e4476",
+   "batch": 4
+  },
+  {
+   "id": "H6c72c5fe42805d14",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/server/level_one/server/server.py",
+   "lines": 101,
+   "digest": "a61431b2a09257bd9e0ac2ce4b654adead34707200d01e43fca981b6c915f8dc",
+   "batch": 4
+  },
+  {
+   "id": "Hf65cadc11851222f",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/server/level_two/agent.py",
+   "lines": 134,
+   "digest": "6ae745e112c0e55ff4f5e084ea320a0ba638e12a6c613ddf69bce388b2357a88",
+   "batch": 4
+  },
+  {
+   "id": "He8f79f6434f05b48",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/server/level_two/server/server.py",
+   "lines": 95,
+   "digest": "9fda6d708ac808477bc8dca879235083b3218b036f3193b6575449ca9307d623",
+   "batch": 4
+  },
+  {
+   "id": "H7669552efb208dd2",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/server/level_utilized/bu/__init__.py",
+   "lines": 12,
+   "digest": "da94737fa1098c9b7bba1dc0a77271d3b6e9e779bc2c6cb6e254ef64716a8e09",
+   "batch": 4
+  },
+  {
+   "id": "H8f8fbb74f488c353",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/server/level_utilized/bu/browseruse.py",
+   "lines": 232,
+   "digest": "e6b6261dfb97da78000bed5539ad9a7d5c4c3eb6df97e46731aa2411aee3622f",
+   "batch": 4
+  },
+  {
+   "id": "H1a2aa6e798eba7b3",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/server/level_utilized/cu/__init__.py",
+   "lines": 17,
+   "digest": "2a925c1265c1649becbe9a183b36b9b0c2e2f124f4c5110c1616df6e0dbf1782",
+   "batch": 4
+  },
+  {
+   "id": "H328a388d3a87a5a6",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/server/level_utilized/cu/base.py",
+   "lines": 19,
+   "digest": "1eccc64f5ca8430ffe2fb633fb3f24aa874778ffbd2618d77437b2ee819b5fcb",
+   "batch": 4
+  },
+  {
+   "id": "H20f7bc7d6d379127",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/server/level_utilized/cu/bash.py",
+   "lines": 144,
+   "digest": "1086f1ce66fb13cdaa5b341d7078c740dce52107949d6209266ac66affc27056",
+   "batch": 4
+  },
+  {
+   "id": "H6c51123dd2167dde",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/server/level_utilized/cu/collection.py",
+   "lines": 34,
+   "digest": "4ead1f93f3d0ebdbb3a538576e9a4d49d373f1d2b0ff1db28a85329ba243ec1e",
+   "batch": 4
+  },
+  {
+   "id": "H43205f10ee006862",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/server/level_utilized/cu/computer.py",
+   "lines": 466,
+   "digest": "d1f917cc575b1a7d72b5c12077f2d0835d290da48afb84eb0cd62a12742d4ce5",
+   "batch": 4
+  },
+  {
+   "id": "Hc427ba2ce7b28545",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/server/level_utilized/cu/edit.py",
+   "lines": 290,
+   "digest": "13e153126a6525ad90647424327e4e6833d281d5ac0bfb504c938b474bccf918",
+   "batch": 4
+  },
+  {
+   "id": "H237bd43e03340a93",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/server/level_utilized/cu/run.py",
+   "lines": 42,
+   "digest": "9bdfc1f94e3b733d56d986e7f3cf2b528705f171f2746f452b44950976848e6e",
+   "batch": 4
+  },
+  {
+   "id": "H14c6bc788d7de126",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/server/level_utilized/memory.py",
+   "lines": 39,
+   "digest": "19b453fcc1d331bca5a8812d6a9a2a2f3db1df2fc5ccae8bdb94162f6a5fb84d",
+   "batch": 4
+  },
+  {
+   "id": "H48fd77ce467a2e9e",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/server/level_utilized/utility.py",
+   "lines": 644,
+   "digest": "6a86cbb4433d87ab107bc25c6deeefd8221c363ad22236d515c4222e6e9ea8f9",
+   "batch": 4
+  },
+  {
+   "id": "H1fc7263485e87d22",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/server/markdown/server/server.py",
+   "lines": 61,
+   "digest": "ff5feefc1da7756d61042bd65514e8034966b0e412e99dcc90154728b2b2d836",
+   "batch": 4
+  },
+  {
+   "id": "Hbe60ec6177d46c95",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/server/others/server/server.py",
+   "lines": 70,
+   "digest": "2d2e6a333db67cfeac6bdfef12eb82d88ecfa86192714a1899b337566d87d476",
+   "batch": 4
+  },
+  {
+   "id": "Haea04cf80211aada",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/server/storage/server/server.py",
+   "lines": 75,
+   "digest": "dd1340d6f74abd37ba72aef446449cd9240ec18ffa09e40139cd42a88cdcdc96",
+   "batch": 4
+  },
+  {
+   "id": "H98b9360daecb13a5",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/server/tools/server.py",
+   "lines": 94,
+   "digest": "d3d98f77cd31178d52a38c465f71ad75543bdce745a473e1e371030a33dad3a4",
+   "batch": 4
+  },
+  {
+   "id": "H54f00098a1841a64",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/server_manager.py",
+   "lines": 211,
+   "digest": "1b247a4617b1ab20453347e6dab0d42376827ac8e01addfcd5315cb071b0eb65",
+   "batch": 4
+  },
+  {
+   "id": "Hf892224359da6a4b",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/storage/caching.py",
+   "lines": 73,
+   "digest": "b9c9043f62e1bb3e9bc6f3710227e37eac2bdf57965bcaa7bb1e1870f9934115",
+   "batch": 4
+  },
+  {
+   "id": "H2b59509ddaba4528",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/storage/configuration.py",
+   "lines": 144,
+   "digest": "fbbffec7ea31e8c087d7550edceaa1ece33fd378cafa2c4e87e36ccd9783dd67",
+   "batch": 4
+  },
+  {
+   "id": "H4702086444d37983",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/storage/folder.py",
+   "lines": 12,
+   "digest": "97598f1193cab5d3568084b10accad5f474bf7c25712fb5c17f60db240059629",
+   "batch": 4
+  },
+  {
+   "id": "H8a76f7484bf6df2f",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/tools.py",
+   "lines": 2043,
+   "digest": "3959a719af28dda551c035a294795dece80180b90c498751926f2a46b21d6986",
+   "batch": 5
+  },
+  {
+   "id": "Hc4c1931e646a32eb",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/tools_server/__init__.py",
+   "lines": 32,
+   "digest": "220a26c8787ae4a4bf3dfbd1120ad17690b167d84c6b6ea367e882737224f398",
+   "batch": 5
+  },
+  {
+   "id": "H7bf64fc4343862d8",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/tools_server/function_client.py",
+   "lines": 176,
+   "digest": "3378b88536dff3f7ca47bcf1defe5ae9319aaf82068fe521d0499aa8aa74f07c",
+   "batch": 5
+  },
+  {
+   "id": "He1e4a1236d700163",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/tools_server/server/__init__.py",
+   "lines": 7,
+   "digest": "a16de7616c5c7d6444e6acd1ef8d40ade675fcd6fd4c03438156806b6dba54fe",
+   "batch": 5
+  },
+  {
+   "id": "Hee2d9f8cefe972eb",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/tools_server/server/api.py",
+   "lines": 93,
+   "digest": "4f48a68ef689933420c3e7a91f9276cad376bad916023a9aff1f15795c489fe3",
+   "batch": 5
+  },
+  {
+   "id": "H7f8bf0cae9c74461",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/tools_server/server/function_tools.py",
+   "lines": 249,
+   "digest": "1703f9518a63d2933084ff1bb63e3d8b6f9342328a0ee2b71bbfed2c5c8514bb",
+   "batch": 5
+  },
+  {
+   "id": "H0d2e562a05ea680f",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/tools_server/server/server_utils.py",
+   "lines": 29,
+   "digest": "7ea98716f9b30320212a1ea0a6befad85413a7aa8f3b0db44b6110eb78cd04c1",
+   "batch": 5
+  },
+  {
+   "id": "H7e9cefd123b683a6",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/tools_server/server/tools.py",
+   "lines": 752,
+   "digest": "710e48bb13c9e98ee39b7fec665146f1c8f4b4c57a15d9d14fc05c3807a5ca0c",
+   "batch": 5
+  },
+  {
+   "id": "H09a733f9420b15a7",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/tools_server/tools_client.py",
+   "lines": 97,
+   "digest": "05531586f52257c01de2172d9931e3d9effc23354be7712eb94de3e416dc0071",
+   "batch": 5
+  },
+  {
+   "id": "H57729bac29b69420",
+   "case": "GHSA-f5cx-h789-j959",
+   "path": "math/src/main/java/com/powsybl/math/matrix/SparseMatrix.java",
+   "lines": 516,
+   "digest": "f2675bbe14494244b8bc05fee5ce01317266e57207c86de21cfd90da20e6f078",
+   "batch": 5
+  },
+  {
+   "id": "H8571470776d72e40",
+   "case": "GHSA-2hcm-q3f4-fjgw",
+   "path": "artifact/image/layerscanning/image/image.go",
+   "lines": 767,
+   "digest": "c039d842aca95e981dcf4295ec6eaf9f7c876bce65ef1e59a52a96ad9db20374",
+   "batch": 5
+  },
+  {
+   "id": "Hd5389b4e2b36a90a",
+   "case": "GHSA-2hw3-h8qx-hqqp",
+   "path": "src/pages/home/previews/markdown_with_word_wrap.tsx",
+   "lines": 14,
+   "digest": "b68784f8bcf1b0e990c3d9f87e5dd62ccdf88ca89cc82e29e4f8d5f8ad7f97e0",
+   "batch": 5
+  },
+  {
+   "id": "H6e4cca603808db77",
+   "case": "GHSA-px2c-r924-mwcc",
+   "path": "src/Couchbase/Core/IO/Authentication/X509/CertificateFactory.cs",
+   "lines": 279,
+   "digest": "ccb3224b6a65dd2c03679e874b66505f0f44fb96ed85bd7f175ae01499355ddb",
+   "batch": 5
+  },
+  {
+   "id": "He364b5e85a8fd1ed",
+   "case": "GHSA-px2c-r924-mwcc",
+   "path": "src/Couchbase/Core/IO/Connections/ConnectionFactory.cs",
+   "lines": 216,
+   "digest": "3fc34ca345a1ec3ecd78a4ba5f0299b03c60238b597cd0c37aa761c9503f325f",
+   "batch": 5
+  },
+  {
+   "id": "H2fa483e59a22d468",
+   "case": "GHSA-px2c-r924-mwcc",
+   "path": "src/Couchbase/Core/IO/HTTP/CouchbaseHttpClientFactory.cs",
+   "lines": 281,
+   "digest": "f4b6b45d57977adbe67b7c58448ba2f3be4383d1ceb18d8d05bf4c2662225001",
+   "batch": 5
+  },
+  {
+   "id": "He469d70b0ac9b796",
+   "case": "GHSA-7pr5-w74r-jjj7",
+   "path": "mezzanine/core/views.py",
+   "lines": 211,
+   "digest": "a2886d4952cc51ee72e27d484e2a9dd026b1d88d39c45d3deb4abf1084a20413",
+   "batch": 5
+  },
+  {
+   "id": "H37495003d50b1bf2",
+   "case": "GHSA-rvqx-wpfh-mfx7",
+   "path": "src/backend/base/langflow/api/v1/validate.py",
+   "lines": 48,
+   "digest": "e86f61ab969f54b5ea37c1b7624a5abaa1010f0502494a5cbc79822d7966b7bb",
+   "batch": 5
+  },
+  {
+   "id": "Hdc2a4af5d186987a",
+   "case": "GHSA-7f3f-x5f5-79gw",
+   "path": "salt/master.py",
+   "lines": 2555,
+   "digest": "aef5ea3a8eaaa9aa05fe39640f568a7215aa81369daffe28d9446acc92b35e2f",
+   "batch": 6
+  },
+  {
+   "id": "Haaae846483382ded",
+   "case": "GHSA-7f3f-x5f5-79gw",
+   "path": "salt/pillar/__init__.py",
+   "lines": 1391,
+   "digest": "4704bce888919fa0170c445336134764d97fe4af518a563831dc9cd0fbab2904",
+   "batch": 6
+  },
+  {
+   "id": "He5a2013a8b6a19d2",
+   "case": "GHSA-7f3f-x5f5-79gw",
+   "path": "salt/utils/gitfs.py",
+   "lines": 3793,
+   "digest": "26fb6e7a7fc33da8ff2427d8bccd358267b97ad3e9998a2130c180f63cd9f49d",
+   "batch": 7
+  },
+  {
+   "id": "Ha18533d8f3901ef7",
+   "case": "GHSA-7f3f-x5f5-79gw",
+   "path": "salt/utils/verify.py",
+   "lines": 784,
+   "digest": "c8c018a91763d7d4ff94d09e6c0df6c97ba4e895758ea11007b273373637774a",
+   "batch": 7
+  },
+  {
+   "id": "H91c556001271ea3c",
+   "case": "GHSA-8pcp-r83j-fc92",
+   "path": "salt/master.py",
+   "lines": 2557,
+   "digest": "b7442f3ecc8e365000743d4ee2a93753a060de383bdf544b1416b70a8414b50e",
+   "batch": 8
+  },
+  {
+   "id": "H52e74a83981b6b79",
+   "case": "GHSA-cf8v-5mrc-jv7f",
+   "path": "openc3-cosmos-cmd-tlm-api/app/controllers/application_controller.rb",
+   "lines": 100,
+   "digest": "fcd799eb64d23e467f5e3282ab1992392a1b28a5535a4d0e15a918f905655131",
+   "batch": 8
+  },
+  {
+   "id": "H2d2ada96b2ba6e4d",
+   "case": "GHSA-cf8v-5mrc-jv7f",
+   "path": "openc3-cosmos-script-runner-api/app/controllers/application_controller.rb",
+   "lines": 101,
+   "digest": "7448bbd2d3107297f51bdb803b110e65f21b30fd2ffff00b2e4a8258db6aeb65",
+   "batch": 8
+  },
+  {
+   "id": "H2a00e6f886bc9220",
+   "case": "GHSA-m63q-4hr8-5r5h",
+   "path": "solon-projects/solon-faas/solon-faas-luffy/src/main/java/org/noear/solon/luffy/impl/JtFunctionLoaderFile.java",
+   "lines": 156,
+   "digest": "0617e4d9dd719f1f029eac50c0effd9544d6b49b25fb7f3bea326924ba610c90",
+   "batch": 8
+  },
+  {
+   "id": "Hcfa5389782149203",
+   "case": "GHSA-r546-h3ff-q585",
+   "path": "salt/exceptions.py",
+   "lines": 618,
+   "digest": "3e432d60f258fb29d471b2c09414214080707865570ca8d99c22298f2cca77cc",
+   "batch": 8
+  },
+  {
+   "id": "H65e1c1a4d86c9868",
+   "case": "GHSA-r546-h3ff-q585",
+   "path": "salt/master.py",
+   "lines": 2556,
+   "digest": "a347910f09f6c19ae8f49c4070af976cf81e7a320d6d9a259dedc41eefd3e030",
+   "batch": 9
+  },
+  {
+   "id": "H5787ea43e2d8ae60",
+   "case": "GHSA-r546-h3ff-q585",
+   "path": "salt/returners/local_cache.py",
+   "lines": 540,
+   "digest": "2f0022274fccd4342fe9e3af082ef62347e0e63db892fb07fe9918b34a878690",
+   "batch": 9
+  },
+  {
+   "id": "H5dc4da14dfeda304",
+   "case": "GHSA-r546-h3ff-q585",
+   "path": "salt/utils/verify.py",
+   "lines": 765,
+   "digest": "5fd940f6faca61a36da26b19edf29c903addb46ceceb98bec42fc2f37ab91279",
+   "batch": 9
+  },
+  {
+   "id": "Hfbbc69ccc40907d1",
+   "case": "GHSA-6xp3-p59p-q4fj",
+   "path": "types/append.go",
+   "lines": 204,
+   "digest": "e94b3b587e5641027beb4fb2bfd3d2733c2af0f7d8031ec624911051db63eed8",
+   "batch": 9
+  },
+  {
+   "id": "He2cc4226230b9392",
+   "case": "GHSA-6xp3-p59p-q4fj",
+   "path": "types/append_value.go",
+   "lines": 249,
+   "digest": "a63e98129f9621e1bcf61d6c8ef56991f07ac1466d717808ee5127bb6dc09bb7",
+   "batch": 9
+  },
+  {
+   "id": "H6f3474940e43878e",
+   "case": "GHSA-prwh-7838-xf82",
+   "path": "xwiki-platform-core/xwiki-platform-oldcore/src/main/java/org/xwiki/query/hql/internal/StandardHQLCompleteStatementValidator.java",
+   "lines": 425,
+   "digest": "f4c71232ae10f450ae6658d9db8524785d31f2737dccede3df4e456636b5240d",
+   "batch": 9
+  },
+  {
+   "id": "H0d73110ab6d7d73a",
+   "case": "GHSA-2977-5php-6789",
+   "path": "packages/core/src/data/utils.ts",
+   "lines": 1521,
+   "digest": "46f4e948e584e23d03a8072c6122c019233bf4bce1817e1c9736d635e278bc64",
+   "batch": 10
+  },
+  {
+   "id": "H6c21395771a148e5",
+   "case": "GHSA-2977-5php-6789",
+   "path": "packages/workers/src/data/utils.ts",
+   "lines": 277,
+   "digest": "1da300dc7fd3fce84e152063b619b6bf7fad355793b1a51929a70e2c7301d353",
+   "batch": 10
+  },
+  {
+   "id": "H4dde307658fec5f2",
+   "case": "GHSA-2977-5php-6789",
+   "path": "packages/workers/src/worker/import/utils.ts",
+   "lines": 476,
+   "digest": "2a90ada0f83d0a48654a722962580c2917864951ac2907d3f29e728b615940e9",
+   "batch": 10
+  },
+  {
+   "id": "H2445af45f558c814",
+   "case": "GHSA-m9jh-jf9h-x3h2",
+   "path": "src/octoprint/server/util/tornado.py",
+   "lines": 1905,
+   "digest": "39691641ac05ada4d698d42202ca6b69f56163e9dda847519443a73ebd760cc6",
+   "batch": 10
+  },
+  {
+   "id": "H31b396bc323e5d8b",
+   "case": "GHSA-2vc4-3hx7-v7v7",
+   "path": "system/backend/php/lib/HAXCMS.php",
+   "lines": 1629,
+   "digest": "b57dedc755f36d70f8da825c6b26b88de1724f8658c98c1bd764bb1a1106a534",
+   "batch": 10
+  },
+  {
+   "id": "H02005adbe4959ea4",
+   "case": "GHSA-2vc4-3hx7-v7v7",
+   "path": "system/backend/php/lib/HAXCMSSite.php",
+   "lines": 1624,
+   "digest": "52a88acb1af7e6b2648e954a03666d61635705a784bf6223f2ffa1ef9d814564",
+   "batch": 11
+  },
+  {
+   "id": "Hbee22e1ab3d130e0",
+   "case": "GHSA-2vc4-3hx7-v7v7",
+   "path": "system/backend/php/lib/JSONOutlineSchema.php",
+   "lines": 316,
+   "digest": "d8cf18842feb9fb7f005f788f11f53d81b152e1d9865f0da6c2b4bdc6eee7619",
+   "batch": 11
+  },
+  {
+   "id": "Hb31d7862062705a2",
+   "case": "GHSA-2vc4-3hx7-v7v7",
+   "path": "system/backend/php/lib/JSONOutlineSchemaItem.php",
+   "lines": 82,
+   "digest": "65167065a4c73ddad7cfeede4f5cc1c191136858a540c2161de8aa023a46cc35",
+   "batch": 11
+  },
+  {
+   "id": "Hcb0316c98ee03ce1",
+   "case": "GHSA-2vc4-3hx7-v7v7",
+   "path": "system/backend/php/lib/Operations.php",
+   "lines": 2344,
+   "digest": "34d02a3dbd9205f9a19549b04dc49cf85ca56fb70d018dad733d3bb96bc929ab",
+   "batch": 11
+  },
+  {
+   "id": "H3dd9ab850cde5310",
+   "case": "GHSA-2vc4-3hx7-v7v7",
+   "path": "system/backend/php/lib/RSS.php",
+   "lines": 180,
+   "digest": "c0a80748a47c3bb96504b3700befae8f5a894242e0a07ded45efd4a5c05045bb",
+   "batch": 11
+  },
+  {
+   "id": "H9abb33cef479a923",
+   "case": "GHSA-g4cf-pp4x-hqgw",
+   "path": "src/lib/RoutesMap.js",
+   "lines": 55,
+   "digest": "3bb7b9cb7c1347b12296cfb3bf63281a91ed009de55fae8cbdea1b24d9252899",
+   "batch": 11
+  },
+  {
+   "id": "H0a0cff00ed328919",
+   "case": "GHSA-g4cf-pp4x-hqgw",
+   "path": "src/routes/connectionSettings.js",
+   "lines": 70,
+   "digest": "eded621e9eedecda2178f8841279066287082974c6f4002caf30e622c15ad507",
+   "batch": 11
+  },
+  {
+   "id": "H80746826856926cc",
+   "case": "GHSA-g4cf-pp4x-hqgw",
+   "path": "src/routes/gitImportSite.js",
+   "lines": 82,
+   "digest": "9c5bc0ccf8f97c3a5ccfd7bc93d68528894eb6acfcbe0e08294403329453739f",
+   "batch": 11
+  },
+  {
+   "id": "H661b9ae3b6899337",
+   "case": "GHSA-j226-63j7-qrqh",
+   "path": "resources/views/index.php",
+   "lines": 327,
+   "digest": "a86899a357a8f657671ec9d927dcfcd530d4693678156e1b1c4c2d28fb1fe468",
+   "batch": 11
+  },
+  {
+   "id": "H13b26d1b9fb1d599",
+   "case": "GHSA-j226-63j7-qrqh",
+   "path": "src/Controller.php",
+   "lines": 204,
+   "digest": "6a142bc23ad2c99db49e7f2c100ab6f0c13cedf064a1f29f9f7622bae4bcafe9",
+   "batch": 11
+  },
+  {
+   "id": "H900f3829049c4f1e",
+   "case": "GHSA-62gc-8jr5-x9pm",
+   "path": "inlong-manager/manager-pojo/src/main/java/org/apache/inlong/manager/pojo/util/MySQLSensitiveUrlUtils.java",
+   "lines": 118,
+   "digest": "26a8bd414362f2e1590d42614de753566cffabb064b35c0067389d5808529dee",
+   "batch": 11
+  },
+  {
+   "id": "Hc5c7fcfa94b3157c",
+   "case": "GHSA-62gc-8jr5-x9pm",
+   "path": "inlong-manager/manager-service/src/main/java/org/apache/inlong/manager/service/cluster/InlongClusterServiceImpl.java",
+   "lines": 1484,
+   "digest": "618a575f4212f17e4389ddff1ecc91513b0e577d1fa08655f909fe95f3bb51a1",
+   "batch": 12
+  },
+  {
+   "id": "Hce97fd97298c1477",
+   "case": "GHSA-62gc-8jr5-x9pm",
+   "path": "inlong-manager/manager-service/src/main/java/org/apache/inlong/manager/service/resource/queue/pulsar/PulsarQueueResourceOperator.java",
+   "lines": 371,
+   "digest": "9985f151247abcc4581771a0d2b0443ae34091e44beffc8bb07e59ee8542984b",
+   "batch": 12
+  },
+  {
+   "id": "H1d1dc1b0700f6c31",
+   "case": "GHSA-gw97-cqwg-xmh4",
+   "path": "src/main/java/io/gatling/jenkins/BuildSimulation.java",
+   "lines": 60,
+   "digest": "8d3b960a9f8a13431773ca9ad9e876b95456ad9e608e54db96806ddc7e3e90a4",
+   "batch": 12
+  },
+  {
+   "id": "Hd006bdd79b054c99",
+   "case": "GHSA-gw97-cqwg-xmh4",
+   "path": "src/main/java/io/gatling/jenkins/GatlingBuildAction.java",
+   "lines": 108,
+   "digest": "dfc4c388d8ede4c33d367243d88c6153334ac036cdbb13c9e15f758417d77bb5",
+   "batch": 12
+  },
+  {
+   "id": "H2b40806beddb22fa",
+   "case": "GHSA-gw97-cqwg-xmh4",
+   "path": "src/main/java/io/gatling/jenkins/GatlingProjectAction.java",
+   "lines": 126,
+   "digest": "0ec41fea5b35507ed0a667fc4b1f3262aa36f077a784b5cd3e64b247a1b53e7e",
+   "batch": 12
+  },
+  {
+   "id": "Hed0ccfc2313263c4",
+   "case": "GHSA-gw97-cqwg-xmh4",
+   "path": "src/main/java/io/gatling/jenkins/GatlingPublisher.java",
+   "lines": 217,
+   "digest": "32a47c5e3509ce59f973bde7d2cda9fc236b83e3acade11f30cc5c53e6d38b92",
+   "batch": 12
+  },
+  {
+   "id": "H9905e5f581fa0aa8",
+   "case": "GHSA-gw97-cqwg-xmh4",
+   "path": "src/main/java/io/gatling/jenkins/PluginConstants.java",
+   "lines": 26,
+   "digest": "34c5ab6cba1fa8931b8ac26744b78d1b273eea6240f99e61273bc3d261c75a3a",
+   "batch": 12
+  },
+  {
+   "id": "H56b72264242e3d61",
+   "case": "GHSA-gw97-cqwg-xmh4",
+   "path": "src/main/java/io/gatling/jenkins/ReportDownloader.java",
+   "lines": 59,
+   "digest": "a014dab3db869d32fa9cdab93e9463977c0bace3aa02536ebcf7ea8b97852c87",
+   "batch": 12
+  },
+  {
+   "id": "Ha833eb6aa6a7402d",
+   "case": "GHSA-gw97-cqwg-xmh4",
+   "path": "src/main/java/io/gatling/jenkins/ReportViewer.java",
+   "lines": 93,
+   "digest": "5009a379137dfe8c2a3bf46273f303a567c61ab8ec5856f99a0c25fc542face1",
+   "batch": 12
+  },
+  {
+   "id": "H4632f1e4542e74de",
+   "case": "GHSA-gw97-cqwg-xmh4",
+   "path": "src/main/java/io/gatling/jenkins/RequestReport.java",
+   "lines": 163,
+   "digest": "e52f5123af5f291ae36c4b6212c0839aa25ad3f721f1d5ee946e23446253d3ed",
+   "batch": 12
+  },
+  {
+   "id": "H63596a015e4c7014",
+   "case": "GHSA-gw97-cqwg-xmh4",
+   "path": "src/main/java/io/gatling/jenkins/ResponseTimeGroup.java",
+   "lines": 49,
+   "digest": "a215812824fda1ab2dd5da6d596a2f11556d9dc1d15bcbdf16690a1ff89e0524",
+   "batch": 12
+  },
+  {
+   "id": "H5be4005f7df7d91a",
+   "case": "GHSA-gw97-cqwg-xmh4",
+   "path": "src/main/java/io/gatling/jenkins/SimulationReport.java",
+   "lines": 167,
+   "digest": "e1a8d3711cc4ec34d8a4a4b0ffc4aeb9743e7729b57ad1a5f3abf87d3e767f02",
+   "batch": 12
+  },
+  {
+   "id": "H0dacb7615251e37c",
+   "case": "GHSA-gw97-cqwg-xmh4",
+   "path": "src/main/java/io/gatling/jenkins/Statistics.java",
+   "lines": 49,
+   "digest": "19887d494ad34c3f07cd3caa1bf93c1d47a18e8992192e674971636a18507533",
+   "batch": 12
+  },
+  {
+   "id": "H86b500a29bd166f3",
+   "case": "GHSA-gw97-cqwg-xmh4",
+   "path": "src/main/java/io/gatling/jenkins/ZipSimulationUtil.java",
+   "lines": 47,
+   "digest": "724f3a3a58025ab14890f1b380d12e21672139309efbe5510b67b0154284fa8a",
+   "batch": 12
+  },
+  {
+   "id": "H673c93625e24af72",
+   "case": "GHSA-gw97-cqwg-xmh4",
+   "path": "src/main/java/io/gatling/jenkins/chart/Graph.java",
+   "lines": 86,
+   "digest": "eae6dc2e6f508f576d51124f70caea90ac973405453918c3a3433156e15b6808",
+   "batch": 12
+  },
+  {
+   "id": "H352f17e2a2179e56",
+   "case": "GHSA-gw97-cqwg-xmh4",
+   "path": "src/main/java/io/gatling/jenkins/chart/Point.java",
+   "lines": 63,
+   "digest": "d98bd374df583c7756b278259451ad9ce1616f7907b41d9df6d50c9cd983ef91",
+   "batch": 12
+  },
+  {
+   "id": "Habc3dd98184b6947",
+   "case": "GHSA-gw97-cqwg-xmh4",
+   "path": "src/main/java/io/gatling/jenkins/chart/Serie.java",
+   "lines": 45,
+   "digest": "52e42f8c8dcd9fdb663be62ff73ea40084a4e12731623299528701b3fc52ba68",
+   "batch": 12
+  },
+  {
+   "id": "H0322853721047605",
+   "case": "GHSA-gw97-cqwg-xmh4",
+   "path": "src/main/java/io/gatling/jenkins/chart/SerieName.java",
+   "lines": 72,
+   "digest": "cbc1a9e3853696a440af8a58cb3764d6c8ffa3d515d169a1f38bb8628c00bd6a",
+   "batch": 12
+  },
+  {
+   "id": "H33017cd8f4080a20",
+   "case": "GHSA-gw97-cqwg-xmh4",
+   "path": "src/main/java/io/gatling/jenkins/steps/GatlingArchiverStep.java",
+   "lines": 48,
+   "digest": "3fc5a2316a6b31d6151ea3bfdba09d3cf3d454cc49165a2b2ae1979a87f5069c",
+   "batch": 12
+  },
+  {
+   "id": "Had4b27df81af892b",
+   "case": "GHSA-gw97-cqwg-xmh4",
+   "path": "src/main/java/io/gatling/jenkins/steps/GatlingArchiverStepExecution.java",
+   "lines": 51,
+   "digest": "aadfbb2065cd7e1397edada7dde9196985fb8940b8599c278b70d5a00c363952",
+   "batch": 12
+  },
+  {
+   "id": "H999e0cc6cc7b7403",
+   "case": "GHSA-v3c8-3pr6-gr7p",
+   "path": "llama-index-core/llama_index/core/__init__.py",
+   "lines": 163,
+   "digest": "fb619a89804ca14deefc801f65c6aeac3d5802a4f8cf358517086e76b0fd76bb",
+   "batch": 12
+  },
+  {
+   "id": "He2ef30e07079e247",
+   "case": "GHSA-v3c8-3pr6-gr7p",
+   "path": "llama-index-core/llama_index/core/agent/workflow/react_agent.py",
+   "lines": 235,
+   "digest": "8047ee22eb364ee448d58fa36df420964f7b289e3ae3c9313eb8386bcb0d437f",
+   "batch": 12
+  },
+  {
+   "id": "H0116abaaa3a10e1d",
+   "case": "GHSA-cq37-g2qp-3c2p",
+   "path": "astrbot/dashboard/routes/chat.py",
+   "lines": 261,
+   "digest": "50b7b506fb7f349616310b94f1b334a0edc20be8963415cbe2a7b01b92364ab2",
+   "batch": 12
+  },
+  {
+   "id": "H1cd3b32143782894",
+   "case": "GHSA-cq37-g2qp-3c2p",
+   "path": "astrbot/dashboard/server.py",
+   "lines": 199,
+   "digest": "3d51c57d1d8a6c8dd489e50a130c2da049e16afcfe9b4baf07f489821e3b65a7",
+   "batch": 12
+  },
+  {
+   "id": "H85f39bffc6c64aea",
+   "case": "GHSA-v9m8-9xxp-q492",
+   "path": "src/Store/CookieStore.php",
+   "lines": 488,
+   "digest": "2521f8df093eb32daa483efc6a16aa9e78e69b96b0c75accd8c14342a297dcf1",
+   "batch": 12
+  },
+  {
+   "id": "Hd1452b91f8306599",
+   "case": "GHSA-8cj5-5rvv-wf4v",
+   "path": "index.js",
+   "lines": 380,
+   "digest": "2e593cabe2fc63c1b75cdf142326b4b39dfe5c34597a8a31da4a556ebb238585",
+   "batch": 12
+  },
+  {
+   "id": "H7c17da69c92488a4",
+   "case": "GHSA-6mcc-q3mg-3qg6",
+   "path": "llama-index-integrations/vector_stores/llama-index-vector-stores-duckdb/llama_index/vector_stores/duckdb/base.py",
+   "lines": 423,
+   "digest": "e0b5d44b132a093fef2f00bff998f20cbef8a5e5918f6dba190fe7879ad74291",
+   "batch": 12
+  },
+  {
+   "id": "H3575dc621b171b88",
+   "case": "GHSA-5wgp-vjxm-3x2r",
+   "path": "persistence/artist_repository.go",
+   "lines": 448,
+   "digest": "29ff0c346203454bad63f0f19150d44970f6f9abc6ef6f91b7044ff67b7560b7",
+   "batch": 13
+  },
+  {
+   "id": "H126848f5673cbff7",
+   "case": "GHSA-3432-fmrf-7vmh",
+   "path": "src/Dom/Selector/CssSelector.php",
+   "lines": 30,
+   "digest": "7a32090bf583f27c729da2e6c0c9e482e99fedb0b6d8700bdfe5cce7d720ec09",
+   "batch": 13
+  },
+  {
+   "id": "H28469a737ac7648c",
+   "case": "GHSA-532x-j9r7-8f73",
+   "path": "inlong-manager/manager-common/src/main/java/org/apache/inlong/manager/common/consts/InlongConstants.java",
+   "lines": 226,
+   "digest": "68a5553505ea99aafa003e38a6f2bcbab6015a7725c1596c7a0039ba59f7fecb",
+   "batch": 13
+  },
+  {
+   "id": "Haf2956d5cd653ac3",
+   "case": "GHSA-532x-j9r7-8f73",
+   "path": "inlong-manager/manager-pojo/src/main/java/org/apache/inlong/manager/pojo/util/MySQLSensitiveUrlUtils.java",
+   "lines": 130,
+   "digest": "8924c8f0c945ae5e48a4cb15b75d5cb8b76edc844b13dcb096c57f0527f48085",
+   "batch": 13
+  },
+  {
+   "id": "H1c0a93285d330743",
+   "case": "GHSA-g99h-56mw-8263",
+   "path": "llama-index-cli/llama_index/cli/rag/base.py",
+   "lines": 395,
+   "digest": "64a8d84a5248c18d4aee02107079cca4fc676ee2e6bb458a282d8ffcd27f3942",
+   "batch": 13
+  },
+  {
+   "id": "H68bd035b2d12046a",
+   "case": "GHSA-r324-vgr5-73c9",
+   "path": "inlong-manager/manager-pojo/src/main/java/org/apache/inlong/manager/pojo/util/MySQLSensitiveUrlUtils.java",
+   "lines": 130,
+   "digest": "456964fde5e31594a9d40794960319508f1679d3972fbe18416066487bfb0346",
+   "batch": 13
+  },
+  {
+   "id": "Ha959779ec951f48c",
+   "case": "GHSA-vrch-868g-9jx5",
+   "path": "pkg/muxer/http/mux.go",
+   "lines": 331,
+   "digest": "ef9c2a3cfda090151d68d041b3349467e77c59f7eefee7481ef76ac22a631ad6",
+   "batch": 13
+  },
+  {
+   "id": "H0de42ccb76e867da",
+   "case": "GHSA-vrch-868g-9jx5",
+   "path": "pkg/server/server_entrypoint_tcp.go",
+   "lines": 740,
+   "digest": "79fcc854600bc2722d91944733c5615b319a101edff4d38ec19fa2e538b69cfe",
+   "batch": 13
+  },
+  {
+   "id": "H0b041769cabaee5d",
+   "case": "GHSA-8r88-6cj9-9fh5",
+   "path": "src/GoTrueAdminApi.ts",
+   "lines": 334,
+   "digest": "3b887092c11492cd0abdb4c118be65c65fc710fcfea8c045af7a528244b8e8b5",
+   "batch": 13
+  },
+  {
+   "id": "H28d35d6b5cbb8049",
+   "case": "GHSA-8r88-6cj9-9fh5",
+   "path": "src/lib/helpers.ts",
+   "lines": 360,
+   "digest": "72b5a42a25e330d7c9eac391ea5b1dc5f6a2bd2a7fa1e25fab6716e0005a4698",
+   "batch": 13
+  },
+  {
+   "id": "H2180a9777cb06d0b",
+   "case": "GHSA-8r88-6cj9-9fh5",
+   "path": "src/lib/types.ts",
+   "lines": 1282,
+   "digest": "77d82a5718a885ea46ea034fba326ff7e9ce4652f7e2eec8cda93ecb55cb8772",
+   "batch": 13
+  },
+  {
+   "id": "H549aaf6c3e1bb330",
+   "case": "GHSA-5qwj-342r-h886",
+   "path": "pypickle/__init__.py",
+   "lines": 50,
+   "digest": "5d26aabfbfca80931a737ef43f0b3017e8609d171211241db84ca3e74a3e7c61",
+   "batch": 13
+  },
+  {
+   "id": "Hdcde72bea52cbc64",
+   "case": "GHSA-5qwj-342r-h886",
+   "path": "pypickle/pypickle.py",
+   "lines": 311,
+   "digest": "8ba9f2da72be670d46254f0cf32566c174c3d4a319c62f877f6a508ec673ec8b",
+   "batch": 13
+  },
+  {
+   "id": "Hef2dab24f9530f3d",
+   "case": "GHSA-pgp9-g5q8-j3wp",
+   "path": "inspiremusic/cli/model.py",
+   "lines": 343,
+   "digest": "788fb87ce44463e79a5a6300f2b50f9f051e61b0867daa848a7101d95bd57944",
+   "batch": 13
+  },
+  {
+   "id": "Hd824171cf5efeecb",
+   "case": "GHSA-79m3-rvx2-3qq9",
+   "path": "DNN Platform/Admin Modules/Dnn.Modules.Console/ViewConsole.ascx.cs",
+   "lines": 550,
+   "digest": "beeb61a1a98b85775f07796cd0fd94c015b17ea6be6bae98859b3a0faa8a4e41",
+   "batch": 13
+  },
+  {
+   "id": "H00367624c95c9c1f",
+   "case": "GHSA-79m3-rvx2-3qq9",
+   "path": "DNN Platform/DotNetNuke.Web/Api/Auth/DigestAuthMessageHandler.cs",
+   "lines": 118,
+   "digest": "51be31eedb791086c03fe868cb53455c27a9f16619ec6b1e44870f3484e827f1",
+   "batch": 13
+  },
+  {
+   "id": "Ha79356fcbd039492",
+   "case": "GHSA-79m3-rvx2-3qq9",
+   "path": "DNN Platform/DotNetNuke.Web/InternalServices/FileUploadController.cs",
+   "lines": 764,
+   "digest": "3728bed40b9d5e0e3e5f89d1e944fd330fbb0e72d406e35cb7a437a43f4a4561",
+   "batch": 14
+  },
+  {
+   "id": "H86e2ac1811420f37",
+   "case": "GHSA-79m3-rvx2-3qq9",
+   "path": "DNN Platform/DotNetNuke.Web/InternalServices/ImageHeader.cs",
+   "lines": 187,
+   "digest": "55a02d87791b35c2e45d82a4e07804e6604e1c829df324a6cfc20e87c05462ea",
+   "batch": 14
+  },
+  {
+   "id": "He94b47b1890c3c65",
+   "case": "GHSA-79m3-rvx2-3qq9",
+   "path": "DNN Platform/DotNetNuke.Web/UI/Utilities.cs",
+   "lines": 299,
+   "digest": "3c9ba5d6c4b06605f991b47fc7587f0a4da2b233634a73b737f8ec2718b91777",
+   "batch": 14
+  },
+  {
+   "id": "Hb0dc28504c358f3a",
+   "case": "GHSA-79m3-rvx2-3qq9",
+   "path": "DNN Platform/DotNetNuke.Web/UI/WebControls/Internal/DnnDatePicker.cs",
+   "lines": 83,
+   "digest": "5c4d436340fdc0861a30613246678aeb22c76b98c5c823482ae2c41c1cf9ac58",
+   "batch": 14
+  },
+  {
+   "id": "H56a07ef6447b39a7",
+   "case": "GHSA-79m3-rvx2-3qq9",
+   "path": "DNN Platform/DotNetNuke.Web/UI/WebControls/Internal/TermsSelector.cs",
+   "lines": 107,
+   "digest": "b7d1bf0b7ef2b6d18c0e9f59beaa2e3dc474145e96f7a7665ff64e3ebf87390f",
+   "batch": 14
+  },
+  {
+   "id": "H3f0c506e4943e9d5",
+   "case": "GHSA-79m3-rvx2-3qq9",
+   "path": "DNN Platform/Library/Common/Utilities/Calendar.cs",
+   "lines": 59,
+   "digest": "925ea8fd98bb908e051183f728693de5430fd27fd1f209fd0d692a1cc6989afb",
+   "batch": 14
+  },
+  {
+   "id": "Heda2407c1d210c52",
+   "case": "GHSA-79m3-rvx2-3qq9",
+   "path": "DNN Platform/Library/Common/Utilities/UrlUtils.cs",
+   "lines": 472,
+   "digest": "84d3c89096a5a29993c8b2955d87783815db6dac4be7ba50f125e37bd05f486e",
+   "batch": 14
+  },
+  {
+   "id": "H2b520b56bc33dd83",
+   "case": "GHSA-79m3-rvx2-3qq9",
+   "path": "DNN Platform/Library/ExtensionPoints/ToolBarButtonRenderer.cs",
+   "lines": 55,
+   "digest": "3713f01f882ad8f3671704ecd3eca7c625b200b115672e5e194cfd412b73e5e1",
+   "batch": 14
+  },
+  {
+   "id": "H016cd7c91d917633",
+   "case": "GHSA-79m3-rvx2-3qq9",
+   "path": "DNN Platform/Library/Services/Connections/DynamicJsonConverter.cs",
+   "lines": 173,
+   "digest": "0cb7b2e52c90bd1027a81cc2fdab8ddc9e528dbda6d24fd7b76ff5d7345fc1b7",
+   "batch": 14
+  },
+  {
+   "id": "Haf5cb86e20806925",
+   "case": "GHSA-79m3-rvx2-3qq9",
+   "path": "DNN Platform/Library/UI/WebControls/DataGrids/PermissionTriState.cs",
+   "lines": 172,
+   "digest": "f67a4a50bb48bf855e0c0ffe33a60355809d18b39f8f87fcffc1ad80847beb59",
+   "batch": 14
+  },
+  {
+   "id": "H56b84cc930091a74",
+   "case": "GHSA-79m3-rvx2-3qq9",
+   "path": "DNN Platform/Modules/DDRMenu/Common/Utilities.cs",
+   "lines": 128,
+   "digest": "3e18aaaa22d8c3b43e5349b974e4e52ee0ab2792a9990998724a19b24b01f7bb",
+   "batch": 14
+  },
+  {
+   "id": "H466b766e315ffe39",
+   "case": "GHSA-79m3-rvx2-3qq9",
+   "path": "DNN Platform/Modules/HTML/HtmlModule.ascx.cs",
+   "lines": 329,
+   "digest": "7e942450f04377568a87a25dc9008a191d74fe537e2e3f4b4a9c6aa2fbe2f749",
+   "batch": 14
+  },
+  {
+   "id": "Hf2e771ac0a0dbc65",
+   "case": "GHSA-79m3-rvx2-3qq9",
+   "path": "DNN Platform/Providers/HtmlEditorProviders/DNNConnect.CKE/Browser/Browser.aspx.cs",
+   "lines": 3159,
+   "digest": "9bd1bcb836c230a9a5c1870c471c4e0591004bb7bcc4faac835294fc724cd3bd",
+   "batch": 15
+  },
+  {
+   "id": "H734178ab0978865d",
+   "case": "GHSA-79m3-rvx2-3qq9",
+   "path": "DNN Platform/Providers/HtmlEditorProviders/DNNConnect.CKE/CKEditorOptions.ascx.cs",
+   "lines": 3491,
+   "digest": "62b82cc03916a8265828336a41200a43bfbddd0e8f218004e9e83c07d8bb8a5d",
+   "batch": 16
+  },
+  {
+   "id": "H10569b02bbe6863a",
+   "case": "GHSA-79m3-rvx2-3qq9",
+   "path": "DNN Platform/Providers/HtmlEditorProviders/DNNConnect.CKE/Tabs.ashx.cs",
+   "lines": 87,
+   "digest": "dba7f61604a0c0c04c1d95aee92d07e92e053af8f669c10acf1248914b4933e1",
+   "batch": 16
+  },
+  {
+   "id": "Hb8ed0a0bfacb5ce2",
+   "case": "GHSA-79m3-rvx2-3qq9",
+   "path": "DNN Platform/Providers/HtmlEditorProviders/DNNConnect.CKE/Utilities/ToolbarUtil.cs",
+   "lines": 1087,
+   "digest": "e4569643c4a727e632a148a3bbd1fd86efe4962770b8006b40e1d90595595e85",
+   "batch": 16
+  },
+  {
+   "id": "H5803724c67b6dae9",
+   "case": "GHSA-79m3-rvx2-3qq9",
+   "path": "DNN Platform/Providers/HtmlEditorProviders/DNNConnect.CKE/Web/EditorControl.cs",
+   "lines": 1330,
+   "digest": "91c6cacfd78755b9993307f89138789da7f42bb1b332ba3a70255f3f64ff2463",
+   "batch": 17
+  },
+  {
+   "id": "Hd3bcba1776d14e93",
+   "case": "GHSA-79m3-rvx2-3qq9",
+   "path": "DNN Platform/Website/DesktopModules/Admin/Security/DataConsent.ascx.cs",
+   "lines": 139,
+   "digest": "89c439df21398ebe2091f0e02e047a95dc3ae876f330e7d33b70d92524b41d39",
+   "batch": 17
+  },
+  {
+   "id": "H5a35959b9b5c7f16",
+   "case": "GHSA-79m3-rvx2-3qq9",
+   "path": "DNN Platform/Website/admin/Security/PasswordReset.ascx.cs",
+   "lines": 354,
+   "digest": "de60c00360d324413c9c8107dfa7b7f6da4e63c763f9642807075547412a5df5",
+   "batch": 17
+  },
+  {
+   "id": "He37f2a1e6f558aa6",
+   "case": "GHSA-79m3-rvx2-3qq9",
+   "path": "Dnn.AdminExperience/EditBar/Dnn.EditBar.UI/Controllers/ContentEditorManager.cs",
+   "lines": 737,
+   "digest": "0a2aa97dd2f317d7f632646a869da5f8526e23836ce1d64c5d600507b6843e6a",
+   "batch": 17
+  },
+  {
+   "id": "Ha669b5d164e637d0",
+   "case": "GHSA-m4hf-fxcg-cp34",
+   "path": "DNN Platform/Library/Services/FileSystem/Internal/FileSecurityController.cs",
+   "lines": 109,
+   "digest": "8fac5422be357533176cc57552b15229b3dec2f34c4cf8bda78d55e25d8c9924",
+   "batch": 17
+  },
+  {
+   "id": "H29d2146f4d69a6f8",
+   "case": "GHSA-m4hf-fxcg-cp34",
+   "path": "DNN Platform/Library/Services/FileSystem/Internal/SecurityCheckers/SvgFileChecker.cs",
+   "lines": 41,
+   "digest": "7ec579e9a7b8eaafb369a88c31bda83b9978ea182de650fa65a59f9905830411",
+   "batch": 17
+  },
+  {
+   "id": "H6e02fdcf94766ecd",
+   "case": "GHSA-q53q-gxq9-mgrj",
+   "path": "pkg/api/static/static.go",
+   "lines": 214,
+   "digest": "bb0c894fb7f3171fd4eb37ec3f25e7cd69e35d1e4f536d74b51a57a7f9f95408",
+   "batch": 17
+  },
+  {
+   "id": "Hafb13053dc1be704",
+   "case": "GHSA-6p8w-pc35-mqv8",
+   "path": "Classes/Evaluation/TCA/JsonLdEvaluator.php",
+   "lines": 27,
+   "digest": "e77c4c549709ebca8cee0d936096f42ac9cd55fe1b016416c4f9529f17649453",
+   "batch": 17
+  },
+  {
+   "id": "H832dc1a7225dd2de",
+   "case": "GHSA-6p8w-pc35-mqv8",
+   "path": "Classes/UserFunc/StructuredData.php",
+   "lines": 171,
+   "digest": "46679084fe24ef09c1e2ae31961151a787fef09557c6660427b028f4f507c741",
+   "batch": 17
+  },
+  {
+   "id": "Hf951c74d011d1921",
+   "case": "GHSA-22c2-9gwg-mj59",
+   "path": "langroid/agent/special/table_chat_agent.py",
+   "lines": 266,
+   "digest": "c02e0359154c0067d5637dc9a8ff1c351e243b476a0fcaf28d6cc090c153e63d",
+   "batch": 17
+  },
+  {
+   "id": "H43768878d0d5e8cc",
+   "case": "GHSA-22c2-9gwg-mj59",
+   "path": "langroid/utils/pandas_utils.py",
+   "lines": 31,
+   "digest": "51cb52f7ce89b65fccbd4e6b03bf867eb8c41d73fb30dbbc78f85ea6fd1b4e7d",
+   "batch": 17
+  },
+  {
+   "id": "H966a0b351ea10d55",
+   "case": "GHSA-22c2-9gwg-mj59",
+   "path": "langroid/vector_store/base.py",
+   "lines": 370,
+   "digest": "1c3818dae3303a7a32bb24830977512bf5123d668544b86d8bde01d8e3f507fc",
+   "batch": 17
+  },
+  {
+   "id": "H168f27280b6f5b5a",
+   "case": "GHSA-hjq4-87xh-g4fv",
+   "path": "vllm/distributed/utils.py",
+   "lines": 347,
+   "digest": "dea83fdd123ebb087fccfa684fad0490ad9222c0cdb286e602ac3f12362b2a50",
+   "batch": 17
+  },
+  {
+   "id": "H3c2be35f832f8b4a",
+   "case": "GHSA-5rjg-fvgr-3xxf",
+   "path": "setuptools/package_index.py",
+   "lines": 1150,
+   "digest": "f8118465ef4d061e3e4fe832997bbb1fbe9bfce9c0ff4667fa84f8d97c665556",
+   "batch": 17
+  },
+  {
+   "id": "Hf0d7beee5a33e890",
+   "case": "GHSA-hxw5-9cc5-cmw5",
+   "path": "LibreNMS/Util/Version.php",
+   "lines": 221,
+   "digest": "5339a052a6b1e02ba3bc095b9f46b2d72b29e0e8fa7d9c78e5be2ab9b2bf2d4c",
+   "batch": 17
+  },
+  {
+   "id": "H1be820238d3c33f1",
+   "case": "GHSA-q97m-8853-pq76",
+   "path": "weed/filer/abstract_sql/abstract_sql_store.go",
+   "lines": 361,
+   "digest": "990c39384e20a34d61d8a08eab6eb2786325b8e9f974d06b916b928c72166b4b",
+   "batch": 17
+  },
+  {
+   "id": "H1855c9f0eabc8172",
+   "case": "GHSA-869w-47c6-fq8q",
+   "path": "app/keepers/keepers.go",
+   "lines": 600,
+   "digest": "4761a2edeef806d81c2825e317af1dd75a2d2f540926ce0087bb3dd0b65ffb1b",
+   "batch": 18
+  },
+  {
+   "id": "H44daf6606414f784",
+   "case": "GHSA-869w-47c6-fq8q",
+   "path": "app/params/addr.go",
+   "lines": 12,
+   "digest": "324c81d7def6707aeda30353c6db73b9efcf7ee65f5400befff1a2009239dd7d",
+   "batch": 18
+  },
+  {
+   "id": "Ha9a2482d2fdc8786",
+   "case": "GHSA-8jhr-wpcm-hh4h",
+   "path": "label_studio/projects/urls.py",
+   "lines": 61,
+   "digest": "bbbe6ca8171c3b5649a4347b323a6a2dda26001d4108747dc0efcced3e59eab5",
+   "batch": 18
+  },
+  {
+   "id": "Hf970510f76edc6bb",
+   "case": "GHSA-8jhr-wpcm-hh4h",
+   "path": "label_studio/projects/views.py",
+   "lines": 59,
+   "digest": "bc86db3ebfc1dcec26791122bf7a07f6061a843fefe1f174ae43551747113346",
+   "batch": 18
+  },
+  {
+   "id": "Hf0185daecc712f69",
+   "case": "GHSA-9cwv-pxcr-hfjc",
+   "path": "internal/server/meta_init.go",
+   "lines": 395,
+   "digest": "be660df38676757a3a817bcba7992863a10793eb637989b87c5a42846880e844",
+   "batch": 18
+  },
+  {
+   "id": "Hc8a1e138108ef92c",
+   "case": "GHSA-mjfq-3qr2-6g84",
+   "path": "precompiles/bank/bank.go",
+   "lines": 149,
+   "digest": "c6c49dce69aa4eadba208bf3958ef80f5cccb5fb982624d1d3377e479ac41202",
+   "batch": 18
+  },
+  {
+   "id": "H72f6feef08d8f6c7",
+   "case": "GHSA-mjfq-3qr2-6g84",
+   "path": "precompiles/common/precompile.go",
+   "lines": 253,
+   "digest": "af6ce3db6023c628e71577a1dd43aa34bfdc8eb6d2eaea9d23ab11c9e32d8a5a",
+   "batch": 18
+  },
+  {
+   "id": "H35b3e139d572de64",
+   "case": "GHSA-mjfq-3qr2-6g84",
+   "path": "precompiles/distribution/distribution.go",
+   "lines": 164,
+   "digest": "e90029e6ffdafec2935026059fd8b681a66a3d153580cddeeeafa733fa672d2f",
+   "batch": 18
+  },
+  {
+   "id": "H9a6fea282221cb41",
+   "case": "GHSA-mjfq-3qr2-6g84",
+   "path": "precompiles/erc20/erc20.go",
+   "lines": 216,
+   "digest": "e9ca4526fd943b96fd9095ded55b421762c3e4cd1b6e267cea9067e48f8a5e02",
+   "batch": 18
+  },
+  {
+   "id": "H4ab934548c1d626e",
+   "case": "GHSA-mjfq-3qr2-6g84",
+   "path": "precompiles/evidence/evidence.go",
+   "lines": 140,
+   "digest": "1578116efd994f0cd543dcb7b4a21b74bf51285c49d2bef93d55e608a7aa6718",
+   "batch": 18
+  },
+  {
+   "id": "Hc562fd9533042766",
+   "case": "GHSA-mjfq-3qr2-6g84",
+   "path": "precompiles/gov/gov.go",
+   "lines": 152,
+   "digest": "16380947c66c1cefcab2afd0922252c9b9f2a427dc70a94f5d2acdd7c281f43c",
+   "batch": 18
+  },
+  {
+   "id": "H7b59544d1e0a5870",
+   "case": "GHSA-mjfq-3qr2-6g84",
+   "path": "precompiles/ics20/ics20.go",
+   "lines": 144,
+   "digest": "b1a5fa5fb8461c8d146be7ed8eeff9d054706fc64ceb971eaae3ed137ba45ab5",
+   "batch": 18
+  },
+  {
+   "id": "H41a5257fa960556d",
+   "case": "GHSA-mjfq-3qr2-6g84",
+   "path": "precompiles/slashing/slashing.go",
+   "lines": 140,
+   "digest": "1eb235a9f3653582b4feca5a03366082142ce2de2bfdab95396473126e46df60",
+   "batch": 18
+  },
+  {
+   "id": "Hfb7e892d00388153",
+   "case": "GHSA-mjfq-3qr2-6g84",
+   "path": "precompiles/staking/staking.go",
+   "lines": 165,
+   "digest": "e6aaa8078cff8bfe2d8667d96740946efe74f5edaa40efebb65f9e44b9eb65ca",
+   "batch": 18
+  },
+  {
+   "id": "H1310d6ecc2bf80f4",
+   "case": "GHSA-mjfq-3qr2-6g84",
+   "path": "precompiles/werc20/werc20.go",
+   "lines": 159,
+   "digest": "aa9337ae5aee3c830ca7850aa6a799b889e0a14a13adaf82e98efdcca2923229",
+   "batch": 18
+  },
+  {
+   "id": "H40b3fd9d47504129",
+   "case": "GHSA-mjfq-3qr2-6g84",
+   "path": "x/vm/statedb/journal.go",
+   "lines": 281,
+   "digest": "bcecdfd55b672ad782f6cb05577a5c2da438eb0676f9782b41789cd4e178a5e3",
+   "batch": 18
+  },
+  {
+   "id": "H5ddee9817075dce2",
+   "case": "GHSA-mjfq-3qr2-6g84",
+   "path": "x/vm/statedb/statedb.go",
+   "lines": 558,
+   "digest": "08efe97c610e599fcd597d34d58218235e35a9c99ad6144ee933acd4238e06b3",
+   "batch": 18
+  },
+  {
+   "id": "H2e54d0fec6b52ceb",
+   "case": "GHSA-xrpq-4g9w-qrwj",
+   "path": "src/main/java/com/cloudbees/jenkins/plugins/advisor/BundleUpload.java",
+   "lines": 248,
+   "digest": "5aa45bb571d2440a8410d866452c351ace3ed2e65b68527d31286ffe0c59524a",
+   "batch": 18
+  },
+  {
+   "id": "H0c62a1146a9a3370",
+   "case": "GHSA-9p3p-w5jf-8xxg",
+   "path": "router.php",
+   "lines": 16,
+   "digest": "052c5f020c4f1608c3df7a95c38d8150c99f018837124888524923167ce04002",
+   "batch": 18
+  },
+  {
+   "id": "Hfa3a68171a988b0f",
+   "case": "GHSA-fw82-87p8-v6hp",
+   "path": "src/Template/Snippet.php",
+   "lines": 309,
+   "digest": "cfc2b5217cc18c016c72591b86c02a5eec870ccab6beed640f713a2d4a12997e",
+   "batch": 18
+  },
+  {
+   "id": "H6217ed9f50bb1cd2",
+   "case": "GHSA-x275-h9j4-7p4h",
+   "path": "src/Cms/Collections.php",
+   "lines": 126,
+   "digest": "989c95608ea9cdb6fe652a05b01c613137e38fb20a5eb942be0fdd513dfb8b8d",
+   "batch": 18
+  },
+  {
+   "id": "Hc6e7b1d45e68ddb7",
+   "case": "GHSA-mcrw-746g-9q8h",
+   "path": "src/trix/models/composition.js",
+   "lines": 800,
+   "digest": "9f0dfc9b34785d45c0c6c8507410598c2f1b0c289d6125e114c49b220c2aae5b",
+   "batch": 18
+  },
+  {
+   "id": "Hc357fe7b2b0128fc",
+   "case": "GHSA-mcrw-746g-9q8h",
+   "path": "src/trix/models/html_parser.js",
+   "lines": 481,
+   "digest": "72ce57d08a5db41845e9c7df59b33caca5343ebe7b1feefbede83a9afaecaf1c",
+   "batch": 18
+  },
+  {
+   "id": "H3ec8706c92f0b46a",
+   "case": "GHSA-mcrw-746g-9q8h",
+   "path": "src/trix/models/html_sanitizer.js",
+   "lines": 138,
+   "digest": "8d206145ef2f1e184f64854e5fb0df8311f85ab9828a5795aca5fc020d1d03f2",
+   "batch": 18
+  },
+  {
+   "id": "H9d25e37f846daab6",
+   "case": "GHSA-q3m2-crgq-5p3q",
+   "path": "ironic/common/image_service.py",
+   "lines": 992,
+   "digest": "7e4dd4484020389fe757ebc666fa2413b5c6a8009a45c6ec892fadd8aa4c07ba",
+   "batch": 19
+  },
+  {
+   "id": "Hee11c08cdea6f07c",
+   "case": "GHSA-q3m2-crgq-5p3q",
+   "path": "ironic/conf/conductor.py",
+   "lines": 539,
+   "digest": "d219d3318531a9535a41161115b6709eeb4337bb43102dbb175f0edd251f18ca",
+   "batch": 19
+  },
+  {
+   "id": "Hdad2181c9f06234b",
+   "case": "GHSA-4vgf-2cm4-mp7c",
+   "path": "internal/dnshelper/dns.go",
+   "lines": 339,
+   "digest": "f7a54e888fb221bdc4e689e5aedefd220f777fc1b5c5b60e0af9d97294b1ecc0",
+   "batch": 19
+  },
+  {
+   "id": "H35d821f52b6a917d",
+   "case": "GHSA-4vgf-2cm4-mp7c",
+   "path": "internal/dnshelper/dnshelper.go",
+   "lines": 33,
+   "digest": "fb768852447faac5193620e3c6ca88d51c6305a5de4f36ac25474729ee33f7d0",
+   "batch": 19
+  },
+  {
+   "id": "H527327830ff3f57c",
+   "case": "GHSA-4vgf-2cm4-mp7c",
+   "path": "internal/provider/resource_win_dns_record.go",
+   "lines": 143,
+   "digest": "d854010e7275fa660bae2d79cf4f933ca029c13f3f324512c42b2e6ce3f2913f",
+   "batch": 19
+  },
+  {
+   "id": "Hc941b3fd36ddae60",
+   "case": "GHSA-f7jh-m6wp-jm7f",
+   "path": "app/src/main/java/org/jboss/hal/client/bootstrap/endpoint/Endpoint.java",
+   "lines": 60,
+   "digest": "a02d8744061c3c471b33c6318b9dce718c5d8fb15a78f386ea04cbd1e0eb2cfc",
+   "batch": 19
+  },
+  {
+   "id": "He3babf95d387ec48",
+   "case": "GHSA-f7jh-m6wp-jm7f",
+   "path": "app/src/main/java/org/jboss/hal/client/bootstrap/endpoint/EndpointDialog.java",
+   "lines": 235,
+   "digest": "484055ff05ff50d3c149a153c1eb10b312e58ac9862a71b8f33b89e673838dc8",
+   "batch": 19
+  },
+  {
+   "id": "H3ca59ddc2aa7eb3e",
+   "case": "GHSA-f7jh-m6wp-jm7f",
+   "path": "app/src/main/java/org/jboss/hal/client/runtime/subsystem/jaxrs/RestResourcePreview.java",
+   "lines": 314,
+   "digest": "de4a819a76797c1543e3327e1565b2a7cd4f3ffeabee87fdec98d1188c9929d6",
+   "batch": 19
+  },
+  {
+   "id": "H6fdb3dcd2f31d6f4",
+   "case": "GHSA-f7jh-m6wp-jm7f",
+   "path": "app/src/main/java/org/jboss/hal/client/runtime/subsystem/undertow/DeploymentPreview.java",
+   "lines": 290,
+   "digest": "eaff2ae355bc2cbd941ec42bd00696385b77c2bc441cbbee5fd21ea56055a4db",
+   "batch": 19
+  },
+  {
+   "id": "H9649760000ef6674",
+   "case": "GHSA-f7jh-m6wp-jm7f",
+   "path": "ballroom/src/main/java/org/jboss/hal/ballroom/dialog/Dialog.java",
+   "lines": 431,
+   "digest": "386be828ce880b5a302ac0e701d1f0d9e99606bb57caacc1fae5a6b905794e25",
+   "batch": 19
+  },
+  {
+   "id": "H3b0117fbfa28bb5c",
+   "case": "GHSA-f7jh-m6wp-jm7f",
+   "path": "core/src/main/java/org/jboss/hal/core/runtime/server/ServerActions.java",
+   "lines": 820,
+   "digest": "1c206d0f5348beb9f15ea65f5b5f001f920a713b6fd64fddf5a613d83320915c",
+   "batch": 19
+  },
+  {
+   "id": "H7aec890d561cced5",
+   "case": "GHSA-f7jh-m6wp-jm7f",
+   "path": "core/src/main/java/org/jboss/hal/core/runtime/server/ServerUrl.java",
+   "lines": 44,
+   "digest": "eb2bd6729d9c0470e68821229d326f99eb0f16fd928401778ec2fde5f898fc15",
+   "batch": 19
+  },
+  {
+   "id": "H2958d49258a7d04b",
+   "case": "GHSA-f7jh-m6wp-jm7f",
+   "path": "core/src/main/java/org/jboss/hal/core/runtime/server/ServerUrlStorage.java",
+   "lines": 58,
+   "digest": "083e933f906e7325ee4e75340b48de74c34fc8dc355e3b9749ff9aaff7625ee4",
+   "batch": 19
+  },
+  {
+   "id": "H79d21ea153a87775",
+   "case": "GHSA-f7jh-m6wp-jm7f",
+   "path": "core/src/main/java/org/jboss/hal/core/runtime/server/ServerUrlTasks.java",
+   "lines": 162,
+   "digest": "95ba38ed1f60e3c64cb62912a555e4195e44a16a0b61257f59cf17351dbdd634",
+   "batch": 19
+  },
+  {
+   "id": "Hf63ca7541a0b157f",
+   "case": "GHSA-f7jh-m6wp-jm7f",
+   "path": "dmr/src/main/java/org/jboss/hal/dmr/ModelDescriptionConstants.java",
+   "lines": 1100,
+   "digest": "5cf40c4826c9569b0fbcbc64860615aae1dc2c8289a51067cba7ca293449b7a5",
+   "batch": 19
+  },
+  {
+   "id": "H74420dfc46afbcd9",
+   "case": "GHSA-rwj2-w85g-5cmm",
+   "path": "httpserver/server.go",
+   "lines": 260,
+   "digest": "86d58928f4c1b5112c081b5ab5a7617869ccbc383f15335a62451a446cca0d73",
+   "batch": 19
+  },
+  {
+   "id": "Hf4d55f1559075a26",
+   "case": "GHSA-rwj2-w85g-5cmm",
+   "path": "ws/client.go",
+   "lines": 182,
+   "digest": "b6a18af63d7eacfb81866decfd597540b76674e0c9332643fd0d518c044bc396",
+   "batch": 20
+  },
+  {
+   "id": "H9c5a7f2fec370b71",
+   "case": "GHSA-rwj2-w85g-5cmm",
+   "path": "ws/hub.go",
+   "lines": 60,
+   "digest": "f7c62294bc1c4838bf924c91a9a10eb1693bb8150311583f7da70c54ce22efad",
+   "batch": 20
+  },
+  {
+   "id": "H692deac3d0bc3079",
+   "case": "GHSA-3527-qv2q-pfvx",
+   "path": "src/Extension/Attributes/AttributesExtension.php",
+   "lines": 33,
+   "digest": "ccce522897f61cce357ac263684ea00352c6a9adad41b343e93e785ad00386f5",
+   "batch": 20
+  },
+  {
+   "id": "H00aa2fa8113b317a",
+   "case": "GHSA-3527-qv2q-pfvx",
+   "path": "src/Extension/Attributes/Event/AttributesListener.php",
+   "lines": 140,
+   "digest": "e11bc99470cc316ac46b9942b240b4c851e7112f49c49d1ef43a170d164385ce",
+   "batch": 20
+  },
+  {
+   "id": "Hc374d3eaa0c7a6c3",
+   "case": "GHSA-3527-qv2q-pfvx",
+   "path": "src/Extension/Attributes/Util/AttributesHelper.php",
+   "lines": 143,
+   "digest": "0802550dad33f5369c507028a6e359a6b2ec6546b7472c8d6c2f249e374d8cd0",
+   "batch": 20
+  },
+  {
+   "id": "Hb6dba90e24e28653",
+   "case": "GHSA-mwfg-948f-2cc5",
+   "path": "mobsf/MobSF/forms.py",
+   "lines": 59,
+   "digest": "e2c0c44b300a8257d50814de8307cde0ce7de29e927fbb31bbbe79e085f99e57",
+   "batch": 20
+  },
+  {
+   "id": "H6827d6a54c8529ba",
+   "case": "GHSA-mwfg-948f-2cc5",
+   "path": "mobsf/MobSF/init.py",
+   "lines": 215,
+   "digest": "1ebe1364b914a1bca7893feca15b324bce05436230d68910d23ff4e2cd43134a",
+   "batch": 20
+  },
+  {
+   "id": "H8f272fd058c9ca5a",
+   "case": "GHSA-mwfg-948f-2cc5",
+   "path": "mobsf/MobSF/security.py",
+   "lines": 328,
+   "digest": "2ea304cee247ce4147ddb5038c29b002c9396534d0391e146e6246bcfed36c38",
+   "batch": 20
+  },
+  {
+   "id": "He754b0d118b86b6a",
+   "case": "GHSA-mwfg-948f-2cc5",
+   "path": "mobsf/MobSF/settings.py",
+   "lines": 536,
+   "digest": "f578fc366a3271ca85ffb90d504fa02530d57d407932b93f0fb82212d8389e8f",
+   "batch": 20
+  },
+  {
+   "id": "Ha01e0c61bb58dcc9",
+   "case": "GHSA-mwfg-948f-2cc5",
+   "path": "mobsf/MobSF/views/home.py",
+   "lines": 600,
+   "digest": "698d7f17d8131875d01424eee9b8a11da4641541fb13ba508e2064cfbebea1fa",
+   "batch": 20
+  },
+  {
+   "id": "H6b64785344f09ef8",
+   "case": "GHSA-mwfg-948f-2cc5",
+   "path": "mobsf/StaticAnalyzer/views/common/shared_func.py",
+   "lines": 523,
+   "digest": "9bc08dc9df04454d5d02cd60cbd1c1aa4a97673042789b63b4867cbd6ce97f9c",
+   "batch": 20
+  },
+  {
+   "id": "H59956963662111ec",
+   "case": "GHSA-8x27-jwjr-8545",
+   "path": "drivers/adodb-postgres64.inc.php",
+   "lines": 1166,
+   "digest": "15329d0d615b12271ce4cd7267a15750fca5e58488739ffa6151f992bf74be5d",
+   "batch": 20
+  },
+  {
+   "id": "H2b5242ba0d03a1c4",
+   "case": "GHSA-859w-5945-r5v3",
+   "path": "packages/vite/src/node/server/middlewares/static.ts",
+   "lines": 306,
+   "digest": "b0503a93114a3bd428e1777ecd8d63951fdc6c8dccdb11dace93b4af7d96ddd3",
+   "batch": 20
+  },
+  {
+   "id": "H2609304608dac0c3",
+   "case": "GHSA-859w-5945-r5v3",
+   "path": "packages/vite/src/node/server/middlewares/transform.ts",
+   "lines": 373,
+   "digest": "5dc7ae92863eed884ae99b5891bac6cebbd720990dab1b2017b158c12167ce56",
+   "batch": 20
+  },
+  {
+   "id": "H411e1584707ce74e",
+   "case": "GHSA-8g2j-rhfh-hq3r",
+   "path": "syntax-markdown-commonmark12/src/main/java/org/xwiki/contrib/rendering/markdown/commonmark12/internal/AbstractMarkdownConfiguration.java",
+   "lines": 94,
+   "digest": "2456b98f3ba6093899afafcb124c685fefa073ab784ff1976ba6942dfd468409",
+   "batch": 20
+  },
+  {
+   "id": "H26e7375082b67a62",
+   "case": "GHSA-8g2j-rhfh-hq3r",
+   "path": "syntax-markdown-commonmark12/src/main/java/org/xwiki/contrib/rendering/markdown/commonmark12/internal/DefaultMarkdownConfiguration.java",
+   "lines": 58,
+   "digest": "a387a16b01597cca2f925d6b8a6a25e9dc0fe380148f27315e9854aa54dc8e3d",
+   "batch": 20
+  },
+  {
+   "id": "Hdbe871f64cf7bb90",
+   "case": "GHSA-8g2j-rhfh-hq3r",
+   "path": "syntax-markdown-commonmark12/src/main/java/org/xwiki/contrib/rendering/markdown/commonmark12/internal/parser/AbbreviationNodeVisitor.java",
+   "lines": 64,
+   "digest": "3320901dc0bd80c8b56641790bde05bff9a2ab96941075e816c0d186ea4eda96",
+   "batch": 20
+  },
+  {
+   "id": "Hcf4be824ddeb90c6",
+   "case": "GHSA-8g2j-rhfh-hq3r",
+   "path": "syntax-markdown-commonmark12/src/main/java/org/xwiki/contrib/rendering/markdown/commonmark12/internal/parser/AbstractNodeVisitor.java",
+   "lines": 146,
+   "digest": "59a8756f602dff032f6447bb790d8719a748d131eb9e2ca85335dca8bfed9ac5",
+   "batch": 20
+  },
+  {
+   "id": "H36b834b80fc19e33",
+   "case": "GHSA-8g2j-rhfh-hq3r",
+   "path": "syntax-markdown-commonmark12/src/main/java/org/xwiki/contrib/rendering/markdown/commonmark12/internal/parser/HTMLNodeVisitor.java",
+   "lines": 92,
+   "digest": "60ca7cbacae12626cd459ca1083ae02aa96e248604757ce1b322ae61c8f44cb5",
+   "batch": 20
+  },
+  {
+   "id": "Hc91f3bac3c0adc24",
+   "case": "GHSA-8g2j-rhfh-hq3r",
+   "path": "syntax-markdown-commonmark12/src/main/java/org/xwiki/contrib/rendering/markdown/commonmark12/internal/parser/TableNodeVisitor.java",
+   "lines": 161,
+   "digest": "fb708a7a56f26d4edc90663eebd02b4db024c181c49217a31150194bf9157a26",
+   "batch": 20
+  },
+  {
+   "id": "H2312e4bc777b1d2d",
+   "case": "GHSA-8g2j-rhfh-hq3r",
+   "path": "syntax-markdown-commonmark12/src/main/java/org/xwiki/contrib/rendering/markdown/commonmark12/internal/renderer/Markdown12ChainingRenderer.java",
+   "lines": 220,
+   "digest": "5cd7ad743e3147f99232ab7b9c1c8a096f1ef1f14db9bfda6aa88054f3d5d7d0",
+   "batch": 20
+  },
+  {
+   "id": "Hdb4b4786eca82dfa",
+   "case": "GHSA-8g2j-rhfh-hq3r",
+   "path": "syntax-markdown-commonmark12/src/main/java/org/xwiki/contrib/rendering/markdown/commonmark12/internal/renderer/MarkdownEscapeHandler.java",
+   "lines": 114,
+   "digest": "a302380cdc13c23743387f2e1a52375878b569bc234342450327450b48c30b54",
+   "batch": 20
+  },
+  {
+   "id": "Hcdd836f16e824f38",
+   "case": "GHSA-8g2j-rhfh-hq3r",
+   "path": "syntax-markdown-commonmark12/src/main/java/org/xwiki/contrib/rendering/markdown/commonmark12/internal/renderer/MarkdownMacroRenderer.java",
+   "lines": 158,
+   "digest": "a277f768ab43b83596a7afd1485c1be2ceedf956e35ae43e1b11f9ccfc8febaa",
+   "batch": 20
+  },
+  {
+   "id": "H0d50df96d3205097",
+   "case": "GHSA-2f8p-qqx2-gwr2",
+   "path": "tools/attach/libs/attach.lib.php",
+   "lines": 1190,
+   "digest": "5211f413bbb1a74aa28dc24a19cd250a10f90eb86176b5ab7b2c5e8ac527a59e",
+   "batch": 21
+  },
+  {
+   "id": "H103d0e2f94e575ae",
+   "case": "GHSA-59x8-cvxh-3mm4",
+   "path": "includes/YesWikiInit.php",
+   "lines": 430,
+   "digest": "3eaf795619cc0ce0aef4e3dd68f773b8f58157ad07960752866b12a0bd970195",
+   "batch": 21
+  },
+  {
+   "id": "Hf87f0d6a8397cff7",
+   "case": "GHSA-59x8-cvxh-3mm4",
+   "path": "includes/controllers/ApiController.php",
+   "lines": 1120,
+   "digest": "85f9358d5eb77e57b181caf6569b02f8a48deb46c23e730f6c803170ec18fbcc",
+   "batch": 21
+  },
+  {
+   "id": "H7c2e84e9b6fbd19e",
+   "case": "GHSA-59x8-cvxh-3mm4",
+   "path": "tools/templates/controllers/ApiController.php",
+   "lines": 66,
+   "digest": "2758c09a16c94bdd69ffdc727badc0235793dca1970b08402a0bad58acb29075",
+   "batch": 21
+  },
+  {
+   "id": "Hb547a9adf511de4b",
+   "case": "GHSA-88xg-v53p-fpvf",
+   "path": "tools/templates/controllers/ApiController.php",
+   "lines": 66,
+   "digest": "74883c0ff3985fe6e7d9a313a4428b129f1893884eefc5b5c2e040348c96144c",
+   "batch": 21
+  },
+  {
+   "id": "H4c228a3c3f93e155",
+   "case": "GHSA-c8v6-vxhf-wcrr",
+   "path": "repository/dropbox/lib.php",
+   "lines": 789,
+   "digest": "472cce789707d93c3d508e70094db9505ddd6a301ead52a8a171bcae86d4ab0a",
+   "batch": 21
+  },
+  {
+   "id": "Hdf187c4259e2a600",
+   "case": "GHSA-f3gw-9ww9-jmc3",
+   "path": "src/controllers/AssetsController.php",
+   "lines": 1388,
+   "digest": "5cc57102d8f10ed850c18319a41fa3290e8b5d005c202b6aafca94264dd02d01",
+   "batch": 21
+  },
+  {
+   "id": "Hfcf0eaccec096a72",
+   "case": "GHSA-hxgg-4qww-85ph",
+   "path": "lib/classes/param.php",
+   "lines": 1345,
+   "digest": "c849305aa85dd8887224d32e64a78f9a40aa6e07aefb45c360d1de3948a1afea",
+   "batch": 22
+  },
+  {
+   "id": "H9055762528619379",
+   "case": "GHSA-m367-445c-2xqr",
+   "path": "repository/equella/lib.php",
+   "lines": 469,
+   "digest": "f57c226a4bb4f5d2370898fe2a4e7db551a1f613f35a6a54dfaeda289116663f",
+   "batch": 22
+  },
+  {
+   "id": "Hfc8c438f6fa83606",
+   "case": "GHSA-f2f7-gj54-6vpv",
+   "path": "scripts/convert_ckpt/llamafy_baichuan2.py",
+   "lines": 113,
+   "digest": "915fad6faeb1f0f937f847b3ee074a7ca3d4e8a6d7d46ab3415dd9511612005f",
+   "batch": 22
+  },
+  {
+   "id": "Hf0f5222d2302d6ba",
+   "case": "GHSA-v64v-fq96-c5wv",
+   "path": "plugin-server/src/utils/fetch.ts",
+   "lines": 63,
+   "digest": "9315c61b126d9e73e1271ce48d7597b0797ae4a9ed3a465af3718b36e29142f4",
+   "batch": 22
+  },
+  {
+   "id": "H557436c73e185a79",
+   "case": "GHSA-88h5-34xw-2q56",
+   "path": "modules/global/src/com/haulmont/addon/restapi/api/config/RestApiConfig.java",
+   "lines": 126,
+   "digest": "1d433c5ea1c51a8a0e564824b92b9bd240d3314a6ca8a34a4e1fc12578ac739e",
+   "batch": 22
+  },
+  {
+   "id": "Hecd676d5cc3f2e2d",
+   "case": "GHSA-88h5-34xw-2q56",
+   "path": "modules/rest-api/src/com/haulmont/addon/restapi/api/controllers/FileDownloadController.java",
+   "lines": 133,
+   "digest": "e300cdcb809dd165012d851e6f312a6ba780d8386d2322ef1d2765f31fa204e9",
+   "batch": 22
+  },
+  {
+   "id": "Hb71b98ee92325538",
+   "case": "GHSA-hg25-w3vg-7279",
+   "path": "modules/jpawebapi/src/com/haulmont/addon/jpawebapi/api/config/JpaWebApiConfig.java",
+   "lines": 64,
+   "digest": "c3a50dbba8616bea60afa8042b7066fabc5fddfbbfc9a7fd56fe0c7b2b5a3ffe",
+   "batch": 22
+  },
+  {
+   "id": "Hec62aab250598a60",
+   "case": "GHSA-hg25-w3vg-7279",
+   "path": "modules/jpawebapi/src/com/haulmont/addon/jpawebapi/api/controller/RestFileDownloadController.java",
+   "lines": 224,
+   "digest": "4430d5e9132a7f6e7e3bbc0cadbea8afc4530f303dd5a06d0daeb367beae3fa2",
+   "batch": 22
+  },
+  {
+   "id": "H3c88a6038b445aae",
+   "case": "GHSA-gm2p-wf5c-w3pj",
+   "path": "Amazon.IonDotnet/Internals/Binary/RawBinaryReader.cs",
+   "lines": 1227,
+   "digest": "5eb89791dd23e15b937161b69e9b14777cbd61f5744acf5d5d48053d32985ca2",
+   "batch": 22
+  },
+  {
+   "id": "H72219de85599484d",
+   "case": "GHSA-53q9-r3pm-6pq6",
+   "path": "torch/serialization.py",
+   "lines": 1970,
+   "digest": "cd50d3adb7c18b0c70fef7f8fd55c7c4f2566184ce5ec236bbba8878f5e32487",
+   "batch": 22
+  },
+  {
+   "id": "Hea82d115c7a30357",
+   "case": "GHSA-x8pm-wrg2-mqmx",
+   "path": "openmetadata-service/src/main/java/org/openmetadata/service/OpenMetadataApplication.java",
+   "lines": 621,
+   "digest": "b0208a25bad41c4989ce966fec740d62f0638304bf5e839379f8838686d27708",
+   "batch": 23
+  },
+  {
+   "id": "Hb05930731a8cafc3",
+   "case": "GHSA-x8pm-wrg2-mqmx",
+   "path": "openmetadata-service/src/main/java/org/openmetadata/service/jdbi3/CollectionDAO.java",
+   "lines": 4000,
+   "digest": "5e8f7dc766f1d963ede0ab1b5f6c9888fe4b59943d3ed2608ec29c0fd62e72d5",
+   "batch": 23
+  },
+  {
+   "id": "H677ff5fb9435f60a",
+   "case": "GHSA-x8pm-wrg2-mqmx",
+   "path": "openmetadata-service/src/main/java/org/openmetadata/service/jdbi3/EntityDAO.java",
+   "lines": 479,
+   "digest": "bf7f76d2d522dc0c51b5356adb721e4dcc58c4ad8e953d800e8cde87216b6b40",
+   "batch": 23
+  },
+  {
+   "id": "Hc85588185d6d7e54",
+   "case": "GHSA-x8pm-wrg2-mqmx",
+   "path": "openmetadata-service/src/main/java/org/openmetadata/service/jdbi3/EntityTimeSeriesDAO.java",
+   "lines": 537,
+   "digest": "6a0c46a17a2d8e6c3228743426f556a9a2fcb1ba4931d12c502e7709eadb37d7",
+   "batch": 23
+  },
+  {
+   "id": "He2579949da5bb9d3",
+   "case": "GHSA-x8pm-wrg2-mqmx",
+   "path": "openmetadata-service/src/main/java/org/openmetadata/service/jdbi3/Filter.java",
+   "lines": 40,
+   "digest": "75c20fbd38b605e2c5a2e9293917b04af55a1d16d72094b5fddfb549e914d5b9",
+   "batch": 23
+  },
+  {
+   "id": "H8a7e25073f4a7c6f",
+   "case": "GHSA-x8pm-wrg2-mqmx",
+   "path": "openmetadata-service/src/main/java/org/openmetadata/service/jdbi3/ListFilter.java",
+   "lines": 343,
+   "digest": "dbd02df75d73452c6c295dbd5ec65f301079583adf6f91656d3f0a203a782a86",
+   "batch": 24
+  },
+  {
+   "id": "H9deb4574974b57fb",
+   "case": "GHSA-2689-cw26-6cpj",
+   "path": "app/models/config.py",
+   "lines": 272,
+   "digest": "20653d886d5a949839851d30633548a30c30fd33597672649fc7815de4f9b260",
+   "batch": 24
+  },
+  {
+   "id": "H4915973cae5e6c9d",
+   "case": "GHSA-rrj2-ph5q-jxw2",
+   "path": "src/core.js",
+   "lines": 1631,
+   "digest": "267ef81cb7de9ab0aed858e0335cfa72d320c564c0d5e49e7004b3f47c0fea82",
+   "batch": 24
+  },
+  {
+   "id": "H7ab020a054a9ffd8",
+   "case": "GHSA-6q87-84jw-cjhp",
+   "path": "packages/kit/src/runtime/server/data/index.js",
+   "lines": 269,
+   "digest": "4fe719f5a847ac995daf72cc8e456255f4dcf4b06021e885560ce54a99d51005",
+   "batch": 24
+  },
+  {
+   "id": "H25da446594b72ed4",
+   "case": "GHSA-6q87-84jw-cjhp",
+   "path": "packages/kit/src/runtime/server/page/render.js",
+   "lines": 662,
+   "digest": "2f24057edce9e89957dc25995e7318be095b312ab81cd24622014915297ae150",
+   "batch": 24
+  },
+  {
+   "id": "Hbfbd9b72170be83f",
+   "case": "GHSA-6q87-84jw-cjhp",
+   "path": "packages/kit/src/runtime/server/utils.js",
+   "lines": 183,
+   "digest": "55e9725d16be192cf74181ab17a1cab0a50e99b660e3aed7d426465d6c391147",
+   "batch": 24
+  },
+  {
+   "id": "Hd8121a651016727b",
+   "case": "GHSA-7r2v-8wxr-3ch5",
+   "path": "framework/base/CApplication.php",
+   "lines": 1007,
+   "digest": "fceec7921dbbf9166c0771a66d6ce5c141ec27297af16c9baa99f27bcee82cd2",
+   "batch": 24
+  },
+  {
+   "id": "H2bdf7658b8904ee6",
+   "case": "GHSA-rhx4-hvx9-j387",
+   "path": "src/Core/XssSanitiser.php",
+   "lines": 214,
+   "digest": "246b8c2c6468630b69910ce4faaba989b9c63374c216d104b6a88200c68ab74a",
+   "batch": 24
+  },
+  {
+   "id": "H21f70bb72b52484a",
+   "case": "GHSA-x8xm-c7p8-2pj2",
+   "path": "src/Reports/ElementsInUseReport.php",
+   "lines": 171,
+   "digest": "2df7c6113db6b267b9cd253834a1240779c9fd02d69e3702fec28b578de713e2",
+   "batch": 24
+  },
+  {
+   "id": "H6230fb92eb2aa071",
+   "case": "GHSA-gjx9-wg9x-7gvp",
+   "path": "packages/components/nodes/documentloaders/CustomDocumentLoader/CustomDocumentLoader.ts",
+   "lines": 162,
+   "digest": "de3780f2d179f22bad80dbdcb6f9efe1cc2e1c1cc59daaf9331e92c37383f253",
+   "batch": 24
+  },
+  {
+   "id": "Hfe0f780daff8efc5",
+   "case": "GHSA-gjx9-wg9x-7gvp",
+   "path": "packages/components/nodes/memory/AgentMemory/MySQLAgentMemory/mysqlSaver.ts",
+   "lines": 251,
+   "digest": "fdd7c12b35a409469976d45550680e5e5dbe10d6b38896b5fc1aa555ea86daef",
+   "batch": 24
+  },
+  {
+   "id": "H7aea6e658ecfc529",
+   "case": "GHSA-gjx9-wg9x-7gvp",
+   "path": "packages/components/nodes/memory/AgentMemory/PostgresAgentMemory/pgSaver.ts",
+   "lines": 290,
+   "digest": "30af6fa1df5be3ef1655b9439dcbafe9f90ac37bb6a72e4eafc32b27f4a2dafe",
+   "batch": 24
+  },
+  {
+   "id": "H7a470925edc1fd4b",
+   "case": "GHSA-gjx9-wg9x-7gvp",
+   "path": "packages/components/nodes/memory/AgentMemory/SQLiteAgentMemory/sqliteSaver.ts",
+   "lines": 275,
+   "digest": "87fb098433146e1dcb55a2325de94f66056b8cba873428c12db2fb90b1913fff",
+   "batch": 24
+  },
+  {
+   "id": "H31dbbfd12080df69",
+   "case": "GHSA-gjx9-wg9x-7gvp",
+   "path": "packages/components/nodes/recordmanager/MySQLRecordManager/MySQLrecordManager.ts",
+   "lines": 407,
+   "digest": "c1fed20389bca2078431e76eb5a65b6b770b47205533b2cf593e7ffb9fe18cd8",
+   "batch": 25
+  },
+  {
+   "id": "H871fd87203c04ca8",
+   "case": "GHSA-gjx9-wg9x-7gvp",
+   "path": "packages/components/nodes/recordmanager/PostgresRecordManager/PostgresRecordManager.ts",
+   "lines": 397,
+   "digest": "b49abae1794395330b1c69e73ba9179a03b0c92c927c445c7fdb09946bdf5316",
+   "batch": 25
+  },
+  {
+   "id": "H7ee73ca143a12705",
+   "case": "GHSA-gjx9-wg9x-7gvp",
+   "path": "packages/components/nodes/recordmanager/SQLiteRecordManager/SQLiteRecordManager.ts",
+   "lines": 372,
+   "digest": "57b7439b038f5749805fa04cadf9fe27697661341b2d4f2e301b73b2a055b6bf",
+   "batch": 25
+  },
+  {
+   "id": "Heefc7f0ae1684208",
+   "case": "GHSA-gjx9-wg9x-7gvp",
+   "path": "packages/components/nodes/sequentialagents/State/State.ts",
+   "lines": 239,
+   "digest": "e5a35a2b5a2b0a05ac3722db7122614fae477ffcdd15bd633b370689577159cc",
+   "batch": 25
+  },
+  {
+   "id": "H9150ba57dcd22d03",
+   "case": "GHSA-gjx9-wg9x-7gvp",
+   "path": "packages/components/nodes/sequentialagents/commonUtils.ts",
+   "lines": 432,
+   "digest": "3265bcc18e1077fa5384fdf9525badc3b0f41a8ec460ee41c842faacf44c587d",
+   "batch": 25
+  },
+  {
+   "id": "H04224ce2de01f12e",
+   "case": "GHSA-gjx9-wg9x-7gvp",
+   "path": "packages/components/nodes/tools/ChatflowTool/ChatflowTool.ts",
+   "lines": 363,
+   "digest": "64eec327b1219809f91f762bb358d6ca3f5509e22d83b15201fea6707cfe8a25",
+   "batch": 25
+  },
+  {
+   "id": "H313b5eacb3d0cf87",
+   "case": "GHSA-gjx9-wg9x-7gvp",
+   "path": "packages/components/nodes/tools/CustomTool/core.ts",
+   "lines": 157,
+   "digest": "3200a16977909c39b33d103ad7133beba7ddab8cba36aef8f09c49c455e8183d",
+   "batch": 25
+  },
+  {
+   "id": "H23d05b31634c3595",
+   "case": "GHSA-gjx9-wg9x-7gvp",
+   "path": "packages/components/nodes/tools/OpenAPIToolkit/core.ts",
+   "lines": 257,
+   "digest": "789c02da62d402f044107f82a3dcf7dd664707e574ae998d067f0e620c14dd08",
+   "batch": 25
+  },
+  {
+   "id": "Ha66ea45beed3706f",
+   "case": "GHSA-gjx9-wg9x-7gvp",
+   "path": "packages/components/nodes/utilities/CustomFunction/CustomFunction.ts",
+   "lines": 165,
+   "digest": "00b2cd6177f58cbb12d12bc24eca67a125f4e0f6ed5ac378e7c86f418108d665",
+   "batch": 25
+  },
+  {
+   "id": "H670f20d7618cceb0",
+   "case": "GHSA-gjx9-wg9x-7gvp",
+   "path": "packages/components/nodes/utilities/IfElseFunction/IfElseFunction.ts",
+   "lines": 162,
+   "digest": "c028ec91a5624b4bdb851a13409ebeeaf38c229baf262c6922c3ea319c51dfc1",
+   "batch": 25
+  },
+  {
+   "id": "He92b70b02588ce7f",
+   "case": "GHSA-gjx9-wg9x-7gvp",
+   "path": "packages/components/nodes/vectorstores/Postgres/driver/Base.ts",
+   "lines": 49,
+   "digest": "c1664a509c707a6def2800100aa5f77a55d03b8fcb859d8f81f65edc280d7a2f",
+   "batch": 25
+  },
+  {
+   "id": "He658b7ace0261600",
+   "case": "GHSA-gjx9-wg9x-7gvp",
+   "path": "packages/components/src/storageUtils.ts",
+   "lines": 365,
+   "digest": "1171434c227c296497c1aa48901efa07d3a87caf20e1ddd6a8764f1c36ac4572",
+   "batch": 25
+  },
+  {
+   "id": "H406be6edf00ca5ab",
+   "case": "GHSA-x2rg-q646-7m2v",
+   "path": "lib/response.js",
+   "lines": 645,
+   "digest": "053f002db854c1d69fe222e69a4d2520d8fa661ec9333a2b18080bd4d59564a3",
+   "batch": 25
+  },
+  {
+   "id": "H3d593164abe946ea",
+   "case": "GHSA-x82r-6j37-vrgg",
+   "path": "src/Controller/Admin/EmailController.php",
+   "lines": 524,
+   "digest": "b72c4aa51d54abc669ed792f873e6747b6f6e17c6d44e6748b5a93d04e319317",
+   "batch": 25
+  },
+  {
+   "id": "Haea562fc06d4880f",
+   "case": "GHSA-p5g4-v748-6fh8",
+   "path": "tarteaucitron.js",
+   "lines": 2478,
+   "digest": "1234f2aefee4d24db35aa020914c18870da78163146ab26fef4301e2c06b4d7f",
+   "batch": 26
+  },
+  {
+   "id": "H5231bf32cc3084e4",
+   "case": "GHSA-p5g4-v748-6fh8",
+   "path": "tarteaucitron.min.js",
+   "lines": 1,
+   "digest": "4b2165d48a4a69c20e48046e0dc00b31faf41b89c67c5e30273dc1a9b03e1370",
+   "batch": 26
+  },
+  {
+   "id": "Hefbce7b33dbfcf28",
+   "case": "GHSA-33xw-247w-6hmc",
+   "path": "src/_bentoml_impl/server/app.py",
+   "lines": 707,
+   "digest": "45fdfe2f3c2f276d5d0bae1476c3f7ac0481666b3f36bdd54db08b3fe11e84c2",
+   "batch": 26
+  },
+  {
+   "id": "H39ea40d66d4c8515",
+   "case": "GHSA-cq88-842x-2jhp",
+   "path": "internal/http/response/html/html.go",
+   "lines": 142,
+   "digest": "bb88bbd6ae60a26b1fe56775ba605ce77e490daf5811c8f6fd99227e451e45a2",
+   "batch": 26
+  },
+  {
+   "id": "Hdfd44bbbef1a0131",
+   "case": "GHSA-cq88-842x-2jhp",
+   "path": "internal/ui/feed_icon.go",
+   "lines": 38,
+   "digest": "9e119e102e612e3cd2016d12718dee06cffe40c5cf6b42bb58ce62b7b456d52b",
+   "batch": 26
+  },
+  {
+   "id": "H5ebc0f5c92e676b2",
+   "case": "GHSA-cq88-842x-2jhp",
+   "path": "internal/ui/proxy.go",
+   "lines": 165,
+   "digest": "1acf981f9de878d0dd003ed0db74b011bddb3c24779761b6df484bb806280c50",
+   "batch": 26
+  },
+  {
+   "id": "Hc70d3e7048e4b76b",
+   "case": "GHSA-g73c-fw68-pwx3",
+   "path": "web/pgacloud/providers/google.py",
+   "lines": 224,
+   "digest": "75896b0effc15a2b8dfe8a87fe0dfdda2129a46b644c95c3aebca198922b2aaa",
+   "batch": 26
+  },
+  {
+   "id": "Hb0d3d85893ae6bb0",
+   "case": "GHSA-g73c-fw68-pwx3",
+   "path": "web/pgadmin/tools/sqleditor/__init__.py",
+   "lines": 2781,
+   "digest": "ba44db771752bd6a3ccae11e0267e6c104302fe49c931ba812da8c1c445206be",
+   "batch": 27
+  },
+  {
+   "id": "He0cd5e78eb612994",
+   "case": "GHSA-7c5v-895v-w4q5",
+   "path": "modules/jooby-pac4j/src/main/java/io/jooby/internal/pac4j/SessionStoreImpl.java",
+   "lines": 192,
+   "digest": "10549a70547fd009b028aaa0c5902ead63677c4b2035437ddb8158c666939d54",
+   "batch": 27
+  },
+  {
+   "id": "H81a34ec8de99cef6",
+   "case": "GHSA-7c5v-895v-w4q5",
+   "path": "modules/jooby-pac4j/src/main/java/io/jooby/pac4j/Pac4jModule.java",
+   "lines": 651,
+   "digest": "2923412e7493b12901dd5fc3c89d4970ff123732b5f6931079a95a9df4917133",
+   "batch": 27
+  },
+  {
+   "id": "H461f7b647e1e1e49",
+   "case": "GHSA-7c5v-895v-w4q5",
+   "path": "modules/jooby-pac4j/src/main/java/io/jooby/pac4j/Pac4jOptions.java",
+   "lines": 361,
+   "digest": "27b04bdb6a253b5b0a436678bdf838bc8b70497fc3a84d216d01db70856dd820",
+   "batch": 27
+  },
+  {
+   "id": "Hd959c9c10d3e2b8d",
+   "case": "GHSA-7c5v-895v-w4q5",
+   "path": "modules/jooby-pac4j/src/main/java/module-info.java",
+   "lines": 17,
+   "digest": "1452583ab805ad50a00098af0ea18c7bcb0789a72c027973e6665603e204bdd2",
+   "batch": 27
+  }
+ ]
+}

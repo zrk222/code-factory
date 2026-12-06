@@ -87,6 +87,13 @@ the [proof workflow](docs/PROOF_REVIEW_WORKFLOW.md).
   labellers are all Claude models, so these are model-judged; confirmed lines
   are still leads until a human checks them.
   [Q7 receipt](docs/evidence/heldout-recall-results-20261206-q7.json)
+- **Lead hunter on a third unseen set (Q8):** union recall 81 of 120 (67.5%,
+  58.7–75.2%), short of the 80% target set before the scan; a model reading
+  each changed file blind found 78 on its own, against 50 for sink coverage.
+  Of the 310 lines a second model confirmed, 277 were real (89.4%,
+  85.4–92.3%), above the 80% target. Labels are by Claude models and the
+  advisories predate their training cutoff.
+  [Q8 receipt](docs/evidence/heldout-recall-results-20261206-q8.json)
 - **AI review precision:** 73.4% of findings in the main tier were confirmed
   true by two blind reviewers on a held-out set; the recall target was missed.
   [Results](docs/evidence/checkpoint-20261130/cohortB-prereg.md)

@@ -1,0 +1,67 @@
+{
+ "schema": "factory.lead-precision-result.v1",
+ "seed": "q8-confirmed-precision-20261206",
+ "population": 310,
+ "drawn": 310,
+ "inputs": {
+  "key": "672478ecb3bd5380fd04415ed842a03a1399d24deba661a21283eb2c5e24452c",
+  "labels": "1d90bd07ef5d1bdc1520d4d703fdf0608a10363e282e7f4349df18cfbd0645ac"
+ },
+ "confirmed": {
+  "hits": 277,
+  "of": 310,
+  "rate": 0.8935,
+  "wilson95": [
+   0.8543,
+   0.9232
+  ],
+  "unclear": 14,
+  "excluding_unclear": {
+   "hits": 277,
+   "of": 296,
+   "rate": 0.9358,
+   "wilson95": [
+    0.9019,
+    0.9585
+   ]
+  }
+ },
+ "sink": {
+  "hits": 70,
+  "of": 76,
+  "rate": 0.9211,
+  "wilson95": [
+   0.8383,
+   0.9633
+  ],
+  "unclear": 3,
+  "excluding_unclear": {
+   "hits": 70,
+   "of": 73,
+   "rate": 0.9589,
+   "wilson95": [
+    0.886,
+    0.9859
+   ]
+  }
+ },
+ "hunter": {
+  "hits": 239,
+  "of": 268,
+  "rate": 0.8918,
+  "wilson95": [
+   0.8489,
+   0.9236
+  ],
+  "unclear": 13,
+  "excluding_unclear": {
+   "hits": 239,
+   "of": 255,
+   "rate": 0.9373,
+   "wilson95": [
+    0.9005,
+    0.961
+   ]
+  }
+ }
+}
