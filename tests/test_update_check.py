@@ -6,10 +6,14 @@ from factoryline import __version__
 
 import json
 
+import pytest
+
 from factoryline.cli import (
     _interactive_update_check_allowed,
     _notify_interactive_update,
 )
+from factoryline.update_notifier import UpdateNotifierError
+from factoryline.update_notifier import check_for_update as check_update_manifest
 from factoryline.update_check import (
     _parse_version,
     check_for_update,
@@ -297,3 +301,42 @@ def test_cli_main_runs_notice_after_successful_dispatch_only(monkeypatch):
     monkeypatch.setattr(cli, "_dispatch", lambda _argv: 1)
     assert cli.main(["doctor"]) == 1
     assert checks == [(["doctor"], 0), (["doctor"], 1)]
+
+
+def _update_manifest():
+    return {
+        "schema": "factory.update-manifest.v1",
+        "channel": "stable",
+        "releases": [
+            {
+                "version": "0.46.9",
+                "released_at": "2026-09-22T00:00:00Z",
+                "summary": "Blueprint artifact-chain receipts.",
+            },
+            {
+                "version": "0.46.7",
+                "released_at": "2026-09-19T00:00:00Z",
+                "summary": "Previous release.",
+            },
+        ],
+    }
+
+
+def test_update_notice_is_deterministic_and_authority_free() -> None:
+    notice = check_update_manifest("0.46.7", _update_manifest())
+
+    assert notice["marker"] == "UPDATE_AVAILABLE"
+
+    assert notice["latest_version"] == "0.46.9"
+
+    assert all(value is False for value in notice["authority"].values())
+
+    assert check_update_manifest("0.46.9", _update_manifest())["marker"] == "UP_TO_DATE"
+
+
+def test_update_manifest_rejects_wrong_channel_or_invalid_version() -> None:
+    with pytest.raises(UpdateNotifierError, match="channel"):
+        check_update_manifest("0.46.7", {**_update_manifest(), "channel": "nightly"})
+
+    with pytest.raises(UpdateNotifierError, match="semantic version"):
+        check_update_manifest("latest", _update_manifest())

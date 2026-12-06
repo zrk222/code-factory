@@ -352,6 +352,40 @@ jobs:
         run: |
           python -m pip install "code-factory-2-forge @ git+https://github.com/zrk222/code-factory-2-forge.git@06a1d6cc21a00d580bc631a04f7b4d4a41c1d859" "code-factory-3-compile==0.5.5"
           npm install --no-save --no-package-lock typescript@5.9.3
+      - name: Run the Janitor guard with a signed ForgeLine gate receipt
+        env:
+          JANITOR_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install 'cryptography>=42,<50'
+          key_dir="$(mktemp -d "$RUNNER_TEMP/janitor-key.XXXXXX")"
+          trap 'rm -rf -- "$key_dir"' EXIT
+          python -c 'import sys; from pathlib import Path; from factoryline.enterprise_receipts import generate_key_material; generate_key_material(out_dir=Path(sys.argv[1]), keyid="janitor-ci", identity="forge-ci", issuer="github-actions")' "$key_dir"
+          if ! git cat-file -e "$JANITOR_BASE^{commit}"; then
+            git fetch --no-tags --depth=1 origin "$JANITOR_BASE"
+          fi
+          cp -- "$key_dir/janitor-ci.public.b64" "$RUNNER_TEMP/janitor-guard.public.b64"
+          status=0
+          python -m factoryline.cli ops janitor guard --ci --base "$JANITOR_BASE" \
+            --signing-key "$key_dir/janitor-ci.private.pem" --receipt-out "$RUNNER_TEMP/janitor-guard.json" || status=$?
+          if [[ -f "$RUNNER_TEMP/janitor-guard.json" ]]; then
+            python -m factoryline.cli ops janitor verify "$RUNNER_TEMP/janitor-guard.json" \
+              --public-key "$RUNNER_TEMP/janitor-guard.public.b64"
+          fi
+          if [[ "$status" == "2" ]]; then
+            echo "::warning::Janitor guard incomplete. Review its signed receipt and finish the credential check."
+          elif [[ "$status" != "0" ]]; then
+            exit "$status"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: janitor-guard-receipt
+          path: |
+            ${{ runner.temp }}/janitor-guard.json
+            ${{ runner.temp }}/janitor-guard.public.b64
+          if-no-files-found: warn
       - name: Require changed HSF decisions to compile and pass their goldens
         env:
           HSF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}

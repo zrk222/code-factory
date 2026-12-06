@@ -1344,15 +1344,22 @@ def test_release_integrity_rejects_late_huggingface_authorization(
     assert result["failed_check_ids"] == ["HUGGINGFACE_AUTHORIZATION_EARLY"]
 
 
-def test_release_integrity_rejects_implicit_python_package_data(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("original", "replacement"),
+    [
+        ("include-package-data = false\n", ""),
+        ('"data/janitor/specs/janitor-rotation.yml"', '"data/**/*.yml"'),
+        (', "studio_janitor.html"', ""),
+    ],
+)
+def test_release_integrity_rejects_unsafe_python_package_data(
+    tmp_path: Path, original: str, replacement: str
+) -> None:
     root = _workflow_copy(tmp_path)
     project = root / "pyproject.toml"
-    project.write_text(
-        project.read_text(encoding="utf-8").replace(
-            "include-package-data = false\n", ""
-        ),
-        encoding="utf-8",
-    )
+    source = project.read_text(encoding="utf-8")
+    assert original in source
+    project.write_text(source.replace(original, replacement), encoding="utf-8")
 
     result = release_integrity(root)
 

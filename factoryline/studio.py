@@ -2270,7 +2270,7 @@ details.fold summary:hover {{ color:var(--ink); }}
 :focus-visible {{ outline:3px solid var(--accent); outline-offset:3px; }}
 .empty-data {{ max-width:75ch; }}
 </style></head><body>
-<header class="topbar"><strong>Factory Studio</strong><span id="surface-label">Local target compiler</span><a href="/graph-ops">Graph Ops</a></header>
+<style>.janitor-entry{{padding:4px 10px;border:1px solid #508677;border-radius:8px;box-shadow:inset 0 1px 0 #ffffff25,0 3px 10px #0004}}</style><header class="topbar"><strong>Factory Studio</strong><span id="surface-label">Local target compiler</span><a href="/graph-ops">Graph Ops</a><a class="janitor-entry" href="/janitor">The Janitor</a></header>
 <main data-marker="FACTORY_DUAL_TRACK_START GRAPH_OPS_UNIFIED_READ_ONLY"><section class="intro"><div><p class="eyebrow" id="workflow-label">INSTANT MVP TO PROFESSIONAL PROOF</p><h1 id="workflow-title">Describe the outcome. Get a local MVP.</h1></div><div class="boundary">Loopback only. No publish, deploy, signing, credentials, connectors, or external messages.</div></section>
 <div class="modes" role="tablist"><button class="mode" id="starter-mode" type="button">Instant MVP</button><button class="mode active" id="dashboard-mode" type="button">Professional workflow</button><button class="mode" id="assembly-mode" type="button">Assembly</button><button class="mode" id="savings-mode" type="button">Savings</button><button class="mode" id="mission-mode" type="button">Product mission</button></div>
 <section id="dashboard" class="dashboard"><div class="stats"><div class="stat"><small>Stages measured</small><strong id="stat-stages">not available</strong></div><div class="stat"><small>First-pass gates</small><strong id="stat-first-pass">not available</strong></div><div class="stat"><small>Runs observed</small><strong id="stat-runs">not available</strong></div><div class="stat"><small>Flow efficiency</small><strong id="stat-flow">not available</strong></div></div><div class="dash-group"><h2 class="dash-group-title">Review and decide</h2><p class="dash-group-hint">Items that need a person: approvals, audit findings and proof guidance. Missing evidence stays visible.</p><div class="dash-grid"><div class="panel"><h2>Human approval inbox</h2><div id="approval-list" class="data-list"></div></div></div></div><div class="dash-group"><h2 class="dash-group-title">Start here</h2><div class="dash-grid"><div class="panel wide-panel"><h2>Professional workflow</h2><button type="button" id="open-bound-journey">Open bound app workspace</button><p class="empty-data">Inspect the <a href="/graph-ops">read-only Graph Ops map</a>, compile Product Missions, reuse verified proofs, apply policy and assurance controls, then keep release decisions human-owned. The same artifacts can graduate from a first MVP into team and enterprise workflows.</p></div></div></div><div class="dash-group"><h2 class="dash-group-title">Work in progress</h2><div class="dash-grid"><div class="panel"><h2><span class="live-dot"></span>Live factory activity</h2><div id="activity-list" class="data-list"></div></div><div class="panel"><h2>Mission board</h2><div id="mission-list" class="data-list" data-empty="No missions recorded in this workspace yet."></div></div><div class="panel"><h2>Dependency-aware slice queue</h2><div id="slice-list" class="data-list" data-empty="No queued slices recorded in this workspace yet."></div></div><div class="panel wide-panel"><h2>Product Graph and journey map</h2><div id="product-list" class="data-list" data-empty="No product graphs recorded in this workspace yet."></div></div></div></div><div class="dash-group"><h2 class="dash-group-title">Evidence and measured value</h2><div class="dash-grid"><div class="panel wide-panel"><h2>Proof timeline: requirement to receipt</h2><div id="proof-list" class="data-list" data-empty="No proof timeline entries recorded in this workspace yet."></div></div><div class="panel"><h2>Current vs previous run</h2><div id="comparison-list" class="data-list"></div></div><div class="panel"><h2>Paired savings</h2><div id="savings-list" class="data-list"></div></div><div class="panel wide-panel" aria-labelledby="context-value-title"><h2 id="context-value-title">Context engine: measured user value</h2><p class="empty-data">Target: 50% less total elapsed time with acceptance checks preserved. Preparation and repair count toward the result. Operator-recorded comparisons are unverified until independently validated.</p><div id="context-value-list" class="data-list" aria-live="polite"></div><p id="context-value-next" class="empty-data"></p></div></div></div><div class="dash-group"><h2 class="dash-group-title">Trust and delivery</h2><div class="dash-grid"><div class="panel"><h2>Capability Pack trust</h2><details class="fold"><summary>Loading local records…</summary><div id="pack-list" class="data-list" data-empty="No capability packs recorded in this workspace yet." data-fold-label="packs"></div></details></div><div class="panel"><h2>Deployment routes</h2><details class="fold"><summary>Loading local records…</summary><div id="deployment-list" class="data-list" data-empty="No deployment routes recorded in this workspace yet." data-fold-label="routes"></div></details></div><div class="panel"><h2>Authority boundary</h2><div id="authority-list" class="data-list"></div></div></div></div></section>
@@ -2490,6 +2490,11 @@ def request_studio_audit_pause(root: Path, payload: dict[str, Any]) -> dict[str,
     return pause_deep_run(root, projection["run_id"])
 
 
+def _janitor_html(token: str) -> str:
+    source = Path(__file__).with_name("studio_janitor.html").read_text(encoding="utf-8")
+    return source.replace("__JANITOR_TOKEN__", json.dumps(token))
+
+
 class _StudioHandler(BaseHTTPRequestHandler):
     server_version = "FactoryStudio/1"
     studio_root = Path(".")
@@ -2536,6 +2541,11 @@ class _StudioHandler(BaseHTTPRequestHandler):
     def _serve_favicon(self) -> None:
         self._headers(204, "image/x-icon")
 
+    def _janitor_payload(self, root: Path) -> dict[str, Any]:
+        from .cli_ops import janitor_workspace_summary
+
+        return janitor_workspace_summary(root)
+
     def _serve_html(self, renderer: Callable[[str], str]) -> None:
         body = renderer(self.studio_token).encode("utf-8")
         self._headers(200, "text/html; charset=utf-8", len(body))
@@ -2577,7 +2587,11 @@ class _StudioHandler(BaseHTTPRequestHandler):
             return self._serve_favicon
         if self.path == "/studio_audit.js":
             return self._serve_audit_asset
-        page_routes = {"/": _studio_html, "/graph-ops": graph_ops_html}
+        page_routes = {
+            "/": _studio_html,
+            "/graph-ops": graph_ops_html,
+            "/janitor": _janitor_html,
+        }
         renderer = page_routes.get(self.path.split("?", 1)[0])
         if renderer is not None:
             return lambda: self._serve_html(renderer)
@@ -2589,6 +2603,7 @@ class _StudioHandler(BaseHTTPRequestHandler):
                 developer_memory_snapshot
             ),
             "/api/graph-ops": lambda: self._serve_token_json(self._graph_ops_payload),
+            "/api/janitor": lambda: self._serve_token_json(self._janitor_payload),
             "/api/studio-audit": lambda: self._serve_token_json(
                 lambda root: deep_scan_projection(root)[0]
             ),

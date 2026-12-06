@@ -14,6 +14,7 @@
     ],
     "enterprise": [
       "factoryline/enterprise_*.py",
+      "factoryline/the_janitor_core.py",
       "factoryline/revenue_*.py"
     ],
     "agent_protocols": [
