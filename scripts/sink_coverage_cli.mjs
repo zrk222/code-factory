@@ -26,7 +26,7 @@ export function parseOptions(args) {
   return { option, flag: name => args.includes(`--${name}`), list: name => (option(name) ?? '').split(',').filter(Boolean) };
 }
 
-export function loadRules(root = process.cwd()) {
+function loadRules(root) {
   const text = readFileSync(join(root, RULES_PATH), 'utf8');
   const checked = checkRuleFile(text, JSON.parse(readFileSync(join(root, PROFILE_PATH), 'utf8')));
   if (checked.problems.length) throw new UsageError(checked.problems.join('\n'));

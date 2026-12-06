@@ -1,9 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { checkRuleFile, CONTROLS_DIR, diffHunks, loadPriors, normalizeLeadPath, parseControls, PRIORS_PATH, PROFILE_PATH, RULES_PATH,
   evaluateScores, ruleResolver, rulePriors, sarifLeads, wilson, silenceReport, tierById, triageLeads, verifyControls } from './sink_coverage.mjs';
+import { main, parseOptions, sarifReader, UsageError } from './sink_coverage_cli.mjs';
 
 const rulesText = readFileSync(RULES_PATH, 'utf8');
 const profile = JSON.parse(readFileSync(PROFILE_PATH, 'utf8'));
@@ -193,11 +196,7 @@ test('registered evaluation keeps every case in the denominator and measures tri
   assert.ok(low > 0.06 && low < 0.07 && high > 0.13 && high < 0.14);
 });
 
-test('CLI commands validate input and run check, triage and evaluate end to end', async () => {
-  const { main, parseOptions, sarifReader, UsageError } = await import('./sink_coverage_cli.mjs');
-  const { mkdtempSync, writeFileSync, rmSync, mkdirSync } = await import('node:fs');
-  const { tmpdir } = await import('node:os');
-  const { createHash } = await import('node:crypto');
+test('CLI commands validate input and run check, triage and evaluate end to end', () => {
   assert.throws(() => main([]), UsageError);
   assert.throws(() => main(['controls']), /--engine/);
   assert.equal(main(['check']).state, 'PASS');

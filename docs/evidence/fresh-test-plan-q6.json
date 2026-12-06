@@ -70,7 +70,7 @@
    "scripts/recall_harness.mjs": "a963ee9e271825e1bad7fb92b51b45c14b3f86fffbc45eb2129e42c412d53ca5",
    "scripts/recall_coverage.mjs": "56a31e2fd60d3ee7f3cd9dd5c9532d3c959235613322ed70e22e67204240f756",
    "scripts/sink_coverage.mjs": "677315e176995ee25b6410ef8477d7f056ce0dd04c966fc2a342dc116d39e3cb",
-   "scripts/sink_coverage_cli.mjs": "b9238cb0c97b5aeffbff5409ddbd30d61be77c2c656e7d5b50e82787543ab7e1"
+   "scripts/sink_coverage_cli.mjs": "d210ecb0ed6395181ce02fdd410f021b42f053f8412dd2d0e7720a4066689c0b"
   },
   "controls": "sink-coverage-controls passed on the checksum-pinned OpenGrep 2.1.0 linux binary in CI (90 controls)."
  },
