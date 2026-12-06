@@ -1,0 +1,1212 @@
+[
+ {
+  "id": "P7bd68b29af118a9f",
+  "label": "TP",
+  "reason": "sessionId from req.query is interpolated into res.send string; Express sends strings as text/html, so reflected XSS with no escaping."
+ },
+ {
+  "id": "P2fa9e4b457d234b2",
+  "label": "TP",
+  "reason": "url and header values are concatenated into a curl command line run through exec (shell); only double quotes wrap them, so $(...) or quotes in tool-supplied URL/headers inject commands."
+ },
+ {
+  "id": "P54935d4daffab37a",
+  "label": "FP",
+  "reason": "Library API EMLToMsgFromFile opens a caller-chosen path by design; no traversal boundary exists to cross."
+ },
+ {
+  "id": "P2bf751c31f1fcc77",
+  "label": "FP",
+  "reason": "WriteToFile is a library API creating the file the caller names; intended behaviour, not a boundary violation."
+ },
+ {
+  "id": "P2d6a32ad6b744a53",
+  "label": "FP",
+  "reason": "iofs.Open on an fs.FS the caller supplies; fs.FS enforces its own root and the name is the caller's attachment choice."
+ },
+ {
+  "id": "P43dec76415558659",
+  "label": "FP",
+  "reason": "Reopens the same caller-supplied name on a caller-supplied fs.FS; the FS confines paths."
+ },
+ {
+  "id": "P806d5b8edcbdd158",
+  "label": "FP",
+  "reason": "fileFromFS opens a path the library caller explicitly attaches; intended API, no untrusted source in library itself."
+ },
+ {
+  "id": "P5f0fa010d7d635cb",
+  "label": "UNCLEAR",
+  "reason": "description config is placed raw in figcaption; whether the parser tag arg is sanitized or parsed upstream is not visible here."
+ },
+ {
+  "id": "Pb1baef1e6e48e25d",
+  "label": "UNCLEAR",
+  "reason": "class, service and style values go into attributes unescaped; depends on upstream sanitization of tag arguments not shown."
+ },
+ {
+  "id": "P47559a131e1438c9",
+  "label": "FP",
+  "reason": "Template slots carry numeric-formatted styles and HTML already built by service and consent helpers; no direct raw user input on this line."
+ },
+ {
+  "id": "Pe37bb725fb9103a6",
+  "label": "UNCLEAR",
+  "reason": "Iframe attributes and URL come from the service object, built from a user-supplied video id; safety depends on per-service id validation not visible here."
+ },
+ {
+  "id": "Pcf1af1234940d18c",
+  "label": "TP",
+  "reason": "getTitle() (remote or file title) is interpolated unescaped into the alt attribute of the img; a quote in the title can break out and inject attributes or script."
+ },
+ {
+  "id": "Pd49b9877841fcec1",
+  "label": "FP",
+  "reason": "Heredoc template definition; filled with config booleans, Message text and internally built HTML, not attacker data."
+ },
+ {
+  "id": "P72b29c7ed9380f49",
+  "label": "TP",
+  "reason": "remotePath from tool arg outputPath is placed unquoted into an adb shell rm command run via exec; shell metacharacters inject commands on the host."
+ },
+ {
+  "id": "P1b50b3e119b93769",
+  "label": "UNCLEAR",
+  "reason": "remotePath is a constant here; only deviceArg from args.device is variable and formatDeviceArg's quoting is not visible."
+ },
+ {
+  "id": "Pc7beb5d93135f433",
+  "label": "TP",
+  "reason": "Tar symlink entry targets are checked with startsWith(cwd) without a separator, and only when validateSymLinks is set; sibling-prefix or unvalidated links escape extraction dir."
+ },
+ {
+  "id": "Pc3d8894e8d9c8996",
+  "label": "FP",
+  "reason": "fs.realpath is a read-only resolve of a link path joined under cwd and the result is checked before linking."
+ },
+ {
+  "id": "Pc76eebca169b6eb1",
+  "label": "TP",
+  "reason": "Symlink created from archive linkname with a weak startsWith check that is skipped if validateSymLinks is off, enabling later writes outside the dir."
+ },
+ {
+  "id": "Pc691fcd867dd5bda",
+  "label": "FP",
+  "reason": "remove_file(dst) only on overwrite after unpack_in validated dst inside the target; symlink target is also checked."
+ },
+ {
+  "id": "Pb5ed3800a6e587fd",
+  "label": "FP",
+  "reason": "Platform symlink helper reached after the target-directory check using component-wise starts_with; guarded."
+ },
+ {
+  "id": "P9c1246aab8149384",
+  "label": "TP",
+  "reason": "Logged request path (attacker-controlled) is rendered raw in the admin log list without escaping, giving stored XSS against admins."
+ },
+ {
+  "id": "Pdfb9805c27d6f225",
+  "label": "TP",
+  "reason": "User-provided sequence name is used as a file name for writeFile/new File with no path sanitization, allowing traversal on write and export."
+ },
+ {
+  "id": "P17dcddccffe06703",
+  "label": "FP",
+  "reason": "The listener is registered here but the handler compares event.origin exactly against trusted origins before acting."
+ },
+ {
+  "id": "Pfde03b9db96cab02",
+  "label": "FP",
+  "reason": "iframe src comes from the base64 link token the integrator's backend issues; not attacker-controlled in normal use."
+ },
+ {
+  "id": "P175b5964b308e83b",
+  "label": "TP",
+  "reason": "LLM-generated SVG content is injected via dangerouslySetInnerHTML with no sanitization; prompt-injected content with event handlers runs script."
+ },
+ {
+  "id": "P287cc9ce3e2107fc",
+  "label": "TP",
+  "reason": "Raw SVG content set as innerHTML unsanitized; model or user supplied markup can carry onload/onerror script."
+ },
+ {
+  "id": "P02f226ee7a57ba67",
+  "label": "UNCLEAR",
+  "reason": "Store dir joined with esm.Name() parsed from the URL; path.Join cleans but package-name validation is not visible here."
+ },
+ {
+  "id": "P2bf094a7bc8d81df",
+  "label": "UNCLEAR",
+  "reason": "pkgRoot joins esm.PkgName from the request path; only a directory listing, and name validation is not shown."
+ },
+ {
+  "id": "Pdf431a026c09d86d",
+  "label": "TP",
+  "reason": "esm.SubPath from the URL is joined into the store path with no visible containment check; ../ segments can steer reads outside the package."
+ },
+ {
+  "id": "P3376ce46df5ef8d4",
+  "label": "TP",
+  "reason": "os.ReadFile on a path built from request-derived SubPath with .css suffix and ?module; no guard keeps it inside the package root."
+ },
+ {
+  "id": "P9027d403472e7bf4",
+  "label": "TP",
+  "reason": "esm.SubPath comes from the request URL and is path.Join'ed under the store dir with no check that the result stays inside it; '..' segments can escape, and Lstat does not stop that."
+ },
+ {
+  "id": "Peae7742a05298fe6",
+  "label": "TP",
+  "reason": "os.Open(filename) uses the same request-derived SubPath joined under the store dir without confinement, so traversal reads files outside the package directory."
+ },
+ {
+  "id": "Pffa55f0aa842973d",
+  "label": "UNCLEAR",
+  "reason": "SubPath is request-derived and joined into a storage key with no visible confinement. Whether storage.Get can be escaped, and whether dts routes constrain the subpath, is not visible here."
+ },
+ {
+  "id": "P9308218e454fb886",
+  "label": "FP",
+  "reason": "CSS is JSON-encoded into a JS string. The module is already attacker-chosen JavaScript executed by the importer, so the CSS adds no new injection capability."
+ },
+ {
+  "id": "P1df1865987b8bc32",
+  "label": "FP",
+  "reason": "This only assembles SELECT from clause builders whose values are set by calling code. The sprintf itself adds no new unescaped input."
+ },
+ {
+  "id": "Pa18343ad5baef9b7",
+  "label": "FP",
+  "reason": "Values go through prepare(), which subclasses override to escape; the base no-op does not make this line itself unsafe. Column names come from application code."
+ },
+ {
+  "id": "P8daac949954499f7",
+  "label": "FP",
+  "reason": "GROUP BY list is built from code-supplied column names, not request values."
+ },
+ {
+  "id": "Pde209bf959d4ee9f",
+  "label": "UNCLEAR",
+  "reason": "ORDER BY column and direction are concatenated with no escaping. OWA may pass request-supplied sort parameters here, but the callers are not visible."
+ },
+ {
+  "id": "Pc32fb1f0011d8589",
+  "label": "UNCLEAR",
+  "reason": "Error object is interpolated unescaped into HTML. Its content is usually an internal formatter error message, but it may embed data from the diffed input."
+ },
+ {
+  "id": "Pc6a94ab193154247",
+  "label": "TP",
+  "reason": "leftKey is an object property name from the diffed data, put unescaped into an HTML attribute. A crafted key can break out and inject markup when diffing untrusted JSON."
+ },
+ {
+  "id": "Pac2f61fc79e1fe1b",
+  "label": "TP",
+  "reason": "leftKey, an object key from the diffed data, is emitted unescaped as element text. A key like '<img onerror=...>' gives XSS in this library formatter."
+ },
+ {
+  "id": "P2d58a0cded4d6d88",
+  "label": "TP",
+  "reason": "The branch name is interpolated into a shell command string passed to exec. Shell metacharacters give command injection, and no validation or quoting is visible."
+ },
+ {
+  "id": "Pe20260a37f71913c",
+  "label": "TP",
+  "reason": "newBranchName is interpolated unquoted into an exec shell string, so metacharacters give command injection. execFile with an argument array would avoid it."
+ },
+ {
+  "id": "Pb9573b41285f7bf1",
+  "label": "FP",
+  "reason": "xml2rfc resolves author-supplied include references against its library dirs; absolute paths are already allowed by design. This join is only an existence check."
+ },
+ {
+  "id": "Pc1ca7cfb7fa4572c",
+  "label": "FP",
+  "reason": "Same resolver: the join is only used to probe existence in configured library dirs. The document author already controls includes by design, so no new boundary is crossed here."
+ },
+ {
+  "id": "Pd42907801c505f4a",
+  "label": "FP",
+  "reason": "write_path joins the cache dir with basename derived via os.path.basename, so traversal is stripped."
+ },
+ {
+  "id": "P03a1fb38bb540fb3",
+  "label": "FP",
+  "reason": "The cache file is written to the cache dir with an os.path.basename'd name, so the write stays inside the cache directory."
+ },
+ {
+  "id": "P2395c200d9380e1b",
+  "label": "UNCLEAR",
+  "reason": "msg is placed raw into HTML. Callers probably pass fixed strings, but some may include error text or the URL. Callers are not visible here."
+ },
+ {
+  "id": "P5e64072f2d8f7a84",
+  "label": "UNCLEAR",
+  "reason": "The request URL is substituted raw into a custom top template, and into a JS string in the default one. Browser URL serialization encodes most dangerous characters, but that is not guaranteed here."
+ },
+ {
+  "id": "P74d7b37e3f97c357",
+  "label": "FP",
+  "reason": "Navigates to the archived URL the user already requested, and it is only reached for a navigation live-redirect. It is not a separate injected sink."
+ },
+ {
+  "id": "P9fb2c462893083b4",
+  "label": "FP",
+  "reason": "Sets an anchor href to the requested archive URL, which is a normal http(s) URL from the request. No distinct dangerous scheme path is visible."
+ },
+ {
+  "id": "P097a59fff754f81a",
+  "label": "FP",
+  "reason": "Hostname is parsed from a URL, so it holds only host-safe characters. The prefix is server configuration."
+ },
+ {
+  "id": "Pdd184b80b0a47be5",
+  "label": "FP",
+  "reason": "Link href uses the configured prefix and a constant suffix, with no attacker-controlled data."
+ },
+ {
+  "id": "P7ab9d63637a7ea71",
+  "label": "UNCLEAR",
+  "reason": "The canonical link puts the raw request url in a double-quoted attribute. URL serialization mostly encodes quotes, but there is no explicit escaping, and the option is optional."
+ },
+ {
+  "id": "P3f221b7bda695002",
+  "label": "FP",
+  "reason": "pickle.loads decodes transform records that MONAI's own pipeline pickled earlier, for backward compatibility. It is not fed external untrusted data in normal use."
+ },
+ {
+  "id": "P228aff073ebfa557",
+  "label": "TP",
+  "reason": "The serializer's deserialize helper unpickles data with ForkingPickler.loads and no restriction. It handles payloads received over server endpoints and IPC, so remote code execution is possible."
+ },
+ {
+  "id": "P4ea41394fb79b8fc",
+  "label": "TP",
+  "reason": "A request-supplied image string is opened as a local path if it ends in an image extension. The extension check is weak, so a client can read arbitrary local files with those suffixes."
+ },
+ {
+  "id": "P69339b92e06c35da",
+  "label": "TP",
+  "reason": "tarfile.extractall runs with no member filter on archives downloaded from a URL. A crafted tar can write outside output_dir via '../' or links."
+ },
+ {
+  "id": "Pd77709495846d6c9",
+  "label": "TP",
+  "reason": "window.location.href is set to authorizationUrl taken from OAuth metadata supplied by an untrusted MCP server, with no scheme check. A javascript: URL could run script."
+ },
+ {
+  "id": "P213d2229af78f765",
+  "label": "TP",
+  "reason": "folder and scriptName come from the request URL and are joined under QueriesPath without cleaning or a confinement check. '..' can escape the queries dir, limited only by the forced .sql suffix."
+ },
+ {
+  "id": "P73955cef288c7ea2",
+  "label": "TP",
+  "reason": "whereKey entries are joined into the WHERE clause; the tsquery branch interpolates the request value and an unvalidated key part directly into SQL with no identifier check or binding."
+ },
+ {
+  "id": "Pade85e85851aab45",
+  "label": "FP",
+  "reason": "Wrapper around a caller-built SQL string; the only interpolated value is the JSONAggType config setting. Any injection arises upstream where the SQL is built."
+ },
+ {
+  "id": "P8555baf6c428732a",
+  "label": "FP",
+  "reason": "Same wrapper as QueryCtx: interpolates trusted config aggregate name and caller SQL; no request value is added at this line."
+ },
+ {
+  "id": "P4c085084e6992dc8",
+  "label": "TP",
+  "reason": "Group function field from the _groupby request parameter is wrapped in double quotes with no identifier validation or quote escaping, so a quote in the value breaks out into SQL."
+ },
+ {
+  "id": "P9688879f6b5fffeb",
+  "label": "UNCLEAR",
+  "reason": "destdir joined with file_path, which defaults to the remote item file name. No traversal or absolute-path check is visible, but whether archive.org names can contain ../ is unknown."
+ },
+ {
+  "id": "P708351a76edfe8a6",
+  "label": "FP",
+  "reason": "Checksum read of the local file the user chose to download to; intended function of the downloader, no clear attacker-controlled boundary crossing."
+ },
+ {
+  "id": "Pe1bfce453c96d08a",
+  "label": "FP",
+  "reason": "makedirs of the parent of the user-chosen download path; intended behavior for a CLI/library downloader."
+ },
+ {
+  "id": "P527cfc2e85e7b0d3",
+  "label": "FP",
+  "reason": "Opens the caller-chosen download path for resume; intended behavior, not a distinct traversal flaw beyond the join at line 244."
+ },
+ {
+  "id": "P0faebcc1a44c5659",
+  "label": "FP",
+  "reason": "Writes the downloaded file to the caller-chosen path; intended function of the download method."
+ },
+ {
+  "id": "P6fbc63ae12f370fa",
+  "label": "FP",
+  "reason": "Reads back the file just written to compute a checksum; same caller-chosen path, intended behavior."
+ },
+ {
+  "id": "P64abd4d1e3a6374f",
+  "label": "FP",
+  "reason": "Cleanup removal of the partially downloaded file at the caller-chosen path after a failure; intended behavior."
+ },
+ {
+  "id": "P586e6daa35472ae0",
+  "label": "FP",
+  "reason": "os.Open of paths passed via the local --configmaps CLI option, supplied by the invoking user; no boundary crossed."
+ },
+ {
+  "id": "Pf8c0582d81bbde5f",
+  "label": "TP",
+  "reason": "ConfigMap/Secret item keys from untrusted kube YAML are joined to the volume mountpoint; Join only cleans, so keys like ../../x escape the volume directory."
+ },
+ {
+  "id": "Pa1dc0ee5650a6e5c",
+  "label": "TP",
+  "reason": "os.Create on mountpoint joined with a kube YAML item key, with no confinement check; traversal keys write files outside the volume."
+ },
+ {
+  "id": "P23c9446395071de8",
+  "label": "TP",
+  "reason": "Chmod on the file created from the unconfined, YAML-derived key path; the same traversal lets mode changes land outside the volume."
+ },
+ {
+  "id": "Pd73a8453b1caed77",
+  "label": "FP",
+  "reason": "Build dir name is the last path segment of the image name, used only for existence checks of Containerfile under the local cwd; no meaningful traversal."
+ },
+ {
+  "id": "P1221f6bbd251ea97",
+  "label": "FP",
+  "reason": "Same getBuildFile: Dockerfile path from the image name's final segment under cwd, only checked for existence."
+ },
+ {
+  "id": "P8c65c959800f5b73",
+  "label": "UNCLEAR",
+  "reason": "Classloader getResourceAsStream with a URL-derived resource name; traversal could reach other classpath resources, but any validation in the resource reference resolver is not visible."
+ },
+ {
+  "id": "Pcc56eab488f3b054",
+  "label": "UNCLEAR",
+  "reason": "repository.getResource(templateName) with a name from callers; guards live in the repository implementations, and the classloader path has its own check, so the caller's control is undecidable here."
+ },
+ {
+  "id": "Pca1e78dfdcf1fa3a",
+  "label": "UNCLEAR",
+  "reason": "environment.getResource(path) on a caller-supplied path; whether any request value reaches it unvalidated cannot be determined from this context."
+ },
+ {
+  "id": "P6bcef0242b00d2f1",
+  "label": "FP",
+  "reason": "Converts an already resolved resource URL to a Path for modification-time lookup; no content is read or returned."
+ },
+ {
+  "id": "Pf76bc21606e9a497",
+  "label": "FP",
+  "reason": "Only reads the last-modified time of an already resolved resource; no file content exposure or write."
+ },
+ {
+  "id": "Pe1d36078780d13dc",
+  "label": "FP",
+  "reason": "Content type is detected by Tika from classpath webjar resources and name; not user-uploaded content, so no attacker-controlled HTML is served from this line."
+ },
+ {
+  "id": "P7223fa21a81deec9",
+  "label": "FP",
+  "reason": "Temp output name is built from tmpdir, Date.now() and an extension that is either md or the constant pdf; no attacker-controlled path component."
+ },
+ {
+  "id": "P055a19bb66740961",
+  "label": "FP",
+  "reason": "Writes to a temp path with a timestamp and constant extension; the path is not attacker-controlled."
+ },
+ {
+  "id": "P161edfd04f96c831",
+  "label": "FP",
+  "reason": "Tilde expansion only computes a path used for the allow-list check. The real exposure is at the allow-list check and the raw read in get()."
+ },
+ {
+  "id": "Pa4e1cd2680304b0d",
+  "label": "TP",
+  "reason": "Share-dir guard is a plain startsWith without a path separator, so sibling-prefix directories pass. It applies only if MD_SHARE_DIR is set, and the read uses the raw filePath rather than the checked path."
+ },
+ {
+  "id": "Pb82386ed5067adf6",
+  "label": "FP",
+  "reason": "md5 is form-validated, and the file path is confined with is_safe_path against the source dir before reading; guard is adequate."
+ },
+ {
+  "id": "P7cdfb38b473c068d",
+  "label": "FP",
+  "reason": "Joins the constant smali_source onto the form-validated upload dir; not a URL attribute, and the file path is later checked with is_safe_path."
+ },
+ {
+  "id": "Pca6fee04c6076cf1",
+  "label": "TP",
+  "reason": "executable_name from the uploaded IPA's Info.plist is joined onto the .app dir with no confinement; an absolute or ../ value selects any server file for Mach-O analysis and strings output."
+ },
+ {
+  "id": "P27bee0035f168ace",
+  "label": "UNCLEAR",
+  "reason": "executable_name likely comes from the uploaded app's plist and joins bin_dir without a visible traversal check. Only existence is tested. Impact would be Mach-O analysis and strings of an outside file; the source of executable_name is not shown."
+ },
+ {
+  "id": "Paafd57f36963f8cd",
+  "label": "FP",
+  "reason": "base is UPLD_DIR joined with a form-validated md5 hash and the constants 'payload'/'Payload'. The user-controlled file path is separately confined by is_safe_path before any read."
+ },
+ {
+  "id": "P2fa15bc25fa49085",
+  "label": "FP",
+  "reason": "Constant 'Payload' appended to a form-validated hash directory. The user-supplied file path is guarded later by is_safe_path."
+ },
+ {
+  "id": "P89c74e23705c177e",
+  "label": "FP",
+  "reason": "os.path.join of UPLD_DIR with the form-validated md5 and a fixed classdump.txt name. The attacker-controlled fil is only compared to the literal and is not joined here."
+ },
+ {
+  "id": "Pb0990bd73dde4c57",
+  "label": "FP",
+  "reason": "Fixed 'classdump.txt' joined onto the validated hash directory; no attacker-controlled segment."
+ },
+ {
+  "id": "P153a37678f87d080",
+  "label": "TP",
+  "reason": "Request path params reach FileInputStream. The guard uses startsWith on canonical paths without a trailing separator, so a sibling-prefix org directory passes. That allows cross-tenant reads, and the traversal guard is inadequate."
+ },
+ {
+  "id": "Pfde12d057f3428bc",
+  "label": "FP",
+  "reason": "Path is only constructed here, and the canonical-path startsWith check follows on the next lines before any file access."
+ },
+ {
+  "id": "Pe14165e8d8f4c1e8",
+  "label": "FP",
+  "reason": "Fallback re-uses the component/filename that already passed the canonical-path check; the same relative path under the default org stays inside the config tree."
+ },
+ {
+  "id": "P151442a94ba14c40",
+  "label": "FP",
+  "reason": "Only builds an X-Accel-Redirect header from a path already confined by the earlier check; no file is opened here."
+ },
+ {
+  "id": "P93307a7dbd7294ab",
+  "label": "FP",
+  "reason": "This line is the traversal guard itself. Its sibling-prefix weakness is exploited at the file read, which is reported separately."
+ },
+ {
+  "id": "P6c0fea41a8ba7601",
+  "label": "FP",
+  "reason": "Writer output filename is chosen by the invoking user or CLI; writing there is the intended function, with no traversal boundary."
+ },
+ {
+  "id": "P14285e8be3a08b0d",
+  "label": "FP",
+  "reason": "build_dataurl formats a data: URL from percent-quoted or base64 content and a mime type chosen by the tool for local assets. It is not a URL-scheme filter and takes no attacker URL."
+ },
+ {
+  "id": "P49afa57b5df01062",
+  "label": "FP",
+  "reason": "Same data: URL builder with the payload percent-quoted; the scheme is fixed by the tool, not attacker controlled."
+ },
+ {
+  "id": "P730588203d92d049",
+  "label": "TP",
+  "reason": "options.filename is placed in a double-quoted shell command and only double quotes are escaped. $(...) or backticks execute through exec. This is a library API that accepts a caller-supplied filename."
+ },
+ {
+  "id": "P7b9e523dc2d1975a",
+  "label": "TP",
+  "reason": "options.filename or format is concatenated into an exec shell string with only double quotes escaped, so shell substitution gives command injection. Format is entirely unvalidated."
+ },
+ {
+  "id": "Pb90108c67f015e6c",
+  "label": "TP",
+  "reason": "filename, screen and format are concatenated into a cmd.exe command string via exec; a quote or metacharacter in screen or filename allows injection. Screen name is unvalidated."
+ },
+ {
+  "id": "P0a149d1b3c464577",
+  "label": "FP",
+  "reason": "Plain string replace of \\n and <br> on a node parameter, not an HTML sink. The value is rendered through a template and set by the workflow author."
+ },
+ {
+  "id": "Pde81ded5d13e410d",
+  "label": "FP",
+  "reason": "Label and message are passed through escapeHtml in getSendAndWaitConfig. The url is the internal resumeUrl and approved is a fixed literal."
+ },
+ {
+  "id": "P665c106310760024",
+  "label": "FP",
+  "reason": "Regex strips tags to build a short meta description; no markup is emitted unescaped."
+ },
+ {
+  "id": "P4e8a490cf84cb1e5",
+  "label": "FP",
+  "reason": "String replace on the form description, a workflow-author parameter, and rendered via a template; not a sink."
+ },
+ {
+  "id": "P476d69b3b75b0478",
+  "label": "FP",
+  "reason": "String replace substituting expression results in raw data for JSON parsing; no HTML output on this line."
+ },
+ {
+  "id": "P402cf38e9aab016f",
+  "label": "FP",
+  "reason": "String replace substituting expression results in raw data for JSON parsing; no HTML output on this line."
+ },
+ {
+  "id": "P8dbdf291c7821107",
+  "label": "UNCLEAR",
+  "reason": "Field value goes into the href of the Url component. A javascript: value would be stored XSS unless the component filters schemes, which is not visible here."
+ },
+ {
+  "id": "Paad2e04f89b1b39a",
+  "label": "FP",
+  "reason": "Tasks come from the template author and run only with trust or unsafe enabled. Running template-defined commands is the intended behaviour."
+ },
+ {
+  "id": "Pdc7535f9fd9316c4",
+  "label": "FP",
+  "reason": "Working directory is rendered from the trusted template's task config and run locally by the user who chose that template."
+ },
+ {
+  "id": "P755e38d212884c8f",
+  "label": "FP",
+  "reason": "Template-author task working_directory joined to the local project path, which is the intended function of a CLI template tool."
+ },
+ {
+  "id": "P83c5d43703ef6403",
+  "label": "FP",
+  "reason": "dst_relpath is derived from template paths and asserted relative. The CLI user chose the template, and the path is only used for a comparison and read."
+ },
+ {
+  "id": "P968f9cf96247eed1",
+  "label": "FP",
+  "reason": "Destination path comes from rendered template file names in a user-chosen template, joined to the local project; this is intended behaviour for a CLI generator."
+ },
+ {
+  "id": "P00bd3f4122024d4f",
+  "label": "FP",
+  "reason": "Symlink target rendered from the user-chosen template; a local scaffolding tool with trusted template input, not an untrusted-data path."
+ },
+ {
+  "id": "P1ef69c55716a3edc",
+  "label": "FP",
+  "reason": "Destination path from the rendered template names joined to the project root; the template is chosen by the invoking user."
+ },
+ {
+  "id": "P3ad1eec1624853d4",
+  "label": "FP",
+  "reason": "mkdir under subproject root with a relative path rendered from the template and the user's own answers. Copier is a local CLI and the template is the trusted input."
+ },
+ {
+  "id": "P0c90f0ebe5bfb793",
+  "label": "FP",
+  "reason": "Path(*rendered_parts) only builds a relative path object from template path parts. No file operation happens here, and the template is trusted by design."
+ },
+ {
+  "id": "Pb320d3399533808f",
+  "label": "FP",
+  "reason": "Builds a templated sibling path for an existence check. The value comes from the template and the user's local answers. No traversal boundary is crossed."
+ },
+ {
+  "id": "P0f32f0a0e6e12d97",
+  "label": "FP",
+  "reason": "run_copy is a thin API wrapper. The caller chooses dst_path, which is the intended function."
+ },
+ {
+  "id": "P6966df68112ec3b3",
+  "label": "FP",
+  "reason": "Template-defined tasks are run by the documented feature and are gated by the unsafe/trust flag. Rendered values come from the template and the local user, not a remote attacker."
+ },
+ {
+  "id": "P072ad302c8ff8441",
+  "label": "FP",
+  "reason": "Task working directory is rendered from template-author config and joined to the subproject root. The template is trusted and tasks need the trust flag."
+ },
+ {
+  "id": "P218294c02df605e1",
+  "label": "FP",
+  "reason": "Same as the working-directory join: the value comes from the template's task config, not from untrusted runtime input."
+ },
+ {
+  "id": "Peb6ab3e7c2a59c96",
+  "label": "FP",
+  "reason": "Builds an absolute destination path from the relative render path to check whether the file exists. The value comes from the template and local answers."
+ },
+ {
+  "id": "Pf84d735dd03a0ada",
+  "label": "FP",
+  "reason": "Destination file write for a rendered template path. The template and answers are provided by the local user running the tool, so no attacker-controlled data is involved."
+ },
+ {
+  "id": "P1b2210d1fdf4a3db",
+  "label": "FP",
+  "reason": "Renders a symlink target string from the template. The template is trusted input to a local scaffolding tool."
+ },
+ {
+  "id": "Pd7d0e46ffb38388a",
+  "label": "FP",
+  "reason": "Symlink destination path joined from a template-derived relative path. This is the intended behavior of the tool."
+ },
+ {
+  "id": "P622407f230c25619",
+  "label": "FP",
+  "reason": "mkdir of a rendered relative folder under the subproject root. The input comes from the template and local answers."
+ },
+ {
+  "id": "P95f63c841ffe2cdb",
+  "label": "FP",
+  "reason": "Path(*rendered_parts) only constructs a path object. No filesystem operation occurs on this line."
+ },
+ {
+  "id": "P516d39ac89218093",
+  "label": "FP",
+  "reason": "Templated sibling path used only for an existence check. The data is template-derived."
+ },
+ {
+  "id": "Pb5e6770c98933e5e",
+  "label": "FP",
+  "reason": "run_copy API wrapper. The caller picks dst_path, which is the intended function and not a boundary crossing."
+ },
+ {
+  "id": "Pfe81bea1abcd2224",
+  "label": "TP",
+  "reason": "Stored alert template name is echoed into the HTML table cell with no escaping. An admin-authored name containing markup executes for any viewer of the page."
+ },
+ {
+  "id": "P2dc60bcf0a8ad3ff",
+  "label": "TP",
+  "reason": "json_encode output holding user-set alert rule names is placed into HTML without htmlspecialchars. json_encode does not escape < or >, so markup in a rule name breaks out."
+ },
+ {
+  "id": "P6f7d812c0c4fa7b5",
+  "label": "TP",
+  "reason": "SQL IN list is built with an f-string from URLs joined by quotes. Link URLs are user-supplied, so a quote in one gives SQL injection, even though the other queries use bound parameters."
+ },
+ {
+  "id": "P36edb6d2b59ce5dd",
+  "label": "FP",
+  "reason": "Join precedes an abspath plus startswith containment check against the generated base that rejects traversal. The weak prefix check needs a sibling dir with a matching prefix, so it is not exploitable in practice."
+ },
+ {
+  "id": "P3a63c05aed972d0e",
+  "label": "TP",
+  "reason": "experiment_dir comes straight from the request JSON and is joined and abspath'd with no containment check. An absolute path or ../ selects any directory, which is then read by the Writer."
+ },
+ {
+  "id": "Pe24a2bee9b3eedbf",
+  "label": "TP",
+  "reason": "The same unconfined request-supplied experiment_dir is used to probe experiment.py. This gives a file-existence oracle and lets the writer ingest an arbitrary directory."
+ },
+ {
+  "id": "Pfd418f24503412c7",
+  "label": "FP",
+  "reason": "The open follows an abspath and startswith guard against the generated base that rejects ../ escapes. Only the missing separator check remains."
+ },
+ {
+  "id": "Pf2527f6ec2a5c518",
+  "label": "FP",
+  "reason": "send_file is reached only after the abspath and startswith containment check on the generated base."
+ },
+ {
+  "id": "P21dfe44f375a40bf",
+  "label": "FP",
+  "reason": "This line is the containment guard itself, not a sink. The abspath prefix check rejects traversal outside the base."
+ },
+ {
+  "id": "Paec248724af202c5",
+  "label": "FP",
+  "reason": "The return URL is read from the body param of an authenticated control panel updater and returned as JSON. No unsafe sink is on this line, and the updater is admin-only."
+ },
+ {
+  "id": "P6a6a89f75f4de952",
+  "label": "TP",
+  "reason": "joblib.load unpickles a non-zip model file path with no trust gate. The trusted flag only protects the skops format, so an untrusted downloaded model file executes code."
+ },
+ {
+  "id": "P85240baeb9372739",
+  "label": "FP",
+  "reason": "Reads an uploaded file object from the request into a command that handles avatars. It is token-protected and no user path is used."
+ },
+ {
+  "id": "Paa9d467e62765d54",
+  "label": "FP",
+  "reason": "Joins a projectPath with the fixed filename Cargo.toml. The content is only used for a substring check that returns a boolean, in a local MCP tool."
+ },
+ {
+  "id": "P160c5d8a82d5d525",
+  "label": "FP",
+  "reason": "existsSync on a fixed Cargo.toml filename under the caller's project path. No content is disclosed, and this is a local tool."
+ },
+ {
+  "id": "P87a1f075ead927e9",
+  "label": "FP",
+  "reason": "Reads a fixed-name Cargo.toml and only does an includes() check that yields a boolean. No meaningful disclosure or traversal impact."
+ },
+ {
+  "id": "P8d3da1605de22496",
+  "label": "FP",
+  "reason": "Joins projectPath with the fixed name go.mod; only existence and substring checks, no content returned. No traversal impact."
+ },
+ {
+  "id": "P71b52fbf705a3361",
+  "label": "FP",
+  "reason": "existsSync on projectPath joined with fixed go.mod; boolean only, negligible impact."
+ },
+ {
+  "id": "Pb7e5c60b913772c6",
+  "label": "FP",
+  "reason": "Reads fixed-name go.mod and only tests includes(); contents never returned to the caller."
+ },
+ {
+  "id": "P94af784fdc42ef14",
+  "label": "FP",
+  "reason": "packageName could carry ../ but the path always ends in package.json and only existsSync is returned; at most a boolean oracle."
+ },
+ {
+  "id": "Pb606baa545cf8395",
+  "label": "FP",
+  "reason": "existsSync of a path ending in package.json; returns only a boolean, no file content disclosed."
+ },
+ {
+  "id": "P1710e72c8bad7608",
+  "label": "TP",
+  "reason": "id comes from the request URL. join(dir,id) normalizes ../, and the startsWith(dir) guard has no separator, so a sibling directory sharing the prefix (e.g. /app/public-secret) escapes the root."
+ },
+ {
+  "id": "P2e11579ef9eee22e",
+  "label": "TP",
+  "reason": "fs.stat on a path guarded only by startsWith(dir) without a trailing separator; sibling-prefix directories bypass the root restriction."
+ },
+ {
+  "id": "P92bb68a1df5e44d0",
+  "label": "TP",
+  "reason": "readFile of a filePath whose guard is a plain prefix check, so sibling-prefix directories are readable via ../ in the id."
+ },
+ {
+  "id": "P1b38a77322ca36e0",
+  "label": "TP",
+  "reason": "The guard on this line is inadequate: startsWith(dir) with no path separator admits sibling directories sharing the prefix, so traversal in id is not fully blocked."
+ },
+ {
+  "id": "P02d51b43b9ce3ee3",
+  "label": "FP",
+  "reason": "moduleName comes from the operator's static plugin configuration, not from request data. Path is a manifest read under the local GOPATH."
+ },
+ {
+  "id": "P06159e3bb050151d",
+  "label": "FP",
+  "reason": "Opens the manifest at a path built from the operator-configured module name; not attacker controlled."
+ },
+ {
+  "id": "P1147233031b05d3b",
+  "label": "FP",
+  "reason": "Archive path built from operator-configured plugin name and version; MkdirAll on a trusted local config value."
+ },
+ {
+  "id": "Pd01b28caac5d8979",
+  "label": "FP",
+  "reason": "os.Create on an archive path from static config plugin name/version; the response body is only written content."
+ },
+ {
+  "id": "P276446afb5ad1761",
+  "label": "FP",
+  "reason": "dest built from operator-configured plugin name under the sources directory; trusted input."
+ },
+ {
+  "id": "Pf88c380ec030d369",
+  "label": "FP",
+  "reason": "dest uses the configured plugin name, which is trusted operator input. This line is not the zip entry handling."
+ },
+ {
+  "id": "P0eee0207daac8ab9",
+  "label": "FP",
+  "reason": "Generic helper runs Popen with an argv list and no shell. Callers build the argv, and no untrusted shell string is involved."
+ },
+ {
+  "id": "P864b1312d06aa2a2",
+  "label": "FP",
+  "reason": "sp.call with an argv list and no shell; helper function, with no concrete untrusted data shown."
+ },
+ {
+  "id": "Pac230b9a06a7daac",
+  "label": "FP",
+  "reason": "sp.call with an argv list and no shell in a helper; no attacker-controlled command shown."
+ },
+ {
+  "id": "P87e6779731b4910f",
+  "label": "FP",
+  "reason": "read_utf8 opens a path that callers take from server config or admin-chosen files; not request-controlled."
+ },
+ {
+  "id": "Pa68e4132d28bb3f6",
+  "label": "FP",
+  "reason": "torch.load of optimizer state from the operator's own resume-checkpoint directory (CLI arg); local trusted path."
+ },
+ {
+  "id": "Pdc86b344a7b3cff5",
+  "label": "FP",
+  "reason": "torch.load of scheduler state from the operator-supplied local checkpoint directory; trusted training input."
+ },
+ {
+  "id": "P9bea5d2826213203",
+  "label": "FP",
+  "reason": "torch.load of pytorch_model.bin from the operator-specified resume_from_checkpoint path in a training CLI; not remote input."
+ },
+ {
+  "id": "P4e7a3b47f0fdc2dd",
+  "label": "FP",
+  "reason": "pickle.loads on tensors exchanged between the project's own distributed ranks (all-gather); internal, not external input."
+ },
+ {
+  "id": "Pbd2f341639702cb4",
+  "label": "TP",
+  "reason": "load_state_file uses torch.load without weights_only on weights_only pickle files from a model_id that may be fetched from the hub via snapshot_download; a malicious adapter repo gives code execution."
+ },
+ {
+  "id": "P44134124469f6993",
+  "label": "TP",
+  "reason": "container name is supplied via the API (ADD permission) and joined as tmp_+container under the storage folder with no sanitisation; ../ in the name allows writing files outside it."
+ },
+ {
+  "id": "P8d7ce33cf1dd4117",
+  "label": "TP",
+  "reason": "os.path.join with a user-supplied container name and no traversal check; arbitrary file write via ../ with attacker data."
+ },
+ {
+  "id": "P490d6ec2bf50ac8a",
+  "label": "TP",
+  "reason": "upload_container opens storage_folder/tmp_+filename for writing; filename is client controlled with no sanitisation, enabling path traversal."
+ },
+ {
+  "id": "Pa9a32d21fc952ade",
+  "label": "TP",
+  "reason": "Client filename joined into the write path with no validation; traversal sequences escape the storage folder."
+ },
+ {
+  "id": "P4fb1ce50e056db65",
+  "label": "FP",
+  "reason": "imaging.Decode of an uploaded image to make a thumbnail; standard image decoding, not type-constructing deserialization. The rule's track record is low."
+ },
+ {
+  "id": "P2e28cb27f1abf06e",
+  "label": "TP",
+  "reason": "create.Filename is user-supplied and substituted into the path template, then joined under the data dir with no check; ../ in the filename lets an uploader write outside the assets folder."
+ },
+ {
+  "id": "Pbac7c85ed7205b9e",
+  "label": "TP",
+  "reason": "Uploaded create.Filename is substituted into the storage path template with no sanitisation; '../' in the filename escapes the data dir for MkdirAll."
+ },
+ {
+  "id": "P7a42e97c33c4ba68",
+  "label": "TP",
+  "reason": "os.Create on osPath built from the user-supplied upload filename via template substitution; no base-dir confinement check."
+ },
+ {
+  "id": "Pa8b0f8712c8a02a4",
+  "label": "TP",
+  "reason": "WriteFile to the same unconfined path derived from the upload filename allows arbitrary file write via traversal."
+ },
+ {
+  "id": "P41880226ef56e08b",
+  "label": "FP",
+  "reason": "Join of data dir with resource.Reference, a DB value the server wrote itself; the attacker-controlled part is the write-side finding."
+ },
+ {
+  "id": "P13faa0d2c2b49970",
+  "label": "FP",
+  "reason": "Opens a path read from the stored resource Reference, set by the server at save time; read-side sink is not independently attacker-controlled."
+ },
+ {
+  "id": "Pfda3d1009eb10eb3",
+  "label": "FP",
+  "reason": "exec command is the configured library path plus escapeshellarg'd source and destination and an int quality; no injectable input."
+ },
+ {
+  "id": "P19c4c291bb129334",
+  "label": "FP",
+  "reason": "This is a guarded getattr wrapper in the sandbox interpreter that rejects dunder names; no code evaluation occurs."
+ },
+ {
+  "id": "P5756e0a0ca44db2b",
+  "label": "FP",
+  "reason": "evaluate_attribute rejects dunder attributes before getattr; it is the sandbox guard, not an eval sink."
+ },
+ {
+  "id": "Pc5ba5f7d7f68dc34",
+  "label": "UNCLEAR",
+  "reason": "AugAssign attribute read calls getattr without the dunder check used elsewhere. Exploitability is limited since the later set_value probably fails, but it is a possible sandbox gap."
+ },
+ {
+  "id": "P62e2d504b66e497d",
+  "label": "FP",
+  "reason": "Path comes from the service's own result JSON on the local task dir; not remote-attacker-controlled input in the client's normal use."
+ },
+ {
+  "id": "P68f64fb3d444498f",
+  "label": "FP",
+  "reason": "error_json_path is an internal path from the local service process, opened for JSON reading; no untrusted source."
+ },
+ {
+  "id": "P8743e784a9737bf7",
+  "label": "UNCLEAR",
+  "reason": "notebook_path arrives via the gRPC request and only needs an .ipynb suffix, then is read. Reach depends on who can call the endpoint, and the read is limited to .ipynb files."
+ },
+ {
+  "id": "Pfb4b21685d651b2d",
+  "label": "FP",
+  "reason": "Authenticated config setter returns the stored config object via res.send; no markup built and no eval present."
+ },
+ {
+  "id": "Pb1239751e2a6fb5b",
+  "label": "TP",
+  "reason": "Bulk-import attachment path from import data is joined to basePath with no traversal check, then opened; a crafted import can read arbitrary server files (admin-run import)."
+ },
+ {
+  "id": "P65c8aa27fc2beaf8",
+  "label": "TP",
+  "reason": "filepath.Join(basePath, attachment path from import JSONL) with no '..' rejection or root check; the result is later opened from the filesystem."
+ },
+ {
+  "id": "P84a165004d3e91a7",
+  "label": "TP",
+  "reason": "User profile image path from import data joined to basePath unchecked; reaches os.Open in importProfileImage."
+ },
+ {
+  "id": "P8e06f433976ffcec",
+  "label": "TP",
+  "reason": "Bot profile image path from import data joined to basePath without traversal validation; reaches os.Open."
+ },
+ {
+  "id": "P2e84009bb7ed2b55",
+  "label": "TP",
+  "reason": "Emoji image path from import data joined to basePath without traversal validation; reaches os.Open in importEmoji."
+ },
+ {
+  "id": "P171f5b3662dcd494",
+  "label": "TP",
+  "reason": "os.Open of data.ProfileImage from import data, already joined to basePath with no confinement; arbitrary local file read via crafted import."
+ },
+ {
+  "id": "Pdf76337f09e0150a",
+  "label": "TP",
+  "reason": "os.Open(*data.Image) uses an emoji image path from import data with no root check; arbitrary file read, then written as the emoji."
+ },
+ {
+  "id": "Pca6dff606499f5f4",
+  "label": "FP",
+  "reason": "File name derives from the component's registered class name, not request data; the snapshot is checksum-verified."
+ },
+ {
+  "id": "Paf07ab27c178e9a8",
+  "label": "FP",
+  "reason": "The exec filename is a server-generated temp or cache path; no request value reaches it unescaped in normal use."
+ },
+ {
+  "id": "P44f46cac374838ec",
+  "label": "TP",
+  "reason": "ErrorImage echoes $text, which includes debug and error messages carrying request-derived values (src and file names), into HTML without htmlspecialchars; reflected XSS."
+ },
+ {
+  "id": "P6f34bda350e5b011",
+  "label": "TP",
+  "reason": "The headers-already-sent branch echoes $text unescaped inside HTML pre, and $text contains request-derived error details; reflected XSS."
+ },
+ {
+  "id": "P048f7a4e398455e1",
+  "label": "TP",
+  "reason": "Fallback branch echoes the unescaped $text, which carries request-influenced error messages, as HTML; reflected XSS."
+ },
+ {
+  "id": "P507904bd93c2e94b",
+  "label": "FP",
+  "reason": "unlink of the server-generated temp .bmp file name; the filename is internal, not user input."
+ },
+ {
+  "id": "Pd7d233be98714673",
+  "label": "FP",
+  "reason": "file_exists on an internal temp output filename; no attacker-controlled path."
+ },
+ {
+  "id": "Pf3bf2ce0b036e4d4",
+  "label": "FP",
+  "reason": "fopen on the output filename parameter given by phpThumb internals (tempnam); not user-supplied."
+ },
+ {
+  "id": "P3ba97282f45d1782",
+  "label": "FP",
+  "reason": "fopen for writing PNG output to a caller-supplied internal filename; trusted temp path in documented use."
+ },
+ {
+  "id": "P76307d4dfe6878e7",
+  "label": "FP",
+  "reason": "unlink of the internal output file after a failed or empty cjpeg result; the path is not attacker-controlled."
+ },
+ {
+  "id": "Pefb7db785a842139",
+  "label": "FP",
+  "reason": "file_exists on a GIF path in a helper; callers pass server-resolved source paths, only an existence check, no content leak."
+ },
+ {
+  "id": "P9860c0beb3b952f3",
+  "label": "FP",
+  "reason": "phpThumb internal loadFile reads a GIF path already resolved by the library; no evident attacker-controlled traversal here."
+ },
+ {
+  "id": "P04e2e4ac20c31fa0",
+  "label": "FP",
+  "reason": "getSize opens a path supplied by internal callers after phpThumb source resolution; library plumbing, not a direct untrusted sink."
+ },
+ {
+  "id": "P7a8b51bf0fcf6c8a",
+  "label": "FP",
+  "reason": "is_file/is_writable existence checks inside RenderToFile; the filename comes from the calling code and URLs are rejected."
+ },
+ {
+  "id": "P86081cdaf5fdc882",
+  "label": "FP",
+  "reason": "Join of challDir, constant dir and random name; no attacker-controlled segment on this line."
+ },
+ {
+  "id": "P2ced92e46bc0cdb4",
+  "label": "FP",
+  "reason": "MkdirAll of the constant-plus-random directory; not attacker steerable (challDir is trusted)."
+ },
+ {
+  "id": "P59cf7e19c14a0fe4",
+  "label": "TP",
+  "reason": "Zip entry name f.Name from a base64 user-supplied archive is joined into the path with no check that it stays under cd; classic zip slip."
+ },
+ {
+  "id": "P41057b51098da384",
+  "label": "TP",
+  "reason": "MkdirAll on the dir of the unvalidated zip entry path; '../' entries create directories outside the scenario dir."
+ },
+ {
+  "id": "P27514e4a7338dd1f",
+  "label": "TP",
+  "reason": "OpenFile with O_CREATE on an unvalidated zip-entry path writes attacker content outside the extraction root (zip slip, mode 0777)."
+ },
+ {
+  "id": "Pf7fa9f6eee90b1be",
+  "label": "FP",
+  "reason": "Expressions are parsed with acorn, checked by validateAST and run by a custom AST interpreter, not eval/Function; no code execution sink."
+ },
+ {
+  "id": "P16b7727697b9d5dd",
+  "label": "FP",
+  "reason": "Helm joins the dependency name under the local charts directory only to load an already-chosen local chart; the chart is operator-supplied, no meaningful attacker boundary."
+ },
+ {
+  "id": "P6826891b413c1001",
+  "label": "FP",
+  "reason": "Path is resolved and checked against the vault root, os.walk does not follow links, and the user picks input_dir; the prefix check is weak but the files come from the walk."
+ },
+ {
+  "id": "P89978d5066f7349f",
+  "label": "UNCLEAR",
+  "reason": "Path built from log_key parts with no traversal check; whether run_id or step_key can carry '..' from a request depends on webserver callers not shown."
+ },
+ {
+  "id": "P984623836c94a715",
+  "label": "FP",
+  "reason": "os.remove only on files derived from log_key by internal delete_logs callers (run ids); no evident untrusted caller."
+ },
+ {
+  "id": "Pef88812a80891a38",
+  "label": "FP",
+  "reason": "Join of base_dir and prefix in delete_logs; prefix comes from internal run-deletion code, not user input."
+ },
+ {
+  "id": "P3775d191a2e8d85b",
+  "label": "FP",
+  "reason": "rmtree guarded by exists/isdir on a prefix derived internally by delete_logs callers; no attacker-controlled path shown."
+ },
+ {
+  "id": "P2404b356e3ece0cc",
+  "label": "UNCLEAR",
+  "reason": "Reads a path from log_key with no confinement; exploitability depends on whether the download endpoint passes unvalidated run_id/key."
+ },
+ {
+  "id": "P12f0506fa982d3da",
+  "label": "UNCLEAR",
+  "reason": "Central path join uses namespace and filebase unvalidated; risk depends on callers like the download route which are outside the context."
+ },
+ {
+  "id": "Pa1ac3dd6fe363b56",
+  "label": "UNCLEAR",
+  "reason": "read_logs_file opens a path built from run_id and key (download route parameters) without a confinement check; reachability of traversal is not decidable here."
+ },
+ {
+  "id": "P4146561235d92750",
+  "label": "TP",
+  "reason": "Another editor's user name is echoed raw into an HTML attribute and body; a user who sets a malicious name gets stored XSS against the viewer."
+ },
+ {
+  "id": "Pbaf8271a119cdece",
+  "label": "TP",
+  "reason": "Lock-holder name printed unescaped to another user's page; stored XSS across users."
+ },
+ {
+  "id": "Pf0c48f99b8c578c7",
+  "label": "TP",
+  "reason": "Lock-holder email printed unescaped in the page seen by other editors; stored XSS."
+ },
+ {
+  "id": "Pce7e8ee5e4f80eb5",
+  "label": "FP",
+  "reason": "Prints the current user's own name on their own dashboard; self-XSS only, no cross-user exposure."
+ },
+ {
+  "id": "P2ba4a1b0c2365435",
+  "label": "FP",
+  "reason": "Current user's own name on their own dashboard; self-only, no other victim."
+ },
+ {
+  "id": "P99736765e01b39b5",
+  "label": "FP",
+  "reason": "Current user's own email shown to themselves; self-XSS only."
+ },
+ {
+  "id": "Pfedebb4ec7ff6a39",
+  "label": "FP",
+  "reason": "Greeting with the viewer's own name; the attacker would only attack themselves."
+ },
+ {
+  "id": "Pd9fe5724c9778930",
+  "label": "FP",
+  "reason": "Layout avatar attribute shows the logged-in user's own name; self-reflection only."
+ },
+ {
+  "id": "P46eb25fca60abd0f",
+  "label": "FP",
+  "reason": "Account popout shows the current user's own name; no cross-user path."
+ },
+ {
+  "id": "Pf5d8ddd4119ac102",
+  "label": "FP",
+  "reason": "Own name in the account menu; self-only."
+ },
+ {
+  "id": "P02b87ce051fc10a0",
+  "label": "FP",
+  "reason": "Own email in the account menu; self-only."
+ },
+ {
+  "id": "P3411df6a182277ae",
+  "label": "TP",
+  "reason": "User display name is echoed unescaped into an HTML attribute (name=\"<?= $this['user/name'] ?>\"), while adjacent lines use escape(). A user-set name containing a quote can inject attributes and script, which is stored XSS."
+ },
+ {
+  "id": "P6e3a1a65b1055171",
+  "label": "FP",
+  "reason": "readdir inside searchFiles walks from a root the handler validates against allowed directories. Each child path is also checked with validatePath, and failures are skipped. The path is guarded."
+ }
+]

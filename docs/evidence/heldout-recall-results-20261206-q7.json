@@ -1,0 +1,517 @@
+{
+ "schema": "factory.recall-heldout-result.v1",
+ "recorded_at": "2026-12-06",
+ "plan": {
+  "file": "fresh-test-plan-q7.json",
+  "sha256_at_scan": "04a2b4414409346f54b612df08df07ef7731687161d5eb6cccf7d937f5bb407e"
+ },
+ "cohort": {
+  "file": "heldout-recall-manifest-20261206-q7.json",
+  "cases_sha256": "12d89c259ea7aeff516495732e8e7730aae7327051eae82bffa1b92989a9e149",
+  "registered": 119
+ },
+ "run": {
+  "who": "Codex on MSI",
+  "commit": "ff2ae77aff32d3a3c1e683ea995bf200d10a1c66",
+  "pins": "17 of 17 checked before scanning (pins ok)",
+  "engine": {
+   "executable": "opengrep.exe",
+   "executable_sha256": "fae553cdfd1badcb30a480ec5c47e3e14355744167bff4303dc45ab436253e7a",
+   "version": "2.1.0"
+  },
+  "engine_args": [
+   "--timeout=15",
+   "--jobs=1"
+  ],
+  "case_workers": 4,
+  "fresh_evaluations": 1,
+  "timeouts": 0,
+  "unreadable_reports": 0
+ },
+ "files": {
+  "q7-baseline-score.json": "e6cbf271e1f5f7206bb52a2e1a740b3c3f951c817dbb5507764f7d420fe5b6e0",
+  "q7-sink-score.json": "cb0f0bf5320f0d9e817edb60b790b158de6d6711911ea96ce4986d51b68f0f08",
+  "q7-evaluation.json": "ebad0be9c2f36e2aec39c40264904f3da2521278658fd6239fcb13e61d2a0ad2",
+  "work-sink-q7.tgz": "c19b9b5422b0fe22864e30757a663f16750a523b8b6cff762d5ac7d76c253ae8",
+  "goldfish-packets.json": "2febe0ebabf823b2c64b5d8813bbbbcb8fecc120cf1a7a9046656cf39c3ca123",
+  "elephant-packets.json": "741442ea0f8427209a5699d4fe591fbecd6a55b84dd0aee823cb672d0c56d786"
+ },
+ "status_counts": {
+  "scored": 105,
+  "no_in_language_source_change": 14
+ },
+ "primary": {
+  "union_recall": {
+   "hits": 50,
+   "of": 119,
+   "rate": 0.4202,
+   "wilson95": [
+    0.3353,
+    0.51
+   ],
+   "metric": "Union strict fix-hunk hits (baseline OR sink coverage) over all 119 registered advisories"
+  },
+  "router_top5_reach": {
+   "hits": 35,
+   "of": 119,
+   "rate": 0.2941,
+   "wilson95": [
+    0.2197,
+    0.3814
+   ],
+   "metric": "Advisories whose first 5 routed lines include a family-matching fix-hunk alert, no focus"
+  },
+  "router_top5_precision": {
+   "hits": 50,
+   "of": 200,
+   "rate": 0.25,
+   "wilson95": [
+    0.1951,
+    0.3143
+   ],
+   "metric": "Final TP over the 200 sampled routed top-5 lines (population A), UNCLEAR not TP"
+  }
+ },
+ "baseline": {
+  "hits": 17,
+  "of": 119,
+  "rate": 0.1429,
+  "wilson95": [
+   0.0911,
+   0.2169
+  ]
+ },
+ "sink_coverage": {
+  "hits": 47,
+  "of": 119,
+  "rate": 0.395,
+  "wilson95": [
+   0.3117,
+   0.4848
+  ]
+ },
+ "union_gain_over_baseline": 33,
+ "baseline_only_hits": 3,
+ "secondary": {
+  "triage_with_family_focus": {
+   "top_1": {
+    "hits": 21,
+    "of": 119,
+    "rate": 0.1765,
+    "wilson95": [
+     0.1184,
+     0.2548
+    ]
+   },
+   "top_3": {
+    "hits": 30,
+    "of": 119,
+    "rate": 0.2521,
+    "wilson95": [
+     0.1827,
+     0.337
+    ]
+   },
+   "top_5": {
+    "hits": 38,
+    "of": 119,
+    "rate": 0.3193,
+    "wilson95": [
+     0.2423,
+     0.4076
+    ]
+   },
+   "top_10": {
+    "hits": 43,
+    "of": 119,
+    "rate": 0.3613,
+    "wilson95": [
+     0.2806,
+     0.4507
+    ]
+   }
+  },
+  "triage_without_focus": {
+   "top_1": {
+    "hits": 18,
+    "of": 119,
+    "rate": 0.1513,
+    "wilson95": [
+     0.0979,
+     0.2265
+    ]
+   },
+   "top_3": {
+    "hits": 28,
+    "of": 119,
+    "rate": 0.2353,
+    "wilson95": [
+     0.1681,
+     0.319
+    ]
+   },
+   "top_5": {
+    "hits": 35,
+    "of": 119,
+    "rate": 0.2941,
+    "wilson95": [
+     0.2197,
+     0.3814
+    ]
+   },
+   "top_10": {
+    "hits": 41,
+    "of": 119,
+    "rate": 0.3445,
+    "wilson95": [
+     0.2652,
+     0.4336
+    ]
+   }
+  },
+  "triage_without_priors": {
+   "top_1": {
+    "hits": 16,
+    "of": 119,
+    "rate": 0.1345,
+    "wilson95": [
+     0.0845,
+     0.2073
+    ]
+   },
+   "top_3": {
+    "hits": 26,
+    "of": 119,
+    "rate": 0.2185,
+    "wilson95": [
+     0.1537,
+     0.3009
+    ]
+   },
+   "top_5": {
+    "hits": 35,
+    "of": 119,
+    "rate": 0.2941,
+    "wilson95": [
+     0.2197,
+     0.3814
+    ]
+   },
+   "top_10": {
+    "hits": 41,
+    "of": 119,
+    "rate": 0.3445,
+    "wilson95": [
+     0.2652,
+     0.4336
+    ]
+   }
+  },
+  "router_without_focus": {
+   "top_1": {
+    "hits": 25,
+    "of": 119,
+    "rate": 0.2101,
+    "wilson95": [
+     0.1465,
+     0.2918
+    ]
+   },
+   "top_3": {
+    "hits": 31,
+    "of": 119,
+    "rate": 0.2605,
+    "wilson95": [
+     0.19,
+     0.346
+    ]
+   },
+   "top_5": {
+    "hits": 35,
+    "of": 119,
+    "rate": 0.2941,
+    "wilson95": [
+     0.2197,
+     0.3814
+    ]
+   },
+   "top_10": {
+    "hits": 40,
+    "of": 119,
+    "rate": 0.3361,
+    "wilson95": [
+     0.2576,
+     0.425
+    ]
+   }
+  },
+  "confirmed_tier": {
+   "lines": 70,
+   "fix_hunk_lines": 33,
+   "advisories_with_confirmed_fix_hunk": {
+    "hits": 18,
+    "of": 119,
+    "rate": 0.1513,
+    "wilson95": [
+     0.0979,
+     0.2265
+    ]
+   },
+   "precision": {
+    "hits": 65,
+    "of": 70,
+    "rate": 0.9286,
+    "wilson95": [
+     0.8434,
+     0.9691
+    ],
+    "note": "All 70 confirmed lines were labelled (37 drawn into A, 33 as population B)."
+   }
+  },
+  "precision_lenient_A": {
+   "hits": 54,
+   "of": 200,
+   "rate": 0.27,
+   "wilson95": [
+    0.2132,
+    0.3354
+   ]
+  },
+  "precision_A_by_tier": {
+   "ast_sink": [
+    38,
+    144
+   ],
+   "text_lead": [
+    12,
+    56
+   ]
+  },
+  "precision_A_by_route": {
+   "both-tp": [
+    22,
+    23
+   ],
+   "elephant-tp": [
+    13,
+    14
+   ],
+   "elephant-unclear": [
+    4,
+    8
+   ],
+   "elephant-fp": [
+    1,
+    4
+   ],
+   "goldfish-fp": [
+    10,
+    151
+   ]
+  },
+  "precision_B": {
+   "hits": 30,
+   "of": 33,
+   "rate": 0.9091,
+   "wilson95": [
+    0.7643,
+    0.9686
+   ]
+  },
+  "sampled_fix_hunk_lines": {
+   "A": [
+    21,
+    30
+   ],
+   "B": [
+    18,
+    19
+   ],
+   "note": "[final TP, lines on a scored fix hunk]"
+  },
+  "first_pass_agreement": [
+   199,
+   233
+  ],
+  "adjudicated": 41,
+  "repository_disjoint_subset": {
+   "registered": 72,
+   "triage_without_focus": {
+    "top_1": {
+     "hits": 11,
+     "of": 72,
+     "rate": 0.1528,
+     "wilson95": [
+      0.0875,
+      0.2532
+     ]
+    },
+    "top_3": {
+     "hits": 18,
+     "of": 72,
+     "rate": 0.25,
+     "wilson95": [
+      0.1644,
+      0.3609
+     ]
+    },
+    "top_5": {
+     "hits": 19,
+     "of": 72,
+     "rate": 0.2639,
+     "wilson95": [
+      0.1759,
+      0.3758
+     ]
+    },
+    "top_10": {
+     "hits": 24,
+     "of": 72,
+     "rate": 0.3333,
+     "wilson95": [
+      0.2353,
+      0.4482
+     ]
+    }
+   },
+   "triage_without_priors": {
+    "top_1": {
+     "hits": 8,
+     "of": 72,
+     "rate": 0.1111,
+     "wilson95": [
+      0.0574,
+      0.2042
+     ]
+    },
+    "top_3": {
+     "hits": 15,
+     "of": 72,
+     "rate": 0.2083,
+     "wilson95": [
+      0.1305,
+      0.3157
+     ]
+    },
+    "top_5": {
+     "hits": 19,
+     "of": 72,
+     "rate": 0.2639,
+     "wilson95": [
+      0.1759,
+      0.3758
+     ]
+    },
+    "top_10": {
+     "hits": 24,
+     "of": 72,
+     "rate": 0.3333,
+     "wilson95": [
+      0.2353,
+      0.4482
+     ]
+    }
+   },
+   "router_without_focus": {
+    "top_1": {
+     "hits": 15,
+     "of": 72,
+     "rate": 0.2083,
+     "wilson95": [
+      0.1305,
+      0.3157
+     ]
+    },
+    "top_3": {
+     "hits": 20,
+     "of": 72,
+     "rate": 0.2778,
+     "wilson95": [
+      0.1876,
+      0.3905
+     ]
+    },
+    "top_5": {
+     "hits": 20,
+     "of": 72,
+     "rate": 0.2778,
+     "wilson95": [
+      0.1876,
+      0.3905
+     ]
+    },
+    "top_10": {
+     "hits": 23,
+     "of": 72,
+     "rate": 0.3194,
+     "wilson95": [
+      0.2233,
+      0.4339
+     ]
+    }
+   },
+   "confirmed": {
+    "lines": 37,
+    "fix_hunk_lines": 19,
+    "advisories_with_confirmed_fix_hunk": {
+     "hits": 12,
+     "of": 72,
+     "rate": 0.1667,
+     "wilson95": [
+      0.098,
+      0.2691
+     ]
+    }
+   }
+  },
+  "alerts_in_changed_files": 3405,
+  "alerts_per_scored_case": 32.43
+ },
+ "router_run": {
+  "goldfish": {
+   "packets": 937,
+   "batches": 19,
+   "model": "Claude Haiku",
+   "labels": {
+    "FP": 695,
+    "UNCLEAR": 182,
+    "TP": 60
+   }
+  },
+  "elephant": {
+   "packets": 242,
+   "batches": 9,
+   "model": "Claude Sonnet",
+   "labels": {
+    "FP": 148,
+    "TP": 70,
+    "UNCLEAR": 24
+   }
+  },
+  "missing_verdicts": {
+   "goldfish": 0,
+   "elephant": 0
+  },
+  "unreadable": 0,
+  "inputs": {
+   "score": "cb0f0bf5320f0d9e817edb60b790b158de6d6711911ea96ce4986d51b68f0f08",
+   "goldfish": "4f2c2a8a5dbe668e8edaa55375b47365fce72a0ce96bd0de13e669d98af4932f",
+   "elephant": "fc1a1067644fab05cc1839cdb6723090180977d7959682c023068834d9651b04",
+   "subset": "6f4d53757926a45bea8261ad3c920f3224479552ca498d00b61306ba64476253"
+  }
+ },
+ "labelling": {
+  "reviewers": "Claude Opus and Claude Sonnet blind and independent; Claude Fable adjudicated every disagreement and UNCLEAR (41 lines).",
+  "blinding": "No advisory, CWE, fix, hunk, route or score shown; populations A and B shuffled together under fresh ids."
+ },
+ "comparison": {
+  "q6": "Different advisories, context only: union 58/132 (43.9%), family-focused top-5 50/132 (37.9%), triage top-5 precision 28/200 (14.0%)."
+ },
+ "limitations": [
+  "Verifiers and labellers are all Claude models; their judgements may be correlated, so confirmed-tier precision is model-judged, not human-judged.",
+  "47 of 119 advisories share a repository with earlier evidence; the repository-disjoint subset is reported.",
+  "Router top-5 reach equals triage top-5 reach (35/119): the router reorders within the top 15 and wins at top 1 (25 vs 18), not at top 5.",
+  "Goldfish false negatives: 10 of the 151 sampled lines the goldfish ruled out (goldfish-fp) were judged real by the labellers (6.6%); they stay in the list but are read last."
+ ],
+ "evidence_dir": "q7-lead-router/"
+}

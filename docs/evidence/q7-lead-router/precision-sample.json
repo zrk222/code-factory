@@ -1,0 +1,2162 @@
+{
+ "schema": "factory.lead-router-precision-sample.v1",
+ "evaluation_sha256": "37f370c262984b3bf01363085008d1ae37ee3c5f126a3adc459d04bc59ef6684",
+ "seed": "q7-lead-precision-20261206",
+ "population": 399,
+ "size": 200,
+ "lines": [
+  {
+   "id": "P32e38e28f6edc378",
+   "case": "GHSA-c5xf-rmv4-j85h",
+   "path": "concrete/src/User/Search/ColumnSet/DefaultSet.php",
+   "line": 28,
+   "rules": [
+    "lead.html-text-interpolation"
+   ]
+  },
+  {
+   "id": "Pc0570426cb1af781",
+   "case": "GHSA-45qj-4xq3-3c45",
+   "path": "src/Markdownify.ts",
+   "line": 138,
+   "rules": [
+    "lead.sql-text-interpolation"
+   ]
+  },
+  {
+   "id": "Pbc3a78440d30487a",
+   "case": "GHSA-3wgq-wrwc-vqmv",
+   "path": "src/entry.rs",
+   "line": 285,
+   "rules": [
+    "rust.sink-path"
+   ]
+  },
+  {
+   "id": "P2cd71a2b0f900c9e",
+   "case": "GHSA-6v92-r5mx-h5fx",
+   "path": "src/smolagents/local_python_executor.py",
+   "line": 505,
+   "rules": [
+    "lead.sql-text-interpolation"
+   ]
+  },
+  {
+   "id": "Pcf5a4379bf63d295",
+   "case": "GHSA-gxw4-4fc5-9gr5",
+   "path": "src/utils/fetch-with-retry.ts",
+   "line": 42,
+   "rules": [
+    "lead.command-text"
+   ]
+  },
+  {
+   "id": "P02f226ee7a57ba67",
+   "case": "GHSA-49pv-gwxp-532r",
+   "path": "server/router.go",
+   "line": 1036,
+   "rules": [
+    "go.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "Pf35509cefb0a05f0",
+   "case": "GHSA-c5xf-rmv4-j85h",
+   "path": "concrete/controllers/single_page/dashboard/users/search.php",
+   "line": 101,
+   "rules": [
+    "php.sink-input-to-path"
+   ]
+  },
+  {
+   "id": "P0fb237ded96ba239",
+   "case": "GHSA-6v92-r5mx-h5fx",
+   "path": "src/smolagents/local_python_executor.py",
+   "line": 49,
+   "rules": [
+    "lead.code-eval-text"
+   ]
+  },
+  {
+   "id": "P84e10f5095a0097c",
+   "case": "GHSA-4wcm-7hjf-6xw5",
+   "path": "src/checkoutToNew.js",
+   "line": 8,
+   "rules": [
+    "js.sink-html-output"
+   ]
+  },
+  {
+   "id": "P571d9f5396f06e53",
+   "case": "GHSA-hfmv-hhh3-43f2",
+   "path": "packages/nodes-base/nodes/Wait/Wait.node.ts",
+   "line": 528,
+   "rules": [
+    "js.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "Peecb7ccf0be9fd9e",
+   "case": "GHSA-9952-gv64-x94c",
+   "path": "system/Images/Handlers/ImageMagickHandler.php",
+   "line": 287,
+   "rules": [
+    "lead.path-text-join"
+   ]
+  },
+  {
+   "id": "P77730e4c93a42dca",
+   "case": "GHSA-29g5-m8v7-v564",
+   "path": "lib/measured/cache/json.rb",
+   "line": 17,
+   "rules": [
+    "lead.deserialize-call",
+    "ruby.sink-unsafe-deserialization"
+   ]
+  },
+  {
+   "id": "Pa017f1de671db670",
+   "case": "GHSA-46v4-5mc8-q2cf",
+   "path": "src/Controllers/AdminLogController.php",
+   "line": 76,
+   "rules": [
+    "lead.html-text-interpolation"
+   ]
+  },
+  {
+   "id": "P99d9020afc6e1cba",
+   "case": "GHSA-75jv-vfxf-3865",
+   "path": "assemblyline_service_client/task_handler.py",
+   "line": 172,
+   "rules": [
+    "python.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "P8e633d99e205e367",
+   "case": "GHSA-hq25-vp56-qr86",
+   "path": "application/Table/JobFileTable.php",
+   "line": 83,
+   "rules": [
+    "lead.archive-entry-name"
+   ]
+  },
+  {
+   "id": "Pde209bf959d4ee9f",
+   "case": "GHSA-6w8r-xgqq-qg6g",
+   "path": "owa_db.php",
+   "line": 764,
+   "rules": [
+    "lead.sql-text-interpolation"
+   ]
+  },
+  {
+   "id": "P723e05af109472c5",
+   "case": "GHSA-54xv-94qv-2gfg",
+   "path": "packages/common/src/expression.ts",
+   "line": 89,
+   "rules": [
+    "lead.code-eval-text"
+   ]
+  },
+  {
+   "id": "P1b38a77322ca36e0",
+   "case": "GHSA-mm3p-j368-7jcr",
+   "path": "src/storage/node-fs.ts",
+   "line": 46,
+   "rules": [
+    "lead.path-text-join"
+   ]
+  },
+  {
+   "id": "Pe64c3c46e65cc3e6",
+   "case": "GHSA-wpwj-69cm-q9c5",
+   "path": "client.go",
+   "line": 286,
+   "rules": [
+    "go.sink-tls-verification-off",
+    "lead.tls-verification-text"
+   ]
+  },
+  {
+   "id": "P69339b92e06c35da",
+   "case": "GHSA-x6ww-pf9m-m73m",
+   "path": "monai/apps/utils.py",
+   "line": 296,
+   "rules": [
+    "python.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "Pbd2f341639702cb4",
+   "case": "GHSA-r54c-2xmf-2cf3",
+   "path": "swift/tuners/base.py",
+   "line": 259,
+   "rules": [
+    "lead.deserialize-call",
+    "python.sink-unsafe-deserialization"
+   ]
+  },
+  {
+   "id": "P75cdc10fbc204ba1",
+   "case": "GHSA-526j-mv3p-f4vv",
+   "path": "internal/pkg/store/sql/sqlTs.go",
+   "line": 125,
+   "rules": [
+    "lead.sql-text-interpolation"
+   ]
+  },
+  {
+   "id": "P2fa9e4b457d234b2",
+   "case": "GHSA-gxw4-4fc5-9gr5",
+   "path": "src/utils/fetch-with-retry.ts",
+   "line": 38,
+   "rules": [
+    "lead.command-text"
+   ]
+  },
+  {
+   "id": "P5324ae3bffd8aa93",
+   "case": "GHSA-9952-gv64-x94c",
+   "path": "system/Images/Handlers/ImageMagickHandler.php",
+   "line": 256,
+   "rules": [
+    "lead.xss-url-attribute"
+   ]
+  },
+  {
+   "id": "P175b5964b308e83b",
+   "case": "GHSA-m79r-r765-5f9j",
+   "path": "src/features/Portal/Artifacts/Body/Renderer/SVG.tsx",
+   "line": 74,
+   "rules": [
+    "js.sink-html-output"
+   ]
+  },
+  {
+   "id": "P9160f5398e125f22",
+   "case": "GHSA-c5xf-rmv4-j85h",
+   "path": "concrete/controllers/single_page/dashboard/users/search.php",
+   "line": 657,
+   "rules": [
+    "php.sink-html-output"
+   ]
+  },
+  {
+   "id": "P844570a3ad3bca40",
+   "case": "GHSA-6v92-r5mx-h5fx",
+   "path": "src/smolagents/local_python_executor.py",
+   "line": 47,
+   "rules": [
+    "lead.code-eval-text"
+   ]
+  },
+  {
+   "id": "Pc59589f02d35c47f",
+   "case": "GHSA-wx3r-v6h7-frjp",
+   "path": "internetarchive/utils.py",
+   "line": 279,
+   "rules": [
+    "python.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "Pa5e8c2978c920309",
+   "case": "GHSA-hfcf-79gh-f3jc",
+   "path": "server/router/api/v1/resource_service.go",
+   "line": 297,
+   "rules": [
+    "go.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "P8156d706075ea086",
+   "case": "GHSA-wpwj-69cm-q9c5",
+   "path": "msg.go",
+   "line": 2579,
+   "rules": [
+    "go.sink-param-to-command"
+   ]
+  },
+  {
+   "id": "Pf7c9f0c790240de4",
+   "case": "GHSA-p7q8-grrj-3m8w",
+   "path": "copier/_main.py",
+   "line": 854,
+   "rules": [
+    "python.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "Pc6a94ab193154247",
+   "case": "GHSA-33vc-wfww-vjfv",
+   "path": "packages/jsondiffpatch/src/formatters/html.ts",
+   "line": 88,
+   "rules": [
+    "lead.html-text-interpolation"
+   ]
+  },
+  {
+   "id": "P4144d5d5ae93dc1c",
+   "case": "GHSA-qhxp-v273-g94h",
+   "path": "index.js",
+   "line": 491,
+   "rules": [
+    "js.sink-html-output"
+   ]
+  },
+  {
+   "id": "Pa85f1a864dd62fa3",
+   "case": "GHSA-54xv-94qv-2gfg",
+   "path": "packages/common/src/expression.ts",
+   "line": 234,
+   "rules": [
+    "lead.code-eval-text"
+   ]
+  },
+  {
+   "id": "Pfde03b9db96cab02",
+   "case": "GHSA-vh3f-qppr-j97f",
+   "path": "packages/link/src/Link.ts",
+   "line": 458,
+   "rules": [
+    "lead.xss-url-attribute"
+   ]
+  },
+  {
+   "id": "P1934dbe2cbb3a776",
+   "case": "GHSA-275g-g844-73jh",
+   "path": "crates/matrix-sdk-sqlite/src/event_cache_store.rs",
+   "line": 1701,
+   "rules": [
+    "rust.sink-path"
+   ]
+  },
+  {
+   "id": "Pcf1af1234940d18c",
+   "case": "GHSA-4j5h-mvj3-m48v",
+   "path": "includes/EmbedService/EmbedHtmlFormatter.php",
+   "line": 216,
+   "rules": [
+    "lead.html-text-interpolation"
+   ]
+  },
+  {
+   "id": "P385e40b991bacacd",
+   "case": "GHSA-9965-vmph-33xx",
+   "path": "src/lib/isURL.js",
+   "line": 64,
+   "rules": [
+    "lead.code-eval-text"
+   ]
+  },
+  {
+   "id": "P72b29c7ed9380f49",
+   "case": "GHSA-54j7-grvr-9xwg",
+   "path": "src/index.ts",
+   "line": 368,
+   "rules": [
+    "lead.command-text"
+   ]
+  },
+  {
+   "id": "P3ba433e7542f6eda",
+   "case": "GHSA-xp75-r577-cvhp",
+   "path": "command/server/config.go",
+   "line": 1166,
+   "rules": [
+    "go.sink-unsafe-deserialization",
+    "lead.deserialize-call"
+   ]
+  },
+  {
+   "id": "P88994ab646b35619",
+   "case": "GHSA-m79r-r765-5f9j",
+   "path": "src/features/Portal/Artifacts/Body/Renderer/SVG.tsx",
+   "line": 92,
+   "rules": [
+    "lead.html-text-interpolation"
+   ]
+  },
+  {
+   "id": "Pc76eebca169b6eb1",
+   "case": "GHSA-vj76-c3g6-qr5v",
+   "path": "index.js",
+   "line": 225,
+   "rules": [
+    "lead.archive-entry-name"
+   ]
+  },
+  {
+   "id": "Pd18ddcc1c0e6308d",
+   "case": "GHSA-w3wh-g4m9-783p",
+   "path": "xwiki-rendering-syntaxes/xwiki-rendering-syntax-xhtml/src/main/java/org/xwiki/rendering/internal/parser/xhtml/XHTMLParser.java",
+   "line": 210,
+   "rules": [
+    "java.sink-dynamic-code"
+   ]
+  },
+  {
+   "id": "P607303259cabbb2a",
+   "case": "GHSA-29cq-5w36-x7w3",
+   "path": "src/Mechanisms/HandleComponents/HandleComponents.php",
+   "line": 221,
+   "rules": [
+    "php.sink-input-to-path"
+   ]
+  },
+  {
+   "id": "P1d191c5bd0316adb",
+   "case": "GHSA-q6gg-9f92-r9wg",
+   "path": "pkg/plugins/client.go",
+   "line": 327,
+   "rules": [
+    "go.sink-unsafe-deserialization",
+    "lead.deserialize-call"
+   ]
+  },
+  {
+   "id": "P2e60983824d06c0d",
+   "case": "GHSA-q6gg-9f92-r9wg",
+   "path": "pkg/plugins/client.go",
+   "line": 140,
+   "rules": [
+    "go.sink-dynamic-code",
+    "go.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "P213d2229af78f765",
+   "case": "GHSA-p46v-f2x8-qp98",
+   "path": "adapters/postgres/queries.go",
+   "line": 37,
+   "rules": [
+    "go.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "P35eff4936feb68c3",
+   "case": "GHSA-j2xj-h7w5-r7vp",
+   "path": "index.js",
+   "line": 119,
+   "rules": [
+    "js.sink-html-output"
+   ]
+  },
+  {
+   "id": "Pcf76b0e55a3dfc6d",
+   "case": "GHSA-w765-jm6w-4hhj",
+   "path": "src/collection.ts",
+   "line": 357,
+   "rules": [
+    "lead.html-text-interpolation"
+   ]
+  },
+  {
+   "id": "P7a84dde09bba1522",
+   "case": "GHSA-9w53-xr52-mwgj",
+   "path": "python/sglang/srt/utils/common.py",
+   "line": 2613,
+   "rules": [
+    "lead.deserialize-call",
+    "python.sink-param-to-path",
+    "python.sink-unsafe-deserialization"
+   ]
+  },
+  {
+   "id": "Pb9bd7230e428ef0e",
+   "case": "GHSA-8mx2-rjh8-q3jq",
+   "path": "copyparty/util.py",
+   "line": 3773,
+   "rules": [
+    "lead.deserialize-call",
+    "python.sink-unsafe-deserialization"
+   ]
+  },
+  {
+   "id": "P4ea41394fb79b8fc",
+   "case": "GHSA-9w53-xr52-mwgj",
+   "path": "python/sglang/srt/utils/common.py",
+   "line": 887,
+   "rules": [
+    "python.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "Pee0011f115d6eb7b",
+   "case": "GHSA-w832-w3p8-cw29",
+   "path": "src/backend/imap/user_identity.php",
+   "line": 150,
+   "rules": [
+    "lead.deserialize-call",
+    "php.sink-unsafe-deserialization"
+   ]
+  },
+  {
+   "id": "Pef8913cf691eb918",
+   "case": "GHSA-wx3r-v6h7-frjp",
+   "path": "internetarchive/utils.py",
+   "line": 238,
+   "rules": [
+    "python.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "P0e95f900b9b3fe17",
+   "case": "GHSA-33vc-wfww-vjfv",
+   "path": "packages/jsondiffpatch/src/formatters/html.ts",
+   "line": 131,
+   "rules": [
+    "lead.command-text",
+    "lead.html-text-interpolation"
+   ]
+  },
+  {
+   "id": "P8047e3dc50dde69b",
+   "case": "GHSA-wpwj-69cm-q9c5",
+   "path": "msg.go",
+   "line": 2749,
+   "rules": [
+    "lead.tls-verification-text"
+   ]
+  },
+  {
+   "id": "P1981cbfe1a768327",
+   "case": "GHSA-557j-xg8c-q2mm",
+   "path": "pkg/downloader/manager.go",
+   "line": 451,
+   "rules": [
+    "go.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "Pe6d37285419a4454",
+   "case": "GHSA-5hmf-8wx5-4qq3",
+   "path": "java/fory-core/src/main/java/org/apache/fory/serializer/collection/MapLikeSerializer.java",
+   "line": 971,
+   "rules": [
+    "java.sink-dynamic-code"
+   ]
+  },
+  {
+   "id": "P082c935908dd3460",
+   "case": "GHSA-vh25-5764-9wcr",
+   "path": "packages/git-client/src/GitClient.ts",
+   "line": 235,
+   "rules": [
+    "js.sink-param-to-command"
+   ]
+  },
+  {
+   "id": "P573a5aecbc61d63c",
+   "case": "GHSA-4wcm-7hjf-6xw5",
+   "path": "src/checkout.js",
+   "line": 8,
+   "rules": [
+    "js.sink-html-output"
+   ]
+  },
+  {
+   "id": "Pb1110a4a82eaf778",
+   "case": "GHSA-qhxp-v273-g94h",
+   "path": "index.js",
+   "line": 539,
+   "rules": [
+    "js.sink-html-output",
+    "lead.xss-url-attribute"
+   ]
+  },
+  {
+   "id": "Pd0ed604111bf8e90",
+   "case": "GHSA-hq25-vp56-qr86",
+   "path": "application/Table/JobFileTable.php",
+   "line": 123,
+   "rules": [
+    "lead.archive-entry-name"
+   ]
+  },
+  {
+   "id": "P5119047a36fd1b0c",
+   "case": "GHSA-6xpm-ggf7-wc3p",
+   "path": "src/lib/utils.ts",
+   "line": 663,
+   "rules": [
+    "js.sink-html-output",
+    "lead.code-eval-text"
+   ]
+  },
+  {
+   "id": "P984623836c94a715",
+   "case": "GHSA-q93c-p2mw-p23f",
+   "path": "python_modules/dagster/dagster/_core/storage/local_compute_log_manager.py",
+   "line": 159,
+   "rules": [
+    "python.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "P849255d342432e8e",
+   "case": "GHSA-8mx2-rjh8-q3jq",
+   "path": "copyparty/httpcli.py",
+   "line": 2563,
+   "rules": [
+    "lead.deserialize-call",
+    "python.sink-unsafe-deserialization"
+   ]
+  },
+  {
+   "id": "Pa04ad03859a89007",
+   "case": "GHSA-54xv-94qv-2gfg",
+   "path": "packages/common/src/expression.ts",
+   "line": 307,
+   "rules": [
+    "lead.sql-text-interpolation"
+   ]
+  },
+  {
+   "id": "P412d43d41a6ca4ed",
+   "case": "GHSA-2f28-69j7-85hf",
+   "path": "application/models/Consents_model.php",
+   "line": 244,
+   "rules": [
+    "php.sink-input-to-path"
+   ]
+  },
+  {
+   "id": "Pfe81bea1abcd2224",
+   "case": "GHSA-vxq6-8cwm-wj99",
+   "path": "includes/html/print-alert-templates.php",
+   "line": 53,
+   "rules": [
+    "lead.html-text-interpolation"
+   ]
+  },
+  {
+   "id": "P57e3c0e5d8917380",
+   "case": "GHSA-q6gg-9f92-r9wg",
+   "path": "pkg/plugins/client.go",
+   "line": 115,
+   "rules": [
+    "go.sink-unsafe-deserialization",
+    "lead.deserialize-call"
+   ]
+  },
+  {
+   "id": "P7afeae3759f9bc57",
+   "case": "GHSA-p7q8-grrj-3m8w",
+   "path": "copier/_main.py",
+   "line": 753,
+   "rules": [
+    "python.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "P32c500f3536f9159",
+   "case": "GHSA-j4rj-fgcq-wmqp",
+   "path": "modules/App/layouts/app.php",
+   "line": 84,
+   "rules": [
+    "lead.raw-html-output",
+    "php.sink-html-output"
+   ]
+  },
+  {
+   "id": "P6240e4e790f1c138",
+   "case": "GHSA-hfmv-hhh3-43f2",
+   "path": "packages/nodes-base/nodes/Form/utils.ts",
+   "line": 83,
+   "rules": [
+    "js.sink-html-output"
+   ]
+  },
+  {
+   "id": "P0c2d2c84dc4ca2f9",
+   "case": "GHSA-p2xp-xx3r-mffc",
+   "path": "PyInstaller/loader/pyimod01_archive.py",
+   "line": 199,
+   "rules": [
+    "lead.deserialize-call",
+    "python.sink-unsafe-deserialization"
+   ]
+  },
+  {
+   "id": "P814d2a4bf2b2f1eb",
+   "case": "GHSA-xf8x-j4p2-f749",
+   "path": "packages/internal-helpers/src/path.ts",
+   "line": 105,
+   "rules": [
+    "lead.xss-url-scheme"
+   ]
+  },
+  {
+   "id": "P4781d5f537c2f30c",
+   "case": "GHSA-xf8x-j4p2-f749",
+   "path": "packages/internal-helpers/src/path.ts",
+   "line": 44,
+   "rules": [
+    "js.sink-html-output"
+   ]
+  },
+  {
+   "id": "Paad2e04f89b1b39a",
+   "case": "GHSA-3xw7-v6cj-5q8h",
+   "path": "copier/_main.py",
+   "line": 394,
+   "rules": [
+    "python.sink-param-to-command"
+   ]
+  },
+  {
+   "id": "P4badc9e154fb5bf6",
+   "case": "GHSA-rrgf-hcr9-jq6h",
+   "path": "backend/app.py",
+   "line": 189,
+   "rules": [
+    "python.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "P27002e60c1ffa765",
+   "case": "GHSA-pwh4-6r3m-j2rf",
+   "path": "src/pyload/core/database/file_database.py",
+   "line": 46,
+   "rules": [
+    "python.sink-sql-text"
+   ]
+  },
+  {
+   "id": "Pf69648a70d61e5e2",
+   "case": "GHSA-cmjc-qp7j-xgwr",
+   "path": "components/apimgt/org.wso2.carbon.apimgt.rest.api.publisher.v1/src/main/java/org/wso2/carbon/apimgt/rest/api/publisher/v1/utils/RestApiPublisherUtils.java",
+   "line": 228,
+   "rules": [
+    "java.sink-dynamic-code"
+   ]
+  },
+  {
+   "id": "P2ea02e9f854829d6",
+   "case": "GHSA-4wcm-7hjf-6xw5",
+   "path": "src/checkout.js",
+   "line": 9,
+   "rules": [
+    "js.sink-html-output"
+   ]
+  },
+  {
+   "id": "P4f1c2f3a5f6f97ab",
+   "case": "GHSA-x6ww-pf9m-m73m",
+   "path": "monai/apps/utils.py",
+   "line": 282,
+   "rules": [
+    "python.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "P9027d403472e7bf4",
+   "case": "GHSA-49pv-gwxp-532r",
+   "path": "server/router.go",
+   "line": 1139,
+   "rules": [
+    "go.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "P47c2d5f292dd7dcf",
+   "case": "GHSA-qhxp-v273-g94h",
+   "path": "index.js",
+   "line": 248,
+   "rules": [
+    "js.sink-html-output"
+   ]
+  },
+  {
+   "id": "Pc44e67ead8eb90fe",
+   "case": "GHSA-m63c-3rmg-r2cf",
+   "path": "xwiki-platform-core/xwiki-platform-oldcore/src/main/java/com/xpn/xwiki/internal/template/InternalTemplateManager.java",
+   "line": 1113,
+   "rules": [
+    "java.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "P0311123ad9fd4c7e",
+   "case": "GHSA-557j-xg8c-q2mm",
+   "path": "pkg/downloader/manager.go",
+   "line": 444,
+   "rules": [
+    "go.sink-html-output"
+   ]
+  },
+  {
+   "id": "P5cf716b6721e02d4",
+   "case": "GHSA-5hmf-8wx5-4qq3",
+   "path": "java/fory-core/src/main/java/org/apache/fory/serializer/collection/CollectionLikeSerializer.java",
+   "line": 508,
+   "rules": [
+    "java.sink-dynamic-code"
+   ]
+  },
+  {
+   "id": "Pe516bf1c300536b9",
+   "case": "GHSA-9gh8-9r95-3fc3",
+   "path": "mobsf/DynamicAnalyzer/views/common/device.py",
+   "line": 53,
+   "rules": [
+    "python.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "P89978d5066f7349f",
+   "case": "GHSA-q93c-p2mw-p23f",
+   "path": "python_modules/dagster/dagster/_core/storage/local_compute_log_manager.py",
+   "line": 107,
+   "rules": [
+    "python.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "P3a63c05aed972d0e",
+   "case": "GHSA-rrgf-hcr9-jq6h",
+   "path": "backend/app.py",
+   "line": 633,
+   "rules": [
+    "python.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "Pede0419ab25f8c61",
+   "case": "GHSA-46v4-5mc8-q2cf",
+   "path": "src/Controllers/AdminLogController.php",
+   "line": 108,
+   "rules": [
+    "lead.html-text-interpolation"
+   ]
+  },
+  {
+   "id": "P5e43035ed408fcc3",
+   "case": "GHSA-w3wh-g4m9-783p",
+   "path": "xwiki-rendering-syntaxes/xwiki-rendering-syntax-xhtml/src/main/java/org/xwiki/rendering/internal/parser/xhtml/wikimodel/XWikiCommentHandler.java",
+   "line": 254,
+   "rules": [
+    "java.sink-dynamic-code"
+   ]
+  },
+  {
+   "id": "Pdf76337f09e0150a",
+   "case": "GHSA-wvw2-3jh4-4c39",
+   "path": "server/channels/app/import_functions.go",
+   "line": 2588,
+   "rules": [
+    "go.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "P92bb68a1df5e44d0",
+   "case": "GHSA-mm3p-j368-7jcr",
+   "path": "src/storage/node-fs.ts",
+   "line": 61,
+   "rules": [
+    "js.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "Pa894ae06608b2df6",
+   "case": "GHSA-crcq-738g-pqvc",
+   "path": "src/web/twig/Extension.php",
+   "line": 1227,
+   "rules": [
+    "lead.code-eval-text"
+   ]
+  },
+  {
+   "id": "Pf0c48f99b8c578c7",
+   "case": "GHSA-j4rj-fgcq-wmqp",
+   "path": "modules/App/views/lockedResouce.php",
+   "line": 21,
+   "rules": [
+    "lead.raw-html-output",
+    "php.sink-html-output"
+   ]
+  },
+  {
+   "id": "P6dfed58bb7cd6b0c",
+   "case": "GHSA-3j8r-jf9w-5cmh",
+   "path": "llama-index-integrations/readers/llama-index-readers-obsidian/llama_index/readers/obsidian/base.py",
+   "line": 80,
+   "rules": [
+    "lead.archive-entry-name"
+   ]
+  },
+  {
+   "id": "Pa5d0cef8bb3d64b3",
+   "case": "GHSA-xp75-r577-cvhp",
+   "path": "command/server/config.go",
+   "line": 193,
+   "rules": [
+    "go.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "Pc7beb5d93135f433",
+   "case": "GHSA-vj76-c3g6-qr5v",
+   "path": "index.js",
+   "line": 222,
+   "rules": [
+    "js.sink-param-to-path",
+    "lead.archive-entry-name"
+   ]
+  },
+  {
+   "id": "P5ebeebfdc161b279",
+   "case": "GHSA-j2xj-h7w5-r7vp",
+   "path": "index.js",
+   "line": 116,
+   "rules": [
+    "js.sink-html-output"
+   ]
+  },
+  {
+   "id": "P34f8f2253b19745f",
+   "case": "GHSA-g9hg-qhmf-q45m",
+   "path": "client/src/components/AuthDebugger.tsx",
+   "line": 226,
+   "rules": [
+    "lead.html-text-interpolation"
+   ]
+  },
+  {
+   "id": "P6cf0aa4cbaefa99a",
+   "case": "GHSA-54xv-94qv-2gfg",
+   "path": "packages/common/src/expression.ts",
+   "line": 133,
+   "rules": [
+    "lead.sql-text-interpolation"
+   ]
+  },
+  {
+   "id": "P6826891b413c1001",
+   "case": "GHSA-3j8r-jf9w-5cmh",
+   "path": "llama-index-integrations/readers/llama-index-readers-obsidian/llama_index/readers/obsidian/base.py",
+   "line": 71,
+   "rules": [
+    "lead.path-text-join"
+   ]
+  },
+  {
+   "id": "P995ac769c6391849",
+   "case": "GHSA-rrgf-hcr9-jq6h",
+   "path": "backend/app.py",
+   "line": 190,
+   "rules": [
+    "python.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "Pf5181167aa4686ad",
+   "case": "GHSA-vj76-c3g6-qr5v",
+   "path": "index.js",
+   "line": 161,
+   "rules": [
+    "js.sink-param-to-path",
+    "lead.archive-entry-name"
+   ]
+  },
+  {
+   "id": "P8f43c6b5ba56d9f6",
+   "case": "GHSA-54j7-grvr-9xwg",
+   "path": "src/index.ts",
+   "line": 239,
+   "rules": [
+    "js.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "P7a42e97c33c4ba68",
+   "case": "GHSA-hfcf-79gh-f3jc",
+   "path": "server/router/api/v1/resource_service.go",
+   "line": 311,
+   "rules": [
+    "go.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "Pbeee8d77b5fcad7a",
+   "case": "GHSA-9w53-xr52-mwgj",
+   "path": "python/sglang/srt/utils/common.py",
+   "line": 1224,
+   "rules": [
+    "lead.deserialize-call",
+    "python.sink-unsafe-deserialization"
+   ]
+  },
+  {
+   "id": "Pd0b00a54187363bc",
+   "case": "GHSA-q745-cfqh-hcrw",
+   "path": "phpthumb.class.php",
+   "line": 4386,
+   "rules": [
+    "php.sink-html-output"
+   ]
+  },
+  {
+   "id": "P607bb7db2e450b4c",
+   "case": "GHSA-vf9j-h32g-2764",
+   "path": "src/package-docs-server.ts",
+   "line": 1170,
+   "rules": [
+    "js.sink-html-output"
+   ]
+  },
+  {
+   "id": "Pf89be9e481b4f43d",
+   "case": "GHSA-9mv7-3c64-mmqw",
+   "path": "xml2rfc/parser.py",
+   "line": 492,
+   "rules": [
+    "python.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "Pe2ee93ab8c1455df",
+   "case": "GHSA-29cq-5w36-x7w3",
+   "path": "src/Mechanisms/HandleComponents/HandleComponents.php",
+   "line": 72,
+   "rules": [
+    "lead.code-eval-text"
+   ]
+  },
+  {
+   "id": "P4d399a13225df12e",
+   "case": "GHSA-2vcf-qxv3-2mgw",
+   "path": "src/translations/en/app.php",
+   "line": 1282,
+   "rules": [
+    "lead.html-text-interpolation",
+    "lead.sql-text-interpolation"
+   ]
+  },
+  {
+   "id": "P324dad6fdd442655",
+   "case": "GHSA-hq25-vp56-qr86",
+   "path": "application/Table/JobFileTable.php",
+   "line": 64,
+   "rules": [
+    "lead.archive-entry-name"
+   ]
+  },
+  {
+   "id": "Pbca96e05537d4df2",
+   "case": "GHSA-w832-w3p8-cw29",
+   "path": "src/backend/imap/user_identity.php",
+   "line": 148,
+   "rules": [
+    "php.sink-input-to-path"
+   ]
+  },
+  {
+   "id": "P398a5d166bb137bd",
+   "case": "GHSA-x6ww-pf9m-m73m",
+   "path": "monai/apps/utils.py",
+   "line": 278,
+   "rules": [
+    "python.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "Pdee146ad2e3b9bfd",
+   "case": "GHSA-3wwm-hjv7-23r3",
+   "path": "src/pyload/core/api/__init__.py",
+   "line": 194,
+   "rules": [
+    "python.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "P85d8a1127ebc51b6",
+   "case": "GHSA-378x-6p4f-8jgm",
+   "path": "skops/card/_model_card.py",
+   "line": 1232,
+   "rules": [
+    "python.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "Pfa61bc1852c57b45",
+   "case": "GHSA-275g-g844-73jh",
+   "path": "crates/matrix-sdk-sqlite/src/event_cache_store.rs",
+   "line": 2669,
+   "rules": [
+    "rust.sink-path"
+   ]
+  },
+  {
+   "id": "Pe24a2bee9b3eedbf",
+   "case": "GHSA-rrgf-hcr9-jq6h",
+   "path": "backend/app.py",
+   "line": 639,
+   "rules": [
+    "python.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "P228aff073ebfa557",
+   "case": "GHSA-9w53-xr52-mwgj",
+   "path": "python/sglang/srt/utils/common.py",
+   "line": 2102,
+   "rules": [
+    "lead.deserialize-call",
+    "python.sink-unsafe-deserialization"
+   ]
+  },
+  {
+   "id": "P2adea8132b4a5deb",
+   "case": "GHSA-crcq-738g-pqvc",
+   "path": "src/web/twig/Extension.php",
+   "line": 877,
+   "rules": [
+    "lead.path-text-join"
+   ]
+  },
+  {
+   "id": "Pb1239751e2a6fb5b",
+   "case": "GHSA-wvw2-3jh4-4c39",
+   "path": "server/channels/app/import_functions.go",
+   "line": 1607,
+   "rules": [
+    "go.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "P6d5da9e8f0bb3e7e",
+   "case": "GHSA-54xv-94qv-2gfg",
+   "path": "packages/common/src/expression.ts",
+   "line": 35,
+   "rules": [
+    "lead.path-text-join"
+   ]
+  },
+  {
+   "id": "Pea9f0d823f5a42c8",
+   "case": "GHSA-32mf-57h2-64x9",
+   "path": "xwiki-rendering-transformations/xwiki-rendering-transformation-macro/src/main/java/org/xwiki/rendering/internal/macro/DefaultMacroContentParser.java",
+   "line": 116,
+   "rules": [
+    "java.sink-dynamic-code"
+   ]
+  },
+  {
+   "id": "P8c65c959800f5b73",
+   "case": "GHSA-m63c-3rmg-r2cf",
+   "path": "xwiki-platform-core/xwiki-platform-webjars/xwiki-platform-webjars-api/src/main/java/org/xwiki/webjars/internal/WebJarsResourceReferenceHandler.java",
+   "line": 80,
+   "rules": [
+    "java.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "Pd8681d3743404a6b",
+   "case": "GHSA-59g8-h59f-8hjp",
+   "path": "src/app.js",
+   "line": 161,
+   "rules": [
+    "js.sink-html-output",
+    "lead.html-text-interpolation"
+   ]
+  },
+  {
+   "id": "P79a621488e3cb8f0",
+   "case": "GHSA-g9hg-qhmf-q45m",
+   "path": "client/src/components/AuthDebugger.tsx",
+   "line": 280,
+   "rules": [
+    "lead.html-text-interpolation"
+   ]
+  },
+  {
+   "id": "P1323caff78d3f067",
+   "case": "GHSA-3wgq-wrwc-vqmv",
+   "path": "src/entry.rs",
+   "line": 248,
+   "rules": [
+    "rust.sink-path"
+   ]
+  },
+  {
+   "id": "Pe7b0eaf0a6af3556",
+   "case": "GHSA-6xpm-ggf7-wc3p",
+   "path": "src/lib/utils.ts",
+   "line": 114,
+   "rules": [
+    "js.sink-html-output",
+    "lead.code-eval-text"
+   ]
+  },
+  {
+   "id": "P0dbd717e63f4ba5e",
+   "case": "GHSA-8mx2-rjh8-q3jq",
+   "path": "copyparty/httpcli.py",
+   "line": 4952,
+   "rules": [
+    "lead.deserialize-call",
+    "python.sink-unsafe-deserialization"
+   ]
+  },
+  {
+   "id": "P27119636d62c8aa0",
+   "case": "GHSA-6w8r-xgqq-qg6g",
+   "path": "owa_db.php",
+   "line": 19,
+   "rules": [
+    "lead.path-text-join",
+    "php.sink-include"
+   ]
+  },
+  {
+   "id": "Pe6fe2d15d6a48073",
+   "case": "GHSA-2f28-69j7-85hf",
+   "path": "application/models/Webhooks_model.php",
+   "line": 130,
+   "rules": [
+    "php.sink-input-to-path"
+   ]
+  },
+  {
+   "id": "Pe906e04d421f1c53",
+   "case": "GHSA-wp3j-xq48-xpjw",
+   "path": "pkg/domain/infra/abi/play.go",
+   "line": 1554,
+   "rules": [
+    "go.sink-unsafe-deserialization",
+    "lead.deserialize-call"
+   ]
+  },
+  {
+   "id": "P153a37678f87d080",
+   "case": "GHSA-hq8m-v68g-8cf8",
+   "path": "modules/user-interface-configuration/src/main/java/org/opencastproject/uiconfig/UIConfigRest.java",
+   "line": 192,
+   "rules": [
+    "java.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "Pd74274310780b8bb",
+   "case": "GHSA-29cq-5w36-x7w3",
+   "path": "src/Mechanisms/HandleComponents/HandleComponents.php",
+   "line": 397,
+   "rules": [
+    "php.sink-input-to-path"
+   ]
+  },
+  {
+   "id": "Pa8b0f8712c8a02a4",
+   "case": "GHSA-hfcf-79gh-f3jc",
+   "path": "server/router/api/v1/resource_service.go",
+   "line": 318,
+   "rules": [
+    "go.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "P23c9446395071de8",
+   "case": "GHSA-wp3j-xq48-xpjw",
+   "path": "pkg/domain/infra/abi/play.go",
+   "line": 824,
+   "rules": [
+    "go.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "P6feedec9d0a4f139",
+   "case": "GHSA-mm7x-qfjj-5g2c",
+   "path": "src/lib.rs",
+   "line": 2674,
+   "rules": [
+    "rust.sink-path"
+   ]
+  },
+  {
+   "id": "P12f0506fa982d3da",
+   "case": "GHSA-q93c-p2mw-p23f",
+   "path": "python_modules/dagster/dagster/_core/storage/local_compute_log_manager.py",
+   "line": 229,
+   "rules": [
+    "python.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "P9f1841108f4d109b",
+   "case": "GHSA-w832-w3p8-cw29",
+   "path": "src/backend/imap/user_identity.php",
+   "line": 157,
+   "rules": [
+    "lead.deserialize-call",
+    "php.sink-unsafe-deserialization"
+   ]
+  },
+  {
+   "id": "P8601f205c1a8a1b0",
+   "case": "GHSA-6w8r-xgqq-qg6g",
+   "path": "plugins/db/owa_db_mysql.php",
+   "line": 45,
+   "rules": [
+    "lead.sql-text-interpolation"
+   ]
+  },
+  {
+   "id": "Pe6a1a10ae385cfc6",
+   "case": "GHSA-378x-6p4f-8jgm",
+   "path": "skops/card/_model_card.py",
+   "line": 254,
+   "rules": [
+    "python.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "P44f46cac374838ec",
+   "case": "GHSA-q745-cfqh-hcrw",
+   "path": "phpthumb.class.php",
+   "line": 4403,
+   "rules": [
+    "lead.html-text-interpolation",
+    "lead.sql-text-interpolation",
+    "php.sink-html-output"
+   ]
+  },
+  {
+   "id": "Pe14a2cde13d13215",
+   "case": "GHSA-vf9j-h32g-2764",
+   "path": "src/package-docs-server.ts",
+   "line": 1988,
+   "rules": [
+    "js.sink-html-output"
+   ]
+  },
+  {
+   "id": "P390185ebdd01efce",
+   "case": "GHSA-cfmv-h8fx-85m7",
+   "path": "test.py",
+   "line": 59,
+   "rules": [
+    "python.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "Pf013787c36fc58e4",
+   "case": "GHSA-3xw7-v6cj-5q8h",
+   "path": "copier/_main.py",
+   "line": 748,
+   "rules": [
+    "python.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "P6cc06cb9246ef3d1",
+   "case": "GHSA-59g8-h59f-8hjp",
+   "path": "src/routes/getNodeFields.js",
+   "line": 25,
+   "rules": [
+    "js.sink-html-output",
+    "lead.code-eval-text"
+   ]
+  },
+  {
+   "id": "P2d58a0cded4d6d88",
+   "case": "GHSA-4wcm-7hjf-6xw5",
+   "path": "src/checkout.js",
+   "line": 7,
+   "rules": [
+    "js.sink-param-to-command",
+    "lead.command-text"
+   ]
+  },
+  {
+   "id": "P642295600af81d83",
+   "case": "GHSA-9952-gv64-x94c",
+   "path": "system/Images/Handlers/ImageMagickHandler.php",
+   "line": 84,
+   "rules": [
+    "lead.xss-url-attribute"
+   ]
+  },
+  {
+   "id": "P54feadc6022db075",
+   "case": "GHSA-mm3p-j368-7jcr",
+   "path": "src/storage/node-fs.ts",
+   "line": 115,
+   "rules": [
+    "js.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "P5e64072f2d8f7a84",
+   "case": "GHSA-w765-jm6w-4hhj",
+   "path": "src/collection.ts",
+   "line": 552,
+   "rules": [
+    "js.sink-html-output"
+   ]
+  },
+  {
+   "id": "Pd95879a8b0780f7a",
+   "case": "GHSA-36fq-jgmw-4r9c",
+   "path": "keras/src/saving/saving_lib.py",
+   "line": 1250,
+   "rules": [
+    "lead.deserialize-call",
+    "python.sink-unsafe-deserialization"
+   ]
+  },
+  {
+   "id": "P3510afed31ad8586",
+   "case": "GHSA-qhxp-v273-g94h",
+   "path": "index.js",
+   "line": 140,
+   "rules": [
+    "js.sink-html-output"
+   ]
+  },
+  {
+   "id": "Pf464be52fdac2028",
+   "case": "GHSA-g9hg-qhmf-q45m",
+   "path": "client/src/components/AuthDebugger.tsx",
+   "line": 245,
+   "rules": [
+    "lead.html-text-interpolation"
+   ]
+  },
+  {
+   "id": "P730588203d92d049",
+   "case": "GHSA-gjx4-2c7g-fm94",
+   "path": "lib/linux/index.js",
+   "line": 173,
+   "rules": [
+    "js.sink-param-to-command"
+   ]
+  },
+  {
+   "id": "P6da11e5b98d905f6",
+   "case": "GHSA-75jv-vfxf-3865",
+   "path": "assemblyline_service_client/task_handler.py",
+   "line": 271,
+   "rules": [
+    "lead.deserialize-call",
+    "python.sink-unsafe-deserialization"
+   ]
+  },
+  {
+   "id": "Pcd6b0342fc2bc80d",
+   "case": "GHSA-59g8-h59f-8hjp",
+   "path": "src/routes/getNodeFields.js",
+   "line": 28,
+   "rules": [
+    "js.sink-html-output",
+    "lead.code-eval-text"
+   ]
+  },
+  {
+   "id": "Pd538192cbc93fde4",
+   "case": "GHSA-mm7x-qfjj-5g2c",
+   "path": "src/lib.rs",
+   "line": 2686,
+   "rules": [
+    "rust.sink-path"
+   ]
+  },
+  {
+   "id": "Pa16fbf19fb406d44",
+   "case": "GHSA-x9gp-vjh6-3wv6",
+   "path": "packages/ckeditor5-clipboard/src/utils/viewtoplaintext.ts",
+   "line": 14,
+   "rules": [
+    "lead.html-text-interpolation",
+    "lead.sql-text-interpolation"
+   ]
+  },
+  {
+   "id": "P8a3b2aa4fb30c6f4",
+   "case": "GHSA-54j7-grvr-9xwg",
+   "path": "src/index.ts",
+   "line": 412,
+   "rules": [
+    "js.sink-html-output"
+   ]
+  },
+  {
+   "id": "P799f484062ed78b7",
+   "case": "GHSA-c5xf-rmv4-j85h",
+   "path": "concrete/controllers/single_page/dashboard/users/search.php",
+   "line": 160,
+   "rules": [
+    "php.sink-input-to-path"
+   ]
+  },
+  {
+   "id": "Pbd3145a2d7b269a6",
+   "case": "GHSA-cfmv-h8fx-85m7",
+   "path": "test.py",
+   "line": 302,
+   "rules": [
+    "python.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "P7b469677d2f42bb1",
+   "case": "GHSA-hc55-p739-j48w",
+   "path": "src/filesystem/index.ts",
+   "line": 73,
+   "rules": [
+    "js.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "P7d298d96ede35781",
+   "case": "GHSA-h7x8-jv97-fvvm",
+   "path": "python_modules/dagster/dagster/_grpc/impl.py",
+   "line": 56,
+   "rules": [
+    "lead.deserialize-call"
+   ]
+  },
+  {
+   "id": "Pa9a32d21fc952ade",
+   "case": "GHSA-3wwm-hjv7-23r3",
+   "path": "src/pyload/core/api/__init__.py",
+   "line": 977,
+   "rules": [
+    "python.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "Pca6fee04c6076cf1",
+   "case": "GHSA-9gh8-9r95-3fc3",
+   "path": "mobsf/StaticAnalyzer/views/ios/binary_analysis.py",
+   "line": 106,
+   "rules": [
+    "python.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "P4fca221dfc6c3999",
+   "case": "GHSA-gxw4-4fc5-9gr5",
+   "path": "src/mcp/tools/get-figma-data-tool.ts",
+   "line": 42,
+   "rules": [
+    "lead.command-text"
+   ]
+  },
+  {
+   "id": "Pa1ac3dd6fe363b56",
+   "case": "GHSA-q93c-p2mw-p23f",
+   "path": "python_modules/dagster/dagster/_core/storage/local_compute_log_manager.py",
+   "line": 277,
+   "rules": [
+    "python.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "P721da1804463055f",
+   "case": "GHSA-cmjc-qp7j-xgwr",
+   "path": "components/apimgt/org.wso2.carbon.apimgt.rest.api.publisher.v1/src/main/java/org/wso2/carbon/apimgt/rest/api/publisher/v1/utils/RestApiPublisherUtils.java",
+   "line": 332,
+   "rules": [
+    "java.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "Pa4e1cd2680304b0d",
+   "case": "GHSA-45qj-4xq3-3c45",
+   "path": "src/Markdownify.ts",
+   "line": 137,
+   "rules": [
+    "lead.path-text-join"
+   ]
+  },
+  {
+   "id": "P37be09cef110f062",
+   "case": "GHSA-2vcf-qxv3-2mgw",
+   "path": "src/translations/en/app.php",
+   "line": 1486,
+   "rules": [
+    "lead.html-text-interpolation"
+   ]
+  },
+  {
+   "id": "P8cc317d6c766425f",
+   "case": "GHSA-xp75-r577-cvhp",
+   "path": "command/server/config.go",
+   "line": 189,
+   "rules": [
+    "go.sink-param-to-path",
+    "lead.tls-verification-text"
+   ]
+  },
+  {
+   "id": "P219f55915d10d767",
+   "case": "GHSA-75jv-vfxf-3865",
+   "path": "assemblyline_service_client/task_handler.py",
+   "line": 174,
+   "rules": [
+    "python.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "P2baafb1941a55de3",
+   "case": "GHSA-w3wh-g4m9-783p",
+   "path": "xwiki-rendering-syntaxes/xwiki-rendering-syntax-xhtml/src/main/java/org/xwiki/rendering/internal/parser/xhtml/wikimodel/XWikiCommentHandler.java",
+   "line": 283,
+   "rules": [
+    "java.sink-dynamic-code"
+   ]
+  },
+  {
+   "id": "P3e8ea89b5711e1bc",
+   "case": "GHSA-36fq-jgmw-4r9c",
+   "path": "keras/src/saving/saving_lib.py",
+   "line": 223,
+   "rules": [
+    "lead.archive-entry-name",
+    "python.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "P982befa929ec2c3e",
+   "case": "GHSA-3gv2-v3jx-r9fh",
+   "path": "pkg/scenario/io.go",
+   "line": 28,
+   "rules": [
+    "lead.deserialize-call"
+   ]
+  },
+  {
+   "id": "Pe0feb045ded9c49d",
+   "case": "GHSA-m63c-3rmg-r2cf",
+   "path": "xwiki-platform-core/xwiki-platform-oldcore/src/main/java/com/xpn/xwiki/internal/template/InternalTemplateManager.java",
+   "line": 775,
+   "rules": [
+    "java.sink-dynamic-code"
+   ]
+  },
+  {
+   "id": "P1710e72c8bad7608",
+   "case": "GHSA-mm3p-j368-7jcr",
+   "path": "src/storage/node-fs.ts",
+   "line": 45,
+   "rules": [
+    "js.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "Pf005b2645c417c1e",
+   "case": "GHSA-w832-w3p8-cw29",
+   "path": "src/backend/imap/user_identity.php",
+   "line": 208,
+   "rules": [
+    "lead.deserialize-call",
+    "php.sink-unsafe-deserialization"
+   ]
+  },
+  {
+   "id": "P9b8f52d33527a2e4",
+   "case": "GHSA-vj76-c3g6-qr5v",
+   "path": "index.js",
+   "line": 39,
+   "rules": [
+    "js.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "P44134124469f6993",
+   "case": "GHSA-3wwm-hjv7-23r3",
+   "path": "src/pyload/core/api/__init__.py",
+   "line": 560,
+   "rules": [
+    "python.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "P7bd68b29af118a9f",
+   "case": "GHSA-gxw4-4fc5-9gr5",
+   "path": "src/server.ts",
+   "line": 174,
+   "rules": [
+    "js.sink-html-output",
+    "lead.code-eval-text"
+   ]
+  },
+  {
+   "id": "Pde71ad20eefe6ebc",
+   "case": "GHSA-vxq6-8cwm-wj99",
+   "path": "includes/html/print-alert-templates.php",
+   "line": 51,
+   "rules": [
+    "lead.html-text-interpolation",
+    "php.sink-html-output"
+   ]
+  },
+  {
+   "id": "P70c5704ca4415d77",
+   "case": "GHSA-3wgq-wrwc-vqmv",
+   "path": "src/entry.rs",
+   "line": 541,
+   "rules": [
+    "rust.sink-path"
+   ]
+  },
+  {
+   "id": "Peae7742a05298fe6",
+   "case": "GHSA-49pv-gwxp-532r",
+   "path": "server/router.go",
+   "line": 1168,
+   "rules": [
+    "go.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "P8fc6e8f01dda795e",
+   "case": "GHSA-hq25-vp56-qr86",
+   "path": "application/Table/JobFileTable.php",
+   "line": 61,
+   "rules": [
+    "lead.archive-entry-name"
+   ]
+  },
+  {
+   "id": "P1eba30cc356072d0",
+   "case": "GHSA-526j-mv3p-f4vv",
+   "path": "internal/pkg/store/sql/sqlTs.go",
+   "line": 103,
+   "rules": [
+    "go.sink-unsafe-deserialization",
+    "lead.deserialize-call"
+   ]
+  },
+  {
+   "id": "P3411df6a182277ae",
+   "case": "GHSA-j4rj-fgcq-wmqp",
+   "path": "modules/App/layouts/app.php",
+   "line": 184,
+   "rules": [
+    "lead.raw-html-output",
+    "php.sink-html-output"
+   ]
+  },
+  {
+   "id": "P6a6d201d8a4f8e35",
+   "case": "GHSA-hc55-p739-j48w",
+   "path": "src/filesystem/index.ts",
+   "line": 84,
+   "rules": [
+    "js.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "Pa6f24787044e3315",
+   "case": "GHSA-crcq-738g-pqvc",
+   "path": "src/web/twig/Extension.php",
+   "line": 879,
+   "rules": [
+    "php.sink-input-to-path"
+   ]
+  },
+  {
+   "id": "P0b7ad4bdb6f3da94",
+   "case": "GHSA-6vm5-6jv9-rjpj",
+   "path": "monai/apps/nnunet/nnunet_bundle.py",
+   "line": 195,
+   "rules": [
+    "lead.deserialize-call",
+    "python.sink-unsafe-deserialization"
+   ]
+  },
+  {
+   "id": "P602454288507fe1e",
+   "case": "GHSA-2vcf-qxv3-2mgw",
+   "path": "src/translations/en/app.php",
+   "line": 1533,
+   "rules": [
+    "lead.html-text-interpolation",
+    "lead.sql-text-interpolation"
+   ]
+  },
+  {
+   "id": "P8b3b3b840ed99b7a",
+   "case": "GHSA-wx3r-v6h7-frjp",
+   "path": "internetarchive/files.py",
+   "line": 295,
+   "rules": [
+    "lead.sql-text-interpolation"
+   ]
+  },
+  {
+   "id": "P5f0fa010d7d635cb",
+   "case": "GHSA-4j5h-mvj3-m48v",
+   "path": "includes/EmbedService/EmbedHtmlFormatter.php",
+   "line": 87,
+   "rules": [
+    "lead.html-text-interpolation"
+   ]
+  },
+  {
+   "id": "P16027545713956c3",
+   "case": "GHSA-p7q8-grrj-3m8w",
+   "path": "copier/_main.py",
+   "line": 802,
+   "rules": [
+    "python.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "Pdc5f748e52541d07",
+   "case": "GHSA-526j-mv3p-f4vv",
+   "path": "internal/pkg/store/sql/sqlTs.go",
+   "line": 87,
+   "rules": [
+    "lead.sql-text-interpolation"
+   ]
+  },
+  {
+   "id": "Pfa5803ecf6636fe8",
+   "case": "GHSA-hq8m-v68g-8cf8",
+   "path": "modules/user-interface-configuration/src/main/java/org/opencastproject/uiconfig/UIConfigRest.java",
+   "line": 132,
+   "rules": [
+    "java.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "Pf8643f6081e9735a",
+   "case": "GHSA-45qj-4xq3-3c45",
+   "path": "src/Markdownify.ts",
+   "line": 25,
+   "rules": [
+    "js.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "P843b60321f819610",
+   "case": "GHSA-29g5-m8v7-v564",
+   "path": "lib/measured/cache/json.rb",
+   "line": 8,
+   "rules": [
+    "ruby.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "P41057b51098da384",
+   "case": "GHSA-3gv2-v3jx-r9fh",
+   "path": "pkg/scenario/io.go",
+   "line": 71,
+   "rules": [
+    "go.sink-param-to-path"
+   ]
+  }
+ ],
+ "confirmed_population": 33,
+ "confirmed_lines": [
+  {
+   "id": "P73955cef288c7ea2",
+   "case": "GHSA-p46v-f2x8-qp98",
+   "path": "adapters/postgres/postgres.go",
+   "line": 297,
+   "rules": [
+    "lead.sql-text-interpolation"
+   ]
+  },
+  {
+   "id": "Pac2f61fc79e1fe1b",
+   "case": "GHSA-33vc-wfww-vjfv",
+   "path": "packages/jsondiffpatch/src/formatters/html.ts",
+   "line": 89,
+   "rules": [
+    "lead.html-text-interpolation"
+   ]
+  },
+  {
+   "id": "P3376ce46df5ef8d4",
+   "case": "GHSA-49pv-gwxp-532r",
+   "path": "server/router.go",
+   "line": 1095,
+   "rules": [
+    "go.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "P7b9e523dc2d1975a",
+   "case": "GHSA-gjx4-2c7g-fm94",
+   "path": "lib/darwin/index.js",
+   "line": 44,
+   "rules": [
+    "js.sink-param-to-command"
+   ]
+  },
+  {
+   "id": "P490d6ec2bf50ac8a",
+   "case": "GHSA-3wwm-hjv7-23r3",
+   "path": "src/pyload/core/api/__init__.py",
+   "line": 976,
+   "rules": [
+    "python.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "P9c1246aab8149384",
+   "case": "GHSA-46v4-5mc8-q2cf",
+   "path": "src/Controllers/AdminLogController.php",
+   "line": 85,
+   "rules": [
+    "lead.html-text-interpolation"
+   ]
+  },
+  {
+   "id": "P6a6a89f75f4de952",
+   "case": "GHSA-378x-6p4f-8jgm",
+   "path": "skops/card/_model_card.py",
+   "line": 262,
+   "rules": [
+    "lead.deserialize-call",
+    "python.sink-unsafe-deserialization"
+   ]
+  },
+  {
+   "id": "Pdfb9805c27d6f225",
+   "case": "GHSA-cmjc-qp7j-xgwr",
+   "path": "components/apimgt/org.wso2.carbon.apimgt.rest.api.publisher.v1/src/main/java/org/wso2/carbon/apimgt/rest/api/publisher/v1/utils/RestApiPublisherUtils.java",
+   "line": 292,
+   "rules": [
+    "java.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "Pbaf8271a119cdece",
+   "case": "GHSA-j4rj-fgcq-wmqp",
+   "path": "modules/App/views/lockedResouce.php",
+   "line": 20,
+   "rules": [
+    "lead.raw-html-output",
+    "php.sink-html-output"
+   ]
+  },
+  {
+   "id": "P8e06f433976ffcec",
+   "case": "GHSA-wvw2-3jh4-4c39",
+   "path": "server/channels/app/import.go",
+   "line": 101,
+   "rules": [
+    "go.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "P287cc9ce3e2107fc",
+   "case": "GHSA-m79r-r765-5f9j",
+   "path": "src/features/Portal/Artifacts/Body/Renderer/SVG.tsx",
+   "line": 76,
+   "rules": [
+    "lead.raw-html-output"
+   ]
+  },
+  {
+   "id": "P4146561235d92750",
+   "case": "GHSA-j4rj-fgcq-wmqp",
+   "path": "modules/App/views/lockedResouce.php",
+   "line": 15,
+   "rules": [
+    "lead.raw-html-output",
+    "php.sink-html-output"
+   ]
+  },
+  {
+   "id": "P2e84009bb7ed2b55",
+   "case": "GHSA-wvw2-3jh4-4c39",
+   "path": "server/channels/app/import.go",
+   "line": 111,
+   "rules": [
+    "go.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "Pd77709495846d6c9",
+   "case": "GHSA-g9hg-qhmf-q45m",
+   "path": "client/src/components/AuthDebugger.tsx",
+   "line": 172,
+   "rules": [
+    "lead.xss-url-attribute"
+   ]
+  },
+  {
+   "id": "P84a165004d3e91a7",
+   "case": "GHSA-wvw2-3jh4-4c39",
+   "path": "server/channels/app/import.go",
+   "line": 91,
+   "rules": [
+    "go.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "Pdf431a026c09d86d",
+   "case": "GHSA-49pv-gwxp-532r",
+   "path": "server/router.go",
+   "line": 1094,
+   "rules": [
+    "go.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "P171f5b3662dcd494",
+   "case": "GHSA-wvw2-3jh4-4c39",
+   "path": "server/channels/app/import_functions.go",
+   "line": 960,
+   "rules": [
+    "go.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "Pa1dc0ee5650a6e5c",
+   "case": "GHSA-wp3j-xq48-xpjw",
+   "path": "pkg/domain/infra/abi/play.go",
+   "line": 814,
+   "rules": [
+    "go.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "P2e11579ef9eee22e",
+   "case": "GHSA-mm3p-j368-7jcr",
+   "path": "src/storage/node-fs.ts",
+   "line": 54,
+   "rules": [
+    "js.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "P2e28cb27f1abf06e",
+   "case": "GHSA-hfcf-79gh-f3jc",
+   "path": "server/router/api/v1/resource_service.go",
+   "line": 305,
+   "rules": [
+    "go.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "P6f7d812c0c4fa7b5",
+   "case": "GHSA-pwh4-6r3m-j2rf",
+   "path": "src/pyload/core/database/file_database.py",
+   "line": 271,
+   "rules": [
+    "lead.sql-text-interpolation",
+    "python.sink-sql-text"
+   ]
+  },
+  {
+   "id": "Pb90108c67f015e6c",
+   "case": "GHSA-gjx4-2c7g-fm94",
+   "path": "lib/win32/index.js",
+   "line": 46,
+   "rules": [
+    "js.sink-param-to-command"
+   ]
+  },
+  {
+   "id": "P6f34bda350e5b011",
+   "case": "GHSA-q745-cfqh-hcrw",
+   "path": "phpthumb.class.php",
+   "line": 4407,
+   "rules": [
+    "lead.html-text-interpolation",
+    "php.sink-html-output"
+   ]
+  },
+  {
+   "id": "Pbac7c85ed7205b9e",
+   "case": "GHSA-hfcf-79gh-f3jc",
+   "path": "server/router/api/v1/resource_service.go",
+   "line": 308,
+   "rules": [
+    "go.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "P4c085084e6992dc8",
+   "case": "GHSA-p46v-f2x8-qp98",
+   "path": "adapters/postgres/postgres.go",
+   "line": 1581,
+   "rules": [
+    "lead.sql-text-interpolation"
+   ]
+  },
+  {
+   "id": "P048f7a4e398455e1",
+   "case": "GHSA-q745-cfqh-hcrw",
+   "path": "phpthumb.class.php",
+   "line": 4439,
+   "rules": [
+    "lead.html-text-interpolation",
+    "php.sink-html-output"
+   ]
+  },
+  {
+   "id": "Pe20260a37f71913c",
+   "case": "GHSA-4wcm-7hjf-6xw5",
+   "path": "src/checkoutToNew.js",
+   "line": 7,
+   "rules": [
+    "js.sink-param-to-command",
+    "lead.command-text"
+   ]
+  },
+  {
+   "id": "Pf8c0582d81bbde5f",
+   "case": "GHSA-wp3j-xq48-xpjw",
+   "path": "pkg/domain/infra/abi/play.go",
+   "line": 813,
+   "rules": [
+    "go.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "P27514e4a7338dd1f",
+   "case": "GHSA-3gv2-v3jx-r9fh",
+   "path": "pkg/scenario/io.go",
+   "line": 86,
+   "rules": [
+    "go.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "P65c8aa27fc2beaf8",
+   "case": "GHSA-wvw2-3jh4-4c39",
+   "path": "server/channels/app/import.go",
+   "line": 51,
+   "rules": [
+    "go.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "P2dc60bcf0a8ad3ff",
+   "case": "GHSA-vxq6-8cwm-wj99",
+   "path": "includes/html/print-alert-templates.php",
+   "line": 54,
+   "rules": [
+    "lead.html-text-interpolation"
+   ]
+  },
+  {
+   "id": "P59cf7e19c14a0fe4",
+   "case": "GHSA-3gv2-v3jx-r9fh",
+   "path": "pkg/scenario/io.go",
+   "line": 53,
+   "rules": [
+    "go.sink-param-to-path"
+   ]
+  },
+  {
+   "id": "P8d7ce33cf1dd4117",
+   "case": "GHSA-3wwm-hjv7-23r3",
+   "path": "src/pyload/core/api/__init__.py",
+   "line": 561,
+   "rules": [
+    "python.sink-param-to-path"
+   ]
+  }
+ ]
+}
