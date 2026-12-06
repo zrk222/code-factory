@@ -291,8 +291,7 @@ class PolicyControls {
     assertStructuralParity(...runs);
     if (language === 'go') {
       receipt.build_option_control = verifyGoBuildOptions(runs[0].sarif);
-      receipt.peer_certificate_control = verifyRuleLocations(runs[0].sarif, 'go/factory-empty-peer-certificate-check',
-        [['nested/peer/peer_certificates.go', 16]], 'external/cwe/cwe-295');
+      receipt.peer_certificate_control = verifyGoPeerCertificate(runs[0].sarif);
     }
     if (language === 'java') {
       const rule = 'factory/java/svconfigurator-legacy-tls';
@@ -341,6 +340,11 @@ export function verifyGoBuildOptions(sarif) {
   return verifyRuleLocations(sarif, 'go/factory-file-derived-build-option',
     [['nested/compiler_options.go', 24], ['nested/compiler_options.go', 39]], 'external/cwe/cwe-078',
     'Expected only the two executed file-derived compiler options');
+}
+
+export function verifyGoPeerCertificate(sarif) {
+  return verifyRuleLocations(sarif, 'go/factory-empty-peer-certificate-check',
+    [['nested/peer/peer_certificates.go', 16]], 'external/cwe/cwe-295');
 }
 
 function verifyRuleLocations(sarif, rule, expected, cwe, errorMessage = `Unexpected locations or CWE binding for ${rule}`) {

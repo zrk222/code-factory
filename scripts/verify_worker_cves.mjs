@@ -5,14 +5,19 @@ import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 export const trackerUrl = 'https://security-tracker.debian.org/tracker/data/json';
-// Original HIGH/CRITICAL IDs, report SHA256:
+const trackerSnapshotUrl = 'https://salsa.debian.org/security-tracker-team/security-tracker/-/raw/65000708ecf8d962df57febc979fcda36386d274/data/CVE/list';
+const trackerSnapshotSha256 = 'c0922df1ab7b09f59376de59f87870247b576ae722472e140fb54f81ab3dc703';
+const truncatedTrackerSha256 = 'cc620dbf2b6666f78cc56d3b42025e6e4e206259f7233793cbb9dc391e235190';
+// Original HIGH/CRITICAL identities and their Debian source associations, report SHA256:
 // 43b969f7bd1882b8167458b9a698c0774003acc556bd6fd99ce2a6a8dc5a8ed5
-export const targets = Object.freeze([
-  'CVE-2023-45853', 'CVE-2025-69720', 'CVE-2025-7458', 'CVE-2026-11822',
-  'CVE-2026-11824', 'CVE-2026-16742', 'CVE-2026-41992', 'CVE-2026-53613',
-  'CVE-2026-54369', 'CVE-2026-76642', 'CVE-2026-78408', 'CVE-2026-78409',
-  'CVE-2026-78410', 'CVE-2026-84782', 'CVE-2026-9538',
-]);
+const regressionSources = Object.freeze({
+  'CVE-2023-45853': ['zlib', 'minizip'], 'CVE-2025-69720': ['ncurses'], 'CVE-2025-7458': ['sqlite3'],
+  'CVE-2026-11822': ['sqlite3'], 'CVE-2026-11824': ['sqlite3'], 'CVE-2026-16742': ['systemd'],
+  'CVE-2026-41992': ['gzip'], 'CVE-2026-53613': ['util-linux'], 'CVE-2026-54369': ['acl'],
+  'CVE-2026-76642': ['util-linux'], 'CVE-2026-78408': ['util-linux'], 'CVE-2026-78409': ['util-linux'],
+  'CVE-2026-78410': ['util-linux'], 'CVE-2026-84782': ['openssl'], 'CVE-2026-9538': ['perl'],
+});
+export const targets = Object.freeze(Object.keys(regressionSources));
 export const toolSmokes = Object.freeze({
   'codeql-python-worker': ['/opt/codeql/codeql/codeql', ['version', '--format=json'], '2.27.1'],
   'codeql-javascript-worker': ['/opt/codeql/codeql/codeql', ['version', '--format=json'], '2.27.1'],
@@ -40,7 +45,13 @@ export function matchesVersion(output, expected) {
   return new RegExp(`(^|[^0-9A-Za-z.+-])v?${escaped}(?=$|[^0-9A-Za-z.+-])`).test(output);
 }
 export async function downloadFeed(fetcher = fetch, maxBytes = 128 * 1024 * 1024) {
-  const response = await fetcher(trackerUrl, { signal: AbortSignal.timeout(60000), redirect: 'error' });
+  const raw = await downloadTracker(trackerUrl, fetcher, maxBytes);
+  const feed = JSON.parse(raw.toString('utf8'));
+  if (!feed || Array.isArray(feed) || typeof feed !== 'object') throw new Error('Invalid tracker object');
+  return { feed, sha256: createHash('sha256').update(raw).digest('hex'), bytes: raw.length };
+}
+async function downloadTracker(url, fetcher, maxBytes = 128 * 1024 * 1024) {
+  const response = await fetcher(url, { signal: AbortSignal.timeout(60000), redirect: 'error' });
   if (!response.ok || !response.body) throw new Error(`Tracker HTTP ${response.status}`);
   const chunks = [];
   let length = 0;
@@ -49,10 +60,44 @@ export async function downloadFeed(fetcher = fetch, maxBytes = 128 * 1024 * 1024
     if (length > maxBytes) throw new Error('Tracker exceeds byte limit');
     chunks.push(chunk);
   }
-  const raw = Buffer.concat(chunks);
-  const feed = JSON.parse(raw.toString('utf8'));
-  if (!feed || Array.isArray(feed) || typeof feed !== 'object') throw new Error('Invalid tracker object');
-  return { feed, sha256: createHash('sha256').update(raw).digest('hex'), bytes: raw.length };
+  return Buffer.concat(chunks, length);
+}
+export function parseTrackerSnapshot(raw, expectedSha256, required = targets) {
+  if (createHash('sha256').update(raw).digest('hex') !== expectedSha256) throw new Error('Tracker snapshot digest differs');
+  const feed = Object.create(null), found = new Set();
+  const stanzas = new RegExp('^(' + required.join('|') + ')\\s[^\\n]*\\n((?:[ \\t]+[^\\n]*\\n)*)', 'gm');
+  for (const [, id, rows] of raw.toString('utf8').matchAll(stanzas)) {
+    if (found.has(id)) throw new Error('Duplicate tracker entry: ' + id);
+    found.add(id);
+    // Unqualified package rows describe Debian unstable. Unknown markers stay blocked.
+    for (const [row] of rows.matchAll(/^[ \t]+-[^\n]*/gm)) recordTrackerPackage(feed, row, id);
+  }
+  if (found.size !== required.length) throw new Error('Tracker snapshot is missing required CVE records');
+  return feed;
+}
+function recordTrackerPackage(feed, row, id) {
+  const parsed = row.trim().match(/^- ([a-z0-9][a-z0-9+.-]+) (\S+)(?:\s|$)/);
+  if (!parsed) throw new Error('Malformed tracker package: ' + id);
+  const [, source, value] = parsed;
+  const advisories = (feed[source] ??= Object.create(null));
+  if (Object.hasOwn(advisories, id)) throw new Error('Ambiguous tracker package: ' + id);
+  const sid = /^[0-9][0-9A-Za-z.+:~\-]*$/.test(value)
+    ? { status: 'resolved', fixed_version: value } : { status: 'unknown' };
+  advisories[id] = { releases: { sid } };
+}
+export function useTrackerSnapshot({ feed, sha256 }, now = Date.now()) {
+  const sources = Object.values(feed);
+  const present = targets.filter(id => sources.some(advisories => Object.hasOwn(advisories ?? {}, id))).length;
+  if (present === targets.length) return false;
+  if (present === 0 && sha256 === truncatedTrackerSha256 && now < Date.parse('2026-12-12T00:00:00Z')) return true;
+  throw new Error('Live tracker feed lacks required CVE records');
+}
+async function completeTrackerFeed(downloaded, result) {
+  if (!useTrackerSnapshot(downloaded)) return downloaded.feed;
+  const snapshot = await downloadTracker(trackerSnapshotUrl, fetch);
+  const recovered = parseTrackerSnapshot(snapshot, trackerSnapshotSha256);
+  result.tracker_fallback = { url: trackerSnapshotUrl, sha256: trackerSnapshotSha256, bytes: snapshot.length, cves: targets };
+  return recovered;
 }
 export function parseManifest(text) {
   const packages = text.trim().split('\n').map(line => {
@@ -66,7 +111,10 @@ export function evaluate(feed, packages, compare, cves = targets) {
   return cves.map(cve => {
     const matches = packages.filter(pkg => feed[pkg.source]?.[cve])
       .map(pkg => evaluatePackage(feed[pkg.source][cve], pkg, compare));
-    return { cve, state: matches.length && matches.every(match => match.state === 'RESOLVED') ? 'RESOLVED' : 'BLOCKED', packages: matches };
+    const missing = (regressionSources[cve] ?? []).filter(source => !feed[source]?.[cve]
+      && packages.some(pkg => pkg.source === source));
+    return { cve, state: !missing.length && matches.length && matches.every(match => match.state === 'RESOLVED')
+      ? 'RESOLVED' : 'BLOCKED', packages: matches, ...(missing.length ? { missing_source_packages: missing } : {}) };
   });
 }
 function evaluatePackage(advisory, pkg, compare) {
@@ -94,7 +142,8 @@ export async function verify(image, output, target) {
     result.tracker_sha256 = downloaded.sha256;
     result.tracker_bytes = downloaded.bytes;
     result.installed_packages = parseManifest(run('dpkg-query', ['-W', '-f=${binary:Package}\t${Version}\t${source:Package}\t${source:Version}\n']).stdout);
-    result.checks = evaluate(downloaded.feed, result.installed_packages, (installed, fixed) =>
+    const feed = await completeTrackerFeed(downloaded, result);
+    result.checks = evaluate(feed, result.installed_packages, (installed, fixed) =>
       run('dpkg', ['--compare-versions', installed, 'ge', fixed], [0, 1]).status === 0);
     run('/usr/local/bin/python', ['-I', '-c', 'import ssl,sqlite3,ctypes,bz2,lzma,readline,curses,uuid,factoryline.deep_audit_io; print(ssl.OPENSSL_VERSION)']);
     run('/usr/local/bin/python', ['-I', '-m', 'pip', 'check']);

@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { assertStructuralParity, verifyStructuralBundle } from './verify_codeql_structural.mjs';
+import { assertStructuralParity, verifyGoBuildOptions, verifyGoPeerCertificate, verifyStructuralBundle } from './verify_codeql_structural.mjs';
 import { verifyRuleMutation } from './semgrep_mutation_controls.mjs';
 
 const hash = value => createHash('sha256').update(value).digest('hex');
@@ -43,6 +43,17 @@ function codeqlPins(language) {
   return { profile_sha256, ruleset_sha256, mode, tool_version };
 }
 
+function verifyIframeControls(findings, proof) {
+  const rule = 'js/factory-iframe-url-without-validator';
+  const locations = findings.filter(finding => finding.ruleId === rule).map(finding => {
+    assert.equal(finding.locations?.length, 1);
+    const location = finding.locations[0].physicalLocation;
+    return [location.artifactLocation.uri, location.region.startLine];
+  }).sort((left, right) => left[1] - right[1]);
+  assert.deepEqual(locations, [3, 14, 20, 30, 42].map(line => ['iframe-input.ts', line]));
+  assert.deepEqual(proof, { rule, locations, guarded_controls: 2 });
+}
+
 function crossFile(receipt, load, variant) {
   assert.equal(receipt.variant, variant);
   const ruby = variant === 'ruby';
@@ -51,7 +62,7 @@ function crossFile(receipt, load, variant) {
   const profile = ruby ? 'ruby' : 'javascript';
   const fixtureRoot = 'deploy/deep-adapters/rules/tests/codeql-cross-file';
   const fixtures = ruby ? ['ruby-application.fixture', 'ruby-controller.fixture', 'ruby-exporter.fixture']
-    : ['route.js', 'service.fixture'];
+    : ['route.js', 'service.fixture', 'iframe-input.fixture'];
   sourcePins(receipt.source, [`${profiles}/codeql-${profile}-full.json`, ...fixtures.map(name => `${fixtureRoot}/${name}`)]);
   assert.equal(receipt.controls.length, 2);
   assert.equal(receipt.executions.length, 4);
@@ -68,7 +79,8 @@ function crossFile(receipt, load, variant) {
     const control = receipt.controls[index];
     assert.equal(control.positive, index === 0);
     assert.equal(control.state, 'PASS');
-    assert.equal(sourceBindings(control.source_bindings, variant, paths), control.candidate_sha256);
+    const expectedPaths = !ruby && index === 0 ? ['iframe-input.ts', ...paths] : paths;
+    assert.equal(sourceBindings(control.source_bindings, variant, expectedPaths), control.candidate_sha256);
     const bundle = load(`.${name}.bundle.json`, hash(executions[index + 2].stdout));
     const { sarif, coverage } = verifyStructuralBundle(bundle, control.candidate_sha256,
       control.source_bindings, codeqlPins(profile));
@@ -76,6 +88,7 @@ function crossFile(receipt, load, variant) {
     assert.equal(jsonHash(sarif), control.artifact_sha256);
     if (!ruby) assert.equal(jsonHash(coverage.source_accounting), control.source_accounting_sha256);
     const findings = sarif.runs.flatMap(run => run.results ?? []);
+    if (!ruby && index === 0) verifyIframeControls(findings, control.iframe_validation);
     const matches = findings.filter(finding => finding.ruleId === rule);
     assert.equal(findings.length, control.findings);
     assert.equal(matches.length, control.target_rule_findings);
@@ -101,7 +114,8 @@ function goStructure(receipt, load, commit) {
   sourcePins({ 'deploy/deep-adapters/Dockerfile': receipt.recipe_sha256,
     [`${profiles}/codeql-go-full.json`]: receipt.profile_sha256 }, []);
   const files = receipt.source_bindings;
-  assert.equal(sourceBindings(files, 'go', ['nested/compute.go', 'nested/compute_test.go']), receipt.candidate_sha256);
+  const paths = ['nested/compiler_options.go', 'nested/compute.go', 'nested/compute_test.go', 'nested/peer/peer_certificates.go'];
+  assert.equal(sourceBindings(files, 'go', paths), receipt.candidate_sha256);
   assert.deepEqual(files.filter(file => file.language === 'dependency').map(file => file.path), ['nested/go.mod']);
   const runs = ['', '.repeat'].map((suffix, index) => {
     const run = receipt.repeat.runs[index === 0 ? 'first' : 'second'];
@@ -114,6 +128,8 @@ function goStructure(receipt, load, commit) {
     return result;
   });
   assertStructuralParity(...runs);
+  assert.deepEqual(verifyGoBuildOptions(runs[0].sarif), receipt.build_option_control);
+  assert.deepEqual(verifyGoPeerCertificate(runs[0].sarif), receipt.peer_certificate_control);
   return { structural_repeats: runs.length, source_sha256: sourceHashes(files) };
 }
 
@@ -122,7 +138,8 @@ function phpInterfile(receipt, load, commit) {
   sourcePins({ [`${profiles}/semgrep-php-interfile.json`]: receipt.profile_sha256 }, []);
   const files = receipt.source_bindings;
   const paths = ['helper.php', 'main.php'];
-  const candidate = sourceBindings(files, 'php', paths);
+  const excluded = ['tests/scope-probe.php'];
+  const candidate = sourceBindings(files, 'php', [...paths, ...excluded]);
   const bundle = load('.adapter.json', receipt.adapter_sha256);
   const coverage = bundle.artifacts['coverage.json'];
   assert.equal(bundle.candidate_sha256, candidate);
@@ -130,11 +147,13 @@ function phpInterfile(receipt, load, commit) {
   assert.deepEqual(coverage.sources, sourceHashes(files));
   assert.equal(coverage.source_accounting.state, 'COMPLETE');
   assert.deepEqual(coverage.source_accounting.measured_paths, paths);
+  assert.deepEqual(coverage.source_accounting.policy_excluded_paths, excluded);
   const mixed = load('.mixed.adapter.json', receipt.blade_scope.sha256).artifacts['coverage.json'];
   assert.equal(mixed.complete, false);
   assert.equal(mixed.source_accounting.state, 'INCOMPLETE');
   assert.deepEqual(mixed.source_accounting.measured_paths, paths);
-  assert.deepEqual(mixed.source_accounting.missing_paths, ['view.blade.php']);
+  assert.deepEqual(mixed.source_accounting.policy_excluded_paths, excluded);
+  assert.deepEqual(mixed.source_accounting.missing_paths, ['tests/view.blade.php']);
   const findings = {};
   for (const name of ['interfile', 'disabled', 'safe']) {
     const native = load(`.${name}.json`, receipt.controls[name].sha256);
