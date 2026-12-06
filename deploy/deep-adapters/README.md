@@ -183,6 +183,14 @@ neither ships.
 
 ## Efficient unified operation
 
+For opt-in sink-coverage review leads, build the `sink-coverage-worker` target
+and use its immutable image digest in a v2 signed execution lane. Set engine
+`semgrep`, family `static`, mode `sink-coverage` and tool version `2.1.0`. Bind
+the inventory and mutation controls to `profiles/semgrep-sink-coverage.json`
+and its ruleset hash. Select the file languages covered by the signed plan.
+An accepted review lists these observations under `review_leads`. The required
+full interprocedural static lane remains part of the execution plan.
+
 Use `factory scan --deep --worker-config PATH --json` with explicit signed,
 digest-pinned configuration. Select relevant profiles, rather than every image
 for every edit. Bundled compiled JavaScript/Actions queries avoid redundant

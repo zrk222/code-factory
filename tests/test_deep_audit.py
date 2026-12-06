@@ -1165,6 +1165,101 @@ def test_inventory_scanner_binds_scope_to_signed_mode():
         _semgrep_challenge_command(inventory)
 
 
+def test_sink_coverage_worker_binds_rules_and_routes_only_its_obligations():
+    import yaml
+
+    from factoryline.deep_audit_attestation import (
+        _semgrep_rule_exclusions,
+        _semgrep_rule_inventory,
+        _semgrep_rules_path,
+    )
+    from factoryline.deep_audit_contract import (
+        _semgrep_disable_rule,
+        _semgrep_mutation_valid,
+        _semgrep_rule_ids,
+        _validate_lane_mode,
+        _validate_v2_obligation,
+    )
+    from factoryline.deep_audit_loop import (
+        _semgrep_challenge_command,
+        _semgrep_obligations,
+    )
+    from factoryline.deep_audit_sarif import _covered_obligation_ids
+
+    worker = Path("deploy/deep-adapters")
+    profile = json.loads((worker / "profiles/semgrep-sink-coverage.json").read_text())
+    ruleset = (worker / "rules/semgrep-sink-coverage.yml").read_bytes()
+    ids = sorted(rule["id"] for rule in yaml.safe_load(ruleset)["rules"])
+    lane = {
+        "engine": "semgrep",
+        "family": "static",
+        "mode": "sink-coverage",
+        "tool_version": "2.1.0",
+        "argv": [
+            "/opt/factory/bin/audit-adapter",
+            "semgrep",
+            "--mode",
+            "sink-coverage",
+        ],
+        "native_artifact_roles": ["sarif_report", "rule_inventory"],
+        "ruleset_sha256": profile["ruleset_sha256"],
+        "rule_ids": ids,
+    }
+    _validate_lane_mode(lane)
+    with pytest.raises(RuntimeAuditError, match="E_ANALYSIS_MODE"):
+        _validate_lane_mode(dict(lane, tool_version="2.0.0"))
+    legacy_lane = {
+        key: value for key, value in lane.items() if key != "native_artifact_roles"
+    }
+    with pytest.raises(RuntimeAuditError, match="E_ANALYSIS_MODE"):
+        _validate_lane_mode(legacy_lane)
+
+    rules, measured = _semgrep_rule_inventory(ruleset, lane)
+    assert measured["rule_ids"] == ids
+    with pytest.raises(RuntimeAuditError, match="bounded Semgrep rules"):
+        _semgrep_rule_ids(ruleset)
+    mutation = _semgrep_disable_rule(ruleset, ids[0], mode=lane["mode"])
+    assert _semgrep_rule_ids(mutation, mode=lane["mode"]) == ids[1:]
+    assert _semgrep_mutation_valid(ruleset, mutation, ids[0], mode=lane["mode"])
+    drift = ruleset.replace(b"confidence: LOW", b"confidence: HIGH", 1)
+    with pytest.raises(RuntimeAuditError, match="requires LOW confidence"):
+        _semgrep_rule_inventory(drift, dict(lane, ruleset_sha256=sha256_bytes(drift)))
+    assert _semgrep_rule_exclusions(
+        rules[0], {"app.py", "pkg/vendor/a.py", "pkg/test/a.py"}, lane
+    ) == {"pkg/vendor/a.py", "pkg/test/a.py"}
+
+    command = _semgrep_challenge_command(profile)["argv"]
+    assert command[command.index("--config") + 1] == "{config}"
+    profile["commands"][0]["argv"][
+        profile["commands"][0]["argv"].index("--config") + 1
+    ] = _semgrep_rules_path("pattern-limited")
+    with pytest.raises(RuntimeAuditError, match="E_SEMGREP_PROFILE"):
+        _semgrep_challenge_command(profile)
+
+    baseline = dict(lane, mode="pattern-limited", rule_ids=["baseline"])
+    common = {"engine": "semgrep", "family": "static", "paths": ["app.py"]}
+    obligations = [
+        dict(common, id="baseline", detector_rule_id="baseline"),
+        dict(common, id="sink", detector_rule_id=ids[0]),
+    ]
+    for obligation in obligations:
+        _validate_v2_obligation(obligation, [baseline, lane])
+    assert _semgrep_obligations({"obligations": obligations}, lane) == [obligations[1]]
+    assert _covered_obligation_ids(obligations, baseline, {"app.py"}) == {"baseline"}
+    assert _covered_obligation_ids(obligations, lane, {"app.py"}) == {"sink"}
+
+    from factoryline.deep_audit import _scope_gaps
+
+    baseline["languages"] = ["python"]
+    lane["languages"] = ["python"]
+    lead_only = dict(obligations[1], requirements=[], challenges=[])
+    inventory = {"files": [{"path": "app.py", "language": "python"}]}
+    plan = {"lanes": [baseline, lane], "obligations": [lead_only]}
+    assert len(_scope_gaps(plan, inventory)) == 5
+    plan["obligations"].append(dict(obligations[0], requirements=[], challenges=[]))
+    assert len(_scope_gaps(plan, inventory)) == 4
+
+
 @pytest.mark.parametrize(
     "option", ["--disable-nosem", "--no-git-ignore", "--dataflow-traces"]
 )
@@ -4112,7 +4207,7 @@ def test_php_accounting_distinguishes_rule_exclusions_from_missing_sources(fault
     import base64
 
     from factoryline.deep_audit_attestation import (
-        _php_rule_exclusions,
+        _semgrep_rule_exclusions,
         _semgrep_rule_prefix,
         _semgrep_source_accounting,
     )
@@ -4197,7 +4292,7 @@ def test_php_accounting_distinguishes_rule_exclusions_from_missing_sources(fault
         assert result["required_paths"] == measured
         assert result["policy_excluded_paths"] == sorted(scoped)
         assert result["missing_paths"] == []
-        assert _php_rule_exclusions(
+        assert _semgrep_rule_exclusions(
             config["rules"][0],
             {
                 "tests/root.php",

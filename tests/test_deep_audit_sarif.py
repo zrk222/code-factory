@@ -4032,6 +4032,13 @@ def test_report_tier_marks_low_confidence_rules_as_leads(tags, tier):
     )
     assert finding["report_tier"] == tier
     assert finding["state"] == "observed"
+    lead = _sarif_result_finding(
+        result,
+        {"py/example": {"properties": {"tags": tags}}},
+        {"id": "native", "engine": "semgrep", "mode": "sink-coverage"},
+        {path: "a" * 64},
+    )
+    assert lead["report_tier"] == "lead"
 
     saved = dict(finding, rerun=["factory", "audit"])
     assert matches_recorded_findings([finding], [saved])

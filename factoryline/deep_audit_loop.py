@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from . import deep_audit_io as _deep_audit_io
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 import re
@@ -3570,6 +3571,7 @@ def _semgrep_challenges(
 ):
     from .runtime_audit_process import run_bounded_command
 
+    from .deep_audit_attestation import _semgrep_rules_path
     from .deep_audit_sarif import _local_execution_context
 
     execution_context = _local_execution_context(execution_context, lane)
@@ -3579,7 +3581,7 @@ def _semgrep_challenges(
     baseline_path = _deep_audit_io.Path(
         execution_context["rules_path"]
         if execution_context
-        else "/opt/factory/rules/semgrep-pattern-limited.yml"
+        else _semgrep_rules_path(lane["mode"])
     )
     baseline = baseline_path.read_bytes()
     _deep_audit_io._semgrep_rule_inventory(baseline, lane)
@@ -3638,10 +3640,10 @@ def _semgrep_challenges(
 
 
 def _semgrep_obligations(contract, lane):
+    from .deep_audit_contract import _lane_owns_obligation
+
     return [
-        item
-        for item in contract["obligations"]
-        if item["engine"] == "semgrep" and item["family"] == lane["family"]
+        item for item in contract["obligations"] if _lane_owns_obligation(lane, item)
     ]
 
 
@@ -3720,7 +3722,11 @@ def _semgrep_challenge_result(
 
 
 def _semgrep_challenge_command(profile, *, execution_context=None):
-    from .deep_audit_attestation import _OPENGREP_VERSIONS, _php_interfile_flags
+    from .deep_audit_attestation import (
+        _OPENGREP_VERSIONS,
+        _php_interfile_flags,
+        _semgrep_rules_path,
+    )
 
     if profile.get("engine") != "semgrep" or len(profile.get("commands", [])) != 1:
         raise RuntimeAuditError(
@@ -3736,7 +3742,7 @@ def _semgrep_challenge_command(profile, *, execution_context=None):
         "--disable-nosem",
         "--dataflow-traces",
         "--config",
-        "/opt/factory/rules/semgrep-pattern-limited.yml",
+        _semgrep_rules_path(profile.get("mode")),
         "--sarif-output",
         "{report}",
         "{source}",
@@ -3818,7 +3824,7 @@ def _run_semgrep_challenge(
         challenge_root, scratch, report_path, ledger_path, config_path, challenge_sha
     )
     effective = config_path.read_bytes()
-    effective_ids = _deep_audit_io._semgrep_rule_ids(effective)
+    effective_ids = _deep_audit_io._semgrep_rule_ids(effective, mode=lane.get("mode"))
     inventory_bytes = _deep_audit_io.canonical_bytes(
         {
             "ruleset_sha256": _deep_audit_io.sha256_bytes(effective),
@@ -3884,8 +3890,12 @@ def _run_semgrep_challenge(
         execution_bindings=execution_bindings,
         runner=challenge_runner,
         report_parser=report_parser,
-        config_rule_ids=_deep_audit_io._semgrep_rule_ids,
-        verify_mutation=_deep_audit_io._semgrep_mutation_valid,
+        config_rule_ids=partial(
+            _deep_audit_io._semgrep_rule_ids, mode=lane.get("mode")
+        ),
+        verify_mutation=partial(
+            _deep_audit_io._semgrep_mutation_valid, mode=lane.get("mode")
+        ),
         native_artifact_roles=lane["native_artifact_roles"],
         native_artifacts={
             "sarif_report": report_path,

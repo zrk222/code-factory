@@ -51,6 +51,11 @@ RUN HOME=/tmp /usr/bin/opengrep --version
 
 ENTRYPOINT ["/usr/local/bin/python", "-I", "-m", "factoryline.deep_audit_io"]
 
+FROM semgrep-worker AS sink-coverage-worker
+COPY --chown=1000:1000 deploy/deep-adapters/profiles/semgrep-sink-coverage.json /opt/factory/adapter-profile.json
+COPY --chown=1000:1000 deploy/deep-adapters/rules/semgrep-sink-coverage.yml /opt/factory/rules/semgrep-sink-coverage.yml
+LABEL io.code-factory.lane-mode="sink-coverage"
+
 FROM sdk-yaml AS php-interfile-worker
 ADD --checksum=sha256:37e93f4da5fd04a18c5c1febbdd12f7e98dfccd4d0c9cf2593bcb25eeb462da0 --chmod=0555 https://github.com/opengrep/opengrep/releases/download/v2.0.0/opengrep_linux_x86 /usr/bin/opengrep
 ARG PHP_INTERFILE_PROFILE=semgrep-php-interfile.json
