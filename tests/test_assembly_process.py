@@ -745,20 +745,20 @@ def test_ci_runs_native_python_matrix_on_all_supported_host_families() -> None:
     workflow = Path(".github/workflows/ci.yml").read_text(encoding="utf-8")
     jobs = yaml.safe_load(workflow)["jobs"]
     runner = "${{ matrix.os == 'macos-latest' && 'macos-15-intel' || matrix.os }}"
-    assert jobs["test"]["runs-on"] == (
-        "${{ matrix.os == 'macos-latest' && matrix.python == '3.12' "
-        "&& 'macos-15' || matrix.os }}"
+    primary = jobs["primary-test-shards"]
+    assert primary["runs-on"] == (
+        "${{ matrix.os == 'macos-latest' && 'macos-15' || matrix.os }}"
     )
-    assert jobs["test"]["strategy"]["matrix"] == {
+    assert primary["strategy"]["matrix"] == {
+        "os": ["ubuntu-latest", "macos-latest"],
+        "shard": [1, 2, 3, 4],
         "include": [
             {"os": "ubuntu-latest", "python": "3.11"},
             {"os": "macos-latest", "python": "3.12"},
         ],
     }
-    assert (
-        jobs["test"]["timeout-minutes"]
-        == "${{ matrix.os == 'ubuntu-latest' && 40 || 25 }}"
-    )
+    assert primary["timeout-minutes"] == 25
+    assert jobs["test"]["needs"] == "primary-test-shards"
     assert jobs["native-process-parity"]["runs-on"] == runner
     assert "native-process-parity:" in workflow
     assert "os: [ubuntu-latest, macos-latest]" in workflow
