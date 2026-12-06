@@ -252,3 +252,13 @@ test('CLI commands validate input and run check, triage and evaluate end to end'
     rmSync(work, { recursive: true, force: true });
   }
 });
+
+test('triage still matches the golden fixture the Python product port is checked against', () => {
+  const golden = JSON.parse(readFileSync('tests/fixtures/lead_triage_golden.json', 'utf8'));
+  const goldenRules = [...new Set(golden.leads.map(lead => lead.rule_id))].map(id => ({ id, family: 'path',
+    tier: id.startsWith('lead.') ? 'lead' : 'sink-coverage' }));
+  const leads = golden.leads.map(lead => ({ rule: lead.rule_id, path: lead.path, line: lead.line }));
+  const review = triageLeads(leads, goldenRules, { budget: 1000 }).review
+    .map(line => ({ path: line.path, line: line.line, score: line.score, reasons: line.reasons, rules: line.rules }));
+  assert.deepEqual(review, golden.expected);
+});

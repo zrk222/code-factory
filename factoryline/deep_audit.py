@@ -4287,7 +4287,12 @@ def execution_repairs(
 ) -> dict:
     """Expose durable resolution tasks; disappearance alone never verifies repair."""
     current = deep_run_status(root, run_id)
-    findings = [dict(item) for lane in current["lanes"] for item in lane["findings"]]
+    findings, leads = [], []
+    for lane in current["lanes"]:
+        for item in lane["findings"]:
+            (leads if item.get("report_tier") == "lead" else findings).append(
+                dict(item)
+            )
     ranks = {"critical": 0, "high": 1, "medium": 2, "low": 3}
     findings.sort(key=lambda item: (ranks.get(item["severity"], 0), item["finding_id"]))
     gaps = list(current["gaps"])
@@ -4307,6 +4312,7 @@ def execution_repairs(
             item["finding_id"]
             for lane in previous["lanes"]
             for item in lane["findings"]
+            if item.get("report_tier") != "lead"
         }
         after_ids = {item["finding_id"] for item in findings}
         comparison = {
@@ -4323,6 +4329,7 @@ def execution_repairs(
         "candidate_sha256": current["candidate_sha256"],
         "state": "INCOMPLETE",
         "findings": findings,
+        "review_leads": leads,
         "coverage_tasks": gaps,
         "comparison": comparison,
         "review": "REQUIRED",
