@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Add a high-recall sink-coverage lane (`deploy/deep-adapters/rules/semgrep-sink-coverage.yml`, 73 LOW-confidence rules in ten languages) whose alerts are review leads, not findings. `node scripts/sink_coverage_cli.mjs triage` ranks leads by rule type, agreement, per-rule yield and diff scope, gives each line its reasons, and says why a bug family produced nothing. On the spent Q5 cases (development data, Semgrep stand-in) the union with the current detector reached 158 of 300 scored cases (baseline 30), at 19.4 alerts per changed KLOC against 0.49; rules were written after reading Q5 misses, so this is optimistic. The claim waits on the untouched Oct–Dec 2025 cohort of 132 advisories, [registered before any scan](docs/evidence/fresh-test-plan-q6.json). The lane is not yet part of the signed deep-audit worker image.
+
 ## 0.52.0 — 2026-12-04
 
 - Measure detector recall once on a fresh held-out set of 329 advisories published January–March 2026, frozen before any scan: 31 had a CWE-family alert on the vulnerable lines (9.4%, Wilson 95% 6.7–13.1%). See the [Q5 receipt](docs/evidence/heldout-recall-results-20261205-q5.json).

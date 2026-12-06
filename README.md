@@ -72,6 +72,10 @@ the [proof workflow](docs/PROOF_REVIEW_WORKFLOW.md).
   on a fresh held-out set frozen before scanning and scored once for 0.52.0.
   The previous held-out run found 14 of 124 (11.3%).
   [Receipt](docs/evidence/heldout-recall-results-20261205-q5.json) · [Details](docs/RECALL_PRECISION.md)
+- **High-recall leads (in test):** a separate sink-coverage lane reached 158
+  of 300 Q5 cases with the current detector, as development data, at ~40×
+  the alert volume. Its held-out test is registered and not yet scored.
+  [Plan](docs/evidence/fresh-test-plan-q6.json)
 - **AI review precision:** 73.4% of findings in the main tier were confirmed
   true by two blind reviewers on a held-out set; the recall target was missed.
   [Results](docs/evidence/checkpoint-20261130/cohortB-prereg.md)
