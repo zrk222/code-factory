@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chanceOfHit, FAMILY_TEXT, HUNTER_FAMILIES, HUNTER_LIMITS, HUNTER_VERSION, huntedFiles, hunterBatches, hunterId, hunterItem, hunterLeads, hunterRules,
@@ -260,4 +260,18 @@ test('CLI rejects unknown commands and malformed inputs', () => {
     writeFileSync(join(work, 'nocases.json'), JSON.stringify({}));
     assert.throws(() => hunterMain(['packets', '--score', join(work, 'nocases.json'), '--workdir', work, '--out-dir', join(work, 'o')]), /score has no cases/);
   } finally { rmSync(work, { recursive: true, force: true }); }
+});
+
+test('the Q8 registration pins every candidate byte until the scan', () => {
+  const path = 'docs/evidence/fresh-test-plan-q8.json';
+  if (!existsSync(path)) return;
+  const plan = JSON.parse(readFileSync(path, 'utf8'));
+  if (!plan.status.endsWith('not scanned')) return;
+  for (const [file, pinned] of Object.entries(plan.candidate.sha256)) {
+    assert.equal(digest(readFileSync(file)), pinned, `${file} changed after the Q8 registration`);
+  }
+  for (const file of ['scripts/lead_hunter.mjs', 'scripts/lead_hunter_cli.mjs', 'deploy/deep-adapters/hunter/hunter.md', 'deploy/deep-adapters/hunter/labeller.md']) {
+    assert.ok(Object.hasOwn(plan.candidate.sha256, file), `${file} is not pinned`);
+  }
+  assert.equal(digest(readFileSync(`docs/evidence/${plan.cohort.file}`)), plan.cohort.sha256);
 });
