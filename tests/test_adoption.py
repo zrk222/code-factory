@@ -440,6 +440,19 @@ def test_scan_detects_stripe_secret_and_security_md5_without_exposing_secret(
     ]
 
 
+def test_scan_text_labels_raw_credentials_as_leads(tmp_path, capsys):
+    specimen = "sk_" + "live_" + "A" * 24
+    (tmp_path / "credential.py").write_text(
+        f"payment_provider = {specimen!r}\n", encoding="utf-8"
+    )
+    assert main(["scan", "--root", str(tmp_path)]) == 2
+    output = capsys.readouterr().out
+    assert "CREDENTIAL LEAD SECURITY_HARDCODED_SECRET credential.py" in output
+    assert "Janitor CI requires a supported credential finding" in output
+    assert "CRITICAL SECURITY_HARDCODED_SECRET" not in output
+    assert specimen not in output
+
+
 @pytest.mark.parametrize(
     "language,suffix",
     [
