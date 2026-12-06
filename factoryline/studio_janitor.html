@@ -10,8 +10,8 @@
   color-scheme: dark;
   font: 16px/1.6 system-ui, sans-serif;
   --base: #0c1117; --panel: #1b2934; --text: #f7fbff; --muted: #c5d5df;
-  --border: #506575; --accent: #a7f3d3; --attention: #ffdcaa;
-  --depth: inset 0 1px 0 #ffffff17, 0 2px 0 #070d12, 0 12px 30px #0007;
+  --border: #688395; --accent: #a7f3d3; --attention: #ffdcaa;
+  --depth: inset 0 1px 0 #ffffff24, 0 3px 0 #070d12, 0 14px 30px #0008;
 }
 * { box-sizing: border-box; }
 body { margin: 0; line-height: 1.6; color: var(--text); background: radial-gradient(ellipse at top right, #18343a, var(--base) 52%); min-height: 100vh; }
@@ -30,7 +30,7 @@ button:hover { border-color: var(--accent); background: #253640; }
 .next[data-state="attention"] { border-color: #a47b51; border-left-color: var(--attention); background: linear-gradient(130deg,#46352a,#1c2834 70%); }
 .next p { margin-top: 3px; }
 .records { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px), 1fr)); gap: 16px; margin-top: 12px; }
-article { padding: 18px; background: linear-gradient(157deg,#273d4b,var(--panel) 68%); border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--depth); overflow-wrap: anywhere; }
+article { padding: 18px; background: linear-gradient(157deg,#304757,var(--panel) 62%); border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--depth); overflow-wrap: anywhere; }
 .stamp, time, footer { color: var(--muted); font-size: .86rem; }
 .stamp { margin-bottom: 5px; color: var(--accent); }
 .stamp[data-human="true"] { color: var(--attention); }
@@ -65,8 +65,11 @@ const list = document.getElementById("records");
 const next = document.getElementById("next-action");
 const refresh = document.getElementById("refresh");
 const footer = document.getElementById("read-only");
-const labels = {blame:"File provenance",guard:"Credential review",sweep:"Cleanup plan",
+const labels = {blame:"File provenance",guard:"Credential review",sweep:"Cleanup and quarantine",
+  "sweep-purge":"Quarantine purge",
   rotation:"Credential rotation", "ir-phase":"Incident response",ledger:"Ledger binding"};
+const attention = {PAUSED_HUMAN:"Waiting for human revocation", INCOMPLETE:"Coverage incomplete",
+  AWAITING_VERIFICATION:"Provider verification needed"};
 const add = (parent, tag, value) => {
   const item = document.createElement(tag);
   item.textContent = value;
@@ -75,11 +78,12 @@ const add = (parent, tag, value) => {
 };
 function card(row, newest) {
   const root = document.createElement("article");
-  const waiting = newest && row.status === "PAUSED_HUMAN";
-  const state = add(root, "p", waiting ? "Waiting for human revocation" : "Signature verified");
+  const waiting = newest && attention[row.status];
+  const state = add(root, "p", waiting || "Signature verified");
   state.className = "stamp";
-  state.dataset.human = String(waiting);
-  add(root, "h2", (labels[row.kind] || "Janitor receipt") + (row.phase ? " · " + row.phase : ""));
+  state.dataset.human = String(Boolean(waiting));
+  const title = row.source === "history" ? "Git history review" : labels[row.kind] || "Janitor receipt";
+  add(root, "h2", title + (row.phase ? " · " + row.phase : ""));
   add(root, "time", (row.at || "").replace("T", " ").replace("+00:00", " UTC"));
   if (newest && row.next_action) add(root, "p", row.next_action);
   if (Object.keys(row.counts).length) {
@@ -98,15 +102,16 @@ async function load() {
     const data = await reply.json();
     const seen = new Set();
     const current = data.records.filter(row => {
-      const id = row.run_id ? "ir:" + row.run_id : row.kind;
+      const id = row.run_id ? "ir:" + row.run_id : row.kind + ":" + (row.source || "");
       if (seen.has(id)) return false;
       seen.add(id);
       return true;
     });
     const priority = current.find(row => row.status === "PAUSED_HUMAN" || row.counts["Supported findings"] > 0)
+      || current.find(row => attention[row.status])
       || current.find(row => row.next_action);
     next.textContent = priority?.next_action || data.next_action;
-    next.parentElement.dataset.state = priority?.status === "PAUSED_HUMAN" || data.state !== "ready" ? "attention" : "ready";
+    next.parentElement.dataset.state = attention[priority?.status] || data.state !== "ready" ? "attention" : "ready";
     list.replaceChildren(...data.records.map(row => card(row, current.includes(row))));
     footer.textContent = data.rejected ? `${data.rejected} recent receipt(s) could not be verified against the configured key.`
       : "This panel reads local receipts. Cleanup approval and provider revocation stay with the operator.";

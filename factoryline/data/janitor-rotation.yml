@@ -20,6 +20,8 @@ steps:
         then: {status: HUMAN_REVIEW, reason: "Creation date unavailable"}
       - if: "age_days >= 90"
         then: {status: DENIED, reason: "At least 90 days old"}
-      - else: {status: APPROVED, reason: "Under 90 days old"}
+      - if: "age_days >= 60"
+        then: {status: APPROVED, reason: "At least 60 days old"}
+      - else: {status: APPROVED, reason: "Under 60 days old"}
 outputs:
   AuthResult: {status: "enum[DENIED, APPROVED, HUMAN_REVIEW]", reason: string}

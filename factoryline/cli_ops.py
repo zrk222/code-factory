@@ -415,19 +415,39 @@ def _add_janitor_ops(parser: Any) -> None:
     _janitor_args(guard)
     inputs = guard.add_mutually_exclusive_group()
     inputs.add_argument("--staged", action="store_true")
+    inputs.add_argument(
+        "--history",
+        action="store_true",
+        help="scan bounded local Git history for advisory leads",
+    )
     inputs.add_argument("--base", help="compare committed paths to this Git revision")
     guard.add_argument(
         "--ci", action="store_true", help="fail on classified credential findings"
     )
+    guard.add_argument("--allowlist", type=Path)
+    guard.add_argument("--allowlist-public-key", type=Path)
+    allowlist = actions.add_parser(
+        "bind-allowlist", help="sign a reviewed, expiring advisory lead exception"
+    )
+    _janitor_args(allowlist)
+    for option in ("fingerprint", "who", "why", "expires"):
+        allowlist.add_argument(f"--{option}", required=True)
     sweep = actions.add_parser(
         "sweep", help="inspect a bounded cleanup scope for readiness"
     )
     _janitor_args(sweep)
     sweep.add_argument("scope", type=Path)
-    sweep.add_argument(
+    sweep_action = sweep.add_mutually_exclusive_group()
+    sweep_action.add_argument(
         "--execute",
         action="store_true",
-        help="prompt for approval of the reviewed manifest",
+        help="quarantine reviewed disposable files after human confirmation",
+    )
+    sweep_action.add_argument(
+        "--purge",
+        type=Path,
+        metavar="RECEIPT",
+        help="permanently remove a signed quarantine after human confirmation",
     )
     sweep.add_argument("--plan", type=Path, help="receipt from the preceding dry run")
     rotate = actions.add_parser(
@@ -463,6 +483,20 @@ def janitor_command(argv: list[str]) -> int:
         step = parser.add_mutually_exclusive_group()
         step.add_argument("--resume", action="store_true")
         step.add_argument("--record-revocation", type=Path, metavar="EVIDENCE")
+        step.add_argument("--verify", type=Path, metavar="SIGNED_REPLACEMENT")
+        step.add_argument(
+            "--record-replacement", type=Path, metavar="PROVIDER_EVIDENCE"
+        )
+        step.add_argument("--record-lessons", type=Path, metavar="REVIEWED_NOTES")
+        parser.add_argument("--provider", help="Provider named in the signed ledger")
+        parser.add_argument(
+            "--revoked-id", help="Revoked credential metadata identifier"
+        )
+        parser.add_argument(
+            "--replacement-id", help="New credential metadata identifier"
+        )
+        parser.add_argument("--updated-ledger", type=Path)
+        parser.add_argument("--updated-ledger-receipt", type=Path)
         parser.add_argument("--human-signing-key", type=Path)
         _janitor_rotation_args(parser)
     args = parser.parse_args(argv[1:])
@@ -634,81 +668,170 @@ def _janitor_store(
 
 def _janitor_blame(target: Path) -> dict:
     from . import sha256_hex
-    from .the_janitor_core import blame
+    from .the_janitor_core import _lead_paths
 
     requested = target.absolute()
-    cwd = requested if requested.is_dir() else requested.parent
+    cwd = next(path for path in (requested, *requested.parents) if path.is_dir())
     repository = Path(
-        _janitor_git(cwd, "rev-parse", "--show-toplevel").decode().strip()
+        _janitor_private_git(cwd, "rev-parse", "--show-toplevel").decode().strip()
     ).resolve()
-    target = _janitor_inside(repository, requested)
-    core = blame(repository)
-    if target.is_file():
-        relative = target.relative_to(repository).as_posix()
-        _janitor_git(repository, "ls-files", "--error-unmatch", "--", relative)
-        paths = [relative]
-    else:
-        paths = [
-            row["file"]
-            for row in core["traced"]
-            if (repository / row["file"]).is_relative_to(target)
-        ]
-    names = _janitor_git(repository, "remote").decode().splitlines()
+    target = _janitor_inside(repository, requested, missing=True)
+    names = _janitor_private_git(repository, "remote").decode().splitlines()
     remotes = [
         {
-            "name": name,
+            "name": _janitor_safe_metadata(name),
             "url_sha256": sha256_hex(
-                _janitor_git(repository, "remote", "get-url", "--", name).strip()
+                _janitor_private_git(
+                    repository, "remote", "get-url", "--", name
+                ).strip()
             ),
         }
         for name in names
     ]
     branch = (
-        _janitor_git(repository, "rev-parse", "--abbrev-ref", "HEAD").decode().strip()
+        _janitor_private_git(repository, "rev-parse", "--abbrev-ref", "HEAD")
+        .decode()
+        .strip()
     )
+    snapshot = _janitor_history_snapshot(repository)
+    if target.is_dir():
+        paths = [
+            path
+            for path in _lead_paths(repository)
+            if (repository / path).is_relative_to(target)
+        ]
+        traced = [_janitor_lineage(repository, path) for path in paths]
+    else:
+        relative = target.relative_to(repository).as_posix()
+        row = _janitor_lineage(repository, relative)
+        if not row["observed_introductions"] and not row["observed_path_removals"]:
+            _janitor_private_git(
+                repository,
+                "--literal-pathspecs",
+                "ls-files",
+                "--error-unmatch",
+                "--",
+                relative,
+            )
+        row["head_lead_evidence"] = _janitor_blame_head_leads(
+            repository, snapshot, relative
+        )
+        traced = [row]
+    if snapshot != _janitor_history_snapshot(repository):
+        raise ValueError("Janitor Git refs changed during provenance capture")
     return _janitor_body(
         "blame",
         repo=str(repository),
-        branch=None if branch == "HEAD" else branch,
-        head=_janitor_head(repository),
+        branch=None if branch == "HEAD" else _janitor_safe_metadata(branch),
+        head=snapshot.partition(b"\n")[0].decode("ascii") or None,
         remotes=remotes,
-        traced=[_janitor_lineage(repository, path) for path in paths],
-        next_action="Review file introduction and recorded remote refs when scoping exposure.",
+        traced=traced,
+        next_action="Review matched blob ancestry and use the history guard for prior credential versions.",
     )
+
+
+def _janitor_private_git(root: Path, *args: str, **options: Any) -> bytes:
+    return _janitor_git(
+        root,
+        *args,
+        **options,
+        env={
+            **_janitor_sandbox_git(),
+            "GIT_NO_LAZY_FETCH": "1",
+            "GIT_NO_REPLACE_OBJECTS": "1",
+            "GIT_ALLOW_PROTOCOL": "",
+            "GIT_TERMINAL_PROMPT": "0",
+        },
+    )
+
+
+def _janitor_safe_metadata(value: str) -> str:
+    import re
+
+    from .the_janitor_core import LEAD_FAMILIES
+
+    if any(re.search(pattern, value) for pattern, _ in LEAD_FAMILIES):
+        return "[redacted]"
+    return value
 
 
 def _janitor_lineage(root: Path, path: str) -> dict:
-    data = _janitor_git(
-        root,
-        "log",
-        "--follow",
-        "--no-show-signature",
-        "--format=%H%x00%an%x00%aI",
-        "--",
-        path,
-    )
-    rows = data.decode("utf-8", "replace").splitlines()
-    commit, author, introduced = rows[-1].split("\x00") if rows else (None, None, None)
-    remote_refs = (
-        _janitor_git(
+    def events(*options: str) -> tuple[list[dict], bool]:
+        raw = _janitor_private_git(
             root,
-            "for-each-ref",
-            "--format=%(refname:short)",
-            "--contains",
-            commit,
-            "refs/remotes",
+            "--literal-pathspecs",
+            "log",
+            *options,
+            "--no-show-signature",
+            "--no-textconv",
+            "--no-ext-diff",
+            "-z",
+            "--max-count=101",
+            "--format=%H%x00%an%x00%aI",
+            "--",
+            path,
         )
-        .decode()
-        .splitlines()
-        if commit
-        else []
+        fields = raw.decode("utf-8", "replace").removesuffix("\x00").split("\x00")
+        rows = [
+            {"commit": commit, "author": _janitor_safe_metadata(author), "date": date}
+            for commit, author, date in zip(fields[::3], fields[1::3], fields[2::3])
+        ]
+        return rows[:100], len(rows) > 100
+
+    # Follow renames for the selected HEAD history. Report deletion events for the
+    # exact requested path across local refs, independently of the HEAD lineage.
+    introductions, intro_limited = events("--follow", "--diff-filter=A")
+    removals, removal_limited = events("--all", "--full-history", "--diff-filter=D")
+    shallow = (
+        _janitor_private_git(root, "rev-parse", "--is-shallow-repository").strip()
+        == b"true"
     )
+    first = (
+        introductions[-1] if introductions and not (intro_limited or shallow) else {}
+    )
+    ancestry = {"local_refs": [], "remote_tracking_refs": []}
+    if first:
+        refs = (
+            _janitor_private_git(
+                root,
+                "for-each-ref",
+                "--count=101",
+                "--format=%(refname) %(symref)",
+                "--contains",
+                first["commit"],
+                "refs/heads",
+                "refs/tags",
+                "refs/remotes",
+            )
+            .decode("utf-8", "replace")
+            .splitlines()
+        )
+        for record in refs[:100]:
+            ref, _, symbolic = record.partition(" ")
+            if not symbolic:
+                target = (
+                    "remote_tracking_refs"
+                    if ref.startswith("refs/remotes/")
+                    else "local_refs"
+                )
+                ancestry[target].append(_janitor_safe_metadata(ref))
+    else:
+        refs = []
     return {
-        "file": path,
-        "introducing_commit": commit,
-        "introduced_by": author,
-        "introduced_at": introduced,
-        "remote_tracking_refs": remote_refs,
+        "file": _janitor_safe_metadata(path),
+        "introducing_commit": first.get("commit"),
+        "introduced_by": first.get("author"),
+        "introduced_at": first.get("date"),
+        "observed_introductions": introductions,
+        "observed_path_removals": removals,
+        **ancestry,
+        "coverage": "INCOMPLETE"
+        if not first or shallow or intro_limited or removal_limited or len(refs) > 100
+        else "OBSERVED",
+        "historical_push": "UNKNOWN",
+        "downstream_exposure": "UNKNOWN",
+        "ref_evidence": "File-addition ancestry at scan time, including local remote-tracking refs.",
+        "event_evidence": "File additions in HEAD lineage and exact-path deletions in locally reachable history.",
     }
 
 
@@ -795,20 +918,20 @@ def _janitor_capture(
     return packets, excluded
 
 
-def _janitor_classify(stage: Path, leads: list[dict]) -> tuple[list[dict], str]:
+def _janitor_classify(stage: Path, leads: list[dict]) -> tuple[list[dict], str, dict]:
     from .review_audits import security_scan
 
     matches = {
         (lead["path"], lead["line"]): lead for lead in leads if lead["tracked_in_git"]
     }
     if not any(path.endswith(".py") for path, _ in matches):
-        return [], "ADVISORY" if leads else "NO_LEADS"
+        return [], "ADVISORY" if leads else "NO_LEADS", {}
     report = security_scan(
         stage, defect_policy="source-role-v3", security_only=True, cache_enabled=False
     )
     if not report.get("audit_coverage", {}).get("complete"):
-        return [], "INCOMPLETE"
-    return _janitor_admitted(report, matches), "CLASSIFIED"
+        return [], "INCOMPLETE", {}
+    return _janitor_admitted(report, matches), "CLASSIFIED", report
 
 
 def _janitor_admitted(report: dict, matches: dict) -> list[dict]:
@@ -834,6 +957,153 @@ def _janitor_admitted(report: dict, matches: dict) -> list[dict]:
             }
         )
     return findings
+
+
+def _janitor_review_text(value: Any, limit: int) -> bool:
+    from .context_efficiency import _SECRET_BYTES
+
+    return (
+        isinstance(value, str)
+        and bool(value.strip())
+        and len(value) <= limit
+        and value.isprintable()
+        and _janitor_safe_metadata(value) == value
+        and not any(pattern.search(value.encode()) for pattern in _SECRET_BYTES)
+    )
+
+
+def _janitor_allowlist_fields(
+    fingerprint: str, who: str, why: str, expires: str
+) -> dict:
+    import re
+    from datetime import datetime
+
+    if re.fullmatch(r"[a-f0-9]{64}", fingerprint) is None:
+        raise ValueError("Use the exact lead fingerprint from a Janitor guard receipt")
+    for label, value, limit in (("who", who, 120), ("why", why, 360)):
+        if not _janitor_review_text(value, limit):
+            raise ValueError(
+                f"Provide bounded, non-credential allowlist metadata for {label}"
+            )
+    try:
+        expiry = datetime.fromisoformat(expires)
+    except ValueError:
+        raise ValueError(
+            "Provide an ISO 8601 allowlist expiration with a timezone"
+        ) from None
+    if expiry.utcoffset() is None:
+        raise ValueError("Provide an ISO 8601 allowlist expiration with a timezone")
+    return {
+        "fingerprint": fingerprint,
+        "who": who,
+        "why": why,
+        "expires": expiry.isoformat(),
+    }
+
+
+def _janitor_load_allowlist(root: Path, args: Any) -> dict | None:
+    if args.allowlist is None and args.allowlist_public_key is None:
+        return None
+    if args.history or args.allowlist is None or args.allowlist_public_key is None:
+        raise ValueError(
+            "A current-source guard allowlist requires a receipt and pinned public key"
+        )
+    body = _janitor_verify(
+        _janitor_load(args.allowlist),
+        _janitor_trust(args.allowlist_public_key),
+        "allowlist",
+    )
+    if body.get("workspace") != str(root):
+        raise ValueError("Allowlist belongs to a different workspace")
+    _janitor_allowlist_fields(
+        *(body[field] for field in ("fingerprint", "who", "why", "expires"))
+    )
+    return body
+
+
+def _janitor_review_basis(entries: list[dict]) -> tuple[str, str]:
+    for entry in entries:
+        scope = entry.get("credential_authority_observation", {}).get("proof_scope")
+        facts = entry["raw_finding"].get("facts", {})
+        if scope == "source_bound_archive_redaction_manifest":
+            return "REVIEW_ARCHIVE", "Bound archive manifest records redaction."
+        if entry.get("tier") == "PROVEN_PRIMITIVE" and facts.get("disposition") in {
+            "TEST_OWNED_APPLICATION_CREDENTIAL",
+            "TEST_OWNED_LOCAL_FIXTURE",
+            "PROVEN_LOCAL_CRYPTO_TEST_PRIMITIVE",
+        }:
+            return (
+                "REVIEW_TEST_CREDENTIAL",
+                "Source-bound evidence identifies a test credential role.",
+            )
+        if entry.get("tier") == "PROVEN_PRIMITIVE":
+            return (
+                "REVIEW_PROVEN_PRIMITIVE",
+                "The passive policy supports a bounded source role.",
+            )
+    if entries:
+        if any(
+            entry.get("material_observation", {}).get("kind")
+            == "KNOWN_CREDENTIAL_FORMAT"
+            for entry in entries
+        ):
+            return (
+                "REVIEW_CREDENTIAL_OWNER",
+                "Static policy recognized a credential format. Validity remains unassessed.",
+            )
+        return (
+            "REVIEW_CONTEXT",
+            "The passive policy did not support a credential finding at this location.",
+        )
+    return (
+        "REVIEW_UNCLASSIFIED",
+        "Pattern lead has no matching credential policy evidence.",
+    )
+
+
+def _janitor_lead_reviews(
+    leads: list[dict], findings: list[dict], report: dict, allowlist: dict | None
+) -> list[dict]:
+    from . import canonical_sha
+
+    supported = {(row["path"], row["line"]) for row in findings}
+    indexed: dict[tuple, list[dict]] = {}
+    for entry in report.get("finding_tier_report", {}).get("ledger", []):
+        raw = entry.get("raw_finding", {})
+        if raw.get("code") == "SECURITY_HARDCODED_SECRET":
+            indexed.setdefault((raw.get("path"), raw.get("line")), []).append(entry)
+    reviews = []
+    expired = allowlist is not None and _janitor_time(
+        allowlist["expires"]
+    ) <= _janitor_time(None)
+    for lead in leads:
+        identity = {
+            field: lead[field] for field in ("path", "line", "kind", "snippet_hash")
+        }
+        fingerprint = canonical_sha(identity)
+        location = lead["path"], lead["line"]
+        if location in supported:
+            disposition, basis = (
+                "SUPPORTED_FINDING",
+                "The passive policy supported a credential finding.",
+            )
+        else:
+            disposition, basis = _janitor_review_basis(indexed.get(location, []))
+        review = {
+            **identity,
+            "fingerprint": fingerprint,
+            "disposition": disposition,
+            "basis": basis,
+        }
+        if (
+            allowlist is not None
+            and allowlist["fingerprint"] == fingerprint
+            and location not in supported
+        ):
+            review["allowlist_receipt_id"] = allowlist["receipt_id"]
+            review["allowlist_status"] = "EXPIRED" if expired else "SUPPRESSED_ADVISORY"
+        reviews.append(review)
+    return reviews
 
 
 def _janitor_core_guard(stage: Path) -> list[dict]:
@@ -862,10 +1132,451 @@ def _janitor_core_guard(stage: Path) -> list[dict]:
     return json.loads(process.stdout)
 
 
+_JANITOR_HISTORY_COMMITS = 500
+_JANITOR_HISTORY_OBJECTS = 5_000
+_JANITOR_HISTORY_BYTES = 96_000_000
+_JANITOR_HISTORY_LEADS = 2_000
+_JANITOR_HISTORY_EVIDENCE_BLOBS = 25
+_JANITOR_HISTORY_EVIDENCE_COMMITS = 40
+
+
+def _janitor_history_snapshot(root: Path) -> bytes:
+    refs = _janitor_private_git(
+        root, "for-each-ref", "--format=%(objectname) %(refname)"
+    )
+    try:
+        head = _janitor_private_git(root, "rev-parse", "--verify", "HEAD").strip()
+    except ValueError:
+        head = b""
+    return head + b"\n" + refs
+
+
+def _janitor_history(root: Path) -> dict:
+    from . import sha256_hex
+
+    snapshot = _janitor_history_snapshot(root)
+    head = snapshot.partition(b"\n")[0].decode("ascii") or None
+    scan = _janitor_history_scan(root, snapshot)
+    if snapshot != _janitor_history_snapshot(root):
+        raise ValueError("Janitor Git refs changed during history capture")
+    return _janitor_body(
+        "guard",
+        root=str(root),
+        head=head,
+        source="history",
+        scope="objects reaching local Git refs and HEAD, within scan budgets",
+        ref_snapshot_sha256=sha256_hex(snapshot),
+        **scan,
+        findings=[],
+        blocked=False,
+        classification="ADVISORY" if scan["leads"] else "NO_LEADS",
+        next_action=_janitor_guard_next(
+            scan["leads"], [], scan["state"] == "INCOMPLETE"
+        ),
+    )
+
+
+def _janitor_history_tips(snapshot: bytes) -> bytes:
+    tips = dict.fromkeys(
+        line.split(b" ", 1)[0] for line in snapshot.splitlines() if line
+    )
+    return b"".join(tip + b"\n" for tip in tips)
+
+
+def _janitor_history_objects(
+    root: Path, snapshot: bytes
+) -> tuple[list[tuple[str, str, int]], set[str]]:
+    limits = set()
+    if (
+        _janitor_private_git(root, "rev-parse", "--is-shallow-repository").strip()
+        == b"true"
+    ):
+        limits.add("shallow_history")
+    tips = _janitor_history_tips(snapshot)
+    if not tips:
+        return [], limits
+    source = _janitor_private_git(
+        root,
+        "rev-list",
+        "--objects",
+        "--stdin",
+        f"--max-count={_JANITOR_HISTORY_COMMITS + 1}",
+        input=tips,
+    )
+    rows = _janitor_history_paths(source, limits)
+    if not rows:
+        return [], limits
+    inventory = _janitor_private_git(
+        root, "cat-file", "--batch-check", input=b"\n".join(rows) + b"\n"
+    )
+    blobs = []
+    for record in inventory.splitlines():
+        oid, kind, *length = record.split()
+        if kind == b"missing":
+            limits.add("missing_object")
+        if kind == b"blob":
+            blobs.append((oid.decode("ascii"), rows[oid], int(length[0])))
+    return blobs, limits
+
+
+def _janitor_history_paths(source: bytes, limits: set[str]) -> dict[bytes, str]:
+    import re
+
+    rows: dict[bytes, str] = {}
+    commits = 0
+    for line in source.split(b"\n"):
+        oid, sep, path = line.partition(b" ")
+        if re.fullmatch(rb"(?:[0-9a-f]{40}|[0-9a-f]{64})", oid) is None:
+            continue
+        if not sep:
+            commits += 1
+            continue
+        if len(rows) == _JANITOR_HISTORY_OBJECTS:
+            limits.add("object_budget")
+            break
+        rows.setdefault(oid, path.decode("utf-8", "replace"))
+    if commits > _JANITOR_HISTORY_COMMITS:
+        limits.add("commit_budget")
+    return rows
+
+
+def _janitor_historical_leads(raw: bytes, path: str) -> list[dict]:
+    from dataclasses import asdict
+
+    from .the_janitor_core import (
+        Lead,
+        _DESIGN_TOKEN_HEAD,
+        _KEYFILE_NAMES,
+        _RULESET_NAMES,
+        _scan_lines_for_leads,
+        _snippet_hash,
+    )
+
+    name = path.rsplit("/", 1)[-1]
+    safe_path = _janitor_safe_metadata(path)
+    contents = raw.decode("utf-8", "replace")
+    if name in _KEYFILE_NAMES:
+        if name.endswith(".json") and _DESIGN_TOKEN_HEAD.match(contents[:220]):
+            return []
+        return [
+            asdict(
+                Lead(
+                    safe_path,
+                    "keyfile-tracked",
+                    1,
+                    _snippet_hash(contents[:80]),
+                    True,
+                    "credential-named file was git-tracked; verify intended",
+                )
+            )
+        ]
+    if _RULESET_NAMES.search(name):
+        return []
+    return _scan_lines_for_leads(contents, safe_path, True)
+
+
+def _janitor_history_events(root: Path, snapshot: bytes, oid: str, path: str) -> dict:
+    from subprocess import TimeoutExpired
+
+    unknown = {
+        "coverage": "INCOMPLETE",
+        "present_at_head": None,
+        "observed_introduction_commits": [],
+        "observed_removal_commits": [],
+        "observed_event_times": {},
+        "ref_ancestry": [],
+        "historical_push": "UNKNOWN",
+        "downstream_exposure": "UNKNOWN",
+    }
+    if not path or "\ufffd" in path:
+        return {**unknown, "limitation": "representative_path_unavailable"}
+    head = snapshot.partition(b"\n")[0]
+    try:
+        raw = _janitor_private_git(
+            root,
+            "--literal-pathspecs",
+            "log",
+            "--stdin",
+            "--full-history",
+            "--root",
+            "--no-renames",
+            "--diff-merges=first-parent",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-show-signature",
+            "--no-abbrev",
+            "--raw",
+            "-z",
+            "--format=%x00commit:%H:%ct",
+            f"--max-count={_JANITOR_HISTORY_EVIDENCE_COMMITS + 1}",
+            f"--find-object={oid}",
+            "--",
+            path,
+            input=_janitor_history_tips(snapshot),
+        )
+        at_head = _janitor_head_blob(root, head, path) == oid if head else None
+    except (OSError, ValueError, TimeoutExpired):
+        return {**unknown, "limitation": "git_evidence_unavailable"}
+    events = {**unknown, **_janitor_history_event_rows(raw, path, oid, at_head)}
+    commits = events["observed_introduction_commits"]
+    if not commits:
+        return events
+    try:
+        refs, limited = _janitor_history_ref_ancestry(root, snapshot, commits)
+    except (OSError, ValueError, TimeoutExpired):
+        return {
+            **events,
+            "coverage": "INCOMPLETE",
+            "limitation": "git_ref_evidence_unavailable",
+        }
+    if limited:
+        events.update(coverage="INCOMPLETE", limitation="ref_evidence_budget")
+    return {**events, "ref_ancestry": refs[:100]}
+
+
+def _janitor_head_blob(root: Path, head: bytes, path: str) -> str | None:
+    tree = _janitor_private_git(
+        root,
+        "--literal-pathspecs",
+        "ls-tree",
+        "-z",
+        head.decode("ascii"),
+        "--",
+        path,
+    )
+    header, _, name = tree.removesuffix(b"\0").partition(b"\t")
+    fields = header.split()
+    if (
+        len(fields) == 3
+        and fields[1] == b"blob"
+        and name.decode("utf-8", "replace") == path
+    ):
+        return fields[2].decode("ascii")
+    return None
+
+
+def _janitor_blame_head_leads(root: Path, snapshot: bytes, path: str) -> dict:
+    from subprocess import TimeoutExpired
+
+    from . import sha256_hex
+
+    head = snapshot.partition(b"\n")[0]
+    if not head:
+        return {"coverage": "INCOMPLETE", "limitation": "head_unavailable"}
+    try:
+        oid = _janitor_head_blob(root, head, path)
+        if oid is None:
+            return {"coverage": "NO_HEAD_BLOB"}
+        size = int(_janitor_private_git(root, "cat-file", "-s", oid))
+        if size > _JANITOR_FILE_BYTES:
+            return {"coverage": "INCOMPLETE", "limitation": "oversized_blob"}
+        raw = _janitor_private_git(root, "cat-file", "blob", oid)
+        if b"\0" in raw:
+            return {"coverage": "INCOMPLETE", "limitation": "binary_blob"}
+        matches = _janitor_historical_leads(raw, path)
+        if not matches:
+            return {"coverage": "NO_HEAD_LEADS"}
+        shallow = (
+            _janitor_private_git(root, "rev-parse", "--is-shallow-repository").strip()
+            == b"true"
+        )
+    except (OSError, ValueError, TimeoutExpired):
+        return {"coverage": "INCOMPLETE", "limitation": "git_evidence_unavailable"}
+    events = _janitor_history_events(root, snapshot, oid, path)
+    if (shallow or len(matches) > _JANITOR_HISTORY_LEADS) and not events["limitation"]:
+        events.update(
+            coverage="INCOMPLETE",
+            limitation="shallow_history" if shallow else "lead_budget",
+        )
+    return {
+        "blob": oid,
+        "sha256": sha256_hex(raw),
+        "lead_snippet_hashes": sorted(
+            {lead["snippet_hash"] for lead in matches[:_JANITOR_HISTORY_LEADS]}
+        ),
+        **events,
+    }
+
+
+def _janitor_history_ref_ancestry(
+    root: Path, snapshot: bytes, commits: list[str]
+) -> tuple[list[dict], bool]:
+    captured = {}
+    for record in snapshot.splitlines()[1:]:
+        oid, _, ref = record.partition(b" ")
+        captured[ref] = oid
+    raw = _janitor_private_git(
+        root,
+        "for-each-ref",
+        "--count=101",
+        "--format=%(objectname) %(refname) %(symref)",
+        *(f"--contains={commit}" for commit in commits),
+        "refs/heads",
+        "refs/tags",
+        "refs/remotes",
+    )
+    refs = []
+    records = raw.splitlines()
+    for record in records:
+        tip, ref, symbolic = record.split(b" ", 2)
+        if not symbolic and captured.get(ref) == tip:
+            refs.append(
+                {
+                    "ref": _janitor_safe_metadata(ref.decode("utf-8", "replace")),
+                    "tip": tip.decode("ascii"),
+                    "kind": "remote_tracking"
+                    if ref.startswith(b"refs/remotes/")
+                    else "local",
+                    "basis": "Tip contains an observed exact-path blob introduction in local Git ancestry.",
+                }
+            )
+    return refs, len(records) > 100
+
+
+def _janitor_history_event_rows(
+    raw: bytes, path: str, oid: str, at_head: bool | None
+) -> dict:
+    introduced: set[str] = set()
+    removed: set[str] = set()
+    records = iter(raw.split(b"\0"))
+    visits = 0
+    commit = ""
+    times = {}
+    for record in records:
+        if record.startswith(b"commit:"):
+            visits += 1
+            if visits > _JANITOR_HISTORY_EVIDENCE_COMMITS:
+                break
+            oid_bytes, _, time_bytes = record[7:].partition(b":")
+            commit = oid_bytes.decode("ascii")
+            times[commit] = int(time_bytes)
+        elif record.lstrip(b"\n").startswith(b":"):
+            changed = next(records, b"").decode("utf-8", "replace")
+            if changed != path or not commit:
+                continue
+            _, _, old, new, _ = record.decode("ascii").split()
+            if new == oid and old != oid:
+                introduced.add(commit)
+            if old == oid and new != oid:
+                removed.add(commit)
+    limitation = None
+    if visits > _JANITOR_HISTORY_EVIDENCE_COMMITS:
+        limitation = "event_commit_budget"
+    elif not introduced and not removed:
+        limitation = "path_events_unavailable"
+    return {
+        "coverage": "INCOMPLETE" if limitation else "OBSERVED",
+        "present_at_head": at_head,
+        "observed_introduction_commits": sorted(introduced),
+        "observed_removal_commits": sorted(removed),
+        "observed_event_times": {
+            commit: times[commit]
+            for commit in sorted(introduced | removed)
+            if commit in times
+        },
+        "limitation": limitation,
+    }
+
+
+def _janitor_history_byte_budget(blobs: list, limits: set[str]) -> list:
+    selected = []
+    total = 0
+    for oid, path, size in blobs:
+        if size > _JANITOR_FILE_BYTES:
+            limits.add("oversized_blob")
+            continue
+        if total + size > _JANITOR_HISTORY_BYTES:
+            limits.add("byte_budget")
+            break
+        selected.append((oid, path, size))
+        total += size
+    return selected
+
+
+def _janitor_history_scan(root: Path, snapshot: bytes) -> dict:
+    from io import BytesIO
+
+    from . import sha256_hex
+
+    blobs, limits = _janitor_history_objects(root, snapshot)
+    leads: list[dict] = []
+    inputs = []
+    evidence = []
+    selected = _janitor_history_byte_budget(blobs, limits)
+    request = "".join(f"{oid}\n" for oid, _, _ in selected).encode("ascii")
+    contents = BytesIO(
+        _janitor_private_git(root, "cat-file", "--batch", input=request)
+        if request
+        else b""
+    )
+    for oid, path, size in selected:
+        header = contents.readline()
+        if header != f"{oid} blob {size}\n".encode("ascii"):
+            limits.add("unavailable_blob")
+            break
+        raw = contents.read(size)
+        if len(raw) != size or contents.read(1) != b"\n":
+            limits.add("unavailable_blob")
+            break
+        if b"\0" in raw:
+            limits.add("binary_blob")
+            continue
+        packet = {
+            "blob": oid,
+            "path": _janitor_safe_metadata(path),
+            "sha256": sha256_hex(raw),
+        }
+        inputs.append(packet)
+        matches = _janitor_historical_leads(raw, path)
+        capacity = _JANITOR_HISTORY_LEADS - len(leads)
+        retained = matches[:capacity]
+        leads.extend(retained)
+        if retained and len(evidence) < _JANITOR_HISTORY_EVIDENCE_BLOBS:
+            events = _janitor_history_events(root, snapshot, oid, path)
+            if "shallow_history" in limits and not events["limitation"]:
+                events.update(coverage="INCOMPLETE", limitation="shallow_history")
+            if events["limitation"]:
+                limits.add(events["limitation"])
+            evidence.append(
+                {
+                    **packet,
+                    **events,
+                    "lead_snippet_hashes": sorted(
+                        {lead["snippet_hash"] for lead in retained}
+                    ),
+                }
+            )
+        elif retained:
+            limits.add("lead_evidence_budget")
+        if len(matches) > capacity:
+            limits.add("lead_budget")
+            break
+    return {
+        "state": "INCOMPLETE" if limits else "OBSERVED",
+        "limitations": sorted(limits),
+        "scope_limits": [
+            "One representative Git path per deduplicated blob. Path aliases and omitted lead evidence remain unknown.",
+            "Event evidence compares the exact path and blob against a commit's first parent.",
+            "Local refs only. Unreachable objects, Git LFS contents and submodule repositories are outside scope.",
+        ],
+        "inputs": inputs,
+        "leads": leads,
+        "lead_evidence": evidence,
+    }
+
+
 def _janitor_guard(
-    root: Path, *, staged: bool = False, base: str | None = None
+    root: Path,
+    *,
+    staged: bool = False,
+    base: str | None = None,
+    history: bool = False,
+    allowlist: dict | None = None,
 ) -> dict:
     from tempfile import TemporaryDirectory
+
+    if history:
+        return _janitor_history(root)
 
     head = _janitor_head(root)
     selection = _janitor_selected(root, staged=staged, base=base)
@@ -873,11 +1584,23 @@ def _janitor_guard(
         stage = Path(folder).resolve()
         packets, excluded = _janitor_capture(root, stage, selection)
         leads = _janitor_core_guard(stage)
-        findings, classification = _janitor_classify(stage, leads)
+        findings, classification, report = _janitor_classify(stage, leads)
     if head != _janitor_head(root) or selection != _janitor_selected(
         root, staged=staged, base=base
     ):
         raise ValueError("Janitor source changed during guard capture")
+    incomplete = bool(excluded) or classification == "INCOMPLETE"
+    reviews = _janitor_lead_reviews(
+        leads, findings, report, None if incomplete else allowlist
+    )
+    pending = [
+        row for row in reviews if row.get("allowlist_status") != "SUPPRESSED_ADVISORY"
+    ]
+    next_action = (
+        "Review the signed advisory exception before it expires."
+        if reviews and not pending
+        else _janitor_guard_next(pending, findings, incomplete)
+    )
     return _janitor_body(
         "guard",
         head=head,
@@ -886,15 +1609,12 @@ def _janitor_guard(
         inputs=packets,
         excluded_paths=excluded,
         leads=leads,
+        lead_reviews=reviews,
         findings=findings,
         blocked=bool(findings),
         classification=classification,
-        state="INCOMPLETE"
-        if excluded or classification == "INCOMPLETE"
-        else "OBSERVED",
-        next_action=_janitor_guard_next(
-            leads, findings, excluded or classification == "INCOMPLETE"
-        ),
+        state="INCOMPLETE" if incomplete else "OBSERVED",
+        next_action=next_action,
     )
 
 
@@ -906,10 +1626,8 @@ def _janitor_guard_next(leads: list, findings: list, uncovered: bool) -> str:
     return "No matched leads in the captured inputs. Continue the required readiness checks."
 
 
-def _janitor_inventory(scope: Path) -> tuple[dict[str, str], list[Path]]:
-    from . import file_sha256
-
-    entries = {}
+def _janitor_inventory(scope: Path) -> tuple[set[str], list[Path]]:
+    entries = set()
     directories = []
     total_bytes = 0
     for path in _janitor_scope_paths(scope):
@@ -922,7 +1640,7 @@ def _janitor_inventory(scope: Path) -> tuple[dict[str, str], list[Path]]:
         total_bytes += path.stat().st_size
         if total_bytes > 96_000_000:
             raise ValueError("Janitor sweep scope exceeds the byte budget")
-        entries[relative] = file_sha256(path)
+        entries.add(relative)
     return entries, directories
 
 
@@ -951,7 +1669,11 @@ def _janitor_sweep_plan(root: Path, scope_arg: Path) -> dict:
     from .the_janitor_core import sweep
 
     scope = _janitor_inside(root, scope_arg)
-    if scope == root or not scope.is_dir():
+    if (
+        scope == root
+        or not scope.is_dir()
+        or scope.relative_to(root).parts[0] == ".janitor"
+    ):
         raise ValueError("Choose a bounded subdirectory for Janitor readiness")
     entries, directories = _janitor_inventory(scope)
     dry = sweep(scope, execute=False)
@@ -962,20 +1684,54 @@ def _janitor_sweep_plan(root: Path, scope_arg: Path) -> dict:
     )
     chosen, emptyable = _janitor_sweep_selection(scope, dry, entries, directories)
     prefix = scope.relative_to(root).as_posix() + "/"
-    files = {name: entries[name] for name in chosen if prefix + name not in tracked}
+    files, protected, leads = _janitor_sweep_guard(
+        scope, {name for name in chosen if prefix + name not in tracked}
+    )
     return {
         "root": str(root),
         "head": _janitor_head(root),
         "scope": scope.relative_to(root).as_posix(),
         "files": files,
+        "protected": protected,
+        "guard_leads": leads,
         "directories": emptyable,
         "dry_run": True,
         "deleted": [],
     }
 
 
+def _janitor_sweep_guard(scope: Path, names: set[str]) -> tuple[dict, dict, list]:
+    from . import sha256_hex
+    from .the_janitor_core import _KEYFILE_NAMES, _scan_lines_for_leads
+
+    files, protected, leads = {}, {}, []
+    for name in sorted(names):
+        try:
+            path = _janitor_inside(scope, Path(name))
+            with path.open("rb") as stream:
+                raw = stream.read(_JANITOR_FILE_BYTES + 1)
+        except (OSError, ValueError):
+            protected[name] = "Guard could not read the reviewed path"
+            continue
+        if len(raw) > _JANITOR_FILE_BYTES:
+            protected[name] = "Guard byte limit"
+            continue
+        matched = _scan_lines_for_leads(
+            raw.decode("utf-8", errors="replace"), name, False
+        )
+        if matched or path.name in _KEYFILE_NAMES:
+            protected[name] = "Credential lead requires review"
+        else:
+            files[name] = sha256_hex(raw)
+        leads.extend(
+            {**row, "basis": "Credential pattern in a sweep candidate"}
+            for row in matched
+        )
+    return files, protected, leads
+
+
 def _janitor_sweep_selection(
-    scope: Path, dry: dict, entries: dict, directories: list
+    scope: Path, dry: dict, entries: set[str], directories: list
 ) -> tuple[set, list]:
     allowed = {"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"}
     chosen = {
@@ -1012,34 +1768,40 @@ def _janitor_confirm(challenge: str, prompt: str) -> None:
         raise ValueError("Human confirmation did not match the reviewed operation")
 
 
-def _janitor_posix_remove(scope: Path, path: Path, expected: str | None) -> bool:
+def _janitor_posix_parent(path: Path, held: Any) -> int:
+    import os
+
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    parent = os.open("/", flags)
+    held.callback(os.close, parent)
+    for name in path.parts[1:-1]:
+        parent = os.open(name, flags, dir_fd=parent)
+        held.callback(os.close, parent)
+    return parent
+
+
+def _janitor_posix_remove(path: Path, expected: str) -> bool:
     import hashlib
     import os
     from contextlib import ExitStack
 
-    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-    pieces = path.relative_to(scope).parts
     with ExitStack() as held:
-        parent = os.open("/", flags)
-        held.callback(os.close, parent)
-        for name in (*scope.parts[1:], *pieces[:-1]):
-            parent = os.open(name, flags, dir_fd=parent)
-            held.callback(os.close, parent)
-        if expected is None:
-            os.rmdir(pieces[-1], dir_fd=parent)
-            return True
-        descriptor = os.open(pieces[-1], os.O_RDONLY | os.O_NOFOLLOW, dir_fd=parent)
+        parent = _janitor_posix_parent(path, held)
+        descriptor = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=parent)
         stream = held.enter_context(os.fdopen(descriptor, "rb"))
         actual = os.fstat(descriptor)
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
-        current = os.stat(pieces[-1], dir_fd=parent, follow_symlinks=False)
-        if digest != expected or (actual.st_dev, actual.st_ino) != (
-            current.st_dev,
-            current.st_ino,
-        ):
+        current = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
+        if digest != expected or _janitor_file_identity(
+            actual
+        ) != _janitor_file_identity(current):
             return False
-        os.unlink(pieces[-1], dir_fd=parent)
+        os.unlink(path.name, dir_fd=parent)
         return True
+
+
+def _janitor_file_identity(stat: Any) -> tuple[int, ...]:
+    return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
 
 
 def _janitor_windows_api() -> Any:
@@ -1081,14 +1843,14 @@ def _janitor_windows_hash(dll: Any, handle: Any) -> str:
     raise c.WinError(c.get_last_error())
 
 
-def _janitor_windows_remove(path: Path, expected: str | None) -> bool:
+def _janitor_windows_remove(path: Path, expected: str) -> bool:
     import ctypes as c
     import os
     from ctypes import wintypes as w
 
     kernel = _janitor_windows_api()
     # Open the target itself, with DELETE access and no share-write or share-delete.
-    access = 0x10000 | (0x80000000 if expected is not None else 0x80)
+    access = 0x10000 | 0x80000000
     handle = kernel.CreateFileW(str(path), access, 1, None, 3, 0x02200000, None)
     if not handle or handle == c.c_void_p(-1).value:
         return False
@@ -1102,7 +1864,7 @@ def _janitor_windows_remove(path: Path, expected: str | None) -> bool:
             path
         ):
             return False
-        if expected is not None and _janitor_windows_hash(kernel, handle) != expected:
+        if _janitor_windows_hash(kernel, handle) != expected:
             return False
         delete = w.BOOL(True)
         return bool(
@@ -1114,16 +1876,16 @@ def _janitor_windows_remove(path: Path, expected: str | None) -> bool:
         kernel.CloseHandle(handle)
 
 
-def _janitor_remove(scope: Path, name: str, expected: str | None = None) -> bool:
+def _janitor_remove(scope: Path, name: str, expected: str) -> bool:
     import os
 
     try:
         path = _janitor_inside(scope, Path(name))
-        if expected is not None and not path.is_file():
+        if not path.is_file():
             return False
         if os.name == "nt":
             return _janitor_windows_remove(path, expected)
-        return _janitor_posix_remove(scope, path, expected)
+        return _janitor_posix_remove(path, expected)
     except (OSError, ValueError):
         return False
 
@@ -1131,12 +1893,18 @@ def _janitor_remove(scope: Path, name: str, expected: str | None = None) -> bool
 def _janitor_sweep(root: Path, args: Any, key: Any) -> dict:
     from .the_janitor_core import receipt_payload
 
+    purge = getattr(args, "purge", None)
+    if purge is not None:
+        output = getattr(args, "receipt_out", None)
+        if output is not None and output.resolve() == purge.resolve():
+            raise ValueError("Purge result must not overwrite its quarantine receipt")
+        return _janitor_purge(root, args.scope, purge, key)
     plan = _janitor_sweep_plan(root, args.scope)
     if not args.execute:
         return _janitor_body(
             "sweep",
             plan=plan,
-            next_action="Review the bounded cleanup manifest before approving any deletions.",
+            next_action="Review the cleanup manifest and its protected files before approving quarantine.",
         )
     if args.plan is None:
         raise ValueError("Execute requires a signed --plan from the sweep dry run")
@@ -1149,36 +1917,153 @@ def _janitor_sweep(root: Path, args: Any, key: Any) -> dict:
         raise ValueError("Cleanup plan changed; make and review a fresh dry run")
     digest = receipt_payload(plan)["payload_digest"]
     _janitor_confirm(
-        digest[:16], f"Remove reviewed disposable files only under {plan['scope']}"
+        digest[:16], f"Quarantine reviewed disposable files under {plan['scope']}"
     )
     if _janitor_sweep_plan(root, args.scope) != plan:
         raise ValueError("Cleanup plan changed during human confirmation")
     output = getattr(args, "receipt_out", None)
-    if output is not None and output.absolute() == args.plan.absolute():
+    if output is not None and output.resolve() == args.plan.resolve():
         raise ValueError("Cleanup result must not overwrite its signed approval plan")
     intent = _janitor_body("sweep-intent", plan=plan, approved_sha256=digest)
+    quarantine_id = receipt_payload(intent)["payload_digest"]
     _janitor_store(root, intent, key)
     if output is not None:
         _janitor_store(root, intent, key, output)
-    return _janitor_apply_sweep(root, plan, digest)
+    return _janitor_apply_sweep(root, plan, digest, quarantine_id)
 
 
-def _janitor_apply_sweep(root: Path, plan: dict, digest: str) -> dict:
+def _janitor_apply_sweep(
+    root: Path, plan: dict, digest: str, quarantine_id: str
+) -> dict:
     scope = _janitor_inside(root, Path(plan["scope"]))
-    removed, retained = [], []
+    quarantine = _janitor_quarantine(root, quarantine_id)
+    entries, retained, recovery = [], [], []
     for name, expected in plan["files"].items():
-        (removed if _janitor_remove(scope, name, expected) else retained).append(name)
-    removed_dirs = [
-        name for name in plan["directories"] if _janitor_remove(scope, name)
-    ]
+        entry = _janitor_quarantine_file(scope, quarantine, name, expected)
+        if entry is None:
+            retained.append(name)
+            continue
+        entry["quarantine_path"] = (quarantine / name).relative_to(root).as_posix()
+        (entries if entry["sha256"] == expected else recovery).append(entry)
     return _janitor_body(
         "sweep",
         plan=plan,
         approved_sha256=digest,
+        quarantine_id=quarantine_id,
         dry_run=False,
-        removed=removed,
+        quarantined=entries,
         retained=retained,
-        removed_directories=removed_dirs,
+        recovery_required=recovery,
+        next_action="Review changed quarantine bytes before any purge."
+        if recovery
+        else "Review the quarantine receipt for recovery paths and a separate purge option.",
+    )
+
+
+def _janitor_quarantine(root: Path, digest: str, *, create: bool = True) -> Path:
+    from . import is_sha256_hex
+
+    if not is_sha256_hex(digest):
+        raise ValueError("Invalid Janitor quarantine digest")
+    base = _janitor_inside(root, Path(".janitor", "quarantine"), missing=True)
+    target = _janitor_inside(base, Path(digest), missing=create)
+    if not create:
+        return target
+    if _janitor_git(root, "ls-files", "-z", "--", ".janitor/quarantine"):
+        raise ValueError("Janitor quarantine must stay outside Git tracking")
+    base.mkdir(mode=0o700, parents=True, exist_ok=True)
+    marker = _janitor_inside(base, Path(".gitignore"), missing=True)
+    if not marker.exists():
+        with marker.open("x", encoding="ascii") as stream:
+            stream.write("*\n")
+    _janitor_git(
+        root,
+        "check-ignore",
+        "-q",
+        "--no-index",
+        "--",
+        f".janitor/quarantine/{digest}/file",
+    )
+    target.mkdir(mode=0o700)
+    return target
+
+
+def _janitor_quarantine_file(
+    scope: Path, quarantine: Path, name: str, expected: str
+) -> dict | None:
+    from . import file_sha256
+
+    try:
+        source = _janitor_inside(scope, Path(name))
+        target = _janitor_inside(quarantine, Path(name), missing=True)
+        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if target.exists() or file_sha256(source) != expected:
+            return None
+        _janitor_move_quarantine(source, target)
+    except (OSError, ValueError):
+        return None
+    try:
+        digest = file_sha256(target) if not _janitor_link(target) else None
+    except OSError:
+        digest = None
+    return {"path": name, "sha256": digest}
+
+
+def _janitor_move_quarantine(source: Path, target: Path) -> None:
+    import os
+    from contextlib import ExitStack
+
+    if os.name == "nt":
+        os.rename(source, target)
+        return
+    with ExitStack() as held:
+        left = _janitor_posix_parent(source, held)
+        right = _janitor_posix_parent(target, held)
+        os.rename(source.name, target.name, src_dir_fd=left, dst_dir_fd=right)
+
+
+def _janitor_purge(root: Path, scope: Path, receipt: Path, key: Any) -> dict:
+    envelope = _janitor_load(receipt)
+    approval = _janitor_verify(envelope, key.public_key(), "sweep")
+    if (
+        approval.get("workspace") != str(root)
+        or approval.get("dry_run") is not False
+        or _janitor_inside(root, scope).relative_to(root).as_posix()
+        != approval["plan"]["scope"]
+        or not approval.get("quarantined")
+    ):
+        raise ValueError("Purge needs the signed result of a quarantine in this scope")
+    target = _janitor_quarantine(root, approval["quarantine_id"], create=False)
+    digest = envelope["receipt"]["payload_digest"]
+    _janitor_confirm(digest[-16:], "Permanently purge this reviewed quarantine")
+    items = approval["quarantined"]
+    intent = _janitor_body("purge-intent", quarantine_receipt=approval["receipt_id"])
+    _janitor_store(root, intent, key)
+    isolated = target / ".purge" / intent["receipt_id"]
+    isolated.mkdir(mode=0o700, parents=True)
+    purged, recovery = [], []
+    for row in items:
+        name = row["path"]
+        entry = _janitor_quarantine_file(target, isolated, name, row["sha256"])
+        if entry is None:
+            continue
+        if entry["sha256"] == row["sha256"] and _janitor_remove(
+            isolated, name, row["sha256"]
+        ):
+            purged.append(name)
+        else:
+            recovery.append(
+                {
+                    **entry,
+                    "quarantine_path": (isolated / name).relative_to(root).as_posix(),
+                }
+            )
+    return _janitor_body(
+        "sweep-purge",
+        quarantine_receipt=approval["receipt_id"],
+        purged=purged,
+        retained=[row["path"] for row in items if row["path"] not in purged],
+        recovery_required=recovery,
     )
 
 
@@ -1367,10 +2252,11 @@ def _janitor_policy_run(
         data = json.dumps({"known_age": age is not None, "age_days": age or 0})
         observed = _janitor_hsf_command(executable, directory, [*options, data])
         outputs[age] = {
-            "APPROVED": "HOLD",
-            "DENIED": "ROTATE",
-            "HUMAN_REVIEW": "UNKNOWN_AGE",
-        }[observed["status"]]
+            ("APPROVED", "Under 60 days old"): "HOLD",
+            ("APPROVED", "At least 60 days old"): "WARN",
+            ("DENIED", "At least 90 days old"): "ROTATE",
+            ("HUMAN_REVIEW", "Creation date unavailable"): "UNKNOWN_AGE",
+        }[(observed["status"], observed["reason"])]
     return outputs
 
 
@@ -1397,6 +2283,9 @@ def _janitor_rotation(root: Path, args: Any) -> dict:
     rows, ledger_digest, bound = _janitor_bound_ledger(root, args)
     as_of = _janitor_time(args.as_of)
     recommendations = rotation_check(rows, as_of)
+    for row in recommendations:
+        if row["recommendation"] == "HOLD" and row["age_days"] >= 60:
+            row["recommendation"] = "WARN"
     proof, outputs = _janitor_rotation_policy(
         {row["age_days"] for row in recommendations}
     )
@@ -1412,11 +2301,33 @@ def _janitor_rotation(root: Path, args: Any) -> dict:
         policy=proof,
         recommendations=recommendations,
         counts=dict(Counter(row["recommendation"] for row in recommendations)),
-        next_action="Rotate due credentials through their providers and complete missing ledger dates.",
+        next_action="Plan upcoming rotations, rotate due credentials at their providers, and complete missing ledger dates.",
     )
 
 
-_IR_PHASES = ("guard", "revoke", "sweep", "rotate")
+_IR_PHASES = ("guard", "revoke", "sweep", "rotate", "verify", "lessons")
+
+
+def _janitor_ir_phases(guard: dict) -> list[dict]:
+    from .the_janitor_core import ir_phases
+
+    return [
+        *ir_phases(guard),
+        {
+            "order": 5,
+            "name": "verify",
+            "human_required": True,
+            "reversible": True,
+            "description": "Recheck local sources and verify independent provider follow-through evidence",
+        },
+        {
+            "order": 6,
+            "name": "lessons",
+            "human_required": True,
+            "reversible": True,
+            "description": "Record reviewed lessons for a later ForgeLine policy review",
+        },
+    ]
 
 
 def _janitor_run_directory(root: Path, run_id: str) -> Path:
@@ -1440,7 +2351,12 @@ def _janitor_ir_step(
     phases = state["phases"]
     completed = state["completed"]
     previous = completed[-1]["receipt"]["payload_digest"] if completed else None
-    status = {"guard": "PAUSED_HUMAN", "rotate": "COMPLETE"}.get(phase, "IN_PROGRESS")
+    status = {
+        "guard": "PAUSED_HUMAN",
+        "rotate": "AWAITING_VERIFICATION",
+        "verify": "VERIFIED",
+        "lessons": "COMPLETE",
+    }.get(phase, "IN_PROGRESS")
     body = _janitor_body(
         "ir-phase",
         run_id=state["run_id"],
@@ -1472,16 +2388,14 @@ def _janitor_worktree_binding(root: Path) -> dict:
 
 
 def _janitor_ir_start(root: Path, args: Any, state: dict, key: Any) -> dict:
-    from .the_janitor_core import ir_phases
-
     if args.sweep_scope is None:
         raise ValueError("Choose --sweep-scope before creating an incident mission")
-    if any(state["directory"].glob("[1-4]-*.json")):
+    if any(state["directory"].glob("[1-6]-*.json")):
         raise ValueError("This Janitor incident already exists; use --resume")
     scope = _janitor_inside(root, args.sweep_scope).relative_to(root).as_posix()
     planned = _janitor_sweep_plan(root, Path(scope))
     guard = _janitor_guard(root)
-    state["phases"] = ir_phases(guard)
+    state["phases"] = _janitor_ir_phases(guard)
     return _janitor_ir_step(
         root,
         state,
@@ -1522,10 +2436,22 @@ def _janitor_ir_prefix(root: Path, state: dict, key: Any) -> None:
             continue
         payload = _janitor_load(path)
         body = _janitor_verify(payload, key.public_key(), "ir-phase")
+        if index == 1:
+            state["head"] = body.get("head")
+            guard = body["result"]["guard"]
+            if state["head"] != guard["head"] or guard["root"] != str(root):
+                raise ValueError("Janitor guard and incident source bindings disagree")
+            state["phases"] = _janitor_ir_phases(guard)
+            if body["result"]["stages"] not in (state["phases"], state["phases"][:4]):
+                raise ValueError("Janitor incident phase evidence changed")
         expected = _janitor_phase_bindings(root, state, previous, phase)
         actual = {name: body.get(name) for name in expected}
         actual["phase"] = body["phase"]["name"]
-        if seen_gap or actual != expected:
+        if (
+            seen_gap
+            or actual != expected
+            or body["phase"] != state["phases"][index - 1]
+        ):
             raise ValueError("Janitor incident phase order or source binding changed")
         state["completed"].append(payload)
         previous = payload["receipt"]["payload_digest"]
@@ -1534,8 +2460,6 @@ def _janitor_ir_prefix(root: Path, state: dict, key: Any) -> None:
 
 
 def _janitor_recheck_guard(root: Path, state: dict) -> dict:
-    from .the_janitor_core import ir_phases
-
     recorded = state["completed"][0]["body"]["result"]
     if state["human_keyid"] != recorded["human_keyid"]:
         raise ValueError("Janitor human authority changed since the incident paused")
@@ -1550,9 +2474,6 @@ def _janitor_recheck_guard(root: Path, state: dict) -> dict:
         raise ValueError(
             "Janitor incident source evidence changed; start a new reviewed mission"
         )
-    state["phases"] = ir_phases(current)
-    if state["phases"] != recorded["stages"]:
-        raise ValueError("Janitor incident phase evidence changed")
     return recorded
 
 
@@ -1609,9 +2530,7 @@ def _janitor_revocation_digest(path: Path) -> str:
     return file_sha256(path)
 
 
-def _janitor_resume_ir(
-    root: Path, state: dict, args: Any, key: Any, recorded: dict
-) -> dict:
+def _janitor_recheck_revocation(state: dict) -> dict | None:
     from . import is_sha256_hex
 
     target = _janitor_inside(
@@ -1620,7 +2539,7 @@ def _janitor_resume_ir(
     completed = state["completed"]
     if not target.exists():
         if len(completed) == 1:
-            return completed[0]
+            return None
         raise ValueError("Previously completed revoke no longer has its human evidence")
     signed = _janitor_load(target)
     confirmed = _janitor_verify(signed, state["human"], "revoke-confirmation")
@@ -1634,46 +2553,265 @@ def _janitor_resume_ir(
         != confirmed["evidence_sha256"]
     ):
         raise ValueError("Human revocation evidence drifted")
-    revoke = {
+    return {
         "human_receipt_sha256": signed["receipt"]["payload_digest"],
         "evidence_sha256": confirmed["evidence_sha256"],
         "confirmed": True,
     }
+
+
+def _janitor_resume_ir(
+    root: Path, state: dict, args: Any, key: Any, recorded: dict
+) -> dict:
+    completed = state["completed"]
+    revoke = _janitor_recheck_revocation(state)
+    if revoke is None:
+        return completed[0]
     _janitor_reuse_phase(root, state, "revoke", revoke, key)
     sweep = _janitor_sweep_plan(root, Path(recorded["sweep_scope"]))
-    if sweep != recorded["sweep_plan"]:
+    planned = recorded["sweep_plan"]
+    legacy_fields = {
+        name: value
+        for name, value in sweep.items()
+        if name not in {"guard_leads", "protected"}
+    }
+    if sweep != planned and legacy_fields != planned:
         raise ValueError("Janitor cleanup scope changed since the incident was planned")
-    _janitor_reuse_phase(root, state, "sweep", sweep, key)
-    if len(completed) > 3:
-        _janitor_recheck_rotation(root, args, completed[-1]["body"]["result"])
-        return completed[-1]
+    previous_sweep = completed[2]["body"]["result"] if len(completed) == 3 else None
+    _janitor_reuse_phase(
+        root,
+        state,
+        "sweep",
+        legacy_fields if previous_sweep == legacy_fields else sweep,
+        key,
+    )
     rotation = _janitor_rotation(root, args)
     return _janitor_ir_step(root, state, "rotate", rotation, key)
 
 
-def _janitor_recheck_rotation(root: Path, args: Any, recorded: dict) -> None:
-    from importlib.resources import files
+def _janitor_ir_replacement_binding(
+    root: Path, state: dict, args: Any
+) -> tuple[dict, list]:
+    from types import SimpleNamespace
 
-    from . import sha256_hex
-
-    _, digest, attestation = _janitor_bound_ledger(root, args)
-    data = files("factoryline").joinpath("data")
-    proof = recorded["policy"]
-    if (
-        digest != recorded["ledger_sha256"]
-        or attestation["receipt_id"] != recorded["ledger_receipt_id"]
-        or (
-            args.as_of is not None
-            and _janitor_time(args.as_of).isoformat() != recorded["as_of"]
+    if not args.updated_ledger or not args.ledger_public_key:
+        raise ValueError(
+            "Janitor closure needs --updated-ledger and --ledger-public-key"
         )
-        or sha256_hex(data.joinpath("janitor-rotation.yml").read_bytes())
-        != proof["spec_sha256"]
-        or sha256_hex(data.joinpath("janitor-rotation.jsonl").read_bytes())
-        != proof["goldens_sha256"]
+    rows, digest, attestation = _janitor_bound_ledger(
+        root,
+        SimpleNamespace(
+            ledger=args.updated_ledger,
+            ledger_receipt=args.updated_ledger_receipt,
+            ledger_public_key=args.ledger_public_key,
+        ),
+    )
+    rotation = state["completed"][3]
+    original = rotation["body"]["result"]
+    if (
+        digest == original["ledger_sha256"]
+        or attestation["receipt_id"] == original["ledger_receipt_id"]
+    ):
+        raise ValueError("Janitor closure requires an updated signed ledger")
+    if _janitor_time(attestation["recorded_at"]) < _janitor_time(
+        rotation["body"]["recorded_at"]
+    ):
+        raise ValueError("Janitor closure ledger predates the rotation checkpoint")
+    return {
+        "run_id": state["run_id"],
+        "workspace": str(root),
+        "previous_sha256": rotation["receipt"]["payload_digest"],
+        "ledger_sha256": digest,
+        "ledger_receipt_id": attestation["receipt_id"],
+        "old_key_revoked": True,
+        "new_key_issued": True,
+    }, rows
+
+
+def _janitor_ir_check_replacement(
+    state: dict, body: dict, binding: dict, rows: list
+) -> None:
+    if (
+        any(body.get(name) != expected for name, expected in binding.items())
+        or body.get("old_key_revoked") is not True
+        or body.get("new_key_issued") is not True
     ):
         raise ValueError(
-            "Completed rotation evidence changed; start a new reviewed mission"
+            "Signed replacement does not match this incident and updated ledger"
         )
+    provider, old, new = (
+        body.get(name) for name in ("provider", "revoked_id", "replacement_id")
+    )
+    if (
+        not all(isinstance(value, str) and value for value in (provider, old, new))
+        or old == new
+    ):
+        raise ValueError("Janitor requires distinct credential metadata identifiers")
+    original = state["completed"][3]["body"]["result"]
+    original_ids = {
+        (row["source"], row["identity"]) for row in original["recommendations"]
+    }
+    updated = {(row["source"], row["identity"]): row["created"] for row in rows}
+    if (
+        (provider, old) not in original_ids
+        or (provider, old) in updated
+        or (provider, new) in original_ids
+        or not updated.get((provider, new))
+    ):
+        raise ValueError(
+            "Updated ledger must retire the original identifier and add a dated replacement"
+        )
+    try:
+        _janitor_time(updated[(provider, new)])
+    except ValueError:
+        raise ValueError(
+            "Janitor closure requires a valid replacement creation date"
+        ) from None
+    previous_evidence = state["completed"][1]["body"]["result"]["evidence_sha256"]
+    if body["evidence_sha256"] == previous_evidence:
+        raise ValueError(
+            "Janitor closure needs new provider evidence covering replacement issuance"
+        )
+    if (
+        _janitor_revocation_digest(Path(body["evidence_path"]))
+        != body["evidence_sha256"]
+    ):
+        raise ValueError("Replacement provider evidence drifted")
+
+
+def _janitor_ir_record_replacement(root: Path, state: dict, args: Any) -> dict:
+    binding, rows = _janitor_ir_replacement_binding(root, state, args)
+    target = _janitor_inside(
+        state["directory"], Path("human-replacement.json"), missing=True
+    )
+    if target.exists() or len(state["completed"]) != 4:
+        raise ValueError(
+            "This incident already has a replacement record or verified closure"
+        )
+    if args.human_signing_key is None:
+        raise ValueError("The replacement record needs --human-signing-key")
+    signer = _janitor_key(args.human_signing_key)
+    if _janitor_public(signer.public_key()) != _janitor_public(state["human"]):
+        raise ValueError("Human key differs from the pinned incident authority")
+    evidence = args.record_replacement.absolute()
+    body = _janitor_body(
+        "replacement-confirmation",
+        **binding,
+        actor="human-operator",
+        provider=args.provider,
+        revoked_id=args.revoked_id,
+        replacement_id=args.replacement_id,
+        evidence_path=str(evidence),
+        evidence_sha256=_janitor_revocation_digest(evidence),
+    )
+    _janitor_ir_check_replacement(state, body, binding, rows)
+    _janitor_confirm(
+        binding["previous_sha256"][:16],
+        "Confirm provider evidence that the old credential was revoked and its replacement was issued",
+    )
+    current, rows = _janitor_ir_replacement_binding(root, state, args)
+    _janitor_ir_check_replacement(state, body, current, rows)
+    return _janitor_store(root, body, signer, target)
+
+
+def _janitor_ir_verify(
+    root: Path, state: dict, args: Any, key: Any, replacement: Path
+) -> dict:
+    from . import canonical_json_bytes, sha256_hex
+
+    binding, rows = _janitor_ir_replacement_binding(root, state, args)
+    signed = _janitor_load(replacement)
+    body = _janitor_verify(signed, state["human"], "replacement-confirmation")
+    _janitor_ir_check_replacement(state, body, binding, rows)
+    current = _janitor_guard(root)
+    inventory = _janitor_git(root, "ls-tree", "-r", "-z", current["head"])
+    dirty = _janitor_git(
+        root,
+        "-c",
+        "core.fsmonitor=false",
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--untracked-files=no",
+    )
+    index = _janitor_git(root, "ls-files", "-v", "-z")
+    omitted = any(
+        entry[:1] == b"S" or entry[:1].islower() for entry in index.split(b"\0")
+    )
+    if (
+        dirty
+        or omitted
+        or current["head"] != _janitor_head(root)
+        or len(current["inputs"]) != inventory.count(b"\0")
+        or current["state"] != "OBSERVED"
+        or current["excluded_paths"]
+    ):
+        raise ValueError(
+            "Janitor closure requires a complete clean tracked-source recheck"
+        )
+    if current["leads"] or current["findings"]:
+        raise ValueError(
+            "Janitor closure requires resolving remaining tracked-source leads and findings"
+        )
+    result = {
+        **binding,
+        "replacement_receipt_sha256": signed["receipt"]["payload_digest"],
+        "replacement_receipt_path": str(replacement.absolute()),
+        "evidence_sha256": body["evidence_sha256"],
+        "source_head": current["head"],
+        "source_scope": "clean committed tracked source",
+        "source_inputs_sha256": sha256_hex(canonical_json_bytes(current["inputs"])),
+        "source_paths_checked": len(current["inputs"]),
+        "local_absence": "No credential leads or findings in the tracked sources rechecked",
+        "historical_presence": "A revoked credential may still be present in Git history",
+    }
+    _janitor_reuse_phase(root, state, "verify", result, key)
+    return state["completed"][4]
+
+
+def _janitor_ir_lessons(root: Path, state: dict, args: Any, key: Any) -> dict:
+    if len(state["completed"]) < 5:
+        raise ValueError("Verify closure before recording Janitor lessons")
+    verified = state["completed"][4]
+    notes = args.record_lessons.absolute()
+    digest = _janitor_revocation_digest(notes)
+    details = _janitor_load(notes)
+    sizes = {"root_cause": 360, "prevention": 360, "forgeline_gate": 120}
+    if (
+        not isinstance(details, dict)
+        or details.keys() != sizes.keys()
+        or any(
+            not _janitor_review_text(details[name], size)
+            for name, size in sizes.items()
+        )
+    ):
+        raise ValueError(
+            "Janitor lessons require reviewed root_cause, prevention and forgeline_gate fields"
+        )
+    if len(state["completed"]) < 6:
+        _janitor_confirm(
+            verified["receipt"]["payload_digest"][:16],
+            "Confirm these lessons for later reviewed ForgeLine policy changes",
+        )
+        if _janitor_revocation_digest(notes) != digest:
+            raise ValueError("Janitor lessons changed during confirmation")
+    _janitor_ir_verify(
+        root,
+        state,
+        args,
+        key,
+        Path(verified["body"]["result"]["replacement_receipt_path"]),
+    )
+    if _janitor_revocation_digest(notes) != digest:
+        raise ValueError("Janitor lessons evidence drifted")
+    result = {
+        "lessons": details,
+        "evidence_sha256": digest,
+        "evidence_path": str(notes),
+        "disposition": "FORGELINE_REVIEW_REQUIRED",
+    }
+    _janitor_reuse_phase(root, state, "lessons", result, key)
+    return state["completed"][5]
 
 
 def _janitor_reuse_phase(
@@ -1718,13 +2856,56 @@ def _janitor_ir(root: Path, args: Any, key: Any) -> dict:
 
 
 def _janitor_ir_locked(root: Path, state: dict, args: Any, key: Any) -> dict:
-    if not args.resume and not args.record_revocation:
+    verify = getattr(args, "verify", None)
+    replacement = getattr(args, "record_replacement", None)
+    lessons = getattr(args, "record_lessons", None)
+    if not (args.resume or args.record_revocation or verify or replacement or lessons):
         return _janitor_ir_start(root, args, state, key)
     _janitor_ir_prefix(root, state, key)
+    completed = state["completed"]
+    if state["human_keyid"] != completed[0]["body"]["result"]["human_keyid"]:
+        raise ValueError("Janitor human authority changed since the incident paused")
+    if verify or replacement or lessons:
+        if len(completed) < 4:
+            raise ValueError(
+                "Complete rotation planning before verifying incident closure"
+            )
+        _janitor_reuse_phase(
+            root, state, "revoke", _janitor_recheck_revocation(state), key
+        )
+        if verify:
+            return _janitor_ir_verify(root, state, args, key, verify)
+        if replacement:
+            return _janitor_ir_record_replacement(root, state, args)
+        return _janitor_ir_lessons(root, state, args, key)
+    if len(completed) >= 4 and not args.record_revocation:
+        return _janitor_ir_resume_closure(root, state, args, key)
     recorded = _janitor_recheck_guard(root, state)
     if args.record_revocation:
         return _janitor_record_revoke(root, state, args)
     return _janitor_resume_ir(root, state, args, key, recorded)
+
+
+def _janitor_ir_resume_closure(root: Path, state: dict, args: Any, key: Any) -> dict:
+    completed = state["completed"]
+    _janitor_reuse_phase(root, state, "revoke", _janitor_recheck_revocation(state), key)
+    if len(completed) == 4 and completed[3]["body"]["status"] == "COMPLETE":
+        raise ValueError(
+            "Legacy rotation receipt records planning only. Use --verify with signed replacement evidence."
+        )
+    if len(completed) >= 5:
+        verified = completed[4]["body"]["result"]
+        _janitor_ir_verify(
+            root, state, args, key, Path(verified["replacement_receipt_path"])
+        )
+    if len(completed) == 6:
+        lessons = completed[5]["body"]["result"]
+        if (
+            _janitor_revocation_digest(Path(lessons["evidence_path"]))
+            != lessons["evidence_sha256"]
+        ):
+            raise ValueError("Janitor lessons evidence drifted")
+    return completed[-1]
 
 
 def _janitor_dispatch(root: Path, args: Any, key: Any) -> dict:
@@ -1743,6 +2924,13 @@ def _janitor_dispatch(root: Path, args: Any, key: Any) -> dict:
                 records=len(rows),
                 actor="ledger-custodian",
             )
+        case "bind-allowlist":
+            fields = _janitor_allowlist_fields(
+                args.fingerprint, args.who, args.why, args.expires
+            )
+            if _janitor_time(fields["expires"]) <= _janitor_time(None):
+                raise ValueError("Allowlist expiration must be in the future")
+            return _janitor_body("allowlist", **fields)
         case _:
             raise ValueError("Unsupported Janitor operation")
 
@@ -1803,14 +2991,25 @@ def _janitor_verify_command(args: Any) -> int:
 def _janitor_guard_command(root: Path, args: Any, key: Any) -> int:
     from subprocess import TimeoutExpired
 
+    allowlist = _janitor_load_allowlist(root, args)
     try:
-        body = _janitor_guard(root, staged=args.staged, base=args.base)
+        body = _janitor_guard(
+            root,
+            staged=args.staged,
+            base=args.base,
+            history=args.history,
+            allowlist=allowlist,
+        )
     except (OSError, ValueError, TimeoutExpired) as error:
         body = _janitor_body(
             "guard",
             root=str(root),
             head=_janitor_head(root),
-            source="staged" if args.staged else "committed",
+            source="history"
+            if args.history
+            else "staged"
+            if args.staged
+            else "committed",
             state="INCOMPLETE",
             error=type(error).__name__,
             leads=[],
@@ -1902,7 +3101,7 @@ def _janitor_recent_receipts(root: Path) -> list[Path]:
             key=lambda path: path.lstat().st_mtime_ns,
         )
         for mission in recent:
-            files.extend(_janitor_recent_json(mission, "[1-4]-*.json"))
+            files.extend(_janitor_recent_json(mission, "[1-6]-*.json"))
     return nlargest(12, files, key=lambda path: path.lstat().st_mtime_ns)
 
 
@@ -1929,18 +3128,32 @@ def _janitor_summary_row(kind: str, body: dict) -> dict:
     }
     match kind:
         case "guard":
+            summary["source"] = body.get("source")
             summary["counts"] = {
                 "Leads": len(body["leads"]),
                 "Supported findings": len(body["findings"]),
                 "Skipped files": len(body.get("excluded_paths", [])),
             }
+            if summary["source"] == "history":
+                summary["counts"] = {
+                    "Historical leads": len(body["leads"]),
+                    "Git blobs inspected": len(body.get("inputs", [])),
+                    "Coverage limits": len(body.get("limitations", [])),
+                }
         case "sweep":
             summary["counts"] = {
                 "Candidates": len(body["plan"]["files"]),
-                "Removed": len(body.get("removed", [])),
+                "Protected": len(body["plan"].get("protected", {})),
+                "Quarantined": len(body.get("quarantined", [])),
+            }
+        case "sweep-purge":
+            summary["counts"] = {
+                "Purged": len(body["purged"]),
+                "Retained": len(body["retained"]),
             }
         case "rotation":
             summary["counts"] = {
+                "Approaching rotation": body["counts"].get("WARN", 0),
                 "Due for rotation": body["counts"].get("ROTATE", 0),
                 "Missing dates": body["counts"].get("UNKNOWN_AGE", 0),
             }
@@ -1948,6 +3161,8 @@ def _janitor_summary_row(kind: str, body: dict) -> dict:
             summary["counts"] = {"Files traced": len(body["traced"])}
         case "ir-phase":
             summary["phase"] = body["phase"]["name"]
+            if summary["phase"] == "rotate":
+                summary["status"] = "AWAITING_VERIFICATION"
             summary["run_id"] = body["run_id"]
             summary["next_action"] = _janitor_ir_direction(body)
     return summary
@@ -1956,6 +3171,10 @@ def _janitor_summary_row(kind: str, body: dict) -> dict:
 def _janitor_ir_direction(body: dict) -> str:
     if body["status"] == "PAUSED_HUMAN":
         return "Revoke affected credentials at their provider and record the signed human confirmation."
-    if body["status"] == "COMPLETE":
-        return "Review the rotation recommendations and confirm the provider follow-through."
+    if body["phase"]["name"] == "rotate":
+        return "Record independent provider follow-through and verify current tracked source."
+    if body["phase"]["name"] == "verify":
+        return "Record reviewed lessons for a later ForgeLine policy review."
+    if body["phase"]["name"] == "lessons":
+        return "Review any proposed policy changes through ForgeLine."
     return "Resume the runbook from this verified phase."
