@@ -1,0 +1,4180 @@
+{
+ "labeller_instructions_sha256": "e479f30d7f6cc1cff5ec31bd3e34631df81773755c5dda06f47578874172a016",
+ "adjudicator_instructions_sha256": "bfe58b7ce4d16d23d4a78101c95bbb64885ff5fcd82e68dcb09b45811c87ae37",
+ "key": [
+  {
+   "id": "L001",
+   "packet_id": "P2ea02e9f854829d6",
+   "case": "GHSA-4wcm-7hjf-6xw5",
+   "population": "A"
+  },
+  {
+   "id": "L002",
+   "packet_id": "Pdf431a026c09d86d",
+   "case": "GHSA-49pv-gwxp-532r",
+   "population": "B"
+  },
+  {
+   "id": "L003",
+   "packet_id": "P490d6ec2bf50ac8a",
+   "case": "GHSA-3wwm-hjv7-23r3",
+   "population": "B"
+  },
+  {
+   "id": "L004",
+   "packet_id": "Pd74274310780b8bb",
+   "case": "GHSA-29cq-5w36-x7w3",
+   "population": "A"
+  },
+  {
+   "id": "L005",
+   "packet_id": "P390185ebdd01efce",
+   "case": "GHSA-cfmv-h8fx-85m7",
+   "population": "A"
+  },
+  {
+   "id": "L006",
+   "packet_id": "P607bb7db2e450b4c",
+   "case": "GHSA-vf9j-h32g-2764",
+   "population": "A"
+  },
+  {
+   "id": "L007",
+   "packet_id": "Pa9a32d21fc952ade",
+   "case": "GHSA-3wwm-hjv7-23r3",
+   "population": "A"
+  },
+  {
+   "id": "L008",
+   "packet_id": "P12f0506fa982d3da",
+   "case": "GHSA-q93c-p2mw-p23f",
+   "population": "A"
+  },
+  {
+   "id": "L009",
+   "packet_id": "P9c1246aab8149384",
+   "case": "GHSA-46v4-5mc8-q2cf",
+   "population": "B"
+  },
+  {
+   "id": "L010",
+   "packet_id": "P4f1c2f3a5f6f97ab",
+   "case": "GHSA-x6ww-pf9m-m73m",
+   "population": "A"
+  },
+  {
+   "id": "L011",
+   "packet_id": "Pe6fe2d15d6a48073",
+   "case": "GHSA-2f28-69j7-85hf",
+   "population": "A"
+  },
+  {
+   "id": "L012",
+   "packet_id": "P1981cbfe1a768327",
+   "case": "GHSA-557j-xg8c-q2mm",
+   "population": "A"
+  },
+  {
+   "id": "L013",
+   "packet_id": "P2adea8132b4a5deb",
+   "case": "GHSA-crcq-738g-pqvc",
+   "population": "A"
+  },
+  {
+   "id": "L014",
+   "packet_id": "Pe64c3c46e65cc3e6",
+   "case": "GHSA-wpwj-69cm-q9c5",
+   "population": "A"
+  },
+  {
+   "id": "L015",
+   "packet_id": "P5119047a36fd1b0c",
+   "case": "GHSA-6xpm-ggf7-wc3p",
+   "population": "A"
+  },
+  {
+   "id": "L016",
+   "packet_id": "Pc6a94ab193154247",
+   "case": "GHSA-33vc-wfww-vjfv",
+   "population": "A"
+  },
+  {
+   "id": "L017",
+   "packet_id": "P47c2d5f292dd7dcf",
+   "case": "GHSA-qhxp-v273-g94h",
+   "population": "A"
+  },
+  {
+   "id": "L018",
+   "packet_id": "P8b3b3b840ed99b7a",
+   "case": "GHSA-wx3r-v6h7-frjp",
+   "population": "A"
+  },
+  {
+   "id": "L019",
+   "packet_id": "P1eba30cc356072d0",
+   "case": "GHSA-526j-mv3p-f4vv",
+   "population": "A"
+  },
+  {
+   "id": "L020",
+   "packet_id": "P4badc9e154fb5bf6",
+   "case": "GHSA-rrgf-hcr9-jq6h",
+   "population": "A"
+  },
+  {
+   "id": "L021",
+   "packet_id": "Pb90108c67f015e6c",
+   "case": "GHSA-gjx4-2c7g-fm94",
+   "population": "B"
+  },
+  {
+   "id": "L022",
+   "packet_id": "P0b7ad4bdb6f3da94",
+   "case": "GHSA-6vm5-6jv9-rjpj",
+   "population": "A"
+  },
+  {
+   "id": "L023",
+   "packet_id": "Pe20260a37f71913c",
+   "case": "GHSA-4wcm-7hjf-6xw5",
+   "population": "B"
+  },
+  {
+   "id": "L024",
+   "packet_id": "P385e40b991bacacd",
+   "case": "GHSA-9965-vmph-33xx",
+   "population": "A"
+  },
+  {
+   "id": "L025",
+   "packet_id": "P84e10f5095a0097c",
+   "case": "GHSA-4wcm-7hjf-6xw5",
+   "population": "A"
+  },
+  {
+   "id": "L026",
+   "packet_id": "Pd18ddcc1c0e6308d",
+   "case": "GHSA-w3wh-g4m9-783p",
+   "population": "A"
+  },
+  {
+   "id": "L027",
+   "packet_id": "Pdfb9805c27d6f225",
+   "case": "GHSA-cmjc-qp7j-xgwr",
+   "population": "B"
+  },
+  {
+   "id": "L028",
+   "packet_id": "Pd0b00a54187363bc",
+   "case": "GHSA-q745-cfqh-hcrw",
+   "population": "A"
+  },
+  {
+   "id": "L029",
+   "packet_id": "P1b38a77322ca36e0",
+   "case": "GHSA-mm3p-j368-7jcr",
+   "population": "A"
+  },
+  {
+   "id": "L030",
+   "packet_id": "Pa1dc0ee5650a6e5c",
+   "case": "GHSA-wp3j-xq48-xpjw",
+   "population": "B"
+  },
+  {
+   "id": "L031",
+   "packet_id": "P571d9f5396f06e53",
+   "case": "GHSA-hfmv-hhh3-43f2",
+   "population": "A"
+  },
+  {
+   "id": "L032",
+   "packet_id": "Pde209bf959d4ee9f",
+   "case": "GHSA-6w8r-xgqq-qg6g",
+   "population": "A"
+  },
+  {
+   "id": "L033",
+   "packet_id": "P995ac769c6391849",
+   "case": "GHSA-rrgf-hcr9-jq6h",
+   "population": "A"
+  },
+  {
+   "id": "L034",
+   "packet_id": "Pbaf8271a119cdece",
+   "case": "GHSA-j4rj-fgcq-wmqp",
+   "population": "B"
+  },
+  {
+   "id": "L035",
+   "packet_id": "Pb9bd7230e428ef0e",
+   "case": "GHSA-8mx2-rjh8-q3jq",
+   "population": "A"
+  },
+  {
+   "id": "L036",
+   "packet_id": "Pe6d37285419a4454",
+   "case": "GHSA-5hmf-8wx5-4qq3",
+   "population": "A"
+  },
+  {
+   "id": "L037",
+   "packet_id": "P27002e60c1ffa765",
+   "case": "GHSA-pwh4-6r3m-j2rf",
+   "population": "A"
+  },
+  {
+   "id": "L038",
+   "packet_id": "Peecb7ccf0be9fd9e",
+   "case": "GHSA-9952-gv64-x94c",
+   "population": "A"
+  },
+  {
+   "id": "L039",
+   "packet_id": "Pc76eebca169b6eb1",
+   "case": "GHSA-vj76-c3g6-qr5v",
+   "population": "A"
+  },
+  {
+   "id": "L040",
+   "packet_id": "Peae7742a05298fe6",
+   "case": "GHSA-49pv-gwxp-532r",
+   "population": "A"
+  },
+  {
+   "id": "L041",
+   "packet_id": "P799f484062ed78b7",
+   "case": "GHSA-c5xf-rmv4-j85h",
+   "population": "A"
+  },
+  {
+   "id": "L042",
+   "packet_id": "Pe0feb045ded9c49d",
+   "case": "GHSA-m63c-3rmg-r2cf",
+   "population": "A"
+  },
+  {
+   "id": "L043",
+   "packet_id": "Pea9f0d823f5a42c8",
+   "case": "GHSA-32mf-57h2-64x9",
+   "population": "A"
+  },
+  {
+   "id": "L044",
+   "packet_id": "P79a621488e3cb8f0",
+   "case": "GHSA-g9hg-qhmf-q45m",
+   "population": "A"
+  },
+  {
+   "id": "L045",
+   "packet_id": "P54feadc6022db075",
+   "case": "GHSA-mm3p-j368-7jcr",
+   "population": "A"
+  },
+  {
+   "id": "L046",
+   "packet_id": "P8d7ce33cf1dd4117",
+   "case": "GHSA-3wwm-hjv7-23r3",
+   "population": "B"
+  },
+  {
+   "id": "L047",
+   "packet_id": "P9027d403472e7bf4",
+   "case": "GHSA-49pv-gwxp-532r",
+   "population": "A"
+  },
+  {
+   "id": "L048",
+   "packet_id": "Pbeee8d77b5fcad7a",
+   "case": "GHSA-9w53-xr52-mwgj",
+   "population": "A"
+  },
+  {
+   "id": "L049",
+   "packet_id": "P7b469677d2f42bb1",
+   "case": "GHSA-hc55-p739-j48w",
+   "population": "A"
+  },
+  {
+   "id": "L050",
+   "packet_id": "P6f34bda350e5b011",
+   "case": "GHSA-q745-cfqh-hcrw",
+   "population": "B"
+  },
+  {
+   "id": "L051",
+   "packet_id": "Pfe81bea1abcd2224",
+   "case": "GHSA-vxq6-8cwm-wj99",
+   "population": "A"
+  },
+  {
+   "id": "L052",
+   "packet_id": "P7a84dde09bba1522",
+   "case": "GHSA-9w53-xr52-mwgj",
+   "population": "A"
+  },
+  {
+   "id": "L053",
+   "packet_id": "P2fa9e4b457d234b2",
+   "case": "GHSA-gxw4-4fc5-9gr5",
+   "population": "A"
+  },
+  {
+   "id": "L054",
+   "packet_id": "P730588203d92d049",
+   "case": "GHSA-gjx4-2c7g-fm94",
+   "population": "A"
+  },
+  {
+   "id": "L055",
+   "packet_id": "P7bd68b29af118a9f",
+   "case": "GHSA-gxw4-4fc5-9gr5",
+   "population": "A"
+  },
+  {
+   "id": "L056",
+   "packet_id": "P287cc9ce3e2107fc",
+   "case": "GHSA-m79r-r765-5f9j",
+   "population": "B"
+  },
+  {
+   "id": "L057",
+   "packet_id": "P3411df6a182277ae",
+   "case": "GHSA-j4rj-fgcq-wmqp",
+   "population": "A"
+  },
+  {
+   "id": "L058",
+   "packet_id": "P5cf716b6721e02d4",
+   "case": "GHSA-5hmf-8wx5-4qq3",
+   "population": "A"
+  },
+  {
+   "id": "L059",
+   "packet_id": "P65c8aa27fc2beaf8",
+   "case": "GHSA-wvw2-3jh4-4c39",
+   "population": "B"
+  },
+  {
+   "id": "L060",
+   "packet_id": "P4781d5f537c2f30c",
+   "case": "GHSA-xf8x-j4p2-f749",
+   "population": "A"
+  },
+  {
+   "id": "L061",
+   "packet_id": "Pa5d0cef8bb3d64b3",
+   "case": "GHSA-xp75-r577-cvhp",
+   "population": "A"
+  },
+  {
+   "id": "L062",
+   "packet_id": "P6a6a89f75f4de952",
+   "case": "GHSA-378x-6p4f-8jgm",
+   "population": "B"
+  },
+  {
+   "id": "L063",
+   "packet_id": "P44f46cac374838ec",
+   "case": "GHSA-q745-cfqh-hcrw",
+   "population": "A"
+  },
+  {
+   "id": "L064",
+   "packet_id": "P73955cef288c7ea2",
+   "case": "GHSA-p46v-f2x8-qp98",
+   "population": "B"
+  },
+  {
+   "id": "L065",
+   "packet_id": "P843b60321f819610",
+   "case": "GHSA-29g5-m8v7-v564",
+   "population": "A"
+  },
+  {
+   "id": "L066",
+   "packet_id": "P3376ce46df5ef8d4",
+   "case": "GHSA-49pv-gwxp-532r",
+   "population": "B"
+  },
+  {
+   "id": "L067",
+   "packet_id": "Pa85f1a864dd62fa3",
+   "case": "GHSA-54xv-94qv-2gfg",
+   "population": "A"
+  },
+  {
+   "id": "L068",
+   "packet_id": "P1710e72c8bad7608",
+   "case": "GHSA-mm3p-j368-7jcr",
+   "population": "A"
+  },
+  {
+   "id": "L069",
+   "packet_id": "Pf005b2645c417c1e",
+   "case": "GHSA-w832-w3p8-cw29",
+   "population": "A"
+  },
+  {
+   "id": "L070",
+   "packet_id": "P23c9446395071de8",
+   "case": "GHSA-wp3j-xq48-xpjw",
+   "population": "A"
+  },
+  {
+   "id": "L071",
+   "packet_id": "P16027545713956c3",
+   "case": "GHSA-p7q8-grrj-3m8w",
+   "population": "A"
+  },
+  {
+   "id": "L072",
+   "packet_id": "P57e3c0e5d8917380",
+   "case": "GHSA-q6gg-9f92-r9wg",
+   "population": "A"
+  },
+  {
+   "id": "L073",
+   "packet_id": "P6cc06cb9246ef3d1",
+   "case": "GHSA-59g8-h59f-8hjp",
+   "population": "A"
+  },
+  {
+   "id": "L074",
+   "packet_id": "P1d191c5bd0316adb",
+   "case": "GHSA-q6gg-9f92-r9wg",
+   "population": "A"
+  },
+  {
+   "id": "L075",
+   "packet_id": "P573a5aecbc61d63c",
+   "case": "GHSA-4wcm-7hjf-6xw5",
+   "population": "A"
+  },
+  {
+   "id": "L076",
+   "packet_id": "P6f7d812c0c4fa7b5",
+   "case": "GHSA-pwh4-6r3m-j2rf",
+   "population": "B"
+  },
+  {
+   "id": "L077",
+   "packet_id": "P8601f205c1a8a1b0",
+   "case": "GHSA-6w8r-xgqq-qg6g",
+   "population": "A"
+  },
+  {
+   "id": "L078",
+   "packet_id": "P8fc6e8f01dda795e",
+   "case": "GHSA-hq25-vp56-qr86",
+   "population": "A"
+  },
+  {
+   "id": "L079",
+   "packet_id": "P8c65c959800f5b73",
+   "case": "GHSA-m63c-3rmg-r2cf",
+   "population": "A"
+  },
+  {
+   "id": "L080",
+   "packet_id": "Pfa61bc1852c57b45",
+   "case": "GHSA-275g-g844-73jh",
+   "population": "A"
+  },
+  {
+   "id": "L081",
+   "packet_id": "Pa4e1cd2680304b0d",
+   "case": "GHSA-45qj-4xq3-3c45",
+   "population": "A"
+  },
+  {
+   "id": "L082",
+   "packet_id": "P9b8f52d33527a2e4",
+   "case": "GHSA-vj76-c3g6-qr5v",
+   "population": "A"
+  },
+  {
+   "id": "L083",
+   "packet_id": "P3a63c05aed972d0e",
+   "case": "GHSA-rrgf-hcr9-jq6h",
+   "population": "A"
+  },
+  {
+   "id": "L084",
+   "packet_id": "P2e60983824d06c0d",
+   "case": "GHSA-q6gg-9f92-r9wg",
+   "population": "A"
+  },
+  {
+   "id": "L085",
+   "packet_id": "P41057b51098da384",
+   "case": "GHSA-3gv2-v3jx-r9fh",
+   "population": "A"
+  },
+  {
+   "id": "L086",
+   "packet_id": "P2dc60bcf0a8ad3ff",
+   "case": "GHSA-vxq6-8cwm-wj99",
+   "population": "B"
+  },
+  {
+   "id": "L087",
+   "packet_id": "Pd95879a8b0780f7a",
+   "case": "GHSA-36fq-jgmw-4r9c",
+   "population": "A"
+  },
+  {
+   "id": "L088",
+   "packet_id": "Pdc5f748e52541d07",
+   "case": "GHSA-526j-mv3p-f4vv",
+   "population": "A"
+  },
+  {
+   "id": "L089",
+   "packet_id": "P8e06f433976ffcec",
+   "case": "GHSA-wvw2-3jh4-4c39",
+   "population": "B"
+  },
+  {
+   "id": "L090",
+   "packet_id": "P7b9e523dc2d1975a",
+   "case": "GHSA-gjx4-2c7g-fm94",
+   "population": "B"
+  },
+  {
+   "id": "L091",
+   "packet_id": "P4ea41394fb79b8fc",
+   "case": "GHSA-9w53-xr52-mwgj",
+   "population": "A"
+  },
+  {
+   "id": "L092",
+   "packet_id": "P99d9020afc6e1cba",
+   "case": "GHSA-75jv-vfxf-3865",
+   "population": "A"
+  },
+  {
+   "id": "L093",
+   "packet_id": "P59cf7e19c14a0fe4",
+   "case": "GHSA-3gv2-v3jx-r9fh",
+   "population": "B"
+  },
+  {
+   "id": "L094",
+   "packet_id": "P44134124469f6993",
+   "case": "GHSA-3wwm-hjv7-23r3",
+   "population": "A"
+  },
+  {
+   "id": "L095",
+   "packet_id": "Pac2f61fc79e1fe1b",
+   "case": "GHSA-33vc-wfww-vjfv",
+   "population": "B"
+  },
+  {
+   "id": "L096",
+   "packet_id": "P6da11e5b98d905f6",
+   "case": "GHSA-75jv-vfxf-3865",
+   "population": "A"
+  },
+  {
+   "id": "L097",
+   "packet_id": "P9160f5398e125f22",
+   "case": "GHSA-c5xf-rmv4-j85h",
+   "population": "A"
+  },
+  {
+   "id": "L098",
+   "packet_id": "P1323caff78d3f067",
+   "case": "GHSA-3wgq-wrwc-vqmv",
+   "population": "A"
+  },
+  {
+   "id": "L099",
+   "packet_id": "P4146561235d92750",
+   "case": "GHSA-j4rj-fgcq-wmqp",
+   "population": "B"
+  },
+  {
+   "id": "L100",
+   "packet_id": "P72b29c7ed9380f49",
+   "case": "GHSA-54j7-grvr-9xwg",
+   "population": "A"
+  },
+  {
+   "id": "L101",
+   "packet_id": "P723e05af109472c5",
+   "case": "GHSA-54xv-94qv-2gfg",
+   "population": "A"
+  },
+  {
+   "id": "L102",
+   "packet_id": "Pd538192cbc93fde4",
+   "case": "GHSA-mm7x-qfjj-5g2c",
+   "population": "A"
+  },
+  {
+   "id": "L103",
+   "packet_id": "Pcf5a4379bf63d295",
+   "case": "GHSA-gxw4-4fc5-9gr5",
+   "population": "A"
+  },
+  {
+   "id": "L104",
+   "packet_id": "Pe14a2cde13d13215",
+   "case": "GHSA-vf9j-h32g-2764",
+   "population": "A"
+  },
+  {
+   "id": "L105",
+   "packet_id": "P4144d5d5ae93dc1c",
+   "case": "GHSA-qhxp-v273-g94h",
+   "population": "A"
+  },
+  {
+   "id": "L106",
+   "packet_id": "P34f8f2253b19745f",
+   "case": "GHSA-g9hg-qhmf-q45m",
+   "population": "A"
+  },
+  {
+   "id": "L107",
+   "packet_id": "P0311123ad9fd4c7e",
+   "case": "GHSA-557j-xg8c-q2mm",
+   "population": "A"
+  },
+  {
+   "id": "L108",
+   "packet_id": "P7afeae3759f9bc57",
+   "case": "GHSA-p7q8-grrj-3m8w",
+   "population": "A"
+  },
+  {
+   "id": "L109",
+   "packet_id": "P70c5704ca4415d77",
+   "case": "GHSA-3wgq-wrwc-vqmv",
+   "population": "A"
+  },
+  {
+   "id": "L110",
+   "packet_id": "P048f7a4e398455e1",
+   "case": "GHSA-q745-cfqh-hcrw",
+   "population": "B"
+  },
+  {
+   "id": "L111",
+   "packet_id": "P8f43c6b5ba56d9f6",
+   "case": "GHSA-54j7-grvr-9xwg",
+   "population": "A"
+  },
+  {
+   "id": "L112",
+   "packet_id": "Pf69648a70d61e5e2",
+   "case": "GHSA-cmjc-qp7j-xgwr",
+   "population": "A"
+  },
+  {
+   "id": "L113",
+   "packet_id": "Pa8b0f8712c8a02a4",
+   "case": "GHSA-hfcf-79gh-f3jc",
+   "population": "A"
+  },
+  {
+   "id": "L114",
+   "packet_id": "Pe6a1a10ae385cfc6",
+   "case": "GHSA-378x-6p4f-8jgm",
+   "population": "A"
+  },
+  {
+   "id": "L115",
+   "packet_id": "P2e84009bb7ed2b55",
+   "case": "GHSA-wvw2-3jh4-4c39",
+   "population": "B"
+  },
+  {
+   "id": "L116",
+   "packet_id": "Pfde03b9db96cab02",
+   "case": "GHSA-vh3f-qppr-j97f",
+   "population": "A"
+  },
+  {
+   "id": "L117",
+   "packet_id": "P324dad6fdd442655",
+   "case": "GHSA-hq25-vp56-qr86",
+   "population": "A"
+  },
+  {
+   "id": "L118",
+   "packet_id": "Pc44e67ead8eb90fe",
+   "case": "GHSA-m63c-3rmg-r2cf",
+   "population": "A"
+  },
+  {
+   "id": "L119",
+   "packet_id": "Pbd2f341639702cb4",
+   "case": "GHSA-r54c-2xmf-2cf3",
+   "population": "A"
+  },
+  {
+   "id": "L120",
+   "packet_id": "P175b5964b308e83b",
+   "case": "GHSA-m79r-r765-5f9j",
+   "population": "A"
+  },
+  {
+   "id": "L121",
+   "packet_id": "Paad2e04f89b1b39a",
+   "case": "GHSA-3xw7-v6cj-5q8h",
+   "population": "A"
+  },
+  {
+   "id": "L122",
+   "packet_id": "Pa017f1de671db670",
+   "case": "GHSA-46v4-5mc8-q2cf",
+   "population": "A"
+  },
+  {
+   "id": "L123",
+   "packet_id": "P7a42e97c33c4ba68",
+   "case": "GHSA-hfcf-79gh-f3jc",
+   "population": "A"
+  },
+  {
+   "id": "L124",
+   "packet_id": "Pa5e8c2978c920309",
+   "case": "GHSA-hfcf-79gh-f3jc",
+   "population": "A"
+  },
+  {
+   "id": "L125",
+   "packet_id": "Pf8643f6081e9735a",
+   "case": "GHSA-45qj-4xq3-3c45",
+   "population": "A"
+  },
+  {
+   "id": "L126",
+   "packet_id": "P84a165004d3e91a7",
+   "case": "GHSA-wvw2-3jh4-4c39",
+   "population": "B"
+  },
+  {
+   "id": "L127",
+   "packet_id": "P8a3b2aa4fb30c6f4",
+   "case": "GHSA-54j7-grvr-9xwg",
+   "population": "A"
+  },
+  {
+   "id": "L128",
+   "packet_id": "P75cdc10fbc204ba1",
+   "case": "GHSA-526j-mv3p-f4vv",
+   "population": "A"
+  },
+  {
+   "id": "L129",
+   "packet_id": "Pede0419ab25f8c61",
+   "case": "GHSA-46v4-5mc8-q2cf",
+   "population": "A"
+  },
+  {
+   "id": "L130",
+   "packet_id": "Pdee146ad2e3b9bfd",
+   "case": "GHSA-3wwm-hjv7-23r3",
+   "population": "A"
+  },
+  {
+   "id": "L131",
+   "packet_id": "P0e95f900b9b3fe17",
+   "case": "GHSA-33vc-wfww-vjfv",
+   "population": "A"
+  },
+  {
+   "id": "L132",
+   "packet_id": "Pcf76b0e55a3dfc6d",
+   "case": "GHSA-w765-jm6w-4hhj",
+   "population": "A"
+  },
+  {
+   "id": "L133",
+   "packet_id": "Pa04ad03859a89007",
+   "case": "GHSA-54xv-94qv-2gfg",
+   "population": "A"
+  },
+  {
+   "id": "L134",
+   "packet_id": "Pbc3a78440d30487a",
+   "case": "GHSA-3wgq-wrwc-vqmv",
+   "population": "A"
+  },
+  {
+   "id": "L135",
+   "packet_id": "Pe906e04d421f1c53",
+   "case": "GHSA-wp3j-xq48-xpjw",
+   "population": "A"
+  },
+  {
+   "id": "L136",
+   "packet_id": "P35eff4936feb68c3",
+   "case": "GHSA-j2xj-h7w5-r7vp",
+   "population": "A"
+  },
+  {
+   "id": "L137",
+   "packet_id": "P85d8a1127ebc51b6",
+   "case": "GHSA-378x-6p4f-8jgm",
+   "population": "A"
+  },
+  {
+   "id": "L138",
+   "packet_id": "Pf8c0582d81bbde5f",
+   "case": "GHSA-wp3j-xq48-xpjw",
+   "population": "B"
+  },
+  {
+   "id": "L139",
+   "packet_id": "Pe24a2bee9b3eedbf",
+   "case": "GHSA-rrgf-hcr9-jq6h",
+   "population": "A"
+  },
+  {
+   "id": "L140",
+   "packet_id": "Pbca96e05537d4df2",
+   "case": "GHSA-w832-w3p8-cw29",
+   "population": "A"
+  },
+  {
+   "id": "L141",
+   "packet_id": "Pf5181167aa4686ad",
+   "case": "GHSA-vj76-c3g6-qr5v",
+   "population": "A"
+  },
+  {
+   "id": "L142",
+   "packet_id": "Pee0011f115d6eb7b",
+   "case": "GHSA-w832-w3p8-cw29",
+   "population": "A"
+  },
+  {
+   "id": "L143",
+   "packet_id": "P2e28cb27f1abf06e",
+   "case": "GHSA-hfcf-79gh-f3jc",
+   "population": "B"
+  },
+  {
+   "id": "L144",
+   "packet_id": "Pf464be52fdac2028",
+   "case": "GHSA-g9hg-qhmf-q45m",
+   "population": "A"
+  },
+  {
+   "id": "L145",
+   "packet_id": "P32e38e28f6edc378",
+   "case": "GHSA-c5xf-rmv4-j85h",
+   "population": "A"
+  },
+  {
+   "id": "L146",
+   "packet_id": "P398a5d166bb137bd",
+   "case": "GHSA-x6ww-pf9m-m73m",
+   "population": "A"
+  },
+  {
+   "id": "L147",
+   "packet_id": "P69339b92e06c35da",
+   "case": "GHSA-x6ww-pf9m-m73m",
+   "population": "A"
+  },
+  {
+   "id": "L148",
+   "packet_id": "P6feedec9d0a4f139",
+   "case": "GHSA-mm7x-qfjj-5g2c",
+   "population": "A"
+  },
+  {
+   "id": "L149",
+   "packet_id": "P5ebeebfdc161b279",
+   "case": "GHSA-j2xj-h7w5-r7vp",
+   "population": "A"
+  },
+  {
+   "id": "L150",
+   "packet_id": "P0c2d2c84dc4ca2f9",
+   "case": "GHSA-p2xp-xx3r-mffc",
+   "population": "A"
+  },
+  {
+   "id": "L151",
+   "packet_id": "Pd77709495846d6c9",
+   "case": "GHSA-g9hg-qhmf-q45m",
+   "population": "B"
+  },
+  {
+   "id": "L152",
+   "packet_id": "P92bb68a1df5e44d0",
+   "case": "GHSA-mm3p-j368-7jcr",
+   "population": "A"
+  },
+  {
+   "id": "L153",
+   "packet_id": "Pfa5803ecf6636fe8",
+   "case": "GHSA-hq8m-v68g-8cf8",
+   "population": "A"
+  },
+  {
+   "id": "L154",
+   "packet_id": "P982befa929ec2c3e",
+   "case": "GHSA-3gv2-v3jx-r9fh",
+   "population": "A"
+  },
+  {
+   "id": "L155",
+   "packet_id": "P814d2a4bf2b2f1eb",
+   "case": "GHSA-xf8x-j4p2-f749",
+   "population": "A"
+  },
+  {
+   "id": "L156",
+   "packet_id": "P3ba433e7542f6eda",
+   "case": "GHSA-xp75-r577-cvhp",
+   "population": "A"
+  },
+  {
+   "id": "L157",
+   "packet_id": "Pbd3145a2d7b269a6",
+   "case": "GHSA-cfmv-h8fx-85m7",
+   "population": "A"
+  },
+  {
+   "id": "L158",
+   "packet_id": "P607303259cabbb2a",
+   "case": "GHSA-29cq-5w36-x7w3",
+   "population": "A"
+  },
+  {
+   "id": "L159",
+   "packet_id": "P6a6d201d8a4f8e35",
+   "case": "GHSA-hc55-p739-j48w",
+   "population": "A"
+  },
+  {
+   "id": "L160",
+   "packet_id": "P9f1841108f4d109b",
+   "case": "GHSA-w832-w3p8-cw29",
+   "population": "A"
+  },
+  {
+   "id": "L161",
+   "packet_id": "Pde71ad20eefe6ebc",
+   "case": "GHSA-vxq6-8cwm-wj99",
+   "population": "A"
+  },
+  {
+   "id": "L162",
+   "packet_id": "P171f5b3662dcd494",
+   "case": "GHSA-wvw2-3jh4-4c39",
+   "population": "B"
+  },
+  {
+   "id": "L163",
+   "packet_id": "P219f55915d10d767",
+   "case": "GHSA-75jv-vfxf-3865",
+   "population": "A"
+  },
+  {
+   "id": "L164",
+   "packet_id": "P89978d5066f7349f",
+   "case": "GHSA-q93c-p2mw-p23f",
+   "population": "A"
+  },
+  {
+   "id": "L165",
+   "packet_id": "P88994ab646b35619",
+   "case": "GHSA-m79r-r765-5f9j",
+   "population": "A"
+  },
+  {
+   "id": "L166",
+   "packet_id": "P5f0fa010d7d635cb",
+   "case": "GHSA-4j5h-mvj3-m48v",
+   "population": "A"
+  },
+  {
+   "id": "L167",
+   "packet_id": "P2d58a0cded4d6d88",
+   "case": "GHSA-4wcm-7hjf-6xw5",
+   "population": "A"
+  },
+  {
+   "id": "L168",
+   "packet_id": "P8156d706075ea086",
+   "case": "GHSA-wpwj-69cm-q9c5",
+   "population": "A"
+  },
+  {
+   "id": "L169",
+   "packet_id": "P984623836c94a715",
+   "case": "GHSA-q93c-p2mw-p23f",
+   "population": "A"
+  },
+  {
+   "id": "L170",
+   "packet_id": "Pa894ae06608b2df6",
+   "case": "GHSA-crcq-738g-pqvc",
+   "population": "A"
+  },
+  {
+   "id": "L171",
+   "packet_id": "P6826891b413c1001",
+   "case": "GHSA-3j8r-jf9w-5cmh",
+   "population": "A"
+  },
+  {
+   "id": "L172",
+   "packet_id": "Pa1ac3dd6fe363b56",
+   "case": "GHSA-q93c-p2mw-p23f",
+   "population": "A"
+  },
+  {
+   "id": "L173",
+   "packet_id": "P412d43d41a6ca4ed",
+   "case": "GHSA-2f28-69j7-85hf",
+   "population": "A"
+  },
+  {
+   "id": "L174",
+   "packet_id": "P8047e3dc50dde69b",
+   "case": "GHSA-wpwj-69cm-q9c5",
+   "population": "A"
+  },
+  {
+   "id": "L175",
+   "packet_id": "Pe7b0eaf0a6af3556",
+   "case": "GHSA-6xpm-ggf7-wc3p",
+   "population": "A"
+  },
+  {
+   "id": "L176",
+   "packet_id": "Pc7beb5d93135f433",
+   "case": "GHSA-vj76-c3g6-qr5v",
+   "population": "A"
+  },
+  {
+   "id": "L177",
+   "packet_id": "P2cd71a2b0f900c9e",
+   "case": "GHSA-6v92-r5mx-h5fx",
+   "population": "A"
+  },
+  {
+   "id": "L178",
+   "packet_id": "P4c085084e6992dc8",
+   "case": "GHSA-p46v-f2x8-qp98",
+   "population": "B"
+  },
+  {
+   "id": "L179",
+   "packet_id": "P082c935908dd3460",
+   "case": "GHSA-vh25-5764-9wcr",
+   "population": "A"
+  },
+  {
+   "id": "L180",
+   "packet_id": "Pdf76337f09e0150a",
+   "case": "GHSA-wvw2-3jh4-4c39",
+   "population": "A"
+  },
+  {
+   "id": "L181",
+   "packet_id": "P2baafb1941a55de3",
+   "case": "GHSA-w3wh-g4m9-783p",
+   "population": "A"
+  },
+  {
+   "id": "L182",
+   "packet_id": "Pc59589f02d35c47f",
+   "case": "GHSA-wx3r-v6h7-frjp",
+   "population": "A"
+  },
+  {
+   "id": "L183",
+   "packet_id": "P4d399a13225df12e",
+   "case": "GHSA-2vcf-qxv3-2mgw",
+   "population": "A"
+  },
+  {
+   "id": "L184",
+   "packet_id": "Pbac7c85ed7205b9e",
+   "case": "GHSA-hfcf-79gh-f3jc",
+   "population": "B"
+  },
+  {
+   "id": "L185",
+   "packet_id": "P4fca221dfc6c3999",
+   "case": "GHSA-gxw4-4fc5-9gr5",
+   "population": "A"
+  },
+  {
+   "id": "L186",
+   "packet_id": "Pd0ed604111bf8e90",
+   "case": "GHSA-hq25-vp56-qr86",
+   "population": "A"
+  },
+  {
+   "id": "L187",
+   "packet_id": "P1934dbe2cbb3a776",
+   "case": "GHSA-275g-g844-73jh",
+   "population": "A"
+  },
+  {
+   "id": "L188",
+   "packet_id": "P0fb237ded96ba239",
+   "case": "GHSA-6v92-r5mx-h5fx",
+   "population": "A"
+  },
+  {
+   "id": "L189",
+   "packet_id": "Pb1110a4a82eaf778",
+   "case": "GHSA-qhxp-v273-g94h",
+   "population": "A"
+  },
+  {
+   "id": "L190",
+   "packet_id": "Pcf1af1234940d18c",
+   "case": "GHSA-4j5h-mvj3-m48v",
+   "population": "A"
+  },
+  {
+   "id": "L191",
+   "packet_id": "Pef8913cf691eb918",
+   "case": "GHSA-wx3r-v6h7-frjp",
+   "population": "A"
+  },
+  {
+   "id": "L192",
+   "packet_id": "P27119636d62c8aa0",
+   "case": "GHSA-6w8r-xgqq-qg6g",
+   "population": "A"
+  },
+  {
+   "id": "L193",
+   "packet_id": "Pf0c48f99b8c578c7",
+   "case": "GHSA-j4rj-fgcq-wmqp",
+   "population": "A"
+  },
+  {
+   "id": "L194",
+   "packet_id": "P6dfed58bb7cd6b0c",
+   "case": "GHSA-3j8r-jf9w-5cmh",
+   "population": "A"
+  },
+  {
+   "id": "L195",
+   "packet_id": "P8e633d99e205e367",
+   "case": "GHSA-hq25-vp56-qr86",
+   "population": "A"
+  },
+  {
+   "id": "L196",
+   "packet_id": "P602454288507fe1e",
+   "case": "GHSA-2vcf-qxv3-2mgw",
+   "population": "A"
+  },
+  {
+   "id": "L197",
+   "packet_id": "P3510afed31ad8586",
+   "case": "GHSA-qhxp-v273-g94h",
+   "population": "A"
+  },
+  {
+   "id": "L198",
+   "packet_id": "Pf35509cefb0a05f0",
+   "case": "GHSA-c5xf-rmv4-j85h",
+   "population": "A"
+  },
+  {
+   "id": "L199",
+   "packet_id": "Pa16fbf19fb406d44",
+   "case": "GHSA-x9gp-vjh6-3wv6",
+   "population": "A"
+  },
+  {
+   "id": "L200",
+   "packet_id": "P32c500f3536f9159",
+   "case": "GHSA-j4rj-fgcq-wmqp",
+   "population": "A"
+  },
+  {
+   "id": "L201",
+   "packet_id": "P6d5da9e8f0bb3e7e",
+   "case": "GHSA-54xv-94qv-2gfg",
+   "population": "A"
+  },
+  {
+   "id": "L202",
+   "packet_id": "P153a37678f87d080",
+   "case": "GHSA-hq8m-v68g-8cf8",
+   "population": "A"
+  },
+  {
+   "id": "L203",
+   "packet_id": "Pc0570426cb1af781",
+   "case": "GHSA-45qj-4xq3-3c45",
+   "population": "A"
+  },
+  {
+   "id": "L204",
+   "packet_id": "P02f226ee7a57ba67",
+   "case": "GHSA-49pv-gwxp-532r",
+   "population": "A"
+  },
+  {
+   "id": "L205",
+   "packet_id": "P8cc317d6c766425f",
+   "case": "GHSA-xp75-r577-cvhp",
+   "population": "A"
+  },
+  {
+   "id": "L206",
+   "packet_id": "P849255d342432e8e",
+   "case": "GHSA-8mx2-rjh8-q3jq",
+   "population": "A"
+  },
+  {
+   "id": "L207",
+   "packet_id": "P213d2229af78f765",
+   "case": "GHSA-p46v-f2x8-qp98",
+   "population": "A"
+  },
+  {
+   "id": "L208",
+   "packet_id": "P5e43035ed408fcc3",
+   "case": "GHSA-w3wh-g4m9-783p",
+   "population": "A"
+  },
+  {
+   "id": "L209",
+   "packet_id": "Pf7c9f0c790240de4",
+   "case": "GHSA-p7q8-grrj-3m8w",
+   "population": "A"
+  },
+  {
+   "id": "L210",
+   "packet_id": "P37be09cef110f062",
+   "case": "GHSA-2vcf-qxv3-2mgw",
+   "population": "A"
+  },
+  {
+   "id": "L211",
+   "packet_id": "P5324ae3bffd8aa93",
+   "case": "GHSA-9952-gv64-x94c",
+   "population": "A"
+  },
+  {
+   "id": "L212",
+   "packet_id": "P3e8ea89b5711e1bc",
+   "case": "GHSA-36fq-jgmw-4r9c",
+   "population": "A"
+  },
+  {
+   "id": "L213",
+   "packet_id": "P0dbd717e63f4ba5e",
+   "case": "GHSA-8mx2-rjh8-q3jq",
+   "population": "A"
+  },
+  {
+   "id": "L214",
+   "packet_id": "Pf89be9e481b4f43d",
+   "case": "GHSA-9mv7-3c64-mmqw",
+   "population": "A"
+  },
+  {
+   "id": "L215",
+   "packet_id": "P721da1804463055f",
+   "case": "GHSA-cmjc-qp7j-xgwr",
+   "population": "A"
+  },
+  {
+   "id": "L216",
+   "packet_id": "Pcd6b0342fc2bc80d",
+   "case": "GHSA-59g8-h59f-8hjp",
+   "population": "A"
+  },
+  {
+   "id": "L217",
+   "packet_id": "Pb1239751e2a6fb5b",
+   "case": "GHSA-wvw2-3jh4-4c39",
+   "population": "A"
+  },
+  {
+   "id": "L218",
+   "packet_id": "P6240e4e790f1c138",
+   "case": "GHSA-hfmv-hhh3-43f2",
+   "population": "A"
+  },
+  {
+   "id": "L219",
+   "packet_id": "P27514e4a7338dd1f",
+   "case": "GHSA-3gv2-v3jx-r9fh",
+   "population": "B"
+  },
+  {
+   "id": "L220",
+   "packet_id": "P6cf0aa4cbaefa99a",
+   "case": "GHSA-54xv-94qv-2gfg",
+   "population": "A"
+  },
+  {
+   "id": "L221",
+   "packet_id": "P844570a3ad3bca40",
+   "case": "GHSA-6v92-r5mx-h5fx",
+   "population": "A"
+  },
+  {
+   "id": "L222",
+   "packet_id": "Pd8681d3743404a6b",
+   "case": "GHSA-59g8-h59f-8hjp",
+   "population": "A"
+  },
+  {
+   "id": "L223",
+   "packet_id": "P642295600af81d83",
+   "case": "GHSA-9952-gv64-x94c",
+   "population": "A"
+  },
+  {
+   "id": "L224",
+   "packet_id": "P2e11579ef9eee22e",
+   "case": "GHSA-mm3p-j368-7jcr",
+   "population": "B"
+  },
+  {
+   "id": "L225",
+   "packet_id": "Pe2ee93ab8c1455df",
+   "case": "GHSA-29cq-5w36-x7w3",
+   "population": "A"
+  },
+  {
+   "id": "L226",
+   "packet_id": "P228aff073ebfa557",
+   "case": "GHSA-9w53-xr52-mwgj",
+   "population": "A"
+  },
+  {
+   "id": "L227",
+   "packet_id": "P5e64072f2d8f7a84",
+   "case": "GHSA-w765-jm6w-4hhj",
+   "population": "A"
+  },
+  {
+   "id": "L228",
+   "packet_id": "Pa6f24787044e3315",
+   "case": "GHSA-crcq-738g-pqvc",
+   "population": "A"
+  },
+  {
+   "id": "L229",
+   "packet_id": "P7d298d96ede35781",
+   "case": "GHSA-h7x8-jv97-fvvm",
+   "population": "A"
+  },
+  {
+   "id": "L230",
+   "packet_id": "Pf013787c36fc58e4",
+   "case": "GHSA-3xw7-v6cj-5q8h",
+   "population": "A"
+  },
+  {
+   "id": "L231",
+   "packet_id": "P77730e4c93a42dca",
+   "case": "GHSA-29g5-m8v7-v564",
+   "population": "A"
+  },
+  {
+   "id": "L232",
+   "packet_id": "Pca6fee04c6076cf1",
+   "case": "GHSA-9gh8-9r95-3fc3",
+   "population": "A"
+  },
+  {
+   "id": "L233",
+   "packet_id": "Pe516bf1c300536b9",
+   "case": "GHSA-9gh8-9r95-3fc3",
+   "population": "A"
+  }
+ ],
+ "opus": {
+  "L001": {
+   "id": "L001",
+   "label": "FP",
+   "reason": "Writes git stdout to the terminal; no HTML context, so markup escaping is irrelevant."
+  },
+  "L002": {
+   "id": "L002",
+   "label": "TP",
+   "reason": "Request-derived SubPath joined into store path and read with os.ReadFile; path.Join keeps '..' segments and no root containment check is visible."
+  },
+  "L003": {
+   "id": "L003",
+   "label": "TP",
+   "reason": "API filename concatenated after 'tmp_' and joined to storage folder without basename or containment; '../' writes arbitrary files."
+  },
+  "L004": {
+   "id": "L004",
+   "label": "FP",
+   "reason": "Property synthesizer get on an object/array, not a file-system path; rule misread the code."
+  },
+  "L005": {
+   "id": "L005",
+   "label": "FP",
+   "reason": "Test helper writing diff output to a test-controlled failpath; test-only code."
+  },
+  "L006": {
+   "id": "L006",
+   "label": "FP",
+   "reason": "String split of package name to build URL; no markup output at this line."
+  },
+  "L007": {
+   "id": "L007",
+   "label": "TP",
+   "reason": "Same upload_container path: user-supplied filename joined into storage folder without traversal check, then opened for writing."
+  },
+  "L008": {
+   "id": "L008",
+   "label": "TP",
+   "reason": "log_key segments, which map to /logs URL path parts, joined onto base dir without normalisation or containment check; traversal plausible via log download."
+  },
+  "L009": {
+   "id": "L009",
+   "label": "TP",
+   "reason": "Logged request path concatenated into HTML unescaped (input field is escaped, path is not); attacker-chosen URL path gives stored XSS in admin view."
+  },
+  "L010": {
+   "id": "L010",
+   "label": "TP",
+   "reason": "Archive extracted with zipfile/tarfile extractall without member path validation; downloaded archives can contain traversal entries (zip slip)."
+  },
+  "L011": {
+   "id": "L011",
+   "label": "FP",
+   "reason": "Database delete by integer ID; not a file-system path."
+  },
+  "L012": {
+   "id": "L012",
+   "label": "FP",
+   "reason": "Deletes files enumerated from the dest directory listing; names are plain entries, no traversal."
+  },
+  "L013": {
+   "id": "L013",
+   "label": "FP",
+   "reason": "Purifier config name comes from template author, trusted input; not realistically attacker-controlled."
+  },
+  "L014": {
+   "id": "L014",
+   "label": "FP",
+   "reason": "TLS config sets ServerName and MinVersion; verification is not disabled."
+  },
+  "L015": {
+   "id": "L015",
+   "label": "FP",
+   "reason": "Regex substitution of env vars into headers from local CLI args; no HTML output or code evaluation."
+  },
+  "L016": {
+   "id": "L016",
+   "label": "TP",
+   "reason": "Object key from diffed JSON interpolated unescaped into HTML attribute and text; attacker-controlled JSON keys yield XSS."
+  },
+  "L017": {
+   "id": "L017",
+   "label": "FP",
+   "reason": "Tag name comes from the HTML parser and is checked against allowedTags or escaped; part of the sanitizer's controlled output."
+  },
+  "L018": {
+   "id": "L018",
+   "label": "FP",
+   "reason": "Plain Python string comparison of file names; no SQL involved."
+  },
+  "L019": {
+   "id": "L019",
+   "label": "FP",
+   "reason": "gob decode of values the application itself stored in its local DB into a typed target; trusted data, gob cannot construct arbitrary types."
+  },
+  "L020": {
+   "id": "L020",
+   "label": "FP",
+   "reason": "makedirs on constant paths under project_root; no user input in the path."
+  },
+  "L021": {
+   "id": "L021",
+   "label": "TP",
+   "reason": "options.filename and options.screen concatenated into a shell exec string with only double-quote wrapping; quotes or metacharacters inject commands."
+  },
+  "L022": {
+   "id": "L022",
+   "label": "TP",
+   "reason": "torch.load without weights_only on checkpoint files from a model folder; malicious downloaded or shared checkpoint pickles execute code."
+  },
+  "L023": {
+   "id": "L023",
+   "label": "FP",
+   "reason": "Branch name is typed by the local user into their own interactive CLI; no attacker boundary crossed."
+  },
+  "L024": {
+   "id": "L024",
+   "label": "FP",
+   "reason": "Merges option objects with defaults; nothing is evaluated as code."
+  },
+  "L025": {
+   "id": "L025",
+   "label": "FP",
+   "reason": "Writes git stderr to the terminal; not HTML output."
+  },
+  "L026": {
+   "id": "L026",
+   "label": "FP",
+   "reason": "XHTML markup parsing into an XDOM; no expression or script evaluation happens on this line."
+  },
+  "L027": {
+   "id": "L027",
+   "label": "TP",
+   "reason": "User-provided sequence name used directly as file path for writeFile/new File without sanitization, unlike sibling method that strips invalid chars; traversal possible."
+  },
+  "L028": {
+   "id": "L028",
+   "label": "FP",
+   "reason": "Output sent with Content-type text/plain, so browser does not render it as HTML; else branch uses htmlspecialchars."
+  },
+  "L029": {
+   "id": "L029",
+   "label": "TP",
+   "reason": "Request id joined to dir and guarded by startsWith(dir) without trailing separator; normalized ../ can reach sibling directories sharing the prefix."
+  },
+  "L030": {
+   "id": "L030",
+   "label": "TP",
+   "reason": "ConfigMap/Secret item keys from kube YAML joined to volume mountpoint and created without rejecting ../; untrusted YAML can write outside the volume."
+  },
+  "L031": {
+   "id": "L031",
+   "label": "FP",
+   "reason": "setTimeout with a computed delay; no file-system path involved, rule misread the code."
+  },
+  "L032": {
+   "id": "L032",
+   "label": "TP",
+   "reason": "orderby column and direction values interpolated into ORDER BY via sprintf without whitelist; these sort params typically originate from request parameters."
+  },
+  "L033": {
+   "id": "L033",
+   "label": "FP",
+   "reason": "Directories built from project_root and constant strings; no attacker input reaches the path."
+  },
+  "L034": {
+   "id": "L034",
+   "label": "TP",
+   "reason": "Another user's name echoed raw with <?= ?> without escaping; a user can set a malicious name to inject script into the locked-resource view."
+  },
+  "L035": {
+   "id": "L035",
+   "label": "FP",
+   "reason": "json.loads cannot construct arbitrary objects; output from configured hook command."
+  },
+  "L036": {
+   "id": "L036",
+   "label": "FP",
+   "reason": "Invokes a no-arg constructor method handle for a map type; not evaluation of a computed string."
+  },
+  "L037": {
+   "id": "L037",
+   "label": "FP",
+   "reason": "Constant SQL with bound parameter placeholder."
+  },
+  "L038": {
+   "id": "L038",
+   "label": "FP",
+   "reason": "Path built from WRITEPATH constant, timestamp and random bytes; no attacker control."
+  },
+  "L039": {
+   "id": "L039",
+   "label": "TP",
+   "reason": "Symlink target check is optional (validateSymLinks) and inCwd uses startsWith(cwd) without separator; archive-controlled linkname can escape the extraction directory."
+  },
+  "L040": {
+   "id": "L040",
+   "label": "TP",
+   "reason": "Request-derived esm.SubPath joined into filename; path.Join resolves ../ segments, allowing reads outside the package directory with no root check shown."
+  },
+  "L041": {
+   "id": "L041",
+   "label": "FP",
+   "reason": "Search keywords query parameter passed to a KeywordsField; no file-system path involved."
+  },
+  "L042": {
+   "id": "L042",
+   "label": "FP",
+   "reason": "Parsing trusted skin/template content into XDOM; parse is not dynamic code evaluation."
+  },
+  "L043": {
+   "id": "L043",
+   "label": "FP",
+   "reason": "Parses macro content into an XDOM with a syntax parser; no string evaluation as code on this line."
+  },
+  "L044": {
+   "id": "L044",
+   "label": "FP",
+   "reason": "JSX button with constant text; React escapes, no HTML interpolation."
+  },
+  "L045": {
+   "id": "L045",
+   "label": "FP",
+   "reason": "Directory resolved from developer options or environment variable; trusted configuration."
+  },
+  "L046": {
+   "id": "L046",
+   "label": "TP",
+   "reason": "API argument container concatenated into path under storage folder and opened for writing without basename or traversal check."
+  },
+  "L047": {
+   "id": "L047",
+   "label": "TP",
+   "reason": "Request-derived PkgName/SubPath joined via path.Join, which resolves ../, then opened; no check that result stays under the store directory."
+  },
+  "L048": {
+   "id": "L048",
+   "label": "FP",
+   "reason": "pickle.loads of data broadcast among trusted torch.distributed ranks in the same job; not attacker-controlled input."
+  },
+  "L049": {
+   "id": "L049",
+   "label": "TP",
+   "reason": "Allowed-directory check uses startsWith(dir) without separator, so sibling paths like /allowed_evil pass; caller-supplied path escapes the allowed root."
+  },
+  "L050": {
+   "id": "L050",
+   "label": "TP",
+   "reason": "Error text, which can include request-supplied values, echoed into HTML <pre> without htmlspecialchars when headers were already sent."
+  },
+  "L051": {
+   "id": "L051",
+   "label": "TP",
+   "reason": "Alert template name, user-entered via the UI and stored in DB, is concatenated into HTML table cell without escaping: stored XSS when page is viewed."
+  },
+  "L052": {
+   "id": "L052",
+   "label": "FP",
+   "reason": "orjson parses plain JSON only and cannot construct arbitrary types; path comes from server configuration arguments supplied by the operator."
+  },
+  "L053": {
+   "id": "L053",
+   "label": "TP",
+   "reason": "URL (built from MCP tool input such as fileKey/nodeId) is interpolated inside double quotes into a shell command run via exec; $() or quote injection executes commands."
+  },
+  "L054": {
+   "id": "L054",
+   "label": "TP",
+   "reason": "filename option only escapes double quotes; $(), backticks or trailing backslash still inject into shell command passed to exec. Library callers may pass user-influenced filenames."
+  },
+  "L055": {
+   "id": "L055",
+   "label": "TP",
+   "reason": "sessionId from query string is reflected via res.send string (text/html default) without escaping; cross-site form POST can trigger reflected XSS on server origin."
+  },
+  "L056": {
+   "id": "L056",
+   "label": "TP",
+   "reason": "SVG artifact content from LLM output (prompt-injectable) is injected via dangerouslySetInnerHTML without sanitization; event-handler attributes in SVG execute script."
+  },
+  "L057": {
+   "id": "L057",
+   "label": "TP",
+   "reason": "User name, editable profile data, is echoed unescaped inside an HTML attribute; adjacent line escapes the same value, showing the missing guard here."
+  },
+  "L058": {
+   "id": "L058",
+   "label": "FP",
+   "reason": "constructor.invoke() calls a MethodHandle for a collection's no-arg constructor; no expression or code string is evaluated. Rule misread the code."
+  },
+  "L059": {
+   "id": "L059",
+   "label": "TP",
+   "reason": "Attachment path from import data is joined to basePath without confinement; '../' escapes basePath when no zip filesMap restricts lookup, enabling arbitrary file read into imported posts."
+  },
+  "L060": {
+   "id": "L060",
+   "label": "FP",
+   "reason": "Pure string slash-trimming utility; no markup is written anywhere."
+  },
+  "L061": {
+   "id": "L061",
+   "label": "FP",
+   "reason": "certDir is a dev-mode CLI option supplied by the operator; writing generated certs there is intended, no attacker control."
+  },
+  "L062": {
+   "id": "L062",
+   "label": "TP",
+   "reason": "Non-zip model paths go to joblib.load (pickle) ignoring trusted=False, so a malicious model file passed to Card executes code, bypassing the skops trust guard."
+  },
+  "L063": {
+   "id": "L063",
+   "label": "UNCLEAR",
+   "reason": "$text error message echoed unescaped when headers already sent; whether it contains user-controlled input and this branch is reachable cannot be determined from context."
+  },
+  "L064": {
+   "id": "L064",
+   "label": "UNCLEAR",
+   "reason": "whereKey built from request keys and operators; values are parameterized but key/identifier validation happens outside the shown context."
+  },
+  "L065": {
+   "id": "L065",
+   "label": "FP",
+   "reason": "Cache filename is supplied internally by the library (constant unit cache names), not attacker input."
+  },
+  "L066": {
+   "id": "L066",
+   "label": "UNCLEAR",
+   "reason": "SubPath from request URL joined into store path; path.Join does not confine, but whether SubPath was validated against '..' during URL parsing is not shown."
+  },
+  "L067": {
+   "id": "L067",
+   "label": "UNCLEAR",
+   "reason": "Flagged line is a guard blocking constructor/__proto__/prototype; adequacy depends on what objects and functions the evaluation context exposes, which is not shown."
+  },
+  "L068": {
+   "id": "L068",
+   "label": "TP",
+   "reason": "Guard uses filePath.startsWith(dir) without trailing separator; id like '../public2/x' normalizes to a sibling directory sharing the prefix and passes the check."
+  },
+  "L069": {
+   "id": "L069",
+   "label": "FP",
+   "reason": "unserialize is applied to an administrator-defined configuration constant, not untrusted input."
+  },
+  "L070": {
+   "id": "L070",
+   "label": "TP",
+   "reason": "ConfigMap item keys from kube YAML are joined to the volume mountpoint without validation; '../' keys create and chmod files outside the volume."
+  },
+  "L071": {
+   "id": "L071",
+   "label": "FP",
+   "reason": "src_relpath comes from walking the template tree and is asserted relative; constructing the source path under template root is not traversal."
+  },
+  "L072": {
+   "id": "L072",
+   "label": "FP",
+   "reason": "Go YAML decoding into a fixed Manifest struct cannot construct arbitrary types; manifest path derives from operator plugin configuration."
+  },
+  "L073": {
+   "id": "L073",
+   "label": "FP",
+   "reason": "Sends a site's field schema object (JSON) to an authenticated request; no code evaluation and no unescaped user markup evident."
+  },
+  "L074": {
+   "id": "L074",
+   "label": "FP",
+   "reason": "JSON decoding of traefik's own local state file into map[string]string; no type construction from untrusted data."
+  },
+  "L075": {
+   "id": "L075",
+   "label": "FP",
+   "reason": "Writes git's stderr to the terminal stream; no HTML context. Rule misread the code."
+  },
+  "L076": {
+   "id": "L076",
+   "label": "TP",
+   "reason": "URLs from link data (user-added or plugin-parsed remote links) are joined with quotes into SQL text without escaping; a URL containing a quote alters the query."
+  },
+  "L077": {
+   "id": "L077",
+   "label": "FP",
+   "reason": "Line only defines a constant SQL format string; no value is interpolated here."
+  },
+  "L078": {
+   "id": "L078",
+   "label": "FP",
+   "reason": "Flagged line is a constant SQL field list; nothing about archive entry names or file paths (CWE-22) applies."
+  },
+  "L079": {
+   "id": "L079",
+   "label": "TP",
+   "reason": "Resource name from the request URL is appended to the webjars prefix and loaded from the classloader without normalization, allowing '../' to reach other classpath resources."
+  },
+  "L080": {
+   "id": "L080",
+   "label": "FP",
+   "reason": "Test-only module (#[cfg(test)]); path built from a counter under a temp dir."
+  },
+  "L081": {
+   "id": "L081",
+   "label": "TP",
+   "reason": "Containment check uses startsWith without a trailing separator, so sibling directories sharing the prefix pass; no restriction at all when MD_SHARE_DIR unset. Path comes from MCP tool input."
+  },
+  "L082": {
+   "id": "L082",
+   "label": "FP",
+   "reason": "Packing a local directory; filename comes from walking cwd, not attacker input; readlink on local file."
+  },
+  "L083": {
+   "id": "L083",
+   "label": "TP",
+   "reason": "experiment_dir from the web request is joined to the generated base and absolutized with no containment check, then used to read files."
+  },
+  "L084": {
+   "id": "L084",
+   "label": "FP",
+   "reason": "Plugin name/version come from operator static config and build a URL path, not a file path; no dynamic code evaluation."
+  },
+  "L085": {
+   "id": "L085",
+   "label": "TP",
+   "reason": "Zip entry names joined to the target dir without traversal check (zip slip); MkdirAll and file write can escape the scenario directory."
+  },
+  "L086": {
+   "id": "L086",
+   "label": "TP",
+   "reason": "Alert rule names (json_encode does not HTML-escape < >) and template names are echoed into HTML unescaped; stored XSS from user-defined rules/templates."
+  },
+  "L087": {
+   "id": "L087",
+   "label": "FP",
+   "reason": "json.loads cannot construct arbitrary objects; not an unsafe deserialization."
+  },
+  "L088": {
+   "id": "L088",
+   "label": "FP",
+   "reason": "Table name is internal configuration; values are bound parameters."
+  },
+  "L089": {
+   "id": "L089",
+   "label": "TP",
+   "reason": "Import-file profile image path joined to basePath without containment check; with no filesMap the path is read from disk, allowing traversal to arbitrary files."
+  },
+  "L090": {
+   "id": "L090",
+   "label": "TP",
+   "reason": "Filename only escapes double quotes inside a double-quoted shell string; $() and backticks still execute, and format is unescaped, all passed to exec."
+  },
+  "L091": {
+   "id": "L091",
+   "label": "TP",
+   "reason": "Image string from API request opened as a local file when it ends with an image extension; no root confinement, enabling local file read."
+  },
+  "L092": {
+   "id": "L092",
+   "label": "FP",
+   "reason": "Deletes entries listed from the service's own tasking directory; no attacker-controlled path."
+  },
+  "L093": {
+   "id": "L093",
+   "label": "TP",
+   "reason": "Zip entry name f.Name joined to target dir with no check for '..' or absolute paths; files then created and written (zip slip)."
+  },
+  "L094": {
+   "id": "L094",
+   "label": "TP",
+   "reason": "API-supplied container name concatenated into a write path under storage folder with no sanitization; separators allow traversal (lexically on Windows, or via an existing tmp_ dir)."
+  },
+  "L095": {
+   "id": "L095",
+   "label": "TP",
+   "reason": "Object keys from diffed JSON are inserted into HTML and attribute unescaped; diffing untrusted JSON yields XSS."
+  },
+  "L096": {
+   "id": "L096",
+   "label": "FP",
+   "reason": "json.loads on a local pipe message; JSON cannot instantiate arbitrary types."
+  },
+  "L097": {
+   "id": "L097",
+   "label": "FP",
+   "reason": "Echoes a constant byte-order mark into a CSV stream; no input."
+  },
+  "L098": {
+   "id": "L098",
+   "label": "FP",
+   "reason": "Destination path is supplied by the calling program, a documented low-level API; not archive- or attacker-controlled at this line."
+  },
+  "L099": {
+   "id": "L099",
+   "label": "TP",
+   "reason": "Another user's name and email echoed raw into HTML attribute and body with no escaping; stored XSS from user-editable profile fields."
+  },
+  "L100": {
+   "id": "L100",
+   "label": "TP",
+   "reason": "outputPath from MCP tool arguments interpolated into a shell command run with exec, with no quoting or validation."
+  },
+  "L101": {
+   "id": "L101",
+   "label": "TP",
+   "reason": "Prohibited-property check only covers non-computed members; computed access with a string Literal (e.g. x['constructor']) passes validation, so user template expressions can reach constructor and evaluate code."
+  },
+  "L102": {
+   "id": "L102",
+   "label": "FP",
+   "reason": "URL resolution with Url::join for HTML attribute rewriting; no file-system path is involved. Rule misread the code."
+  },
+  "L103": {
+   "id": "L103",
+   "label": "TP",
+   "reason": "URL is interpolated in double quotes into a curl shell command run via exec; tool-supplied values in the URL can inject $(...) or quotes. No escaping shown."
+  },
+  "L104": {
+   "id": "L104",
+   "label": "FP",
+   "reason": "Line only splits a package URL string to build a README URL; no markup is written. Rule misread the code."
+  },
+  "L105": {
+   "id": "L105",
+   "label": "FP",
+   "reason": "parser.write feeds input into the sanitizer's own htmlparser2 instance; this is the sanitization step, not an unescaped output sink."
+  },
+  "L106": {
+   "id": "L106",
+   "label": "FP",
+   "reason": "Static JSX Button with an onClick handler; React escapes content and no markup is assembled from input."
+  },
+  "L107": {
+   "id": "L107",
+   "label": "FP",
+   "reason": "fmt.Fprintf writes a CLI status message to the terminal writer, not an HTML response."
+  },
+  "L108": {
+   "id": "L108",
+   "label": "FP",
+   "reason": "src_relpath comes from walking the template directory, asserted non-absolute, and joined to the template root; no attacker-controlled traversal into this source path."
+  },
+  "L109": {
+   "id": "L109",
+   "label": "FP",
+   "reason": "Directory destination is computed after the unpacker validates parents stay inside dst (validate_inside_dst); creating the dir itself is guarded."
+  },
+  "L110": {
+   "id": "L110",
+   "label": "TP",
+   "reason": "Error text is echoed raw as HTML when image output fails; phpThumb error messages typically embed request parameters such as src, with no htmlspecialchars."
+  },
+  "L111": {
+   "id": "L111",
+   "label": "FP",
+   "reason": "basename() strips directory components and the result is joined under tmpdir, so the path stays inside the temp root."
+  },
+  "L112": {
+   "id": "L112",
+   "label": "FP",
+   "reason": "XML is only parsed for well-formedness with a secured DocumentBuilder; nothing is evaluated as code or template. Rule misread the code."
+  },
+  "L113": {
+   "id": "L113",
+   "label": "TP",
+   "reason": "User-supplied upload filename is substituted into the path template and written via os.WriteFile with no cleaning or root check; '../' in filename escapes the data directory."
+  },
+  "L114": {
+   "id": "L114",
+   "label": "FP",
+   "reason": "Library helper loading a model from a path the calling developer passes; trusted local API input, no traversal boundary."
+  },
+  "L115": {
+   "id": "L115",
+   "label": "TP",
+   "reason": "Emoji image path from import data is joined to basePath without cleaning; absent filesMap, '../' paths read arbitrary server files during bulk import."
+  },
+  "L116": {
+   "id": "L116",
+   "label": "UNCLEAR",
+   "reason": "Decoded link token is set as iframe src without scheme check, but the token normally comes from the integrator's backend; whether an attacker can supply it is not shown."
+  },
+  "L117": {
+   "id": "L117",
+   "label": "FP",
+   "reason": "Filename is interpolated into an SQL WHERE clause, not used to build an output path from an archive entry; rule family misread the code."
+  },
+  "L118": {
+   "id": "L118",
+   "label": "FP",
+   "reason": "Path is normalized and checked with startsWith(prefixPath) before the classloader lookup; adequate traversal guard."
+  },
+  "L119": {
+   "id": "L119",
+   "label": "TP",
+   "reason": "torch.load on adapter checkpoint without weights_only; adapters are routinely downloaded from model hubs, so a malicious pickle in a third-party checkpoint executes code."
+  },
+  "L120": {
+   "id": "L120",
+   "label": "TP",
+   "reason": "LLM-generated SVG artifact content is injected via dangerouslySetInnerHTML without sanitization; prompt-injected output can carry script or event handlers."
+  },
+  "L121": {
+   "id": "L121",
+   "label": "FP",
+   "reason": "Template-defined tasks are executed by design; copier gates tasks behind an explicit trust/unsafe setting, and the user supplies the answers themselves."
+  },
+  "L122": {
+   "id": "L122",
+   "label": "FP",
+   "reason": "Flagged line interpolates only the numeric row id and translation strings; no attacker-controlled value reaches this markup."
+  },
+  "L123": {
+   "id": "L123",
+   "label": "TP",
+   "reason": "os.Create on a path built from the user-supplied upload filename with no cleaning or containment check; traversal sequences escape the data directory."
+  },
+  "L124": {
+   "id": "L124",
+   "label": "TP",
+   "reason": "Builds the path template that next receives the user-controlled filename and flows to os.Create/WriteFile without cleaning or root check."
+  },
+  "L125": {
+   "id": "L125",
+   "label": "FP",
+   "reason": "Path joins projectRoot with constant venv and executable names; no attacker input reaches this path."
+  },
+  "L126": {
+   "id": "L126",
+   "label": "TP",
+   "reason": "Import-file ProfileImage value joined to basePath with no check against '..'; when filesMap is empty the resulting path is used as a local file, so a crafted import can reference files outside the import directory."
+  },
+  "L127": {
+   "id": "L127",
+   "label": "FP",
+   "reason": "Line builds an adb shell command string; no HTML/markup is written. The rule's XSS family is misapplied (any issue would be command injection, not CWE-79)."
+  },
+  "L128": {
+   "id": "L128",
+   "label": "UNCLEAR",
+   "reason": "Key is bound as a parameter; only t.table is interpolated, and its origin (internal constant vs user-named stream/rule) is not shown in context."
+  },
+  "L129": {
+   "id": "L129",
+   "label": "UNCLEAR",
+   "reason": "Flagged statement concatenates $keyword into an input value attribute unescaped; whether $keyword is sanitized when read from the request is not visible here."
+  },
+  "L130": {
+   "id": "L130",
+   "label": "FP",
+   "reason": "Line is the guard itself: realpath normalization used to block storage folder inside package/user dirs; no file operation here, and the endpoint requires SETTINGS permission."
+  },
+  "L131": {
+   "id": "L131",
+   "label": "FP",
+   "reason": "nodeType is a constant 'array' or 'object'; no attacker data interpolated and no shell command involved."
+  },
+  "L132": {
+   "id": "L132",
+   "label": "FP",
+   "reason": "Interpolates this.staticPrefix, an application configuration value, not attacker-controlled content."
+  },
+  "L133": {
+   "id": "L133",
+   "label": "FP",
+   "reason": "Template string is an Error message containing an AST node type; no SQL is involved."
+  },
+  "L134": {
+   "id": "L134",
+   "label": "FP",
+   "reason": "Destination is caller-supplied and canonicalized; the delegated unpack_in is documented to skip '..' entries and avoid writing outside dst."
+  },
+  "L135": {
+   "id": "L135",
+   "label": "FP",
+   "reason": "Go yaml.v3 decoding into interface{} cannot construct arbitrary types; it is just splitting the user's own kube YAML."
+  },
+  "L136": {
+   "id": "L136",
+   "label": "FP",
+   "reason": "Regex replacement of <br> tags in plaintext email output; no markup is written to an HTML sink."
+  },
+  "L137": {
+   "id": "L137",
+   "label": "FP",
+   "reason": "Library save() writes to a path chosen by the calling developer; this is intended API behavior, not attacker input."
+  },
+  "L138": {
+   "id": "L138",
+   "label": "TP",
+   "reason": "ConfigMap item keys from kube YAML are joined to the volume mountpoint and passed to os.Create with no traversal check; a key containing '../' writes outside the volume."
+  },
+  "L139": {
+   "id": "L139",
+   "label": "TP",
+   "reason": "experiment_dir from the request is joined and abspath'd with no check that it stays under generated_base, then handed to the writer, which reads files from it."
+  },
+  "L140": {
+   "id": "L140",
+   "label": "FP",
+   "reason": "Line only writes a debug log message containing the filter; no file-system path is built from the input."
+  },
+  "L141": {
+   "id": "L141",
+   "label": "FP",
+   "reason": "Entry name is normalized and anchored with path.join('/', name) under cwd, preventing '..' escape; parent directories are also validated against symlinks."
+  },
+  "L142": {
+   "id": "L142",
+   "label": "FP",
+   "reason": "unserialize is applied to IMAP_FROM_LDAP_FIELDS, an admin-defined configuration constant, not untrusted data."
+  },
+  "L143": {
+   "id": "L143",
+   "label": "TP",
+   "reason": "The user-uploaded filename is substituted into the path template, then joined to the data directory and created with no visible sanitization; '../' sequences in the filename can escape the data root."
+  },
+  "L144": {
+   "id": "L144",
+   "label": "FP",
+   "reason": "JSX prop passed to a React component; React escapes text content by default."
+  },
+  "L145": {
+   "id": "L145",
+   "label": "FP",
+   "reason": "Email is escaped with h() in both the href and the link text, and the mailto: prefix is fixed."
+  },
+  "L146": {
+   "id": "L146",
+   "label": "FP",
+   "reason": "Path is built from a caller-supplied output directory argument; ordinary library API with no attacker-controlled input."
+  },
+  "L147": {
+   "id": "L147",
+   "label": "TP",
+   "reason": "tarfile.extractall on a downloaded archive with no member filtering, and the hash check is optional; malicious entry names can write outside output_dir."
+  },
+  "L148": {
+   "id": "L148",
+   "label": "FP",
+   "reason": "URL resolution with Url::join for sanitizer rewriting; no file-system path is involved."
+  },
+  "L149": {
+   "id": "L149",
+   "label": "FP",
+   "reason": "Line strips newlines from plaintext email output; no markup is written to an HTML sink."
+  },
+  "L150": {
+   "id": "L150",
+   "label": "FP",
+   "reason": "marshal.loads on the application's own embedded PYZ archive, which is trusted build output, not attacker input."
+  },
+  "L151": {
+   "id": "L151",
+   "label": "TP",
+   "reason": "authorizationUrl comes from OAuth metadata served by a possibly malicious MCP server and is assigned to window.location.href with no scheme check, so a javascript: URL would run in the inspector origin."
+  },
+  "L152": {
+   "id": "L152",
+   "label": "FP",
+   "reason": "The path is joined and then checked with isValidPath and startsWith(dir) before readFile. A sibling-prefix edge case remains, but that is a narrow traversal guard gap."
+  },
+  "L153": {
+   "id": "L153",
+   "label": "FP",
+   "reason": "The path comes from the OSGi karaf.etc property plus a constant default folder. That is trusted configuration, not request input."
+  },
+  "L154": {
+   "id": "L154",
+   "label": "FP",
+   "reason": "Base64 and zip decoding cannot construct arbitrary types. The CWE-502 rule misreads this; any zip-slip concern belongs to a different family."
+  },
+  "L155": {
+   "id": "L155",
+   "label": "FP",
+   "reason": "isRemotePath tells remote image sources apart from local ones. It is not a scheme filter that decides what markup gets rendered or followed, so XSS does not apply."
+  },
+  "L156": {
+   "id": "L156",
+   "label": "FP",
+   "reason": "mapstructure.Decode copies the server's own parsed Config struct into a testcluster struct. The input is internal and trusted, and no untrusted data is deserialized."
+  },
+  "L157": {
+   "id": "L157",
+   "label": "FP",
+   "reason": "Test-only code in test.py that opens fixture paths chosen by the test suite."
+  },
+  "L158": {
+   "id": "L158",
+   "label": "FP",
+   "reason": "The line reads a skipRender flag from the component store. There is no file-system path operation, so the rule misread the code."
+  },
+  "L159": {
+   "id": "L159",
+   "label": "TP",
+   "reason": "validatePath checks the allowed directory with a plain startsWith and no separator, so a sibling like /allowed_dir_evil passes. A prompt-injected LLM controls the path, so the guard is inadequate."
+  },
+  "L160": {
+   "id": "L160",
+   "label": "FP",
+   "reason": "unserialize reads the IMAP_FROM_LDAP_FIELDS constant, which the administrator defines in config. It is not attacker-controlled."
+  },
+  "L161": {
+   "id": "L161",
+   "label": "TP",
+   "reason": "Alert template names come from the database (user-entered) and are echoed raw into HTML table cells without htmlentities, which allows stored XSS."
+  },
+  "L162": {
+   "id": "L162",
+   "label": "UNCLEAR",
+   "reason": "ProfileImage path from import data reaches os.Open with no visible confinement. Whether import validation restricts the path, and who can supply import files, is not shown."
+  },
+  "L163": {
+   "id": "L163",
+   "label": "FP",
+   "reason": "rmtree only gets entries listed from the service's own working directory, which is an internal path. There is no attacker-controlled path."
+  },
+  "L164": {
+   "id": "L164",
+   "label": "FP",
+   "reason": "log_key is built internally from run and step identifiers during execution capture. No plausible attacker-controlled path reaches this open."
+  },
+  "L165": {
+   "id": "L165",
+   "label": "FP",
+   "reason": "The flagged line is a Download Button component with no HTML interpolation, so the rule misread this line."
+  },
+  "L166": {
+   "id": "L166",
+   "label": "UNCLEAR",
+   "reason": "The description is placed raw into a figcaption, but the context does not show whether it was already parsed and sanitized into HTML by the MediaWiki parser."
+  },
+  "L167": {
+   "id": "L167",
+   "label": "TP",
+   "reason": "targetBranch is interpolated into a shell command via exec. Git branch names, such as remote branches, may contain shell metacharacters like ; $ and backticks, and there is no quoting."
+  },
+  "L168": {
+   "id": "L168",
+   "label": "FP",
+   "reason": "sendmailPath is chosen by the developer using the library and runs via exec.CommandContext with no shell. The input is trusted."
+  },
+  "L169": {
+   "id": "L169",
+   "label": "FP",
+   "reason": "delete_logs is an internal maintenance call with log keys or prefixes from the system. There is no realistic attacker-controlled path."
+  },
+  "L170": {
+   "id": "L170",
+   "label": "FP",
+   "reason": "The flagged line calls a non-string callable, which is normally a Twig arrow function written by a trusted template author. No untrusted input reaches it."
+  },
+  "L171": {
+   "id": "L171",
+   "label": "FP",
+   "reason": "The line is itself a containment guard on resolved paths found by os.walk with followlinks=False. The input dir is chosen by the developer."
+  },
+  "L172": {
+   "id": "L172",
+   "label": "UNCLEAR",
+   "reason": "run_id and key may come from webserver requests, but whether get_captured_local_path sanitizes or confines them is not shown."
+  },
+  "L173": {
+   "id": "L173",
+   "label": "FP",
+   "reason": "This is a database query builder call with a constant table name, not a file-system path. The rule misread the code."
+  },
+  "L174": {
+   "id": "L174",
+   "label": "FP",
+   "reason": "S/MIME keypair setup has no TLS verification setting. The rule misread the code."
+  },
+  "L175": {
+   "id": "L175",
+   "label": "FP",
+   "reason": "This proxies a JSON-RPC message between transports. There is no HTML output and no code evaluation."
+  },
+  "L176": {
+   "id": "L176",
+   "label": "TP",
+   "reason": "Symlink target from attacker-supplied tar entry; inCwd uses bare startsWith(cwd) (prefix-sibling bypass) and validation is optional, so extraction can escape the destination directory."
+  },
+  "L177": {
+   "id": "L177",
+   "label": "FP",
+   "reason": "Line raises an InterpreterError with an f-string message; no SQL involved. Rule misread the code."
+  },
+  "L178": {
+   "id": "L178",
+   "label": "TP",
+   "reason": "URL group-function parameter field and alias are wrapped in double quotes via Sprintf without escaping embedded quotes, then placed into SQL; request input can break out of identifier quoting."
+  },
+  "L179": {
+   "id": "L179",
+   "label": "FP",
+   "reason": "spawn with fixed 'git' binary and argument array (no shell); params come from the calling developer/tool configuration, not an attacker."
+  },
+  "L180": {
+   "id": "L180",
+   "label": "TP",
+   "reason": "Bulk-import emoji image path from import data is opened directly with os.Open, no cleaning or root confinement visible; a crafted import file can read arbitrary server files into an emoji."
+  },
+  "L181": {
+   "id": "L181",
+   "label": "FP",
+   "reason": "Parses a resource reference string from an XHTML marker comment; no expression, script or template evaluation occurs. Rule misread the code."
+  },
+  "L182": {
+   "id": "L182",
+   "label": "FP",
+   "reason": "Opens local files the CLI/library user chose to upload, to compute checksums; trusted caller input, no attacker boundary."
+  },
+  "L183": {
+   "id": "L183",
+   "label": "FP",
+   "reason": "Constant translation string in a static PHP language array; no interpolation of runtime values, no SQL."
+  },
+  "L184": {
+   "id": "L184",
+   "label": "TP",
+   "reason": "Upload filename from the user is substituted into the storage path template and joined to the data dir with no check that the result stays under it; '../' filenames can write outside."
+  },
+  "L185": {
+   "id": "L185",
+   "label": "FP",
+   "reason": "Template literal is a log message passed to Logger.log, not a shell command. Rule misread the code."
+  },
+  "L186": {
+   "id": "L186",
+   "label": "FP",
+   "reason": "Rule claims archive-entry path traversal, but this line builds an SQL query string; no file-system path or archive entry involved. Wrong family."
+  },
+  "L187": {
+   "id": "L187",
+   "label": "FP",
+   "reason": "Test-only module: temp directory path built from an atomic counter for test stores."
+  },
+  "L188": {
+   "id": "L188",
+   "label": "FP",
+   "reason": "Builds a dict of builtin exception classes via getattr over dir(builtins); constant input, no code evaluation."
+  },
+  "L189": {
+   "id": "L189",
+   "label": "FP",
+   "reason": "This is the sanitizer's own href scheme check stripping comments/control chars before scheme allowlisting; not an unescaped output sink."
+  },
+  "L190": {
+   "id": "L190",
+   "label": "TP",
+   "reason": "Service title (user-supplied via wikitext embed parameters) is interpolated into the alt attribute of a heredoc HTML string without escaping, allowing attribute breakout XSS."
+  },
+  "L191": {
+   "id": "L191",
+   "label": "FP",
+   "reason": "Joins os.walk results under a caller-chosen local directory; trusted local input, no traversal boundary."
+  },
+  "L192": {
+   "id": "L192",
+   "label": "FP",
+   "reason": "require_once of a constant base-dir path plus literal filename; no attacker-controlled component."
+  },
+  "L193": {
+   "id": "L193",
+   "label": "TP",
+   "reason": "Locking editor's email (user-editable profile data) echoed raw with <?= ?> and no escaping into a page shown to other editors; stored XSS if email is not strictly validated."
+  },
+  "L194": {
+   "id": "L194",
+   "label": "FP",
+   "reason": "Only sets document metadata from a walked file path; no output path is built from archive entries, and files are confined to the input dir."
+  },
+  "L195": {
+   "id": "L195",
+   "label": "FP",
+   "reason": "Line is a constant field list for an SQL select; no archive entry or file path. Rule misread the code."
+  },
+  "L196": {
+   "id": "L196",
+   "label": "FP",
+   "reason": "Constant translation string in a static language array; placeholders are filled elsewhere, no SQL."
+  },
+  "L197": {
+   "id": "L197",
+   "label": "FP",
+   "reason": "Builds an attribute-name regex from developer-supplied options with escapeStringRegexp; no markup output."
+  },
+  "L198": {
+   "id": "L198",
+   "label": "FP",
+   "reason": "ElementManager get with a constant element path; no request input reaches a path."
+  },
+  "L199": {
+   "id": "L199",
+   "label": "FP",
+   "reason": "Flagged line is a code comment; constant array follows. No HTML or SQL assembly."
+  },
+  "L200": {
+   "id": "L200",
+   "label": "FP",
+   "reason": "Menu route/label/icon come from module-registered menu configuration (trusted code), not attacker input."
+  },
+  "L201": {
+   "id": "L201",
+   "label": "FP",
+   "reason": "Line formats a date string for display; no file path is built. Rule misread template literal."
+  },
+  "L202": {
+   "id": "L202",
+   "label": "FP",
+   "reason": "Canonical path checked against org base dir before use; default-org fallback uses same relative components, cannot escape config root."
+  },
+  "L203": {
+   "id": "L203",
+   "label": "FP",
+   "reason": "Line is an error message template literal, not SQL. No database operation."
+  },
+  "L204": {
+   "id": "L204",
+   "label": "UNCLEAR",
+   "reason": "esm.Name() derives from URL-parsed package name/version; whether package names are validated against traversal is not visible here."
+  },
+  "L205": {
+   "id": "L205",
+   "label": "FP",
+   "reason": "certDir comes from operator CLI flag in dev TLS mode; trusted input, and no TLS verification is disabled here."
+  },
+  "L206": {
+   "id": "L206",
+   "label": "FP",
+   "reason": "json.loads only builds plain dicts/lists; JSON cannot construct arbitrary types."
+  },
+  "L207": {
+   "id": "L207",
+   "label": "TP",
+   "reason": "folder and scriptName come from request URL parameters and are joined into QueriesPath without traversal checks; '..' can escape to other SQL template files."
+  },
+  "L208": {
+   "id": "L208",
+   "label": "FP",
+   "reason": "Parses a resource reference from XHTML comment marker; no code, script or template evaluation occurs."
+  },
+  "L209": {
+   "id": "L209",
+   "label": "FP",
+   "reason": "Returns only the leaf name of a rendered part; reduces path, no file-system access."
+  },
+  "L210": {
+   "id": "L210",
+   "label": "FP",
+   "reason": "Static translation string constants; no interpolation of runtime values at this line."
+  },
+  "L211": {
+   "id": "L211",
+   "label": "FP",
+   "reason": "Shell argument built with escapeshellarg for ImageMagick; no URL attribute or HTML output. Rule misread."
+  },
+  "L212": {
+   "id": "L212",
+   "label": "FP",
+   "reason": "Parent dir of caller's own save file object used for temp file; not an archive entry name, trusted caller input."
+  },
+  "L213": {
+   "id": "L213",
+   "label": "FP",
+   "reason": "json.loads on internal broker response; JSON is safe and data is server-generated."
+  },
+  "L214": {
+   "id": "L214",
+   "label": "FP",
+   "reason": "templates_path is a CLI/library option set by the local user joined with constant filename; trusted input."
+  },
+  "L215": {
+   "id": "L215",
+   "label": "FP",
+   "reason": "Deletes server-created temp directory built from sanitized policy name; no attacker-controlled traversal."
+  },
+  "L216": {
+   "id": "L216",
+   "label": "FP",
+   "reason": "res.send(403) sends a constant status; no markup or code evaluation."
+  },
+  "L217": {
+   "id": "L217",
+   "label": "TP",
+   "reason": "Attachment path from bulk import data opened directly with no confinement to import directory; crafted import file can attach arbitrary server files."
+  },
+  "L218": {
+   "id": "L218",
+   "label": "FP",
+   "reason": "Expressions come from workflow author config and the resulting HTML is passed through sanitizeHtml before output."
+  },
+  "L219": {
+   "id": "L219",
+   "label": "UNCLEAR",
+   "reason": "filePath presumably built from zip entry names before line 56; whether traversal/absolute names are rejected is not shown."
+  },
+  "L220": {
+   "id": "L220",
+   "label": "FP",
+   "reason": "Error message string, not SQL; AST node type is from a whitelisted parser."
+  },
+  "L221": {
+   "id": "L221",
+   "label": "FP",
+   "reason": "Builds a constant dict of builtin exception classes; no evaluation of input."
+  },
+  "L222": {
+   "id": "L222",
+   "label": "FP",
+   "reason": "Development-only livereload script with server-configured port injected into static index; no attacker input."
+  },
+  "L223": {
+   "id": "L223",
+   "label": "FP",
+   "reason": "Builds ImageMagick shell arguments, not a URL attribute or HTML; CWE-79 rule misread the code."
+  },
+  "L224": {
+   "id": "L224",
+   "label": "UNCLEAR",
+   "reason": "Guard uses isValidPath and startsWith(dir) without separator; prefix sibling bypass depends on isValidPath and resolveDirs, not shown."
+  },
+  "L225": {
+   "id": "L225",
+   "label": "FP",
+   "reason": "Invokes a PHP closure returned by trigger(); no string evaluated as code."
+  },
+  "L226": {
+   "id": "L226",
+   "label": "TP",
+   "reason": "ForkingPickler.loads on data that may arrive base64-encoded as a string, i.e. over a text/HTTP channel; pickle constructs arbitrary objects and no guard or trust check exists."
+  },
+  "L227": {
+   "id": "L227",
+   "label": "TP",
+   "reason": "Request-derived url and timestamp are substituted into an HTML template via string replace without any escaping, then served as markup; crafted replay URL can inject script."
+  },
+  "L228": {
+   "id": "L228",
+   "label": "FP",
+   "reason": "Config name comes from a Twig template argument written by trusted site developers/admins, not end-user input; only reads a .json purifier config."
+  },
+  "L229": {
+   "id": "L229",
+   "label": "FP",
+   "reason": "Flagged line is an import statement; no deserialization occurs here, rule misread the code."
+  },
+  "L230": {
+   "id": "L230",
+   "label": "FP",
+   "reason": "src_relpath comes from walking the template's own directory, asserted non-absolute and joined to the template root; no attacker-supplied traversal on this line."
+  },
+  "L231": {
+   "id": "L231",
+   "label": "FP",
+   "reason": "JSON.load reads a cache file bundled with the gem, path built from a fixed directory and internal filename; input is trusted constant data."
+  },
+  "L232": {
+   "id": "L232",
+   "label": "TP",
+   "reason": "executable_name likely comes from the uploaded IPA's Info.plist (attacker-controlled); joined to app dir without traversal or absolute-path check, so analysis can target files outside the upload."
+  },
+  "L233": {
+   "id": "L233",
+   "label": "FP",
+   "reason": "User-supplied file path is checked with is_safe_path against the upload root and is_path_traversal before any read; md5 hash validated; adequate guard."
+  }
+ },
+ "sonnet": {
+  "L001": {
+   "id": "L001",
+   "label": "FP",
+   "reason": "Writing git stdout to a terminal stream is not HTML output; the XSS rule misread the code."
+  },
+  "L002": {
+   "id": "L002",
+   "label": "UNCLEAR",
+   "reason": "SubPath comes from the URL and is joined under the store dir; the .css suffix limits it, but whether traversal is cleaned upstream is not shown."
+  },
+  "L003": {
+   "id": "L003",
+   "label": "UNCLEAR",
+   "reason": "Filename is attacker-supplied but needs ADD permission, and the 'tmp_' prefix blocks simple traversal; whether sanitization exists elsewhere is not shown."
+  },
+  "L004": {
+   "id": "L004",
+   "label": "FP",
+   "reason": "Line is a synthesizer property get on component data; no file-system path is involved, so the rule misread the code."
+  },
+  "L005": {
+   "id": "L005",
+   "label": "FP",
+   "reason": "Test helper writing a failure diff to a test-defined path; test-only code."
+  },
+  "L006": {
+   "id": "L006",
+   "label": "FP",
+   "reason": "String split/replace to build a GitHub raw URL; no markup is written, so the XSS rule misfired."
+  },
+  "L007": {
+   "id": "L007",
+   "label": "UNCLEAR",
+   "reason": "Same upload_container sink: authenticated user controls filename, but the 'tmp_' prefix limits traversal and upstream validation is not visible."
+  },
+  "L008": {
+   "id": "L008",
+   "label": "UNCLEAR",
+   "reason": "Log key parts are joined into a path; whether the keys can come from a request without validation is not shown in this context."
+  },
+  "L009": {
+   "id": "L009",
+   "label": "TP",
+   "reason": "Logged request path is concatenated into HTML unescaped, while input is escaped. Attacker-chosen request paths give stored XSS in the admin log view."
+  },
+  "L010": {
+   "id": "L010",
+   "label": "TP",
+   "reason": "Archive extractall with no member path checks on a user-supplied or downloaded archive allows path traversal (zip/tar slip) for untrusted archives."
+  },
+  "L011": {
+   "id": "L011",
+   "label": "FP",
+   "reason": "Typed int ID used in a parameterized DB delete; no file path involved."
+  },
+  "L012": {
+   "id": "L012",
+   "label": "FP",
+   "reason": "os.Remove on filenames from a directory listing of Helm's own charts dir; not attacker-controlled path input."
+  },
+  "L013": {
+   "id": "L013",
+   "label": "FP",
+   "reason": "$config comes from Twig template authors, who are trusted, and the path only reads a .json file in a config dir."
+  },
+  "L014": {
+   "id": "L014",
+   "label": "FP",
+   "reason": "TLS config sets ServerName and MinVersion and does not disable verification."
+  },
+  "L015": {
+   "id": "L015",
+   "label": "FP",
+   "reason": "Regex replace of env var placeholders in user-supplied CLI headers; no code evaluation or HTML output."
+  },
+  "L016": {
+   "id": "L016",
+   "label": "TP",
+   "reason": "leftKey (an object key from diffed JSON) is interpolated into HTML attribute and text unescaped; attacker-controlled keys can inject markup."
+  },
+  "L017": {
+   "id": "L017",
+   "label": "FP",
+   "reason": "Tag name is checked against the allowed list in the sanitizer, and attributes are validated; this is the sanitizer's own output."
+  },
+  "L018": {
+   "id": "L018",
+   "label": "FP",
+   "reason": "Python f-string in a file-name comparison; no SQL involved."
+  },
+  "L019": {
+   "id": "L019",
+   "label": "FP",
+   "reason": "gob decode of data read from the app's own local SQLite store; not attacker-controlled input."
+  },
+  "L020": {
+   "id": "L020",
+   "label": "FP",
+   "reason": "makedirs on fixed paths built from project_root and constants; no input reaches it."
+  },
+  "L021": {
+   "id": "L021",
+   "label": "TP",
+   "reason": "options.filename and options.screen are concatenated unescaped into an exec shell command, allowing command injection if an app passes untrusted values."
+  },
+  "L022": {
+   "id": "L022",
+   "label": "UNCLEAR",
+   "reason": "torch.load on model files without weights_only can run pickled code, but model bundles are normally trusted; the provenance of the folder is not shown."
+  },
+  "L023": {
+   "id": "L023",
+   "label": "FP",
+   "reason": "Branch name is typed by the local user into their own CLI, so there is no attacker boundary."
+  },
+  "L024": {
+   "id": "L024",
+   "label": "FP",
+   "reason": "merge() combines option objects; nothing is evaluated as code."
+  },
+  "L025": {
+   "id": "L025",
+   "label": "FP",
+   "reason": "Writing git stdout to a terminal stream is not HTML output; the XSS rule misread the code."
+  },
+  "L026": {
+   "id": "L026",
+   "label": "FP",
+   "reason": "Delegates to parser with a pushback reader; no code or expression evaluation from a computed string. Rule misread."
+  },
+  "L027": {
+   "id": "L027",
+   "label": "TP",
+   "reason": "User-supplied sequence name used as file path with no sanitisation shown; traversal sequences can write/read outside intended directory."
+  },
+  "L028": {
+   "id": "L028",
+   "label": "FP",
+   "reason": "Output sent with Content-type text/plain after header set, so no HTML interpretation in the browser."
+  },
+  "L029": {
+   "id": "L029",
+   "label": "TP",
+   "reason": "Guard uses startsWith(dir) without a separator, so ../ into a sibling directory sharing the prefix passes; id is request-derived."
+  },
+  "L030": {
+   "id": "L030",
+   "label": "TP",
+   "reason": "ConfigMap/secret item key k is joined onto the mountpoint and created without confining it; a crafted kube YAML key with ../ writes outside the volume."
+  },
+  "L031": {
+   "id": "L031",
+   "label": "FP",
+   "reason": "setTimeout with a computed delay; no file path involved. Rule misfire."
+  },
+  "L032": {
+   "id": "L032",
+   "label": "UNCLEAR",
+   "reason": "ORDER BY column and direction are interpolated unescaped, but whether they derive from user input or are validated upstream is not visible."
+  },
+  "L033": {
+   "id": "L033",
+   "label": "FP",
+   "reason": "makedirs on a path built from constants (project_root plus fixed names); no attacker input."
+  },
+  "L034": {
+   "id": "L034",
+   "label": "TP",
+   "reason": "Another editor's name and email are echoed with raw short echo tags and no escaping; stored XSS via the user profile name."
+  },
+  "L035": {
+   "id": "L035",
+   "label": "FP",
+   "reason": "json.loads is a safe deserializer and cannot construct arbitrary objects; rule misread."
+  },
+  "L036": {
+   "id": "L036",
+   "label": "FP",
+   "reason": "Invokes a no-arg constructor handle for the serializer's own known type, not an evaluated string; not dynamic code evaluation."
+  },
+  "L037": {
+   "id": "L037",
+   "label": "FP",
+   "reason": "Query is fully parameterised with a constant SQL string; no interpolation."
+  },
+  "L038": {
+   "id": "L038",
+   "label": "FP",
+   "reason": "Path built from constant WRITEPATH, timestamp and random bytes; no attacker input."
+  },
+  "L039": {
+   "id": "L039",
+   "label": "TP",
+   "reason": "Symlink creation from archive linkname relies on an optional validateSymLinks flag and a prefix startsWith check; crafted tar can place links outside cwd."
+  },
+  "L040": {
+   "id": "L040",
+   "label": "UNCLEAR",
+   "reason": "path.Join with request-derived SubPath cleans .. but may escape the package dir; upstream validation of SubPath is not visible."
+  },
+  "L041": {
+   "id": "L041",
+   "label": "FP",
+   "reason": "Reads a keywords query parameter into a search field; not a file path. Rule misread."
+  },
+  "L042": {
+   "id": "L042",
+   "label": "FP",
+   "reason": "Parses template content with its declared syntax; no evaluation from attacker-computed string shown. Rule misfire."
+  },
+  "L043": {
+   "id": "L043",
+   "label": "FP",
+   "reason": "Parser call on macro content is the macro's normal function; no dynamic code evaluation at this line."
+  },
+  "L044": {
+   "id": "L044",
+   "label": "FP",
+   "reason": "Static React button with a click handler; no HTML interpolation."
+  },
+  "L045": {
+   "id": "L045",
+   "label": "FP",
+   "reason": "resolve of configured dir or environment variable; operator-controlled, not attacker input."
+  },
+  "L046": {
+   "id": "L046",
+   "label": "TP",
+   "reason": "Container file name from API call is concatenated into a path under storage folder and written; ../ in the name allows writing outside the folder."
+  },
+  "L047": {
+   "id": "L047",
+   "label": "UNCLEAR",
+   "reason": "path.Join of request-derived SubPath into store dir; traversal depends on upstream path parsing/validation not shown."
+  },
+  "L048": {
+   "id": "L048",
+   "label": "FP",
+   "reason": "pickle.loads on data broadcast between trusted distributed ranks of the same job; not attacker-reachable input in normal use."
+  },
+  "L049": {
+   "id": "L049",
+   "label": "FP",
+   "reason": "This is the validatePath guard itself: path checked against allowed directories before and after realpath."
+  },
+  "L050": {
+   "id": "L050",
+   "label": "TP",
+   "reason": "Error text, which can contain request-derived values, is echoed into HTML unescaped here, while the sibling branch uses htmlspecialchars."
+  },
+  "L051": {
+   "id": "L051",
+   "label": "TP",
+   "reason": "Template name from DB echoed into HTML without escaping; stored XSS by a user who can create templates."
+  },
+  "L052": {
+   "id": "L052",
+   "label": "FP",
+   "reason": "Config value from operator/CLI; JSON parse or read of local file path, trusted input, orjson safe."
+  },
+  "L053": {
+   "id": "L053",
+   "label": "TP",
+   "reason": "URL interpolated into shell command string passed to exec in curl fallback; quotes in URL allow command injection, URL derived from tool input."
+  },
+  "L054": {
+   "id": "L054",
+   "label": "TP",
+   "reason": "options.filename only escapes double quotes, then goes into exec shell string; $() or backticks inject commands if filename is app-controlled."
+  },
+  "L055": {
+   "id": "L055",
+   "label": "TP",
+   "reason": "Query param sessionId reflected in res.send string (HTML content type) without escaping; reflected XSS."
+  },
+  "L056": {
+   "id": "L056",
+   "label": "TP",
+   "reason": "Artifact SVG content, often LLM or user supplied, rendered via dangerouslySetInnerHTML without sanitization; script via SVG handlers possible."
+  },
+  "L057": {
+   "id": "L057",
+   "label": "TP",
+   "reason": "User name placed in HTML attribute unescaped (neighbouring lines escape it); quote breakout gives stored XSS."
+  },
+  "L058": {
+   "id": "L058",
+   "label": "FP",
+   "reason": "Invokes constructor of the serializer's own known type for copy; no attacker-chosen type or input."
+  },
+  "L059": {
+   "id": "L059",
+   "label": "UNCLEAR",
+   "reason": "Import-file path joined to basePath without traversal check, but here only used as zip map key; later use not shown."
+  },
+  "L060": {
+   "id": "L060",
+   "label": "FP",
+   "reason": "Regex replace trimming slashes; no markup output, rule misread."
+  },
+  "L061": {
+   "id": "L061",
+   "label": "FP",
+   "reason": "Dev-mode certDir from local CLI/startup config, constant filenames; not attacker controlled."
+  },
+  "L062": {
+   "id": "L062",
+   "label": "TP",
+   "reason": "Non-skops model file loaded with joblib (pickle) from caller-given path with no trust check; arbitrary code execution on untrusted file."
+  },
+  "L063": {
+   "id": "L063",
+   "label": "TP",
+   "reason": "Error text and header file name echoed into HTML without htmlspecialchars; text can contain request-derived input, reflected XSS."
+  },
+  "L064": {
+   "id": "L064",
+   "label": "UNCLEAR",
+   "reason": "Column key interpolated into SQL; values are bound, but whether keys are validated earlier is not shown."
+  },
+  "L065": {
+   "id": "L065",
+   "label": "FP",
+   "reason": "Filename passed by library code with constant cache names; cleanpath, no external input."
+  },
+  "L066": {
+   "id": "L066",
+   "label": "UNCLEAR",
+   "reason": "SubPath from request URL joined into file path to read CSS; traversal sanitization upstream not visible."
+  },
+  "L067": {
+   "id": "L067",
+   "label": "FP",
+   "reason": "Line is the denylist guard blocking constructor, __proto__, prototype in a sandboxed AST evaluator, not a sink."
+  },
+  "L068": {
+   "id": "L068",
+   "label": "FP",
+   "reason": "Joined path checked with isValidPath and startsWith(dir) before use; guarded."
+  },
+  "L069": {
+   "id": "L069",
+   "label": "FP",
+   "reason": "unserialize applied to admin-defined config constant, not attacker input."
+  },
+  "L070": {
+   "id": "L070",
+   "label": "TP",
+   "reason": "ConfigMap item key from kube YAML joined to volume mountpoint with no traversal check; ../ key creates and chmods files outside the volume."
+  },
+  "L071": {
+   "id": "L071",
+   "label": "FP",
+   "reason": "Path derived from template tree walk by the operator running copier; relative paths asserted, no untrusted request input."
+  },
+  "L072": {
+   "id": "L072",
+   "label": "FP",
+   "reason": "YAML decoded into fixed Manifest struct from local plugin file; no arbitrary type construction."
+  },
+  "L073": {
+   "id": "L073",
+   "label": "FP",
+   "reason": "Sends a JSON schema object (JSON content type) after token check; not HTML, no code evaluation."
+  },
+  "L074": {
+   "id": "L074",
+   "label": "FP",
+   "reason": "JSON decoded into map[string]string from local state file written by itself; safe."
+  },
+  "L075": {
+   "id": "L075",
+   "label": "FP",
+   "reason": "Line writes git stderr to process stream, not HTML; XSS rule misread. (Command injection on line 7 is a different family.)"
+  },
+  "L076": {
+   "id": "L076",
+   "label": "TP",
+   "reason": "URLs from user-submitted data are joined into an IN ('...') clause with no escaping; a quote in a URL gives SQL injection."
+  },
+  "L077": {
+   "id": "L077",
+   "label": "FP",
+   "reason": "Line is a constant format template for show tables; no attacker input at this line, and table names are internal."
+  },
+  "L078": {
+   "id": "L078",
+   "label": "FP",
+   "reason": "Line is a constant field-name array; the archive-entry rule misread it. No archive handling here."
+  },
+  "L079": {
+   "id": "L079",
+   "label": "TP",
+   "reason": "Resource name from the request URL is appended to the webjars prefix and passed to getResourceAsStream with no visible traversal check, so '../' could reach other classpath resources."
+  },
+  "L080": {
+   "id": "L080",
+   "label": "FP",
+   "reason": "Test-only module; the path is a temp dir joined with an atomic counter."
+  },
+  "L081": {
+   "id": "L081",
+   "label": "TP",
+   "reason": "A tool-supplied path is only confined by a string startsWith check, which is weak (sibling prefix bypass). The check is skipped entirely when MD_SHARE_DIR is unset, so any .md file can be read."
+  },
+  "L082": {
+   "id": "L082",
+   "label": "FP",
+   "reason": "readlink runs on entries from the local directory being packed, using the caller's cwd. No attacker-controlled filename."
+  },
+  "L083": {
+   "id": "L083",
+   "label": "TP",
+   "reason": "experiment_dir comes from the request and is joined to the base path and abspath'd with no check that the result stays under the base. Traversal is possible."
+  },
+  "L084": {
+   "id": "L084",
+   "label": "FP",
+   "reason": "path.Join builds a URL path for a download request from plugin name and version. This is not a local file operation, and the values come from config."
+  },
+  "L085": {
+   "id": "L085",
+   "label": "TP",
+   "reason": "The zip entry name is joined with the dir and then used in MkdirAll and file write with no traversal check (zip slip). The archive comes from an API request."
+  },
+  "L086": {
+   "id": "L086",
+   "label": "UNCLEAR",
+   "reason": "Alert rule names are JSON-encoded into HTML without escaping. The data is admin-created and the context doesn't show who can set it or how it is later rendered."
+  },
+  "L087": {
+   "id": "L087",
+   "label": "FP",
+   "reason": "json.loads on a JSON shard map cannot construct arbitrary objects. The rule misread it as unsafe deserialization."
+  },
+  "L088": {
+   "id": "L088",
+   "label": "FP",
+   "reason": "The table name is an internal value and the key is bound as a parameter."
+  },
+  "L089": {
+   "id": "L089",
+   "label": "FP",
+   "reason": "Import-file path is only used as a lookup key into a map of files from the same import archive. The import is admin-run and no direct file access happens here."
+  },
+  "L090": {
+   "id": "L090",
+   "label": "TP",
+   "reason": "options.filename only has double quotes escaped and is then passed to exec, a shell string. $(...) or backticks inside it give command injection."
+  },
+  "L091": {
+   "id": "L091",
+   "label": "TP",
+   "reason": "A client-supplied image string ending in an image extension is opened as a local file with no root confinement, so arbitrary image files can be read."
+  },
+  "L092": {
+   "id": "L092",
+   "label": "FP",
+   "reason": "Cleanup deletes entries listed from the service's own working directory, not attacker-controlled names."
+  },
+  "L093": {
+   "id": "L093",
+   "label": "TP",
+   "reason": "Zip entry name joined to the destination dir with no traversal or absolute-path check (zip slip). The archive is supplied by the API caller."
+  },
+  "L094": {
+   "id": "L094",
+   "label": "TP",
+   "reason": "The container filename supplied by the API caller is concatenated into a storage-folder path with no sanitisation. This allows traversal on write."
+  },
+  "L095": {
+   "id": "L095",
+   "label": "TP",
+   "reason": "Object keys (leftKey) from diffed JSON are interpolated into HTML and an attribute without escaping, giving XSS if the data is attacker-controlled."
+  },
+  "L096": {
+   "id": "L096",
+   "label": "FP",
+   "reason": "json.loads on a message from the local service pipe is JSON, not unsafe deserialization."
+  },
+  "L097": {
+   "id": "L097",
+   "label": "FP",
+   "reason": "Only echoes $bom, a constant byte-order mark, in CSV export. It is not user input."
+  },
+  "L098": {
+   "id": "L098",
+   "label": "FP",
+   "reason": "Public unpack API that is documented as having no sanity checks, with the caller choosing dst. Safe unpack_in exists. This is library design, not a flaw at this line."
+  },
+  "L099": {
+   "id": "L099",
+   "label": "TP",
+   "reason": "The editor's name and email are echoed unescaped into HTML and an attribute. They are user-controlled profile data, so this is stored XSS."
+  },
+  "L100": {
+   "id": "L100",
+   "label": "TP",
+   "reason": "The outputPath tool argument is interpolated into a shell command string passed to exec with no quoting, so it allows command injection."
+  },
+  "L101": {
+   "id": "L101",
+   "label": "TP",
+   "reason": "Expression sandbox blocklist only checks non-computed members; computed access like a['constructor'] passes as a Literal, so attacker-controlled template expressions can bypass the guard."
+  },
+  "L102": {
+   "id": "L102",
+   "label": "FP",
+   "reason": "Url::join resolves URLs, not file-system paths; rule misread."
+  },
+  "L103": {
+   "id": "L103",
+   "label": "TP",
+   "reason": "URL from tool input is interpolated into a shell command string run via exec in the curl fallback; quotes in the URL allow command injection."
+  },
+  "L104": {
+   "id": "L104",
+   "label": "FP",
+   "reason": "String replace/split on a URL to build a GitHub raw URL; no HTML output on this line."
+  },
+  "L105": {
+   "id": "L105",
+   "label": "FP",
+   "reason": "This is the sanitizer's own parser input; output is built with allow-list and escaping logic. Not an unescaped sink."
+  },
+  "L106": {
+   "id": "L106",
+   "label": "FP",
+   "reason": "React Button with onClick handler; no markup built from a value."
+  },
+  "L107": {
+   "id": "L107",
+   "label": "FP",
+   "reason": "CLI output of a local file path via Fprintf to a writer; not an HTTP response."
+  },
+  "L108": {
+   "id": "L108",
+   "label": "FP",
+   "reason": "Relative path derived from walking the template's own files, with asserts that it is not absolute; not attacker-chosen."
+  },
+  "L109": {
+   "id": "L109",
+   "label": "UNCLEAR",
+   "reason": "unpack_dir creates dst; earlier code validates parent inside dst, but how dst is derived here is not shown."
+  },
+  "L110": {
+   "id": "L110",
+   "label": "UNCLEAR",
+   "reason": "Echoes $text unescaped as HTML, but the origin of $text (possibly request-derived) is not shown."
+  },
+  "L111": {
+   "id": "L111",
+   "label": "FP",
+   "reason": "filename is passed through basename() and joined onto tmpdir with a timestamp; traversal is prevented."
+  },
+  "L112": {
+   "id": "L112",
+   "label": "FP",
+   "reason": "XML parse with a secured DocumentBuilderFactory; not dynamic code evaluation."
+  },
+  "L113": {
+   "id": "L113",
+   "label": "TP",
+   "reason": "Uploaded create.Filename is substituted into the storage path with no cleaning or root check before os.Create and WriteFile; traversal can write outside the data dir."
+  },
+  "L114": {
+   "id": "L114",
+   "label": "FP",
+   "reason": "Library function that loads a model from a path the caller deliberately supplies; no separate trust boundary."
+  },
+  "L115": {
+   "id": "L115",
+   "label": "FP",
+   "reason": "Path comes from an admin-supplied import file and is looked up in a files map; not reachable by ordinary attackers."
+  },
+  "L116": {
+   "id": "L116",
+   "label": "FP",
+   "reason": "iframe src comes from a base64 link token issued by the integrator's backend, not from arbitrary user input."
+  },
+  "L117": {
+   "id": "L117",
+   "label": "FP",
+   "reason": "Line is SQL string interpolation, not archive entry or path handling; the CWE-22 rule misread the code."
+  },
+  "L118": {
+   "id": "L118",
+   "label": "FP",
+   "reason": "Path is normalized and checked with startsWith(prefixPath) before use; traversal is refused."
+  },
+  "L119": {
+   "id": "L119",
+   "label": "TP",
+   "reason": "torch.load without weights_only on a checkpoint file from an adapter directory; a malicious downloaded adapter can run pickled code."
+  },
+  "L120": {
+   "id": "L120",
+   "label": "TP",
+   "reason": "dangerouslySetInnerHTML with unsanitized SVG content from model-generated artifacts allows script injection."
+  },
+  "L121": {
+   "id": "L121",
+   "label": "FP",
+   "reason": "Running template-defined tasks is the intended feature, gated by the unsafe/trust option."
+  },
+  "L122": {
+   "id": "L122",
+   "label": "TP",
+   "reason": "Admin log renders the logged request path and method into HTML unescaped, so an attacker can store markup via crafted requests (stored XSS in admin)."
+  },
+  "L123": {
+   "id": "L123",
+   "label": "TP",
+   "reason": "osPath built from the user-supplied filename via template substitution, with no containment check, then passed to os.Create."
+  },
+  "L124": {
+   "id": "L124",
+   "label": "FP",
+   "reason": "Line only joins the configured template with a constant placeholder; no attacker input at this line."
+  },
+  "L125": {
+   "id": "L125",
+   "label": "FP",
+   "reason": "path.join of project root, .venv and constant executable names; no external input."
+  },
+  "L126": {
+   "id": "L126",
+   "label": "FP",
+   "reason": "Import data is admin-supplied; with a files map the joined path must match a zip entry key, otherwise error. No arbitrary file read from the join itself."
+  },
+  "L127": {
+   "id": "L127",
+   "label": "FP",
+   "reason": "Rule is CWE-79 HTML output, but this builds an adb shell command string, not markup. No HTML sink on this line."
+  },
+  "L128": {
+   "id": "L128",
+   "label": "UNCLEAR",
+   "reason": "Table name is interpolated into SQL, key is bound. Whether t.table can be attacker-influenced (e.g. via rule or stream names) is not shown."
+  },
+  "L129": {
+   "id": "L129",
+   "label": "TP",
+   "reason": "Admin log list form echoes $keyword unescaped into a value attribute (line 113), and the keyword comes from the request. Reflected XSS in the admin page."
+  },
+  "L130": {
+   "id": "L130",
+   "label": "FP",
+   "reason": "The realpath/startswith check is itself the guard that blocks unsafe storage_folder values. No unguarded path sink."
+  },
+  "L131": {
+   "id": "L131",
+   "label": "FP",
+   "reason": "nodeType is a constant 'array' or 'object'. No command sink and no attacker-controlled HTML."
+  },
+  "L132": {
+   "id": "L132",
+   "label": "FP",
+   "reason": "The interpolated staticPrefix is server configuration, not attacker input. Line 357 is a static script tag."
+  },
+  "L133": {
+   "id": "L133",
+   "label": "FP",
+   "reason": "Error message string with the AST node type. Not SQL, and no injection sink."
+  },
+  "L134": {
+   "id": "L134",
+   "label": "FP",
+   "reason": "The call is unpack_in, which is documented to avoid writing outside dst and skips '..' paths. The destination is canonicalized."
+  },
+  "L135": {
+   "id": "L135",
+   "label": "FP",
+   "reason": "Go yaml.v3 decoding into interface{} cannot construct arbitrary types. It is the normal parsing of a user-provided kube YAML file."
+  },
+  "L136": {
+   "id": "L136",
+   "label": "FP",
+   "reason": "A regex replace of br tags in plaintext output. Not an HTML sink, and later steps strip tags."
+  },
+  "L137": {
+   "id": "L137",
+   "label": "FP",
+   "reason": "Library save() writes to the path the calling developer chooses. It is not an attacker-reachable input in normal use."
+  },
+  "L138": {
+   "id": "L138",
+   "label": "TP",
+   "reason": "The configmap item key k comes from user-supplied kube YAML and is joined to the volume mountpoint with no check. A key like ../x makes os.Create write outside the volume."
+  },
+  "L139": {
+   "id": "L139",
+   "label": "TP",
+   "reason": "experiment_dir comes from the request and is joined under the generated base with no containment check. '..' or an absolute path escapes the base."
+  },
+  "L140": {
+   "id": "L140",
+   "label": "FP",
+   "reason": "The flagged line is a debug log call, not a file-system path. The rule misread the code."
+  },
+  "L141": {
+   "id": "L141",
+   "label": "FP",
+   "reason": "path.join('/', header.name) normalizes the entry name before joining with cwd. A validate() symlink check also follows, so traversal is guarded."
+  },
+  "L142": {
+   "id": "L142",
+   "label": "FP",
+   "reason": "unserialize is applied to the IMAP_FROM_LDAP_FIELDS config constant, not to user data."
+  },
+  "L143": {
+   "id": "L143",
+   "label": "UNCLEAR",
+   "reason": "The filename is user-uploaded and substituted into the path template, but the sanitization in replaceFilenameWithPathTemplate is not shown, so traversal cannot be decided."
+  },
+  "L144": {
+   "id": "L144",
+   "label": "FP",
+   "reason": "React renders the message as text, which escapes it. No raw HTML interpolation."
+  },
+  "L145": {
+   "id": "L145",
+   "label": "FP",
+   "reason": "Both interpolated values go through h(), which HTML-escapes them."
+  },
+  "L146": {
+   "id": "L146",
+   "label": "FP",
+   "reason": "The flagged line only builds a Path from the output_dir parameter, which the calling developer chooses. The real concern is the tar extraction below."
+  },
+  "L147": {
+   "id": "L147",
+   "label": "TP",
+   "reason": "tarfile.extractall on a downloaded archive with no member or filter validation allows path traversal through crafted entries or symlinks."
+  },
+  "L148": {
+   "id": "L148",
+   "label": "FP",
+   "reason": "URL joining for link rewriting, not a file-system path. The rule misread the code."
+  },
+  "L149": {
+   "id": "L149",
+   "label": "FP",
+   "reason": "A regex newline strip in plaintext generation. Not an HTML sink."
+  },
+  "L150": {
+   "id": "L150",
+   "label": "FP",
+   "reason": "marshal.loads reads the PYZ archive embedded in the app's own executable. It is trusted build output, not attacker input."
+  },
+  "L151": {
+   "id": "L151",
+   "label": "TP",
+   "reason": "authorizationUrl comes from OAuth metadata of a user-supplied, possibly malicious server and is assigned to window.location.href with no scheme check shown; javascript: URL possible."
+  },
+  "L152": {
+   "id": "L152",
+   "label": "UNCLEAR",
+   "reason": "Path is guarded by isValidPath and startsWith(dir), but startsWith lacks a separator so sibling-prefix directories might pass; isValidPath behaviour is not shown."
+  },
+  "L153": {
+   "id": "L153",
+   "label": "FP",
+   "reason": "Runs in activate() on admin configuration properties and karaf.etc, not request input."
+  },
+  "L154": {
+   "id": "L154",
+   "label": "FP",
+   "reason": "Flagged line is a function declaration; base64 plus zip decoding builds no arbitrary types, so no CWE-502 weakness."
+  },
+  "L155": {
+   "id": "L155",
+   "label": "FP",
+   "reason": "Pure regex helper classifying remote paths; not a rendering or navigation sink."
+  },
+  "L156": {
+   "id": "L156",
+   "label": "FP",
+   "reason": "mapstructure.Decode copies a trusted in-memory config struct into a test-cluster struct; no untrusted data."
+  },
+  "L157": {
+   "id": "L157",
+   "label": "FP",
+   "reason": "Test-only code opening a hardcoded expected-output path asserted to contain 'valid'."
+  },
+  "L158": {
+   "id": "L158",
+   "label": "FP",
+   "reason": "Line reads component store state; no file path is involved, so the rule misread it."
+  },
+  "L159": {
+   "id": "L159",
+   "label": "FP",
+   "reason": "This is the path validation routine itself: realpath is used to confirm the path stays within allowed directories."
+  },
+  "L160": {
+   "id": "L160",
+   "label": "FP",
+   "reason": "unserialize is applied to a server-side constant from config, not attacker data."
+  },
+  "L161": {
+   "id": "L161",
+   "label": "TP",
+   "reason": "Template name echoed into HTML unescaped; a user who can create or rename alert templates can plant stored XSS that runs for other admins."
+  },
+  "L162": {
+   "id": "L162",
+   "label": "FP",
+   "reason": "Bulk import path comes from an administrator-supplied import file; admin-only trusted operation."
+  },
+  "L163": {
+   "id": "L163",
+   "label": "FP",
+   "reason": "Deletes entries listed from the service's own working directory; no attacker-controlled path."
+  },
+  "L164": {
+   "id": "L164",
+   "label": "UNCLEAR",
+   "reason": "Path built from log_key by get_captured_local_path, which is not shown; unknown whether log_key is user-controlled or sanitized."
+  },
+  "L165": {
+   "id": "L165",
+   "label": "FP",
+   "reason": "Flagged line is just a Button component with no HTML interpolation; any innerHTML concern is on a different line."
+  },
+  "L166": {
+   "id": "L166",
+   "label": "UNCLEAR",
+   "reason": "Description is put into figcaption via sprintf unescaped; whether it is wikitext-sanitized upstream is not visible."
+  },
+  "L167": {
+   "id": "L167",
+   "label": "TP",
+   "reason": "Branch name is interpolated into a shell command via exec; branch names with shell metacharacters like $(...) from a hostile repo would execute."
+  },
+  "L168": {
+   "id": "L168",
+   "label": "FP",
+   "reason": "sendmailPath is developer-supplied API configuration, and exec.Command passes args without a shell."
+  },
+  "L169": {
+   "id": "L169",
+   "label": "UNCLEAR",
+   "reason": "Deletes paths from get_captured_local_path(log_key); that helper and the origin of log_key are not shown."
+  },
+  "L170": {
+   "id": "L170",
+   "label": "FP",
+   "reason": "Callable arrow function supplied by the Twig template author; no untrusted evaluation shown."
+  },
+  "L171": {
+   "id": "L171",
+   "label": "FP",
+   "reason": "Line is the guard: resolved path must start with the input directory, and os.walk does not follow symlinks."
+  },
+  "L172": {
+   "id": "L172",
+   "label": "UNCLEAR",
+   "reason": "Reads file at path from get_local_path(run_id, key); sanitization of run_id/key is not visible in the context."
+  },
+  "L173": {
+   "id": "L173",
+   "label": "FP",
+   "reason": "Line is a DB query via the query builder, not a file path; rule misread."
+  },
+  "L174": {
+   "id": "L174",
+   "label": "FP",
+   "reason": "Line is a function declaration for S/MIME signing; no TLS verification is disabled."
+  },
+  "L175": {
+   "id": "L175",
+   "label": "FP",
+   "reason": "Line forwards a message on a transport; no HTML output or code evaluation."
+  },
+  "L176": {
+   "id": "L176",
+   "label": "TP",
+   "reason": "Symlink target from archive header; guard uses dst.startsWith(cwd) without a path separator, so sibling-prefix directories pass and symlinks can escape the extraction root."
+  },
+  "L177": {
+   "id": "L177",
+   "label": "FP",
+   "reason": "Line is a Python error message f-string; no SQL involved."
+  },
+  "L178": {
+   "id": "L178",
+   "label": "TP",
+   "reason": "URL-supplied field name is wrapped in double quotes without escaping embedded quotes and placed into SQL aggregate expression, allowing identifier-quote breakout injection."
+  },
+  "L179": {
+   "id": "L179",
+   "label": "FP",
+   "reason": "spawn with argument array, no shell; args are caller-supplied library params, not attacker input in realistic use."
+  },
+  "L180": {
+   "id": "L180",
+   "label": "UNCLEAR",
+   "reason": "os.Open of image path from bulk import data; reachable only by an admin supplying an import file, trust boundary and path restrictions not visible."
+  },
+  "L181": {
+   "id": "L181",
+   "label": "FP",
+   "reason": "Parses a reference string into a ResourceReference; no code evaluation occurs."
+  },
+  "L182": {
+   "id": "L182",
+   "label": "FP",
+   "reason": "CLI library opens user-specified local files to compute md5; paths are the caller's own, not an attacker boundary."
+  },
+  "L183": {
+   "id": "L183",
+   "label": "FP",
+   "reason": "Static translation string table entry; no interpolated runtime value."
+  },
+  "L184": {
+   "id": "L184",
+   "label": "TP",
+   "reason": "Uploaded filename is substituted into storage path template without sanitising traversal, then MkdirAll/Create under that path, allowing writes outside the data directory."
+  },
+  "L185": {
+   "id": "L185",
+   "label": "FP",
+   "reason": "Template literal used for logging only; no shell command is built."
+  },
+  "L186": {
+   "id": "L186",
+   "label": "FP",
+   "reason": "Flagged line is a constant field list; the rule's path-traversal family does not apply (no archive entry or file path)."
+  },
+  "L187": {
+   "id": "L187",
+   "label": "FP",
+   "reason": "Test-only helper joining an atomic counter to a temp dir."
+  },
+  "L188": {
+   "id": "L188",
+   "label": "FP",
+   "reason": "Builds a dict from the builtins module constants; no input evaluated."
+  },
+  "L189": {
+   "id": "L189",
+   "label": "FP",
+   "reason": "Regex replace inside the href sanitiser; it is a guard, not an output sink."
+  },
+  "L190": {
+   "id": "L190",
+   "label": "TP",
+   "reason": "Service title interpolated unescaped into an HTML alt attribute in a heredoc; titles from remote or user data containing quotes can inject attributes or markup."
+  },
+  "L191": {
+   "id": "L191",
+   "label": "FP",
+   "reason": "os.walk join over a directory the CLI user chose; no attacker-controlled boundary."
+  },
+  "L192": {
+   "id": "L192",
+   "label": "FP",
+   "reason": "require_once with a constant base dir and fixed filename."
+  },
+  "L193": {
+   "id": "L193",
+   "label": "TP",
+   "reason": "Another editor's email (and name) is echoed raw into HTML without escaping; a user can set it to a script payload, giving stored XSS."
+  },
+  "L194": {
+   "id": "L194",
+   "label": "FP",
+   "reason": "Sets metadata from a path already checked to be inside the input directory; no file operation on this line."
+  },
+  "L195": {
+   "id": "L195",
+   "label": "FP",
+   "reason": "Constant field list; the path-traversal rule does not apply to this line."
+  },
+  "L196": {
+   "id": "L196",
+   "label": "FP",
+   "reason": "Static translation string table entry with placeholders only."
+  },
+  "L197": {
+   "id": "L197",
+   "label": "FP",
+   "reason": "Config-derived attribute glob is regex-escaped; not an HTML output sink."
+  },
+  "L198": {
+   "id": "L198",
+   "label": "FP",
+   "reason": "Loads a constant element name 'users/search/search'; no input in path."
+  },
+  "L199": {
+   "id": "L199",
+   "label": "FP",
+   "reason": "Code comment only; flagged text is not executable."
+  },
+  "L200": {
+   "id": "L200",
+   "label": "FP",
+   "reason": "Menu links and labels come from trusted module registration, not user input."
+  },
+  "L201": {
+   "id": "L201",
+   "label": "FP",
+   "reason": "Date formatting template string, not a file path; rule misread."
+  },
+  "L202": {
+   "id": "L202",
+   "label": "FP",
+   "reason": "Canonical-path check against the org base directory precedes the read; traversal is rejected."
+  },
+  "L203": {
+   "id": "L203",
+   "label": "FP",
+   "reason": "Line is an error message string, not SQL; rule misread."
+  },
+  "L204": {
+   "id": "L204",
+   "label": "UNCLEAR",
+   "reason": "Package name comes from the request URL, but upstream validation of esm.Name() is not visible."
+  },
+  "L205": {
+   "id": "L205",
+   "label": "FP",
+   "reason": "Dev-mode writes of generated certs into an operator-supplied directory; no TLS verification disabled."
+  },
+  "L206": {
+   "id": "L206",
+   "label": "FP",
+   "reason": "json.loads is a safe parser and cannot construct arbitrary objects; size is capped."
+  },
+  "L207": {
+   "id": "L207",
+   "label": "UNCLEAR",
+   "reason": "folder and scriptName are joined without visible traversal checks, but the .sql suffix limits it and upstream validation is not shown."
+  },
+  "L208": {
+   "id": "L208",
+   "label": "FP",
+   "reason": "Parses a resource reference string into an object; no code or expression evaluation."
+  },
+  "L209": {
+   "id": "L209",
+   "label": "FP",
+   "reason": "Path(rendered_part).name only extracts a leaf name and does no file access."
+  },
+  "L210": {
+   "id": "L210",
+   "label": "FP",
+   "reason": "Static translation string table entry with a placeholder; no runtime HTML assembly here."
+  },
+  "L211": {
+   "id": "L211",
+   "label": "FP",
+   "reason": "Uses escapeshellarg on shell arguments; not an XSS or URL attribute sink."
+  },
+  "L212": {
+   "id": "L212",
+   "label": "FP",
+   "reason": "Temp file is created next to the caller's own save target; no untrusted archive entry or traversal."
+  },
+  "L213": {
+   "id": "L213",
+   "label": "FP",
+   "reason": "json.loads on an internal broker response; safe parser."
+  },
+  "L214": {
+   "id": "L214",
+   "label": "FP",
+   "reason": "templates_path is a configuration or option value joined with a constant filename; not attacker controlled."
+  },
+  "L215": {
+   "id": "L215",
+   "label": "FP",
+   "reason": "Path built from a temp directory and a sanitized policy name; deletes only that directory."
+  },
+  "L216": {
+   "id": "L216",
+   "label": "FP",
+   "reason": "res.send(403) sends a status code, with no markup or eval."
+  },
+  "L217": {
+   "id": "L217",
+   "label": "UNCLEAR",
+   "reason": "Opens a path from bulk-import data; this is plausible for admin-supplied import files, but the trust boundary is not visible."
+  },
+  "L218": {
+   "id": "L218",
+   "label": "FP",
+   "reason": "Expressions come from the workflow author's own HTML field, and the result is passed through sanitizeHtml."
+  },
+  "L219": {
+   "id": "L219",
+   "label": "UNCLEAR",
+   "reason": "Writes zip entries to filePath; zip-slip is possible, but how filePath is derived and any guard are not shown."
+  },
+  "L220": {
+   "id": "L220",
+   "label": "FP",
+   "reason": "Error message string for an unsupported AST node; not SQL."
+  },
+  "L221": {
+   "id": "L221",
+   "label": "FP",
+   "reason": "Builds a fixed dict of builtin exception classes at import time; no input evaluated."
+  },
+  "L222": {
+   "id": "L222",
+   "label": "FP",
+   "reason": "Dev-only livewire script injection with a trusted port value and no request input."
+  },
+  "L223": {
+   "id": "L223",
+   "label": "FP",
+   "reason": "Not an XSS sink; this is an ImageMagick command string built from internal paths and dimensions."
+  },
+  "L224": {
+   "id": "L224",
+   "label": "FP",
+   "reason": "Joined path is checked with isValidPath and startsWith(dir) before fs.stat."
+  },
+  "L225": {
+   "id": "L225",
+   "label": "FP",
+   "reason": "Returns the result of an internal finish callback; no code evaluation."
+  },
+  "L226": {
+   "id": "L226",
+   "label": "UNCLEAR",
+   "reason": "Pickle loads of base64 data; exploitable only if callers pass externally supplied data (e.g. HTTP/ZMQ), which the shown context does not reveal."
+  },
+  "L227": {
+   "id": "L227",
+   "label": "TP",
+   "reason": "Request-derived url is substituted unescaped into an HTML template returned as a page; quotes or markup in url allow reflected XSS."
+  },
+  "L228": {
+   "id": "L228",
+   "label": "FP",
+   "reason": "Config name comes from Twig template authors (trusted), only a .json file is checked and parsed; not attacker input."
+  },
+  "L229": {
+   "id": "L229",
+   "label": "FP",
+   "reason": "This is only an import statement, not a deserialization call on attacker data."
+  },
+  "L230": {
+   "id": "L230",
+   "label": "FP",
+   "reason": "src_relpath comes from walking the template directory itself, asserted relative; not attacker-controlled traversal."
+  },
+  "L231": {
+   "id": "L231",
+   "label": "FP",
+   "reason": "JSON.load reads a fixed local cache file in the gem; plain JSON with no object creation from untrusted input."
+  },
+  "L232": {
+   "id": "L232",
+   "label": "TP",
+   "reason": "executable_name derives from an uploaded IPA's plist and is joined to a path with no traversal check, so an absolute or ../ value can make analysis read arbitrary files."
+  },
+  "L233": {
+   "id": "L233",
+   "label": "FP",
+   "reason": "Joined path is validated by is_safe_path and is_path_traversal before any read; adequate guard."
+  }
+ },
+ "adjudicated": {
+  "L002": {
+   "id": "L002",
+   "label": "TP",
+   "reason": "URL-derived esm.SubPath is joined with path.Join, which collapses '..' segments, and the result is read with os.ReadFile. No containment check against the package or store directory is visible; the .css suffix only restricts the file type, not the location."
+  },
+  "L003": {
+   "id": "L003",
+   "label": "TP",
+   "reason": "API-supplied filename is concatenated after 'tmp_' and joined to the storage folder with no basename or containment check, then opened for writing. The prefix does not stop separators or '..' segments (lexically normalised on Windows, or via an existing tmp_* directory), so an authenticated ADD user can write outside the folder."
+  },
+  "L007": {
+   "id": "L007",
+   "label": "TP",
+   "reason": "Same upload_container sink as L003: the user-controlled filename flows into os.path.join and open('wb') without sanitisation or a root check; the 'tmp_' prefix is not an adequate traversal guard."
+  },
+  "L008": {
+   "id": "L008",
+   "label": "TP",
+   "reason": "log_key namespace segments and filebase are joined onto base_dir with no normalisation or containment check anywhere in the file. The same keys form the /logs download URL and feed read, delete and subscribe paths, so client-supplied keys containing '..' or absolute parts escape base_dir."
+  },
+  "L022": {
+   "id": "L022",
+   "label": "TP",
+   "reason": "torch.load without weights_only on a checkpoint in a caller-supplied model/bundle folder. Bundles and checkpoints are routinely downloaded or shared, so a malicious pickle executes code on load; the file has no integrity or safe-loader guard."
+  },
+  "L032": {
+   "id": "L032",
+   "label": "UNCLEAR",
+   "reason": "ORDER BY column and direction are interpolated with no escaping or allow-list in this class, and prepare() is a no-op here. Whether orderBy()/order() callers pass request-derived values or validated metric names lies outside this file, so reachability cannot be decided."
+  },
+  "L040": {
+   "id": "L040",
+   "label": "TP",
+   "reason": "os.Open on a filename built by path.Join from request-derived esm.SubPath. Only Lstat, directory and size checks precede it; nothing confirms the cleaned path stays under the package directory, so '..' segments can reach other files in the store or beyond."
+  },
+  "L047": {
+   "id": "L047",
+   "label": "TP",
+   "reason": "Raw-file serving joins request-derived PkgName/SubPath into the store path with path.Join, which resolves '..', then stats and opens it. No root containment check appears in the handler context."
+  },
+  "L049": {
+   "id": "L049",
+   "label": "TP",
+   "reason": "validatePath is the guard, but it is inadequate: allowed-directory checks use startsWith(dir) without a trailing separator, so a sibling such as /allowed_evil passes both the requested-path and realpath checks. Tool-call paths are attacker-influenced, and the validated path goes straight to read/write/rename."
+  },
+  "L059": {
+   "id": "L059",
+   "label": "TP",
+   "reason": "Import-supplied attachment path is joined to basePath unconfined and written back before the zip-map lookup. A lookup miss is only logged as a warning in bulkImport, and with no archive the documented fallback reads paths from the filesystem, so '../' paths can reach arbitrary server files."
+  },
+  "L063": {
+   "id": "L063",
+   "label": "TP",
+   "reason": "$text is echoed inside HTML without htmlspecialchars in the headers-already-sent branch, although the sibling branch at line 4388 escapes it. Error messages embed request parameters, and prior output (notices, embedding) makes this branch reachable, giving reflected XSS."
+  },
+  "L064": {
+   "id": "L064",
+   "label": "UNCLEAR",
+   "reason": "Values are bound as parameters; the risk is the column key and operator interpolated into whereKey. Whether keys pass an identifier check and operators come from a fixed map happens earlier in the function, outside the shown context, and no full file is provided."
+  },
+  "L066": {
+   "id": "L066",
+   "label": "TP",
+   "reason": "os.ReadFile on the path.Join result built from URL-derived esm.SubPath in the ?module CSS branch. Only a .css suffix test precedes it; no check keeps the resolved path within the package directory."
+  },
+  "L067": {
+   "id": "L067",
+   "label": "TP",
+   "reason": "The denylist blocks three property names but the evaluator exposes Object and unrestricted calls. Object.getOwnPropertyDescriptor(Object.getPrototypeOf(parseInt), 'constructor').value yields Function, which can then be called with a code string. Template placeholder content is plausibly attacker-supplied, so the guard is inadequate."
+  },
+  "L068": {
+   "id": "L068",
+   "label": "TP",
+   "reason": "Containment check is filePath.startsWith(dir) with no trailing separator, and isValidPath only rejects special characters. An id like '../public2/x' normalises to a sibling directory sharing the prefix and passes, so request-supplied ids can read outside the configured directory."
+  },
+  "L086": {
+   "id": "L086",
+   "label": "TP",
+   "reason": "Alert rule names are emitted via json_encode, which does not escape angle brackets, straight into a table cell; the bootgrid formatter then concatenates alert_rule.name into HTML. Template name is also unescaped. User-defined names give stored XSS for anyone viewing the page."
+  },
+  "L089": {
+   "id": "L089",
+   "label": "TP",
+   "reason": "Bot profile image path from the import file is joined to basePath without containment and assigned before the map lookup; lookup failure is only warned, and without an archive the path is read from disk. Crafted import data can therefore point at arbitrary server files."
+  },
+  "L109": {
+   "id": "L109",
+   "label": "TP",
+   "reason": "Only the parent is validated. If dst already exists as an archive-created symlink, create_dir fails AlreadyExists, fs::metadata follows the link and the entry is accepted as a directory; set_perms then changes the link target, which may lie outside dst since external symlinks are allowed by default."
+  },
+  "L110": {
+   "id": "L110",
+   "label": "UNCLEAR",
+   "reason": "$text is echoed unescaped with a default HTML content type, but only when imagecreate fails and no headers were sent; the no-GD case is diverted to text/plain earlier. Whether an attacker can force that failure, and what $text contains, cannot be settled from the context given."
+  },
+  "L115": {
+   "id": "L115",
+   "label": "TP",
+   "reason": "Emoji image path from import data is joined to basePath unchecked and stored before the zip-map lookup, whose failure is non-fatal in bulkImport; with no archive the code falls back to filesystem paths. A crafted import can make the server read files outside the import directory."
+  },
+  "L116": {
+   "id": "L116",
+   "label": "TP",
+   "reason": "Public SDK entry point base64-decodes the caller-supplied link token and assigns it to iframe.src with no scheme check; new URL().origin does not reject javascript:/data:. Any integrator passing a token from a URL or other untrusted source gets script execution in the parent origin."
+  },
+  "L122": {
+   "id": "L122",
+   "label": "FP",
+   "reason": "The flagged statement interpolates only the numeric primary key and translation strings. The unescaped path/method cells are on other lines (84-85), not this one."
+  },
+  "L124": {
+   "id": "L124",
+   "label": "TP",
+   "reason": "This line builds the template that the next line fills with request.Resource.Filename; replaceFilenameWithPathTemplate (visible in file) returns the filename verbatim, and the result goes to MkdirAll/os.Create/WriteFile with no cleaning or root check."
+  },
+  "L126": {
+   "id": "L126",
+   "label": "TP",
+   "reason": "Import-file ProfileImage is joined to basePath with no '..' check and written back; a zip-map miss only logs a warning in bulkImport, leaving the data pointer nil so the import later falls back to opening the joined path on the server filesystem."
+  },
+  "L128": {
+   "id": "L128",
+   "label": "FP",
+   "reason": "Only t.table is interpolated, the key is bound. The only constructor in the file, createSqlTs, rejects names failing isValidTableName before storing the table, so the identifier is validated."
+  },
+  "L129": {
+   "id": "L129",
+   "label": "FP",
+   "reason": "$keyword is read through gp247_clean(request('keyword')) at line 37, a dedicated input-cleaning helper, before being placed in the value attribute; other interpolations are a route URL and whitelisted sort keys with translation labels."
+  },
+  "L143": {
+   "id": "L143",
+   "label": "TP",
+   "reason": "User-supplied resource filename is substituted unchanged into the template (helper visible in the file does no sanitisation), joined to the data dir and passed to MkdirAll/os.Create/WriteFile; '../' in the filename escapes the data root."
+  },
+  "L152": {
+   "id": "L152",
+   "label": "TP",
+   "reason": "Request-derived id is joined to dir; the only containment check is filePath.startsWith(dir) with no trailing separator, and isValidPath only rejects Windows-special characters. '../<dir>-sibling/file' passes and is read."
+  },
+  "L159": {
+   "id": "L159",
+   "label": "TP",
+   "reason": "Tool-call paths are model/prompt-injection controlled. Every containment check in validatePath, including this parent-directory branch, uses startsWith(dir) without a separator, so sibling directories sharing the allowed prefix pass and the path is returned for read/write."
+  },
+  "L162": {
+   "id": "L162",
+   "label": "TP",
+   "reason": "When no zip entry is attached, the ProfileImage path taken from the import file is opened directly with os.Open, with no confinement to the import directory; a crafted import can pull arbitrary server files into a profile image."
+  },
+  "L164": {
+   "id": "L164",
+   "label": "FP",
+   "reason": "open_log_stream is a write-side helper whose log_key is produced internally by the execution machinery; nothing in the file routes request input to this open, unlike the read paths."
+  },
+  "L166": {
+   "id": "L166",
+   "label": "UNCLEAR",
+   "reason": "Description is inserted raw into figcaption, but it is supplied by the caller (EmbedVideo::output) and may already be parser-sanitised HTML; this file does not show which."
+  },
+  "L169": {
+   "id": "L169",
+   "label": "FP",
+   "reason": "delete_logs is a maintenance call driven by internally built log keys (run deletion); the file shows no request-facing caller, and the removal is limited to fixed-extension log files."
+  },
+  "L172": {
+   "id": "L172",
+   "label": "TP",
+   "reason": "read_logs_file takes run_id and key from the legacy log read/download API; get_captured_local_path (visible) simply os.path.joins them under base_dir with no normalisation or containment, so '..' segments reach open(), limited only by the .out/.err suffix."
+  },
+  "L180": {
+   "id": "L180",
+   "label": "TP",
+   "reason": "Emoji image path from the import file is opened with os.Open when no zip entry is attached, then copied into the emoji store where it is retrievable; no cleaning or root confinement."
+  },
+  "L204": {
+   "id": "L204",
+   "label": "UNCLEAR",
+   "reason": "Directory is built from the URL-derived package name and exact version; whether the URL parser validates the package name against traversal is outside the shown context and no full file was provided."
+  },
+  "L207": {
+   "id": "L207",
+   "label": "UNCLEAR",
+   "reason": "folder and scriptName are joined without a traversal check, but they arrive as router path variables and get a fixed .sql suffix; whether '..' can survive routing is not decidable from this file."
+  },
+  "L217": {
+   "id": "L217",
+   "label": "TP",
+   "reason": "Attachment path from the import file is opened with os.Open when no zip entry is attached and then uploaded as a post attachment; no confinement, so a crafted import discloses arbitrary server files."
+  },
+  "L219": {
+   "id": "L219",
+   "label": "TP",
+   "reason": "Classic zip-slip: the full file shows filePath = filepath.Join(cd, f.Name) for each entry of an API-supplied base64 zip, with no check that the result stays under cd before MkdirAll and os.OpenFile with O_CREATE."
+  },
+  "L224": {
+   "id": "L224",
+   "label": "TP",
+   "reason": "Same guard as the readFile line: startsWith(dir) without a separator and an isValidPath that only blocks special characters. A request id resolving into a sibling directory sharing the prefix reaches fs.stat and then the read."
+  },
+  "L226": {
+   "id": "L226",
+   "label": "TP",
+   "reason": "General-purpose helper runs ForkingPickler.loads on caller-supplied data with no type restriction, signature or trust check. Accepting base64 strings indicates payloads travel over a text channel such as JSON request bodies in this inference server, so externally supplied data plausibly reaches pickle. Callers are not shown, so reachability is inferred rather than confirmed."
+  }
+ },
+ "final": {
+  "L001": "FP",
+  "L002": "TP",
+  "L003": "TP",
+  "L004": "FP",
+  "L005": "FP",
+  "L006": "FP",
+  "L007": "TP",
+  "L008": "TP",
+  "L009": "TP",
+  "L010": "TP",
+  "L011": "FP",
+  "L012": "FP",
+  "L013": "FP",
+  "L014": "FP",
+  "L015": "FP",
+  "L016": "TP",
+  "L017": "FP",
+  "L018": "FP",
+  "L019": "FP",
+  "L020": "FP",
+  "L021": "TP",
+  "L022": "TP",
+  "L023": "FP",
+  "L024": "FP",
+  "L025": "FP",
+  "L026": "FP",
+  "L027": "TP",
+  "L028": "FP",
+  "L029": "TP",
+  "L030": "TP",
+  "L031": "FP",
+  "L032": "UNCLEAR",
+  "L033": "FP",
+  "L034": "TP",
+  "L035": "FP",
+  "L036": "FP",
+  "L037": "FP",
+  "L038": "FP",
+  "L039": "TP",
+  "L040": "TP",
+  "L041": "FP",
+  "L042": "FP",
+  "L043": "FP",
+  "L044": "FP",
+  "L045": "FP",
+  "L046": "TP",
+  "L047": "TP",
+  "L048": "FP",
+  "L049": "TP",
+  "L050": "TP",
+  "L051": "TP",
+  "L052": "FP",
+  "L053": "TP",
+  "L054": "TP",
+  "L055": "TP",
+  "L056": "TP",
+  "L057": "TP",
+  "L058": "FP",
+  "L059": "TP",
+  "L060": "FP",
+  "L061": "FP",
+  "L062": "TP",
+  "L063": "TP",
+  "L064": "UNCLEAR",
+  "L065": "FP",
+  "L066": "TP",
+  "L067": "TP",
+  "L068": "TP",
+  "L069": "FP",
+  "L070": "TP",
+  "L071": "FP",
+  "L072": "FP",
+  "L073": "FP",
+  "L074": "FP",
+  "L075": "FP",
+  "L076": "TP",
+  "L077": "FP",
+  "L078": "FP",
+  "L079": "TP",
+  "L080": "FP",
+  "L081": "TP",
+  "L082": "FP",
+  "L083": "TP",
+  "L084": "FP",
+  "L085": "TP",
+  "L086": "TP",
+  "L087": "FP",
+  "L088": "FP",
+  "L089": "TP",
+  "L090": "TP",
+  "L091": "TP",
+  "L092": "FP",
+  "L093": "TP",
+  "L094": "TP",
+  "L095": "TP",
+  "L096": "FP",
+  "L097": "FP",
+  "L098": "FP",
+  "L099": "TP",
+  "L100": "TP",
+  "L101": "TP",
+  "L102": "FP",
+  "L103": "TP",
+  "L104": "FP",
+  "L105": "FP",
+  "L106": "FP",
+  "L107": "FP",
+  "L108": "FP",
+  "L109": "TP",
+  "L110": "UNCLEAR",
+  "L111": "FP",
+  "L112": "FP",
+  "L113": "TP",
+  "L114": "FP",
+  "L115": "TP",
+  "L116": "TP",
+  "L117": "FP",
+  "L118": "FP",
+  "L119": "TP",
+  "L120": "TP",
+  "L121": "FP",
+  "L122": "FP",
+  "L123": "TP",
+  "L124": "TP",
+  "L125": "FP",
+  "L126": "TP",
+  "L127": "FP",
+  "L128": "FP",
+  "L129": "FP",
+  "L130": "FP",
+  "L131": "FP",
+  "L132": "FP",
+  "L133": "FP",
+  "L134": "FP",
+  "L135": "FP",
+  "L136": "FP",
+  "L137": "FP",
+  "L138": "TP",
+  "L139": "TP",
+  "L140": "FP",
+  "L141": "FP",
+  "L142": "FP",
+  "L143": "TP",
+  "L144": "FP",
+  "L145": "FP",
+  "L146": "FP",
+  "L147": "TP",
+  "L148": "FP",
+  "L149": "FP",
+  "L150": "FP",
+  "L151": "TP",
+  "L152": "TP",
+  "L153": "FP",
+  "L154": "FP",
+  "L155": "FP",
+  "L156": "FP",
+  "L157": "FP",
+  "L158": "FP",
+  "L159": "TP",
+  "L160": "FP",
+  "L161": "TP",
+  "L162": "TP",
+  "L163": "FP",
+  "L164": "FP",
+  "L165": "FP",
+  "L166": "UNCLEAR",
+  "L167": "TP",
+  "L168": "FP",
+  "L169": "FP",
+  "L170": "FP",
+  "L171": "FP",
+  "L172": "TP",
+  "L173": "FP",
+  "L174": "FP",
+  "L175": "FP",
+  "L176": "TP",
+  "L177": "FP",
+  "L178": "TP",
+  "L179": "FP",
+  "L180": "TP",
+  "L181": "FP",
+  "L182": "FP",
+  "L183": "FP",
+  "L184": "TP",
+  "L185": "FP",
+  "L186": "FP",
+  "L187": "FP",
+  "L188": "FP",
+  "L189": "FP",
+  "L190": "TP",
+  "L191": "FP",
+  "L192": "FP",
+  "L193": "TP",
+  "L194": "FP",
+  "L195": "FP",
+  "L196": "FP",
+  "L197": "FP",
+  "L198": "FP",
+  "L199": "FP",
+  "L200": "FP",
+  "L201": "FP",
+  "L202": "FP",
+  "L203": "FP",
+  "L204": "UNCLEAR",
+  "L205": "FP",
+  "L206": "FP",
+  "L207": "UNCLEAR",
+  "L208": "FP",
+  "L209": "FP",
+  "L210": "FP",
+  "L211": "FP",
+  "L212": "FP",
+  "L213": "FP",
+  "L214": "FP",
+  "L215": "FP",
+  "L216": "FP",
+  "L217": "TP",
+  "L218": "FP",
+  "L219": "TP",
+  "L220": "FP",
+  "L221": "FP",
+  "L222": "FP",
+  "L223": "FP",
+  "L224": "TP",
+  "L225": "FP",
+  "L226": "TP",
+  "L227": "TP",
+  "L228": "FP",
+  "L229": "FP",
+  "L230": "FP",
+  "L231": "FP",
+  "L232": "TP",
+  "L233": "FP"
+ }
+}
