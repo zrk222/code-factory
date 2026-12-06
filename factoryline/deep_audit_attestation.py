@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 from . import deep_audit_io as _deep_audit_io
+from bisect import bisect_left, bisect_right
+from collections import defaultdict
 from datetime import datetime, timezone
+import math
 from pathlib import Path
 from typing import Any
 
@@ -757,12 +760,7 @@ def verify_execution_review(
         if lane["lane_id"] not in lead_lanes
         for finding in lane["findings"]
     ]
-    review_leads = [
-        {**finding, "report_tier": "lead"}
-        for lane in evidence["lanes"]
-        if lane["lane_id"] in lead_lanes
-        for finding in lane["findings"]
-    ]
+    review_leads = rank_review_leads(evidence, lead_lanes)
     blocked = any(
         finding["severity"] in {"critical", "high"}
         for finding in findings + review["findings"]
@@ -2159,6 +2157,61 @@ def _trivy_evidence_inputs(evidence, lane, sources, disabled_rule_id):
     ):
         raise RuntimeAuditError("E_TRIVY_MUTATION", "Trivy target ignore differs")
     return config, ignore, observations
+
+
+def _line_key(lead):
+    path, line = lead.get("path"), lead.get("line")
+    valid = isinstance(path, str) and path and type(line) is int and line > 0
+    return (path, line) if valid else None
+
+
+def _lead_lines(leads):
+    lines = defaultdict(set)
+    for lead in leads:
+        key, rule = _line_key(lead), lead.get("rule_id")
+        if key and rule and isinstance(rule, str):
+            lines[key].add(rule)
+    return lines
+
+
+def score_lines(leads):
+    """triageLeads of scripts/sink_coverage.mjs without priors, focus or diff."""
+    lines, by_path = _lead_lines(leads), defaultdict(list)
+    for path, line in sorted(lines):
+        by_path[path].append(line)
+    rows = []
+    for (path, line), rules in lines.items():
+        nums = by_path[path]
+        low, high = bisect_left(nums, line - 3), bisect_right(nums, line + 3)
+        near = len(set().union(*(lines[path, other] for other in nums[low:high])))
+        # Rules named lead.* are the text tier; every other rule is an AST sink.
+        sink = any(r.split(".")[-2:-1] != ["lead"] for r in rules)
+        parts = [(2, "ast-sink")] if sink else []
+        if near > 1:
+            parts.append((min(near - 1, 4), f"{near}-rule-agreement"))
+        if len(nums) > 1:
+            parts.append((-0.5 * math.log2(len(nums)), "busy-file"))
+        score = math.floor(sum(value for value, _ in parts) * 1000 + 0.5) / 1000
+        row = dict(path=path, line=line, rules=sorted(rules), score=score)
+        rows.append(row | {"reasons": [reason for _, reason in parts]})
+    return sorted(rows, key=lambda row: (-row["score"], row["path"], row["line"]))
+
+
+def rank_review_leads(evidence, lead_lanes):
+    """Leads in reading order, each with its line's triage; none dropped."""
+    leads = [
+        {**finding, "report_tier": "lead"}
+        for lane in evidence["lanes"]
+        if lane["lane_id"] in lead_lanes
+        for finding in lane["findings"]
+    ]
+    rows = enumerate(score_lines(leads), start=1)
+    order = {(row["path"], row["line"]): (rank, row) for rank, row in rows}
+    unranked = (len(order) + 1, {"score": None, "reasons": ["unranked"]})
+    for lead in leads:
+        rank, row = order.get(_line_key(lead), unranked)
+        lead["triage"] = dict(rank=rank, score=row["score"], reasons=row["reasons"])
+    return sorted(leads, key=lambda x: (x["triage"]["rank"], str(x.get("rule_id"))))
 
 
 def _semgrep_rules_path(mode):

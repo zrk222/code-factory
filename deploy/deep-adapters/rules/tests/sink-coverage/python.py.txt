@@ -20,12 +20,12 @@ def run(tool):
 
 
 def calc(expression):
-    # ruleid: python.sink-dynamic-code
+    # retired rule python.sink-dynamic-code (no control)
     return eval(expression)
 
 
 def constant():
-    # ok: python.sink-dynamic-code
+    # retired rule python.sink-dynamic-code (no control)
     return eval("1 + 1")
 
 

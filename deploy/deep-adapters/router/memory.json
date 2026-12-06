@@ -1,0 +1,84 @@
+[
+ {
+  "label": "FP",
+  "rules": [
+   "lead.html-text-interpolation",
+   "php.sink-html-output"
+  ],
+  "context": "     383 | \t\t\t\t\t\tclosedir($handlemodule);\n     384 | \t\t\t\t\t}\n     385 | \t\t\t\t}\n     386 | \n     387 | \t\t\t\tif (count($modulesfile)) {\n     388 | \t\t\t\t\tprint '<tr><td colspan=\"2\"><hr style=\"border-color: #ccc; border-top-style: none;\"></td></tr>';\n     389 | \n     390 | \t\t\t\t\tforeach ($modulesfile as $modulefilelong => $modulefileshort) {\n     391 | \t\t\t\t\t\tif (in_array($modulefilelong, $listoffileprocessed)) {\n     392 | \t\t\t\t\t\t\tcontinue;\n     393 | \t\t\t\t\t\t}\n     394 | \n>>   395 | \t\t\t\t\t\tprint '<tr><td class=\"nowrap\">'.$langs->trans(\"ChoosedMigrateScript\").' (external modules)</td><td class=\"right\">'.$modulefileshort.'</td></tr>'.\"\\n\";\n     396 | \n     397 | \t\t\t\t\t\t// Run sql script\n     398 | \t\t\t\t\t\t$okmodule = run_sql($modulefilelong, 0, 0, 1); // Note: Result of migration of external module should not decide if we continue migration of Dolibarr or not.\n     399 | \t\t\t\t\t\t$listoffileprocessed[$modulefilelong] = $modulefilelong;\n     400 | \t\t\t\t\t}\n     401 | \t\t\t\t}\n     402 | \t\t\t}\n     403 | \t\t}\n     404 | \t}\n     405 | \n     406 | \tprint '</table>';\n     407 | ",
+  "why": "Prints module SQL file names discovered from server document-root directories during admin upgrade; not attacker-controlled."
+ },
+ {
+  "label": "FP",
+  "rules": [
+   "js.sink-html-output"
+  ],
+  "context": "     156 |     if (pathname === undefined) {\n     157 |       return next()\n     158 |     }\n     159 | \n     160 |     // apply aliases to static requests as well\n     161 |     let redirectedPathname: string | undefined\n     162 |     for (const { find, replacement } of server.config.resolve.alias) {\n     163 |       const matches =\n     164 |         typeof find === 'string'\n     165 |           ? pathname.startsWith(find)\n     166 |           : find.test(pathname)\n     167 |       if (matches) {\n>>   168 |         redirectedPathname = pathname.replace(find, replacement)\n     169 |         break\n     170 |       }\n     171 |     }\n     172 |     if (redirectedPathname) {\n     173 |       // dir is pre-normalized to posix style\n     174 |       if (redirectedPathname.startsWith(withTrailingSlash(dir))) {\n     175 |         redirectedPathname = redirectedPathname.slice(dir.length)\n     176 |       }\n     177 |     }\n     178 | \n     179 |     const resolvedPathname = redirectedPathname || pathname\n     180 |     let fileUrl = path.resolve(dir, removeLeadingSlash(resolvedPathname))",
+  "why": "Alias rewrite of a request pathname for static serving; no markup is written on this path."
+ },
+ {
+  "label": "FP",
+  "rules": [
+   "python.sink-param-to-path"
+  ],
+  "context": "     573 | \n     574 |     for base_path, _, file_names in os.walk(path):\n     575 |         for file_name in file_names:\n     576 |             file_ext = os.path.splitext(file_name)[1]\n     577 |             if (\n     578 |                 file_ext not in _zip_file_extensions\n     579 |                 and file_ext not in _pickle_file_extensions\n     580 |                 and file_ext not in _pytorch_file_extensions\n     581 |             ):\n     582 |                 continue\n     583 |             file_path = os.path.join(base_path, file_name)\n     584 |             _log.debug(\"Scanning file %s\", file_path)\n>>   585 |             with open(file_path, \"rb\") as file:\n     586 |                 scan_result.merge(scan_bytes(file, file_path, file_ext))\n     587 | \n     588 |     return scan_result\n     589 | \n     590 | \n     591 | def scan_file_path(path) -> ScanResult:\n     592 |     _log.debug(f\"scan_file_path({path})\")\n     593 | \n     594 |     file_ext = os.path.splitext(path)[1]\n     595 |     with open(path, \"rb\") as file:\n     596 |         return scan_bytes(file, path, file_ext)\n     597 | ",
+  "why": "CLI scanner walks a directory the invoking user chose and opens files within it; that is the intended function, no traversal boundary crossed."
+ },
+ {
+  "label": "FP",
+  "rules": [
+   "php.sink-input-to-path"
+  ],
+  "context": "     114 |     public function isImageTransformable(): bool\n     115 |     {\n     116 |         return $this->imageTransformable;\n     117 |     }\n     118 | \n     119 |     public function isImageTransformOriginal(): bool\n     120 |     {\n     121 |         return $this->imageTransformable && ! $this->isImageTransformKeepOriginal();\n     122 |     }\n     123 | \n     124 |     public function isImageTransformKeepOriginal(): bool\n     125 |     {\n>>   126 |         return $this->imageTransformKeepOriginal ?? sharp()->config()->get('uploads.transform_keep_original_image');\n     127 |     }\n     128 | \n     129 |     public function imageTransformableFileTypes(): ?array\n     130 |     {\n     131 |         return $this->imageTransformableFileTypes;\n     132 |     }\n     133 | \n     134 |     public function setStorageDisk(string $storageDisk): self\n     135 |     {\n     136 |         $this->storageDisk = $storageDisk;\n     137 | \n     138 |         return $this;",
+  "why": "Config boolean getter; no path."
+ },
+ {
+  "label": "FP",
+  "rules": [
+   "lead.html-text-interpolation"
+  ],
+  "context": "     281 |     return (\n     282 |         <>\n     283 |             <Box\n     284 |                 sx={{\n     285 |                     p: 0,\n     286 |                     mt: 1,\n     287 |                     mb: 1,\n     288 |                     border: 1,\n     289 |                     borderColor: theme.palette.grey[900] + 25,\n     290 |                     borderRadius: 2\n     291 |                 }}\n     292 |             >\n>>   293 |                 <Accordion sx={{ background: 'transparent' }} expanded={expanded} onChange={handleAccordionChange}>\n     294 |                     <AccordionSummary expandIcon={<ExpandMoreIcon />} sx={{ background: 'transparent' }}>\n     295 |                         <IconSettings stroke={1.5} size='1.3rem' />\n     296 |                         <Typography sx={{ ml: 1 }}>{selectedComponentNodeData?.label} Parameters</Typography>\n     297 |                     </AccordionSummary>\n     298 |                     <AccordionDetails>\n     299 |                         {(selectedComponentNodeData.inputParams ?? [])\n     300 |                             .filter((inputParam) => !inputParam.hidden)\n     301 |                             .filter((inputParam) => inputParam.display !== false)\n     302 |                             .map((inputParam, index) => (\n     303 |                                 <NodeInputHandler\n     304 |                                     disabled={disabled}\n     305 |                                     key={index}",
+  "why": "React JSX rendering with auto-escaping; no raw HTML."
+ },
+ {
+  "label": "FP",
+  "rules": [
+   "rust.sink-command"
+  ],
+  "context": "     418 |   {\n     419 |     if args.detached {\n     420 |       command.detached();\n     421 |     }\n     422 | \n     423 |     if args.windows_raw_arguments {\n     424 |       command.verbatim_arguments(true);\n     425 |     }\n     426 |     command.args(args.args);\n     427 |   }\n     428 | \n     429 |   #[cfg(not(windows))]\n>>   430 |   command.args(args.args);\n     431 | \n     432 |   command.current_dir(run_env.cwd);\n     433 |   command.env_clear();\n     434 |   command.envs(run_env.envs.into_iter().map(|(k, v)| (k.into_inner(), v)));\n     435 | \n     436 |   #[cfg(unix)]\n     437 |   if let Some(gid) = args.gid {\n     438 |     command.gid(gid);\n     439 |   }\n     440 |   #[cfg(unix)]\n     441 |   if let Some(uid) = args.uid {\n     442 |     command.uid(uid);",
+  "why": "Deno subprocess API passes args as an argv list after run-permission checks; arguments come from the permitted program itself, no shell."
+ },
+ {
+  "label": "TP",
+  "rules": [
+   "python.sink-param-to-path"
+  ],
+  "context": "    1353 | class LoadLocalFile:\n    1354 |     def __init__(self, filename, connection):\n    1355 |         self.filename = filename\n    1356 |         self.connection = connection\n    1357 |         self._loop = connection.loop\n    1358 |         self._file_object = None\n    1359 |         self._executor = None  # means use default executor\n    1360 | \n    1361 |     def _open_file(self):\n    1362 | \n    1363 |         def opener(filename):\n    1364 |             try:\n>>  1365 |                 self._file_object = open(filename, 'rb')\n    1366 |             except OSError as e:\n    1367 |                 msg = f\"Can't find file '{filename}'\"\n    1368 |                 raise OperationalError(1017, msg) from e\n    1369 | \n    1370 |         fut = self._loop.run_in_executor(self._executor, opener, self.filename)\n    1371 |         return fut\n    1372 | \n    1373 |     def _file_read(self, chunk_size):\n    1374 | \n    1375 |         def freader(chunk_size):\n    1376 |             try:\n    1377 |                 chunk = self._file_object.read(chunk_size)",
+  "why": "Filename comes from the server's LOAD LOCAL packet and is opened without checking that local_infile is enabled; a rogue or MITM MySQL server can read arbitrary client files."
+ },
+ {
+  "label": "TP",
+  "rules": [
+   "lead.html-text-interpolation"
+  ],
+  "context": "    1152 | \t\t}\n    1153 | \n    1154 | \t\tif ( $this->fullTextSearchTerm != null ) {\n    1155 | \t\t\t$appliedFiltersHTML .= \" > \";\n    1156 | \t\t\t$appliedFiltersHTML .= $this->msg( 'cargo-drilldown-fulltext' )->escaped() . ': ';\n    1157 | \n    1158 | \t\t\t$remove_filter_url = $this->makeBrowseURL( $this->tableName, null,\n    1159 | \t\t\t\t$this->applied_filters, [],\n    1160 | \t\t\t\t\t( $this->drilldownTabsParams ) ? [ 'tab' => $this->curTabName ] :\n    1161 | \t\t\t\t\t[ 'format' => $this->format, 'formatBy' => $this->formatBy ] );\n    1162 | \t\t\t$appliedFiltersHTML .= \"\\n\\t\" . '<span class=\"drilldown-header-value\">~ \\'' .\n    1163 | \t\t\t\t$this->fullTextSearchTerm .\n>>  1164 | \t\t\t\t'\\'</span> <a href=\"' . $remove_filter_url . '\" title=\"' .\n    1165 | \t\t\t\t$this->msg( 'cargo-drilldown-removefilter' )->escaped() . '\"><img src=\"' .\n    1166 | \t\t\t\t$cgScriptPath . '/drilldown/resources/filter-x.png\" /></a> ';\n    1167 | \t\t}\n    1168 | \n    1169 | \t\tforeach ( $this->applied_filters as $i => $af ) {\n    1170 | \t\t\t$appliedFiltersHTML .= ( $i == 0 && $this->fullTextSearchTerm == null ) ? \" > \" :\n    1171 | \t\t\t\t\"\\n\\t\\t\\t\\t\\t<span class=\\\"drilldown-header-value\\\">&</span> \";\n    1172 | \t\t\tif ( $af->filter->tableAlias == $mainTableAlias ) {\n    1173 | \t\t\t\t$filter_label = str_replace( '_', ' ', $af->filter->name );\n    1174 | \t\t\t\t$id = 'mainTable';\n    1175 | \t\t\t} else {\n    1176 | \t\t\t\t$id = array_search( $af->filter->tableAlias, array_keys( $this->parentTables ) );",
+  "why": "fullTextSearchTerm (from _search request param) concatenated raw into header HTML; reflected XSS."
+ },
+ {
+  "label": "TP",
+  "rules": [
+   "go.sink-param-to-path"
+  ],
+  "context": "     234 | }\n     235 | \n     236 | func (npmrc *NpmRC) getPackageInfo(pkgName string, version string) (packageJson *npm.PackageJSON, err error) {\n     237 | \treg := npmrc.getRegistryByPackageName(pkgName)\n     238 | \tgetCacheKey := func(pkgName string, pkgVersion string) string {\n     239 | \t\treturn reg.Registry + pkgName + \"@\" + pkgVersion\n     240 | \t}\n     241 | \n     242 | \tversion = npm.NormalizePackageVersion(version)\n     243 | \treturn withCache(getCacheKey(pkgName, version), time.Duration(config.NpmQueryCacheTTL)*time.Second, func() (*npm.PackageJSON, string, error) {\n     244 | \t\tif !npm.IsDistTag(version) && npm.IsExactVersion(version) {\n     245 | \t\t\tvar raw npm.PackageJSONRaw\n>>   246 | \t\t\tpkgJsonPath := path.Join(npmrc.StoreDir(), pkgName+\"@\"+version, \"node_modules\", pkgName, \"package.json\")\n     247 | \t\t\tif utils.ParseJSONFile(pkgJsonPath, &raw) == nil {\n     248 | \t\t\t\treturn raw.ToNpmPackage(), \"\", nil\n     249 | \t\t\t}\n     250 | \t\t}\n     251 | \n     252 | \t\tisWellknownVersion := (npm.IsExactVersion(version) || npm.IsDistTag(version)) && strings.HasPrefix(reg.Registry, npmRegistry)\n     253 | \t\tmetadata, raw, err := npmrc.fetchPackageMetadata(pkgName, version, isWellknownVersion)\n     254 | \t\tif err != nil {\n     255 | \t\t\treturn nil, \"\", err\n     256 | \t\t}\n     257 | \n     258 | \t\tif raw != nil {",
+  "why": "pkgName also arrives from dependency keys of fetched package.json files (installDependencies -> installPackage -> getPackageInfo) with no name validation in this file; '../' names steer the package.json read outside the store."
+ },
+ {
+  "label": "TP",
+  "rules": [
+   "lead.path-text-join",
+   "python.sink-param-to-path"
+  ],
+  "context": "      35 |         A string representation of the path argument, if Python support exists.\n      36 |     \"\"\"\n      37 |     if isinstance(path, os.PathLike):\n      38 |         return os.fspath(path)\n      39 |     return path\n      40 | \n      41 | \n      42 | def resolve_path(path):\n      43 |     return os.path.realpath(os.path.abspath(path))\n      44 | \n      45 | \n      46 | def is_path_in_dir(path, base_dir):\n>>    47 |     return resolve_path(os.path.join(base_dir, path)).startswith(base_dir)\n      48 | \n      49 | \n      50 | def is_link_in_dir(info, base):\n      51 |     tip = resolve_path(os.path.join(base, os.path.dirname(info.name)))\n      52 |     return is_path_in_dir(info.linkname, base_dir=tip)\n      53 | \n      54 | \n      55 | def filter_safe_paths(members):\n      56 |     base_dir = resolve_path(\".\")\n      57 |     for finfo in members:\n      58 |         valid_path = False\n      59 |         if is_path_in_dir(finfo.name, base_dir):",
+  "why": "Extraction guard is inadequate: plain startswith without a separator admits sibling-prefix directories, it is anchored to cwd rather than the extraction path, and symlink members with in-dir names pass unchecked."
+ }
+]

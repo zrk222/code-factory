@@ -5474,6 +5474,78 @@ def test_specialty_review_reconciles_its_own_findings(
     assert reviewed["authority"] == "none" and not reviewed["release_approval"]
 
 
+def test_signed_review_and_repairs_keep_sink_coverage_leads_separate(
+    tmp_path, monkeypatch
+):
+    import factoryline.deep_audit_attestation as attestation
+    from factoryline.deep_audit import execution_repairs
+    from factoryline.deep_audit_io import read_run_json, run_directory, write_run_json
+
+    args, result = synthetic_execution(tmp_path, monkeypatch)
+    directory = run_directory(args[0], result["run_id"])
+    evidence = read_run_json(directory, "evidence.json")
+    lead = {"severity": "high", "path": "app.py", "report_tier": "lead"}
+    leads = [
+        dict(lead, finding_id="L1", rule_id="lead.path-text-join", line=40),
+        dict(lead, finding_id="L2", rule_id="python.sink-param-to-path", line=9),
+        dict(lead, finding_id="L3", rule_id="lead.path-text-join", line=9),
+        dict(lead, finding_id="L4", rule_id="python.sink-param-to-path", line=9),
+    ]
+    evidence["lanes"].append({"lane_id": "sink", "findings": leads, "gaps": []})
+    write_run_json(directory, "evidence.json", evidence)
+    plan = read_run_json(directory, "manifest.json")
+    sink_plan = dict(
+        plan, lanes=[*plan["lanes"], {"id": "sink", "mode": "sink-coverage"}]
+    )
+
+    def stored(directory, name):
+        return sink_plan if name == "manifest.json" else read_run_json(directory, name)
+
+    # Isolates lead wiring: candidate and native checks are proven elsewhere.
+    monkeypatch.setattr(attestation, "read_run_json", stored)
+    monkeypatch.setattr(attestation, "_review_candidate", lambda *args: None)
+    monkeypatch.setattr(attestation, "_review_native_lanes", lambda *args: None)
+    review, invocation = review_documents(tmp_path, args, result)
+    verify = (args[0], result["run_id"], review, invocation, args[4])
+    reviewed = attestation.verify_execution_review(
+        *verify, args[5]["trust_root_sha256"]
+    )
+
+    assert reviewed["state"] != "BLOCKED"  # A high-severity lead never blocks.
+    assert reviewed["evidence_sha256"] == digest(
+        read_run_json(directory, "evidence.json")
+    )
+    ranked = reviewed["review_leads"]
+    assert sorted(item["finding_id"] for item in ranked) == ["L1", "L2", "L3", "L4"]
+    assert [item["line"] for item in ranked] == [9, 9, 9, 40]
+    assert [item["triage"]["rank"] for item in ranked] == [1, 1, 1, 2]
+    assert ranked[0]["triage"]["reasons"][:2] == ["ast-sink", "2-rule-agreement"]
+    assert all(item["report_tier"] == "lead" for item in ranked)
+    assert not {"L1", "L2", "L3", "L4"} & {
+        item.get("finding_id") for item in reviewed["findings"]
+    }
+    monkeypatch.setattr(attestation, "read_run_json", read_run_json)
+    plain = attestation.verify_execution_review(*verify, args[5]["trust_root_sha256"])
+    assert "review_leads" not in plain
+
+    state = read_run_json(directory, "state.json")
+    state["lanes"].append({"lane_id": "sink", "findings": leads, "gaps": []})
+    monkeypatch.setattr(
+        "factoryline.deep_audit.deep_run_status", lambda root, run_id: state
+    )
+    queue = execution_repairs(args[0], result["run_id"], before_run=result["run_id"])
+    assert [item["finding_id"] for item in queue["review_leads"]] == [
+        "L1",
+        "L2",
+        "L3",
+        "L4",
+    ]
+    assert not {"L1", "L2", "L3", "L4"} & {
+        item["finding_id"] for item in queue["findings"]
+    }
+    assert "L1" not in queue["comparison"]["remaining"]
+
+
 def test_progress_detects_earlier_event_tamper(tmp_path, monkeypatch):
     from factoryline.deep_audit import deep_run_status
     from factoryline.deep_audit_io import read_run_json, write_run_json, run_directory

@@ -105,6 +105,34 @@ sampled lines that sat on a fix hunk, reviewers marked 17 true, so these labels
 are conservative. [Precision result](evidence/lead-precision-results-q6.json) ·
 [plan](evidence/lead-precision-plan-q6.json)
 
+**Q7: the lead router on a second unseen set.** A two-pass verifier sits behind
+triage. A fast model judges each of the top 15 lines per case blind from a short
+snippet (the goldfish); a stronger model re-judges what survives with about 80
+lines around the lead, per-rule track records and labelled examples (the
+elephant); confirmed lines are read first and nothing is dropped. Sink coverage
+v2 and the router were pinned in the [Q7 plan](evidence/fresh-test-plan-q7.json)
+and run once:
+
+| Q7, 119 advisories | Result | Wilson 95% |
+|---|---|---|
+| Union recall (baseline or sink coverage) | 50 (42.0%) | 33.5–51.0% |
+| Baseline alone / sink coverage alone | 17 (14.3%) / 47 (39.5%) | |
+| Router top-5 reach, no focus | 35 (29.4%) | 22.0–38.1% |
+| Router top-1 reach (triage top-1) | 25 (18) | |
+| Precision of the router's first 5 lines | 50 of 200 (25.0%) | 19.5–31.4% |
+| Precision of confirmed lines (all 70 labelled) | 65 of 70 (92.9%) | 84.3–96.9% |
+
+The router puts real lines first (top-1 reach 25 against 18 for triage alone)
+and nearly doubles top-5 precision over Q6's 14%, but it does not raise top-5
+reach. On the 72 advisories whose repository appears in no earlier evidence,
+router top-1 reach is 15 of 72 and confirmed fix-hunk advisories 12 of 72.
+The goldfish ruled out 10 lines that labellers judged real (6.6% of the sampled
+goldfish-fp lines); they stay in the list, read last. Verifiers and labellers
+are all Claude models (labels: Opus and Sonnet blind, Fable adjudicating 41
+disagreements), so precision here is model-judged.
+[Q7 receipt](evidence/heldout-recall-results-20261206-q7.json) ·
+[Development record](evidence/lead-router-development-20261206.json)
+
 [Q6 receipt](evidence/heldout-recall-results-20261206-q6.json) ·
 [pre-registration](evidence/fresh-test-plan-q6.json) ·
 [development record](evidence/sink-coverage-development-20261205.json)
