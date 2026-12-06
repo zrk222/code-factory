@@ -1938,9 +1938,8 @@ def test_coordinator_cancellation_keeps_existing_cleanup_window(
     monkeypatch.setattr(
         audit,
         "cancel_deep_run",
-        lambda root, run_id: (
-            calls.append((root, run_id)) or {"state": "CANCELLATION_REQUESTED"}
-        ),
+        lambda root, run_id: calls.append((root, run_id))
+        or {"state": "CANCELLATION_REQUESTED"},
     )
     job = dict(cancel=threading.Event(), acknowledged=acknowledged, run_id="a" * 32)
     module._coordinator_begin_cancel(tmp_path, job, 10)
