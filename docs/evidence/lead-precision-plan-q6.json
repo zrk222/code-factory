@@ -1,0 +1,39 @@
+{
+ "schema": "factory.lead-precision-plan.v1",
+ "registered_at": "2026-12-06",
+ "status": "registered 2026-12-06 at 34648f0f before the population was computed; labeled once; result in lead-precision-results-q6.json",
+ "question": "What share of the lines a reviewer reads first from the sink-coverage lane are real security weaknesses?",
+ "source": {
+  "receipt": "heldout-recall-results-20261206-q6.json",
+  "score": "q6-sink-score.json sha256 88adce97dfcf4a126e37b8a66f3a5dcecc82fde9302e6623e29014e040ac0dba",
+  "reports": "retained old-side SARIF of the sink-coverage arm (work-sink on MSI), read with digest checks",
+  "ruleset_sha256": "3580ba6ffefb69dc00d45d5378d2a2e3210faa09a9c8f1dd19867bc15a77ac32"
+ },
+ "population": "For each of the 119 scored Q6 cases, the top 5 lines from scripts/sink_coverage.mjs triageLeads with the shipped priors, density 0.5, no family focus and no diff scope: what a reviewer of the vulnerable revision would read first without knowing the advisory.",
+ "sample": {
+  "size": 200,
+  "rule": "Order the population by sha256('q6-lead-precision-20261206|' + ghsa + '|' + path + '|' + line) ascending and take the first 200 (all, if fewer). No replacement, no stratification."
+ },
+ "label_unit": "One line with every rule that fired on it, the rules' messages, and the 60 lines of the old revision around it (more for the enclosing function if needed).",
+ "label": {
+  "TP": "The line is on a path where input an attacker could plausibly control reaches an operation of a family named by one of its rules, without an adequate guard, in realistic use of this project.",
+  "FP": "No such weakness: constant or trusted input, an adequate guard, dead or test-only code, or the rule misread the code.",
+  "UNCLEAR": "The shown context cannot decide."
+ },
+ "blinding": "Reviewers see neither the advisory, its CWE, the fix, whether the line is on a fix hunk, the triage score nor the other reviewer's label. Repository and file paths are shown.",
+ "reviewers": {
+  "first": "Claude Opus, fresh context",
+  "second": "Claude Sonnet, fresh context",
+  "adjudicator": "Claude Fable, fresh context, sees both labels and reasons, for every disagreement and every UNCLEAR"
+ },
+ "metrics": {
+  "primary": "Strict precision: final TP / 200 (UNCLEAR counts as not TP), Wilson 95%.",
+  "secondary": [
+   "Lenient precision: (TP + UNCLEAR) / 200",
+   "Precision by tier (AST sink vs text lead) and by family",
+   "Raw agreement between the two first-pass reviewers",
+   "After labels are final: how many sampled lines are scored fix-hunk hits"
+  ]
+ },
+ "decision": "Report the first completed result regardless of direction. No change to rules, priors or triage between this registration and the labels."
+}
