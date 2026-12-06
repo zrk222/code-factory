@@ -200,13 +200,15 @@ def test_pypi_storefront_has_identity_and_canonical_links():
 
 
 def test_python_wheel_data_is_explicit_and_does_not_depend_on_package_discovery():
-    project = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    metadata = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    options = metadata["tool"]["setuptools"]
 
-    assert "include-package-data = false" in project
-    assert (
-        'factoryline = ["builtin_packs/**/*.json", "builtin_packs/**/*.yaml", "data/*.json", "hosted_console.html", "graph_ops.html", "studio_audit.js"]'
-        in project
-    )
+    assert _python_package_data_check(ROOT)["passed"] is True
+    assert {
+        "data/janitor/specs/janitor-rotation.yml",
+        "data/janitor/goldens/janitor_rotation/cases.jsonl",
+        "studio_janitor.html",
+    }.issubset(options["package-data"]["factoryline"])
 
 
 def test_release_integrity_rejects_unlisted_studio_asset(tmp_path: Path) -> None:

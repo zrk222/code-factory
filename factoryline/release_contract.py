@@ -23,7 +23,7 @@ from . import canonical_sha as _sha
 SCHEMA = "factory.release-contract.v1"
 MAX_BYTES = 1_048_576
 CORE_STAGE_IDS = frozenset(f"{module}:{stage}" for module, stage in ASSEMBLY_STAGE_KEYS)
-EXTERNAL_STAGE_IDS = frozenset({"appforge:mobile-evidence"})
+EXTERNAL_STAGE_IDS = frozenset({"appforge:mobile-evidence", "janitor:guard"})
 
 
 def _inside(root: Path, path: Path) -> Path:
@@ -156,24 +156,7 @@ def _oracle_binding(workspace: Path, value: dict[str, Any]):
     return (actual, supplied), None
 
 
-def _external_evidence(
-    workspace: Path, declared: set[str], evidence: Any, candidate: dict | None
-):
-    if not isinstance(evidence, dict) or set(evidence) - EXTERNAL_STAGE_IDS:
-        return None, {
-            "ok": False,
-            "marker": "RELEASE_CONTRACT_EVIDENCE_INVALID",
-            "reason": "evidence must map only supported external stages",
-        }
-    if "appforge:mobile-evidence" not in declared:
-        if evidence:
-            return None, {
-                "ok": False,
-                "marker": "RELEASE_CONTRACT_EVIDENCE_INVALID",
-                "reason": "evidence is supplied for an undeclared external stage",
-            }
-        return {}, None
-    path = evidence.get("appforge:mobile-evidence")
+def _mobile_evidence(workspace: Path, path: str, candidate: dict | None):
     if not isinstance(path, str) or not path.strip():
         return None, {
             "ok": False,
@@ -198,7 +181,98 @@ def _external_evidence(
             "marker": "RELEASE_CONTRACT_EVIDENCE_CANDIDATE_MISMATCH",
             "reason": "AppForge mobile evidence must match the declared release source commit",
         }
-    return {"appforge:mobile-evidence": mobile["receipt_sha256"]}, None
+    return mobile["receipt_sha256"], None
+
+
+def _janitor_evidence_reference(evidence: Any) -> bool:
+    return (
+        isinstance(evidence, dict)
+        and set(evidence) == {"receipt", "sha256"}
+        and isinstance(evidence["receipt"], str)
+        and bool(evidence["receipt"].strip())
+        and isinstance(evidence["sha256"], str)
+        and bool(re.fullmatch(r"[0-9a-f]{64}", evidence["sha256"]))
+    )
+
+
+def _janitor_evidence(workspace: Path, evidence: Any, candidate: dict | None):
+    from subprocess import TimeoutExpired
+
+    from . import CodedRuntimeError
+    from .cli_ops import verify_janitor_release_guard
+    from .enterprise_receipts import EnterpriseReceiptError
+
+    if not _janitor_evidence_reference(evidence):
+        return None, {
+            "ok": False,
+            "marker": "JANITOR_RELEASE_EVIDENCE_INVALID",
+            "reason": "Declare the Janitor receipt path and SHA-256 in the release contract.",
+        }
+    try:
+        proof = verify_janitor_release_guard(
+            workspace,
+            Path(evidence["receipt"]),
+            (candidate or {})["source_commit"],
+            evidence["sha256"],
+        )
+    except CodedRuntimeError as exc:
+        return None, {"ok": False, "marker": exc.code, "reason": exc.message}
+    except (
+        EnterpriseReceiptError,
+        OSError,
+        TimeoutExpired,
+        TypeError,
+        ValueError,
+        KeyError,
+    ):
+        return None, {
+            "ok": False,
+            "marker": "JANITOR_RELEASE_EVIDENCE_INVALID",
+            "reason": "Provide a current committed-tree Janitor receipt and operator-pinned trust key.",
+        }
+    if proof["blocked"]:
+        return None, {
+            "ok": False,
+            "marker": "JANITOR_RELEASE_FINDING",
+            "reason": "Review the signed Janitor finding before release.",
+            "evidence_complete": proof["complete"],
+        }
+    if not proof["complete"]:
+        return None, {
+            "ok": False,
+            "marker": "JANITOR_RELEASE_EVIDENCE_INCOMPLETE",
+            "reason": "Complete the declared Janitor guard scope before release.",
+        }
+    return proof["receipt_sha256"], None
+
+
+def _external_evidence(
+    workspace: Path, declared: set[str], evidence: Any, candidate: dict | None
+):
+    required = declared & EXTERNAL_STAGE_IDS
+    if not isinstance(evidence, dict) or set(evidence) - required:
+        return None, {
+            "ok": False,
+            "marker": "RELEASE_CONTRACT_EVIDENCE_INVALID",
+            "reason": "evidence must map only declared external stages",
+        }
+    digests = {}
+    for stage in sorted(required):
+        item = evidence.get(stage)
+        if item is None:
+            return None, {
+                "ok": False,
+                "marker": "RELEASE_CONTRACT_EVIDENCE_REQUIRED",
+                "reason": f"{stage} requires a receipt path",
+            }
+        if stage == "janitor:guard":
+            digest, issue = _janitor_evidence(workspace, item, candidate)
+        else:
+            digest, issue = _mobile_evidence(workspace, item, candidate)
+        if issue:
+            return None, issue
+        digests[stage] = digest
+    return digests, None
 
 
 def verify_release_contract(

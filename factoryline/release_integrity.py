@@ -592,14 +592,37 @@ def _huggingface_metadata_check(root: Path) -> dict[str, Any]:
 
 
 def _python_package_data_check(root: Path) -> dict[str, Any]:
-    project = _read_source(root, "pyproject.toml")
-    passed = (
-        "include-package-data = false" in project
-        and 'factoryline = ["builtin_packs/**/*.json", "builtin_packs/**/*.yaml", "data/*.json", "hosted_console.html", "graph_ops.html", "studio_audit.js"]'
-        in project
-        and "[tool.setuptools.exclude-package-data]" in project
-        and 'factoryline = ["**/__pycache__/*", "**/*.py[cod]"]' in project
-    )
+    try:
+        import tomllib
+    except ModuleNotFoundError:  # Python 3.10
+        import tomli as tomllib
+
+    baseline = [
+        "builtin_packs/**/*.json",
+        "builtin_packs/**/*.yaml",
+        "data/*.json",
+        "hosted_console.html",
+        "graph_ops.html",
+        "studio_audit.js",
+    ]
+    janitor = [
+        "data/janitor/specs/janitor-rotation.yml",
+        "data/janitor/goldens/janitor_rotation/cases.jsonl",
+        "studio_janitor.html",
+    ]
+    try:
+        package = tomllib.loads(_read_source(root, "pyproject.toml"))["tool"][
+            "setuptools"
+        ]
+        data = sorted(package["package-data"]["factoryline"])
+        passed = (
+            package["include-package-data"] is False
+            and data in (sorted(baseline), sorted(baseline + janitor))
+            and sorted(package["exclude-package-data"]["factoryline"])
+            == ["**/*.py[cod]", "**/__pycache__/*"]
+        )
+    except (KeyError, TypeError, tomllib.TOMLDecodeError):
+        passed = False
     return _check(
         "PYTHON_PACKAGE_DATA_EXPLICIT",
         passed,

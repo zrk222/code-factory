@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+
 from factoryline import provenance as bootstrap
 from factoryline import provenance as provenance_module
 

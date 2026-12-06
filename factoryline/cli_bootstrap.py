@@ -44,6 +44,14 @@ def main(argv=None) -> int:
         from .protocol import _emit_version
 
         return _emit_version("--json" in values)
+    return _run_command(values)
+
+
+def _run_command(values: list[str]) -> int:
+    if values and values[0] in {"blame", "ir-runbook"}:
+        from .cli_ops import janitor_command
+
+        return janitor_command(values)
     started = time.monotonic()
     from .ops_telemetry import _measure_phase, _phase_telemetry
 

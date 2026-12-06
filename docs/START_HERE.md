@@ -270,3 +270,55 @@ token, cost, productivity, conversion, security certification, or production
 readiness without a corresponding measured or hash-bound receipt.
 
 </details>
+
+
+## Credential hygiene with The Janitor
+
+Give local Janitor commands an Ed25519 key using --signing-key or
+FACTORY_JANITOR_SIGNING_KEY. Store signing keys outside the repository. Receipts
+are saved in .factory/janitor/receipts unless you provide --receipt-out.
+
+- **Trace a file** with `factory blame <path>`. The signed record shows the
+  file's introduction and removal events, current branch, tags, and observed
+  remote-tracking refs. Local Git cannot confirm historical pushes or copies
+  in other clones.
+- **Review staged changes** with `factory ops janitor guard --staged`. Use the
+  Janitor hook in `factory scan --pre-commit-config`. CI records advisory leads
+  and separately classified findings, and a supported credential finding can
+  block its gate.
+- **Review Git history** with `factory ops janitor guard --history`. The
+  receipt reports matches in locally reachable Git blobs, including matches
+  removed from HEAD, and records scan limits. The receipt distinguishes exact
+  blob evidence from the history of the file. Review a historical lead before
+  revoking the affected credential through its provider.
+- **Allowlist a reviewed advisory lead** with `factory ops janitor bind-allowlist`
+  using its fingerprint, the reviewer, the reason, and an expiry. Pass the
+  receipt and `--allowlist-public-key` to guard. An allowlisted lead is still
+  recorded in the receipt, and the supported-finding gate still applies.
+- **Preview cleanup** with `factory ops janitor sweep <workspace-subdirectory>`.
+  Add `--janitor-sweep-scope <subdirectory>` to `factory ops checks` to attach the
+  signed manifest before readiness is evaluated. Execution requires --execute,
+  the signed dry-run receipt as --plan, and confirmation at a terminal.
+  Sweep protects files with credential leads and quarantines eligible files
+  under `.janitor/quarantine/`. Use the signed result to locate or recover a
+  quarantined file. `--purge <receipt>` asks for separate terminal confirmation
+  before permanently removing those reviewed bytes.
+- **Check key age** with `factory ops janitor rotation-check --ledger`
+  mcp_full_keys.json --ledger-receipt <receipt> --ledger-public-key <key>. The
+  ledger custodian can bind reviewed bytes with `factory ops janitor bind-ledger`.
+  HSF warns at 60 days and recommends rotation at 90 days without model calls.
+- **Run incident response** with `factory ir-runbook --run-id <id>`
+  --human-public-key <key> --sweep-scope <subdirectory>. Record completed
+  revocation through --record-revocation <evidence> and --human-signing-key
+  at an interactive terminal. Resume with --resume and the signed ledger
+  inputs. After rotation, use `--record-replacement` with provider evidence,
+  the updated signed ledger, and the independent human signer. Provide
+  `--provider`, `--revoked-id`, `--replacement-id`, `--updated-ledger`, and
+  `--ledger-public-key`. Use `--verify` with the signed replacement receipt
+  and updated ledger to recheck current tracked source and close the incident.
+  `--record-lessons` takes reviewed JSON with `root_cause`, `prevention`, and
+  `forgeline_gate` fields and signs them for ForgeLine review.
+
+Use `factory ops janitor verify <receipt> --public-key <key> to check a receipt's`
+signature. Set FACTORY_JANITOR_PUBLIC_KEY to the workspace signer's public key,
+then open **The Janitor** in Studio for verified status and next actions.

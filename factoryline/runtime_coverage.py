@@ -43,6 +43,7 @@ CI_COVERAGE_COMMAND = (
     "--cov-report=xml:.factory/test-reports/coverage.xml"
 )
 _LEGACY_CI_COVERAGE_COMMAND = CI_COVERAGE_COMMAND.replace(" -n 4 ", " -n 3 ", 1)
+CI_SHARDED_COVERAGE_COMMAND = "python scripts/write_ci_runtime_coverage.py combine"
 
 
 def _snapshot() -> dict[str, Any]:
@@ -488,7 +489,11 @@ def _validate_runner_environment(environment: dict[str, Any]) -> None:
 def _validate_runner_command(receipt: dict[str, Any], runner: str, commit: str) -> None:
     supported = {
         LOCAL_RUNNER: (LOCAL_COVERAGE_COMMAND,),
-        CI_RUNNER: (CI_COVERAGE_COMMAND, _LEGACY_CI_COVERAGE_COMMAND),
+        CI_RUNNER: (
+            CI_COVERAGE_COMMAND,
+            _LEGACY_CI_COVERAGE_COMMAND,
+            CI_SHARDED_COVERAGE_COMMAND,
+        ),
     }
     if runner not in supported:
         raise ValueError("coverage run receipt has an unsupported runner identity.")

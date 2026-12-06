@@ -830,6 +830,13 @@ def _precommit_configuration() -> str:
         "        language: system\n        pass_filenames: false\n"
         "        require_serial: true\n        types_or: [python]\n"
         "        stages: [pre-commit]\n"
+        "      - id: factory-janitor-guard\n"
+        "        name: The Janitor staged credential review\n"
+        "        entry: factory ops janitor guard --staged\n"
+        "        language: system\n"
+        "        pass_filenames: false\n"
+        "        require_serial: true\n"
+        "        stages: [pre-commit]\n"
     )
 
 

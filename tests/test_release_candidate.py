@@ -10,6 +10,7 @@ import pytest
 import factoryline.release_candidate as candidate
 from scripts import prepare_release_contract
 from test_intake_admission import _intake
+from test_supply_chain import _manifest, _write_zip
 
 
 def test_source_manifest_keeps_docs_but_excludes_raster_previews(tmp_path, monkeypatch):
@@ -244,6 +245,57 @@ def test_matching_artifact_and_source_binding_pass(monkeypatch, tmp_path: Path) 
     assert result["marker"] == "RELEASE_CANDIDATE_PREFLIGHT_PASS"
     assert result["facts"]["artifact_versions_match"] is True
     assert result["artifacts"]["artifacts"][0]["platform"] == "python"
+    assert result["supply_chain"]["status"] == "NOT_REQUESTED"
+
+
+@pytest.mark.parametrize("case", ["matching", "missing", "different_digest"])
+def test_supply_chain_proof_covers_selected_artifact(monkeypatch, tmp_path, case):
+    version = "0.46.4"
+    _source(tmp_path, version=version)
+    monkeypatch.setattr(candidate, "_git_head", lambda _root: "a" * 40)
+    monkeypatch.setattr(
+        candidate,
+        "verify_release_contract",
+        lambda *args: {"ok": True, "marker": "RELEASE_CONTRACT_VALID"},
+    )
+    proof, _ = _manifest(tmp_path)
+    now = datetime.now(timezone.utc)
+    proof["issued_at"] = (now - timedelta(minutes=5)).isoformat()
+    proof["expires_at"] = (now + timedelta(hours=1)).isoformat()
+    manifest = tmp_path / "supply-chain.json"
+    manifest.write_text(json.dumps(proof), encoding="utf-8")
+    proved_path = "dist/factoryline-0.46.4.whl"
+    if case == "missing":
+        _write_zip(tmp_path, "dist/factoryline-extra-0.46.4.whl")
+    if case == "different_digest":
+        proved_bytes = (tmp_path / proved_path).read_bytes()
+        _write_zip(tmp_path, proved_path, b"selected bytes")
+        scan = candidate._scan_artifacts
+
+        def scan_before_replacement(*args):
+            inventory = scan(*args)
+            (tmp_path / proved_path).write_bytes(proved_bytes)
+            return inventory
+
+        monkeypatch.setattr(candidate, "_scan_artifacts", scan_before_replacement)
+
+    result = candidate.release_candidate_preflight(
+        tmp_path,
+        _contract(tmp_path, version=version),
+        [tmp_path / "dist"],
+        supply_chain_manifest=manifest,
+    )
+
+    assert result["facts"]["artifact_versions_match"] is True
+    if case == "matching":
+        assert result["ok"] is True
+        assert result["supply_chain"]["decision"] == "PASS"
+    else:
+        assert result["ok"] is False
+        assert result["supply_chain"]["decision"] == "BLOCKED"
+        assert [item["code"] for item in result["supply_chain"]["blockers"]] == [
+            "E_SUPPLY_CHAIN_RELEASE_ARTIFACT_BINDING"
+        ]
 
 
 def test_missing_artifact_inventory_fails_closed(monkeypatch, tmp_path: Path) -> None:

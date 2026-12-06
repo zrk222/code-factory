@@ -854,6 +854,7 @@ def evaluate_supply_chain(
     manifest: dict[str, Any],
     *,
     candidate_sha256: str | None = None,
+    expected_artifacts: set[tuple[str, str]] | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """Return a self-hashed PASS/BLOCKED receipt and never raise for bad input."""
@@ -861,6 +862,18 @@ def evaluate_supply_chain(
         normalized = validate_attestation(
             Path(root), manifest, candidate_sha256=candidate_sha256, now=now
         )
+        if expected_artifacts is not None:
+            verified_artifacts = {
+                (item["path"], item["sha256"])
+                for item in normalized["build"]["artifacts"]
+            }
+            missing = expected_artifacts - verified_artifacts
+            if missing:
+                path, _ = min(missing)
+                raise SupplyChainError(
+                    "E_SUPPLY_CHAIN_RELEASE_ARTIFACT_BINDING",
+                    f"release artifact is missing or has a different digest in the verified builds: {path}",
+                )
         checks = [
             {
                 "id": "SOURCE_MANIFEST_BOUND",

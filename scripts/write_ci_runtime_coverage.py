@@ -9,15 +9,21 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from xml.etree import ElementTree
 
+from factoryline import file_sha256
 from factoryline.runtime_coverage import (
     CI_COVERAGE_COMMAND,
+    CI_SHARDED_COVERAGE_COMMAND,
+    _validate_junit_content,
     digest_test_sources,
     source_code_digest,
 )
 
 
 ROOT = Path(__file__).resolve().parents[1]
+REPORTS = Path(".factory/test-reports")
+SHARDS = range(1, 5)
 ARTIFACTS = {
     "junit_xml": ".factory/test-reports/pytest.xml",
     "coverage_json": ".factory/test-reports/coverage.json",
@@ -71,7 +77,7 @@ def _start(root: Path = ROOT) -> int:
     return 0
 
 
-def _finish(root: Path = ROOT) -> int:
+def _finish(root: Path = ROOT, command: str = CI_COVERAGE_COMMAND) -> int:
     start_path = root / ".factory" / "test-reports" / "coverage.start.json"
     receipt_path = root / ".factory" / "test-reports" / "coverage.run.json"
     start = json.loads(start_path.read_text(encoding="utf-8"))
@@ -114,7 +120,7 @@ def _finish(root: Path = ROOT) -> int:
         "authentication": "UNAUTHENTICATED",
         "commit": head,
         "dirty_tree": dirty,
-        "command": CI_COVERAGE_COMMAND,
+        "command": command,
         "exit_code": 0 if passed else 1,
         "started_at": start.get("started_at"),
         "finished_at": finished.isoformat(),
@@ -145,13 +151,139 @@ def _finish(root: Path = ROOT) -> int:
     return 0
 
 
-def main() -> int:
-    if len(sys.argv) != 2 or sys.argv[1] not in {"start", "finish"}:
-        print("usage: write-ci-runtime-coverage.py start|finish", file=sys.stderr)
-        return 2
+def _shard_binding(root: Path) -> dict[str, object]:
+    """Bind shard output to a clean checkout and its current Actions run."""
+    return {
+        "commit": _git(root, "rev-parse", "HEAD"),
+        "dirty_tree": bool(_git(root, "status", "--porcelain")),
+        "source_code_sha256_before": source_code_digest(root),
+        "test_code_sha256_before": digest_test_sources(root),
+        "run_id": os.environ["GITHUB_RUN_ID"],
+    }
+
+
+def _shard_hashes(directory: Path) -> dict[str, str]:
+    from coverage import CoverageData
+    from coverage.exceptions import CoverageException
+
+    data = CoverageData(basename=str(directory / ".coverage"))
     try:
-        return _start() if sys.argv[1] == "start" else _finish()
-    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+        data.read()
+        if not data.has_arcs() or not data.measured_files():
+            raise ValueError("coverage shard has no measured branch data")
+    except CoverageException as exc:
+        raise ValueError("coverage shard database is unreadable") from exc
+    return {name: file_sha256(directory / name) for name in (".coverage", "pytest.xml")}
+
+
+def _seal_shard(root: Path, shard: int) -> int:
+    """Record a passing partition and the bytes needed for combination."""
+    directory = root / REPORTS
+    start = json.loads((directory / "coverage.start.json").read_text(encoding="utf-8"))
+    binding = _shard_binding(root)
+    checkout = {key: value for key, value in binding.items() if key != "run_id"}
+    if (
+        shard not in SHARDS
+        or os.environ.get("TEST_OUTCOME") != "success"
+        or binding["dirty_tree"]
+        or binding["commit"] != os.environ.get("GITHUB_SHA")
+        or any(start.get(key) != value for key, value in checkout.items())
+    ):
+        raise ValueError("coverage shard failed or did not test the expected checkout")
+    _write(
+        directory / "coverage.shard.json",
+        {
+            "shard": shard,
+            "start": start,
+            "binding": binding,
+            "sha256": _shard_hashes(directory),
+        },
+    )
+    return 0
+
+
+def _read_shard(directory: Path, shard: int, binding: dict) -> tuple[dict, list]:
+    """Read only the expected partition and verify its artifact hashes."""
+    manifest = json.loads(
+        (directory / "coverage.shard.json").read_text(encoding="utf-8")
+    )
+    if (
+        manifest["shard"] != shard
+        or manifest["binding"] != binding
+        or manifest["sha256"] != _shard_hashes(directory)
+    ):
+        raise ValueError(f"coverage shard {shard} has missing or mismatched evidence")
+    content = (directory / "pytest.xml").read_bytes()
+    if len(content) > 8 * 1024 * 1024 or not _validate_junit_content(content, {}):
+        raise ValueError(f"coverage shard {shard} has unreadable test results")
+    report = ElementTree.fromstring(content)
+    suites = [report] if report.tag == "testsuite" else report.findall("testsuite")
+    if not suites or any(
+        int(suite.attrib["tests"]) < 1
+        or int(suite.attrib["failures"])
+        or int(suite.attrib["errors"])
+        for suite in suites
+    ):
+        raise ValueError(f"coverage shard {shard} did not pass its tests")
+    return manifest["start"], suites
+
+
+def _combine(root: Path = ROOT) -> int:
+    """Combine branch counts and JUnit reports for all four passing partitions."""
+    reports = root / REPORTS
+    binding = _shard_binding(root)
+    if binding["dirty_tree"] or binding["commit"] != os.environ.get("GITHUB_SHA"):
+        raise ValueError("coverage combination requires the same clean checkout")
+    report = ElementTree.Element("testsuites")
+    starts = []
+    databases = []
+    for shard in SHARDS:
+        directory = reports / "shards" / f"runtime-coverage-shard-{shard}"
+        start, suites = _read_shard(directory, shard, binding)
+        starts.append(start)
+        report.extend(suites)
+        databases.append(str(directory / ".coverage"))
+    ElementTree.ElementTree(report).write(
+        reports / "pytest.xml", encoding="utf-8", xml_declaration=True
+    )
+    start = min(starts, key=lambda row: row["started_at"])
+    _write(reports / "coverage.start.json", start)
+    env = {**os.environ, "COVERAGE_FILE": str(reports / ".coverage")}
+    for args in (
+        ("combine", "--keep", *databases),
+        ("json", "-o", str(reports / "coverage.json")),
+        ("xml", "-o", str(reports / "coverage.xml")),
+    ):
+        subprocess.run(
+            [sys.executable, "-m", "coverage", *args], cwd=root, env=env, check=True
+        )
+    return _finish(root, CI_SHARDED_COVERAGE_COMMAND)
+
+
+def main() -> int:
+    try:
+        args = sys.argv[1:]
+        if args == ["start"]:
+            return _start()
+        if args == ["finish"]:
+            return _finish()
+        if args == ["combine"]:
+            return _combine()
+        if len(args) == 2 and args[0] == "seal-shard":
+            return _seal_shard(ROOT, int(args[1]))
+        print(
+            "usage: write-ci-runtime-coverage.py start|finish|combine|seal-shard N",
+            file=sys.stderr,
+        )
+        return 2
+    except (
+        KeyError,
+        OSError,
+        ValueError,
+        RuntimeError,
+        ElementTree.ParseError,
+        subprocess.SubprocessError,
+    ) as exc:
         print(f"CI_COVERAGE_RECEIPT_ERROR: {exc}", file=sys.stderr)
         return 1
 

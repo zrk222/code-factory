@@ -352,6 +352,40 @@ jobs:
         run: |
           python -m pip install "code-factory-2-forge @ git+https://github.com/zrk222/code-factory-2-forge.git@06a1d6cc21a00d580bc631a04f7b4d4a41c1d859" "code-factory-3-compile==0.5.5"
           npm install --no-save --no-package-lock typescript@5.9.3
+      - name: Run the Janitor guard with a signed ForgeLine gate receipt
+        env:
+          JANITOR_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install 'cryptography>=42,<50'
+          key_dir="$(mktemp -d "$RUNNER_TEMP/janitor-key.XXXXXX")"
+          trap 'rm -rf -- "$key_dir"' EXIT
+          python -c 'import sys; from pathlib import Path; from factoryline.enterprise_receipts import generate_key_material; generate_key_material(out_dir=Path(sys.argv[1]), keyid="janitor-ci", identity="forge-ci", issuer="github-actions")' "$key_dir"
+          if ! git cat-file -e "$JANITOR_BASE^{commit}"; then
+            git fetch --no-tags --depth=1 origin "$JANITOR_BASE"
+          fi
+          cp -- "$key_dir/janitor-ci.public.b64" "$RUNNER_TEMP/janitor-guard.public.b64"
+          status=0
+          python -m factoryline.cli ops janitor guard --ci --base "$JANITOR_BASE" \
+            --signing-key "$key_dir/janitor-ci.private.pem" --receipt-out "$RUNNER_TEMP/janitor-guard.json" || status=$?
+          if [[ -f "$RUNNER_TEMP/janitor-guard.json" ]]; then
+            python -m factoryline.cli ops janitor verify "$RUNNER_TEMP/janitor-guard.json" \
+              --public-key "$RUNNER_TEMP/janitor-guard.public.b64"
+          fi
+          if [[ "$status" == "2" ]]; then
+            echo "::warning::Janitor guard incomplete. Review its signed receipt and finish the credential check."
+          elif [[ "$status" != "0" ]]; then
+            exit "$status"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: janitor-guard-receipt
+          path: |
+            ${{ runner.temp }}/janitor-guard.json
+            ${{ runner.temp }}/janitor-guard.public.b64
+          if-no-files-found: warn
       - name: Require changed HSF decisions to compile and pass their goldens
         env:
           HSF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
@@ -434,18 +468,20 @@ jobs:
       - run: npm ci --ignore-scripts --no-audit
       - run: npm test
 
-  test:
+  primary-test-shards:
+    name: ${{ matrix.os }} Python ${{ matrix.python }} primary shard ${{ matrix.shard }}/4
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-latest, macos-latest]
+        shard: [1, 2, 3, 4]
         include:
           - os: ubuntu-latest
             python: "3.11"
           - os: macos-latest
             python: "3.12"
-    # Preserve the required check name while using a separate ARM64 runner image.
-    runs-on: ${{ matrix.os == 'macos-latest' && matrix.python == '3.12' && 'macos-15' || matrix.os }}
-    timeout-minutes: ${{ matrix.os == 'ubuntu-latest' && 40 || 25 }}
+    runs-on: ${{ matrix.os == 'macos-latest' && 'macos-15' || matrix.os }}
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
@@ -456,57 +492,109 @@ jobs:
         with:
           node-version: "22"
       - name: Install
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -e ".[dev,enterprise]"
+        run: python -m pip install -e ".[dev,enterprise]"
+      - name: Start runtime coverage receipt
+        if: matrix.os == 'ubuntu-latest'
+        run: python scripts/write_ci_runtime_coverage.py start
+      - name: Test with runtime statement and branch coverage
+        id: runtime-tests
+        if: matrix.os == 'ubuntu-latest'
+        env:
+          COVERAGE_FILE: .factory/test-reports/.coverage
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
+        run: >-
+          python -m pytest -p pytest_asyncio.plugin -p xdist.plugin -p pytest_cov.plugin
+          -q -n 3 --factory-ci-shard=${{ matrix.shard }}/4
+          --junitxml=.factory/test-reports/pytest.xml --durations=20
+          --cov=factoryline --cov-branch --cov-report=
+      - name: Seal runtime coverage shard
+        if: matrix.os == 'ubuntu-latest'
+        env:
+          TEST_OUTCOME: ${{ steps.runtime-tests.outcome }}
+        run: python scripts/write_ci_runtime_coverage.py seal-shard ${{ matrix.shard }}
+      - name: Upload runtime coverage shard
+        if: matrix.os == 'ubuntu-latest'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: runtime-coverage-shard-${{ matrix.shard }}
+          overwrite: true
+          path: |
+            .factory/test-reports/.coverage
+            .factory/test-reports/pytest.xml
+            .factory/test-reports/coverage.shard.json
+          include-hidden-files: true
+          if-no-files-found: error
+      - name: Test macOS shard without runtime coverage
+        if: matrix.os == 'macos-latest'
+        run: >-
+          python -m pytest -n 2 -q --factory-ci-shard=${{ matrix.shard }}/4
+          --junitxml=pytest-results.xml --durations=20
+      - name: Upload macOS shard test results
+        if: always() && matrix.os == 'macos-latest'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: pytest-${{ matrix.os }}-${{ matrix.python }}-shard-${{ matrix.shard }}
+          overwrite: true
+          path: pytest-results.xml
+          if-no-files-found: error
+
+  test:
+    # Keep both branch protection check names.
+    name: test (${{ matrix.os }}, ${{ matrix.python }})
+    needs: primary-test-shards
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            python: "3.11"
+          - os: macos-latest
+            python: "3.12"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Require every primary test shard
+        run: test "${{ needs.primary-test-shards.result }}" = success
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        if: matrix.os == 'ubuntu-latest'
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        if: matrix.os == 'ubuntu-latest'
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+      - name: Install coverage verifier
+        if: matrix.os == 'ubuntu-latest'
+        run: python -m pip install -e ".[dev,enterprise]"
       - name: Preflight scanner source contracts
+        if: matrix.os == 'ubuntu-latest'
         run: >-
           python -m pytest -q
           tests/test_review_audits.py::test_security_scan_orchestration_stays_within_complexity_budget
           tests/test_context_efficiency.py::test_security_scan_reparses_a_tree_changed_by_an_intermediate_consumer
       - name: Require immutable action and reusable workflow refs
-        if: matrix.os == 'ubuntu-latest' && matrix.python == '3.11'
+        if: matrix.os == 'ubuntu-latest'
         run: |
           python -c "import json; from pathlib import Path; from factoryline.workflow_audit import audit_action_pins; r=audit_action_pins(Path('.')); print(json.dumps(r,indent=2)); raise SystemExit(0 if r['state']=='PASS' else 1)"
       - name: Enforce architecture and per-file growth budgets
-        if: matrix.os == 'ubuntu-latest' && matrix.python == '3.11'
+        if: matrix.os == 'ubuntu-latest'
         run: python -m factoryline.cli architecture health --strict --json
-      - name: Test without runtime coverage
-        if: matrix.os != 'ubuntu-latest' || matrix.python != '3.11'
-        run: python -m pytest -n 2 -q --junitxml=pytest-results.xml --durations=20
-      - name: Start runtime coverage receipt
-        id: runtime-coverage-start
-        if: matrix.os == 'ubuntu-latest' && matrix.python == '3.11'
-        run: python scripts/write_ci_runtime_coverage.py start
-      - name: Test with runtime statement and branch coverage
-        id: runtime-tests
-        if: matrix.os == 'ubuntu-latest' && matrix.python == '3.11'
-        env:
-          COVERAGE_FILE: .factory/test-reports/.coverage
-          PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
-        run: >-
-          python -m pytest -p pytest_asyncio.plugin -p xdist.plugin -q -n 4 -p pytest_cov.plugin
-          --junitxml=.factory/test-reports/pytest.xml --durations=20
-          --cov=factoryline --cov-branch
-          --cov-report=json:.factory/test-reports/coverage.json
-          --cov-report=xml:.factory/test-reports/coverage.xml
-      - name: Finish runtime coverage receipt
-        if: always() && steps.runtime-coverage-start.outcome == 'success'
-        env:
-          TEST_OUTCOME: ${{ steps.runtime-tests.outcome }}
-        run: python scripts/write_ci_runtime_coverage.py finish
-      - name: Upload test results and timing evidence
-        if: always() && (matrix.os != 'ubuntu-latest' || matrix.python != '3.11')
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: matrix.os == 'ubuntu-latest'
         with:
-          name: pytest-${{ matrix.os }}-${{ matrix.python }}
-          path: pytest-results.xml
-          if-no-files-found: error
+          pattern: runtime-coverage-shard-*
+          path: .factory/test-reports/shards
+      - name: Combine runtime statement and branch coverage
+        if: matrix.os == 'ubuntu-latest'
+        env:
+          TEST_OUTCOME: success
+        run: python scripts/write_ci_runtime_coverage.py combine
       - name: Upload runtime coverage reports
-        if: always() && matrix.os == 'ubuntu-latest' && matrix.python == '3.11'
+        if: matrix.os == 'ubuntu-latest'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: pytest-${{ matrix.os }}-${{ matrix.python }}
+          overwrite: true
           path: |
             .factory/test-reports/pytest.xml
             .factory/test-reports/coverage.json
@@ -565,7 +653,7 @@ jobs:
     name: test (ubuntu-latest, ${{ matrix.python }})
     runs-on: ubuntu-latest
     needs: ubuntu-shards
-    if: ${{ always() }}
+    if: ${{ !cancelled() }}
     strategy:
       matrix:
         python: ["3.10", "3.12"]
@@ -620,7 +708,7 @@ jobs:
     name: test (windows-latest, ${{ matrix.python }})
     runs-on: ubuntu-latest
     needs: windows-shards
-    if: ${{ always() }}
+    if: ${{ !cancelled() }}
     strategy:
       matrix:
         python: ["3.11", "3.12"]

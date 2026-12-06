@@ -1,0 +1,6 @@
+{"case_id":"age-59","input_text":"59 days","extracted":{"known_age":true,"age_days":59},"expected":{"status":"APPROVED","reason":"Under 60 days old"}}
+{"case_id":"age-60","input_text":"60 days","extracted":{"known_age":true,"age_days":60},"expected":{"status":"APPROVED","reason":"At least 60 days old"}}
+{"case_id":"age-89","input_text":"89 days","extracted":{"known_age":true,"age_days":89},"expected":{"status":"APPROVED","reason":"At least 60 days old"}}
+{"case_id":"age-90","input_text":"90 days","extracted":{"known_age":true,"age_days":90},"expected":{"status":"DENIED","reason":"At least 90 days old"}}
+{"case_id":"age-91","input_text":"91 days","extracted":{"known_age":true,"age_days":91},"expected":{"status":"DENIED","reason":"At least 90 days old"}}
+{"case_id":"age-unknown","input_text":"Unknown date","extracted":{"known_age":false,"age_days":0},"expected":{"status":"HUMAN_REVIEW","reason":"Creation date unavailable"}}
