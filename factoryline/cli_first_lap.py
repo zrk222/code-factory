@@ -782,10 +782,22 @@ def _scan_findings(result: dict) -> list:
 
 def _print_scan_findings(result: dict) -> None:
     displayed = _scan_findings(result)
-    print(f"findings : {len(displayed)}")
+    has_credential_leads = any(
+        row.get("code") == "SECURITY_HARDCODED_SECRET" for row in displayed
+    )
+    print(f"{'results ' if has_credential_leads else 'findings'} : {len(displayed)}")
     for row in displayed:
+        code = row.get("code", row.get("rule_id", row.get("finding_id", "FINDING")))
+        label = row.get("severity", "INFO")
+        if code == "SECURITY_HARDCODED_SECRET":
+            label = "CREDENTIAL LEAD"
         print(
-            f"  {row.get('severity', 'INFO')} {row.get('code', row.get('rule_id', row.get('finding_id', 'FINDING')))} {row.get('path', '.')}:{row.get('line', 1)}:{row.get('column', 0)} - {row.get('message', row.get('summary', row.get('remediation', 'Review finding evidence.')))}"
+            f"  {label} {code} {row.get('path', '.')}:{row.get('line', 1)}:{row.get('column', 0)} - {row.get('message', row.get('summary', row.get('remediation', 'Review finding evidence.')))}"
+        )
+    if has_credential_leads:
+        print(
+            "Review credential leads in source context. Scan can stop on raw matches. "
+            "Janitor CI requires a supported credential finding."
         )
 
 
