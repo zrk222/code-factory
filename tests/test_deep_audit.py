@@ -12308,13 +12308,17 @@ def test_scores_and_order_match_the_javascript_triage_golden():
     assert tied == sorted(tied) and {"A.PY", "_x.py", "ä.py"} <= set(tied)
 
 
-def test_lead_tier_reads_the_rule_family_prefix():
-    from factoryline.deep_audit_attestation import lead_tier
+def test_only_lead_family_rules_are_text_tier():
+    from factoryline.deep_audit_attestation import score_lines
 
-    assert lead_tier("lead.sql-text-interpolation") == "lead"
-    assert lead_tier("opt.factory.rules.lead.path-text-join") == "lead"
-    assert lead_tier("python.sink-param-to-path") == "sink-coverage"
-    assert lead_tier("lead") == "sink-coverage"
+    def reasons(rule_id):
+        rows = score_lines([{"rule_id": rule_id, "path": "a.py", "line": 1}])
+        return rows[0]["reasons"]
+
+    assert reasons("lead.sql-text-interpolation") == []
+    assert reasons("opt.factory.rules.lead.path-text-join") == []
+    assert reasons("python.sink-param-to-path") == ["ast-sink"]
+    assert reasons("lead") == ["ast-sink"]
 
 
 def _sink_evidence(findings):

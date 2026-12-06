@@ -2159,11 +2159,6 @@ def _trivy_evidence_inputs(evidence, lane, sources, disabled_rule_id):
     return config, ignore, observations
 
 
-def lead_tier(rule_id):
-    parts = str(rule_id).split(".")
-    return "lead" if len(parts) > 1 and parts[-2] == "lead" else "sink-coverage"
-
-
 def _line_key(lead):
     path, line = lead.get("path"), lead.get("line")
     valid = isinstance(path, str) and path and type(line) is int and line > 0
@@ -2189,7 +2184,9 @@ def score_lines(leads):
         nums = by_path[path]
         low, high = bisect_left(nums, line - 3), bisect_right(nums, line + 3)
         near = len(set().union(*(lines[path, other] for other in nums[low:high])))
-        parts = [(2, "ast-sink")] if any(lead_tier(r) != "lead" for r in rules) else []
+        # Rules named lead.* are the text tier; every other rule is an AST sink.
+        sink = any(r.split(".")[-2:-1] != ["lead"] for r in rules)
+        parts = [(2, "ast-sink")] if sink else []
         if near > 1:
             parts.append((min(near - 1, 4), f"{near}-rule-agreement"))
         if len(nums) > 1:
