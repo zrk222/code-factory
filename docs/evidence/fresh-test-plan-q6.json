@@ -62,16 +62,17 @@
  "candidate": {
   "note": "Bytes pinned below; any change to them before scoring voids this registration.",
   "sha256": {
-   "deploy/deep-adapters/rules/semgrep-sink-coverage.yml": "93e85bee2ae118f3cb9c9e224f118a2b259db3ec5ee6a44fd9f18c9b2d9a6d12",
-   "deploy/deep-adapters/profiles/semgrep-sink-coverage.json": "424ed367ac87d2fd8e3947981a742ef58a5b115342cf7e3f54bccbaad6ddaade",
-   "deploy/deep-adapters/rules/sink-coverage-priors.json": "19f84de93ad4d997323f8f39f6024d0f778c1938549968c39b54a302e6ab0f0c",
+   "deploy/deep-adapters/rules/semgrep-sink-coverage.yml": "e796abe98386d6bb94040a4126947d36352c8806ccf6e78f7e620e0194af7a5c",
+   "deploy/deep-adapters/profiles/semgrep-sink-coverage.json": "915ae84c2aa2a420bf97155610c26746a34530d39a4ba6453ee14ef53b2229ba",
+   "deploy/deep-adapters/rules/sink-coverage-priors.json": "fa5e0663c5f0851939ca482c5a220115c5af7fc38d3fb71f81096a9309465c42",
    "deploy/deep-adapters/rules/semgrep-pattern-limited.yml": "ac237cd4252b78c82648f841686e7fd862ab98a34fff62d036ae22fa8097b2aa",
    "deploy/deep-adapters/profiles/semgrep-pattern-limited.json": "657730fbdac5770864220139d3880cadabae9e0903b1ac4a07d7980cfb0bf5ee",
    "scripts/recall_harness.mjs": "a963ee9e271825e1bad7fb92b51b45c14b3f86fffbc45eb2129e42c412d53ca5",
    "scripts/recall_coverage.mjs": "56a31e2fd60d3ee7f3cd9dd5c9532d3c959235613322ed70e22e67204240f756",
    "scripts/sink_coverage.mjs": "718413bdb4b00b54ea17f51fef508608954bb087b2357af296c5b93b2e504451",
-   "scripts/sink_coverage_cli.mjs": "8ea9cf0bb8f593f250afcdcf4b56f789376808cbceed6f4c5b2592f1e5c4a847"
-  }
+   "scripts/sink_coverage_cli.mjs": "b13db661c0474218ca62cf41a3bb815b5296d1110fe17e95b1dd85e178775d43"
+  },
+  "controls": "sink-coverage-controls passed on the checksum-pinned OpenGrep 2.1.0 linux binary in CI (90 controls)."
  },
  "analyses": [
   {
