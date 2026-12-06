@@ -1345,21 +1345,78 @@ def _writer(root: Path, monkeypatch, commit: str, outcome: str):
 
 def test_ci_runtime_coverage_keeps_default_data_file_in_ignored_reports_dir() -> None:
     import yaml
-    from factoryline.runtime_coverage import CI_COVERAGE_COMMAND
+    from factoryline.runtime_coverage import CI_SHARDED_COVERAGE_COMMAND
 
     workflow_path = Path(__file__).parents[1] / ".github" / "workflows" / "ci.yml"
     workflow = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
+    shards = workflow["jobs"]["primary-test-shards"]
     runtime_step = next(
-        step
-        for step in workflow["jobs"]["test"]["steps"]
-        if step.get("id") == "runtime-tests"
+        step for step in shards["steps"] if step.get("id") == "runtime-tests"
     )
 
     assert runtime_step["env"]["COVERAGE_FILE"] == ".factory/test-reports/.coverage"
-    assert " ".join(runtime_step["run"].split()) == CI_COVERAGE_COMMAND
-    assert " -n 4 " in CI_COVERAGE_COMMAND
-    assert "--cov=factoryline --cov-branch" in CI_COVERAGE_COMMAND
-    assert "--factory-ci-shard" not in CI_COVERAGE_COMMAND
+    assert shards["strategy"]["matrix"]["shard"] == [1, 2, 3, 4]
+    assert "--factory-ci-shard=${{ matrix.shard }}/4" in runtime_step["run"]
+    assert "--cov=factoryline --cov-branch" in runtime_step["run"]
+    primary_gate = workflow["jobs"]["test"]
+    assert primary_gate["needs"] == "primary-test-shards"
+    assert primary_gate["if"] == "${{ !cancelled() }}"
+    assert primary_gate["name"] == "test (${{ matrix.os }}, ${{ matrix.python }})"
+    assert any(
+        step.get("run") == CI_SHARDED_COVERAGE_COMMAND for step in primary_gate["steps"]
+    )
+
+
+def test_ci_coverage_combines_all_sealed_shards(tmp_path: Path, monkeypatch) -> None:
+    import shutil
+    from xml.etree import ElementTree
+
+    from coverage import CoverageData
+    from factoryline.runtime_coverage import (
+        CI_SHARDED_COVERAGE_COMMAND,
+        _validate_runner_command,
+    )
+
+    commit = _git_fixture(tmp_path)
+    writer = _writer(tmp_path, monkeypatch, commit, "success")
+    reports = tmp_path / ".factory/test-reports"
+    for shard in writer["SHARDS"]:
+        assert writer["_start"](tmp_path) == 0
+        data = CoverageData(basename=str(reports / ".coverage"))
+        data.add_arcs({str(tmp_path / "factoryline/demo.py"): [(-1, 1), (1, -1)]})
+        data.write()
+        (reports / "pytest.xml").write_text(
+            f'<testsuites><testsuite name="s{shard}" tests="1" failures="0" errors="0" skipped="0">'
+            f'<testcase classname="tests.test_demo" name="test_{shard}"/></testsuite></testsuites>',
+            encoding="utf-8",
+        )
+        assert writer["_seal_shard"](tmp_path, shard) == 0
+        directory = reports / "shards" / f"runtime-coverage-shard-{shard}"
+        directory.mkdir(parents=True)
+        for artifact in (".coverage", "pytest.xml", "coverage.shard.json"):
+            shutil.copyfile(reports / artifact, directory / artifact)
+
+    last_report = directory / "pytest.xml"
+    original = last_report.read_bytes()
+    last_report.write_bytes(original + b"\n")
+    with pytest.raises(ValueError, match="shard 4 has missing or mismatched evidence"):
+        writer["_combine"](tmp_path)
+    last_report.write_bytes(original)
+    database = directory / ".coverage"
+    measured = database.read_bytes()
+    database.write_bytes(b"")
+    with pytest.raises(ValueError, match="coverage shard"):
+        writer["_combine"](tmp_path)
+    database.write_bytes(measured)
+    assert writer["_combine"](tmp_path) == 0
+    receipt = json.loads((reports / "coverage.run.json").read_text(encoding="utf-8"))
+    assert receipt["command"] == CI_SHARDED_COVERAGE_COMMAND
+    assert receipt["exit_code"] == 0
+    _validate_runner_command(receipt, "github-actions", commit)
+    assert len(ElementTree.parse(reports / "pytest.xml").findall(".//testcase")) == 4
+    summary = json.loads((reports / "coverage.json").read_text(encoding="utf-8"))
+    assert summary["meta"]["branch_coverage"] is True
+    assert summary["totals"]["covered_lines"] == 1
 
 
 def test_ci_receipt_binds_clean_commit_exact_command_and_required_artifacts(
