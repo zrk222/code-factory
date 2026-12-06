@@ -69,8 +69,8 @@
    "deploy/deep-adapters/profiles/semgrep-pattern-limited.json": "657730fbdac5770864220139d3880cadabae9e0903b1ac4a07d7980cfb0bf5ee",
    "scripts/recall_harness.mjs": "a963ee9e271825e1bad7fb92b51b45c14b3f86fffbc45eb2129e42c412d53ca5",
    "scripts/recall_coverage.mjs": "56a31e2fd60d3ee7f3cd9dd5c9532d3c959235613322ed70e22e67204240f756",
-   "scripts/sink_coverage.mjs": "718413bdb4b00b54ea17f51fef508608954bb087b2357af296c5b93b2e504451",
-   "scripts/sink_coverage_cli.mjs": "f9e92b8d9aee1eb60a6fae4a2d76075023ed9c2285b026055dc3d9c3df9588f7"
+   "scripts/sink_coverage.mjs": "677315e176995ee25b6410ef8477d7f056ce0dd04c966fc2a342dc116d39e3cb",
+   "scripts/sink_coverage_cli.mjs": "b9238cb0c97b5aeffbff5409ddbd30d61be77c2c656e7d5b50e82787543ab7e1"
   },
   "controls": "sink-coverage-controls passed on the checksum-pinned OpenGrep 2.1.0 linux binary in CI (90 controls)."
  },

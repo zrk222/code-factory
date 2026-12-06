@@ -192,3 +192,42 @@ test('registered evaluation keeps every case in the denominator and measures tri
   const [low, high] = wilson(31, 329);
   assert.ok(low > 0.06 && low < 0.07 && high > 0.13 && high < 0.14);
 });
+
+test('CLI commands validate input and run check, triage and evaluate end to end', async () => {
+  const { main, parseOptions, sarifReader, UsageError } = await import('./sink_coverage_cli.mjs');
+  const { mkdtempSync, writeFileSync, rmSync, mkdirSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { createHash } = await import('node:crypto');
+  assert.throws(() => main([]), UsageError);
+  assert.throws(() => main(['controls']), /--engine/);
+  assert.equal(main(['check']).state, 'PASS');
+  assert.deepEqual(parseOptions(['--a', '1', '--b']).option('b'), null);
+  const work = mkdtempSync(join(tmpdir(), 'cf-sink-cli-'));
+  try {
+    const result = (id, uri, line) => ({ ruleId: id, locations: [{ physicalLocation: { artifactLocation: { uri }, region: { startLine: line } } }] });
+    const sarif = { runs: [{ results: [result('python.sink-param-to-path', 'app.py', 4), result('lead.sql-text-interpolation', 'app.py', 30)] }] };
+    writeFileSync(join(work, 'r.sarif'), JSON.stringify(sarif));
+    writeFileSync(join(work, 'd.patch'), '--- a/app.py\n+++ b/app.py\n@@ -3,2 +3,2 @@\n-x\n+y\n');
+    const triaged = main(['triage', '--sarif', join(work, 'r.sarif'), '--diff', join(work, 'd.patch'), '--budget', '1', '--focus', 'path']);
+    assert.equal(triaged.review[0].line, 4);
+    assert.equal(triaged.weighted, true);
+    assert.throws(() => main(['triage', '--sarif', join(work, 'r.sarif'), '--budget', '0']), /--budget/);
+    assert.throws(() => main(['triage', '--sarif', join(work, 'r.sarif'), '--focus', 'nope']), /--focus/);
+    mkdirSync(join(work, 'scan'));
+    writeFileSync(join(work, 'scan', 'old.sarif'), JSON.stringify(sarif));
+    const ruleset = createHash('sha256').update(rulesText).digest('hex');
+    const score = { manifest_cases_sha256: 'm', ruleset_sha256: ruleset, cases: [{ ghsa: 'G', status: 'scored', families: ['path'], hunk_hit: true,
+      hunk_findings: [['python.sink-param-to-path', 'app.py', 4]], captures: { old: { sarif: { path: 'scan/old.sarif' } } } }] };
+    writeFileSync(join(work, 'score.json'), JSON.stringify(score));
+    const evaluated = main(['evaluate', '--score', join(work, 'score.json'), '--workdir', work, '--out', join(work, 'out.json')]);
+    assert.equal(evaluated.triage_with_family_focus.top_1.hits, 1);
+    writeFileSync(join(work, 'other.json'), JSON.stringify({ ...score, ruleset_sha256: '0' }));
+    assert.throws(() => main(['evaluate', '--score', join(work, 'other.json'), '--workdir', work]), /not produced by these/);
+    const read = sarifReader(work);
+    assert.throws(() => read('../escape.sarif'), /leaves the workdir/);
+    assert.throws(() => read('scan/old.sarif', '0'.repeat(64)), /digest differs/);
+    assert.throws(() => read(undefined), /no retained SARIF/);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
