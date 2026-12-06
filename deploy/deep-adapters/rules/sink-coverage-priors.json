@@ -1,6 +1,6 @@
 {
   "schema": "factory.sink-coverage-priors.v1",
-  "ruleset_sha256": "93e85bee2ae118f3cb9c9e224f118a2b259db3ec5ee6a44fd9f18c9b2d9a6d12",
+  "ruleset_sha256": "e796abe98386d6bb94040a4126947d36352c8806ccf6e78f7e620e0194af7a5c",
   "method": "rulePriors(strength=5): smoothed log-odds that a lead of this rule sits on an old-side -U5 fix-hunk line in the advisory CWE family, relative to the pooled rate",
   "source": "Q5 development cases (300 scored; spent held-out 2026-01..03), Semgrep 1.186 stand-in engine. Development data, not a registered measurement.",
   "validation": "Five repository-disjoint folds on the same cases: top-5 recall 97 -> 110 of 300 with busy-file density 0.5; untouched held-out pending.",
