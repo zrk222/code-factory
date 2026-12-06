@@ -44,8 +44,13 @@ if (command === 'check') {
     const run = spawnSync(engine, ['scan', '--disable-version-check', '--no-git-ignore', '--disable-nosem', '--json',
       '--config', join(process.cwd(), RULES_PATH), '.'], { cwd: work, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
       env: { ...process.env, HOME: process.env.HOME ?? tmpdir() } });
-    if (![0, 1].includes(run.status)) fail(`Engine failed (${run.status}): ${run.stderr.slice(-2000)}`);
-    const report = JSON.parse(run.stdout);
+    let report = null;
+    try { report = JSON.parse(run.stdout); } catch { report = null; }
+    if (![0, 1].includes(run.status)) {
+      const errors = (report?.errors ?? []).map(error => `${error.type ?? 'error'}: ${String(error.message ?? '').slice(0, 600)}`);
+      fail(`Engine failed (${run.status}):\n${errors.join('\n') || run.stderr.slice(-2000)}`);
+    }
+    if (!report) fail('Engine output is not JSON');
     if (report.errors?.length) fail(`Engine reported errors: ${JSON.stringify(report.errors).slice(0, 2000)}`);
     const ids = rules.map(rule => rule.id);
     const ruleOf = checkId => ids.find(id => checkId === id || checkId.endsWith(`.${id}`)) ?? checkId;
