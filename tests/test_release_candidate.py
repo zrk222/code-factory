@@ -1088,6 +1088,7 @@ def test_monthly_cap_receipt_flag_rejects_wrong_tag(
     [
         ("0.51.0", "bypass cadence and publish"),
         ("0.52.0", "package and release for GH and pypi now"),
+        ("0.52.1", "Approve the 0.52.1 exception"),
     ],
 )
 def test_core_cadence_exception_is_owner_source_and_run_bound(

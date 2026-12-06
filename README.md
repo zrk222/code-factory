@@ -114,16 +114,15 @@ the [proof workflow](docs/PROOF_REVIEW_WORKFLOW.md).
 
 [Sensor details](factoryline/security_sensors/README.md)
 
-## What changed in 0.52.0
+## What changed
 
-**Code Factory 0.52.0**
+**Code Factory 0.52.1**
 
-- `factory` in your repository now runs First Proof on your own tests,
-  starting with tests that cannot fail, and `--since` checks pull requests.
-- Studio intent connects to resumable assembly, and each brick handoff
-  rechecks current evidence. ProofLab catches a planted regression in the
-  compiled HSF artifact.
-- [Changelog](CHANGELOG.md) · [Release notes](https://github.com/zrk222/code-factory/releases/tag/v0.52.0)
+- The Janitor adds signed credential review, Git history tracing, and a
+  human-owned incident runbook. Start with `factory ops janitor keygen`.
+- Sink coverage supplies review leads for signed deep audits. The Q8 study
+  reports the static and model-assisted results separately.
+- [Changelog](CHANGELOG.md) · [Release notes](https://github.com/zrk222/code-factory/releases/tag/v0.52.1)
 
 ## Reference
 

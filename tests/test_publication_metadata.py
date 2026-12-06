@@ -663,7 +663,7 @@ def test_hosted_release_and_editor_versions_are_declared():
     )
 
     assert project["version"] == __version__
-    assert project["version"] == "0.52.0"
+    assert project["version"] == "0.52.1"
     assert vscode["version"] == "1.4.0"
     assert "hosted" in project["optional-dependencies"]
     assert re.fullmatch(r"\d+\.\d+\.\d+", vscode["version"])
