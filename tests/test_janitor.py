@@ -179,6 +179,75 @@ def test_janitor_bootstrap_blame_signs_exact_payload_and_binds_git(
     )
 
 
+def test_janitor_keygen_provisions_a_new_private_directory(
+    tmp_path, monkeypatch, capsys
+):
+    import os
+
+    from factoryline.cli_bootstrap import main
+
+    monkeypatch.delenv("FACTORY_JANITOR_SIGNING_KEY", raising=False)
+    assert main(["ops", "janitor", "guard", "--root", str(tmp_path)]) == 2
+    assert "factory ops janitor keygen" in capsys.readouterr().err
+    out_dir = tmp_path / "keys"
+    command = ["ops", "janitor", "keygen", "--out-dir", str(out_dir), "--json"]
+    assert main(command) == 0
+    keys = json.loads(capsys.readouterr().out)
+    private = Path(keys["private_key"])
+    original = private.read_bytes()
+    assert Path(keys["public_key"]).is_file()
+    if os.name != "nt":
+        assert private.stat().st_mode & 0o077 == 0
+        assert out_dir.stat().st_mode & 0o077 == 0
+    assert main(command) == 2
+    assert "already exists" in capsys.readouterr().err
+    assert private.read_bytes() == original
+
+
+def test_janitor_terminal_explains_ci_advisories_and_keeps_signed_json(
+    tmp_path, janitor_signers, monkeypatch, capsys
+):
+    import sys
+
+    from factoryline.cli_bootstrap import main
+    from factoryline.cli_ops import _janitor_trust, _janitor_verify
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    _janitor_make_repo(root)
+    specimen = "ghp_" + "37gZ" * 9
+    (root / "pending.txt").write_text(f'value = "{specimen}"\n', encoding="utf-8")
+    _janitor._run_git(root, "add", "pending.txt")
+    private, public = janitor_signers["workspace"]
+    receipt = tmp_path / "guard.json"
+    command = [
+        "ops",
+        "janitor",
+        "guard",
+        "--staged",
+        "--ci",
+        "--root",
+        str(root),
+        "--signing-key",
+        str(private),
+        "--receipt-out",
+        str(receipt),
+    ]
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    assert main(command) == 0
+    output = capsys.readouterr().out
+    assert len(output.splitlines()) == 1
+    assert "CI passed with advisory leads" in output
+    assert "requires supported source evidence" in output
+    assert "0 supported findings" in output and str(receipt) in output
+    assert specimen not in output
+    assert main([*command, "--json"]) == 0
+    document = json.loads(capsys.readouterr().out)
+    assert document == json.loads(receipt.read_text(encoding="utf-8"))
+    body = _janitor_verify(document, _janitor_trust(public), "guard")
+    assert body["findings"] == [] and len(body["leads"]) == 1
+
+
 def test_janitor_precommit_uses_index_and_preserves_advisory_lead(
     tmp_path, janitor_signers, capsys
 ):

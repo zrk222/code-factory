@@ -274,9 +274,14 @@ readiness without a corresponding measured or hash-bound receipt.
 
 ## Credential hygiene with The Janitor
 
-Give local Janitor commands an Ed25519 key using --signing-key or
-FACTORY_JANITOR_SIGNING_KEY. Store signing keys outside the repository. Receipts
-are saved in .factory/janitor/receipts unless you provide --receipt-out.
+Run `factory ops janitor keygen` once to create a local Ed25519 key in your
+user directory. Pass the printed private key path to `--signing-key` or set
+`FACTORY_JANITOR_SIGNING_KEY` to that path. Use `--out-dir` for a new private
+directory outside the repository. Running keygen again keeps existing keys intact.
+
+Janitor shows the status and next action in a terminal. Use `--json` for the
+full signed receipt. Redirected output is JSON. Saved receipts are under
+`.factory/janitor/receipts` unless you provide `--receipt-out`.
 
 - **Trace a file** with `factory blame <path>`. The signed record shows the
   file's introduction and removal events, current branch, tags, and observed
@@ -285,7 +290,9 @@ are saved in .factory/janitor/receipts unless you provide --receipt-out.
 - **Review staged changes** with `factory ops janitor guard --staged`. Use the
   Janitor hook in `factory scan --pre-commit-config`. CI records advisory leads
   and separately classified findings, and a supported credential finding can
-  block its gate.
+  block its gate. `factory scan` labels raw credential matches as leads in
+  text output. Its scan verdict can still stop on a raw match, while Janitor
+  CI uses source-role evidence to decide whether the credential gate blocks.
 - **Review Git history** with `factory ops janitor guard --history`. The
   receipt reports matches in locally reachable Git blobs, including matches
   removed from HEAD, and records scan limits. The receipt distinguishes exact
@@ -319,6 +326,6 @@ are saved in .factory/janitor/receipts unless you provide --receipt-out.
   `--record-lessons` takes reviewed JSON with `root_cause`, `prevention`, and
   `forgeline_gate` fields and signs them for ForgeLine review.
 
-Use `factory ops janitor verify <receipt> --public-key <key> to check a receipt's`
+Use `factory ops janitor verify <receipt> --public-key <key>` to check a receipt's
 signature. Set FACTORY_JANITOR_PUBLIC_KEY to the workspace signer's public key,
 then open **The Janitor** in Studio for verified status and next actions.

@@ -1,0 +1,66 @@
+{
+ "schema": "factory.recall-fresh-test-plan.v1",
+ "date": "2026-12-06",
+ "status": "cohort frozen; scan unregistered",
+ "cohort": {
+  "file": "heldout-recall-manifest-20261206-q8.json",
+  "sha256": "6dfcc77af2735735310fff5d609e83874a28c9522641c9d2fa4920cb729691f2",
+  "cases_sha256": "47781336e83870902a72a2c9537fd6523a46073c8bee8380a83be4ded499a867",
+  "window": [
+   "2025-04-01",
+   "2025-06-30"
+  ],
+  "source": {
+   "advisory_database": "https://github.com/github/advisory-database",
+   "commit": "601dd2b0d6370c5f45e4904fcd004de3d2d37502",
+   "paths": [
+    "advisories/github-reviewed/2025/04",
+    "advisories/github-reviewed/2025/05",
+    "advisories/github-reviewed/2025/06"
+   ]
+  },
+  "candidates": {
+   "file": "candidates-q8.json",
+   "advisories": 825,
+   "rows": 388,
+   "sha256": "d341bb971504a6ef656ae6c85a4da8be77442115d2e8cc426a30caa69ae3d3ca",
+   "prefilter": "Q7 prefilter; reconstructed bytes reproduce the registered Q7 candidate SHA-256",
+   "prefilter_drops": {
+    "no_github_fix_commit": 318,
+    "ecosystem": 8,
+    "multiple_fix_commits": 85,
+    "withdrawn": 16,
+    "noncanonical_fix_reference_only": 4,
+    "multi_ecosystem": 6
+   }
+  },
+  "registered": 120,
+  "counts": {
+   "npm": 16,
+   "Go": 20,
+   "Maven": 20,
+   "Packagist": 28,
+   "PyPI": 29,
+   "NuGet": 6,
+   "RubyGems": 1
+  },
+  "harness_drops": {
+   "family": 248,
+   "prior_id": 7,
+   "prior_fix": 1,
+   "duplicate_fix": 6,
+   "repository_cap": 6
+  },
+  "exclusions": {
+   "main_evidence_commit": "74b92994bcb6ae624e22208b6045db1da11dad3b",
+   "claude_study_ledger": "claude-studies-q7.json",
+   "claude_study_ledger_sha256": "3382e2ae1a3a7d34557880d05a778c91828aea7150a1ae8809a425e2f3bf560d",
+   "prior_ids": 11814,
+   "prior_fix_commits": 93117,
+   "prior_set_sha256": "cd8196798717ba37e52cae302dde158ba5a3ed998043995d1293ba9e4f086ccc"
+  },
+  "freeze": "node scripts/recall_harness.mjs freeze --candidates candidates-q8.json --from 2025-04-01 --to 2025-06-30 --out heldout-recall-manifest-20261206-q8.json --exclude-dir docs/evidence --exclude-dir <Claude study ledger directory>",
+  "isolation": "nothing read",
+  "isolation_scope": "Advisory and prior-study identifiers only. No Q8 case source, fix diff, scan output, or label was read."
+ }
+}
