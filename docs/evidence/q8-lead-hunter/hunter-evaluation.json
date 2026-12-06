@@ -1,0 +1,6196 @@
+{
+ "schema": "factory.lead-hunter-evaluation.v1",
+ "hunter_version": "hunter.v3",
+ "notice": "Review leads, not findings: each line is a place a reviewer should read first. On the Q6 held-out set about one in seven top-ranked leads was a real weakness; confirm each one before reporting it.",
+ "top": 8,
+ "manifest_cases_sha256": "47781336e83870902a72a2c9537fd6523a46073c8bee8380a83be4ded499a867",
+ "inputs": {
+  "score": "6cf37e6cfaf8e586bc8a8fc83d7b4f130de7ff349dd651b8d0603ec60f97285f",
+  "baseline": "504ca063df34a9582f382dcbeac3fee58da34c8af02cf8feac99e0741690e0eb",
+  "items": "85fe73631c625655b1fa3f3c803286799dcce02b158a2b167f658c8beabee8ae",
+  "findings": "fef79c9de2204921a3db9dbc3962165610300a21164fafd6416b625947ccacde",
+  "subset": "8e7f5f7f872bd121137a0957706ad8b70245eabff0c7acd81ff45fff13074ea7"
+ },
+ "registered": 120,
+ "baseline": {
+  "hits": 10,
+  "of": 120,
+  "rate": 0.0833,
+  "wilson95": [
+   0.0459,
+   0.1466
+  ],
+  "deleted_line": {
+   "hits": 9,
+   "of": 120,
+   "rate": 0.075,
+   "wilson95": [
+    0.04,
+    0.1364
+   ]
+  },
+  "chance": {
+   "hunk_expected": 6.8,
+   "hunk_above_chance": 3.2,
+   "deleted_expected": 2.4,
+   "deleted_above_chance": 6.6
+  }
+ },
+ "sink_coverage": {
+  "hits": 50,
+  "of": 120,
+  "rate": 0.4167,
+  "wilson95": [
+   0.3324,
+   0.5061
+  ],
+  "deleted_line": {
+   "hits": 42,
+   "of": 120,
+   "rate": 0.35,
+   "wilson95": [
+    0.2705,
+    0.4388
+   ]
+  },
+  "chance": {
+   "hunk_expected": 37.3,
+   "hunk_above_chance": 12.7,
+   "deleted_expected": 16,
+   "deleted_above_chance": 26
+  }
+ },
+ "hunter": {
+  "hits": 78,
+  "of": 120,
+  "rate": 0.65,
+  "wilson95": [
+   0.5612,
+   0.7295
+  ],
+  "deleted_line": {
+   "hits": 62,
+   "of": 120,
+   "rate": 0.5167,
+   "wilson95": [
+    0.4281,
+    0.6042
+   ]
+  },
+  "chance": {
+   "hunk_expected": 38.7,
+   "hunk_above_chance": 39.3,
+   "deleted_expected": 14.1,
+   "deleted_above_chance": 47.9
+  }
+ },
+ "static_union": {
+  "hits": 50,
+  "of": 120,
+  "rate": 0.4167,
+  "wilson95": [
+   0.3324,
+   0.5061
+  ],
+  "deleted_line": {
+   "hits": 42,
+   "of": 120,
+   "rate": 0.35,
+   "wilson95": [
+    0.2705,
+    0.4388
+   ]
+  },
+  "chance": {
+   "hunk_expected": 38.6,
+   "hunk_above_chance": 11.4,
+   "deleted_expected": 16.4,
+   "deleted_above_chance": 25.6
+  }
+ },
+ "union": {
+  "hits": 81,
+  "of": 120,
+  "rate": 0.675,
+  "wilson95": [
+   0.5869,
+   0.7522
+  ],
+  "deleted_line": {
+   "hits": 64,
+   "of": 120,
+   "rate": 0.5333,
+   "wilson95": [
+    0.4444,
+    0.6202
+   ]
+  },
+  "chance": {
+   "hunk_expected": 53.8,
+   "hunk_above_chance": 27.2,
+   "deleted_expected": 23.6,
+   "deleted_above_chance": 40.4
+  }
+ },
+ "hunter_lines_per_scored_case": 8.49,
+ "subset": {
+  "registered": 63,
+  "baseline": {
+   "hits": 5,
+   "of": 63,
+   "rate": 0.0794,
+   "wilson95": [
+    0.0344,
+    0.1727
+   ],
+   "deleted_line": {
+    "hits": 5,
+    "of": 63,
+    "rate": 0.0794,
+    "wilson95": [
+     0.0344,
+     0.1727
+    ]
+   },
+   "chance": {
+    "hunk_expected": 3.2,
+    "hunk_above_chance": 1.8,
+    "deleted_expected": 1.7,
+    "deleted_above_chance": 3.3
+   }
+  },
+  "sink_coverage": {
+   "hits": 30,
+   "of": 63,
+   "rate": 0.4762,
+   "wilson95": [
+    0.3578,
+    0.5973
+   ],
+   "deleted_line": {
+    "hits": 23,
+    "of": 63,
+    "rate": 0.3651,
+    "wilson95": [
+     0.2572,
+     0.4885
+    ]
+   },
+   "chance": {
+    "hunk_expected": 21.5,
+    "hunk_above_chance": 8.5,
+    "deleted_expected": 9.1,
+    "deleted_above_chance": 13.9
+   }
+  },
+  "hunter": {
+   "hits": 39,
+   "of": 63,
+   "rate": 0.619,
+   "wilson95": [
+    0.4956,
+    0.7288
+   ],
+   "deleted_line": {
+    "hits": 32,
+    "of": 63,
+    "rate": 0.5079,
+    "wilson95": [
+     0.3876,
+     0.6273
+    ]
+   },
+   "chance": {
+    "hunk_expected": 20.5,
+    "hunk_above_chance": 18.5,
+    "deleted_expected": 6.8,
+    "deleted_above_chance": 25.2
+   }
+  },
+  "static_union": {
+   "hits": 30,
+   "of": 63,
+   "rate": 0.4762,
+   "wilson95": [
+    0.3578,
+    0.5973
+   ],
+   "deleted_line": {
+    "hits": 23,
+    "of": 63,
+    "rate": 0.3651,
+    "wilson95": [
+     0.2572,
+     0.4885
+    ]
+   },
+   "chance": {
+    "hunk_expected": 21.7,
+    "hunk_above_chance": 8.3,
+    "deleted_expected": 9.2,
+    "deleted_above_chance": 13.8
+   }
+  },
+  "union": {
+   "hits": 41,
+   "of": 63,
+   "rate": 0.6508,
+   "wilson95": [
+    0.5275,
+    0.7567
+   ],
+   "deleted_line": {
+    "hits": 34,
+    "of": 63,
+    "rate": 0.5397,
+    "wilson95": [
+     0.4179,
+     0.6569
+    ]
+   },
+   "chance": {
+    "hunk_expected": 29,
+    "hunk_above_chance": 12,
+    "deleted_expected": 12.1,
+    "deleted_above_chance": 21.9
+   }
+  },
+  "hunter_lines_per_scored_case": 8.42
+ },
+ "unreadable_cases": [],
+ "cases": [
+  {
+   "case": "GHSA-3q26-f695-pp76",
+   "lines": 87,
+   "hunk_findings": [
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitAdd/logic.ts",
+     166
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitAdd/logic.ts",
+     126
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitAdd/logic.ts",
+     169
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitAdd/logic.ts",
+     135
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitBranch/logic.ts",
+     274
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitBranch/logic.ts",
+     275
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitBranch/logic.ts",
+     317
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitBranch/logic.ts",
+     295
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitBranch/logic.ts",
+     229
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitBranch/logic.ts",
+     281
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitCheckout/logic.ts",
+     117
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitCheckout/logic.ts",
+     131
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitCheckout/logic.ts",
+     136
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitCheckout/logic.ts",
+     121
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitCherryPick/logic.ts",
+     151
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitCherryPick/logic.ts",
+     143
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitCherryPick/logic.ts",
+     156
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitClean/logic.ts",
+     158
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitClean/logic.ts",
+     171
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitClone/logic.ts",
+     167
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitClone/logic.ts",
+     161
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitClone/logic.ts",
+     172
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitCommit/logic.ts",
+     161
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitCommit/logic.ts",
+     163
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitCommit/logic.ts",
+     202
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitCommit/logic.ts",
+     215
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitCommit/logic.ts",
+     243
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitDiff/logic.ts",
+     154
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitDiff/logic.ts",
+     157
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitDiff/logic.ts",
+     165
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitDiff/logic.ts",
+     213
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitDiff/logic.ts",
+     172
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitFetch/logic.ts",
+     119
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitFetch/logic.ts",
+     137
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitFetch/logic.ts",
+     115
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitInit/logic.ts",
+     131
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitInit/logic.ts",
+     134
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitInit/logic.ts",
+     138
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitLog/logic.ts",
+     213
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitLog/logic.ts",
+     193
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitLog/logic.ts",
+     201
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitLog/logic.ts",
+     179
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitLog/logic.ts",
+     220
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitMerge/logic.ts",
+     170
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitMerge/logic.ts",
+     163
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitMerge/logic.ts",
+     153
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitMerge/logic.ts",
+     177
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitPull/logic.ts",
+     128
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitPull/logic.ts",
+     156
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitPull/logic.ts",
+     138
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitPush/logic.ts",
+     174
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitPush/logic.ts",
+     222
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitPush/logic.ts",
+     194
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitRebase/logic.ts",
+     191
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitRebase/logic.ts",
+     196
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitRebase/logic.ts",
+     193
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitRebase/logic.ts",
+     197
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitRebase/logic.ts",
+     185
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitRebase/logic.ts",
+     220
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitRemote/logic.ts",
+     205
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitRemote/logic.ts",
+     210
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitRemote/logic.ts",
+     147
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitReset/logic.ts",
+     113
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitReset/logic.ts",
+     124
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitReset/logic.ts",
+     117
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitReset/logic.ts",
+     134
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitShow/logic.ts",
+     144
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitShow/logic.ts",
+     149
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitStash/logic.ts",
+     271
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitStash/logic.ts",
+     268
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitStash/logic.ts",
+     277
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitStash/logic.ts",
+     176
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitStatus/logic.ts",
+     260
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitStatus/logic.ts",
+     286
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitTag/logic.ts",
+     217
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitTag/logic.ts",
+     214
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitTag/logic.ts",
+     198
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitTag/logic.ts",
+     239
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitWorktree/logic.ts",
+     326
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitWorktree/logic.ts",
+     328
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitWorktree/logic.ts",
+     402
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitWorktree/logic.ts",
+     282
+    ],
+    [
+     "hunter.cmd",
+     "src/mcp-server/tools/gitWorktree/logic.ts",
+     382
+    ]
+   ],
+   "baseline": {
+    "hit": true,
+    "deleted": true,
+    "leads": 92,
+    "chance": {
+     "hunk": 0.9999999999240123,
+     "deleted": 0.9975155897750125
+    }
+   },
+   "sink": {
+    "hit": true,
+    "deleted": true,
+    "leads": 65,
+    "chance": {
+     "hunk": 0.9999999291198122,
+     "deleted": 0.9855566265188612
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 86,
+    "chance": {
+     "hunk": 0.9999999996527082,
+     "deleted": 0.9963263307863622
+    }
+   },
+   "static_union_chance": {
+    "hunk": 1,
+    "deleted": 0.9999641167352401
+   },
+   "union_chance": {
+    "hunk": 1,
+    "deleted": 0.999999868176755
+   }
+  },
+  {
+   "case": "GHSA-w7qc-6grj-w7r8",
+   "lines": 7,
+   "hunk_findings": [
+    [
+     "hunter.cmd",
+     "http/commands.go",
+     71
+    ],
+    [
+     "hunter.cmd",
+     "runner/parser.go",
+     29
+    ],
+    [
+     "hunter.cmd",
+     "users/users.go",
+     114
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": false,
+    "deleted": false,
+    "leads": 1,
+    "chance": {
+     "hunk": 0.25459317585301844,
+     "deleted": 0.07874015748031493
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 6,
+    "chance": {
+     "hunk": 0.8284620616193343,
+     "deleted": 0.3886458780034019
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.25459317585301844,
+    "deleted": 0.07874015748031493
+   },
+   "union_chance": {
+    "hunk": 0.8721344501309474,
+    "deleted": 0.4367839978456537
+   }
+  },
+  {
+   "case": "GHSA-m964-fjrh-xxq2",
+   "lines": 2,
+   "hunk_findings": [
+    [
+     "hunter.deser",
+     "server/src/main/java/org/apache/seata/server/cluster/raft/sync/RaftSyncMessageSerializer.java",
+     66
+    ],
+    [
+     "hunter.deser",
+     "server/src/main/java/org/apache/seata/server/cluster/raft/sync/RaftSyncMessageSerializer.java",
+     82
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": true,
+    "deleted": true,
+    "leads": 10,
+    "chance": {
+     "hunk": 0.9939533824,
+     "deleted": 0.34223622527491027
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 2,
+    "chance": {
+     "hunk": 0.64,
+     "deleted": 0.08036817882971725
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.9939533824,
+    "deleted": 0.34223622527491027
+   },
+   "union_chance": {
+    "hunk": 0.997823217664,
+    "deleted": 0.3950995019497261
+   }
+  },
+  {
+   "case": "GHSA-277f-37gw-9gmq",
+   "lines": 3,
+   "hunk_findings": [
+    [
+     "hunter.cmd-path",
+     "ajax/networking/get_wgkey.php",
+     13
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 1,
+    "chance": {
+     "hunk": 0.43999999999999995,
+     "deleted": 0.040000000000000036
+    }
+   },
+   "sink": {
+    "hit": false,
+    "deleted": false,
+    "leads": 3,
+    "chance": {
+     "hunk": 0.824384,
+     "deleted": 0.11526400000000014
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": false,
+    "leads": 1,
+    "chance": {
+     "hunk": 0.43999999999999995,
+     "deleted": 0.040000000000000036
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.90165504,
+    "deleted": 0.15065344000000014
+   },
+   "union_chance": {
+    "hunk": 0.9449268224,
+    "deleted": 0.18462730240000014
+   }
+  },
+  {
+   "case": "GHSA-v9w6-9hq9-33ch",
+   "lines": 3,
+   "hunk_findings": [
+    [
+     "hunter.path",
+     "lightrag/api/routers/document_routes.py",
+     995
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": true,
+    "deleted": true,
+    "leads": 24,
+    "chance": {
+     "hunk": 0.4754636177244883,
+     "deleted": 0.05757212878719342
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 3,
+    "chance": {
+     "hunk": 0.07748815310708168,
+     "deleted": 0.007384585444435321
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.4754636177244883,
+    "deleted": 0.05757212878719342
+   },
+   "union_chance": {
+    "hunk": 0.5161089732244879,
+    "deleted": 0.06453156792738168
+   }
+  },
+  {
+   "case": "GHSA-xj56-p8mm-qmxj",
+   "lines": 2,
+   "hunk_findings": [],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": false,
+    "deleted": false,
+    "leads": 7,
+    "chance": {
+     "hunk": 0.29094281847826675,
+     "deleted": 0.030105265167141182
+    }
+   },
+   "hunter": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.29094281847826675,
+    "deleted": 0.030105265167141182
+   },
+   "union_chance": {
+    "hunk": 0.29094281847826675,
+    "deleted": 0.030105265167141182
+   }
+  },
+  {
+   "case": "GHSA-6f6r-m9pv-67jw",
+   "lines": 6,
+   "hunk_findings": [
+    [
+     "hunter.cmd",
+     "src/index.ts",
+     224
+    ],
+    [
+     "hunter.cmd",
+     "src/index.ts",
+     183
+    ],
+    [
+     "hunter.cmd",
+     "src/index.ts",
+     141
+    ],
+    [
+     "hunter.cmd-path",
+     "src/index.ts",
+     396
+    ],
+    [
+     "hunter.cmd",
+     "src/index.ts",
+     276
+    ],
+    [
+     "hunter.cmd",
+     "src/index.ts",
+     318
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 6,
+    "chance": {
+     "hunk": 0.9316303883402208,
+     "deleted": 0.35187316765828847
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0,
+    "deleted": 0
+   },
+   "union_chance": {
+    "hunk": 0.9316303883402208,
+    "deleted": 0.35187316765828847
+   }
+  },
+  {
+   "case": "GHSA-65gg-3w2w-hr4h",
+   "lines": 5,
+   "hunk_findings": [
+    [
+     "hunter.tls",
+     "pkg/machine/ocipull/ociartifact.go",
+     220
+    ],
+    [
+     "hunter.tls",
+     "pkg/machine/ocipull/pull.go",
+     49
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": true,
+    "deleted": true,
+    "leads": 2,
+    "chance": {
+     "hunk": 0.14728918107296485,
+     "deleted": 0.017936855774693616
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 4,
+    "chance": {
+     "hunk": 0.2728842592847851,
+     "deleted": 0.0355519807543051
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.14728918107296485,
+    "deleted": 0.017936855774693616
+   },
+   "union_chance": {
+    "hunk": 0.37998054127999137,
+    "deleted": 0.05285114577770411
+   }
+  },
+  {
+   "case": "GHSA-hwpg-x5hw-vpv9",
+   "lines": 7,
+   "hunk_findings": [
+    [
+     "hunter.xss",
+     "changedetectionio/model/Watch.py",
+     691
+    ],
+    [
+     "hunter.xss",
+     "changedetectionio/model/Watch.py",
+     696
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": true,
+    "deleted": true,
+    "leads": 15,
+    "chance": {
+     "hunk": 0.5254378549956186,
+     "deleted": 0.07995578256901614
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 5,
+    "chance": {
+     "hunk": 0.21999444174222615,
+     "deleted": 0.02739559237160183
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.5254378549956186,
+    "deleted": 0.07995578256901614
+   },
+   "union_chance": {
+    "hunk": 0.6298388891578508,
+    "deleted": 0.10516093891360478
+   }
+  },
+  {
+   "case": "GHSA-pf4h-vrv6-cmvr",
+   "lines": 21,
+   "hunk_findings": [
+    [
+     "hunter.xss",
+     "DNN Platform/Library/Services/Tokens/BaseCustomTokenReplace.cs",
+     162
+    ],
+    [
+     "hunter.xss",
+     "DNN Platform/Library/Services/Tokens/BaseTokenReplace.cs",
+     109
+    ],
+    [
+     "hunter.xss",
+     "DNN Platform/Library/Services/Tokens/BaseTokenReplace.cs",
+     106
+    ],
+    [
+     "hunter.xss",
+     "DNN Platform/Library/UI/Modules/Html5/Html5ModuleTokenReplace.cs",
+     56
+    ],
+    [
+     "hunter.xss",
+     "DNN Platform/Library/UI/Skins/Controls/LanguageTokenReplace.cs",
+     21
+    ],
+    [
+     "hunter.xss",
+     "DNN Platform/Modules/Groups/Components/GroupItemTokenReplace.cs",
+     24
+    ],
+    [
+     "hunter.xss",
+     "DNN Platform/Modules/Journal/Components/JournalItemTokenReplace.cs",
+     17
+    ],
+    [
+     "hunter.xss",
+     "DNN Platform/Modules/Journal/Components/JournalItemTokenReplace.cs",
+     13
+    ],
+    [
+     "hunter.xss",
+     "DNN Platform/Modules/Journal/Components/JournalParser.cs",
+     439
+    ],
+    [
+     "hunter.xss",
+     "DNN Platform/Modules/Journal/Components/JournalParser.cs",
+     420
+    ],
+    [
+     "hunter.xss",
+     "DNN Platform/Modules/Journal/Components/JournalParser.cs",
+     199
+    ],
+    [
+     "hunter.xss",
+     "DNN Platform/Modules/Journal/Components/JournalParser.cs",
+     351
+    ],
+    [
+     "hunter.xss",
+     "DNN Platform/Modules/Journal/Components/JournalParser.cs",
+     331
+    ],
+    [
+     "hunter.code-xss",
+     "DNN Platform/Modules/Journal/Components/JournalParser.cs",
+     232
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": true,
+    "deleted": true,
+    "leads": 6,
+    "chance": {
+     "hunk": 0.9568524975742143,
+     "deleted": 0.4793155805968906
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 17,
+    "chance": {
+     "hunk": 0.9998643641869049,
+     "deleted": 0.8426157326644839
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.9568524975742143,
+    "deleted": 0.4793155805968906
+   },
+   "union_chance": {
+    "hunk": 0.9999941476534254,
+    "deleted": 0.918052464139223
+   }
+  },
+  {
+   "case": "GHSA-24wv-6c99-f843",
+   "lines": 2,
+   "hunk_findings": [],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "hunter": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0,
+    "deleted": 0
+   },
+   "union_chance": {
+    "hunk": 0,
+    "deleted": 0
+   }
+  },
+  {
+   "case": "GHSA-6q65-j4jw-9cg8",
+   "lines": 2,
+   "hunk_findings": [],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": true,
+    "deleted": false,
+    "leads": 3,
+    "chance": {
+     "hunk": 0.2539147496446852,
+     "deleted": 0
+    }
+   },
+   "hunter": {
+    "hit": false,
+    "deleted": false,
+    "leads": 2,
+    "chance": {
+     "hunk": 0.17739318550567862,
+     "deleted": 0
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.2539147496446852,
+    "deleted": 0
+   },
+   "union_chance": {
+    "hunk": 0.3862651888640163,
+    "deleted": 0
+   }
+  },
+  {
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "lines": 44,
+   "hunk_findings": [
+    [
+     "hunter.path",
+     "src/upsonic/client/knowledge_base/knowledge_base.py",
+     90
+    ],
+    [
+     "hunter.path",
+     "src/upsonic/client/markdown/markdown.py",
+     25
+    ],
+    [
+     "hunter.path",
+     "src/upsonic/client/markdown/markdown.py",
+     39
+    ],
+    [
+     "hunter.path",
+     "src/upsonic/client/markdown/markdown.py",
+     43
+    ],
+    [
+     "hunter.path",
+     "src/upsonic/client/others/others.py",
+     33
+    ],
+    [
+     "hunter.path",
+     "src/upsonic/server/level_utilized/cu/edit.py",
+     88
+    ],
+    [
+     "hunter.path",
+     "src/upsonic/server/markdown/server/server.py",
+     39
+    ],
+    [
+     "hunter.path",
+     "src/upsonic/tools.py",
+     1486
+    ],
+    [
+     "hunter.path",
+     "src/upsonic/tools.py",
+     1482
+    ],
+    [
+     "hunter.path",
+     "src/upsonic/tools.py",
+     1545
+    ],
+    [
+     "hunter.path",
+     "src/upsonic/tools_server/server/function_tools.py",
+     204
+    ],
+    [
+     "hunter.path",
+     "src/upsonic/tools_server/server/tools.py",
+     622
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": true,
+    "deleted": true,
+    "leads": 27,
+    "chance": {
+     "hunk": 1,
+     "deleted": 1
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 13,
+    "chance": {
+     "hunk": 0.9999999998884092,
+     "deleted": 0.9999999992605275
+    }
+   },
+   "static_union_chance": {
+    "hunk": 1,
+    "deleted": 1
+   },
+   "union_chance": {
+    "hunk": 1,
+    "deleted": 1
+   }
+  },
+  {
+   "case": "GHSA-f5cx-h789-j959",
+   "lines": 3,
+   "hunk_findings": [
+    [
+     "hunter.deser",
+     "math/src/main/java/com/powsybl/math/matrix/SparseMatrix.java",
+     490
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": true,
+    "deleted": false,
+    "leads": 5,
+    "chance": {
+     "hunk": 0.3249384269699841,
+     "deleted": 0.03816340480637981
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": false,
+    "leads": 1,
+    "chance": {
+     "hunk": 0.07558139534883723,
+     "deleted": 0.007751937984496138
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.3249384269699841,
+    "deleted": 0.03816340480637981
+   },
+   "union_chance": {
+    "hunk": 0.3759605226059737,
+    "deleted": 0.04561950244353974
+   }
+  },
+  {
+   "case": "GHSA-2hcm-q3f4-fjgw",
+   "lines": 4,
+   "hunk_findings": [
+    [
+     "hunter.path",
+     "artifact/image/layerscanning/image/image.go",
+     556
+    ],
+    [
+     "hunter.path",
+     "artifact/image/layerscanning/image/image.go",
+     691
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": true,
+    "deleted": true,
+    "leads": 16,
+    "chance": {
+     "hunk": 0.9882485273254988,
+     "deleted": 0.42407556558185167
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 4,
+    "chance": {
+     "hunk": 0.6707520544156825,
+     "deleted": 0.12885313889715766
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.9882485273254988,
+    "deleted": 0.42407556558185167
+   },
+   "union_chance": {
+    "hunk": 0.9961308517643302,
+    "deleted": 0.49828523672420033
+   }
+  },
+  {
+   "case": "GHSA-2hw3-h8qx-hqqp",
+   "lines": 1,
+   "hunk_findings": [
+    [
+     "hunter.xss",
+     "src/pages/home/previews/markdown_with_word_wrap.tsx",
+     8
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": true,
+    "deleted": false,
+    "leads": 1,
+    "chance": {
+     "hunk": 0.9285714285714286,
+     "deleted": 0.0714285714285714
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 1,
+    "chance": {
+     "hunk": 0.9285714285714286,
+     "deleted": 0.0714285714285714
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.9285714285714286,
+    "deleted": 0.0714285714285714
+   },
+   "union_chance": {
+    "hunk": 0.9948979591836735,
+    "deleted": 0.1377551020408163
+   }
+  },
+  {
+   "case": "GHSA-px2c-r924-mwcc",
+   "lines": 5,
+   "hunk_findings": [
+    [
+     "hunter.tls",
+     "src/Couchbase/Core/IO/Authentication/X509/CertificateFactory.cs",
+     125
+    ],
+    [
+     "hunter.tls",
+     "src/Couchbase/Core/IO/Authentication/X509/CertificateFactory.cs",
+     103
+    ],
+    [
+     "hunter.tls",
+     "src/Couchbase/Core/IO/Connections/ConnectionFactory.cs",
+     137
+    ],
+    [
+     "hunter.tls",
+     "src/Couchbase/Core/IO/HTTP/CouchbaseHttpClientFactory.cs",
+     157
+    ],
+    [
+     "hunter.tls",
+     "src/Couchbase/Core/IO/HTTP/CouchbaseHttpClientFactory.cs",
+     230
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": true,
+    "deleted": false,
+    "leads": 11,
+    "chance": {
+     "hunk": 0.889837941050047,
+     "deleted": 0.5998697405575293
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 5,
+    "chance": {
+     "hunk": 0.6330896014780111,
+     "deleted": 0.3405491193091652
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.889837941050047,
+    "deleted": 0.5998697405575293
+   },
+   "union_chance": {
+    "hunk": 0.9595803950486699,
+    "deleted": 0.7361337480196105
+   }
+  },
+  {
+   "case": "GHSA-7pr5-w74r-jjj7",
+   "lines": 4,
+   "hunk_findings": [],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": false,
+    "deleted": false,
+    "leads": 2,
+    "chance": {
+     "hunk": 0.1891466948181757,
+     "deleted": 0.009456211675389237
+    }
+   },
+   "hunter": {
+    "hit": false,
+    "deleted": false,
+    "leads": 3,
+    "chance": {
+     "hunk": 0.26984773467039525,
+     "deleted": 0.014150731999202582
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.1891466948181757,
+    "deleted": 0.009456211675389237
+   },
+   "union_chance": {
+    "hunk": 0.4079536223714937,
+    "deleted": 0.023473131357445665
+   }
+  },
+  {
+   "case": "GHSA-rvqx-wpfh-mfx7",
+   "lines": 2,
+   "hunk_findings": [
+    [
+     "hunter.code",
+     "src/backend/base/langflow/api/v1/validate.py",
+     15
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": false,
+    "leads": 2,
+    "chance": {
+     "hunk": 0.609375,
+     "deleted": 0.04123263888888895
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0,
+    "deleted": 0
+   },
+   "union_chance": {
+    "hunk": 0.609375,
+    "deleted": 0.04123263888888895
+   }
+  },
+  {
+   "case": "GHSA-7f3f-x5f5-79gw",
+   "lines": 25,
+   "hunk_findings": [],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": false,
+    "deleted": false,
+    "leads": 60,
+    "chance": {
+     "hunk": 0.47856995528147395,
+     "deleted": 0.09392924536461511
+    }
+   },
+   "hunter": {
+    "hit": false,
+    "deleted": false,
+    "leads": 18,
+    "chance": {
+     "hunk": 0.17745661235127763,
+     "deleted": 0.02915782654140664
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.47856995528147395,
+    "deleted": 0.09392924536461511
+   },
+   "union_chance": {
+    "hunk": 0.5711011645953987,
+    "deleted": 0.12034829926251511
+   }
+  },
+  {
+   "case": "GHSA-8pcp-r83j-fc92",
+   "lines": 7,
+   "hunk_findings": [
+    [
+     "hunter.path",
+     "salt/master.py",
+     1559
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": true,
+    "deleted": true,
+    "leads": 9,
+    "chance": {
+     "hunk": 0.051574190920434027,
+     "deleted": 0.013991222655806324
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": false,
+    "leads": 7,
+    "chance": {
+     "hunk": 0.040348100334728576,
+     "deleted": 0.010899076290529996
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.051574190920434027,
+    "deleted": 0.013991222655806324
+   },
+   "union_chance": {
+    "hunk": 0.08984137062522246,
+    "deleted": 0.024737807543212864
+   }
+  },
+  {
+   "case": "GHSA-cf8v-5mrc-jv7f",
+   "lines": 6,
+   "hunk_findings": [
+    [
+     "hunter.path",
+     "openc3-cosmos-cmd-tlm-api/app/controllers/application_controller.rb",
+     77
+    ],
+    [
+     "hunter.path",
+     "openc3-cosmos-cmd-tlm-api/app/controllers/application_controller.rb",
+     79
+    ],
+    [
+     "hunter.path",
+     "openc3-cosmos-script-runner-api/app/controllers/application_controller.rb",
+     88
+    ],
+    [
+     "hunter.path",
+     "openc3-cosmos-script-runner-api/app/controllers/application_controller.rb",
+     90
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": false,
+    "leads": 4,
+    "chance": {
+     "hunk": 0.6084346374576381,
+     "deleted": 0.03921088111557369
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0,
+    "deleted": 0
+   },
+   "union_chance": {
+    "hunk": 0.6084346374576381,
+    "deleted": 0.03921088111557369
+   }
+  },
+  {
+   "case": "GHSA-m63q-4hr8-5r5h",
+   "lines": 2,
+   "hunk_findings": [],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": false,
+    "deleted": false,
+    "leads": 4,
+    "chance": {
+     "hunk": 0.23279216435603933,
+     "deleted": 0
+    }
+   },
+   "hunter": {
+    "hit": false,
+    "deleted": false,
+    "leads": 1,
+    "chance": {
+     "hunk": 0.0641025641025641,
+     "deleted": 0
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.23279216435603933,
+    "deleted": 0
+   },
+   "union_chance": {
+    "hunk": 0.28197215382039575,
+    "deleted": 0
+   }
+  },
+  {
+   "case": "GHSA-r546-h3ff-q585",
+   "lines": 13,
+   "hunk_findings": [
+    [
+     "hunter.path",
+     "salt/returners/local_cache.py",
+     258
+    ],
+    [
+     "hunter.path",
+     "salt/utils/verify.py",
+     536
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": true,
+    "deleted": true,
+    "leads": 44,
+    "chance": {
+     "hunk": 0.6407183481843408,
+     "deleted": 0.1456884588491083
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 11,
+    "chance": {
+     "hunk": 0.22579003003728293,
+     "deleted": 0.03860010944197678
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.6407183481843408,
+    "deleted": 0.1456884588491083
+   },
+   "union_chance": {
+    "hunk": 0.7218405631396432,
+    "deleted": 0.1786649778350765
+   }
+  },
+  {
+   "case": "GHSA-6xp3-p59p-q4fj",
+   "lines": 5,
+   "hunk_findings": [],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "hunter": {
+    "hit": false,
+    "deleted": false,
+    "leads": 5,
+    "chance": {
+     "hunk": 0.5022742621765042,
+     "deleted": 0.053982740460400414
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0,
+    "deleted": 0
+   },
+   "union_chance": {
+    "hunk": 0.5022742621765042,
+    "deleted": 0.053982740460400414
+   }
+  },
+  {
+   "case": "GHSA-prwh-7838-xf82",
+   "lines": 4,
+   "hunk_findings": [],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "hunter": {
+    "hit": false,
+    "deleted": false,
+    "leads": 4,
+    "chance": {
+     "hunk": 0.32657815878641294,
+     "deleted": 0.07319471915135112
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0,
+    "deleted": 0
+   },
+   "union_chance": {
+    "hunk": 0.32657815878641294,
+    "deleted": 0.07319471915135112
+   }
+  },
+  {
+   "case": "GHSA-2977-5php-6789",
+   "lines": 18,
+   "hunk_findings": [
+    [
+     "hunter.path",
+     "packages/core/src/data/utils.ts",
+     1061
+    ],
+    [
+     "hunter.path",
+     "packages/core/src/data/utils.ts",
+     772
+    ],
+    [
+     "hunter.path",
+     "packages/core/src/data/utils.ts",
+     808
+    ],
+    [
+     "hunter.path",
+     "packages/workers/src/data/utils.ts",
+     144
+    ],
+    [
+     "hunter.path",
+     "packages/workers/src/data/utils.ts",
+     159
+    ],
+    [
+     "hunter.path",
+     "packages/workers/src/data/utils.ts",
+     225
+    ],
+    [
+     "hunter.path",
+     "packages/workers/src/data/utils.ts",
+     134
+    ],
+    [
+     "hunter.path",
+     "packages/workers/src/worker/import/utils.ts",
+     90
+    ],
+    [
+     "hunter.path",
+     "packages/workers/src/worker/import/utils.ts",
+     99
+    ],
+    [
+     "hunter.path",
+     "packages/workers/src/worker/import/utils.ts",
+     172
+    ],
+    [
+     "hunter.path",
+     "packages/workers/src/worker/import/utils.ts",
+     178
+    ]
+   ],
+   "baseline": {
+    "hit": true,
+    "deleted": true,
+    "leads": 13,
+    "chance": {
+     "hunk": 0.8957411459435678,
+     "deleted": 0.18261393033945317
+    }
+   },
+   "sink": {
+    "hit": true,
+    "deleted": true,
+    "leads": 91,
+    "chance": {
+     "hunk": 0.9999998660969005,
+     "deleted": 0.7562241812817903
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 15,
+    "chance": {
+     "hunk": 0.9263702373423597,
+     "deleted": 0.20758169655159775
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.9999999860394163,
+    "deleted": 0.8007410416596406
+   },
+   "union_chance": {
+    "hunk": 0.9999999989720856,
+    "deleted": 0.8421035542850366
+   }
+  },
+  {
+   "case": "GHSA-m9jh-jf9h-x3h2",
+   "lines": 5,
+   "hunk_findings": [],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": false,
+    "deleted": false,
+    "leads": 3,
+    "chance": {
+     "hunk": 0.024985815785571464,
+     "deleted": 0.0031463007831236123
+    }
+   },
+   "hunter": {
+    "hit": false,
+    "deleted": false,
+    "leads": 3,
+    "chance": {
+     "hunk": 0.024985815785571464,
+     "deleted": 0.0031463007831236123
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.024985815785571464,
+    "deleted": 0.0031463007831236123
+   },
+   "union_chance": {
+    "hunk": 0.04934734058067247,
+    "deleted": 0.0062827023576293994
+   }
+  },
+  {
+   "case": "GHSA-2vc4-3hx7-v7v7",
+   "lines": 31,
+   "hunk_findings": [
+    [
+     "hunter.xss",
+     "system/backend/php/lib/HAXCMSSite.php",
+     1356
+    ],
+    [
+     "hunter.xss",
+     "system/backend/php/lib/Operations.php",
+     449
+    ],
+    [
+     "hunter.xss",
+     "system/backend/php/lib/Operations.php",
+     1097
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": true,
+    "deleted": true,
+    "leads": 73,
+    "chance": {
+     "hunk": 0.991773745253105,
+     "deleted": 0.6046479313198675
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 15,
+    "chance": {
+     "hunk": 0.6270789648638798,
+     "deleted": 0.17360344826970775
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.991773745253105,
+    "deleted": 0.6046479313198675
+   },
+   "union_chance": {
+    "hunk": 0.9969322565644945,
+    "deleted": 0.6732824137233009
+   }
+  },
+  {
+   "case": "GHSA-g4cf-pp4x-hqgw",
+   "lines": 5,
+   "hunk_findings": [
+    [
+     "hunter.cmd-path",
+     "src/routes/gitImportSite.js",
+     61
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 1,
+    "chance": {
+     "hunk": 0.5024154589371981,
+     "deleted": 0.4057971014492754
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0,
+    "deleted": 0
+   },
+   "union_chance": {
+    "hunk": 0.5024154589371981,
+    "deleted": 0.4057971014492754
+   }
+  },
+  {
+   "case": "GHSA-j226-63j7-qrqh",
+   "lines": 12,
+   "hunk_findings": [
+    [
+     "hunter.xss",
+     "resources/views/index.php",
+     175
+    ],
+    [
+     "hunter.xss",
+     "resources/views/index.php",
+     126
+    ],
+    [
+     "hunter.xss",
+     "resources/views/index.php",
+     211
+    ],
+    [
+     "hunter.xss",
+     "resources/views/index.php",
+     256
+    ],
+    [
+     "hunter.xss",
+     "resources/views/index.php",
+     239
+    ],
+    [
+     "hunter.xss",
+     "resources/views/index.php",
+     287
+    ],
+    [
+     "hunter.xss",
+     "resources/views/index.php",
+     290
+    ],
+    [
+     "hunter.path-xss",
+     "src/Controller.php",
+     158
+    ],
+    [
+     "hunter.xss",
+     "src/Controller.php",
+     144
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": true,
+    "deleted": true,
+    "leads": 15,
+    "chance": {
+     "hunk": 0.998155139262914,
+     "deleted": 0.8179220693563485
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 12,
+    "chance": {
+     "hunk": 0.9935021322117644,
+     "deleted": 0.7440201105853473
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.998155139262914,
+    "deleted": 0.8179220693563485
+   },
+   "union_chance": {
+    "hunk": 0.9999880123388427,
+    "deleted": 0.9533917114489893
+   }
+  },
+  {
+   "case": "GHSA-62gc-8jr5-x9pm",
+   "lines": 10,
+   "hunk_findings": [
+    [
+     "hunter.deser",
+     "inlong-manager/manager-pojo/src/main/java/org/apache/inlong/manager/pojo/util/MySQLSensitiveUrlUtils.java",
+     75
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 2,
+    "chance": {
+     "hunk": 0.053989887300143424,
+     "deleted": 0.006072860453424922
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0,
+    "deleted": 0
+   },
+   "union_chance": {
+    "hunk": 0.053989887300143424,
+    "deleted": 0.006072860453424922
+   }
+  },
+  {
+   "case": "GHSA-gw97-cqwg-xmh4",
+   "lines": 9,
+   "hunk_findings": [
+    [
+     "hunter.xss",
+     "src/main/java/io/gatling/jenkins/GatlingBuildAction.java",
+     84
+    ],
+    [
+     "hunter.xss",
+     "src/main/java/io/gatling/jenkins/GatlingPublisher.java",
+     159
+    ],
+    [
+     "hunter.xss",
+     "src/main/java/io/gatling/jenkins/ReportDownloader.java",
+     53
+    ],
+    [
+     "hunter.xss",
+     "src/main/java/io/gatling/jenkins/ReportViewer.java",
+     45
+    ],
+    [
+     "hunter.xss",
+     "src/main/java/io/gatling/jenkins/ReportViewer.java",
+     71
+    ],
+    [
+     "hunter.xss",
+     "src/main/java/io/gatling/jenkins/chart/Graph.java",
+     46
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": true,
+    "deleted": true,
+    "leads": 8,
+    "chance": {
+     "hunk": 0.9990924813153174,
+     "deleted": 0.8879587786109012
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 7,
+    "chance": {
+     "hunk": 0.9978216702215387,
+     "deleted": 0.8526990305211246
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.9990924813153174,
+    "deleted": 0.8879587786109012
+   },
+   "union_chance": {
+    "hunk": 0.9999980231250246,
+    "deleted": 0.9834962194677884
+   }
+  },
+  {
+   "case": "GHSA-v3c8-3pr6-gr7p",
+   "lines": 0,
+   "hunk_findings": [],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "hunter": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0,
+    "deleted": 0
+   },
+   "union_chance": {
+    "hunk": 0,
+    "deleted": 0
+   }
+  },
+  {
+   "case": "GHSA-cq37-g2qp-3c2p",
+   "lines": 3,
+   "hunk_findings": [
+    [
+     "hunter.path",
+     "astrbot/dashboard/routes/chat.py",
+     64
+    ],
+    [
+     "hunter.path",
+     "astrbot/dashboard/server.py",
+     79
+    ],
+    [
+     "hunter.path",
+     "astrbot/dashboard/server.py",
+     80
+    ]
+   ],
+   "baseline": {
+    "hit": true,
+    "deleted": true,
+    "leads": 3,
+    "chance": {
+     "hunk": 0.3325716281745704,
+     "deleted": 0.11285764773567841
+    }
+   },
+   "sink": {
+    "hit": true,
+    "deleted": true,
+    "leads": 2,
+    "chance": {
+     "hunk": 0.23627599243856323,
+     "deleted": 0.07672967863894142
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 3,
+    "chance": {
+     "hunk": 0.3325716281745704,
+     "deleted": 0.11285764773567841
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.4902689291092782,
+    "deleted": 0.1809277953319144
+   },
+   "union_chance": {
+    "hunk": 0.659791021286573,
+    "deleted": 0.2733663576764307
+   }
+  },
+  {
+   "case": "GHSA-v9m8-9xxp-q492",
+   "lines": 3,
+   "hunk_findings": [
+    [
+     "hunter.deser",
+     "src/Store/CookieStore.php",
+     463
+    ],
+    [
+     "hunter.deser",
+     "src/Store/CookieStore.php",
+     482
+    ],
+    [
+     "hunter.deser",
+     "src/Store/CookieStore.php",
+     433
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": true,
+    "deleted": true,
+    "leads": 6,
+    "chance": {
+     "hunk": 0.9964051458786529,
+     "deleted": 0.610688351954309
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 3,
+    "chance": {
+     "hunk": 0.9400428976571827,
+     "deleted": 0.37605156619661995
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.9964051458786529,
+    "deleted": 0.610688351954309
+   },
+   "union_chance": {
+    "hunk": 0.9997844629635388,
+    "deleted": 0.7570896069404783
+   }
+  },
+  {
+   "case": "GHSA-8cj5-5rvv-wf4v",
+   "lines": 4,
+   "hunk_findings": [
+    [
+     "hunter.path",
+     "index.js",
+     231
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": true,
+    "deleted": true,
+    "leads": 24,
+    "chance": {
+     "hunk": 0.9838269041325655,
+     "deleted": 0.7610063727599139
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 4,
+    "chance": {
+     "hunk": 0.4971186531717836,
+     "deleted": 0.21223311592145533
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.9838269041325655,
+    "deleted": 0.7610063727599139
+   },
+   "union_chance": {
+    "hunk": 0.9918668517678026,
+    "deleted": 0.8117287349544482
+   }
+  },
+  {
+   "case": "GHSA-6mcc-q3mg-3qg6",
+   "lines": 5,
+   "hunk_findings": [
+    [
+     "hunter.sql",
+     "llama-index-integrations/vector_stores/llama-index-vector-stores-duckdb/llama_index/vector_stores/duckdb/base.py",
+     324
+    ],
+    [
+     "hunter.sql",
+     "llama-index-integrations/vector_stores/llama-index-vector-stores-duckdb/llama_index/vector_stores/duckdb/base.py",
+     397
+    ]
+   ],
+   "baseline": {
+    "hit": true,
+    "deleted": true,
+    "leads": 3,
+    "chance": {
+     "hunk": 0.9327698254839568,
+     "deleted": 0.2976680384087793
+    }
+   },
+   "sink": {
+    "hit": true,
+    "deleted": true,
+    "leads": 14,
+    "chance": {
+     "hunk": 0.9999966222063614,
+     "deleted": 0.8077507360455924
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 5,
+    "chance": {
+     "hunk": 0.9888842083570432,
+     "deleted": 0.4450710426933565
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.9999997729103441,
+    "deleted": 0.8649771973324326
+   },
+   "union_chance": {
+    "hunk": 0.9999999974757187,
+    "deleted": 0.9250719369030661
+   }
+  },
+  {
+   "case": "GHSA-5wgp-vjxm-3x2r",
+   "lines": 4,
+   "hunk_findings": [
+    [
+     "hunter.sql",
+     "persistence/artist_repository.go",
+     132
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 4,
+    "chance": {
+     "hunk": 0.09465586625253675,
+     "deleted": 0.008898721119603992
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0,
+    "deleted": 0
+   },
+   "union_chance": {
+    "hunk": 0.09465586625253675,
+    "deleted": 0.008898721119603992
+   }
+  },
+  {
+   "case": "GHSA-3432-fmrf-7vmh",
+   "lines": 2,
+   "hunk_findings": [],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "hunter": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0,
+    "deleted": 0
+   },
+   "union_chance": {
+    "hunk": 0,
+    "deleted": 0
+   }
+  },
+  {
+   "case": "GHSA-532x-j9r7-8f73",
+   "lines": 2,
+   "hunk_findings": [
+    [
+     "hunter.deser",
+     "inlong-manager/manager-pojo/src/main/java/org/apache/inlong/manager/pojo/util/MySQLSensitiveUrlUtils.java",
+     122
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 2,
+    "chance": {
+     "hunk": 0.2319151622269915,
+     "deleted": 0.08249431889912895
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0,
+    "deleted": 0
+   },
+   "union_chance": {
+    "hunk": 0.2319151622269915,
+    "deleted": 0.08249431889912895
+   }
+  },
+  {
+   "case": "GHSA-g99h-56mw-8263",
+   "lines": 2,
+   "hunk_findings": [
+    [
+     "hunter.cmd",
+     "llama-index-cli/llama_index/cli/rag/base.py",
+     294
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": false,
+    "leads": 2,
+    "chance": {
+     "hunk": 0.24596058323986547,
+     "deleted": 0.020150616888319317
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0,
+    "deleted": 0
+   },
+   "union_chance": {
+    "hunk": 0.24596058323986547,
+    "deleted": 0.020150616888319317
+   }
+  },
+  {
+   "case": "GHSA-r324-vgr5-73c9",
+   "lines": 2,
+   "hunk_findings": [
+    [
+     "hunter.deser",
+     "inlong-manager/manager-pojo/src/main/java/org/apache/inlong/manager/pojo/util/MySQLSensitiveUrlUtils.java",
+     122
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 2,
+    "chance": {
+     "hunk": 0.17609467455621308,
+     "deleted": 0.030532544378698123
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0,
+    "deleted": 0
+   },
+   "union_chance": {
+    "hunk": 0.17609467455621308,
+    "deleted": 0.030532544378698123
+   }
+  },
+  {
+   "case": "GHSA-vrch-868g-9jx5",
+   "lines": 5,
+   "hunk_findings": [
+    [
+     "hunter.path",
+     "pkg/muxer/http/mux.go",
+     51
+    ],
+    [
+     "hunter.path",
+     "pkg/server/server_entrypoint_tcp.go",
+     574
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 5,
+    "chance": {
+     "hunk": 0.28321112944733895,
+     "deleted": 0.0636729235449015
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0,
+    "deleted": 0
+   },
+   "union_chance": {
+    "hunk": 0.28321112944733895,
+    "deleted": 0.0636729235449015
+   }
+  },
+  {
+   "case": "GHSA-8r88-6cj9-9fh5",
+   "lines": 6,
+   "hunk_findings": [
+    [
+     "hunter.path",
+     "src/GoTrueAdminApi.ts",
+     223
+    ],
+    [
+     "hunter.path",
+     "src/GoTrueAdminApi.ts",
+     245
+    ],
+    [
+     "hunter.path",
+     "src/GoTrueAdminApi.ts",
+     270
+    ],
+    [
+     "hunter.path",
+     "src/GoTrueAdminApi.ts",
+     293
+    ],
+    [
+     "hunter.path",
+     "src/GoTrueAdminApi.ts",
+     318
+    ],
+    [
+     "hunter.path",
+     "src/lib/helpers.ts",
+     359
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": true,
+    "deleted": false,
+    "leads": 16,
+    "chance": {
+     "hunk": 0.5680541468191349,
+     "deleted": 0.024016849512815686
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": false,
+    "leads": 6,
+    "chance": {
+     "hunk": 0.2700619704129682,
+     "deleted": 0.009074806833922033
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.5680541468191349,
+    "deleted": 0.024016849512815686
+   },
+   "union_chance": {
+    "hunk": 0.68470629504087,
+    "deleted": 0.032873708076649466
+   }
+  },
+  {
+   "case": "GHSA-5qwj-342r-h886",
+   "lines": 4,
+   "hunk_findings": [
+    [
+     "hunter.deser",
+     "pypickle/pypickle.py",
+     159
+    ],
+    [
+     "hunter.deser",
+     "pypickle/pypickle.py",
+     190
+    ],
+    [
+     "hunter.deser",
+     "pypickle/pypickle.py",
+     182
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": true,
+    "deleted": true,
+    "leads": 4,
+    "chance": {
+     "hunk": 0.8939672381082429,
+     "deleted": 0.6169596261811879
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 3,
+    "chance": {
+     "hunk": 0.8141853056168722,
+     "deleted": 0.5131071304627072
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.8939672381082429,
+    "deleted": 0.6169596261811879
+   },
+   "union_chance": {
+    "hunk": 0.9802975547544842,
+    "deleted": 0.8135003732427213
+   }
+  },
+  {
+   "case": "GHSA-pgp9-g5q8-j3wp",
+   "lines": 3,
+   "hunk_findings": [
+    [
+     "hunter.deser",
+     "inspiremusic/cli/model.py",
+     84
+    ],
+    [
+     "hunter.deser",
+     "inspiremusic/cli/model.py",
+     89
+    ]
+   ],
+   "baseline": {
+    "hit": true,
+    "deleted": true,
+    "leads": 2,
+    "chance": {
+     "hunk": 0.12416595126180408,
+     "deleted": 0.01741621263249149
+    }
+   },
+   "sink": {
+    "hit": true,
+    "deleted": true,
+    "leads": 4,
+    "chance": {
+     "hunk": 0.23291471907085948,
+     "deleted": 0.034529100802522805
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 3,
+    "chance": {
+     "hunk": 0.18034189607883122,
+     "deleted": 0.026010239927251044
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.32816059267635445,
+    "deleted": 0.051343947273428836
+   },
+   "union_chance": {
+    "hunk": 0.4493213852535788,
+    "deleted": 0.07601871881328581
+   }
+  },
+  {
+   "case": "GHSA-79m3-rvx2-3qq9",
+   "lines": 87,
+   "hunk_findings": [
+    [
+     "hunter.xss",
+     "DNN Platform/Admin Modules/Dnn.Modules.Console/ViewConsole.ascx.cs",
+     395
+    ],
+    [
+     "hunter.xss",
+     "DNN Platform/DotNetNuke.Web/InternalServices/FileUploadController.cs",
+     550
+    ],
+    [
+     "hunter.xss",
+     "DNN Platform/DotNetNuke.Web/UI/Utilities.cs",
+     270
+    ],
+    [
+     "hunter.xss",
+     "DNN Platform/DotNetNuke.Web/UI/WebControls/Internal/TermsSelector.cs",
+     88
+    ],
+    [
+     "hunter.xss",
+     "DNN Platform/DotNetNuke.Web/UI/WebControls/Internal/TermsSelector.cs",
+     59
+    ],
+    [
+     "hunter.xss",
+     "DNN Platform/Library/Common/Utilities/Calendar.cs",
+     55
+    ],
+    [
+     "hunter.xss",
+     "DNN Platform/Library/Common/Utilities/UrlUtils.cs",
+     285
+    ],
+    [
+     "hunter.xss",
+     "DNN Platform/Library/Common/Utilities/UrlUtils.cs",
+     235
+    ],
+    [
+     "hunter.xss",
+     "DNN Platform/Library/ExtensionPoints/ToolBarButtonRenderer.cs",
+     39
+    ],
+    [
+     "hunter.xss",
+     "DNN Platform/Library/ExtensionPoints/ToolBarButtonRenderer.cs",
+     38
+    ],
+    [
+     "hunter.xss",
+     "DNN Platform/Library/ExtensionPoints/ToolBarButtonRenderer.cs",
+     36
+    ],
+    [
+     "hunter.xss",
+     "DNN Platform/Library/Services/Connections/DynamicJsonConverter.cs",
+     127
+    ],
+    [
+     "hunter.xss",
+     "DNN Platform/Library/Services/Connections/DynamicJsonConverter.cs",
+     152
+    ],
+    [
+     "hunter.xss",
+     "DNN Platform/Library/UI/WebControls/DataGrids/PermissionTriState.cs",
+     153
+    ],
+    [
+     "hunter.xss",
+     "DNN Platform/Library/UI/WebControls/DataGrids/PermissionTriState.cs",
+     83
+    ],
+    [
+     "hunter.xss",
+     "DNN Platform/Modules/DDRMenu/Common/Utilities.cs",
+     121
+    ],
+    [
+     "hunter.xss",
+     "DNN Platform/Providers/HtmlEditorProviders/DNNConnect.CKE/Browser/Browser.aspx.cs",
+     2428
+    ],
+    [
+     "hunter.xss",
+     "DNN Platform/Providers/HtmlEditorProviders/DNNConnect.CKE/Browser/Browser.aspx.cs",
+     2795
+    ],
+    [
+     "hunter.code-xss",
+     "DNN Platform/Providers/HtmlEditorProviders/DNNConnect.CKE/CKEditorOptions.ascx.cs",
+     3057
+    ],
+    [
+     "hunter.xss",
+     "DNN Platform/Providers/HtmlEditorProviders/DNNConnect.CKE/Tabs.ashx.cs",
+     60
+    ],
+    [
+     "hunter.xss",
+     "DNN Platform/Providers/HtmlEditorProviders/DNNConnect.CKE/Tabs.ashx.cs",
+     71
+    ],
+    [
+     "hunter.xss",
+     "DNN Platform/Providers/HtmlEditorProviders/DNNConnect.CKE/Tabs.ashx.cs",
+     54
+    ],
+    [
+     "hunter.code-xss",
+     "DNN Platform/Providers/HtmlEditorProviders/DNNConnect.CKE/Utilities/ToolbarUtil.cs",
+     136
+    ],
+    [
+     "hunter.code-xss",
+     "DNN Platform/Providers/HtmlEditorProviders/DNNConnect.CKE/Utilities/ToolbarUtil.cs",
+     144
+    ],
+    [
+     "hunter.xss",
+     "DNN Platform/Providers/HtmlEditorProviders/DNNConnect.CKE/Web/EditorControl.cs",
+     1283
+    ],
+    [
+     "hunter.xss",
+     "DNN Platform/Website/DesktopModules/Admin/Security/DataConsent.ascx.cs",
+     68
+    ],
+    [
+     "hunter.xss",
+     "DNN Platform/Website/admin/Security/PasswordReset.ascx.cs",
+     199
+    ],
+    [
+     "hunter.xss",
+     "Dnn.AdminExperience/EditBar/Dnn.EditBar.UI/Controllers/ContentEditorManager.cs",
+     357
+    ],
+    [
+     "hunter.xss",
+     "Dnn.AdminExperience/EditBar/Dnn.EditBar.UI/Controllers/ContentEditorManager.cs",
+     361
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": true,
+    "deleted": true,
+    "leads": 21,
+    "chance": {
+     "hunk": 0.8413409438953294,
+     "deleted": 0.3328987250005564
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 61,
+    "chance": {
+     "hunk": 0.9952407249772289,
+     "deleted": 0.6914546874294604
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.8413409438953294,
+    "deleted": 0.3328987250005564
+   },
+   "union_chance": {
+    "hunk": 0.9992448979171447,
+    "deleted": 0.7941690285890912
+   }
+  },
+  {
+   "case": "GHSA-m4hf-fxcg-cp34",
+   "lines": 3,
+   "hunk_findings": [
+    [
+     "hunter.xss",
+     "DNN Platform/Library/Services/FileSystem/Internal/SecurityCheckers/SvgFileChecker.cs",
+     30
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 1,
+    "chance": {
+     "hunk": 0.68,
+     "deleted": 0.3733333333333333
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0,
+    "deleted": 0
+   },
+   "union_chance": {
+    "hunk": 0.68,
+    "deleted": 0.3733333333333333
+   }
+  },
+  {
+   "case": "GHSA-q53q-gxq9-mgrj",
+   "lines": 3,
+   "hunk_findings": [
+    [
+     "hunter.xss",
+     "pkg/api/static/static.go",
+     171
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": false,
+    "deleted": false,
+    "leads": 1,
+    "chance": {
+     "hunk": 0.09345794392523366,
+     "deleted": 0.02336448598130836
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 1,
+    "chance": {
+     "hunk": 0.09345794392523366,
+     "deleted": 0.02336448598130836
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.09345794392523366,
+    "deleted": 0.02336448598130836
+   },
+   "union_chance": {
+    "hunk": 0.17818150056773518,
+    "deleted": 0.04618307275744593
+   }
+  },
+  {
+   "case": "GHSA-6p8w-pc35-mqv8",
+   "lines": 4,
+   "hunk_findings": [
+    [
+     "hunter.xss",
+     "Classes/Evaluation/TCA/JsonLdEvaluator.php",
+     14
+    ],
+    [
+     "hunter.xss",
+     "Classes/UserFunc/StructuredData.php",
+     69
+    ],
+    [
+     "hunter.xss",
+     "Classes/UserFunc/StructuredData.php",
+     61
+    ],
+    [
+     "hunter.xss",
+     "Classes/UserFunc/StructuredData.php",
+     168
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": true,
+    "deleted": true,
+    "leads": 1,
+    "chance": {
+     "hunk": 0.33838383838383845,
+     "deleted": 0.06565656565656564
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 4,
+    "chance": {
+     "hunk": 0.8083872421820699,
+     "deleted": 0.23787509733149936
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.33838383838383845,
+    "deleted": 0.06565656565656564
+   },
+   "union_chance": {
+    "hunk": 0.873225902655814,
+    "deleted": 0.28791360104205743
+   }
+  },
+  {
+   "case": "GHSA-22c2-9gwg-mj59",
+   "lines": 2,
+   "hunk_findings": [
+    [
+     "hunter.code",
+     "langroid/agent/special/table_chat_agent.py",
+     218
+    ],
+    [
+     "hunter.code",
+     "langroid/vector_store/base.py",
+     166
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": true,
+    "deleted": true,
+    "leads": 3,
+    "chance": {
+     "hunk": 0.3791891515833625,
+     "deleted": 0.048663813900206465
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 2,
+    "chance": {
+     "hunk": 0.2722656662673161,
+     "deleted": 0.03271153029182572
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.3791891515833625,
+    "deleted": 0.048663813900206465
+   },
+   "union_chance": {
+    "hunk": 0.5482146308534961,
+    "deleted": 0.07978347636951977
+   }
+  },
+  {
+   "case": "GHSA-hjq4-87xh-g4fv",
+   "lines": 3,
+   "hunk_findings": [
+    [
+     "hunter.deser",
+     "vllm/distributed/utils.py",
+     237
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 2,
+    "chance": {
+     "hunk": 0.2274248602679202,
+     "deleted": 0.005755383733774155
+    }
+   },
+   "sink": {
+    "hit": false,
+    "deleted": false,
+    "leads": 4,
+    "chance": {
+     "hunk": 0.4031276534679573,
+     "deleted": 0.011477643025625373
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": false,
+    "leads": 3,
+    "chance": {
+     "hunk": 0.32093539591272524,
+     "deleted": 0.00862064199390744
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.5388712634757928,
+    "deleted": 0.017166968519427672
+   },
+   "union_chance": {
+    "hunk": 0.686863797098924,
+    "deleted": 0.02563962022360844
+   }
+  },
+  {
+   "case": "GHSA-5rjg-fvgr-3xxf",
+   "lines": 3,
+   "hunk_findings": [
+    [
+     "hunter.path",
+     "setuptools/package_index.py",
+     830
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": true,
+    "deleted": true,
+    "leads": 16,
+    "chance": {
+     "hunk": 0.31622903635196664,
+     "deleted": 0.027466067088757873
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 1,
+    "chance": {
+     "hunk": 0.02347826086956517,
+     "deleted": 0.0017391304347825765
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.31622903635196664,
+    "deleted": 0.027466067088757873
+   },
+   "union_chance": {
+    "hunk": 0.3322827894115292,
+    "deleted": 0.029157430450342692
+   }
+  },
+  {
+   "case": "GHSA-hxw5-9cc5-cmw5",
+   "lines": 2,
+   "hunk_findings": [],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "hunter": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0,
+    "deleted": 0
+   },
+   "union_chance": {
+    "hunk": 0,
+    "deleted": 0
+   }
+  },
+  {
+   "case": "GHSA-q97m-8853-pq76",
+   "lines": 4,
+   "hunk_findings": [
+    [
+     "hunter.sql",
+     "weed/filer/abstract_sql/abstract_sql_store.go",
+     343
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 7,
+    "chance": {
+     "hunk": 0.4551894071021312,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": false,
+    "leads": 4,
+    "chance": {
+     "hunk": 0.293221764359923,
+     "deleted": 0
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.4551894071021312,
+    "deleted": 0
+   },
+   "union_chance": {
+    "hunk": 0.6149397303936199,
+    "deleted": 0
+   }
+  },
+  {
+   "case": "GHSA-869w-47c6-fq8q",
+   "lines": 0,
+   "hunk_findings": [],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "hunter": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0,
+    "deleted": 0
+   },
+   "union_chance": {
+    "hunk": 0,
+    "deleted": 0
+   }
+  },
+  {
+   "case": "GHSA-8jhr-wpcm-hh4h",
+   "lines": 4,
+   "hunk_findings": [
+    [
+     "hunter.xss",
+     "label_studio/projects/urls.py",
+     14
+    ],
+    [
+     "hunter.xss",
+     "label_studio/projects/views.py",
+     57
+    ],
+    [
+     "hunter.xss",
+     "label_studio/projects/views.py",
+     39
+    ],
+    [
+     "hunter.xss",
+     "label_studio/projects/views.py",
+     35
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 4,
+    "chance": {
+     "hunk": 0.9619479118441359,
+     "deleted": 0.8121620322145062
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0,
+    "deleted": 0
+   },
+   "union_chance": {
+    "hunk": 0.9619479118441359,
+    "deleted": 0.8121620322145062
+   }
+  },
+  {
+   "case": "GHSA-9cwv-pxcr-hfjc",
+   "lines": 8,
+   "hunk_findings": [],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "hunter": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0,
+    "deleted": 0
+   },
+   "union_chance": {
+    "hunk": 0,
+    "deleted": 0
+   }
+  },
+  {
+   "case": "GHSA-mjfq-3qr2-6g84",
+   "lines": 18,
+   "hunk_findings": [],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "hunter": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0,
+    "deleted": 0
+   },
+   "union_chance": {
+    "hunk": 0,
+    "deleted": 0
+   }
+  },
+  {
+   "case": "GHSA-xrpq-4g9w-qrwj",
+   "lines": 3,
+   "hunk_findings": [
+    [
+     "hunter.xss",
+     "src/main/java/com/cloudbees/jenkins/plugins/advisor/BundleUpload.java",
+     131
+    ],
+    [
+     "hunter.xss",
+     "src/main/java/com/cloudbees/jenkins/plugins/advisor/BundleUpload.java",
+     142
+    ],
+    [
+     "hunter.xss",
+     "src/main/java/com/cloudbees/jenkins/plugins/advisor/BundleUpload.java",
+     109
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": true,
+    "deleted": true,
+    "leads": 6,
+    "chance": {
+     "hunk": 0.748760875109103,
+     "deleted": 0.07042074921854236
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 3,
+    "chance": {
+     "hunk": 0.498762406746165,
+     "deleted": 0.03585309688748273
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.748760875109103,
+    "deleted": 0.07042074921854236
+   },
+   "union_chance": {
+    "hunk": 0.8740695057084872,
+    "deleted": 0.10374904416140351
+   }
+  },
+  {
+   "case": "GHSA-9p3p-w5jf-8xxg",
+   "lines": 1,
+   "hunk_findings": [
+    [
+     "hunter.path",
+     "router.php",
+     9
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": true,
+    "deleted": true,
+    "leads": 4,
+    "chance": {
+     "hunk": 0.99609375,
+     "deleted": 0.413818359375
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 1,
+    "chance": {
+     "hunk": 0.75,
+     "deleted": 0.125
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.99609375,
+    "deleted": 0.413818359375
+   },
+   "union_chance": {
+    "hunk": 0.9990234375,
+    "deleted": 0.487091064453125
+   }
+  },
+  {
+   "case": "GHSA-fw82-87p8-v6hp",
+   "lines": 2,
+   "hunk_findings": [
+    [
+     "hunter.incl-path",
+     "src/Template/Snippet.php",
+     188
+    ],
+    [
+     "hunter.path",
+     "src/Template/Snippet.php",
+     190
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": true,
+    "deleted": true,
+    "leads": 2,
+    "chance": {
+     "hunk": 0.13130361014233194,
+     "deleted": 0.00646201862150575
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 2,
+    "chance": {
+     "hunk": 0.13130361014233194,
+     "deleted": 0.00646201862150575
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.13130361014233194,
+    "deleted": 0.00646201862150575
+   },
+   "union_chance": {
+    "hunk": 0.24536658224825436,
+    "deleted": 0.012882279558346865
+   }
+  },
+  {
+   "case": "GHSA-x275-h9j4-7p4h",
+   "lines": 1,
+   "hunk_findings": [
+    [
+     "hunter.incl-path",
+     "src/Cms/Collections.php",
+     109
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": true,
+    "deleted": true,
+    "leads": 3,
+    "chance": {
+     "hunk": 0.2976680384087793,
+     "deleted": 0.06974138861893975
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 1,
+    "chance": {
+     "hunk": 0.11111111111111116,
+     "deleted": 0.023809523809523836
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.2976680384087793,
+    "deleted": 0.06974138861893975
+   },
+   "union_chance": {
+    "hunk": 0.375704923030026,
+    "deleted": 0.09189040317563169
+   }
+  },
+  {
+   "case": "GHSA-mcrw-746g-9q8h",
+   "lines": 9,
+   "hunk_findings": [
+    [
+     "hunter.xss",
+     "src/trix/models/composition.js",
+     130
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": true,
+    "deleted": true,
+    "leads": 12,
+    "chance": {
+     "hunk": 0.45505251754363607,
+     "deleted": 0.05761662680260027
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 9,
+    "chance": {
+     "hunk": 0.3657419500909399,
+     "deleted": 0.04353141272313488
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.45505251754363607,
+    "deleted": 0.05761662680260027
+   },
+   "union_chance": {
+    "hunk": 0.654362672474375,
+    "deleted": 0.09863990636467634
+   }
+  },
+  {
+   "case": "GHSA-q3m2-crgq-5p3q",
+   "lines": 6,
+   "hunk_findings": [
+    [
+     "hunter.path",
+     "ironic/common/image_service.py",
+     820
+    ],
+    [
+     "hunter.path",
+     "ironic/conf/conductor.py",
+     533
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": false,
+    "deleted": false,
+    "leads": 3,
+    "chance": {
+     "hunk": 0.09113813546404181,
+     "deleted": 0.003913889875020615
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": false,
+    "leads": 6,
+    "chance": {
+     "hunk": 0.1739701111922216,
+     "deleted": 0.007812461216087363
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.09113813546404181,
+    "deleted": 0.003913889875020615
+   },
+   "union_chance": {
+    "hunk": 0.2492529350957322,
+    "deleted": 0.011695773978255386
+   }
+  },
+  {
+   "case": "GHSA-4vgf-2cm4-mp7c",
+   "lines": 10,
+   "hunk_findings": [
+    [
+     "hunter.cmd",
+     "internal/dnshelper/dns.go",
+     213
+    ],
+    [
+     "hunter.cmd",
+     "internal/dnshelper/dns.go",
+     217
+    ],
+    [
+     "hunter.cmd",
+     "internal/dnshelper/dns.go",
+     252
+    ],
+    [
+     "hunter.cmd",
+     "internal/dnshelper/dns.go",
+     219
+    ],
+    [
+     "hunter.cmd",
+     "internal/dnshelper/dns.go",
+     221
+    ],
+    [
+     "hunter.cmd",
+     "internal/dnshelper/dnshelper.go",
+     16
+    ],
+    [
+     "hunter.cmd",
+     "internal/provider/resource_win_dns_record.go",
+     79
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": true,
+    "deleted": false,
+    "leads": 5,
+    "chance": {
+     "hunk": 0.7783903166609166,
+     "deleted": 0.2668536732016795
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 10,
+    "chance": {
+     "hunk": 0.9508891482503512,
+     "deleted": 0.46249646350213036
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.7783903166609166,
+    "deleted": 0.2668536732016795
+   },
+   "union_chance": {
+    "hunk": 0.9891165596952477,
+    "deleted": 0.6059312565754799
+   }
+  },
+  {
+   "case": "GHSA-f7jh-m6wp-jm7f",
+   "lines": 19,
+   "hunk_findings": [
+    [
+     "hunter.xss",
+     "app/src/main/java/org/jboss/hal/client/bootstrap/endpoint/Endpoint.java",
+     51
+    ],
+    [
+     "hunter.xss",
+     "app/src/main/java/org/jboss/hal/client/bootstrap/endpoint/Endpoint.java",
+     48
+    ],
+    [
+     "hunter.xss",
+     "app/src/main/java/org/jboss/hal/client/runtime/subsystem/undertow/DeploymentPreview.java",
+     281
+    ],
+    [
+     "hunter.xss",
+     "core/src/main/java/org/jboss/hal/core/runtime/server/ServerActions.java",
+     607
+    ],
+    [
+     "hunter.xss",
+     "core/src/main/java/org/jboss/hal/core/runtime/server/ServerActions.java",
+     666
+    ],
+    [
+     "hunter.xss",
+     "core/src/main/java/org/jboss/hal/core/runtime/server/ServerActions.java",
+     609
+    ],
+    [
+     "hunter.xss",
+     "core/src/main/java/org/jboss/hal/core/runtime/server/ServerUrl.java",
+     37
+    ],
+    [
+     "hunter.xss",
+     "core/src/main/java/org/jboss/hal/core/runtime/server/ServerUrl.java",
+     27
+    ],
+    [
+     "hunter.xss",
+     "core/src/main/java/org/jboss/hal/core/runtime/server/ServerUrlStorage.java",
+     35
+    ],
+    [
+     "hunter.xss",
+     "core/src/main/java/org/jboss/hal/core/runtime/server/ServerUrlStorage.java",
+     46
+    ],
+    [
+     "hunter.xss",
+     "core/src/main/java/org/jboss/hal/core/runtime/server/ServerUrlTasks.java",
+     140
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": false,
+    "deleted": false,
+    "leads": 6,
+    "chance": {
+     "hunk": 0.4967504330586282,
+     "deleted": 0.11218022422429486
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 19,
+    "chance": {
+     "hunk": 0.8863295800461972,
+     "deleted": 0.31394029443100613
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.4967504330586282,
+    "deleted": 0.11218022422429486
+   },
+   "union_chance": {
+    "hunk": 0.9427954103842049,
+    "deleted": 0.39090262603298953
+   }
+  },
+  {
+   "case": "GHSA-rwj2-w85g-5cmm",
+   "lines": 6,
+   "hunk_findings": [
+    [
+     "hunter.cmd",
+     "ws/client.go",
+     119
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 2,
+    "chance": {
+     "hunk": 0.1964413263281536,
+     "deleted": 0.0472373454389613
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0,
+    "deleted": 0
+   },
+   "union_chance": {
+    "hunk": 0.1964413263281536,
+    "deleted": 0.0472373454389613
+   }
+  },
+  {
+   "case": "GHSA-3527-qv2q-pfvx",
+   "lines": 6,
+   "hunk_findings": [
+    [
+     "hunter.xss",
+     "src/Extension/Attributes/AttributesExtension.php",
+     30
+    ],
+    [
+     "hunter.xss",
+     "src/Extension/Attributes/Event/AttributesListener.php",
+     53
+    ],
+    [
+     "hunter.xss",
+     "src/Extension/Attributes/Event/AttributesListener.php",
+     48
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 6,
+    "chance": {
+     "hunk": 0.5842297730636907,
+     "deleted": 0.07358608768462194
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0,
+    "deleted": 0
+   },
+   "union_chance": {
+    "hunk": 0.5842297730636907,
+    "deleted": 0.07358608768462194
+   }
+  },
+  {
+   "case": "GHSA-mwfg-948f-2cc5",
+   "lines": 17,
+   "hunk_findings": [
+    [
+     "hunter.xss",
+     "mobsf/MobSF/views/home.py",
+     410
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": false,
+    "deleted": false,
+    "leads": 2,
+    "chance": {
+     "hunk": 0.08734554600722488,
+     "deleted": 0.008826082168242877
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 5,
+    "chance": {
+     "hunk": 0.20426961115941755,
+     "deleted": 0.021919358530390065
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.08734554600722488,
+    "deleted": 0.008826082168242877
+   },
+   "union_chance": {
+    "hunk": 0.27377311644723956,
+    "deleted": 0.030551978639168587
+   }
+  },
+  {
+   "case": "GHSA-8x27-jwjr-8545",
+   "lines": 8,
+   "hunk_findings": [
+    [
+     "hunter.sql",
+     "drivers/adodb-postgres64.inc.php",
+     141
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 3,
+    "chance": {
+     "hunk": 0.028035727479731598,
+     "deleted": 0.00257069282738831
+    }
+   },
+   "sink": {
+    "hit": true,
+    "deleted": true,
+    "leads": 13,
+    "chance": {
+     "hunk": 0.1159340998208529,
+     "deleted": 0.01109203648685464
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 8,
+    "chance": {
+     "hunk": 0.0730261764604132,
+     "deleted": 0.006840503793879571
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.14071953047239905,
+    "deleted": 0.013634215095605029
+   },
+   "union_chance": {
+    "hunk": 0.20346949766910827,
+    "deleted": 0.020381453989396614
+   }
+  },
+  {
+   "case": "GHSA-859w-5945-r5v3",
+   "lines": 8,
+   "hunk_findings": [
+    [
+     "hunter.path",
+     "packages/vite/src/node/server/middlewares/static.ts",
+     157
+    ],
+    [
+     "hunter.path",
+     "packages/vite/src/node/server/middlewares/static.ts",
+     189
+    ]
+   ],
+   "baseline": {
+    "hit": true,
+    "deleted": false,
+    "leads": 3,
+    "chance": {
+     "hunk": 0.6378180838299408,
+     "deleted": 0.20504487508976244
+    }
+   },
+   "sink": {
+    "hit": true,
+    "deleted": true,
+    "leads": 8,
+    "chance": {
+     "hunk": 0.9333493024627166,
+     "deleted": 0.45769080345270063
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 8,
+    "chance": {
+     "hunk": 0.9333493024627166,
+     "deleted": 0.45769080345270063
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.9758603226518757,
+    "deleted": 0.5688885249187711
+   },
+   "union_chance": {
+    "hunk": 0.9983910736664225,
+    "deleted": 0.7662042823263777
+   }
+  },
+  {
+   "case": "GHSA-8g2j-rhfh-hq3r",
+   "lines": 15,
+   "hunk_findings": [
+    [
+     "hunter.xss",
+     "syntax-markdown-commonmark12/src/main/java/org/xwiki/contrib/rendering/markdown/commonmark12/internal/DefaultMarkdownConfiguration.java",
+     44
+    ],
+    [
+     "hunter.xss",
+     "syntax-markdown-commonmark12/src/main/java/org/xwiki/contrib/rendering/markdown/commonmark12/internal/parser/AbbreviationNodeVisitor.java",
+     57
+    ],
+    [
+     "hunter.xss",
+     "syntax-markdown-commonmark12/src/main/java/org/xwiki/contrib/rendering/markdown/commonmark12/internal/parser/AbbreviationNodeVisitor.java",
+     61
+    ],
+    [
+     "hunter.xss",
+     "syntax-markdown-commonmark12/src/main/java/org/xwiki/contrib/rendering/markdown/commonmark12/internal/parser/HTMLNodeVisitor.java",
+     69
+    ],
+    [
+     "hunter.xss",
+     "syntax-markdown-commonmark12/src/main/java/org/xwiki/contrib/rendering/markdown/commonmark12/internal/parser/HTMLNodeVisitor.java",
+     89
+    ],
+    [
+     "hunter.xss",
+     "syntax-markdown-commonmark12/src/main/java/org/xwiki/contrib/rendering/markdown/commonmark12/internal/parser/TableNodeVisitor.java",
+     153
+    ],
+    [
+     "hunter.xss",
+     "syntax-markdown-commonmark12/src/main/java/org/xwiki/contrib/rendering/markdown/commonmark12/internal/renderer/MarkdownEscapeHandler.java",
+     86
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": true,
+    "deleted": true,
+    "leads": 3,
+    "chance": {
+     "hunk": 0.4536098330901547,
+     "deleted": 0.04799160821273085
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 13,
+    "chance": {
+     "hunk": 0.9271360923923992,
+     "deleted": 0.19194045355712075
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.4536098330901547,
+    "deleted": 0.04799160821273085
+   },
+   "union_chance": {
+    "hunk": 0.9601878773605795,
+    "deleted": 0.23072053072256438
+   }
+  },
+  {
+   "case": "GHSA-2f8p-qqx2-gwr2",
+   "lines": 8,
+   "hunk_findings": [
+    [
+     "hunter.xss",
+     "tools/attach/libs/attach.lib.php",
+     727
+    ],
+    [
+     "hunter.xss",
+     "tools/attach/libs/attach.lib.php",
+     731
+    ]
+   ],
+   "baseline": {
+    "hit": true,
+    "deleted": true,
+    "leads": 1,
+    "chance": {
+     "hunk": 0.03529411764705881,
+     "deleted": 0.005042016806722671
+    }
+   },
+   "sink": {
+    "hit": true,
+    "deleted": true,
+    "leads": 40,
+    "chance": {
+     "hunk": 0.7624270082504704,
+     "deleted": 0.18306098051819797
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 5,
+    "chance": {
+     "hunk": 0.16444578697713919,
+     "deleted": 0.024957143248864222
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.770811937371042,
+    "deleted": 0.18718000078449282
+   },
+   "union_chance": {
+    "hunk": 0.8085009486958268,
+    "deleted": 0.2074656659404559
+   }
+  },
+  {
+   "case": "GHSA-59x8-cvxh-3mm4",
+   "lines": 10,
+   "hunk_findings": [
+    [
+     "hunter.xss",
+     "includes/controllers/ApiController.php",
+     496
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": false,
+    "deleted": false,
+    "leads": 39,
+    "chance": {
+     "hunk": 0.9995400050216653,
+     "deleted": 0.4942259716261054
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": false,
+    "leads": 3,
+    "chance": {
+     "hunk": 0.4462819264349842,
+     "deleted": 0.051084752780983456
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.9995400050216653,
+    "deleted": 0.4942259716261054
+   },
+   "union_chance": {
+    "hunk": 0.9997452924667469,
+    "deleted": 0.5200633128286278
+   }
+  },
+  {
+   "case": "GHSA-88xg-v53p-fpvf",
+   "lines": 2,
+   "hunk_findings": [],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": false,
+    "deleted": false,
+    "leads": 2,
+    "chance": {
+     "hunk": 0.2800734618916436,
+     "deleted": 0
+    }
+   },
+   "hunter": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.2800734618916436,
+    "deleted": 0
+   },
+   "union_chance": {
+    "hunk": 0.2800734618916436,
+    "deleted": 0
+   }
+  },
+  {
+   "case": "GHSA-c8v6-vxhf-wcrr",
+   "lines": 4,
+   "hunk_findings": [],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "hunter": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0,
+    "deleted": 0
+   },
+   "union_chance": {
+    "hunk": 0,
+    "deleted": 0
+   }
+  },
+  {
+   "case": "GHSA-f3gw-9ww9-jmc3",
+   "lines": 6,
+   "hunk_findings": [],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "hunter": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0,
+    "deleted": 0
+   },
+   "union_chance": {
+    "hunk": 0,
+    "deleted": 0
+   }
+  },
+  {
+   "case": "GHSA-hxgg-4qww-85ph",
+   "lines": 7,
+   "hunk_findings": [
+    [
+     "hunter.xss",
+     "lib/classes/param.php",
+     1070
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 3,
+    "chance": {
+     "hunk": 0.02652770678037286,
+     "deleted": 0.004454336423186933
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0,
+    "deleted": 0
+   },
+   "union_chance": {
+    "hunk": 0.02652770678037286,
+    "deleted": 0.004454336423186933
+   }
+  },
+  {
+   "case": "GHSA-m367-445c-2xqr",
+   "lines": 5,
+   "hunk_findings": [],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "hunter": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0,
+    "deleted": 0
+   },
+   "union_chance": {
+    "hunk": 0,
+    "deleted": 0
+   }
+  },
+  {
+   "case": "GHSA-f2f7-gj54-6vpv",
+   "lines": 1,
+   "hunk_findings": [
+    [
+     "hunter.deser",
+     "scripts/convert_ckpt/llamafy_baichuan2.py",
+     35
+    ]
+   ],
+   "baseline": {
+    "hit": true,
+    "deleted": true,
+    "leads": 1,
+    "chance": {
+     "hunk": 0.09734513274336287,
+     "deleted": 0.008849557522123908
+    }
+   },
+   "sink": {
+    "hit": true,
+    "deleted": true,
+    "leads": 2,
+    "chance": {
+     "hunk": 0.18521419061790279,
+     "deleted": 0.017620800375910406
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 1,
+    "chance": {
+     "hunk": 0.09734513274336287,
+     "deleted": 0.008849557522123908
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.2645296233896114,
+    "deleted": 0.026314421611521865
+   },
+   "union_chance": {
+    "hunk": 0.3361240848295608,
+    "deleted": 0.03493110814593314
+   }
+  },
+  {
+   "case": "GHSA-v64v-fq96-c5wv",
+   "lines": 3,
+   "hunk_findings": [],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "hunter": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0,
+    "deleted": 0
+   },
+   "union_chance": {
+    "hunk": 0,
+    "deleted": 0
+   }
+  },
+  {
+   "case": "GHSA-88h5-34xw-2q56",
+   "lines": 3,
+   "hunk_findings": [
+    [
+     "hunter.xss",
+     "modules/global/src/com/haulmont/addon/restapi/api/config/RestApiConfig.java",
+     125
+    ],
+    [
+     "hunter.xss",
+     "modules/rest-api/src/com/haulmont/addon/restapi/api/controllers/FileDownloadController.java",
+     94
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": false,
+    "leads": 3,
+    "chance": {
+     "hunk": 0.6052142114365398,
+     "deleted": 0
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0,
+    "deleted": 0
+   },
+   "union_chance": {
+    "hunk": 0.6052142114365398,
+    "deleted": 0
+   }
+  },
+  {
+   "case": "GHSA-hg25-w3vg-7279",
+   "lines": 4,
+   "hunk_findings": [
+    [
+     "hunter.xss",
+     "modules/jpawebapi/src/com/haulmont/addon/jpawebapi/api/config/JpaWebApiConfig.java",
+     62
+    ],
+    [
+     "hunter.xss",
+     "modules/jpawebapi/src/com/haulmont/addon/jpawebapi/api/controller/RestFileDownloadController.java",
+     116
+    ],
+    [
+     "hunter.xss",
+     "modules/jpawebapi/src/com/haulmont/addon/jpawebapi/api/controller/RestFileDownloadController.java",
+     112
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": false,
+    "leads": 3,
+    "chance": {
+     "hunk": 0.6123137297453702,
+     "deleted": 0
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0,
+    "deleted": 0
+   },
+   "union_chance": {
+    "hunk": 0.6123137297453702,
+    "deleted": 0
+   }
+  },
+  {
+   "case": "GHSA-gm2p-wf5c-w3pj",
+   "lines": 7,
+   "hunk_findings": [],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "hunter": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0,
+    "deleted": 0
+   },
+   "union_chance": {
+    "hunk": 0,
+    "deleted": 0
+   }
+  },
+  {
+   "case": "GHSA-53q9-r3pm-6pq6",
+   "lines": 6,
+   "hunk_findings": [],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": true,
+    "deleted": true,
+    "leads": 77,
+    "chance": {
+     "hunk": 0.758315523668762,
+     "deleted": 0.209330818554178
+    }
+   },
+   "hunter": {
+    "hit": false,
+    "deleted": false,
+    "leads": 2,
+    "chance": {
+     "hunk": 0.03621428019273887,
+     "deleted": 0.006082094359555756
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.758315523668762,
+    "deleted": 0.209330818554178
+   },
+   "union_chance": {
+    "hunk": 0.7670679530128568,
+    "deleted": 0.21413974312292416
+   }
+  },
+  {
+   "case": "GHSA-x8pm-wrg2-mqmx",
+   "lines": 28,
+   "hunk_findings": [
+    [
+     "hunter.sql",
+     "openmetadata-service/src/main/java/org/openmetadata/service/jdbi3/CollectionDAO.java",
+     3514
+    ],
+    [
+     "hunter.sql",
+     "openmetadata-service/src/main/java/org/openmetadata/service/jdbi3/CollectionDAO.java",
+     3508
+    ],
+    [
+     "hunter.sql",
+     "openmetadata-service/src/main/java/org/openmetadata/service/jdbi3/CollectionDAO.java",
+     3520
+    ],
+    [
+     "hunter.sql",
+     "openmetadata-service/src/main/java/org/openmetadata/service/jdbi3/CollectionDAO.java",
+     2856
+    ],
+    [
+     "hunter.sql",
+     "openmetadata-service/src/main/java/org/openmetadata/service/jdbi3/CollectionDAO.java",
+     3555
+    ],
+    [
+     "hunter.sql",
+     "openmetadata-service/src/main/java/org/openmetadata/service/jdbi3/CollectionDAO.java",
+     3549
+    ],
+    [
+     "hunter.sql",
+     "openmetadata-service/src/main/java/org/openmetadata/service/jdbi3/CollectionDAO.java",
+     3596
+    ],
+    [
+     "hunter.sql",
+     "openmetadata-service/src/main/java/org/openmetadata/service/jdbi3/EntityDAO.java",
+     438
+    ],
+    [
+     "hunter.sql",
+     "openmetadata-service/src/main/java/org/openmetadata/service/jdbi3/EntityDAO.java",
+     432
+    ],
+    [
+     "hunter.sql",
+     "openmetadata-service/src/main/java/org/openmetadata/service/jdbi3/Filter.java",
+     15
+    ],
+    [
+     "hunter.sql",
+     "openmetadata-service/src/main/java/org/openmetadata/service/jdbi3/ListFilter.java",
+     70
+    ],
+    [
+     "hunter.sql",
+     "openmetadata-service/src/main/java/org/openmetadata/service/jdbi3/ListFilter.java",
+     116
+    ],
+    [
+     "hunter.sql",
+     "openmetadata-service/src/main/java/org/openmetadata/service/jdbi3/ListFilter.java",
+     181
+    ],
+    [
+     "hunter.sql",
+     "openmetadata-service/src/main/java/org/openmetadata/service/jdbi3/ListFilter.java",
+     210
+    ],
+    [
+     "hunter.sql",
+     "openmetadata-service/src/main/java/org/openmetadata/service/jdbi3/ListFilter.java",
+     303
+    ]
+   ],
+   "baseline": {
+    "hit": true,
+    "deleted": true,
+    "leads": 30,
+    "chance": {
+     "hunk": 0.9909045822737829,
+     "deleted": 0.4677490178679581
+    }
+   },
+   "sink": {
+    "hit": true,
+    "deleted": true,
+    "leads": 161,
+    "chance": {
+     "hunk": 0.9999999999888909,
+     "deleted": 0.9661032237213596
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 26,
+    "chance": {
+     "hunk": 0.9829792132805526,
+     "deleted": 0.4210590421897512
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.999999999999899,
+    "deleted": 0.9819584075345835
+   },
+   "union_chance": {
+    "hunk": 0.9999999999999983,
+    "deleted": 0.9895549831776496
+   }
+  },
+  {
+   "case": "GHSA-2689-cw26-6cpj",
+   "lines": 4,
+   "hunk_findings": [],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "hunter": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0,
+    "deleted": 0
+   },
+   "union_chance": {
+    "hunk": 0,
+    "deleted": 0
+   }
+  },
+  {
+   "case": "GHSA-rrj2-ph5q-jxw2",
+   "lines": 5,
+   "hunk_findings": [
+    [
+     "hunter.xss",
+     "src/core.js",
+     948
+    ],
+    [
+     "hunter.xss",
+     "src/core.js",
+     955
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": true,
+    "deleted": true,
+    "leads": 14,
+    "chance": {
+     "hunk": 0.1438976506080294,
+     "deleted": 0.02544545062616832
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 5,
+    "chance": {
+     "hunk": 0.053976266973433495,
+     "deleted": 0.0091630414062992
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.1438976506080294,
+    "deleted": 0.02544545062616832
+   },
+   "union_chance": {
+    "hunk": 0.19010685957539408,
+    "deleted": 0.03437533431477802
+   }
+  },
+  {
+   "case": "GHSA-6q87-84jw-cjhp",
+   "lines": 8,
+   "hunk_findings": [
+    [
+     "hunter.xss",
+     "packages/kit/src/runtime/server/data/index.js",
+     256
+    ],
+    [
+     "hunter.xss",
+     "packages/kit/src/runtime/server/page/render.js",
+     649
+    ],
+    [
+     "hunter.xss",
+     "packages/kit/src/runtime/server/page/render.js",
+     650
+    ],
+    [
+     "hunter.xss",
+     "packages/kit/src/runtime/server/utils.js",
+     158
+    ],
+    [
+     "hunter.xss",
+     "packages/kit/src/runtime/server/utils.js",
+     154
+    ],
+    [
+     "hunter.xss",
+     "packages/kit/src/runtime/server/utils.js",
+     162
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 4,
+    "chance": {
+     "hunk": 0.2462129870302897,
+     "deleted": 0.05622472155564284
+    }
+   },
+   "sink": {
+    "hit": false,
+    "deleted": false,
+    "leads": 13,
+    "chance": {
+     "hunk": 0.6009216988645032,
+     "deleted": 0.1714419510321954
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 8,
+    "chance": {
+     "hunk": 0.43180513907820184,
+     "deleted": 0.1092882237972761
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.6991799594460473,
+    "deleted": 0.21802739662809678
+   },
+   "union_chance": {
+    "hunk": 0.8290755988949572,
+    "deleted": 0.3034877935087439
+   }
+  },
+  {
+   "case": "GHSA-7r2v-8wxr-3ch5",
+   "lines": 5,
+   "hunk_findings": [
+    [
+     "hunter.xss",
+     "framework/base/CApplication.php",
+     904
+    ],
+    [
+     "hunter.xss",
+     "framework/base/CApplication.php",
+     945
+    ],
+    [
+     "hunter.xss",
+     "framework/base/CApplication.php",
+     951
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": true,
+    "deleted": true,
+    "leads": 17,
+    "chance": {
+     "hunk": 0.5153108170852649,
+     "deleted": 0.0811380524953369
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 3,
+    "chance": {
+     "hunk": 0.11997800203843856,
+     "deleted": 0.014821891379097285
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.5153108170852649,
+    "deleted": 0.0811380524953369
+   },
+   "union_chance": {
+    "hunk": 0.5734628568610182,
+    "deleted": 0.09475732447363683
+   }
+  },
+  {
+   "case": "GHSA-rhx4-hvx9-j387",
+   "lines": 3,
+   "hunk_findings": [],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": true,
+    "deleted": false,
+    "leads": 3,
+    "chance": {
+     "hunk": 0.14641496257682374,
+     "deleted": 0.013953285721398978
+    }
+   },
+   "hunter": {
+    "hit": false,
+    "deleted": false,
+    "leads": 3,
+    "chance": {
+     "hunk": 0.14641496257682374,
+     "deleted": 0.013953285721398978
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.14641496257682374,
+    "deleted": 0.013953285721398978
+   },
+   "union_chance": {
+    "hunk": 0.2713925838872747,
+    "deleted": 0.02771187726037505
+   }
+  },
+  {
+   "case": "GHSA-x8xm-c7p8-2pj2",
+   "lines": 3,
+   "hunk_findings": [
+    [
+     "hunter.xss",
+     "src/Reports/ElementsInUseReport.php",
+     59
+    ],
+    [
+     "hunter.xss",
+     "src/Reports/ElementsInUseReport.php",
+     95
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": false,
+    "deleted": false,
+    "leads": 2,
+    "chance": {
+     "hunk": 0.4484114770356691,
+     "deleted": 0.04623644882185973
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 3,
+    "chance": {
+     "hunk": 0.5903406876229823,
+     "deleted": 0.06854670732895074
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.4484114770356691,
+    "deleted": 0.04623644882185973
+   },
+   "union_chance": {
+    "hunk": 0.7740366249673774,
+    "deleted": 0.11161379982548836
+   }
+  },
+  {
+   "case": "GHSA-gjx9-wg9x-7gvp",
+   "lines": 50,
+   "hunk_findings": [
+    [
+     "hunter.sql",
+     "packages/components/nodes/memory/AgentMemory/MySQLAgentMemory/mysqlSaver.ts",
+     115
+    ],
+    [
+     "hunter.sql",
+     "packages/components/nodes/memory/AgentMemory/SQLiteAgentMemory/sqliteSaver.ts",
+     139
+    ],
+    [
+     "hunter.sql",
+     "packages/components/nodes/recordmanager/MySQLRecordManager/MySQLrecordManager.ts",
+     200
+    ],
+    [
+     "hunter.sql",
+     "packages/components/nodes/recordmanager/MySQLRecordManager/MySQLrecordManager.ts",
+     214
+    ],
+    [
+     "hunter.sql",
+     "packages/components/nodes/recordmanager/MySQLRecordManager/MySQLrecordManager.ts",
+     278
+    ],
+    [
+     "hunter.sql",
+     "packages/components/nodes/recordmanager/MySQLRecordManager/MySQLrecordManager.ts",
+     341
+    ],
+    [
+     "hunter.sql",
+     "packages/components/nodes/recordmanager/MySQLRecordManager/MySQLrecordManager.ts",
+     390
+    ],
+    [
+     "hunter.sql",
+     "packages/components/nodes/recordmanager/PostgresRecordManager/PostgresRecordManager.ts",
+     209
+    ],
+    [
+     "hunter.sql",
+     "packages/components/nodes/recordmanager/PostgresRecordManager/PostgresRecordManager.ts",
+     290
+    ],
+    [
+     "hunter.sql",
+     "packages/components/nodes/recordmanager/PostgresRecordManager/PostgresRecordManager.ts",
+     314
+    ],
+    [
+     "hunter.sql",
+     "packages/components/nodes/recordmanager/PostgresRecordManager/PostgresRecordManager.ts",
+     330
+    ],
+    [
+     "hunter.sql",
+     "packages/components/nodes/recordmanager/PostgresRecordManager/PostgresRecordManager.ts",
+     384
+    ],
+    [
+     "hunter.sql",
+     "packages/components/nodes/recordmanager/SQLiteRecordManager/SQLiteRecordManager.ts",
+     175
+    ],
+    [
+     "hunter.sql",
+     "packages/components/nodes/recordmanager/SQLiteRecordManager/SQLiteRecordManager.ts",
+     244
+    ],
+    [
+     "hunter.sql",
+     "packages/components/nodes/recordmanager/SQLiteRecordManager/SQLiteRecordManager.ts",
+     302
+    ],
+    [
+     "hunter.sql",
+     "packages/components/nodes/recordmanager/SQLiteRecordManager/SQLiteRecordManager.ts",
+     355
+    ],
+    [
+     "hunter.sql",
+     "packages/components/nodes/vectorstores/Postgres/driver/Base.ts",
+     31
+    ]
+   ],
+   "baseline": {
+    "hit": true,
+    "deleted": true,
+    "leads": 1,
+    "chance": {
+     "hunk": 0.188349067464886,
+     "deleted": 0.017499424361040794
+    }
+   },
+   "sink": {
+    "hit": true,
+    "deleted": true,
+    "leads": 60,
+    "chance": {
+     "hunk": 0.9999963511373341,
+     "deleted": 0.6532880506115257
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 21,
+    "chance": {
+     "hunk": 0.987504457059991,
+     "deleted": 0.3097775460242268
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.9999970383972145,
+    "deleted": 0.6593553101449183
+   },
+   "union_chance": {
+    "hunk": 0.9999999629931652,
+    "deleted": 0.7648793862344093
+   }
+  },
+  {
+   "case": "GHSA-x2rg-q646-7m2v",
+   "lines": 3,
+   "hunk_findings": [
+    [
+     "hunter.xss",
+     "lib/response.js",
+     312
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": true,
+    "deleted": true,
+    "leads": 1,
+    "chance": {
+     "hunk": 0.01705426356589146,
+     "deleted": 0.0015503875968991832
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 3,
+    "chance": {
+     "hunk": 0.05029520717719238,
+     "deleted": 0.004643955412265033
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.01705426356589146,
+    "deleted": 0.0015503875968991832
+   },
+   "union_chance": {
+    "hunk": 0.06649172302378292,
+    "deleted": 0.00618714307829249
+   }
+  },
+  {
+   "case": "GHSA-x82r-6j37-vrgg",
+   "lines": 5,
+   "hunk_findings": [
+    [
+     "hunter.xss",
+     "src/Controller/Admin/EmailController.php",
+     375
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": false,
+    "leads": 2,
+    "chance": {
+     "hunk": 0.04154405337684275,
+     "deleted": 0.0038131519142240444
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0,
+    "deleted": 0
+   },
+   "union_chance": {
+    "hunk": 0.04154405337684275,
+    "deleted": 0.0038131519142240444
+   }
+  },
+  {
+   "case": "GHSA-p5g4-v748-6fh8",
+   "lines": 9,
+   "hunk_findings": [
+    [
+     "hunter.xss",
+     "tarteaucitron.min.js",
+     1
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 29,
+    "chance": {
+     "hunk": 0.1414218749814088,
+     "deleted": 0.011632439417189278
+    }
+   },
+   "sink": {
+    "hit": false,
+    "deleted": false,
+    "leads": 143,
+    "chance": {
+     "hunk": 0.5285170357181592,
+     "deleted": 0.05606331682380128
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 8,
+    "chance": {
+     "hunk": 0.04119042160276576,
+     "deleted": 0.0032225551556620546
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.5951950405486898,
+    "deleted": 0.06704360310451096
+   },
+   "union_chance": {
+    "hunk": 0.6118691274953797,
+    "deleted": 0.07005010655133448
+   }
+  },
+  {
+   "case": "GHSA-33xw-247w-6hmc",
+   "lines": 2,
+   "hunk_findings": [
+    [
+     "hunter.deser",
+     "src/_bentoml_impl/server/app.py",
+     653
+    ],
+    [
+     "hunter.deser",
+     "src/_bentoml_impl/server/app.py",
+     654
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": false,
+    "leads": 2,
+    "chance": {
+     "hunk": 0.0749206260290608,
+     "deleted": 0.0028268537098204982
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0,
+    "deleted": 0
+   },
+   "union_chance": {
+    "hunk": 0.0749206260290608,
+    "deleted": 0.0028268537098204982
+   }
+  },
+  {
+   "case": "GHSA-cq88-842x-2jhp",
+   "lines": 7,
+   "hunk_findings": [
+    [
+     "hunter.xss",
+     "internal/http/response/html/html.go",
+     43
+    ],
+    [
+     "hunter.xss",
+     "internal/http/response/html/html.go",
+     67
+    ],
+    [
+     "hunter.xss",
+     "internal/ui/feed_icon.go",
+     30
+    ],
+    [
+     "hunter.xss",
+     "internal/ui/proxy.go",
+     148
+    ],
+    [
+     "hunter.xss",
+     "internal/ui/proxy.go",
+     151
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": true,
+    "deleted": false,
+    "leads": 26,
+    "chance": {
+     "hunk": 0.9711973522224187,
+     "deleted": 0.2615563132287788
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": false,
+    "leads": 7,
+    "chance": {
+     "hunk": 0.6152028882159224,
+     "deleted": 0.07839040535160646
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.9711973522224187,
+    "deleted": 0.2615563132287788
+   },
+   "union_chance": {
+    "hunk": 0.9889168243234526,
+    "deleted": 0.3194432131641095
+   }
+  },
+  {
+   "case": "GHSA-g73c-fw68-pwx3",
+   "lines": 6,
+   "hunk_findings": [
+    [
+     "hunter.code",
+     "web/pgacloud/providers/google.py",
+     140
+    ],
+    [
+     "hunter.code",
+     "web/pgadmin/tools/sqleditor/__init__.py",
+     2159
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": true,
+    "deleted": true,
+    "leads": 5,
+    "chance": {
+     "hunk": 0.03768819404947321,
+     "deleted": 0.0049817237278309
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 2,
+    "chance": {
+     "hunk": 0.015249237958920303,
+     "deleted": 0.001995675537996733
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.03768819404947321,
+    "deleted": 0.0049817237278309
+   },
+   "union_chance": {
+    "hunk": 0.05236271576909113,
+    "deleted": 0.006967457361646945
+   }
+  },
+  {
+   "case": "GHSA-7c5v-895v-w4q5",
+   "lines": 3,
+   "hunk_findings": [
+    [
+     "hunter.deser",
+     "modules/jooby-pac4j/src/main/java/io/jooby/internal/pac4j/SessionStoreImpl.java",
+     131
+    ]
+   ],
+   "baseline": {
+    "hit": false,
+    "deleted": false,
+    "leads": 0,
+    "chance": {
+     "hunk": 0,
+     "deleted": 0
+    }
+   },
+   "sink": {
+    "hit": true,
+    "deleted": true,
+    "leads": 5,
+    "chance": {
+     "hunk": 0.5429916095184474,
+     "deleted": 0.15341383220620564
+    }
+   },
+   "hunter": {
+    "hit": true,
+    "deleted": true,
+    "leads": 3,
+    "chance": {
+     "hunk": 0.3748927956559758,
+     "deleted": 0.09509559775483523
+    }
+   },
+   "static_union_chance": {
+    "hunk": 0.5429916095184474,
+    "deleted": 0.15341383220620564
+   },
+   "union_chance": {
+    "hunk": 0.7143207626643144,
+    "deleted": 0.23392044988353167
+   }
+  }
+ ]
+}

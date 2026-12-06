@@ -1,0 +1,4085 @@
+{
+ "schema": "factory.lead-precision-key.v1",
+ "seed": "q8-confirmed-precision-20261206",
+ "population": 310,
+ "drawn": 310,
+ "inputs": {
+  "router_evaluation": "01b8fb6345d3f88aa84ce417be21712c8a3e1e5e3a7fb79e693dc5851d3742f4",
+  "confirmed": "f10ab21c7bf27d82490ece799fd2bfbe6d67770e45e272e21fb23017a686eca0"
+ },
+ "items": [
+  {
+   "label_id": "L001",
+   "id": "P0c15dc5ec3a34681",
+   "case": "GHSA-hwpg-x5hw-vpv9",
+   "path": "changedetectionio/model/Watch.py",
+   "line": 688,
+   "lanes": [
+    "hunter",
+    "sink"
+   ],
+   "families": [
+    "xss"
+   ]
+  },
+  {
+   "label_id": "L002",
+   "id": "P68c32b88bd31e523",
+   "case": "GHSA-gjx9-wg9x-7gvp",
+   "path": "packages/components/src/storageUtils.ts",
+   "line": 214,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L003",
+   "id": "Pdb83f6ece5ff1337",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitAdd/logic.ts",
+   "line": 169,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L004",
+   "id": "P95abecb95420375c",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitInit/logic.ts",
+   "line": 138,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L005",
+   "id": "P65d0a78f16f6a166",
+   "case": "GHSA-hjq4-87xh-g4fv",
+   "path": "vllm/distributed/utils.py",
+   "line": 192,
+   "lanes": [
+    "hunter",
+    "sink"
+   ],
+   "families": [
+    "deser"
+   ]
+  },
+  {
+   "label_id": "L006",
+   "id": "P0610294811e15ffe",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitPush/logic.ts",
+   "line": 174,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L007",
+   "id": "Pd65c5d857e7d2ebf",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitLog/logic.ts",
+   "line": 213,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L008",
+   "id": "Pddfcfc54a87b080a",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitClone/logic.ts",
+   "line": 172,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L009",
+   "id": "P9488d7cfe6cffd3f",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitCherryPick/logic.ts",
+   "line": 151,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L010",
+   "id": "Pcf54a316327a3b1e",
+   "case": "GHSA-gjx9-wg9x-7gvp",
+   "path": "packages/components/src/storageUtils.ts",
+   "line": 40,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L011",
+   "id": "P40858cc7afa0f74b",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitCommit/logic.ts",
+   "line": 215,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L012",
+   "id": "P1c2c2872e4beb6c0",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitMerge/logic.ts",
+   "line": 177,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L013",
+   "id": "Pc9520c15911a1345",
+   "case": "GHSA-8x27-jwjr-8545",
+   "path": "drivers/adodb-postgres64.inc.php",
+   "line": 478,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "sql"
+   ]
+  },
+  {
+   "label_id": "L014",
+   "id": "P4fcb242d93abb6bc",
+   "case": "GHSA-hwpg-x5hw-vpv9",
+   "path": "changedetectionio/model/Watch.py",
+   "line": 698,
+   "lanes": [
+    "sink"
+   ],
+   "families": [
+    "xss"
+   ]
+  },
+  {
+   "label_id": "L015",
+   "id": "P9a97dfbce12f46a1",
+   "case": "GHSA-5wgp-vjxm-3x2r",
+   "path": "persistence/artist_repository.go",
+   "line": 432,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "sql"
+   ]
+  },
+  {
+   "label_id": "L016",
+   "id": "P880eb786fc0d46b9",
+   "case": "GHSA-m964-fjrh-xxq2",
+   "path": "server/src/main/java/org/apache/seata/server/cluster/raft/sync/RaftSyncMessageSerializer.java",
+   "line": 65,
+   "lanes": [
+    "sink"
+   ],
+   "families": [
+    "deser"
+   ]
+  },
+  {
+   "label_id": "L017",
+   "id": "P4577bf1199cb54a1",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitDiff/logic.ts",
+   "line": 138,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L018",
+   "id": "P62c37732eb95cc0d",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/server/storage/server/server.py",
+   "line": 57,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "deser"
+   ]
+  },
+  {
+   "label_id": "L019",
+   "id": "P7ca5fd762fba81f6",
+   "case": "GHSA-gw97-cqwg-xmh4",
+   "path": "src/main/java/io/gatling/jenkins/ReportViewer.java",
+   "line": 71,
+   "lanes": [
+    "hunter",
+    "sink"
+   ],
+   "families": [
+    "xss"
+   ]
+  },
+  {
+   "label_id": "L020",
+   "id": "Pe9193700dc6a691a",
+   "case": "GHSA-8pcp-r83j-fc92",
+   "path": "salt/master.py",
+   "line": 1559,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L021",
+   "id": "P17e0f0725c9f55da",
+   "case": "GHSA-x8pm-wrg2-mqmx",
+   "path": "openmetadata-service/src/main/java/org/openmetadata/service/jdbi3/CollectionDAO.java",
+   "line": 3555,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "sql"
+   ]
+  },
+  {
+   "label_id": "L022",
+   "id": "P91bf55f88417ee31",
+   "case": "GHSA-v9w6-9hq9-33ch",
+   "path": "lightrag/api/routers/document_routes.py",
+   "line": 776,
+   "lanes": [
+    "sink"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L023",
+   "id": "P15a1f8e627435cb9",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitRebase/logic.ts",
+   "line": 193,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L024",
+   "id": "Pd1273bc780da9030",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitBranch/logic.ts",
+   "line": 295,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L025",
+   "id": "P898bf1dbae8b5743",
+   "case": "GHSA-2vc4-3hx7-v7v7",
+   "path": "system/backend/php/lib/HAXCMSSite.php",
+   "line": 329,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "xss"
+   ]
+  },
+  {
+   "label_id": "L026",
+   "id": "Pd8213be5ee14b6ba",
+   "case": "GHSA-22c2-9gwg-mj59",
+   "path": "langroid/vector_store/base.py",
+   "line": 166,
+   "lanes": [
+    "hunter",
+    "sink"
+   ],
+   "families": [
+    "code"
+   ]
+  },
+  {
+   "label_id": "L027",
+   "id": "P6effa942afff81ee",
+   "case": "GHSA-2977-5php-6789",
+   "path": "packages/core/src/data/utils.ts",
+   "line": 838,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L028",
+   "id": "P0976dd5ee5922748",
+   "case": "GHSA-277f-37gw-9gmq",
+   "path": "ajax/networking/get_wgkey.php",
+   "line": 21,
+   "lanes": [
+    "sink"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L029",
+   "id": "P3346695d5ebf2931",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitBranch/logic.ts",
+   "line": 274,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L030",
+   "id": "P393852332ec63950",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitRemote/logic.ts",
+   "line": 205,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L031",
+   "id": "Pa1d5b8132113819d",
+   "case": "GHSA-277f-37gw-9gmq",
+   "path": "ajax/networking/get_wgkey.php",
+   "line": 15,
+   "lanes": [
+    "sink"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L032",
+   "id": "Pa74943483787dad9",
+   "case": "GHSA-x8pm-wrg2-mqmx",
+   "path": "openmetadata-service/src/main/java/org/openmetadata/service/jdbi3/ListFilter.java",
+   "line": 181,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "sql"
+   ]
+  },
+  {
+   "label_id": "L033",
+   "id": "P181905f9cda94c30",
+   "case": "GHSA-8x27-jwjr-8545",
+   "path": "drivers/adodb-postgres64.inc.php",
+   "line": 652,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "sql"
+   ]
+  },
+  {
+   "label_id": "L034",
+   "id": "P850ee2143f9f73ff",
+   "case": "GHSA-px2c-r924-mwcc",
+   "path": "src/Couchbase/Core/IO/Authentication/X509/CertificateFactory.cs",
+   "line": 125,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "tls"
+   ]
+  },
+  {
+   "label_id": "L035",
+   "id": "Pd2bcced90b78d5e0",
+   "case": "GHSA-r546-h3ff-q585",
+   "path": "salt/master.py",
+   "line": 1807,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L036",
+   "id": "Pd99332257fc7b8e7",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitRebase/logic.ts",
+   "line": 220,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L037",
+   "id": "P9c0b855c21b5e539",
+   "case": "GHSA-x8pm-wrg2-mqmx",
+   "path": "openmetadata-service/src/main/java/org/openmetadata/service/jdbi3/ListFilter.java",
+   "line": 70,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "sql"
+   ]
+  },
+  {
+   "label_id": "L038",
+   "id": "Pb634f407776a7600",
+   "case": "GHSA-277f-37gw-9gmq",
+   "path": "ajax/networking/get_wgkey.php",
+   "line": 13,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd",
+    "path"
+   ]
+  },
+  {
+   "label_id": "L039",
+   "id": "P0fa7e3dda4fc4020",
+   "case": "GHSA-59x8-cvxh-3mm4",
+   "path": "includes/YesWikiInit.php",
+   "line": 422,
+   "lanes": [
+    "sink"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L040",
+   "id": "P8073f34744aaa8e7",
+   "case": "GHSA-4vgf-2cm4-mp7c",
+   "path": "internal/dnshelper/dns.go",
+   "line": 210,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L041",
+   "id": "P68932052a5eacbed",
+   "case": "GHSA-6f6r-m9pv-67jw",
+   "path": "src/index.ts",
+   "line": 355,
+   "lanes": [
+    "sink"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L042",
+   "id": "P7cece962a257afa4",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitReset/logic.ts",
+   "line": 113,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L043",
+   "id": "P6077a49d5a5d0a70",
+   "case": "GHSA-pf4h-vrv6-cmvr",
+   "path": "DNN Platform/Modules/Journal/Components/JournalParser.cs",
+   "line": 435,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "xss"
+   ]
+  },
+  {
+   "label_id": "L044",
+   "id": "Pa37f80869685672f",
+   "case": "GHSA-79m3-rvx2-3qq9",
+   "path": "DNN Platform/Providers/HtmlEditorProviders/DNNConnect.CKE/CKEditorOptions.ascx.cs",
+   "line": 1070,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "xss"
+   ]
+  },
+  {
+   "label_id": "L045",
+   "id": "P4a9e60199a4f6857",
+   "case": "GHSA-8pcp-r83j-fc92",
+   "path": "salt/master.py",
+   "line": 1696,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L046",
+   "id": "P228280fdbb33807c",
+   "case": "GHSA-w7qc-6grj-w7r8",
+   "path": "runner/runner.go",
+   "line": 89,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L047",
+   "id": "P855535d254495ec8",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitBranch/logic.ts",
+   "line": 317,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L048",
+   "id": "Pf033740d7d37b4ce",
+   "case": "GHSA-gw97-cqwg-xmh4",
+   "path": "src/main/java/io/gatling/jenkins/ReportViewer.java",
+   "line": 45,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "xss"
+   ]
+  },
+  {
+   "label_id": "L049",
+   "id": "Pe8f11ca612aa8a57",
+   "case": "GHSA-8r88-6cj9-9fh5",
+   "path": "src/GoTrueAdminApi.ts",
+   "line": 293,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L050",
+   "id": "P1c24bf9139f67f34",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/tools_server/server/tools.py",
+   "line": 378,
+   "lanes": [
+    "hunter",
+    "sink"
+   ],
+   "families": [
+    "code",
+    "deser"
+   ]
+  },
+  {
+   "label_id": "L051",
+   "id": "P3201c799e2e8d17b",
+   "case": "GHSA-24wv-6c99-f843",
+   "path": "app/Http/Controllers/Base/LocaleController.php",
+   "line": 25,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L052",
+   "id": "P002ab3d952a3fb33",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitAdd/logic.ts",
+   "line": 126,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L053",
+   "id": "Pee8b3975f1fe8a46",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitFetch/logic.ts",
+   "line": 137,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L054",
+   "id": "Pc3c4dba5c429a214",
+   "case": "GHSA-x8pm-wrg2-mqmx",
+   "path": "openmetadata-service/src/main/java/org/openmetadata/service/jdbi3/CollectionDAO.java",
+   "line": 3508,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "sql"
+   ]
+  },
+  {
+   "label_id": "L055",
+   "id": "P5a22502650204419",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitDiff/logic.ts",
+   "line": 172,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L056",
+   "id": "Pb146d206d35d1e87",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/server/markdown/server/server.py",
+   "line": 39,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L057",
+   "id": "P9cb2fc3dddc6b2dd",
+   "case": "GHSA-2vc4-3hx7-v7v7",
+   "path": "system/backend/php/lib/RSS.php",
+   "line": 66,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "xss"
+   ]
+  },
+  {
+   "label_id": "L058",
+   "id": "P428e227569859eb9",
+   "case": "GHSA-79m3-rvx2-3qq9",
+   "path": "DNN Platform/DotNetNuke.Web/UI/WebControls/Internal/TermsSelector.cs",
+   "line": 88,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "xss"
+   ]
+  },
+  {
+   "label_id": "L059",
+   "id": "P83c3fbe155564cee",
+   "case": "GHSA-x8xm-c7p8-2pj2",
+   "path": "src/Reports/ElementsInUseReport.php",
+   "line": 113,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "xss"
+   ]
+  },
+  {
+   "label_id": "L060",
+   "id": "P596d6f78495e716e",
+   "case": "GHSA-j226-63j7-qrqh",
+   "path": "resources/views/index.php",
+   "line": 226,
+   "lanes": [
+    "hunter",
+    "sink"
+   ],
+   "families": [
+    "xss"
+   ]
+  },
+  {
+   "label_id": "L061",
+   "id": "P216bfc4b481253cb",
+   "case": "GHSA-6mcc-q3mg-3qg6",
+   "path": "llama-index-integrations/vector_stores/llama-index-vector-stores-duckdb/llama_index/vector_stores/duckdb/base.py",
+   "line": 411,
+   "lanes": [
+    "sink"
+   ],
+   "families": [
+    "sql"
+   ]
+  },
+  {
+   "label_id": "L062",
+   "id": "P13e0ff2d2be7fdd7",
+   "case": "GHSA-gjx9-wg9x-7gvp",
+   "path": "packages/components/src/storageUtils.ts",
+   "line": 113,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L063",
+   "id": "P631ab5ac3a72131d",
+   "case": "GHSA-2977-5php-6789",
+   "path": "packages/workers/src/worker/import/utils.ts",
+   "line": 408,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L064",
+   "id": "Pd646644c1fdaf4e9",
+   "case": "GHSA-q3m2-crgq-5p3q",
+   "path": "ironic/common/image_service.py",
+   "line": 846,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L065",
+   "id": "P492c3d2c13b02d93",
+   "case": "GHSA-22c2-9gwg-mj59",
+   "path": "langroid/vector_store/base.py",
+   "line": 162,
+   "lanes": [
+    "sink"
+   ],
+   "families": [
+    "code"
+   ]
+  },
+  {
+   "label_id": "L066",
+   "id": "P5972b60988b4ebb3",
+   "case": "GHSA-2vc4-3hx7-v7v7",
+   "path": "system/backend/php/lib/RSS.php",
+   "line": 170,
+   "lanes": [
+    "sink"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L067",
+   "id": "Pb950cd5b376020ea",
+   "case": "GHSA-6q65-j4jw-9cg8",
+   "path": "src/Framework/Framework/ResourceManagement/LocalResourceUrlManager.cs",
+   "line": 103,
+   "lanes": [
+    "sink"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L068",
+   "id": "P1d8c526714dd6fc1",
+   "case": "GHSA-2f8p-qqx2-gwr2",
+   "path": "tools/attach/libs/attach.lib.php",
+   "line": 548,
+   "lanes": [
+    "sink"
+   ],
+   "families": [
+    "xss"
+   ]
+  },
+  {
+   "label_id": "L069",
+   "id": "Pc798c2a99a2ad067",
+   "case": "GHSA-8cj5-5rvv-wf4v",
+   "path": "index.js",
+   "line": 249,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L070",
+   "id": "P72f28d52ead78532",
+   "case": "GHSA-8r88-6cj9-9fh5",
+   "path": "src/GoTrueAdminApi.ts",
+   "line": 270,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L071",
+   "id": "Pbe8d77d0dd29b7d8",
+   "case": "GHSA-33xw-247w-6hmc",
+   "path": "src/_bentoml_impl/server/app.py",
+   "line": 653,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "deser"
+   ]
+  },
+  {
+   "label_id": "L072",
+   "id": "P69790f9fc4dd947a",
+   "case": "GHSA-6f6r-m9pv-67jw",
+   "path": "src/index.ts",
+   "line": 276,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L073",
+   "id": "Pf85ee50d10b7303e",
+   "case": "GHSA-6mcc-q3mg-3qg6",
+   "path": "llama-index-integrations/vector_stores/llama-index-vector-stores-duckdb/llama_index/vector_stores/duckdb/base.py",
+   "line": 327,
+   "lanes": [
+    "sink"
+   ],
+   "families": [
+    "sql"
+   ]
+  },
+  {
+   "label_id": "L074",
+   "id": "Pdff42d503d5e18ef",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitClone/logic.ts",
+   "line": 167,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L075",
+   "id": "P3f5d0b21202fefef",
+   "case": "GHSA-g4cf-pp4x-hqgw",
+   "path": "src/routes/gitImportSite.js",
+   "line": 50,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L076",
+   "id": "P7026c615a1fe5047",
+   "case": "GHSA-277f-37gw-9gmq",
+   "path": "ajax/networking/get_wgkey.php",
+   "line": 16,
+   "lanes": [
+    "sink"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L077",
+   "id": "P8988898d596b42b7",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitDiff/logic.ts",
+   "line": 165,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L078",
+   "id": "P1c404f768f271660",
+   "case": "GHSA-2vc4-3hx7-v7v7",
+   "path": "system/backend/php/lib/JSONOutlineSchemaItem.php",
+   "line": 52,
+   "lanes": [
+    "hunter",
+    "sink"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L079",
+   "id": "P909a6eaba2f39a9f",
+   "case": "GHSA-2977-5php-6789",
+   "path": "packages/core/src/data/utils.ts",
+   "line": 1061,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L080",
+   "id": "Pf8cdacf4fe6f2ff7",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitStatus/logic.ts",
+   "line": 260,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L081",
+   "id": "P0ca40740851dec38",
+   "case": "GHSA-gjx9-wg9x-7gvp",
+   "path": "packages/components/nodes/tools/ChatflowTool/ChatflowTool.ts",
+   "line": 356,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "code"
+   ]
+  },
+  {
+   "label_id": "L082",
+   "id": "Pc150f7994fc8e96b",
+   "case": "GHSA-2vc4-3hx7-v7v7",
+   "path": "system/backend/php/lib/RSS.php",
+   "line": 76,
+   "lanes": [
+    "sink"
+   ],
+   "families": [
+    "xss"
+   ]
+  },
+  {
+   "label_id": "L083",
+   "id": "Pa3c1283a8e3e6043",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/server/storage/server/server.py",
+   "line": 72,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "deser"
+   ]
+  },
+  {
+   "label_id": "L084",
+   "id": "Pf303b2e7dd55d51e",
+   "case": "GHSA-2f8p-qqx2-gwr2",
+   "path": "tools/attach/libs/attach.lib.php",
+   "line": 546,
+   "lanes": [
+    "sink"
+   ],
+   "families": [
+    "xss"
+   ]
+  },
+  {
+   "label_id": "L085",
+   "id": "P68b8e7e5c7993848",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitLog/logic.ts",
+   "line": 179,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L086",
+   "id": "Pae032af5703ff312",
+   "case": "GHSA-hwpg-x5hw-vpv9",
+   "path": "changedetectionio/model/Watch.py",
+   "line": 696,
+   "lanes": [
+    "hunter",
+    "sink"
+   ],
+   "families": [
+    "xss"
+   ]
+  },
+  {
+   "label_id": "L087",
+   "id": "P8c9e1220824ca351",
+   "case": "GHSA-33xw-247w-6hmc",
+   "path": "src/_bentoml_impl/server/app.py",
+   "line": 654,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "deser"
+   ]
+  },
+  {
+   "label_id": "L088",
+   "id": "Pf7cf4a2497bb1447",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitInit/logic.ts",
+   "line": 131,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L089",
+   "id": "P8d40a8e6544da499",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitMerge/logic.ts",
+   "line": 153,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L090",
+   "id": "Pca823affb84a743f",
+   "case": "GHSA-6f6r-m9pv-67jw",
+   "path": "src/index.ts",
+   "line": 141,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L091",
+   "id": "Pb401e94f6d1f6ccd",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitClean/logic.ts",
+   "line": 158,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L092",
+   "id": "Pcbff810c2396a455",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitStash/logic.ts",
+   "line": 277,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L093",
+   "id": "P7749d54ca251caf7",
+   "case": "GHSA-cq37-g2qp-3c2p",
+   "path": "astrbot/dashboard/routes/chat.py",
+   "line": 64,
+   "lanes": [
+    "hunter",
+    "sink"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L094",
+   "id": "P84d40ed1f505024e",
+   "case": "GHSA-2f8p-qqx2-gwr2",
+   "path": "tools/attach/libs/attach.lib.php",
+   "line": 731,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "xss"
+   ]
+  },
+  {
+   "label_id": "L095",
+   "id": "P5c04c57361b36963",
+   "case": "GHSA-277f-37gw-9gmq",
+   "path": "ajax/networking/get_wgkey.php",
+   "line": 20,
+   "lanes": [
+    "hunter",
+    "sink"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L096",
+   "id": "P6a831568442a468a",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/server/level_one/server/server.py",
+   "line": 67,
+   "lanes": [
+    "hunter",
+    "sink"
+   ],
+   "families": [
+    "deser"
+   ]
+  },
+  {
+   "label_id": "L097",
+   "id": "P209267e8dfb27032",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/server/level_utilized/cu/computer.py",
+   "line": 271,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L098",
+   "id": "Pd45b9d887295894c",
+   "case": "GHSA-gw97-cqwg-xmh4",
+   "path": "src/main/java/io/gatling/jenkins/ReportViewer.java",
+   "line": 90,
+   "lanes": [
+    "sink"
+   ],
+   "families": [
+    "xss"
+   ]
+  },
+  {
+   "label_id": "L099",
+   "id": "P6995e20dd99b1d8b",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitDiff/logic.ts",
+   "line": 157,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L100",
+   "id": "P0c0904a5112d4467",
+   "case": "GHSA-8pcp-r83j-fc92",
+   "path": "salt/master.py",
+   "line": 1808,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L101",
+   "id": "P4f820a9dc4f058dc",
+   "case": "GHSA-2vc4-3hx7-v7v7",
+   "path": "system/backend/php/lib/JSONOutlineSchemaItem.php",
+   "line": 38,
+   "lanes": [
+    "hunter",
+    "sink"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L102",
+   "id": "Pb20797456a4f9440",
+   "case": "GHSA-277f-37gw-9gmq",
+   "path": "ajax/networking/get_wgkey.php",
+   "line": 18,
+   "lanes": [
+    "sink"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L103",
+   "id": "P510b6eb02a386a20",
+   "case": "GHSA-m63q-4hr8-5r5h",
+   "path": "solon-projects/solon-faas/solon-faas-luffy/src/main/java/org/noear/solon/luffy/impl/JtFunctionLoaderFile.java",
+   "line": 135,
+   "lanes": [
+    "hunter",
+    "sink"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L104",
+   "id": "P128b37d8c2c01a88",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitLog/logic.ts",
+   "line": 193,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L105",
+   "id": "Pf48798116064fee8",
+   "case": "GHSA-6f6r-m9pv-67jw",
+   "path": "src/index.ts",
+   "line": 318,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L106",
+   "id": "P4dcf0cce80374a00",
+   "case": "GHSA-8x27-jwjr-8545",
+   "path": "drivers/adodb-postgres64.inc.php",
+   "line": 517,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "sql"
+   ]
+  },
+  {
+   "label_id": "L107",
+   "id": "P8c9b2bda60306761",
+   "case": "GHSA-6f6r-m9pv-67jw",
+   "path": "src/index.ts",
+   "line": 351,
+   "lanes": [
+    "sink"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L108",
+   "id": "P159874eb1777187f",
+   "case": "GHSA-65gg-3w2w-hr4h",
+   "path": "pkg/machine/ocipull/pull.go",
+   "line": 49,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "tls"
+   ]
+  },
+  {
+   "label_id": "L109",
+   "id": "P1d0b4382e6f7b5dd",
+   "case": "GHSA-x8pm-wrg2-mqmx",
+   "path": "openmetadata-service/src/main/java/org/openmetadata/service/jdbi3/ListFilter.java",
+   "line": 45,
+   "lanes": [
+    "sink"
+   ],
+   "families": [
+    "sql"
+   ]
+  },
+  {
+   "label_id": "L110",
+   "id": "P6c002e8fed5c7a22",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitClone/logic.ts",
+   "line": 92,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L111",
+   "id": "P15a89be55f014149",
+   "case": "GHSA-2vc4-3hx7-v7v7",
+   "path": "system/backend/php/lib/Operations.php",
+   "line": 302,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L112",
+   "id": "Pd8fc55ae14034dba",
+   "case": "GHSA-hjq4-87xh-g4fv",
+   "path": "vllm/distributed/utils.py",
+   "line": 170,
+   "lanes": [
+    "hunter",
+    "sink"
+   ],
+   "families": [
+    "deser"
+   ]
+  },
+  {
+   "label_id": "L113",
+   "id": "P7d208aa9c6a84041",
+   "case": "GHSA-j226-63j7-qrqh",
+   "path": "resources/views/index.php",
+   "line": 239,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "xss"
+   ]
+  },
+  {
+   "label_id": "L114",
+   "id": "Pa288088b0ad605f4",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitWorktree/logic.ts",
+   "line": 382,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L115",
+   "id": "Peca928fc4ec62293",
+   "case": "GHSA-2977-5php-6789",
+   "path": "packages/workers/src/data/utils.ts",
+   "line": 225,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L116",
+   "id": "P0f7fc480dbfdf0a5",
+   "case": "GHSA-2977-5php-6789",
+   "path": "packages/workers/src/worker/import/utils.ts",
+   "line": 89,
+   "lanes": [
+    "sink"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L117",
+   "id": "P63c5ca193816e512",
+   "case": "GHSA-j226-63j7-qrqh",
+   "path": "resources/views/index.php",
+   "line": 126,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "xss"
+   ]
+  },
+  {
+   "label_id": "L118",
+   "id": "P35961d4e0038c00f",
+   "case": "GHSA-3432-fmrf-7vmh",
+   "path": "src/Dom/Selector/CssSelector.php",
+   "line": 22,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "code"
+   ]
+  },
+  {
+   "label_id": "L119",
+   "id": "Paa6eb38ccd755f93",
+   "case": "GHSA-6f6r-m9pv-67jw",
+   "path": "src/index.ts",
+   "line": 396,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd",
+    "path"
+   ]
+  },
+  {
+   "label_id": "L120",
+   "id": "P31f5f4a3e8aa7dff",
+   "case": "GHSA-2977-5php-6789",
+   "path": "packages/workers/src/worker/import/utils.ts",
+   "line": 178,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L121",
+   "id": "Pb2d538a9c42b9460",
+   "case": "GHSA-x8pm-wrg2-mqmx",
+   "path": "openmetadata-service/src/main/java/org/openmetadata/service/jdbi3/EntityDAO.java",
+   "line": 438,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "sql"
+   ]
+  },
+  {
+   "label_id": "L122",
+   "id": "P45dfb35cdc85a41f",
+   "case": "GHSA-x8pm-wrg2-mqmx",
+   "path": "openmetadata-service/src/main/java/org/openmetadata/service/jdbi3/CollectionDAO.java",
+   "line": 3514,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "sql"
+   ]
+  },
+  {
+   "label_id": "L123",
+   "id": "Pea1d2517af2800a8",
+   "case": "GHSA-x8pm-wrg2-mqmx",
+   "path": "openmetadata-service/src/main/java/org/openmetadata/service/jdbi3/ListFilter.java",
+   "line": 50,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "sql"
+   ]
+  },
+  {
+   "label_id": "L124",
+   "id": "Pfe6c56cd661fdc06",
+   "case": "GHSA-gjx9-wg9x-7gvp",
+   "path": "packages/components/src/storageUtils.ts",
+   "line": 80,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L125",
+   "id": "P26802bec5093df0b",
+   "case": "GHSA-2689-cw26-6cpj",
+   "path": "app/models/config.py",
+   "line": 261,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "deser"
+   ]
+  },
+  {
+   "label_id": "L126",
+   "id": "Pab26e990bb4250e2",
+   "case": "GHSA-65gg-3w2w-hr4h",
+   "path": "pkg/machine/ocipull/ociartifact.go",
+   "line": 111,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "tls"
+   ]
+  },
+  {
+   "label_id": "L127",
+   "id": "P37a7dc7720fd69e5",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitCheckout/logic.ts",
+   "line": 136,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L128",
+   "id": "P320c5443c606a922",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitAdd/logic.ts",
+   "line": 166,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L129",
+   "id": "Pc64719ff65a95822",
+   "case": "GHSA-x8pm-wrg2-mqmx",
+   "path": "openmetadata-service/src/main/java/org/openmetadata/service/jdbi3/CollectionDAO.java",
+   "line": 3520,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "sql"
+   ]
+  },
+  {
+   "label_id": "L130",
+   "id": "Pf630657bfc493e1e",
+   "case": "GHSA-j226-63j7-qrqh",
+   "path": "src/Controller.php",
+   "line": 158,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "path",
+    "xss"
+   ]
+  },
+  {
+   "label_id": "L131",
+   "id": "P21b17dd3293a1fae",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/server/tools/server.py",
+   "line": 82,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L132",
+   "id": "P52759778284beee9",
+   "case": "GHSA-65gg-3w2w-hr4h",
+   "path": "pkg/machine/ocipull/ociartifact.go",
+   "line": 220,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "tls"
+   ]
+  },
+  {
+   "label_id": "L133",
+   "id": "P1533550e8648d107",
+   "case": "GHSA-6mcc-q3mg-3qg6",
+   "path": "llama-index-integrations/vector_stores/llama-index-vector-stores-duckdb/llama_index/vector_stores/duckdb/base.py",
+   "line": 414,
+   "lanes": [
+    "sink"
+   ],
+   "families": [
+    "sql"
+   ]
+  },
+  {
+   "label_id": "L134",
+   "id": "P1cb4aea446dc25cc",
+   "case": "GHSA-x8pm-wrg2-mqmx",
+   "path": "openmetadata-service/src/main/java/org/openmetadata/service/jdbi3/ListFilter.java",
+   "line": 210,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "sql"
+   ]
+  },
+  {
+   "label_id": "L135",
+   "id": "Pb2f90ceeb7e7bd5d",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitMerge/logic.ts",
+   "line": 163,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L136",
+   "id": "Pcde45c717f165602",
+   "case": "GHSA-r546-h3ff-q585",
+   "path": "salt/returners/local_cache.py",
+   "line": 141,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L137",
+   "id": "Pad0a34722e4ce5af",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitClean/logic.ts",
+   "line": 171,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L138",
+   "id": "P7832f4c90a66478b",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitDiff/logic.ts",
+   "line": 154,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L139",
+   "id": "P456cc01f3acc124c",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitCherryPick/logic.ts",
+   "line": 156,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L140",
+   "id": "P46086c00fd977b99",
+   "case": "GHSA-xj56-p8mm-qmxj",
+   "path": "src/llamafactory/model/model_utils/valuehead.py",
+   "line": 52,
+   "lanes": [
+    "sink"
+   ],
+   "families": [
+    "deser"
+   ]
+  },
+  {
+   "label_id": "L141",
+   "id": "Pfeab0780f348fca4",
+   "case": "GHSA-2977-5php-6789",
+   "path": "packages/workers/src/data/utils.ts",
+   "line": 144,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L142",
+   "id": "Pf4517269ef06b212",
+   "case": "GHSA-x8pm-wrg2-mqmx",
+   "path": "openmetadata-service/src/main/java/org/openmetadata/service/jdbi3/ListFilter.java",
+   "line": 61,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "sql"
+   ]
+  },
+  {
+   "label_id": "L143",
+   "id": "Pbdf0c506d086ec97",
+   "case": "GHSA-hwpg-x5hw-vpv9",
+   "path": "changedetectionio/model/Watch.py",
+   "line": 92,
+   "lanes": [
+    "hunter",
+    "sink"
+   ],
+   "families": [
+    "sql",
+    "xss"
+   ]
+  },
+  {
+   "label_id": "L144",
+   "id": "P048793946e40ca8f",
+   "case": "GHSA-w7qc-6grj-w7r8",
+   "path": "runner/runner.go",
+   "line": 92,
+   "lanes": [
+    "hunter",
+    "sink"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L145",
+   "id": "Paf9f832eb015a36d",
+   "case": "GHSA-gjx9-wg9x-7gvp",
+   "path": "packages/components/src/storageUtils.ts",
+   "line": 179,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L146",
+   "id": "P372a7f2e416093b0",
+   "case": "GHSA-2vc4-3hx7-v7v7",
+   "path": "system/backend/php/lib/RSS.php",
+   "line": 140,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "xss"
+   ]
+  },
+  {
+   "label_id": "L147",
+   "id": "P577c08f5edfd3382",
+   "case": "GHSA-3527-qv2q-pfvx",
+   "path": "src/Extension/Attributes/Util/AttributesHelper.php",
+   "line": 94,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "xss"
+   ]
+  },
+  {
+   "label_id": "L148",
+   "id": "P11dfe5bc8ac99326",
+   "case": "GHSA-6mcc-q3mg-3qg6",
+   "path": "llama-index-integrations/vector_stores/llama-index-vector-stores-duckdb/llama_index/vector_stores/duckdb/base.py",
+   "line": 330,
+   "lanes": [
+    "sink"
+   ],
+   "families": [
+    "sql"
+   ]
+  },
+  {
+   "label_id": "L149",
+   "id": "Pa14cf917a391fa38",
+   "case": "GHSA-v9m8-9xxp-q492",
+   "path": "src/Store/CookieStore.php",
+   "line": 463,
+   "lanes": [
+    "hunter",
+    "sink"
+   ],
+   "families": [
+    "deser"
+   ]
+  },
+  {
+   "label_id": "L150",
+   "id": "P9958b162096b5214",
+   "case": "GHSA-m63q-4hr8-5r5h",
+   "path": "solon-projects/solon-faas/solon-faas-luffy/src/main/java/org/noear/solon/luffy/impl/JtFunctionLoaderFile.java",
+   "line": 147,
+   "lanes": [
+    "sink"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L151",
+   "id": "Pedb25f4d72ede719",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitReset/logic.ts",
+   "line": 117,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L152",
+   "id": "P7a0bac4abfa54708",
+   "case": "GHSA-x8pm-wrg2-mqmx",
+   "path": "openmetadata-service/src/main/java/org/openmetadata/service/jdbi3/CollectionDAO.java",
+   "line": 3549,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "sql"
+   ]
+  },
+  {
+   "label_id": "L153",
+   "id": "Pd0c078b6f192371e",
+   "case": "GHSA-pf4h-vrv6-cmvr",
+   "path": "DNN Platform/Modules/Journal/Components/JournalParser.cs",
+   "line": 439,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "xss"
+   ]
+  },
+  {
+   "label_id": "L154",
+   "id": "P6ce671608079fd96",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitPush/logic.ts",
+   "line": 222,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L155",
+   "id": "Pd277aaf423dc0c27",
+   "case": "GHSA-rvqx-wpfh-mfx7",
+   "path": "src/backend/base/langflow/api/v1/validate.py",
+   "line": 15,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "code"
+   ]
+  },
+  {
+   "label_id": "L156",
+   "id": "Pa654b2c61f07e5c8",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitStash/logic.ts",
+   "line": 176,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L157",
+   "id": "Pee36975aea4e4539",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitMerge/logic.ts",
+   "line": 170,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L158",
+   "id": "Pf2b14a64353f9d14",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/server/level_one/server/server.py",
+   "line": 45,
+   "lanes": [
+    "hunter",
+    "sink"
+   ],
+   "families": [
+    "deser"
+   ]
+  },
+  {
+   "label_id": "L159",
+   "id": "P3fac528b3c48055b",
+   "case": "GHSA-x8pm-wrg2-mqmx",
+   "path": "openmetadata-service/src/main/java/org/openmetadata/service/jdbi3/ListFilter.java",
+   "line": 303,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "sql"
+   ]
+  },
+  {
+   "label_id": "L160",
+   "id": "Pad8a0b449d018f18",
+   "case": "GHSA-q3m2-crgq-5p3q",
+   "path": "ironic/common/image_service.py",
+   "line": 862,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L161",
+   "id": "P888fcfde72fb8364",
+   "case": "GHSA-4vgf-2cm4-mp7c",
+   "path": "internal/dnshelper/dns.go",
+   "line": 213,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L162",
+   "id": "Pc2db7cdec239c460",
+   "case": "GHSA-22c2-9gwg-mj59",
+   "path": "langroid/agent/special/table_chat_agent.py",
+   "line": 218,
+   "lanes": [
+    "hunter",
+    "sink"
+   ],
+   "families": [
+    "code"
+   ]
+  },
+  {
+   "label_id": "L163",
+   "id": "Pef7d8ea86dbb656b",
+   "case": "GHSA-2vc4-3hx7-v7v7",
+   "path": "system/backend/php/lib/Operations.php",
+   "line": 449,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "xss"
+   ]
+  },
+  {
+   "label_id": "L164",
+   "id": "Pd4d5c24d929b3c91",
+   "case": "GHSA-24wv-6c99-f843",
+   "path": "app/Http/Controllers/Base/LocaleController.php",
+   "line": 33,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "incl",
+    "path"
+   ]
+  },
+  {
+   "label_id": "L165",
+   "id": "P437bd51afba67476",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitRemote/logic.ts",
+   "line": 210,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L166",
+   "id": "P2b7bffe5fe4c06ec",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/server/level_utilized/cu/edit.py",
+   "line": 118,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L167",
+   "id": "P4db566156be92d70",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitTag/logic.ts",
+   "line": 217,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L168",
+   "id": "P15b89fa815a0d115",
+   "case": "GHSA-f5cx-h789-j959",
+   "path": "math/src/main/java/com/powsybl/math/matrix/SparseMatrix.java",
+   "line": 489,
+   "lanes": [
+    "sink"
+   ],
+   "families": [
+    "deser"
+   ]
+  },
+  {
+   "label_id": "L169",
+   "id": "Pa9e33ceece02969d",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitTag/logic.ts",
+   "line": 239,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L170",
+   "id": "P7d3808d0cb6377f0",
+   "case": "GHSA-2vc4-3hx7-v7v7",
+   "path": "system/backend/php/lib/HAXCMSSite.php",
+   "line": 1439,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L171",
+   "id": "P7c58a71487c9e8ce",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitCommit/logic.ts",
+   "line": 163,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L172",
+   "id": "P8dff0631c7aa2b44",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitWorktree/logic.ts",
+   "line": 326,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L173",
+   "id": "P9e21c393099b357e",
+   "case": "GHSA-8x27-jwjr-8545",
+   "path": "drivers/adodb-postgres64.inc.php",
+   "line": 530,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "sql"
+   ]
+  },
+  {
+   "label_id": "L174",
+   "id": "P5b9393b2b1ef45d5",
+   "case": "GHSA-2vc4-3hx7-v7v7",
+   "path": "system/backend/php/lib/RSS.php",
+   "line": 73,
+   "lanes": [
+    "hunter",
+    "sink"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L175",
+   "id": "P5462a115e5a8277d",
+   "case": "GHSA-8pcp-r83j-fc92",
+   "path": "salt/master.py",
+   "line": 1774,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L176",
+   "id": "P0a7c4a19254f6524",
+   "case": "GHSA-4vgf-2cm4-mp7c",
+   "path": "internal/dnshelper/dns.go",
+   "line": 219,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L177",
+   "id": "Pe091391b43dc8f95",
+   "case": "GHSA-2vc4-3hx7-v7v7",
+   "path": "system/backend/php/lib/Operations.php",
+   "line": 1944,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L178",
+   "id": "P4c8880e4a038f3f8",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitCheckout/logic.ts",
+   "line": 131,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L179",
+   "id": "P2a6f5ca8cd4a3981",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/server/level_two/server/server.py",
+   "line": 65,
+   "lanes": [
+    "hunter",
+    "sink"
+   ],
+   "families": [
+    "deser"
+   ]
+  },
+  {
+   "label_id": "L180",
+   "id": "P375e3052647678ee",
+   "case": "GHSA-2vc4-3hx7-v7v7",
+   "path": "system/backend/php/lib/HAXCMSSite.php",
+   "line": 1545,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L181",
+   "id": "P39706f18c280b08b",
+   "case": "GHSA-8g2j-rhfh-hq3r",
+   "path": "syntax-markdown-commonmark12/src/main/java/org/xwiki/contrib/rendering/markdown/commonmark12/internal/parser/AbbreviationNodeVisitor.java",
+   "line": 59,
+   "lanes": [
+    "sink"
+   ],
+   "families": [
+    "xss"
+   ]
+  },
+  {
+   "label_id": "L182",
+   "id": "P17ca1fedcf8e19ad",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/tools_server/server/tools.py",
+   "line": 266,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L183",
+   "id": "P7ca2801941874097",
+   "case": "GHSA-8cj5-5rvv-wf4v",
+   "path": "index.js",
+   "line": 221,
+   "lanes": [
+    "sink"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L184",
+   "id": "P21c288e254d24860",
+   "case": "GHSA-5rjg-fvgr-3xxf",
+   "path": "setuptools/package_index.py",
+   "line": 830,
+   "lanes": [
+    "sink"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L185",
+   "id": "Pb8a24cd44a651d56",
+   "case": "GHSA-6q65-j4jw-9cg8",
+   "path": "src/Framework/Framework/ResourceManagement/LocalResourceUrlManager.cs",
+   "line": 104,
+   "lanes": [
+    "sink"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L186",
+   "id": "Pa416471b326b152f",
+   "case": "GHSA-5rjg-fvgr-3xxf",
+   "path": "setuptools/package_index.py",
+   "line": 758,
+   "lanes": [
+    "sink"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L187",
+   "id": "P7fd7697314494102",
+   "case": "GHSA-8g2j-rhfh-hq3r",
+   "path": "syntax-markdown-commonmark12/src/main/java/org/xwiki/contrib/rendering/markdown/commonmark12/internal/parser/TableNodeVisitor.java",
+   "line": 153,
+   "lanes": [
+    "sink"
+   ],
+   "families": [
+    "xss"
+   ]
+  },
+  {
+   "label_id": "L188",
+   "id": "Ped0b5eea6d05103e",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitCheckout/logic.ts",
+   "line": 117,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L189",
+   "id": "Pd2068961bf0bdc3f",
+   "case": "GHSA-8g2j-rhfh-hq3r",
+   "path": "syntax-markdown-commonmark12/src/main/java/org/xwiki/contrib/rendering/markdown/commonmark12/internal/parser/AbbreviationNodeVisitor.java",
+   "line": 57,
+   "lanes": [
+    "sink"
+   ],
+   "families": [
+    "xss"
+   ]
+  },
+  {
+   "label_id": "L190",
+   "id": "P4465adac07abc2c6",
+   "case": "GHSA-x8pm-wrg2-mqmx",
+   "path": "openmetadata-service/src/main/java/org/openmetadata/service/jdbi3/ListFilter.java",
+   "line": 59,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "sql"
+   ]
+  },
+  {
+   "label_id": "L191",
+   "id": "P6bafdbd2571b605f",
+   "case": "GHSA-7f3f-x5f5-79gw",
+   "path": "salt/pillar/__init__.py",
+   "line": 688,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L192",
+   "id": "P8b01d65411a68030",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitInit/logic.ts",
+   "line": 134,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L193",
+   "id": "P08148d6917396c6a",
+   "case": "GHSA-2f8p-qqx2-gwr2",
+   "path": "tools/attach/libs/attach.lib.php",
+   "line": 541,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "xss"
+   ]
+  },
+  {
+   "label_id": "L194",
+   "id": "P30f85a7758873d4b",
+   "case": "GHSA-gw97-cqwg-xmh4",
+   "path": "src/main/java/io/gatling/jenkins/ReportViewer.java",
+   "line": 65,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L195",
+   "id": "P471975c78fc507b5",
+   "case": "GHSA-2977-5php-6789",
+   "path": "packages/workers/src/data/utils.ts",
+   "line": 159,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L196",
+   "id": "P9f51318b5aac2a64",
+   "case": "GHSA-2f8p-qqx2-gwr2",
+   "path": "tools/attach/libs/attach.lib.php",
+   "line": 727,
+   "lanes": [
+    "hunter",
+    "sink"
+   ],
+   "families": [
+    "xss"
+   ]
+  },
+  {
+   "label_id": "L197",
+   "id": "Pe7371e2e7678b943",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitReset/logic.ts",
+   "line": 124,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L198",
+   "id": "P327c90a89e4aed31",
+   "case": "GHSA-2f8p-qqx2-gwr2",
+   "path": "tools/attach/libs/attach.lib.php",
+   "line": 200,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L199",
+   "id": "P1cdddd9940f9948e",
+   "case": "GHSA-2977-5php-6789",
+   "path": "packages/workers/src/worker/import/utils.ts",
+   "line": 90,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L200",
+   "id": "P50e6a142aad9ed43",
+   "case": "GHSA-x8xm-c7p8-2pj2",
+   "path": "src/Reports/ElementsInUseReport.php",
+   "line": 111,
+   "lanes": [
+    "sink"
+   ],
+   "families": [
+    "xss"
+   ]
+  },
+  {
+   "label_id": "L201",
+   "id": "P33de23029c124ff7",
+   "case": "GHSA-q97m-8853-pq76",
+   "path": "weed/filer/abstract_sql/abstract_sql_store.go",
+   "line": 358,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "sql"
+   ]
+  },
+  {
+   "label_id": "L202",
+   "id": "P86817d068126a579",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/tools_server/server/tools.py",
+   "line": 280,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L203",
+   "id": "P1ee76053aeaa6e51",
+   "case": "GHSA-6f6r-m9pv-67jw",
+   "path": "src/index.ts",
+   "line": 224,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L204",
+   "id": "P5cf4cf9619d2c810",
+   "case": "GHSA-79m3-rvx2-3qq9",
+   "path": "DNN Platform/Providers/HtmlEditorProviders/DNNConnect.CKE/Browser/Browser.aspx.cs",
+   "line": 1887,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "code",
+    "xss"
+   ]
+  },
+  {
+   "label_id": "L205",
+   "id": "P2127b4faf5ff117d",
+   "case": "GHSA-j226-63j7-qrqh",
+   "path": "resources/views/index.php",
+   "line": 211,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "xss"
+   ]
+  },
+  {
+   "label_id": "L206",
+   "id": "P75d7cf6a4544a5de",
+   "case": "GHSA-px2c-r924-mwcc",
+   "path": "src/Couchbase/Core/IO/Authentication/X509/CertificateFactory.cs",
+   "line": 103,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "tls"
+   ]
+  },
+  {
+   "label_id": "L207",
+   "id": "P2db52303a7e84f5f",
+   "case": "GHSA-x8pm-wrg2-mqmx",
+   "path": "openmetadata-service/src/main/java/org/openmetadata/service/jdbi3/CollectionDAO.java",
+   "line": 3596,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "sql"
+   ]
+  },
+  {
+   "label_id": "L208",
+   "id": "P0bf51284d59bfd8a",
+   "case": "GHSA-79m3-rvx2-3qq9",
+   "path": "DNN Platform/Admin Modules/Dnn.Modules.Console/ViewConsole.ascx.cs",
+   "line": 367,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "xss"
+   ]
+  },
+  {
+   "label_id": "L209",
+   "id": "P7e6ff10f64634c94",
+   "case": "GHSA-6f6r-m9pv-67jw",
+   "path": "src/index.ts",
+   "line": 183,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L210",
+   "id": "Pb1473b54ea5fe8d9",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitShow/logic.ts",
+   "line": 144,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L211",
+   "id": "P68e2773576a419b9",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/server/tools/server.py",
+   "line": 37,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L212",
+   "id": "P3235f64edd0e40d2",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitRebase/logic.ts",
+   "line": 191,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L213",
+   "id": "P38feb5ba688a9128",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitCommit/logic.ts",
+   "line": 161,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L214",
+   "id": "P784b0c652c2bb30b",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitRebase/logic.ts",
+   "line": 197,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L215",
+   "id": "P7533319d69ce0197",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitPull/logic.ts",
+   "line": 156,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L216",
+   "id": "Pad9c9af4e647fc16",
+   "case": "GHSA-4vgf-2cm4-mp7c",
+   "path": "internal/dnshelper/dns.go",
+   "line": 99,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L217",
+   "id": "Pd8d64d6dc3b51eb5",
+   "case": "GHSA-hwpg-x5hw-vpv9",
+   "path": "changedetectionio/model/Watch.py",
+   "line": 684,
+   "lanes": [
+    "hunter",
+    "sink"
+   ],
+   "families": [
+    "xss"
+   ]
+  },
+  {
+   "label_id": "L218",
+   "id": "P23851bb27b8ce4f6",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitLog/logic.ts",
+   "line": 220,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L219",
+   "id": "P7d0c3e95c19c2e98",
+   "case": "GHSA-x8pm-wrg2-mqmx",
+   "path": "openmetadata-service/src/main/java/org/openmetadata/service/jdbi3/EntityTimeSeriesDAO.java",
+   "line": 159,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "sql"
+   ]
+  },
+  {
+   "label_id": "L220",
+   "id": "Pdae66824bd3b1010",
+   "case": "GHSA-2vc4-3hx7-v7v7",
+   "path": "system/backend/php/lib/HAXCMSSite.php",
+   "line": 1356,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "xss"
+   ]
+  },
+  {
+   "label_id": "L221",
+   "id": "P9435b778657e6d44",
+   "case": "GHSA-2vc4-3hx7-v7v7",
+   "path": "system/backend/php/lib/HAXCMS.php",
+   "line": 804,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L222",
+   "id": "Pe810aab6a9388f39",
+   "case": "GHSA-v9w6-9hq9-33ch",
+   "path": "lightrag/api/routers/document_routes.py",
+   "line": 995,
+   "lanes": [
+    "hunter",
+    "sink"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L223",
+   "id": "P319bece01bc1c3fd",
+   "case": "GHSA-x8pm-wrg2-mqmx",
+   "path": "openmetadata-service/src/main/java/org/openmetadata/service/jdbi3/EntityDAO.java",
+   "line": 432,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "sql"
+   ]
+  },
+  {
+   "label_id": "L224",
+   "id": "P9a5174453061e553",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/tools_server/server/tools.py",
+   "line": 431,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L225",
+   "id": "P3856571295a03193",
+   "case": "GHSA-j226-63j7-qrqh",
+   "path": "resources/views/index.php",
+   "line": 175,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "xss"
+   ]
+  },
+  {
+   "label_id": "L226",
+   "id": "P74cc4f44c97285da",
+   "case": "GHSA-5wgp-vjxm-3x2r",
+   "path": "persistence/artist_repository.go",
+   "line": 433,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "sql"
+   ]
+  },
+  {
+   "label_id": "L227",
+   "id": "Pf1dfd2e702e1c07f",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/server/level_two/agent.py",
+   "line": 89,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "deser"
+   ]
+  },
+  {
+   "label_id": "L228",
+   "id": "Pb96e00ab42139dd0",
+   "case": "GHSA-mwfg-948f-2cc5",
+   "path": "mobsf/MobSF/security.py",
+   "line": 228,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "xss"
+   ]
+  },
+  {
+   "label_id": "L229",
+   "id": "P25da0879c8288f30",
+   "case": "GHSA-6mcc-q3mg-3qg6",
+   "path": "llama-index-integrations/vector_stores/llama-index-vector-stores-duckdb/llama_index/vector_stores/duckdb/base.py",
+   "line": 324,
+   "lanes": [
+    "hunter",
+    "sink"
+   ],
+   "families": [
+    "sql"
+   ]
+  },
+  {
+   "label_id": "L230",
+   "id": "Pbaf8f40d52b4712d",
+   "case": "GHSA-v9w6-9hq9-33ch",
+   "path": "lightrag/api/routers/document_routes.py",
+   "line": 1003,
+   "lanes": [
+    "sink"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L231",
+   "id": "P0dbc260f0544c51d",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitRemote/logic.ts",
+   "line": 147,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L232",
+   "id": "P0a6c79a293c6c3dc",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/server/tools/server.py",
+   "line": 61,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "deser"
+   ]
+  },
+  {
+   "label_id": "L233",
+   "id": "P24cc3ac847e12987",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitShow/logic.ts",
+   "line": 149,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L234",
+   "id": "P2244cbc247a04b03",
+   "case": "GHSA-2977-5php-6789",
+   "path": "packages/workers/src/worker/import/utils.ts",
+   "line": 97,
+   "lanes": [
+    "sink"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L235",
+   "id": "P480b753bf588cb2c",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitWorktree/logic.ts",
+   "line": 328,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L236",
+   "id": "P03213728238889aa",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/server/level_two/server/server.py",
+   "line": 49,
+   "lanes": [
+    "hunter",
+    "sink"
+   ],
+   "families": [
+    "deser"
+   ]
+  },
+  {
+   "label_id": "L237",
+   "id": "P44648715828cc1ec",
+   "case": "GHSA-m964-fjrh-xxq2",
+   "path": "server/src/main/java/org/apache/seata/server/cluster/raft/sync/RaftSyncMessageSerializer.java",
+   "line": 66,
+   "lanes": [
+    "hunter",
+    "sink"
+   ],
+   "families": [
+    "deser"
+   ]
+  },
+  {
+   "label_id": "L238",
+   "id": "P78d9d7f1897bef13",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitFetch/logic.ts",
+   "line": 119,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L239",
+   "id": "Pbae7b8913ef5d1a8",
+   "case": "GHSA-f3gw-9ww9-jmc3",
+   "path": "src/controllers/AssetsController.php",
+   "line": 494,
+   "lanes": [
+    "sink"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L240",
+   "id": "P67151966cffa1e55",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitWorktree/logic.ts",
+   "line": 402,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L241",
+   "id": "Pec4111d974f19194",
+   "case": "GHSA-5wgp-vjxm-3x2r",
+   "path": "persistence/artist_repository.go",
+   "line": 434,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "sql"
+   ]
+  },
+  {
+   "label_id": "L242",
+   "id": "Pbe3986b0d6c48f9e",
+   "case": "GHSA-2689-cw26-6cpj",
+   "path": "app/models/config.py",
+   "line": 265,
+   "lanes": [
+    "hunter",
+    "sink"
+   ],
+   "families": [
+    "deser"
+   ]
+  },
+  {
+   "label_id": "L243",
+   "id": "Pa949e83f9185a7b2",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitRebase/logic.ts",
+   "line": 196,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L244",
+   "id": "P23143a6e48bc118f",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitStash/logic.ts",
+   "line": 271,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L245",
+   "id": "Pedac5e96e0607fc9",
+   "case": "GHSA-8r88-6cj9-9fh5",
+   "path": "src/GoTrueAdminApi.ts",
+   "line": 223,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L246",
+   "id": "P678bf40ac8219dc0",
+   "case": "GHSA-8r88-6cj9-9fh5",
+   "path": "src/GoTrueAdminApi.ts",
+   "line": 318,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L247",
+   "id": "Pfb1ab0ce2ec40eed",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitStash/logic.ts",
+   "line": 268,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L248",
+   "id": "P468c3259825c7488",
+   "case": "GHSA-5wgp-vjxm-3x2r",
+   "path": "persistence/artist_repository.go",
+   "line": 132,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "sql"
+   ]
+  },
+  {
+   "label_id": "L249",
+   "id": "P3489bc90c4104030",
+   "case": "GHSA-j226-63j7-qrqh",
+   "path": "resources/views/index.php",
+   "line": 287,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "xss"
+   ]
+  },
+  {
+   "label_id": "L250",
+   "id": "P8caee5f920c83236",
+   "case": "GHSA-2vc4-3hx7-v7v7",
+   "path": "system/backend/php/lib/Operations.php",
+   "line": 530,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L251",
+   "id": "P2399efa6452821d8",
+   "case": "GHSA-hwpg-x5hw-vpv9",
+   "path": "changedetectionio/model/Watch.py",
+   "line": 686,
+   "lanes": [
+    "sink"
+   ],
+   "families": [
+    "xss"
+   ]
+  },
+  {
+   "label_id": "L252",
+   "id": "Pbd11f177bd512b1e",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitTag/logic.ts",
+   "line": 214,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L253",
+   "id": "P66324eb26e7ba5cc",
+   "case": "GHSA-3432-fmrf-7vmh",
+   "path": "src/Dom/Selector/CssSelector.php",
+   "line": 27,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "code"
+   ]
+  },
+  {
+   "label_id": "L254",
+   "id": "Pe74949984b1964c7",
+   "case": "GHSA-2vc4-3hx7-v7v7",
+   "path": "system/backend/php/lib/HAXCMSSite.php",
+   "line": 1339,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "xss"
+   ]
+  },
+  {
+   "label_id": "L255",
+   "id": "P1c595d9f679538ff",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitCommit/logic.ts",
+   "line": 243,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L256",
+   "id": "P1699ae2453432eee",
+   "case": "GHSA-q97m-8853-pq76",
+   "path": "weed/filer/abstract_sql/abstract_sql_store.go",
+   "line": 165,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "sql"
+   ]
+  },
+  {
+   "label_id": "L257",
+   "id": "P5288d4e3b3ca824a",
+   "case": "GHSA-v9w6-9hq9-33ch",
+   "path": "lightrag/api/routers/document_routes.py",
+   "line": 769,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L258",
+   "id": "P5ae8b710d66469ad",
+   "case": "GHSA-277f-37gw-9gmq",
+   "path": "ajax/networking/get_wgkey.php",
+   "line": 8,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L259",
+   "id": "P0635b2fcb7d5bb74",
+   "case": "GHSA-j226-63j7-qrqh",
+   "path": "resources/views/index.php",
+   "line": 290,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "xss"
+   ]
+  },
+  {
+   "label_id": "L260",
+   "id": "Pfbfbbd02225b273c",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitReset/logic.ts",
+   "line": 134,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L261",
+   "id": "P4452e4c714dcfca6",
+   "case": "GHSA-2vc4-3hx7-v7v7",
+   "path": "system/backend/php/lib/RSS.php",
+   "line": 13,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "xss"
+   ]
+  },
+  {
+   "label_id": "L262",
+   "id": "P7d70900f54e3d016",
+   "case": "GHSA-8cj5-5rvv-wf4v",
+   "path": "index.js",
+   "line": 245,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L263",
+   "id": "P05916a9f6f2aa3b1",
+   "case": "GHSA-v9w6-9hq9-33ch",
+   "path": "lightrag/api/routers/document_routes.py",
+   "line": 867,
+   "lanes": [
+    "hunter",
+    "sink"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L264",
+   "id": "P918d2cccb04bf640",
+   "case": "GHSA-8cj5-5rvv-wf4v",
+   "path": "index.js",
+   "line": 224,
+   "lanes": [
+    "hunter",
+    "sink"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L265",
+   "id": "P0c2b29eb6ed27d72",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/server/level_utilized/memory.py",
+   "line": 37,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "deser"
+   ]
+  },
+  {
+   "label_id": "L266",
+   "id": "Pccc9c0a3094b9127",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitBranch/logic.ts",
+   "line": 229,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L267",
+   "id": "Pd0f92ac769df9d67",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitDiff/logic.ts",
+   "line": 213,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L268",
+   "id": "Pb2474a048c144e37",
+   "case": "GHSA-79m3-rvx2-3qq9",
+   "path": "DNN Platform/Admin Modules/Dnn.Modules.Console/ViewConsole.ascx.cs",
+   "line": 327,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "xss"
+   ]
+  },
+  {
+   "label_id": "L269",
+   "id": "Pf203ade8242de3d9",
+   "case": "GHSA-2vc4-3hx7-v7v7",
+   "path": "system/backend/php/lib/HAXCMSSite.php",
+   "line": 548,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L270",
+   "id": "P4d88929a2c0a2b99",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitBranch/logic.ts",
+   "line": 281,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L271",
+   "id": "Pcc813efb5f009927",
+   "case": "GHSA-pf4h-vrv6-cmvr",
+   "path": "DNN Platform/Modules/Journal/Components/JournalParser.cs",
+   "line": 199,
+   "lanes": [
+    "sink"
+   ],
+   "families": [
+    "xss"
+   ]
+  },
+  {
+   "label_id": "L272",
+   "id": "P908a3e60afcf4016",
+   "case": "GHSA-8r88-6cj9-9fh5",
+   "path": "src/GoTrueAdminApi.ts",
+   "line": 245,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L273",
+   "id": "P36721b9aade0aa0d",
+   "case": "GHSA-59x8-cvxh-3mm4",
+   "path": "includes/YesWikiInit.php",
+   "line": 423,
+   "lanes": [
+    "sink"
+   ],
+   "families": [
+    "incl",
+    "path"
+   ]
+  },
+  {
+   "label_id": "L274",
+   "id": "Pd63c7b0d82368237",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitBranch/logic.ts",
+   "line": 275,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L275",
+   "id": "P3e35c1cf345814f5",
+   "case": "GHSA-2vc4-3hx7-v7v7",
+   "path": "system/backend/php/lib/Operations.php",
+   "line": 2001,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L276",
+   "id": "P262120951994b05d",
+   "case": "GHSA-2977-5php-6789",
+   "path": "packages/workers/src/worker/import/utils.ts",
+   "line": 99,
+   "lanes": [
+    "hunter",
+    "sink"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L277",
+   "id": "P691cb6471c56c490",
+   "case": "GHSA-g73c-fw68-pwx3",
+   "path": "web/pgadmin/tools/sqleditor/__init__.py",
+   "line": 2159,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "code"
+   ]
+  },
+  {
+   "label_id": "L278",
+   "id": "P9f6afafa51184e0c",
+   "case": "GHSA-2vc4-3hx7-v7v7",
+   "path": "system/backend/php/lib/RSS.php",
+   "line": 160,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "xss"
+   ]
+  },
+  {
+   "label_id": "L279",
+   "id": "P12a221ce943148fb",
+   "case": "GHSA-v9w6-9hq9-33ch",
+   "path": "lightrag/api/routers/document_routes.py",
+   "line": 772,
+   "lanes": [
+    "sink"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L280",
+   "id": "P803380f6fac3e01a",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitStatus/logic.ts",
+   "line": 286,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L281",
+   "id": "Pe2dd4e5ec7ea4c41",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitAdd/logic.ts",
+   "line": 135,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L282",
+   "id": "P1bacf2d08fea2d09",
+   "case": "GHSA-6mcc-q3mg-3qg6",
+   "path": "llama-index-integrations/vector_stores/llama-index-vector-stores-duckdb/llama_index/vector_stores/duckdb/base.py",
+   "line": 369,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "sql"
+   ]
+  },
+  {
+   "label_id": "L283",
+   "id": "Pa4adfd682d0168b1",
+   "case": "GHSA-2vc4-3hx7-v7v7",
+   "path": "system/backend/php/lib/HAXCMSSite.php",
+   "line": 1008,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "xss"
+   ]
+  },
+  {
+   "label_id": "L284",
+   "id": "P793bc0b15d3681d7",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitCherryPick/logic.ts",
+   "line": 143,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L285",
+   "id": "Pdcf6352ae7ab9f1a",
+   "case": "GHSA-6mcc-q3mg-3qg6",
+   "path": "llama-index-integrations/vector_stores/llama-index-vector-stores-duckdb/llama_index/vector_stores/duckdb/base.py",
+   "line": 365,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "sql"
+   ]
+  },
+  {
+   "label_id": "L286",
+   "id": "Pab627af2631b9ded",
+   "case": "GHSA-j226-63j7-qrqh",
+   "path": "resources/views/index.php",
+   "line": 256,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "xss"
+   ]
+  },
+  {
+   "label_id": "L287",
+   "id": "P95a7d4ac0fdecabb",
+   "case": "GHSA-f5cx-h789-j959",
+   "path": "math/src/main/java/com/powsybl/math/matrix/SparseMatrix.java",
+   "line": 490,
+   "lanes": [
+    "hunter",
+    "sink"
+   ],
+   "families": [
+    "deser"
+   ]
+  },
+  {
+   "label_id": "L288",
+   "id": "P8c2ad09b3cbd4785",
+   "case": "GHSA-rwj2-w85g-5cmm",
+   "path": "ws/client.go",
+   "line": 119,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L289",
+   "id": "P39c09ffdf3f7489e",
+   "case": "GHSA-gjx9-wg9x-7gvp",
+   "path": "packages/components/src/storageUtils.ts",
+   "line": 150,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L290",
+   "id": "Pa2cd1e1aba69a694",
+   "case": "GHSA-4vgf-2cm4-mp7c",
+   "path": "internal/dnshelper/dns.go",
+   "line": 252,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L291",
+   "id": "P1d8cd707590f41f2",
+   "case": "GHSA-q97m-8853-pq76",
+   "path": "weed/filer/abstract_sql/abstract_sql_store.go",
+   "line": 350,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "sql"
+   ]
+  },
+  {
+   "label_id": "L292",
+   "id": "P7102749496ed21bc",
+   "case": "GHSA-2f8p-qqx2-gwr2",
+   "path": "tools/attach/libs/attach.lib.php",
+   "line": 1057,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L293",
+   "id": "P8da917129096b2b9",
+   "case": "GHSA-2vc4-3hx7-v7v7",
+   "path": "system/backend/php/lib/Operations.php",
+   "line": 1097,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "xss"
+   ]
+  },
+  {
+   "label_id": "L294",
+   "id": "Pec2c1470761b311f",
+   "case": "GHSA-6mcc-q3mg-3qg6",
+   "path": "llama-index-integrations/vector_stores/llama-index-vector-stores-duckdb/llama_index/vector_stores/duckdb/base.py",
+   "line": 394,
+   "lanes": [
+    "sink"
+   ],
+   "families": [
+    "sql"
+   ]
+  },
+  {
+   "label_id": "L295",
+   "id": "Pb8c9bb9c061b1ad1",
+   "case": "GHSA-hwpg-x5hw-vpv9",
+   "path": "changedetectionio/model/Watch.py",
+   "line": 691,
+   "lanes": [
+    "hunter",
+    "sink"
+   ],
+   "families": [
+    "xss"
+   ]
+  },
+  {
+   "label_id": "L296",
+   "id": "Ped7e8d1bfd6c6407",
+   "case": "GHSA-4vgf-2cm4-mp7c",
+   "path": "internal/dnshelper/dns.go",
+   "line": 217,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L297",
+   "id": "Peb17d878c3c58e23",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitCommit/logic.ts",
+   "line": 202,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L298",
+   "id": "Pa266b254166a4123",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitCheckout/logic.ts",
+   "line": 121,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L299",
+   "id": "Pf1d55f1acebe5879",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitPull/logic.ts",
+   "line": 128,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L300",
+   "id": "Paf88fa798dbcfc3f",
+   "case": "GHSA-8jf4-fcjr-68c2",
+   "path": "src/upsonic/server/tools/server.py",
+   "line": 48,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L301",
+   "id": "Pf044dcd26096fdc8",
+   "case": "GHSA-4vgf-2cm4-mp7c",
+   "path": "internal/dnshelper/dns.go",
+   "line": 221,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L302",
+   "id": "P2353ba3743a9755f",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitClone/logic.ts",
+   "line": 161,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L303",
+   "id": "Pbeba90e55ebabb9e",
+   "case": "GHSA-2vc4-3hx7-v7v7",
+   "path": "system/backend/php/lib/Operations.php",
+   "line": 506,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "xss"
+   ]
+  },
+  {
+   "label_id": "L304",
+   "id": "P489c52170f6b4ac6",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitTag/logic.ts",
+   "line": 198,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L305",
+   "id": "P69b6ef7fc88993f0",
+   "case": "GHSA-79m3-rvx2-3qq9",
+   "path": "DNN Platform/Providers/HtmlEditorProviders/DNNConnect.CKE/CKEditorOptions.ascx.cs",
+   "line": 3057,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "code",
+    "xss"
+   ]
+  },
+  {
+   "label_id": "L306",
+   "id": "P2c19cf2ebad8c457",
+   "case": "GHSA-2977-5php-6789",
+   "path": "packages/workers/src/worker/import/utils.ts",
+   "line": 172,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L307",
+   "id": "Pb3627856f19e0547",
+   "case": "GHSA-x8pm-wrg2-mqmx",
+   "path": "openmetadata-service/src/main/java/org/openmetadata/service/jdbi3/ListFilter.java",
+   "line": 116,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "sql"
+   ]
+  },
+  {
+   "label_id": "L308",
+   "id": "P72d2ba0d67eaa110",
+   "case": "GHSA-g4cf-pp4x-hqgw",
+   "path": "src/routes/gitImportSite.js",
+   "line": 52,
+   "lanes": [
+    "hunter",
+    "sink"
+   ],
+   "families": [
+    "path"
+   ]
+  },
+  {
+   "label_id": "L309",
+   "id": "Pdceec5cf2b7bc898",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitRebase/logic.ts",
+   "line": 185,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  },
+  {
+   "label_id": "L310",
+   "id": "Pe977342dfb8802e7",
+   "case": "GHSA-3q26-f695-pp76",
+   "path": "src/mcp-server/tools/gitWorktree/logic.ts",
+   "line": 282,
+   "lanes": [
+    "hunter"
+   ],
+   "families": [
+    "cmd"
+   ]
+  }
+ ]
+}

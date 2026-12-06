@@ -1,7 +1,7 @@
 {
  "schema": "factory.recall-heldout-plan.v1",
  "date": "2026-12-06",
- "status": "registered 2026-12-06 before any Q8 scan; not scanned",
+ "status": "registered 2026-12-06 before any Q8 scan; scanned once 2026-12-06 (receipt heldout-recall-results-20261206-q8.json)",
  "cohort": {
   "file": "heldout-recall-manifest-20261206-q8.json",
   "sha256": "6dfcc77af2735735310fff5d609e83874a28c9522641c9d2fa4920cb729691f2",
@@ -61,7 +61,19 @@
   },
   "freeze": "node scripts/recall_harness.mjs freeze --candidates candidates-q8.json --from 2025-04-01 --to 2025-06-30 --out heldout-recall-manifest-20261206-q8.json --exclude-dir docs/evidence --exclude-dir <Claude study ledger directory>",
   "isolation": "nothing read",
-  "isolation_scope": "Advisory and prior-study identifiers only. No Q8 case source, fix diff, scan output, or label was read."
+  "isolation_scope": "Advisory and prior-study identifiers only. No Q8 case source, fix diff, scan output, or label was read.",
+  "repository_disjoint": {
+   "file": "q8-repo-disjoint-cases.json",
+   "sha256": "8e7f5f7f872bd121137a0957706ad8b70245eabff0c7acd81ff45fff13074ea7",
+   "registered": 63,
+   "prior_evidence_commit": "c31222bbb75a6c6891567f3aa8abd66d697396f0",
+   "comparison": "Case-insensitive repository names in earlier evidence JSON, excluding the evaluated cohort manifest.",
+   "q7_reproduction": {
+    "matched": 72,
+    "registered": 119,
+    "prior_evidence_commit": "59c123c7d8db02482add8d532ca27e614f91b330"
+   }
+  }
  },
  "registered_at": "2026-12-06",
  "purpose": "Untouched cohort for the lead hunter, added to sink coverage and the Elephant-Goldfish router after Q7 was spent. Targets set with the user before registration: union fix-hunk recall of at least 80% and confirmed-line precision of at least 80%.",
@@ -88,7 +100,8 @@
    "deploy/deep-adapters/hunter/hunter.md": "aafdb6eaccc967b6e886687db7947192d23df4b25251072c9723d902f4a5e178",
    "deploy/deep-adapters/hunter/labeller.md": "6a782030237e4f6d2ccb0833b3fe292d5a34c7e157266318aa9453cb37c61b72",
    "deploy/deep-adapters/hunter/adjudicator.md": "94a325bd6304c6f46e9c52c77e0c08cc64ea7d34019d97fb01e0fedf9d9969e2",
-   "scripts/recall_losses.mjs": "b5a622969c6f44c1aa267f0780f5083d18e033316e0e0155a9266093349809d8"
+   "scripts/recall_losses.mjs": "b5a622969c6f44c1aa267f0780f5083d18e033316e0e0155a9266093349809d8",
+   "docs/evidence/q8-repo-disjoint-cases.json": "8e7f5f7f872bd121137a0957706ad8b70245eabff0c7acd81ff45fff13074ea7"
   },
   "note": "Any change to these bytes before the scan voids this registration. Hunter: Claude Opus. Router: Claude Haiku (goldfish) and Claude Sonnet (elephant). Hunter confirmation: Claude Sonnet with the router elephant prompt and memory. Precision labels: Claude Opus and Claude Sonnet blind, Claude Fable adjudicating. All as offered to Claude's subagents on the run date."
  },

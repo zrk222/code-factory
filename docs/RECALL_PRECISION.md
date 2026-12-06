@@ -133,6 +133,41 @@ disagreements), so precision here is model-judged.
 [Q7 receipt](evidence/heldout-recall-results-20261206-q7.json) ·
 [Development record](evidence/lead-router-development-20261206.json)
 
+**Q8: the lead hunter on a third unseen set.** A model (Claude Opus) reads each
+changed old-side file blind and names up to 8 lines per file where a fix would
+go; a second model (Claude Sonnet) confirms each line before it is reported.
+Two targets were set before the scan: union recall of at least 80% and
+precision of confirmed lines of at least 80%. Everything was pinned in the
+[Q8 plan](evidence/fresh-test-plan-q8.json) and run once:
+
+| Q8, 120 advisories | Fix-hunk rule | Chance at that density | Deleted-line rule |
+|---|---|---|---|
+| Baseline | 10 (8.3%) | 6.8 | 9 |
+| Sink coverage | 50 (41.7%) | 37.3 | 42 |
+| Hunter | 78 (65.0%) | 38.7 | 62 |
+| **Union (target 80%)** | **81 (67.5%, 58.7–75.2%)** | 53.8 | 64 |
+
+| Confirmed lines, all 310 labelled | Real | Wilson 95% |
+|---|---|---|
+| **All confirmed lines (target 80%)** | **277 (89.4%)** | 85.4–92.3% |
+| Router-confirmed sink lines | 70 of 76 (92.1%) | 83.8–96.3% |
+| Hunter lines the elephant confirmed | 239 of 268 (89.2%) | 84.9–92.4% |
+
+The recall target was missed and the precision target met. Fifteen advisories
+change no in-language file and three were not scorable, so no arm can reach
+them: on the 102 scorable advisories the union reached 81 (79.4%). The hunter
+carries the result and stays far above chance under the deleted-line rule;
+sink coverage adds 3 advisories the hunter missed, and its hunk-rule hits are
+mostly what randomly placed alerts at its density would score. On the 63
+advisories from repositories seen in no earlier evidence, the union reached 41
+(65.1%). The Q8 advisories predate the models' training cutoff, so the hunter
+may partly recall public fixes; a cohort published after the cutoff is frozen
+as the clean check. Labels are by models (Opus and Sonnet blind, Fable
+adjudicating 110 disagreements and unclear cases), so precision is
+model-judged.
+[Q8 receipt](evidence/heldout-recall-results-20261206-q8.json) ·
+[Development record](evidence/lead-hunter-development-20261206.json)
+
 [Q6 receipt](evidence/heldout-recall-results-20261206-q6.json) ·
 [pre-registration](evidence/fresh-test-plan-q6.json) ·
 [development record](evidence/sink-coverage-development-20261205.json)

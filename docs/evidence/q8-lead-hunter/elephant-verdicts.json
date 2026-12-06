@@ -1,0 +1,1117 @@
+[
+ {
+  "id": "Pcf39018ec4ad6575",
+  "label": "FP",
+  "reason": "Path is passed through sanitizePath (traversal check) and only fs.stat'd; tool's purpose is selecting a working directory. No read/write of attacker data."
+ },
+ {
+  "id": "P048793946e40ca8f",
+  "label": "TP",
+  "reason": "os.Expand substitutes $FILE/$DESTINATION (user-controlled filenames) into args; with the default shell wrapper (sh -c) a crafted filename injects shell commands."
+ },
+ {
+  "id": "P880eb786fc0d46b9",
+  "label": "TP",
+  "reason": "Native ObjectInputStream.readObject on raft sync bytes with no class filter; a peer or anyone able to feed the raft log/port can send gadget chains."
+ },
+ {
+  "id": "P44648715828cc1ec",
+  "label": "TP",
+  "reason": "Same unfiltered readObject on raft sync bytes; arbitrary type construction from network/log data."
+ },
+ {
+  "id": "P695fbe8c740f1a80",
+  "label": "UNCLEAR",
+  "reason": "Body deserialized by configured Seata serializer chosen by codec field from the message; safety depends on that serializer's type restrictions, not visible here."
+ },
+ {
+  "id": "Pb20797456a4f9440",
+  "label": "TP",
+  "reason": "escapeshellcmd does not escape spaces or protect against argument injection; entity from POST is interpolated into shell redirections run via sudo."
+ },
+ {
+  "id": "P5c04c57361b36963",
+  "label": "TP",
+  "reason": "sudo mv with unquoted POST-derived paths; escapeshellcmd leaves spaces and '../' intact, allowing argument injection and traversal."
+ },
+ {
+  "id": "P0976dd5ee5922748",
+  "label": "TP",
+  "reason": "sudo mv with unquoted POST-derived paths; spaces and '../' pass escapeshellcmd, enabling extra mv arguments and path escape."
+ },
+ {
+  "id": "P8e57f8b097866574",
+  "label": "FP",
+  "reason": "Reads back the temp public key just written by the command; suffix fixed and result is the key itself, no arbitrary file disclosure."
+ },
+ {
+  "id": "P7026c615a1fe5047",
+  "label": "TP",
+  "reason": "entity concatenated into /tmp path without rejecting '../'; used as sudo-written output path, so traversal escapes /tmp."
+ },
+ {
+  "id": "Pa1d5b8132113819d",
+  "label": "TP",
+  "reason": "entity concatenated into /tmp path with no traversal rejection; feeds sudo redirection and mv targets."
+ },
+ {
+  "id": "Pe810aab6a9388f39",
+  "label": "TP",
+  "reason": "Upload file.filename joined to input_dir with only an extension check; '../' in filename writes outside the input directory."
+ },
+ {
+  "id": "P12a221ce943148fb",
+  "label": "TP",
+  "reason": "file.filename embedded in temp path under input_dir/temp with no sanitization; traversal in filename escapes the directory (deprecated endpoint still exposed)."
+ },
+ {
+  "id": "Pbaf8f40d52b4712d",
+  "label": "TP",
+  "reason": "open(file_path,'wb') where file_path is input_dir / client-supplied filename, only extension-checked; arbitrary file write via traversal."
+ },
+ {
+  "id": "P91bf55f88417ee31",
+  "label": "TP",
+  "reason": "open(temp_path,'wb') with client filename inside path; no basename reduction, traversal possible."
+ },
+ {
+  "id": "Pe6ac800fa6e8b5bb",
+  "label": "FP",
+  "reason": "copyfileobj copies the upload stream into an already-open handle; no path operation on this line (the path issue sits on the open call)."
+ },
+ {
+  "id": "P05916a9f6f2aa3b1",
+  "label": "TP",
+  "reason": "input_dir / result.file_path then unlink; file_path derives from user-supplied file_source on /text, so '../' deletes arbitrary files."
+ },
+ {
+  "id": "P363b13c0048ae5ac",
+  "label": "FP",
+  "reason": "copyfileobj into an open file handle; no path computed here, the traversal sink is the preceding open."
+ },
+ {
+  "id": "P5288d4e3b3ca824a",
+  "label": "FP",
+  "reason": "Only builds a filename string in an f-string; not an archive extraction and no path operation on this line."
+ },
+ {
+  "id": "P46086c00fd977b99",
+  "label": "TP",
+  "reason": "torch.load without weights_only on a pickle file fetched from a user-supplied Hub repo or path; malicious checkpoint gives code execution."
+ },
+ {
+  "id": "P8c9b2bda60306761",
+  "label": "TP",
+  "reason": "output_path tool argument joined to home with no root confinement and then interpolated into an exec shell command; arbitrary write location and shell injection."
+ },
+ {
+  "id": "P68932052a5eacbed",
+  "label": "TP",
+  "reason": "Relative output_path joined onto ~/Downloads allows '../' escape; result goes unquoted into execAsync shell command."
+ },
+ {
+  "id": "P93da2d1c5ba41726",
+  "label": "FP",
+  "reason": "Path built from locally generated cache dir and a sha256 hex digest; no attacker-controlled segment."
+ },
+ {
+  "id": "Pd0155df879f7ff24",
+  "label": "FP",
+  "reason": "Rename between cache paths derived from validated digest hex; no attacker-controlled path component."
+ },
+ {
+  "id": "P159874eb1777187f",
+  "label": "FP",
+  "reason": "Insecure-TLS flag is driven by explicit user-set TLSVerify option (default verify); intended tls-verify=false knob, not a hardcoded disable."
+ },
+ {
+  "id": "P52759778284beee9",
+  "label": "FP",
+  "reason": "Same user-controlled TLSVerify option mapped to the containers SystemContext; not a silent override."
+ },
+ {
+  "id": "Pbdf0c506d086ec97",
+  "label": "TP",
+  "reason": "Watch URL (user input, only scheme-prefix checked) is formatted into Markup HTML unescaped when the Jinja template fails; stored XSS in flashed message."
+ },
+ {
+  "id": "Pd8d64d6dc3b51eb5",
+  "label": "TP",
+  "reason": "last_error (derived from fetch failures, can include remote or URL content) interpolated into Markup without escaping; XSS."
+ },
+ {
+  "id": "P2399efa6452821d8",
+  "label": "TP",
+  "reason": "last_error interpolated into Markup via f-string without escaping; error text can carry attacker-controlled content."
+ },
+ {
+  "id": "P0c15dc5ec3a34681",
+  "label": "TP",
+  "reason": "Markup(last_error) marks fetch error text as safe HTML with no sanitization; attacker-influenced content renders raw."
+ },
+ {
+  "id": "Pb8c9bb9c061b1ad1",
+  "label": "TP",
+  "reason": "last_notification_error is interpolated unescaped into Markup HTML; notification failure text can embed attacker-influenced content (URLs, remote responses), giving stored XSS in the watch list."
+ },
+ {
+  "id": "Pae032af5703ff312",
+  "label": "TP",
+  "reason": "last_error (fetch error text that can include remote server or page content) is wrapped in Markup without escaping and rendered as HTML."
+ },
+ {
+  "id": "P4fcb242d93abb6bc",
+  "label": "TP",
+  "reason": "last_notification_error is marked safe via Markup with no escaping; error strings can carry externally influenced text, so stored XSS."
+ },
+ {
+  "id": "P6f663a53292add21",
+  "label": "FP",
+  "reason": "snapshot_fname is built from an internally generated snapshot_id plus fixed extension; watch_data_dir is a trusted base. No attacker-controlled path segment."
+ },
+ {
+  "id": "Pf9bd911242c21a79",
+  "label": "FP",
+  "reason": "Renames a tempfile created in watch_data_dir to a dest derived from internal snapshot id; no attacker control of paths."
+ },
+ {
+  "id": "Pcc813efb5f009927",
+  "label": "TP",
+  "reason": "JournalAuthor.Name (user display name) is concatenated into anchor HTML without encoding and rendered in the journal feed to other users; stored XSS."
+ },
+ {
+  "id": "Pb950cd5b376020ea",
+  "label": "TP",
+  "reason": "URL-derived resource name is Path.Combine'd into a directory with no traversal check; the hash is obtainable from a page. Limited to Debug mode, but reachable on exposed dev servers."
+ },
+ {
+  "id": "Pb8a24cd44a651d56",
+  "label": "TP",
+  "reason": "File.Exists on a Path.Combine of a request-supplied name enables traversal and the resulting file is then served as a resource (Debug mode only)."
+ },
+ {
+  "id": "P0c2b29eb6ed27d72",
+  "label": "FP",
+  "reason": "Pickle is read back from the local Configuration store that the same process wrote; no external attacker input reaches it."
+ },
+ {
+  "id": "P03213728238889aa",
+  "label": "TP",
+  "reason": "HTTP request field response_format is base64-decoded and passed to cloudpickle.loads without authentication or restriction; remote code execution."
+ },
+ {
+  "id": "P2a6f5ca8cd4a3981",
+  "label": "TP",
+  "reason": "HTTP request field context is base64-decoded and cloudpickle.loads'd directly; arbitrary object construction from untrusted request data."
+ },
+ {
+  "id": "Pd4db2311ff466e2b",
+  "label": "FP",
+  "reason": "Cache entries are loaded from the client's own local configuration store, written by the same library; not attacker-controlled in normal use."
+ },
+ {
+  "id": "Pf2b14a64353f9d14",
+  "label": "TP",
+  "reason": "FastAPI endpoint cloudpickle.loads the request's response_format field; unauthenticated remote code execution."
+ },
+ {
+  "id": "P6a831568442a468a",
+  "label": "TP",
+  "reason": "FastAPI endpoint cloudpickle.loads the request's context field; untrusted network input deserialized with a code-executing format."
+ },
+ {
+  "id": "P1c24bf9139f67f34",
+  "label": "TP",
+  "reason": "add_tool endpoint base64-decodes the request's function field and cloudpickle.loads it; remote code execution via the tools server."
+ },
+ {
+  "id": "P8dcb276e63fead83",
+  "label": "FP",
+  "reason": "Client-side deserialization of a result from the user's own configured Upsonic server; the server is trusted, no ordinary attacker path."
+ },
+ {
+  "id": "Pe21b4789367b5101",
+  "label": "UNCLEAR",
+  "reason": "Generic shell runner for the computer-use tool; the command comes from the LLM agent by design. Whether untrusted input (prompt injection or API callers) reaches it is not visible here."
+ },
+ {
+  "id": "P15b89fa815a0d115",
+  "label": "TP",
+  "reason": "Public static read(InputStream) uses ObjectInputStream.readObject with no class filter; library callers passing untrusted streams or files get Java deserialization."
+ },
+ {
+  "id": "P95a7d4ac0fdecabb",
+  "label": "TP",
+  "reason": "readObject on an unfiltered ObjectInputStream in a public API; arbitrary types can be constructed from untrusted input."
+ },
+ {
+  "id": "P86853b1a4f989623",
+  "label": "FP",
+  "reason": "Path comes from staticfiles finders.find(), which confines lookups to static directories; the view is also staff-only."
+ },
+ {
+  "id": "P681ebeeeccba4ac3",
+  "label": "FP",
+  "reason": "Path resolved via Django staticfiles finders (confined to static roots), staff-only view; no traversal."
+ },
+ {
+  "id": "P329a4b1e197786db",
+  "label": "FP",
+  "reason": "base href derives from settings plus a directory of a file that must exist in static finders; staff-only view, not an exploitable injection."
+ },
+ {
+  "id": "P1dc509bf1649e1ee",
+  "label": "FP",
+  "reason": "Reads a static file located by finders and injects a base tag built from settings and a verified existing path; staff-only, no practical XSS."
+ },
+ {
+  "id": "P5df4fd301dbf8e9a",
+  "label": "FP",
+  "reason": "minion_id was validated by valid_id on the master before reaching the pillar cache; cachedir is trusted config."
+ },
+ {
+  "id": "Pff3bd1f9c42bb8b0",
+  "label": "FP",
+  "reason": "Joined path is normalized, rejected if absolute, and then checked to stay under cachedir; minion id is validated. Adequate guard."
+ },
+ {
+  "id": "P92c2d0b36568e966",
+  "label": "FP",
+  "reason": "makedirs runs only after the normpath and cachedir startswith confinement checks, with a validated minion id."
+ },
+ {
+  "id": "Pf2df922725070979",
+  "label": "UNCLEAR",
+  "reason": "Minion id is joined into a pki_dir path for signature verification without valid_id in this function; a traversal could select an arbitrary key file, but upstream validation is not visible."
+ },
+ {
+  "id": "P0c0904a5112d4467",
+  "label": "UNCLEAR",
+  "reason": "jid from the minion payload is joined into the publish_auth path and opened with no validation here; only a file-content comparison results, and upstream jid validation is not visible."
+ },
+ {
+  "id": "P510b6eb02a386a20",
+  "label": "TP",
+  "reason": "new File(_baseDir, path) has no normalization or confinement; a request-derived path with ../ escapes the base directory to read arbitrary files."
+ },
+ {
+  "id": "P9958b162096b5214",
+  "label": "TP",
+  "reason": "FileInputStream opens a File built from the unnormalized path under _baseDir; traversal segments escape the root and the content is returned."
+ },
+ {
+  "id": "P9de278e787569b46",
+  "label": "FP",
+  "reason": "id_ is checked by salt.utils.verify.valid_id before joining, which rejects path separators and traversal."
+ },
+ {
+  "id": "P50558e1adb52b334",
+  "label": "FP",
+  "reason": "file.path is the server-side temp path of an uploaded file, not attacker-chosen; only the name is client-supplied and it is not used in the path."
+ },
+ {
+  "id": "Pfe35fc7f43b0cb69",
+  "label": "FP",
+  "reason": "file.path is the server-generated upload temp path; the client filename only feeds a form id."
+ },
+ {
+  "id": "P94fd07f7f229c329",
+  "label": "FP",
+  "reason": "Reads the upload's server-side temp file path; not attacker-controlled."
+ },
+ {
+  "id": "P1e99c478ca9e61c0",
+  "label": "FP",
+  "reason": "Reads the temp upload path (oldPath); the destination name only strips spaces but the read side is trusted."
+ },
+ {
+  "id": "P9de0bcca9e41c7ed",
+  "label": "FP",
+  "reason": "checkFile reads the server temp upload path; no client-controlled path."
+ },
+ {
+  "id": "Pab0f8b14f114861f",
+  "label": "FP",
+  "reason": "readFileSync of the server-side temp upload path; not attacker-controlled."
+ },
+ {
+  "id": "P5655da63aeb4dcb3",
+  "label": "FP",
+  "reason": "readFileSync of the server-side temp upload path; not attacker-controlled."
+ },
+ {
+  "id": "P0f7fc480dbfdf0a5",
+  "label": "TP",
+  "reason": "fileName comes from the import request/S3 key and is joined into uploadsFolderPath for a write without traversal checks, although sanitizeFilename is imported but not applied here."
+ },
+ {
+  "id": "P2244cbc247a04b03",
+  "label": "TP",
+  "reason": "Request-supplied fileName is concatenated into the uploads path and read with no traversal rejection."
+ },
+ {
+  "id": "P262120951994b05d",
+  "label": "TP",
+  "reason": "In local mode the request fileName is joined onto uploadsFolderPath and streamed with no sanitization, allowing ../ reads (first line returned)."
+ },
+ {
+  "id": "P64d5cac4cfc6a91c",
+  "label": "FP",
+  "reason": "Only an existence check on path+.gz; the access and path validators run first and Tornado's StaticFileHandler enforces the root when the file is served."
+ },
+ {
+  "id": "P5b9393b2b1ef45d5",
+  "label": "TP",
+  "reason": "item->location from site.json is joined onto the site directory and read into the feed with no traversal check; authenticated editors control the manifest."
+ },
+ {
+  "id": "Pc150f7994fc8e96b",
+  "label": "TP",
+  "reason": "Item tags from metadata are concatenated unescaped into feed XML/CDATA-adjacent markup; editor-supplied tags allow markup injection."
+ },
+ {
+  "id": "Pa6926b751aa5b087",
+  "label": "FP",
+  "reason": "Existence check only; callers build the location from the cleaned site name."
+ },
+ {
+  "id": "P5b4fac08d4aa87df",
+  "label": "FP",
+  "reason": "Loads site.json at a location built by callers from a cleaned site name; not directly attacker-controlled."
+ },
+ {
+  "id": "P5972b60988b4ebb3",
+  "label": "TP",
+  "reason": "Same as the RSS item: manifest item location is joined to the site directory and read into the Atom feed without traversal rejection."
+ },
+ {
+  "id": "P2d4d99b07a2f6f3d",
+  "label": "FP",
+  "reason": "file_exists only discloses existence of basePath.location; no content read on this line."
+ },
+ {
+  "id": "P4f820a9dc4f058dc",
+  "label": "TP",
+  "reason": "Reads basePath.location with no traversal check; location comes from the editable manifest."
+ },
+ {
+  "id": "P14a46d322403e857",
+  "label": "FP",
+  "reason": "file_exists guard only; the write is on the next line."
+ },
+ {
+  "id": "P1c404f768f271660",
+  "label": "TP",
+  "reason": "Writes body to basePath.location with no confinement; the location is manifest-controlled, so an existing file outside the site could be overwritten."
+ },
+ {
+  "id": "P9d66724e4f880cd7",
+  "label": "FP",
+  "reason": "Existence check on a fixed wc-registry.json under the loaded site directory, with a cleaned site name."
+ },
+ {
+  "id": "P91f52855f3c4deda",
+  "label": "FP",
+  "reason": "file_exists on the sites directory plus name for unique naming; no content read or written."
+ },
+ {
+  "id": "P89764d37ab3e8a88",
+  "label": "FP",
+  "reason": "file_exists loop on a directory plus cleaned title; existence check only."
+ },
+ {
+  "id": "P88ef96b154606711",
+  "label": "FP",
+  "reason": "Path uses the cleanTitle-sanitized name and writes the fixed CNAME file; the domain is only the content."
+ },
+ {
+  "id": "P34fac508d3a70b7c",
+  "label": "FP",
+  "reason": "Served as application/javascript, not HTML; the embedded values are JSON.stringify output of server config and constants."
+ },
+ {
+  "id": "P68f027baee845f37",
+  "label": "FP",
+  "reason": "String replace/explode on the URL; no markup is written on this line."
+ },
+ {
+  "id": "P72d2ba0d67eaa110",
+  "label": "TP",
+  "reason": "repo_path is the last URL segment of the user-supplied git URL, which can be '..' (e.g. '..git'), and is joined into the sites directory without traversal checks. Requires an authenticated token."
+ },
+ {
+  "id": "P8079a1407bc0bd2e",
+  "label": "FP",
+  "reason": "Prints a server-generated flash message in an admin tool; no attacker-controlled input or path."
+ },
+ {
+  "id": "Pab627af2631b9ded",
+  "label": "FP",
+  "reason": "Locale values are admin-managed keys in a translation admin UI; other values on the page are escaped and status/id are numeric."
+ },
+ {
+  "id": "P2127b4faf5ff117d",
+  "label": "FP",
+  "reason": "Locale names come from admin-managed translation config and the lang directories; admin-only tool, not a realistic attacker-controlled value."
+ },
+ {
+  "id": "P596d6f78495e716e",
+  "label": "TP",
+  "reason": "$group comes from the URL route parameter and is echoed unescaped into a hidden input value attribute; reflected XSS via a crafted group name."
+ },
+ {
+  "id": "P7d208aa9c6a84041",
+  "label": "FP",
+  "reason": "Locale list from admin-managed configuration in an admin-only translation UI; same as the other locale echoes, not realistically attacker-controlled."
+ },
+ {
+  "id": "P7ca5fd762fba81f6",
+  "label": "TP",
+  "reason": "Serves arbitrary files from the build/report directory inline as text/html, javascript or svg with no CSP or nosniff; build-supplied content runs in the Jenkins origin."
+ },
+ {
+  "id": "Pf033740d7d37b4ce",
+  "label": "FP",
+  "reason": "Fixed index.html entry point of the generated Gatling report; the content type is intentional and the file is tool-generated."
+ },
+ {
+  "id": "Pd45b9d887295894c",
+  "label": "TP",
+  "reason": "Serves .svg from the build report directory as image/svg+xml inline, which can carry script and runs in the Jenkins origin without CSP or nosniff."
+ },
+ {
+  "id": "P7749d54ca251caf7",
+  "label": "TP",
+  "reason": "filename from the request query is joined to imgs_dir and opened with no normalization or containment check; path traversal arbitrary file read."
+ },
+ {
+  "id": "P8050a6d52a5305af",
+  "label": "FP",
+  "reason": "This unserialize sits in the non-crypto branch guarded by the USE_CRYPTO constant (coverage-ignored); in normal builds the crypto path is used, so this branch is not reached."
+ },
+ {
+  "id": "Pa14cf917a391fa38",
+  "label": "TP",
+  "reason": "Cookie value is json-decoded and passed to unserialize before any decryption or authentication, with no allowed_classes restriction; attacker-controlled cookie leads to object injection."
+ },
+ {
+  "id": "P7ca2801941874097",
+  "label": "TP",
+  "reason": "tar-fs symlink check uses dst.startsWith(cwd) without a separator, and linkname is resolved relative to the entry; a sibling-prefix or chained symlink escapes the extraction root."
+ },
+ {
+  "id": "P918d2cccb04bf640",
+  "label": "TP",
+  "reason": "Symlink created with the raw header.linkname after a weak startsWith(cwd) check; archive-controlled link targets can escape extraction directory."
+ },
+ {
+  "id": "Pf85ee50d10b7303e",
+  "label": "TP",
+  "reason": "ref_doc_id is interpolated into the DELETE SQL string with quotes and no binding; in library use it is caller or user-derived, so injectable."
+ },
+ {
+  "id": "P11dfe5bc8ac99326",
+  "label": "TP",
+  "reason": "Same f-string DELETE with ref_doc_id interpolated, executed here in the file-database branch; not parameterized."
+ },
+ {
+  "id": "P216bfc4b481253cb",
+  "label": "TP",
+  "reason": "Query includes a filter string built by interpolating filter.key and filter.value into SQL; metadata filters can come from end users, so injection is reachable."
+ },
+ {
+  "id": "P1533550e8648d107",
+  "label": "TP",
+  "reason": "Same query path with interpolated filter keys and values executed in the file-database branch; no escaping or binding."
+ },
+ {
+  "id": "P25da0879c8288f30",
+  "label": "TP",
+  "reason": "ref_doc_id is concatenated into a quoted SQL literal with no escaping or binding; a quote in the id breaks out of the string."
+ },
+ {
+  "id": "Pec2c1470761b311f",
+  "label": "TP",
+  "reason": "_filter_string embeds metadata filter key and value via f-strings with no escaping; filter values from user queries inject SQL."
+ },
+ {
+  "id": "P591f4c986fcbb7c2",
+  "label": "FP",
+  "reason": "load_unsafe runs only when the caller explicitly passes safe=False, which is documented as unsafe; the default uses a restricted unpickler."
+ },
+ {
+  "id": "Pae6b6355ba633d16",
+  "label": "FP",
+  "reason": "Library loader opens the path the caller supplies; that is its intended function, with no traversal boundary being crossed."
+ },
+ {
+  "id": "P39352610ee3b99b3",
+  "label": "FP",
+  "reason": "Save utility writes to the caller-chosen filepath, which is the intended function of the API; not a web-exposed path."
+ },
+ {
+  "id": "P183df224e82802ec",
+  "label": "FP",
+  "reason": "Opens the caller-supplied pickle path in the intended load function; the actual risk is deserialization, which is restricted by default."
+ },
+ {
+  "id": "P7412951b73243614",
+  "label": "FP",
+  "reason": "torch.load of model checkpoint paths supplied by the operator via config or CLI; trusted local model files, not attacker data in normal use."
+ },
+ {
+  "id": "P88ad5c98ce4f7b08",
+  "label": "FP",
+  "reason": "Operator-configured flow model checkpoint path loaded at startup; trusted input, not reachable by an untrusted party."
+ },
+ {
+  "id": "P3e3ecc46ee0d2b47",
+  "label": "FP",
+  "reason": "os.path.join of an operator-supplied model directory with fixed filenames; no untrusted input."
+ },
+ {
+  "id": "P5a51d8e2afb09cc5",
+  "label": "FP",
+  "reason": "Model path comes from operator configuration, and dirname plus the fixed config.json name is used for loading local models."
+ },
+ {
+  "id": "P9d379a33fa8323df",
+  "label": "FP",
+  "reason": "Operator-supplied tokenizer model directory joined with fixed filenames at load time; trusted configuration."
+ },
+ {
+  "id": "Pdd8554988894b513",
+  "label": "FP",
+  "reason": "Operator-supplied wavtokenizer model path with the fixed config.yaml name; trusted local configuration."
+ },
+ {
+  "id": "P435b265a9fd2ecd5",
+  "label": "FP",
+  "reason": "Path.Combine only builds a path string returned in the 'already exists' DTO; no file operation, and the upload is guarded by folder permissions."
+ },
+ {
+  "id": "Pe7d2f3761b782b1d",
+  "label": "FP",
+  "reason": "Generic image header utility called with internal image paths; the line itself is not attacker-reachable from the shown code."
+ },
+ {
+  "id": "Pfe4522a1524ded22",
+  "label": "FP",
+  "reason": "Script is built from localized strings and icon paths from the portal's own resources, not user input."
+ },
+ {
+  "id": "Pa0aea000a3b15a3b",
+  "label": "FP",
+  "reason": "Internal cached-file helper; filenames come from module/skin configuration, not request input."
+ },
+ {
+  "id": "P398dc9031b3afda6",
+  "label": "FP",
+  "reason": "JSON-LD content is a page field set by authenticated backend editors, intended to be raw JSON; not an anonymous attacker-controlled value."
+ },
+ {
+  "id": "P492c3d2c13b02d93",
+  "label": "TP",
+  "reason": "calc string comes from LLM output (prompt-injectable) and is passed to eval; empty globals is not a sandbox, so Python object-traversal escapes give code execution."
+ },
+ {
+  "id": "Pd8213be5ee14b6ba",
+  "label": "TP",
+  "reason": "Same eval of LLM-supplied calc with only empty globals; trivially escapable via dunder attribute chains, no expression sanitization."
+ },
+ {
+  "id": "Pc2db7cdec239c460",
+  "label": "TP",
+  "reason": "PandasEvalTool expression from the LLM (steerable via document or user content) is eval'd with empty globals; not a real sandbox, allows arbitrary code execution."
+ },
+ {
+  "id": "Pd8fc55ae14034dba",
+  "label": "TP",
+  "reason": "pickle.loads on bytes fetched from a TCPStore reachable over the network; any peer able to write to the store gets code execution."
+ },
+ {
+  "id": "P65d0a78f16f6a166",
+  "label": "TP",
+  "reason": "pickle.loads of broadcast data read from the TCPStore; a network peer that can write the key controls deserialized objects."
+ },
+ {
+  "id": "P902fea87a5785f6e",
+  "label": "UNCLEAR",
+  "reason": "List-form subprocess without a shell, but rev parsed from an index URL is unvalidated and could act as an option for git checkout; impact is limited."
+ },
+ {
+  "id": "P813f40ff4071ac90",
+  "label": "UNCLEAR",
+  "reason": "Unlink of the download filename produced by the sanitizer; safe only if that filename is confined to tmpdir, which is doubtful."
+ },
+ {
+  "id": "P947b019d8b41a899",
+  "label": "FP",
+  "reason": "Copies a downloaded file into tmpdir using its basename; local copy is the intended behaviour."
+ },
+ {
+  "id": "Pa416471b326b152f",
+  "label": "TP",
+  "reason": "Download filename derives from URL path; the sanitizer only strips '..' and backslashes, and a percent-encoded leading '/' gives an absolute name that os.path.join lets override tmpdir, so open(..., 'wb') can write outside it."
+ },
+ {
+  "id": "P21c288e254d24860",
+  "label": "TP",
+  "reason": "URL-derived name is unquoted then joined to tmpdir; an absolute name (from %2F) discards tmpdir and the '..' filter does not stop it, so the path is not confined."
+ },
+ {
+  "id": "Pb7e9fb72c8e4aabb",
+  "label": "UNCLEAR",
+  "reason": "Unlinks the same URL-derived filename after an HTML response; depends on whether the earlier path confinement is adequate."
+ },
+ {
+  "id": "P105e02fdaf6106d7",
+  "label": "FP",
+  "reason": "local_open lists a directory chosen by an explicit file: URL, which is its intended function; joined names come from os.listdir."
+ },
+ {
+  "id": "P2a7a1ee35a2128ac",
+  "label": "FP",
+  "reason": "Exception message from local bundle file writing; not attacker-controlled data."
+ },
+ {
+  "id": "Pcfaa991d92961bbf",
+  "label": "UNCLEAR",
+  "reason": "Remote service response message is interpolated into HTML stored for display; the server is semi-trusted and escaping on render is not visible."
+ },
+ {
+  "id": "P34587636c0fc2ed0",
+  "label": "UNCLEAR",
+  "reason": "Upload exception message is placed raw into HTML; may carry remote content, but escaping at the display site cannot be seen."
+ },
+ {
+  "id": "Pea014033f1d3ca14",
+  "label": "FP",
+  "reason": "Dev-server router only checks file_exists to emulate mod_rewrite and returns false; the built-in server does the serving, and the require target is constant."
+ },
+ {
+  "id": "Pc97dd9681a44feea",
+  "label": "FP",
+  "reason": "Snippet name is supplied by template developer code; file_exists only checks existence."
+ },
+ {
+  "id": "P537bbd0ea53d820a",
+  "label": "FP",
+  "reason": "Snippet names come from template authors, not request input."
+ },
+ {
+  "id": "P1b384ab98ca11b9a",
+  "label": "FP",
+  "reason": "Collection name is requested by developer code in templates; is_file is an existence check."
+ },
+ {
+  "id": "P81070336d25ce082",
+  "label": "FP",
+  "reason": "Collection name comes from developer code, not from user input."
+ },
+ {
+  "id": "Pabe1df1e1891d27a",
+  "label": "FP",
+  "reason": "Constant list of forbidden protocols; DOMPurify runs afterwards and does its own scheme filtering."
+ },
+ {
+  "id": "P9bfebf26fbe21746",
+  "label": "FP",
+  "reason": "Editor attribute assignment; output passes through the sanitizer and serialization before rendering."
+ },
+ {
+  "id": "P3ce9083f959320af",
+  "label": "FP",
+  "reason": "Applies a fixed DOMPurify config before sanitizing; not a bypass."
+ },
+ {
+  "id": "Pad8a0b449d018f18",
+  "label": "UNCLEAR",
+  "reason": "file:// image href is only checked with isfile, so a node owner could point at conductor files; any allowed-path guard is outside this context."
+ },
+ {
+  "id": "P2fcf9d557757f10d",
+  "label": "FP",
+  "reason": "Flagged line is only an error-message format; the rules misread it."
+ },
+ {
+  "id": "P82eee7885e03ea33",
+  "label": "FP",
+  "reason": "Command is built from Terraform configuration or import id supplied by the trusted operator, over SSH; not an untrusted attacker input."
+ },
+ {
+  "id": "Pee6fd61565a6bcbf",
+  "label": "FP",
+  "reason": "Flagged line is only an error return; inputs are operator Terraform values and are sanitized."
+ },
+ {
+  "id": "P9ba3cb0b2bd348a9",
+  "label": "FP",
+  "reason": "Flagged line is only an error return; no untrusted data reaches it."
+ },
+ {
+  "id": "Pe8ccba6d34b48669",
+  "label": "FP",
+  "reason": "PowerShell command built from Terraform resource inputs that pass SanitiseString/SanitiseTFInput; operator-controlled config, not an attacker-reachable boundary."
+ },
+ {
+  "id": "P84b8ae9bb7b7e2bc",
+  "label": "UNCLEAR",
+  "reason": "removeRecordData interpolates record data read back from the DNS server (unsanitised) and import-ID parts into a PowerShell command; exploitability depends on who can write DNS records."
+ },
+ {
+  "id": "P7599b965f2e81c02",
+  "label": "FP",
+  "reason": "Flagged line is an error-message Errorf, not command execution; rule misread."
+ },
+ {
+  "id": "Pc98e9b2b72287368",
+  "label": "FP",
+  "reason": "Flagged line is an error-message Errorf, not command execution; rule misread."
+ },
+ {
+  "id": "P84a47d80954ff416",
+  "label": "FP",
+  "reason": "file_download opens paths built from MD5-validated checksum and allowed extension, or from download() guarded by is_safe_path and a traversal check."
+ },
+ {
+  "id": "P63dc56c55d6dd78e",
+  "label": "FP",
+  "reason": "Library blob helper reads a developer-supplied local file path; callers choose it, not remote input in documented use."
+ },
+ {
+  "id": "Pe855bd939c35be90",
+  "label": "FP",
+  "reason": "Line is a constant SQL template property declaration; no value is interpolated here."
+ },
+ {
+  "id": "P26fb1c28797330db",
+  "label": "FP",
+  "reason": "Line is a constant SQL template property declaration with placeholders; no tainted value at this line."
+ },
+ {
+  "id": "Pff2759925defba11",
+  "label": "FP",
+  "reason": "Line is a constant SQL template property declaration with placeholders; no tainted value at this line."
+ },
+ {
+  "id": "Pfea5282f36ce2e5e",
+  "label": "FP",
+  "reason": "Line is a constant SQL template property declaration with placeholders; no tainted value at this line."
+ },
+ {
+  "id": "P9305fdfddd7a9f8e",
+  "label": "FP",
+  "reason": "Line is a constant SQL template property declaration with placeholders; no tainted value at this line."
+ },
+ {
+  "id": "P2b3c5f53424d3fbb",
+  "label": "FP",
+  "reason": "Identifiers (table/field names) are supplied by the developer calling an untested helper; not request data in documented use."
+ },
+ {
+  "id": "P142e7ba4351385cb",
+  "label": "FP",
+  "reason": "Line is part of a constant SQL template string with sprintf placeholders; the template itself carries no tainted value."
+ },
+ {
+  "id": "P1e162d014acf2932",
+  "label": "FP",
+  "reason": "Line is part of a constant SQL template string with sprintf placeholders; the template itself carries no tainted value."
+ },
+ {
+  "id": "P0668eb60896ec693",
+  "label": "FP",
+  "reason": "Line is part of a constant SQL template string with sprintf placeholders; the template itself carries no tainted value."
+ },
+ {
+  "id": "P6a21c26e352e481c",
+  "label": "UNCLEAR",
+  "reason": "Request URL resolved against root and read as .map JSON when it is an optimized-dep URL; '../' could escape the deps dir, but limited to .map JSON files and the prefix check is not visible."
+ },
+ {
+  "id": "P7fd7697314494102",
+  "label": "TP",
+  "reason": "Table caption text from untrusted Markdown is placed unescaped into raw HTML via onRawText, allowing markup or script injection."
+ },
+ {
+  "id": "Pd2068961bf0bdc3f",
+  "label": "TP",
+  "reason": "Abbreviation text and title from Markdown are formatted unescaped into raw HTML (including an attribute value), enabling XSS."
+ },
+ {
+  "id": "P39706f18c280b08b",
+  "label": "TP",
+  "reason": "Abbreviation node text from Markdown is formatted unescaped into raw HTML sent as raw text."
+ },
+ {
+  "id": "P9f51318b5aac2a64",
+  "label": "TP",
+  "reason": "$_GET['file'] is echoed unescaped into the upload form heading; reflected XSS."
+ },
+ {
+  "id": "Pa200593be0e98a6d",
+  "label": "FP",
+  "reason": "Line builds the form action from href() with the validated page tag; the unescaped file value is on other lines."
+ },
+ {
+  "id": "P5db9afc65739f55b",
+  "label": "UNCLEAR",
+  "reason": "$this->file is placed in the href query string without visible escaping; depends on whether href() escapes and on the source of file."
+ },
+ {
+  "id": "P1d8c526714dd6fc1",
+  "label": "TP",
+  "reason": "showAsImage echoes HTML built from desc, caption, legend, classes and data attributes unescaped; user-supplied action parameters allow stored XSS."
+ },
+ {
+  "id": "Pd03109efd1dd2117",
+  "label": "FP",
+  "reason": "Echoes wiki formatter output for a player macro built from internal base URL and stored filename; formatter handles output."
+ },
+ {
+  "id": "Pbe617899eb6cfc38",
+  "label": "FP",
+  "reason": "Hidden input value is the wiki page tag, which is restricted to a safe name charset; not an exploitable injection."
+ },
+ {
+  "id": "P99b7a68e61a8eb85",
+  "label": "FP",
+  "reason": "Echoes wiki formatter output for a player macro built from internal base URL and stored filename; formatter handles output."
+ },
+ {
+  "id": "P40d2cbc68eb9b350",
+  "label": "FP",
+  "reason": "Echoes wiki formatter output for a player macro built from internal base URL and stored filename; formatter handles output."
+ },
+ {
+  "id": "Pa18d2370846e52f3",
+  "label": "FP",
+  "reason": "Output comes from a Twig template render, which auto-escapes the file data."
+ },
+ {
+  "id": "Pfc545c1f9817724b",
+  "label": "UNCLEAR",
+  "reason": "href comes from generateLink($this->link) with a user-supplied link parameter; safety depends on generateLink escaping, which is not shown."
+ },
+ {
+  "id": "Pf303b2e7dd55d51e",
+  "label": "TP",
+  "reason": "Figure markup interpolates classes, data attributes, caption and legend unescaped from user-supplied action parameters; stored XSS."
+ },
+ {
+  "id": "P36721b9aade0aa0d",
+  "label": "TP",
+  "reason": "installAction comes from $_REQUEST, only trimmed, and is concatenated into include_once 'setup/'.$installAction.'.php'. Traversal segments are not rejected, so existing .php files outside setup/ can be included."
+ },
+ {
+  "id": "P0fa7e3dda4fc4020",
+  "label": "TP",
+  "reason": "Same unvalidated installAction request value reaches file_exists and the following include path with no basename or allowlist check; traversal is possible."
+ },
+ {
+  "id": "P859c8e4f37fc8d91",
+  "label": "FP",
+  "reason": "unserialize of the stored file reference from the DB, which is built server-side by get_file_reference via serialize(); not directly attacker-supplied serialized data."
+ },
+ {
+  "id": "P8e648d5f2282c41a",
+  "label": "FP",
+  "reason": "Legacy reference fix-up unserializes the packed reference from the files_reference DB field, a server-generated value, not request input."
+ },
+ {
+  "id": "Pdac41c599f9fb5d0",
+  "label": "FP",
+  "reason": "unpack_reference unserializes a reference stored in the DB and written by the plugin itself; no direct untrusted input."
+ },
+ {
+  "id": "P69f6125334048097",
+  "label": "FP",
+  "reason": "Unserializes the output of fix_old_style_reference, which is serialize() of data from the Dropbox API or the stored reference; not attacker-controlled."
+ },
+ {
+  "id": "P28cb2ab0ed11a986",
+  "label": "FP",
+  "reason": "file_put_contents target is $saveas from prepare_file (a temp dir path); the URL is fetched from a Dropbox share link. No input reaches the write path."
+ },
+ {
+  "id": "Pbae7b8913ef5d1a8",
+  "label": "TP",
+  "reason": "targetFilename is a body param checked only for extension, then concatenated into the path passed to volume->deleteFile. '../' segments let a user with replace permission delete files outside the intended folder."
+ },
+ {
+  "id": "P88448ebc76961b04",
+  "label": "FP",
+  "reason": "Reference is read from the DB; user input was json-decoded and clean_param'ed before being serialized by the plugin, so no attacker-forged serialized object."
+ },
+ {
+  "id": "Pf87edd80ac3e3ec5",
+  "label": "FP",
+  "reason": "Unserializes a stored file reference from the DB that the plugin wrote itself; not directly attacker-supplied."
+ },
+ {
+  "id": "P4f15ea3fcdb472ec",
+  "label": "FP",
+  "reason": "send_file unserializes the stored reference from the DB (plugin-written, sanitized at creation); no direct untrusted data."
+ },
+ {
+  "id": "Pa1fb4e9d3603cb3f",
+  "label": "FP",
+  "reason": "get_reference_details unserializes the DB-stored reference created by get_file_reference; trusted internal data."
+ },
+ {
+  "id": "Pd661a58f8c1f95d7",
+  "label": "FP",
+  "reason": "Offline conversion script where the invoking user picks the local input directory; torch.load of the user's own files is the intended function."
+ },
+ {
+  "id": "P1cec65b1915ea8be",
+  "label": "FP",
+  "reason": "tar.extract of a fixed member name 'storages' into a fresh mkdtemp directory; the name is a constant, not attacker-chosen, so no traversal."
+ },
+ {
+  "id": "Pf18745a65551639a",
+  "label": "FP",
+  "reason": "tar.extract of the fixed member 'tensors' into a private temp dir; constant member name, no traversal."
+ },
+ {
+  "id": "P7cd7cf68af14064f",
+  "label": "FP",
+  "reason": "Rule misread: line constructs a TypedStorage and assigns it into a dict. No code evaluation occurs here."
+ },
+ {
+  "id": "P1a85a71c5bd5234c",
+  "label": "FP",
+  "reason": "Line is a plain dict assignment of a tensor; no eval or deserialization happens on this line."
+ },
+ {
+  "id": "P5e4017a03daf77d5",
+  "label": "UNCLEAR",
+  "reason": "Key is formatted into the SQL fragment (json path), unbound. Safe if all callers pass constant field names; callers are not visible in this context."
+ },
+ {
+  "id": "P623a37d1ff813d86",
+  "label": "UNCLEAR",
+  "reason": "Same key interpolation into the Postgres condition; injectable only if a caller passes request data as key. Callers not visible."
+ },
+ {
+  "id": "Pc412e9aab3bb3dbd",
+  "label": "UNCLEAR",
+  "reason": "getExtensionByKey interpolates key into the MySQL JSON path; exploitability depends on whether key is ever user-controlled, which context cannot show."
+ },
+ {
+  "id": "Pb6b9a3c96525b446",
+  "label": "UNCLEAR",
+  "reason": "Postgres condition built with an interpolated key; whether the key is constant at all call sites cannot be determined."
+ },
+ {
+  "id": "Peb71467b3e421f7e",
+  "label": "UNCLEAR",
+  "reason": "getLatestExtensionByKey interpolates key into MySQL JSON path; callers unseen, likely constants but unverified."
+ },
+ {
+  "id": "P484159868c9e6fa8",
+  "label": "UNCLEAR",
+  "reason": "Postgres json->> condition formatted from key; value is bound but key is not, and its origin is not visible."
+ },
+ {
+  "id": "P1d0b4382e6f7b5dd",
+  "label": "TP",
+  "reason": "Condition strings are built via String.format with raw query params (assignee, alertType, domainId, testCaseResolutionStatusType) inside quotes without escaping, then concatenated into the WHERE clause. SQL injection via list filter params."
+ },
+ {
+  "id": "P26802bec5093df0b",
+  "label": "UNCLEAR",
+  "reason": "pickle.loads after Fernet decrypt; safe only if the key is secret. Key may be empty or default so forgeable; the unencrypted 'u' mode is the clear hole, so the exposure here depends on config."
+ },
+ {
+  "id": "Pbe3986b0d6c48f9e",
+  "label": "TP",
+  "reason": "The 'preferences' URL param, mode 'u', is base64/brotli-decoded and passed directly to pickle.loads with no authentication or encryption. Remote code execution on a public instance."
+ },
+ {
+  "id": "Pb19925214d27b7c1",
+  "label": "FP",
+  "reason": "jquery-validation inserts developer-configured validation messages via .html(), which is by design; messages are not derived from attacker input."
+ },
+ {
+  "id": "Pac9a57b1dc4ae2f2",
+  "label": "FP",
+  "reason": "Creates the error element from the configured errorElement and sets developer message text; no attacker-controlled markup in the library's normal use."
+ },
+ {
+  "id": "Paef48b0740489e8f",
+  "label": "FP",
+  "reason": "Rule misread: data is devalue-serialized, which escapes unsafe characters for script embedding; no URL-scheme handling at this line."
+ },
+ {
+  "id": "P8330131a913c7cf9",
+  "label": "FP",
+  "reason": "Yii fallback exception display under YII_DEBUG only; developer debug output not enabled in production, and the framework's normal handler renders errors."
+ },
+ {
+  "id": "P5803fd14708eadcd",
+  "label": "FP",
+  "reason": "Echo of exception message and trace is inside the YII_DEBUG branch; debug-only diagnostic output, not a production exposure."
+ },
+ {
+  "id": "P86c5a3ee9262612d",
+  "label": "UNCLEAR",
+  "reason": "Non-debug fallback echoes getMessage() unescaped; messages can contain request data, but this runs only when no errorHandler component handles the exception, which is rare."
+ },
+ {
+  "id": "P7d1e5732e981dfbe",
+  "label": "FP",
+  "reason": "Rule misread as code eval; this is debug-mode error display of a PHP error message, only under YII_DEBUG."
+ },
+ {
+  "id": "P14adb6267086ec45",
+  "label": "FP",
+  "reason": "displayError fallback prints PHP engine error messages, normally handled by the errorHandler component; no realistic attacker-controlled input."
+ },
+ {
+  "id": "P4df5228699643580",
+  "label": "FP",
+  "reason": "is_file() existence check only; srcFile is reduced with basename and the language is application configuration. No read or write of attacker-chosen content."
+ },
+ {
+  "id": "P50e6a142aad9ed43",
+  "label": "TP",
+  "reason": "Element Title and link are interpolated raw into href, title and text of the report HTML without encoding. Authors can inject markup that executes for other CMS users (stored XSS)."
+ },
+ {
+  "id": "P5a2c3cc6adfb30f0",
+  "label": "FP",
+  "reason": "innerHTML is assigned markup built from the library's own language strings and site-owner configuration, not request data."
+ },
+ {
+  "id": "P7f3d37ebe67fb9b9",
+  "label": "FP",
+  "reason": "Pickle is loaded from the server-side session store, which the user cannot forge without the signing key; the data was written by the server itself."
+ },
+ {
+  "id": "Pa21127eeb842fb1a",
+  "label": "FP",
+  "reason": "Pickle loaded from the server-managed session gridData that the server created; not attacker-controllable without session secret compromise."
+ },
+ {
+  "id": "P4e06561457d0706e",
+  "label": "FP",
+  "reason": "Pickle loaded from server-side session gridData written by the server; no direct attacker-supplied bytes."
+ },
+ {
+  "id": "Pdd123affb0f33193",
+  "label": "FP",
+  "reason": "Pickle loaded from the authenticated user's server-side session; the user can only select the trans_id key, not the content."
+ },
+ {
+  "id": "P590379405b0f66ac",
+  "label": "FP",
+  "reason": "Pickle loaded from the server-side session store, populated by the server; the request supplies only the lookup key."
+ },
+ {
+  "id": "Pbfb7062d9a694695",
+  "label": "UNCLEAR",
+  "reason": "ObjectInputStream reads a base64 value from the session without class filtering. It is exploitable only if the session store can be tampered with; Jooby signs cookie sessions, so it depends on the store and key."
+ }
+]
