@@ -1790,9 +1790,11 @@ def _janitor_posix_remove(path: Path, expected: str) -> bool:
         descriptor = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=parent)
         stream = held.enter_context(os.fdopen(descriptor, "rb"))
         actual = os.fstat(descriptor)
-        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        digest = hashlib.sha256()
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
         current = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
-        if digest != expected or _janitor_file_identity(
+        if digest.hexdigest() != expected or _janitor_file_identity(
             actual
         ) != _janitor_file_identity(current):
             return False
