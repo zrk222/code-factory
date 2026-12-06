@@ -1,25 +1,14 @@
 # Changelog
 
-## 0.52.0 — 2026-12-04
+## 0.52.0 — 2026-12-05
 
-- Measure detector recall once on a fresh held-out set of 329 advisories published January–March 2026, frozen before any scan: 31 had a CWE-family alert on the vulnerable lines (9.4%, Wilson 95% 6.7–13.1%). See the [Q5 receipt](docs/evidence/heldout-recall-results-20261205-q5.json).
 - First Proof puts a test with no assertion first and proves on your own code that it cannot fail, the same test `factory scan` lists as `QUALITY_UNKNOWN_TEST_ORACLE`. It tries up to five tests, prefers functions that handle money or access, reports "caught N of M" and its trend, and `--test` re-checks one test after a fix. A mistyped `--root` now stops with one line and creates nothing (for every command), and a fallback to the sample says which tests it saw and why none qualified.
 - Start with `factory` in your repository. At a terminal it offers to run one of your own pytest tests against a deliberately broken copy of the function it checks, and reports whether the test noticed. It breaks only a line the test runs, and never changes your files. `factory first-proof --mine` runs the same check directly; `factory first-proof --since origin/main` checks only the functions a branch changed, with a [pull request workflow](docs/GITHUB_PROOF_REVIEW.md#check-your-tests-on-every-pull-request) for any repository. Run `factory` again later to see the last result in plain words.
 - Draft and validate intent in Studio, preserve assembly order across pauses, and recheck current brick evidence before a release decision.
 - Verify the exact compiled HSF artifact against five acceptance cases in ProofLab. A planted threshold change must fail the approval boundary case.
 - Advance independent AppForge targets concurrently and parallelize compatible Ubuntu CI jobs while retaining full coverage reporting.
 - Attach paired detector counts and scan fingerprints to unresolved recall cases. The review queue records the distinct case roster and binds the detector evidence used for follow-up.
-- Publish the [40-case Cohort B model-review results](docs/evidence/checkpoint-20261130/cohortB-prereg.md). The second pass raised fix-line coverage from 14 to 15 cases, below the 17-case recall gate. Both precision gates passed.
-
-| Cohort B (40 cases) | Findings | Strict precision | Fix-line cases or true fix findings retained |
-| --- | ---: | ---: | --- |
-| First pass | 162 | 67.3% | 14 cases |
-| Second pass, new findings | 95 | 63.2% | — |
-| Both passes | 257 | 65.8% | 15 cases |
-| Both passes, main tier | 214 | 73.4% | 15 of 16 true fix findings |
-| Both passes, confirmed tier | 148 | 81.8% | 12 of 16 true fix findings |
-
-Strict precision credits only findings both blinded model reviewers labeled true. The main tier keeps Haiku true and unclear findings. The confirmed tier keeps Haiku true findings. Cohort B tests the model review lane on cases it had not seen. The rule lane had previously used this pool.
+- Record the scoring methods and evidence for each run in the [benchmark documentation](docs/RECALL_PRECISION.md).
 
 ## 0.51.0 — 2026-12-02
 

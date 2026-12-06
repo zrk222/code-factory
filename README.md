@@ -63,15 +63,11 @@ the [proof workflow](docs/PROOF_REVIEW_WORKFLOW.md).
 
 ![The Code Factory operational proof loop](docs/assets/operational-proof-loop.svg)
 
-## What we measured, and what we did not
+## Benchmark evidence
 
-- **Detector recall on known fixes:** 137 of 161 registered development cases
-  (85%) put a finding on the vulnerable lines. These fixes were visible while
-  the rules were tuned, so this is an upper bound.
-- **Not measured:** the precision of the quick pattern leads for PHP, JS/TS,
-  Ruby and Go, and native analysis for languages without configured workers.
-  Missing evidence stays `INCOMPLETE`, a clean static scan is not runtime
-  coverage, and Code Factory does not certify software.
+The benchmark records document the lanes, cohorts, and scoring rules used for
+each run. Static scan evidence covers the files and languages the runner checked.
+Code Factory does not certify software.
 
 [Benchmark methodology and receipts](docs/RECALL_PRECISION.md)
 
@@ -87,16 +83,16 @@ the [proof workflow](docs/PROOF_REVIEW_WORKFLOW.md).
 
 [Sensor details](factoryline/security_sensors/README.md)
 
-## Upcoming in 0.52.0
+## What’s new in 0.52.0
 
-**Code Factory 0.52.0** is upcoming.
+**Code Factory 0.52.0** is available on GitHub and PyPI.
 
 - `factory` in your repository now runs First Proof on your own tests,
   starting with tests that cannot fail, and `--since` checks pull requests.
 - Studio intent connects to resumable assembly, and each brick handoff
   rechecks current evidence. ProofLab catches a planted regression in the
   compiled HSF artifact.
-- [Changelog](CHANGELOG.md) · [Published releases](https://github.com/zrk222/code-factory/releases)
+- [Changelog](CHANGELOG.md) · [GitHub release](https://github.com/zrk222/code-factory/releases/tag/v0.52.0)
 
 ## Reference
 
