@@ -2279,15 +2279,15 @@ def _janitor_hsf_stage(directory: Path, key: Any) -> tuple[Path, Path, Path]:
         PrivateFormat,
     )
 
-    support = files("factoryline").joinpath("data")
+    support = files("factoryline").joinpath("data").joinpath("janitor")
     spec = directory / "specs" / "janitor-rotation.yml"
     cases = directory / "goldens" / "janitor_rotation" / "cases.jsonl"
     for target, resource in (
-        (spec, "janitor-rotation.yml"),
-        (cases, "janitor-rotation.jsonl"),
+        (spec, support / "specs" / "janitor-rotation.yml"),
+        (cases, support / "goldens" / "janitor_rotation" / "cases.jsonl"),
     ):
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(support.joinpath(resource).read_bytes())
+        target.write_bytes(resource.read_bytes())
     private = directory / "runtime-signing.key"
     with open(private, "xb", opener=_janitor_secure_file) as stream:
         stream.write(key.private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption()))

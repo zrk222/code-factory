@@ -15,10 +15,10 @@ def _janitor_make_repo(tmp_path):
     (tmp_path / "a.py").write_text('token = "ghp_' + "x" * 36 + '"\n', encoding="utf-8")
     (tmp_path / "clean.py").write_text("x = 1\n", encoding="utf-8")
     _janitor._run_git(tmp_path, "init")
+    _janitor._run_git(tmp_path, "config", "--local", "user.name", "t")
+    _janitor._run_git(tmp_path, "config", "--local", "user.email", "t@t")
     _janitor._run_git(tmp_path, "add", "-A")
-    _janitor._run_git(
-        tmp_path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "seed"
-    )
+    _janitor._run_git(tmp_path, "commit", "-qm", "seed")
 
 
 def test_janitor_blame_has_core_fields(tmp_path):
