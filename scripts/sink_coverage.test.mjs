@@ -32,7 +32,9 @@ test('rule-file check rejects a drifted hash, a second CWE and a missing tier', 
 
 test('every rule has a positive fixture control and every control names a real rule', () => {
   const ids = [...tierById(rulesText).keys()];
-  const controls = readdirSync(CONTROLS_DIR).flatMap(name => parseControls(name, readFileSync(join(CONTROLS_DIR, name), 'utf8')));
+  const stored = readdirSync(CONTROLS_DIR);
+  assert.ok(stored.every(name => /\.\w+\.txt$/.test(name)), 'fixtures stay out of language budgets');
+  const controls = stored.flatMap(name => parseControls(name.replace(/\.txt$/, ''), readFileSync(join(CONTROLS_DIR, name), 'utf8')));
   const positives = controls.filter(control => control.kind === 'ruleid');
   const fired = positives.map(control => ({ file: control.file, line: control.line, rule: control.rule }));
   assert.deepEqual(verifyControls(controls, fired, ids), []);

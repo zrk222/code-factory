@@ -37,9 +37,11 @@ if (command === 'check') {
   const work = mkdtempSync(join(tmpdir(), 'cf-sink-controls-'));
   try {
     const controls = [];
-    for (const name of readdirSync(CONTROLS_DIR).sort()) {
-      copyFileSync(join(CONTROLS_DIR, name), join(work, name));
-      controls.push(...parseControls(name, readFileSync(join(CONTROLS_DIR, name), 'utf8')));
+    // Fixtures are stored as <name>.<ext>.txt so repository language budgets do not count them.
+    for (const stored of readdirSync(CONTROLS_DIR).sort()) {
+      const name = stored.replace(/\.txt$/, '');
+      copyFileSync(join(CONTROLS_DIR, stored), join(work, name));
+      controls.push(...parseControls(name, readFileSync(join(CONTROLS_DIR, stored), 'utf8')));
     }
     const run = spawnSync(engine, ['scan', '--disable-version-check', '--no-git-ignore', '--disable-nosem', '--json',
       '--config', join(process.cwd(), RULES_PATH), '.'], { cwd: work, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
