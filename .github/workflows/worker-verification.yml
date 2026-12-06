@@ -80,12 +80,16 @@ on:
         description: Replay the pinned public exposed PHP pair in the extended worker
         type: boolean
         default: false
+      publish_sink_worker:
+        description: Publish and sign the tested sink-coverage worker from protected main (select semgrep-worker)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: worker-verification-${{ github.ref }}
+  group: worker-verification-${{ github.ref }}${{ inputs.publish_sink_worker && '-publish' || '' }}
   cancel-in-progress: true
 
 jobs:
@@ -224,6 +228,9 @@ jobs:
     if: github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'semgrep-worker'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      sink_config: ${{ steps.sink-image.outputs.config }}
+      sink_archive: ${{ steps.sink-image.outputs.archive }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -242,7 +249,10 @@ jobs:
         run: node scripts/verify_semgrep_surface.mjs factory-semgrep:candidate semgrep-surface-verification.json
       - name: Build and exercise the sink-coverage worker
         run: |
-          docker build --platform linux/amd64 --target sink-coverage-worker -f deploy/deep-adapters/Dockerfile -t factory-sink-coverage:candidate .
+          docker build --platform linux/amd64 --target sink-coverage-worker \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            -f deploy/deep-adapters/Dockerfile -t factory-sink-coverage:candidate .
           work="$(mktemp -d)"
           chmod 0755 "$work"
           mkdir -p "$work/src/vendor"
@@ -289,6 +299,27 @@ jobs:
           assert any(row["rule_id"].endswith("python.sink-param-to-path") for row in observed["findings"])
           assert all(row["report_tier"] == "lead" and row["path"] == "app.py" for row in observed["findings"])
           PY
+      - name: Preserve the tested image for publication without rebuilding
+        id: sink-image
+        if: >-
+          github.repository == 'zrk222/code-factory' && github.event_name == 'workflow_dispatch' &&
+          github.ref == 'refs/heads/main' && github.ref_protected &&
+          inputs.target == 'semgrep-worker' && inputs.publish_sink_worker
+        run: |
+          set -euo pipefail
+          config="$(docker image inspect --format '{{.Id}}' factory-sink-coverage:candidate)"
+          [[ "$config" =~ ^sha256:[a-f0-9]{64}$ ]]
+          docker image save factory-sink-coverage:candidate | gzip -1 > sink-worker.tar.gz
+          archive="$(sha256sum sink-worker.tar.gz | cut -d' ' -f1)"
+          printf 'config=%s\narchive=%s\n' "$config" "$archive" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: steps.sink-image.outcome == 'success'
+        with:
+          name: sink-worker-image-${{ github.run_attempt }}
+          path: sink-worker.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
       - name: Preserve image and source-bound control evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -310,6 +341,82 @@ jobs:
         with:
           name: polyglot-producer-patterns-${{ github.run_attempt }}
           path: polyglot-producer.json
+          if-no-files-found: error
+  publish-sink-worker:
+    needs: [semgrep-surface, sink-coverage-controls]
+    if: >-
+      github.repository == 'zrk222/code-factory' && github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      inputs.target == 'semgrep-worker' && inputs.publish_sink_worker
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    env:
+      IMAGE: ghcr.io/zrk222/factoryline-sink-coverage-worker
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: sink-worker-image-${{ github.run_attempt }}
+      - name: Load the tested image and verify its identity
+        env:
+          CONFIG: ${{ needs.semgrep-surface.outputs.sink_config }}
+          ARCHIVE: ${{ needs.semgrep-surface.outputs.sink_archive }}
+        run: |
+          set -euo pipefail
+          [[ "$CONFIG" =~ ^sha256:[a-f0-9]{64}$ && "$ARCHIVE" =~ ^[a-f0-9]{64}$ ]]
+          printf '%s  sink-worker.tar.gz\n' "$ARCHIVE" | sha256sum --check
+          docker image load --input sink-worker.tar.gz
+          test "$(docker image inspect --format '{{.Id}}' factory-sink-coverage:candidate)" = "$CONFIG"
+          revision="$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$CONFIG")"
+          test "$revision" = "$GITHUB_SHA"
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Publish the tested image and bind the registry manifest
+        id: publish
+        env:
+          CONFIG: ${{ needs.semgrep-surface.outputs.sink_config }}
+        run: |
+          set -euo pipefail
+          tag="$IMAGE:$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          docker image tag "$CONFIG" "$tag"
+          docker image push "$tag"
+          digest="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$tag" |
+            awk -F@ -v image="$IMAGE" '$1 == image {print $2}')"
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          registry_config="$(docker buildx imagetools inspect --raw "$IMAGE@$digest" | jq -er '.config.digest')"
+          test "$registry_config" = "$CONFIG"
+          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be
+        id: attest
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.publish.outputs.digest }}
+          push-to-registry: true
+      - name: Verify the production signature before reporting the digest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DIGEST: ${{ steps.publish.outputs.digest }}
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          set -euo pipefail
+          gh attestation verify "oci://$IMAGE@$DIGEST" --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/worker-verification.yml" \
+            --source-ref refs/heads/main --source-digest "$GITHUB_SHA" \
+            --deny-self-hosted-runners --bundle "$BUNDLE" --format json > sink-worker-verification.json
+          printf 'Verified signed worker: `%s@%s`\n' "$IMAGE" "$DIGEST" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: signed-sink-worker-${{ github.run_attempt }}
+          path: |
+            sink-worker-verification.json
+            ${{ steps.attest.outputs.bundle-path }}
           if-no-files-found: error
   sdk-workers:
     needs: [plan-worker-targets, selector-controls]
