@@ -2159,7 +2159,6 @@ def _trivy_evidence_inputs(evidence, lane, sources, disabled_rule_id):
     return config, ignore, observations
 
 
-# Port of triageLeads (scripts/sink_coverage.mjs); lead_triage_golden.json.
 def lead_tier(rule_id):
     parts = str(rule_id).split(".")
     return "lead" if len(parts) > 1 and parts[-2] == "lead" else "sink-coverage"
@@ -2171,36 +2170,37 @@ def _line_key(lead):
     return (path, line) if valid else None
 
 
-def score_lines(leads, *, priors=None, window=3, density=0.5):
-    priors, lines = priors or {}, defaultdict(set)
+def _lead_lines(leads):
+    lines = defaultdict(set)
     for lead in leads:
         key, rule = _line_key(lead), lead.get("rule_id")
         if key and rule and isinstance(rule, str):
             lines[key].add(rule)
-    by_path = defaultdict(list)
+    return lines
+
+
+def score_lines(leads):
+    """triageLeads of scripts/sink_coverage.mjs without priors, focus or diff."""
+    lines, by_path = _lead_lines(leads), defaultdict(list)
     for path, line in sorted(lines):
         by_path[path].append(line)
     rows = []
     for (path, line), rules in lines.items():
         nums = by_path[path]
-        low, high = bisect_left(nums, line - window), bisect_right(nums, line + window)
+        low, high = bisect_left(nums, line - 3), bisect_right(nums, line + 3)
         near = len(set().union(*(lines[path, other] for other in nums[low:high])))
-        prior = max(float(priors.get(".".join(r.split(".")[-2:]), 0)) for r in rules)
         parts = [(2, "ast-sink")] if any(lead_tier(r) != "lead" for r in rules) else []
         if near > 1:
             parts.append((min(near - 1, 4), f"{near}-rule-agreement"))
-        if prior:
-            parts.append((prior, "rule-yield"))
-        if density and len(nums) > 1:
-            parts.append((-density * math.log2(len(nums)), "busy-file"))
+        if len(nums) > 1:
+            parts.append((-0.5 * math.log2(len(nums)), "busy-file"))
         score = math.floor(sum(value for value, _ in parts) * 1000 + 0.5) / 1000
-        reasons = [reason for _, reason in parts]
         row = dict(path=path, line=line, rules=sorted(rules), score=score)
-        rows.append(row | {"reasons": reasons})
+        rows.append(row | {"reasons": [reason for _, reason in parts]})
     return sorted(rows, key=lambda row: (-row["score"], row["path"], row["line"]))
 
 
-def rank_review_leads(evidence, lead_lanes, *, priors=None):
+def rank_review_leads(evidence, lead_lanes):
     """Leads in reading order, each with its line's triage; none dropped."""
     leads = [
         {**finding, "report_tier": "lead"}
@@ -2208,7 +2208,7 @@ def rank_review_leads(evidence, lead_lanes, *, priors=None):
         if lane["lane_id"] in lead_lanes
         for finding in lane["findings"]
     ]
-    rows = enumerate(score_lines(leads, priors=priors), start=1)
+    rows = enumerate(score_lines(leads), start=1)
     order = {(row["path"], row["line"]): (rank, row) for rank, row in rows}
     unranked = (len(order) + 1, {"score": None, "reasons": ["unranked"]})
     for lead in leads:

@@ -94,441 +94,326 @@
    "rule_id": "lead.path-text-join",
    "path": "tools/one.py",
    "line": 3
+  },
+  {
+   "rule_id": "python.sink-param-to-path",
+   "path": "_x.py",
+   "line": 1
+  },
+  {
+   "rule_id": "python.sink-param-to-path",
+   "path": "A.PY",
+   "line": 1
+  },
+  {
+   "rule_id": "python.sink-param-to-path",
+   "path": "b.py",
+   "line": 1
+  },
+  {
+   "rule_id": "python.sink-param-to-path",
+   "path": "Z.py",
+   "line": 1
+  },
+  {
+   "rule_id": "python.sink-param-to-path",
+   "path": "ä.py",
+   "line": 1
+  },
+  {
+   "rule_id": "python.sink-param-to-path",
+   "path": "a-b.py",
+   "line": 1
+  },
+  {
+   "rule_id": "python.sink-param-to-path",
+   "path": "a.b.py",
+   "line": 1
   }
  ],
- "priors": {
-  "python.sink-param-to-path": 0.731,
-  "lead.sql-text-interpolation": -0.412
- },
- "expected": {
-  "no_priors": [
-   {
-    "path": "app/views.py",
-    "line": 10,
-    "score": 2.708,
-    "reasons": [
-     "ast-sink",
-     "3-rule-agreement",
-     "busy-file"
-    ],
-    "rules": [
-     "python.sink-param-to-path"
-    ]
-   },
-   {
-    "path": "web/ui.js",
-    "line": 5,
-    "score": 2.5,
-    "reasons": [
-     "ast-sink",
-     "2-rule-agreement",
-     "busy-file"
-    ],
-    "rules": [
-     "js.sink-html-output"
-    ]
-   },
-   {
-    "path": "app/views.py",
-    "line": 41,
-    "score": 1.708,
-    "reasons": [
-     "ast-sink",
-     "2-rule-agreement",
-     "busy-file"
-    ],
-    "rules": [
-     "python.sink-param-to-path"
-    ]
-   },
-   {
-    "path": "app/views.py",
-    "line": 11,
-    "score": 0.708,
-    "reasons": [
-     "3-rule-agreement",
-     "busy-file"
-    ],
-    "rules": [
-     "lead.path-text-join"
-    ]
-   },
-   {
-    "path": "app/views.py",
-    "line": 13,
-    "score": 0.708,
-    "reasons": [
-     "3-rule-agreement",
-     "busy-file"
-    ],
-    "rules": [
-     "lead.sql-text-interpolation"
-    ]
-   },
-   {
-    "path": "web/ui.js",
-    "line": 7,
-    "score": 0.5,
-    "reasons": [
-     "2-rule-agreement",
-     "busy-file"
-    ],
-    "rules": [
-     "lead.path-text-join"
-    ]
-   },
-   {
-    "path": "tools/one.py",
-    "line": 3,
-    "score": 0,
-    "reasons": [],
-    "rules": [
-     "lead.path-text-join"
-    ]
-   },
-   {
-    "path": "app/views.py",
-    "line": 40,
-    "score": -0.292,
-    "reasons": [
-     "2-rule-agreement",
-     "busy-file"
-    ],
-    "rules": [
-     "lead.sql-text-interpolation"
-    ]
-   },
-   {
-    "path": "app/views.py",
-    "line": 90,
-    "score": -1.292,
-    "reasons": [
-     "busy-file"
-    ],
-    "rules": [
-     "lead.path-text-join"
-    ]
-   },
-   {
-    "path": "app/models.py",
-    "line": 20,
-    "score": -1.585,
-    "reasons": [
-     "busy-file"
-    ],
-    "rules": [
-     "lead.sql-text-interpolation"
-    ]
-   },
-   {
-    "path": "app/models.py",
-    "line": 40,
-    "score": -1.585,
-    "reasons": [
-     "busy-file"
-    ],
-    "rules": [
-     "lead.sql-text-interpolation"
-    ]
-   },
-   {
-    "path": "app/models.py",
-    "line": 60,
-    "score": -1.585,
-    "reasons": [
-     "busy-file"
-    ],
-    "rules": [
-     "lead.sql-text-interpolation"
-    ]
-   },
-   {
-    "path": "app/models.py",
-    "line": 80,
-    "score": -1.585,
-    "reasons": [
-     "busy-file"
-    ],
-    "rules": [
-     "lead.sql-text-interpolation"
-    ]
-   },
-   {
-    "path": "app/models.py",
-    "line": 100,
-    "score": -1.585,
-    "reasons": [
-     "busy-file"
-    ],
-    "rules": [
-     "lead.sql-text-interpolation"
-    ]
-   },
-   {
-    "path": "app/models.py",
-    "line": 120,
-    "score": -1.585,
-    "reasons": [
-     "busy-file"
-    ],
-    "rules": [
-     "lead.sql-text-interpolation"
-    ]
-   },
-   {
-    "path": "app/models.py",
-    "line": 140,
-    "score": -1.585,
-    "reasons": [
-     "busy-file"
-    ],
-    "rules": [
-     "lead.sql-text-interpolation"
-    ]
-   },
-   {
-    "path": "app/models.py",
-    "line": 160,
-    "score": -1.585,
-    "reasons": [
-     "busy-file"
-    ],
-    "rules": [
-     "lead.sql-text-interpolation"
-    ]
-   },
-   {
-    "path": "app/models.py",
-    "line": 180,
-    "score": -1.585,
-    "reasons": [
-     "busy-file"
-    ],
-    "rules": [
-     "lead.sql-text-interpolation"
-    ]
-   }
-  ],
-  "priors": [
-   {
-    "path": "app/views.py",
-    "line": 10,
-    "score": 3.439,
-    "reasons": [
-     "ast-sink",
-     "3-rule-agreement",
-     "rule-yield",
-     "busy-file"
-    ],
-    "rules": [
-     "python.sink-param-to-path"
-    ]
-   },
-   {
-    "path": "web/ui.js",
-    "line": 5,
-    "score": 2.5,
-    "reasons": [
-     "ast-sink",
-     "2-rule-agreement",
-     "busy-file"
-    ],
-    "rules": [
-     "js.sink-html-output"
-    ]
-   },
-   {
-    "path": "app/views.py",
-    "line": 41,
-    "score": 2.439,
-    "reasons": [
-     "ast-sink",
-     "2-rule-agreement",
-     "rule-yield",
-     "busy-file"
-    ],
-    "rules": [
-     "python.sink-param-to-path"
-    ]
-   },
-   {
-    "path": "app/views.py",
-    "line": 11,
-    "score": 0.708,
-    "reasons": [
-     "3-rule-agreement",
-     "busy-file"
-    ],
-    "rules": [
-     "lead.path-text-join"
-    ]
-   },
-   {
-    "path": "web/ui.js",
-    "line": 7,
-    "score": 0.5,
-    "reasons": [
-     "2-rule-agreement",
-     "busy-file"
-    ],
-    "rules": [
-     "lead.path-text-join"
-    ]
-   },
-   {
-    "path": "app/views.py",
-    "line": 13,
-    "score": 0.296,
-    "reasons": [
-     "3-rule-agreement",
-     "rule-yield",
-     "busy-file"
-    ],
-    "rules": [
-     "lead.sql-text-interpolation"
-    ]
-   },
-   {
-    "path": "tools/one.py",
-    "line": 3,
-    "score": 0,
-    "reasons": [],
-    "rules": [
-     "lead.path-text-join"
-    ]
-   },
-   {
-    "path": "app/views.py",
-    "line": 40,
-    "score": -0.704,
-    "reasons": [
-     "2-rule-agreement",
-     "rule-yield",
-     "busy-file"
-    ],
-    "rules": [
-     "lead.sql-text-interpolation"
-    ]
-   },
-   {
-    "path": "app/views.py",
-    "line": 90,
-    "score": -1.292,
-    "reasons": [
-     "busy-file"
-    ],
-    "rules": [
-     "lead.path-text-join"
-    ]
-   },
-   {
-    "path": "app/models.py",
-    "line": 20,
-    "score": -1.997,
-    "reasons": [
-     "rule-yield",
-     "busy-file"
-    ],
-    "rules": [
-     "lead.sql-text-interpolation"
-    ]
-   },
-   {
-    "path": "app/models.py",
-    "line": 40,
-    "score": -1.997,
-    "reasons": [
-     "rule-yield",
-     "busy-file"
-    ],
-    "rules": [
-     "lead.sql-text-interpolation"
-    ]
-   },
-   {
-    "path": "app/models.py",
-    "line": 60,
-    "score": -1.997,
-    "reasons": [
-     "rule-yield",
-     "busy-file"
-    ],
-    "rules": [
-     "lead.sql-text-interpolation"
-    ]
-   },
-   {
-    "path": "app/models.py",
-    "line": 80,
-    "score": -1.997,
-    "reasons": [
-     "rule-yield",
-     "busy-file"
-    ],
-    "rules": [
-     "lead.sql-text-interpolation"
-    ]
-   },
-   {
-    "path": "app/models.py",
-    "line": 100,
-    "score": -1.997,
-    "reasons": [
-     "rule-yield",
-     "busy-file"
-    ],
-    "rules": [
-     "lead.sql-text-interpolation"
-    ]
-   },
-   {
-    "path": "app/models.py",
-    "line": 120,
-    "score": -1.997,
-    "reasons": [
-     "rule-yield",
-     "busy-file"
-    ],
-    "rules": [
-     "lead.sql-text-interpolation"
-    ]
-   },
-   {
-    "path": "app/models.py",
-    "line": 140,
-    "score": -1.997,
-    "reasons": [
-     "rule-yield",
-     "busy-file"
-    ],
-    "rules": [
-     "lead.sql-text-interpolation"
-    ]
-   },
-   {
-    "path": "app/models.py",
-    "line": 160,
-    "score": -1.997,
-    "reasons": [
-     "rule-yield",
-     "busy-file"
-    ],
-    "rules": [
-     "lead.sql-text-interpolation"
-    ]
-   },
-   {
-    "path": "app/models.py",
-    "line": 180,
-    "score": -1.997,
-    "reasons": [
-     "rule-yield",
-     "busy-file"
-    ],
-    "rules": [
-     "lead.sql-text-interpolation"
-    ]
-   }
-  ]
- }
+ "expected": [
+  {
+   "path": "app/views.py",
+   "line": 10,
+   "score": 2.708,
+   "reasons": [
+    "ast-sink",
+    "3-rule-agreement",
+    "busy-file"
+   ],
+   "rules": [
+    "python.sink-param-to-path"
+   ]
+  },
+  {
+   "path": "web/ui.js",
+   "line": 5,
+   "score": 2.5,
+   "reasons": [
+    "ast-sink",
+    "2-rule-agreement",
+    "busy-file"
+   ],
+   "rules": [
+    "js.sink-html-output"
+   ]
+  },
+  {
+   "path": "A.PY",
+   "line": 1,
+   "score": 2,
+   "reasons": [
+    "ast-sink"
+   ],
+   "rules": [
+    "python.sink-param-to-path"
+   ]
+  },
+  {
+   "path": "Z.py",
+   "line": 1,
+   "score": 2,
+   "reasons": [
+    "ast-sink"
+   ],
+   "rules": [
+    "python.sink-param-to-path"
+   ]
+  },
+  {
+   "path": "_x.py",
+   "line": 1,
+   "score": 2,
+   "reasons": [
+    "ast-sink"
+   ],
+   "rules": [
+    "python.sink-param-to-path"
+   ]
+  },
+  {
+   "path": "a-b.py",
+   "line": 1,
+   "score": 2,
+   "reasons": [
+    "ast-sink"
+   ],
+   "rules": [
+    "python.sink-param-to-path"
+   ]
+  },
+  {
+   "path": "a.b.py",
+   "line": 1,
+   "score": 2,
+   "reasons": [
+    "ast-sink"
+   ],
+   "rules": [
+    "python.sink-param-to-path"
+   ]
+  },
+  {
+   "path": "b.py",
+   "line": 1,
+   "score": 2,
+   "reasons": [
+    "ast-sink"
+   ],
+   "rules": [
+    "python.sink-param-to-path"
+   ]
+  },
+  {
+   "path": "ä.py",
+   "line": 1,
+   "score": 2,
+   "reasons": [
+    "ast-sink"
+   ],
+   "rules": [
+    "python.sink-param-to-path"
+   ]
+  },
+  {
+   "path": "app/views.py",
+   "line": 41,
+   "score": 1.708,
+   "reasons": [
+    "ast-sink",
+    "2-rule-agreement",
+    "busy-file"
+   ],
+   "rules": [
+    "python.sink-param-to-path"
+   ]
+  },
+  {
+   "path": "app/views.py",
+   "line": 11,
+   "score": 0.708,
+   "reasons": [
+    "3-rule-agreement",
+    "busy-file"
+   ],
+   "rules": [
+    "lead.path-text-join"
+   ]
+  },
+  {
+   "path": "app/views.py",
+   "line": 13,
+   "score": 0.708,
+   "reasons": [
+    "3-rule-agreement",
+    "busy-file"
+   ],
+   "rules": [
+    "lead.sql-text-interpolation"
+   ]
+  },
+  {
+   "path": "web/ui.js",
+   "line": 7,
+   "score": 0.5,
+   "reasons": [
+    "2-rule-agreement",
+    "busy-file"
+   ],
+   "rules": [
+    "lead.path-text-join"
+   ]
+  },
+  {
+   "path": "tools/one.py",
+   "line": 3,
+   "score": 0,
+   "reasons": [],
+   "rules": [
+    "lead.path-text-join"
+   ]
+  },
+  {
+   "path": "app/views.py",
+   "line": 40,
+   "score": -0.292,
+   "reasons": [
+    "2-rule-agreement",
+    "busy-file"
+   ],
+   "rules": [
+    "lead.sql-text-interpolation"
+   ]
+  },
+  {
+   "path": "app/views.py",
+   "line": 90,
+   "score": -1.292,
+   "reasons": [
+    "busy-file"
+   ],
+   "rules": [
+    "lead.path-text-join"
+   ]
+  },
+  {
+   "path": "app/models.py",
+   "line": 20,
+   "score": -1.585,
+   "reasons": [
+    "busy-file"
+   ],
+   "rules": [
+    "lead.sql-text-interpolation"
+   ]
+  },
+  {
+   "path": "app/models.py",
+   "line": 40,
+   "score": -1.585,
+   "reasons": [
+    "busy-file"
+   ],
+   "rules": [
+    "lead.sql-text-interpolation"
+   ]
+  },
+  {
+   "path": "app/models.py",
+   "line": 60,
+   "score": -1.585,
+   "reasons": [
+    "busy-file"
+   ],
+   "rules": [
+    "lead.sql-text-interpolation"
+   ]
+  },
+  {
+   "path": "app/models.py",
+   "line": 80,
+   "score": -1.585,
+   "reasons": [
+    "busy-file"
+   ],
+   "rules": [
+    "lead.sql-text-interpolation"
+   ]
+  },
+  {
+   "path": "app/models.py",
+   "line": 100,
+   "score": -1.585,
+   "reasons": [
+    "busy-file"
+   ],
+   "rules": [
+    "lead.sql-text-interpolation"
+   ]
+  },
+  {
+   "path": "app/models.py",
+   "line": 120,
+   "score": -1.585,
+   "reasons": [
+    "busy-file"
+   ],
+   "rules": [
+    "lead.sql-text-interpolation"
+   ]
+  },
+  {
+   "path": "app/models.py",
+   "line": 140,
+   "score": -1.585,
+   "reasons": [
+    "busy-file"
+   ],
+   "rules": [
+    "lead.sql-text-interpolation"
+   ]
+  },
+  {
+   "path": "app/models.py",
+   "line": 160,
+   "score": -1.585,
+   "reasons": [
+    "busy-file"
+   ],
+   "rules": [
+    "lead.sql-text-interpolation"
+   ]
+  },
+  {
+   "path": "app/models.py",
+   "line": 180,
+   "score": -1.585,
+   "reasons": [
+    "busy-file"
+   ],
+   "rules": [
+    "lead.sql-text-interpolation"
+   ]
+  }
+ ]
 }

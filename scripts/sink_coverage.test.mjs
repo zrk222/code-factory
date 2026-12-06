@@ -258,9 +258,7 @@ test('triage still matches the golden fixture the Python product port is checked
   const goldenRules = [...new Set(golden.leads.map(lead => lead.rule_id))].map(id => ({ id, family: 'path',
     tier: id.startsWith('lead.') ? 'lead' : 'sink-coverage' }));
   const leads = golden.leads.map(lead => ({ rule: lead.rule_id, path: lead.path, line: lead.line }));
-  for (const [name, priors] of [['no_priors', null], ['priors', new Map(Object.entries(golden.priors))]]) {
-    const review = triageLeads(leads, goldenRules, { budget: 1000, priors }).review
-      .map(line => ({ path: line.path, line: line.line, score: line.score, reasons: line.reasons, rules: line.rules }));
-    assert.deepEqual(review, golden.expected[name]);
-  }
+  const review = triageLeads(leads, goldenRules, { budget: 1000 }).review
+    .map(line => ({ path: line.path, line: line.line, score: line.score, reasons: line.reasons, rules: line.rules }));
+  assert.deepEqual(review, golden.expected);
 });

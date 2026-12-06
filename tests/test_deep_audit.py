@@ -12292,24 +12292,20 @@ def _lead_triage_golden():
     import json
     from pathlib import Path
 
-    return json.loads(Path("tests/fixtures/lead_triage_golden.json").read_text())
+    return json.loads(
+        Path("tests/fixtures/lead_triage_golden.json").read_text(encoding="utf-8")
+    )
 
 
-def _by_line(rows):
-    return {(row["path"], row["line"]): (row["score"], row["reasons"], row["rules"]) for row in rows}
-
-
-@pytest.mark.parametrize("case", ["no_priors", "priors"])
-def test_scores_match_the_javascript_triage_golden(case):
+def test_scores_and_order_match_the_javascript_triage_golden():
     from factoryline.deep_audit_attestation import score_lines
 
-    GOLDEN = _lead_triage_golden()
-    priors = GOLDEN["priors"] if case == "priors" else None
-    rows = score_lines(GOLDEN["leads"], priors=priors)
-    assert _by_line(rows) == _by_line(GOLDEN["expected"][case])
-    scores = [row["score"] for row in rows]
-    assert scores == sorted(scores, reverse=True)
-    assert [row["score"] for row in GOLDEN["expected"][case]] == scores
+    golden = _lead_triage_golden()
+    rows = score_lines(golden["leads"])
+    assert rows == golden["expected"]
+    # Cross-file ties break by code point, as in JavaScript, never by locale.
+    tied = [row["path"] for row in rows if row["score"] == 2]
+    assert tied == sorted(tied) and {"A.PY", "_x.py", "ä.py"} <= set(tied)
 
 
 def test_lead_tier_reads_the_rule_family_prefix():
@@ -12384,5 +12380,5 @@ def test_score_lines_stays_fast_on_a_dense_file():
     assert time.perf_counter() - started < 5
     assert len(rows) == 20_000
     middle = next(row for row in rows if row["line"] == 100)
-    assert middle["reasons"][0] == "7-rule-agreement"
+    assert middle["reasons"] == ["7-rule-agreement", "busy-file"]
     assert middle["score"] == pytest.approx(4 - 0.5 * math.log2(20_000), abs=1e-3)
