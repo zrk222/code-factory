@@ -1248,6 +1248,17 @@ def test_sink_coverage_worker_binds_rules_and_routes_only_its_obligations():
     assert _covered_obligation_ids(obligations, baseline, {"app.py"}) == {"baseline"}
     assert _covered_obligation_ids(obligations, lane, {"app.py"}) == {"sink"}
 
+    from factoryline.deep_audit import _scope_gaps
+
+    baseline["languages"] = ["python"]
+    lane["languages"] = ["python"]
+    lead_only = dict(obligations[1], requirements=[], challenges=[])
+    inventory = {"files": [{"path": "app.py", "language": "python"}]}
+    plan = {"lanes": [baseline, lane], "obligations": [lead_only]}
+    assert len(_scope_gaps(plan, inventory)) == 5
+    plan["obligations"].append(dict(obligations[0], requirements=[], challenges=[]))
+    assert len(_scope_gaps(plan, inventory)) == 4
+
 
 @pytest.mark.parametrize(
     "option", ["--disable-nosem", "--no-git-ignore", "--dataflow-traces"]

@@ -63,7 +63,8 @@ def _obligation_gaps(obligations: list[dict], files: dict[str, dict]) -> list[di
 def _language_lanes(plan: dict) -> dict[str, set[str]]:
     by_family = {}
     for lane in plan["lanes"]:
-        by_family.setdefault(lane["family"], set()).update(lane["languages"])
+        if lane.get("mode") != "sink-coverage":
+            by_family.setdefault(lane["family"], set()).update(lane["languages"])
     return by_family
 
 
@@ -118,7 +119,18 @@ def _scope_gaps(plan: dict, inventory: dict) -> list:
     files = {item["path"]: item for item in inventory["files"]}
     obligations = plan["obligations"]
     gaps = _obligation_gaps(obligations, files)
-    gaps.extend(_source_gaps(files, _language_lanes(plan), obligations))
+    lead_rules = {
+        rule
+        for lane in plan["lanes"]
+        if lane.get("mode") == "sink-coverage"
+        for rule in lane["rule_ids"]
+    }
+    qualifying = [
+        item
+        for item in obligations
+        if item["engine"] != "semgrep" or item["detector_rule_id"] not in lead_rules
+    ]
+    gaps.extend(_source_gaps(files, _language_lanes(plan), qualifying))
     gaps.extend(_dependency_scope_gap(plan))
     return gaps
 
