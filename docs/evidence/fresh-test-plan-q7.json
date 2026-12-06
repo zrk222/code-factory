@@ -1,0 +1,65 @@
+{
+ "schema": "factory.recall-heldout-plan.v1",
+ "registered_at": "2026-12-06",
+ "status": "frozen 2026-12-06 from advisory metadata only; no candidate chosen; not scanned",
+ "purpose": "Untouched cohort for the next detector or triage candidate after Q6 was spent.",
+ "cohort": {
+  "file": "heldout-recall-manifest-20261206-q7.json",
+  "sha256": "f2f806081d1dae8225e0c7e519b9fa983312034fc31c24ee5dcc036f69a8d986",
+  "cases_sha256": "12d89c259ea7aeff516495732e8e7730aae7327051eae82bffa1b92989a9e149",
+  "registered": 119,
+  "counts": {
+   "Maven": 14,
+   "npm": 36,
+   "Go": 14,
+   "Packagist": 20,
+   "crates.io": 4,
+   "PyPI": 28,
+   "NuGet": 1,
+   "RubyGems": 2
+  },
+  "window": [
+   "2025-07-01",
+   "2025-09-30"
+  ],
+  "source": {
+   "advisory_database": "https://github.com/github/advisory-database",
+   "commit": "601dd2b0d6370c5f45e4904fcd004de3d2d37502",
+   "paths": [
+    "advisories/github-reviewed/2025/07",
+    "advisories/github-reviewed/2025/08",
+    "advisories/github-reviewed/2025/09"
+   ]
+  },
+  "candidates": {
+   "sha256": "6bf97b7b222b126985b7b67aff000f10416dc74540aa72c339a0ac2c26300c82",
+   "rows": 457,
+   "prefilter": "Same as Q5 and Q6",
+   "prefilter_drops": {
+    "withdrawn": 50,
+    "ecosystem": 11,
+    "multi_ecosystem": 11,
+    "no_github_fix_commit": 315,
+    "noncanonical_fix_reference_only": 9,
+    "multiple_fix_commits": 136
+   }
+  },
+  "freeze": "node scripts/recall_harness.mjs freeze --candidates candidates-q7.json --from 2025-07-01 --to 2025-09-30 --out heldout-recall-manifest-20261206-q7.json --exclude-dir <claude-studies-q7>",
+  "exclusions": {
+   "docs/evidence at d72db998 plus claude-studies-q7.json": "11695 ids, 92948 commits (sha256 3382e2ae1a3a7d34557880d05a778c91828aea7150a1ae8809a425e2f3bf560d)",
+   "harness_drops": {
+    "family": 299,
+    "prior_id": 11,
+    "repository_cap": 21,
+    "duplicate_fix": 7
+   }
+  },
+  "isolation": "No source, diff, scan, alert or label for any case has been read."
+ },
+ "candidate": null,
+ "rules_for_use": [
+  "Pin the candidate's rules, profile, priors, harness and evaluator bytes in this file before any scan, as Q6 did.",
+  "Score once; report the first completed result regardless of direction; unknown and error rows stay in the denominator.",
+  "Use the Q6 metrics: baseline, candidate, union and triage reach, with Wilson 95% intervals."
+ ]
+}
