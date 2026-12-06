@@ -4,7 +4,7 @@
  "label": "DEVELOPMENT \u2014 not a registered measurement",
  "cases": "Q5 cohort (heldout-recall-manifest-20261205-q5.json), spent by its registered score; 300 scored of 329 registered. Rules and triage were developed against these cases, including reading misses, so these numbers are optimistic.",
  "engine": "Semgrep OSS 1.186 standing in for OpenGrep 2.1.0 (registered numbers need the pinned engine). Hit rule matches recall_harness: CWE-family alert on an old-side -U5 hunk line of a submitted in-language file.",
- "ruleset_sha256": "e796abe98386d6bb94040a4126947d36352c8806ccf6e78f7e620e0194af7a5c",
+ "ruleset_sha256": "3580ba6ffefb69dc00d45d5378d2a2e3210faa09a9c8f1dd19867bc15a77ac32",
  "harness_compatibility": "recall_harness score with --scanner-path-policy true on a 10-case Q5 subset: all cases scored, rule inventory verified, 7/10 hunk hits as expected; sink_coverage_cli evaluate read the retained SARIF with digests.",
  "strict_recall_of_300_scored": {
   "baseline_pattern_limited": 30,
@@ -74,8 +74,8 @@
  "known_limits": [
   "Precision is not measured here: alerts are leads for the review/model lane, not findings.",
   "The lane is not yet wired into the deep-audit worker image (needs a signed lane mode).",
-  "Kotlin, Swift and C/C++ have no sink-coverage rules.",
-  "The Q6 held-out (fresh-test-plan-q6.json) is the claim."
+  "The Q6 held-out (fresh-test-plan-q6.json) is the claim.",
+  "Kotlin has no sink-coverage rules: the shared recall harness has no Kotlin parser mapping. C/C++ and Swift rules exist but no registered cohort measures them."
  ],
- "ruleset_note": "Scored bytes differed only in YAML alias expansion and six C# rule messages; rule logic is identical."
+ "ruleset_note": "Scored with the 61 rules for Python, JS/TS, Go, PHP, Java, Ruby, Rust and C#. Later bytes add 12 C/C++ and Swift rules (no Q5 ecosystem uses them), expand YAML aliases and reword six C# messages; the scored rule logic is unchanged."
 }

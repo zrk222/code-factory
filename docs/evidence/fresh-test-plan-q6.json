@@ -62,9 +62,9 @@
  "candidate": {
   "note": "Bytes pinned below; any change to them before scoring voids this registration.",
   "sha256": {
-   "deploy/deep-adapters/rules/semgrep-sink-coverage.yml": "e796abe98386d6bb94040a4126947d36352c8806ccf6e78f7e620e0194af7a5c",
-   "deploy/deep-adapters/profiles/semgrep-sink-coverage.json": "915ae84c2aa2a420bf97155610c26746a34530d39a4ba6453ee14ef53b2229ba",
-   "deploy/deep-adapters/rules/sink-coverage-priors.json": "fa5e0663c5f0851939ca482c5a220115c5af7fc38d3fb71f81096a9309465c42",
+   "deploy/deep-adapters/rules/semgrep-sink-coverage.yml": "3580ba6ffefb69dc00d45d5378d2a2e3210faa09a9c8f1dd19867bc15a77ac32",
+   "deploy/deep-adapters/profiles/semgrep-sink-coverage.json": "bbd5cd937c1f8e513b7970a4f25e957fb10bb99d3a37b1dacf388d2afd58c0a0",
+   "deploy/deep-adapters/rules/sink-coverage-priors.json": "ff9550b8bd2507489b5f781b2b242381fb04390a17496a428f548e088185dcc2",
    "deploy/deep-adapters/rules/semgrep-pattern-limited.yml": "ac237cd4252b78c82648f841686e7fd862ab98a34fff62d036ae22fa8097b2aa",
    "deploy/deep-adapters/profiles/semgrep-pattern-limited.json": "657730fbdac5770864220139d3880cadabae9e0903b1ac4a07d7980cfb0bf5ee",
    "scripts/recall_harness.mjs": "a963ee9e271825e1bad7fb92b51b45c14b3f86fffbc45eb2129e42c412d53ca5",
@@ -72,7 +72,7 @@
    "scripts/sink_coverage.mjs": "677315e176995ee25b6410ef8477d7f056ce0dd04c966fc2a342dc116d39e3cb",
    "scripts/sink_coverage_cli.mjs": "d210ecb0ed6395181ce02fdd410f021b42f053f8412dd2d0e7720a4066689c0b"
   },
-  "controls": "sink-coverage-controls passed on the checksum-pinned OpenGrep 2.1.0 linux binary in CI (90 controls)."
+  "controls": "sink-coverage-controls on the checksum-pinned OpenGrep 2.1.0 linux binary in CI (117 controls)."
  },
  "analyses": [
   {
@@ -128,5 +128,8 @@
    "node scripts/sink_coverage_cli.mjs evaluate --score q6-sink-score.json --workdir <work-sink> --baseline q6-baseline-score.json --out q6-evaluation.json"
   ],
   "checkout": "this PR's merge commit; the pinned sha256 values must match"
- }
+ },
+ "amendments": [
+  "2026-12-06, before any scan: added 12 C/C++ and Swift rules (no Q6 ecosystem uses them; the harness scores only in-language files), refitted the priors file to the new ruleset hash with the same Q5 values, and re-pinned all bytes. The cohort is unchanged."
+ ]
 }

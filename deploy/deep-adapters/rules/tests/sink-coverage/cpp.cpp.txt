@@ -1,0 +1,46 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <openssl/ssl.h>
+
+int run(const char *tool) {
+  // ruleid: c.sink-param-to-command
+  return system(tool);
+}
+
+int run_fixed(void) {
+  // ok: c.sink-param-to-command
+  return system("ls");
+}
+
+FILE *open_doc(const char *name) {
+  // ruleid: c.sink-param-to-path
+  return fopen(name, "r");
+}
+
+FILE *open_fixed(void) {
+  // ok: c.sink-param-to-path
+  return fopen("/srv/docs/index.html", "r");
+}
+
+void *table(size_t count, size_t size) {
+  // ruleid: c.sink-size-arithmetic
+  return malloc(count * size);
+}
+
+void *fixed_table(void) {
+  // ok: c.sink-size-arithmetic
+  return malloc(64);
+}
+
+void trust(SSL_CTX *ctx) {
+  // ruleid: c.sink-tls-verification-off
+  SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, NULL);
+  // ok: c.sink-tls-verification-off
+  SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
+}
+
+int query(sqlite3 *db, const char *sql) {
+  // ruleid: c.sink-sql-text
+  return sqlite3_exec(db, sql, NULL, NULL, NULL);
+}

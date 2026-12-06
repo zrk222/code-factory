@@ -74,7 +74,7 @@ denominator. Precision was not measured. [Q5 receipt](evidence/heldout-recall-re
 ### Sink-coverage lane (registered, not yet scored)
 
 Most Q5 misses were silent: no rule covered the sink at all. A separate
-high-recall lane, `semgrep-sink-coverage.yml` (61 LOW-confidence rules: AST
+high-recall lane, `semgrep-sink-coverage.yml` (73 LOW-confidence rules: AST
 sinks fed by function parameters or request data, plus cross-language text
 leads), produces review leads rather than findings. Lead triage ranks them by
 AST tier, rule agreement, per-rule yield and file busyness, scopes them to a
