@@ -105,6 +105,22 @@ sampled lines that sat on a fix hunk, reviewers marked 17 true, so these labels
 are conservative. [Precision result](evidence/lead-precision-results-q6.json) ·
 [plan](evidence/lead-precision-plan-q6.json)
 
+**Next: the lead router on Q7.** A two-pass verifier now sits behind triage.
+A fast model judges each of the top 15 lines per case blind from a short
+snippet (the goldfish); a stronger model re-judges what survives with about 80
+lines around the lead, per-rule track records and labelled examples (the
+elephant); confirmed
+lines are read first and nothing is dropped. On development data every
+human-labelled line it confirmed was real, and it pushed 117 of 151 labelled
+false positives to the bottom while demoting one real line in 28. Sink
+coverage v2 and the router are pinned in the
+[Q7 plan](evidence/fresh-test-plan-q7.json) before its one scan. Because 47 of
+the 119 Q7 advisories share a repository with earlier evidence, every router
+figure is also reported over the 72 repository-disjoint advisories, and the
+triage order the signed product uses (no rule priors) is reported beside the
+weighted one.
+[Development record](evidence/lead-router-development-20261206.json)
+
 [Q6 receipt](evidence/heldout-recall-results-20261206-q6.json) ·
 [pre-registration](evidence/fresh-test-plan-q6.json) ·
 [development record](evidence/sink-coverage-development-20261205.json)

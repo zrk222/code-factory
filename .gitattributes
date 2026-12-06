@@ -41,3 +41,15 @@ scripts/precision_cohort_preflight.py text eol=lf
 scripts/recall_harness.mjs text eol=lf
 scripts/recall_coverage.mjs text eol=lf
 scripts/recall_losses.mjs text eol=lf
+# The Q7 registration pins the raw bytes of these files (docs/evidence/fresh-test-plan-q7.json).
+deploy/deep-adapters/router/* text eol=lf
+deploy/deep-adapters/rules/sink-coverage-priors.json text eol=lf
+scripts/lead_router*.mjs text eol=lf
+scripts/sink_coverage*.mjs text eol=lf
+scripts/recall_harness.mjs text eol=lf
+scripts/recall_coverage.mjs text eol=lf
+scripts/recall_losses.mjs text eol=lf
+docs/evidence/heldout-recall-manifest-*.json text eol=lf
+docs/evidence/fresh-test-plan-*.json text eol=lf
+docs/evidence/lead-precision-*.json text eol=lf
+docs/evidence/q7-repo-disjoint-cases.json text eol=lf

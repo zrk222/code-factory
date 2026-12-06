@@ -43,12 +43,12 @@ func Trust(label string) template.HTML {
 }
 
 func Find(db *sql.DB, owner string) (*sql.Rows, error) {
-	// ruleid: go.sink-sql-text
+	// retired rule go.sink-sql-text (no control)
 	return db.Query(fmt.Sprintf("SELECT * FROM items WHERE owner = '%s'", owner))
 }
 
 func Bound(db *sql.DB, owner string) (*sql.Rows, error) {
-	// ok: go.sink-sql-text
+	// retired rule go.sink-sql-text (no control)
 	return db.Query("SELECT * FROM items WHERE owner = ?", owner)
 }
 
