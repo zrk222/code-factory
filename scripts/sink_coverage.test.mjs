@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { checkRuleFile, CONTROLS_DIR, diffHunks, loadPriors, normalizeLeadPath, parseControls, PRIORS_PATH, PROFILE_PATH, RULES_PATH,
-  evaluateScores, ruleResolver, rulePriors, sarifLeads, wilson, silenceReport, tierById, triageLeads, verifyControls } from './sink_coverage.mjs';
+  evaluateScores, messageById, ruleResolver, rulePriors, sarifLeads, wilson, silenceReport, tierById, triageLeads, verifyControls } from './sink_coverage.mjs';
 import { LEAD_NOTICE, main, parseOptions, sarifReader, UsageError } from './sink_coverage_cli.mjs';
 
 const rulesText = readFileSync(RULES_PATH, 'utf8');
@@ -19,6 +19,8 @@ test('sink-coverage rules keep their contract and pinned profile', () => {
   for (const family of ['path', 'cmd', 'sql', 'xss', 'code', 'deser', 'tls', 'incl']) assert.ok(families.has(family), family);
   assert.equal(profile.tool_version, '2.1.0');
   assert.ok(profile.commands[0].argv.includes('/opt/factory/rules/semgrep-sink-coverage.yml'));
+  const messages = messageById(rulesText);
+  assert.ok(rules.every(rule => messages.get(rule.id)?.length > 10 && rule.message === messages.get(rule.id)));
 });
 
 test('rule-file check rejects a drifted hash, a second CWE and a missing tier', () => {

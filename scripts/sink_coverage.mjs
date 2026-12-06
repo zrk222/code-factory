@@ -23,7 +23,22 @@ export function checkRuleFile(rulesText, profile, parsed = readRuleMetadata(rule
   if (!/^\s*confidence: LOW\s*$/m.test(rulesText) || /^\s*confidence: (MEDIUM|HIGH)\s*$/m.test(rulesText)) {
     problems.push('Every sink-coverage rule must declare LOW confidence');
   }
-  return { problems, rules: parsed.map(rule => ({ ...rule, family: familiesFor(rule.cwes)[0], tier: tiers.get(rule.id) })) };
+  const messages = messageById(rulesText);
+  return { problems, rules: parsed.map(rule => ({ ...rule, family: familiesFor(rule.cwes)[0], tier: tiers.get(rule.id),
+    message: messages.get(rule.id) ?? null })) };
+}
+
+// Each rule's one-line message, read from the rule text like its tier.
+export function messageById(rulesText) {
+  const messages = new Map();
+  let current = null;
+  for (const line of rulesText.split('\n')) {
+    const id = line.match(/^\s*- id: (\S+)\s*$/);
+    if (id) current = id[1];
+    const message = line.match(/^\s+message: (.+?)\s*$/);
+    if (message && current && !messages.has(current)) messages.set(current, message[1].replace(/^(['"])(.*)\1$/, '$2'));
+  }
+  return messages;
 }
 
 function profileProblems(rulesText, profile) {

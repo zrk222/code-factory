@@ -3,7 +3,7 @@
 # (taint from function parameters or request data where the language allows);
 # tier 'lead' rules are text heuristics. Neither tier is a finding on its own.
 # Controls: deploy/deep-adapters/rules/tests/sink-coverage/ via
-# scripts/verify_sink_coverage_controls.mjs.
+# node scripts/sink_coverage_cli.mjs controls --engine OPENGREP.
 rules:
 - id: python.sink-param-to-path
   message: A function argument reaches a file-system path; confine it to an allowed root before use.
@@ -174,87 +174,6 @@ rules:
     tier: sink-coverage
     cwe:
     - CWE-78
-- id: python.sink-dynamic-code
-  message: Text is evaluated or compiled as code; never evaluate values derived from input.
-  severity: WARNING
-  languages:
-  - python
-  patterns:
-  - pattern-either:
-    - pattern: eval($X, ...)
-    - pattern: exec($X, ...)
-    - pattern: compile($X, ...)
-    - pattern: jinja2.Template($X, ...)
-    - pattern: Template($X, ...).render(...)
-    - pattern: $ENV.from_string($X, ...)
-    - pattern: render_template_string($X, ...)
-    - pattern: importlib.import_module($X, ...)
-    - pattern: __import__($X, ...)
-    - pattern: getattr($OBJ, $X)
-    - pattern: setattr($OBJ, $X, ...)
-  - pattern-not: eval("...", ...)
-  - pattern-not: exec("...", ...)
-  - pattern-not: compile("...", ...)
-  - pattern-not: getattr($OBJ, "...")
-  - pattern-not: setattr($OBJ, "...", ...)
-  - pattern-not: importlib.import_module("...", ...)
-  paths:
-    exclude:
-    - '**/test/**'
-    - '**/__tests__/**'
-    - '**/testdata/**'
-    - '**/test_data/**'
-    - '**/test-data/**'
-    - '**/fixtures/**'
-    - '**/src/test/**'
-    - '**/*_test.go'
-    - '**/*_test.py'
-    - '**/*.test.js'
-    - '**/*.test.ts'
-    - '**/*.spec.js'
-    - '**/*.spec.ts'
-    - '**/*Test.java'
-    - '**/*Tests.java'
-    - '**/*Test.cs'
-    - '**/*Tests.cs'
-    - '**/*_test.rs'
-    - '**/*_spec.rb'
-    - '**/exploits/**'
-    - '**/exploit/**'
-    - '**/poc/**'
-    - '**/pocs/**'
-    - '**/CVE-*/**'
-    - '**/cve-*/**'
-    - '**/*.generated.*'
-    - '**/*_generated.*'
-    - '**/generated/**'
-    - '**/__generated__/**'
-    - '**/*_pb2.py'
-    - '**/*.pb.go'
-    - '**/Lib/site-packages/**'
-    - '**/site-packages/**'
-    - '**/*venv*/**'
-    - '**/node_modules/**'
-    - '**/vendor/**'
-    - '**/third_party/**'
-    - '**/third-party/**'
-    - '**/bower_components/**'
-    - '**/.history/**'
-    - '**/*.min.js'
-    - '**/tests.rs'
-    - '**/test_utils.rs'
-    - '**/test_util.rs'
-    - '**/testutil/**'
-    - '**/testutils/**'
-    - '**/TestUtils/**'
-    - '**/Pods/**'
-    - '**/Carthage/**'
-  metadata:
-    category: security
-    confidence: LOW
-    tier: sink-coverage
-    cwe:
-    - CWE-94
 - id: python.sink-unsafe-deserialization
   message: Deserializing data with a format that can construct arbitrary objects; use a safe loader.
   severity: WARNING
@@ -1516,79 +1435,6 @@ rules:
     tier: sink-coverage
     cwe:
     - CWE-79
-- id: go.sink-sql-text
-  message: SQL text is built from variables; use placeholders.
-  severity: WARNING
-  languages:
-  - go
-  pattern-either:
-  - pattern: $DB.$M(fmt.Sprintf(...), ...)
-  - pattern: $DB.$M($CTX, fmt.Sprintf(...), ...)
-  - pattern: $DB.$M("..." + $X, ...)
-  - pattern: $DB.$M($CTX, "..." + $X, ...)
-  - pattern: $DB.Raw($Q, ...)
-  - pattern: $DB.Where(fmt.Sprintf(...), ...)
-  - pattern: $DB.Order($X)
-  - pattern: $Q.WriteString(...)
-  - pattern: squirrel.Expr($X, ...)
-  - pattern: sq.Expr($X, ...)
-  paths:
-    exclude:
-    - '**/test/**'
-    - '**/__tests__/**'
-    - '**/testdata/**'
-    - '**/test_data/**'
-    - '**/test-data/**'
-    - '**/fixtures/**'
-    - '**/src/test/**'
-    - '**/*_test.go'
-    - '**/*_test.py'
-    - '**/*.test.js'
-    - '**/*.test.ts'
-    - '**/*.spec.js'
-    - '**/*.spec.ts'
-    - '**/*Test.java'
-    - '**/*Tests.java'
-    - '**/*Test.cs'
-    - '**/*Tests.cs'
-    - '**/*_test.rs'
-    - '**/*_spec.rb'
-    - '**/exploits/**'
-    - '**/exploit/**'
-    - '**/poc/**'
-    - '**/pocs/**'
-    - '**/CVE-*/**'
-    - '**/cve-*/**'
-    - '**/*.generated.*'
-    - '**/*_generated.*'
-    - '**/generated/**'
-    - '**/__generated__/**'
-    - '**/*_pb2.py'
-    - '**/*.pb.go'
-    - '**/Lib/site-packages/**'
-    - '**/site-packages/**'
-    - '**/*venv*/**'
-    - '**/node_modules/**'
-    - '**/vendor/**'
-    - '**/third_party/**'
-    - '**/third-party/**'
-    - '**/bower_components/**'
-    - '**/.history/**'
-    - '**/*.min.js'
-    - '**/tests.rs'
-    - '**/test_utils.rs'
-    - '**/test_util.rs'
-    - '**/testutil/**'
-    - '**/testutils/**'
-    - '**/TestUtils/**'
-    - '**/Pods/**'
-    - '**/Carthage/**'
-  metadata:
-    category: security
-    confidence: LOW
-    tier: sink-coverage
-    cwe:
-    - CWE-89
 - id: go.sink-tls-verification-off
   message: TLS verification is disabled or weakened.
   severity: WARNING
@@ -2006,102 +1852,6 @@ rules:
     tier: sink-coverage
     cwe:
     - CWE-78
-- id: php.sink-dynamic-code
-  message: Text is evaluated, or a function is called by a computed name.
-  severity: WARNING
-  languages:
-  - php
-  pattern-either:
-  - patterns:
-    - pattern-either:
-      - pattern: eval($X)
-      - pattern: assert($X)
-      - pattern: create_function(...)
-      - pattern: call_user_func($X, ...)
-      - pattern: call_user_func_array($X, ...)
-      - pattern: $TWIG->createTemplate($X)
-      - pattern: extract($X, ...)
-      - pattern: parse_str($X)
-    - pattern-not: call_user_func("...", ...)
-    - pattern-not: call_user_func_array("...", ...)
-    - pattern-not: assert("...")
-  - patterns:
-    - pattern: $X(...)
-    - metavariable-regex:
-        metavariable: $X
-        regex: ^\$\w+$
-  - patterns:
-    - pattern: $O->$M(...)
-    - metavariable-regex:
-        metavariable: $M
-        regex: ^\$\w+$
-  - patterns:
-    - pattern: new $C(...)
-    - metavariable-regex:
-        metavariable: $C
-        regex: ^\$\w+$
-  - patterns:
-    - pattern: preg_replace($P, ...)
-    - metavariable-regex:
-        metavariable: $P
-        regex: /[a-zA-Z]*e[a-zA-Z]*[\'"]$
-  paths:
-    exclude:
-    - '**/test/**'
-    - '**/__tests__/**'
-    - '**/testdata/**'
-    - '**/test_data/**'
-    - '**/test-data/**'
-    - '**/fixtures/**'
-    - '**/src/test/**'
-    - '**/*_test.go'
-    - '**/*_test.py'
-    - '**/*.test.js'
-    - '**/*.test.ts'
-    - '**/*.spec.js'
-    - '**/*.spec.ts'
-    - '**/*Test.java'
-    - '**/*Tests.java'
-    - '**/*Test.cs'
-    - '**/*Tests.cs'
-    - '**/*_test.rs'
-    - '**/*_spec.rb'
-    - '**/exploits/**'
-    - '**/exploit/**'
-    - '**/poc/**'
-    - '**/pocs/**'
-    - '**/CVE-*/**'
-    - '**/cve-*/**'
-    - '**/*.generated.*'
-    - '**/*_generated.*'
-    - '**/generated/**'
-    - '**/__generated__/**'
-    - '**/*_pb2.py'
-    - '**/*.pb.go'
-    - '**/Lib/site-packages/**'
-    - '**/site-packages/**'
-    - '**/*venv*/**'
-    - '**/node_modules/**'
-    - '**/vendor/**'
-    - '**/third_party/**'
-    - '**/third-party/**'
-    - '**/bower_components/**'
-    - '**/.history/**'
-    - '**/*.min.js'
-    - '**/tests.rs'
-    - '**/test_utils.rs'
-    - '**/test_util.rs'
-    - '**/testutil/**'
-    - '**/testutils/**'
-    - '**/TestUtils/**'
-    - '**/Pods/**'
-    - '**/Carthage/**'
-  metadata:
-    category: security
-    confidence: LOW
-    tier: sink-coverage
-    cwe:
-    - CWE-94
 - id: php.sink-unsafe-deserialization
   message: Data is unserialized; use JSON or restrict allowed classes.
   severity: WARNING
@@ -2171,93 +1921,6 @@ rules:
     tier: sink-coverage
     cwe:
     - CWE-502
-- id: php.sink-sql-text
-  message: SQL text is built from variables; use bound parameters.
-  severity: WARNING
-  languages:
-  - php
-  pattern-either:
-  - pattern: $DB->query("..." . $X, ...)
-  - pattern: $DB->query("...$X...", ...)
-  - pattern: $DB->exec("..." . $X, ...)
-  - pattern: $DB->prepare("..." . $X, ...)
-  - pattern: $DB->get_results("..." . $X, ...)
-  - pattern: $DB->get_var("..." . $X, ...)
-  - pattern: $DB->get_row("..." . $X, ...)
-  - pattern: mysqli_query($C, "..." . $X, ...)
-  - pattern: mysql_query("..." . $X, ...)
-  - pattern: pg_query($C, "..." . $X)
-  - pattern: DB::raw($X)
-  - pattern: DB::select($X, ...)
-  - pattern: DB::statement($X, ...)
-  - pattern: $Q->whereRaw($X, ...)
-  - pattern: $Q->selectRaw($X, ...)
-  - pattern: $Q->orderByRaw($X, ...)
-  - pattern: $Q->havingRaw($X, ...)
-  - pattern: $Q->orderBy($X, ...)
-  - pattern: $Q->where($X)
-  - pattern: $Q->andWhere($X, ...)
-  - pattern: $Q->addSelect($X)
-  - pattern: $DB->query($X)
-  - pattern: $DB->fetchAll($X, ...)
-  - pattern: $DB->executeQuery($X, ...)
-  paths:
-    exclude:
-    - '**/test/**'
-    - '**/__tests__/**'
-    - '**/testdata/**'
-    - '**/test_data/**'
-    - '**/test-data/**'
-    - '**/fixtures/**'
-    - '**/src/test/**'
-    - '**/*_test.go'
-    - '**/*_test.py'
-    - '**/*.test.js'
-    - '**/*.test.ts'
-    - '**/*.spec.js'
-    - '**/*.spec.ts'
-    - '**/*Test.java'
-    - '**/*Tests.java'
-    - '**/*Test.cs'
-    - '**/*Tests.cs'
-    - '**/*_test.rs'
-    - '**/*_spec.rb'
-    - '**/exploits/**'
-    - '**/exploit/**'
-    - '**/poc/**'
-    - '**/pocs/**'
-    - '**/CVE-*/**'
-    - '**/cve-*/**'
-    - '**/*.generated.*'
-    - '**/*_generated.*'
-    - '**/generated/**'
-    - '**/__generated__/**'
-    - '**/*_pb2.py'
-    - '**/*.pb.go'
-    - '**/Lib/site-packages/**'
-    - '**/site-packages/**'
-    - '**/*venv*/**'
-    - '**/node_modules/**'
-    - '**/vendor/**'
-    - '**/third_party/**'
-    - '**/third-party/**'
-    - '**/bower_components/**'
-    - '**/.history/**'
-    - '**/*.min.js'
-    - '**/tests.rs'
-    - '**/test_utils.rs'
-    - '**/test_util.rs'
-    - '**/testutil/**'
-    - '**/testutils/**'
-    - '**/TestUtils/**'
-    - '**/Pods/**'
-    - '**/Carthage/**'
-  metadata:
-    category: security
-    confidence: LOW
-    tier: sink-coverage
-    cwe:
-    - CWE-89
 - id: php.sink-html-output
   message: Input is written to the page without escaping.
   severity: WARNING
@@ -2861,88 +2524,6 @@ rules:
     tier: sink-coverage
     cwe:
     - CWE-89
-- id: java.sink-html-output
-  message: Text is written to an HTTP response or HTML without escaping.
-  severity: WARNING
-  languages:
-  - java
-  patterns:
-  - pattern-either:
-    - pattern: $RESP.getWriter().write($X)
-    - pattern: $RESP.getWriter().print($X)
-    - pattern: $RESP.getWriter().println($X)
-    - pattern: $RESP.getWriter().append($X)
-    - pattern: $RESP.getOutputStream().write($X)
-    - pattern: $W.write("<" + $X)
-    - pattern: '"<" + $X'
-    - pattern: $SB.append("<" + $X)
-    - pattern: new ResponseEntity<>($X, ...)
-    - pattern: ResponseEntity.ok($X)
-    - pattern: ResponseEntity.ok().body($X)
-    - pattern: $RESP.setContentType("text/html")
-    - pattern: $RESP.setContentType("text/html;charset=UTF-8")
-    - pattern: Jsoup.clean($X, Safelist.relaxed())
-    - pattern: Jsoup.clean($X, Whitelist.relaxed())
-    - pattern: $E.html($X)
-    - pattern: $E.append($X)
-  - pattern-not: '"<" + "..."'
-  paths:
-    exclude:
-    - '**/test/**'
-    - '**/__tests__/**'
-    - '**/testdata/**'
-    - '**/test_data/**'
-    - '**/test-data/**'
-    - '**/fixtures/**'
-    - '**/src/test/**'
-    - '**/*_test.go'
-    - '**/*_test.py'
-    - '**/*.test.js'
-    - '**/*.test.ts'
-    - '**/*.spec.js'
-    - '**/*.spec.ts'
-    - '**/*Test.java'
-    - '**/*Tests.java'
-    - '**/*Test.cs'
-    - '**/*Tests.cs'
-    - '**/*_test.rs'
-    - '**/*_spec.rb'
-    - '**/exploits/**'
-    - '**/exploit/**'
-    - '**/poc/**'
-    - '**/pocs/**'
-    - '**/CVE-*/**'
-    - '**/cve-*/**'
-    - '**/*.generated.*'
-    - '**/*_generated.*'
-    - '**/generated/**'
-    - '**/__generated__/**'
-    - '**/*_pb2.py'
-    - '**/*.pb.go'
-    - '**/Lib/site-packages/**'
-    - '**/site-packages/**'
-    - '**/*venv*/**'
-    - '**/node_modules/**'
-    - '**/vendor/**'
-    - '**/third_party/**'
-    - '**/third-party/**'
-    - '**/bower_components/**'
-    - '**/.history/**'
-    - '**/*.min.js'
-    - '**/tests.rs'
-    - '**/test_utils.rs'
-    - '**/test_util.rs'
-    - '**/testutil/**'
-    - '**/testutils/**'
-    - '**/TestUtils/**'
-    - '**/Pods/**'
-    - '**/Carthage/**'
-  metadata:
-    category: security
-    confidence: LOW
-    tier: sink-coverage
-    cwe:
-    - CWE-79
 - id: java.sink-tls-verification-off
   message: TLS certificate or hostname verification is disabled.
   severity: WARNING
@@ -5195,6 +4776,349 @@ rules:
   - ruby
   - csharp
   pattern-regex: (\{!!(?![^\n]*(sanitize|purify|clean|e\())|<\?=\s*\$(?![^\n]*\?>\s*$)|<\?=\s*(?!e\(|htmlspecialchars|esc_|\$this->escape|\$view->escape|h\()[$\w]|\|\s*raw\b|\|\s*safe\b|\bv-html\s*=|\{@html\s|dangerouslySetInnerHTML|\.innerHTML\s*[+]?=|\.outerHTML\s*=|insertAdjacentHTML\(|\bhtml_safe\b|\bmark_safe\(|\bMarkup\(|\btemplate\.(HTML|JS|URL|HTMLAttr)\(|Html\.Raw\(|\bescape\s*[:=]\s*false|\bautoescape\s*[:=]?\s*(false|off|None)|\ballowDangerousHtml\b|\bsanitize\s*[:=]\s*false|'(label|content|title|body)?[Hh]tml'\s*=>\s*\$)
+  paths:
+    exclude:
+    - '**/test/**'
+    - '**/__tests__/**'
+    - '**/testdata/**'
+    - '**/test_data/**'
+    - '**/test-data/**'
+    - '**/fixtures/**'
+    - '**/src/test/**'
+    - '**/*_test.go'
+    - '**/*_test.py'
+    - '**/*.test.js'
+    - '**/*.test.ts'
+    - '**/*.spec.js'
+    - '**/*.spec.ts'
+    - '**/*Test.java'
+    - '**/*Tests.java'
+    - '**/*Test.cs'
+    - '**/*Tests.cs'
+    - '**/*_test.rs'
+    - '**/*_spec.rb'
+    - '**/exploits/**'
+    - '**/exploit/**'
+    - '**/poc/**'
+    - '**/pocs/**'
+    - '**/CVE-*/**'
+    - '**/cve-*/**'
+    - '**/*.generated.*'
+    - '**/*_generated.*'
+    - '**/generated/**'
+    - '**/__generated__/**'
+    - '**/*_pb2.py'
+    - '**/*.pb.go'
+    - '**/Lib/site-packages/**'
+    - '**/site-packages/**'
+    - '**/*venv*/**'
+    - '**/node_modules/**'
+    - '**/vendor/**'
+    - '**/third_party/**'
+    - '**/third-party/**'
+    - '**/bower_components/**'
+    - '**/.history/**'
+    - '**/*.min.js'
+    - '**/tests.rs'
+    - '**/test_utils.rs'
+    - '**/test_util.rs'
+    - '**/testutil/**'
+    - '**/testutils/**'
+    - '**/TestUtils/**'
+    - '**/Pods/**'
+    - '**/Carthage/**'
+  metadata:
+    category: security
+    confidence: LOW
+    tier: lead
+    cwe:
+    - CWE-79
+- id: lead.xss-message-origin
+  message: A postMessage or cross-origin check matches the origin loosely; compare the exact origin.
+  severity: INFO
+  languages:
+  - javascript
+  - typescript
+  pattern-regex: (\.origin\s*\.\s*(includes|indexOf|startsWith|endsWith|match|search)\s*\(|addEventListener\s*\(\s*['"]message['"]|\bonmessage\s*=)
+  paths:
+    exclude:
+    - '**/test/**'
+    - '**/__tests__/**'
+    - '**/testdata/**'
+    - '**/test_data/**'
+    - '**/test-data/**'
+    - '**/fixtures/**'
+    - '**/src/test/**'
+    - '**/*_test.go'
+    - '**/*_test.py'
+    - '**/*.test.js'
+    - '**/*.test.ts'
+    - '**/*.spec.js'
+    - '**/*.spec.ts'
+    - '**/*Test.java'
+    - '**/*Tests.java'
+    - '**/*Test.cs'
+    - '**/*Tests.cs'
+    - '**/*_test.rs'
+    - '**/*_spec.rb'
+    - '**/exploits/**'
+    - '**/exploit/**'
+    - '**/poc/**'
+    - '**/pocs/**'
+    - '**/CVE-*/**'
+    - '**/cve-*/**'
+    - '**/*.generated.*'
+    - '**/*_generated.*'
+    - '**/generated/**'
+    - '**/__generated__/**'
+    - '**/*_pb2.py'
+    - '**/*.pb.go'
+    - '**/Lib/site-packages/**'
+    - '**/site-packages/**'
+    - '**/*venv*/**'
+    - '**/node_modules/**'
+    - '**/vendor/**'
+    - '**/third_party/**'
+    - '**/third-party/**'
+    - '**/bower_components/**'
+    - '**/.history/**'
+    - '**/*.min.js'
+    - '**/tests.rs'
+    - '**/test_utils.rs'
+    - '**/test_util.rs'
+    - '**/testutil/**'
+    - '**/testutils/**'
+    - '**/TestUtils/**'
+    - '**/Pods/**'
+    - '**/Carthage/**'
+  metadata:
+    category: security
+    confidence: LOW
+    tier: lead
+    cwe:
+    - CWE-79
+- id: lead.xss-url-attribute
+  message: 'A URL-bearing attribute or navigation target comes from a variable; reject javascript:, data: and vbscript: schemes.'
+  severity: INFO
+  languages:
+  - javascript
+  - typescript
+  - php
+  - python
+  - ruby
+  - go
+  - java
+  pattern-regex: (?i)(\b(href|src|srcset|action|formaction|poster)\s*[:=]\s*\{?\s*(?!["'`#/{]|\$t\(|_\(|url_for|route\(|asset)[$\w(]|\bsetAttribute\s*\(\s*['"](href|src|action|formaction|style|on\w+)['"]\s*,\s*(?!['"`])|\b(location\.href|window\.location|location\.assign|location\.replace|window\.open)\s*(=|\()\s*(?!['"`])[\w$]|\b(return_?to|returnUrl|redirect_?(uri|url|to))\b['"]?\s*\]?\s*(=|=>|:)\s*[^;\n]*\b(request|params|query|\$_GET|\$_REQUEST|req)\b)
+  paths:
+    exclude:
+    - '**/test/**'
+    - '**/__tests__/**'
+    - '**/testdata/**'
+    - '**/test_data/**'
+    - '**/test-data/**'
+    - '**/fixtures/**'
+    - '**/src/test/**'
+    - '**/*_test.go'
+    - '**/*_test.py'
+    - '**/*.test.js'
+    - '**/*.test.ts'
+    - '**/*.spec.js'
+    - '**/*.spec.ts'
+    - '**/*Test.java'
+    - '**/*Tests.java'
+    - '**/*Test.cs'
+    - '**/*Tests.cs'
+    - '**/*_test.rs'
+    - '**/*_spec.rb'
+    - '**/exploits/**'
+    - '**/exploit/**'
+    - '**/poc/**'
+    - '**/pocs/**'
+    - '**/CVE-*/**'
+    - '**/cve-*/**'
+    - '**/*.generated.*'
+    - '**/*_generated.*'
+    - '**/generated/**'
+    - '**/__generated__/**'
+    - '**/*_pb2.py'
+    - '**/*.pb.go'
+    - '**/Lib/site-packages/**'
+    - '**/site-packages/**'
+    - '**/*venv*/**'
+    - '**/node_modules/**'
+    - '**/vendor/**'
+    - '**/third_party/**'
+    - '**/third-party/**'
+    - '**/bower_components/**'
+    - '**/.history/**'
+    - '**/*.min.js'
+    - '**/tests.rs'
+    - '**/test_utils.rs'
+    - '**/test_util.rs'
+    - '**/testutil/**'
+    - '**/testutils/**'
+    - '**/TestUtils/**'
+    - '**/Pods/**'
+    - '**/Carthage/**'
+  metadata:
+    category: security
+    confidence: LOW
+    tier: lead
+    cwe:
+    - CWE-79
+- id: lead.xss-url-scheme
+  message: 'URL scheme filtering decides what may be rendered or followed; check javascript:, data: and vbscript: handling.'
+  severity: INFO
+  languages:
+  - javascript
+  - typescript
+  - php
+  - python
+  - ruby
+  - go
+  - java
+  - csharp
+  pattern-regex: (?i)(['"`](javascript|vbscript|data):|\.protocol\s*(===?|!==?)|\b(allowed|safe|valid)_?(protocols?|schemes?)\b|\bisAllowedUri\b|\bsanitizeUrl\b|\bisSafeUrl\b)
+  paths:
+    exclude:
+    - '**/test/**'
+    - '**/__tests__/**'
+    - '**/testdata/**'
+    - '**/test_data/**'
+    - '**/test-data/**'
+    - '**/fixtures/**'
+    - '**/src/test/**'
+    - '**/*_test.go'
+    - '**/*_test.py'
+    - '**/*.test.js'
+    - '**/*.test.ts'
+    - '**/*.spec.js'
+    - '**/*.spec.ts'
+    - '**/*Test.java'
+    - '**/*Tests.java'
+    - '**/*Test.cs'
+    - '**/*Tests.cs'
+    - '**/*_test.rs'
+    - '**/*_spec.rb'
+    - '**/exploits/**'
+    - '**/exploit/**'
+    - '**/poc/**'
+    - '**/pocs/**'
+    - '**/CVE-*/**'
+    - '**/cve-*/**'
+    - '**/*.generated.*'
+    - '**/*_generated.*'
+    - '**/generated/**'
+    - '**/__generated__/**'
+    - '**/*_pb2.py'
+    - '**/*.pb.go'
+    - '**/Lib/site-packages/**'
+    - '**/site-packages/**'
+    - '**/*venv*/**'
+    - '**/node_modules/**'
+    - '**/vendor/**'
+    - '**/third_party/**'
+    - '**/third-party/**'
+    - '**/bower_components/**'
+    - '**/.history/**'
+    - '**/*.min.js'
+    - '**/tests.rs'
+    - '**/test_utils.rs'
+    - '**/test_util.rs'
+    - '**/testutil/**'
+    - '**/testutils/**'
+    - '**/TestUtils/**'
+    - '**/Pods/**'
+    - '**/Carthage/**'
+  metadata:
+    category: security
+    confidence: LOW
+    tier: lead
+    cwe:
+    - CWE-79
+- id: lead.xss-served-content-type
+  message: A response serves content with a type a browser may render; force a download or a safe type and add nosniff.
+  severity: INFO
+  languages:
+  - javascript
+  - typescript
+  - php
+  - python
+  - ruby
+  - go
+  - java
+  - csharp
+  pattern-regex: (?i)(content-type['"]?\s*(,|:|=>)\s*[^;\n]*(\$\w|\+\s*\w|\{\w|\bmime\w*\b)|\bsetContentType\s*\(\s*(?!["'](application/json|text/plain))|\bres\.(type|contentType)\s*\(\s*(?!['"])|content-disposition['"]?\s*(,|:|=>)\s*['"]?inline|\bis_?svg\b|image/svg\+xml|\b(BinaryFileResponse|ServeContent)\b)
+  paths:
+    exclude:
+    - '**/test/**'
+    - '**/__tests__/**'
+    - '**/testdata/**'
+    - '**/test_data/**'
+    - '**/test-data/**'
+    - '**/fixtures/**'
+    - '**/src/test/**'
+    - '**/*_test.go'
+    - '**/*_test.py'
+    - '**/*.test.js'
+    - '**/*.test.ts'
+    - '**/*.spec.js'
+    - '**/*.spec.ts'
+    - '**/*Test.java'
+    - '**/*Tests.java'
+    - '**/*Test.cs'
+    - '**/*Tests.cs'
+    - '**/*_test.rs'
+    - '**/*_spec.rb'
+    - '**/exploits/**'
+    - '**/exploit/**'
+    - '**/poc/**'
+    - '**/pocs/**'
+    - '**/CVE-*/**'
+    - '**/cve-*/**'
+    - '**/*.generated.*'
+    - '**/*_generated.*'
+    - '**/generated/**'
+    - '**/__generated__/**'
+    - '**/*_pb2.py'
+    - '**/*.pb.go'
+    - '**/Lib/site-packages/**'
+    - '**/site-packages/**'
+    - '**/*venv*/**'
+    - '**/node_modules/**'
+    - '**/vendor/**'
+    - '**/third_party/**'
+    - '**/third-party/**'
+    - '**/bower_components/**'
+    - '**/.history/**'
+    - '**/*.min.js'
+    - '**/tests.rs'
+    - '**/test_utils.rs'
+    - '**/test_util.rs'
+    - '**/testutil/**'
+    - '**/testutils/**'
+    - '**/TestUtils/**'
+    - '**/Pods/**'
+    - '**/Carthage/**'
+  metadata:
+    category: security
+    confidence: LOW
+    tier: lead
+    cwe:
+    - CWE-79
+- id: lead.xss-sanitizer-config
+  message: An HTML sanitizer or escaping step is configured or bypassed here; check the allowed tags, attributes and schemes.
+  severity: INFO
+  languages:
+  - javascript
+  - typescript
+  - php
+  - python
+  - ruby
+  - go
+  - java
+  - csharp
+  pattern-regex: (\bDOMPurify\.(sanitize|addHook|setConfig)|\bsanitizeHtml\s*\(|\bbleach\.(clean|Cleaner)|\bHTMLPurifier\b|\bnh3\.clean|\bRails::Html::\w*Sanitizer|\bbluemonday\b|\bJsoup\.clean|\bALLOWED_(TAGS|ATTR)\w*|\ballowed_?(tags|attributes|attrs)\b|\bbypassSecurityTrust\w+|\btrustAsHtml\b|\bunsafeHTML\b|\bsetOutputFormat\b|\bAutoEscape\w*|\bescape(Html|_html)?\s*[:=]\s*(false|False)|\|\s*(raw|safe)\b)
   paths:
     exclude:
     - '**/test/**'

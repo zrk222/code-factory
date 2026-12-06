@@ -81,3 +81,33 @@ function revive(text) {
   // ruleid: lead.deserialize-call
   return serializer.deserialize(text);
 }
+
+function listen(handle) {
+  // ruleid: lead.xss-message-origin
+  window.addEventListener('message', (event) => handle(event.data));
+}
+
+function follow(link, target) {
+  // ruleid: lead.xss-url-attribute
+  link.href = target;
+  // ok: lead.xss-url-attribute
+  link.href = '/home';
+}
+
+function allowed(url) {
+  // ruleid: lead.xss-url-scheme
+  return url.protocol === 'https:';
+}
+
+function serve(res, body, mimeType) {
+  // ruleid: lead.xss-served-content-type
+  res.setHeader('Content-Type', mimeType);
+  // ok: lead.xss-served-content-type
+  res.setHeader('Content-Type', 'application/json');
+  res.end(body);
+}
+
+function clean(html, tags) {
+  // ruleid: lead.xss-sanitizer-config
+  return DOMPurify.sanitize(html, { ALLOWED_TAGS: tags });
+}

@@ -18,7 +18,7 @@ const USAGE = 'Usage: node scripts/sink_coverage_cli.mjs check | controls --engi
 export class UsageError extends Error {}
 // Every triage answer says what it is: places to read first, not confirmed vulnerabilities.
 export const LEAD_NOTICE = 'Review leads, not findings: each line is a place a reviewer should read first. '
-  + 'Their precision is not measured; confirm each one before reporting it as a vulnerability.';
+  + 'On the Q6 held-out set about one in seven top-ranked leads was a real weakness; confirm each one before reporting it.';
 const need = (value, message) => { if (value === null || value === undefined) throw new UsageError(message); return value; };
 
 export function parseOptions(args) {

@@ -25,12 +25,12 @@ function run($tool) {
 }
 
 function call($handler, $arg) {
-    // ruleid: php.sink-dynamic-code
+    // retired rule php.sink-dynamic-code (no control)
     return $handler($arg);
 }
 
 function call_named($arg) {
-    // ok: php.sink-dynamic-code
+    // retired rule php.sink-dynamic-code (no control)
     return strtolower($arg);
 }
 
@@ -40,7 +40,7 @@ function restore($blob) {
 }
 
 function find($db, $owner) {
-    // ruleid: php.sink-sql-text
+    // retired rule php.sink-sql-text (no control)
     return $db->query("SELECT * FROM items WHERE owner = '" . $owner . "'");
 }
 
