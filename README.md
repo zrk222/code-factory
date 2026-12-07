@@ -6,7 +6,7 @@
 [![License](https://img.shields.io/badge/license-MIT%20or%20Apache--2.0-b45309)](LICENSE)
 
 **Ship AI code with confidence.** Find the tests that would not notice your
-code breaking. First Proof, the built-in scan, and release decisions run locally.
+code breaking. By default, Code Factory keeps your source and release decisions local.
 Opt-in model review sends selected code context to the configured provider.
 
 ```text

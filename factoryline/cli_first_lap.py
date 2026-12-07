@@ -697,6 +697,7 @@ def _workspace_scan(args: Any) -> dict:
 
 
 def scan_workspace_arg(args: Any) -> str:
+    """Return the workspace selected by the scan parser, defaulting to this directory."""
     return args.root or getattr(args, "workspace", None) or "."
 
 
