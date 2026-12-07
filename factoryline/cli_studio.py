@@ -633,6 +633,12 @@ def _run_live_operation(
         record(status="finished", exit_code=127)
         print(f"Could not start {brick}: {error}", file=sys.stderr)
         return 127
+    return _wait_for_live_operation(child, record)
+
+
+def _wait_for_live_operation(child, record) -> int:
+    import subprocess
+
     while True:
         try:
             result = child.wait(timeout=1)
