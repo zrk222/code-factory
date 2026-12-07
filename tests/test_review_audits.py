@@ -4332,7 +4332,7 @@ def test_pytest_custom_collection_pattern_is_respected_and_cache_bound(tmp_path)
 
 def test_runtime_oracle_config_uses_active_config_and_test_ancestor_conftests(tmp_path):
     from factoryline.review_audits import _pytest_collection_config
-    from factoryline.runtime_audit_common import runtime_config_sources
+    from factoryline.review_audits import runtime_config_sources
 
     def bind(path, content):
         target = tmp_path / path
@@ -4383,10 +4383,8 @@ def test_runtime_oracle_config_missing_primary_and_unbound_conftest_fail_closed(
     tmp_path,
 ):
     from factoryline.review_audits import _pytest_collection_config
-    from factoryline.runtime_audit_common import (
-        RuntimeAuditError,
-        runtime_config_sources,
-    )
+    from factoryline.review_audits import runtime_config_sources
+    from factoryline.runtime_audit_common import RuntimeAuditError
 
     (tmp_path / "tests").mkdir()
     (tmp_path / "tests" / "conftest.py").write_text("# inherited\n", encoding="utf-8")
@@ -4406,10 +4404,10 @@ def test_runtime_oracle_config_missing_primary_and_unbound_conftest_fail_closed(
         )
 
 
-def test_runtime_oracle_config_rejects_duplicate_scan_bindings(tmp_path):
+def test_bind_runtime_config_sources_rejects_duplicate_or_malformed_bindings(tmp_path):
     from factoryline.runtime_audit_common import (
         RuntimeAuditError,
-        runtime_config_sources,
+        bind_runtime_config_sources,
     )
 
     row = {
@@ -4428,17 +4426,13 @@ def test_runtime_oracle_config_rejects_duplicate_scan_bindings(tmp_path):
             "oracle_context": {"configuration_sources": []},
         }
         with pytest.raises(RuntimeAuditError, match="scan bindings are malformed"):
-            runtime_config_sources(
-                tmp_path, core, row, "factory.test-oracle-verification.v3"
-            )
+            bind_runtime_config_sources(tmp_path, core, row, {"state": "missing"})
 
 
 def test_runtime_oracle_config_rejects_stale_active_config_binding(tmp_path):
     from factoryline.review_audits import _pytest_collection_config
-    from factoryline.runtime_audit_common import (
-        RuntimeAuditError,
-        runtime_config_sources,
-    )
+    from factoryline.review_audits import runtime_config_sources
+    from factoryline.runtime_audit_common import RuntimeAuditError
 
     data = b"[pytest]\npython_files = test_*.py\n"
     (tmp_path / "pytest.ini").write_bytes(data)
@@ -4491,7 +4485,7 @@ def test_runtime_oracle_config_errors_are_normalized_by_reconciliation(
 
 
 def test_runtime_oracle_config_preserves_legacy_config_sources(tmp_path):
-    from factoryline.runtime_audit_common import runtime_config_sources
+    from factoryline.review_audits import runtime_config_sources
 
     (tmp_path / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
     legacy = [{"path": "pyproject.toml", "sha256": "a" * 64}]

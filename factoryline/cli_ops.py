@@ -775,18 +775,18 @@ def _janitor_blame(target: Path) -> dict:
 
 
 def _janitor_private_git(root: Path, *args: str, **options: Any) -> bytes:
-    return _janitor_git(
-        root,
-        *args,
-        **options,
-        env={
-            **_janitor_sandbox_git(),
-            "GIT_NO_LAZY_FETCH": "1",
-            "GIT_NO_REPLACE_OBJECTS": "1",
-            "GIT_ALLOW_PROTOCOL": "",
-            "GIT_TERMINAL_PROMPT": "0",
-        },
-    )
+    return _janitor_git(root, *args, **options, env=_janitor_history_git_env())
+
+
+def _janitor_history_git_env() -> dict:
+    """Keep historical reads local, even when the repository is a partial clone."""
+    return {
+        **_janitor_sandbox_git(),
+        "GIT_NO_LAZY_FETCH": "1",
+        "GIT_NO_REPLACE_OBJECTS": "1",
+        "GIT_ALLOW_PROTOCOL": "",
+        "GIT_TERMINAL_PROMPT": "0",
+    }
 
 
 def _janitor_safe_metadata(value: str) -> str:
@@ -1226,6 +1226,9 @@ _JANITOR_HISTORY_BYTES = 96_000_000
 _JANITOR_HISTORY_LEADS = 2_000
 _JANITOR_HISTORY_EVIDENCE_BLOBS = 25
 _JANITOR_HISTORY_EVIDENCE_COMMITS = 40
+_JANITOR_HISTORY_ROLE_SNAPSHOTS = 4
+_JANITOR_HISTORY_ROLE_FILES = 1_000
+_JANITOR_HISTORY_ROLE_BYTES = 8_388_608
 
 
 def _janitor_history_snapshot(root: Path) -> bytes:
@@ -1581,15 +1584,104 @@ def _janitor_history_byte_budget(blobs: list, limits: set[str]) -> list:
     return selected
 
 
-def _janitor_history_scan(root: Path, snapshot: bytes) -> dict:
-    from io import BytesIO
+def _janitor_history_role_inventory(root: Path, commit: str) -> list[tuple[str, str]]:
+    """Reject historical trees that cannot be reproduced safely as regular files."""
+    from .deep_audit_io import relative_path
+
+    raw = _janitor_private_git(root, "ls-tree", "-r", "-z", commit)
+    entries = raw.split(b"\0")[:-1]
+    if len(entries) > _JANITOR_HISTORY_ROLE_FILES:
+        raise ValueError("Historical role snapshot exceeds the file budget")
+    rows = []
+    spellings = {}
+    for entry in entries:
+        item = _janitor_blob(entry, False)
+        if item is None:
+            raise ValueError("Historical role snapshot requires regular files")
+        name, _ = item
+        path = Path(relative_path(name))
+        if any(
+            spellings.setdefault(part.as_posix().casefold(), part.as_posix())
+            != part.as_posix()
+            for part in (path, *path.parents)
+        ) or ".git" in name.casefold().split("/"):
+            raise ValueError("Historical role snapshot has an ambiguous path")
+        rows.append(item)
+    return rows
+
+
+def _janitor_history_role_snapshot(
+    root: Path, commit: str, leads: list[dict]
+) -> tuple[str, dict, dict]:
+    """Run the existing passive classifier on the bounded introducing tree."""
+    from subprocess import TimeoutExpired
+    from tempfile import TemporaryDirectory
 
     from . import sha256_hex
 
-    blobs, limits = _janitor_history_objects(root, snapshot)
-    leads: list[dict] = []
-    inputs = []
-    evidence = []
+    env = _janitor_history_git_env()
+    try:
+        rows = _janitor_history_role_inventory(root, commit)
+        identities = dict(rows)
+        bindings = {}
+        sizes = list(_janitor_capture_sizes(root, rows, env))
+        if sum(size for _, _, size in sizes) > _JANITOR_HISTORY_ROLE_BYTES:
+            return "SNAPSHOT_BUDGET", {}, {}
+        with TemporaryDirectory(prefix="factory-janitor-history-") as folder:
+            stage = Path(folder)
+            for name, raw in _janitor_capture_blobs(root, sizes, env):
+                target = _janitor_inside(stage, Path(name), missing=True)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with target.open("xb") as stream:
+                    stream.write(raw)
+                bindings[name] = (identities[name], sha256_hex(raw))
+            _, _, report = _janitor_classify(stage, leads)
+    except (OSError, ValueError, TimeoutExpired):
+        return "SNAPSHOT_UNAVAILABLE", {}, {}
+    status = "CAPTURED" if report else "CLASSIFIER_INCOMPLETE"
+    return status, report, bindings
+
+
+def _janitor_history_role_reviews(
+    root: Path, packet: dict, leads: list[dict], events: dict, snapshots: dict
+) -> list[dict]:
+    """Bind advisory reviews to the blob and one observed introducing commit."""
+    if not leads:
+        return []
+    introductions = events.get("observed_introduction_commits", [])
+    commit = introductions[0] if introductions else None
+    report = {}
+    if not packet["path"].endswith(".py"):
+        status = "UNSUPPORTED_SOURCE"
+    elif commit is None:
+        status = "INTRODUCTION_UNAVAILABLE"
+    elif commit not in snapshots and len(snapshots) == _JANITOR_HISTORY_ROLE_SNAPSHOTS:
+        status = "SNAPSHOT_BUDGET"
+    else:
+        if commit not in snapshots:
+            snapshots[commit] = _janitor_history_role_snapshot(root, commit, leads)
+        status, report, bindings = snapshots[commit]
+        if status == "CAPTURED" and bindings.get(packet["path"]) != (
+            packet["blob"],
+            packet["sha256"],
+        ):
+            status, report = "BLOB_UNBOUND", {}
+    return [
+        {
+            **review,
+            "blob": packet["blob"],
+            "source_sha256": packet["sha256"],
+            "source_role_commit": commit,
+            "source_role_status": status,
+        }
+        for review in _janitor_lead_reviews(leads, [], report, None)
+    ]
+
+
+def _janitor_history_capture(root: Path, blobs: list, limits: set[str]) -> Iterator:
+    """Read matched object bytes once and preserve capture limitations."""
+    from io import BytesIO
+
     selected = _janitor_history_byte_budget(blobs, limits)
     request = "".join(f"{oid}\n" for oid, _, _ in selected).encode("ascii")
     contents = BytesIO(
@@ -1609,6 +1701,19 @@ def _janitor_history_scan(root: Path, snapshot: bytes) -> dict:
         if b"\0" in raw:
             limits.add("binary_blob")
             continue
+        yield oid, path, raw
+
+
+def _janitor_history_scan(root: Path, snapshot: bytes) -> dict:
+    from . import sha256_hex
+
+    blobs, limits = _janitor_history_objects(root, snapshot)
+    leads: list[dict] = []
+    inputs = []
+    evidence = []
+    reviews = []
+    snapshots = {}
+    for oid, path, raw in _janitor_history_capture(root, blobs, limits):
         packet = {
             "blob": oid,
             "path": _janitor_safe_metadata(path),
@@ -1619,6 +1724,7 @@ def _janitor_history_scan(root: Path, snapshot: bytes) -> dict:
         capacity = _JANITOR_HISTORY_LEADS - len(leads)
         retained = matches[:capacity]
         leads.extend(retained)
+        events = {}
         if retained and len(evidence) < _JANITOR_HISTORY_EVIDENCE_BLOBS:
             events = _janitor_history_events(root, snapshot, oid, path)
             if "shallow_history" in limits and not events["limitation"]:
@@ -1636,6 +1742,9 @@ def _janitor_history_scan(root: Path, snapshot: bytes) -> dict:
             )
         elif retained:
             limits.add("lead_evidence_budget")
+        reviews.extend(
+            _janitor_history_role_reviews(root, packet, retained, events, snapshots)
+        )
         if len(matches) > capacity:
             limits.add("lead_budget")
             break
@@ -1650,6 +1759,8 @@ def _janitor_history_scan(root: Path, snapshot: bytes) -> dict:
         "inputs": inputs,
         "leads": leads,
         "lead_evidence": evidence,
+        "lead_reviews": reviews,
+        "classifier_policy": "source-role-v3",
     }
 
 

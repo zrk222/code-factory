@@ -337,13 +337,8 @@ def _runtime_config_bindings(core):
     return sources, bound
 
 
-def runtime_config_sources(workspace, core, row, schema):
-    """Return configuration bindings applicable to this verified oracle schema."""
-    if schema != "factory.test-oracle-verification.v3":
-        return core.get("oracle_context", {}).get("configuration_sources", [])
-    from .pytest_collection_audit import _pytest_collection_config
-
-    selected = _pytest_collection_config(workspace)[1]
+def bind_runtime_config_sources(workspace, core, row, selected):
+    """Validate and bind a selected pytest configuration and its ancestor hooks."""
     source_rows, bound = _runtime_config_bindings(core)
     path, digest = selected.get("path"), selected.get("sha256")
     if selected["state"] == "read" and bound.get(path) != digest:

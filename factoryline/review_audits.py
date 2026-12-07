@@ -76,7 +76,7 @@ from .ops_telemetry import _measure_hash, _measure_parse
 from .runtime_audit_common import (
     MAX_SECURITY_SOURCE_FILES as MAX_SECURITY_SOURCE_FILES,
     RuntimeAuditError,
-    runtime_config_sources as runtime_config_sources,
+    bind_runtime_config_sources,
 )
 from . import (
     review_integrity as integrity,
@@ -3710,6 +3710,14 @@ def _pytest_inherited_method_ids(tree, inherited_names):
         if isinstance(method, _FUNCTION_NODES)
         and f"{cls.name}.{method.name}" in inherited_names
     }
+
+
+def runtime_config_sources(workspace, core, row, schema):
+    """Return configuration bindings applicable to this verified oracle schema."""
+    if schema != "factory.test-oracle-verification.v3":
+        return core.get("oracle_context", {}).get("configuration_sources", [])
+    selected = _pytest_collection_config(workspace)[1]
+    return bind_runtime_config_sources(workspace, core, row, selected)
 
 
 def _oracle_context_cache_eligible(cache_enabled, source_cacheable, config_cacheable):
