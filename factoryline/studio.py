@@ -2499,6 +2499,7 @@ class _StudioHandler(BaseHTTPRequestHandler):
     server_version = "FactoryStudio/1"
     studio_root = Path(".")
     studio_token = ""
+    activity_entrypoint = False
     status_payload: dict[str, Any] = {}
 
     def _headers(self, status: int, content_type: str, content_length: int = 0) -> None:
@@ -2582,7 +2583,19 @@ class _StudioHandler(BaseHTTPRequestHandler):
         }
         return payload
 
+    def _serve_activity(self) -> None:
+        template = (
+            Path(__file__).with_name("studio_activity.html").read_text(encoding="utf-8")
+        )
+        self._serve_html(
+            lambda token: template.replace(
+                "__FACTORY_STUDIO_TOKEN__", json.dumps(token)
+            )
+        )
+
     def _get_route_handler(self) -> Callable[[], None] | None:
+        if self.path == "/activity" or (self.path == "/" and self.activity_entrypoint):
+            return self._serve_activity
         if self.path == "/favicon.ico":
             return self._serve_favicon
         if self.path == "/studio_audit.js":
@@ -2598,6 +2611,7 @@ class _StudioHandler(BaseHTTPRequestHandler):
         api_routes: dict[str, Callable[[], None]] = {
             "/api/status": self._serve_status,
             "/api/dashboard": lambda: self._serve_token_json(studio_dashboard),
+            "/api/activity": lambda: self._serve_token_json(activity_snapshot),
             "/api/savings": lambda: self._serve_token_json(public_savings_report),
             "/api/developer-memory": lambda: self._serve_token_json(
                 developer_memory_snapshot
@@ -2752,7 +2766,9 @@ class _StudioHandler(BaseHTTPRequestHandler):
         return
 
 
-def make_handler(root: Path, token: str) -> type[BaseHTTPRequestHandler]:
+def make_handler(
+    root: Path, token: str, *, activity: bool = False
+) -> type[BaseHTTPRequestHandler]:
     """Bind immutable root and session data to a request handler class."""
     return type(
         "StudioHandler",
@@ -2760,19 +2776,24 @@ def make_handler(root: Path, token: str) -> type[BaseHTTPRequestHandler]:
         {
             "studio_root": root,
             "studio_token": token,
+            "activity_entrypoint": activity,
             "status_payload": studio_status(root, 0),
         },
     )
 
 
-def create_server(root: Path, port: int = 0) -> tuple[ThreadingHTTPServer, str]:
+def create_server(
+    root: Path, port: int = 0, *, activity: bool = False
+) -> tuple[ThreadingHTTPServer, str]:
     """Create a loopback-only threaded development server and session token."""
     if port < 0 or port > 65535:
         raise StudioRequestError("PORT_INVALID", "port must be between 0 and 65535")
     resolved = Path(root).resolve()
     resolved.mkdir(parents=True, exist_ok=True)
     token = secrets.token_urlsafe(32)
-    server = ThreadingHTTPServer((LOOPBACK_HOST, port), make_handler(resolved, token))
+    server = ThreadingHTTPServer(
+        (LOOPBACK_HOST, port), make_handler(resolved, token, activity=activity)
+    )
     server.daemon_threads = True
     return server, token
 
@@ -2782,10 +2803,13 @@ def serve_studio(
     port: int = 0,
     open_browser: bool = True,
     on_started: Callable[[str], None] | None = None,
+    *,
+    activity: bool = False,
 ) -> None:
     """Run Factory Studio until interrupted and always close its listener."""
-    server, _token = create_server(root, port)
-    url = f"http://{LOOPBACK_HOST}:{server.server_port}/"
+    server, _token = create_server(root, port, activity=activity)
+    route = "/activity" if activity else "/"
+    url = f"http://{LOOPBACK_HOST}:{server.server_port}{route}"
     print(f"Factory Studio: {url}", flush=True)
     print(
         "Boundary: loopback development server; no deploy, publish, sign, credential, connector, or external-message authority.",

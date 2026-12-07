@@ -30,6 +30,8 @@ No Python tests yet? See the built-in example with
 `uvx --from factoryline-code-factory factory first-proof`, or
 [try it in the browser](https://zrk222.github.io/code-factory/playground/#first-proof).
 
+In [T3 Code](docs/T3_CODE.md), run First Proof and follow live brick activity beside the thread.
+
 ## From first run to every release
 
 | You are | Run | You get |

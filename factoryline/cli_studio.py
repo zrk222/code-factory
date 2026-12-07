@@ -27,6 +27,9 @@ def add_parser(sub) -> None:
     )
     studio.add_argument("--json", action="store_true")
     studio.add_argument(
+        "--activity", action="store_true", help="open the live brick view"
+    )
+    studio.add_argument(
         "--compile-decisions",
         action="store_true",
         help="compile and verify local HSF decision tables",
@@ -281,7 +284,12 @@ def run(a) -> int:
         return 0
     try:
         print("marker: STUDIO_STARTED", flush=True)
-        serve_studio(Path(a.root), port=a.port, open_browser=not a.no_browser)
+        serve_studio(
+            Path(a.root),
+            port=a.port,
+            open_browser=not a.no_browser,
+            activity=a.activity,
+        )
     except StudioRequestError as exc:
         print(
             f"studio failed: {exc.code}: {exc.message}", file=__import__("sys").stderr
