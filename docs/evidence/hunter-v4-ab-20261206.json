@@ -1,0 +1,285 @@
+{
+ "schema": "factory.hunter-ab.v1",
+ "date": "2026-12-06",
+ "notice": "Development A/B on spent cohorts only (Q7, Q8). Not a held-out result. v4 was written from Q8 misses, so Q8 is in-sample for v4; Q7 is out of sample.",
+ "cohorts": {
+  "q8": {
+   "registered": 120,
+   "manifest_cases_sha256": "47781336e83870902a72a2c9537fd6523a46073c8bee8380a83be4ded499a867",
+   "v3": {
+    "evaluation_sha256": "a0bf47bcfc66c3015c4700a63f783a3dde3c828f8e68814f78987b5fdc1fdc52",
+    "lines_per_scored_case": 8.49,
+    "baseline": {
+     "hits": 10,
+     "of": 120,
+     "deleted_line": 9,
+     "chance": {
+      "hunk_expected": 6.8,
+      "hunk_above_chance": 3.2,
+      "deleted_expected": 2.4,
+      "deleted_above_chance": 6.6
+     }
+    },
+    "sink_coverage": {
+     "hits": 50,
+     "of": 120,
+     "deleted_line": 42,
+     "chance": {
+      "hunk_expected": 37.3,
+      "hunk_above_chance": 12.7,
+      "deleted_expected": 16,
+      "deleted_above_chance": 26
+     }
+    },
+    "hunter": {
+     "hits": 78,
+     "of": 120,
+     "deleted_line": 62,
+     "chance": {
+      "hunk_expected": 38.7,
+      "hunk_above_chance": 39.3,
+      "deleted_expected": 14.1,
+      "deleted_above_chance": 47.9
+     }
+    },
+    "static_union": {
+     "hits": 50,
+     "of": 120,
+     "deleted_line": 42,
+     "chance": {
+      "hunk_expected": 38.6,
+      "hunk_above_chance": 11.4,
+      "deleted_expected": 16.4,
+      "deleted_above_chance": 25.6
+     }
+    },
+    "union": {
+     "hits": 81,
+     "of": 120,
+     "deleted_line": 64,
+     "chance": {
+      "hunk_expected": 53.8,
+      "hunk_above_chance": 27.2,
+      "deleted_expected": 23.6,
+      "deleted_above_chance": 40.4
+     }
+    }
+   },
+   "v4": {
+    "evaluation_sha256": "22990a6c9a30415ad55ae74c28079a14ccba01b9da9ab285cce4ca0730181e05",
+    "lines_per_scored_case": 8.61,
+    "baseline": {
+     "hits": 10,
+     "of": 120,
+     "deleted_line": 9,
+     "chance": {
+      "hunk_expected": 6.8,
+      "hunk_above_chance": 3.2,
+      "deleted_expected": 2.4,
+      "deleted_above_chance": 6.6
+     }
+    },
+    "sink_coverage": {
+     "hits": 50,
+     "of": 120,
+     "deleted_line": 42,
+     "chance": {
+      "hunk_expected": 37.3,
+      "hunk_above_chance": 12.7,
+      "deleted_expected": 16,
+      "deleted_above_chance": 26
+     }
+    },
+    "hunter": {
+     "hits": 86,
+     "of": 120,
+     "deleted_line": 65,
+     "chance": {
+      "hunk_expected": 43,
+      "hunk_above_chance": 43,
+      "deleted_expected": 15.7,
+      "deleted_above_chance": 49.3
+     }
+    },
+    "static_union": {
+     "hits": 50,
+     "of": 120,
+     "deleted_line": 42,
+     "chance": {
+      "hunk_expected": 38.6,
+      "hunk_above_chance": 11.4,
+      "deleted_expected": 16.4,
+      "deleted_above_chance": 25.6
+     }
+    },
+    "union": {
+     "hits": 88,
+     "of": 120,
+     "deleted_line": 69,
+     "chance": {
+      "hunk_expected": 57.6,
+      "hunk_above_chance": 30.4,
+      "deleted_expected": 25.2,
+      "deleted_above_chance": 43.8
+     }
+    }
+   },
+   "hunter_hit_changes": {
+    "v4_gained": [
+     "GHSA-24wv-6c99-f843",
+     "GHSA-3432-fmrf-7vmh",
+     "GHSA-53q9-r3pm-6pq6",
+     "GHSA-88xg-v53p-fpvf",
+     "GHSA-c8v6-vxhf-wcrr",
+     "GHSA-m367-445c-2xqr",
+     "GHSA-m63q-4hr8-5r5h",
+     "GHSA-m9jh-jf9h-x3h2",
+     "GHSA-rhx4-hvx9-j387",
+     "GHSA-xj56-p8mm-qmxj"
+    ],
+    "v4_lost": [
+     "GHSA-q97m-8853-pq76",
+     "GHSA-x2rg-q646-7m2v"
+    ]
+   }
+  },
+  "q7": {
+   "registered": 119,
+   "manifest_cases_sha256": "12d89c259ea7aeff516495732e8e7730aae7327051eae82bffa1b92989a9e149",
+   "v3": {
+    "evaluation_sha256": "f00446c22cc5742e79ef784e795483363844ec5697c2cf063614984fe3f721ae",
+    "lines_per_scored_case": 7.6,
+    "baseline": {
+     "hits": 17,
+     "of": 119,
+     "deleted_line": 14,
+     "chance": {
+      "hunk_expected": 9,
+      "hunk_above_chance": 8,
+      "deleted_expected": 3.1,
+      "deleted_above_chance": 10.9
+     }
+    },
+    "sink_coverage": {
+     "hits": 47,
+     "of": 119,
+     "deleted_line": 34,
+     "chance": {
+      "hunk_expected": 35.4,
+      "hunk_above_chance": 11.6,
+      "deleted_expected": 13.5,
+      "deleted_above_chance": 20.5
+     }
+    },
+    "hunter": {
+     "hits": 84,
+     "of": 119,
+     "deleted_line": 68,
+     "chance": {
+      "hunk_expected": 34.1,
+      "hunk_above_chance": 49.9,
+      "deleted_expected": 10.5,
+      "deleted_above_chance": 57.5
+     }
+    },
+    "static_union": {
+     "hits": 50,
+     "of": 119,
+     "deleted_line": 37,
+     "chance": {
+      "hunk_expected": 38.1,
+      "hunk_above_chance": 11.9,
+      "deleted_expected": 14.8,
+      "deleted_above_chance": 22.2
+     }
+    },
+    "union": {
+     "hits": 87,
+     "of": 119,
+     "deleted_line": 71,
+     "chance": {
+      "hunk_expected": 52.8,
+      "hunk_above_chance": 34.2,
+      "deleted_expected": 20.6,
+      "deleted_above_chance": 50.4
+     }
+    }
+   },
+   "v4": {
+    "evaluation_sha256": "b748978083946353840ffa336acce73c7fa41db9773821e99bc5488cc540c78d",
+    "lines_per_scored_case": 8.06,
+    "baseline": {
+     "hits": 17,
+     "of": 119,
+     "deleted_line": 14,
+     "chance": {
+      "hunk_expected": 9,
+      "hunk_above_chance": 8,
+      "deleted_expected": 3.1,
+      "deleted_above_chance": 10.9
+     }
+    },
+    "sink_coverage": {
+     "hits": 47,
+     "of": 119,
+     "deleted_line": 34,
+     "chance": {
+      "hunk_expected": 35.4,
+      "hunk_above_chance": 11.6,
+      "deleted_expected": 13.5,
+      "deleted_above_chance": 20.5
+     }
+    },
+    "hunter": {
+     "hits": 83,
+     "of": 119,
+     "deleted_line": 69,
+     "chance": {
+      "hunk_expected": 36.2,
+      "hunk_above_chance": 46.8,
+      "deleted_expected": 11.9,
+      "deleted_above_chance": 57.1
+     }
+    },
+    "static_union": {
+     "hits": 50,
+     "of": 119,
+     "deleted_line": 37,
+     "chance": {
+      "hunk_expected": 38.1,
+      "hunk_above_chance": 11.9,
+      "deleted_expected": 14.8,
+      "deleted_above_chance": 22.2
+     }
+    },
+    "union": {
+     "hits": 87,
+     "of": 119,
+     "deleted_line": 73,
+     "chance": {
+      "hunk_expected": 53.9,
+      "hunk_above_chance": 33.1,
+      "deleted_expected": 21.5,
+      "deleted_above_chance": 51.5
+     }
+    }
+   },
+   "hunter_hit_changes": {
+    "v4_gained": [
+     "GHSA-29cq-5w36-x7w3",
+     "GHSA-557j-xg8c-q2mm",
+     "GHSA-6v92-r5mx-h5fx",
+     "GHSA-cmjc-qp7j-xgwr"
+    ],
+    "v4_lost": [
+     "GHSA-32mf-57h2-64x9",
+     "GHSA-8mx2-rjh8-q3jq",
+     "GHSA-gj8w-ffq9-6828",
+     "GHSA-hfcf-79gh-f3jc",
+     "GHSA-j2xj-h7w5-r7vp"
+    ]
+   }
+  }
+ },
+ "reading": "Q7 shows no recall gain from v4 (hunter 84 vs 83, union 87 vs 87; changes in both directions of the size expected from rerunning the same prompt). The Q8 gain (+8 hunter, +7 union) is in-sample. v4 is kept for the template guidance the source scope needs."
+}
