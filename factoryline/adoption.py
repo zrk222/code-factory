@@ -3235,6 +3235,18 @@ def _first_proof_search(
     return tried, chosen
 
 
+def _select_first_proof_candidates(
+    workspace: Path,
+    since: str | None,
+    changed_lines: dict[str, set[int]] | None,
+) -> list[dict[str, Any]]:
+    if changed_lines is not None:
+        return _first_proof_candidates_for_lines(workspace, changed_lines)
+    if since:
+        return first_proof_candidates_since(workspace, since)
+    return find_first_proof_candidates(workspace)
+
+
 def run_first_proof_on_repo(
     root: Path,
     *,
@@ -3250,12 +3262,7 @@ def run_first_proof_on_repo(
     With ``since``, only tests of functions that the change since that ref touched.
     """
     workspace = Path(root).resolve()
-    if changed_lines is not None:
-        candidates = _first_proof_candidates_for_lines(workspace, changed_lines)
-    elif since:
-        candidates = first_proof_candidates_since(workspace, since)
-    else:
-        candidates = find_first_proof_candidates(workspace)
+    candidates = _select_first_proof_candidates(workspace, since, changed_lines)
     if test:
         candidates = [c for c in candidates if _first_proof_matches(c["nodeid"], test)]
         if not candidates:

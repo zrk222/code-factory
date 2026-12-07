@@ -3458,11 +3458,12 @@ def test_first_proof_since_includes_worktree_edits_before_commit(tmp_path):
     assert first_proof_changed_lines(tmp_path, "HEAD") == {"calculation.py": {2}}
 
 
-def test_t3_first_proof_binds_exact_commits_and_retires_old_generation(
+def test_t3_checkpoint_first_proof_binds_exact_commits_and_retires_old_generation(
     tmp_path, capsys, monkeypatch
 ):
     import subprocess
 
+    from factoryline.adoption import t3_checkpoint_first_proof
     from factoryline.cli import main
 
     root = _first_proof_repo(tmp_path / "repo", FIRST_PROOF_HOLLOW)

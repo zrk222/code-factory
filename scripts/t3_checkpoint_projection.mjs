@@ -34,61 +34,86 @@ function checkpointRef(scopeId, ordinal) {
   return `refs/t3/orchestration-v2/checkpoints/${key}/ordinal/${ordinal}`;
 }
 
-export async function resolveCheckpoint(snapshot, registration) {
-  const { environmentId, projectId, threadId, worktree } = registration;
+function registeredProjection(snapshot, { environmentId, projectId, threadId }) {
   if (![environmentId, projectId, threadId].every(identifier)) blocked("invalid registration");
   const p = snapshot?.projection;
-  if (
-    !Number.isSafeInteger(snapshot?.snapshotSequence) || snapshot.snapshotSequence < 0
-    || snapshot.hasMoreHistory === true || p?.thread?.id !== threadId
-    || p.thread.projectId !== projectId || p.thread.deletedAt !== null
-    || !Array.isArray(p.runs) || !Array.isArray(p.checkpoints) || !Array.isArray(p.checkpointScopes)
-  ) blocked("expected a full snapshot for the registered thread");
-  // Requests are visible in the snapshot, but successful completion has no request-ID marker.
-  // Fail closed on rewind until its outcome can be reconciled via the event stream.
-  if (p.thread.rollbackRequestId !== undefined) blocked("rewind requires event-stream reconciliation");
-  if (p.checkpoints.some((cp) => cp.status === "stale") || p.runs.some((run) => run.status === "rolled_back")) {
+  const thread = p?.thread;
+  if (!Number.isSafeInteger(snapshot?.snapshotSequence) || snapshot.snapshotSequence < 0
+    || snapshot.hasMoreHistory === true || thread?.id !== threadId
+    || thread.projectId !== projectId || thread.deletedAt !== null) {
+    blocked("expected a full snapshot for the registered thread");
+  }
+  if (![p.runs, p.checkpoints, p.checkpointScopes].every(Array.isArray)) {
+    blocked("expected a full snapshot for the registered thread");
+  }
+  // The pinned public release has no request-correlated rewind completion marker.
+  if (thread.rollbackRequestId !== undefined) blocked("rewind requires event-stream reconciliation");
+  return p;
+}
+
+function requireCurrentHistory({ checkpoints, runs }) {
+  if (checkpoints.some((cp) => cp.status === "stale") || runs.some((run) => run.status === "rolled_back")) {
     blocked("snapshot contains rewound checkpoint history");
   }
+}
 
+async function linkedWorktree(worktree, thread) {
   const root = await canonicalPath(worktree);
   // A T3 project opened directly on a linked Git worktree has no T3-managed
   // worktreePath. Its canonical root checkpoint scope is still authoritative.
-  if (p.thread.worktreePath != null && await canonicalPath(p.thread.worktreePath) !== root) {
+  if (thread.worktreePath != null && await canonicalPath(thread.worktreePath) !== root) {
     blocked("snapshot does not target the registered worktree");
   }
   const top = await canonicalPath(git(root, "rev-parse", "--show-toplevel"));
   const gitDir = await canonicalPath(git(root, "rev-parse", "--absolute-git-dir"));
   const common = await canonicalPath(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir"));
   if (top !== root || gitDir === common) blocked("registered path must be a linked Git worktree");
+  return { root, gitDir, common };
+}
 
-  const ordinal = Math.max(0, ...p.runs.map((run) => run.ordinal));
-  const latest = p.runs.filter((run) => run.ordinal === ordinal);
+function latestCompletedRun(runs, threadId) {
+  const ordinal = Math.max(0, ...runs.map((run) => run.ordinal));
+  const latest = runs.filter((run) => run.ordinal === ordinal);
   const run = latest[0];
   if (!Number.isSafeInteger(ordinal) || ordinal < 1 || latest.length !== 1 || run.threadId !== threadId
-    || run.status !== "completed" || !identifier(run.id) || !identifier(run.checkpointId)
-    || !identifier(run.activeAttemptId) || !Number.isFinite(Date.parse(run.completedAt))) {
+    || run.status !== "completed" || ![run.id, run.checkpointId, run.activeAttemptId].every(identifier)
+    || !Number.isFinite(Date.parse(run.completedAt))) {
     blocked("latest run is missing, active, or does not have a checkpoint");
   }
-  const scopes = p.checkpointScopes.filter((scope) => scope.kind === "root_run");
+  return run;
+}
+
+async function rootCheckpointScope(checkpointScopes, threadId, root) {
+  const scopes = checkpointScopes.filter((scope) => scope.kind === "root_run");
   const scope = scopes[0];
   if (scopes.length !== 1 || scope.threadId !== threadId || !identifier(scope.id)
-    || p.checkpointScopes.some((item) => item.repositoryPath !== undefined)
+    || checkpointScopes.some((item) => item.repositoryPath !== undefined)
     || await canonicalPath(scope.cwd) !== root) {
     blocked("expected one root checkpoint scope in the registered worktree");
   }
-  const exactCheckpoint = (n) => {
-    const matches = p.checkpoints.filter((cp) => cp.scopeId === scope.id && cp.ordinalWithinScope === n);
-    const cp = matches[0];
-    if (matches.length !== 1 || cp.threadId !== threadId || cp.status !== "ready"
-      || !identifier(cp.id) || cp.ref !== checkpointRef(scope.id, n)) {
-      blocked("required checkpoint missing, stale, or ambiguous");
-    }
-    return cp;
-  };
-  const end = exactCheckpoint(ordinal);
-  const base = exactCheckpoint(ordinal - 1);
-  if (end.id !== run.checkpointId || end.runId !== run.id || end.appRunOrdinal !== ordinal) {
+  return scope;
+}
+
+function exactCheckpoint(checkpoints, scope, ordinal) {
+  const matches = checkpoints.filter((cp) => cp.scopeId === scope.id && cp.ordinalWithinScope === ordinal);
+  const cp = matches[0];
+  if (matches.length !== 1 || cp.threadId !== scope.threadId || cp.status !== "ready"
+    || !identifier(cp.id) || cp.ref !== checkpointRef(scope.id, ordinal)) {
+    blocked("required checkpoint missing, stale, or ambiguous");
+  }
+  return cp;
+}
+
+export async function resolveCheckpoint(snapshot, registration) {
+  const { environmentId, projectId, threadId, worktree } = registration;
+  const p = registeredProjection(snapshot, registration);
+  requireCurrentHistory(p);
+  const { root, gitDir, common } = await linkedWorktree(worktree, p.thread);
+  const run = latestCompletedRun(p.runs, threadId);
+  const scope = await rootCheckpointScope(p.checkpointScopes, threadId, root);
+  const end = exactCheckpoint(p.checkpoints, scope, run.ordinal);
+  const base = exactCheckpoint(p.checkpoints, scope, run.ordinal - 1);
+  if (end.id !== run.checkpointId || end.runId !== run.id || end.appRunOrdinal !== run.ordinal) {
     blocked("endpoint checkpoint does not belong to the latest run");
   }
   const baseCommit = git(root, "rev-parse", "--verify", `${base.ref}^{commit}`);
