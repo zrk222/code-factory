@@ -3547,6 +3547,18 @@ def _t3_checkpoint_proof(
     return result, proof["proof"], packets
 
 
+def _t3_worktree_head(root: Path) -> str:
+    from .cli_ops import _janitor_git
+
+    return (
+        _janitor_git(
+            root, "rev-parse", "--verify", "HEAD^{commit}", env=_t3_git_environment()
+        )
+        .decode("ascii")
+        .strip()
+    )
+
+
 def _t3_checkpoint_read(path: Path, root: Path, checkpoint: dict) -> dict:
     if not path.is_file():
         return {
@@ -3560,7 +3572,10 @@ def _t3_checkpoint_read(path: Path, root: Path, checkpoint: dict) -> dict:
         raise ValueError("Checkpoint proof receipt failed integrity verification")
     if data["status"] != "SKIPPED":
         validate_e2e_proof_receipt(data["proof"])
-    if not _t3_checkpoint_fresh(root, data["source_packets"]):
+    if data.get("worktree_head") not in (
+        None,
+        _t3_worktree_head(root),
+    ) or not _t3_checkpoint_fresh(root, data["source_packets"]):
         return {
             "schema": _T3_RECEIPT_SCHEMA,
             "status": "STALE",
@@ -3595,16 +3610,200 @@ def t3_checkpoint_first_proof(
     try:
         if path.is_file():
             return _t3_checkpoint_read(path, root, checkpoint)
+        worktree_head = _t3_worktree_head(root)
         result, proof, packets = _t3_checkpoint_proof(root, checkpoint, python)
+        if _t3_worktree_head(root) != worktree_head:
+            raise ValueError("Worktree HEAD changed while First Proof was running")
         receipt = {
             "schema": _T3_RECEIPT_SCHEMA,
             "status": result,
             "checkpoint": checkpoint,
             "proof": proof,
             "source_packets": packets,
+            "worktree_head": worktree_head,
         }
         receipt["receipt_sha256"] = _sha(receipt)
         _atomic_json(path, receipt)
         return receipt
     finally:
         lock.unlink(missing_ok=True)
+
+
+_T3_MISSION_FEATURE = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
+_T3_MISSION_RECEIPT_LIMIT = 128
+
+
+def _t3_mission_scope(root: Path, checkpoint: dict) -> dict:
+    from .cli_ops import _janitor_git
+
+    env = _t3_git_environment()
+    workspace = _janitor_git(root, "rev-parse", "--show-toplevel", env=env)
+    if Path(workspace.decode("utf-8").strip()).resolve(strict=True) != root:
+        raise ValueError("Mission root must be the exact worktree root")
+    git_dir = _janitor_git(root, "rev-parse", "--absolute-git-dir", env=env)
+    return {
+        "environment_id": checkpoint["environment_id"],
+        "project_id": checkpoint["project_id"],
+        "thread_id": checkpoint["thread_id"],
+        "worktree": str(root),
+        "git_dir": str(Path(git_dir.decode("utf-8").strip()).resolve(strict=True)),
+    }
+
+
+def _t3_mission_binding(path: Path, mission_id: str, feature: str | None) -> str | None:
+    if feature is not None and not _T3_MISSION_FEATURE.fullmatch(feature):
+        raise ValueError("Use a lowercase feature slug with at most 64 characters")
+    if feature is not None:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if not path.exists():
+            lock = path.with_suffix(".pending")
+            with lock.open("x", encoding="utf-8"):
+                pass
+            try:
+                if not path.exists():
+                    _atomic_json(path, {"mission_id": mission_id, "feature": feature})
+            finally:
+                lock.unlink()
+    if not path.exists():
+        return None
+    with path.open("rb") as stream:
+        data = json.loads(stream.read(4097))
+    bound = data["feature"]
+    if data["mission_id"] != mission_id or not _T3_MISSION_FEATURE.fullmatch(bound):
+        raise ValueError("Mission binding is invalid")
+    if feature is not None and feature != bound:
+        raise ValueError("This T3 thread and worktree already have a different mission")
+    return bound
+
+
+def _t3_mission_stages(root: Path, feature: str) -> list[dict]:
+    from itertools import islice
+    from .cli_ops import _janitor_inside
+    from .contract import LAYOUT, Receipt
+
+    directory = _janitor_inside(root, Path(LAYOUT["receipts"]), missing=True)
+    receipts = list(
+        islice(directory.glob(f"*-{feature}-*.json"), _T3_MISSION_RECEIPT_LIMIT + 1)
+    )
+    if len(receipts) > _T3_MISSION_RECEIPT_LIMIT:
+        raise ValueError("Mission receipt inventory exceeds 128 files; open Graph Ops")
+    latest = {}
+    for path in receipts:
+        path = _janitor_inside(root, path, missing=True)
+        if not path.is_file() or path.stat().st_size > 1024 * 1024:
+            raise ValueError("Mission receipt is unavailable or exceeds one MiB")
+        raw = path.read_bytes()
+        receipt = Receipt.from_dict(json.loads(raw))
+        if receipt.feature != feature:
+            continue
+        key = (receipt.module, receipt.stage)
+        rank = (receipt.ts, path.name)
+        if key not in latest or rank > latest[key][0]:
+            latest[key] = (
+                rank,
+                {
+                    "brick": receipt.module,
+                    "stage": receipt.stage,
+                    "recorded_ok": receipt.ok,
+                    "receipt_path": path.relative_to(root).as_posix(),
+                    "receipt_sha256": sha256(raw).hexdigest(),
+                },
+            )
+    return [latest[key][1] for key in sorted(latest)]
+
+
+def _t3_mission_feedback(receipt: dict, head: str) -> dict:
+    status = receipt["status"]
+    if status == "STALE" or receipt.get("worktree_head", head) != head:
+        status = "NO_CURRENT_PROOF"
+    if status in {"CAUGHT", "MISSED", "SKIPPED"} and "worktree_head" not in receipt:
+        status = "INCOMPLETE"
+    action = {
+        "CAUGHT": "Review the proof receipt and continue the mission.",
+        "MISSED": "Review First Proof and add an assertion for the changed behavior.",
+        "SKIPPED": "Add or select a test that reaches a changed Python function.",
+        "INCOMPLETE": "Record a new T3 checkpoint and rerun First Proof to bind HEAD.",
+        "NO_CURRENT_PROOF": "Run First Proof against the current ready checkpoint.",
+    }[status]
+    current = status in {"CAUGHT", "MISSED", "SKIPPED"}
+    return {
+        "status": status,
+        "failed_stage": "first-proof" if status == "MISSED" else None,
+        "next_human_action": action,
+        "receipt_sha256": receipt["receipt_sha256"] if current else None,
+        "source_blobs_sha256": _sha(receipt["source_packets"]) if current else None,
+    }
+
+
+def _t3_mission_spec(root: Path, feature: str) -> dict | None:
+    from .cli_ops import _janitor_inside
+
+    relative = Path("specs") / f"{feature}.md"
+    path = _janitor_inside(root, relative, missing=True)
+    if not path.is_file():
+        return None
+    if path.stat().st_size > 1024 * 1024:
+        raise ValueError("Mission specification exceeds one MiB")
+    return {
+        "path": relative.as_posix(),
+        "sha256": sha256(path.read_bytes()).hexdigest(),
+    }
+
+
+def t3_current_mission(
+    root: Path, input_path: Path, store: Path, *, feature: str | None = None
+) -> dict:
+    """Bind or read a T3 mission and summarize its local, advisory receipt references."""
+    from .cli_ops import _janitor_inside
+
+    root = root.resolve(strict=True)
+    checkpoint = _t3_checkpoint_identity(root, input_path)
+    store = store.expanduser().resolve()
+    if store.is_relative_to(root):
+        raise ValueError("T3 mission storage must be outside the project worktree")
+    scope = _t3_mission_scope(root, checkpoint)
+    mission_id = _sha(scope)
+    binding = _janitor_inside(
+        store, Path("missions") / f"{mission_id}.json", missing=True
+    )
+    feature = _t3_mission_binding(binding, mission_id, feature)
+    head = _t3_worktree_head(root)
+    proof_path = _janitor_inside(store, Path(_sha(checkpoint) + ".json"), missing=True)
+    stages = _t3_mission_stages(root, feature) if feature else []
+    spec = _t3_mission_spec(root, feature) if feature else None
+    feedback = _t3_mission_feedback(
+        _t3_checkpoint_read(proof_path, root, checkpoint), head
+    )
+    if _t3_worktree_head(root) != head:
+        raise ValueError("Worktree HEAD changed while reading the mission")
+    return {
+        "schema": "factory.t3-mission.v1",
+        "mission_id": mission_id,
+        "feature": feature,
+        "thread_id": checkpoint["thread_id"],
+        "generation": checkpoint["generation"],
+        "identity": "local-checkpoint",
+        "worktree_head": head,
+        "candidate_commit": checkpoint["candidate_commit"],
+        "feedback": feedback,
+        "specification": spec,
+        "intent_command": (
+            ["specline", "strict" if spec else "new", feature, "--root", "."]
+            if feature
+            else None
+        ),
+        "recorded_stages": stages,
+        "markers": [
+            "MISSION_ADVISORY",
+            "MISSION_FEEDBACK",
+            *(["MISSION_BOUND"] if feature else []),
+            *(["MISSION_STAGE_EVIDENCE"] if stages else []),
+            *(
+                ["MISSION_NO_CURRENT_PROOF"]
+                if feedback["status"] == "NO_CURRENT_PROOF"
+                else []
+            ),
+        ],
+        "graph_command": ["factory", "graph", "ops", "--root", "."],
+        "authority": "advisory",
+    }

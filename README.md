@@ -120,13 +120,15 @@ establish complete coverage. The default command can return 0 with
 
 ## What changed
 
-**Code Factory 0.52.1**
+**Code Factory 0.52.2**
 
 - The Janitor adds signed credential review, Git history tracing, and a
   human-owned incident runbook. Start with `factory ops janitor keygen`.
 - Sink coverage supplies review leads for signed deep audits. The Q8 study
   reports the static and model-assisted results separately.
-- [Changelog](CHANGELOG.md) · [Release notes](https://github.com/zrk222/code-factory/releases/tag/v0.52.1)
+- The T3 Code integration binds mission and proof status to the active thread
+  and worktree. The installed wheel also includes the lead hunter's source fetcher.
+- [Changelog](CHANGELOG.md) · [Release notes](https://github.com/zrk222/code-factory/releases/tag/v0.52.2)
 
 ## Reference
 

@@ -117,6 +117,17 @@ def add_parser(sub: Any) -> None:
     first_proof.add_argument(
         "--checkpoint-store", type=Path, help="directory for local checkpoint receipts"
     )
+    mission = first_proof.add_mutually_exclusive_group()
+    mission.add_argument(
+        "--checkpoint-mission",
+        metavar="FEATURE",
+        help="bind a feature to this T3 thread",
+    )
+    mission.add_argument(
+        "--current-mission",
+        action="store_true",
+        help="open the T3 mission without running tests",
+    )
     first_proof.add_argument(
         "--mine",
         action="store_true",
@@ -298,7 +309,7 @@ def _first_proof_preflight(args: Any) -> int | None:
 
 
 def _first_proof_checkpoint(args: Any) -> int:
-    from .adoption import AdoptionError, t3_checkpoint_first_proof
+    from .adoption import AdoptionError, t3_checkpoint_first_proof, t3_current_mission
     from .e2e_proof import E2EProofError
 
     path = args.t3_checkpoint
@@ -310,6 +321,14 @@ def _first_proof_checkpoint(args: Any) -> int:
         return 2
     store = args.checkpoint_store or Path.home() / ".factoryline" / "t3-checkpoints"
     try:
+        if args.current_mission or args.checkpoint_mission is not None:
+            mission = t3_current_mission(
+                Path(args.root), path, store, feature=args.checkpoint_mission
+            )
+            print(
+                json.dumps(mission, indent=2) if args.json else _mission_text(mission)
+            )
+            return 0
         receipt = t3_checkpoint_first_proof(
             Path(args.root),
             path,
@@ -348,10 +367,24 @@ def _first_proof_checkpoint(args: Any) -> int:
     return 0
 
 
+def _mission_text(mission: dict) -> str:
+    feedback = mission["feedback"]
+    return (
+        f"Mission {mission['feature'] or 'unbound'} · {feedback['status']}\n"
+        f"{feedback['next_human_action']}"
+    )
+
+
 def _run_first_proof(args: Any) -> int:
     if any(
         getattr(args, flag, None)
-        for flag in ("t3_checkpoint", "checkpoint_status", "checkpoint_store")
+        for flag in (
+            "t3_checkpoint",
+            "checkpoint_status",
+            "checkpoint_store",
+            "current_mission",
+            "checkpoint_mission",
+        )
     ):
         return _first_proof_checkpoint(args)
     from .adoption import (
