@@ -181,7 +181,7 @@ async function proofResult(args, registration, record) {
   const scratch = await mkdtemp(join(tmpdir(), "cf-t3-checkpoint-"));
   const input = join(scratch, "checkpoint.json");
   try {
-    await writeFile(input, JSON.stringify(record));
+    await writeFile(input, JSON.stringify(record), { flag: "wx", mode: 0o600 });
     const command = ["first-proof", "--root", registration.worktree, "--t3-checkpoint", input, "--json"];
     if (args["checkpoint-store"]) command.push("--checkpoint-store", args["checkpoint-store"]);
     if (args.status) command.push("--checkpoint-status");

@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { resolveCheckpoint } from "./t3_checkpoint_projection.mjs";
 
 test("T3 full projection resolves exact linked-worktree checkpoint pair", async (t) => {
@@ -81,4 +84,55 @@ test("T3 full projection resolves exact linked-worktree checkpoint pair", async 
   await reject((p) => { p.runs.push({ ...run, ordinal: 2, status: "running" }); }, /latest run/);
   git(worktree, "update-ref", "-d", snapshot.projection.checkpoints[1].ref);
   await assert.rejects(resolveCheckpoint(snapshot, registration));
+});
+
+test("live intake sends only the registered loopback session and rejects redirects", async (t) => {
+  const folder = await mkdtemp(join(tmpdir(), "cf-t3-transport-"));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const worktree = join(folder, "worktree");
+  const session = join(folder, "session.json");
+  await mkdir(worktree);
+  const requests = [];
+  let serverVersion = "0.1.13";
+  const server = createServer((request, response) => {
+    requests.push({ route: request.url, cookie: request.headers.cookie });
+    if (request.url === "/.well-known/t3/environment") {
+      response.setHeader("Content-Type", "application/json");
+      response.end(JSON.stringify({
+        serverVersion, orchestrationProtocolVersion: 2, environmentId: "environment",
+      }));
+    } else {
+      response.writeHead(302, { Location: "/redirected" }).end();
+    }
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const port = server.address().port;
+  const origin = `http://127.0.0.1:${port}`;
+  const name = `t3_session_${port}_123abc`;
+  const cookie = { name, value: "fixture-only", domain: "127.0.0.1", path: "/", secure: false };
+  const run = (url) => promisify(execFile)(process.execPath, [
+    fileURLToPath(new URL("./t3_checkpoint_projection.mjs", import.meta.url)),
+    "--environment-id", "environment", "--project-id", "project",
+    "--thread-id", "thread", "--worktree", worktree, "--url", url, "--session-file", session,
+  ], { timeout: 10000 });
+  const refused = (reason) => (error) => error.code === 2 && reason.test(error.stderr);
+
+  await writeFile(session, JSON.stringify({ origins: [{ origin }], cookies: [cookie] }));
+  await assert.rejects(run(`http://localhost:${port}`), refused(/loopback/));
+  assert.deepEqual(requests, []);
+  await assert.rejects(run(origin), refused(/environment or version mismatch/));
+  assert.deepEqual(requests.splice(0), [{ route: "/.well-known/t3/environment", cookie: undefined }]);
+
+  serverVersion = "0.1.14";
+  await writeFile(session, JSON.stringify({ origins: [{ origin: "http://127.0.0.1:1" }], cookies: [cookie] }));
+  await assert.rejects(run(origin), refused(/not bound to this origin/));
+  assert.deepEqual(requests.splice(0), [{ route: "/.well-known/t3/environment", cookie: undefined }]);
+
+  await writeFile(session, JSON.stringify({ origins: [{ origin }], cookies: [cookie] }));
+  await assert.rejects(run(origin), refused(/projection read or checkpoint resolution failed/));
+  assert.deepEqual(requests, [
+    { route: "/.well-known/t3/environment", cookie: undefined },
+    { route: "/api/orchestration/threads/thread", cookie: `${name}=fixture-only` },
+  ]);
 });
