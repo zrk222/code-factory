@@ -51,10 +51,10 @@ packages. Check each provider listing for the version currently available.
 
 A trusted GitHub Actions caller can invoke
 `.github/workflows/hsf-scheduled-decision.yml` from a schedule or manual
-dispatch on a protected branch. Pin the reusable workflow to a reviewed
-commit when calling it across repositories. GitHub checks out the caller's
-commit. Keep the reviewed compiled `.py` artifact and its `.py.sig` sidecar
-together there, along with the approved Ed25519 public key and the non-secret
+dispatch on its protected main branch. Pin the reusable workflow to a reviewed
+commit when calling it across repositories. The run verifies that the main
+checkout matches the triggering commit before loading inputs. Keep the compiled
+`.py` artifact and its `.py.sig` sidecar together there, along with the approved Ed25519 public key and the non-secret
 JSON object of structured fields. Provide repository-relative paths as
 `artifact`, `public_key` and `extracted_input`, and pin each file with the
 matching lowercase `*_sha256` input in the reviewed caller. The JSON file

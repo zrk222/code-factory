@@ -477,6 +477,25 @@ def test_vscode_supply_chain_is_patched_and_audited_before_tests():
         assert install < audit < tests
 
 
+def test_scheduled_hsf_checkout_pins_the_protected_event_before_execution():
+    import yaml
+
+    workflow = yaml.safe_load(
+        (ROOT / ".github/workflows/hsf-scheduled-decision.yml").read_text(
+            encoding="utf-8"
+        )
+    )
+    job = workflow["jobs"]["decision"]
+    assert "github.ref_protected" in job["if"]
+    assert "github.ref == 'refs/heads/main'" in job["if"]
+    assert "pull_request" not in job["if"]
+    checkout, pin, _, install, decision = job["steps"]
+    assert checkout["with"] == {"ref": "refs/heads/main", "persist-credentials": False}
+    assert pin["run"] == 'test "$(git rev-parse HEAD)" = "$GITHUB_SHA"'
+    assert "pip install" in install["run"]
+    assert "--structured-only" in decision["run"]
+
+
 def test_automatic_core_publication_keeps_existing_release_gates():
     bridge = (ROOT / ".github/workflows/publish-from-tag.yml").read_text(
         encoding="utf-8"
