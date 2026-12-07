@@ -4997,7 +4997,7 @@ def _execute_lane_replay_case(
     }
 
     monkeypatch.setattr(module, "_docker_base", lambda: ["docker"])
-    monkeypatch.setattr(module, "_docker_preflight", lambda base, item: None)
+    monkeypatch.setattr(module, "_docker_worker_preflight", lambda *args: None)
     monkeypatch.setattr(module, "_container_argv", lambda *args: ["docker", "run"])
     monkeypatch.setattr(module, "_monitor_lane", lambda *args: None)
 
