@@ -748,7 +748,7 @@ def test_ci_runs_native_python_matrix_on_all_supported_host_families() -> None:
     primary = jobs["primary-test-shards"]
     macos = jobs["macos-primary-test-shards"]
     assert primary["runs-on"] == "ubuntu-latest"
-    assert macos["runs-on"] == "macos-15"
+    assert macos["runs-on"] == "macos-26"
     assert (
         primary["strategy"]["matrix"]
         == macos["strategy"]["matrix"]
