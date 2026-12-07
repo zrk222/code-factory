@@ -2173,3 +2173,35 @@ def test_mcp_install_cli_writes_only_the_confirmed_copilot_agent(
     result = json.loads(capsys.readouterr().out)
     assert result["marker"] == "FACTORY_COPILOT_MCP_INSTALLED"
     assert result["target"] == ".github/agents/factoryline-proof.agent.md"
+
+
+def test_t3_mcp_install_preserves_settings_and_pins_the_worktree(tmp_path):
+    home = tmp_path / "t3"
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+    settings = home / "userdata/settings.json"
+    settings.parent.mkdir(parents=True)
+    settings.write_text(
+        '{"mcpServers":{"other":{"command":"example"}},"theme":"dark"}',
+        encoding="utf-8",
+    )
+
+    def install(root):
+        return install_project_mcp_config(
+            root, "t3", "INSTALL T3 MCP", t3_home=home, t3_project_id="project:pilot"
+        )
+
+    payload = install(workspace)
+    assert payload["state"] == "installed"
+    saved = settings.read_bytes()
+    value = json.loads(saved)
+    assert value["mcpServers"] == {"other": {"command": "example"}}
+    assert value["theme"] == "dark"
+    server = value["projectSettingsOverrides"]["project:pilot"]["mcpServers"][
+        "code-factory"
+    ]
+    assert server["args"] == ["mcp", "serve", "--root", str(workspace.resolve())]
+    assert install(workspace)["state"] == "already_current"
+    with pytest.raises(McpSetupError, match="entry differs"):
+        install(tmp_path)
+    assert settings.read_bytes() == saved

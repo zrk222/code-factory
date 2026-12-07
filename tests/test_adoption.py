@@ -3403,3 +3403,56 @@ def test_verdict_next_steps_counts_and_scan_hint_wording(tmp_path, capsys):
     (tmp_path / "go").mkdir()
     (tmp_path / "go" / "x_test.go").write_text("", encoding="utf-8")
     assert _first_proof_other_tests(tmp_path) == {"Go": 1}
+
+
+def test_staged_scan_binds_git_bytes_without_scanning_worktree_edits(tmp_path, capsys):
+    import hashlib
+    import subprocess
+
+    from factoryline.cli import main
+
+    def git(*args):
+        subprocess.run(
+            ["git", "-C", str(tmp_path), *args], capture_output=True, check=True
+        )
+
+    git("init", "--template=")
+    staged = b"def double(value):\n    return value * 2\n"
+    path = tmp_path / "calculation.py"
+    path.write_bytes(staged)
+    git("add", "--", "calculation.py")
+    path.write_bytes(b"# different worktree bytes\n")
+    (tmp_path / "untracked.py").write_text("raise AssertionError()\n", encoding="utf-8")
+    assert main(["scan", "--staged", "--root", str(tmp_path), "--json"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["staged_scope"]["captured"] == [
+        {"path": path.name, "sha256": hashlib.sha256(staged).hexdigest()}
+    ]
+    assert result["deep_audit"] is None
+    assert path.read_bytes() == b"# different worktree bytes\n"
+
+
+def test_first_proof_since_includes_worktree_edits_before_commit(tmp_path):
+    import subprocess
+    from factoryline.adoption import first_proof_changed_lines
+
+    def git(*args):
+        subprocess.run(
+            ["git", "-C", str(tmp_path), *args], capture_output=True, check=True
+        )
+
+    git("init", "--template=")
+    path = tmp_path / "calculation.py"
+    path.write_bytes(b"def double(value):\n    return value * 2\n")
+    git("add", "--", "calculation.py")
+    git(
+        "-c",
+        "user.name=fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "commit",
+        "-m",
+        "baseline",
+    )
+    path.write_bytes(b"def double(value):\n    return value * 3\n")
+    assert first_proof_changed_lines(tmp_path, "HEAD") == {"calculation.py": {2}}
