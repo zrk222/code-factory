@@ -164,7 +164,8 @@ def _run_feature_canary(
     *,
     compiler_path=None,
 ) -> dict | None:
-    source, args = _FEATURE_CANARY_FIXTURES[suffix]
+    fixture = "ts" if suffix in {"mts", "cts"} else suffix
+    source, args = _FEATURE_CANARY_FIXTURES[fixture]
     target = root / "services" / f"canary.{suffix}"
     target.write_text(source, encoding="utf-8")
     (root / "services" / f"canary.test.{suffix}").write_text(
@@ -181,7 +182,7 @@ def _run_feature_canary(
     env = os.environ.copy()
     typescript_node_path = (
         (compiler_path() if compiler_path else _typescript_node_path(typescript_roots))
-        if suffix in {"mjs", "ts", "tsx"}
+        if suffix != "py"
         else None
     )
     if typescript_node_path:
@@ -237,18 +238,10 @@ def _forgeline_feature_canaries(module, payload: dict, provenance_ok: bool) -> d
             "reason": "Script source inventory unreadable, linked or over its discovery budget",
             "provenance": payload,
         }
-    if ts_suffixes & {".mts", ".cts"}:
-        return {
-            "ok": False,
-            "provenance_ok": provenance_ok,
-            "provenance": payload,
-            "reason": "Project contains unsupported .mts/.cts native canary sources",
-        }
     suffixes = ["py", "mjs"] if ts_suffixes else ["py"]
-    if ".ts" in ts_suffixes:
-        suffixes.append("ts")
-    if ".tsx" in ts_suffixes:
-        suffixes.append("tsx")
+    suffixes.extend(
+        suffix for suffix in ("ts", "tsx", "mts", "cts") if f".{suffix}" in ts_suffixes
+    )
 
     @lru_cache(maxsize=1)
     def compiler_path():

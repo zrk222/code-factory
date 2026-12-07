@@ -841,6 +841,7 @@ def test_doctor_inventory_rejects_unreadable_and_linked_entries(tmp_path, monkey
     assert foundations.project_script_inventory(tmp_path)[2] is False
     linked = SimpleNamespace(
         name="external",
+        path=tmp_path.parent / "external",
         is_symlink=lambda: True,
         stat=lambda **kwargs: SimpleNamespace(st_file_attributes=0),
     )
@@ -850,28 +851,62 @@ def test_doctor_inventory_rejects_unreadable_and_linked_entries(tmp_path, monkey
     assert foundations.project_script_inventory(tmp_path)[2] is False
 
 
-def test_doctor_unsupported_typescript_extensions_do_not_pass(tmp_path, monkeypatch):
+def test_doctor_checks_native_typescript_extensions(tmp_path, monkeypatch):
     from types import SimpleNamespace
     import factoryline.cli as cli
 
-    (tmp_path / "app.mts").write_text("export const value = 1")
+    for suffix in ("mts", "cts"):
+        (tmp_path / f"app.{suffix}").write_text("export const value = 1")
     monkeypatch.chdir(tmp_path)
+    calls = []
+
+    def run_canary(*args, compiler_path):
+        calls.append(args[4])
+
+    monkeypatch.setattr(cli, "_run_feature_canary", run_canary)
     result = cli._forgeline_feature_canaries(SimpleNamespace(cli="forge"), {}, True)
-    assert result["ok"] is False
-    assert "unsupported .mts/.cts" in result["reason"]
+    assert result["ok"] is True
+    assert result["tested_capabilities"] == calls == ["py", "mjs", "mts", "cts"]
 
 
-def test_doctor_inventory_root_limit_does_not_hide_scripts(tmp_path):
+def test_doctor_inventory_keeps_scripts_in_large_monorepos(tmp_path):
     from factoryline.cli_foundations import project_script_inventory
 
     for index in range(129):
-        directory = tmp_path / str(index)
+        directory = tmp_path / f"{index:03}"
         directory.mkdir()
         (directory / "app.ts").write_text("export const value = 1")
+    (directory / "late.cts").write_text("export const value = 1")
     suffixes, roots, complete = project_script_inventory(tmp_path)
-    assert complete is False
-    assert ".ts" in suffixes
-    assert len(roots) == 128
+    assert complete is True
+    assert suffixes == {".ts", ".cts"}
+    assert len(roots) == 129
+
+
+def test_doctor_inventory_inspects_in_tree_links_without_traversing_them(tmp_path):
+    from factoryline.cli_foundations import project_script_inventory
+
+    root = tmp_path / "checkout"
+    home = root / "source"
+    home.mkdir(parents=True)
+    source = home / "entry.ts"
+    source.write_text("export const value = 1")
+    try:
+        (root / "alias").symlink_to(home, target_is_directory=True)
+        (home / "entry.mts").symlink_to(source)
+    except OSError as exc:
+        pytest.skip(f"Symlink creation is unavailable ({exc})")
+    suffixes, roots, complete = project_script_inventory(root)
+    assert complete is True
+    assert suffixes == {".mts", ".ts"}
+    assert roots == [home.resolve()]
+    outside = tmp_path / "external.js"
+    outside.write_text("export const value = 1")
+    (root / "out.js").symlink_to(outside)
+    assert project_script_inventory(root)[2] is False
+    (root / "out.js").unlink()
+    source.unlink()
+    assert project_script_inventory(root)[2] is False
 
 
 def test_doctor_inventory_final_operation_cannot_overrun_deadline(

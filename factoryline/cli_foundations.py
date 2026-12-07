@@ -18,7 +18,18 @@ _SCRIPT_LANGUAGE_SUFFIXES = {
 }
 
 
-def _script_directory(current, ignored, entries, max_entries, deadline):
+def _script_alias_suffix(entry, root: Path) -> str:
+    """Check an in-tree alias without traversing it as another inventory path."""
+    if not entry.is_symlink():
+        raise ValueError("unsupported script inventory reparse point")
+    path = Path(entry.path)
+    target = path.resolve(strict=True)
+    if not target.is_relative_to(root):
+        raise ValueError("script inventory link escapes the workspace")
+    return path.suffix.lower() if target.is_file() else ""
+
+
+def _script_directory(current, root, ignored, entries, max_entries, deadline):
     children, suffixes = [], set()
     with os.scandir(current) as stream:
         for entry in stream:
@@ -31,8 +42,8 @@ def _script_directory(current, ignored, entries, max_entries, deadline):
             if entry.is_symlink() or getattr(
                 attributes, "st_file_attributes", 0
             ) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0):
-                raise ValueError("linked script inventory entry")
-            if entry.is_dir(follow_symlinks=False):
+                suffixes.add(_script_alias_suffix(entry, root))
+            elif entry.is_dir(follow_symlinks=False):
                 children.append(Path(entry.path))
             elif entry.is_file(follow_symlinks=False):
                 suffixes.add(Path(entry.name).suffix.lower())
@@ -68,7 +79,8 @@ def project_script_inventory(
     scripts = set().union(*_SCRIPT_LANGUAGE_SUFFIXES.values())
     suffixes: set[str] = set()
     roots: list[Path] = []
-    pending = [(Path(root), 0)]
+    root = Path(root).resolve()
+    pending = [(root, 0)]
     entries = directories = 0
     deadline = time.monotonic() + timeout
     try:
@@ -82,18 +94,16 @@ def project_script_inventory(
             ):
                 return suffixes, roots, False
             children, local_suffixes, entries = _script_directory(
-                current, ignored, entries, max_entries, deadline
+                current, root, ignored, entries, max_entries, deadline
             )
             found = local_suffixes & scripts
             if found:
                 suffixes.update(found)
-                if len(roots) >= 128:
-                    return suffixes, roots, False
                 roots.append(current.resolve())
             pending.extend(
                 (child, depth + 1) for child in sorted(children, reverse=True)
             )
-    except (OSError, ValueError):
+    except (OSError, RuntimeError, ValueError):
         return suffixes, roots, False
     return suffixes, roots, time.monotonic() < deadline
 
