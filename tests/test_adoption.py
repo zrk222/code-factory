@@ -222,6 +222,7 @@ def test_scan_positional_root_and_strict_alias(
 ):
     from factoryline import adoption, ops_telemetry
     from factoryline.cli import _build_parser
+    from factoryline.cli_bootstrap import _root_from_argv
     from factoryline.cli_first_lap import scan_workspace_arg
     from factoryline.security_sensors import fast_checks
 
@@ -247,7 +248,7 @@ def test_scan_positional_root_and_strict_alias(
     argv = ["scan", format_option, str(tmp_path), "--strict"]
     parsed = _build_parser().parse_args(argv)
     assert scan_workspace_arg(parsed) == str(tmp_path)
-    assert ops_telemetry._root_from_argv(argv, tmp_path.parent) == tmp_path.resolve()
+    assert _root_from_argv(argv, tmp_path.parent) == tmp_path.resolve()
     assert parsed.require_complete
     assert main(argv) == 2
     assert "INCOMPLETE" in json.dumps(json.loads(capsys.readouterr().out))

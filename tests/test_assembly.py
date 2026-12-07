@@ -99,6 +99,14 @@ def _detailed_result(output, *, ok=True, exit_code=0, cleanup=True, streams=True
     }
 
 
+def test_assembly_stage_order_accepts_legacy_receipts():
+    from factoryline.protocol import assembly_stage_order
+
+    legacy = assembly_stage_order("specline", "gate_plan")
+    assert legacy == assembly_stage_order("specline", "gate-plan")
+    assert legacy < assembly_stage_order("specline", "unregistered")
+
+
 def test_default_chain_contains_conditional_prestige_gate():
     assert (
         "prestige",

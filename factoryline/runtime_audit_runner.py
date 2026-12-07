@@ -309,7 +309,7 @@ def _mutation_context(root, test_path, target, source):
         _challenge_source_binding,
         _challenge_source_inventory,
     )
-    from .review_audits import _pytest_collection_config
+    from .pytest_collection_audit import _pytest_collection_config
 
     manifest = _challenge_source_inventory(root)
     target_relative = target.relative_to(root).as_posix()
@@ -423,7 +423,7 @@ def _copy_mutation_candidate(root, temp_root, prepared):
         raise RuntimeAuditError(
             "E_MUTATION_DRIFT", "temporary copy differs from source-bound bytes"
         )
-    from .review_audits import _pytest_collection_config
+    from .pytest_collection_audit import _pytest_collection_config
 
     patterns, config = _pytest_collection_config(trial_root)
     if {"patterns": sorted(patterns), "config": config} != {

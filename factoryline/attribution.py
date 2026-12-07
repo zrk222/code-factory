@@ -8,6 +8,8 @@ from enum import Enum
 from pathlib import Path
 from typing import Iterable
 
+from .protocol import assembly_stage_order
+
 
 class FailureClass(str, Enum):
     AMBIGUOUS_REQUIREMENT = "ambiguous_requirement"
@@ -220,4 +222,61 @@ def requirement_coverage(root: Path) -> dict:
         "covered": sorted(covered_ids),
         "uncovered": uncovered,
         "attribution": attr.to_dict(),
+    }
+
+
+def rollup_attributions(stages: list[dict]) -> dict:
+    """Aggregate module attribution with canonical pipeline failure priority.
+
+    Older receipts without attribution remain visible but do not crash the line.
+    The recommendation is always the earliest failing stage, never the worst rate.
+    """
+    rows = []
+    for stage in stages:
+        raw = stage.get("attribution")
+        if not raw:
+            rows.append(
+                {
+                    **stage,
+                    "order": assembly_stage_order(stage["module"], stage["stage"])[0],
+                    "rate": None,
+                    "dominant_failure_class": None,
+                }
+            )
+            continue
+        attr = Attribution.from_dict(raw)
+        dominant = attr.dominant_failure_class()
+        rows.append(
+            {
+                **stage,
+                "order": assembly_stage_order(stage["module"], stage["stage"])[0],
+                "rate": attr.rate,
+                "n_checked": attr.n_checked,
+                "n_passed": attr.n_passed,
+                "dominant_failure_class": dominant.value if dominant else None,
+            }
+        )
+    failures = [
+        row
+        for row in rows
+        if row.get("status") == "failed"
+        or (row["rate"] is not None and row["rate"] < 1.0)
+    ]
+    first = min(
+        failures,
+        key=lambda row: assembly_stage_order(row["module"], row["stage"]),
+        default=None,
+    )
+    return {
+        "stages": rows,
+        "earliest_failing_stage": (
+            f"{first['module']}:{first['stage']}" if first else None
+        ),
+        "recommended_edit_class": (
+            "structural"
+            if first and first["dominant_failure_class"]
+            else "inspect_stage_output"
+            if first
+            else None
+        ),
     }

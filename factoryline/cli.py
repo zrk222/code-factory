@@ -4734,7 +4734,8 @@ def _dispatch(argv=None) -> int:
 
 def main(argv=None) -> int:
     """Record one lifecycle receipt around the command dispatcher."""
-    from .ops_telemetry import _root_from_argv, is_read_only_command, record_lifecycle
+    from .cli_bootstrap import _root_from_argv
+    from .ops_telemetry import is_read_only_command, record_lifecycle
 
     started = time.monotonic()
     values = list(sys.argv[1:] if argv is None else argv)

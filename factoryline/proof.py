@@ -18,10 +18,15 @@ from pathlib import Path
 from typing import Iterable
 
 from . import canonical_ascii_json_compat_bytes as _canonical_encode
-from .assembly import DEFAULT_CHAIN, _stage_order, rollup_attributions
+from .attribution import rollup_attributions
 from .contract import LAYOUT, MODULES, Receipt, ensure_layout
 from .meter import summarize
-from .protocol import CHALLENGE_SCHEMA, PASSPORT_SCHEMA
+from .protocol import (
+    CHALLENGE_SCHEMA,
+    DEFAULT_CHAIN,
+    PASSPORT_SCHEMA,
+    assembly_stage_order as _stage_order,
+)
 from .refinement import assert_build_metadata_locations
 from . import file_sha256 as _sha256
 from . import sha256_hex as _sha256_bytes

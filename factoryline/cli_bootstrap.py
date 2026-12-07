@@ -2,6 +2,7 @@
 
 import sys
 import time
+from pathlib import Path
 
 
 _QUICK_HELP = """Code Factory - find the tests that would not notice your code breaking.
@@ -25,6 +26,35 @@ Default scan includes applicable checks and authorized configured workers;
 --static-only runs Python source checks without workers.
 Missing evidence shows as INCOMPLETE; a scan is not release approval.
 """
+
+
+def _root_from_argv(argv: list[str], fallback: Path) -> Path:
+    """Resolve the command workspace before emitting its lifecycle receipt."""
+    if argv[:1] == ["scan"]:
+        scan_root = _scan_root_from_argv(argv)
+        if scan_root is not None:
+            return (fallback / scan_root).resolve()
+    for index, value in enumerate(argv[:-1]):
+        if value == "--root":
+            candidate = Path(argv[index + 1])
+            return (
+                candidate if candidate.is_absolute() else fallback / candidate
+            ).resolve()
+    return Path(fallback).resolve()
+
+
+def _scan_root_from_argv(argv: list[str]) -> Path | None:
+    import argparse
+
+    from .cli_first_lap import add_scan_parser, scan_workspace_arg
+
+    parser = argparse.ArgumentParser(add_help=False, exit_on_error=False)
+    add_scan_parser(parser.add_subparsers(), telemetry=True)
+    try:
+        args, unknown = parser.parse_known_args(argv)
+    except argparse.ArgumentError:
+        return None
+    return None if unknown else Path(scan_workspace_arg(args))
 
 
 def main(argv=None) -> int:
