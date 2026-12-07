@@ -3548,8 +3548,10 @@ def test_t3_checkpoint_first_proof_binds_exact_commits_and_retires_old_generatio
     binary.write_bytes(b"price\n")
     record["generation"] = "2"
     export.write_text(json.dumps(record), encoding="utf-8")
-    assert main([*args, "--checkpoint-status"]) == 0
-    assert json.loads(capsys.readouterr().out)["status"] == "NO_CURRENT_PROOF"
+    after_rewind = t3_checkpoint_first_proof(
+        root, export, tmp_path / "receipts", status_only=True
+    )
+    assert after_rewind["status"] == "NO_CURRENT_PROOF"
     record["generation"] = "1"
     export.write_text(json.dumps(record), encoding="utf-8")
     proof.write_bytes(original)
