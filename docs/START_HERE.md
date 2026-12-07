@@ -296,8 +296,11 @@ full signed receipt. Redirected output is JSON. Saved receipts are under
 - **Review Git history** with `factory ops janitor guard --history`. The
   receipt reports matches in locally reachable Git blobs, including matches
   removed from HEAD, and records scan limits. The receipt distinguishes exact
-  blob evidence from the history of the file. Review a historical lead before
-  revoking the affected credential through its provider.
+  blob evidence from the history of the file. Python leads get an advisory
+  source-role review when the scanner can reproduce the exact introducing
+  commit within its snapshot limits. Each review records the blob, source
+  digest, commit and coverage status. Review the receipt before taking action
+  with the credential provider.
 - **Allowlist a reviewed advisory lead** with `factory ops janitor bind-allowlist`
   using its fingerprint, the reviewer, the reason, and an expiry. Pass the
   receipt and `--allowlist-public-key` to guard. An allowlisted lead is still

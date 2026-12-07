@@ -1229,6 +1229,76 @@ def test_janitor_history_signs_deduplicated_advisory_leads(
     assert evidence["observed_introduction_commits"] == [introduction]
     assert evidence["observed_removal_commits"] == [removal]
     assert body["findings"] == [] and body["blocked"] is False
+    [review] = body["lead_reviews"]
+    assert review["blob"] == oid
+    assert review["disposition"] == "REVIEW_UNCLASSIFIED"
+    assert review["source_role_status"] == "UNSUPPORTED_SOURCE"
+
+
+def test_janitor_history_binds_source_role_to_deleted_python_blobs(
+    tmp_path, janitor_signers, capsys, monkeypatch
+):
+    from hashlib import sha256
+
+    from factoryline import cli_ops
+    from factoryline.cli import main
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _janitor_make_repo(repo)
+    raw = {
+        "old.py": ('value = "' + "ghp_" + "37gZ" * 9 + '"\n').encode(),
+        "other.py": ('value = "' + "ghp_" + "42kB" * 9 + '"\n').encode(),
+    }
+    for name, contents in raw.items():
+        (repo / name).write_bytes(contents)
+    git = cli_ops._janitor_git
+    git(repo, "add", "--", *raw)
+    git(repo, "commit", "-m", "Historical synthetic credential shapes")
+    commit = git(repo, "rev-parse", "HEAD").decode().strip()
+    blobs = {
+        name: git(repo, "rev-parse", f"HEAD:{name}").decode().strip() for name in raw
+    }
+    git(repo, "rm", "--", *raw)
+    git(repo, "commit", "-m", "Remove historical shapes")
+    (repo / "old.py").write_text("value = None\n", encoding="utf-8")
+
+    key, _ = janitor_signers["workspace"]
+    args = [
+        "ops",
+        "janitor",
+        "guard",
+        "--history",
+        "--ci",
+        "--root",
+        str(repo),
+        "--signing-key",
+        str(key),
+    ]
+    assert main(args) == 0
+    output = capsys.readouterr().out
+    envelope = json.loads(output)
+    body = envelope["body"]
+    assert body["findings"] == [] and not body["blocked"]
+    assert body["classifier_policy"] == "source-role-v3"
+    assert len(body["leads"]) == 2
+    for review in body["lead_reviews"]:
+        name = review["path"]
+        assert review["blob"] == blobs[name]
+        assert review["source_sha256"] == sha256(raw[name]).hexdigest()
+        assert review["source_role_commit"] == commit
+        assert review["source_role_status"] == "CAPTURED"
+        assert review["disposition"] == "REVIEW_CREDENTIAL_OWNER"
+        assert blobs[name] in envelope["receipt"]["signable_input"]
+        assert raw[name].decode().split('"')[1] not in output
+
+    monkeypatch.setattr(cli_ops, "_JANITOR_HISTORY_ROLE_BYTES", 1)
+    limited = cli_ops._janitor_history(repo)
+    assert limited["leads"] == body["leads"]
+    assert {review["source_role_status"] for review in limited["lead_reviews"]} == {
+        "SNAPSHOT_BUDGET"
+    }
+    assert not limited["blocked"] and limited["findings"] == []
 
 
 def test_janitor_history_reports_budgets_and_shallow_clone(tmp_path, monkeypatch):
