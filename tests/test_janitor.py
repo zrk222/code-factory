@@ -21,12 +21,29 @@ def _janitor_make_repo(tmp_path):
     _janitor._run_git(tmp_path, "commit", "-qm", "seed")
 
 
-def test_janitor_blame_has_core_fields(tmp_path):
+def test_janitor_blame_has_core_fields(tmp_path, monkeypatch):
     _janitor_make_repo(tmp_path)
+    monkeypatch.setattr(_janitor, "LEAD_FAMILIES", ((r"J0BCANDIDATE", "synthetic"),))
+    (tmp_path / "nested").mkdir()
+    (tmp_path / "nested" / "b.py").write_text("J0BCANDIDATE", encoding="utf-8")
+    (tmp_path / "tokens.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "literal[1].py").write_text("J0BCANDIDATE", encoding="utf-8")
+    (tmp_path / "gitleaks.toml").write_text("J0BCANDIDATE", encoding="utf-8")
+    (tmp_path / "validator.py").write_text("validate(J0BCANDIDATE)", encoding="utf-8")
+    (tmp_path / "tracked1.py").write_text("x = 1", encoding="utf-8")
+    _janitor._run_git(tmp_path, "add", "-A")
+    _janitor._run_git(tmp_path, "commit", "-qm", "tracked files")
+    (tmp_path / "tracked[1].py").write_text("J0BCANDIDATE", encoding="utf-8")
     result = _janitor.blame(tmp_path)
     assert result["schema"] == "factory.janitor.blame.v1"
     assert isinstance(result["remotes"], list)
+    assert [entry["file"] for entry in result["traced"]] == [
+        "literal[1].py",
+        "nested/b.py",
+        "tokens.json",
+    ]
     for entry in result["traced"]:
+        assert entry["introducing_commit"]
         assert {
             "file",
             "introduced_by",

@@ -163,10 +163,12 @@ def _run_git(repo: Path, *args: str) -> str:
 
 def _is_git_tracked(repo: Path, path: Path) -> bool:
     try:
-        rel = str(path.relative_to(repo))
+        rel = path.relative_to(repo).as_posix()
     except ValueError:
         return False
-    return bool(_run_git(repo, "ls-files", "--error-unmatch", rel))
+    return bool(
+        _run_git(repo, "--literal-pathspecs", "ls-files", "--error-unmatch", "--", rel)
+    )
 
 
 def _snippet_hash(snippet: str) -> str:
@@ -218,6 +220,7 @@ def blame(path: str | Path) -> dict[str, Any]:
     for rel in leads:
         log = _run_git(
             repo,
+            "--literal-pathspecs",
             "log",
             "--follow",
             "--date=iso",
@@ -262,25 +265,24 @@ def blame(path: str | Path) -> dict[str, Any]:
 
 def _lead_paths(repo: Path) -> list[str]:
     """Tracked files that raised leads, by scanning their current content."""
-    leads: list[str] = []
-    for p in _iter_code_files(repo):
-        rel = p.relative_to(repo).as_posix()
-        if rel in _KEYFILE_NAMES or p.name in _KEYFILE_NAMES:
-            if _is_git_tracked(repo, p):
-                leads.append(rel)
-            continue
-        try:
-            text = p.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
-        if _RULESET_NAMES.search(p.name):
-            continue
-        for lineno, line in enumerate(text.splitlines(), 1):
-            if _line_is_lead(line):
-                if _is_git_tracked(repo, p):
-                    leads.append(rel)
-                break
-    return sorted(leads)
+    return sorted(
+        path.relative_to(repo).as_posix()
+        for path in _iter_code_files(repo)
+        if _blame_lead_candidate(path) and _is_git_tracked(repo, path)
+    )
+
+
+def _blame_lead_candidate(path: Path) -> bool:
+    """Check only whether a file can be traced, without building lead records."""
+    if path.name in _KEYFILE_NAMES:
+        return True
+    if _RULESET_NAMES.search(path.name):
+        return False
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return False
+    return any(_line_is_lead(line) for line in lines)
 
 
 # ======================================================================

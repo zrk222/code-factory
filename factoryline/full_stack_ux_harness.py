@@ -11,7 +11,7 @@ from typing import Any
 from . import utc_iso as _now
 from . import canonical_json_bytes as _canonical  # noqa: F401 - module encoder contract
 from . import canonical_or_bytes_sha as _sha
-from . import PrefixedCodedError
+from . import PrefixedCodedError, file_sha256
 
 
 MANIFEST_SCHEMA = "factory.full-stack-ux-harness.manifest.v1"
@@ -1018,14 +1018,13 @@ def _visual_process_findings(facts):
 
 
 def _visual_child(root, contract_path, pin, directory):
-    from .candidate_lineage import _sha_file
     from playwright.sync_api import sync_playwright
 
     workspace, output = Path(root).resolve(), Path(directory).resolve()
     contract, _ = _visual_contract(workspace, contract_path, pin)
     identity = _visual_tool_identity()
     executable = Path(contract["browser"]["executable"])
-    identity["executable_sha256"] = _sha_file(executable)
+    identity["executable_sha256"] = file_sha256(executable)
     observations, artifacts, findings = [], [], []
     with sync_playwright() as tools:
         browser = tools.chromium.launch(executable_path=str(executable), headless=True)
@@ -1576,8 +1575,6 @@ def _visual_accessible(snapshot, expected):
 
 
 def _visual_profile_findings(contract, identity):
-    from .candidate_lineage import _sha_file
-
     expected = contract["browser"]
     try:
         tools = _visual_tool_identity()
@@ -1601,7 +1598,7 @@ def _visual_profile_findings(contract, identity):
             )
         ]
     try:
-        actual = _sha_file(Path(expected["executable"]))
+        actual = file_sha256(Path(expected["executable"]))
     except OSError:
         return [
             _visual_finding(
