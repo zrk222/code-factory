@@ -24,6 +24,12 @@ Scan a Python project in one command with
 `uvx --from factoryline-code-factory factory scan --static-only`.
 Use your current tests and CI alongside the scan.
 
+First Proof and the static scan run locally without Docker or a model API key.
+A full scan runs any authorized workers configured for the workspace. It
+reports incomplete coverage when required worker evidence is missing.
+Optional model-assisted review can use an agent you already have authorized
+by [exchanging review packets](../deploy/deep-adapters/hunter/README.md).
+
 | Choose this when you want to… | Run |
 | --- | --- |
 | Quickly review Python source without running the project | `factory scan --root . --static-only` |
