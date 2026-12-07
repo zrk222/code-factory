@@ -36,7 +36,7 @@ supported ACP agents. Muse Code and Pi need their own configuration.
 [Provider support](https://github.com/pingdotgg/t3code/blob/v0.1.14/docs/user/tools.md)
 
 SpecLine and Prestige skills ship under `share/code-factory/skills` and live in
-`.agents/skills` in the source checkout. Copy
+`skills` in the source checkout. Copy
 the skill folders to your provider's configured skill directory if needed,
 then restart the session to find them through T3's skill picker.
 
