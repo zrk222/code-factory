@@ -3520,7 +3520,7 @@ def test_t3_checkpoint_first_proof_binds_exact_commits_and_retires_old_generatio
 ):
     import subprocess
 
-    from factoryline.adoption import t3_checkpoint_first_proof
+    from factoryline.adoption import t3_checkpoint_first_proof, t3_current_mission
     from factoryline.cli import main
 
     root = _first_proof_repo(tmp_path / "repo", FIRST_PROOF_HOLLOW)
@@ -3533,6 +3533,8 @@ def test_t3_checkpoint_first_proof_binds_exact_commits_and_retires_old_generatio
         ).strip()
 
     git("init", "--template=")
+    (root / ".git/info").mkdir(exist_ok=True)
+    (root / ".git/info/exclude").write_text("/receipts/\n", encoding="utf-8")
     git("config", "core.autocrlf", "false")
     (root / ".gitattributes").write_bytes(b"*.svg text\n*.bin -text\n")
     template = root / "prices.svg"
@@ -3595,6 +3597,7 @@ def test_t3_checkpoint_first_proof_binds_exact_commits_and_retires_old_generatio
 
     validate_e2e_proof_receipt(receipt["proof"])
     assert receipt["checkpoint"] == record
+    assert receipt["worktree_head"] == candidate
     monkeypatch.setenv("GIT_DIR", str(tmp_path / "foreign-git-dir"))
     assert main([*args, "--checkpoint-status"]) == 0
     current = json.loads(capsys.readouterr().out)
@@ -3609,8 +3612,62 @@ def test_t3_checkpoint_first_proof_binds_exact_commits_and_retires_old_generatio
         root, export, tmp_path / "receipts", status_only=True
     )
     assert after_rewind["status"] == "NO_CURRENT_PROOF"
+    from factoryline.contract import Receipt
+
+    evidence = Receipt("forgeline", "verify_tests", "pricing", True).write(root)
+    Receipt("forgeline", "verify_tests", "another", False).write(root)
+    assert main([*args, "--checkpoint-mission", "pricing"]) == 0
+    mission = json.loads(capsys.readouterr().out)
+    assert mission["schema"] == "factory.t3-mission.v1"
+    assert mission["feature"] == "pricing"
+    assert mission["intent_command"] == ["specline", "new", "pricing", "--root", "."]
+    assert t3_current_mission(root, export, tmp_path / "receipts") == mission
+    assert mission["authority"] == "advisory"
+    assert mission["feedback"]["status"] == "NO_CURRENT_PROOF"
+    assert mission["feedback"]["receipt_sha256"] is None
+    assert (
+        mission["recorded_stages"][0]["receipt_path"]
+        == evidence.relative_to(root).as_posix()
+    )
+    assert len(mission["recorded_stages"]) == 1
+
+    record["thread_id"] = "thread:other"
+    export.write_text(json.dumps(record), encoding="utf-8")
+    assert main([*args, "--current-mission"]) == 0
+    other = json.loads(capsys.readouterr().out)
+    assert other["mission_id"] != mission["mission_id"]
+    assert other["feature"] is None and other["recorded_stages"] == []
+    record["thread_id"] = "thread:fixture"
     record["generation"] = "1"
     export.write_text(json.dumps(record), encoding="utf-8")
+    assert main([*args, "--current-mission"]) == 0
+    current_mission = json.loads(capsys.readouterr().out)
+    assert current_mission["mission_id"] == mission["mission_id"]
+    assert current_mission["feedback"]["status"] == "MISSED"
+    assert current_mission["feedback"]["receipt_sha256"] == receipt["receipt_sha256"]
+    assert current_mission["feedback"]["failed_stage"] == "first-proof"
+    assert main([*args, "--checkpoint-mission", "something-else"]) == 2
+    assert "already have a different mission" in capsys.readouterr().out
+    assert main([*args, "--checkpoint-mission", "../outside"]) == 2
+    assert "lowercase feature slug" in capsys.readouterr().out
+
+    monkeypatch.delenv("GIT_DIR")
+    git(
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "changed HEAD",
+    )
+    assert main([*args, "--current-mission"]) == 0
+    stale_mission = json.loads(capsys.readouterr().out)
+    assert stale_mission["feedback"]["status"] == "NO_CURRENT_PROOF"
+    assert stale_mission["feedback"]["receipt_sha256"] is None
     proof.write_bytes(original)
     assert main([*args, "--checkpoint-status"]) == 0
     assert json.loads(capsys.readouterr().out)["status"] == "STALE"

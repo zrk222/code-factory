@@ -185,6 +185,8 @@ async function proofResult(args, registration, record) {
     const command = ["first-proof", "--root", registration.worktree, "--t3-checkpoint", input, "--json"];
     if (args["checkpoint-store"]) command.push("--checkpoint-store", args["checkpoint-store"]);
     if (args.status) command.push("--checkpoint-status");
+    if (args.mission) command.push("--current-mission");
+    if (args["bind-mission"] !== undefined) command.push("--checkpoint-mission", args["bind-mission"]);
     const output = execFileSync(args.factory ?? "factory", command, {
       encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 180000,
       maxBuffer: 8 * 1024 * 1024,
@@ -195,6 +197,14 @@ async function proofResult(args, registration, record) {
         await readLocalSnapshot(args.url, args["session-file"], registration), registration,
       );
       if (fresh.generation !== record.generation) blocked("checkpoint changed during proof");
+    }
+    if (args.mission || args["bind-mission"] !== undefined) {
+      if (receipt.schema !== "factory.t3-mission.v1" || receipt.generation !== record.generation
+        || receipt.thread_id !== registration.threadId || receipt.identity !== "local-checkpoint"
+        || receipt.candidate_commit !== record.candidate_commit || receipt.authority !== "advisory") {
+        blocked("Mission does not match the current checkpoint");
+      }
+      return receipt;
     }
     if (receipt.checkpoint?.generation !== record.generation
       || !["CAUGHT", "MISSED", "SKIPPED", "STALE", "NO_CURRENT_PROOF"].includes(receipt.status)) {
@@ -279,10 +289,11 @@ async function main() {
     options: {
       ...Object.fromEntries(
         ["environment-id", "project-id", "thread-id", "worktree", "snapshot", "url", "session-file",
-          "checkpoint-store", "factory", "watch", "notify-home", "t3"].map((key) => [key, { type: "string" }]),
+          "checkpoint-store", "factory", "watch", "notify-home", "t3", "bind-mission"].map((key) => [key, { type: "string" }]),
       ),
       proof: { type: "boolean" },
       status: { type: "boolean" },
+      mission: { type: "boolean" },
     },
   });
   const registration = {
@@ -297,6 +308,11 @@ async function main() {
   if (args["notify-home"] && (args.watch === undefined || args.status)) {
     blocked("feedback delivery requires an explicitly enabled live watch");
   }
+  const wantsMission = args.mission || args["bind-mission"] !== undefined;
+  if (wantsMission && (!args.url || args.watch !== undefined || args.proof || args.status
+    || (args.mission && args["bind-mission"] !== undefined))) {
+    blocked("mission requires a live, one-shot checkpoint read or bind");
+  }
   if (args.watch !== undefined) return followCheckpoint(args, registration);
   const snapshot = args.snapshot
     ? JSON.parse(await readFile(args.snapshot, "utf8"))
@@ -308,7 +324,10 @@ async function main() {
     );
     if (current.generation !== record.generation) blocked("checkpoint changed during resolution");
   }
-  if (args.proof || args.status) {
+  if (wantsMission) {
+    const mission = await proofResult(args, registration, record);
+    process.stdout.write(`${JSON.stringify(mission)}\n`);
+  } else if (args.proof || args.status) {
     const result = await proofResult(args, registration, record);
     process.stdout.write(`${feedbackLine(record, result)}\n`);
   } else {

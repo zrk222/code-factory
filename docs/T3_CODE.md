@@ -85,6 +85,27 @@ On Windows, use the native executables with `--factory C:\\path\\to\\factory.exe
 and `--t3 C:\\path\\to\\t3.exe` when they are outside PATH. A proof already
 started when the watch window ends is allowed to finish.
 
+## Open the current mission
+
+For a local thread with a ready checkpoint, use the same explicit watcher
+registration shown above. Replace `--watch 300` with `--bind-mission FEATURE`
+once, then use `--mission` to read the structured result. These commands do
+not run tests or contact the agent provider. The binding lives next to the
+checkpoint receipts and is scoped to the environment, project, thread and Git
+worktree. Use the project’s existing lowercase feature slug.
+
+The result includes the SpecLine spec reference if present, the latest
+recorded stage receipts for that feature, a Graph Ops command and one next
+human action. A current First Proof result carries the receipt and captured
+blob digests. A changed HEAD, changed source, or new checkpoint clears that
+result. Recorded stages are historical references. Open the receipts and
+use the normal gates to verify their applicability before continuing.
+
+`--mission` requires the live loopback watcher. A detached snapshot cannot
+establish that a mission is current in T3. The packet has advisory authority
+and supplies no permission to apply a patch, start a provider turn, sign,
+revoke or release.
+
 ## Reviewed acceptance cases
 
 On a SpecLine build containing [the acceptance export](https://github.com/zrk222/code-factory-1-spec/pull/10),

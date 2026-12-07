@@ -82,6 +82,52 @@ test("T3 full projection resolves exact linked-worktree checkpoint pair", async 
   await reject((p) => { p.checkpoints[1].ref = p.checkpoints[0].ref; }, /missing, stale, or ambiguous/);
   await reject((p) => { p.checkpoints[1].runId = "run:other"; }, /does not belong/);
   await reject((p) => { p.runs.push({ ...run, ordinal: 2, status: "running" }); }, /latest run/);
+  const preview = createServer((request, response) => {
+    response.setHeader("Content-Type", "application/json");
+    response.end(JSON.stringify(request.url === "/.well-known/t3/environment"
+      ? { serverVersion: "0.1.14", orchestrationProtocolVersion: 2, environmentId: "environment" }
+      : snapshot));
+  });
+  await new Promise((resolve) => preview.listen(0, "127.0.0.1", resolve));
+  t.after(() => preview.close());
+  const port = preview.address().port;
+  const origin = `http://127.0.0.1:${port}`;
+  const session = join(folder, "session.json");
+  await writeFile(session, JSON.stringify({
+    origins: [{ origin }],
+    cookies: [{
+      name: `t3_session_${port}_ab01`, value: "fixture-only",
+      domain: "127.0.0.1", path: "/", secure: false,
+    }],
+  }));
+  await writeFile(join(folder, "first-proof"), `
+    const { readFileSync } = require("node:fs");
+    const flag = process.argv.indexOf("--t3-checkpoint");
+    const cp = JSON.parse(readFileSync(process.argv[flag + 1]));
+    if (!process.argv.includes("--current-mission")) process.exit(21);
+    console.log(JSON.stringify({
+      schema: "factory.t3-mission.v1", generation: cp.generation,
+      thread_id: cp.thread_id, candidate_commit: cp.candidate_commit,
+      identity: "local-checkpoint", authority: "advisory",
+      feedback: { status: "NO_CURRENT_PROOF" },
+    }));
+  `);
+  const runReader = (args) => promisify(execFile)(process.execPath, [
+    fileURLToPath(new URL("./t3_checkpoint_projection.mjs", import.meta.url)),
+    "--environment-id", registration.environmentId, "--project-id", projectId,
+    "--thread-id", threadId, "--worktree", worktree, "--factory", process.execPath,
+    "--mission", ...args,
+  ], { cwd: folder, timeout: 15000 });
+  const { stdout } = await runReader(["--url", origin, "--session-file", session]);
+  const mission = JSON.parse(stdout);
+  assert.equal(mission.generation, receipt.generation);
+  assert.equal(mission.thread_id, threadId);
+  assert.equal(mission.feedback.status, "NO_CURRENT_PROOF");
+  await assert.rejects(
+    runReader(["--snapshot", join(folder, "detached.json")]),
+    (error) => error.code === 2 && /requires a live/.test(error.stderr),
+  );
+
   git(worktree, "update-ref", "-d", snapshot.projection.checkpoints[1].ref);
   await assert.rejects(resolveCheckpoint(snapshot, registration));
 });
