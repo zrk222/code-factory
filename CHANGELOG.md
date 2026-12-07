@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.52.2 — 2026-12-07
+
+- T3 Code can read the current mission and proof through a structured advisory bound to the thread, worktree, HEAD and file contents. See [T3 Code integration](docs/T3_CODE.md).
+- The wheel includes the lead hunter source fetcher and uses literal path matching when listing changed files.
+- The factory extra pins SpecLine 0.6.0, ForgeLine 0.10.9, HSF 0.6.0 and Prestige 0.9.0. AppForge comes with the core package.
+- Lead hunter v4 and a source scope for Q9. `scripts/hunt_sources.mjs fetch` materializes each case's fix diff and old-side files over every source and template type (Go, PHP and Java templates among them, which Q8's ecosystem scope missed for 15 advisories), and `lead_hunter_cli.mjs --hunt-index` hunts and scores them, reporting the ecosystem scope beside the source scope from the same answers. The v4 prompt adds template guidance and lets `also` name up to two more families. A/B on spent cohorts: on Q7, out of sample, v4 matched v3 (hunter 83 vs 84, union 87 vs 87 of 119), so its Q8 gain (union 81 → 88 of 120) is in-sample and not claimed ([A/B record](docs/evidence/hunter-v4-ab-20261206.json)).
+
 ## 0.52.1 — 2026-12-06
 
 - Add The Janitor for signed credential review, Git history tracing, workspace quarantine, rotation checks, and a human-owned incident runbook. Start with `factory ops janitor keygen` and read the CI decision, reason, and next action in one terminal line.
@@ -12,7 +19,6 @@
 - Signed sink-coverage reviews return `review_leads` ranked by the triage scorer, and the repair queue lists leads separately from repair items.
 - Add the lead hunter (`scripts/lead_hunter.mjs`, `scripts/lead_hunter_cli.mjs`, `deploy/deep-adapters/hunter/`): a model reads each changed file blind and names up to 8 lines per file where a fix would go; a second model confirms each line before it is reported. On the spent Q6 and Q7 misses (no strict hit from either static arm) it put a family-matching line on the fix for 36 of 61 and 38 of 55, against about 14 expected from random lines in the same files ([development record](docs/evidence/lead-hunter-development-20261206.json)). Evaluations now report a chance control beside the fix-hunk rule: on Q7, random placement of the sink lane's alerts would have scored about 35 of its 47 hits, so the deleted-line rule and above-chance counts are reported too.
 - Record the Q8 result: union fix-hunk recall 81 of 120 (67.5%, 58.7–75.2%; target 80% missed), with the lead hunter at 78 alone, and 277 of 310 confirmed lines real (89.4%, 85.4–92.3%; target 80% met). Every arm is reported against its chance expectation and under the deleted-line rule ([receipt](docs/evidence/heldout-recall-results-20261206-q8.json)).
-- Lead hunter v4 and a source scope for Q9. `scripts/hunt_sources.mjs fetch` materializes each case's fix diff and old-side files over every source and template type (Go, PHP and Java templates among them, which Q8's ecosystem scope missed for 15 advisories), and `lead_hunter_cli.mjs --hunt-index` hunts and scores them, reporting the ecosystem scope beside the source scope from the same answers. The v4 prompt adds template guidance and lets `also` name up to two more families. A/B on spent cohorts: on Q7, out of sample, v4 matched v3 (hunter 83 vs 84, union 87 vs 87 of 119), so its Q8 gain (union 81 → 88 of 120) is in-sample and not claimed ([A/B record](docs/evidence/hunter-v4-ab-20261206.json)).
 - Register the Q8 run before any scan: baseline, sink coverage, the router and the lead hunter on 120 advisories published April–June 2025, with two targets set beforehand, union fix-hunk recall of at least 80% and confirmed-line precision of at least 80%, plus the deleted-line rule and the chance control ([plan](docs/evidence/fresh-test-plan-q8.json)).
 
 ## 0.52.0 — 2026-12-04
