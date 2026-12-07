@@ -567,10 +567,17 @@ def test_tag_dispatch_script_with_git_and_stubbed_actions_api(tmp_path):
 
     moved = dispatch("v1.2.4", after="0" * 40)
     assert moved.returncode != 0
+    assert "does not match the fetched tag" in moved.stderr
     assert "POST " not in moved.stderr
+
+    wrong_event_commit = dispatch("v1.2.4", candidate=other_commit)
+    assert wrong_event_commit.returncode != 0
+    assert "does not match the fetched tag" in wrong_event_commit.stderr
+    assert "POST " not in wrong_event_commit.stderr
 
     unmerged = dispatch("v1.2.6", candidate=other_commit)
     assert unmerged.returncode != 0
+    assert "outside protected main" in unmerged.stderr
     assert "POST " not in unmerged.stderr
 
     duplicate = dispatch("v1.2.4", existing=f"Publish core v1.2.4 at {commit}")

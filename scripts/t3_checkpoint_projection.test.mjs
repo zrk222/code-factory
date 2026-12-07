@@ -69,6 +69,20 @@ test("T3 full projection resolves exact linked-worktree checkpoint pair", async 
   assert.equal(receipt.base_commit, base);
   assert.equal(receipt.candidate_commit, candidate);
   assert.equal(receipt.run_id, run.id);
+  const [start, end] = snapshot.projection.checkpoints;
+  const nativeIdentity = [
+    registration.environmentId, projectId, threadId, receipt.worktree,
+    await realpath(git(worktree, "--no-replace-objects", "rev-parse", "--absolute-git-dir")),
+    await realpath(git(worktree, "rev-parse", "--path-format=absolute", "--git-common-dir")),
+    run.id, run.activeAttemptId, null, start.id, end.id, start.ref, end.ref, base, candidate,
+  ];
+  assert.equal(receipt.generation, createHash("sha256").update(JSON.stringify(nativeIdentity)).digest("hex"));
+  const timestampOnly = structuredClone(snapshot);
+  timestampOnly.projection.runs[0].completedAt = "2026-12-06T21:01:00.000Z";
+  assert.deepEqual(await resolveCheckpoint(timestampOnly, registration), receipt);
+  const differentAttempt = structuredClone(snapshot);
+  differentAttempt.projection.runs[0].activeAttemptId = "run-attempt:2";
+  assert.notEqual((await resolveCheckpoint(differentAttempt, registration)).generation, receipt.generation);
   assert.deepEqual(await resolveCheckpoint({ ...snapshot, snapshotSequence: 11 }, registration), receipt);
   const registeredProject = structuredClone(snapshot);
   registeredProject.projection.thread.worktreePath = null;
@@ -84,6 +98,7 @@ test("T3 full projection resolves exact linked-worktree checkpoint pair", async 
   };
   await reject((p) => { p.thread.worktreePath = sibling; }, /does not target/);
   await reject((p) => { p.thread.rollbackRequestId = "rewind:1"; }, /rewind requires/);
+  await reject((p) => { p.thread.rollbackCompletedRequestId = "rewind:1"; }, /rewind requires/);
   await reject((p) => { p.runs[0].status = "rolled_back"; }, /rewound/);
   await reject((p) => { p.checkpoints[1].status = "stale"; }, /rewound/);
   await reject((p) => { p.checkpoints.pop(); }, /missing, stale, or ambiguous/);
@@ -126,7 +141,10 @@ test("T3 full projection resolves exact linked-worktree checkpoint pair", async 
     const { readFileSync } = require("node:fs");
     const flag = process.argv.indexOf("--t3-checkpoint");
     const cp = JSON.parse(readFileSync(process.argv[flag + 1]));
-    if (!process.argv.includes("--current-mission")) process.exit(21);
+    if (!process.argv.includes("--current-mission")) {
+      console.log(JSON.stringify({ checkpoint: cp, status: "CAUGHT", receipt_sha256: "f".repeat(64) }));
+      process.exit(0);
+    }
     console.log(JSON.stringify({
       schema: "factory.t3-mission.v1", generation: cp.generation,
       thread_id: cp.thread_id, candidate_commit: cp.candidate_commit,
@@ -158,6 +176,11 @@ test("T3 full projection resolves exact linked-worktree checkpoint pair", async 
   assert.deepEqual(JSON.parse((await runCurrent(worktree)).stdout), receipt);
   const currentMission = await runCurrent(worktree, ["--mission", "--factory", process.execPath]);
   assert.deepEqual(JSON.parse(currentMission.stdout), mission);
+  const watch = await runCurrent(worktree, [
+    "--watch", "1", "--factory", process.execPath, "--notify-home", join(folder, "forbidden-notify"),
+  ]);
+  assert.match(watch.stdout, /^First Proof CAUGHT/);
+  assert.doesNotMatch(watch.stdout, /NO_CURRENT_PROOF/);
   const refused = (reason) => (error) => error.code === 2 && reason.test(error.stderr);
   await assert.rejects(runCurrent(sibling), refused(/does not target/));
   await assert.rejects(runCurrent(main), refused(/linked Git worktree/));

@@ -86,7 +86,9 @@ remain available as history.
 Only the live watcher can establish whether a checkpoint is current in T3.
 
 Add `--notify-home /absolute/path/to/t3-home` to send the result back to the
-thread once per receipt. This starts a T3 agent turn and can incur provider cost.
+thread once per receipt. The first completed checkpoint the watcher sees is
+display-only, so restarting or updating the watcher cannot send it again.
+This starts a T3 agent turn and can incur provider cost.
 Each result includes the run, checkpoint, and receipt digest. Receipts default
 to `~/.factoryline/t3-checkpoints` and can be relocated with `--checkpoint-store`.
 Run the watcher only while you need it. The handoff is advisory.
@@ -131,9 +133,10 @@ the next action and an evidence link on the completed turn.
 
 1. **Share one checkpoint identity.** Version the generation inputs across the
    native T3 worker and the wheel watcher. Include the thread, worktree, run,
-   attempt, checkpoint pair, commit pair and rewind state. The two producers
-   currently hash different inputs. Test the same UTF-8 identity fixtures in
-   both repositories and keep prior receipts accessible as history.
+   attempt, checkpoint pair, commit pair and rewind state. The watcher now
+   uses the native worker's pre-rewind identity. Earlier watcher receipts stay
+   available as history and can require one fresh proof. The watcher pauses
+   on rewind. Test the identity inputs in both repositories.
 2. **Bring the existing gates into the thread.** Offer project setup from the
    owning worktree. Keep one proof producer per thread. Open SpecLine,
    ForgeLine, HSF, Prestige, AppForge and Janitor evidence from their current

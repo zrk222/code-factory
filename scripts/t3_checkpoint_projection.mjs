@@ -47,7 +47,9 @@ function registeredProjection(snapshot, { environmentId, projectId, threadId }) 
     blocked("expected a full snapshot for the registered thread");
   }
   // The pinned public release has no request-correlated rewind completion marker.
-  if (thread.rollbackRequestId !== undefined) blocked("rewind requires event-stream reconciliation");
+  if (thread.rollbackRequestId !== undefined || thread.rollbackCompletedRequestId !== undefined) {
+    blocked("rewind requires event-stream reconciliation");
+  }
   return p;
 }
 
@@ -119,9 +121,10 @@ export async function resolveCheckpoint(snapshot, registration) {
   const baseCommit = git(root, "rev-parse", "--verify", `${base.ref}^{commit}`);
   const candidateCommit = git(root, "rev-parse", "--verify", `${end.ref}^{commit}`);
   if (!commitId(baseCommit) || !commitId(candidateCommit)) blocked("invalid checkpoint commit");
+  // Match the native T3 First Proof worker before any rewind.
   const generation = hash(JSON.stringify([
-    environmentId, projectId, threadId, root, gitDir, common, scope.id, run.id, run.activeAttemptId,
-    run.completedAt, base.id, end.id, baseCommit, candidateCommit,
+    environmentId, projectId, threadId, root, gitDir, common, run.id, run.activeAttemptId,
+    null, base.id, end.id, base.ref, end.ref, baseCommit, candidateCommit,
   ]));
   return {
     schema: "factory.t3-checkpoint.v1",
@@ -263,11 +266,13 @@ async function followCheckpoint(args, registration) {
   const deadline = Date.now() + seconds * 1000;
   let previous = "";
   let completedGeneration = "";
+  let initialGeneration;
   do {
     let line;
     try {
       const value = await readLocalSnapshot(args.url, args["session-file"], registration);
       const record = await resolveCheckpoint(value, registration);
+      initialGeneration ??= record.generation;
       const result = await proofResult(
         { ...args, status: args.status || completedGeneration === record.generation },
         registration, record,
@@ -276,7 +281,9 @@ async function followCheckpoint(args, registration) {
         completedGeneration = record.generation;
       }
       line = feedbackLine(record, result);
-      if (!args.status) await notifyOnce(args, registration, record, result, line);
+      if (!args.status && record.generation !== initialGeneration) {
+        await notifyOnce(args, registration, record, result, line);
+      }
     } catch (error) {
       const reason = error instanceof Blocked ? error.message : "proof or checkpoint is temporarily unavailable";
       line = `First Proof NO_CURRENT_PROOF · ${reason}`;

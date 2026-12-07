@@ -46,9 +46,15 @@ jobs:
             exit 0
           fi
           commit="$(git rev-parse --verify 'FETCH_HEAD^{commit}')"
-          [[ "$EVENT_AFTER" == "$tag_object" || "$EVENT_AFTER" == "$commit" ]]
-          [[ "$GITHUB_SHA" == "$tag_object" || "$GITHUB_SHA" == "$commit" ]]
-          git merge-base --is-ancestor "$commit" origin/main
+          if [[ "$EVENT_AFTER" != "$tag_object" && "$EVENT_AFTER" != "$commit" ]] ||
+             [[ "$GITHUB_SHA" != "$tag_object" && "$GITHUB_SHA" != "$commit" ]]; then
+            echo "The tag event does not match the fetched tag and commit." >&2
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$commit" origin/main; then
+            echo "The approved tag is outside protected main." >&2
+            exit 1
+          fi
 
           workflows="repos/$GITHUB_REPOSITORY/actions/workflows/publish.yml"
           title="Publish core $tag at $commit"
