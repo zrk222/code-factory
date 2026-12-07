@@ -408,6 +408,11 @@ jobs:
           assert not report.get('findings'), 'quality findings remain'
           assert not report['metrics'].get('skipped_paths'), 'source was unreadable'
           paths = subprocess.check_output(['git', 'ls-files', '-z']).decode().split('\0')
+          scripts = {path for path in paths if path.startswith('scripts/')
+                     and Path(path).suffix in {'.js', '.mjs', '.cjs'} and '.test.' not in Path(path).name}
+          inventory = {row['path'] for row in report['metrics']['function_inventory']
+                       if row['parser'] == 'typescript-compiler' and row['status'] == 'exact'}
+          assert scripts <= inventory, f'production scripts missing complexity coverage: {sorted(scripts - inventory)}'
           assert sum(path.endswith('.py') for path in paths if path) <= 474
           policy = json.loads(Path('architecture-policy.json').read_text())
           assert policy['budgets']['max_python_files'] == 474

@@ -10,6 +10,14 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { resolveCheckpoint } from "./t3_checkpoint_projection.mjs";
 
+test("watcher help requires no session or worktree", () => {
+  const watcher = fileURLToPath(new URL("./t3_checkpoint_projection.mjs", import.meta.url));
+  const help = execFileSync(process.execPath, [watcher, "--help"], { encoding: "utf8" });
+  assert.match(help, /^Usage:/);
+  assert.match(help, /--session-file PATH/);
+  assert.match(help, /--bind-mission FEATURE/);
+});
+
 test("T3 full projection resolves exact linked-worktree checkpoint pair", async (t) => {
   const folder = await mkdtemp(join(tmpdir(), "cf-t3-projection-"));
   t.after(() => rm(folder, { recursive: true, force: true }));

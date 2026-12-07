@@ -247,6 +247,14 @@ def test_janitor_terminal_explains_ci_advisories_and_keeps_signed_json(
     body = _janitor_verify(document, _janitor_trust(public), "guard")
     assert body["findings"] == [] and len(body["leads"]) == 1
 
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: False)
+    assert main(command) == 0
+    captured = capsys.readouterr()
+    assert json.loads(captured.out) == json.loads(receipt.read_text(encoding="utf-8"))
+    assert "CI passed with advisory leads" in captured.err
+    assert "requires supported source evidence" in captured.err
+    assert specimen not in captured.err
+
 
 def test_janitor_precommit_uses_index_and_preserves_advisory_lead(
     tmp_path, janitor_signers, capsys

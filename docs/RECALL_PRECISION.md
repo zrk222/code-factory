@@ -444,3 +444,24 @@ runtime filesystem behavior.
 3. **Unchanged scoring rule.** Pre-register any change to the hunk rule (for
    example, crediting an alert anywhere in the changed function) before seeing
    results.
+
+## Evidence retention
+
+Keep the registered plan, case manifest, exclusion digest, final score receipt,
+and the commands needed to reproduce each published figure in the repository.
+A spent cohort's large intermediate packets can move to a verified release
+asset. Keep the archive SHA-256, an index of member hashes, and its immutable
+release and source references beside the score receipt. Verify the archive
+and recompute the published totals before replacing working-tree packet links
+with the archive reference. Keep label and source restrictions on every export.
+
+Architecture health caps the normalized evidence tree at 9,000,000 bytes.
+A release asset frees space in future checkouts while Git retains historical
+blobs. Candidate quality requires exact parsing for every tracked production
+script and applies the complexity ceiling of 10. Architecture health caps
+production scripts at 14,000 lines across the tree and 3,000 lines per script.
+Test scripts have their own evidence obligations and are outside these size caps.
+
+The next structural target is a largest internal import cycle of 150 modules
+or fewer, including function-local imports, and at most 20 package modules
+above 5,000 lines. Measure those targets from the same tracked-file inventory.

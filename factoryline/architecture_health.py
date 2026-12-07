@@ -801,6 +801,29 @@ def collect_architecture_health(root: Path) -> dict[str, Any]:
     return _collect_architecture_health(root, _tracked_files(root))
 
 
+def _script_and_evidence_metrics(root: Path, relative: list[str]) -> dict[str, int]:
+    """Measure tracked production scripts and study evidence across text checkouts."""
+    script_lines = [
+        len((root / name).read_bytes().splitlines())
+        for name in relative
+        if name.startswith("scripts/")
+        and Path(name).suffix in {".js", ".mjs", ".cjs"}
+        and ".test." not in Path(name).name
+    ]
+    evidence = (
+        (root / name).read_bytes()
+        for name in relative
+        if name.startswith("docs/evidence/")
+    )
+    return {
+        "production_script_lines": sum(script_lines),
+        "largest_production_script_lines": max(script_lines, default=0),
+        "evidence_tree_bytes": sum(
+            len(data.replace(b"\r\n", b"\n")) for data in evidence
+        ),
+    }
+
+
 def _collect_architecture_health(root: Path, files: list[Path]) -> dict[str, Any]:
     relative = _relative_tracked_paths(root, files)
     markdown = [name for name in relative if name.lower().endswith(".md")]
@@ -835,6 +858,7 @@ def _collect_architecture_health(root: Path, files: list[Path]) -> dict[str, Any
         "schema": "factory.architecture-health.v1",
         "root": str(root),
         "metrics": {
+            **_script_and_evidence_metrics(root, relative),
             "markdown_files": len(markdown),
             "python_files": len(python),
             "markdown_python_ratio": ratio,
@@ -1022,8 +1046,11 @@ def _budget_regressions(
         ("cli_lines", "max_cli_lines"),
         ("cli_command_declarations", "max_cli_command_declarations"),
         ("core_modules", "max_core_modules"),
+        ("production_script_lines", "max_production_script_lines"),
+        ("largest_production_script_lines", "max_production_script_module_lines"),
+        ("evidence_tree_bytes", "max_evidence_tree_bytes"),
     ):
-        value, limit = metrics[key], budgets.get(budget_key)
+        value, limit = metrics.get(key), budgets.get(budget_key)
         if isinstance(value, int) and isinstance(limit, int) and value > limit:
             findings.append(
                 _finding(

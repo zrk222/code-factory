@@ -291,11 +291,22 @@ async function main() {
         ["environment-id", "project-id", "thread-id", "worktree", "snapshot", "url", "session-file",
           "checkpoint-store", "factory", "watch", "notify-home", "t3", "bind-mission"].map((key) => [key, { type: "string" }]),
       ),
+      help: { type: "boolean", short: "h" },
       proof: { type: "boolean" },
       status: { type: "boolean" },
       mission: { type: "boolean" },
     },
   });
+  if (args.help) {
+    process.stdout.write([
+      "Usage: node t3_checkpoint_projection.mjs --environment-id ID --project-id ID --thread-id ID --worktree PATH",
+      "  --snapshot PATH | --url http://127.0.0.1:PORT --session-file PATH",
+      "  --proof | --status | --watch SECONDS | --mission | --bind-mission FEATURE",
+      "  Live watch can send advisory feedback with --notify-home PATH.",
+      "",
+    ].join("\n"));
+    return;
+  }
   const registration = {
     environmentId: args["environment-id"], projectId: args["project-id"],
     threadId: args["thread-id"], worktree: args.worktree,
