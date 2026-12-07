@@ -96,6 +96,19 @@ def add_parser(sub: Any) -> None:
     first_proof.add_argument("--out-dir", help="workspace-contained output directory")
     first_proof.add_argument("--json", action="store_true")
     first_proof.add_argument(
+        "--t3-checkpoint",
+        type=Path,
+        help="ready checkpoint export from the T3 projection reader",
+    )
+    first_proof.add_argument(
+        "--checkpoint-status",
+        action="store_true",
+        help="read current proof without running tests",
+    )
+    first_proof.add_argument(
+        "--checkpoint-store", type=Path, help="directory for local checkpoint receipts"
+    )
+    first_proof.add_argument(
         "--mine",
         action="store_true",
         help="run the proof on one of your own pytest tests, in a temporary copy",
@@ -275,7 +288,63 @@ def _first_proof_preflight(args: Any) -> int | None:
     return _run_first_proof_on_repo(args) if wants_repo else None
 
 
+def _first_proof_checkpoint(args: Any) -> int:
+    from .adoption import AdoptionError, t3_checkpoint_first_proof
+    from .e2e_proof import E2EProofError
+
+    path = args.t3_checkpoint
+    if not path or args.since or args.test or args.mine or args.out_dir:
+        print(
+            "Use --t3-checkpoint without --since, --test, --mine or --out-dir.",
+            file=sys.stderr,
+        )
+        return 2
+    store = args.checkpoint_store or Path.home() / ".factoryline" / "t3-checkpoints"
+    try:
+        receipt = t3_checkpoint_first_proof(
+            Path(args.root),
+            path,
+            store,
+            python=args.python,
+            status_only=args.checkpoint_status,
+        )
+    except (
+        AdoptionError,
+        E2EProofError,
+        OSError,
+        UnicodeError,
+        ValueError,
+        KeyError,
+    ) as exc:
+        if args.json:
+            print(
+                json.dumps(
+                    {
+                        "schema": "factory.t3-first-proof.v1",
+                        "status": "BLOCKED",
+                        "message": str(exc),
+                    }
+                )
+            )
+        else:
+            print(f"First Proof BLOCKED · {exc}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(receipt, indent=2))
+    else:
+        checkpoint = receipt["checkpoint"]
+        print(
+            f"First Proof {receipt['status']} · run {checkpoint['run_id']} · checkpoint {checkpoint['checkpoint_id']}"
+        )
+    return 0
+
+
 def _run_first_proof(args: Any) -> int:
+    if any(
+        getattr(args, flag, None)
+        for flag in ("t3_checkpoint", "checkpoint_status", "checkpoint_store")
+    ):
+        return _first_proof_checkpoint(args)
     from .adoption import (
         FIRST_PROOF_ASSERTION,
         FIRST_PROOF_MUTATION,

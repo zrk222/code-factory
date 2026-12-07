@@ -449,6 +449,9 @@ jobs:
       - name: Exercise offline Jev evaluation and failure controls
         working-directory: .
         run: node --test scripts/evaluate_jev.test.mjs
+      - name: Exercise T3 checkpoint and rewind controls
+        working-directory: .
+        run: node --test scripts/t3_checkpoint_projection.test.mjs
 
   video-regressions:
     runs-on: ubuntu-latest

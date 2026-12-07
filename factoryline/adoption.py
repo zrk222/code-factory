@@ -2857,8 +2857,14 @@ def _first_proof_parse_diff(diff: str) -> dict[str, set[int]]:
 
 def first_proof_candidates_since(root: Path, since: str) -> list[dict[str, Any]]:
     """Candidates whose function under test overlaps lines this change touched."""
-    root = Path(root).resolve()
-    changed = first_proof_changed_lines(root, since)
+    return _first_proof_candidates_for_lines(
+        Path(root).resolve(), first_proof_changed_lines(root, since)
+    )
+
+
+def _first_proof_candidates_for_lines(
+    root: Path, changed: dict[str, set[int]]
+) -> list[dict[str, Any]]:
     cache: dict[Path, Any] = {}
     out = []
     for candidate in find_first_proof_candidates(root):
@@ -3237,17 +3243,19 @@ def run_first_proof_on_repo(
     observed_at: datetime | None = None,
     since: str | None = None,
     test: str | None = None,
+    changed_lines: dict[str, set[int]] | None = None,
 ) -> dict[str, Any]:
     """Run the hollow-test proof on up to five of the caller's own pytest tests.
 
     With ``since``, only tests of functions that the change since that ref touched.
     """
     workspace = Path(root).resolve()
-    candidates = (
-        first_proof_candidates_since(workspace, since)
-        if since
-        else find_first_proof_candidates(workspace)
-    )
+    if changed_lines is not None:
+        candidates = _first_proof_candidates_for_lines(workspace, changed_lines)
+    elif since:
+        candidates = first_proof_candidates_since(workspace, since)
+    else:
+        candidates = find_first_proof_candidates(workspace)
     if test:
         candidates = [c for c in candidates if _first_proof_matches(c["nodeid"], test)]
         if not candidates:
@@ -3258,7 +3266,7 @@ def run_first_proof_on_repo(
     if not candidates:
         raise AdoptionError(
             "E_FIRST_PROOF_NO_CHANGED_CANDIDATE"
-            if since
+            if since or changed_lines is not None
             else "E_FIRST_PROOF_NO_CANDIDATE",
             f"no test calls a function changed since {since}"
             if since
@@ -3344,3 +3352,252 @@ def _first_proof_finish(
         "proof_card": card_artifacts,
         "adoption_status": adoption_status(workspace),
     }
+
+
+_T3_CHECKPOINT_SCHEMA = "factory.t3-checkpoint.v1"
+_T3_RECEIPT_SCHEMA = "factory.t3-first-proof.v1"
+_T3_FIELDS = {
+    "schema",
+    "environment_id",
+    "project_id",
+    "thread_id",
+    "worktree",
+    "run_id",
+    "checkpoint_id",
+    "generation",
+    "base_commit",
+    "candidate_commit",
+}
+
+
+def _t3_checkpoint_identity(root: Path, path: Path) -> dict[str, str]:
+    """Validate one ready checkpoint record exported by the configured T3 reader."""
+    payload = path.read_bytes()
+    if len(payload) > 8192:
+        raise ValueError("Checkpoint export exceeds the size limit")
+    record = json.loads(payload)
+    if not isinstance(record, dict) or set(record) != _T3_FIELDS:
+        raise ValueError(
+            "Checkpoint export fields do not match the T3 checkpoint schema"
+        )
+    if any(
+        not isinstance(value, str) or not value or len(value) > 1024
+        for value in record.values()
+    ):
+        raise ValueError("Checkpoint export fields must be bounded strings")
+    if record["schema"] != _T3_CHECKPOINT_SCHEMA:
+        raise ValueError("Wrong T3 checkpoint schema")
+    worktree = Path(record["worktree"])
+    if not worktree.is_absolute() or worktree.resolve() != root:
+        raise ValueError("The checkpoint belongs to a different worktree")
+    if any(
+        not re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?", record[key])
+        for key in ("base_commit", "candidate_commit")
+    ):
+        raise ValueError("Checkpoint commits must be exact Git object IDs")
+    return record
+
+
+def _t3_checkpoint_sources(
+    root: Path, checkpoint: dict, dest: Path
+) -> tuple[dict, list[dict]]:
+    from .cli_ops import _janitor_blob, _janitor_capture, _janitor_git
+
+    env = _t3_git_environment()
+    base, candidate = checkpoint["base_commit"], checkpoint["candidate_commit"]
+    for oid in (base, candidate):
+        if _janitor_git(root, "cat-file", "-t", oid, env=env).strip() != b"commit":
+            raise ValueError("A checkpoint object is not a commit")
+    entries = _janitor_git(root, "ls-tree", "-r", "-z", candidate, env=env).split(b"\0")
+    rows = [_janitor_blob(entry, False) for entry in entries if entry]
+    if any(row is None for row in rows):
+        raise ValueError("Checkpoint includes nonregular Git entries")
+    packets, excluded = _janitor_capture(root, dest, rows, source_env=env)
+    if excluded:
+        raise ValueError("Checkpoint capture excluded files by size")
+    diff = _janitor_git(
+        root,
+        "diff",
+        "-U0",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        base,
+        candidate,
+        "--",
+        env=env,
+    )
+    return _first_proof_parse_diff(diff.decode("utf-8")), packets
+
+
+def _t3_git_environment() -> dict[str, str]:
+    return {
+        key: value
+        for key, value in os.environ.items()
+        if not key.upper().startswith("GIT_")
+    }
+
+
+def _t3_git_normalizes_eol(root: Path, names: list[str], env: dict[str, str]) -> bool:
+    from .cli_ops import _janitor_git
+
+    if not names:
+        return True
+    raw = _janitor_git(
+        root,
+        "check-attr",
+        "-z",
+        "--stdin",
+        "text",
+        "eol",
+        "filter",
+        "working-tree-encoding",
+        input=("\0".join(names) + "\0").encode("utf-8"),
+        env=env,
+    )
+    parts = raw.decode("utf-8").split("\0")[:-1]
+    attrs = {name: {} for name in names}
+    for name, key, value in zip(parts[::3], parts[1::3], parts[2::3], strict=True):
+        attrs[name][key] = value
+    automatic = _janitor_git(
+        root, "config", "--default", "false", "--get", "core.autocrlf", env=env
+    ).strip().lower() in {b"true", b"input"}
+    return all(
+        fields["text"] != "unset"
+        and fields["filter"] in {"unspecified", "unset"}
+        and fields["working-tree-encoding"] in {"unspecified", "unset"}
+        and (
+            automatic
+            or fields["text"] in {"set", "auto"}
+            or fields["eol"] in {"lf", "crlf"}
+        )
+        for fields in attrs.values()
+    )
+
+
+def _t3_checkpoint_fresh(root: Path, packets: list[dict]) -> bool:
+    from .cli_ops import _janitor_git, _janitor_inside
+
+    env = _t3_git_environment()
+    names = {item["path"] for item in packets}
+    files = _janitor_git(
+        root, "ls-files", "--cached", "--others", "--exclude-standard", "-z", env=env
+    )
+    for name in files.decode("utf-8").split("\0"):
+        if name and name not in names and not name.startswith(".factory/"):
+            if (root / name).exists():
+                return False
+    normalized = []
+    for item in packets:
+        path = _janitor_inside(root, Path(item["path"]), missing=True)
+        if not path.is_file() or path.stat().st_size > 2_000_000:
+            return False
+        raw = path.read_bytes()
+        if sha256(raw).hexdigest() == item["sha256"]:
+            continue
+        # T3 writes Git's LF-normalized blobs from Windows text checkouts.
+        if b"\r\n" not in raw or b"\0" in raw:
+            return False
+        try:
+            raw.decode("utf-8")
+        except UnicodeDecodeError:
+            return False
+        if sha256(raw.replace(b"\r\n", b"\n")).hexdigest() != item["sha256"]:
+            return False
+        normalized.append(item["path"])
+    return _t3_git_normalizes_eol(root, normalized, env)
+
+
+def _t3_checkpoint_proof(
+    root: Path,
+    checkpoint: dict,
+    python: str | None,
+) -> tuple[str, dict | None, list[dict]]:
+    from tempfile import TemporaryDirectory
+
+    interpreter = first_proof_python(root, python)
+    with TemporaryDirectory(prefix="factory-t3-proof-") as directory:
+        snapshot = Path(directory)
+        changed, packets = _t3_checkpoint_sources(root, checkpoint, snapshot)
+        if not _t3_checkpoint_fresh(root, packets):
+            raise ValueError("Live worktree differs from the captured T3 candidate")
+        proof = None
+        try:
+            proof = run_first_proof_on_repo(
+                snapshot, python=interpreter, changed_lines=changed
+            )
+        except AdoptionError as exc:
+            if exc.code != "E_FIRST_PROOF_NO_CHANGED_CANDIDATE":
+                raise
+    if not _t3_checkpoint_fresh(root, packets):
+        raise ValueError("Worktree changed while the checkpoint proof was running")
+    if proof is None:
+        return "SKIPPED", None, packets
+    activation = proof["activation"]
+    result = {"TEST_CAUGHT_BREAK": "CAUGHT", "HOLLOW_TEST_DETECTED": "MISSED"}[
+        activation["marker"]
+    ]
+    return result, proof["proof"], packets
+
+
+def _t3_checkpoint_read(path: Path, root: Path, checkpoint: dict) -> dict:
+    if not path.is_file():
+        return {
+            "schema": _T3_RECEIPT_SCHEMA,
+            "status": "NO_CURRENT_PROOF",
+            "checkpoint": checkpoint,
+        }
+    data = json.loads(path.read_bytes())
+    digest = data.pop("receipt_sha256", None)
+    if digest != _sha(data) or data["checkpoint"] != checkpoint:
+        raise ValueError("Checkpoint proof receipt failed integrity verification")
+    if data["status"] != "SKIPPED":
+        validate_e2e_proof_receipt(data["proof"])
+    if not _t3_checkpoint_fresh(root, data["source_packets"]):
+        return {
+            "schema": _T3_RECEIPT_SCHEMA,
+            "status": "STALE",
+            "checkpoint": checkpoint,
+        }
+    return {**data, "receipt_sha256": digest}
+
+
+def t3_checkpoint_first_proof(
+    root: Path,
+    input_path: Path,
+    store: Path,
+    *,
+    python: str | None = None,
+    status_only: bool = False,
+) -> dict:
+    """Run once on an exact T3 checkpoint pair or read its still-current outcome."""
+    root = root.resolve(strict=True)
+    checkpoint = _t3_checkpoint_identity(root, input_path)
+    path = store.expanduser() / (_sha(checkpoint) + ".json")
+    if status_only or path.exists():
+        return _t3_checkpoint_read(path, root, checkpoint)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    lock = path.with_suffix(".pending")
+    try:
+        with lock.open("x", encoding="utf-8"):
+            pass
+    except FileExistsError as exc:
+        raise ValueError(
+            "Checkpoint proof is already running or needs reconciliation"
+        ) from exc
+    try:
+        if path.is_file():
+            return _t3_checkpoint_read(path, root, checkpoint)
+        result, proof, packets = _t3_checkpoint_proof(root, checkpoint, python)
+        receipt = {
+            "schema": _T3_RECEIPT_SCHEMA,
+            "status": result,
+            "checkpoint": checkpoint,
+            "proof": proof,
+            "source_packets": packets,
+        }
+        receipt["receipt_sha256"] = _sha(receipt)
+        _atomic_json(path, receipt)
+        return receipt
+    finally:
+        lock.unlink(missing_ok=True)

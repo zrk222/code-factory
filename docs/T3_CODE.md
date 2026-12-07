@@ -54,6 +54,37 @@ node recall/lead_hunter_cli.mjs packets --score <absolute-score-json> --workdir 
 Use the user's own provider to review the resulting packets. The hunter
 produces advisory leads from existing captures.
 
+## Review each completed turn
+
+Start the checkpoint watcher on the same machine as T3 Code v0.1.14 and the
+linked worktree. Use a local T3 browser session file stored outside the project.
+Keep that file private. First Proof runs the project's tests, so register only
+worktrees where you trust the test code.
+
+```sh
+node scripts/t3_checkpoint_projection.mjs \
+  --url http://127.0.0.1:PORT --session-file /private/t3-session.json \
+  --environment-id ENVIRONMENT --project-id PROJECT --thread-id THREAD \
+  --worktree /absolute/path/to/worktree --watch 300
+```
+
+The wheel installs this script in `share/code-factory/t3`. Use `--proof` for
+one check or `--status` for a readback. The watcher compares the previous and
+current ready Git checkpoints, runs First Proof on a copy, and reports
+`CAUGHT`, `MISSED`, or `SKIPPED`. If the thread rewinds, the watcher clears
+the current result and pauses proof on that thread. Previously issued receipts
+remain available as history.
+Only the live watcher can establish whether a checkpoint is current in T3.
+
+Add `--notify-home /absolute/path/to/t3-home` to send the result back to the
+thread once per receipt. This starts a T3 agent turn and can incur provider cost.
+Each result includes the run, checkpoint, and receipt digest. Receipts default
+to `~/.factoryline/t3-checkpoints` and can be relocated with `--checkpoint-store`.
+Run the watcher only while you need it. The handoff is advisory.
+On Windows, use the native executables with `--factory C:\\path\\to\\factory.exe`
+and `--t3 C:\\path\\to\\t3.exe` when they are outside PATH. A proof already
+started when the watch window ends is allowed to finish.
+
 ## Reviewed acceptance cases
 
 On a SpecLine build containing [the acceptance export](https://github.com/zrk222/code-factory-1-spec/pull/10),
