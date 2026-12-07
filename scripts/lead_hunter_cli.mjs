@@ -22,7 +22,8 @@ import { pathToFileURL } from 'node:url';
 import { chanceOfHit, FAMILY_TEXT, HUNTER_LIMITS, HUNTER_VERSION, huntedFiles, hunterBatches, hunterItem, hunterLeads, hunterRules, parseHunterAnswer } from './lead_hunter.mjs';
 import { packetId, parseVerdicts, snippet, STAGES } from './lead_router.mjs';
 import { containedReader, memoryFrom } from './lead_router_cli.mjs';
-import { parseHunks, scopeExtensions, scoreCase } from './recall_harness.mjs';
+import { HUNT_SOURCES_SCHEMA, SOURCE_EXTENSIONS } from './hunt_sources.mjs';
+import { familiesFor, isTestPath, parseHunks, scopeExtensions, scoreCase } from './recall_harness.mjs';
 import { checkRuleFile, normalizeLeadPath, PROFILE_PATH, RULES_PATH, wilson } from './sink_coverage.mjs';
 import { LEAD_NOTICE } from './sink_coverage_cli.mjs';
 
@@ -52,6 +53,49 @@ function caseSources(row, workdir) {
   return { diff, read: containedReader(join(workdir, sourceRoot), digests) };
 }
 
+// Source scope (registered from Q9): --hunt-index/--hunt-workdir name a hunt_sources.mjs index whose
+// cases carry the fix diff and old-side files over every source and template type. A case the
+// index has no ready sources for falls back to the harness case directory (ecosystem scope).
+function huntIndex(option) {
+  const path = option('hunt-index');
+  if (!path) return null;
+  const index = readJson(path, '--hunt-index');
+  if (index.schema !== HUNT_SOURCES_SCHEMA) throw new HunterUsageError('--hunt-index must be a hunt-sources index');
+  const workdir = need(option('hunt-workdir'), '--hunt-workdir is required with --hunt-index');
+  const ready = new Map(index.cases.filter(row => row.status === 'ready').map(row => [row.ghsa, row]));
+  const get = ghsa => {
+    const row = ready.get(ghsa);
+    if (!row) return null;
+    const diff = containedReader(workdir)(join(row.root, 'diff.patch'), row.diff_sha256).toString('utf8');
+    const read = containedReader(join(workdir, row.root, 'old'), new Map(row.old.map(item => [normalizeLeadPath(item.path), item.sha256])));
+    return { scope: 'source', diff, read, extensions: SOURCE_EXTENSIONS, paths: row.old.map(item => item.path) };
+  };
+  return { index, sha256: sha256(readFileSync(path)), ready, get };
+}
+
+// The hunt index for this score's cohort, or null when none was given.
+function huntFor(option, score) {
+  const hunt = huntIndex(option);
+  if (hunt && hunt.index.manifest_cases_sha256 !== score.manifest_cases_sha256) throw new HunterUsageError('--hunt-index comes from a different cohort');
+  return hunt;
+}
+
+// Cases with sources: harness-scored cases, plus any case the hunt index has ready sources for.
+function huntedRows(score, hunt) {
+  return hunt ? score.cases.filter(row => hunt.ready.has(row.ghsa) || row.status === 'scored') : scoredRows(score);
+}
+
+const scoredOrNull = row => (row?.status === 'scored' ? row : null);
+const scopeOf = hunt => (hunt ? 'source' : 'ecosystem');
+
+function sourcesOf(ghsa, row, workdir, hunt) {
+  const hunted = hunt?.get(ghsa);
+  if (hunted) return hunted;
+  if (!row) throw new HunterUsageError('no sources for this case');
+  const { diff, read } = caseSources(row, need(workdir, '--workdir is required'));
+  return { scope: 'ecosystem', diff, read, extensions: scopeExtensions(row.ecosystem), paths: huntedFiles(diff, row.ecosystem) };
+}
+
 function scoredRows(score) {
   return need(score?.cases, 'score has no cases').filter(row => row.status === 'scored');
 }
@@ -60,11 +104,12 @@ function runPackets({ option }) {
   const score = readJson(option('score'), '--score');
   const workdir = need(option('workdir'), '--workdir is required');
   const dir = need(option('out-dir'), '--out-dir is required');
+  const hunt = huntFor(option, score);
   const items = [], unreadable = [];
-  for (const row of scoredRows(score)) {
+  for (const row of huntedRows(score, hunt)) {
     try {
-      const { diff, read } = caseSources(row, workdir);
-      for (const path of huntedFiles(diff, row.ecosystem)) items.push(hunterItem(row.ghsa, path, read(path).toString('utf8')));
+      const { paths, read } = sourcesOf(row.ghsa, scoredOrNull(row), workdir, hunt);
+      for (const path of paths) items.push(hunterItem(row.ghsa, path, read(path).toString('utf8')));
     } catch (error) { unreadable.push(`${row.ghsa}: ${error.message}`); }
   }
   mkdirSync(dir, { recursive: true });
@@ -77,6 +122,7 @@ function runPackets({ option }) {
   });
   const index = items.map(({ text, ...item }) => ({ ...item, batch: batchOf.get(item.id) }));
   writeFileSync(join(dir, 'items.json'), `${JSON.stringify({ schema: 'factory.lead-hunter-items.v1', hunter: HUNTER_VERSION,
+    scope: scopeOf(hunt), hunt_index_sha256: hunt?.sha256 ?? null,
     manifest_cases_sha256: score.manifest_cases_sha256 ?? null, unreadable_cases: unreadable, items: index }, null, 1)}\n`);
   return { items: items.length, batches: batches.length, unreadable_cases: unreadable.length };
 }
@@ -116,19 +162,31 @@ const rate = (count, total) => ({ hits: count, of: total, rate: total ? Math.rou
 
 // One case for every arm: the registered hunk rule, the deleted-line rule and the chance
 // expectation of each at the arm's own density of family-matching leads.
-function hunterCase(row, baseRow, context) {
-  const items = context.byCase.get(row.ghsa) ?? [];
+// Static arms come from the score rows (scored cases only); the hunter is scored over `extensions`
+// of the case's sources, and chance spreads each arm's leads over those files' lines.
+function hunterCase(row, baseRow, context, sources, extensions = sources.extensions, paths = sources.paths) {
+  const inScope = path => extensions.some(ext => path.endsWith(`.${ext}`)) && !isTestPath(path);
+  const items = (context.byCase.get(row.ghsa) ?? []).filter(item => inScope(item.path));
   const leads = hunterLeads(items, context.answers, context.top);
-  const { diff, read } = caseSources(row, context.workdir);
   const editedLines = {};
-  const hunks = parseHunks(diff, scopeExtensions(row.ecosystem), editedLines);
+  const hunks = parseHunks(sources.diff, extensions, editedLines);
   const rules = hunterRules(leads);
-  const scored = scoreCase({ families: row.families, hunks, editedLines, oldFindings: leads, newFindings: [], rules });
-  const fileLines = Object.fromEntries(huntedFiles(diff, row.ecosystem).map(path => [path, read(path).toString('utf8').split('\n').length]));
+  const families = row.families ?? familiesFor(row.cwes ?? []);
+  const scored = scoreCase({ families, hunks, editedLines, oldFindings: leads, newFindings: [], rules });
+  const fileLines = Object.fromEntries(paths.filter(inScope).map(path => [path, sources.read(path).toString('utf8').split('\n').length]));
   const chance = count => chanceOfHit({ hunks, editedLines, fileLines, count });
-  const [baseline, sink, hunter] = [baseRow ?? {}, row, scored].map(result => armResult(result, chance));
+  const [baseline, sink, hunter] = [scoredOrNull(baseRow) ?? {}, scoredOrNull(row) ?? {}, scored].map(result => armResult(result, chance));
   return { case: row.ghsa, lines: leads.length, hunk_findings: scored.hunk_findings, baseline, sink, hunter,
     static_union_chance: chance(baseline.leads + sink.leads), union_chance: chance(baseline.leads + sink.leads + hunter.leads) };
+}
+
+// Source scope (primary from Q9) and ecosystem scope (continuity) from the same hunter answers.
+function scopedCases(row, baseRow, context) {
+  const sources = sourcesOf(row.ghsa, scoredOrNull(row), context.workdir, context.hunt);
+  const ecoPaths = huntedFiles(sources.diff, row.ecosystem).filter(path => sources.paths.includes(path));
+  const inEcosystem = scoredOrNull(row) || ecoPaths.length;
+  return { source: hunterCase(row, baseRow, context, sources),
+    ecosystem: inEcosystem ? hunterCase(row, baseRow, context, sources, scopeExtensions(row.ecosystem), ecoPaths) : null };
 }
 
 // One arm's case result: a score row or a scoreCase result, with its family-matching lead count.
@@ -142,23 +200,34 @@ function runEvaluate({ option }) {
   const baseline = readJson(option('baseline'), '--baseline');
   if (sink.manifest_cases_sha256 !== baseline.manifest_cases_sha256) throw new HunterUsageError('baseline and sink scores come from different cohorts');
   const file = loadItems(option);
-  const context = { workdir: need(option('workdir'), '--workdir is required'), top: positiveInt(option, 'top', HUNTER_LIMITS.findings),
+  const hunt = huntFor(option, sink);
+  if (scopeOf(hunt) !== (file.scope ?? 'ecosystem')) throw new HunterUsageError('items and --hunt-index disagree on scope');
+  const context = { workdir: option('workdir'), hunt, top: positiveInt(option, 'top', HUNTER_LIMITS.findings),
     answers: loadFindings(option, file), byCase: Map.groupBy(file.items, item => item.case) };
-  const baseRows = new Map(baseline.cases.map(row => [row.ghsa, row]));
-  const cases = [], unreadable = [];
-  for (const row of scoredRows(sink)) {
-    try { cases.push(hunterCase(row, baseRows.get(row.ghsa), context)); }
-    catch (error) { unreadable.push(`${row.ghsa}: ${error.message}`); }
-  }
-  const subset = subsetSummary(option, cases, sink);
+  const { cases, ecosystemCases, unreadable } = evaluateRows(huntedRows(sink, hunt), new Map(baseline.cases.map(row => [row.ghsa, row])), context);
+  const total = sink.cases.length;
   const result = { schema: 'factory.lead-hunter-evaluation.v1', hunter_version: HUNTER_VERSION, notice: LEAD_NOTICE, top: context.top,
-    manifest_cases_sha256: sink.manifest_cases_sha256,
-    inputs: Object.fromEntries(['score', 'baseline', 'items', 'findings', 'subset'].map(name => [name, option(name) ? sha256(readFileSync(option(name))) : null])),
-    ...armSummary(cases, sink.cases.length), ...subset,
+    scope: scopeOf(hunt), manifest_cases_sha256: sink.manifest_cases_sha256, inputs: inputDigests(option),
+    ...armSummary(cases, total), ...(hunt ? { ecosystem_scope: armSummary(ecosystemCases, total) } : {}), ...subsetSummary(option, cases, sink),
     unreadable_cases: [...file.unreadable_cases, ...unreadable], cases };
   if (option('out')) writeFileSync(option('out'), `${JSON.stringify(result, null, 1)}\n`);
   return result;
 }
+
+function evaluateRows(rows, baseRows, context) {
+  const cases = [], ecosystemCases = [], unreadable = [];
+  for (const row of rows) {
+    try {
+      const scoped = scopedCases(row, baseRows.get(row.ghsa), context);
+      cases.push(scoped.source);
+      if (scoped.ecosystem) ecosystemCases.push(scoped.ecosystem);
+    } catch (error) { unreadable.push(`${row.ghsa}: ${error.message}`); }
+  }
+  return { cases, ecosystemCases, unreadable };
+}
+
+const inputDigests = option => Object.fromEntries(['score', 'baseline', 'items', 'findings', 'subset', 'hunt-index']
+  .map(name => [name, option(name) ? sha256(readFileSync(option(name))) : null]));
 
 const ARMS = Object.freeze({
   baseline: item => [item.baseline], sink_coverage: item => [item.sink], hunter: item => [item.hunter],
@@ -197,13 +266,14 @@ function runVerifyPackets({ option }) {
   const file = loadItems(option);
   const answers = loadFindings(option, file);
   const sink = readJson(option('score'), '--score');
-  const workdir = need(option('workdir'), '--workdir is required');
+  const workdir = option('workdir');
+  const hunt = huntIndex(option);
   const top = positiveInt(option, 'top', HUNTER_LIMITS.findings);
   const rows = new Map(scoredRows(sink).map(row => [row.ghsa, row]));
   const packets = new Map(), skipped = [];
   for (const [caseId, items] of Map.groupBy(file.items, item => item.case)) {
     try {
-      const { read } = caseSources(rows.get(caseId), workdir);
+      const { read } = sourcesOf(caseId, rows.get(caseId), workdir, hunt);
       for (const lead of hunterLeads(items, answers, top)) addVerifyPacket(packets, verifyPacket(caseId, lead, read));
     } catch (error) { skipped.push(`${caseId}: ${error.message}`); }
   }
@@ -248,9 +318,10 @@ function hunterLines(file, answers, top) {
   return lines;
 }
 
-function fixHunkHit(line, row, workdir) {
-  const hunks = parseHunks(caseSources(row, workdir).diff, scopeExtensions(row.ecosystem));
-  return Boolean(hunks[line.path]?.old.includes(line.line)) && line.families.some(family => row.families.includes(family));
+function fixHunkHit(line, row, families, workdir, hunt) {
+  const sources = sourcesOf(line.case, row, workdir, hunt);
+  const hunks = parseHunks(sources.diff, sources.extensions);
+  return Boolean(hunks[line.path]?.old.includes(line.line)) && line.families.some(family => families.includes(family));
 }
 
 function runConfirm({ option }) {
@@ -262,13 +333,16 @@ function runConfirm({ option }) {
   try { verdicts = parseVerdicts(readJson(option('elephant'), '--elephant'), ids); }
   catch (error) { throw new HunterUsageError(`--elephant: ${error.message}`); }
   if (verdicts.missing.length) throw new HunterUsageError(`${verdicts.missing.length} hunter lines have no elephant verdict (first ${verdicts.missing[0]}); rerun that batch`);
-  const rows = new Map(scoredRows(readJson(option('score'), '--score')).map(row => [row.ghsa, row]));
-  const workdir = need(option('workdir'), '--workdir is required');
+  const score = readJson(option('score'), '--score');
+  const hunt = huntIndex(option);
+  const rows = new Map(scoredRows(score).map(row => [row.ghsa, row]));
+  const familiesOf = new Map(score.cases.map(row => [row.ghsa, row.families ?? familiesFor(row.cwes ?? [])]));
+  const workdir = option('workdir');
   const lines = [...hunterLines(file, answers, positiveInt(option, 'top', HUNTER_LIMITS.findings)).values()].filter(line => verdicts.verdicts.has(line.id));
   const confirmed = lines.filter(line => verdicts.verdicts.get(line.id) === 'TP')
-    .map(line => ({ ...line, fix_hunk: fixHunkHit(line, rows.get(line.case), workdir) }));
+    .map(line => ({ ...line, fix_hunk: fixHunkHit(line, rows.get(line.case), familiesOf.get(line.case) ?? [], workdir, hunt) }));
   const cases = new Set(confirmed.filter(line => line.fix_hunk).map(line => line.case));
-  const out = { schema: 'factory.lead-hunter-confirmed.v1', hunter: HUNTER_VERSION, registered: rows.size,
+  const out = { schema: 'factory.lead-hunter-confirmed.v1', hunter: HUNTER_VERSION, scope: scopeOf(hunt), registered: hunt ? score.cases.length : rows.size,
     inputs: Object.fromEntries(['items', 'findings', 'packets', 'elephant', 'score'].map(name => [name, sha256(readFileSync(option(name)))])),
     verified: lines.length, labels: Object.fromEntries(['TP', 'FP', 'UNCLEAR'].map(label => [label, lines.filter(line => verdicts.verdicts.get(line.id) === label).length])),
     confirmed: confirmed.length, fix_hunk_lines: confirmed.filter(line => line.fix_hunk).length, advisories_with_confirmed_fix_hunk: [...cases].sort(), lines: confirmed };
@@ -310,11 +384,12 @@ function runPrecisionPackets({ option }) {
   if (hunterConfirmed.schema !== 'factory.lead-hunter-confirmed.v1') throw new HunterUsageError('--confirmed must be lead-hunter confirm output');
   const seed = need(option('seed'), '--seed is required');
   const rows = new Map(scoredRows(readJson(option('score'), '--score')).map(row => [row.ghsa, row]));
-  const workdir = need(option('workdir'), '--workdir is required');
+  const workdir = option('workdir');
+  const hunt = huntIndex(option);
   const order = entry => sha256(`${seed}|${entry.id}`);
   const population = confirmedPopulation(evaluation, hunterConfirmed, sinkFamilies()).sort((a, b) => (order(a) < order(b) ? -1 : 1));
   const drawn = population.slice(0, positiveInt(option, 'size', 400));
-  const items = drawn.map((entry, index) => labelItem(entry, index, caseSources(rows.get(entry.case), workdir).read));
+  const items = drawn.map((entry, index) => labelItem(entry, index, sourcesOf(entry.case, rows.get(entry.case), workdir, hunt).read));
   const dir = need(option('out-dir'), '--out-dir is required');
   mkdirSync(dir, { recursive: true });
   const size = positiveInt(option, 'batch', 25);

@@ -1,4 +1,4 @@
-// Lead hunter (hunter.v3): a model reads each in-scope changed file of a case, blind,
+// Lead hunter (hunter.v4): a model reads each in-scope changed file of a case, blind,
 // and names the lines a fix would most likely change. Its lines are review leads, like
 // sink-coverage alerts: they are scored with the registered hit rule and never reported
 // as findings until a reviewer confirms them.
@@ -10,7 +10,7 @@ import { createHash } from 'node:crypto';
 import { FAMILIES, isTestPath, parseHunks, scopeExtensions } from './recall_harness.mjs';
 
 /** Prompt and packet format version; pinned with deploy/deep-adapters/hunter/hunter.md. */
-export const HUNTER_VERSION = 'hunter.v3';
+export const HUNTER_VERSION = 'hunter.v4';
 /** Families a finding may name: the recall harness's CWE families. */
 export const HUNTER_FAMILIES = Object.freeze([...new Set(Object.values(FAMILIES))].sort());
 /** Lines per file and batch, findings per file, reason length and answers per batch. */
@@ -67,11 +67,19 @@ export function hunterBatches(items) {
 }
 
 const knownFamily = value => HUNTER_FAMILIES.includes(value);
+// `also`: absent, one family, or a list of up to 2, each known, distinct and other than `family`.
+function alsoFamilies(finding) {
+  if (finding.also === undefined) return [];
+  const list = Array.isArray(finding.also) ? finding.also : [finding.also];
+  const valid = list.length >= 1 && list.length <= 2 && list.every(knownFamily) && new Set([finding.family, ...list]).size === list.length + 1;
+  return valid ? list : null;
+}
+
 const FINDING_CHECKS = Object.freeze([
   [(finding, item) => Number.isInteger(finding.line) && finding.line >= 1 && finding.line <= item.lines,
     finding => `line ${String(finding.line).slice(0, 12)} is outside the file`],
   [finding => knownFamily(finding.family), finding => `unknown family ${String(finding.family).slice(0, 20)}`],
-  [finding => finding.also === undefined || (knownFamily(finding.also) && finding.also !== finding.family), () => 'also must be a second known family'],
+  [finding => alsoFamilies(finding) !== null, () => 'also must name up to 2 other known families'],
   [finding => finding.reason === undefined || (typeof finding.reason === 'string' && finding.reason.length <= HUNTER_LIMITS.reason),
     () => 'reason must be a short string'],
 ]);
@@ -80,7 +88,7 @@ function checkedFinding(finding, item) {
   if (!finding || typeof finding !== 'object') throw new Error(`${item.id}: each finding must be an object`);
   const failed = FINDING_CHECKS.find(([valid]) => !valid(finding, item));
   if (failed) throw new Error(`${item.id}: ${failed[1](finding)}`);
-  return { line: finding.line, families: finding.also ? [finding.family, finding.also].sort() : [finding.family] };
+  return { line: finding.line, families: [finding.family, ...alsoFamilies(finding)].sort() };
 }
 
 function checkedRow(row, byId, seen) {

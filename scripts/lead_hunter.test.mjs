@@ -18,7 +18,7 @@ const caseDiff = diffOf('app.py', 2, 2, ' def read(name):\n-    return open(os.p
   + diffOf('tests/test_app.py', 1, 1, '-a\n+b');
 
 test('hunter version, families and limits are pinned', () => {
-  assert.equal(HUNTER_VERSION, 'hunter.v3');
+  assert.equal(HUNTER_VERSION, 'hunter.v4');
   assert.deepEqual(HUNTER_FAMILIES, ['cmd', 'code', 'deser', 'incl', 'overflow', 'path', 'sql', 'tls', 'xss']);
   assert.deepEqual({ ...HUNTER_LIMITS }, { fileLines: 4000, batchLines: 6000, findings: 8, reason: 400, items: 2000 });
   assert.ok(Object.isFrozen(HUNTER_LIMITS) && Object.isFrozen(HUNTER_FAMILIES) && Object.isFrozen(FAMILY_TEXT));
@@ -62,16 +62,21 @@ test('batches stay under the line budget, keep item order and list their ids fir
 test('answers are checked strictly against their items', () => {
   const item = hunterItem('C', 'app.py', source);
   const other = hunterItem('C', 'b.py', 'x\n');
-  const good = [{ id: item.id, findings: [{ line: 3, family: 'path', also: 'incl', reason: 'joined name' }, { line: 6, family: 'code' }] }, { id: other.id }];
+  const good = [{ id: item.id, findings: [{ line: 3, family: 'path', also: 'incl', reason: 'joined name' }, { line: 6, family: 'code' },
+    { line: 2, family: 'incl', also: ['path', 'code'] }] }, { id: other.id }];
   const parsed = parseHunterAnswer(good, [item, other]);
-  assert.deepEqual(parsed.get(item.id), [{ line: 3, families: ['incl', 'path'] }, { line: 6, families: ['code'] }]);
+  assert.deepEqual(parsed.get(item.id), [{ line: 3, families: ['incl', 'path'] }, { line: 6, families: ['code'] }, { line: 2, families: ['code', 'incl', 'path'] }]);
   assert.deepEqual(parsed.get(other.id), []);
   const bad = (findings, pattern) => assert.throws(() => parseHunterAnswer([{ id: item.id, findings }, { id: other.id }], [item, other]), pattern);
   bad([{ line: 0, family: 'path' }], /outside the file/);
   bad([{ line: 8, family: 'path' }], /outside the file/);
   bad([{ line: 1.5, family: 'path' }], /outside the file/);
   bad([{ line: 1, family: 'ssrf' }], /unknown family/);
-  bad([{ line: 1, family: 'path', also: 'path' }], /second known family/);
+  bad([{ line: 1, family: 'path', also: 'path' }], /up to 2 other known families/);
+  bad([{ line: 1, family: 'path', also: ['incl', 'incl'] }], /up to 2 other known families/);
+  bad([{ line: 1, family: 'path', also: ['incl', 'code', 'xss'] }], /up to 2 other known families/);
+  bad([{ line: 1, family: 'path', also: ['ssrf'] }], /up to 2 other known families/);
+  bad([{ line: 1, family: 'path', also: [] }], /up to 2 other known families/);
   bad([{ line: 1, family: 'path', reason: 'r'.repeat(401) }], /short string/);
   bad([null], /must be an object/);
   bad(Array.from({ length: 9 }, () => ({ line: 1, family: 'path' })), /at most 8/);
@@ -145,7 +150,7 @@ test('CLI runs packets, merge, evaluate and verify-packets over a scored cohort'
     const evaluate = ['evaluate', '--score', join(work, 'sink.json'), '--baseline', join(work, 'base.json'), '--workdir', work,
       '--items', join(out, 'items.json'), '--findings', join(out, 'f.json')];
     const result = hunterMain([...evaluate, '--out', join(out, 'e.json')]);
-    assert.equal(result.hunter_version, 'hunter.v3');
+    assert.equal(result.hunter_version, 'hunter.v4');
     assert.equal(result.registered, 3);
     assert.deepEqual([result.baseline.hits, result.sink_coverage.hits, result.hunter.hits, result.union.hits], [1, 0, 1, 1]);
     assert.deepEqual([result.hunter.deleted_line.hits, result.baseline.deleted_line.hits, result.union.deleted_line.hits], [1, 1, 1]);
@@ -162,6 +167,61 @@ test('CLI runs packets, merge, evaluate and verify-packets over a scored cohort'
     assert.throws(() => hunterMain([...evaluate.slice(0, 4), join(work, 'other.json'), ...evaluate.slice(5)]), /different cohorts/);
     writeFileSync(join(out, 'items.json'), `${readFileSync(join(out, 'items.json'), 'utf8')} `);
     assert.throws(() => hunterMain(evaluate), /different items file/);
+  } finally { rmSync(work, { recursive: true, force: true }); }
+});
+
+// A hunt-sources index over the same cohort: G's Python file and H's template (no in-language change).
+function huntCohort(work) {
+  const template = '<p>{{ v | safe }}</p>\nend\n';
+  const templateDiff = 'diff --git a/page.html b/page.html\n--- a/page.html\n+++ b/page.html\n@@ -1,2 +1,2 @@\n-<p>{{ v | safe }}</p>\n+<p>{{ v }}</p>\n end\n';
+  const files = { G: [caseDiff, 'app.py', source], H: [templateDiff, 'page.html', template] };
+  const cases = Object.entries(files).map(([ghsa, [diff, path, text]]) => {
+    mkdirSync(join(work, 'hunt', 'cases', ghsa, 'old'), { recursive: true });
+    writeFileSync(join(work, 'hunt', 'cases', ghsa, 'diff.patch'), diff);
+    writeFileSync(join(work, 'hunt', 'cases', ghsa, 'old', path), text);
+    return { ghsa, status: 'ready', root: `cases/${ghsa}`, diff_sha256: digest(diff), old: [{ path, sha256: digest(text), bytes: text.length }] };
+  });
+  writeFileSync(join(work, 'hunt.json'), JSON.stringify({ schema: 'factory.hunt-sources.v1', manifest_cases_sha256: 'm', cases }));
+  const sink = JSON.parse(readFileSync(join(work, 'sink.json'), 'utf8'));
+  sink.cases[1] = { ...sink.cases[1], ecosystem: 'Go', cwes: ['CWE-79'] };
+  writeFileSync(join(work, 'sink.json'), JSON.stringify(sink));
+  return ['--hunt-index', join(work, 'hunt.json'), '--hunt-workdir', join(work, 'hunt')];
+}
+
+test('source scope hunts templates and reports the ecosystem scope beside it', () => {
+  const work = mkdtempSync(join(tmpdir(), 'cf-hunter-source-'));
+  try {
+    cohort(work);
+    const hunt = huntCohort(work);
+    const out = join(work, 'h');
+    assert.deepEqual(hunterMain(['packets', '--score', join(work, 'sink.json'), '--workdir', work, '--out-dir', out, ...hunt]), { items: 2, batches: 1, unreadable_cases: 1 });
+    const items = JSON.parse(readFileSync(join(out, 'items.json'), 'utf8'));
+    assert.equal(items.scope, 'source');
+    assert.equal(items.hunt_index_sha256, digest(readFileSync(join(work, 'hunt.json'))));
+    const id = path => items.items.find(item => item.path === path).id;
+    writeFileSync(join(out, 'a1.json'), JSON.stringify([{ id: id('app.py'), findings: [{ line: 3, family: 'path' }] },
+      { id: id('page.html'), findings: [{ line: 1, family: 'xss', also: ['code'] }] }]));
+    hunterMain(['merge', '--items', join(out, 'items.json'), '--answers', join(out, 'a1.json'), '--out', join(out, 'f.json')]);
+    const evaluate = ['evaluate', '--score', join(work, 'sink.json'), '--baseline', join(work, 'base.json'), '--workdir', work,
+      '--items', join(out, 'items.json'), '--findings', join(out, 'f.json')];
+    const result = hunterMain([...evaluate, ...hunt]);
+    assert.equal(result.scope, 'source');
+    assert.equal(result.registered, 3);
+    assert.deepEqual([result.baseline.hits, result.hunter.hits, result.union.hits], [1, 2, 2]);
+    assert.deepEqual([result.ecosystem_scope.baseline.hits, result.ecosystem_scope.hunter.hits, result.ecosystem_scope.union.hits], [1, 1, 1]);
+    assert.ok(Math.abs(result.cases.find(row => row.case === 'H').hunter.chance.hunk - 2 / 3) < 1e-9);
+    assert.throws(() => hunterMain(evaluate), /disagree on scope/);
+    const other = JSON.parse(readFileSync(join(work, 'hunt.json'), 'utf8'));
+    writeFileSync(join(work, 'hunt.json'), JSON.stringify({ ...other, manifest_cases_sha256: 'n' }));
+    assert.throws(() => hunterMain([...evaluate, ...hunt]), /different cohort/);
+    writeFileSync(join(work, 'hunt.json'), JSON.stringify({ ...other, schema: 'x' }));
+    assert.throws(() => hunterMain([...evaluate, ...hunt]), /hunt-sources index/);
+    writeFileSync(join(work, 'hunt.json'), JSON.stringify(other));
+    writeFileSync(join(work, 'hunt', 'cases', 'H', 'old', 'page.html'), 'changed\n');
+    assert.match(hunterMain([...evaluate, ...hunt]).unreadable_cases.join(), /H: digest differs/);
+    const made = hunterMain(['verify-packets', '--items', join(out, 'items.json'), '--findings', join(out, 'f.json'), '--workdir', work,
+      '--score', join(work, 'sink.json'), '--out', join(out, 'p.json'), ...hunt]);
+    assert.deepEqual(made, { packets: 1, unreadable_cases: 1 });
   } finally { rmSync(work, { recursive: true, force: true }); }
 });
 
