@@ -350,7 +350,7 @@ jobs:
           node-version: "22"
       - name: Install fixed audit and TypeScript parser versions
         run: |
-          python -m pip install "code-factory-2-forge @ git+https://github.com/zrk222/code-factory-2-forge.git@06a1d6cc21a00d580bc631a04f7b4d4a41c1d859" "code-factory-3-compile==0.5.5"
+          python -m pip install "code-factory-2-forge @ git+https://github.com/zrk222/code-factory-2-forge.git@06a1d6cc21a00d580bc631a04f7b4d4a41c1d859" "code-factory-3-compile==0.6.0"
           npm install --no-save --no-package-lock typescript@5.9.3
       - name: Run the Janitor guard with a signed ForgeLine gate receipt
         env:

@@ -304,3 +304,14 @@ repository execution or full local tool coverage is required.
 
 See the underlying [local MCP contract](MCP.md) for the complete tool list,
 input validation, and failure behavior.
+
+
+## Live brick activity
+
+Run `factory live --root . --attach` to get the read-only activity pane's
+loopback URL, then open it in your client's browser. To show work from a local
+client, run the brick through
+`factory live --root . --host codex -- <command>`. Click a brick to inspect its
+activity. Green marks complete work, a green pulse marks running work, amber
+marks idle bricks, and red marks errors. Arrows show observed Assembly handoffs.
+The pane keeps command arguments and output in the terminal.

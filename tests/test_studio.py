@@ -2878,3 +2878,255 @@ def test_journey_wrapper_handles_repair_sandbox_errors_as_validation(
         )
     assert caught.value.code == "JOURNEY_ACTION_REJECTED"
     assert "private approval detail" not in str(caught.value)
+
+
+def test_decision_in_force_preserves_uncovered_rows_and_rejects_drift(tmp_path, capsys):
+    import shutil
+
+    from factoryline.cli_studio import _run_decisions
+    from factoryline.studio import _decisions_in_force
+
+    if shutil.which("hsf") is None:
+        pytest.skip("HSF is needed for native decision coverage")
+    source = Path(__file__).resolve().parents[1] / "examples" / "decision-tables"
+    demo = tmp_path / "examples" / "decision-tables"
+    shutil.copytree(source, demo)
+    assert {row["state"] for row in _decisions_in_force(tmp_path)} == {"missing"}
+    assert _run_decisions(tmp_path, None) == 0
+    records = json.loads(capsys.readouterr().out)["compiled"]
+    assert len(records) == 3
+    assert all(
+        row["decision_rows"] == 3 and row["uncovered_rows"] == [] for row in records
+    )
+    assert {row["state"] for row in _decisions_in_force(tmp_path)} == {"active"}
+
+    cases = demo / "goldens" / "entitlement" / "cases.jsonl"
+    rows = cases.read_bytes().splitlines(keepends=True)
+    cases.write_bytes(b"".join(rows[1:]))
+    assert _run_decisions(tmp_path, None) == 2
+    capsys.readouterr()
+    current = {row["workflow"]: row for row in _decisions_in_force(tmp_path)}
+    assert current["entitlement"]["state"] == "blocked"
+    assert current["entitlement"]["uncovered_rows"] == [
+        "entitlement.yaml#decide.rules[0]"
+    ]
+    assert current["pricing"]["state"] == "active"
+
+    artifact = tmp_path / records[0]["artifact"]["path"]
+    artifact.write_bytes(artifact.read_bytes() + b"\n# local drift")
+    rows = {row["workflow"]: row for row in _decisions_in_force(tmp_path)}
+    assert rows["entitlement"]["state"] == "drifted"
+    assert rows["entitlement"]["changed"] == ["artifact"]
+
+
+def test_related_decision_sources_resolves_project_goldens(tmp_path):
+    from factoryline.cli_studio import _related_decision_sources
+
+    spec = tmp_path / "billing" / "specs" / "plans.yml"
+    spec.parent.mkdir(parents=True)
+    spec.write_text("workflow_spec: pricing\n", encoding="utf-8")
+    assert _related_decision_sources(
+        tmp_path, ["billing/goldens/pricing/cases.jsonl"]
+    ) == {spec}
+    with pytest.raises(ValueError, match="exactly one current table"):
+        _related_decision_sources(tmp_path, ["billing/goldens/removed/cases.jsonl"])
+
+
+def test_t3_mission_decision_shares_active_proof_only_at_its_checkpoint(tmp_path):
+    import shutil
+    import subprocess
+
+    from factoryline.adoption import _t3_mission_decision
+    from factoryline.cli_studio import _run_decisions
+    from factoryline.studio import _decisions_in_force
+
+    if shutil.which("hsf") is None:
+        pytest.skip("HSF is needed for native decision coverage")
+    demo = Path(__file__).resolve().parents[1] / "examples" / "decision-tables"
+    shutil.copytree(demo / "specs", tmp_path / "specs")
+    shutil.copytree(demo / "goldens", tmp_path / "goldens")
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=tmp_path, text=True).strip()
+
+    git("init")
+    git("add", "--", "specs", "goldens")
+    git(
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.test",
+        "commit",
+        "-m",
+        "Bind decision tables",
+    )
+    head = git("rev-parse", "HEAD")
+    assert _run_decisions(tmp_path, None, "specs/entitlement.yaml") == 0
+    [studio] = _decisions_in_force(tmp_path)
+    current = _t3_mission_decision(tmp_path, "entitlement", head, head)
+    assert current["state"] == "active"
+    assert current["receipt_sha256"] == studio["receipt_sha256"]
+    assert current["receipt"] == studio["receipt"]
+    stale = _t3_mission_decision(tmp_path, "entitlement", head, "f" * 40)
+    assert stale["state"] == "drifted"
+    assert _t3_mission_decision(tmp_path, "unknown", head, head) is None
+    cases = tmp_path / "goldens/entitlement/cases.jsonl"
+    cases.write_bytes(cases.read_bytes() + b"\n")
+    assert (
+        _t3_mission_decision(tmp_path, "entitlement", head, head)["state"] == "drifted"
+    )
+
+
+def test_live_activity_projects_concurrent_bricks_and_assembly(tmp_path):
+    from factoryline.live_activity import (
+        LiveActivity,
+        LiveOperation,
+        live_directory,
+        live_view_snapshot,
+    )
+
+    assembly = LiveActivity(tmp_path, "local-first", "customer-flow", 3)
+    assembly.start()
+    assembly.stage_started("hsf", "compile")
+    native = live_view_snapshot(tmp_path)
+    assert native["operations"] == []
+    assert native["assembly"]["current_stage"]["stage"] == "compile"
+    live = live_directory(tmp_path, create=True)
+    spec = LiveOperation(live, "specline", "strict", "codex")
+    design = LiveOperation(live, "prestige", "audit", "claude")
+    facts = live_view_snapshot(tmp_path)
+    assert {row["brick"] for row in facts["operations"]} == {"specline", "prestige"}
+    assert facts["assembly"]["current_stage"]["stage"] == "compile"
+    assert not facts["assembly"]["recent_handoffs"]
+    assembly.stage_finished("hsf", "compile", "ok")
+    assembly.stage_finished("specline", "verify", "skipped")
+    assembly.stage_started("forgeline", "build")
+    handoff = live_view_snapshot(tmp_path)["assembly"]["recent_handoffs"][0]
+    assert (handoff["from_module"], handoff["to_module"]) == ("hsf", "forgeline")
+    assert (handoff["from_stage"], handoff["to_stage"]) == ("compile", "build")
+    assembly.stage_finished("forgeline", "build", "failed")
+    assembly.stage_started("prestige", "audit")
+    assert live_view_snapshot(tmp_path)["assembly"]["recent_handoffs"] == [handoff]
+    legacy = json.loads(assembly.path.read_text(encoding="utf-8"))
+    legacy["current_stage"]["output"] = "PRIVATE_OUTPUT"
+    legacy["recent_stages"][0]["command"] = ["PRIVATE_ARG"]
+    legacy["recent_handoffs"][0]["details"] = "PRIVATE_TRANSFER"
+    assembly.path.write_text(json.dumps(legacy), encoding="utf-8")
+    safe = json.dumps(live_view_snapshot(tmp_path))
+    assert "PRIVATE_OUTPUT" not in safe and "PRIVATE_ARG" not in safe
+    assert "PRIVATE_TRANSFER" not in safe
+    legacy.pop("recent_handoffs")
+    legacy["recent_stages"][2]["status"] = "ok"
+    assembly.path.write_text(json.dumps(legacy), encoding="utf-8")
+    projected = live_view_snapshot(tmp_path)["assembly"]["recent_handoffs"]
+    assert [(row["from_module"], row["to_module"]) for row in projected] == [
+        ("forgeline", "prestige"),
+    ]
+    spec.record(status="finished", exit_code=0)
+    design.record(status="finished", exit_code=7)
+    finished = {row["brick"]: row for row in live_view_snapshot(tmp_path)["operations"]}
+    assert finished["specline"]["exit_code"] == 0
+    assert finished["prestige"]["exit_code"] == 7
+    assert all(row["status"] == "finished" for row in finished.values())
+    assert all("argv" not in row and "output" not in row for row in finished.values())
+
+
+def test_live_pane_runs_current_svg_states_and_denies_studio_post(tmp_path):
+    import http.client
+    import re
+    from threading import Thread
+    from http.server import ThreadingHTTPServer
+    from factoryline.live_activity import (
+        BRICKS,
+        LiveOperation,
+        activity_identity,
+        live_directory,
+    )
+    from factoryline.studio import _ActivityHandler
+
+    directory = live_directory(tmp_path, create=True)
+    LiveOperation(directory, "forge", "challenge", "claude")
+    handler = type(
+        "TestActivity",
+        (_ActivityHandler,),
+        {"studio_root": tmp_path, "studio_token": "local-proof"},
+    )
+    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        connection = http.client.HTTPConnection(
+            "127.0.0.1", server.server_port, timeout=2
+        )
+        try:
+            connection.request("GET", "/activity")
+            body = connection.getresponse().read().decode()
+            assert set(re.findall(r'data-brick="([a-z]+)"', body)) == set(BRICKS)
+            assert body.count('<svg class="glyph"') == len(BRICKS)
+            assert "prefers-reduced-motion" in body
+            connection.request("GET", "/api/live/health")
+            health = connection.getresponse()
+            assert health.status == 200
+            assert json.loads(health.read()) == activity_identity(tmp_path)
+            connection.request("GET", "/api/live")
+            response = connection.getresponse()
+            assert response.status == 403
+            response.read()
+            connection.request(
+                "GET", "/api/live", headers={"X-Factory-Studio-Token": "local-proof"}
+            )
+            response = connection.getresponse()
+            assert response.status == 200
+            assert json.loads(response.read())["operations"][0]["status"] == "running"
+            connection.request("POST", "/api/activity/stop")
+            response = connection.getresponse()
+            assert response.status == 405
+            response.read()
+            connection.request("GET", "/activity", headers={"Host": "unrelated.test"})
+            response = connection.getresponse()
+            assert response.status == 403
+            response.read()
+        finally:
+            connection.close()
+            server.shutdown()
+            thread.join(timeout=2)
+
+
+def test_live_wrapper_preserves_command_when_telemetry_cannot_start(
+    tmp_path, monkeypatch, capsys
+):
+    from factoryline import cli_studio
+
+    (tmp_path / ".factory").write_text("unavailable")
+    calls = []
+
+    def invoke(root, directory, command, host):
+        calls.append((root, directory, command, host))
+        return 7
+
+    monkeypatch.setattr(cli_studio, "_run_live_operation", invoke)
+    assert (
+        cli_studio.run_live(["--root", str(tmp_path), "--", "factory", "--version"])
+        == 7
+    )
+    assert calls == [(tmp_path.resolve(), None, ["factory", "--version"], "terminal")]
+    assert "telemetry unavailable" in capsys.readouterr().err
+
+
+def test_serve_activity_publishes_a_bounded_live_record(tmp_path, monkeypatch, capsys):
+    from factoryline import studio
+    from factoryline.live_activity import live_directory, live_record, write_live_record
+
+    state = live_directory(tmp_path, create=True)
+    clock = iter([0, 601])
+    monkeypatch.setattr(studio, "monotonic", lambda: next(clock))
+    studio.serve_activity(tmp_path, state, 0, background=True)
+    viewer = state / "viewer.json"
+    record = live_record(viewer)
+    assert 0 < record["port"] <= 65535
+    assert (
+        capsys.readouterr().out.strip() == f"http://127.0.0.1:{record['port']}/activity"
+    )
+    write_live_record(viewer, {"port": 12345})
+    assert live_record(viewer) == {"port": 12345}
+    viewer.write_bytes(b" " * 65_537)
+    assert live_record(viewer) == {}

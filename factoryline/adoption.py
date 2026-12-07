@@ -3966,6 +3966,77 @@ def _require_strict_t3_spec(root: Path, feature: str | None) -> None:
         )
 
 
+def _t3_matching_decision_inputs(
+    root: Path, head: str, bindings: dict[str, str]
+) -> bool:
+    """Match current table inputs to their exact checkpoint commit."""
+    from subprocess import SubprocessError
+
+    from .cli_ops import _janitor_inside, _janitor_private_git
+
+    try:
+        normalize = _t3_git_normalizes_eol(root, list(bindings), _t3_git_environment())
+        for name, digest in bindings.items():
+            path = _janitor_inside(root, Path(name))
+            ref = f"{head}:{name}"
+            if (
+                path.stat().st_size > 1_048_576
+                or int(_janitor_private_git(root, "cat-file", "-s", ref)) > 1_048_576
+            ):
+                return False
+            current = path.read_bytes()
+            if sha256(current).hexdigest() != digest:
+                return False
+            expected = _janitor_private_git(root, "cat-file", "blob", ref)
+            if normalize:
+                current = current.replace(b"\r\n", b"\n")
+            if current != expected:
+                return False
+    except (OSError, ValueError, SubprocessError):
+        return False
+    return True
+
+
+def _t3_mission_decision(
+    root: Path, feature: str, head: str, candidate: str
+) -> dict | None:
+    """Read the Studio decision receipt for this feature as advisory T3 evidence."""
+    from . import sha256_hex
+    from .studio import StudioRequestError, _decision_in_force
+
+    relative = f"specs/{feature}.yaml"
+    path = root / relative
+    receipt = (
+        root
+        / ".factory/decision-tables"
+        / (f"{feature}-{sha256_hex(relative.encode())[:8]}.proof.json")
+    )
+    if not (path.is_file() or receipt.is_file()):
+        return None
+    next_argv = [
+        "factory",
+        "studio",
+        "--compile-decisions",
+        "--decision-source",
+        relative,
+        "--root",
+        ".",
+    ]
+    try:
+        row = _decision_in_force(root, receipt)
+    except (OSError, ValueError, TypeError, KeyError, StudioRequestError):
+        return {"state": "missing", "source": relative, "next_argv": next_argv}
+    if row["source"] != relative or row["workflow"] != feature:
+        return {"state": "blocked", "source": relative, "next_argv": next_argv}
+    if row["state"] == "active" and (
+        head != candidate
+        or not _t3_matching_decision_inputs(root, head, row["input_sha256"])
+    ):
+        row["state"] = "drifted"
+        row["changed"] = ["checkpoint inputs"]
+    return {**row, "next_argv": next_argv}
+
+
 def t3_current_mission(
     root: Path,
     input_path: Path,
@@ -3992,10 +4063,13 @@ def t3_current_mission(
     feature = _t3_mission_binding(binding, mission_id, feature)
     head = _t3_worktree_head(root)
     proof_path = _janitor_inside(store, Path(_sha(checkpoint) + ".json"), missing=True)
-    stages, spec = [], None
+    stages, spec, decision = [], None, None
     if feature:
         stages = _t3_mission_stages(root, feature)
         spec = _t3_mission_spec(root, feature)
+        decision = _t3_mission_decision(
+            root, feature, head, checkpoint["candidate_commit"]
+        )
     feedback = _t3_mission_feedback(
         _t3_checkpoint_read(proof_path, root, checkpoint), head
     )
@@ -4018,6 +4092,7 @@ def t3_current_mission(
             else None
         ),
         "recorded_stages": stages,
+        "decision_proof": decision,
         "markers": [
             "MISSION_ADVISORY",
             "MISSION_FEEDBACK",
