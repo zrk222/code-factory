@@ -32,18 +32,22 @@ CASES = [
 ]
 
 
-def test_compiled_rules_and_sarif_keep_source_locations(tmp_path):
+@pytest.mark.parametrize("parent", ["ordinary", "build", ".factory"])
+def test_compiled_rules_and_sarif_keep_source_locations(tmp_path, parent):
+    root = tmp_path / parent / "workspace"
+    (root / "build").mkdir(parents=True)
+    (root / "build" / "generated.go").write_text("package main\n", encoding="utf-8")
     compile_patterns()
     assert all(
         rule["_re"].pattern == rule["pattern"]
         for rules in RULES.values()
         for rule in rules
     )
-    source = tmp_path / "server.go"
+    source = root / "server.go"
     source.write_text('var s = &http.Server{Addr: ":80"}\n', encoding="utf-8")
-    (tmp_path / "notes.txt").write_text("example", encoding="utf-8")
-    assert list(iter_source_files(tmp_path)) == [source]
-    sarif = to_sarif(scan_tree(tmp_path))
+    (root / "notes.txt").write_text("example", encoding="utf-8")
+    assert list(iter_source_files(root)) == [source]
+    sarif = to_sarif(scan_tree(root))
     [finding] = sarif["runs"][0]["results"]
     assert finding["ruleId"] == "GO-TIMEOUT-002"
     assert finding["locations"][0]["physicalLocation"] == {
