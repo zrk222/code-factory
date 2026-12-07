@@ -609,6 +609,7 @@ def _python_package_data_check(root: Path) -> dict[str, Any]:
         "data/janitor/specs/janitor-rotation.yml",
         "data/janitor/goldens/janitor_rotation/cases.jsonl",
         "studio_janitor.html",
+        "studio_activity.html",
     ]
     try:
         package = tomllib.loads(_read_source(root, "pyproject.toml"))["tool"][

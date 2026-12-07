@@ -1,0 +1,16 @@
+{
+  "$schema": "https://t3.codes/schema/t3.json",
+  "scripts": [
+    {
+      "name": "See your first proof",
+      "command": "factory first-proof --root .",
+      "icon": "test"
+    },
+    {
+      "name": "Open Code Factory activity",
+      "command": "factory studio --activity --no-browser --root .",
+      "icon": "play",
+      "stopOnSettle": false
+    }
+  ]
+}
