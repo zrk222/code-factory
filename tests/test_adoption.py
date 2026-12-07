@@ -216,6 +216,59 @@ def test_scan_sarif_one_execution_and_original_exit(
         assert run["invocations"][0]["toolExecutionNotifications"]
 
 
+@pytest.mark.parametrize("format_option", ["--json", "--sarif"])
+def test_scan_positional_root_and_strict_alias(
+    tmp_path, monkeypatch, capsys, format_option
+):
+    from factoryline import adoption, ops_telemetry
+    from factoryline.cli import _build_parser
+    from factoryline.cli_first_lap import scan_workspace_arg
+    from factoryline.security_sensors import fast_checks
+
+    scans = []
+    advisories = []
+    receipts = []
+
+    def scan(root, **_kwargs):
+        scans.append(root)
+        return _scan_interface_result("INCOMPLETE")
+
+    def fast_scan(root, **_kwargs):
+        advisories.append(root)
+        return {}
+
+    monkeypatch.setattr(adoption, "run_repo_scan", scan)
+    monkeypatch.setattr(fast_checks, "run_fast_checks", fast_scan)
+    monkeypatch.setattr(
+        ops_telemetry,
+        "record_lifecycle",
+        lambda root, *_args, **_kwargs: receipts.append(root),
+    )
+    argv = ["scan", format_option, str(tmp_path), "--strict"]
+    parsed = _build_parser().parse_args(argv)
+    assert scan_workspace_arg(parsed) == str(tmp_path)
+    assert ops_telemetry._root_from_argv(argv, tmp_path.parent) == tmp_path.resolve()
+    assert parsed.require_complete
+    assert main(argv) == 2
+    assert "INCOMPLETE" in json.dumps(json.loads(capsys.readouterr().out))
+    assert scans == [tmp_path.resolve()]
+    assert advisories == ([tmp_path.resolve()] if format_option == "--json" else [])
+    assert receipts == [tmp_path.resolve()]
+
+
+def test_scan_rejects_positional_root_with_root_flag(tmp_path, monkeypatch, capsys):
+    from factoryline import adoption
+
+    monkeypatch.setattr(
+        adoption, "run_repo_scan", lambda *a, **k: pytest.fail("unexpected scan")
+    )
+    with pytest.raises(SystemExit) as result:
+        main(["scan", str(tmp_path), "--root", str(tmp_path), "--json"])
+    assert result.value.code == 2
+    error = capsys.readouterr().err
+    assert error.count("not allowed with argument") == 1
+
+
 def test_scan_sarif_shared_selection_preserves_static_multiplicity():
     import factoryline.cli_first_lap as cli
 
@@ -2013,6 +2066,10 @@ def test_daily_scan_human_output_explains_findings_and_exit(
     assert "JS/shell" in output
     if code == 2:
         assert "test_app.py:2:" in output
+    if finding == "findings : 0":
+        assert "Use --strict if automation requires complete evidence." in output
+        assert "Review every finding" not in output
+        assert "Review unmeasured lanes" in output
 
 
 @pytest.mark.parametrize("deep", [False, True])
@@ -3403,3 +3460,157 @@ def test_verdict_next_steps_counts_and_scan_hint_wording(tmp_path, capsys):
     (tmp_path / "go").mkdir()
     (tmp_path / "go" / "x_test.go").write_text("", encoding="utf-8")
     assert _first_proof_other_tests(tmp_path) == {"Go": 1}
+
+
+def test_staged_scan_binds_git_bytes_without_scanning_worktree_edits(tmp_path, capsys):
+    import hashlib
+    import subprocess
+
+    from factoryline.cli import main
+
+    def git(*args):
+        subprocess.run(
+            ["git", "-C", str(tmp_path), *args], capture_output=True, check=True
+        )
+
+    git("init", "--template=")
+    staged = b"def double(value):\n    return value * 2\n"
+    path = tmp_path / "calculation.py"
+    path.write_bytes(staged)
+    git("add", "--", "calculation.py")
+    path.write_bytes(b"# different worktree bytes\n")
+    (tmp_path / "untracked.py").write_text("raise AssertionError()\n", encoding="utf-8")
+    assert main(["scan", "--staged", "--root", str(tmp_path), "--json"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["staged_scope"]["captured"] == [
+        {"path": path.name, "sha256": hashlib.sha256(staged).hexdigest()}
+    ]
+    assert result["deep_audit"] is None
+    assert path.read_bytes() == b"# different worktree bytes\n"
+
+
+def test_first_proof_since_includes_worktree_edits_before_commit(tmp_path):
+    import subprocess
+    from factoryline.adoption import first_proof_changed_lines
+
+    def git(*args):
+        subprocess.run(
+            ["git", "-C", str(tmp_path), *args], capture_output=True, check=True
+        )
+
+    git("init", "--template=")
+    path = tmp_path / "calculation.py"
+    path.write_bytes(b"def double(value):\n    return value * 2\n")
+    git("add", "--", "calculation.py")
+    git(
+        "-c",
+        "user.name=fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "commit",
+        "-m",
+        "baseline",
+    )
+    path.write_bytes(b"def double(value):\n    return value * 3\n")
+    assert first_proof_changed_lines(tmp_path, "HEAD") == {"calculation.py": {2}}
+
+
+def test_t3_checkpoint_first_proof_binds_exact_commits_and_retires_old_generation(
+    tmp_path, capsys, monkeypatch
+):
+    import subprocess
+
+    from factoryline.adoption import t3_checkpoint_first_proof
+    from factoryline.cli import main
+
+    root = _first_proof_repo(tmp_path / "repo", FIRST_PROOF_HOLLOW)
+    proof = root / "shop/pricing.py"
+    original = proof.read_bytes()
+
+    def git(*args):
+        return subprocess.check_output(
+            ["git", "-C", str(root), *args], text=True
+        ).strip()
+
+    git("init", "--template=")
+    git("config", "core.autocrlf", "false")
+    (root / ".gitattributes").write_bytes(b"*.svg text\n*.bin -text\n")
+    template = root / "prices.svg"
+    template.write_bytes(b"<svg>\n</svg>\n")
+    binary = root / "prices.bin"
+    binary.write_bytes(b"price\n")
+    git("add", "--", ".")
+    git(
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "commit",
+        "-m",
+        "before",
+    )
+    baseline = git("rev-parse", "HEAD")
+    proof.write_bytes(original.replace(b"    return ", b"    return (0 + 0) + ", 1))
+    assert proof.read_bytes() != original
+    git("add", "--", "shop/pricing.py")
+    git(
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "commit",
+        "-m",
+        "checkpoint",
+    )
+    candidate = git("rev-parse", "HEAD")
+    template.write_bytes(b"<svg>\r\n</svg>\r\n")
+    export = tmp_path / "checkpoint.json"
+    record = {
+        "schema": "factory.t3-checkpoint.v1",
+        "environment_id": "local",
+        "project_id": "project:fixture",
+        "thread_id": "thread:fixture",
+        "worktree": str(root.resolve()),
+        "run_id": "run:1",
+        "checkpoint_id": "checkpoint:1",
+        "generation": "1",
+        "base_commit": baseline,
+        "candidate_commit": candidate,
+    }
+    export.write_text(json.dumps(record), encoding="utf-8")
+    args = [
+        "first-proof",
+        "--root",
+        str(root),
+        "--t3-checkpoint",
+        str(export),
+        "--checkpoint-store",
+        str(tmp_path / "receipts"),
+        "--json",
+    ]
+    assert main(args) == 0
+    receipt = json.loads(capsys.readouterr().out)
+    assert receipt["status"] == "MISSED"
+    from factoryline.e2e_proof import validate_e2e_proof_receipt
+
+    validate_e2e_proof_receipt(receipt["proof"])
+    assert receipt["checkpoint"] == record
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "foreign-git-dir"))
+    assert main([*args, "--checkpoint-status"]) == 0
+    current = json.loads(capsys.readouterr().out)
+    assert current["receipt_sha256"] == receipt["receipt_sha256"]
+    binary.write_bytes(b"price\r\n")
+    assert main([*args, "--checkpoint-status"]) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "STALE"
+    binary.write_bytes(b"price\n")
+    record["generation"] = "2"
+    export.write_text(json.dumps(record), encoding="utf-8")
+    after_rewind = t3_checkpoint_first_proof(
+        root, export, tmp_path / "receipts", status_only=True
+    )
+    assert after_rewind["status"] == "NO_CURRENT_PROOF"
+    record["generation"] = "1"
+    export.write_text(json.dumps(record), encoding="utf-8")
+    proof.write_bytes(original)
+    assert main([*args, "--checkpoint-status"]) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "STALE"

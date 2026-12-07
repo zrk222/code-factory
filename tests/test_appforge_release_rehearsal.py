@@ -1350,6 +1350,7 @@ def test_release_integrity_rejects_late_huggingface_authorization(
         ("include-package-data = false\n", ""),
         ('"data/janitor/specs/janitor-rotation.yml"', '"data/**/*.yml"'),
         (', "studio_janitor.html"', ""),
+        (', "studio_activity.html"', ""),
     ],
 )
 def test_release_integrity_rejects_unsafe_python_package_data(

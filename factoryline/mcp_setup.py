@@ -16,7 +16,7 @@ MCP_SETUP_MARKERS = (
     "MCP_COPY_ONLY",
     "MCP_CLIENT_CONFIG_COPYABLE",
 )
-_CLIENTS = ("generic", "cursor", "opencode", "codex", "junie", "copilot", "devin")
+_CLIENTS = ("generic", "cursor", "opencode", "codex", "junie", "copilot", "devin", "t3")
 DEVIN_TOOLS = (
     "verify_claim",
     "factory.status",
@@ -138,11 +138,12 @@ def mcp_connection_config(
         "writes": False,
         "next_action": "Copy the rendered configuration into the named client, then approve its local MCP server under that client's own controls. Discover canonical worker profiles, versions, scope and evidence boundaries with factory.audit_taxonomy (CLI fallback: factory audit taxonomy --json); follow agent_usage_contract.operations_reference for current operational context. Capability inventory does not prove execution or coverage.",
     }
-    if normalized in {"generic", "cursor", "junie", "devin"}:
+    if normalized in {"generic", "cursor", "junie", "devin", "t3"}:
         payload["config"] = _json_config(workspace, normalized)
         payload["target"] = {
             "cursor": ".cursor/mcp.json",
             "junie": ".junie/mcp/mcp.json",
+            "t3": "T3 Code Settings > Tools",
             "devin": "Devin MCP configuration in the Devin workspace (not this PC's loopback URL)",
         }.get(normalized, "any stdio MCP client")
     elif normalized == "opencode":
@@ -215,9 +216,9 @@ def _evidence_profile_result(method: str, params: object, result: dict) -> dict:
 
 def _validated_install_client(client: str) -> str:
     normalized = client.strip().lower() if isinstance(client, str) else ""
-    if normalized not in {"junie", "copilot"}:
+    if normalized not in {"junie", "copilot", "t3"}:
         raise McpSetupError(
-            "project installation supports only Junie or Copilot", "MCP_CLIENT_REJECTED"
+            "installation supports Junie, Copilot and T3", "MCP_CLIENT_REJECTED"
         )
     return normalized
 
@@ -346,13 +347,107 @@ def _install_junie_config(workspace: Path) -> dict[str, object]:
     return _junie_installation_receipt(workspace, target, encoded, state)
 
 
+def _t3_mapping(parent: dict, key: str) -> dict:
+    value = parent.setdefault(key, {})
+    if not isinstance(value, dict):
+        raise McpSetupError(
+            f"T3 settings field {key} must be an object", "MCP_SETUP_CONFLICT"
+        )
+    return value
+
+
+def _t3_settings(target: Path) -> tuple[bytes | None, dict]:
+    try:
+        current = target.read_bytes() if target.exists() else None
+        config = json.loads(current.decode("utf-8-sig")) if current is not None else {}
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise McpSetupError(
+            "T3 settings could not be read as UTF-8 JSON", "MCP_SETUP_CONFLICT"
+        ) from exc
+    if not isinstance(config, dict):
+        raise McpSetupError("T3 settings must be a JSON object", "MCP_SETUP_CONFLICT")
+    return current, config
+
+
+def _install_t3_config(
+    workspace: Path, home: Path | None, project_id: str | None
+) -> dict:
+    import os
+    from tempfile import NamedTemporaryFile
+
+    directory = (
+        home or Path(os.getenv("T3CODE_HOME") or Path.home() / ".t3")
+    ).expanduser().resolve() / "userdata"
+    target = directory / "settings.json"
+    if not directory.is_dir() or target.is_symlink():
+        raise McpSetupError(
+            "Use an existing T3 userdata directory with a regular settings file",
+            "MCP_SETUP_CONFLICT",
+        )
+    original, config = _t3_settings(target)
+    scope = (
+        config
+        if project_id is None
+        else _t3_mapping(_t3_mapping(config, "projectSettingsOverrides"), project_id)
+    )
+    servers = _t3_mapping(scope, "mcpServers")
+    entry = {"command": "factory", "args": _command(workspace)[1:]}
+    current = servers.get("code-factory")
+    if current is not None and current != entry:
+        raise McpSetupError(
+            "Existing Code Factory T3 entry differs. Review it in T3 Tools.",
+            "MCP_SETUP_CONFLICT",
+        )
+    if current is None:
+        servers["code-factory"] = entry
+        with NamedTemporaryFile(
+            dir=directory, prefix=".factory-mcp-", delete=False
+        ) as handle:
+            temporary = Path(handle.name)
+            handle.write(
+                (json.dumps(config, indent=2, ensure_ascii=False) + "\n").encode(
+                    "utf-8"
+                )
+            )
+        try:
+            if _t3_settings(target)[0] != original:
+                raise McpSetupError(
+                    "T3 settings changed during installation. Retry.",
+                    "MCP_SETUP_CONFLICT",
+                )
+            temporary.replace(target)
+        finally:
+            temporary.unlink(missing_ok=True)
+    return {
+        "schema": "factory.mcp.install.v1",
+        "marker": "FACTORY_T3_MCP_INSTALLED",
+        "state": "already_current" if current is not None else "installed",
+        "client": "t3",
+        "target": str(target),
+        "project_id": project_id,
+        "connection": entry,
+        "next_action": "Restart the T3 agent session and inspect Code Factory tools.",
+    }
+
+
 def install_project_mcp_config(
-    root: Path | str, client: str, confirmation: str
+    root: Path | str,
+    client: str,
+    confirmation: str,
+    *,
+    t3_home: Path | None = None,
+    t3_project_id: str | None = None,
 ) -> dict[str, object]:
     """Merge one secret-free project MCP entry after exact human confirmation."""
     workspace = _workspace(root)
     normalized = _validated_install_client(client)
     _require_install_confirmation(normalized, confirmation)
+    if normalized == "t3":
+        return _install_t3_config(workspace, t3_home, t3_project_id)
+    if t3_home is not None or t3_project_id is not None:
+        raise McpSetupError(
+            "T3 settings options require --client t3", "MCP_CLIENT_REJECTED"
+        )
     if normalized == "copilot":
         return _install_copilot_agent(workspace)
     return _install_junie_config(workspace)

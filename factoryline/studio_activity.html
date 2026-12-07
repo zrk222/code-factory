@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Code Factory · Live activity</title>
+<style>
+:root{color-scheme:dark;--bg:#10151d;--panel:#1b2532;--edge:#506174;--text:#f2f6fb;--sub:#b4c5d6;--active:#76e4c2}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:1rem/1.6 system-ui,sans-serif}
+main{max-width:60rem;margin:auto;padding:clamp(1rem,4vw,2.5rem)}
+header,.handoff{display:flex;flex-wrap:wrap;align-items:center;gap:.6rem 1rem}
+header{justify-content:space-between}
+h1{font-size:clamp(1.45rem,4vw,2.3rem);margin:0}
+h2{font-size:1.2rem;margin:0 0 .4rem}
+p{margin:.45rem 0;color:var(--sub)}
+a{color:var(--active);text-underline-offset:.2em}
+a:focus-visible,button:focus-visible{outline:3px solid var(--active);outline-offset:4px}
+.summary,.details{margin-block:1.2rem;padding:1rem 1.25rem;border:1px solid var(--edge);border-radius:.8rem;background:var(--panel)}
+.bricks{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr));gap:.65rem}
+button{display:block;min-height:4.6rem;text-align:left;color:var(--text);font:inherit;padding:.7rem .9rem;border:1px solid var(--edge);border-radius:.65rem;background:linear-gradient(#263344,#1a2431);cursor:pointer;transition:border-color .18s,background-color .18s;box-shadow:0 2px 0 #080c12}
+button:hover{border-color:var(--sub)}
+button[aria-pressed=true]{border-color:var(--active)}
+button[data-working=true]{background:#164038}
+button span{display:block;font-size:.84rem;color:var(--sub)}
+strong,li,p{overflow-wrap:anywhere}
+.handoff svg{width:3rem;height:1.2rem;flex:none;color:var(--active)}
+.route{stroke-dasharray:4 4}
+.handoff[data-moving=true] .route{animation:flow .8s linear infinite}
+@keyframes flow{to{stroke-dashoffset:-16}}
+@media(prefers-reduced-motion:reduce){.route{animation:none!important}button{transition:none}}
+[hidden]{display:none}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <h1>Code Factory activity</h1>
+  <a href="/graph-ops">Open evidence</a>
+</header>
+<section class="summary" aria-labelledby="run-heading">
+  <h2 id="run-heading">Current run</h2>
+  <p id="run-status" role="status">Connecting to this workspace…</p>
+  <p id="stage-count"></p>
+  <div class="handoff" id="handoff" hidden>
+    <span id="from"></span>
+    <svg aria-hidden="true" viewBox="0 0 48 16" fill="none" stroke="currentColor" stroke-width="2"><path class="route" d="M2 8h40"/><path d="m38 3 5 5-5 5"/></svg>
+    <span id="to"></span>
+  </div>
+</section>
+<div class="bricks" id="bricks" aria-label="Inspect a brick"></div>
+<section class="details" id="details" aria-labelledby="detail-title">
+  <h2 id="detail-title"></h2>
+  <p id="detail-role"></p>
+  <ul id="stages"></ul>
+  <p id="no-stage">No activity observed for this brick in the current run.</p>
+</section>
+</main>
+<script>
+const token = __FACTORY_STUDIO_TOKEN__;
+const bricks = {
+  specline: ["SpecLine", "Reviews intent and binds the spec and plan."],
+  forgeline: ["ForgeLine", "Builds the feature and checks its behavior."],
+  hsf: ["HSF", "Compiles reviewed decisions and runs their acceptance cases."],
+  prestige: ["Prestige", "Checks design contracts and captured UI evidence."],
+  appforge: ["AppForge", "Builds app targets and assembles delivery evidence."],
+  janitor: ["The Janitor", "Checks readiness and reports hygiene advice."]
+};
+const byId = id => document.getElementById(id);
+const write = (id, value) => {
+  const element = byId(id);
+  if (element.textContent !== value) element.textContent = value;
+};
+const label = key => Object.hasOwn(bricks, key) ? bricks[key][0] : "Factory";
+const stageName = value => String(value ?? "").replaceAll("_", " ").slice(0, 120);
+const completed = row => ({ok: "Completed", failed: "Failed", skipped: "Skipped", "would-run": "Planned"})[row.status] ?? "Observed";
+let selected = "specline";
+let live = {};
+let timer;
+let pending = false;
+const buttons = new Map();
+for (const [key, [name]] of Object.entries(bricks)) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.append(name, document.createElement("span"));
+  button.setAttribute("aria-controls", "details");
+  button.onclick = () => { selected = key; render(); };
+  byId("bricks").append(button);
+  buttons.set(key, button);
+}
+function render() {
+  const current = live.status === "active" ? live.current_stage : null;
+  const recent = Array.isArray(live.recent_stages) ? live.recent_stages.slice(-12) : [];
+  const status = ({active: "Running", completed: "Completed", finished: "Completed", waiting_for_human: "Waiting for input", halted: "Stopped at a gate", failed: "Failed", cancelled: "Stopped", stale: "Waiting for a new heartbeat"})[live.status];
+  const detail = current ? ` · ${label(current.module)} · ${stageName(current.stage)}` : "";
+  const blocker = !current && (live.paused_at || live.halted_at);
+  write("run-status", live.available ? `${status ?? stageName(live.status)}${detail || (blocker ? " · " + stageName(blocker) : "")}` : "Waiting for Assembly activity in this workspace.");
+  write("stage-count", live.available ? `${live.completed_stages ?? 0} completed · ${live.failed_stages ?? 0} failed · ${live.skipped_stages ?? 0} skipped` : "");
+  const previous = recent.at(-1);
+  const transition = current && previous?.module !== current.module && previous?.status === "ok";
+  byId("handoff").hidden = !transition;
+  byId("handoff").dataset.moving = String(Boolean(transition));
+  if (transition) {
+    write("from", label(previous.module));
+    write("to", label(current.module));
+  }
+  for (const [key, button] of buttons) {
+    const working = current?.module === key;
+    const last = recent.findLast(row => row.module === key);
+    button.dataset.working = String(working);
+    button.setAttribute("aria-pressed", String(key === selected));
+    const text = working ? `Running · ${stageName(current.stage)}` : last ? completed(last) : "No observed stage";
+    if (button.lastElementChild.textContent !== text) button.lastElementChild.textContent = text;
+  }
+  write("detail-title", bricks[selected][0]);
+  write("detail-role", bricks[selected][1]);
+  const rows = recent.filter(row => row.module === selected).map(row => `${completed(row)} · ${stageName(row.stage)}`);
+  if (current?.module === selected) rows.push(`Running · ${stageName(current.stage)}`);
+  byId("no-stage").hidden = rows.length > 0;
+  byId("stages").replaceChildren(...rows.map(text => Object.assign(document.createElement("li"), {textContent:text})));
+}
+async function refresh() {
+  clearTimeout(timer);
+  if (document.hidden || pending) return;
+  pending = true;
+  try {
+    const response = await fetch("/api/activity", {headers: {"X-Factory-Studio-Token": token}, signal: AbortSignal.timeout(3000)});
+    if (!response.ok) throw new Error("Activity unavailable");
+    live = await response.json();
+    render();
+  } catch {
+    live = {};
+    render();
+    write("run-status", "Connection lost. Reconnecting to this workspace…");
+  } finally {
+    pending = false;
+    if (!document.hidden) timer = setTimeout(refresh, live.status === "active" ? 750 : 1600);
+  }
+}
+document.addEventListener("visibilitychange", refresh);
+render();
+refresh();
+</script>
+</body>
+</html>

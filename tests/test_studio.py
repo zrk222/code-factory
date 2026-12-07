@@ -318,6 +318,46 @@ def test_studio_savings_records_exact_pair_and_rejects_path_escape(tmp_path):
         )
 
 
+def test_activity_view_requests_the_workspace_token(tmp_path):
+    from factoryline.live_activity import LiveActivity
+
+    activity = LiveActivity(tmp_path, "run-a", "refunds", 3)
+    activity.start()
+    activity.stage_started("hsf", "compile")
+    server, token = create_server(tmp_path, activity=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    client = HTTPConnection("127.0.0.1", server.server_port, timeout=3)
+    try:
+        client.request("GET", "/")
+        response = client.getresponse()
+        page = response.read().decode("utf-8")
+        assert response.status == 200
+        assert "Code Factory activity" in page
+        assert "__FACTORY_STUDIO_TOKEN__" not in page
+        assert token in page
+
+        for headers in ({}, {"X-Factory-Studio-Token": "another-viewer"}):
+            client.request("GET", "/api/activity", headers=headers)
+            response = client.getresponse()
+            assert response.status == 403
+            response.read()
+
+        client.request(
+            "GET", "/api/activity", headers={"X-Factory-Studio-Token": token}
+        )
+        response = client.getresponse()
+        assert response.status == 200
+        value = json.loads(response.read())
+        assert value["run_id"] == "run-a"
+        assert value["current_stage"]["module"] == "hsf"
+    finally:
+        client.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=3)
+
+
 def test_studio_status_is_exact_and_loopback_only(tmp_path: Path):
     status = studio_status(tmp_path, 4321)
     assert status["marker"] == "STUDIO_STATUS_EXACT"
@@ -2518,7 +2558,8 @@ def test_handler_binding_and_serve_lifecycle(tmp_path: Path, monkeypatch, capsys
             events.append("closed")
 
     monkeypatch.setattr(
-        "factoryline.studio.create_server", lambda root, port: (FakeServer(), "token")
+        "factoryline.studio.create_server",
+        lambda root, port, **kwargs: (FakeServer(), "token"),
     )
     serve_studio(tmp_path, open_browser=False, on_started=events.append)
 

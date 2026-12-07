@@ -208,6 +208,7 @@ def test_python_wheel_data_is_explicit_and_does_not_depend_on_package_discovery(
         "data/janitor/specs/janitor-rotation.yml",
         "data/janitor/goldens/janitor_rotation/cases.jsonl",
         "studio_janitor.html",
+        "studio_activity.html",
     }.issubset(options["package-data"]["factoryline"])
 
 
@@ -720,6 +721,12 @@ def test_wheel_resources_are_specific_and_generated_bytecode_is_excluded():
         "scripts/recall_harness.mjs",
         "scripts/recall_coverage.mjs",
         "scripts/recall_losses.mjs",
+        "scripts/lead_hunter_cli.mjs",
+        "scripts/lead_hunter.mjs",
+        "scripts/lead_router_cli.mjs",
+        "scripts/lead_router.mjs",
+        "scripts/sink_coverage_cli.mjs",
+        "scripts/sink_coverage.mjs",
     }
     shipped = {Path(path).name for path in observer_files}
     for path in observer_files:
