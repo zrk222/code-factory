@@ -524,12 +524,12 @@ jobs:
           if-no-files-found: error
 
   macos-primary-test-shards:
-    name: macos-latest Python 3.12 primary shard ${{ matrix.shard }}/4
+    name: macos-latest Python 3.12 primary shard ${{ matrix.shard }}/2
     runs-on: macos-26
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2]
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -544,7 +544,7 @@ jobs:
         run: python -m pip install -e ".[dev,enterprise]"
       - name: Test macOS shard without runtime coverage
         run: >-
-          python -m pytest -n 2 -q --factory-ci-shard=${{ matrix.shard }}/4
+          python -m pytest -n 2 -q --factory-ci-shard=${{ matrix.shard }}/2
           --junitxml=pytest-results.xml --durations=20
       - name: Upload macOS shard test results
         if: always()

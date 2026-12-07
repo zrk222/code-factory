@@ -749,10 +749,11 @@ def test_ci_runs_native_python_matrix_on_all_supported_host_families() -> None:
     macos = jobs["macos-primary-test-shards"]
     assert primary["runs-on"] == "ubuntu-latest"
     assert macos["runs-on"] == "macos-26"
-    assert (
-        primary["strategy"]["matrix"]
-        == macos["strategy"]["matrix"]
-        == {"shard": [1, 2, 3, 4]}
+    assert primary["strategy"]["matrix"] == {"shard": [1, 2, 3, 4]}
+    assert macos["strategy"]["matrix"] == {"shard": [1, 2]}
+    assert any(
+        "--factory-ci-shard=${{ matrix.shard }}/2" in step.get("run", "")
+        for step in macos["steps"]
     )
     assert primary["timeout-minutes"] == macos["timeout-minutes"] == 25
     assert jobs["test"]["needs"] == "primary-test-shards"
