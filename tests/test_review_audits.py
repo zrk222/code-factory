@@ -4404,9 +4404,11 @@ def test_runtime_oracle_config_missing_primary_and_unbound_conftest_fail_closed(
         )
 
 
-def test_runtime_oracle_config_rejects_duplicate_scan_bindings(tmp_path):
-    from factoryline.review_audits import runtime_config_sources
-    from factoryline.runtime_audit_common import RuntimeAuditError
+def test_bind_runtime_config_sources_rejects_duplicate_or_malformed_bindings(tmp_path):
+    from factoryline.runtime_audit_common import (
+        RuntimeAuditError,
+        bind_runtime_config_sources,
+    )
 
     row = {
         "path": "test_case.py",
@@ -4424,9 +4426,7 @@ def test_runtime_oracle_config_rejects_duplicate_scan_bindings(tmp_path):
             "oracle_context": {"configuration_sources": []},
         }
         with pytest.raises(RuntimeAuditError, match="scan bindings are malformed"):
-            runtime_config_sources(
-                tmp_path, core, row, "factory.test-oracle-verification.v3"
-            )
+            bind_runtime_config_sources(tmp_path, core, row, {"state": "missing"})
 
 
 def test_runtime_oracle_config_rejects_stale_active_config_binding(tmp_path):
