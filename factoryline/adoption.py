@@ -1379,7 +1379,7 @@ def _native_worker_lane(
         state=state,
         applicable=True,
         result=result,
-        basis="Signed manifest and authorization checked by the existing isolated Docker worker engine.",
+        basis="Worker execution reports the boundary declared by its signed manifest, with authorization and trust-root checks.",
         next_action=action
         if error
         else "Inspect native gaps and repairs; obtain independent agent review for this run before release.",

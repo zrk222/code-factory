@@ -565,7 +565,9 @@ def _visual_runtime_negative_controls(
                 not in (tmp_path / artifact["path"]).read_text()
             )
     behavior["mode"] = "stuck"
-    assert run()["decision"] == "INCOMPLETE"
+    stuck = run()
+    assert stuck["decision"] == "INCOMPLETE"
+    assert stuck["cases"][0]["capture_stage"] == "action"
     behavior["mode"] = "ready"
     case["response"]["correlation"]["value"] = "wrong-owned-action"
     wrong_action = run()
@@ -751,6 +753,27 @@ def test_prestige_pinned_prooflab_cohort_keeps_seven_protected_hits(
         verify_prestige_design(tmp_path, "prooflab", "browser.json")
 
 
+def test_visual_capture_preserves_first_failed_stage(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    from factoryline import full_stack_ux_harness as harness
+
+    browser = Mock()
+    context = browser.new_context.return_value
+    page = context.new_page.return_value
+    page.goto.side_effect = RuntimeError("navigation failed")
+    page.screenshot.side_effect = OSError("evidence capture failed")
+    monkeypatch.setattr(harness, "_visual_budget", lambda *_: 100)
+    contract = _visual_contract(tmp_path)
+    case = contract["cases"][0]
+
+    observed = harness._visual_capture(browser, tmp_path, tmp_path, contract, case, 0)
+
+    assert observed["capture_stage"] == "navigation"
+    assert observed["capture_error"] == "RuntimeError"
+    context.close.assert_called_once_with()
+
+
 def test_visual_real_browser_pixels_semantics_runtime_and_prestige(tmp_path, capsys):
     """Exposed local detector acceptance, never a production accuracy claim."""
     from http.server import ThreadingHTTPServer
@@ -862,7 +885,13 @@ def test_visual_real_browser_pixels_semantics_runtime_and_prestige(tmp_path, cap
             [
                 {
                     key: case.get(key)
-                    for key in ("id", "capture_error", "timed_out", "duration_ms")
+                    for key in (
+                        "id",
+                        "capture_error",
+                        "capture_stage",
+                        "timed_out",
+                        "duration_ms",
+                    )
                 }
                 for case in proposed["cases"]
             ],

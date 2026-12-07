@@ -25,10 +25,15 @@ Scan a Python project in one command with
 Use your current tests and CI alongside the scan.
 
 First Proof and the static scan run locally without Docker or a model API key.
-A full scan runs any authorized workers configured for the workspace. It
-reports incomplete coverage when required worker evidence is missing.
+A full scan uses a signed workspace plan and reports incomplete coverage
+when a required worker is unavailable. The verified host-native OpenGrep
+worker covers the static pattern lane. The full six-family plan also
+requires its other signed workers and their configured runtimes.
+
 Optional model-assisted review can use an agent you already have authorized
 by [exchanging review packets](../deploy/deep-adapters/hunter/README.md).
+The [managed keyless reviewer](../.github/workflows/deep-audit-keyless-reviewer.yml)
+runs pinned local inference within its approved GitHub Actions workflow.
 
 | Choose this when you want to… | Run |
 | --- | --- |

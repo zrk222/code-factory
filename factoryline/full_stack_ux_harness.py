@@ -1080,7 +1080,8 @@ def _visual_capture(browser, root, output, contract, case, index):
     )
     context.route_web_socket("**/*", lambda socket: socket.close())
     page = context.new_page()
-    observed = {"id": case["id"], "artifacts": [], "capture_error": None}
+    observed = {"id": case["id"], "artifacts": []}
+    stage = "navigation"
     responses = []
     try:
         page.goto(
@@ -1088,21 +1089,26 @@ def _visual_capture(browser, root, output, contract, case, index):
             wait_until="domcontentloaded",
             timeout=_visual_budget(page, deadline),
         )
+        stage = "initial_semantics"
         _visual_budget(page, deadline)
         observed["before_action"] = _visual_element(page, case)
         observed["action_identity"] = _visual_action_identity(page, case)
+        stage = "action"
         if observed["action_identity"]:
             observed.update(
                 _visual_action(page, case, contract["target"], deadline, responses)
             )
+        stage = "terminal_semantics"
         _visual_budget(page, deadline)
         observed.update(_visual_element(page, case))
         _visual_budget(page, deadline)
+        stage = "style"
         observed["tokens"] = [_visual_style(page, token) for token in case["tokens"]]
     except Exception as error:
-        observed["capture_error"] = type(error).__name__
+        _visual_capture_failure(observed, stage, error)
     finally:
         try:
+            stage = "screenshot"
             screenshot = output / f"case-{index}.png"
             page.screenshot(
                 path=str(screenshot),
@@ -1111,6 +1117,7 @@ def _visual_capture(browser, root, output, contract, case, index):
             )
             observed["screenshot"] = _visual_artifact(root, screenshot, "screenshot")
             observed["artifacts"].append(observed["screenshot"])
+            stage = "accessibility"
             snapshot = output / f"case-{index}.accessibility.json"
             _visual_write(
                 snapshot,
@@ -1124,23 +1131,30 @@ def _visual_capture(browser, root, output, contract, case, index):
                 _visual_artifact(root, snapshot, "accessibility")
             )
         except Exception as error:
-            observed["capture_error"] = type(error).__name__
+            _visual_capture_failure(observed, stage, error)
         finally:
             observed["response_count"] = len(responses)
             if len(responses) == 1:
                 try:
+                    stage = "response_evidence"
                     observed["response"] = _visual_response_observation(
                         responses[0], case["response"]
                     )
                     _visual_budget(page, deadline)
                 except Exception as error:
-                    observed["capture_error"] = type(error).__name__
+                    _visual_capture_failure(observed, stage, error)
             context.close()
+    observed.setdefault("capture_error", None)
     observed["duration_ms"] = int((time.monotonic() - started) * 1000)
     observed["timed_out"] = (
         observed.get("timed_out", False) or observed["duration_ms"] > case["timeout_ms"]
     )
     return observed
+
+
+def _visual_capture_failure(observed, stage, error):
+    observed.setdefault("capture_error", type(error).__name__)
+    observed.setdefault("capture_stage", stage)
 
 
 def _visual_route(route, target, deadline):
@@ -1218,10 +1232,8 @@ def _visual_action(page, case, target, deadline, responses):
             state_count=state.count(),
             state_visible=state.is_visible(),
         )
-    except BrowserTimeout:
-        result["timed_out"] = True
-    except AssertionError:
-        result["timed_out"] = True
+    except (BrowserTimeout, AssertionError):
+        result.update(timed_out=True, capture_stage="action")
     return result
 
 
