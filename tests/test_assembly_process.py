@@ -746,19 +746,21 @@ def test_ci_runs_native_python_matrix_on_all_supported_host_families() -> None:
     jobs = yaml.safe_load(workflow)["jobs"]
     runner = "${{ matrix.os == 'macos-latest' && 'macos-15-intel' || matrix.os }}"
     primary = jobs["primary-test-shards"]
-    assert primary["runs-on"] == (
-        "${{ matrix.os == 'macos-latest' && 'macos-15' || matrix.os }}"
+    macos = jobs["macos-primary-test-shards"]
+    assert primary["runs-on"] == "ubuntu-latest"
+    assert macos["runs-on"] == "macos-15"
+    assert (
+        primary["strategy"]["matrix"]
+        == macos["strategy"]["matrix"]
+        == {"shard": [1, 2, 3, 4]}
     )
-    assert primary["strategy"]["matrix"] == {
-        "os": ["ubuntu-latest", "macos-latest"],
-        "shard": [1, 2, 3, 4],
-        "include": [
-            {"os": "ubuntu-latest", "python": "3.11"},
-            {"os": "macos-latest", "python": "3.12"},
-        ],
-    }
-    assert primary["timeout-minutes"] == 25
+    assert primary["timeout-minutes"] == macos["timeout-minutes"] == 25
     assert jobs["test"]["needs"] == "primary-test-shards"
+    assert jobs["macos-test"]["needs"] == "macos-primary-test-shards"
+    assert jobs["macos-test"]["name"] == "test (macos-latest, 3.12)"
+    assert jobs["macos-test"]["steps"][0]["run"] == (
+        'test "${{ needs.macos-primary-test-shards.result }}" = success'
+    )
     assert jobs["native-process-parity"]["runs-on"] == runner
     assert "native-process-parity:" in workflow
     assert "os: [ubuntu-latest, macos-latest]" in workflow
