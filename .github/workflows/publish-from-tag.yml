@@ -1,0 +1,66 @@
+name: publish-from-tag
+
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions: {}
+
+concurrency:
+  group: publish-from-tag-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  dispatch:
+    if: >-
+      github.repository == 'zrk222/code-factory' &&
+      github.event.sender.login == 'zrk222' && github.triggering_actor == 'zrk222' &&
+      github.event.created && !github.event.deleted && !github.event.forced
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Resolve the owner-approved tag and dispatch from main
+        env:
+          EVENT_AFTER: ${{ github.event.after }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 0
+          tag="${GITHUB_REF#refs/tags/}"
+          git fetch --no-tags origin "$GITHUB_REF"
+          tag_object="$(git rev-parse --verify FETCH_HEAD)"
+          if [[ "$(git cat-file -t "$tag_object")" != tag ]]; then
+            echo "Automatic publication requires an annotated tag."
+            exit 0
+          fi
+          if ! git cat-file tag "$tag_object" | sed '1,/^$/d' | grep -Fx 'Code Factory publication: core'; then
+            echo "The tag has no automatic core publication approval."
+            exit 0
+          fi
+          commit="$(git rev-parse --verify 'FETCH_HEAD^{commit}')"
+          [[ "$EVENT_AFTER" == "$tag_object" || "$EVENT_AFTER" == "$commit" ]]
+          [[ "$GITHUB_SHA" == "$tag_object" || "$GITHUB_SHA" == "$commit" ]]
+          git merge-base --is-ancestor "$commit" origin/main
+
+          workflows="repos/$GITHUB_REPOSITORY/actions/workflows/publish.yml"
+          title="Publish core $tag at $commit"
+          existing="$(gh api --paginate "$workflows/runs?event=workflow_dispatch&branch=main&per_page=100" \
+            --jq '.workflow_runs[] | select(.status != "completed" or .conclusion == "success") | .display_title')"
+          if grep -Fxq "$title" <<< "$existing"; then
+            echo "Publication for $tag at $commit already has an active or successful dispatch."
+            exit 0
+          fi
+          # The publisher still requires an existing draft and verified signed main receipt.
+          run_id="$(gh api --method POST -H 'X-GitHub-Api-Version: 2026-03-10' "$workflows/dispatches" \
+            -f ref=main -f "inputs[release_tag]=$tag" -f "inputs[approved_source_sha]=$commit" \
+            -f 'inputs[core_only]=true' --jq '.workflow_run_id')"
+          [[ "$run_id" =~ ^[1-9][0-9]*$ ]]
+          echo "Dispatched protected core publication for $tag at $commit (run $run_id)."

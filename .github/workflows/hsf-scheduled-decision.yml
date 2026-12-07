@@ -1,0 +1,99 @@
+name: reusable-hsf-structured-decision
+
+on:
+  workflow_call:
+    inputs:
+      artifact:
+        description: Repository-relative compiled Python artifact with an adjacent .py.sig
+        required: true
+        type: string
+      artifact_sha256:
+        required: true
+        type: string
+      public_key:
+        description: Repository-relative approved Ed25519 public key
+        required: true
+        type: string
+      public_key_sha256:
+        required: true
+        type: string
+      extracted_input:
+        description: Repository-relative JSON object containing non-secret structured fields
+        required: true
+        type: string
+      extracted_input_sha256:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  decision:
+    if: ${{ github.ref_protected && github.ref_type == 'branch' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.12"
+      - name: Install HSF
+        run: python -I -m pip install code-factory-3-compile==0.6.0
+      - name: Verify inputs and run the structured decision
+        env:
+          ARTIFACT: ${{ inputs.artifact }}
+          ARTIFACT_SHA256: ${{ inputs.artifact_sha256 }}
+          PUBLIC_KEY: ${{ inputs.public_key }}
+          PUBLIC_KEY_SHA256: ${{ inputs.public_key_sha256 }}
+          EXTRACTED_INPUT: ${{ inputs.extracted_input }}
+          EXTRACTED_INPUT_SHA256: ${{ inputs.extracted_input_sha256 }}
+        run: |
+          python -I - <<'PY'
+          import hashlib
+          import os
+          from pathlib import Path
+          import re
+          import subprocess
+
+          root = Path(os.environ["GITHUB_WORKSPACE"]).resolve(strict=True)
+
+          def checked_file(label, relative):
+              path = root / relative
+              resolved = path.resolve()
+              if relative.is_absolute() or ".." in relative.parts or resolved != path:
+                  raise SystemExit(f"{label} must be a repository-relative path without traversal or symlinks")
+              if not resolved.is_relative_to(root) or not resolved.is_file():
+                  raise SystemExit(f"{label} must be a file inside the workspace")
+              return resolved
+
+          def pinned_file(label):
+              path = checked_file(label, Path(os.environ[label]))
+              expected = os.environ[f"{label}_SHA256"]
+              if not re.fullmatch(r"[0-9a-f]{64}", expected):
+                  raise SystemExit(f"{label} requires a lowercase SHA-256")
+              with path.open("rb") as stream:
+                  actual = hashlib.file_digest(stream, "sha256").hexdigest()
+              if actual != expected:
+                  raise SystemExit(f"{label} SHA-256 mismatch")
+              return path
+
+          artifact = pinned_file("ARTIFACT")
+          if artifact.suffix != ".py":
+              raise SystemExit("ARTIFACT must be compiled Python")
+          checked_file("ARTIFACT signature", artifact.with_suffix(".py.sig").relative_to(root))
+          key = pinned_file("PUBLIC_KEY")
+          fields = pinned_file("EXTRACTED_INPUT")
+          if fields.stat().st_size > 16384:
+              raise SystemExit("EXTRACTED_INPUT must fit in 16 KiB")
+
+          result = subprocess.run([
+              "hsf", "run", str(artifact), "--structured-only",
+              "--trusted-public-key", str(key), "--expected-sha", os.environ["ARTIFACT_SHA256"],
+              f"--extracted={fields.read_text(encoding='utf-8')}",
+          ], cwd=os.environ["RUNNER_TEMP"])
+          raise SystemExit(result.returncode)
+          PY

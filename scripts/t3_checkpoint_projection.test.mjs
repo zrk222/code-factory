@@ -15,6 +15,7 @@ test("watcher help requires no session or worktree", () => {
   const help = execFileSync(process.execPath, [watcher, "--help"], { encoding: "utf8" });
   assert.match(help, /^Usage:/);
   assert.match(help, /--session-file PATH/);
+  assert.match(help, /--current-thread/);
   assert.match(help, /--bind-mission FEATURE/);
 });
 
@@ -90,11 +91,24 @@ test("T3 full projection resolves exact linked-worktree checkpoint pair", async 
   await reject((p) => { p.checkpoints[1].ref = p.checkpoints[0].ref; }, /missing, stale, or ambiguous/);
   await reject((p) => { p.checkpoints[1].runId = "run:other"; }, /does not belong/);
   await reject((p) => { p.runs.push({ ...run, ordinal: 2, status: "running" }); }, /latest run/);
+  let snapshotReads = 0;
+  let projectAfterFirstRead = projectId;
   const preview = createServer((request, response) => {
     response.setHeader("Content-Type", "application/json");
-    response.end(JSON.stringify(request.url === "/.well-known/t3/environment"
-      ? { serverVersion: "0.1.14", orchestrationProtocolVersion: 2, environmentId: "environment" }
-      : snapshot));
+    if (request.url === "/.well-known/t3/environment") {
+      response.end(JSON.stringify({ serverVersion: "0.1.14", orchestrationProtocolVersion: 2,
+        environmentId: "environment" }));
+      return;
+    }
+    if (request.url !== `/api/orchestration/threads/${encodeURIComponent(threadId)}`
+      || request.headers.cookie !== `t3_session_${preview.address().port}_ab01=fixture-only`
+      || request.headers["x-t3-orchestration-protocol"] !== "2") {
+      response.writeHead(403).end();
+      return;
+    }
+    const current = structuredClone(snapshot);
+    if (++snapshotReads > 1) current.projection.thread.projectId = projectAfterFirstRead;
+    response.end(JSON.stringify(current));
   });
   await new Promise((resolve) => preview.listen(0, "127.0.0.1", resolve));
   t.after(() => preview.close());
@@ -135,6 +149,27 @@ test("T3 full projection resolves exact linked-worktree checkpoint pair", async 
     runReader(["--snapshot", join(folder, "detached.json")]),
     (error) => error.code === 2 && /requires a live/.test(error.stderr),
   );
+
+  const runCurrent = (root, args = [], thread = threadId) => promisify(execFile)(process.execPath, [
+    fileURLToPath(new URL("./t3_checkpoint_projection.mjs", import.meta.url)),
+    "--current-thread", "--environment-id", registration.environmentId, "--worktree", root,
+    "--url", origin, "--session-file", session, ...args,
+  ], { cwd: folder, env: { ...process.env, T3CODE_THREAD_ID: thread }, timeout: 15000 });
+  assert.deepEqual(JSON.parse((await runCurrent(worktree)).stdout), receipt);
+  const currentMission = await runCurrent(worktree, ["--mission", "--factory", process.execPath]);
+  assert.deepEqual(JSON.parse(currentMission.stdout), mission);
+  const refused = (reason) => (error) => error.code === 2 && reason.test(error.stderr);
+  await assert.rejects(runCurrent(sibling), refused(/does not target/));
+  await assert.rejects(runCurrent(main), refused(/linked Git worktree/));
+  await assert.rejects(runCurrent(worktree, [], "other-thread"), refused(/HTTP 403/));
+  await assert.rejects(runCurrent(worktree, [], ""), refused(/T3CODE_THREAD_ID/));
+  await assert.rejects(runCurrent(worktree, [], ".."), refused(/supply registration/));
+  await assert.rejects(runCurrent(worktree, ["--project-id", projectId]), refused(/explicit project or thread IDs/));
+  await assert.rejects(runCurrent(worktree, ["--thread-id", threadId]), refused(/explicit project or thread IDs/));
+  await assert.rejects(runCurrent(worktree, ["--snapshot", "detached.json"]), refused(/requires live intake/));
+  snapshotReads = 0;
+  projectAfterFirstRead = "project:changed";
+  await assert.rejects(runCurrent(worktree), refused(/full snapshot for the registered thread/));
 
   git(worktree, "update-ref", "-d", snapshot.projection.checkpoints[1].ref);
   await assert.rejects(resolveCheckpoint(snapshot, registration));

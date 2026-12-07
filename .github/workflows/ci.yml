@@ -810,6 +810,9 @@ jobs:
         run: >-
           python -m pytest -q
           tests/test_loop_passport.py::test_hsf_admission_advice_routes_extraction_failure_to_human_review
+          tests/test_adoption.py::test_run_first_proof_typescript_uses_reviewed_mutant_without_changing_source
+          tests/test_adoption.py::test_t3_typescript_snapshot_binds_proof_to_the_changed_git_candidate
+          tests/test_adoption.py::test_require_strict_t3_spec_rejects_missing_and_stale_gates
       - run: factory doctor --strict
       - name: Build and verify five-brick Factory Passport
         shell: bash

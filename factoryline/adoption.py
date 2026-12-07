@@ -216,6 +216,109 @@ def _workspace_path(root: Path, path: Path) -> Path:
     return resolved
 
 
+def _read_reviewed_typescript_manifest(path: Path) -> tuple[bytes, dict]:
+    """Read the same bounded manifest for standalone and checkpoint proofs."""
+    if not path.is_file() or path.stat().st_size > 64_000:
+        raise AdoptionError(
+            "E_FIRST_PROOF_TS_MANIFEST", "Use a local mutant manifest under 64 KB"
+        )
+    content = path.read_bytes()
+    manifest = json.loads(content)
+    if not isinstance(manifest, dict):
+        raise AdoptionError(
+            "E_FIRST_PROOF_TS_MANIFEST", "The mutant manifest must be a JSON object"
+        )
+    return content, manifest
+
+
+def _reviewed_typescript_mutant(root: Path, manifest: dict) -> Path:
+    """Require one explicitly reviewed JavaScript or TypeScript source change."""
+    mutants = manifest.get("mutants")
+    if (
+        manifest.get("schema") != "forgeline.typescript_mutants.v1"
+        or not isinstance(mutants, list)
+        or len(mutants) != 1
+        or not isinstance(mutants[0], dict)
+    ):
+        raise AdoptionError(
+            "E_FIRST_PROOF_TS_MANIFEST",
+            "Declare one reviewed mutant in a ForgeLine manifest",
+        )
+    mutant = mutants[0]
+    relative = Path(mutant["path"])
+    if relative.drive or relative.is_absolute() or ".." in relative.parts:
+        raise AdoptionError(
+            "E_ADOPTION_PATH_ESCAPE", "The mutant path must be workspace-relative"
+        )
+    source = _workspace_path(root, relative)
+    if (
+        source.suffix
+        not in {".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".mts", ".cts"}
+        or not source.is_file()
+    ):
+        raise AdoptionError(
+            "E_FIRST_PROOF_TS_SOURCE", "Select a JavaScript or TypeScript source file"
+        )
+    timeout = mutant.get("timeout_s", 60)
+    if type(timeout) is not int or not 1 <= timeout <= 60:
+        raise AdoptionError(
+            "E_FIRST_PROOF_TS_TIMEOUT", "Set the test timeout between 1 and 60 seconds"
+        )
+    return source
+
+
+def run_first_proof_typescript(
+    root: Path, manifest_path: Path, *, out_dir: Path | None = None
+) -> dict[str, Any]:
+    """Run one reviewed ForgeLine proof using its disposable workspace."""
+    from tempfile import TemporaryDirectory
+
+    from .contract import write_atomic_json
+
+    root = root.resolve(strict=True)
+    manifest_file = _workspace_path(root, manifest_path)
+    manifest_bytes, manifest = _read_reviewed_typescript_manifest(manifest_file)
+    source = _reviewed_typescript_mutant(root, manifest)
+    source_hash = sha256(source.read_bytes()).hexdigest()
+    manifest_hash = sha256(manifest_bytes).hexdigest()
+    destination = _workspace_path(root, out_dir or Path(".factory/first-proof"))
+    from forgeline.gates.typescript_mutants import verify_typescript_tests
+
+    with TemporaryDirectory(prefix="factory-reviewed-mutant-") as directory:
+        frozen_manifest = Path(directory) / "manifest.json"
+        frozen_manifest.write_bytes(manifest_bytes)
+        checked = verify_typescript_tests(root, "first-proof", frozen_manifest)
+    if sha256(source.read_bytes()).hexdigest() != source_hash:
+        raise AdoptionError(
+            "E_FIRST_PROOF_TS_CHANGED",
+            "The source changed during proof. Run the proof again.",
+        )
+    attribution = checked.attribution.to_dict()
+    missed = any(
+        unit["failure_class"] == "hollow_test" for unit in attribution["units"]
+    )
+    status = "CAUGHT" if checked.passed else "MISSED" if missed else "BLOCKED"
+    receipt = {
+        "schema": "factory.first-proof.typescript.v1",
+        "status": status,
+        "manifest_path": manifest_file.relative_to(root).as_posix(),
+        "manifest_sha256": manifest_hash,
+        "source_path": source.relative_to(root).as_posix(),
+        "source_sha256": source_hash,
+        "attribution": attribution,
+    }
+    proof_path = (
+        destination / f"{manifest_hash[:16]}-{source_hash[:16]}.typescript.json"
+    )
+    sealed = {**receipt, "receipt_sha256": _sha(receipt)}
+    write_atomic_json(proof_path, sealed)
+    if status != "BLOCKED":
+        record_adoption_event(
+            root, "first_proof_completed", evidence_sha256=sealed["receipt_sha256"]
+        )
+    return {**sealed, "receipt_path": str(proof_path)}
+
+
 def _card_facts(receipt: dict[str, Any]) -> dict[str, Any]:
     validated = validate_e2e_proof_receipt(receipt)
     marker = validated["marker"]
@@ -934,6 +1037,12 @@ def adoption_status(root: Path) -> dict[str, Any]:
             "proof_receipt_saved": counts["proof_receipt_saved"],
             "proof_card_saved": counts["proof_card_saved"],
             "seven_day_return": counts["seven_day_return"],
+        },
+        "repeat_use": {
+            "scope": "one local workspace",
+            "first_proof_observed": counts["first_proof_completed"] >= 1,
+            "second_proof_observed": counts["first_proof_completed"] >= 2,
+            "completed_proof_runs": counts["first_proof_completed"],
         },
         "unknown_reason": "Page visits and installs are provider metrics. Local events are not users, conversions, or causal attribution.",
         "privacy": "No central transmission; no project, path, prompt, log, command, user, or provider identity.",
@@ -3519,19 +3628,27 @@ def _t3_checkpoint_proof(
     root: Path,
     checkpoint: dict,
     python: str | None,
+    typescript_manifest: Path | None = None,
 ) -> tuple[str, dict | None, list[dict]]:
     from tempfile import TemporaryDirectory
 
-    interpreter = first_proof_python(root, python)
+    if typescript_manifest is not None:
+        typescript_manifest = _workspace_path(root, typescript_manifest).relative_to(
+            root
+        )
     with TemporaryDirectory(prefix="factory-t3-proof-") as directory:
         snapshot = Path(directory)
         changed, packets = _t3_checkpoint_sources(root, checkpoint, snapshot)
         if not _t3_checkpoint_fresh(root, packets):
             raise ValueError("Live worktree differs from the captured T3 candidate")
+        if typescript_manifest is not None:
+            return _t3_typescript_snapshot(
+                root, snapshot, typescript_manifest, packets, changed
+            )
         proof = None
         try:
             proof = run_first_proof_on_repo(
-                snapshot, python=interpreter, changed_lines=changed
+                snapshot, python=first_proof_python(root, python), changed_lines=changed
             )
         except AdoptionError as exc:
             if exc.code != "E_FIRST_PROOF_NO_CHANGED_CANDIDATE":
@@ -3545,6 +3662,50 @@ def _t3_checkpoint_proof(
         activation["marker"]
     ]
     return result, proof["proof"], packets
+
+
+def _t3_typescript_snapshot(
+    root: Path, snapshot: Path, manifest: Path, packets: list[dict], changed: dict
+) -> tuple[str, dict | None, list[dict]]:
+    """Run the explicitly selected mutant only for a source file in this checkpoint diff."""
+    _, data = _read_reviewed_typescript_manifest(snapshot / manifest)
+    source = _reviewed_typescript_mutant(snapshot, data)
+    if source.relative_to(snapshot).as_posix() not in changed:
+        return "SKIPPED", None, packets
+    try:
+        proof = run_first_proof_typescript(snapshot, manifest)
+    except ImportError as exc:
+        raise AdoptionError(
+            "E_FIRST_PROOF_TS_ENGINE",
+            "JavaScript and TypeScript proof needs the Code Factory [factory] extra",
+        ) from exc
+    if not _t3_checkpoint_fresh(root, packets):
+        raise ValueError("Worktree changed while the checkpoint proof was running")
+    if proof["status"] == "BLOCKED":
+        raise ValueError(
+            "The reviewed JavaScript or TypeScript test could not complete"
+        )
+    proof.pop("receipt_path")
+    return proof["status"], proof, packets
+
+
+def _validate_t3_checkpoint_proof(data: dict) -> None:
+    """Verify a stored native proof with the matching receipt validator."""
+    proof = data["proof"]
+    if proof.get("schema") != "factory.first-proof.typescript.v1":
+        validate_e2e_proof_receipt(proof)
+        return
+    payload = {key: value for key, value in proof.items() if key != "receipt_sha256"}
+    hashes = {packet["path"]: packet["sha256"] for packet in data["source_packets"]}
+    if (
+        proof["receipt_sha256"] != _sha(payload)
+        or proof["status"] != data["status"]
+        or hashes.get(proof["source_path"]) != proof["source_sha256"]
+        or hashes.get(proof["manifest_path"]) != proof["manifest_sha256"]
+    ):
+        raise ValueError(
+            "Checkpoint JavaScript or TypeScript proof failed receipt binding"
+        )
 
 
 def _t3_worktree_head(root: Path) -> str:
@@ -3571,7 +3732,7 @@ def _t3_checkpoint_read(path: Path, root: Path, checkpoint: dict) -> dict:
     if digest != _sha(data) or data["checkpoint"] != checkpoint:
         raise ValueError("Checkpoint proof receipt failed integrity verification")
     if data["status"] != "SKIPPED":
-        validate_e2e_proof_receipt(data["proof"])
+        _validate_t3_checkpoint_proof(data)
     if data.get("worktree_head") not in (
         None,
         _t3_worktree_head(root),
@@ -3584,6 +3745,21 @@ def _t3_checkpoint_read(path: Path, root: Path, checkpoint: dict) -> dict:
     return {**data, "receipt_sha256": digest}
 
 
+def _read_selected_t3_proof(
+    path: Path, root: Path, checkpoint: dict, manifest: Path | None
+) -> dict:
+    receipt = _t3_checkpoint_read(path, root, checkpoint)
+    if (
+        manifest is not None
+        and receipt["status"] in {"CAUGHT", "MISSED", "SKIPPED"}
+        and receipt.get("typescript_manifest") != manifest.as_posix()
+    ):
+        raise ValueError(
+            "This generation already has a different proof. Use the next checkpoint."
+        )
+    return receipt
+
+
 def t3_checkpoint_first_proof(
     root: Path,
     input_path: Path,
@@ -3591,13 +3767,18 @@ def t3_checkpoint_first_proof(
     *,
     python: str | None = None,
     status_only: bool = False,
+    typescript_manifest: Path | None = None,
 ) -> dict:
     """Run once on an exact T3 checkpoint pair or read its still-current outcome."""
     root = root.resolve(strict=True)
     checkpoint = _t3_checkpoint_identity(root, input_path)
+    if typescript_manifest is not None:
+        typescript_manifest = _workspace_path(root, typescript_manifest).relative_to(
+            root
+        )
     path = store.expanduser() / (_sha(checkpoint) + ".json")
     if status_only or path.exists():
-        return _t3_checkpoint_read(path, root, checkpoint)
+        return _read_selected_t3_proof(path, root, checkpoint, typescript_manifest)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     lock = path.with_suffix(".pending")
     try:
@@ -3609,9 +3790,11 @@ def t3_checkpoint_first_proof(
         ) from exc
     try:
         if path.is_file():
-            return _t3_checkpoint_read(path, root, checkpoint)
+            return _read_selected_t3_proof(path, root, checkpoint, typescript_manifest)
         worktree_head = _t3_worktree_head(root)
-        result, proof, packets = _t3_checkpoint_proof(root, checkpoint, python)
+        result, proof, packets = _t3_checkpoint_proof(
+            root, checkpoint, python, typescript_manifest
+        )
         if _t3_worktree_head(root) != worktree_head:
             raise ValueError("Worktree HEAD changed while First Proof was running")
         receipt = {
@@ -3622,6 +3805,8 @@ def t3_checkpoint_first_proof(
             "source_packets": packets,
             "worktree_head": worktree_head,
         }
+        if typescript_manifest is not None:
+            receipt["typescript_manifest"] = typescript_manifest.as_posix()
         receipt["receipt_sha256"] = _sha(receipt)
         _atomic_json(path, receipt)
         return receipt
@@ -3750,8 +3935,44 @@ def _t3_mission_spec(root: Path, feature: str) -> dict | None:
     }
 
 
+def _require_strict_t3_spec(root: Path, feature: str | None) -> None:
+    """Require the current SpecLine gate before creating an intent-bound mission."""
+    from .cli_ops import _janitor_inside
+
+    if not feature or not _T3_MISSION_FEATURE.fullmatch(feature):
+        raise ValueError("Strict mission setup requires a valid feature slug")
+    spec = _t3_mission_spec(root, feature)
+    if spec is None:
+        raise ValueError(
+            f"Create and gate the SpecLine spec for {feature} before binding"
+        )
+    _janitor_inside(root, Path("context/PROGRESS.md"), missing=True)
+    try:
+        from specline.gates import spec_gate_current
+        from specline.spec_lint import validate_spec
+        from specline.strict_lint import strict_errors
+    except ImportError as exc:
+        raise ValueError(
+            "Install the Code Factory [factory] extra for strict mission setup"
+        ) from exc
+    path = root / spec["path"]
+    if (
+        not spec_gate_current(root, feature)
+        or validate_spec(path)
+        or strict_errors(path)
+    ):
+        raise ValueError(
+            f"Run specline strict and specline gate spec for {feature} before binding"
+        )
+
+
 def t3_current_mission(
-    root: Path, input_path: Path, store: Path, *, feature: str | None = None
+    root: Path,
+    input_path: Path,
+    store: Path,
+    *,
+    feature: str | None = None,
+    require_strict_spec: bool = False,
 ) -> dict:
     """Bind or read a T3 mission and summarize its local, advisory receipt references."""
     from .cli_ops import _janitor_inside
@@ -3766,11 +3987,15 @@ def t3_current_mission(
     binding = _janitor_inside(
         store, Path("missions") / f"{mission_id}.json", missing=True
     )
+    if require_strict_spec:
+        _require_strict_t3_spec(root, feature)
     feature = _t3_mission_binding(binding, mission_id, feature)
     head = _t3_worktree_head(root)
     proof_path = _janitor_inside(store, Path(_sha(checkpoint) + ".json"), missing=True)
-    stages = _t3_mission_stages(root, feature) if feature else []
-    spec = _t3_mission_spec(root, feature) if feature else None
+    stages, spec = [], None
+    if feature:
+        stages = _t3_mission_stages(root, feature)
+        spec = _t3_mission_spec(root, feature)
     feedback = _t3_mission_feedback(
         _t3_checkpoint_read(proof_path, root, checkpoint), head
     )

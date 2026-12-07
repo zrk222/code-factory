@@ -57,7 +57,7 @@ function requireCurrentHistory({ checkpoints, runs }) {
   }
 }
 
-async function linkedWorktree(worktree, thread) {
+async function linkedWorktree(worktree, thread = {}) {
   const root = await canonicalPath(worktree);
   // A T3 project opened directly on a linked Git worktree has no T3-managed
   // worktreePath. Its canonical root checkpoint scope is still authoritative.
@@ -187,6 +187,8 @@ async function proofResult(args, registration, record) {
     if (args.status) command.push("--checkpoint-status");
     if (args.mission) command.push("--current-mission");
     if (args["bind-mission"] !== undefined) command.push("--checkpoint-mission", args["bind-mission"]);
+    if (args["strict-spec"]) command.push("--require-strict-spec");
+    if (args["typescript-manifest"]) command.push("--typescript-manifest", args["typescript-manifest"]);
     const output = execFileSync(args.factory ?? "factory", command, {
       encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 180000,
       maxBuffer: 8 * 1024 * 1024,
@@ -289,9 +291,11 @@ async function main() {
     options: {
       ...Object.fromEntries(
         ["environment-id", "project-id", "thread-id", "worktree", "snapshot", "url", "session-file",
-          "checkpoint-store", "factory", "watch", "notify-home", "t3", "bind-mission"].map((key) => [key, { type: "string" }]),
+          "checkpoint-store", "factory", "watch", "notify-home", "t3", "bind-mission", "typescript-manifest"].map((key) => [key, { type: "string" }]),
       ),
       help: { type: "boolean", short: "h" },
+      "strict-spec": { type: "boolean" },
+      "current-thread": { type: "boolean" },
       proof: { type: "boolean" },
       status: { type: "boolean" },
       mission: { type: "boolean" },
@@ -301,17 +305,25 @@ async function main() {
     process.stdout.write([
       "Usage: node t3_checkpoint_projection.mjs --environment-id ID --project-id ID --thread-id ID --worktree PATH",
       "  --snapshot PATH | --url http://127.0.0.1:PORT --session-file PATH",
+      "  With live intake, --current-thread replaces --project-id and --thread-id in a T3 terminal.",
       "  --proof | --status | --watch SECONDS | --mission | --bind-mission FEATURE",
       "  Live watch can send advisory feedback with --notify-home PATH.",
       "",
     ].join("\n"));
     return;
   }
+  const currentThread = args["current-thread"];
   const registration = {
     environmentId: args["environment-id"], projectId: args["project-id"],
-    threadId: args["thread-id"], worktree: args.worktree,
+    threadId: currentThread ? process.env.T3CODE_THREAD_ID : args["thread-id"], worktree: args.worktree,
   };
-  if (![registration.environmentId, registration.projectId, registration.threadId].every(identifier)
+  if (currentThread && (args.snapshot !== undefined || args["thread-id"] !== undefined
+    || args["project-id"] !== undefined || !identifier(registration.threadId))) {
+    blocked("current-thread requires live intake and T3CODE_THREAD_ID without explicit project or thread IDs");
+  }
+  if (![registration.environmentId, registration.threadId].every(identifier)
+    || [".", ".."].includes(registration.threadId)
+    || (!currentThread && !identifier(registration.projectId))
     || !registration.worktree
     || (args.snapshot ? args.url || args["session-file"] : !args.url || !args["session-file"])) {
     blocked("supply registration plus --snapshot or --url with --session-file");
@@ -320,14 +332,23 @@ async function main() {
     blocked("feedback delivery requires an explicitly enabled live watch");
   }
   const wantsMission = args.mission || args["bind-mission"] !== undefined;
-  if (wantsMission && (!args.url || args.watch !== undefined || args.proof || args.status
-    || (args.mission && args["bind-mission"] !== undefined))) {
+  if ((args["strict-spec"] && args["bind-mission"] === undefined)
+    || (wantsMission && (!args.url || args.watch !== undefined || args.proof || args.status
+    || (args.mission && args["bind-mission"] !== undefined)))) {
     blocked("mission requires a live, one-shot checkpoint read or bind");
+  }
+  let initialSnapshot;
+  if (currentThread) {
+    const { root } = await linkedWorktree(registration.worktree);
+    registration.worktree = root;
+    initialSnapshot = await readLocalSnapshot(args.url, args["session-file"], registration);
+    registration.projectId = initialSnapshot?.projection?.thread?.projectId;
+    registeredProjection(initialSnapshot, registration);
   }
   if (args.watch !== undefined) return followCheckpoint(args, registration);
   const snapshot = args.snapshot
     ? JSON.parse(await readFile(args.snapshot, "utf8"))
-    : await readLocalSnapshot(args.url, args["session-file"], registration);
+    : initialSnapshot ?? await readLocalSnapshot(args.url, args["session-file"], registration);
   const record = await resolveCheckpoint(snapshot, registration);
   if (args.url) {
     const current = await resolveCheckpoint(
