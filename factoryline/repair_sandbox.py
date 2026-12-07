@@ -28,6 +28,7 @@ from .change_review import ChangeReviewError, review_change
 from . import atomic_text as _atomic_text
 from . import canonical_sha as _sha
 from . import CodedError
+from .runtime_audit_common import RuntimeAuditError
 
 
 REPAIR_SCOPE_SCHEMA = "factory.repair_scope.v1"
@@ -1285,6 +1286,148 @@ def _clean_base(root: Path, expected: str | None = None) -> str:
 
 def _digest(value: object) -> bool:
     return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+
+def run_docker_control(base: list, args: list, timeout: int = 15) -> tuple[dict, bytes]:
+    """Run a bounded control request against the selected local Docker engine."""
+    from .runtime_audit_process import run_bounded_command
+
+    with tempfile.TemporaryDirectory(prefix="factory-docker-") as temporary:
+        directory = Path(temporary)
+        output = directory / "stdout"
+        facts = run_bounded_command(
+            base + args, directory, timeout, directory, stdout_path=output
+        )
+        raw = output.read_bytes() if output.exists() else b""
+        if (
+            facts["timed_out"]
+            or facts["output_limit_exceeded"]
+            or not facts["cleanup_confirmed"]
+        ):
+            raise RuntimeAuditError(
+                "E_DOCKER_CONTROL",
+                "Docker control request did not complete within bounds",
+            )
+        return facts, raw
+
+
+def verify_local_worker_image(control, base, image: str, control_args: tuple) -> None:
+    """Verify the pinned image is already installed on the selected engine."""
+    local_id = image.startswith("sha256:")
+    field = ".Id" if local_id else ".RepoDigests"
+    facts, raw = control(
+        base,
+        ["image", "inspect", image, "--format", "{{json " + field + "}}"],
+        *control_args,
+    )
+    if facts["exit_code"] != 0:
+        raise RuntimeAuditError(
+            "E_IMAGE_UNAVAILABLE",
+            "Provision the pinned adapter image before running; automatic pulls are disabled",
+        )
+    try:
+        pins = json.loads(raw)
+    except (ValueError, UnicodeError) as exc:
+        raise RuntimeAuditError(
+            "E_IMAGE_PIN", "cannot verify the locally installed image"
+        ) from exc
+    matches = (
+        isinstance(pins, str) and pins == image
+        if local_id
+        else isinstance(pins, list) and image in pins
+    )
+    if not matches:
+        raise RuntimeAuditError(
+            "E_IMAGE_PIN",
+            "installed image does not match the declared immutable digest",
+        )
+
+
+def isolated_worker_argv(
+    base: list,
+    lane: dict,
+    snapshot: Path,
+    name: str,
+    run_id: str,
+    candidate: str,
+    contract: Path | None = None,
+) -> list:
+    """Build the locked-down invocation for an already authorized worker."""
+    if "," in str(snapshot):
+        raise RuntimeAuditError(
+            "E_MOUNT_PATH", "Docker bind paths cannot contain commas"
+        )
+    mounts = []
+    if contract is not None:
+        if "," in str(contract):
+            raise RuntimeAuditError(
+                "E_MOUNT_PATH", "Docker contract paths cannot contain commas"
+            )
+        mounts = [
+            "--mount",
+            f"type=bind,source={contract},target=/factory-contract.json,readonly",
+            "--env",
+            "FACTORY_CONTRACT=/factory-contract.json",
+        ]
+    return base + [
+        "run",
+        "--pull=never",
+        "--name",
+        name,
+        "--network=none",
+        "--read-only",
+        "--user=1000:1000",
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges=true",
+        "--pids-limit=128",
+        f"--memory={lane['memory_mib']}m",
+        f"--memory-swap={lane['memory_mib']}m",
+        "--cpus=2",
+        "--ulimit",
+        "nofile=256:256",
+        "--log-driver=none",
+        "--mount",
+        f"type=bind,source={snapshot},target=/src,readonly,bind-recursive=readonly,bind-propagation=rprivate",
+        "--tmpfs",
+        "/tmp:rw,nosuid,nodev,size=512m,mode=1777",
+        "--tmpfs",
+        "/out:rw,nosuid,nodev,noexec,size=64m,mode=1777",
+        "--workdir=/src",
+        "--env",
+        f"FACTORY_RUN_ID={run_id}",
+        "--env",
+        f"FACTORY_CANDIDATE_SHA256={candidate}",
+        *mounts,
+        "--entrypoint",
+        lane["argv"][0],
+        lane["image"],
+        *lane["argv"][1:],
+    ]
+
+
+def confirm_worker_removal(control, base: list, name: str) -> bool:
+    """Remove a named worker and independently verify its absence."""
+    # A failed remove request does not settle whether the container remains.
+    try:
+        control(base, ["rm", "--force", name])
+    except (OSError, RuntimeAuditError):
+        pass
+    try:
+        facts, raw = control(
+            base,
+            [
+                "container",
+                "ls",
+                "--all",
+                "--filter",
+                f"name=^/{name}$",
+                "--format",
+                "{{.Names}}",
+            ],
+        )
+        return facts["exit_code"] == 0 and not raw.strip()
+    except (OSError, RuntimeAuditError):
+        return False
 
 
 def _active_docker_context(root: Path) -> str:

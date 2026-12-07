@@ -6247,6 +6247,96 @@ def test_operator_tool_manifest_rejects_linked_bundle(tmp_path, link):
         )
 
 
+def test_signed_local_static_scan_runs_without_docker_or_full_audit_credit(
+    tmp_path, monkeypatch
+):
+    from factoryline import adoption, deep_audit
+    from factoryline.deep_audit_contract import (
+        LOCAL_STATIC_EXECUTION_SCHEMA,
+        _execution_lanes,
+        load_execution_manifest,
+    )
+
+    root, _, _, _, trust, plan, inventory, material = execution_fixture(tmp_path)
+    lane, _ = _local_tool_bundle(tmp_path)
+    lane["languages"] = ["python"]
+    lane["argv"][-1] = lane["runner_binding"]["profile_sha256"]
+    _v2_execution_plan(plan, inventory)
+    docker_lane = next(row for row in plan["lanes"] if row["engine"] == "codeql")
+    with pytest.raises(RuntimeAuditError, match="E_EXECUTION_SCOPE"):
+        _execution_lanes([docker_lane], 2, local_static=True)
+    obligation = next(row for row in plan["obligations"] if row["engine"] == "codeql")
+    obligation.update(engine="semgrep", detector_rule_id="test-rule")
+    plan.update(
+        schema=LOCAL_STATIC_EXECUTION_SCHEMA, lanes=[lane], obligations=[obligation]
+    )
+    control = root / ".factory" / "operator"
+    control.mkdir(parents=True)
+    manifest = control / "manifest.json"
+    manifest.write_text(json.dumps(plan), encoding="utf-8")
+    pin = sha256_bytes(manifest.read_bytes())
+    (control / "trust.json").write_bytes(trust.read_bytes())
+    now = datetime.now(timezone.utc)
+    authorization = control / "authorization.json"
+    payload = {
+        "schema": "factory.deep-execution-authorization.v1",
+        "manifest_sha256": pin,
+        "candidate_sha256": plan["candidate_sha256"],
+        "manifest_content_sha256": digest(plan),
+        "adapter_images": {},
+        "local_runner_bindings": {lane["id"]: digest(lane["runner_binding"])},
+        "issued_at": (now - timedelta(seconds=5)).isoformat(),
+        "expires_at": (now + timedelta(minutes=5)).isoformat(),
+        "authority": "none",
+    }
+    execution_sign(authorization, payload, material["coordinator"])
+    settings = {
+        "scope": "local-static",
+        "manifest": ".factory/operator/manifest.json",
+        "manifest_sha256": pin,
+        "authorization": ".factory/operator/authorization.json",
+        "trust_root": ".factory/operator/trust.json",
+        "trust_root_sha256": plan["trust_root_sha256"],
+    }
+    config = root / ".factory" / "native-worker-config.json"
+    config.write_text(json.dumps(settings), encoding="utf-8")
+    with pytest.raises(RuntimeAuditError, match="E_EXECUTION_SCOPE"):
+        load_execution_manifest(manifest, pin, candidate_root=root)
+    assert (
+        load_execution_manifest(manifest, pin, candidate_root=root, local_static=True)
+        == plan
+    )
+
+    calls = []
+
+    def execute_local(*args):
+        calls.append(args[4]["id"])
+        return {
+            "lane_id": lane["id"],
+            "state": "OBSERVED",
+            "family": "static",
+            "gaps": [],
+            "findings": [],
+        }
+
+    monkeypatch.setattr(deep_audit, "_execute_local_lane", execute_local)
+    monkeypatch.setattr(
+        deep_audit, "_docker_base", lambda: pytest.fail("Docker reached")
+    )
+    worker = adoption._native_worker_lane(root, None, True)
+    assert calls == [lane["id"]]
+    result = worker["result"]
+    assert worker["state"] == "INCOMPLETE"
+    assert result["lanes"][0]["state"] == "OBSERVED"
+    assert result["analysis_complete"] is False
+    assert result["release_approval"] is False
+
+    payload["local_runner_bindings"][lane["id"]] = "a" * 64
+    execution_sign(authorization, payload, material["coordinator"])
+    assert adoption._native_worker_lane(root, None, True)["state"] == "BLOCKED"
+    assert calls == [lane["id"]]
+
+
 @pytest.mark.parametrize(
     "damage", [None, "missing", "extra", "stale", "image-substitution"]
 )

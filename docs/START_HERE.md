@@ -28,7 +28,13 @@ First Proof and the static scan run locally without Docker or a model API key.
 A full scan uses a signed workspace plan and reports incomplete coverage
 when a required worker is unavailable. The verified host-native OpenGrep
 worker covers the static pattern lane. The full six-family plan also
-requires its other signed workers and their configured runtimes.
+requires its other signed workers and their configured runtimes. To run the
+host-native worker on its own, use `factory scan --deep --worker-config PATH`
+with `"scope": "local-static"` in the worker configuration and
+`"schema": "factory.deep-execution.local-static.v1"` in the signed manifest.
+That scope accepts only signed host-native static lanes, requires the same
+operator trust pin and candidate-bound authorization, and leaves the full
+audit incomplete.
 
 Optional model-assisted review can use an agent you already have authorized
 by [exchanging review packets](../deploy/deep-adapters/hunter/README.md).

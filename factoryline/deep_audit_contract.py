@@ -326,6 +326,12 @@ EXECUTION_ENGINES = {
     "jazzer",
     "runtime",
 }
+LOCAL_STATIC_EXECUTION_SCHEMA = "factory.deep-execution.local-static.v1"
+EXECUTION_VERSIONS = {
+    "factory.deep-execution.v1": 1,
+    "factory.deep-execution.v2": 2,
+    LOCAL_STATIC_EXECUTION_SCHEMA: 2,
+}
 EXECUTION_FAMILIES = {
     "static",
     "dependencies",
@@ -939,14 +945,30 @@ def _zap_target_url(target: dict, route: dict | None = None) -> str:
     return base + route["path"] + (f"?{query}" if query else "")
 
 
+def execution_scope_families(schema: str) -> set[str]:
+    """Return the family set implied by the signed execution schema."""
+    if schema not in EXECUTION_VERSIONS:
+        raise ValueError("unsupported action plan schema")
+    return {"static"} if schema == LOCAL_STATIC_EXECUTION_SCHEMA else EXECUTION_FAMILIES
+
+
 def _execution_lanes(
-    value: object, version: int, inventory: dict | None = None
+    value: object, version: int, inventory: dict | None = None, *, local_static=False
 ) -> list[dict]:
     lanes = _items(value, 32)
     for lane in lanes:
         _execution_lane(lane, version, inventory)
     _unique([lane["id"] for lane in lanes])
     families = {lane["family"] for lane in lanes}
+    if local_static:
+        if families != {"static"} or any(
+            "runner_binding" not in lane for lane in lanes
+        ):
+            raise RuntimeAuditError(
+                "E_EXECUTION_SCOPE",
+                "local-static scope admits only host-native static lanes",
+            )
+        return lanes
     if families != EXECUTION_FAMILIES:
         raise RuntimeAuditError(
             "E_EXECUTION_SCOPE", "all six full-depth analysis families must be declared"
@@ -1283,12 +1305,15 @@ def _validate_osv_obligation(obligation: dict, lane: dict) -> None:
         raise RuntimeAuditError("E_OSV_TARGET", "obligation aliases differ from policy")
 
 
-def _execution_obligations(value: object, lanes: list[dict], version: int) -> None:
+def _execution_obligations(
+    value: object, lanes: list[dict], version: int, *, local_static=False
+) -> None:
     obligations = _items(value, 4096)
     for obligation in obligations:
         _validate_obligation(obligation, lanes, version)
     _unique([item["id"] for item in obligations])
-    if {item["family"] for item in obligations} != EXECUTION_FAMILIES:
+    families = {"static"} if local_static else EXECUTION_FAMILIES
+    if {item["family"] for item in obligations} != families:
         raise RuntimeAuditError(
             "E_OBLIGATION_SCOPE", "each analysis family requires explicit obligations"
         )
@@ -1300,8 +1325,9 @@ def load_execution_manifest(
     inventory: dict | None = None,
     *,
     candidate_root: Path | None = None,
+    local_static: bool = False,
 ) -> dict:
-    """Validate the exact operator-selected execution plan; never discover it implicitly."""
+    """Validate the operator-selected and explicitly scoped signed plan."""
     raw = _read(Path(path))
     if sha256_bytes(raw) != require_digest(expected_sha256, "manifest pin"):
         raise RuntimeAuditError(
@@ -1312,13 +1338,21 @@ def load_execution_manifest(
         plan,
         "schema candidate_sha256 implementer_id implementer_keyid reviewer_identity reviewer_keyid coordinator_identity coordinator_keyid trust_root_sha256 lanes obligations",
     )
-    versions = {"factory.deep-execution.v1": 1, "factory.deep-execution.v2": 2}
-    version = versions.get(plan.get("schema"))
+    schema = plan.get("schema")
+    version = EXECUTION_VERSIONS.get(schema)
     if version is None:
         raise RuntimeAuditError("E_EXECUTION_SCHEMA", "unexpected execution schema")
+    if local_static != (schema == LOCAL_STATIC_EXECUTION_SCHEMA):
+        raise RuntimeAuditError(
+            "E_EXECUTION_SCOPE", "operator scope must match the signed manifest schema"
+        )
     _validate_execution_identity(plan)
-    lanes = _execution_lanes(plan["lanes"], version, inventory)
-    _execution_obligations(plan["obligations"], lanes, version)
+    lanes = _execution_lanes(
+        plan["lanes"], version, inventory, local_static=local_static
+    )
+    _execution_obligations(
+        plan["obligations"], lanes, version, local_static=local_static
+    )
     for lane in lanes:
         if "runner_binding" in lane:
             from .deep_audit_attestation import verify_local_tool_manifest

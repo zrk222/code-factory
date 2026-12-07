@@ -1355,9 +1355,10 @@ def _native_worker_lane(
             "trust_root",
             "trust_root_sha256",
         }
-        if set(settings) != required:
+        scope = settings.pop("scope", "full")
+        if set(settings) != required or scope not in ("full", "local-static"):
             raise ValueError(
-                "Worker configuration fields do not match the execution contract"
+                "Worker configuration fields or scope do not match the execution contract"
             )
         return scan_deep_audit(
             workspace,
@@ -1368,6 +1369,7 @@ def _native_worker_lane(
             trust_root_sha256=require_digest(
                 settings["trust_root_sha256"], "trust_root_sha256"
             ),
+            **({"local_static": True} if scope == "local-static" else {}),
         )
 
     result, error = _safe(execute, error_action=action)
