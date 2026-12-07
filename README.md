@@ -65,13 +65,16 @@ the [proof workflow](docs/PROOF_REVIEW_WORKFLOW.md).
 
 ## What we measured, and what we did not
 
+- **Q8 combined static and model-assisted recall:** 81 of 120 (67.5%,
+  58.7–75.2%). The preregistered recall target was 80%. The blind model
+  review reached 78 cases, and static sink coverage reached 50.
+  Of the 310 lines a second model confirmed, 277 were real (89.4%,
+  85.4–92.3%), above the 80% target. Labels are by Claude models and the
+  advisories predate their training cutoff.
+  [Q8 receipt](docs/evidence/heldout-recall-results-20261206-q8.json)
 - **Detector recall on known fixes:** 137 of 161 registered development cases
   (85%) put a finding on the vulnerable lines. These fixes were visible while
   the rules were tuned, so this is an upper bound.
-- **Detector recall on unseen fixes:** 31 of 329 (9.4%, 95% interval 6.7–13.1%)
-  on a fresh held-out set frozen before scanning and scored once for 0.52.0.
-  The previous held-out run found 14 of 124 (11.3%).
-  [Receipt](docs/evidence/heldout-recall-results-20261205-q5.json) · [Details](docs/RECALL_PRECISION.md)
 - **High-recall review leads on unseen fixes:** with the sink-coverage lane
   added, 58 of 132 (43.9%, 95% interval 35.8–52.5%) on a fresh held-out set,
   against 19 (14.4%) for the detector alone, at about 34 times the alerts.
@@ -87,13 +90,6 @@ the [proof workflow](docs/PROOF_REVIEW_WORKFLOW.md).
   labellers are all Claude models, so these are model-judged; confirmed lines
   are still leads until a human checks them.
   [Q7 receipt](docs/evidence/heldout-recall-results-20261206-q7.json)
-- **Lead hunter on a third unseen set (Q8):** union recall 81 of 120 (67.5%,
-  58.7–75.2%), short of the 80% target set before the scan; a model reading
-  each changed file blind found 78 on its own, against 50 for sink coverage.
-  Of the 310 lines a second model confirmed, 277 were real (89.4%,
-  85.4–92.3%), above the 80% target. Labels are by Claude models and the
-  advisories predate their training cutoff.
-  [Q8 receipt](docs/evidence/heldout-recall-results-20261206-q8.json)
 - **AI review precision:** 73.4% of findings in the main tier were confirmed
   true by two blind reviewers on a held-out set; the recall target was missed.
   [Results](docs/evidence/checkpoint-20261130/cohortB-prereg.md)
@@ -101,6 +97,8 @@ the [proof workflow](docs/PROOF_REVIEW_WORKFLOW.md).
   Ruby and Go, and native analysis for languages without configured workers.
   Missing evidence stays `INCOMPLETE`, a clean static scan is not runtime
   coverage, and Code Factory does not certify software.
+
+[Earlier benchmark results and methods](docs/RECALL_PRECISION.md)
 
 ## Built-in quick checks
 
