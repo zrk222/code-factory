@@ -1,10 +1,16 @@
 from __future__ import annotations
 
 import ast
-import json
 import importlib.util
+import json
+import os
 import re
+import shutil
 import struct
+import subprocess
+import textwrap
+
+import pytest
 
 try:
     import tomllib
@@ -471,6 +477,140 @@ def test_vscode_supply_chain_is_patched_and_audited_before_tests():
         assert install < audit < tests
 
 
+def test_scheduled_hsf_checkout_pins_the_protected_event_before_execution():
+    import yaml
+
+    workflow = yaml.safe_load(
+        (ROOT / ".github/workflows/hsf-scheduled-decision.yml").read_text(
+            encoding="utf-8"
+        )
+    )
+    job = workflow["jobs"]["decision"]
+    assert "github.ref_protected" in job["if"]
+    assert "github.ref == 'refs/heads/main'" in job["if"]
+    assert "pull_request" not in job["if"]
+    checkout, pin, _, install, decision = job["steps"]
+    assert checkout["with"] == {"ref": "refs/heads/main", "persist-credentials": False}
+    assert pin["run"] == 'test "$(git rev-parse HEAD)" = "$GITHUB_SHA"'
+    assert "pip install" in install["run"]
+    assert "--structured-only" in decision["run"]
+
+
+def test_automatic_core_publication_keeps_existing_release_gates():
+    bridge = (ROOT / ".github/workflows/publish-from-tag.yml").read_text(
+        encoding="utf-8"
+    )
+    publisher = (ROOT / ".github/workflows/publish.yml").read_text(encoding="utf-8")
+    assert "github.event.sender.login == 'zrk222'" in bridge
+    assert "github.triggering_actor == 'zrk222'" in bridge
+    assert (
+        "github.event.created && !github.event.deleted && !github.event.forced"
+        in bridge
+    )
+    assert "core_0522_cadence_exception" not in bridge
+    binding = publisher.index('"$candidate_commit" == "$APPROVED_SOURCE_SHA"')
+    assert publisher.index('"$GITHUB_REF" == "refs/heads/main"') < binding
+    assert binding < publisher.index("Require attested clean-runner evidence")
+    assert binding < publisher.index("Enforce cadence using actual GitHub publication")
+    assert "environment: pypi" in publisher
+    assert "inputs.approved_source_sha == '' && (!inputs.core_only" in publisher
+
+
+def test_tag_dispatch_script_with_git_and_stubbed_actions_api(tmp_path):
+    bash = shutil.which("bash")
+    if os.name == "nt":
+        git_bash = (
+            Path(os.environ.get("ProgramFiles", "C:/Program Files"))
+            / "Git/bin/bash.exe"
+        )
+        bash = str(git_bash) if git_bash.is_file() else None
+    if bash is None or shutil.which("git") is None:
+        pytest.skip("Git and Bash are required for offline workflow execution")
+
+    source, checkout = tmp_path / "source", tmp_path / "checkout"
+    source.mkdir()
+
+    def git(*args, cwd=source):
+        return subprocess.check_output(["git", *args], cwd=cwd, text=True).strip()
+
+    git("init", "-b", "main")
+    git("config", "user.name", "Release fixture")
+    git("config", "user.email", "release@example.invalid")
+    git("commit", "--allow-empty", "-m", "candidate")
+    commit = git("rev-parse", "HEAD")
+    git("tag", "-a", "v1.2.3", "-m", "Ordinary tag")
+    git("tag", "-a", "v1.2.4", "-m", "Code Factory publication: core")
+    git("tag", "v1.2.5")
+    git("checkout", "-b", "other")
+    git("commit", "--allow-empty", "-m", "outside protected main")
+    other_commit = git("rev-parse", "HEAD")
+    git("tag", "-a", "v1.2.6", "-m", "Code Factory publication: core")
+    git("checkout", "main")
+    git("clone", str(source), str(checkout))
+
+    workflow = (ROOT / ".github/workflows/publish-from-tag.yml").read_text(
+        encoding="utf-8"
+    )
+    script = textwrap.dedent(workflow.split("        run: |\n", 1)[1])
+    stub = """gh() {
+      if [[ "$*" == *"--method POST"* ]]; then
+        printf 'POST %s\\n' "$*" >&2
+        echo 123
+      else
+        printf '%s\\n' "$EXISTING_RELEASE_RUN"
+      fi
+    }
+    """
+
+    def dispatch(tag, *, candidate=commit, after=None, existing=""):
+        ref = f"refs/tags/{tag}"
+        return subprocess.run(
+            [bash, "-c", stub + "\n" + script],
+            cwd=checkout,
+            text=True,
+            capture_output=True,
+            env={
+                **os.environ,
+                "GITHUB_REF": ref,
+                "GITHUB_SHA": candidate,
+                "EVENT_AFTER": after or git("rev-parse", ref),
+                "GITHUB_REPOSITORY": "zrk222/code-factory",
+                "EXISTING_RELEASE_RUN": existing,
+            },
+        )
+
+    for tag in ("v1.2.3", "v1.2.5"):
+        outcome = dispatch(tag)
+        assert outcome.returncode == 0, outcome.stderr
+        assert "POST " not in outcome.stderr
+
+    moved = dispatch("v1.2.4", after="0" * 40)
+    assert moved.returncode != 0
+    assert "does not match the fetched tag" in moved.stderr
+    assert "POST " not in moved.stderr
+
+    wrong_event_commit = dispatch("v1.2.4", candidate=other_commit)
+    assert wrong_event_commit.returncode != 0
+    assert "does not match the fetched tag" in wrong_event_commit.stderr
+    assert "POST " not in wrong_event_commit.stderr
+
+    unmerged = dispatch("v1.2.6", candidate=other_commit)
+    assert unmerged.returncode != 0
+    assert "outside protected main" in unmerged.stderr
+    assert "POST " not in unmerged.stderr
+
+    duplicate = dispatch("v1.2.4", existing=f"Publish core v1.2.4 at {commit}")
+    assert duplicate.returncode == 0, duplicate.stderr
+    assert "POST " not in duplicate.stderr
+
+    approved = dispatch("v1.2.4")
+    assert approved.returncode == 0, approved.stderr
+    assert "publish.yml/dispatches -f ref=main" in approved.stderr
+    assert f"inputs[approved_source_sha]={commit}" in approved.stderr
+    assert "inputs[core_only]=true" in approved.stderr
+    assert "(run 123)" in approved.stdout
+
+
 def test_openvsx_workflow_seals_a_tested_immutable_candidate_before_manual_publish():
     workflow = (ROOT / ".github" / "workflows" / "openvsx.yml").read_text(
         encoding="utf-8"
@@ -713,9 +853,12 @@ def test_wheel_resources_are_specific_and_generated_bytecode_is_excluded():
     assert '"builtin_packs/**/*.yaml"' in project
     assert "[tool.setuptools.exclude-package-data]" in project
     assert '"**/__pycache__/*"' in project
-    observer_files = tomllib.loads(project)["tool"]["setuptools"]["data-files"][
-        "share/code-factory/recall"
-    ]
+    data_files = tomllib.loads(project)["tool"]["setuptools"]["data-files"]
+    assert set(data_files["share/code-factory/t3"]) == {
+        "scripts/t3_checkpoint_projection.mjs",
+        "t3.json",
+    }
+    observer_files = data_files["share/code-factory/recall"]
     assert set(observer_files) == {
         "scripts/recall_observer.mjs",
         "scripts/recall_harness.mjs",

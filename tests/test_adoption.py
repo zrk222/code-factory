@@ -1100,6 +1100,72 @@ def test_receipt_inventory_skips_stat_for_unmatched_files(tmp_path, monkeypatch)
     assert result[0]["verification"] == "PRESENT_UNVERIFIED"
 
 
+@pytest.mark.parametrize("language", ["js", "ts"])
+def test_run_first_proof_typescript_uses_reviewed_mutant_without_changing_source(
+    tmp_path, capsys, language
+):
+    import hashlib
+    import shutil
+
+    pytest.importorskip("forgeline.gates.typescript_mutants")
+    if not shutil.which("node"):
+        pytest.skip("Node is required for the local JavaScript/TypeScript proof")
+    root = Path(__file__).resolve().parents[1] / "examples" / f"first-proof-{language}"
+    workspace = tmp_path / language
+    shutil.copytree(root, workspace)
+    source = next(workspace.glob("pricing.*"))
+    original = source.read_bytes()
+    assert (
+        main(
+            [
+                "first-proof",
+                "--root",
+                str(workspace),
+                "--typescript-manifest",
+                "mutant.json",
+                "--json",
+            ]
+        )
+        == 0
+    )
+    receipt = json.loads(capsys.readouterr().out)
+    assert receipt["status"] == "CAUGHT"
+    assert receipt["source_sha256"] == hashlib.sha256(original).hexdigest()
+    assert source.read_bytes() == original
+    saved = json.loads(Path(receipt["receipt_path"]).read_text(encoding="utf-8"))
+    assert saved["receipt_sha256"] == receipt["receipt_sha256"]
+
+
+def test_run_first_proof_typescript_rejects_workspace_escape(tmp_path, capsys):
+    from factoryline.adoption import run_first_proof_typescript
+
+    manifest = tmp_path / "mutant.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                "schema": "forgeline.typescript_mutants.v1",
+                "mutants": [{"path": "../outside.mjs"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(AdoptionError, match="workspace-relative"):
+        run_first_proof_typescript(tmp_path, manifest)
+    assert (
+        main(
+            [
+                "first-proof",
+                "--root",
+                str(tmp_path),
+                "--typescript-manifest",
+                "mutant.json",
+            ]
+        )
+        == 2
+    )
+    assert "workspace-relative" in capsys.readouterr().err
+
+
 def test_first_proof_catches_the_deliberately_hollow_check_and_writes_a_private_card(
     tmp_path: Path,
 ) -> None:
@@ -1174,6 +1240,16 @@ def test_local_adoption_funnel_withholds_provider_metrics_and_never_stores_ident
     assert exported["status"]["funnel"]["install"] is None
     assert exported["status"]["funnel"]["first_proof"] == 1
     assert exported["status"]["funnel"]["seven_day_return"] == 1
+    assert exported["status"]["repeat_use"] == {
+        "scope": "one local workspace",
+        "first_proof_observed": True,
+        "second_proof_observed": False,
+        "completed_proof_runs": 1,
+    }
+    record_adoption_event(
+        tmp_path, "first_proof_completed", observed_at=observed + timedelta(days=3)
+    )
+    assert adoption_status(tmp_path)["repeat_use"]["second_proof_observed"] is True
     serialized = json.dumps(exported, sort_keys=True)
     assert str(tmp_path) not in serialized
     assert "user_id" not in serialized
@@ -3514,6 +3590,108 @@ def test_first_proof_since_includes_worktree_edits_before_commit(tmp_path):
     )
     path.write_bytes(b"def double(value):\n    return value * 3\n")
     assert first_proof_changed_lines(tmp_path, "HEAD") == {"calculation.py": {2}}
+
+
+def test_require_strict_t3_spec_rejects_missing_and_stale_gates(tmp_path):
+    import shutil
+
+    from factoryline.adoption import _require_strict_t3_spec
+
+    gates = pytest.importorskip("specline.gates")
+    source = (
+        Path(__file__).resolve().parents[1]
+        / "examples"
+        / "prooflab"
+        / "specs"
+        / "prooflab.md"
+    )
+    (tmp_path / "specs").mkdir()
+    (tmp_path / "context").mkdir()
+    spec = tmp_path / "specs" / "prooflab.md"
+    shutil.copy2(source, spec)
+    (tmp_path / "context" / "PROGRESS.md").write_text(
+        "## Current phase\nspec\n", encoding="utf8"
+    )
+    with pytest.raises(ValueError, match="gate spec"):
+        _require_strict_t3_spec(tmp_path, "prooflab")
+    gates.gate(tmp_path, "spec", "prooflab")
+    _require_strict_t3_spec(tmp_path, "prooflab")
+    spec.write_bytes(spec.read_bytes() + b"\n")
+    with pytest.raises(ValueError, match="gate spec"):
+        _require_strict_t3_spec(tmp_path, "prooflab")
+
+
+def test_t3_typescript_snapshot_binds_proof_to_the_changed_git_candidate(tmp_path):
+    import shutil
+    import subprocess
+
+    from factoryline.adoption import t3_checkpoint_first_proof
+
+    pytest.importorskip("forgeline.gates.typescript_mutants")
+    if not shutil.which("node"):
+        pytest.skip("Node is required for the local TypeScript proof")
+    sample = Path(__file__).resolve().parents[1] / "examples" / "first-proof-ts"
+    root = tmp_path / "project"
+    shutil.copytree(sample, root)
+    source = root / "pricing.ts"
+    original = source.read_bytes()
+
+    def git(*args):
+        return subprocess.check_output(
+            [
+                "git",
+                "-C",
+                str(root),
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                *args,
+            ],
+            text=True,
+        ).strip()
+
+    git("init", "--template=")
+    git("config", "core.autocrlf", "false")
+    source.write_bytes(original.replace(b"75", b"74"))
+    git("add", ".")
+    git("commit", "-m", "baseline")
+    baseline = git("rev-parse", "HEAD")
+    source.write_bytes(original)
+    git("commit", "-am", "candidate")
+    record = {
+        "schema": "factory.t3-checkpoint.v1",
+        "environment_id": "local",
+        "project_id": "project:fixture",
+        "thread_id": "thread:fixture",
+        "worktree": str(root.resolve()),
+        "run_id": "run:1",
+        "checkpoint_id": "checkpoint:1",
+        "generation": "1",
+        "base_commit": baseline,
+        "candidate_commit": git("rev-parse", "HEAD"),
+    }
+    export = tmp_path / "checkpoint.json"
+    export.write_text(json.dumps(record), encoding="utf8")
+    store = tmp_path / "receipts"
+    proof = t3_checkpoint_first_proof(
+        root, export, store, typescript_manifest=Path("mutant.json")
+    )
+    assert proof["status"] == "CAUGHT"
+    assert proof["proof"]["source_path"] == "pricing.ts"
+    with pytest.raises(ValueError, match="already has a different proof"):
+        t3_checkpoint_first_proof(
+            root, export, store, typescript_manifest=Path("other.json")
+        )
+    assert t3_checkpoint_first_proof(root, export, store, status_only=True) == proof
+    assert source.read_bytes() == original
+    source.write_bytes(original + b"\n")
+    assert (
+        t3_checkpoint_first_proof(root, export, store, status_only=True)["status"]
+        == "STALE"
+    )
 
 
 def test_t3_checkpoint_first_proof_binds_exact_commits_and_retires_old_generation(

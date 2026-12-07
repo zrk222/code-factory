@@ -3265,11 +3265,13 @@ def _janitor_json_output(args: Any) -> bool:
 
 
 def _janitor_emit(args: Any, envelope: dict) -> None:
-    if _janitor_json_output(args):
-        print(json.dumps(envelope, sort_keys=True, indent=2))
-        return
     body = envelope["body"]
     kind = body["schema"].split(".")[2]
+    if _janitor_json_output(args):
+        print(json.dumps(envelope, sort_keys=True, indent=2))
+        if kind == "guard" and args.ci and not getattr(args, "json", False):
+            print(f"Janitor {_janitor_ci_message(body)}.", file=sys.stderr)
+        return
     summary = _janitor_summary_row(kind, body)
     counts = ", ".join(
         f"{count} {label.lower()}" for label, count in summary["counts"].items()

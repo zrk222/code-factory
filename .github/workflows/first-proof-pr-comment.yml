@@ -1,0 +1,80 @@
+name: First Proof PR comment
+
+on:
+  workflow_run:
+    workflows: [First Proof PR evaluation]
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  group: first-proof-comment-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: false
+
+jobs:
+  comment:
+    if: >-
+      vars.FACTORY_FIRST_PROOF_PR == 'true' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository.id == github.event.repository.id
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      actions: read
+      pull-requests: write
+    steps:
+      - name: Update the advisory for the current opted-in PR head
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+        with:
+          script: |
+            const { workflow_run: run, repository } = context.payload;
+            const { owner, repo } = context.repo;
+            const workflowFile = 'first-proof-pr.yml';
+            if (run.repository?.id !== repository.id || run.head_repository?.id !== repository.id ||
+                run.status !== 'completed' || !/^[0-9a-f]{40}$/.test(run.head_sha ?? '') || !run.head_branch ||
+                run.event !== 'pull_request' || run.path?.split('@')[0] !== `.github/workflows/${workflowFile}` ||
+                ![run.id, run.run_attempt].every(id => Number.isSafeInteger(id) && id > 0)) return;
+            // GitHub can omit pull_requests for a same-repository run. Verify the run title's PR against live state below.
+            const issue_number = Number(/^First Proof PR #([1-9][0-9]*)$/.exec(run.display_title ?? '')?.[1]);
+            if (!Number.isSafeInteger(issue_number)) return;
+            const [link] = run.pull_requests ?? [];
+            if (link && (run.pull_requests.length !== 1 || link.number !== issue_number ||
+                link.base?.repo?.id !== repository.id || link.head?.repo?.id !== repository.id ||
+                link.base?.ref !== repository.default_branch || link.head?.sha !== run.head_sha)) return;
+
+            const { data: workflow } = await github.rest.actions.getWorkflow({ owner, repo, workflow_id: workflowFile });
+            if (workflow.id !== run.workflow_id) return;
+            const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt, {
+              owner, repo, run_id: run.id, attempt_number: run.run_attempt, per_page: 100,
+            });
+            const evaluations = jobs.filter(job => job.name === 'First Proof evaluation');
+            if (evaluations.length && evaluations.every(job => job.conclusion === 'skipped')) return;
+            const [evaluation] = evaluations;
+            const head = run.head_sha;
+            const verdicts = ['CAUGHT', 'MISSED'].filter(verdict => evaluation?.steps?.some(step =>
+              step.name === `First Proof result ${verdict} ${head}` && step.conclusion === 'success'));
+            const verdict = run.conclusion === 'success' && evaluations.length === 1 &&
+              evaluation.run_id === run.id && evaluation.run_attempt === run.run_attempt &&
+              evaluation.conclusion === 'success' && verdicts.length === 1 ? verdicts[0] : 'INCOMPLETE';
+
+            const marker = '<!-- code-factory-first-proof -->';
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner, repo, issue_number, per_page: 100,
+            });
+            const existing = comments.find(comment => comment.user?.login === 'github-actions[bot]' &&
+              comment.body?.startsWith(`${marker}\n`));
+            const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: issue_number });
+            if (pr.state !== 'open' || pr.draft || pr.head.sha !== head || pr.head.ref !== run.head_branch ||
+                pr.head.repo?.id !== repository.id ||
+                pr.base.repo?.id !== repository.id || pr.base.ref !== repository.default_branch ||
+                !pr.labels.some(label => label.name === 'factory-first-proof')) return;
+
+            const runUrl = `${process.env.GITHUB_SERVER_URL}/${owner}/${repo}/actions/runs/${run.id}/attempts/${run.run_attempt}`;
+            const body = `${marker}\nFirst Proof **${verdict}** for \`${head}\`.\n\n` +
+              `Advisory result for one changed behavior. [Evaluation run](${runUrl}).`;
+            if (existing?.body === body) return;
+            if (existing) {
+              await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body });
+            } else {
+              await github.rest.issues.createComment({ owner, repo, issue_number, body });
+            }

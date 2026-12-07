@@ -10,6 +10,15 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { resolveCheckpoint } from "./t3_checkpoint_projection.mjs";
 
+test("watcher help requires no session or worktree", () => {
+  const watcher = fileURLToPath(new URL("./t3_checkpoint_projection.mjs", import.meta.url));
+  const help = execFileSync(process.execPath, [watcher, "--help"], { encoding: "utf8" });
+  assert.match(help, /^Usage:/);
+  assert.match(help, /--session-file PATH/);
+  assert.match(help, /--current-thread/);
+  assert.match(help, /--bind-mission FEATURE/);
+});
+
 test("T3 full projection resolves exact linked-worktree checkpoint pair", async (t) => {
   const folder = await mkdtemp(join(tmpdir(), "cf-t3-projection-"));
   t.after(() => rm(folder, { recursive: true, force: true }));
@@ -60,6 +69,20 @@ test("T3 full projection resolves exact linked-worktree checkpoint pair", async 
   assert.equal(receipt.base_commit, base);
   assert.equal(receipt.candidate_commit, candidate);
   assert.equal(receipt.run_id, run.id);
+  const [start, end] = snapshot.projection.checkpoints;
+  const nativeIdentity = [
+    registration.environmentId, projectId, threadId, receipt.worktree,
+    await realpath(git(worktree, "--no-replace-objects", "rev-parse", "--absolute-git-dir")),
+    await realpath(git(worktree, "rev-parse", "--path-format=absolute", "--git-common-dir")),
+    run.id, run.activeAttemptId, null, start.id, end.id, start.ref, end.ref, base, candidate,
+  ];
+  assert.equal(receipt.generation, createHash("sha256").update(JSON.stringify(nativeIdentity)).digest("hex"));
+  const timestampOnly = structuredClone(snapshot);
+  timestampOnly.projection.runs[0].completedAt = "2026-12-06T21:01:00.000Z";
+  assert.deepEqual(await resolveCheckpoint(timestampOnly, registration), receipt);
+  const differentAttempt = structuredClone(snapshot);
+  differentAttempt.projection.runs[0].activeAttemptId = "run-attempt:2";
+  assert.notEqual((await resolveCheckpoint(differentAttempt, registration)).generation, receipt.generation);
   assert.deepEqual(await resolveCheckpoint({ ...snapshot, snapshotSequence: 11 }, registration), receipt);
   const registeredProject = structuredClone(snapshot);
   registeredProject.projection.thread.worktreePath = null;
@@ -75,6 +98,7 @@ test("T3 full projection resolves exact linked-worktree checkpoint pair", async 
   };
   await reject((p) => { p.thread.worktreePath = sibling; }, /does not target/);
   await reject((p) => { p.thread.rollbackRequestId = "rewind:1"; }, /rewind requires/);
+  await reject((p) => { p.thread.rollbackCompletedRequestId = "rewind:1"; }, /rewind requires/);
   await reject((p) => { p.runs[0].status = "rolled_back"; }, /rewound/);
   await reject((p) => { p.checkpoints[1].status = "stale"; }, /rewound/);
   await reject((p) => { p.checkpoints.pop(); }, /missing, stale, or ambiguous/);
@@ -82,11 +106,24 @@ test("T3 full projection resolves exact linked-worktree checkpoint pair", async 
   await reject((p) => { p.checkpoints[1].ref = p.checkpoints[0].ref; }, /missing, stale, or ambiguous/);
   await reject((p) => { p.checkpoints[1].runId = "run:other"; }, /does not belong/);
   await reject((p) => { p.runs.push({ ...run, ordinal: 2, status: "running" }); }, /latest run/);
+  let snapshotReads = 0;
+  let projectAfterFirstRead = projectId;
   const preview = createServer((request, response) => {
     response.setHeader("Content-Type", "application/json");
-    response.end(JSON.stringify(request.url === "/.well-known/t3/environment"
-      ? { serverVersion: "0.1.14", orchestrationProtocolVersion: 2, environmentId: "environment" }
-      : snapshot));
+    if (request.url === "/.well-known/t3/environment") {
+      response.end(JSON.stringify({ serverVersion: "0.1.14", orchestrationProtocolVersion: 2,
+        environmentId: "environment" }));
+      return;
+    }
+    if (request.url !== `/api/orchestration/threads/${encodeURIComponent(threadId)}`
+      || request.headers.cookie !== `t3_session_${preview.address().port}_ab01=fixture-only`
+      || request.headers["x-t3-orchestration-protocol"] !== "2") {
+      response.writeHead(403).end();
+      return;
+    }
+    const current = structuredClone(snapshot);
+    if (++snapshotReads > 1) current.projection.thread.projectId = projectAfterFirstRead;
+    response.end(JSON.stringify(current));
   });
   await new Promise((resolve) => preview.listen(0, "127.0.0.1", resolve));
   t.after(() => preview.close());
@@ -104,7 +141,10 @@ test("T3 full projection resolves exact linked-worktree checkpoint pair", async 
     const { readFileSync } = require("node:fs");
     const flag = process.argv.indexOf("--t3-checkpoint");
     const cp = JSON.parse(readFileSync(process.argv[flag + 1]));
-    if (!process.argv.includes("--current-mission")) process.exit(21);
+    if (!process.argv.includes("--current-mission")) {
+      console.log(JSON.stringify({ checkpoint: cp, status: "CAUGHT", receipt_sha256: "f".repeat(64) }));
+      process.exit(0);
+    }
     console.log(JSON.stringify({
       schema: "factory.t3-mission.v1", generation: cp.generation,
       thread_id: cp.thread_id, candidate_commit: cp.candidate_commit,
@@ -127,6 +167,32 @@ test("T3 full projection resolves exact linked-worktree checkpoint pair", async 
     runReader(["--snapshot", join(folder, "detached.json")]),
     (error) => error.code === 2 && /requires a live/.test(error.stderr),
   );
+
+  const runCurrent = (root, args = [], thread = threadId) => promisify(execFile)(process.execPath, [
+    fileURLToPath(new URL("./t3_checkpoint_projection.mjs", import.meta.url)),
+    "--current-thread", "--environment-id", registration.environmentId, "--worktree", root,
+    "--url", origin, "--session-file", session, ...args,
+  ], { cwd: folder, env: { ...process.env, T3CODE_THREAD_ID: thread }, timeout: 15000 });
+  assert.deepEqual(JSON.parse((await runCurrent(worktree)).stdout), receipt);
+  const currentMission = await runCurrent(worktree, ["--mission", "--factory", process.execPath]);
+  assert.deepEqual(JSON.parse(currentMission.stdout), mission);
+  const watch = await runCurrent(worktree, [
+    "--watch", "1", "--factory", process.execPath, "--notify-home", join(folder, "forbidden-notify"),
+  ]);
+  assert.match(watch.stdout, /^First Proof CAUGHT/);
+  assert.doesNotMatch(watch.stdout, /NO_CURRENT_PROOF/);
+  const refused = (reason) => (error) => error.code === 2 && reason.test(error.stderr);
+  await assert.rejects(runCurrent(sibling), refused(/does not target/));
+  await assert.rejects(runCurrent(main), refused(/linked Git worktree/));
+  await assert.rejects(runCurrent(worktree, [], "other-thread"), refused(/HTTP 403/));
+  await assert.rejects(runCurrent(worktree, [], ""), refused(/T3CODE_THREAD_ID/));
+  await assert.rejects(runCurrent(worktree, [], ".."), refused(/supply registration/));
+  await assert.rejects(runCurrent(worktree, ["--project-id", projectId]), refused(/explicit project or thread IDs/));
+  await assert.rejects(runCurrent(worktree, ["--thread-id", threadId]), refused(/explicit project or thread IDs/));
+  await assert.rejects(runCurrent(worktree, ["--snapshot", "detached.json"]), refused(/requires live intake/));
+  snapshotReads = 0;
+  projectAfterFirstRead = "project:changed";
+  await assert.rejects(runCurrent(worktree), refused(/full snapshot for the registered thread/));
 
   git(worktree, "update-ref", "-d", snapshot.projection.checkpoints[1].ref);
   await assert.rejects(resolveCheckpoint(snapshot, registration));

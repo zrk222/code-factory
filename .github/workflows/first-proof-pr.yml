@@ -1,0 +1,72 @@
+name: First Proof PR evaluation
+run-name: 'First Proof PR #${{ github.event.pull_request.number }}'
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review, labeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: first-proof-evaluation-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  evaluate:
+    name: First Proof evaluation
+    if: >-
+      vars.FACTORY_FIRST_PROOF_PR == 'true' &&
+      github.event.pull_request.head.repo.id == github.event.repository.id &&
+      github.event.pull_request.base.ref == github.event.repository.default_branch &&
+      !github.event.pull_request.draft &&
+      contains(github.event.pull_request.labels.*.name, 'factory-first-proof') &&
+      (github.event.action != 'labeled' || github.event.label.name == 'factory-first-proof')
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: trusted-tool
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: candidate
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - name: Install First Proof from the reviewed base
+        run: python -m pip install ./trusted-tool 'pytest>=8'
+      - name: Evaluate one changed behavior
+        id: evaluate
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git -C candidate rev-parse HEAD)" = "$HEAD_SHA"
+          factory first-proof --root candidate --since "$BASE_SHA" --json > "$RUNNER_TEMP/first-proof.json"
+          test "$(git -C candidate rev-parse HEAD)" = "$HEAD_SHA"
+          git -C candidate diff --quiet HEAD
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+
+          result = json.loads((Path(os.environ['RUNNER_TEMP']) / 'first-proof.json').read_text(encoding='utf-8'))
+          activation = result.get('activation', {})
+          verdict = {'TEST_CAUGHT_BREAK': 'CAUGHT', 'HOLLOW_TEST_DETECTED': 'MISSED'}.get(activation.get('marker'))
+          if activation.get('schema') == 'factory.first-proof.v1' and activation.get('demo') is False and verdict:
+              with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
+                  output.write(f'verdict={verdict}\n')
+          PY
+      - name: First Proof result CAUGHT ${{ github.event.pull_request.head.sha }}
+        if: steps.evaluate.outputs.verdict == 'CAUGHT'
+        run: 'true'
+      - name: First Proof result MISSED ${{ github.event.pull_request.head.sha }}
+        if: steps.evaluate.outputs.verdict == 'MISSED'
+        run: 'true'

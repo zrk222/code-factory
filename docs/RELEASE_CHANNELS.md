@@ -47,6 +47,24 @@ records both precision passes and the failed second-pass recall gate.
 Publish the core wheel and source archive independently of the editor
 packages. Check each provider listing for the version currently available.
 
+### Scheduled HSF decisions
+
+A trusted GitHub Actions caller can invoke
+`.github/workflows/hsf-scheduled-decision.yml` from a schedule or manual
+dispatch on its protected main branch. Pin the reusable workflow to a reviewed
+commit when calling it across repositories. The run verifies that the main
+checkout matches the triggering commit before loading inputs. Keep the compiled
+`.py` artifact and its `.py.sig` sidecar together there, along with the approved Ed25519 public key and the non-secret
+JSON object of structured fields. Provide repository-relative paths as
+`artifact`, `public_key` and `extracted_input`, and pin each file with the
+matching lowercase `*_sha256` input in the reviewed caller. The JSON file
+limit is 16 KiB.
+
+HSF 0.6.0 verifies the signature and artifact digest before running the
+decision. Read the structured status and reason in the job log. The caller
+owns the schedule and branch protection. The reusable workflow requests
+read-only repository access and uses zero model credentials.
+
 ### Coverage and benchmark notes
 
 Code Factory 0.51.0 includes [signed and sealed static fixture evidence](https://github.com/zrk222/code-factory/actions/runs/46794672701)

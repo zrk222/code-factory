@@ -31,6 +31,14 @@ No Python tests yet? See the built-in example with
 `uvx --from factoryline-code-factory factory first-proof`, or
 [try it in the browser](https://zrk222.github.io/code-factory/playground/#first-proof).
 
+Run a reviewed JavaScript or TypeScript proof with the [JavaScript example](examples/first-proof-js)
+or the [TypeScript example](examples/first-proof-ts). Node 22 and the factory extra
+run the test against one declared change in a temporary copy.
+
+```sh
+uvx --from 'factoryline-code-factory[factory]' factory first-proof --root examples/first-proof-ts --typescript-manifest mutant.json
+```
+
 In [T3 Code](docs/T3_CODE.md), run First Proof and follow live brick activity beside the thread.
 
 ## From first run to every release

@@ -61,6 +61,42 @@ def _policy(path: Path, **budgets: int | float) -> Path:
     return path
 
 
+def test_script_and_evidence_metrics_enforce_growth_without_counting_script_tests(
+    tmp_path: Path,
+) -> None:
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "runner.mjs").write_bytes(b"step();\r\nstep();\r\n")
+    (scripts / "runner.test.mjs").write_bytes(b"assert(true);\n" * 10)
+    evidence = tmp_path / "docs" / "evidence"
+    evidence.mkdir(parents=True)
+    (evidence / "receipt.json").write_bytes(b"{}\r\n")
+    policy = _policy(tmp_path / "architecture-policy.json")
+    data = json.loads(policy.read_text(encoding="utf-8"))
+    data["budgets"].update(
+        max_production_script_lines=1,
+        max_production_script_module_lines=1,
+        max_evidence_tree_bytes=2,
+    )
+    policy.write_text(json.dumps(data), encoding="utf-8")
+
+    metrics = architecture_health._script_and_evidence_metrics(
+        tmp_path,
+        ["scripts/runner.mjs", "scripts/runner.test.mjs", "docs/evidence/receipt.json"],
+    )
+    assert metrics == {
+        "production_script_lines": 2,
+        "largest_production_script_lines": 2,
+        "evidence_tree_bytes": 3,
+    }
+    result = evaluate_architecture_health(tmp_path, policy)
+    assert {
+        "E_ARCH_PRODUCTION_SCRIPT_LINES_GROWTH",
+        "E_ARCH_LARGEST_PRODUCTION_SCRIPT_LINES_GROWTH",
+        "E_ARCH_EVIDENCE_TREE_BYTES_GROWTH",
+    } <= {row["code"] for row in result["regressions"]}
+
+
 def test_health_collects_files_and_excludes_package_init(tmp_path: Path) -> None:
     (tmp_path / "factoryline").mkdir()
     (tmp_path / "factoryline" / "__init__.py").write_text(

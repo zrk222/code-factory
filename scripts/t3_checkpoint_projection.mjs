@@ -47,7 +47,9 @@ function registeredProjection(snapshot, { environmentId, projectId, threadId }) 
     blocked("expected a full snapshot for the registered thread");
   }
   // The pinned public release has no request-correlated rewind completion marker.
-  if (thread.rollbackRequestId !== undefined) blocked("rewind requires event-stream reconciliation");
+  if (thread.rollbackRequestId !== undefined || thread.rollbackCompletedRequestId !== undefined) {
+    blocked("rewind requires event-stream reconciliation");
+  }
   return p;
 }
 
@@ -57,7 +59,7 @@ function requireCurrentHistory({ checkpoints, runs }) {
   }
 }
 
-async function linkedWorktree(worktree, thread) {
+async function linkedWorktree(worktree, thread = {}) {
   const root = await canonicalPath(worktree);
   // A T3 project opened directly on a linked Git worktree has no T3-managed
   // worktreePath. Its canonical root checkpoint scope is still authoritative.
@@ -119,9 +121,10 @@ export async function resolveCheckpoint(snapshot, registration) {
   const baseCommit = git(root, "rev-parse", "--verify", `${base.ref}^{commit}`);
   const candidateCommit = git(root, "rev-parse", "--verify", `${end.ref}^{commit}`);
   if (!commitId(baseCommit) || !commitId(candidateCommit)) blocked("invalid checkpoint commit");
+  // Match the native T3 First Proof worker before any rewind.
   const generation = hash(JSON.stringify([
-    environmentId, projectId, threadId, root, gitDir, common, scope.id, run.id, run.activeAttemptId,
-    run.completedAt, base.id, end.id, baseCommit, candidateCommit,
+    environmentId, projectId, threadId, root, gitDir, common, run.id, run.activeAttemptId,
+    null, base.id, end.id, base.ref, end.ref, baseCommit, candidateCommit,
   ]));
   return {
     schema: "factory.t3-checkpoint.v1",
@@ -187,6 +190,8 @@ async function proofResult(args, registration, record) {
     if (args.status) command.push("--checkpoint-status");
     if (args.mission) command.push("--current-mission");
     if (args["bind-mission"] !== undefined) command.push("--checkpoint-mission", args["bind-mission"]);
+    if (args["strict-spec"]) command.push("--require-strict-spec");
+    if (args["typescript-manifest"]) command.push("--typescript-manifest", args["typescript-manifest"]);
     const output = execFileSync(args.factory ?? "factory", command, {
       encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 180000,
       maxBuffer: 8 * 1024 * 1024,
@@ -261,11 +266,13 @@ async function followCheckpoint(args, registration) {
   const deadline = Date.now() + seconds * 1000;
   let previous = "";
   let completedGeneration = "";
+  let initialGeneration;
   do {
     let line;
     try {
       const value = await readLocalSnapshot(args.url, args["session-file"], registration);
       const record = await resolveCheckpoint(value, registration);
+      initialGeneration ??= record.generation;
       const result = await proofResult(
         { ...args, status: args.status || completedGeneration === record.generation },
         registration, record,
@@ -274,7 +281,9 @@ async function followCheckpoint(args, registration) {
         completedGeneration = record.generation;
       }
       line = feedbackLine(record, result);
-      if (!args.status) await notifyOnce(args, registration, record, result, line);
+      if (!args.status && record.generation !== initialGeneration) {
+        await notifyOnce(args, registration, record, result, line);
+      }
     } catch (error) {
       const reason = error instanceof Blocked ? error.message : "proof or checkpoint is temporarily unavailable";
       line = `First Proof NO_CURRENT_PROOF · ${reason}`;
@@ -289,18 +298,39 @@ async function main() {
     options: {
       ...Object.fromEntries(
         ["environment-id", "project-id", "thread-id", "worktree", "snapshot", "url", "session-file",
-          "checkpoint-store", "factory", "watch", "notify-home", "t3", "bind-mission"].map((key) => [key, { type: "string" }]),
+          "checkpoint-store", "factory", "watch", "notify-home", "t3", "bind-mission", "typescript-manifest"].map((key) => [key, { type: "string" }]),
       ),
+      help: { type: "boolean", short: "h" },
+      "strict-spec": { type: "boolean" },
+      "current-thread": { type: "boolean" },
       proof: { type: "boolean" },
       status: { type: "boolean" },
       mission: { type: "boolean" },
     },
   });
+  if (args.help) {
+    process.stdout.write([
+      "Usage: node t3_checkpoint_projection.mjs --environment-id ID --project-id ID --thread-id ID --worktree PATH",
+      "  --snapshot PATH | --url http://127.0.0.1:PORT --session-file PATH",
+      "  With live intake, --current-thread replaces --project-id and --thread-id in a T3 terminal.",
+      "  --proof | --status | --watch SECONDS | --mission | --bind-mission FEATURE",
+      "  Live watch can send advisory feedback with --notify-home PATH.",
+      "",
+    ].join("\n"));
+    return;
+  }
+  const currentThread = args["current-thread"];
   const registration = {
     environmentId: args["environment-id"], projectId: args["project-id"],
-    threadId: args["thread-id"], worktree: args.worktree,
+    threadId: currentThread ? process.env.T3CODE_THREAD_ID : args["thread-id"], worktree: args.worktree,
   };
-  if (![registration.environmentId, registration.projectId, registration.threadId].every(identifier)
+  if (currentThread && (args.snapshot !== undefined || args["thread-id"] !== undefined
+    || args["project-id"] !== undefined || !identifier(registration.threadId))) {
+    blocked("current-thread requires live intake and T3CODE_THREAD_ID without explicit project or thread IDs");
+  }
+  if (![registration.environmentId, registration.threadId].every(identifier)
+    || [".", ".."].includes(registration.threadId)
+    || (!currentThread && !identifier(registration.projectId))
     || !registration.worktree
     || (args.snapshot ? args.url || args["session-file"] : !args.url || !args["session-file"])) {
     blocked("supply registration plus --snapshot or --url with --session-file");
@@ -309,14 +339,23 @@ async function main() {
     blocked("feedback delivery requires an explicitly enabled live watch");
   }
   const wantsMission = args.mission || args["bind-mission"] !== undefined;
-  if (wantsMission && (!args.url || args.watch !== undefined || args.proof || args.status
-    || (args.mission && args["bind-mission"] !== undefined))) {
+  if ((args["strict-spec"] && args["bind-mission"] === undefined)
+    || (wantsMission && (!args.url || args.watch !== undefined || args.proof || args.status
+    || (args.mission && args["bind-mission"] !== undefined)))) {
     blocked("mission requires a live, one-shot checkpoint read or bind");
+  }
+  let initialSnapshot;
+  if (currentThread) {
+    const { root } = await linkedWorktree(registration.worktree);
+    registration.worktree = root;
+    initialSnapshot = await readLocalSnapshot(args.url, args["session-file"], registration);
+    registration.projectId = initialSnapshot?.projection?.thread?.projectId;
+    registeredProjection(initialSnapshot, registration);
   }
   if (args.watch !== undefined) return followCheckpoint(args, registration);
   const snapshot = args.snapshot
     ? JSON.parse(await readFile(args.snapshot, "utf8"))
-    : await readLocalSnapshot(args.url, args["session-file"], registration);
+    : initialSnapshot ?? await readLocalSnapshot(args.url, args["session-file"], registration);
   const record = await resolveCheckpoint(snapshot, registration);
   if (args.url) {
     const current = await resolveCheckpoint(

@@ -129,9 +129,20 @@ def add_parser(sub: Any) -> None:
         help="open the T3 mission without running tests",
     )
     first_proof.add_argument(
+        "--require-strict-spec",
+        action="store_true",
+        help="require a current strict SpecLine gate before binding a T3 mission",
+    )
+    first_proof.add_argument(
         "--mine",
         action="store_true",
         help="run the proof on one of your own pytest tests, in a temporary copy",
+    )
+    first_proof.add_argument(
+        "--typescript-manifest",
+        type=Path,
+        metavar="PATH",
+        help="run one reviewed JS or TS mutant and its trusted local tests through ForgeLine",
     )
     first_proof.add_argument(
         "--python",
@@ -319,11 +330,27 @@ def _first_proof_checkpoint(args: Any) -> int:
             file=sys.stderr,
         )
         return 2
+    require_spec = getattr(args, "require_strict_spec", False)
+    if getattr(args, "typescript_manifest", None) and any(
+        (args.python, args.current_mission, args.checkpoint_mission)
+    ):
+        print(
+            "Select the reviewed JavaScript or TypeScript proof without Python or mission flags.",
+            file=sys.stderr,
+        )
+        return 2
+    if require_spec and not args.checkpoint_mission:
+        print("--require-strict-spec requires --checkpoint-mission.", file=sys.stderr)
+        return 2
     store = args.checkpoint_store or Path.home() / ".factoryline" / "t3-checkpoints"
     try:
         if args.current_mission or args.checkpoint_mission is not None:
             mission = t3_current_mission(
-                Path(args.root), path, store, feature=args.checkpoint_mission
+                Path(args.root),
+                path,
+                store,
+                feature=args.checkpoint_mission,
+                require_strict_spec=require_spec,
             )
             print(
                 json.dumps(mission, indent=2) if args.json else _mission_text(mission)
@@ -335,6 +362,7 @@ def _first_proof_checkpoint(args: Any) -> int:
             store,
             python=args.python,
             status_only=args.checkpoint_status,
+            typescript_manifest=getattr(args, "typescript_manifest", None),
         )
     except (
         AdoptionError,
@@ -375,7 +403,63 @@ def _mission_text(mission: dict) -> str:
     )
 
 
+def _first_proof_typescript(args: Any) -> int:
+    """Report a reviewed ForgeLine proof in human and machine modes."""
+    from .adoption import AdoptionError, run_first_proof_typescript
+
+    if any(
+        getattr(args, name, None)
+        for name in (
+            "mine",
+            "test",
+            "since",
+            "python",
+            "t3_checkpoint",
+            "checkpoint_store",
+            "checkpoint_status",
+            "checkpoint_mission",
+            "current_mission",
+            "require_strict_spec",
+        )
+    ):
+        print(
+            "--typescript-manifest is a separate First Proof selection", file=sys.stderr
+        )
+        return 2
+    try:
+        result = run_first_proof_typescript(
+            Path(args.root),
+            args.typescript_manifest,
+            out_dir=Path(args.out_dir) if args.out_dir else None,
+        )
+    except ImportError:
+        print(
+            "JavaScript and TypeScript proof needs the Code Factory [factory] extra.",
+            file=sys.stderr,
+        )
+        return 2
+    except (AdoptionError, KeyError, OSError, TypeError, ValueError) as exc:
+        message = (
+            str(exc)
+            if isinstance(exc, AdoptionError)
+            else "Check the workspace and reviewed mutant manifest."
+        )
+        print(message, file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+    else:
+        print(
+            f"JavaScript or TypeScript proof: {result['status']}. Evidence {result['receipt_path']}"
+        )
+    return {"CAUGHT": 0, "MISSED": 1, "BLOCKED": 2}[result["status"]]
+
+
 def _run_first_proof(args: Any) -> int:
+    if getattr(args, "typescript_manifest", None) and not getattr(
+        args, "t3_checkpoint", None
+    ):
+        return _first_proof_typescript(args)
     if any(
         getattr(args, flag, None)
         for flag in (
@@ -384,6 +468,7 @@ def _run_first_proof(args: Any) -> int:
             "checkpoint_store",
             "current_mission",
             "checkpoint_mission",
+            "require_strict_spec",
         )
     ):
         return _first_proof_checkpoint(args)

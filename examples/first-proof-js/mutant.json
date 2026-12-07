@@ -1,0 +1,12 @@
+{
+  "schema": "forgeline.typescript_mutants.v1",
+  "mutants": [
+    {
+      "name": "shippingFee",
+      "path": "pricing.mjs",
+      "replace_regex": "total >= 50",
+      "replacement": "total > 50",
+      "command": "node --test proof.test.mjs"
+    }
+  ]
+}
