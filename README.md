@@ -6,7 +6,8 @@
 [![License](https://img.shields.io/badge/license-MIT%20or%20Apache--2.0-b45309)](LICENSE)
 
 **Ship AI code with confidence.** Find the tests that would not notice your
-code breaking. Code Factory keeps your source and release decisions local.
+code breaking. First Proof, the built-in scan, and release decisions run locally.
+Opt-in model review sends selected code context to the configured provider.
 
 ```text
 cd your-project
@@ -39,7 +40,7 @@ In [T3 Code](docs/T3_CODE.md), run First Proof and follow live brick activity be
 | **New** (1 minute) | `factory` | One of your tests against a deliberately broken copy of the code it calls: caught or missed, the exact line, and the fix to make. |
 | **Fixing tests** | `factory first-proof --test <test>` | The same check on one test after you add an assertion, plus "caught N of M" and the trend since your last run. |
 | **Reviewing PRs** | `factory first-proof --since origin/main` | Only the functions the branch changed. In GitHub Actions the result lands in the job summary and never blocks a merge. [Workflow](docs/GITHUB_PROOF_REVIEW.md#check-your-tests-on-every-pull-request) |
-| **Securing a codebase** | `factory scan --root .` | Python security and test-quality findings with file and line, and an explicit `INCOMPLETE` for anything that was not measured. |
+| **Securing a codebase** | `factory scan .` | Python security and test-quality findings with file and line, plus an explicit `INCOMPLETE` when required evidence is missing. |
 | **Running a team pipeline** | The five bricks below | A spec, a build checked against it, rules that run the same way every time, and design review, each with a receipt you can re-verify. |
 
 `factory --help` shows the common paths, and `factory guide` helps you choose
@@ -67,12 +68,11 @@ the [proof workflow](docs/PROOF_REVIEW_WORKFLOW.md).
 
 ## What we measured, and what we did not
 
-- **Q8 combined static and model-assisted recall:** 81 of 120 (67.5%,
-  58.7–75.2%). The preregistered recall target was 80%. The blind model
-  review reached 78 cases, and static sink coverage reached 50.
-  Of the 310 lines a second model confirmed, 277 were real (89.4%,
-  85.4–92.3%), above the 80% target. Labels are by Claude models and the
-  advisories predate their training cutoff.
+- **Q8 review leads on fixed lines:** combined static and opt-in model review
+  reached 81 of 120 cases (67.5%, 58.7–75.2%), below the preregistered 80%
+  target. The model review reached 78 cases, and static sink coverage reached
+  50. Among 310 model-confirmed lines, Claude reviewers judged 277 true
+  (89.4%, 85.4–92.3%), above the 80% target for that subset.
   [Q8 receipt](docs/evidence/heldout-recall-results-20261206-q8.json)
 - **Detector recall on known fixes:** 137 of 161 registered development cases
   (85%) put a finding on the vulnerable lines. These fixes were visible while
@@ -103,6 +103,10 @@ the [proof workflow](docs/PROOF_REVIEW_WORKFLOW.md).
 [Earlier benchmark results and methods](docs/RECALL_PRECISION.md)
 
 ## Built-in quick checks
+
+`factory scan . --strict` returns a nonzero exit code when the scan cannot
+establish complete coverage. The default command can return 0 with
+`INCOMPLETE` when it found no blockers.
 
 `factory scan` also prints two advisory lines that never change the exit code:
 

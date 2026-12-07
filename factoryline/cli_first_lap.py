@@ -10,10 +10,12 @@ from pathlib import Path
 from typing import Any
 
 
-def add_scan_parser(sub: Any) -> None:
+def add_scan_parser(sub: Any, *, telemetry: bool = False) -> None:
     """Register the same scan options for quick and full discovery."""
     scan = sub.add_parser(
         "scan",
+        add_help=not telemetry,
+        exit_on_error=not telemetry,
         help="check your code and show findings, missing checks, and next steps",
         description=(
             "Run local checks and authorized configured workers. Use --static-only "
@@ -22,12 +24,18 @@ def add_scan_parser(sub: Any) -> None:
         ),
         epilog=(
             "Exit 0: no blocking findings/checks (advisories may remain). Exit 2: "
-            "blocked or invalid analysis. INCOMPLETE means evidence gaps remain; "
-            "it is not release approval. Base static analysis covers Python. "
+            "blocked or invalid analysis, or an incomplete result under --strict. "
+            "INCOMPLETE means evidence gaps remain. Base static analysis covers Python. "
             "Supplemental leads are advisory."
         ),
     )
-    scan.add_argument("--root", default=".")
+    roots = scan.add_mutually_exclusive_group()
+    roots.add_argument(
+        "workspace", nargs="?", metavar="PATH", help="workspace (default: .)"
+    )
+    roots.add_argument(
+        "--root", metavar="PATH", help="workspace (same as positional PATH)"
+    )
     scan.add_argument(
         "--max-files",
         type=int,
@@ -74,6 +82,7 @@ def add_scan_parser(sub: Any) -> None:
     )
     scan.add_argument(
         "--require-complete",
+        "--strict",
         action="store_true",
         help="CI policy: exit 2 unless state and verdict are both PASS; retain advisory default",
     )
@@ -687,6 +696,10 @@ def _workspace_scan(args: Any) -> dict:
     )
 
 
+def scan_workspace_arg(args: Any) -> str:
+    return args.root or getattr(args, "workspace", None) or "."
+
+
 def _run_scan(args: Any) -> int:
     if getattr(args, "output_contract", False):
         try:
@@ -698,6 +711,7 @@ def _run_scan(args: Any) -> int:
     if getattr(args, "pre_commit_config", False):
         print(_precommit_configuration(), end="")
         return 0
+    args.root = scan_workspace_arg(args)
     try:
         staged = getattr(args, "staged", False)
         result = _scan_staged(args) if staged else _workspace_scan(args)
@@ -792,15 +806,16 @@ def _print_repo_scan(result: dict, code: int) -> None:
             "imports and test behavior have not been verified."
         )
     print(
-        "scope    : Python source checks; JS/shell and other languages require configured workers."
+        "scope    : Python static checks. JS/shell and other languages need applicable workers for measured coverage."
     )
     print(
-        f"exit     : {code}; 0=no blocking findings/checks (advisories may remain), 2=blocked/invalid."
+        f"exit     : {code}; 0=no blocking findings/checks (advisories may remain), "
+        "2=blocked/invalid or --strict policy unmet."
     )
     print(
         "evidence : INCOMPLETE means missing evidence or review; a clean static scan is not runtime coverage or release approval."
     )
-    _print_scan_findings(result)
+    finding_count = _print_scan_findings(result)
     _print_oracle_hint(result)
     if result.get("fast_checks"):
         from .security_sensors.fast_checks import format_fast_checks
@@ -818,8 +833,7 @@ def _print_repo_scan(result: dict, code: int) -> None:
             print(
                 f"blocking : {label}: {lane.get('next_action', 'Review this check.')}"
             )
-    for action in result.get("next_actions", []):
-        print(f"next     : {action}")
+    _print_scan_next_actions(result, finding_count)
     error = (
         result.get("message")
         or result.get("static_security_error")
@@ -849,7 +863,7 @@ def _scan_findings(result: dict) -> list:
     return displayed
 
 
-def _print_scan_findings(result: dict) -> None:
+def _print_scan_findings(result: dict) -> int:
     displayed = _scan_findings(result)
     has_credential_leads = any(
         row.get("code") == "SECURITY_HARDCODED_SECRET" for row in displayed
@@ -868,6 +882,24 @@ def _print_scan_findings(result: dict) -> None:
             "Review credential leads in source context. Scan can stop on raw matches. "
             "Janitor CI requires a supported credential finding."
         )
+    return len(displayed)
+
+
+def _print_scan_next_actions(result: dict, finding_count: int) -> None:
+    if result["state"] == "INCOMPLETE":
+        print(
+            "next     : Resolve the reported evidence gaps. Use --strict if automation requires complete evidence."
+        )
+    for action in result.get("next_actions", []):
+        if not finding_count:
+            action = action.replace(
+                "Review every finding and unmeasured lane", "Review unmeasured lanes"
+            )
+            action = action.replace(
+                "Review findings and worker coverage/challenge gaps",
+                "Review worker coverage/challenge gaps",
+            )
+        print(f"next     : {action}")
 
 
 def _scan_interface_error() -> int:

@@ -216,6 +216,59 @@ def test_scan_sarif_one_execution_and_original_exit(
         assert run["invocations"][0]["toolExecutionNotifications"]
 
 
+@pytest.mark.parametrize("format_option", ["--json", "--sarif"])
+def test_scan_positional_root_and_strict_alias(
+    tmp_path, monkeypatch, capsys, format_option
+):
+    from factoryline import adoption, ops_telemetry
+    from factoryline.cli import _build_parser
+    from factoryline.cli_first_lap import scan_workspace_arg
+    from factoryline.security_sensors import fast_checks
+
+    scans = []
+    advisories = []
+    receipts = []
+
+    def scan(root, **_kwargs):
+        scans.append(root)
+        return _scan_interface_result("INCOMPLETE")
+
+    def fast_scan(root, **_kwargs):
+        advisories.append(root)
+        return {}
+
+    monkeypatch.setattr(adoption, "run_repo_scan", scan)
+    monkeypatch.setattr(fast_checks, "run_fast_checks", fast_scan)
+    monkeypatch.setattr(
+        ops_telemetry,
+        "record_lifecycle",
+        lambda root, *_args, **_kwargs: receipts.append(root),
+    )
+    argv = ["scan", format_option, str(tmp_path), "--strict"]
+    parsed = _build_parser().parse_args(argv)
+    assert scan_workspace_arg(parsed) == str(tmp_path)
+    assert ops_telemetry._root_from_argv(argv, tmp_path.parent) == tmp_path.resolve()
+    assert parsed.require_complete
+    assert main(argv) == 2
+    assert "INCOMPLETE" in json.dumps(json.loads(capsys.readouterr().out))
+    assert scans == [tmp_path.resolve()]
+    assert advisories == ([tmp_path.resolve()] if format_option == "--json" else [])
+    assert receipts == [tmp_path.resolve()]
+
+
+def test_scan_rejects_positional_root_with_root_flag(tmp_path, monkeypatch, capsys):
+    from factoryline import adoption
+
+    monkeypatch.setattr(
+        adoption, "run_repo_scan", lambda *a, **k: pytest.fail("unexpected scan")
+    )
+    with pytest.raises(SystemExit) as result:
+        main(["scan", str(tmp_path), "--root", str(tmp_path), "--json"])
+    assert result.value.code == 2
+    error = capsys.readouterr().err
+    assert error.count("not allowed with argument") == 1
+
+
 def test_scan_sarif_shared_selection_preserves_static_multiplicity():
     import factoryline.cli_first_lap as cli
 
@@ -2013,6 +2066,10 @@ def test_daily_scan_human_output_explains_findings_and_exit(
     assert "JS/shell" in output
     if code == 2:
         assert "test_app.py:2:" in output
+    if finding == "findings : 0":
+        assert "Use --strict if automation requires complete evidence." in output
+        assert "Review every finding" not in output
+        assert "Review unmeasured lanes" in output
 
 
 @pytest.mark.parametrize("deep", [False, True])
