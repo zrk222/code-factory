@@ -208,6 +208,7 @@ def test_python_wheel_data_is_explicit_and_does_not_depend_on_package_discovery(
         "data/janitor/specs/janitor-rotation.yml",
         "data/janitor/goldens/janitor_rotation/cases.jsonl",
         "studio_janitor.html",
+        "studio_activity.html",
     }.issubset(options["package-data"]["factoryline"])
 
 
