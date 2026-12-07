@@ -723,6 +723,7 @@ def test_wheel_resources_are_specific_and_generated_bytecode_is_excluded():
         "scripts/recall_losses.mjs",
         "scripts/lead_hunter_cli.mjs",
         "scripts/lead_hunter.mjs",
+        "scripts/hunt_sources.mjs",
         "scripts/lead_router_cli.mjs",
         "scripts/lead_router.mjs",
         "scripts/sink_coverage_cli.mjs",

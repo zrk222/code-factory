@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { containedPath, huntPaths, huntSources, HUNT_SOURCES_SCHEMA, SOURCE_EXTENSIONS } from './hunt_sources.mjs';
+import { containedPath, huntCase, huntPaths, huntSources, huntSourcesMain, HUNT_SOURCES_SCHEMA, HUNT_SOURCES_USAGE, HuntSourcesUsageError, MAX_FILE_BYTES,
+  SOURCE_EXTENSIONS } from './hunt_sources.mjs';
 import { caseDigest, LANGUAGES, SCANNABLE_EXTENSIONS, sha256 } from './recall_harness.mjs';
 
 const run = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env,
@@ -21,12 +22,14 @@ function fixtureRepo(root) {
   writeFileSync(join(repo, 'templates', 'page.html'), '<p>\n{{ .Name | safe }}\n</p>\n');
   writeFileSync(join(repo, 'tests', 'page_test.go'), 'package tests\n// old\n');
   writeFileSync(join(repo, 'README.md'), 'old\n');
+  writeFileSync(join(repo, 'big.go'), `package app\n${'// pad\n'.repeat(MAX_FILE_BYTES / 7 + 10)}`);
   symlinkSync('app.go', join(repo, 'link.go'));
   run(repo, 'add', '-A');
   run(repo, 'commit', '-q', '-m', 'one');
   writeFileSync(join(repo, 'templates', 'page.html'), '<p>\n{{ .Name }}\n</p>\n');
   writeFileSync(join(repo, 'tests', 'page_test.go'), 'package tests\n// new\n');
   writeFileSync(join(repo, 'README.md'), 'new\n');
+  writeFileSync(join(repo, 'big.go'), 'package app\n');
   writeFileSync(join(repo, 'added.go'), 'package app\n');
   rmSync(join(repo, 'link.go'));
   symlinkSync('added.go', join(repo, 'link.go'));
@@ -73,13 +76,24 @@ test('fetch materializes old-side source and template files for each case', asyn
     const old = readFileSync(join(workdir, row.root, 'old', 'templates', 'page.html'));
     assert.deepEqual(row.old, [{ path: 'templates/page.html', sha256: sha256(old), bytes: old.length }]);
     assert.match(old.toString(), /\| safe/);
-    assert.deepEqual(row.skipped, [{ path: 'link.go', reason: 'not a regular file' }]);
+    assert.deepEqual(row.skipped, [{ path: 'big.go', reason: 'too large' }, { path: 'link.go', reason: 'not a regular file' }]);
     const diff = readFileSync(join(workdir, row.root, 'diff.patch'));
     assert.equal(row.diff_sha256, sha256(diff));
     assert.doesNotMatch(diff.toString(), /README/);
     assert.equal(existsSync(join(workdir, row.root, 'repo')), false);
     assert.equal(existsSync(join(workdir, row.root, 'old', 'tests')), false);
     await assert.rejects(huntSources({ cases: [ok], cases_sha256: 'x' }, { workdir }), /digest/);
+    const first = await huntCase({ ...ok, fix: parent }, { workdir, repoBase: pathToFileURL(remotes).href });
+    assert.equal(first.status, 'no_parent');
+    const wrong = await huntCase({ ...ok, repository: 'acme/shop', fix: 'f'.repeat(40) }, { workdir, repoBase: pathToFileURL(remotes).href });
+    assert.equal(wrong.status, 'unfetchable');
+    writeFileSync(join(root, 'manifest.json'), JSON.stringify(manifestOf([ok])));
+    const args = ['fetch', '--manifest', join(root, 'manifest.json'), '--workdir', join(root, 'cli'), '--out', join(root, 'index.json'), '--repo-base', pathToFileURL(remotes).href];
+    assert.deepEqual(await huntSourcesMain(args), { ready: 1 });
+    assert.equal(JSON.parse(readFileSync(join(root, 'index.json'), 'utf8')).cases[0].status, 'ready');
+    await assert.rejects(huntSourcesMain(['scan']), error => error instanceof HuntSourcesUsageError && error.message === HUNT_SOURCES_USAGE);
+    await assert.rejects(huntSourcesMain(['fetch', '--manifest', 'm']), /are required/);
+    await assert.rejects(huntSourcesMain([...args, '--jobs', '0']), /1\.\.16/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
