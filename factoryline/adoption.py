@@ -2806,36 +2806,38 @@ def _first_proof_other_tests(root: Path) -> dict[str, int]:
 
 
 def first_proof_changed_lines(root: Path, since: str) -> dict[str, set[int]]:
-    """Lines added or changed since ``since`` (merge base), by workspace-relative path."""
+    """Compare the merge base with current tracked bytes, including index edits."""
     import subprocess
 
-    out = ""
-    for spec in (f"{since}...HEAD", since):
-        done = subprocess.run(
-            [
-                "git",
-                "-C",
-                str(root),
-                "diff",
-                "-U0",
-                "--no-color",
-                "--no-ext-diff",
-                spec,
-            ],
+    def git(*args: str):
+        return subprocess.run(
+            ["git", "-C", str(root), *args],
             capture_output=True,
             text=True,
             check=False,
         )
-        if done.returncode == 0:
-            out = done.stdout
-            break
-    else:
-        raise AdoptionError(
-            "E_FIRST_PROOF_BASE_UNAVAILABLE",
-            f"git cannot compare with {since}; fetch it first (for example"
-            " actions/checkout with fetch-depth: 0)",
+
+    revision = git("rev-parse", "--verify", "--end-of-options", since + "^{commit}")
+    if revision.returncode == 0:
+        pinned = revision.stdout.strip()
+        merge_base = git("merge-base", pinned, "HEAD")
+        baseline = merge_base.stdout.strip() if merge_base.returncode == 0 else pinned
+        done = git(
+            "diff",
+            "-U0",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            baseline,
+            "--",
         )
-    return _first_proof_parse_diff(out)
+        if done.returncode == 0:
+            return _first_proof_parse_diff(done.stdout)
+    raise AdoptionError(
+        "E_FIRST_PROOF_BASE_UNAVAILABLE",
+        f"git cannot compare with {since}; fetch it first (for example"
+        " actions/checkout with fetch-depth: 0)",
+    )
 
 
 def _first_proof_parse_diff(diff: str) -> dict[str, set[int]]:

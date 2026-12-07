@@ -5,8 +5,12 @@ project. Run `factory doctor --strict` there to check the active installation.
 
 1. Open the project in T3 Code v0.1.14. Import this repository’s actions from
    `t3.json` in **Settings → Projects → Actions**.
-2. Run **See your first proof** from a thread. The terminal shows a test and
-   whether it caught a planted mutation.
+2. Choose one of the worktree actions and press its Run button. **First Proof on
+   this branch** runs tests of Python functions changed since `origin/main`, including uncommitted edits. **Scan staged
+   changes** checks captured Git index blobs offline. **Janitor guard** reports
+   credential leads and signed hygiene evidence for that same index. Before the
+   first Janitor run, use `factory ops janitor keygen` and set
+   `FACTORY_JANITOR_SIGNING_KEY` on your T3 host to the local private key path.
 3. Run **Open Code Factory activity** in the same thread. Open its running
    server in the thread Browser pane. Use the exact loopback URL printed by the
    terminal if port discovery has yet to list it.
@@ -14,10 +18,41 @@ project. Run `factory doctor --strict` there to check the active installation.
    worktree. Each brick shows its observed stage. **Open evidence** opens Graph
    Ops for receipts and gate state.
 
-For a Codex or Claude Code thread, use
-`factory mcp config --client generic --root <absolute-worktree> --json` to
-configure the project-scoped server in T3 Settings → Tools. Start a fresh
-agent session. Use the intended worktree root when configuring each server.
+## Shared MCP tools
+
+Preview the entry with `factory mcp config --client t3 --root . --json`.
+Install it from the intended worktree:
+
+```sh
+factory mcp install --client t3 --root . --confirmation "INSTALL T3 MCP"
+```
+
+This updates T3's central Tools list with one read-only server. Restart the agent
+session to pick it up. For isolated or concurrent worktrees, use
+`--t3-project-id <id>` and point each entry to the exact project worktree.
+Set `--t3-home <path>` when running a custom T3 environment. T3 v0.1.14
+injects configured servers into Codex, Claude Code, Grok Build, OpenCode and
+supported ACP agents. Muse Code and Pi need their own configuration.
+[Provider support](https://github.com/pingdotgg/t3code/blob/v0.1.14/docs/user/tools.md)
+
+SpecLine and Prestige skills ship under `share/code-factory/skills` and live in
+`.agents/skills` in the source checkout. Copy
+the skill folders to your provider's configured skill directory if needed,
+then restart the session to find them through T3's skill picker.
+
+## Use the packaged lead hunter
+
+For an authorized review with existing capture and score artifacts, ask your
+T3 agent to read `share/code-factory/deploy/deep-adapters/hunter/hunter.md` in
+the installed environment. Run Node from the environment's
+`share/code-factory` directory so the bundled rule and profile paths resolve:
+
+```sh
+node recall/lead_hunter_cli.mjs packets --score <absolute-score-json> --workdir <absolute-captures> --out-dir <absolute-output>
+```
+
+Use the user's own provider to review the resulting packets. The hunter
+produces advisory leads from existing captures.
 
 ## Reviewed acceptance cases
 

@@ -2,9 +2,19 @@
   "$schema": "https://t3.codes/schema/t3.json",
   "scripts": [
     {
-      "name": "See your first proof",
-      "command": "factory first-proof --root .",
+      "name": "First Proof on this branch",
+      "command": "factory first-proof --root . --since origin/main",
       "icon": "test"
+    },
+    {
+      "name": "Scan staged changes",
+      "command": "factory scan --root . --staged",
+      "icon": "lint"
+    },
+    {
+      "name": "Janitor guard",
+      "command": "factory ops janitor guard --root . --staged",
+      "icon": "lint"
     },
     {
       "name": "Open Code Factory activity",

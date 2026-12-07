@@ -34,7 +34,16 @@ def add_parser(sub: Any) -> None:
     mcp_config.add_argument("--root", default=".")
     mcp_config.add_argument(
         "--client",
-        choices=["generic", "cursor", "opencode", "codex", "junie", "copilot", "devin"],
+        choices=[
+            "generic",
+            "cursor",
+            "opencode",
+            "codex",
+            "junie",
+            "copilot",
+            "devin",
+            "t3",
+        ],
         default="generic",
     )
     mcp_config.add_argument("--json", action="store_true")
@@ -42,7 +51,13 @@ def add_parser(sub: Any) -> None:
         "install", help="install one explicit, secret-free project MCP entry"
     )
     mcp_install.add_argument("--root", default=".")
-    mcp_install.add_argument("--client", choices=["junie", "copilot"], required=True)
+    mcp_install.add_argument(
+        "--client", choices=["junie", "copilot", "t3"], required=True
+    )
+    mcp_install.add_argument("--t3-home", type=Path, help="explicit T3 data directory")
+    mcp_install.add_argument(
+        "--t3-project-id", help="limit the entry to this T3 project"
+    )
     mcp_install.add_argument("--confirmation", required=True)
     mcp_install.add_argument("--json", action="store_true")
     mcp_request = mcp_sub.add_parser(
@@ -405,7 +420,11 @@ def _run_mcp_install(args: Any) -> int:
     from .mcp_setup import install_project_mcp_config
 
     payload = install_project_mcp_config(
-        Path(args.root), args.client, args.confirmation
+        Path(args.root),
+        args.client,
+        args.confirmation,
+        t3_home=args.t3_home,
+        t3_project_id=args.t3_project_id,
     )
     print(
         json.dumps(payload, indent=2, sort_keys=True)

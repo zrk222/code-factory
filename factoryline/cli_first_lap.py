@@ -46,6 +46,9 @@ def add_scan_parser(sub: Any) -> None:
         dest="deep",
         help="run Python source checks without configured workers",
     )
+    scan_scope.add_argument(
+        "--staged", action="store_true", help="scan exact staged Git blobs offline"
+    )
     scan.add_argument(
         "--worker-config",
         help="workspace-relative signed worker configuration; otherwise discover .factory/native-worker-config.json",
@@ -608,6 +611,82 @@ def _print_step(label: str, command: str) -> None:
     print(f"  {label:<11} " + _paint(command, "cyan"))
 
 
+def _scan_staged(args: Any) -> dict:
+    """Use the Janitor's bounded Git snapshot to scan index bytes offline."""
+    from tempfile import TemporaryDirectory
+
+    from . import compat_sha
+    from .adoption import run_repo_scan
+    from .cli_ops import _janitor_capture, _janitor_git, _janitor_selected
+    from .security_sensors.fast_checks import run_fast_checks
+
+    if (
+        args.worker_config
+        or args.check_deps
+        or any(
+            getattr(args, key, None)
+            for key in (
+                "oracle_evidence",
+                "oracle_trust_root",
+                "oracle_trust_sha256",
+                "oracle_environment_sha256",
+            )
+        )
+    ):
+        raise ValueError(
+            "Staged scans use offline source checks on the captured Git index"
+        )
+    workspace = Path(args.root).resolve()
+    if _janitor_git(workspace, "ls-files", "--unmerged", "-z"):
+        raise ValueError("Resolve Git index conflicts before scanning staged changes")
+    changed = _janitor_git(workspace, "diff", "--cached", "--name-only", "-z")
+    names = set(changed.decode("utf-8").split("\0")) - {""}
+    rows = _janitor_selected(workspace, staged=True, base=None)
+    selected = {name for name, _ in rows}
+    with TemporaryDirectory(prefix="factory-staged-") as directory:
+        captured = Path(directory)
+        packets, excluded = _janitor_capture(workspace, captured, rows)
+        result = run_repo_scan(captured, deep=False, max_files=args.max_files)
+        if not (args.no_fast_checks or args.sarif):
+            result["fast_checks"] = run_fast_checks(captured, deps=False)
+    result["staged_scope"] = {
+        "kind": "git_index",
+        "captured": packets,
+        "excluded": excluded,
+        "deleted_or_nonregular": sorted(names - selected),
+    }
+    result["evidence_limits"].insert(
+        0,
+        "Only changed, regular, bounded Git index blobs were available to this offline scan.",
+    )
+    result.pop("scan_sha256", None)
+    result.pop("run_receipt_sha256", None)
+    result["scan_sha256"] = compat_sha(result)
+    result["run_receipt_sha256"] = compat_sha(result)
+    return result
+
+
+def _workspace_scan(args: Any) -> dict:
+    from .adoption import run_repo_scan
+
+    return run_repo_scan(
+        Path(args.root).resolve(),
+        max_files=args.max_files,
+        deep=args.deep,
+        worker_config=args.worker_config,
+        oracle_options={
+            name: getattr(args, name, None)
+            for name in (
+                "oracle_evidence",
+                "oracle_trust_root",
+                "oracle_trust_sha256",
+                "oracle_environment_sha256",
+            )
+            if getattr(args, name, None) is not None
+        },
+    )
+
+
 def _run_scan(args: Any) -> int:
     if getattr(args, "output_contract", False):
         try:
@@ -619,27 +698,12 @@ def _run_scan(args: Any) -> int:
     if getattr(args, "pre_commit_config", False):
         print(_precommit_configuration(), end="")
         return 0
-    from .adoption import run_repo_scan
-
     try:
-        result = run_repo_scan(
-            Path(args.root).resolve(),
-            max_files=args.max_files,
-            deep=args.deep,
-            worker_config=args.worker_config,
-            oracle_options={
-                name: getattr(args, name, None)
-                for name in (
-                    "oracle_evidence",
-                    "oracle_trust_root",
-                    "oracle_trust_sha256",
-                    "oracle_environment_sha256",
-                )
-                if getattr(args, name, None) is not None
-            },
-        )
+        staged = getattr(args, "staged", False)
+        result = _scan_staged(args) if staged else _workspace_scan(args)
         code = 2 if result["state"] == "BLOCKED" else 0
-        _attach_fast_checks(result, args)
+        if not staged:
+            _attach_fast_checks(result, args)
         if getattr(args, "require_complete", False) and (
             result.get("state") != "PASS" or result.get("verdict") != "PASS"
         ):
@@ -702,6 +766,11 @@ def _print_repo_scan(result: dict, code: int) -> None:
     print("factory scan\n" + "=" * 44)
     print(f"state    : {result['state']}")
     print(f"verdict  : {result['verdict']}")
+    if scope := result.get("staged_scope"):
+        print(
+            f"Git index: {len(scope['captured'])} captured, {len(scope['excluded'])} excluded by size, "
+            f"{len(scope['deleted_or_nonregular'])} deleted or nonregular; offline source checks."
+        )
     assessment = result.get("assessment", {})
     print(
         f"inventory: {assessment.get('files_discovered', 0)} files ({assessment.get('inventory_sha256', 'unavailable')[:12]})"
