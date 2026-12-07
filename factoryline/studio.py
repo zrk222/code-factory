@@ -29,7 +29,7 @@ from .graph_authorization import (
     run_authorized_reality_check,
 )
 from .graph_ops import graph_ops_html, graph_ops_snapshot
-from .live_activity import activity_snapshot, request_stop
+from .live_activity import activity_snapshot, live_view_snapshot, request_stop
 from .meter import MeterLog, live_snapshot
 from .product_missions import (
     ProductMissionError,
@@ -427,15 +427,47 @@ def _context_number(value: Any) -> int | float | None:
 
 
 def _decision_in_force(root: Path, path: Path) -> dict:
-    from .cli_studio import _decision_proof
+    from .cli_studio import _decision_coverage, _decision_proof, _decision_rows
 
     path = _guided_path(root, _guided_rel(root, path), required=True)
-    record = json.loads(_guided_read(path))
-    if record.get("schema") != "factory.hsf-decision-proof.v1":
+    proof_bytes = _guided_read(path)
+    record = json.loads(proof_bytes)
+    if record.get("schema") not in {
+        "factory.hsf-decision-proof.v1",
+        "factory.hsf-decision-proof.v2",
+    }:
         raise StudioRequestError("DECISION_RECEIPT_INVALID", "invalid decision receipt")
+    row = {
+        "workflow": record["workflow"],
+        "compiled_at": record["compiled_at"],
+        "receipt": _guided_rel(root, path),
+        "source": record["source"]["path"],
+        "input_sha256": {
+            record[key]["path"]: record[key]["sha256"] for key in ("source", "goldens")
+        },
+        "receipt_sha256": _guided_digest(proof_bytes),
+        "golden_cases": record["golden_cases"],
+        "state": "blocked",
+        "changed": [],
+    }
+    if record["schema"] == "factory.hsf-decision-proof.v1":
+        return {**row, "changed": ["challenge"]}
+    changed, bound = _decision_inputs(root, record)
+    if changed:
+        return {**row, "state": "drifted", "changed": changed}
+    return {
+        **row,
+        **_decision_status(
+            record, bound, _decision_coverage, _decision_proof, _decision_rows
+        ),
+    }
+
+
+def _decision_inputs(root: Path, record: dict) -> tuple[list[str], dict]:
+    """Read each bound receipt input from the workspace and flag stale bytes."""
     changed = []
     bound = {}
-    for label in ("source", "goldens", "artifact", "native_receipt"):
+    for label in ("source", "goldens", "artifact", "native_receipt", "challenge"):
         pin = record[label]
         try:
             current = _guided_read(
@@ -448,23 +480,34 @@ def _decision_in_force(root: Path, path: Path) -> dict:
             changed.append(label)
         else:
             bound[label] = current
-    if not changed:
-        checks = _decision_proof(
-            json.loads(bound["native_receipt"]),
-            record["workflow"],
-            record["source"]["sha256"],
-            bound["artifact"],
+    return changed, bound
+
+
+def _decision_status(record, bound, coverage, prove, declared_rows):
+    """Recompute verification fields from exact inputs for Studio readback."""
+    native = json.loads(bound["native_receipt"])
+    checks = prove(
+        native, record["workflow"], record["source"]["sha256"], bound["artifact"]
+    )
+    rows = declared_rows(Path(record["source"]["path"]).name, bound["source"])
+    challenge = json.loads(bound["challenge"])
+    uncovered = coverage(challenge, record["workflow"], rows)
+    expected = {key: record[key]["sha256"] for key in ("source", "goldens", "artifact")}
+    if (
+        checks != record["golden_cases"]
+        or native.get("goldens_sha256") != record["goldens"]["sha256"]
+        or len(rows) != record["decision_rows"]
+        or uncovered != record["uncovered_rows"]
+        or challenge["bindings"] != {**expected, "compiler": record["compiler"]}
+    ):
+        raise StudioRequestError(
+            "DECISION_RECEIPT_INVALID", "decision evidence differs"
         )
-        if checks != record["golden_cases"]:
-            changed.append("golden_cases")
     return {
-        "workflow": record["workflow"],
-        "compiled_at": record["compiled_at"],
-        "receipt": _guided_rel(root, path),
-        "source": record["source"]["path"],
-        "golden_cases": record["golden_cases"],
-        "state": "drifted" if changed else "active",
-        "changed": changed,
+        "state": "blocked" if uncovered else "active",
+        "compiler": record["compiler"],
+        "decision_rows": len(rows),
+        "uncovered_rows": uncovered,
     }
 
 
@@ -472,16 +515,28 @@ def _decisions_in_force(root: Path) -> list[dict]:
     store = root / ".factory" / "decision-tables"
     if not store.resolve().is_relative_to(root.resolve()):
         return [{"workflow": "Decision receipts", "state": "unavailable"}]
-    latest = {}
+    records: dict[str, dict] = {}
     for path in sorted(store.glob("*.proof.json")):
         try:
             row = _decision_in_force(root, path)
         except (OSError, ValueError, TypeError, KeyError, StudioRequestError):
-            continue
-        previous = latest.get(row["source"])
-        if previous is None or row["compiled_at"] > previous["compiled_at"]:
-            latest[row["source"]] = row
-    return sorted(latest.values(), key=lambda row: row["workflow"])
+            row = {
+                "workflow": path.stem,
+                "state": "blocked",
+                "source": path.name,
+                "receipt": _guided_rel(root, path),
+                "changed": ["proof receipt"],
+            }
+        records[row["source"]] = row
+    examples = root / "examples" / "decision-tables" / "specs"
+    for path in sorted(examples.glob("*.yaml")):
+        relative = _guided_rel(root, path)
+        records.setdefault(
+            relative, {"workflow": path.stem, "source": relative, "state": "missing"}
+        )
+    return sorted(
+        records.values(), key=lambda row: (row["state"] == "active", row["workflow"])
+    )
 
 
 def studio_dashboard(root: Path) -> dict[str, Any]:
@@ -2316,8 +2371,40 @@ function dashboardDecisionReasons(decision){{return {{approved_execution:['I rev
 function dashboardDecisionForm(){{const draft=dashboardDecisionDraft;const panel=document.createElement('section');panel.className='dashboard-decision-form';panel.setAttribute('aria-label',`Rationale for ${{draft.decision.replace('_',' ')}}`);const reasonLabel=document.createElement('label');reasonLabel.className='field';reasonLabel.textContent='Suggested reason or custom answer';const select=document.createElement('select');select.setAttribute('aria-label','Choose a suggested reason or custom answer');const placeholder=document.createElement('option');placeholder.value='';placeholder.textContent='Choose a starting point';placeholder.selected=true;select.appendChild(placeholder);dashboardDecisionReasons(draft.decision).forEach(reason=>{{const option=document.createElement('option');option.value=reason;option.textContent=reason;select.appendChild(option);}});const custom=document.createElement('option');custom.value='custom';custom.textContent='Write a custom reason';select.appendChild(custom);reasonLabel.appendChild(select);const rationaleLabel=document.createElement('label');rationaleLabel.className='field';rationaleLabel.textContent='Decision rationale';const rationale=document.createElement('textarea');rationale.rows=3;rationale.maxLength=4000;rationale.value=draft.rationale;rationale.setAttribute('aria-label','Decision rationale');rationaleLabel.appendChild(rationale);const error=document.createElement('div');error.className='result-row error';error.setAttribute('role','alert');error.setAttribute('aria-live','assertive');error.textContent=draft.error;error.hidden=!draft.error;select.onchange=()=>{{rationale.value=select.value==='custom'?'':select.value;draft.rationale=rationale.value;rationale.focus();}};rationale.oninput=()=>{{draft.rationale=rationale.value;draft.error='';error.textContent='';error.hidden=true;}};const confirm=document.createElement('button');confirm.type='button';confirm.textContent='Confirm decision';confirm.disabled=dashboardDecisionBusy||draft.uncertain;confirm.onclick=submitDashboardMissionDecision;const cancel=document.createElement('button');cancel.type='button';cancel.textContent='Cancel';cancel.disabled=dashboardDecisionBusy;cancel.onclick=cancelDashboardMissionDecision;const actions=document.createElement('div');actions.className='mini-actions';actions.append(confirm,cancel);panel.append(reasonLabel,rationaleLabel,error,actions);return panel;}}
 function renderDecisions(values){{
 const grid=document.querySelector('#dashboard .dash-grid');if(!grid)return;
-if(!document.getElementById('decision-proof-list')){{const panel=document.createElement('section');panel.className='panel';const heading=document.createElement('h2');heading.textContent='Decisions in force';const list=document.createElement('div');list.id='decision-proof-list';list.className='data-list';panel.append(heading,list);grid.appendChild(panel);}}
-rows('decision-proof-list',values?.length?values.map(item=>[`${{item.workflow}} | ${{item.state}}`,item.receipt?`${{item.compiled_at}} | ${{item.receipt}}${{item.changed?.length?` | changed: ${{item.changed.join(', ')}}`:''}}`:'Receipt unavailable']):[['No verified decisions yet','Run factory studio --compile-decisions to compile the examples.']]);
+let list=document.getElementById('decision-proof-list');
+if(!list){{
+  const panel=document.createElement('section'),heading=document.createElement('h2');
+  panel.className='panel';heading.textContent='Decisions in force';
+  list=document.createElement('div');list.id='decision-proof-list';list.className='data-list';
+  panel.append(heading,list);grid.appendChild(panel);
+}}
+if(!values?.length){{rows('decision-proof-list',[['No decisions found','Run factory studio --compile-decisions to compile the examples.']]);return;}}
+list.replaceChildren(...values.map(item=>{{
+  const card=document.createElement('div');card.className='data-row';
+  const title=document.createElement('strong');title.textContent=item.workflow+' · '+item.state;
+  const detail=document.createElement('p');detail.className='empty-data';
+  const coverage=item.decision_rows ? (item.decision_rows-item.uncovered_rows.length)+'/'+item.decision_rows+' rows tested' : '';
+  detail.textContent=[coverage,item.compiler,item.compiled_at].filter(Boolean).join(' · ');
+  card.append(title,detail);
+  if(item.uncovered_rows?.length || item.changed?.length){{
+    const gap=document.createElement('p');gap.textContent=item.uncovered_rows?.length
+      ? 'Uncovered: '+item.uncovered_rows.join(', ')
+      : 'Check: '+item.changed.join(', ');
+    card.append(gap);
+  }}
+  if(item.state!=='active' && /^[A-Za-z0-9_./-]+[.]ya?ml$/.test(item.source || '')){{
+    const next=document.createElement('code');
+    next.textContent='factory studio --compile-decisions --decision-source '+JSON.stringify(item.source);
+    card.append(next);
+  }}
+  if(item.receipt){{
+    const receipt=document.createElement('p');receipt.className='empty-data';receipt.textContent=item.receipt;
+    const copy=document.createElement('button');copy.type='button';copy.textContent='Copy proof path';
+    copy.onclick=async()=>{{try{{await navigator.clipboard.writeText(item.receipt);copy.textContent='Path copied';}}catch{{copy.textContent='Select the path above to copy';}}}};
+    card.append(receipt,copy);
+  }}
+  return card;
+}}));
 }}
 function renderTraceEvaluation(value){{
 const grid=document.querySelector('#dashboard .dash-grid');if(!grid)return;
@@ -2764,6 +2851,62 @@ class _StudioHandler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: object) -> None:
         """Suppress the default request log so request data stays out of stdout."""
         return
+
+
+def _activity_html(token: str) -> str:
+    asset = Path(__file__).with_name("studio_live.html").read_text(encoding="utf-8")
+    return asset.replace("__FACTORY_TOKEN__", json.dumps(token))
+
+
+class _ActivityHandler(_StudioHandler):
+    def do_GET(self) -> None:
+        from .live_activity import activity_identity
+
+        port = self.server.server_port
+        if self.headers.get("Host") not in {f"127.0.0.1:{port}", f"localhost:{port}"}:
+            self._error(403, "ORIGIN_REJECTED", "Use the local activity URL")
+            return
+        self.server.last_view = monotonic()
+        if self.path == "/api/live/health":
+            self._json(200, activity_identity(self.studio_root))
+        elif self.path in {"/", "/activity"}:
+            self._serve_html(_activity_html)
+        elif self.path == "/api/live":
+            self._serve_token_json(live_view_snapshot)
+        elif self.path == "/favicon.ico":
+            self._serve_favicon()
+        else:
+            self._error(404, "NOT_FOUND", "Activity route not found")
+
+    def do_POST(self) -> None:
+        self._error(405, "READ_ONLY", "The activity viewer cannot run commands")
+
+
+def serve_activity(root: Path, directory: Path, port: int, *, background: bool) -> None:
+    """Serve read-only activity on loopback, expiring idle background viewers."""
+    from .live_activity import write_live_record
+
+    handler = type(
+        "LocalActivity",
+        (_ActivityHandler,),
+        {"studio_root": root, "studio_token": secrets.token_urlsafe(32)},
+    )
+    with ThreadingHTTPServer((LOOPBACK_HOST, port), handler) as server:
+        server.daemon_threads = True
+        server.last_view = monotonic()
+        print(f"http://{LOOPBACK_HOST}:{server.server_port}/activity", flush=True)
+        try:
+            if background:
+                write_live_record(
+                    directory / "viewer.json", {"port": server.server_port}
+                )
+                server.timeout = 1
+                while monotonic() - server.last_view < 600:
+                    server.handle_request()
+            else:
+                server.serve_forever()
+        except KeyboardInterrupt:
+            pass
 
 
 def make_handler(

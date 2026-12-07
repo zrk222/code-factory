@@ -11,9 +11,11 @@ into zero.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from heapq import nlargest
 import json
 from pathlib import Path
 import tempfile
+import time
 from typing import Any
 from . import utc_iso as _now
 
@@ -83,6 +85,7 @@ class LiveActivity:
             "failed_stages": 0,
             "skipped_stages": 0,
             "recent_stages": [],
+            "recent_handoffs": [],
             "markers": [
                 "LIVE_ACTIVITY_LOCAL_ONLY",
                 "TOKENS_COSTS_WITHHELD_UNTIL_REPORTED",
@@ -120,6 +123,26 @@ class LiveActivity:
             "stage": stage,
             "started_at": now,
         }
+        previous = next(
+            (
+                row
+                for row in reversed(self._state["recent_stages"])
+                if row["status"] not in {"skipped", "would-run"}
+            ),
+            None,
+        )
+        if previous and previous["status"] == "ok" and previous["module"] != module:
+            handoffs = self._state.get("recent_handoffs", [])[-5:]
+            self._state["recent_handoffs"] = [
+                *handoffs,
+                {
+                    "from_module": previous["module"],
+                    "from_stage": previous["stage"],
+                    "to_module": module,
+                    "to_stage": stage,
+                    "started_at": now,
+                },
+            ]
         self._state["heartbeat_at"] = now
         self._state["updated_at"] = now
         self._write()
@@ -218,6 +241,10 @@ def activity_snapshot(
         return unavailable
     if not isinstance(value, dict) or value.get("schema") != ACTIVITY_SCHEMA:
         return unavailable
+    return _project_activity(value, stale_after_seconds)
+
+
+def _project_activity(value: dict, stale_after_seconds: float) -> dict[str, Any]:
     result = dict(value)
     result["available"] = True
     now = datetime.now(timezone.utc)
@@ -282,3 +309,284 @@ def request_stop(root: Path) -> dict[str, Any]:
             "credentials": False,
         },
     }
+
+
+BRICKS = ("factory", "specline", "forge", "hsf", "prestige", "appforge")
+HOSTS = ("codex", "claude", "junie", "terminal")
+OPERATION_SCHEMA = "factory.live-operation.v1"
+OPERATION_LIMIT = 128
+STALE_RETENTION_SECONDS = 86400
+OPERATIONS = {
+    "assemble",
+    "continue",
+    "scan",
+    "deep-audit",
+    "first-proof",
+    "doctor",
+    "init",
+    "new",
+    "next",
+    "strict",
+    "validate",
+    "gate",
+    "challenge",
+    "handoff",
+    "qa",
+    "review",
+    "advance",
+    "fill",
+    "architect",
+    "compile",
+    "replay",
+    "smoke",
+    "verify",
+    "audit",
+    "critique",
+    "verify-tokens",
+    "evidence",
+    "status",
+    "demo",
+    "dossier",
+    "submission-assurance",
+    "verify-test-mutations",
+}
+
+
+def _local_directory(path: Path, *, create: bool = False) -> Path:
+    if create:
+        path.mkdir(exist_ok=True)
+    info = path.lstat()
+    if path.is_symlink() or getattr(info, "st_file_attributes", 0) & 0x400:
+        raise ValueError("Live activity directory must not be linked")
+    if not path.is_dir():
+        raise ValueError("Live activity requires a workspace directory")
+    return path
+
+
+def live_directory(root: Path, *, create: bool = False) -> Path:
+    """Keep ephemeral state in its workspace, including on Windows junctions."""
+    state = _local_directory(root.resolve(strict=True) / ".factory", create=create)
+    return _local_directory(state / "live", create=create)
+
+
+def live_record(path: Path) -> dict[str, Any]:
+    """Read a bounded local telemetry record and ignore missing or invalid data."""
+    try:
+        info = path.lstat()
+        if path.is_symlink() or getattr(info, "st_file_attributes", 0) & 0x400:
+            return {}
+        if not path.is_file() or info.st_size > 65536:
+            return {}
+        with path.open("rb") as stream:
+            value = json.loads(stream.read(65537))
+    except (OSError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def write_live_record(path: Path, payload: dict) -> None:
+    """Replace a telemetry record atomically so readers never see partial JSON."""
+    with tempfile.NamedTemporaryFile(
+        "w", encoding="utf-8", dir=path.parent, delete=False
+    ) as stream:
+        json.dump(payload, stream, separators=(",", ":"))
+        temporary = Path(stream.name)
+    try:
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _operation_paths(directory: Path) -> list[Path]:
+    return nlargest(OPERATION_LIMIT * 2, directory.glob("operation-*.json"))
+
+
+class LiveOperation:
+    """Measure an actual local subprocess without retaining arguments or output."""
+
+    def __init__(self, directory: Path, brick: str, action: str, host: str):
+        import uuid
+
+        path = f"operation-{time.time_ns():020d}-{uuid.uuid4().hex}.json"
+        self.path = directory / path
+        self.started = time.monotonic()
+        self.state = {
+            "schema": OPERATION_SCHEMA,
+            "brick": brick,
+            "action": action,
+            "host": host,
+            "status": "running",
+            "started_at": _now(),
+        }
+        self.record()
+        for old in _operation_paths(directory)[OPERATION_LIMIT:]:
+            previous = live_record(old)
+            if previous.get("schema") != OPERATION_SCHEMA:
+                continue
+            heartbeat = _parse_time(previous.get("heartbeat_at"))
+            expired = (
+                heartbeat is not None
+                and time.time() - heartbeat.timestamp() > STALE_RETENTION_SECONDS
+            )
+            if expired or previous.get("status") in {"finished", "interrupted"}:
+                old.unlink(missing_ok=True)
+
+    def record(self, *, status: str = "running", exit_code: int | None = None) -> None:
+        """Refresh the heartbeat or record the final subprocess status."""
+        self.state.update(
+            status=status,
+            heartbeat_at=_now(),
+            elapsed_ms=round((time.monotonic() - self.started) * 1000),
+            exit_code=exit_code,
+        )
+        write_live_record(self.path, self.state)
+
+
+def _legacy_handoffs(activity: dict) -> list[dict]:
+    """Recover the current transition from older Assembly writers."""
+    following = activity.get("current_stage")
+    if activity.get("status") != "active" or not following:
+        return []
+    previous = next(
+        (
+            stage
+            for stage in reversed(activity.get("recent_stages", []))
+            if stage.get("status") not in {"skipped", "would-run"}
+        ),
+        None,
+    )
+    if (
+        not previous
+        or previous.get("status") != "ok"
+        or previous["module"] == following["module"]
+    ):
+        return []
+    return [
+        {
+            "from_module": previous["module"],
+            "from_stage": previous["stage"],
+            "to_module": following["module"],
+            "to_stage": following["stage"],
+            "started_at": following["started_at"],
+        }
+    ]
+
+
+def _operation_view(path: Path, now: datetime) -> dict | None:
+    """Allowlist metadata from one local command observation."""
+    row = live_record(path)
+    if row.get("schema") != OPERATION_SCHEMA or row.get("brick") not in BRICKS:
+        return None
+    action = row.get("action")
+    host = row.get("host")
+    heartbeat = _parse_time(row.get("heartbeat_at"))
+    status = row.get("status")
+    if status not in ("running", "finished", "interrupted"):
+        return None
+    if status == "running" and (
+        heartbeat is None or (now - heartbeat).total_seconds() > STALE_AFTER_SECONDS
+    ):
+        status = "stale"
+    elapsed, exit_code = row.get("elapsed_ms"), row.get("exit_code")
+    return {
+        "brick": row["brick"],
+        "action": action
+        if isinstance(action, str) and action in OPERATIONS
+        else "command",
+        "host": host if host in HOSTS else "terminal",
+        "status": status,
+        "started_at": _live_timestamp(row.get("started_at")),
+        "heartbeat_at": heartbeat.isoformat() if heartbeat else None,
+        "elapsed_ms": elapsed if type(elapsed) is int else None,
+        "exit_code": exit_code if type(exit_code) is int else None,
+    }
+
+
+def _live_timestamp(value: object) -> str | None:
+    parsed = _parse_time(value)
+    return parsed.isoformat() if parsed else None
+
+
+def _activity_labels(record: object, fields: tuple[str, ...]) -> dict:
+    """Keep only the bounded fields rendered by the activity pane."""
+    if not isinstance(record, dict):
+        return {}
+    return {
+        key: value
+        for key in fields
+        if isinstance((value := record.get(key)), str)
+        and len(value) <= 120
+        or type(value) is int
+    }
+
+
+def _assembly_view(root: Path) -> dict | None:
+    try:
+        _local_directory(root / ACTIVITY_RELATIVE_PATH.parent)
+        state = live_record(root / ACTIVITY_RELATIVE_PATH)
+        if state.get("schema") != ACTIVITY_SCHEMA:
+            return None
+        current = _project_activity(state, STALE_AFTER_SECONDS)
+        if "recent_handoffs" not in current:
+            current["recent_handoffs"] = _legacy_handoffs(current)
+        return {
+            **_activity_labels(
+                current,
+                (
+                    "status",
+                    "feature",
+                    "planned_stages",
+                    "completed_stages",
+                    "failed_stages",
+                    "skipped_stages",
+                ),
+            ),
+            "available": True,
+            "current_stage": _activity_labels(
+                current.get("current_stage"), ("module", "stage", "started_at")
+            )
+            or None,
+            "recent_stages": [
+                _activity_labels(
+                    row, ("module", "stage", "status", "finished_at", "wall_ms")
+                )
+                for row in current.get("recent_stages", [])[-12:]
+            ],
+            "recent_handoffs": [
+                _activity_labels(
+                    row,
+                    (
+                        "from_module",
+                        "from_stage",
+                        "to_module",
+                        "to_stage",
+                        "started_at",
+                    ),
+                )
+                for row in current.get("recent_handoffs", [])[-12:]
+            ],
+        }
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+
+
+def live_view_snapshot(root: Path) -> dict[str, Any]:
+    """Project bounded state. Command arguments, logs, and source stay local."""
+    try:
+        paths = _operation_paths(live_directory(root))
+    except (OSError, ValueError):
+        paths = []
+    now = datetime.now(timezone.utc)
+    operations = [
+        row for path in paths if (row := _operation_view(path, now)) is not None
+    ]
+    operations.sort(key=lambda row: row["status"] != "running")
+    return {"operations": operations[:24], "assembly": _assembly_view(root)}
+
+
+def activity_identity(root: Path) -> dict:
+    """Identify a local viewer by workspace hash without exposing its path."""
+    import hashlib
+
+    identity = hashlib.sha256(str(root.resolve()).encode("utf-8")).hexdigest()
+    return {"schema": "factory.live-view.v1", "workspace_sha256": identity}

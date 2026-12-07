@@ -22,7 +22,6 @@ import tempfile
 import threading
 from typing import Any
 
-from .agent_license import AgentLicenseError, normalize_agent_identity
 from .enterprise_receipts import _json_loads as _strict_json_loads
 from .oracle_firewall import (
     OracleFirewallError,
@@ -31,10 +30,12 @@ from .oracle_firewall import (
 )
 from .protocol import (
     AgentCapability,
+    AgentLicenseError,
     AgentRunStatus,
     AutonomyLevel,
     IsolationBoundary,
     WorkflowNodeKind,
+    normalize_agent_identity,
 )
 from . import utc_stamp as _now
 from . import CodedError

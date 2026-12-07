@@ -17,6 +17,7 @@ Start here:
 Go further:
   Python-only scan   factory scan --static-only --root .
   Open dashboard     factory studio --root .
+  Watch live work    factory live --attach --root .
   Check the 5 bricks factory doctor
   Preview the chain  factory init && factory assemble <feature> --dry-run
   All commands       factory --help-all
@@ -74,6 +75,10 @@ def main(argv=None) -> int:
         from .protocol import _emit_version
 
         return _emit_version("--json" in values)
+    if values[:1] == ["live"]:
+        from .cli_studio import run_live
+
+        return run_live(values[1:])
     return _run_command(values)
 
 
@@ -89,3 +94,7 @@ def _run_command(values: list[str]) -> int:
         with _measure_phase("entrypoint_startup"):
             from .cli import main as cli_main
         return cli_main(values)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

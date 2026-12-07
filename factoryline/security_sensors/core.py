@@ -243,7 +243,7 @@ def iter_source_files(root: Path, exclude: set[str] | None = None) -> Iterator[P
         skip_parts |= {e.strip("/") for e in exclude}
     for p in sorted(root.rglob("*")):
         if p.is_file() and p.suffix.lower() in EXT_LANG:
-            if not any(part in skip_parts for part in p.parts[:-1]):
+            if not any(part in skip_parts for part in p.relative_to(root).parts[:-1]):
                 yield p
 
 

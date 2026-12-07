@@ -128,6 +128,12 @@ revoke or release.
 
 The native integration design gives each T3 thread one current Code Factory
 mission. T3 supplies the authenticated thread, worktree and checkpoint. Code
+For a feature with `specs/<feature>.yaml`, compile the table with
+`factory studio --compile-decisions --decision-source specs/<feature>.yaml`.
+The T3 mission includes the same decision proof path and digest shown in Studio.
+The proof is active when its current table and golden bytes match the mission's
+checkpoint. A stale proof exposes the affected inputs and the focused recheck command.
+
 Factory runs the gates and owns the receipts. T3 displays the proof status,
 the next action and an evidence link on the completed turn.
 

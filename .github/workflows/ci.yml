@@ -350,7 +350,7 @@ jobs:
           node-version: "22"
       - name: Install fixed audit and TypeScript parser versions
         run: |
-          python -m pip install "code-factory-2-forge @ git+https://github.com/zrk222/code-factory-2-forge.git@06a1d6cc21a00d580bc631a04f7b4d4a41c1d859" "code-factory-3-compile==0.5.5"
+          python -m pip install "code-factory-2-forge @ git+https://github.com/zrk222/code-factory-2-forge.git@06a1d6cc21a00d580bc631a04f7b4d4a41c1d859" "code-factory-3-compile==0.6.0"
           npm install --no-save --no-package-lock typescript@5.9.3
       - name: Run the Janitor guard with a signed ForgeLine gate receipt
         env:
@@ -477,24 +477,18 @@ jobs:
       - run: npm test
 
   primary-test-shards:
-    name: ${{ matrix.os }} Python ${{ matrix.python }} primary shard ${{ matrix.shard }}/4
+    name: ubuntu-latest Python 3.11 primary shard ${{ matrix.shard }}/4
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
         shard: [1, 2, 3, 4]
-        include:
-          - os: ubuntu-latest
-            python: "3.11"
-          - os: macos-latest
-            python: "3.12"
-    runs-on: ${{ matrix.os == 'macos-latest' && 'macos-15' || matrix.os }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
-          python-version: ${{ matrix.python }}
+          python-version: "3.11"
           cache: pip
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
@@ -502,11 +496,9 @@ jobs:
       - name: Install
         run: python -m pip install -e ".[dev,enterprise]"
       - name: Start runtime coverage receipt
-        if: matrix.os == 'ubuntu-latest'
         run: python scripts/write_ci_runtime_coverage.py start
       - name: Test with runtime statement and branch coverage
         id: runtime-tests
-        if: matrix.os == 'ubuntu-latest'
         env:
           COVERAGE_FILE: .factory/test-reports/.coverage
           PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
@@ -516,12 +508,10 @@ jobs:
           --junitxml=.factory/test-reports/pytest.xml --durations=20
           --cov=factoryline --cov-branch --cov-report=
       - name: Seal runtime coverage shard
-        if: matrix.os == 'ubuntu-latest'
         env:
           TEST_OUTCOME: ${{ steps.runtime-tests.outcome }}
         run: python scripts/write_ci_runtime_coverage.py seal-shard ${{ matrix.shard }}
       - name: Upload runtime coverage shard
-        if: matrix.os == 'ubuntu-latest'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: runtime-coverage-shard-${{ matrix.shard }}
@@ -532,76 +522,77 @@ jobs:
             .factory/test-reports/coverage.shard.json
           include-hidden-files: true
           if-no-files-found: error
+
+  macos-primary-test-shards:
+    name: macos-latest Python 3.12 primary shard ${{ matrix.shard }}/2
+    runs-on: macos-26
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.12"
+          cache: pip
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: "22"
+      - name: Install
+        run: python -m pip install -e ".[dev,enterprise]"
       - name: Test macOS shard without runtime coverage
-        if: matrix.os == 'macos-latest'
         run: >-
-          python -m pytest -n 2 -q --factory-ci-shard=${{ matrix.shard }}/4
+          python -m pytest -n 2 -q --factory-ci-shard=${{ matrix.shard }}/2
           --junitxml=pytest-results.xml --durations=20
       - name: Upload macOS shard test results
-        if: always() && matrix.os == 'macos-latest'
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: pytest-${{ matrix.os }}-${{ matrix.python }}-shard-${{ matrix.shard }}
+          name: pytest-macos-latest-3.12-shard-${{ matrix.shard }}
           overwrite: true
           path: pytest-results.xml
           if-no-files-found: error
 
   test:
-    # Keep both branch protection check names.
-    name: test (${{ matrix.os }}, ${{ matrix.python }})
+    name: test (ubuntu-latest, 3.11)
     needs: primary-test-shards
     if: ${{ !cancelled() }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            python: "3.11"
-          - os: macos-latest
-            python: "3.12"
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: Require every primary test shard
         run: test "${{ needs.primary-test-shards.result }}" = success
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        if: matrix.os == 'ubuntu-latest'
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
-        if: matrix.os == 'ubuntu-latest'
         with:
-          python-version: ${{ matrix.python }}
+          python-version: "3.11"
           cache: pip
       - name: Install coverage verifier
-        if: matrix.os == 'ubuntu-latest'
         run: python -m pip install -e ".[dev,enterprise]"
       - name: Preflight scanner source contracts
-        if: matrix.os == 'ubuntu-latest'
         run: >-
           python -m pytest -q
           tests/test_review_audits.py::test_security_scan_orchestration_stays_within_complexity_budget
           tests/test_context_efficiency.py::test_security_scan_reparses_a_tree_changed_by_an_intermediate_consumer
       - name: Require immutable action and reusable workflow refs
-        if: matrix.os == 'ubuntu-latest'
         run: |
           python -c "import json; from pathlib import Path; from factoryline.workflow_audit import audit_action_pins; r=audit_action_pins(Path('.')); print(json.dumps(r,indent=2)); raise SystemExit(0 if r['state']=='PASS' else 1)"
       - name: Enforce architecture and per-file growth budgets
-        if: matrix.os == 'ubuntu-latest'
         run: python -m factoryline.cli architecture health --strict --json
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        if: matrix.os == 'ubuntu-latest'
         with:
           pattern: runtime-coverage-shard-*
           path: .factory/test-reports/shards
       - name: Combine runtime statement and branch coverage
-        if: matrix.os == 'ubuntu-latest'
         env:
           TEST_OUTCOME: success
         run: python scripts/write_ci_runtime_coverage.py combine
       - name: Upload runtime coverage reports
-        if: matrix.os == 'ubuntu-latest'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: pytest-${{ matrix.os }}-${{ matrix.python }}
+          name: pytest-ubuntu-latest-3.11
           overwrite: true
           path: |
             .factory/test-reports/pytest.xml
@@ -610,6 +601,16 @@ jobs:
             .factory/test-reports/coverage.run.json
           include-hidden-files: true
           if-no-files-found: error
+
+  macos-test:
+    name: test (macos-latest, 3.12)
+    needs: macos-primary-test-shards
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Require every macOS test shard
+        run: test "${{ needs.macos-primary-test-shards.result }}" = success
 
   ubuntu-shards:
     name: Ubuntu Python ${{ matrix.python }} shard ${{ matrix.shard }}/2

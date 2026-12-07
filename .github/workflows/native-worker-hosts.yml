@@ -1,0 +1,164 @@
+name: Native worker hosts
+on:
+  pull_request:
+    paths:
+      - .github/workflows/native-worker-hosts.yml
+      - deploy/deep-adapters/rules/semgrep-pattern-limited.yml
+      - deploy/deep-adapters/profiles/semgrep-pattern-limited.json
+      - factoryline/deep_audit*.py
+      - factoryline/runtime_audit_process.py
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-worker-hosts-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native-worker:
+    name: Native OpenGrep (${{ matrix.architecture }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            architecture: x86_64
+            asset: opengrep_manylinux_x86
+            sha256: f81fe0abd4379a729436aeeb1d4696eeb6cde8b6729c72a08543d1c476469656
+          - runner: ubuntu-24.04-arm
+            architecture: aarch64
+            asset: opengrep_manylinux_aarch64
+            sha256: 9ebb825a7582e6d1c95a7cb0da1b9110506e58e08976724aef276b34e54b84a3
+    env:
+      ARCHITECTURE: ${{ matrix.architecture }}
+      ASSET: ${{ matrix.asset }}
+      SHA256: ${{ matrix.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.12"
+      - name: Verify exact native executable
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "$ARCHITECTURE"
+          mkdir -p "$RUNNER_TEMP/opengrep-host"
+          bin="$RUNNER_TEMP/opengrep-host/$ASSET"
+          curl --fail --silent --show-error --location --max-time 90 \
+            "https://github.com/opengrep/opengrep/releases/download/v1.15.0/$ASSET" \
+            --output "$bin"
+          printf '%s  %s\n' "$SHA256" "$bin" | sha256sum --check
+          chmod 0555 "$bin"
+      - name: Run the bounded native worker on an isolated fixture
+        run: |
+          set -euo pipefail
+          python -m pip install --disable-pip-version-check -q .
+          python - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+
+          from factoryline.deep_audit import _local_profile_context
+          from factoryline.deep_audit_contract import _validate_local_runner
+          from factoryline.runtime_audit_process import run_bounded_command
+
+          root = Path.cwd()
+          bundle = Path(os.environ["RUNNER_TEMP"]).resolve() / "opengrep-host"
+          executable = bundle / os.environ["ASSET"]
+          release = "https://github.com/opengrep/opengrep/releases/download/v1.15.0/" + executable.name
+          source = root / "deploy" / "deep-adapters"
+          rules = bundle / "semgrep-pattern-limited.yml"
+          rules.write_bytes((source / "rules" / rules.name).read_bytes())
+          profile = json.loads((source / "profiles" / "semgrep-pattern-limited.json").read_bytes())
+          profile["tool_version"] = "1.15.0"
+          profile["version_argv"][0] = str(executable)
+          argv = profile["commands"][0]["argv"]
+          argv[0] = str(executable)
+          argv[argv.index("--config") + 1] = str(rules)
+          profile_path = bundle / "profile.json"
+          profile_path.write_text(json.dumps(profile), encoding="utf-8")
+          provenance = bundle / "upstream-pin.json"
+          provenance.write_text(json.dumps({"release_url": release, "sha256": os.environ["SHA256"]}), encoding="utf-8")
+
+          def digest(path):
+              return hashlib.sha256(path.read_bytes()).hexdigest()
+
+          assert digest(executable) == os.environ["SHA256"]
+          assert digest(rules) == profile["ruleset_sha256"]
+          manifest = bundle / "manifest.json"
+          files = [
+              {"path": path.name, "sha256": digest(path), "bytes": path.stat().st_size, "role": role}
+              for path, role in ((executable, "executable"), (rules, "rules"), (profile_path, "profile"), (provenance, "provenance"))
+          ]
+          manifest.write_text(json.dumps({"schema": "factory.local-tool-manifest.v1", "files": files}), encoding="utf-8")
+          binding = {
+              "kind": "local-native",
+              "platform": {"os": "linux", "architecture": os.environ["ARCHITECTURE"]},
+              "profile_sha256": digest(profile_path),
+              "ruleset_sha256": digest(rules),
+              "tool_manifest": {"path": str(manifest), "sha256": digest(manifest)},
+              "provenance": {
+                  "release_url": release,
+                  "artifact_sha256": digest(executable),
+                  "verification_receipt_sha256": digest(provenance),
+              },
+              "grants": {
+                  "read": ["captured-source", "rules", "tool-bundle"], "write": ["scratch", "output"],
+                  "network": False, "candidate_execution": False,
+              },
+          }
+          lane = {key: profile[key] for key in ("engine", "mode", "tool_version", "ruleset_sha256")}
+          lane.update(family="static", runner_binding=binding)
+          _validate_local_runner(lane)
+
+          with TemporaryDirectory(prefix="factory-native-") as directory:
+              scratch = Path(directory).resolve()
+              fixture = scratch / "source"
+              fixture.mkdir()
+              (fixture / "safe.py").write_text("import ssl\ncontext = ssl.create_default_context()\n", encoding="utf-8")
+              (fixture / "positive.py").write_text("import ssl\ncontext = ssl._create_unverified_context()\n", encoding="utf-8")
+              current, context = _local_profile_context(root, fixture, scratch, lane)
+              report = scratch / "result.sarif"
+              command = [str(report) if arg == "{report}" else str(fixture) if arg == "{source}" else arg for arg in current["commands"][0]["argv"]]
+              stages = (("version", current["version_argv"]), ("scan", command))
+              facts = {}
+              for stage, args in stages:
+                  output = scratch / stage
+                  output.mkdir()
+                  stdout = output / "stdout"
+                  stderr = output / "stderr"
+                  facts[stage] = run_bounded_command(
+                      args, bundle, 35, output, stdout_path=stdout, stderr_path=stderr,
+                      tool_context=context["tool_context"],
+                  )
+                  if facts[stage]["exit_code"] != 0 or not facts[stage]["cleanup_confirmed"]:
+                      raise RuntimeError(f"{stage} failed: {facts[stage]}\n{stderr.read_text()[-2000:]}")
+                  if stage == "version":
+                      assert "1.15.0" in stdout.read_text()
+              document = json.loads(report.read_bytes())
+              assert document["version"] == "2.1.0"
+              [finding] = document["runs"][0]["results"]
+              assert finding["ruleId"].endswith("python.disabled-tls-verification")
+              [location] = finding["locations"]
+              assert location["physicalLocation"]["artifactLocation"]["uri"].endswith("positive.py")
+              receipt = {
+                  "commit": os.environ["GITHUB_SHA"], "platform": binding["platform"],
+                  "executable_sha256": digest(executable), "ruleset_sha256": digest(rules),
+                  "version": "1.15.0", "positive_control": "PASS", "safe_control": "PASS",
+                  "execution": facts,
+              }
+              (bundle.parent / "native-worker-host.json").write_text(json.dumps(receipt, indent=2), encoding="utf-8")
+              print(json.dumps(receipt))
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: native-worker-host-${{ matrix.architecture }}
+          path: ${{ runner.temp }}/native-worker-host.json
+          if-no-files-found: error

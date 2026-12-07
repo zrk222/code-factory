@@ -1,0 +1,387 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Code Factory Live</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #101416; --panel: #181e20; --border: #334042;
+      --text: #f0f5f3; --muted: #a7b7b3; --accent: #78e2ba; --warm: #f5ca8a;
+      font: 15px/1.6 system-ui, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body { line-height: 1.6; margin: 0; background: var(--bg); color: var(--text); }
+    main { width: min(100%, 1080px); margin: auto; padding: clamp(16px, 4vw, 44px); }
+    h1, h2, p { margin: 0; }
+    h1 { font-size: clamp(1.7rem, 4vw, 2.6rem); line-height: 1.1; letter-spacing: -.055em; }
+    h2 { font-size: 1.06rem; letter-spacing: -.02em; }
+    .bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; }
+    .subtitle { margin-top: 7px; color: var(--muted); }
+    .controls { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; }
+    button { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--border); border-radius: 9px; padding: 5px 11px; min-height: 36px; cursor: pointer; transition: background-color 150ms ease; }
+    button:hover { background-color: #273431; }
+    button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+    .pill { padding: 4px 10px; border: 1px solid var(--border); border-radius: 99px; color: var(--muted); white-space: nowrap; }
+    .pill[data-state="active"] { color: var(--accent); border-color: #47866f; }
+    .pill[data-state="offline"] { color: var(--warm); }
+    .summary { display: flex; flex-wrap: wrap; gap: 8px 18px; color: var(--muted); margin-top: 15px; }
+    .summary strong { color: var(--text); font-variant-numeric: tabular-nums; }
+    .summary > span { white-space: nowrap; }
+    .summary .running-count { color: var(--accent); }
+    .summary .open-count { color: var(--warm); }
+    .progress { width: min(100%, 360px); height: 9px; display: block; margin-top: 10px; accent-color: var(--accent); }
+    .progress[hidden], .star[hidden] { display: none; }
+    .star { color: var(--accent); text-underline-offset: 3px; }
+    .star:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+    .lane {
+      margin-block: 16px 12px; display: grid; gap: 8px;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 123px), 1fr));
+    }
+    .brick {
+      --status-ink: var(--warm);
+      --status-edge: #8f6d43;
+      --status-surface: #25231e;
+      border: 1px solid var(--status-edge); border-radius: 12px;
+      background: linear-gradient(var(--status-surface), var(--panel));
+      box-shadow: 0 2px 0 #080d0c; padding: 9px 10px; min-width: 0; text-align: left; width: 100%;
+    }
+    .brick[aria-pressed="true"] { outline: 1px solid var(--status-ink); outline-offset: 2px; }
+    .brick[data-state="running"], .brick[data-state="complete"] {
+      --status-ink: #81edaa; --status-edge: #509e70; --status-surface: #193427;
+    }
+    .brick[data-state="error"] {
+      --status-ink: #ff9ba8; --status-edge: #b76472; --status-surface: #342027;
+    }
+    .brick[data-state="running"] { animation: working-glow 1.7s ease-in-out infinite; }
+    @keyframes working-glow {
+      50% { border-color: #81edaa; box-shadow: 0 0 0 2px #66e29a65, 0 2px 14px #45bc7650; }
+    }
+    .brick-title { display: block; margin-bottom: 3px; font-size: 1.06rem; font-weight: 700; }
+    .brick-description, .brick-state { color: var(--muted); font-size: .82rem; overflow-wrap: anywhere; }
+    .brick-state { display: block; margin-top: 5px; color: var(--status-ink); font-variant-numeric: tabular-nums; }
+    .glyph {
+      display: block; width: 100%; height: 49px; margin: 0 0 5px; color: var(--status-ink);
+      fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round;
+    }
+    .ink { stroke: var(--status-ink); }
+    .glyph .motion { transform-box: fill-box; transform-origin: center; }
+    [data-running="true"][data-brick="factory"] .motion { animation: pulse 1.5s ease-in-out infinite; }
+    [data-running="true"][data-brick="specline"] .motion { stroke-dasharray: 22; animation: write 1.7s ease-in-out infinite; }
+    [data-running="true"][data-brick="forge"] .motion { animation: strike 1.2s ease-in-out infinite; }
+    [data-running="true"][data-brick="hsf"] .motion { animation: route 1.7s ease-in-out infinite; }
+    [data-running="true"][data-brick="prestige"] .motion { animation: inspect 1.8s ease-in-out infinite; }
+    [data-running="true"][data-brick="appforge"] .motion { animation: assemble 1.5s ease-in-out infinite; }
+    @keyframes pulse { 50% { transform: scale(1.22); opacity: .63; } }
+    @keyframes write { from { stroke-dashoffset: 22; } 65%, to { stroke-dashoffset: 0; } }
+    @keyframes strike { 30% { transform: translateY(-6px) rotate(-14deg); } 60% { transform: translateY(4px); } }
+    @keyframes route { from { transform: translateX(-9px); opacity: .4; } to { transform: translateX(8px); opacity: 1; } }
+    @keyframes inspect { 50% { transform: translateY(15px); } }
+    @keyframes assemble { 50% { transform: translateX(5px) translateY(-4px); } }
+    [data-paused="true"] .brick, [data-paused="true"] .glyph .motion { animation-play-state: paused !important; }
+    @media (prefers-reduced-motion: reduce) {
+      button { transition: none; }
+      .brick[data-state="running"], .handoff-arrow { animation: none !important; }
+      [data-running="true"] .glyph .motion { animation: none !important; }
+    }
+    .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 16px; margin-top: 12px; }
+    .panel[hidden] { display: none; }
+    .handoffs { display: grid; gap: 6px; margin-top: 6px; }
+    .handoff { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+    .handoff-arrow { width: 30px; height: 14px; fill: none; stroke: var(--accent); stroke-width: 2; }
+    .handoff-arrow.arrived { animation: transfer 900ms ease-out both; }
+    [data-paused="true"] .handoff-arrow { animation-play-state: paused; }
+    @keyframes transfer { from { transform: translateX(-5px); opacity: .4; } to { transform: translateX(2px); opacity: 1; } }
+    .details { color: var(--muted); margin-top: 5px; overflow-wrap: anywhere; }
+    .timeline { list-style: none; margin: 10px 0 0; padding: 0; }
+    .timeline li { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 9px 0; border-bottom: 1px solid var(--border); }
+    .timeline li:last-child { border-bottom: 0; padding-bottom: 0; }
+    .timeline span { color: var(--muted); font-variant-numeric: tabular-nums; }
+    .timeline .failure { color: var(--warm); }
+    footer { margin-top: 15px; font-size: .83rem; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <main>
+    <header class="bar">
+      <div><h1>Code Factory Live</h1><p class="subtitle">See each brick work and hand off to the next</p></div>
+      <div class="controls">
+        <span id="connection" class="pill" role="status">Connecting</span>
+        <button id="pause" type="button">Pause updates</button>
+      </div>
+    </header>
+    <div id="summary" class="summary" aria-label="Recent local commands">
+      <span><strong id="running-count" class="running-count">—</strong> running</span>
+      <span><strong id="complete-count">—</strong> completed</span>
+      <span><strong id="attention-count" class="open-count">—</strong> need attention</span>
+    </div>
+    <section class="lane" aria-label="Code Factory and its bricks">
+      <button type="button" class="brick" aria-pressed="false" aria-controls="brick-detail" data-state="idle" data-brick="factory">
+        <svg class="glyph" viewBox="0 0 96 64" aria-hidden="true">
+          <path d="M25 17 48 7l23 10v28L48 57 25 45Z M25 17l23 12 23-12M48 29v28"/>
+          <circle class="ink motion" cx="48" cy="29" r="7" fill="#263a33"/>
+        </svg>
+        <span class="brick-title">Code Factory</span><span class="brick-description">Run and verify the chain</span><span class="brick-state">Idle</span>
+      </button>
+      <button type="button" class="brick" aria-pressed="false" aria-controls="brick-detail" data-state="idle" data-brick="specline">
+        <svg class="glyph" viewBox="0 0 96 64" aria-hidden="true">
+          <path d="M31 50h-7V11h35v8M32 18h40v37H32Z M41 28h22m-22 8h22m-22 8h11"/>
+          <path class="ink motion" d="m55 45 4 4 8-9"/>
+        </svg>
+        <span class="brick-title">SpecLine</span><span class="brick-description">Define and check intent</span><span class="brick-state">Idle</span>
+      </button>
+      <button type="button" class="brick" aria-pressed="false" aria-controls="brick-detail" data-state="idle" data-brick="forge">
+        <svg class="glyph" viewBox="0 0 96 64" aria-hidden="true">
+          <path d="M22 48h52l-12 9H34Z M31 47l-4-7h42l-4 7"/>
+          <g class="motion ink"><path d="m42 20 8-8 18 10-8 8Z M47 24 34 37"/><path d="m54 34 2 3m7-5 5 4"/></g>
+        </svg>
+        <span class="brick-title">ForgeLine</span><span class="brick-description">Build and challenge</span><span class="brick-state">Idle</span>
+      </button>
+      <button type="button" class="brick" aria-pressed="false" aria-controls="brick-detail" data-state="idle" data-brick="hsf">
+        <svg class="glyph" viewBox="0 0 96 64" aria-hidden="true">
+          <path d="M18 27h12v11H18zM42 25l8 8-8 8-8-8zM30 33h4m16 0h8V17h10m-10 16v15h10M68 12h10v10H68zM68 43h10v10H68z"/>
+          <circle class="ink motion" cx="57" cy="33" r="2.7" fill="currentColor"/>
+        </svg>
+        <span class="brick-title">HSF</span><span class="brick-description">Compile decision tables</span><span class="brick-state">Idle</span>
+      </button>
+      <button type="button" class="brick" aria-pressed="false" aria-controls="brick-detail" data-state="idle" data-brick="prestige">
+        <svg class="glyph" viewBox="0 0 96 64" aria-hidden="true">
+          <path d="M20 14h56v37H20Z M20 23h56M27 19h2m4 0h2 M30 32h19v13H30z m25 0h11m-11 6h11m-11 6h8"/>
+          <path class="ink motion" d="M24 28h48"/>
+        </svg>
+        <span class="brick-title">Prestige</span><span class="brick-description">Check design evidence</span><span class="brick-state">Idle</span>
+      </button>
+      <button type="button" class="brick" aria-pressed="false" aria-controls="brick-detail" data-state="idle" data-brick="appforge">
+        <svg class="glyph" viewBox="0 0 96 64" aria-hidden="true">
+          <path d="M16 13h52v35H16Z M16 21h52M24 28h20v12H24zM31 54h22"/>
+          <g class="motion ink"><rect x="59" y="24" width="21" height="32" rx="5" fill="#253932"/><path d="M65 32h9m-9 6h9m-7 13h5"/></g>
+        </svg>
+        <span class="brick-title">AppForge</span><span class="brick-description">Assemble app evidence</span><span class="brick-state">Idle</span>
+      </button>
+    </section>
+    <section id="brick-detail" class="panel" hidden aria-labelledby="brick-detail-title">
+      <h2 id="brick-detail-title"></h2><ul id="brick-work" class="timeline"></ul>
+    </section>
+    <section id="handoffs" class="panel" hidden aria-labelledby="handoffs-title">
+      <h2 id="handoffs-title">Assembly handoffs</h2><div id="handoff-rows" class="handoffs"></div>
+    </section>
+    <section id="assembly" class="panel" hidden aria-label="Current Assembly stage">
+      <h2>Assembly stage</h2><p id="assembly-stage" class="details"></p>
+      <progress id="assembly-progress" class="progress" aria-label="Assembly stages closed" hidden></progress>
+    </section>
+    <section class="panel" aria-labelledby="operations-title">
+      <h2 id="operations-title">Recent commands</h2>
+      <p id="empty" class="details">Waiting for the first local command.</p>
+      <ul id="operations" class="timeline"></ul>
+    </section>
+    <footer class="bar">
+      <p>Local telemetry · command output stays in the terminal</p>
+      <a id="github-star" class="star" href="https://github.com/zrk222/code-factory" target="_blank" rel="noopener noreferrer" hidden>Star Code Factory on GitHub</a>
+    </footer>
+  </main>
+  <script>
+    "use strict";
+    const token = __FACTORY_TOKEN__;
+    const cards = Array.from(document.querySelectorAll("[data-brick]"));
+    const names = Object.fromEntries(cards.map(card => [card.dataset.brick, card.querySelector(".brick-title").textContent]));
+    const connection = document.getElementById("connection");
+    const operations = document.getElementById("operations");
+    const empty = document.getElementById("empty");
+    const assembly = document.getElementById("assembly");
+    const stage = document.getElementById("assembly-stage");
+    const progress = document.getElementById("assembly-progress");
+    const star = document.getElementById("github-star");
+    const runningCount = document.getElementById("running-count");
+    const completeCount = document.getElementById("complete-count");
+    const attentionCount = document.getElementById("attention-count");
+    const elapsed = ms => Number.isFinite(ms) ? (ms / 1000).toFixed(1) + " s" : "—";
+    const host = { codex: "Codex", claude: "Claude Code", junie: "Junie", terminal: "Terminal" };
+    const stageBrick = { spec: "specline", specline: "specline", forge: "forge", forgeline: "forge",
+      hsf: "hsf", "harness-factory": "hsf", prestige: "prestige", "prestige-design": "prestige",
+      appforge: "appforge", factory: "factory", factoryline: "factory" };
+    const detail = document.getElementById("brick-detail");
+    const work = document.getElementById("brick-work");
+    const handoffs = document.getElementById("handoffs");
+    const handoffRows = document.getElementById("handoff-rows");
+    let selected, lastPaint, handoffKey;
+    let shownHandoffs = new Set();
+    function selectBrick(brick) {
+      selected = brick;
+      for (const card of cards) card.setAttribute("aria-pressed", String(card.dataset.brick === brick));
+    }
+    for (const card of cards) {
+      card.addEventListener("click", () => {
+        selectBrick(card.dataset.brick);
+        paintDetail(...(lastPaint || [[], null]));
+      });
+    }
+    let timer;
+    let inFlight = false;
+    let paused = false;
+    const pause = document.getElementById("pause");
+    pause.addEventListener("click", () => {
+      paused = !paused;
+      document.querySelector("main").dataset.paused = String(paused);
+      pause.textContent = paused ? "Resume updates" : "Pause updates";
+      if (paused) {
+        clearTimeout(timer);
+        signal("paused", "Paused");
+      } else {
+        signal("idle", "Connecting");
+        poll();
+      }
+    });
+    function signal(state, label) {
+      connection.dataset.state = state;
+      if (connection.textContent !== label) connection.textContent = label;
+    }
+    const currentStage = live => live?.status === "active" ? live.current_stage : null;
+    const brickOf = module => stageBrick[String(module).toLowerCase()];
+    const stageSummary = exit => ({ ok: "Complete", failed: "Failed", skipped: "Skipped", "would-run": "Previewed" })[exit] || exit;
+    const outcome = row => row.status === "finished" ? row.exit_code === 0 ? "Complete" : "Exit " + row.exit_code
+      : row.status === "stale" ? "No recent heartbeat" : row.status === "interrupted" ? "Interrupted" : "Running";
+    function line(name, summary, failure = false) {
+      const item = document.createElement("li");
+      const label = document.createElement("strong");
+      const text = document.createElement("span");
+      label.textContent = name;
+      text.textContent = summary;
+      if (failure) text.className = "failure";
+      item.append(label, text);
+      return item;
+    }
+    function paintDetail(rows, live) {
+      if (!selected) return;
+      const entries = [];
+      const current = currentStage(live);
+      if (current && brickOf(current.module) === selected) {
+        entries.push(line(current.stage, "Assembly · Running · " + elapsed(Date.now() - Date.parse(current.started_at))));
+      }
+      for (const stage of (live?.recent_stages || []).slice().reverse()) {
+        if (brickOf(stage.module) === selected)
+          entries.push(line(stage.stage, "Assembly · " + stageSummary(stage.status) + " · " + elapsed(stage.wall_ms), stage.status === "failed"));
+      }
+      for (const row of rows.filter(row => row.brick === selected)) {
+        entries.push(line(row.action, (host[row.host] || "Local") + " · " + outcome(row) + " · " + elapsed(row.elapsed_ms),
+          row.status === "finished" && row.exit_code !== 0));
+      }
+      if (!entries.length) entries.push(line("Idle", "Waiting for work in this workspace"));
+      document.getElementById("brick-detail-title").textContent = names[selected] + " activity";
+      work.replaceChildren(...entries);
+      detail.hidden = false;
+    }
+    function paintHandoffs(live) {
+      const transfers = (live?.recent_handoffs || []).filter(transfer => {
+        const from = brickOf(transfer.from_module), to = brickOf(transfer.to_module);
+        return from && to && from !== to;
+      }).slice(-4);
+      const key = transfers.at(-1)?.started_at;
+      if (key === handoffKey) return;
+      handoffKey = key;
+      handoffs.hidden = !transfers.length;
+      handoffRows.replaceChildren(...transfers.slice().reverse().map(transfer => {
+        const row = document.createElement("div");
+        row.className = "handoff";
+        const from = document.createElement("span"), to = document.createElement("span");
+        from.textContent = names[brickOf(transfer.from_module)] + " · " + transfer.from_stage;
+        to.textContent = names[brickOf(transfer.to_module)] + " · " + transfer.to_stage;
+        const arrow = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+        const path = document.createElementNS(arrow.namespaceURI, "path");
+        arrow.setAttribute("aria-hidden", "true");
+        arrow.setAttribute("viewBox", "0 0 30 14");
+        arrow.setAttribute("class", !shownHandoffs.has(transfer.started_at) && Date.now() - Date.parse(transfer.started_at) < 4000 ? "handoff-arrow arrived" : "handoff-arrow");
+        path.setAttribute("d", "M1 7h26m-6-5 6 5-6 5");
+        arrow.append(path);
+        row.append(from, arrow, to);
+        return row;
+      }));
+      shownHandoffs = new Set(transfers.map(transfer => transfer.started_at));
+    }
+    function paint(rows, live) {
+      lastPaint = [rows, live];
+      const running = rows.filter(row => row.status === "running");
+      const completed = rows.filter(row => row.status === "finished" && row.exit_code === 0).length;
+      runningCount.textContent = running.length;
+      completeCount.textContent = completed;
+      attentionCount.textContent = rows.length - running.length - completed;
+      star.hidden = !completed && !(Number(live?.completed_stages) > 0);
+      const current = currentStage(live);
+      const activeBrick = current && brickOf(current.module);
+      const firstWork = activeBrick || running[0]?.brick || rows[0]?.brick;
+      if (!selected && firstWork) selectBrick(firstWork);
+      signal(running.length || current ? "active" : "idle", running.length || current ? "Live" : "Connected");
+      const nativeStages = (live?.recent_stages || []).slice().reverse();
+      for (const card of cards) {
+        const brick = card.dataset.brick;
+        const latest = rows.find(row => row.brick === brick);
+        const active = running.find(row => row.brick === brick);
+        const native = nativeStages.find(stage => brickOf(stage.module) === brick);
+        const working = Boolean(active || brick === activeBrick);
+        const newerStage = native && (!latest || Date.parse(native.finished_at) > Date.parse(latest.heartbeat_at));
+        const result = newerStage ? native.status
+          : latest?.status === "finished" ? latest.exit_code === 0 ? "ok" : "failed"
+          : latest?.status;
+        const state = working ? "running" : result === "ok" ? "complete"
+          : ["failed", "interrupted", "stale"].includes(result) ? "error" : "idle";
+        card.dataset.state = state;
+        card.dataset.running = String(working);
+        const label = card.querySelector(".brick-state");
+        label.textContent = active ? "Running · " + active.action + " · " + elapsed(active.elapsed_ms)
+          : brick === activeBrick ? "Running · " + current.stage
+          : newerStage ? stageSummary(native.status)
+          : latest ? outcome(latest) : "Idle";
+      }
+      assembly.hidden = !live?.available;
+      if (!assembly.hidden) {
+        const done = Number(live.completed_stages || 0) + Number(live.failed_stages || 0) + Number(live.skipped_stages || 0);
+        stage.textContent = (current ? current.module + " · " + current.stage : live.status)
+          + (live.feature ? " · " + live.feature : "")
+          + (Number.isInteger(live.planned_stages) ? " · " + done + "/" + live.planned_stages + " stages closed" : "");
+        progress.hidden = !(live.planned_stages > 0);
+        if (!progress.hidden) {
+          progress.max = live.planned_stages;
+          progress.value = done;
+        }
+      }
+      empty.hidden = rows.length > 0;
+      const list = document.createDocumentFragment();
+      for (const row of rows) {
+        list.append(line((names[row.brick] || row.brick) + " · " + row.action,
+          (host[row.host] || "Local") + " · " + outcome(row) + " · " + elapsed(row.elapsed_ms),
+          row.status === "finished" && row.exit_code !== 0));
+      }
+      paintDetail(rows, live);
+      paintHandoffs(live);
+      operations.replaceChildren(list);
+    }
+    async function poll() {
+      if (inFlight || paused || document.hidden) return;
+      inFlight = true;
+      try {
+        const response = await fetch("/api/live", {headers: {"X-Factory-Studio-Token": token}, signal: AbortSignal.timeout(3500)});
+        if (!response.ok) throw new Error("Activity unavailable");
+        const data = await response.json();
+        if (!paused) paint(data.operations, data.assembly);
+      } catch {
+        if (!paused) {
+          signal("offline", "Viewer offline · run attach again");
+          for (const card of cards) card.dataset.running = "false";
+        }
+      } finally {
+        inFlight = false;
+        if (!paused && !document.hidden) timer = setTimeout(poll, 1000);
+      }
+    }
+    // Keep the attached viewer reachable without reading activity while paused.
+    setInterval(() => {
+      if (paused || document.hidden) fetch("/api/live/health", {signal: AbortSignal.timeout(3500)}).catch(() => {});
+    }, 60000);
+    document.addEventListener("visibilitychange", () => {
+      clearTimeout(timer);
+      if (!document.hidden) poll();
+    });
+    poll();
+  </script>
+</body>
+</html>

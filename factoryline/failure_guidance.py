@@ -8,6 +8,8 @@ import re
 from pathlib import Path
 from typing import Any, Iterable
 
+from . import canonical_sha
+
 
 _GUIDANCE: dict[str, tuple[str, str, bool]] = {
     "SOURCE_INVALID": (
@@ -450,8 +452,6 @@ def _verified_fix_receipt(receipt: Any) -> bool:
         or receipt.get("schema") != "factory.fix-workflow.v1"
     ):
         return False
-    from .fix_workflow import _sha
-
     core = {key: value for key, value in receipt.items() if key != "receipt_sha256"}
     reproduction = receipt.get("reproduction") or {}
     repair = receipt.get("repair") or {}
@@ -462,7 +462,7 @@ def _verified_fix_receipt(receipt: Any) -> bool:
         and _hex64(reproduction.get("receipt_sha256"))
         and _hex64(receipt.get("contract_sha256"))
         and _hex64(repair.get("candidate_receipt_sha256"))
-        and receipt.get("receipt_sha256") == _sha(core)
+        and receipt.get("receipt_sha256") == canonical_sha(core)
     )
 
 
