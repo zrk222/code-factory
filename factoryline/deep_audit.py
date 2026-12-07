@@ -450,8 +450,8 @@ def _check_docker_engine(control, base: list, control_args: tuple) -> None:
         )
 
 
-def _docker_preflight(base: list, lane: dict, deadline=None) -> None:
-    control = _docker_control if deadline is None else _zap_docker_control
+def _docker_preflight(base: list, lane: dict, deadline=None, *, control=None) -> None:
+    control = control or (_docker_control if deadline is None else _zap_docker_control)
     control_args = () if deadline is None else (deadline,)
     _check_docker_engine(control, base, control_args)
     local_id = lane["image"].startswith("sha256:")
@@ -482,6 +482,39 @@ def _docker_preflight(base: list, lane: dict, deadline=None) -> None:
             "E_IMAGE_PIN",
             "installed image does not match the declared immutable digest",
         )
+
+
+def _docker_worker_budget(lane, deadline):
+    if deadline is None:
+        return lane["timeout_seconds"]
+    remaining = int(deadline - time.monotonic())
+    if remaining < 1:
+        raise RuntimeAuditError(
+            "E_DOCKER_STATIC_DEADLINE", "signed static worker budget exhausted"
+        )
+    return remaining
+
+
+def _docker_worker_preflight(base, lane, deadline):
+    if lane["family"] != "static":
+        _docker_preflight(base, lane)
+        return None
+
+    def control(base, args):
+        timeout = min(15, _docker_worker_budget(lane, deadline))
+        try:
+            return _docker_control(base, args, timeout)
+        except RuntimeAuditError as error:
+            if timeout == 15 or error.code != "E_DOCKER_CONTROL":
+                raise
+            raise RuntimeAuditError(
+                "E_DOCKER_STATIC_CONTROL",
+                "Docker control did not complete within the static worker bounds",
+            ) from error
+
+    _docker_preflight(base, lane, control=control)
+    _docker_worker_budget(lane, deadline)
+    return deadline
 
 
 def _container_argv(
@@ -615,7 +648,7 @@ def _execute_lane(
 
     deadline = time.monotonic() + lane["timeout_seconds"]
     base = _docker_base()
-    _docker_preflight(base, lane)
+    worker_deadline = _docker_worker_preflight(base, lane, deadline)
     name = f"factory-deep-{state['run_id']}-{lane['id']}"
     cancelled, stop = threading.Event(), threading.Event()
     monitor = threading.Thread(
@@ -643,7 +676,7 @@ def _execute_lane(
                     }
                 )
             )
-            argv = _container_argv(
+            launch_argv = _container_argv(
                 base,
                 lane,
                 snapshot,
@@ -652,10 +685,12 @@ def _execute_lane(
                 inventory["candidate_sha256"],
                 contract,
             )
+            worker_timeout = _docker_worker_budget(lane, worker_deadline)
+            argv = launch_argv
             facts = run_bounded_command(
                 argv,
                 scratch,
-                lane["timeout_seconds"],
+                worker_timeout,
                 scratch,
                 stdout_path=output,
                 cancelled=cancelled,
@@ -664,7 +699,7 @@ def _execute_lane(
     finally:
         stop.set()
         monitor.join(timeout=2)
-        cleanup = _container_cleanup(base, name)
+        cleanup = argv is None or _container_cleanup(base, name)
     if not cleanup:
         raise RuntimeAuditError(
             "E_CONTAINER_CLEANUP", f"Container cleanup could not be verified: {name}"
