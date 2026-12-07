@@ -18,10 +18,15 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .contract import LAYOUT, MODULES, Meter, ensure_layout, Receipt
-from .protocol import ASSEMBLY_STAGES, ASSEMBLY_STAGE_KEYS, DECISION_HANDOFF_ARGS
+from .protocol import (
+    ASSEMBLY_STAGES as ASSEMBLY_STAGES,
+    ASSEMBLY_STAGE_KEYS as ASSEMBLY_STAGE_KEYS,
+    DECISION_HANDOFF_ARGS,
+    DEFAULT_CHAIN as DEFAULT_CHAIN,
+)
 from .protocol import receipt_stage as _receipt_stage
 from .meter import MeterLog, StageTiming, stopwatch
-from .attribution import Attribution
+from .attribution import Attribution, rollup_attributions as rollup_attributions
 from .agent_contract import AgentContractError, validate_agent_contract
 from .live_activity import LiveActivity
 from .assembly_process import run_cli, run_cli_detailed
@@ -318,22 +323,6 @@ def _validated_forge_acceptance(root, feature, envelope, intent_hash) -> bool:
         RuntimeError,
     ):
         return False
-
-
-DEFAULT_CHAIN = [(module, list(args)) for module, args in ASSEMBLY_STAGES]
-
-
-_STAGE_ORDER = {key: index for index, key in enumerate(ASSEMBLY_STAGE_KEYS)}
-
-
-def _stage_order(module: str, stage: str) -> tuple[int, str, str]:
-    """Sort receipts by canonical execution order, including legacy spellings."""
-    normalized = stage.replace("_", "-")
-    return (
-        _STAGE_ORDER.get((module, normalized), len(ASSEMBLY_STAGES)),
-        module,
-        normalized,
-    )
 
 
 def _ssat_contract(root: Path, feature: str) -> Path:
@@ -2614,63 +2603,6 @@ def rollup_receipts(root: Path, feature: str) -> dict:
             "truncated": truncated,
             "claim_boundary": "Local stable-read snapshot only; receipt hashes and timestamps do not authenticate a producer or external execution.",
         },
-    }
-
-
-def rollup_attributions(stages: list[dict]) -> dict:
-    """Aggregate module attribution with canonical pipeline failure priority.
-
-    Older receipts without attribution remain visible but do not crash the line.
-    The recommendation is always the earliest failing stage, never the worst rate.
-    """
-    rows = []
-    for stage in stages:
-        raw = stage.get("attribution")
-        if not raw:
-            rows.append(
-                {
-                    **stage,
-                    "order": _stage_order(stage["module"], stage["stage"])[0],
-                    "rate": None,
-                    "dominant_failure_class": None,
-                }
-            )
-            continue
-        attr = Attribution.from_dict(raw)
-        dominant = attr.dominant_failure_class()
-        rows.append(
-            {
-                **stage,
-                "order": _stage_order(stage["module"], stage["stage"])[0],
-                "rate": attr.rate,
-                "n_checked": attr.n_checked,
-                "n_passed": attr.n_passed,
-                "dominant_failure_class": dominant.value if dominant else None,
-            }
-        )
-    failures = [
-        row
-        for row in rows
-        if row.get("status") == "failed"
-        or (row["rate"] is not None and row["rate"] < 1.0)
-    ]
-    first = min(
-        failures,
-        key=lambda row: _stage_order(row["module"], row["stage"]),
-        default=None,
-    )
-    return {
-        "stages": rows,
-        "earliest_failing_stage": (
-            f"{first['module']}:{first['stage']}" if first else None
-        ),
-        "recommended_edit_class": (
-            "structural"
-            if first and first["dominant_failure_class"]
-            else "inspect_stage_output"
-            if first
-            else None
-        ),
     }
 
 

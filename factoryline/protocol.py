@@ -13,12 +13,69 @@ from enum import Enum
 from importlib import metadata
 from pathlib import Path
 
-from . import __version__
+from . import CodedError, __version__
+from . import compat_sha as _identity_sha
 from ._build_provenance import SOURCE_COMMIT
 
 RECEIPT_SCHEMA = "factory.receipt.v2"
 CHALLENGE_SCHEMA = "factory.challenge.v1"
 PASSPORT_SCHEMA = "factory.passport.v1"
+
+AGENT_IDENTITY_SCHEMA = "factory.agent-identity.v1"
+_IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:@/-]{0,159}$")
+
+
+class AgentLicenseError(CodedError):
+    """A stable, fail-closed license error."""
+
+
+def _agent_identity_text(value: object, field: str, *, maximum: int = 160) -> str:
+    """Validate bounded text using the stable agent license error contract."""
+    if not isinstance(value, str) or not value.strip() or len(value.strip()) > maximum:
+        raise AgentLicenseError(
+            "E_LICENSE_INPUT_INVALID",
+            f"{field} must be a non-empty string of at most {maximum} characters",
+        )
+    return value.strip()
+
+
+def normalize_agent_identity(value: object, field: str = "agent") -> dict[str, str]:
+    """Normalize a declared, non-secret agent identity with a stable digest."""
+    allowed = {"schema", "subject", "provider", "model", "identity_sha256"}
+    if (
+        not isinstance(value, dict)
+        or not {"schema", "subject", "provider", "model"}.issubset(value)
+        or set(value) - allowed
+    ):
+        raise AgentLicenseError(
+            "E_LICENSE_IDENTITY_INVALID",
+            f"{field} must contain schema, subject, provider, and model",
+        )
+    if value.get("schema") != AGENT_IDENTITY_SCHEMA:
+        raise AgentLicenseError(
+            "E_LICENSE_IDENTITY_INVALID",
+            f"{field}.schema must equal {AGENT_IDENTITY_SCHEMA}",
+        )
+    identity = {
+        "schema": AGENT_IDENTITY_SCHEMA,
+        "subject": _agent_identity_text(value.get("subject"), f"{field}.subject"),
+        "provider": _agent_identity_text(value.get("provider"), f"{field}.provider"),
+        "model": _agent_identity_text(value.get("model"), f"{field}.model"),
+    }
+    for key in ("subject", "provider", "model"):
+        if not _IDENTIFIER.fullmatch(identity[key]):
+            raise AgentLicenseError(
+                "E_LICENSE_IDENTITY_INVALID",
+                f"{field}.{key} contains unsupported characters",
+            )
+    digest = _identity_sha(identity)
+    if "identity_sha256" in value and value["identity_sha256"] != digest:
+        raise AgentLicenseError(
+            "E_LICENSE_IDENTITY_INVALID",
+            f"{field}.identity_sha256 does not match identity fields",
+        )
+    return {**identity, "identity_sha256": digest}
+
 
 MINIMUM_VERSIONS = {
     "specline": "0.5.4",
@@ -68,6 +125,24 @@ def receipt_stage(module: str, args: list[str] | tuple[str, ...]) -> str:
 ASSEMBLY_STAGE_KEYS = tuple(
     (module, receipt_stage(module, args)) for module, args in ASSEMBLY_STAGES
 )
+
+
+DEFAULT_CHAIN = [(module, list(args)) for module, args in ASSEMBLY_STAGES]
+
+
+_STAGE_ORDER = {key: index for index, key in enumerate(ASSEMBLY_STAGE_KEYS)}
+
+
+def assembly_stage_order(module: str, stage: str) -> tuple[int, str, str]:
+    """Sort receipts by canonical execution order, including legacy spellings."""
+    normalized = stage.replace("_", "-")
+    return (
+        _STAGE_ORDER.get((module, normalized), len(ASSEMBLY_STAGES)),
+        module,
+        normalized,
+    )
+
+
 BASE_REQUIRED_MODULES = ("specline", "forgeline")
 
 
