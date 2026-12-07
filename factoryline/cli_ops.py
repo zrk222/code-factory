@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -350,8 +351,11 @@ def _dispatch(args: Any) -> Any:
 
 def _ci_failure_result(args: Any) -> dict[str, Any]:
     """Sign a failed job log; remember an executed passing repair or recall earlier ones."""
-    from .failure_guidance import ci_failure_signature, remember_ci_repair
-    from .failure_guidance import triage_ci_failure
+    from .failure_guidance import (
+        ci_failure_signature,
+        remember_ci_repair,
+        triage_ci_failure,
+    )
 
     log = Path(args.log).read_text(encoding="utf-8", errors="replace")
     signature = ci_failure_signature(log, args.workflow, args.job, args.step)
@@ -932,7 +936,11 @@ def _janitor_sandbox_git() -> dict:
 
 
 def _janitor_capture(
-    root: Path, stage: Path, rows: list[tuple[str, str]]
+    root: Path,
+    stage: Path,
+    rows: list[tuple[str, str]],
+    *,
+    source_env: dict[str, str] | None = None,
 ) -> tuple[list[dict], list[str]]:
     from . import sha256_hex
 
@@ -943,22 +951,59 @@ def _janitor_capture(
     env = _janitor_sandbox_git()
     _janitor_git(stage, "init", "--template=", env=env)
     packets, excluded = [], []
+    selected = []
     total = 0
-    for name, oid in rows:
-        path = _janitor_inside(stage, Path(name), missing=True)
-        size = int(_janitor_git(root, "cat-file", "-s", oid))
+    for name, oid, size in _janitor_capture_sizes(root, rows, source_env):
         if size > _JANITOR_FILE_BYTES:
             excluded.append(name)
             continue
         total += size
         if total > 96_000_000:
             raise ValueError("Janitor guard snapshot exceeds the byte budget")
-        raw = _janitor_git(root, "cat-file", "blob", oid)
+        selected.append((name, oid, size))
+    for name, raw in _janitor_capture_blobs(root, selected, source_env):
+        path = _janitor_inside(stage, Path(name), missing=True)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(raw)
         packets.append({"path": name, "sha256": sha256_hex(raw)})
     _janitor_git(stage, "add", "-f", "--", ".", env=env)
     return packets, excluded
+
+
+def _janitor_capture_sizes(
+    root: Path, rows: list[tuple[str, str]], env: dict[str, str] | None
+) -> Iterator[tuple[str, str, int]]:
+    if not rows:
+        return
+    request = "".join(f"{oid}\n" for _, oid in rows).encode("ascii")
+    headers = _janitor_git(root, "cat-file", "--batch-check", input=request, env=env)
+    for (name, oid), header in zip(
+        rows, headers.decode("ascii").splitlines(), strict=True
+    ):
+        fields = header.split()
+        if fields[:2] != [oid, "blob"] or len(fields) != 3:
+            raise ValueError("Janitor capture needs a complete set of Git blobs")
+        yield name, oid, int(fields[2])
+
+
+def _janitor_capture_blobs(
+    root: Path, rows: list[tuple[str, str, int]], env: dict[str, str] | None
+) -> Iterator[tuple[str, bytes]]:
+    from io import BytesIO
+
+    if not rows:
+        return
+    request = "".join(f"{oid}\n" for _, oid, _ in rows).encode("ascii")
+    contents = BytesIO(
+        _janitor_git(root, "cat-file", "--batch", input=request, env=env)
+    )
+    for name, oid, size in rows:
+        if contents.readline() != f"{oid} blob {size}\n".encode("ascii"):
+            raise ValueError("Git blob header does not match the capture inventory")
+        raw = contents.read(size)
+        if len(raw) != size or contents.read(1) != b"\n":
+            raise ValueError("Git blob capture is incomplete")
+        yield name, raw
 
 
 def _janitor_classify(stage: Path, leads: list[dict]) -> tuple[list[dict], str, dict]:
@@ -1287,10 +1332,10 @@ def _janitor_historical_leads(raw: bytes, path: str) -> list[dict]:
     from dataclasses import asdict
 
     from .the_janitor_core import (
-        Lead,
         _DESIGN_TOKEN_HEAD,
         _KEYFILE_NAMES,
         _RULESET_NAMES,
+        Lead,
         _scan_lines_for_leads,
         _snippet_hash,
     )

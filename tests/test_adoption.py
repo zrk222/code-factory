@@ -3513,3 +3513,104 @@ def test_first_proof_since_includes_worktree_edits_before_commit(tmp_path):
     )
     path.write_bytes(b"def double(value):\n    return value * 3\n")
     assert first_proof_changed_lines(tmp_path, "HEAD") == {"calculation.py": {2}}
+
+
+def test_t3_checkpoint_first_proof_binds_exact_commits_and_retires_old_generation(
+    tmp_path, capsys, monkeypatch
+):
+    import subprocess
+
+    from factoryline.adoption import t3_checkpoint_first_proof
+    from factoryline.cli import main
+
+    root = _first_proof_repo(tmp_path / "repo", FIRST_PROOF_HOLLOW)
+    proof = root / "shop/pricing.py"
+    original = proof.read_bytes()
+
+    def git(*args):
+        return subprocess.check_output(
+            ["git", "-C", str(root), *args], text=True
+        ).strip()
+
+    git("init", "--template=")
+    git("config", "core.autocrlf", "false")
+    (root / ".gitattributes").write_bytes(b"*.svg text\n*.bin -text\n")
+    template = root / "prices.svg"
+    template.write_bytes(b"<svg>\n</svg>\n")
+    binary = root / "prices.bin"
+    binary.write_bytes(b"price\n")
+    git("add", "--", ".")
+    git(
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "commit",
+        "-m",
+        "before",
+    )
+    baseline = git("rev-parse", "HEAD")
+    proof.write_bytes(original.replace(b"    return ", b"    return (0 + 0) + ", 1))
+    assert proof.read_bytes() != original
+    git("add", "--", "shop/pricing.py")
+    git(
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "commit",
+        "-m",
+        "checkpoint",
+    )
+    candidate = git("rev-parse", "HEAD")
+    template.write_bytes(b"<svg>\r\n</svg>\r\n")
+    export = tmp_path / "checkpoint.json"
+    record = {
+        "schema": "factory.t3-checkpoint.v1",
+        "environment_id": "local",
+        "project_id": "project:fixture",
+        "thread_id": "thread:fixture",
+        "worktree": str(root.resolve()),
+        "run_id": "run:1",
+        "checkpoint_id": "checkpoint:1",
+        "generation": "1",
+        "base_commit": baseline,
+        "candidate_commit": candidate,
+    }
+    export.write_text(json.dumps(record), encoding="utf-8")
+    args = [
+        "first-proof",
+        "--root",
+        str(root),
+        "--t3-checkpoint",
+        str(export),
+        "--checkpoint-store",
+        str(tmp_path / "receipts"),
+        "--json",
+    ]
+    assert main(args) == 0
+    receipt = json.loads(capsys.readouterr().out)
+    assert receipt["status"] == "MISSED"
+    from factoryline.e2e_proof import validate_e2e_proof_receipt
+
+    validate_e2e_proof_receipt(receipt["proof"])
+    assert receipt["checkpoint"] == record
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "foreign-git-dir"))
+    assert main([*args, "--checkpoint-status"]) == 0
+    current = json.loads(capsys.readouterr().out)
+    assert current["receipt_sha256"] == receipt["receipt_sha256"]
+    binary.write_bytes(b"price\r\n")
+    assert main([*args, "--checkpoint-status"]) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "STALE"
+    binary.write_bytes(b"price\n")
+    record["generation"] = "2"
+    export.write_text(json.dumps(record), encoding="utf-8")
+    after_rewind = t3_checkpoint_first_proof(
+        root, export, tmp_path / "receipts", status_only=True
+    )
+    assert after_rewind["status"] == "NO_CURRENT_PROOF"
+    record["generation"] = "1"
+    export.write_text(json.dumps(record), encoding="utf-8")
+    proof.write_bytes(original)
+    assert main([*args, "--checkpoint-status"]) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "STALE"
