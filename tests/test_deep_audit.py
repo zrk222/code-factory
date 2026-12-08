@@ -3656,6 +3656,47 @@ def test_osv_native_worker_dispatch_and_coverage_keep_challenge_gap():
     ]
 
 
+@pytest.mark.parametrize("local", [False, True])
+def test_native_profile_coverage_preserves_profile_pin(local):
+    from factoryline.deep_audit_attestation import _native_profile_coverage
+    from factoryline.deep_audit_sarif import _coverage_tool_gaps
+
+    profile = {"tool_version": "1.15.0", "ruleset_sha256": "a" * 64}
+    pin = sha256_bytes(json.dumps(profile, indent=2).encode())
+    assert pin != digest(profile)
+    lane = {
+        "engine": "semgrep",
+        "mode": "pattern-limited",
+        "languages": ["python"],
+        **profile,
+    }
+    if local:
+        lane["runner_binding"] = {"profile_sha256": pin}
+    report = {"runs": []}
+    coverage = _native_profile_coverage(
+        {
+            "ledger": None,
+            "ledger_sha256": None,
+            "raw_report": report,
+            "invocations": [],
+            "version_probe": {},
+            "rule_inventory": None,
+        },
+        report,
+        {"files": []},
+        lane,
+        profile,
+        {"observations": []},
+        [],
+        execution_context={"profile_sha256": pin} if local else None,
+    )
+    assert coverage["profile_sha256"] == (pin if local else digest(profile))
+    assert "LOCAL_PROVIDER_BINDING_DRIFT" not in _coverage_tool_gaps(coverage, lane)
+    if local:
+        coverage["profile_sha256"] = digest(profile)
+        assert "LOCAL_PROVIDER_BINDING_DRIFT" in _coverage_tool_gaps(coverage, lane)
+
+
 def test_osv_empty_native_accounting_keeps_both_worker_gaps():
     from factoryline.deep_audit_io import _native_profile_coverage
 

@@ -2884,7 +2884,11 @@ def _native_profile_coverage(
         if not _deep_audit_io._osv_challenges_complete(challenges, covered_obligations):
             errors.append("NATIVE_CHALLENGES_REQUIRED")
     coverage = {
-        "profile_sha256": _deep_audit_io.digest(profile),
+        "profile_sha256": (
+            execution_context["profile_sha256"]
+            if execution_context
+            else _deep_audit_io.digest(profile)
+        ),
         **_local_provider_coverage_identity(lane),
         "schema": "factory.deep-coverage.v1",
         "complete": not errors,

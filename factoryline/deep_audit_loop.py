@@ -3863,9 +3863,10 @@ def _run_semgrep_challenge(
         "version_probe_facts": execution["version_probe"],
     }
     if execution_context:
-        execution_bindings["runner_binding_sha256"] = execution_context[
-            "runner_binding_sha256"
-        ]
+        execution_bindings.update(
+            profile_sha256=execution_context["profile_sha256"],
+            runner_binding_sha256=execution_context["runner_binding_sha256"],
+        )
     else:
         execution_bindings["image_sha256"] = common_sha256(
             lane["image"].encode("utf-8")
