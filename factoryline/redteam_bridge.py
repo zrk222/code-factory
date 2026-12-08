@@ -135,4 +135,14 @@ NEVER execute probes in-process. Use the worker pipeline:
 
 Heavy execution happens in the RED-TEAM worker process - agent sandboxes
 stay clean and safe.
+
+## Preferred workflow for RESTRICTED agents (safety-gates friendly)
+NEVER execute probes in-process. Use the worker pipeline:
+  1. job_submit   -> {"tool": "recon_surface", "args": {...}, "key_hint": "<hint>"} -> instant job_id
+  2. job_status   -> poll QUEUED/RUNNING/DONE
+  3. job_report   -> finished tier-gated ATTACK BRIEF
+  4. job_list     -> recent jobs for this key
+  5. redteam_drop_zone -> filesystem dir; read Markdown reports as plain files
+
+Heavy execution happens in the RED-TEAM worker process -- agent sandboxes stay clean.
 """
