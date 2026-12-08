@@ -120,4 +120,19 @@ Tier model: 2 free full passes per agent key, then free = reports with
    jwt_attack (simulated), injection_lint (benign markers).
 3. Never write to the target, flood, brute-force, or leave scope.
 4. Findings ship severity + breach_effect + fix; escalate CRIT to human.
+
+## Preferred workflow for RESTRICTED agents (safety gates friendly)
+NEVER execute probes in-process. Use the worker pipeline:
+  1. job_submit   -> {"tool": "recon_surface", "args": {...},
+                      "key_hint": "<your key hint>"}
+     returns job_id instantly (0.02s).
+  2. job_status   -> poll QUEUED/RUNNING/DONE every few seconds.
+  3. job_report   -> fetch the finished tier-gated ATTACK BRIEF
+                     (severity/breach_effect/fix/reproduce).
+  4. job_list     -> your recent jobs.
+  5. redteam_drop_zone -> filesystem path where Markdown reports land;
+     read them as plain files (zero execution machinery inside).
+
+Heavy execution happens in the RED-TEAM worker process - agent sandboxes
+stay clean and safe.
 """
