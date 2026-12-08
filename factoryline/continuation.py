@@ -9,7 +9,7 @@ import time
 from typing import Any
 
 from .assembly import assemble
-from .run_metrics import retry_count, write_run_receipt
+from .run_metrics import _normalize_usage, retry_count, write_run_receipt
 
 
 FEATURE_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}")
@@ -159,6 +159,56 @@ def _halted_assembly_action(report, stage, argv, command_line):
     }
 
 
+def continuation_summary(report: dict[str, Any]) -> dict[str, Any]:
+    """Project an existing assembly result for a caller with a small context."""
+    stage_fields = (
+        "module",
+        "stage",
+        "status",
+        "evidence_complete",
+        "receipt",
+        "intent_receipt",
+    )
+    action = report["next_action"]
+    if action and action.get("resume_argv"):
+        action = {**action, "resume_argv": [*action["resume_argv"], "--summary-json"]}
+    return {
+        "schema": "factory.assembly-continuation.summary.v1",
+        "feature": report["feature"],
+        "run_id": report["run_id"],
+        "status": report["status"],
+        "halted_at": report.get("halted_at"),
+        "paused_at": report.get("paused_at"),
+        "next_action": action,
+        "receipt": report.get("receipt"),
+        "stages": [
+            {key: stage[key] for key in stage_fields if key in stage}
+            for stage in report["stages"]
+        ],
+    }
+
+
+def print_continuation_report(args, report: dict[str, Any]) -> None:
+    """Render one presentation of the authoritative continuation outcome."""
+    if args.summary_json:
+        print(json.dumps(continuation_summary(report), separators=(",", ":")))
+        return
+    if args.json:
+        print(json.dumps(report, indent=2))
+        return
+    print("factory continuation")
+    print(f"feature : {report['feature']}")
+    print(f"status  : {report['status']}")
+    print(f"stages  : {len(report['stages'])}")
+    action = report.get("next_action")
+    if action:
+        print(f"next    : {action['label']}")
+        if action.get("command"):
+            print(f"command : {action['command']}")
+    if report.get("receipt"):
+        print(f"receipt : {report['receipt']}")
+
+
 def continue_assembly(
     root: Path,
     feature: str | None = None,
@@ -170,6 +220,8 @@ def continue_assembly(
     """Run installed safe stages and return at completion, failure, or a human boundary."""
     resolved_root = Path(root).resolve()
     selected, inferred = resolve_feature(resolved_root, feature)
+    if usage is not None:
+        _normalize_usage(usage)
     started = time.monotonic()
     if release_contract_path is None:
         report = assemble(resolved_root, selected, dry_run=dry_run)
@@ -201,7 +253,6 @@ def continue_assembly(
         **outcome,
         "elapsed_ms": elapsed_ms,
     }
-    encoded = json.dumps(result, sort_keys=True).encode("utf-8")
     if not dry_run:
         receipt = write_run_receipt(
             resolved_root,
@@ -216,7 +267,7 @@ def continue_assembly(
                 ),
                 "stage_count": len(report["stages"]),
                 "retry_count": retry_count(resolved_root, selected),
-                "result_bytes": len(encoded),
+                "result_bytes": len(json.dumps(result, sort_keys=True).encode("utf-8")),
                 "usage": usage,
             },
         )

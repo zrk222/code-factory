@@ -13,10 +13,30 @@ discoverable. It executes installed, safe local stages and returns one of:
 - `waiting_for_human` with exit code 3 and exactly one typed next action;
 - `halted` with exit code 1 and the exact failed stage.
 
-Use `--json` for the full machine-readable report. Every non-dry run writes one
-atomic receipt beneath `.factory/runs/`. Exact model usage can be supplied with
+Use `--json` for the full machine-readable report. Non-dry invocations atomically
+update the run's metrics receipt beneath `.factory/runs/`. Exact model usage
+can be supplied with
 `--usage-json`; otherwise token and cost values remain `null` with quality
 `unknown`.
+
+## Compact output for coding agents
+
+```console
+factory continue FEATURE --root . --summary-json
+```
+
+One call runs the eligible Assembly stages and returns JSON with the status,
+stage evidence state, available receipt links and next action. The exit code has the same
+meaning as in the full report. A human checkpoint carries resume arguments that
+keep the same output format.
+Use `--dry-run` to preview. Choose `--json` on the original invocation when you
+need the full report.
+
+Start from the existing SpecLine files and ForgeLine state for the feature.
+Assembly uses native HSF evidence for decision work and applies Prestige and
+AppForge when required. Open native receipts through Graph Ops for gate
+evidence. A shell call can batch commands in a trusted worktree.
+Gate authority comes from the native verification inputs and receipts.
 
 Export a publication-safe aggregate:
 
