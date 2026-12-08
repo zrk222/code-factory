@@ -4910,10 +4910,10 @@ def test_scan_never_executes_with_different_candidate(tmp_path, monkeypatch):
 
 
 def test_container_contract_removes_privileges_and_host_execution(tmp_path):
-    from factoryline.deep_audit import _container_argv
+    from factoryline.repair_sandbox import isolated_worker_argv
 
     _, _, _, _, _, plan, _, _ = execution_fixture(tmp_path)
-    command = _container_argv(
+    command = isolated_worker_argv(
         ["docker"], plan["lanes"][0], tmp_path, "test", "0" * 32, "1" * 64
     )
     for flag in (
@@ -4927,6 +4927,57 @@ def test_container_contract_removes_privileges_and_host_execution(tmp_path):
     assert not any(
         "docker.sock" in value or value == "--privileged" for value in command
     )
+
+
+@pytest.mark.parametrize("timed_out", [False, True])
+def test_run_docker_control_preserves_budget_and_output(monkeypatch, timed_out):
+    from factoryline import runtime_audit_process
+    from factoryline.repair_sandbox import run_docker_control
+
+    def run(argv, cwd, timeout, scratch, *, stdout_path):
+        assert argv == ["docker", "info"]
+        assert timeout == 2
+        assert cwd == scratch == stdout_path.parent
+        stdout_path.write_bytes(b'"linux"')
+        return {
+            "timed_out": timed_out,
+            "output_limit_exceeded": False,
+            "cleanup_confirmed": True,
+        }
+
+    monkeypatch.setattr(runtime_audit_process, "run_bounded_command", run)
+    if timed_out:
+        with pytest.raises(RuntimeAuditError, match="E_DOCKER_CONTROL"):
+            run_docker_control(["docker"], ["info"], 2)
+    else:
+        assert run_docker_control(["docker"], ["info"], 2)[1] == b'"linux"'
+
+
+@pytest.mark.parametrize("by_id", [False, True])
+def test_verify_local_worker_image_binds_pin_to_inspect_field(by_id):
+    from factoryline.repair_sandbox import verify_local_worker_image
+
+    digest = "sha256:" + "a" * 64
+    image = digest if by_id else "example.test/worker@" + digest
+    field = "Id" if by_id else "RepoDigests"
+
+    def inspect(base, args, timeout):
+        assert base == ["docker"]
+        assert args == [
+            "image",
+            "inspect",
+            image,
+            "--format",
+            "{{json ." + field + "}}",
+        ]
+        assert timeout == 2
+        return {"exit_code": 0}, json.dumps(image if by_id else [image]).encode()
+
+    verify_local_worker_image(inspect, ["docker"], image, (2,))
+    with pytest.raises(RuntimeAuditError, match="E_IMAGE_PIN"):
+        verify_local_worker_image(
+            lambda *_: ({"exit_code": 0}, b"[]"), ["docker"], image, (2,)
+        )
 
 
 @pytest.mark.parametrize("engine", ["codeql", "syft", "osv"])
@@ -5222,10 +5273,8 @@ def test_replay_failure_retains_safe_execution_receipt(
         (RuntimeAuditError("E_DOCKER_CONTROL", "readback timed out"), False),
     ],
 )
-def test_container_cleanup_verifies_absence_after_removal_error(
-    monkeypatch, readback, confirmed
-):
-    from factoryline import deep_audit as module
+def test_container_cleanup_verifies_absence_after_removal_error(readback, confirmed):
+    from factoryline.repair_sandbox import confirm_worker_removal
 
     commands = []
 
@@ -5238,10 +5287,9 @@ def test_container_cleanup_verifies_absence_after_removal_error(
             raise readback
         return readback
 
-    monkeypatch.setattr(module, "_docker_control", control)
     assert (
-        module._container_cleanup(
-            ["docker", "--context", "factory-local"], "factory-run-owned"
+        confirm_worker_removal(
+            control, ["docker", "--context", "factory-local"], "factory-run-owned"
         )
         is confirmed
     )
@@ -6254,9 +6302,11 @@ def test_signed_local_static_scan_runs_without_docker_or_full_audit_credit(
     from factoryline.deep_audit_contract import (
         LOCAL_STATIC_EXECUTION_SCHEMA,
         _execution_lanes,
+        execution_scope_families,
         load_execution_manifest,
     )
 
+    assert execution_scope_families(LOCAL_STATIC_EXECUTION_SCHEMA) == {"static"}
     root, _, _, _, trust, plan, inventory, material = execution_fixture(tmp_path)
     lane, _ = _local_tool_bundle(tmp_path)
     lane["languages"] = ["python"]
