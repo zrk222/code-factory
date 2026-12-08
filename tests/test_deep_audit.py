@@ -4977,6 +4977,94 @@ def test_docker_preflight_distinguishes_engine_from_image_timeout(
     )
 
 
+def test_static_docker_worker_shares_deadline_across_preflight_and_execution(
+    monkeypatch,
+):
+    from types import SimpleNamespace
+    import factoryline.deep_audit as module
+
+    image = "sha256:" + "a" * 64
+    lane = {"family": "static", "image": image, "timeout_seconds": 10}
+    ticks = iter([101.0, 106.0, 107.0, 108.0, 110.0])
+    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
+    calls = []
+
+    def control(base, args, timeout):
+        calls.append((args[0], timeout))
+        payload = "linux" if args[0] == "info" else image
+        return {"exit_code": 0}, json.dumps(payload).encode()
+
+    monkeypatch.setattr(module, "_docker_control", control)
+    deadline = module._docker_worker_preflight(["docker"], lane, 110.0)
+    assert calls == [("info", 9), ("image", 4)]
+    assert module._docker_worker_budget(lane, deadline) == 2
+    with pytest.raises(RuntimeAuditError, match="E_DOCKER_STATIC_DEADLINE"):
+        module._docker_worker_budget(lane, deadline)
+
+
+@pytest.mark.parametrize("deadline, shared_failure", [(108.0, False), (130.0, True)])
+def test_static_docker_worker_distinguishes_lane_deadline_from_engine_failure(
+    monkeypatch, deadline, shared_failure
+):
+    from types import SimpleNamespace
+    import factoryline.deep_audit as module
+
+    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: 100.0))
+
+    def timeout(base, args, budget):
+        assert args[0] == "info"
+        raise RuntimeAuditError("E_DOCKER_CONTROL", "control did not complete")
+
+    monkeypatch.setattr(module, "_docker_control", timeout)
+    lane = {"family": "static", "image": "sha256:" + "a" * 64, "timeout_seconds": 30}
+    with pytest.raises(RuntimeAuditError) as caught:
+        module._docker_worker_preflight(["docker"], lane, deadline)
+    assert isinstance(caught.value, module._DockerEngineUnavailable) is shared_failure
+    assert caught.value.code == (
+        "E_DOCKER_CONTROL" if shared_failure else "E_DOCKER_STATIC_CONTROL"
+    )
+
+
+def test_static_docker_worker_launch_uses_only_remaining_time(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    import factoryline.deep_audit as module
+    from factoryline import runtime_audit_process
+
+    ticks = iter([100.0, 104.0])
+    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
+    monkeypatch.setattr(module, "_docker_base", lambda: ["docker"])
+    monkeypatch.setattr(
+        module, "_docker_worker_preflight", lambda base, lane, deadline: deadline
+    )
+    monkeypatch.setattr(module, "_container_argv", lambda *args: ["docker", "run"])
+    monkeypatch.setattr(module, "_container_cleanup", lambda *args: True)
+    monkeypatch.setattr(module, "_monitor_lane", lambda *args: None)
+
+    def run(argv, cwd, timeout, scratch, **kwargs):
+        assert timeout == 6
+        return {"exit_code": 1}
+
+    monkeypatch.setattr(runtime_audit_process, "run_bounded_command", run)
+    lane = {
+        "id": "semgrep",
+        "family": "static",
+        "engine": "semgrep",
+        "timeout_seconds": 10,
+    }
+    result = module._execute_lane(
+        tmp_path,
+        tmp_path,
+        {"run_id": "fixture", "manifest_sha256": "a" * 64},
+        tmp_path,
+        lane,
+        {"candidate_sha256": "b" * 64},
+        {"obligations": []},
+        None,
+    )
+    assert result["state"] == "INCOMPLETE"
+
+
 @pytest.mark.parametrize("common_endpoint_failure", [True, False])
 def test_unavailable_docker_engine_does_not_repeat_shared_timeout(
     tmp_path, monkeypatch, common_endpoint_failure

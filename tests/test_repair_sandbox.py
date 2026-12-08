@@ -190,7 +190,7 @@ def test_deep_lane_normalization_failure_keeps_native_execution_binding(
         raise RuntimeAuditError("E_RULE_ACCOUNTING", "details must not escape")
 
     monkeypatch.setattr(deep_audit, "_docker_base", lambda: "docker")
-    monkeypatch.setattr(deep_audit, "_docker_preflight", lambda *_args: None)
+    monkeypatch.setattr(deep_audit, "_docker_worker_preflight", lambda *_args: None)
     monkeypatch.setattr(deep_audit, "_container_argv", lambda *_args: ["docker", "run"])
     monkeypatch.setattr(deep_audit, "_container_cleanup", lambda *_args: True)
     monkeypatch.setattr(deep_audit, "_monitor_lane", lambda *_args: None)

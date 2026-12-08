@@ -166,13 +166,9 @@ def _write_event(
 
 
 def _action_enrollment(state: dict, plan: dict) -> dict:
-    from .deep_audit_contract import ENGINE_FAMILIES, EXECUTION_FAMILIES
+    from .deep_audit_contract import ENGINE_FAMILIES, execution_scope_families
 
-    if plan.get("schema") not in {
-        "factory.deep-execution.v1",
-        "factory.deep-execution.v2",
-    }:
-        raise ValueError("unsupported action plan schema")
+    expected_families = execution_scope_families(plan.get("schema"))
     lanes = plan.get("lanes") if isinstance(plan, dict) else None
     if not isinstance(lanes, list) or not lanes:
         raise ValueError("action plan must declare lanes")
@@ -187,7 +183,7 @@ def _action_enrollment(state: dict, plan: dict) -> dict:
             raise ValueError("unregistered action engine or family")
         lane_ids.append(lane["id"])
         families.add(lane["family"])
-    if len(lane_ids) != len(set(lane_ids)) or families != EXECUTION_FAMILIES:
+    if len(lane_ids) != len(set(lane_ids)) or families != expected_families:
         raise ValueError("action plan lane identities or family set mismatch")
     actions = []
     for lane in sorted(lanes, key=lambda item: item["id"]):
@@ -414,25 +410,9 @@ def _docker_base() -> list[str]:
 
 
 def _docker_control(base: list, args: list, timeout: int = 15) -> tuple[dict, bytes]:
-    from .runtime_audit_process import run_bounded_command
+    from .repair_sandbox import run_docker_control
 
-    with tempfile.TemporaryDirectory(prefix="factory-docker-") as temporary:
-        directory = Path(temporary)
-        output = directory / "stdout"
-        facts = run_bounded_command(
-            base + args, directory, timeout, directory, stdout_path=output
-        )
-        raw = output.read_bytes() if output.exists() else b""
-        if (
-            facts["timed_out"]
-            or facts["output_limit_exceeded"]
-            or not facts["cleanup_confirmed"]
-        ):
-            raise RuntimeAuditError(
-                "E_DOCKER_CONTROL",
-                "Docker control request did not complete within bounds",
-            )
-        return facts, raw
+    return run_docker_control(base, args, timeout)
 
 
 def _check_docker_engine(control, base: list, control_args: tuple) -> None:
@@ -450,123 +430,58 @@ def _check_docker_engine(control, base: list, control_args: tuple) -> None:
         )
 
 
-def _docker_preflight(base: list, lane: dict, deadline=None) -> None:
-    control = _docker_control if deadline is None else _zap_docker_control
+def _docker_preflight(base: list, lane: dict, deadline=None, *, control=None) -> None:
+    from .repair_sandbox import verify_local_worker_image
+
+    control = control or (_docker_control if deadline is None else _zap_docker_control)
     control_args = () if deadline is None else (deadline,)
     _check_docker_engine(control, base, control_args)
-    local_id = lane["image"].startswith("sha256:")
-    field = ".Id" if local_id else ".RepoDigests"
-    facts, raw = control(
-        base,
-        ["image", "inspect", lane["image"], "--format", "{{json " + field + "}}"],
-        *control_args,
-    )
-    if facts["exit_code"] != 0:
-        raise RuntimeAuditError(
-            "E_IMAGE_UNAVAILABLE",
-            "Provision the pinned adapter image before running; automatic pulls are disabled",
-        )
-    try:
-        pins = json.loads(raw)
-    except (ValueError, UnicodeError) as exc:
-        raise RuntimeAuditError(
-            "E_IMAGE_PIN", "cannot verify the locally installed image"
-        ) from exc
-    matches = (
-        isinstance(pins, str) and pins == lane["image"]
-        if local_id
-        else isinstance(pins, list) and lane["image"] in pins
-    )
-    if not matches:
-        raise RuntimeAuditError(
-            "E_IMAGE_PIN",
-            "installed image does not match the declared immutable digest",
-        )
+    verify_local_worker_image(control, base, lane["image"], control_args)
 
 
-def _container_argv(
-    base: list,
-    lane: dict,
-    snapshot: Path,
-    name: str,
-    run_id: str,
-    candidate: str,
-    contract: Path | None = None,
-) -> list:
-    if "," in str(snapshot):
+def _docker_worker_budget(lane, deadline):
+    if deadline is None:
+        return lane["timeout_seconds"]
+    remaining = int(deadline - time.monotonic())
+    if remaining < 1:
         raise RuntimeAuditError(
-            "E_MOUNT_PATH", "Docker bind paths cannot contain commas"
+            "E_DOCKER_STATIC_DEADLINE", "signed static worker budget exhausted"
         )
-    mounts = []
-    if contract is not None:
-        if "," in str(contract):
+    return remaining
+
+
+def _docker_worker_preflight(base, lane, deadline):
+    if lane["family"] != "static":
+        _docker_preflight(base, lane)
+        return None
+
+    def control(base, args):
+        timeout = min(15, _docker_worker_budget(lane, deadline))
+        try:
+            return _docker_control(base, args, timeout)
+        except RuntimeAuditError as error:
+            if timeout == 15 or error.code != "E_DOCKER_CONTROL":
+                raise
             raise RuntimeAuditError(
-                "E_MOUNT_PATH", "Docker contract paths cannot contain commas"
-            )
-        mounts = [
-            "--mount",
-            f"type=bind,source={contract},target=/factory-contract.json,readonly",
-            "--env",
-            "FACTORY_CONTRACT=/factory-contract.json",
-        ]
-    return base + [
-        "run",
-        "--pull=never",
-        "--name",
-        name,
-        "--network=none",
-        "--read-only",
-        "--user=1000:1000",
-        "--cap-drop=ALL",
-        "--security-opt=no-new-privileges=true",
-        "--pids-limit=128",
-        f"--memory={lane['memory_mib']}m",
-        f"--memory-swap={lane['memory_mib']}m",
-        "--cpus=2",
-        "--ulimit",
-        "nofile=256:256",
-        "--log-driver=none",
-        "--mount",
-        f"type=bind,source={snapshot},target=/src,readonly,bind-recursive=readonly,bind-propagation=rprivate",
-        "--tmpfs",
-        "/tmp:rw,nosuid,nodev,size=512m,mode=1777",
-        "--tmpfs",
-        "/out:rw,nosuid,nodev,noexec,size=64m,mode=1777",
-        "--workdir=/src",
-        "--env",
-        f"FACTORY_RUN_ID={run_id}",
-        "--env",
-        f"FACTORY_CANDIDATE_SHA256={candidate}",
-        *mounts,
-        "--entrypoint",
-        lane["argv"][0],
-        lane["image"],
-        *lane["argv"][1:],
-    ]
+                "E_DOCKER_STATIC_CONTROL",
+                "Docker control did not complete within the static worker bounds",
+            ) from error
+
+    _docker_preflight(base, lane, control=control)
+    _docker_worker_budget(lane, deadline)
+    return deadline
+
+
+def _container_argv(*args, **kwargs) -> list:
+    from .repair_sandbox import isolated_worker_argv
+
+    return isolated_worker_argv(*args, **kwargs)
 
 
 def _container_cleanup(base: list, name: str) -> bool:
-    # A failed remove request does not settle whether the container remains.
-    try:
-        _docker_control(base, ["rm", "--force", name])
-    except (OSError, RuntimeAuditError):
-        pass
-    try:
-        facts, raw = _docker_control(
-            base,
-            [
-                "container",
-                "ls",
-                "--all",
-                "--filter",
-                f"name=^/{name}$",
-                "--format",
-                "{{.Names}}",
-            ],
-        )
-        return facts["exit_code"] == 0 and not raw.strip()
-    except (OSError, RuntimeAuditError):
-        return False
+    from .repair_sandbox import confirm_worker_removal
+
+    return confirm_worker_removal(_docker_control, base, name)
 
 
 def _monitor_lane(
@@ -615,7 +530,7 @@ def _execute_lane(
 
     deadline = time.monotonic() + lane["timeout_seconds"]
     base = _docker_base()
-    _docker_preflight(base, lane)
+    worker_deadline = _docker_worker_preflight(base, lane, deadline)
     name = f"factory-deep-{state['run_id']}-{lane['id']}"
     cancelled, stop = threading.Event(), threading.Event()
     monitor = threading.Thread(
@@ -643,7 +558,7 @@ def _execute_lane(
                     }
                 )
             )
-            argv = _container_argv(
+            launch_argv = _container_argv(
                 base,
                 lane,
                 snapshot,
@@ -652,10 +567,12 @@ def _execute_lane(
                 inventory["candidate_sha256"],
                 contract,
             )
+            worker_timeout = _docker_worker_budget(lane, worker_deadline)
+            argv = launch_argv
             facts = run_bounded_command(
                 argv,
                 scratch,
-                lane["timeout_seconds"],
+                worker_timeout,
                 scratch,
                 stdout_path=output,
                 cancelled=cancelled,
@@ -664,7 +581,7 @@ def _execute_lane(
     finally:
         stop.set()
         monitor.join(timeout=2)
-        cleanup = _container_cleanup(base, name)
+        cleanup = argv is None or _container_cleanup(base, name)
     if not cleanup:
         raise RuntimeAuditError(
             "E_CONTAINER_CLEANUP", f"Container cleanup could not be verified: {name}"
@@ -2912,7 +2829,8 @@ def _finish_scan(
         directory, state, None, [gap["code"] for gap in state["gaps"]], emit
     )
     state["analysis_complete"] = (
-        not paused
+        plan.get("schema") != "factory.deep-execution.local-static.v1"
+        and not paused
         and not state["gaps"]
         and len(state["lanes"]) == len(plan["lanes"])
         and all(lane["state"] == "OBSERVED" for lane in state["lanes"])
@@ -2968,8 +2886,9 @@ def scan_deep_audit(
     request_file: Path | None = None,
     resume: str | None = None,
     emit=None,
+    local_static: bool = False,
 ) -> dict:
-    """Explicit isolated execution; unsigned observations never establish readiness."""
+    """Execute authorized evidence; local-static plans never establish full readiness."""
     from .deep_audit_contract import load_execution_manifest
     from .deep_audit_io import (
         inventory_candidate,
@@ -2981,7 +2900,9 @@ def scan_deep_audit(
 
     root = Path(root).resolve()
     request_reference = _request_file_reference(root, request_file)
-    plan = load_execution_manifest(manifest, manifest_sha256, candidate_root=root)
+    plan = load_execution_manifest(
+        manifest, manifest_sha256, candidate_root=root, local_static=local_static
+    )
     _authorized, verified_authorization_sha256 = verify_execution_authorization(
         plan,
         manifest_sha256,
