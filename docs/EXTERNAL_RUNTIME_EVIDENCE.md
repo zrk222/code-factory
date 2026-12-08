@@ -68,6 +68,31 @@ code-version, environment, and artifact deltas. Different provider, project, or
 test identities emit
 `EXTERNAL_DIFF_INCOMPARABLE` and exit non-zero.
 
+### Import a defensive RED-TEAM report
+
+Export an independently reviewed report from a test of a system you own.
+Use `red-team` as the provider and the same `project_id` and `test_id` for
+both reports. Give each report its own `run_id` and record the source revision
+as `code_version`. Attach a local, hash-bound summary containing the reviewed
+check, outcome and evidence ID. Remove credentials, cookies, raw traffic and
+reproduction details before importing.
+
+Use `failed` for a confirmed open issue, `blocked` for an incomplete check and
+`unknown` for an unresolved review. Use `passed` when the named defensive check
+ran to completion and verified the expected result for that revision.
+
+```bash
+factory external import exports/red-team-before.json --root . --provider red-team \
+  --out .factory/external-evidence/red-team-before.json --json
+factory external import exports/red-team-after.json --root . --provider red-team \
+  --out .factory/external-evidence/red-team-after.json --json
+factory external diff .factory/external-evidence/red-team-before.json \
+  .factory/external-evidence/red-team-after.json --root . --json
+```
+
+Graph Ops displays the pair as external observations. The handoff runs offline
+and only requires the sanitized reports.
+
 ## Graph Ops boundary
 
 Valid receipts appear as `external_runtime` nodes with

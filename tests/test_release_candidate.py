@@ -1090,6 +1090,7 @@ def test_monthly_cap_receipt_flag_rejects_wrong_tag(
         ("0.52.0", "package and release for GH and pypi now"),
         ("0.52.1", "Approve the 0.52.1 exception"),
         ("0.52.2", "Approve the 0.52.2 exception"),
+        ("0.52.3", "APPROVED"),
     ],
 )
 def test_core_cadence_exception_is_owner_source_and_run_bound(

@@ -509,6 +509,7 @@ def test_automatic_core_publication_keeps_existing_release_gates():
         in bridge
     )
     assert "core_0522_cadence_exception" not in bridge
+    assert "core_0523_cadence_exception" not in bridge
     binding = publisher.index('"$candidate_commit" == "$APPROVED_SOURCE_SHA"')
     assert publisher.index('"$GITHUB_REF" == "refs/heads/main"') < binding
     assert binding < publisher.index("Require attested clean-runner evidence")
@@ -805,7 +806,7 @@ def test_hosted_release_and_editor_versions_are_declared():
     )
 
     assert project["version"] == __version__
-    assert project["version"] == "0.52.2"
+    assert project["version"] == "0.52.3"
     assert vscode["version"] == "1.4.0"
     assert "hosted" in project["optional-dependencies"]
     assert re.fullmatch(r"\d+\.\d+\.\d+", vscode["version"])
