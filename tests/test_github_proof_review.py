@@ -35,6 +35,62 @@ from factoryline.graph_ops import graph_ops_html, graph_ops_snapshot
 from factoryline.mcp import dispatch
 
 HEAD_SHA = "abcdefabcdefabcdefabcdefabcdefabcdefabcd"
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_native_proof_review_published_claims():
+    confirmation = "evidence/q8-lead-hunter/hunter-confirmed.json"
+    comparison = "evidence/hunter-v4-ab-20261206.json"
+    confirmed = json.loads((ROOT / "docs" / confirmation).read_bytes())
+    assert len(confirmed["advisories_with_confirmed_fix_hunk"]) == 30
+    assert (confirmed["verified"], confirmed["confirmed"]) == (866, 268)
+    cohorts = json.loads((ROOT / "docs" / comparison).read_bytes())["cohorts"]
+    q7, q8 = cohorts["q7"], cohorts["q8"]
+    assert [q7[arm]["hunter"]["hits"] for arm in ("v3", "v4")] == [84, 83]
+    assert [q7[arm]["union"]["hits"] for arm in ("v3", "v4")] == [87, 87]
+    assert [q8[arm]["union"]["hits"] for arm in ("v3", "v4")] == [81, 88]
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    recall = " ".join(
+        (ROOT / "docs/RECALL_PRECISION.md").read_text(encoding="utf-8").split()
+    )
+    assert f"30 of {q8['registered']} registered cases" in readme
+    assert f"](docs/{confirmation})" in readme
+    assert f"30 of {q8['registered']} registered advisories" in recall
+    assert "84 to 83 of 119 and combined reach stayed at 87 of 119" in recall
+    assert all(f"]({path})" in recall for path in (confirmation, comparison))
+
+
+def test_native_proof_review_workflow_documents_evaluation():
+    import shlex
+
+    doc = (ROOT / "docs/GITHUB_PROOF_REVIEW.md").read_text(encoding="utf-8")
+    manifest = "evidence/native-proof-review-request.json"
+    workflow = (ROOT / ".github/workflows/factory-pr-proof-review.yml").read_text(
+        encoding="utf-8"
+    )
+    gate = json.loads((ROOT / manifest).read_bytes())["gates"][0]
+    command = workflow.split("if python -m pytest", 1)[1].split("; then", 1)[0]
+    assert (
+        shlex.split("python -m pytest" + command.replace("\\\n", "")) == gate["command"]
+    )
+    assert workflow.index("factory proofs record") < workflow.index(
+        "Compile the local advisory payload"
+    )
+    assert f"](../{manifest})" in doc
+    assert (ROOT / ".github/workflows/first-proof-pr.yml").is_file()
+    assert (ROOT / ".github/workflows/first-proof-pr-comment.yml").is_file()
+
+
+def test_native_proof_review_structural_policy():
+    from factoryline.review_audits import audit_code
+
+    audit = audit_code(ROOT)
+    assert audit["state"] == "no_structural_findings"
+    assert {result["tool"] for result in audit["results"]} == {
+        "patterns",
+        "guard-paths",
+    }
+    assert audit["unconfigured_tools"] == []
 
 
 def workflow_cli_observation(endpoint):

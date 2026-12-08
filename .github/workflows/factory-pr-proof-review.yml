@@ -53,6 +53,37 @@ jobs:
             cat repository-scope-review.json
             exit 1
           fi
+      - name: Record focused native-lane proof inputs
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          manifest='evidence/native-proof-review-request.json'
+          [[ -f "$manifest" ]] || exit 0
+          inputs=$(python -c 'import json, sys; sys.stdout.buffer.write("\n".join(json.load(open(sys.argv[1]))["gates"][0]["inputs"]).encode())' "$manifest")
+          mapfile -t proof_inputs <<< "$inputs"
+          touched=$(git --literal-pathspecs diff --name-only "$BASE_SHA" "$HEAD_SHA" -- "${proof_inputs[@]}")
+          [[ -n "$touched" ]] || exit 0
+          mkdir -p .factory/github-proof-review
+          python -m pip install 'pytest==9.0.2'
+          started=$(date +%s%3N)
+          if python -m pytest -q \
+            --junitxml=.factory/github-proof-review/native-lane-tests.xml \
+            tests/test_deep_audit.py::test_semgrep_rule_groups_only_combines_nonapplicable_native_rules \
+            tests/test_deep_audit.py::test_native_profile_coverage_preserves_profile_pin \
+            tests/test_deep_audit.py::test_semgrep_rule_execution_verifies_signed_runner_facts \
+            tests/test_deep_audit.py::test_semgrep_challenge_rejects_weakened_profile \
+            tests/test_github_proof_review.py::test_native_proof_review_published_claims \
+            tests/test_github_proof_review.py::test_native_proof_review_workflow_documents_evaluation \
+            tests/test_github_proof_review.py::test_native_proof_review_structural_policy; then
+            factory proofs record "$manifest" --gate native-proof-review --root . \
+              --elapsed-ms "$(( $(date +%s%3N) - started ))" --replace --json \
+              > .factory/github-proof-review/native-lane-proof.json
+          else
+            echo "::warning::Focused native-lane checks failed. No proof receipt was recorded."
+          fi
       - name: Compile the local advisory payload
         shell: bash
         run: |
