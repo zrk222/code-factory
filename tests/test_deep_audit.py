@@ -2991,6 +2991,29 @@ def test_semgrep_grouped_reports_prove_zero_targets(fault):
         }
 
 
+def test_semgrep_rule_groups_only_combines_nonapplicable_native_rules():
+    from factoryline.deep_audit_attestation import _semgrep_rule_groups
+
+    rules = [
+        {"id": "go-check", "languages": ["go"]},
+        {"id": "py-check", "languages": ["python"]},
+        {"id": "ruby-check", "languages": ["ruby"]},
+    ]
+    lane = {"mode": "pattern-limited", "tool_version": "1.15.0"}
+    sources = {"app.py": "a" * 64}
+    ungrouped = [(0, [rules[0]]), (1, [rules[1]]), (2, [rules[2]])]
+    assert _semgrep_rule_groups(rules, lane, sources) == ungrouped
+    local = {**lane, "runner_binding": {}}
+    assert _semgrep_rule_groups(rules, local, sources) == [
+        (0, [rules[0], rules[2]]),
+        (1, [rules[1]]),
+    ]
+    assert _semgrep_rule_groups(rules, local, None) == ungrouped
+    assert (
+        _semgrep_rule_groups(rules, local, {**sources, "app.rb": "b" * 64}) == ungrouped
+    )
+
+
 def test_semgrep_native_source_budget_rejects_before_tool_execution(tmp_path):
     from factoryline.deep_audit_io import INVENTORY_LIMIT, _run_native_profile
 

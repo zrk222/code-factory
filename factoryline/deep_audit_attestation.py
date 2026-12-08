@@ -2405,11 +2405,15 @@ def _semgrep_rule_json(raw, tool_version):
 
 def _semgrep_rule_groups(rules, lane, sources=None):
     groups = {index: [rule] for index, rule in enumerate(rules)}
-    if (
-        sources is None
-        or lane.get("mode") not in {"pattern-inventory", "sink-coverage"}
-        or lane["tool_version"] != "2.1.0"
-    ):
+    grouped_profile = (
+        lane.get("mode") in {"pattern-inventory", "sink-coverage"}
+        and lane["tool_version"] == "2.1.0"
+    ) or (
+        "runner_binding" in lane
+        and lane.get("mode") == "pattern-limited"
+        and lane["tool_version"] == "1.15.0"
+    )
+    if sources is None or not grouped_profile:
         return list(groups.items())
 
     empty = [
