@@ -25,7 +25,7 @@ from typing import Any
 SCHEMA = "factory.redteam-bridge.v1"
 FREE_FULL_PASSES = 2
 DEFAULT_URL = "http://127.0.0.1:8901/api/mcp"
-ACTIONABLE = ("breach_effect", "fix", "reproduce", "blast_radius")
+ACTIONABLE = ("exposure_effect", "fix", "reproduce", "blast_radius")
 FULL_PASS_TOOLS = frozenset({"recon_surface", "leaked_secrets_hunt", "dotfile_sweep"})
 
 

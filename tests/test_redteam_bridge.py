@@ -1,4 +1,4 @@
-"""Tests appended: RED-TEAM MCP bridge + tiering (claude/redteam-mcp-tiering)."""
+"""Tests appended: Security-Check MCP bridge + tiering (claude/redteam-mcp-tiering)."""
 
 import json
 
@@ -9,14 +9,14 @@ SAMPLE_FINDINGS = [
     {
         "severity": "HIGH",
         "title": "Weak cookie flags",
-        "breach_effect": "XSS lifts session token",
+        "exposure_effect": "XSS lifts session token",
         "fix": "HttpOnly; Secure; SameSite=Lax",
         "reproduce": "curl -sI target/login",
     },
     {
         "severity": "LOW",
         "title": "Publishable key present",
-        "breach_effect": "Phishing identity hint",
+        "exposure_effect": "Phishing identity hint",
         "fix": "Informational",
         "reproduce": "curl -sI target",
     },
@@ -37,7 +37,7 @@ def test_tier_trial_then_paywall_sequence():
     r3 = rb.gate(SAMPLE_FINDINGS, passes_used=2, tool="recon_surface")
     assert r3["tier"] == "free"
     for row in r3["findings"]:
-        assert "breach_effect" not in row and "fix" not in row
+        assert "exposure_effect" not in row and "fix" not in row
         assert row["attention"].startswith("NEED ATTENTION")
         assert row["has_upgrade"] if "has_upgrade" in row else True
 
