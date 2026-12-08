@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any, cast
 from datetime import datetime, timezone
@@ -377,12 +378,17 @@ def run(args: Any) -> int | None:
 """Bounded, lazily loaded commercial policy, usage and entitlement CLI.
 
 These commands inspect the approved commercial model and local usage state.
-There is no purchase, activation, checkout, telemetry or network path here.
+`activate` redeems a Stripe-issued license key against the entitlement
+service (the only network path in this group); `serve` runs that service
+for the operator. There is no checkout, telemetry or purchase path here —
+checkout happens on Stripe's page.
 """
 
 
 COMMERCIAL_COMMAND_GROUP = "commercial"
 COMMERCIAL_OWNER = "commercial-model-maintainers"
+LICENSE_KEY_FILENAME = "license-key"
+DEFAULT_ENTITLEMENT_SERVICE_URL = "http://127.0.0.1:8765"
 
 
 def add_commercial_parser(sub: Any) -> None:
@@ -414,7 +420,7 @@ def add_commercial_parser(sub: Any) -> None:
 
     reset = commercial_sub.add_parser(
         "reset",
-        help="explicitly delete the local usage ledger (visible soft-counter reset)",
+        help="explicitly delete the local usage ledgers (visible soft-counter reset)",
     )
     reset.add_argument("--yes", action="store_true", help="confirm the reset")
 
@@ -432,6 +438,25 @@ def add_commercial_parser(sub: Any) -> None:
     entitlements.add_argument("--version", default="0.0.0")
     entitlements.add_argument("--json", action="store_true")
 
+    activate = commercial_sub.add_parser(
+        "activate",
+        help="redeem a Stripe license key and import the issued entitlement",
+    )
+    activate.add_argument("--license-key", required=True)
+    activate.add_argument(
+        "--service-url",
+        default=None,
+        help="entitlement service URL (default: $FACTORY_ENTITLEMENT_SERVICE_URL or http://127.0.0.1:8765)",
+    )
+
+    serve = commercial_sub.add_parser(
+        "serve",
+        help="run the Stripe webhook / entitlement service (operator only)",
+    )
+    serve.add_argument("--host", default=None)
+    serve.add_argument("--port", type=int, default=None)
+    serve.add_argument("--state-path", default=None)
+
 
 def _print_commercial(payload: Any, as_json: bool) -> None:
     if as_json or not isinstance(payload, str):
@@ -441,6 +466,8 @@ def _print_commercial(payload: Any, as_json: bool) -> None:
 
 
 def _commercial_plan_payload(args: Any, policy_mod: Any, commercial_mode: Any) -> dict:
+    from .commercial_launch import effective_commercial_mode
+
     policy = (
         policy_mod.load_policy(args.policy)
         if getattr(args, "policy", None)
@@ -450,7 +477,10 @@ def _commercial_plan_payload(args: Any, policy_mod: Any, commercial_mode: Any) -
         "revision": policy.revision,
         "activation": policy.activation,
         "mode": commercial_mode(),
+        "effective_mode": effective_commercial_mode(),
         "prelaunch_free_until": policy.prelaunch_free_until.isoformat(),
+        "payment_provider": "stripe",
+        "checkout_url": os.environ.get("FACTORY_CHECKOUT_URL"),
         "price": {
             "currency": policy.currency,
             "seat_monthly": policy.seat_monthly_price,
@@ -459,10 +489,12 @@ def _commercial_plan_payload(args: Any, policy_mod: Any, commercial_mode: Any) -
         "allowances": {
             "free_monthly_workflows": policy.free_monthly_workflows,
             "paid_monthly_workflows": policy.paid_monthly_workflows,
+            "free_monthly_scans": policy.free_monthly_scans,
+            "paid_monthly_scans": policy.paid_monthly_scans,
             "repair_reruns_per_workflow": policy.repair_reruns_per_workflow,
             "repair_rerun_window_days": policy.repair_rerun_window_days,
         },
-        "note": "reading plans and results is always free; nothing is charged or restricted while activation is false",
+        "note": "reading plans and results is always free; nothing is charged before 2027-01-02, and over allowance is a hard stop with an upgrade path, never a bill",
     }
 
 
@@ -486,12 +518,16 @@ def _commercial_entitlements_payload(
 def _commercial_usage_payload(
     args: Any, now: datetime, ledger_type: Any, policy: Any
 ) -> dict:
+    from .commercial_scans import scan_home
+
     state = ledger_type().load(now)
+    scan_state = ledger_type(scan_home()).load(now)
     period = policy.period_for(state.effective_now(now))
     subjects = sorted(
         {
             reservation.subject
-            for reservation in state.reservations.values()
+            for reservation in list(state.reservations.values())
+            + list(scan_state.reservations.values())
             if reservation.period == period
             and (args.subject is None or reservation.subject == args.subject)
         }
@@ -499,10 +535,103 @@ def _commercial_usage_payload(
     return {
         "period": period,
         "clock_rollback_seen": state.clock_rollback_seen,
+        "scan_clock_rollback_seen": scan_state.clock_rollback_seen,
         "subjects": {
-            subject: {"used": state.used(subject, period)} for subject in subjects
+            subject: {
+                "used": state.used(subject, period),
+                "scans_used": scan_state.used(subject, period),
+            }
+            for subject in subjects
         },
     }
+
+
+def _commercial_activate(args: Any) -> int:
+    """Redeem a license key against the entitlement service and import it."""
+    import tempfile
+
+    from .entitlement_service import activate_with_license_key
+
+    service_url = (
+        args.service_url
+        or os.environ.get("FACTORY_ENTITLEMENT_SERVICE_URL")
+        or DEFAULT_ENTITLEMENT_SERVICE_URL
+    )
+    license_key = (args.license_key or "").strip()
+    try:
+        payload = activate_with_license_key(
+            service_url=service_url, license_key=license_key
+        )
+    except Exception as exc:
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        if status == 404:
+            print("unknown license key; check the key the operator sent you")
+        elif status == 409:
+            print(
+                "no active subscription entitlement yet; the subscription may "
+                "not be active — try again after the first payment clears"
+            )
+        else:
+            print(f"could not reach the entitlement service at {service_url}: {exc}")
+            print(
+                "the service is deployed by the operator; see "
+                "docs/commercial-model.md launch checklist"
+            )
+        return 2
+    from .enterprise_receipts import import_entitlement
+
+    with tempfile.TemporaryDirectory() as tmp:
+        envelope_path = Path(tmp) / "entitlement.json"
+        trust_root_path = Path(tmp) / "trust-root.json"
+        envelope_path.write_text(
+            json.dumps(payload["envelope"]), encoding="utf-8"
+        )
+        trust_root_path.write_text(
+            json.dumps(payload["trust_root"]), encoding="utf-8"
+        )
+        entitlement = import_entitlement(
+            envelope_path, trust_root_path=trust_root_path
+        )
+    from .enterprise_ops import default_home
+
+    key_path = default_home() / LICENSE_KEY_FILENAME
+    key_path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor = os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        handle.write(license_key + "\n")
+    _print_commercial(
+        {
+            "activated": entitlement.as_dict(),
+            "license_key_stored": str(key_path),
+        },
+        True,
+    )
+    return 0
+
+
+def _commercial_serve(args: Any) -> int:
+    """Run the Stripe webhook / entitlement service (operator only)."""
+    import logging
+
+    from .entitlement_service import ServiceConfig, run_service
+
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s"
+    )
+    try:
+        config = ServiceConfig.from_env()
+    except ValueError as exc:
+        print(str(exc))
+        return 2
+    if args.host:
+        config.host = args.host
+    if args.port is not None:
+        config.port = args.port
+    if args.state_path:
+        config.state_path = Path(args.state_path)
+    print(f"entitlement service listening on {config.host}:{config.port}")
+    run_service(config)
+    return 0
 
 
 def run_commercial(args: Any) -> int:
@@ -518,6 +647,7 @@ def run_commercial(args: Any) -> int:
     )
     from .enterprise_enforcement import CommercialPolicyError
     from .enterprise_ops import CommercialUsageError, UsageLedger
+    from .commercial_scans import scan_home
 
     try:
         if args.commercial_cmd == "plan":
@@ -547,11 +677,15 @@ def run_commercial(args: Any) -> int:
         if args.commercial_cmd == "reset":
             if not args.yes:
                 print(
-                    "reset requires --yes; this visibly deletes the local usage ledger"
+                    "reset requires --yes; this visibly deletes the local usage ledgers"
                 )
                 return 2
             removed = UsageLedger().reset()
-            _print_commercial({"reset": True, "events_removed": removed}, True)
+            scan_removed = UsageLedger(scan_home()).reset()
+            _print_commercial(
+                {"reset": True, "events_removed": removed, "scan_events_removed": scan_removed},
+                True,
+            )
             return 0
 
         if args.commercial_cmd == "import-entitlement":
@@ -567,6 +701,12 @@ def run_commercial(args: Any) -> int:
                 True,
             )
             return 0
+
+        if args.commercial_cmd == "activate":
+            return _commercial_activate(args)
+
+        if args.commercial_cmd == "serve":
+            return _commercial_serve(args)
 
         print(f"unknown commercial command {args.commercial_cmd}")
         return 2

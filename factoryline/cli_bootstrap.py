@@ -1,4 +1,11 @@
-"""Lightweight installed FactoryLine command entry point."""
+"""Lightweight installed FactoryLine command entry point.
+
+The entry point also applies the commercial launch default before dispatch:
+from January 2, 2027 the CLI defaults to commercial enforcement unless the
+operator set FACTORY_COMMERCIAL_MODE explicitly (see
+factoryline.commercial_launch). Before the launch date this changes
+nothing. Quick paths (--help / --version / live) return before dispatch.
+"""
 
 import sys
 import time
@@ -83,6 +90,13 @@ def main(argv=None) -> int:
 
 
 def _run_command(values: list[str]) -> int:
+    # Launch default: from 2027-01-02 the CLI enforces the commercial policy
+    # unless the operator set FACTORY_COMMERCIAL_MODE explicitly. Before
+    # the launch date this is a no-op. Applied here (not in main) so the
+    # --help / --version quick paths stay free of commercial imports.
+    from .commercial_launch import apply_launch_default_mode
+
+    apply_launch_default_mode()
     if values and values[0] in {"blame", "ir-runbook"}:
         from .cli_ops import janitor_command
 
