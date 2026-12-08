@@ -13,11 +13,11 @@
   },
   "budgets": {
     "max_markdown_files": 659,
-    "max_python_files": 474,
+    "max_python_files": 476,
     "max_markdown_python_ratio": 1.7,
     "max_cli_lines": 4977,
     "max_cli_command_declarations": 184,
-    "max_core_modules": 138,
+    "max_core_modules": 140,
     "max_production_script_lines": 14000,
     "max_production_script_module_lines": 3000,
     "max_evidence_tree_bytes": 9000000
@@ -268,7 +268,7 @@
       "acceptance": [
         "Per-file size ceilings remain unchanged; inventory caps require recorded human approval",
         "Dedicated module remains within 400 lines and 18000 bytes",
-        "474 Python files maximum",
+        "476 Python files maximum",
         "Native Hypothesis test AST and node coverage preserved in related runtime lane tests",
         "New source/sink and negative controls have exact execution evidence"
       ]

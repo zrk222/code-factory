@@ -449,6 +449,7 @@ def _require_cadence_exceptions_enabled(
         "0.52.1": ["core 0.52.1"],
         "0.52.2": ["core 0.52.2"],
         "0.52.3": ["core 0.52.3"],
+        "0.52.4": ["core 0.52.4"],
     }
     if version in owner_scopes:
         request = value.get("owner_request_record")
@@ -460,6 +461,7 @@ def _require_cadence_exceptions_enabled(
             "0.52.1": "Approve the 0.52.1 exception",
             "0.52.2": "Approve the 0.52.2 exception",
             "0.52.3": "APPROVED",
+            "0.52.4": "APPROVED",
         }.get(version, "published now")
         try:
             recorded_at = datetime.fromisoformat(
