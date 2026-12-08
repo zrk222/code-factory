@@ -3,10 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="See a passing test miss a broken feature. Try three examples, then check your own project locally.">
+  <meta name="description" content="Two green checkouts. One overcharges. Catch the bug with your own test, then try First Proof on your project.">
   <meta property="og:type" content="website">
   <meta property="og:title" content="Run your first proof | Code Factory">
-  <meta property="og:description" content="See what a passing test can miss. Compare weak and stronger checks on three bundled examples.">
+  <meta property="og:description" content="Two green checkouts. One overcharges. Can you write the test that catches it?">
   <meta property="og:image" content="https://zrk222.github.io/code-factory/playground/first-proof-demo.png">
   <meta name="twitter:card" content="summary_large_image">
   <title>Run your first proof | Code Factory</title>
@@ -38,8 +38,8 @@
     }
     a { color: inherit; }
     a:focus-visible { outline: 3px solid var(--focus); outline-offset: 4px; }
-    .skip-link { position: fixed; left: 16px; top: 16px; transform:translateY(-200%); z-index: 20; padding: .9rem 1.2rem; border-radius: 12px; background: var(--ink); color: white; }
-    .skip-link:focus { top:16px; transform:none; visibility:visible; }
+    .skip-link { position: fixed; left: 16px; top: 16px; clip-path: inset(50%); z-index: 20; padding: .9rem 1.2rem; border-radius: 12px; background: var(--ink); color: white; }
+    .skip-link:focus { clip-path: none; }
     .shell { width: min(1160px, calc(100% - 40px)); margin: 0 auto; }
     header { display: flex; align-items: center; justify-content: space-between; padding: 24px 0; }
     .brand { display: flex; align-items: center; gap: 12px; font-weight: 850; letter-spacing: -.02em; text-decoration: none; }
@@ -136,7 +136,44 @@
 .proof-form :focus-visible { outline: 3px solid var(--focus); outline-offset: 4px; }
 .proof-form [role="status"] { margin: 0; overflow-wrap: anywhere; }
 @media(max-width: 31rem) { .proof-comparison { grid-template-columns: 1fr; } }
-</style>
+    .checkout {
+      display: grid; gap: 16px; min-width: 0; padding: clamp(16px, 4vw, 36px);
+      border: 1px solid #dde4dc; border-radius: 26px;
+      background: linear-gradient(150deg, #eef6ed, #fbf5e4);
+      box-shadow: 0 18px 48px rgba(32, 64, 41, .12);
+    }
+    .checkout p, .checkout dl, .checkout dd { margin: 0; }
+    .checkout h2 { font-size: clamp(1.35rem, 3vw, 2rem); }
+    .checkout .actions { gap: 8px; }
+    .checkout button { cursor: pointer; }
+    .checkout button:disabled { cursor: default; transform: none; box-shadow: none; }
+    .checkout [aria-pressed="true"] { border-color: #247047; box-shadow: inset 0 0 0 1px #247047; background: #e1f1e1; color: #153d27; }
+    .checkout-receipts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(8px, 2vw, 18px); }
+    .checkout-receipt {
+      min-width: 0; display: grid; gap: 8px; padding: clamp(10px, 2.5vw, 22px);
+      border: 1px solid #d7ded4; border-top: 4px solid #74a785; border-radius: 14px;
+      background: #fff; box-shadow: 0 7px 20px rgba(32, 64, 41, .08);
+    }
+    .checkout-receipt dl div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 10px; }
+    .checkout-receipt dl div:last-child { border-top: 1px dashed #c8d0c4; margin-top: 5px; padding-top: 5px; font-weight: 800; }
+    .checkout-receipt h3 { font-size: 1rem; margin: 0; }
+    .checkout-receipt p { font-size: .875rem; line-height: 1.5; }
+    .checkout-receipt .button { padding: .55rem .65rem; font-size: .875rem; }
+    .checkout-receipt[data-result="failed"] { border-top-color: #b04032; }
+    .checkout-receipt[data-result="failed"] [data-test] { color: #962d24; }
+    .checkout-receipt[data-result="passed"] [data-test] { color: #1f663d; }
+    .checkout-assertion, .checkout-win { display: grid; gap: 10px; }
+    .checkout-assertion pre { white-space: pre-wrap; overflow-wrap: anywhere; padding: 12px 16px; }
+    .checkout-win { padding: 16px; border: 1px solid #a0bda6; border-radius: 14px; background: #f5fff4; }
+    .checkout-command { overflow-wrap: anywhere; }
+    @media (max-width: 31rem) {
+      .checkout [data-cart] { flex: 1 1 0; justify-content: center; padding-inline: .45rem; }
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .checkout-win:not([hidden]) { animation: checkout-win .28s ease-out; }
+      @keyframes checkout-win { from { opacity: 0; translate: 0 6px; } to { opacity: 1; translate: 0 0; } }
+    }
+  </style>
 <style>
 /* Independent presentation repair: keep approved content, expose both video controls. */
 header { padding: 12px 0; }
@@ -227,8 +264,49 @@ h1 { font-size: clamp(1.8rem,4.5vw,4.2rem); line-height:normal; margin:10px 0 18
       <div>
         <section class="first-proof" id="first-proof" aria-labelledby="first-proof-title">
           <div>
-            <h1 id="first-proof-title">Run your first proof.</h1>
-            <p class="lede">See what a passing test can miss. Pick an example to compare weak and stronger checks. No sign-in or input needed.</p>
+            <h1 id="first-proof-title">Two green checkouts. One overcharges.</h1>
+            <p class="lede">Can you write the test that catches it?</p>
+          </div>
+          <div class="checkout" id="checkout-challenge" aria-labelledby="checkout-title" hidden>
+            <h2 id="checkout-title">Free shipping starts at $50.</h2>
+            <p>Pick a cart total to look for a difference. Both checkouts run the same existing tests.</p>
+            <div class="actions" role="group" aria-label="Cart subtotal">
+              <button class="button" type="button" data-cart="4999" aria-pressed="true">$49.99</button>
+              <button class="button" type="button" data-cart="5000" aria-pressed="false">$50.00</button>
+              <button class="button" type="button" data-cart="5001" aria-pressed="false">$50.01</button>
+            </div>
+            <div class="checkout-receipts">
+              <div class="checkout-receipt" data-checkout="A">
+                <h3>Checkout A</h3>
+                <p data-existing></p>
+                <dl><div><dt>Shipping</dt><dd data-shipping></dd></div><div><dt>Total</dt><dd data-total></dd></div></dl>
+                <button class="button" type="button" data-choose aria-label="Honor checkout A" aria-pressed="false" disabled>Honor A</button>
+                <p data-test hidden></p>
+              </div>
+              <div class="checkout-receipt" data-checkout="B">
+                <h3>Checkout B</h3>
+                <p data-existing></p>
+                <dl><div><dt>Shipping</dt><dd data-shipping></dd></div><div><dt>Total</dt><dd data-total></dd></div></dl>
+                <button class="button" type="button" data-choose aria-label="Honor checkout B" aria-pressed="false" disabled>Honor B</button>
+                <p data-test hidden></p>
+              </div>
+            </div>
+            <p id="checkout-status" role="status"></p>
+            <div class="checkout-assertion" id="checkout-assertion" hidden>
+              <pre><code id="checkout-test-code"></code></pre>
+              <div class="actions"><button class="button" type="button" id="checkout-run">Run my test</button></div>
+            </div>
+            <div class="checkout-win" id="checkout-win" hidden>
+              <p><strong>Your assertion caught the $6 overcharge.</strong> Try one test on your own code.</p>
+              <code class="checkout-command" id="checkout-command">uvx --from factoryline-code-factory factory first-proof --mine</code>
+              <div class="actions">
+                <button class="button primary" type="button" id="checkout-copy-command">Copy First Proof command</button>
+                <button class="button" type="button" id="checkout-share">Challenge a teammate</button>
+                <a href="https://github.com/zrk222/code-factory">Star on GitHub</a>
+              </div>
+              <p id="checkout-copy-status" role="status"></p>
+            </div>
+            <p><small>Browser example. Your assertion is verified against sample data here. No payment or sign-in.</small></p>
           </div>
           <div class="actions example-actions" id="proof-examples" role="group" aria-label="Choose an example" hidden>
             <button class="button" type="button" data-example="free-shipping" aria-pressed="false" id="run-proof">Run free shipping</button>
@@ -260,7 +338,7 @@ h1 { font-size: clamp(1.8rem,4.5vw,4.2rem); line-height:normal; margin:10px 0 18
           </div>
           <div class="share-actions result-actions" id="share-actions" hidden>
             <div class="actions">
-              <a class="button primary" href="https://github.com/zrk222/code-factory" target="_blank" rel="noopener noreferrer">Star on GitHub</a>
+              <a class="button" href="https://github.com/zrk222/code-factory" target="_blank" rel="noopener noreferrer">Star on GitHub</a>
               <button class="button" type="button" id="copy-install">Copy install command</button>
             </div>
             <code class="install-command" id="install-command">pipx install factoryline-code-factory</code>
@@ -403,5 +481,6 @@ This sample test has no assertion that can catch broken behavior.</code></pre>
     <footer><span>Code Factory 0.51.0 · Static workflow overview · Provider availability tracked separately</span><span><a href="https://github.com/zrk222/code-factory" target="_blank" rel="noopener noreferrer">GitHub</a> · <a href="https://github.com/zrk222/code-factory/blob/main/docs/commercial-model.md" target="_blank" rel="noopener noreferrer">Package licensing</a> · <a href="https://pypi.org/project/factoryline-code-factory/0.51.0/" target="_blank" rel="noopener noreferrer">PyPI 0.51.0</a> · <a href="https://github.com/zrk222/code-factory/releases/tag/v0.51.0" target="_blank" rel="noopener noreferrer">GitHub release v0.51.0</a> · <a href="https://doi.org/10.5281/zenodo.24740486" target="_blank" rel="noopener noreferrer">Zenodo</a></span></footer>
   </div>
 <script src="proof.js" defer></script>
+<script src="checkout.js" defer></script>
 </body>
   </html>
