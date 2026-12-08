@@ -19,7 +19,6 @@ venv/
 # Generated run receipts belong in CI/release assets, never force-add them.
 !.factory/repository-scope.json
 !.factory/repository-scope-decisions.json
-!.factory/review-audits.json
 !.factory/tenant-read-contract.json
 .forge/
 receipts/

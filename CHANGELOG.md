@@ -7,6 +7,7 @@
 - Classify Janitor history leads by source role and explain the CI guard decision.
 - Reduce redundant signed local OpenGrep launches and retain the exact profile digest in coverage and challenge evidence.
 - Record focused native audit and documentation proofs before GitHub Proof Review compiles Graph Ops input edges.
+- Document the offline handoff for reviewed RED-TEAM reports, with hash-bound before-and-after comparisons in Graph Ops.
 
 ## 0.52.2 — 2026-12-07
 

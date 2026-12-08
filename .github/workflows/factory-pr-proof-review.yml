@@ -99,6 +99,10 @@ jobs:
           for changed_path in "${changed_paths[@]}"; do
             args+=(--changed "$changed_path")
           done
+          if [[ -f evidence/native-proof-review-audits.json ]]; then
+            mkdir -p .factory
+            cp evidence/native-proof-review-audits.json .factory/review-audits.json
+          fi
           plan_path='.factory/agent-plan.json'
           if [[ -f "$plan_path" ]]; then
             plan_args=()

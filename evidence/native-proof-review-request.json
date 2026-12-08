@@ -15,14 +15,13 @@
         "tests/test_github_proof_review.py::test_native_proof_review_structural_policy"
       ],
       "inputs": [
-        ".factory/review-audits.json",
         ".github/workflows/factory-pr-proof-review.yml",
-        ".gitignore",
         "README.md",
         "docs/GITHUB_PROOF_REVIEW.md",
         "docs/RECALL_PRECISION.md",
         "docs/evidence/hunter-v4-ab-20261206.json",
         "docs/evidence/q8-lead-hunter/hunter-confirmed.json",
+        "evidence/native-proof-review-audits.json",
         "evidence/native-proof-review-request.json",
         "factoryline/deep_audit_attestation.py",
         "factoryline/deep_audit_loop.py",

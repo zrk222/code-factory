@@ -84,7 +84,7 @@ def test_native_proof_review_workflow_documents_evaluation():
 def test_native_proof_review_structural_policy():
     from factoryline.review_audits import audit_code
 
-    audit = audit_code(ROOT)
+    audit = audit_code(ROOT, "evidence/native-proof-review-audits.json")
     assert audit["state"] == "no_structural_findings"
     assert {result["tool"] for result in audit["results"]} == {
         "patterns",

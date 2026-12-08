@@ -85,8 +85,9 @@ In Code Factory's own repository, the workflow runs the
 of its declared inputs changes. Passing checks record a receipt before the
 review is compiled. Graph Ops uses that receipt to connect the tested paths to
 the evidence and report paths it still cannot match. The
-[structural policy](../.factory/review-audits.json) checks digest validation and
-audit-state ordering in the review renderer.
+[structural policy](../evidence/native-proof-review-audits.json) runs from the
+job's scratch directory and checks digest validation and audit-state ordering
+in the review renderer.
 
 ### Path-cohort table
 
