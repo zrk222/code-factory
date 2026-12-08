@@ -546,6 +546,7 @@ def test_default_assembly_binds_whole_run_with_optional_scopes_absent(
             assert not verify_feature(tmp_path, feature)["shippable"]
             return
         if pause == "scope-change":
+            from factoryline.continuation import continuation_summary
             from factoryline.verification import quarantine_sequence
 
             ui = tmp_path / "smoke" / f"{feature}.ui"
@@ -553,6 +554,10 @@ def test_default_assembly_binds_whole_run_with_optional_scopes_absent(
             ui.write_text("<main>New scope</main>", encoding="utf-8")
             blocked = continue_assembly(tmp_path, feature)
             assert blocked["halted_at"] == "sequence:manifest"
+            assert all(
+                stage["status"] != "resumed"
+                for stage in continuation_summary(blocked)["stages"]
+            )
             assert "review" not in calls
             quarantine_sequence(tmp_path, feature, original_id, "Reviewed scope change")
             assert verify_sequence(tmp_path, feature, original_id, set())["quarantined"]
@@ -561,6 +566,16 @@ def test_default_assembly_binds_whole_run_with_optional_scopes_absent(
         assert report["run_id"] == original_id
         assert report["status"] == "completed"
         assert calls.count("architect") == calls.count("strict") == 1
+        from factoryline.continuation import continuation_summary
+
+        summary = continuation_summary(report)
+        resumed = [row for row in summary["stages"] if row["status"] == "resumed"]
+        strict = next(row for row in resumed if row["stage"] == "strict")
+        receipt = Receipt.from_dict(
+            json.loads((tmp_path / strict["receipt"]).read_bytes())
+        )
+        assert receipt.feature == feature and receipt.module == "specline"
+        assert receipt.inputs["sequence_run_id"] == original_id
         assert verify_feature(tmp_path, feature, sequence_run_id=original_id)[
             "shippable"
         ]
@@ -2122,9 +2137,56 @@ def test_bootstrap_runs_specline_init_when_context_is_missing(tmp_path, monkeypa
     monkeypatch.setattr("factoryline.assembly.run_cli", fake)
     report = assemble(tmp_path, "f")
     assert calls == [["init"], ["new", "f"]] and report["paused_at"] == "author_spec"
+    for stage in report["stages"]:
+        receipt = Receipt.from_dict(
+            json.loads((tmp_path / stage["receipt"]).read_bytes())
+        )
+        assert (receipt.feature, receipt.module, receipt.stage) == (
+            "f",
+            stage["module"],
+            stage["stage"],
+        )
+        assert receipt.outputs["assembly_run_id"] == report["run_id"]
     calls.clear()
     assemble(tmp_path, "g")
     assert calls == [["new", "g"]]
+
+
+def test_assembly_intent_uses_one_manifest_and_outcome_rechecks(tmp_path, monkeypatch):
+    from factoryline import verification
+
+    feature, run_id = "sample", "manifest-read"
+    stages = ["specline:strict"]
+    verification.declare_sequence(tmp_path, feature, run_id, stages)
+    reads = []
+    manifest = verification._manifest
+
+    def tracked_manifest(*args):
+        directory, value = manifest(*args)
+        reads.append(directory)
+        return directory, value
+
+    monkeypatch.setattr(verification, "_manifest", tracked_manifest)
+    report = {}
+    binding = verification._assembly_intent(
+        tmp_path, feature, run_id, stages[0], report
+    )
+    assert binding is not None and len(reads) == 1
+    directory = reads[0]
+    intent = json.loads((directory / "0001.intent.json").read_bytes())
+    assert all(intent[key] == value for key, value in binding.items())
+    with pytest.raises(FileExistsError):
+        record_intent(tmp_path, feature, run_id, 1)
+    native = Receipt(
+        module="specline", stage="strict", feature=feature, ok=True, inputs=binding
+    ).write(tmp_path)
+    path = directory / "manifest.json"
+    value = json.loads(path.read_bytes())
+    value["stages"].append("hsf:compile")
+    path.write_text(json.dumps(value), encoding="utf-8")
+    with pytest.raises(ValueError, match="execution-time sequence binding"):
+        record_outcome(tmp_path, feature, run_id, 1, native)
+    assert not (directory / "0001.outcome.json").exists()
 
 
 @pytest.mark.parametrize("state", [None, "expanded", "scaffolded"])

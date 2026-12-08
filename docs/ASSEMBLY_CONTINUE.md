@@ -38,6 +38,11 @@ AppForge when required. Open native receipts through Graph Ops for gate
 evidence. A shell call can batch commands in a trusted worktree.
 Gate authority comes from the native verification inputs and receipts.
 
+Executed stages carry their receipt path when a receipt was written. The compact
+view also lists stages already verified at resume, with the original receipt and
+the status `resumed`. A stage skipped on prior ForgeLine evidence exposes that
+path as `prior_receipt`. The top-level receipt describes Assembly run metrics.
+
 Export a publication-safe aggregate:
 
 ```console
@@ -46,6 +51,15 @@ factory metrics --root . --out assembly-metrics.json
 
 The export omits feature names, paths, prompts, logs, and result bodies. It does
 not claim time or token savings without a measured counterfactual baseline.
+
+## Token savings in Code Factory Live
+
+The live statistics sum the signed token difference across local
+`factory savings record` pairs with exact token totals on both sides and
+recorded equivalent-outcome evidence. Use the provider's observed totals and
+the comparison evidence when recording a pair. The stat shows the number of
+included pairs, **Not measured** for an empty qualifying set, and **more used**
+when the measured total increased. It refreshes on the local activity panel.
 
 Factory Studio exposes the same continuation function on its loopback-only,
 session-token-protected Assembly tab. Studio still has no authority to publish,

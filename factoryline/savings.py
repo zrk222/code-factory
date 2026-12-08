@@ -228,6 +228,22 @@ def load_savings_pairs(root: Path) -> list[dict[str, Any]]:
     return rows
 
 
+def equivalent_token_delta(row: dict[str, Any]) -> int | None:
+    """Read observed token counts only when the ledger records equivalence."""
+    equivalence = row.get("equivalence")
+    if not isinstance(equivalence, dict) or equivalence.get("asserted") is not True:
+        return None
+    evidence = equivalence.get("evidence_sha256")
+    if not isinstance(evidence, str) or not re.fullmatch(r"[a-f0-9]{64}", evidence):
+        return None
+    try:
+        before = _optional_tokens(row["baseline"]["tokens"], "baseline")
+        after = _optional_tokens(row["factory"]["tokens"], "factory")
+    except (KeyError, TypeError, SavingsError):
+        return None
+    return before - after if before is not None and after is not None else None
+
+
 def _metric(rows: list[dict[str, Any]], key: str, saved_key: str) -> dict[str, Any]:
     exact = [
         row

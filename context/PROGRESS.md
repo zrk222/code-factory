@@ -1078,3 +1078,6 @@ Durable SpecLine gate receipts for focused feature work.
 - [2026-12-08 06:07] GATE plan modularity-ci-throughput approver=human tasks=3 sha=a65b27340d07b9a8
 - [2026-12-08 06:13] GATE spec modularity-ci-throughput approver=human strict=True sha=0d083a13a659a5cc
 - [2026-12-08 06:13] GATE plan modularity-ci-throughput approver=human tasks=3 sha=0d083a13a659a5cc
+- [2026-12-08 06:44] GATE spec harness-e2e approver=human strict=True sha=032cff1157d2f7f3
+- [2026-12-08 06:44] GATE plan harness-e2e approver=human tasks=3 sha=032cff1157d2f7f3
+- [2026-12-08 06:50] GATE plan harness-e2e approver=human tasks=4 sha=032cff1157d2f7f3

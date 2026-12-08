@@ -168,7 +168,11 @@ def continuation_summary(report: dict[str, Any]) -> dict[str, Any]:
         "evidence_complete",
         "receipt",
         "intent_receipt",
+        "prior_receipt",
     )
+    resumed = (report.get("resumed_sequence") or {}).get("receipts", [])
+    if report.get("resume_refusal"):
+        resumed = []
     action = report["next_action"]
     if action and action.get("resume_argv"):
         action = {**action, "resume_argv": [*action["resume_argv"], "--summary-json"]}
@@ -183,7 +187,7 @@ def continuation_summary(report: dict[str, Any]) -> dict[str, Any]:
         "receipt": report.get("receipt"),
         "stages": [
             {key: stage[key] for key in stage_fields if key in stage}
-            for stage in report["stages"]
+            for stage in (*resumed, *report["stages"])
         ],
     }
 
