@@ -76,3 +76,30 @@ def test_wire_requires_existing_workspace(tmp_path):
         raise AssertionError("expected ValueError")
     except ValueError as e:
         assert "workspace missing" in str(e)
+
+
+def test_remaining_free_int_and_dict_shapes():
+    assert rb.remaining_free(0) == 2
+    assert rb.remaining_free(2) == 0
+    assert rb.remaining_free({"passes_used": 1}) == 1
+    assert rb.remaining_free({"plan": "pro", "passes_used": 99}) == 0
+
+
+def test_is_paid_detects_paid_marker():
+    assert rb.is_paid({"plan": "pro"}) is True
+    assert rb.is_paid({"plan": "free"}) is False
+    assert rb.is_paid(5) is False
+
+
+def test_tier_of_display_labels():
+    assert rb.tier_of(0) == "free-trial (2 full passes left)"
+    assert rb.tier_of(2) == "free"
+    assert rb.tier_of(99, "pro") == "pro"
+
+
+def test_gate_tool_shim_equivalence():
+    report = {"findings": SAMPLE_FINDINGS}
+    out = rb.gate_tool(report, {"plan": "pro", "passes_used": 0}, "recon_surface")
+    assert out["tier"] == "pro"
+    out = rb.gate_tool(report, {"passes_used": 0}, "recon_surface")
+    assert out["tier"].startswith("free-trial")
