@@ -957,7 +957,7 @@ def _run_scan(args: Any) -> int:
     elif args.json:
         print(json.dumps(result, indent=2, sort_keys=True))
     else:
-        _print_repo_scan(result, code)
+        _print_repo_scan(result, code, root=args.root, max_files=args.max_files)
     return code
 
 
@@ -995,7 +995,9 @@ def _print_oracle_hint(result: dict) -> None:
     )
 
 
-def _print_repo_scan(result: dict, code: int) -> None:
+def _print_repo_scan(
+    result: dict, code: int, *, root: str = ".", max_files: int | None = None
+) -> None:
     print("factory scan\n" + "=" * 44)
     print(f"state    : {result['state']}")
     print(f"verdict  : {result['verdict']}")
@@ -1019,6 +1021,8 @@ def _print_repo_scan(result: dict, code: int) -> None:
     print(
         f"security : {security.get('state', 'unavailable')}; Python audited {coverage.get('files_audited', 0)}/{coverage.get('files_discovered', 0)}, limit {coverage.get('limit', 'unavailable')}"
     )
+    if result["state"] == "BLOCKED":
+        _print_scan_blocking_reason(security, coverage)
     collection = security.get("oracle_context", {}).get("static_pytest_collection", {})
     if collection.get("collection_state") == "UNKNOWN":
         print(
@@ -1058,7 +1062,7 @@ def _print_repo_scan(result: dict, code: int) -> None:
             print(
                 f"blocking : {label}: {lane.get('next_action', 'Review this check.')}"
             )
-    _print_scan_next_actions(result, finding_count)
+    _print_scan_next_actions(result, finding_count, root, max_files)
     error = (
         result.get("message")
         or result.get("static_security_error")
@@ -1066,6 +1070,43 @@ def _print_repo_scan(result: dict, code: int) -> None:
     )
     if error:
         print(f"error    : {error}", file=sys.stderr)
+
+
+def _print_scan_blocking_reason(security: dict, coverage: dict) -> None:
+    discovered = coverage.get("files_discovered", 0)
+    limit = coverage.get("limit") or discovered
+    if discovered > limit and coverage.get("files_attempted") == 0:
+        from .runtime_audit_common import MAX_SECURITY_SOURCE_FILES
+
+        print(
+            f"why      : BLOCKED: {discovered} Python files exceed the scan limit of {limit}."
+        )
+        if discovered <= MAX_SECURITY_SOURCE_FILES:
+            print(
+                f"next     : Rerun with --max-files {discovered} or scan a smaller folder."
+            )
+        else:
+            print("next     : Scan a smaller folder with factory scan --root PATH.")
+        return
+    blocking = [
+        row
+        for row in security.get("findings", [])
+        if str(row.get("severity", "")).upper() in {"CRITICAL", "HIGH"}
+    ]
+    if len(blocking) == 1:
+        finding = blocking[0]
+        kind = (
+            "credential lead"
+            if finding.get("code") == "SECURITY_HARDCODED_SECRET"
+            else "finding"
+        )
+        print(
+            f"why      : BLOCKED: 1 {finding['severity'].upper()} {kind} at {finding.get('path', '.')}:{finding.get('line', 1)}"
+        )
+    elif blocking:
+        print(
+            f"why      : BLOCKED: {len(blocking)} HIGH or CRITICAL source results. Review their locations below."
+        )
 
 
 def _scan_findings(result: dict) -> list:
@@ -1115,8 +1156,38 @@ def _print_scan_findings(result: dict) -> int:
     return len(displayed)
 
 
-def _print_scan_next_actions(result: dict, finding_count: int) -> None:
+def _print_scan_evidence_command(
+    result: dict, root: str, max_files: int | None
+) -> None:
+    import os
+    import shlex
+
+    if result.get("staged_scope"):
+        return
+    deep = result.get("deep_audit")
+    quoted_root = (
+        "'" + root.replace("'", "''") + "'" if os.name == "nt" else shlex.quote(root)
+    )
+    command = f"factory scan --root {quoted_root} --deep"
+    if max_files is not None:
+        command += f" --max-files {max_files}"
+    if deep is None:
+        print(f"next     : Run applicable local evidence checks: {command}")
+    elif any(
+        lane.get("measurement_id") == "native_worker_execution"
+        and lane.get("state") == "NOT_RUN"
+        for lane in deep.get("lanes", [])
+    ):
+        print(
+            f"next     : After configuring signed workers, run: {command} --worker-config .factory/native-worker-config.json"
+        )
+
+
+def _print_scan_next_actions(
+    result: dict, finding_count: int, root: str, max_files: int | None
+) -> None:
     if result["state"] == "INCOMPLETE":
+        _print_scan_evidence_command(result, root, max_files)
         print(
             "next     : Resolve the reported evidence gaps. Use --strict if automation requires complete evidence."
         )

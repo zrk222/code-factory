@@ -2145,8 +2145,61 @@ def test_daily_scan_human_output_explains_findings_and_exit(
         assert "test_app.py:2:" in output
     if finding == "findings : 0":
         assert "Use --strict if automation requires complete evidence." in output
+        assert "Run applicable local evidence checks: factory scan --root " in output
+        assert f"{tmp_path}" in output and "--deep" in output
         assert "Review every finding" not in output
         assert "Review unmeasured lanes" in output
+
+
+def test_scan_blocking_reason_names_critical_credential_lead(tmp_path, capsys):
+    (tmp_path / "db.py").write_text(
+        'password = "fixture-only-placeholder-613"\n', encoding="utf-8"
+    )
+    (tmp_path / "helpers.py").write_text("value = 1\n", encoding="utf-8")
+    assert main(["scan", str(tmp_path), "--static-only"]) == 2
+    output = capsys.readouterr().out
+    assert "BLOCKED: 1 CRITICAL credential lead at db.py:1" in output
+    assert "Python audited 2/2" in output
+    assert "fixture-only-placeholder-613" not in output
+
+
+def test_scan_evidence_command_keeps_scope_and_incomplete_exit(tmp_path, capsys):
+    root = tmp_path / "example repo"
+    root.mkdir()
+    (root / "app.py").write_text("value = 1\n", encoding="utf-8")
+    assert (
+        main(["scan", str(root), "--static-only", "--strict", "--max-files", "9"]) == 2
+    )
+    output = capsys.readouterr().out
+    command = next(
+        line for line in output.splitlines() if "local evidence checks:" in line
+    )
+    assert f"factory scan --root '{root}' --deep --max-files 9" in command
+    assert "state    : INCOMPLETE" in output
+    assert main(["scan", str(root), "--deep"]) == 0
+    output = capsys.readouterr().out
+    assert "state    : INCOMPLETE" in output
+    assert (
+        f"factory scan --root '{root}' --deep --worker-config .factory/native-worker-config.json"
+        in output
+    )
+
+
+def test_scan_guidance_keeps_the_hard_cap_and_staged_scope(capsys):
+    from factoryline.cli_first_lap import (
+        _print_scan_blocking_reason,
+        _print_scan_evidence_command,
+    )
+
+    _print_scan_blocking_reason(
+        {}, {"files_discovered": 2001, "files_attempted": 0, "limit": 2000}
+    )
+    output = capsys.readouterr().out
+    assert "2001 Python files exceed the scan limit of 2000" in output
+    assert "factory scan --root PATH" in output
+    assert "--max-files 2001" not in output
+    _print_scan_evidence_command({"staged_scope": {"kind": "git_index"}}, ".", None)
+    assert capsys.readouterr().out == ""
 
 
 @pytest.mark.parametrize("deep", [False, True])
@@ -2162,6 +2215,10 @@ def test_daily_scan_cli_threads_explicit_budget(tmp_path, capsys, deep):
     assert report["static_security"]["audit_coverage"]["files_attempted"] == 0
     if deep:
         assert report["deep_audit"]["scope"]["python_source_limit"] == 1
+    assert main([arg for arg in args if arg != "--json"]) == 2
+    output = capsys.readouterr().out
+    assert "BLOCKED: 2 Python files exceed the scan limit of 1" in output
+    assert "--max-files 2 or scan a smaller folder" in output
 
 
 def test_daily_scan_help_and_invalid_budget(tmp_path, capsys):

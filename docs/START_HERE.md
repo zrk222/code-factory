@@ -54,6 +54,14 @@ runs pinned local inference within its approved GitHub Actions workflow.
 | Review findings visually | `factory studio --root .` |
 | Get command guidance | `factory --help` or `factory scan --help` |
 
+When source results block a scan, the terminal names the reason and lists the
+locations. For a file-count limit, use the suggested `--max-files` value or
+pass a smaller folder as the scan root. `factory scan --staged` checks changed
+files from the Git index. A clean static scan stays `INCOMPLETE` until the
+required evidence is available. Follow the printed next command for that scan
+scope. Exit 0 means checks did not block. Use `--strict` to require complete
+evidence.
+
 ### Fast built-in checks
 
 Text and JSON scans also run two quick advisory checks, shown as `fast` and
