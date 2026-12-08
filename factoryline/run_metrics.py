@@ -174,8 +174,16 @@ def public_metrics(root: Path) -> dict[str, Any]:
     }
 
 
+def public_metrics_snapshot(root: Path, output: Path | None = None) -> dict[str, Any]:
+    """Collect once for callers that need both output and a local export."""
+    report = public_metrics(root)
+    if output is not None:
+        _atomic_json(Path(output).resolve(), report)
+    return report
+
+
 def export_public_metrics(root: Path, output: Path) -> Path:
     """Atomically write a privacy-safe aggregate suitable for public sample data."""
     destination = Path(output).resolve()
-    _atomic_json(destination, public_metrics(root))
+    public_metrics_snapshot(root, destination)
     return destination

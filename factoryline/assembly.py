@@ -794,17 +794,23 @@ def _bootstrap_step(
         ok, out = _run_cli(
             MODULES["specline"]["cli"], args, root, heartbeat=activity.heartbeat
         )
-    Receipt(
+    receipt_path = Receipt(
         module="specline",
         stage=stage,
         feature=feature,
         ok=ok,
         inputs=dict(release_binding),
-        outputs={"log_tail": out[-2000:]},
+        outputs={"log_tail": out[-2000:], "assembly_run_id": report["run_id"]},
     ).write(root)
     status = "ok" if ok else "failed"
     report["stages"].append(
-        {"module": "specline", "stage": stage, "status": status, "wall_ms": sw.wall_ms}
+        {
+            "module": "specline",
+            "stage": stage,
+            "status": status,
+            "wall_ms": sw.wall_ms,
+            "receipt": receipt_path.relative_to(root).as_posix(),
+        }
     )
     activity.stage_finished("specline", stage, status, wall_ms=sw.wall_ms)
     if not ok:
@@ -1291,19 +1297,20 @@ def _assembly_forge_architect(
         ok, out = _run_cli(
             stage.cli, ["expand", feature], root, heartbeat=activity.heartbeat
         )
-        Receipt(
+        receipt_path = Receipt(
             module=stage.module,
             stage="expand",
             feature=feature,
             ok=ok,
             inputs=dict(release_binding),
-            outputs={"log_tail": out[-2000:]},
+            outputs={"log_tail": out[-2000:], "assembly_run_id": report["run_id"]},
         ).write(root)
         report["stages"].append(
             {
                 "module": stage.module,
                 "stage": "expand",
                 "status": "ok" if ok else "failed",
+                "receipt": receipt_path.relative_to(root).as_posix(),
             }
         )
         activity.stage_finished(stage.module, "expand", "ok" if ok else "failed")
@@ -1908,7 +1915,7 @@ def _execute_assembly_stage(
         _sequence_error(report, stage.stage_id, error)
         return False
     ok = _assembly_outcome(root, feature, run_id, sequence, receipt_path, report) and ok
-    receipt_fields = _assembly_receipt_fields(root, stage, receipt, receipt_path)
+    receipt_fields = _assembly_receipt_fields(root, receipt, receipt_path)
     report["stages"].append(
         {
             "module": stage.module,
@@ -1928,10 +1935,8 @@ def _execute_assembly_stage(
     return ok
 
 
-def _assembly_receipt_fields(root, stage, receipt, path):
-    fields = {}
-    if stage.module == "forgeline":
-        fields["receipt"] = path.relative_to(root).as_posix()
+def _assembly_receipt_fields(root, receipt, path):
+    fields = {"receipt": path.relative_to(root).as_posix()}
     if "intent_trace" in receipt.outputs:
         fields["intent_receipt"] = path.relative_to(root).as_posix()
     return fields
@@ -2673,5 +2678,6 @@ def _cdte_gate(root: Path, feature: str) -> dict[str, Any] | None:
             "stage": "cdte",
             "status": "blocked" if blocking else "ok",
             "marker": "FAIL_CLOSED_ENGAGED" if blocking else "NO_LETHAL_PAIR_MATCHED",
+            "receipt": Path(scan["receipt"]).relative_to(root).as_posix(),
         },
     }

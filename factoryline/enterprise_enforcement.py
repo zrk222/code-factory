@@ -15,7 +15,7 @@ import json
 import os
 from pathlib import Path
 from typing import Any
-from .agent_license import normalize_agent_identity
+from .protocol import normalize_agent_identity
 from .enterprise_receipts import (
     EnterpriseReceiptError,
     canonical_json,

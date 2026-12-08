@@ -13,6 +13,25 @@ from factoryline.savings import (
 from factoryline.cli import main
 
 
+def test_equivalent_token_delta_keeps_unknown_zero_and_negative_distinct():
+    from factoryline.savings import equivalent_token_delta
+
+    row = {
+        "equivalence": {"asserted": True, "evidence_sha256": "a" * 64},
+        "baseline": {"tokens": 10},
+        "factory": {"tokens": 11},
+    }
+    assert equivalent_token_delta(row) == -1
+    row["factory"]["tokens"] = 10
+    assert equivalent_token_delta(row) == 0
+    for unusable in (None, True, -1, "10"):
+        row["factory"]["tokens"] = unusable
+        assert equivalent_token_delta(row) is None
+    row["factory"]["tokens"] = 0
+    row["equivalence"]["asserted"] = False
+    assert equivalent_token_delta(row) is None
+
+
 def test_exact_pair_computes_signed_time_token_and_cost_savings(tmp_path):
     evidence = tmp_path / "validation.json"
     evidence.write_text('{"equivalent": true}', encoding="utf-8")

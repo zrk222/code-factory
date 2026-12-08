@@ -3031,6 +3031,31 @@ def test_live_activity_projects_concurrent_bricks_and_assembly(tmp_path):
     assert all("argv" not in row and "output" not in row for row in finished.values())
 
 
+def test_live_token_savings_ignores_unknown_pairs_and_refreshes(tmp_path):
+    from factoryline.live_activity import _live_token_savings
+    from factoryline.savings import record_savings_pair
+
+    baseline = {"elapsed_ms": 20, "tokens": 100}
+    candidate = {"elapsed_ms": 10, "tokens": 90}
+    record_savings_pair(tmp_path, "unmatched", baseline, candidate)
+    assert _live_token_savings(tmp_path, 1) == {"pairs": 0, "saved_tokens": None}
+    evidence = tmp_path / "comparison.txt"
+    evidence.write_text("fixture", encoding="utf-8")
+    record_savings_pair(
+        tmp_path,
+        "measured",
+        baseline,
+        candidate,
+        equivalent_outcome=True,
+        evidence=evidence,
+    )
+    ledger = tmp_path / ".factory" / "savings"
+    (ledger / "copied.json").write_bytes((ledger / "measured.json").read_bytes())
+    (ledger / "broken.json").write_text("{", encoding="utf-8")
+    assert _live_token_savings(tmp_path, 1) == {"pairs": 0, "saved_tokens": None}
+    assert _live_token_savings(tmp_path, 2) == {"pairs": 1, "saved_tokens": "10"}
+
+
 def test_live_pane_runs_current_svg_states_and_denies_studio_post(tmp_path):
     import http.client
     import re
@@ -3043,9 +3068,20 @@ def test_live_pane_runs_current_svg_states_and_denies_studio_post(tmp_path):
         live_directory,
     )
     from factoryline.studio import _ActivityHandler
+    from factoryline.savings import record_savings_pair
 
     directory = live_directory(tmp_path, create=True)
     LiveOperation(directory, "forge", "challenge", "claude")
+    evidence = tmp_path / "comparison.txt"
+    evidence.write_text("fixture", encoding="utf-8")
+    record_savings_pair(
+        tmp_path,
+        "measured",
+        {"elapsed_ms": 20, "tokens": 1800},
+        {"elapsed_ms": 10, "tokens": 600},
+        equivalent_outcome=True,
+        evidence=evidence,
+    )
     handler = type(
         "TestActivity",
         (_ActivityHandler,),
@@ -3063,6 +3099,7 @@ def test_live_pane_runs_current_svg_states_and_denies_studio_post(tmp_path):
             assert set(re.findall(r'data-brick="([a-z]+)"', body)) == set(BRICKS)
             assert body.count('<svg class="glyph"') == len(BRICKS)
             assert "prefers-reduced-motion" in body
+            assert 'id="tokens-saved">Not measured' in body
             connection.request("GET", "/api/live/health")
             health = connection.getresponse()
             assert health.status == 200
@@ -3076,7 +3113,9 @@ def test_live_pane_runs_current_svg_states_and_denies_studio_post(tmp_path):
             )
             response = connection.getresponse()
             assert response.status == 200
-            assert json.loads(response.read())["operations"][0]["status"] == "running"
+            payload = json.loads(response.read())
+            assert payload["operations"][0]["status"] == "running"
+            assert payload["token_savings"] == {"pairs": 1, "saved_tokens": "1200"}
             connection.request("POST", "/api/activity/stop")
             response = connection.getresponse()
             assert response.status == 405

@@ -792,6 +792,15 @@ def _resume_assembly_prefix(root, feature, manifest, verdict):
         "run_id": manifest["run_id"],
         "completed": finished,
         "planned": manifest["stages"],
+        "receipts": [
+            {
+                "module": row["module"],
+                "stage": row["stage"],
+                "status": "resumed",
+                "receipt": (Path("receipts") / row["receipt_path"]).as_posix(),
+            }
+            for row in rows
+        ],
     }
 
 
@@ -799,12 +808,18 @@ def record_intent(root: Path, feature: str, run_id: str, position: int) -> dict:
     """Call immediately before executing the declared stage, not after it."""
     directory, manifest = _manifest(root, feature, run_id)
     binding = sequence_binding(manifest, position)
+    return _write_intent(directory, manifest, position, binding)
+
+
+def _write_intent(
+    directory: Path, manifest: dict, position: int, binding: dict
+) -> dict:
     return _create(
         directory / f"{position:04d}.intent.json",
         {
             **binding,
             "schema": SEQUENCE_SCHEMA,
-            "feature": feature,
+            "feature": manifest["feature"],
             "kind": "intent",
             "stage": manifest["stages"][position - 1],
             "recorded_at": _now(),
@@ -1114,8 +1129,9 @@ def _assembly_intent(root, feature, run_id, stage_id, report) -> dict | None:
         )
         if manifest["stages"][position - 1] != stage_id:
             raise ValueError("executed stage differs from recorded plan")
-        record_intent(root, feature, run_id, position)
-        return sequence_binding(manifest, position)
+        binding = sequence_binding(manifest, position)
+        _write_intent(directory, manifest, position, binding)
+        return binding
     except (OSError, ValueError, StopIteration) as error:
         _sequence_error(report, stage_id, error)
         return None

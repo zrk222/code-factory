@@ -19,7 +19,6 @@ import re
 import tempfile
 from typing import Any
 
-from .agent_license import AgentLicenseError, normalize_agent_identity
 from .oracle_firewall import (
     OracleFirewallError,
     admission_oracle_decision,
@@ -29,12 +28,14 @@ from .semantic_authority import SemanticAuthorityError, verify_semantic_binding
 from .intake_parameters import verify_intake_binding
 from .protocol import (
     AgentCapability,
+    AgentLicenseError,
     AgentProvider,
     AgentRunStatus,
     AutonomyLevel,
     EvidenceKind,
     IsolationBoundary,
     WorkflowNodeKind,
+    normalize_agent_identity,
 )
 from . import utc_stamp as _now
 from . import CodedError

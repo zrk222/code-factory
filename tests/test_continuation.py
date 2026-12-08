@@ -221,6 +221,147 @@ def test_dry_run_does_not_write_receipt(tmp_path, monkeypatch):
     assert not (tmp_path / ".factory" / "runs").exists()
 
 
+def test_metrics_cli_writes_and_prints_one_public_metrics_snapshot(
+    tmp_path, monkeypatch, capsys
+):
+    from factoryline import run_metrics
+    from factoryline.cli import main
+
+    reads = []
+    load = run_metrics.load_run_receipts
+
+    def count_reads(root):
+        reads.append(root)
+        return load(root)
+
+    monkeypatch.setattr(run_metrics, "load_run_receipts", count_reads)
+    output = tmp_path / "metrics.json"
+    assert (
+        main(["metrics", "--root", str(tmp_path), "--out", str(output), "--json"]) == 0
+    )
+    assert reads == [tmp_path]
+    assert json.loads(capsys.readouterr().out) == json.loads(output.read_bytes())
+    assert run_metrics.public_metrics_snapshot(tmp_path)["runs"] == 0
+
+
+@pytest.mark.parametrize(
+    ("stop", "dry_run", "status", "exit_code"),
+    [
+        ({}, False, "completed", 0),
+        ({}, True, "planned", 0),
+        ({"paused_at": "architecture_approval"}, False, "waiting_for_human", 3),
+        ({"halted_at": "specline:strict"}, False, "halted", 1),
+    ],
+)
+def test_print_continuation_report_and_continuation_summary_preserve_status(
+    tmp_path, monkeypatch, capsys, stop, dry_run, status, exit_code
+):
+    from factoryline.cli import main
+
+    stage = {
+        "module": "specline",
+        "stage": "strict",
+        "status": "would-run" if dry_run else "failed" if exit_code == 1 else "ok",
+        "evidence_complete": False,
+        "intent_receipt": "receipts/intent.json",
+    }
+    monkeypatch.setattr(
+        "factoryline.continuation.assemble",
+        lambda root, feature, dry_run: {
+            "feature": feature,
+            "root": str(root),
+            "run_id": "summary-fixture",
+            "stages": [{**stage, "detail": "internal diagnostic"}],
+            "dry_run": dry_run,
+            **stop,
+        },
+    )
+    argv = ["continue", "sample", "--root", str(tmp_path), "--summary-json"]
+    if dry_run:
+        argv.append("--dry-run")
+    assert main(argv) == exit_code
+    result = json.loads(capsys.readouterr().out)
+    assert result["schema"] == "factory.assembly-continuation.summary.v1"
+    assert result["status"] == status
+    assert result["halted_at"] == stop.get("halted_at")
+    assert result["paused_at"] == stop.get("paused_at")
+    assert result["stages"] == [stage]
+    run_receipt = tmp_path / ".factory" / "runs" / "summary-fixture.json"
+    assert result["receipt"] == (None if dry_run else str(run_receipt))
+    assert run_receipt.exists() is not dry_run
+    if stop:
+        assert result["next_action"]["requires_human"] is True
+    if status == "waiting_for_human":
+        assert result["next_action"]["resume_argv"][:3] == [
+            "factory",
+            "continue",
+            "sample",
+        ]
+        assert result["next_action"]["resume_argv"][-1] == "--summary-json"
+
+
+def test_compact_continuation_returns_structured_invalid_input(tmp_path, capsys):
+    from factoryline.cli import main
+
+    assert (
+        main(["continue", "../escape", "--root", str(tmp_path), "--summary-json"]) == 2
+    )
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert json.loads(captured.err)["code"] == "FEATURE_INVALID"
+    assert not (tmp_path / ".factory" / "runs").exists()
+
+
+def test_continuation_renderers_keep_full_diagnostics_available(capsys):
+    from types import SimpleNamespace
+    from factoryline.continuation import continuation_summary, print_continuation_report
+
+    report = {
+        "feature": "sample",
+        "run_id": "summary-fixture",
+        "status": "halted",
+        "halted_at": "specline:strict",
+        "next_action": {"label": "Review the failed check"},
+        "stages": [{"stage": "strict", "status": "failed", "diagnostic": "hint"}],
+    }
+    summary = continuation_summary(report)
+    assert summary["stages"] == [{"stage": "strict", "status": "failed"}]
+    print_continuation_report(SimpleNamespace(json=True, summary_json=False), report)
+    assert json.loads(capsys.readouterr().out) == report
+    print_continuation_report(SimpleNamespace(json=False, summary_json=False), report)
+    assert "next    : Review the failed check" in capsys.readouterr().out
+    assert report["stages"][0]["diagnostic"] == "hint"
+
+
+def test_continuation_rejects_invalid_usage_before_assembly(
+    tmp_path, monkeypatch, capsys
+):
+    from factoryline.cli import main
+
+    def must_not_assemble(*_args, **_kwargs):
+        pytest.fail("invalid usage must not start an assembly")
+
+    usage = tmp_path / "usage.json"
+    usage.write_text('{"quality": "exact"}', encoding="utf-8")
+    monkeypatch.setattr("factoryline.continuation.assemble", must_not_assemble)
+    assert (
+        main(
+            [
+                "continue",
+                "sample",
+                "--root",
+                str(tmp_path),
+                "--usage-json",
+                str(usage),
+                "--summary-json",
+            ]
+        )
+        == 2
+    )
+    assert json.loads(capsys.readouterr().err)["code"] == "CONTINUATION_INPUT_INVALID"
+    assert not (tmp_path / ".factory" / "runs").exists()
+
+
 def test_custom_release_contract_survives_pause_and_resume(
     tmp_path, monkeypatch, capsys
 ):

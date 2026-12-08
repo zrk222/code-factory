@@ -11,6 +11,7 @@ into zero.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from functools import lru_cache
 from heapq import nlargest
 import json
 from pathlib import Path
@@ -570,6 +571,28 @@ def _assembly_view(root: Path) -> dict | None:
         return None
 
 
+@lru_cache(maxsize=16)
+def _live_token_savings(root: Path, refresh_window: int) -> dict[str, Any]:
+    """Read bounded local pair receipts once per activity refresh window."""
+    from .savings import MAX_PAIRS, PAIR_SCHEMA, equivalent_token_delta
+
+    count = total = 0
+    try:
+        directory = _local_directory(_local_directory(root / ".factory") / "savings")
+        paths = sorted(directory.glob("*.json"))[:MAX_PAIRS]
+    except (OSError, ValueError):
+        paths = []
+    for path in paths:
+        row = live_record(path)
+        if row.get("schema") != PAIR_SCHEMA or row.get("pair_id") != path.stem:
+            continue
+        delta = equivalent_token_delta(row)
+        if delta is not None:
+            count += 1
+            total += delta
+    return {"pairs": count, "saved_tokens": str(total) if count else None}
+
+
 def live_view_snapshot(root: Path) -> dict[str, Any]:
     """Project bounded state. Command arguments, logs, and source stay local."""
     try:
@@ -581,7 +604,13 @@ def live_view_snapshot(root: Path) -> dict[str, Any]:
         row for path in paths if (row := _operation_view(path, now)) is not None
     ]
     operations.sort(key=lambda row: row["status"] != "running")
-    return {"operations": operations[:24], "assembly": _assembly_view(root)}
+    return {
+        "operations": operations[:24],
+        "assembly": _assembly_view(root),
+        "token_savings": _live_token_savings(
+            root.resolve(), int(time.monotonic()) // 5
+        ),
+    }
 
 
 def activity_identity(root: Path) -> dict:

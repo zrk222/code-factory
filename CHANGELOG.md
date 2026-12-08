@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **One command to advance Assembly.** Compact JSON keeps stage outcomes, native receipt links, and the next action. Resume reports include the original receipts for completed stages.
+- **Measured token savings in Code Factory Live.** The activity panel shows the net change and number of comparable pairs from the local savings ledger.
+- **Less repeated work.** Assembly reads each intent manifest once before dispatch, validates usage before running stages, and shares one metrics snapshot between terminal and file output.
+- **Leaner startup and CI.** Linear sign-in loads its browser and HTTP dependencies on demand. Ubuntu Python 3.11 distributes the same tests across rebalanced shards, and identity consumers import the protocol directly.
+
 ## 0.52.3 — 2026-12-07
 
 - Compile changed HSF decisions in CI, verify the golden rows and planted counterfactual, and show each decision's proof and drift in Studio.
