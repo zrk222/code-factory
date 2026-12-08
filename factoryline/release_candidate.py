@@ -448,6 +448,7 @@ def _require_cadence_exceptions_enabled(
         "0.52.0": ["core 0.52.0"],
         "0.52.1": ["core 0.52.1"],
         "0.52.2": ["core 0.52.2"],
+        "0.52.3": ["core 0.52.3"],
     }
     if version in owner_scopes:
         request = value.get("owner_request_record")
@@ -458,6 +459,7 @@ def _require_cadence_exceptions_enabled(
             "0.52.0": "package and release for GH and pypi now",
             "0.52.1": "Approve the 0.52.1 exception",
             "0.52.2": "Approve the 0.52.2 exception",
+            "0.52.3": "APPROVED",
         }.get(version, "published now")
         try:
             recorded_at = datetime.fromisoformat(
@@ -486,6 +488,7 @@ def _require_cadence_exceptions_enabled(
         ("core", "0.52.0", "v0.52.0", "pypi"),
         ("core", "0.52.1", "v0.52.1", "pypi"),
         ("core", "0.52.2", "v0.52.2", "pypi"),
+        ("core", "0.52.3", "v0.52.3", "pypi"),
         ("core", "0.51.0", "v0.51.0", "pypi"),
         ("core", "0.50.1", "v0.50.1", "pypi"),
         ("core", "0.50.0", "v0.50.0", "pypi"),
@@ -558,6 +561,7 @@ def _cadence_exception_payload(
         ("core", "0.52.0", "v0.52.0", "pypi"),
         ("core", "0.52.1", "v0.52.1", "pypi"),
         ("core", "0.52.2", "v0.52.2", "pypi"),
+        ("core", "0.52.3", "v0.52.3", "pypi"),
         ("core", "0.51.0", "v0.51.0", "pypi"),
         ("core", "0.50.1", "v0.50.1", "pypi"),
         ("core", "0.50.0", "v0.50.0", "pypi"),
@@ -612,6 +616,7 @@ def _cadence_exception_payload(
         ("core", "0.52.0", "v0.52.0", "pypi"),
         ("core", "0.52.1", "v0.52.1", "pypi"),
         ("core", "0.52.2", "v0.52.2", "pypi"),
+        ("core", "0.52.3", "v0.52.3", "pypi"),
         ("core", "0.51.0", "v0.51.0", "pypi"),
         ("core", "0.50.1", "v0.50.1", "pypi"),
         ("core", "0.50.0", "v0.50.0", "pypi"),
@@ -747,6 +752,7 @@ def _cadence_admission(
                 ("core", "0.52.0", "v0.52.0"),
                 ("core", "0.52.1", "v0.52.1"),
                 ("core", "0.52.2", "v0.52.2"),
+                ("core", "0.52.3", "v0.52.3"),
                 ("core", "0.51.0", "v0.51.0"),
                 ("core", "0.50.1", "v0.50.1"),
                 ("core", "0.50.0", "v0.50.0"),

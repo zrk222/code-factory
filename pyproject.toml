@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "factoryline-code-factory"
-version = "0.52.2"
+version = "0.52.3"
 description = "Local evidence for AI-built code with configured native security workers, SARIF review, signed claims and human-owned release decisions."
 authors = [
   { name = "Richard Katz" },

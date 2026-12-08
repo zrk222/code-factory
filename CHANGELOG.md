@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.52.3 — 2026-12-07
+
+- Compile changed HSF decisions in CI, verify the golden rows and planted counterfactual, and show each decision's proof and drift in Studio.
+- Show live brick handoffs in Studio and report host and browser-capture diagnostics when a run cannot complete.
+- Classify Janitor history leads by source role and explain the CI guard decision.
+- Reduce redundant signed local OpenGrep launches and retain the exact profile digest in coverage and challenge evidence.
+- Record focused native audit and documentation proofs before GitHub Proof Review compiles Graph Ops input edges.
+
 ## 0.52.2 — 2026-12-07
 
 - T3 Code can read the current mission and proof through a structured advisory bound to the thread, worktree, HEAD and file contents. See [T3 Code integration](docs/T3_CODE.md).
