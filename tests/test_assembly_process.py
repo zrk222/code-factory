@@ -798,6 +798,7 @@ def test_ci_shards_keep_all_profiles_and_existing_bounds(os, versions, count) ->
     shard = steps["Test shard"]
     command = shard["run"]
     assert "--factory-ci-shard=${{ matrix.shard }}/" + str(count) in command
+    assert "--factory-ci-shard-seed" not in command
     assert "--deselect" not in command and "--ignore" not in command
     assert "Preflight public Node intake" not in steps
     assert "env" not in shard or "PYTEST_ADDOPTS" not in shard.get("env", {})
@@ -815,8 +816,8 @@ def test_ci_shards_keep_all_profiles_and_existing_bounds(os, versions, count) ->
         )
 
 
-@pytest.mark.parametrize("count", [2, 4])
-def test_ci_shards_assign_every_node_exactly_once(count) -> None:
+@pytest.mark.parametrize(("count", "seed"), [(2, ""), (4, ""), (4, "87")])
+def test_ci_shards_assign_every_node_exactly_once(count, seed) -> None:
     from types import SimpleNamespace
     from conftest import pytest_collection_modifyitems
 
@@ -828,7 +829,10 @@ def test_ci_shards_assign_every_node_exactly_once(count) -> None:
     for number in range(1, count + 1):
         selected = list(nodes)
         config = SimpleNamespace(
-            getoption=lambda key, n=number: (n, count),
+            getoption={
+                "--factory-ci-shard": (number, count),
+                "--factory-ci-shard-seed": seed,
+            }.__getitem__,
             hook=SimpleNamespace(pytest_deselected=lambda **kwargs: None),
         )
         pytest_collection_modifyitems(config, selected)
@@ -836,6 +840,21 @@ def test_ci_shards_assign_every_node_exactly_once(count) -> None:
     assert all(partitions)
     assert set.union(*partitions) == {item.nodeid for item in nodes}
     assert sum(map(len, partitions)) == len(nodes)
+
+
+def test_ci_shard_seed_is_limited_to_ubuntu_primary_coverage() -> None:
+    import yaml
+
+    jobs = yaml.safe_load(Path(".github/workflows/ci.yml").read_text())["jobs"]
+    seeded = [
+        (job, step["name"])
+        for job, settings in jobs.items()
+        for step in settings.get("steps", [])
+        if "--factory-ci-shard-seed=87" in step.get("run", "")
+    ]
+    assert seeded == [
+        ("primary-test-shards", "Test with runtime statement and branch coverage")
+    ]
 
 
 @pytest.mark.skipif(

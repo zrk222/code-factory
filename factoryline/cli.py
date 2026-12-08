@@ -816,7 +816,13 @@ def _build_parser(
     s.add_argument("--dry-run", action="store_true")
     s.add_argument("--usage-json", help="exact measured usage JSON file")
     s.add_argument("--release-contract")
-    s.add_argument("--json", action="store_true")
+    continuation_output = s.add_mutually_exclusive_group()
+    continuation_output.add_argument("--json", action="store_true")
+    continuation_output.add_argument(
+        "--summary-json",
+        action="store_true",
+        help="emit concise stage, receipt, and next-action JSON",
+    )
 
     s = sub.add_parser("metrics", help="export privacy-safe Assembly run metrics")
     s.add_argument("--root", default=".")
@@ -3104,27 +3110,12 @@ def _continuation_error(a, exc: Exception) -> int:
     if isinstance(exc, error_type):
         payload["candidates"] = exc.candidates
     print(
-        json.dumps(payload, indent=2) if a.json else f"continue failed: {code}: {exc}",
+        json.dumps(payload, indent=2)
+        if a.json or a.summary_json
+        else f"continue failed: {code}: {exc}",
         file=sys.stderr,
     )
     return 2
-
-
-def _print_continuation_report(a, report: dict) -> None:
-    if a.json:
-        print(json.dumps(report, indent=2))
-        return
-    print("factory continuation")
-    print(f"feature : {report['feature']}")
-    print(f"status  : {report['status']}")
-    print(f"stages  : {len(report['stages'])}")
-    action = report.get("next_action")
-    if action:
-        print(f"next    : {action['label']}")
-        if action.get("command"):
-            print(f"command : {action['command']}")
-    if report.get("receipt"):
-        print(f"receipt : {report['receipt']}")
 
 
 def _continuation_exit_code(report: dict) -> int:
@@ -3152,17 +3143,15 @@ def _dispatch_route_group_17(a, capture_command, p):
         json.JSONDecodeError,
     ) as exc:
         return _continuation_error(a, exc)
-    _print_continuation_report(a, report)
+    _lazy_import("continuation", "print_continuation_report")(a, report)
     return _continuation_exit_code(report)
 
 
 def _dispatch_route_group_18(a, capture_command, p):
     if a.cmd == "metrics":
-        payload = _lazy_import("run_metrics", "public_metrics")(Path(a.root))
-        if a.out:
-            _lazy_import("run_metrics", "export_public_metrics")(
-                Path(a.root), Path(a.out)
-            )
+        payload = _lazy_import("run_metrics", "public_metrics_snapshot")(
+            Path(a.root), Path(a.out) if a.out else None
+        )
         if a.json or not a.out:
             print(json.dumps(payload, indent=2))
         else:

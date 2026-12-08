@@ -36,6 +36,9 @@ def _parse_ci_shard(value):
 def pytest_addoption(parser):
     """Register the opt-in partition used by CI workers."""
     parser.addoption("--factory-ci-shard", type=_parse_ci_shard, default=None)
+    parser.addoption(
+        "--factory-ci-shard-seed", default="", help="Optional stable shard hash seed."
+    )
 
 
 @pytest.hookimpl(trylast=True)
@@ -45,9 +48,11 @@ def pytest_collection_modifyitems(config, items):
     if shard is None:
         return
     number, count = shard
+    seed = config.getoption("--factory-ci-shard-seed")
+    prefix = f"{seed}:".encode("utf-8") if seed else b""
     selected, deselected = [], []
     for item in items:
-        digest = sha256(item.nodeid.encode("utf-8")).digest()
+        digest = sha256(prefix + item.nodeid.encode("utf-8")).digest()
         bucket = int.from_bytes(digest[:8], "big") % count
         (selected if bucket == number - 1 else deselected).append(item)
     config.hook.pytest_deselected(items=deselected)

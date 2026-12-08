@@ -19,6 +19,10 @@ project. Run `factory doctor --strict` there to check the active installation.
    worktree. Each brick shows its observed stage. **Open evidence** opens Graph
    Ops for receipts and gate state.
 
+For a T3 or Claude Code turn, use `factory continue FEATURE --root . --summary-json`.
+Read `status` and `next_action` before continuing. At `waiting_for_human`, surface
+the requested decision and pause. Inspect native receipts in Graph Ops for detail.
+
 ## Shared MCP tools
 
 Preview the entry with `factory mcp config --client t3 --root . --json`.

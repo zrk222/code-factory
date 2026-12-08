@@ -31,6 +31,9 @@
     .summary > span { white-space: nowrap; }
     .summary .running-count { color: var(--accent); }
     .summary .open-count { color: var(--warm); }
+    .summary .token-savings { white-space: normal; }
+    .token-savings[data-state="saved"] strong { color: var(--accent); }
+    .token-savings[data-state="more"] strong { color: var(--warm); }
     .progress { width: min(100%, 360px); height: 9px; display: block; margin-top: 10px; accent-color: var(--accent); }
     .progress[hidden], .star[hidden] { display: none; }
     .star { color: var(--accent); text-underline-offset: 3px; }
@@ -111,10 +114,11 @@
         <button id="pause" type="button">Pause updates</button>
       </div>
     </header>
-    <div id="summary" class="summary" aria-label="Recent local commands">
+    <div id="summary" class="summary" aria-label="Local activity statistics">
       <span><strong id="running-count" class="running-count">—</strong> running</span>
       <span><strong id="complete-count">—</strong> completed</span>
       <span><strong id="attention-count" class="open-count">—</strong> need attention</span>
+      <span id="token-savings" class="token-savings">Token savings <strong id="tokens-saved">Not measured</strong><span id="token-pairs"></span></span>
     </div>
     <section class="lane" aria-label="Code Factory and its bricks">
       <button type="button" class="brick" aria-pressed="false" aria-controls="brick-detail" data-state="idle" data-brick="factory">
@@ -195,6 +199,10 @@
     const runningCount = document.getElementById("running-count");
     const completeCount = document.getElementById("complete-count");
     const attentionCount = document.getElementById("attention-count");
+    const tokenSavings = document.getElementById("token-savings");
+    const tokenValue = document.getElementById("tokens-saved");
+    const tokenPairs = document.getElementById("token-pairs");
+    const countFormat = new Intl.NumberFormat();
     const elapsed = ms => Number.isFinite(ms) ? (ms / 1000).toFixed(1) + " s" : "—";
     const host = { codex: "Codex", claude: "Claude Code", junie: "Junie", terminal: "Terminal" };
     const stageBrick = { spec: "specline", specline: "specline", forge: "forge", forgeline: "forge",
@@ -298,7 +306,16 @@
       }));
       shownHandoffs = new Set(transfers.map(transfer => transfer.started_at));
     }
-    function paint(rows, live) {
+    function paintTokenSavings(savings) {
+      const measured = savings?.pairs > 0 && /^-?\d+$/.test(savings.saved_tokens);
+      const total = measured ? BigInt(savings.saved_tokens) : 0n;
+      const change = countFormat.format(total < 0n ? -total : total);
+      tokenSavings.dataset.state = total > 0n ? "saved" : total < 0n ? "more" : "";
+      tokenValue.textContent = measured ? change + (total < 0n ? " more used" : " saved") : "Not measured";
+      tokenPairs.textContent = measured ? " · " + countFormat.format(savings.pairs) + (savings.pairs === 1 ? " measured pair" : " measured pairs") : "";
+    }
+    function paint(rows, live, savings) {
+      paintTokenSavings(savings);
       lastPaint = [rows, live];
       const running = rows.filter(row => row.status === "running");
       const completed = rows.filter(row => row.status === "finished" && row.exit_code === 0).length;
@@ -362,7 +379,7 @@
         const response = await fetch("/api/live", {headers: {"X-Factory-Studio-Token": token}, signal: AbortSignal.timeout(3500)});
         if (!response.ok) throw new Error("Activity unavailable");
         const data = await response.json();
-        if (!paused) paint(data.operations, data.assembly);
+        if (!paused) paint(data.operations, data.assembly, data.token_savings);
       } catch {
         if (!paused) {
           signal("offline", "Viewer offline · run attach again");

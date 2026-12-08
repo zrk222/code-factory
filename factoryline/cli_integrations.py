@@ -6,9 +6,7 @@ import json
 import os
 import sys
 import time
-import webbrowser
 from contextlib import nullcontext
-from http.server import BaseHTTPRequestHandler, HTTPServer
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -286,6 +284,8 @@ def _linear_connection_operation(args):
 
 
 def _linear_callback_handler(session, connection, complete, outcome):
+    from http.server import BaseHTTPRequestHandler
+
     class Callback(BaseHTTPRequestHandler):
         def log_message(self, *_args):
             pass  # Authorization codes and state must never enter an access log.
@@ -326,6 +326,9 @@ def _linear_connect_callback(session, connection, complete):
 
 
 def _linear_wait_callback(session, connection, complete):
+    from http.server import HTTPServer
+    import webbrowser
+
     outcome = {}
     handler = _linear_callback_handler(session, connection, complete, outcome)
 

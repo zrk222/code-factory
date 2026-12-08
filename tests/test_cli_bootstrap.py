@@ -2,6 +2,7 @@ import builtins
 import argparse
 import json
 import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -952,18 +953,38 @@ def test_daily_schedule_rechecks_parent_identity_after_open(tmp_path, monkeypatc
     assert daily_schedule_plan(tmp_path, "nested/checks.json")["state"] == "INCOMPLETE"
 
 
+def test_full_cli_help_leaves_linear_oauth_transport_unloaded():
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys; from factoryline.cli import _build_parser; "
+            "print(_build_parser().format_help()); "
+            "assert not {'webbrowser', 'http.server'} & sys.modules.keys()",
+        ],
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        check=False,
+        text=True,
+        timeout=15,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "junie" in result.stdout
+
+
 def test_linear_connect_callback_rejects_bad_host_and_closes_listener(
     monkeypatch, capsys
 ):
     import http.client
+    import http.server
     import threading
-    from http.server import HTTPServer
+    import webbrowser
     from factoryline import cli_integrations as cli
 
     requests, threads = [], []
     bound = {}
 
-    class EphemeralServer(HTTPServer):
+    class EphemeralServer(http.server.HTTPServer):
         def __init__(self, address, handler):
             assert address == ("127.0.0.1", 8767)
             super().__init__(("127.0.0.1", 0), handler)
@@ -1000,8 +1021,8 @@ def test_linear_connect_callback_rejects_bad_host_and_closes_listener(
             raise ValueError("rejected")
         return {"state": "CONNECTED", "connection": alias}
 
-    monkeypatch.setattr(cli, "HTTPServer", EphemeralServer)
-    monkeypatch.setattr(cli.webbrowser, "open", browser_open)
+    monkeypatch.setattr(http.server, "HTTPServer", EphemeralServer)
+    monkeypatch.setattr(webbrowser, "open", browser_open)
     result = cli._linear_connect_callback(
         {"authorization_url": "https://linear.app/oauth/authorize?public-parameters"},
         "work",
@@ -1016,7 +1037,7 @@ def test_linear_connect_callback_rejects_bad_host_and_closes_listener(
     assert "code=" not in capsys.readouterr().err
     import pytest
 
-    monkeypatch.setattr(cli.webbrowser, "open", lambda _url: False)
+    monkeypatch.setattr(webbrowser, "open", lambda _url: False)
     with pytest.raises(ValueError, match="Browser unavailable"):
         cli._linear_connect_callback(
             {"authorization_url": "https://linear.app/oauth/authorize?state=private"},
@@ -1025,6 +1046,17 @@ def test_linear_connect_callback_rejects_bad_host_and_closes_listener(
         )
     assert bound["server"].fileno() == -1
     assert "state=private" not in capsys.readouterr().err
+
+    monotonic_values = iter((0, 181))
+    monkeypatch.setattr(
+        cli, "time", SimpleNamespace(monotonic=monotonic_values.__next__)
+    )
+    monkeypatch.setattr(webbrowser, "open", lambda _url: True)
+    session = {"authorization_url": "https://linear.app/oauth/authorize?state=timeout"}
+    with pytest.raises(ValueError, match="Linear authorization timed out"):
+        cli._linear_connect_callback(session, "work", complete)
+    assert session == {}
+    assert bound["server"].fileno() == -1
 
 
 def test_issues_rejects_linear_connection_for_jira(monkeypatch, capsys):
