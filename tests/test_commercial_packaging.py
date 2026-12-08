@@ -56,9 +56,11 @@ def test_load_policy_and_load_configured_policy_retain_default_policy_monthly_li
     tmp_path,
 ):
     policy = default_policy()
-    assert policy.activation is False
+    assert policy.activation is True
     assert policy.monthly_limit(False) == 5
     assert policy.monthly_limit(True) == 100
+    assert policy.free_monthly_scans == 2
+    assert policy.paid_monthly_scans == 100
     assert load_configured_policy({}) == policy
     path = tmp_path / "policy.json"
     raw = dict(cp.DEFAULT_POLICY, revision="explicit-local-only")
@@ -66,7 +68,7 @@ def test_load_policy_and_load_configured_policy_retain_default_policy_monthly_li
     assert load_policy(path).revision == "explicit-local-only"
     assert (
         load_configured_policy({"FACTORY_COMMERCIAL_POLICY": str(path)}).activation
-        is False
+        is True
     )
     with pytest.raises(cp.CommercialPolicyError) as missing:
         load_policy(tmp_path / "absent.json")
@@ -135,17 +137,25 @@ def test_add_commercial_parser_and_run_commercial_plan_usage_json(
     add_commercial_parser(parser.add_subparsers(dest="cmd", required=True))
     assert run_commercial(parser.parse_args(["commercial", "plan", "--json"])) == 0
     plan = json.loads(capsys.readouterr().out)
-    assert plan["activation"] is False
+    assert plan["activation"] is True
     assert plan["mode"] == "off"
+    assert plan["effective_mode"] == "off"  # explicit FACTORY_COMMERCIAL_MODE wins
+    assert plan["payment_provider"] == "stripe"
+    assert plan["checkout_url"] is None  # no Stripe payment link created yet
     assert plan["allowances"]["free_monthly_workflows"] == 5
+    assert plan["allowances"]["free_monthly_scans"] == 2
+    assert plan["allowances"]["paid_monthly_scans"] == 100
     assert (
         run_commercial(
             parser.parse_args(["commercial", "usage", "--subject", "rick", "--json"])
         )
         == 0
     )
-    assert json.loads(capsys.readouterr().out)["subjects"] == {}
+    usage = json.loads(capsys.readouterr().out)
+    assert usage["subjects"] == {}
+    assert usage["scan_clock_rollback_seen"] is False
     assert not (tmp_path / "usage-ledger.jsonl").exists()
+    assert not (tmp_path / "scans" / "usage-ledger.jsonl").exists()
     with pytest.raises(SystemExit) as invalid:
         parser.parse_args(["commercial", "unknown"])
     assert invalid.value.code == 2
@@ -363,15 +373,24 @@ def _commercial_policy_activated_policy(**overrides):
     return cp.parse_policy(raw)
 
 
-def test_repo_policy_document_is_inert_and_valid():
+def _commercial_policy_inactive_policy():
+    """An explicitly inactive policy (the bundled policy is active since launch)."""
+    raw = dict(cp.DEFAULT_POLICY)
+    raw["activation"] = False
+    return cp.parse_policy(raw)
+
+
+def test_repo_policy_document_is_launch_policy_and_valid():
     raw = json.loads((ROOT / "commercial-policy.v1.json").read_text(encoding="utf-8"))
     policy = cp.parse_policy(raw)
-    assert policy.activation is False
-    assert policy.prelaunch_free_until.isoformat() == "2027-01-01"
+    assert policy.activation is True
+    assert policy.prelaunch_free_until.isoformat() == "2027-01-02"
     assert policy.seat_monthly_price == pytest.approx(12.95)
     assert policy.currency == "USD"
     assert policy.free_monthly_workflows == 5
     assert policy.paid_monthly_workflows == 100
+    assert policy.free_monthly_scans == 2
+    assert policy.paid_monthly_scans == 100
     assert policy.repair_reruns_per_workflow == 2
     assert policy.repair_rerun_window_days == 7
 
@@ -386,7 +405,7 @@ def test_default_policy_is_free_before_2027_even_when_activated():
 
 
 def test_inactive_policy_is_free_regardless_of_date():
-    policy = cp.default_policy()
+    policy = _commercial_policy_inactive_policy()
     decision = cp.decide(
         policy, now=COMMERCIAL_POLICY_NOW_PAID_ERA, used=999, entitlement_valid=False
     )
@@ -1047,7 +1066,9 @@ def test_shadow_mode_computes_without_persisting_or_refusing(tmp_path):
 
 
 def test_enforce_prelaunch_policy_is_free(tmp_path):
-    gate = CommercialGate(policy=cp.default_policy(), home=tmp_path, mode="enforce")
+    gate = CommercialGate(
+        policy=_commercial_policy_inactive_policy(), home=tmp_path, mode="enforce"
+    )
     admission = _commercial_gate_admit(gate)
     assert admission.decision.outcome == cp.PRELAUNCH_FREE
     assert admission.reservation is None

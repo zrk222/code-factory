@@ -924,21 +924,31 @@ def enterprise_enforcement_projection(root: Path) -> dict[str, Any]:
 """factoryline.commercial_policy - approved commercial policy, parsed and applied.
 
 This module records the commercial model approved by the project owner on
-2026-11-21 and turns it into deterministic admission decisions:
+2026-11-21 and the Stripe launch decided on 2026-12-08, and turns it into
+deterministic admission decisions:
 
-- Free: 5 complete proof workflows per person per calendar month (UTC).
-- Paid: 100 workflows per named human seat per month at USD 12.95 per seat,
-  starting 2027-01-01. Everything before that date is PRELAUNCH_FREE.
+- Basic (free): 5 complete proof workflows plus 2 full security scans per
+  person per calendar month (UTC).
+- Full suite (paid): 100 proof workflows and 100 full security scans per
+  named human seat per month at USD 12.95 per seat, starting 2027-01-02.
+  Everything before that date is PRELAUNCH_FREE.
 - Each workflow includes 2 repair reruns for the same change within 7 days.
+  Scans have no reruns: each scan run counts.
 - One seat covers that person's agents and devices; the seat subject is the
   human owner supplied by the caller, never an AI agent's declared identity.
 - Reading and exporting results is free. Rejected starts and internal tool
   errors never consume allowance. There are no overage charges: a person over
   allowance gets UPGRADE_REQUIRED, never a bill.
+- Payment is Stripe. Paid access is a signed DSSE Ed25519 entitlement
+  issued by the entitlement service from a Stripe subscription; the free
+  tier is a local ledger and is soft enforcement.
 
-The bundled DEFAULT_POLICY has activation=False, so even an explicitly enabled
-commercial gate returns PRELAUNCH_FREE for every run. Nothing here restricts,
-bills, phones home, or changes a proof result.
+The bundled DEFAULT_POLICY is the launch policy (activation=True), so the
+gate enforces from the launch date. Before 2027-01-02 every run is
+PRELAUNCH_FREE. The CLI entry point defaults FACTORY_COMMERCIAL_MODE to
+enforce from the launch date (see factoryline.commercial_launch); library
+callers that construct CommercialGate directly keep the old default (off
+unless an explicit mode is given).
 
 This module decides admission only. It never interrupts an admitted workflow,
 never changes PASS/BLOCKED/INCOMPLETE, and is unrelated to agent_license.py,
@@ -1013,6 +1023,8 @@ class Policy:
     paid_monthly_workflows: int
     repair_reruns_per_workflow: int
     repair_rerun_window_days: int
+    free_monthly_scans: int = 2
+    paid_monthly_scans: int = 100
 
     def monthly_limit(self, paid: bool) -> int:
         """Return the configured monthly limit for the selected tier."""
@@ -1083,6 +1095,12 @@ def parse_policy(value: Any) -> Policy:
         repair_rerun_window_days=_require_int(
             allowances.get("repair_rerun_window_days"), "repair_rerun_window_days", 1
         ),
+        free_monthly_scans=_require_int(
+            allowances.get("free_monthly_scans", 2), "free_monthly_scans", 0
+        ),
+        paid_monthly_scans=_require_int(
+            allowances.get("paid_monthly_scans", 100), "paid_monthly_scans", 1
+        ),
     )
 
 
@@ -1099,18 +1117,21 @@ def load_policy(path: str | Path) -> Policy:
 
 DEFAULT_POLICY: dict[str, Any] = {
     "schema": COMMERCIAL_POLICY_SCHEMA,
-    "revision": "2026-11-21-approved-start",
-    "activation": False,
-    "prelaunch_free_until": "2027-01-01",
+    "revision": "2026-12-08-stripe-launch",
+    "activation": True,
+    "prelaunch_free_until": "2027-01-02",
     "pricing": {
         "currency": "USD",
         "seat_monthly": 12.95,
-        "effective_from": "2027-01-01",
+        "effective_from": "2027-01-02",
+        "payment_provider": "stripe",
         "promotion_end": None,
     },
     "allowances": {
         "free_monthly_workflows": 5,
         "paid_monthly_workflows": 100,
+        "free_monthly_scans": 2,
+        "paid_monthly_scans": 100,
         "repair_reruns_per_workflow": 2,
         "repair_rerun_window_days": 7,
     },
@@ -1126,7 +1147,7 @@ DEFAULT_POLICY: dict[str, Any] = {
 
 
 def default_policy() -> Policy:
-    """Parse the bundled inactive commercial policy without side effects."""
+    """Parse the bundled launch commercial policy without side effects."""
     return parse_policy(DEFAULT_POLICY)
 
 
@@ -1202,7 +1223,7 @@ def decide(
             None,
             used,
             None,
-            "commercial policy is not active before 2027-01-01",
+            f"commercial policy is not active before {policy.prelaunch_free_until.isoformat()}",
             False,
         )
     if entitlement_invalid_reason is not None:
@@ -1255,8 +1276,9 @@ The gate combines the versioned policy, the local usage ledger and any imported
 signed entitlements into one admission call used by execution entry points.
 
 Modes (FACTORY_COMMERCIAL_MODE):
-- off (default): fully inert. No files are created, no decision is recorded,
-  admission always returns DISABLED. This is the shipped default.
+- off: fully inert. No files are created, no decision is recorded,
+  admission always returns DISABLED. This is the shipped default for
+  library callers that construct CommercialGate directly.
 - shadow: the decision and hypothetical counts are computed and returned to
   the caller for inspection, but nothing is persisted and nothing is refused.
 - enforce: soft local enforcement. Over-allowance starts are refused with
@@ -1264,6 +1286,11 @@ Modes (FACTORY_COMMERCIAL_MODE):
   with E_COMMERCIAL_ENTITLEMENT_INVALID. "Soft" is literal: the ledger is a
   local file a determined user can reset, and enforcement only covers entry
   points actually wired to this gate.
+
+The `factory` CLI entry point derives the effective mode from the bundled
+policy when FACTORY_COMMERCIAL_MODE is unset: enforce from the launch date
+(2027-01-02), off before it (see factoryline.commercial_launch). An explicit
+FACTORY_COMMERCIAL_MODE always wins.
 
 Invariants enforced here and by the wiring in runtime_audit:
 - Quota status never changes a proof finding, never skips a check or negative
@@ -1319,7 +1346,7 @@ def commercial_mode(env: dict[str, str] | None = None) -> str:
 
 
 def load_configured_policy(env: dict[str, str] | None = None) -> Policy:
-    """Load an explicit policy override or the inactive bundled policy."""
+    """Load an explicit policy override or the bundled launch policy."""
     selected_env = os.environ if env is None else env
     override = selected_env.get(POLICY_ENV)
     if override:
