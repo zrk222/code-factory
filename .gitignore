@@ -32,3 +32,10 @@ receipts/
 editors/intellij/.kotlin/
 .vercel
 /factoryline/security_sensors/sensors_rs.pyd
+
+# Local CI and quality diagnostics
+/cq.json
+/cq2.json
+/pr_checks.txt
+/joblog.txt
+/runlog.txt

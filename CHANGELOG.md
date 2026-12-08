@@ -3,24 +3,14 @@
 ## 0.52.4 (2026-12-08)
 
 ### Added
-- RED-TEAM MCP bridge (`factoryline/redteam_bridge.py`): connects Factory
-  agents to the private Security-Check MCP (external verification lane).
-  Tier model: 2 free full passes per agent key, then degraded NEED-ATTENTION
-  output; Pro seats unlock remediation vectors and evidence chains.
+- PR #611 adds a Python library client for the private RED-TEAM service.
+  The server and its usage enforcement are external. Factory's CLI and MCP
+  server have no entry point for this client.
 - Architecture ceilings 474->476 (Python files) and 138->140 (core modules),
   per ADR `adr/redteam-mcp-bridge-v1.md`.
 
 ### Changed
-- Assembly streamlined and token-savings surfaced in Live (PR #612).
-- First-run scan guidance explains blocked/incomplete states (PR #615).
-
-### Notes
-- Defensive framing throughout: "assurance brief", "exposure-effect",
-  "verification rules". Offensive vocabulary removed from user-facing docs.
-
-## Unreleased
-
-- **One command to advance Assembly.** Compact JSON keeps stage outcomes, native receipt links, and the next action. Resume reports include the original receipts for completed stages.
+- **One command to advance Assembly (PR #612).** Compact JSON keeps stage outcomes, native receipt links, and the next action. Resume reports include the original receipts for completed stages.
 - **Measured token savings in Code Factory Live.** The activity panel shows the net change and number of comparable pairs from the local savings ledger.
 - **Less repeated work.** Assembly reads each intent manifest once before dispatch, validates usage before running stages, and shares one metrics snapshot between terminal and file output.
 - **Leaner startup and CI.** Linear sign-in loads its browser and HTTP dependencies on demand. Ubuntu Python 3.11 distributes the same tests across rebalanced shards, and identity consumers import the protocol directly.
