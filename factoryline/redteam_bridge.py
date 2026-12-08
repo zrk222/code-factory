@@ -97,11 +97,14 @@ def wire(
     }
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
     cfg_path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+    recipe_path = ws / ".factory" / "red-team-recipe.md"
+    recipe_path.write_text(RECIPE.replace("{url}", url), encoding="utf-8")
     return {
         "schema": SCHEMA,
         "wired": True,
         "workspace": str(ws),
         "url": url,
+        "recipe": str(recipe_path),
         "servers": sorted(servers),
     }
 
