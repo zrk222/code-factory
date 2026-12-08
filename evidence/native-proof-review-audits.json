@@ -1,0 +1,23 @@
+{
+  "schema": "factory.review-audit-policy.v1",
+  "pattern_groups": [
+    {
+      "id": "proof-review-content-digests",
+      "origin": "agent_proposed",
+      "members": [
+        {"path": "factoryline/github_proof_review.py", "symbol": "_valid_review"},
+        {"path": "factoryline/github_proof_review.py", "symbol": "_valid_payload"}
+      ],
+      "required_calls": ["_sha"]
+    }
+  ],
+  "effect_rules": [
+    {
+      "id": "proof-review-audit-state-before-digest",
+      "origin": "agent_proposed",
+      "target": {"path": "factoryline/github_proof_review.py", "symbol": "_valid_code_audits"},
+      "guard_call": "_validate_audit_state",
+      "effect_call": "_validate_audit_digest"
+    }
+  ]
+}

@@ -80,6 +80,15 @@ SHA-256, and rejects altered source facts. A valid output contains:
 With `--out-dir`, it writes only a JSON payload and Markdown walkthrough below
 that explicitly selected directory. Without it, the command writes nothing.
 
+In Code Factory's own repository, the workflow runs the
+[focused proof request](../evidence/native-proof-review-request.json) when any
+of its declared inputs changes. Passing checks record a receipt before the
+review is compiled. Graph Ops uses that receipt to connect the tested paths to
+the evidence and report paths it still cannot match. The
+[structural policy](../evidence/native-proof-review-audits.json) runs from the
+job's scratch directory and checks digest validation and audit-state ordering
+in the review renderer.
+
 ### Path-cohort table
 
 The cohort label comes from this fixed table; every changed path appears once,
