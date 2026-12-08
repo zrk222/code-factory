@@ -2991,6 +2991,29 @@ def test_semgrep_grouped_reports_prove_zero_targets(fault):
         }
 
 
+def test_semgrep_rule_groups_only_combines_nonapplicable_native_rules():
+    from factoryline.deep_audit_attestation import _semgrep_rule_groups
+
+    rules = [
+        {"id": "go-check", "languages": ["go"]},
+        {"id": "py-check", "languages": ["python"]},
+        {"id": "ruby-check", "languages": ["ruby"]},
+    ]
+    lane = {"mode": "pattern-limited", "tool_version": "1.15.0"}
+    sources = {"app.py": "a" * 64}
+    ungrouped = [(0, [rules[0]]), (1, [rules[1]]), (2, [rules[2]])]
+    assert _semgrep_rule_groups(rules, lane, sources) == ungrouped
+    local = {**lane, "runner_binding": {}}
+    assert _semgrep_rule_groups(rules, local, sources) == [
+        (0, [rules[0], rules[2]]),
+        (1, [rules[1]]),
+    ]
+    assert _semgrep_rule_groups(rules, local, None) == ungrouped
+    assert (
+        _semgrep_rule_groups(rules, local, {**sources, "app.rb": "b" * 64}) == ungrouped
+    )
+
+
 def test_semgrep_native_source_budget_rejects_before_tool_execution(tmp_path):
     from factoryline.deep_audit_io import INVENTORY_LIMIT, _run_native_profile
 
@@ -3631,6 +3654,47 @@ def test_osv_native_worker_dispatch_and_coverage_keep_challenge_gap():
         "OSV_NATIVE_LOOKUPS_REQUIRED",
         "NATIVE_CHALLENGES_REQUIRED",
     ]
+
+
+@pytest.mark.parametrize("local", [False, True])
+def test_native_profile_coverage_preserves_profile_pin(local):
+    from factoryline.deep_audit_attestation import _native_profile_coverage
+    from factoryline.deep_audit_sarif import _coverage_tool_gaps
+
+    profile = {"tool_version": "1.15.0", "ruleset_sha256": "a" * 64}
+    pin = sha256_bytes(json.dumps(profile, indent=2).encode())
+    assert pin != digest(profile)
+    lane = {
+        "engine": "semgrep",
+        "mode": "pattern-limited",
+        "languages": ["python"],
+        **profile,
+    }
+    if local:
+        lane["runner_binding"] = {"profile_sha256": pin}
+    report = {"runs": []}
+    coverage = _native_profile_coverage(
+        {
+            "ledger": None,
+            "ledger_sha256": None,
+            "raw_report": report,
+            "invocations": [],
+            "version_probe": {},
+            "rule_inventory": None,
+        },
+        report,
+        {"files": []},
+        lane,
+        profile,
+        {"observations": []},
+        [],
+        execution_context={"profile_sha256": pin} if local else None,
+    )
+    assert coverage["profile_sha256"] == (pin if local else digest(profile))
+    assert "LOCAL_PROVIDER_BINDING_DRIFT" not in _coverage_tool_gaps(coverage, lane)
+    if local:
+        coverage["profile_sha256"] = digest(profile)
+        assert "LOCAL_PROVIDER_BINDING_DRIFT" in _coverage_tool_gaps(coverage, lane)
 
 
 def test_osv_empty_native_accounting_keeps_both_worker_gaps():

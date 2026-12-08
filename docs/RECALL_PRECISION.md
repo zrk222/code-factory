@@ -164,7 +164,17 @@ advisories from repositories seen in no earlier evidence, the union reached 41
 may partly recall public fixes; a cohort published after the cutoff is frozen
 as the clean check. Labels are by models (Opus and Sonnet blind, Fable
 adjudicating 110 disagreements and unclear cases), so precision is
-model-judged.
+model-judged. The confirmation pass checked 866 hunter lines and confirmed
+268. At least one confirmed hunter line overlapped the fix hunk in 30 of 120
+registered advisories. Human-labelled validation is pending. The three-case
+post-cutoff check remains unopened.
+[Hunter confirmation](evidence/q8-lead-hunter/hunter-confirmed.json)
+
+The v4 hunter prompt was tuned on Q8. On Q7, hunter-only reach fell from
+84 to 83 of 119 and combined reach stayed at 87 of 119. On Q8, the tuning
+cohort, combined reach rose from 81 to 88 of 120.
+[Hunter prompt comparison](evidence/hunter-v4-ab-20261206.json)
+
 [Q8 receipt](evidence/heldout-recall-results-20261206-q8.json) ·
 [Development record](evidence/lead-hunter-development-20261206.json)
 
@@ -462,6 +472,8 @@ script and applies the complexity ceiling of 10. Architecture health caps
 production scripts at 14,000 lines across the tree and 3,000 lines per script.
 Test scripts have their own evidence obligations and are outside these size caps.
 
-The next structural target is a largest internal import cycle of 150 modules
-or fewer, including function-local imports, and at most 20 package modules
-above 5,000 lines. Measure those targets from the same tracked-file inventory.
+At commit `21c41fbb`, the largest internal import cycle covers 140 of 273
+top-level package modules when function-local imports are included. The
+same inventory contains 756 distinct internal function-local import edges
+and 24 modules above 5,000 lines. The size target remains at most 20 modules
+above 5,000 lines.

@@ -38,6 +38,17 @@ when the check cannot run, for example when the base branch was not fetched or
 the tests fail on the unchanged code. It needs read access only and no secrets.
 Run the same check locally with `factory first-proof --since origin/main`.
 
+### Add an advisory PR comment
+
+Code Factory ships separate [evaluation](../.github/workflows/first-proof-pr.yml)
+and [comment](../.github/workflows/first-proof-pr-comment.yml) workflows. Set the
+repository Actions variable `FACTORY_FIRST_PROOF_PR` to `true`, create the
+`factory-first-proof` label, and apply it to a trusted same-repository PR.
+The evaluation runs with read-only credentials. A separate workflow posts
+or updates one comment after a caught or missed result for the current head.
+Forks and drafts are excluded.
+
+
 ## Diff-to-Proof Review
 
 `factory github proof-review` turns the existing local Diff-to-Proof Review

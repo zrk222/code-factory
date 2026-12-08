@@ -76,7 +76,11 @@ the [proof workflow](docs/PROOF_REVIEW_WORKFLOW.md).
 
 ## What we measured, and what we did not
 
-- **Q8 review leads on fixed lines:** combined static and opt-in model review
+- **Q8 model-confirmed leads on the fix hunk:** 30 of 120 registered cases
+  had at least one hunter line confirmed by a second model on the fix hunk.
+  Human-labelled validation is pending.
+  [Confirmation record](docs/evidence/q8-lead-hunter/hunter-confirmed.json)
+- **Q8 review lead reach:** combined static and opt-in model review
   reached 81 of 120 cases (67.5%, 58.7–75.2%), below the preregistered 80%
   target. The model review reached 78 cases, and static sink coverage reached
   50. Among 310 model-confirmed lines, Claude reviewers judged 277 true

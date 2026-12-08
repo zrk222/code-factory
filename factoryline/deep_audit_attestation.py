@@ -2405,11 +2405,15 @@ def _semgrep_rule_json(raw, tool_version):
 
 def _semgrep_rule_groups(rules, lane, sources=None):
     groups = {index: [rule] for index, rule in enumerate(rules)}
-    if (
-        sources is None
-        or lane.get("mode") not in {"pattern-inventory", "sink-coverage"}
-        or lane["tool_version"] != "2.1.0"
-    ):
+    grouped_profile = (
+        lane.get("mode") in {"pattern-inventory", "sink-coverage"}
+        and lane["tool_version"] == "2.1.0"
+    ) or (
+        "runner_binding" in lane
+        and lane.get("mode") == "pattern-limited"
+        and lane["tool_version"] == "1.15.0"
+    )
+    if sources is None or not grouped_profile:
         return list(groups.items())
 
     empty = [
@@ -2880,7 +2884,11 @@ def _native_profile_coverage(
         if not _deep_audit_io._osv_challenges_complete(challenges, covered_obligations):
             errors.append("NATIVE_CHALLENGES_REQUIRED")
     coverage = {
-        "profile_sha256": _deep_audit_io.digest(profile),
+        "profile_sha256": (
+            execution_context["profile_sha256"]
+            if execution_context
+            else _deep_audit_io.digest(profile)
+        ),
         **_local_provider_coverage_identity(lane),
         "schema": "factory.deep-coverage.v1",
         "complete": not errors,
