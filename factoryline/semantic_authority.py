@@ -17,7 +17,7 @@ from pathlib import Path
 import re
 from typing import Any
 
-from .agent_license import normalize_agent_identity
+from .protocol import normalize_agent_identity
 from .oracle_firewall import (
     AUTHORITY,
     AUTHORITY_ORIGINS,

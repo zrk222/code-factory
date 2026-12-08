@@ -504,7 +504,7 @@ jobs:
           PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
         run: >-
           python -m pytest -p pytest_asyncio.plugin -p xdist.plugin -p pytest_cov.plugin
-          -q -n 3 --factory-ci-shard=${{ matrix.shard }}/4
+          -q -n 3 --factory-ci-shard=${{ matrix.shard }}/4 --factory-ci-shard-seed=87
           --junitxml=.factory/test-reports/pytest.xml --durations=20
           --cov=factoryline --cov-branch --cov-report=
       - name: Seal runtime coverage shard

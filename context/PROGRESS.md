@@ -1074,3 +1074,7 @@ Durable SpecLine gate receipts for focused feature work.
 - [2026-12-02 12:49] VERIFY portable-ci-receipt-v1 T3 status=FAIL verify_pass=false
 - [2026-12-02 12:49] DONE portable-ci-receipt-v1 T3 verify_pass=true receipt_seal=cebac58810154e28479a4d4fc215978f422292d51c6c11f1ad2d9f66aefbfdfa
 - [2026-12-02 12:49] DONE portable-ci-receipt-v1 T4 verify_pass=true receipt_seal=2f8729b95dd767ec6853f0fab0d7654673f97d3650a46b994af44af76c9ccebd
+- [2026-12-08 06:06] GATE spec modularity-ci-throughput approver=human strict=True sha=a65b27340d07b9a8
+- [2026-12-08 06:07] GATE plan modularity-ci-throughput approver=human tasks=3 sha=a65b27340d07b9a8
+- [2026-12-08 06:13] GATE spec modularity-ci-throughput approver=human strict=True sha=0d083a13a659a5cc
+- [2026-12-08 06:13] GATE plan modularity-ci-throughput approver=human tasks=3 sha=0d083a13a659a5cc
