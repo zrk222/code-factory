@@ -719,7 +719,7 @@ jobs:
           Path(f".factory/{name}-cadence-exception.json").write_text(json.dumps(value))
           PY
             if [[ "$CORE_0523_EXCEPTION" == "true" ]]; then
-              exception_args=(--cadence-exception .factory/core-0523-cadence-exception.json)
+              exception_args=(--cadence-exception .factory/core-0524-cadence-exception.json)
             elif [[ "$CORE_0522_EXCEPTION" == "true" ]]; then
               exception_args=(--cadence-exception .factory/core-0522-cadence-exception.json)
             elif [[ "$CORE_0521_EXCEPTION" == "true" ]]; then
