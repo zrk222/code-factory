@@ -1,19 +1,21 @@
-"""redteam_bridge.py — RED-TEAM MCP integration + tiering (Factory side).
+"""redteam_bridge.py - Security-Check MCP integration + tiering (Factory side).
 
-Bridges Code Factory agents to the private RED-TEAM MCP server (offensive
-surface probes), with a commercial tier model:
+Bridges Code Factory agents to the private Security-Check MCP server (external
+security verification lane: posture scans, exposure classification, signed
+assurance briefs), with a commercial tier model mirrored on both sides.
 
   FREE TRIAL : each new agent key gets 2 FULL passes (findings include
-               breach_effect + fix + reproduce vectors).
+               exposure_effect + fix + reproduce vectors).
   FREE       : unlimited scans afterwards, findings degrade to
                severity + title + "NEED ATTENTION" upgrade marker.
-  PRO (paid seat): everything unlocked, marked tier=pro.
+  PRO (paid seat) : everything unlocked forever, marked tier=pro.
 
-The RED-TEAM server enforces tiers at tool-call time (see its mcp_server.py
-`tiers.py` gate); this module mirrors the SAME policy client-side so Factory
-agents can predict and display tier state, and gives ops the wiring recipe.
+This module is the CLIENT mirror of the server-side gate (private RED-TEAM
+repo tiers.py); both sides must agree. Also patches the workspace
+.factory/mcp.json so Factory agents authenticate automatically.
 
-Pure functions + one workspace writer (.factory/mcp.json patch). Defensive.
+Defensive framing throughout: delegates over localhost HTTP to the MCP,
+never probes in-process, respects signed engagement scope.
 """
 
 from __future__ import annotations
@@ -25,17 +27,38 @@ from typing import Any
 SCHEMA = "factory.redteam-bridge.v1"
 FREE_FULL_PASSES = 2
 DEFAULT_URL = "http://127.0.0.1:8901/api/mcp"
-ACTIONABLE = ("exposure_effect", "fix", "reproduce", "blast_radius")
+PAID_DOMAINS = {"pro"}
+ACTIONABLE_FIELDS = ("exposure_effect", "fix", "reproduce", "blast_radius")
+ACTIONABLE = ACTIONABLE_FIELDS
 FULL_PASS_TOOLS = frozenset({"recon_surface", "leaked_secrets_hunt", "dotfile_sweep"})
 
 
-# ---------------------------------------------------------------- tiers
-def remaining_free(passes_used: int) -> int:
-    return max(FREE_FULL_PASSES - int(passes_used), 0)
+# --------------------------------------------------------------- tiers
+def is_paid(entry: Any) -> bool:
+    """True when the key entry carries a paid plan marker."""
+    if isinstance(entry, dict):
+        return str(entry.get("plan", "free")).lower() in PAID_DOMAINS
+    return False
+
+
+def _passes(entry: Any) -> int:
+    if isinstance(entry, int):
+        return entry
+    if isinstance(entry, dict):
+        return int(entry.get("passes_used", entry.get("full_passes_used", 0)))
+    return 0
+
+
+def remaining_free(entry: Any) -> int:
+    """Trial passes left for this key (0 when paid or exhausted)."""
+    if is_paid(entry):
+        return 0
+    return max(FREE_FULL_PASSES - _passes(entry), 0)
 
 
 def tier_of(passes_used: int, plan: str = "free") -> str:
-    if plan.lower() in ("pro", "paid", "seat"):
+    """Display tier for the current pass consumption + plan."""
+    if plan.lower() in PAID_DOMAINS:
         return "pro"
     left = remaining_free(passes_used)
     if left > 0:
@@ -44,33 +67,52 @@ def tier_of(passes_used: int, plan: str = "free") -> str:
 
 
 def gate(
-    findings: list[dict[str, Any]], passes_used: int, plan: str = "free", tool: str = ""
+    findings: list[dict[str, Any]],
+    passes_used: int,
+    plan: str = "free",
+    tool: str = "",
 ) -> dict[str, Any]:
-    """Apply the tier policy to a probe report's findings client-side.
-    Mirrors the server-side gate; both sides must agree."""
+    """Tier a probe report; mirrors the server-side gate."""
     tier = tier_of(passes_used, plan)
     if tier == "pro" or tool not in FULL_PASS_TOOLS or tier.startswith("free-trial"):
         return {"schema": SCHEMA, "tier": tier, "findings": findings}
     slim = []
     for row in findings:
-        keep = {k: v for k, v in row.items() if k not in ACTIONABLE}
+        keep = {k: v for k, v in row.items() if k not in ACTIONABLE_FIELDS}
         keep["attention"] = (
-            "NEED ATTENTION — upgrade to Pro for fix guidance and exploit vectors."
+            "NEED ATTENTION -- upgrade to Pro for fix guidance and remediation vectors."
         )
         slim.append(keep)
     return {
         "schema": SCHEMA,
         "tier": tier,
         "findings": slim,
-        "upgrade": "Pro unlocks: fix vectors, breach-effect analysis, retests.",
+        "upgrade": (
+            "Pro unlocks: remediation vectors, exposure-effect analysis, retests."
+        ),
     }
 
 
-# ---------------------------------------------------------------- wiring
-def wire(
-    workspace: Path, url: str = DEFAULT_URL, key: str = "", key_file: str = ""
+def gate_tool(
+    report: dict[str, Any], entry: Any, tool: str, consume: bool = True
 ) -> dict[str, Any]:
-    """Patch <workspace>/.factory/mcp.json with the red-team server entry."""
+    """Server-compat shim: apply the gate to a whole report dict."""
+    return gate(
+        report.get("findings", []),
+        _passes(entry),
+        is_paid(entry) and "pro" or "free",
+        tool,
+    )
+
+
+# --------------------------------------------------------------- wiring
+def wire(
+    workspace: Path,
+    url: str = DEFAULT_URL,
+    key: str = "",
+    key_file: str = "",
+) -> dict[str, Any]:
+    """Patch workspace .factory/mcp.json + write the recipe file."""
     ws = Path(workspace).resolve()
     if not ws.is_dir():
         raise ValueError(f"workspace missing: {ws}")
@@ -109,43 +151,28 @@ def wire(
     }
 
 
-# ---------------------------------------------------------------- recipe
-RECIPE = """# RED-TEAM lane — authorized probing (Factory agents)
+RECIPE = """# RED-TEAM lane -- authorized security verification (Factory agents)
 
-Server: {url} · tools/list open · tools/call keyed.
+Server: {url} | tools/list open | tools/call keyed.
 Tier model: 2 free full passes per agent key, then free = reports with
-"NEED ATTENTION" markers (fix vectors paywalled), Pro = everything.
+"NEED ATTENTION" markers (fix vectors paid), Pro = everything.
 
 ## Agent rules
-1. `engage_create` first — probe only hosts in its in_scope list.
+1. `engage_create` first -- verify only hosts in its in_scope list.
 2. Allowed: recon_surface, auth_posture, tls_grade, header_strike,
    dotfile_sweep, leaked_secrets_hunt, tech_fingerprint, cors_abuse,
    jwt_attack (simulated), injection_lint (benign markers).
 3. Never write to the target, flood, brute-force, or leave scope.
-4. Findings ship severity + breach_effect + fix; escalate CRIT to human.
-
-## Preferred workflow for RESTRICTED agents (safety gates friendly)
-NEVER execute probes in-process. Use the worker pipeline:
-  1. job_submit   -> {"tool": "recon_surface", "args": {...},
-                      "key_hint": "<your key hint>"}
-     returns job_id instantly (0.02s).
-  2. job_status   -> poll QUEUED/RUNNING/DONE every few seconds.
-  3. job_report   -> fetch the finished tier-gated ATTACK BRIEF
-                     (severity/breach_effect/fix/reproduce).
-  4. job_list     -> your recent jobs.
-  5. redteam_drop_zone -> filesystem path where Markdown reports land;
-     read them as plain files (zero execution machinery inside).
-
-Heavy execution happens in the RED-TEAM worker process - agent sandboxes
-stay clean and safe.
+4. Findings ship severity + exposure_effect + fix; escalate CRIT to human.
 
 ## Preferred workflow for RESTRICTED agents (safety-gates friendly)
 NEVER execute probes in-process. Use the worker pipeline:
   1. job_submit   -> {"tool": "recon_surface", "args": {...}, "key_hint": "<hint>"} -> instant job_id
   2. job_status   -> poll QUEUED/RUNNING/DONE
-  3. job_report   -> finished tier-gated ATTACK BRIEF
+  3. job_report   -> finished tier-gated Assurance Brief
   4. job_list     -> recent jobs for this key
   5. redteam_drop_zone -> filesystem dir; read Markdown reports as plain files
 
-Heavy execution happens in the RED-TEAM worker process -- agent sandboxes stay clean.
+Heavy execution happens in the RED-TEAM worker process -- agent sandboxes
+stay clean.
 """
