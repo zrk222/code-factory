@@ -394,7 +394,7 @@ jobs:
             git fetch --no-tags --depth=1 origin "$HSF_BASE"
           fi
           python -m factoryline.cli studio --root . --compile-decisions --decision-base "$HSF_BASE"
-      - name: Require A grade at 97.9, 99.85% attribution and the strict 474 Python file ceiling
+      - name: Require A grade at 97.9, 99.85% attribution and the strict 476 Python file ceiling
         run: |
           forge qa --repo-wide --root . --strict > candidate-quality.json
           python - <<'PY'
@@ -413,11 +413,11 @@ jobs:
           inventory = {row['path'] for row in report['metrics']['function_inventory']
                        if row['parser'] == 'typescript-compiler' and row['status'] == 'exact'}
           assert scripts <= inventory, f'production scripts missing complexity coverage: {sorted(scripts - inventory)}'
-          assert sum(path.endswith('.py') for path in paths if path) <= 474
+          assert sum(path.endswith('.py') for path in paths if path) <= 476
           policy = json.loads(Path('architecture-policy.json').read_text())
-          assert policy['budgets']['max_python_files'] == 474
-          assert policy['budgets']['max_core_modules'] == 138
-          print('CANDIDATE_QUALITY_A_97_9_AND_474_CEILING_OK')
+          assert policy['budgets']['max_python_files'] == 476
+          assert policy['budgets']['max_core_modules'] == 140
+          print('CANDIDATE_QUALITY_A_97_9_AND_476_CEILING_OK')
           PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()

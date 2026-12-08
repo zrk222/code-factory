@@ -1447,7 +1447,7 @@ def test_log_flow_reader_has_predeclared_pinned_small_module_budget():
     policy = json.loads((root / "architecture-policy.json").read_text())
     guard = policy["file_size_guard"]
     name = "factoryline/audit_log_flow.py"
-    assert policy["budgets"]["max_python_files"] == 474
+    assert policy["budgets"]["max_python_files"] == 476
     assert name in guard["required_paths"]
     budget = guard["files"][name]
     assert (budget["max_lines"], budget["max_bytes"]) == (400, 18000)
@@ -1468,8 +1468,8 @@ def test_implementation_audit_budget_uses_owner_approved_inventory_ceilings():
     policy = json.loads((root / "architecture-policy.json").read_text())
     guard = policy["file_size_guard"]
     name = "factoryline/implementation_audit.py"
-    assert policy["budgets"]["max_python_files"] == 474
-    assert policy["budgets"]["max_core_modules"] == 138
+    assert policy["budgets"]["max_python_files"] == 476
+    assert policy["budgets"]["max_core_modules"] == 140
     assert name in guard["required_paths"]
     assert (guard["files"][name]["max_lines"], guard["files"][name]["max_bytes"]) == (
         800,

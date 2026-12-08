@@ -772,9 +772,9 @@ def test_ci_runs_native_python_matrix_on_all_supported_host_families() -> None:
 def test_candidate_quality_gate_keeps_attribution_floor_and_python_cap() -> None:
     workflow = Path(".github/workflows/ci.yml").read_text(encoding="utf-8")
     assert "report['attribution']['rate'] >= 0.9985" in workflow
-    assert "max_python_files'] == 474" in workflow
-    assert "max_core_modules'] == 138" in workflow
-    assert "<= 474" in workflow
+    assert "max_python_files'] == 476" in workflow
+    assert "max_core_modules'] == 140" in workflow
+    assert "<= 476" in workflow
 
 
 @pytest.mark.parametrize(

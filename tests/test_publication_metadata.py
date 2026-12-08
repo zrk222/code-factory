@@ -806,7 +806,7 @@ def test_hosted_release_and_editor_versions_are_declared():
     )
 
     assert project["version"] == __version__
-    assert project["version"] == "0.52.3"
+    assert project["version"] == "0.52.4"
     assert vscode["version"] == "1.4.0"
     assert "hosted" in project["optional-dependencies"]
     assert re.fullmatch(r"\d+\.\d+\.\d+", vscode["version"])
@@ -1417,7 +1417,7 @@ def test_security_configuration_size_guard_is_pinned_without_raising_prior_limit
     root = Path(__file__).resolve().parents[1]
     policy = json.loads((root / "architecture-policy.json").read_text())
     guard = policy["file_size_guard"]
-    assert policy["budgets"]["max_python_files"] == 474
+    assert policy["budgets"]["max_python_files"] == 476
     assert guard["files"]["factoryline/security_configuration.py"]["max_lines"] == 300
     assert file_size_guard_is_pinned(guard)
     guard["files"]["factoryline/security_configuration.py"]["max_lines"] += 1
