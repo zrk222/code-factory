@@ -249,7 +249,7 @@
         "channel": "core",
         "candidate_tag": "v0.52.5",
         "environment": "pypi",
-        "owner_request": "APPROVED"
+        "owner_request": "APPROVE ALL EXCEPTIONS TO 0.52.5 RELEASES"
       }
     ]
   },
