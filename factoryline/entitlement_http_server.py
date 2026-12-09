@@ -6,12 +6,10 @@ from __future__ import annotations
 import json
 import logging
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 
 from .cli_enterprise import (
     ServiceConfig,
     ServiceState,
-    activate_with_license_key,
     handle_stripe_event,
     verify_stripe_signature,
 )
