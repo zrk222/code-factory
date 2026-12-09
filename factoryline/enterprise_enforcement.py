@@ -1486,12 +1486,9 @@ class CommercialGate:
                         "period entitlement)."
                     )
                 else:
-                    entitlement_invalid_reason = (
-                        "no entitlement covers this seat subject; if you have "
-                        "paid, run factory commercial activate --service-url "
-                        "<url> --license-key <key> (checkout email and git "
-                        "email may differ only in case, which is tolerated)"
-                    )
+                    # Never-paid keeps reason None: callers must surface
+                    # UPGRADE_REQUIRED (not ENTITLEMENT_INVALID) for free users.
+                    entitlement_invalid_reason = None
         return entitlement_valid, entitlement_invalid_reason
 
     def admit(
