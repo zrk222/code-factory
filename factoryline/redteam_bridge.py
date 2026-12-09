@@ -338,6 +338,25 @@ def fetch_tools(url: str, key: str = "", timeout: float = 5.0) -> list[str]:
         return parse_tools(raw, r.headers.get("content-type", ""))
 
 
+def _doctor_refusal(target: str, allow_remote: bool) -> dict[str, Any] | None:
+    report = {"schema": SCHEMA, "url": target or None}
+    if not target:
+        return {**report, "state": "NOT_WIRED", "detail": "run: factory redteam wire"}
+    if not _is_loopback(target) and not allow_remote:
+        return {
+            **report,
+            "state": "REFUSED_REMOTE",
+            "detail": "non-loopback URL; pass --allow-remote to send the key there",
+        }
+    return None
+
+
+def _doctor_surface_report(report: dict[str, Any], live: list[str]) -> dict[str, Any]:
+    surface = verify_tool_surface(live)
+    state = "OK" if surface["complete"] else "TRUNCATED"
+    return {**report, "state": state, "surface": surface, "tools_live": len(live)}
+
+
 def doctor(
     workspace: Path,
     url: str = "",
@@ -349,23 +368,20 @@ def doctor(
     state OK -> 0, TRUNCATED -> 1, NOT_WIRED / REFUSED_REMOTE / UNREACHABLE -> 2."""
     _, entry = _config_entry(workspace)
     target = url or (entry or {}).get("url") or ""
-    report: dict[str, Any] = {"schema": SCHEMA, "url": target or None}
-    if not target:
-        return {**report, "state": "NOT_WIRED", "detail": "run: factory redteam wire"}
-    if not _is_loopback(target) and not allow_remote:
-        return {
-            **report,
-            "state": "REFUSED_REMOTE",
-            "detail": "non-loopback URL; pass --allow-remote to send the key there",
-        }
+    report = _doctor_refusal(target, allow_remote)
+    if report is not None:
+        return report
     auth = str(((entry or {}).get("headers") or {}).get("authorization", ""))
     try:
         live = fetch(target, auth.removeprefix("Bearer ").strip(), timeout)
     except (urllib.error.URLError, OSError, ValueError) as exc:
-        return {**report, "state": "UNREACHABLE", "detail": str(exc)[:200]}
-    surface = verify_tool_surface(live)
-    state = "OK" if surface["complete"] else "TRUNCATED"
-    return {**report, "state": state, "surface": surface, "tools_live": len(live)}
+        return {
+            "schema": SCHEMA,
+            "url": target or None,
+            "state": "UNREACHABLE",
+            "detail": str(exc)[:200],
+        }
+    return _doctor_surface_report({"schema": SCHEMA, "url": target}, live)
 
 
 _EXIT = {"OK": 0, "TRUNCATED": 1}

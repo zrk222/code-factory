@@ -195,6 +195,37 @@ def _wired(tmp_path, url):
     return tmp_path
 
 
+def test_doctor_refusal_handles_unwired_and_remote_targets():
+    unwired = rb._doctor_refusal("", allow_remote=False)
+    assert unwired["state"] == "NOT_WIRED"
+    remote = rb._doctor_refusal("https://example.test/mcp", allow_remote=False)
+    assert remote["state"] == "REFUSED_REMOTE"
+
+
+def test_doctor_surface_report_requires_the_complete_tool_surface():
+    complete = rb._doctor_surface_report(
+        {"schema": rb.SCHEMA, "url": rb.DEFAULT_URL},
+        sorted(rb.EXPECTED_TOOLS_V2),
+    )
+    assert complete["state"] == "OK" and complete["tools_live"] == 25
+    truncated = rb._doctor_surface_report(
+        {"schema": rb.SCHEMA, "url": rb.DEFAULT_URL},
+        sorted(rb.EXPECTED_TOOLS_V2 - {"jwt_attack"}),
+    )
+    assert truncated["state"] == "TRUNCATED"
+
+
+def test_fetch_tools_sends_tools_list_and_authenticates_request():
+    seen = []
+    server, url = _serve(["platform_health"], seen)
+    try:
+        assert rb.fetch_tools(url, key="local_test_key") == ["platform_health"]
+    finally:
+        server.shutdown()
+    assert seen[0][0] == {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+    assert seen[0][1] == "Bearer local_test_key"
+
+
 def test_doctor_ok_when_server_offers_the_full_surface(tmp_path):
     seen = []
     server, url = _serve(sorted(rb.EXPECTED_TOOLS_V2), seen)
