@@ -795,9 +795,12 @@ def _run_doctor_checks(
     cache = _load_doctor_cache() if use_cache else None
     cache_out = dict(cache) if cache is not None else None
     with ThreadPoolExecutor(max_workers=4) as pool:
-        results = list(
-            pool.map(lambda m: check_one(m, cache=cache, cache_out=cache_out), mods)
+        runner = (
+            (lambda m: check_one(m, cache=cache, cache_out=cache_out))
+            if cache is not None
+            else check_one
         )
+        results = list(pool.map(runner, mods))
     if cache_out is not None and cache_out != cache:
         _save_doctor_cache(cache_out)
     return mods, results
