@@ -4429,86 +4429,32 @@ def _security_call_source_tainted(node, requests, parameters, aliases):
     )
 
 
-def _security_scope_helper_table(scope):
-    """Build per-scope helper binding steps once for a single scan tree."""
-    cached = getattr(scope, "_security_helper_table", None)
-    if cached is not None:
-        return cached
-    from . import review_audits as audit
-
-    body = _security_scope_body(scope)
-    has_func = any(
-        isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) for item in body
-    )
-    if not has_func:
-        table = (False, {}, ())
-        scope._security_helper_table = table
-        return table
-    bindings = {}
-    steps = []
-    for item in body:
-        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            bindings[item.name] = item
-            steps.append((item, True, item.name, item))
-        else:
-            bound = audit._bound_names(item)
-            value = getattr(item, "value", None)
-            targets = getattr(item, "targets", [getattr(item, "target", None)])
-            alias_src = (
-                value.id
-                if isinstance(value, ast.Name)
-                and len(targets) == 1
-                and isinstance(targets[0], ast.Name)
-                else None
-            )
-            alias_target = targets[0].id if alias_src is not None else None
-            alias = bindings.get(alias_src) if alias_src is not None else None
-            for bound_name in bound:
-                bindings[bound_name] = alias if bound_name == alias_target else None
-            steps.append((item, False, bound, (alias_src, alias_target)))
-    table = (True, bindings, tuple(steps))
-    scope._security_helper_table = table
-    return table
-
-
-def _security_prefix_helper_binding(steps, stop_statement, name):
-    bindings = {}
-    for item, is_func, info, payload in steps:
-        if item is stop_statement:
-            break
-        if is_func:
-            bindings[info] = payload
-        else:
-            alias_src, alias_target = payload
-            alias = bindings.get(alias_src) if alias_src is not None else None
-            for bound_name in info:
-                bindings[bound_name] = alias if bound_name == alias_target else None
-    return bindings.get(name)
-
-
 def _security_local_helper_definition(call):
     if not isinstance(call.func, ast.Name):
         return None
+    from .audit_action_refs import (
+        _security_prefix_helper_binding,
+        _security_scope_helper_table,
+    )
+
     name = call.func.id
     scope = current = getattr(call, "_security_lexical_scope", None)
     flow_stmt = getattr(call, "_security_flow_statement", None)
     while scope is not None:
-        has_func, full_bindings, steps = _security_scope_helper_table(scope)
-        if isinstance(scope, ast.Module):
-            if not has_func:
-                return None
-            if scope is current:
-                return _security_prefix_helper_binding(steps, flow_stmt, name)
-            return full_bindings.get(name)
+        has_func, full_bindings, steps = _security_scope_helper_table(
+            scope, _security_scope_body
+        )
         local = getattr(scope, "_security_local_names", set()) | getattr(
             scope, "_security_parameter_names", set()
         )
-        if name in local:
+        if isinstance(scope, ast.Module) or name in local:
             if not has_func:
                 return None
-            if scope is current:
-                return _security_prefix_helper_binding(steps, flow_stmt, name)
-            return full_bindings.get(name)
+            return (
+                _security_prefix_helper_binding(steps, flow_stmt, name)
+                if scope is current
+                else full_bindings.get(name)
+            )
         if name in _security_scope_declared_names(scope, ast.Global):
             scope = _security_module_scope(scope)
         else:

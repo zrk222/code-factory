@@ -253,7 +253,7 @@ def iter_source_files(root: Path, exclude: set[str] | None = None) -> Iterator[P
                 yield base / name
 
 
-def scan_text(text: str, lang: str, rel: str) -> list[Finding]:
+def _scan_text(text: str, lang: str, rel: str) -> list[Finding]:
     findings: list[Finding] = []
     rules = RULES.get(lang, [])
     if not rules:
@@ -289,7 +289,7 @@ def scan_file(path: Path, lang: str, root: Path | None = None) -> list[Finding]:
         if root and str(path).startswith(str(root))
         else path.as_posix()
     )
-    return scan_text(text, lang, rel)
+    return _scan_text(text, lang, rel)
 
 
 def _scan_one_cached(
@@ -305,8 +305,34 @@ def _scan_one_cached(
     if hit and hit.get("sha256") == digest:
         return rel, digest, [Finding(**d) for d in hit["findings"]], True
     text = raw.decode("utf-8", errors="replace")
-    found = scan_text(text, EXT_LANG[path.suffix.lower()], rel)
+    found = _scan_text(text, EXT_LANG[path.suffix.lower()], rel)
     return rel, digest, found, False
+
+
+def _scan_files_python(
+    root: Path, file_list: list[Path], cache: dict
+) -> tuple[list[Finding], dict, int]:
+    if len(file_list) >= 32:
+        workers = min(8, os.cpu_count() or 4)
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            scanned = list(
+                pool.map(lambda p: _scan_one_cached(p, root, cache), file_list)
+            )
+    else:
+        scanned = [_scan_one_cached(p, root, cache) for p in file_list]
+    findings: list[Finding] = []
+    cached_files: dict = {}
+    cache_hits = 0
+    for rel, digest, found, is_hit in scanned:
+        if is_hit:
+            cache_hits += 1
+        if digest:
+            cached_files[rel] = {
+                "sha256": digest,
+                "findings": [asdict(f) for f in found],
+            }
+        findings.extend(found)
+    return findings, cached_files, cache_hits
 
 
 def scan_tree(
@@ -325,49 +351,25 @@ def scan_tree(
     unchanged files are not rescanned (Python engine only)."""
     root = root.resolve()
     if engine == "rust":
-        try:
-            from . import sensors_rs as _rs  # built wheel (sensors_rs.pyd)
-        except ImportError:
-            if engine == "rust":
-                raise
-        else:
-            report = dict(
-                _rs.scan_tree_py(str(root), sorted(exclude) if exclude else None)
-            )
-            report["by_language"] = _by_language(report["findings"])
-            return report
+        from . import sensors_rs as _rs  # built wheel (sensors_rs.pyd)
+
+        report = dict(_rs.scan_tree_py(str(root), sorted(exclude) if exclude else None))
+        report["by_language"] = _by_language(report["findings"])
+        return report
     cache = _load_cache(cache_path)
-    new_cache: dict = {"ruleset": _ruleset_fingerprint(), "files": {}}
-    findings: list[Finding] = []
     file_list = (
         list(files) if files is not None else list(iter_source_files(root, exclude))
     )
-    if len(file_list) >= 32:
-        workers = min(8, os.cpu_count() or 4)
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            scanned = list(
-                pool.map(lambda p: _scan_one_cached(p, root, cache), file_list)
-            )
-    else:
-        scanned = [_scan_one_cached(p, root, cache) for p in file_list]
-    files_scanned = len(scanned)
-    cache_hits = 0
-    for rel, digest, found, is_hit in scanned:
-        if is_hit:
-            cache_hits += 1
-        if digest:
-            new_cache["files"][rel] = {
-                "sha256": digest,
-                "findings": [asdict(f) for f in found],
-            }
-        findings.extend(found)
+    findings, cached_files, cache_hits = _scan_files_python(root, file_list, cache)
     if cache_path:
-        _save_cache(cache_path, new_cache)
+        _save_cache(
+            cache_path, {"ruleset": _ruleset_fingerprint(), "files": cached_files}
+        )
     findings = _dedupe_sorted(findings)
     return {
         "schema": "factory.security-sensor-findings.v1",
         "root": str(root),
-        "files_scanned": files_scanned,
+        "files_scanned": len(file_list),
         "cache_hits": cache_hits,
         "finding_count": len(findings),
         "engine": "python",

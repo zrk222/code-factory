@@ -7,6 +7,7 @@ import hashlib
 import ast
 import re
 import json
+import threading
 from collections import Counter, OrderedDict
 from contextvars import ContextVar
 from copy import deepcopy
@@ -3226,3 +3227,99 @@ def _predicate_argument(node):
         isinstance(node, ast.Attribute)
         and not isinstance(node.ctx, (ast.Store, ast.Del))
     )
+
+
+def _security_scope_helper_table(scope, scope_body):
+    cached = getattr(scope, "_security_helper_table", None)
+    if cached is not None:
+        return cached
+    from . import review_audits as audit
+
+    body = scope_body(scope)
+    if not any(isinstance(i, (ast.FunctionDef, ast.AsyncFunctionDef)) for i in body):
+        table = (False, {}, ())
+        scope._security_helper_table = table
+        return table
+    bindings, steps = {}, []
+    for item in body:
+        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            bindings[item.name] = item
+            steps.append((item, True, item.name, item))
+            continue
+        bound = audit._bound_names(item)
+        value = getattr(item, "value", None)
+        targets = getattr(item, "targets", [getattr(item, "target", None)])
+        alias_target = (
+            targets[0].id
+            if len(targets) == 1 and isinstance(targets[0], ast.Name)
+            else None
+        )
+        alias_src = value.id if alias_target and isinstance(value, ast.Name) else None
+        alias = bindings.get(alias_src) if alias_src is not None else None
+        for bound_name in bound:
+            bindings[bound_name] = alias if bound_name == alias_target else None
+        steps.append((item, False, bound, (alias_src, alias_target)))
+    table = (True, bindings, tuple(steps))
+    scope._security_helper_table = table
+    return table
+
+
+def _security_prefix_helper_binding(steps, stop_statement, name):
+    bindings = {}
+    for item, is_func, info, payload in steps:
+        if item is stop_statement:
+            break
+        if is_func:
+            bindings[info] = payload
+            continue
+        alias_src, alias_target = payload
+        alias = bindings.get(alias_src) if alias_src is not None else None
+        for bound_name in info:
+            bindings[bound_name] = alias if bound_name == alias_target else None
+    return bindings.get(name)
+
+
+_PROTOCOL_CATALOG_LOCK = threading.Lock()
+_PROTOCOL_CATALOG_CACHE: dict = {}
+
+
+def _cached_protocol_catalog(raw, expected_sha, reader):
+    from types import MappingProxyType
+
+    if not isinstance(raw, bytes):
+        return (), {}
+    key = (raw, expected_sha)
+    with _PROTOCOL_CATALOG_LOCK:
+        hit = _PROTOCOL_CATALOG_CACHE.get(key)
+    if hit is not None:
+        return hit
+    facts = tuple(MappingProxyType(fact) for fact in reader(raw))
+    grouped = {}
+    for fact in facts:
+        grouped.setdefault(fact["value"], []).append(fact)
+    entry = (facts, {v: tuple(items) for v, items in grouped.items()})
+    with _PROTOCOL_CATALOG_LOCK:
+        if len(_PROTOCOL_CATALOG_CACHE) >= 4:
+            _PROTOCOL_CATALOG_CACHE.clear()
+        _PROTOCOL_CATALOG_CACHE[key] = entry
+    return entry
+
+
+def _valid_owned_roots(query_facts, roots) -> bool:
+    if not roots:
+        return False
+    valid_roots = getattr(query_facts, "valid_roots", None)
+    if valid_roots is None:
+        valid_roots = set()
+        query_facts.valid_roots = valid_roots
+    try:
+        if roots in valid_roots:
+            return True
+    except TypeError:
+        return False
+    nodes = query_facts.nodes
+    if any(nodes.get(id(node), (None,))[0] is not node for node in roots):
+        return False
+    if all(type(node).__eq__ is object.__eq__ for node in roots):
+        valid_roots.add(roots)
+    return True

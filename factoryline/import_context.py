@@ -325,26 +325,11 @@ def _owned_ast_query_facts(epoch, roots, *, source=None):
         return None
     if epoch.query_facts is None:
         epoch.query_facts = SimpleNamespace(
-            nodes=_owned_ast_query_nodes(epoch),
-            bindings={},
-            imports={},
-            bound_names={},
-            valid_roots=set(),
+            nodes=_owned_ast_query_nodes(epoch), bindings={}, imports={}, bound_names={}
         )
-    valid_roots = epoch.query_facts.valid_roots
-    if not roots:
-        return None
-    try:
-        if roots in valid_roots:
-            return epoch.query_facts
-    except TypeError:
-        return None
-    nodes = epoch.query_facts.nodes
-    if any(nodes.get(id(node), (None,))[0] is not node for node in roots):
-        return None
-    if all(type(node).__eq__ is object.__eq__ for node in roots):
-        valid_roots.add(roots)
-    return epoch.query_facts
+    from .audit_action_refs import _valid_owned_roots
+
+    return epoch.query_facts if _valid_owned_roots(epoch.query_facts, roots) else None
 
 
 def binding_walker_epoch():

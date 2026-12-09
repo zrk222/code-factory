@@ -694,3 +694,138 @@ def run(args: Any) -> int:
     if args.cmd == "journey":
         return _run_journey(args)
     return _run_efficiency(args)
+
+
+def _doctor_cache_path() -> Path:
+    return Path.home() / ".factoryline" / "cache" / "doctor-v1.json"
+
+
+def _load_doctor_cache() -> dict:
+    try:
+        data = json.loads(_doctor_cache_path().read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_doctor_cache(cache: dict) -> None:
+    try:
+        path = _doctor_cache_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(cache, sort_keys=True), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _doctor_module_fingerprint(module: Any, binary: str | None) -> str | None:
+    if not module.installed or not binary:
+        return None
+    try:
+        st = Path(binary).stat()
+    except OSError:
+        return None
+    extra = ""
+    if module.name == "forgeline":
+        ts_suffixes, _, complete = project_script_inventory(Path.cwd())
+        extra = f"|ts={sorted(ts_suffixes)}|ok={complete}|node_path={os.environ.get('NODE_PATH', '')}"
+    from .contract import MODULES
+    from .protocol import package_version
+
+    pkg_ver = package_version(MODULES[module.name]["pip"])
+    return f"{module.name}|{binary}|{st.st_size}|{st.st_mtime_ns}|{pkg_ver}{extra}"
+
+
+def _doctor_probe_module(
+    module: Any,
+    binary: str | None,
+    probe_help,
+    workflow_canary,
+    cache: dict | None,
+    cache_out: dict | None,
+) -> tuple[str | None, dict]:
+    from concurrent.futures import ThreadPoolExecutor
+
+    fp = _doctor_module_fingerprint(module, binary) if cache is not None else None
+    cached = cache.get(module.name) if cache is not None and fp else None
+    if isinstance(cached, dict) and cached.get("fingerprint") == fp:
+        return cached.get("help_text"), dict(cached["workflow"])
+    if module.installed:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            help_future = pool.submit(probe_help, module)
+            workflow = workflow_canary(module)
+            help_text = help_future.result()
+    else:
+        help_text, workflow = None, workflow_canary(module)
+    if (
+        cache_out is not None
+        and fp
+        and workflow.get("ok")
+        and workflow.get("provenance_ok")
+    ):
+        cache_out[module.name] = {
+            "fingerprint": fp,
+            "help_text": help_text,
+            "workflow": dict(workflow),
+        }
+    return help_text, workflow
+
+
+def _run_canary_batch(suffixes: list[str], run_one, compiler_path, *, parallel: bool):
+    from concurrent.futures import ThreadPoolExecutor
+
+    if len(suffixes) > 1 and parallel:
+        if any(s != "py" for s in suffixes):
+            compiler_path()
+        with ThreadPoolExecutor(max_workers=min(4, len(suffixes))) as pool:
+            return list(pool.map(run_one, suffixes))
+    return [run_one(s) for s in suffixes]
+
+
+def _run_doctor_checks(
+    mods: list, check_one, *, no_cache: bool, default_hooks: bool
+) -> tuple[list, list]:
+    from concurrent.futures import ThreadPoolExecutor
+
+    use_cache = (
+        not no_cache
+        and default_hooks
+        and not os.environ.get("PYTEST_CURRENT_TEST")
+        and os.environ.get("FACTORY_DOCTOR_CACHE") != "0"
+    )
+    cache = _load_doctor_cache() if use_cache else None
+    cache_out = dict(cache) if cache is not None else None
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(
+            pool.map(lambda m: check_one(m, cache=cache, cache_out=cache_out), mods)
+        )
+    if cache_out is not None and cache_out != cache:
+        _save_doctor_cache(cache_out)
+    return mods, results
+
+
+def _build_doctor_check_result(
+    module: Any, binary: str | None, help_text: str | None, workflow: dict
+) -> tuple[Any, dict]:
+    from .contract import MODULES
+    from .protocol import compatibility, package_version
+
+    prov = workflow.get("provenance")
+    reported = prov.get("version") if isinstance(prov, dict) else None
+    reported = reported if isinstance(reported, str) else None
+    meta = MODULES[module.name]
+    check = compatibility(module.name, meta, help_text, reported_version=reported)
+    meta_ver = package_version(meta["pip"])
+    workflow["binary"] = binary
+    workflow["version_mismatch"] = bool(reported and meta_ver and reported != meta_ver)
+    return check, workflow
+
+
+def _add_assemble_subparser(sub: Any) -> None:
+    s = sub.add_parser("assemble", help="run the assembly line for a feature")
+    s.add_argument("feature")
+    s.add_argument("--root", default=".")
+    s.add_argument("--dry-run", action="store_true")
+    s.add_argument(
+        "--release-contract",
+        help="explicit release contract path to carry into stage receipts",
+    )
