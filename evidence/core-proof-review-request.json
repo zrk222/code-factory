@@ -133,6 +133,65 @@
       ],
       "read_only": true,
       "safe_to_skip": false
+    },
+    {
+      "name": "native-first-proof-runtime-and-hsf",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "--junitxml=.factory/github-proof-review/native-first-proof-runtime.xml",
+        "tests/test_studio.py::test_hsf_decision_rows_follow_the_compiler_workflow_trace_name",
+        "tests/test_e2e_proof.py",
+        "tests/test_adoption.py::test_t3_reviewed_snapshot_binds_proof_to_the_changed_git_candidate"
+      ],
+      "inputs": [
+        ".github/workflows/ci.yml",
+        "context/PROGRESS.md",
+        "docs/T3_CODE.md",
+        "evidence/core-proof-review-request.json",
+        "examples/polyglot-first-proof/goldens/polyglot_first_proof_decisions/cases.jsonl",
+        "examples/polyglot-first-proof/specs/decisions.yaml",
+        "factoryline/adoption.py",
+        "factoryline/cli_first_lap.py",
+        "factoryline/cli_studio.py",
+        "factoryline/e2e_proof.py",
+        "factoryline/studio.py",
+        "plans/polyglot-first-proof.md",
+        "specs/polyglot-first-proof.md",
+        "tests/test_adoption.py",
+        "tests/test_e2e_proof.py",
+        "tests/test_studio.py"
+      ],
+      "outputs": [
+        ".factory/github-proof-review/native-first-proof-runtime.xml"
+      ],
+      "read_only": true,
+      "safe_to_skip": false
+    },
+    {
+      "name": "native-first-proof-worker-evidence",
+      "command": [
+        "node",
+        "--test",
+        "scripts/t3_checkpoint_projection.test.mjs",
+        "scripts/verify_worker_cves.test.mjs"
+      ],
+      "inputs": [
+        ".github/workflows/ci.yml",
+        ".github/workflows/worker-verification.yml",
+        "evidence/core-proof-review-request.json",
+        "scripts/t3_checkpoint_projection.mjs",
+        "scripts/t3_checkpoint_projection.test.mjs",
+        "scripts/verify_codeql_structural.mjs",
+        "scripts/verify_polyglot_qualification.mjs",
+        "scripts/verify_worker_cves.test.mjs",
+        "tests/qualify_native_first_proof.mjs"
+      ],
+      "outputs": [],
+      "read_only": true,
+      "safe_to_skip": false
     }
   ]
 }

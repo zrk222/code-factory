@@ -3169,3 +3169,19 @@ def test_serve_activity_publishes_a_bounded_live_record(tmp_path, monkeypatch, c
     assert live_record(viewer) == {"port": 12345}
     viewer.write_bytes(b" " * 65_537)
     assert live_record(viewer) == {}
+
+
+def test_hsf_decision_rows_follow_the_compiler_workflow_trace_name():
+    from factoryline.cli_studio import _decision_rows
+
+    source = b"""workflow_spec: polyglot_first_proof_decisions
+steps:
+- id: decide
+  type: branch
+  rules:
+  - if: current
+    then: {status: CAUGHT}
+"""
+    assert _decision_rows("polyglot_first_proof_decisions", source) == [
+        "polyglot_first_proof_decisions.yaml#decide.rules[0]"
+    ]
