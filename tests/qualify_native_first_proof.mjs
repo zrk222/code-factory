@@ -79,4 +79,13 @@ function qualify(language) {
   }
 }
 
-for (const language of process.argv.slice(2)) qualify(language);
+const languages = process.argv.slice(2);
+assert.ok(languages.length, "select at least one native language");
+for (const language of languages) {
+  try {
+    qualify(language);
+  } catch (error) {
+    console.error(language, error.message);
+    process.exitCode = 1;
+  }
+}
