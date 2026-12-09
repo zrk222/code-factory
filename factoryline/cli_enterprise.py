@@ -738,14 +738,16 @@ def verify_stripe_signature(
     """
     if not signature_header or not secret:
         return False
-    timestamp: str | None = None
-    signatures: list[str] = []
-    for part in signature_header.split(","):
-        part = part.strip()
-        if part.startswith("t="):
-            timestamp = part[2:]
-        elif part.startswith("v1="):
-            signatures.append(part[3:])
+    parts = [part.strip().partition("=") for part in signature_header.split(",")]
+    timestamp = next(
+        (
+            value
+            for key, separator, value in reversed(parts)
+            if key == "t" and separator
+        ),
+        None,
+    )
+    signatures = [value for key, separator, value in parts if key == "v1" and separator]
     if timestamp is None or not signatures:
         return False
     try:
@@ -1022,6 +1024,78 @@ class ServiceState:
                 return True
             return False
 
+    def _subscription_event_row_locked(
+        self, subscription_id: str, customer_id: str
+    ) -> tuple[dict[str, Any], int]:
+        rows = self._data.setdefault("subscription_state", {})
+        row = rows.setdefault(
+            subscription_id,
+            {
+                "last_event_created": -1,
+                "deleted": False,
+                "customer_id": customer_id,
+            },
+        )
+        return row, int(row.get("last_event_created") or -1)
+
+    @staticmethod
+    def _subscription_event_rejection(
+        row: dict[str, Any],
+        *,
+        created: int | None,
+        watermark: int,
+        kind: str,
+        envelope: dict[str, Any] | None,
+    ) -> dict[str, Any] | None:
+        active = kind == "active"
+        if active and row.get("deleted"):
+            if created is None or created <= int(row.get("deleted_created") or 0):
+                return {"applied": False, "reason": "deletion_wins"}
+        if created is not None and created <= watermark:
+            return {"applied": False, "reason": "stale_event"}
+        if active and envelope is None:
+            return {"applied": False, "reason": "missing_envelope"}
+        return None
+
+    def _store_subscription_event_locked(
+        self,
+        row: dict[str, Any],
+        *,
+        subscription_id: str,
+        customer_id: str,
+        created: int | None,
+        watermark: int,
+        envelope: dict[str, Any],
+    ) -> dict[str, Any]:
+        row["last_event_created"] = created if created is not None else watermark
+        row["deleted"] = False
+        row["customer_id"] = customer_id
+        self._data["entitlements"][subscription_id] = {
+            "customer_id": customer_id,
+            "envelope": envelope,
+        }
+        self._save_locked()
+        return {"applied": True, "reason": "entitlement_stored"}
+
+    def _delete_subscription_event_locked(
+        self,
+        row: dict[str, Any],
+        *,
+        subscription_id: str,
+        created: int | None,
+        watermark: int,
+    ) -> dict[str, Any]:
+        row["last_event_created"] = created if created is not None else watermark
+        row["deleted"] = True
+        row["deleted_created"] = created if created is not None else watermark
+        removed = self._data["entitlements"].pop(subscription_id, None) is not None
+        self._save_locked()
+        return {
+            "applied": True,
+            "reason": "revoked_by_subscription",
+            "revoked": removed,
+        }
+
     def apply_subscription_event(
         self,
         *,
@@ -1038,48 +1112,33 @@ class ServiceState:
         "active" update after a deletion can never restore the entitlement.
         """
         with self._lock:
-            rows = self._data.setdefault("subscription_state", {})
-            row = rows.setdefault(
-                subscription_id,
-                {
-                    "last_event_created": -1,
-                    "deleted": False,
-                    "customer_id": customer_id,
-                },
+            row, watermark = self._subscription_event_row_locked(
+                subscription_id, customer_id
             )
-            watermark = int(row.get("last_event_created") or -1)
-            # tombstone first: deletions win, with an explicit reason, over any
-            # restore attempt that is not strictly newer than the deletion.
-            if kind == "active" and row.get("deleted"):
-                if created is None or created <= int(row.get("deleted_created") or 0):
-                    return {"applied": False, "reason": "deletion_wins"}
-            if created is not None and created <= watermark:
-                return {"applied": False, "reason": "stale_event"}
+            rejection = self._subscription_event_rejection(
+                row,
+                created=created,
+                watermark=watermark,
+                kind=kind,
+                envelope=envelope,
+            )
+            if rejection is not None:
+                return rejection
             if kind == "active":
-                if envelope is None:
-                    return {"applied": False, "reason": "missing_envelope"}
-                row["deleted"] = False
-                row["customer_id"] = customer_id
-                self._data["entitlements"][subscription_id] = {
-                    "customer_id": customer_id,
-                    "envelope": envelope,
-                }
-                row["last_event_created"] = (
-                    created if created is not None else watermark
+                return self._store_subscription_event_locked(
+                    row,
+                    subscription_id=subscription_id,
+                    customer_id=customer_id,
+                    created=created,
+                    watermark=watermark,
+                    envelope=envelope,
                 )
-                self._save_locked()
-                return {"applied": True, "reason": "entitlement_stored"}
-            # kind == "deleted": revoke ONLY this subscription id
-            row["deleted"] = True
-            row["deleted_created"] = created if created is not None else watermark
-            row["last_event_created"] = created if created is not None else watermark
-            removed = self._data["entitlements"].pop(subscription_id, None) is not None
-            self._save_locked()
-            return {
-                "applied": True,
-                "reason": "revoked_by_subscription",
-                "revoked": removed,
-            }
+            return self._delete_subscription_event_locked(
+                row,
+                subscription_id=subscription_id,
+                created=created,
+                watermark=watermark,
+            )
 
     def active_entitlements_for(self, customer_id: str) -> dict[str, Any] | None:
         """Active envelope for a customer (any non-deleted subscription)."""
@@ -1179,142 +1238,168 @@ def _subscription_seats(item: dict[str, Any]) -> int | None:
     return seats if seats >= 1 else None
 
 
+def _subscription_issue_context(
+    obj: dict[str, Any], config: ServiceConfig, state: ServiceState
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """Validate an issuable subscription before signing any entitlement."""
+    status = (obj.get("status") or "").lower()
+    if status not in ISSUABLE_SUBSCRIPTION_STATUSES:
+        logger.info(
+            "subscription %s is not issuable; no entitlement issued",
+            _log_value(obj.get("id")),
+        )
+        return None, {"handled": False, "reason": "status_not_issuable"}
+    item, item_error = _matched_subscription_item(obj, config.stripe_price_ids)
+    if item_error:
+        logger.info(
+            "subscription %s was not issued an entitlement (%s)",
+            _log_value(obj.get("id")),
+            item_error,
+        )
+        return None, {"handled": False, "reason": item_error}
+    customer_id = _customer_id(obj.get("customer"))
+    subject = state.subject_for(customer_id) if customer_id else None
+    if not customer_id or not subject:
+        logger.warning(
+            "subscription %s has no known subject; retrying",
+            _log_value(obj.get("id")),
+        )
+        return None, {"handled": False, "reason": "missing_subject", "retryable": True}
+    period = _subscription_period(obj, item)
+    seats = _subscription_seats(item)
+    if period is None:
+        logger.warning(
+            "subscription %s lacks a billing period; ignored", _log_value(obj.get("id"))
+        )
+        return None, {"handled": False, "reason": "missing_period"}
+    if seats is None:
+        logger.warning(
+            "subscription %s has no valid quantity on its allowlisted item",
+            _log_value(obj.get("id")),
+        )
+        return None, {"handled": False, "reason": "invalid_quantity"}
+    return {
+        "customer_id": customer_id,
+        "subject": subject,
+        "subscription_id": str(obj.get("id") or ""),
+        "period_start": period[0],
+        "period_end": period[1],
+        "seats": seats,
+    }, None
+
+
+def _handle_checkout_completed(
+    obj: dict[str, Any], state: ServiceState
+) -> dict[str, Any]:
+    customer_id = _customer_id(obj.get("customer"))
+    metadata = obj.get("metadata") or {}
+    details = obj.get("customer_details") or {}
+    subject = (metadata.get("seat_subject") or details.get("email") or "").strip()
+    if not customer_id or not subject:
+        logger.warning("checkout.session.completed without customer/subject; ignored")
+        return {"handled": False, "reason": "missing_customer_or_subject"}
+    state.mint_license_key(customer_id=customer_id, subject=subject)
+    logger.info("license key minted for customer %s", _log_value(customer_id))
+    return {"handled": True, "license_key_issued": True}
+
+
+def _handle_subscription_changed(
+    event: dict[str, Any],
+    event_type: str,
+    obj: dict[str, Any],
+    config: ServiceConfig,
+    state: ServiceState,
+) -> dict[str, Any]:
+    context, rejection = _subscription_issue_context(obj, config, state)
+    if rejection is not None:
+        return rejection
+    assert context is not None
+    from .enterprise_receipts import PRODUCT, sign_entitlement
+
+    period_start, period_end = context["period_start"], context["period_end"]
+    subscription_id, customer_id = context["subscription_id"], context["customer_id"]
+    entitlement = {
+        "schema": "factory.commercial.entitlement.v1",
+        "entitlement_id": f"ent-{subscription_id}-{period_start}",
+        "subject": context["subject"],
+        "product": PRODUCT,
+        "covered_versions": {"min": config.covered_min, "max": config.covered_max},
+        "seats": context["seats"],
+        "not_before": _iso(period_start),
+        "not_after": _iso(period_end),
+        "issued_at": datetime.now(timezone.utc).isoformat(),
+    }
+    envelope = sign_entitlement(
+        entitlement,
+        private_key_path=str(config.signing_key_path),
+        keyid=config.keyid,
+        identity=config.identity,
+        issuer=config.issuer,
+    )
+    created = event.get("created")
+    created_int = int(created) if isinstance(created, (int, float)) else None
+    applied = state.apply_subscription_event(
+        subscription_id=subscription_id or customer_id,
+        created=created_int,
+        customer_id=customer_id,
+        kind="active",
+        envelope=envelope,
+    )
+    if not applied.get("applied"):
+        logger.info(
+            "subscription %s %s event not applied (%s)",
+            _log_value(subscription_id),
+            _log_value(event_type),
+            applied.get("reason"),
+        )
+        return {"handled": False, "reason": applied.get("reason")}
+    logger.info(
+        "entitlement issued for customer %s (%d seat(s), %s..%s)",
+        _log_value(customer_id),
+        entitlement["seats"],
+        entitlement["not_before"],
+        entitlement["not_after"],
+    )
+    return {"handled": True, "entitlement_id": entitlement["entitlement_id"]}
+
+
+def _handle_subscription_deleted(
+    event: dict[str, Any], obj: dict[str, Any], state: ServiceState
+) -> dict[str, Any]:
+    customer_id = _customer_id(obj.get("customer"))
+    if not customer_id:
+        return {"handled": False, "reason": "missing_customer"}
+    subscription_id = str(obj.get("id") or customer_id)
+    created = event.get("created")
+    created_int = int(created) if isinstance(created, (int, float)) else None
+    outcome = state.apply_subscription_event(
+        subscription_id=subscription_id,
+        created=created_int,
+        customer_id=customer_id,
+        kind="deleted",
+    )
+    logger.info(
+        "subscription %s deleted for %s; outcome=%s",
+        _log_value(subscription_id),
+        _log_value(customer_id),
+        outcome,
+    )
+    return {"handled": True, **outcome}
+
+
 def handle_stripe_event(
     event: dict[str, Any], *, config: ServiceConfig, state: ServiceState
 ) -> dict[str, Any]:
-    """Apply one verified Stripe event. Returns a small outcome dict.
-
-    Never raises for a well-formed event: unknown types and unresolvable
-    subjects are logged and ignored, so Stripe does not retry them.
-    """
+    """Apply one verified Stripe event; unknown and unresolvable events are ignored."""
     event_type = event.get("type") or ""
     payload = event.get("data") or {}
     obj = payload.get("object") or {}
     if event_type == "checkout.session.completed":
-        customer_id = _customer_id(obj.get("customer"))
-        metadata = obj.get("metadata") or {}
-        details = obj.get("customer_details") or {}
-        subject = (metadata.get("seat_subject") or details.get("email") or "").strip()
-        if not customer_id or not subject:
-            logger.warning(
-                "checkout.session.completed without customer/subject; ignored"
-            )
-            return {"handled": False, "reason": "missing_customer_or_subject"}
-        state.mint_license_key(customer_id=customer_id, subject=subject)
-        logger.info("license key minted for customer %s", _log_value(customer_id))
-        # The key is NOT returned in the webhook response (Stripe logs
-        # responses): the operator reads it from the state file and
-        # delivers it to the customer.
-        return {"handled": True, "license_key_issued": True}
+        return _handle_checkout_completed(obj, state)
     if event_type in {"customer.subscription.created", "customer.subscription.updated"}:
-        status = (obj.get("status") or "").lower()
-        if status not in ISSUABLE_SUBSCRIPTION_STATUSES:
-            logger.info(
-                "subscription %s is not issuable; no entitlement issued",
-                _log_value(obj.get("id")),
-            )
-            return {"handled": False, "reason": "status_not_issuable"}
-        item, item_error = _matched_subscription_item(obj, config.stripe_price_ids)
-        if item_error:
-            logger.info(
-                "subscription %s was not issued an entitlement (%s)",
-                _log_value(obj.get("id")),
-                item_error,
-            )
-            return {"handled": False, "reason": item_error}
-        customer_id = _customer_id(obj.get("customer"))
-        subject = state.subject_for(customer_id) if customer_id else None
-        if not customer_id or not subject:
-            logger.warning(
-                "subscription %s has no known subject; retrying",
-                _log_value(obj.get("id")),
-            )
-            return {
-                "handled": False,
-                "reason": "missing_subject",
-                "retryable": True,
-            }
-        period = _subscription_period(obj, item)
-        seats = _subscription_seats(item)
-        if period is None:
-            logger.warning(
-                "subscription %s lacks a billing period; ignored",
-                _log_value(obj.get("id")),
-            )
-            return {"handled": False, "reason": "missing_period"}
-        if seats is None:
-            logger.warning(
-                "subscription %s has no valid quantity on its allowlisted item",
-                _log_value(obj.get("id")),
-            )
-            return {"handled": False, "reason": "invalid_quantity"}
-        period_start, period_end = period
-        from .enterprise_receipts import PRODUCT, sign_entitlement
-
-        entitlement = {
-            "schema": "factory.commercial.entitlement.v1",
-            "entitlement_id": f"ent-{obj.get('id')}-{period_start}",
-            "subject": subject,
-            "product": PRODUCT,
-            "covered_versions": {"min": config.covered_min, "max": config.covered_max},
-            "seats": seats,
-            "not_before": _iso(period_start),
-            "not_after": _iso(period_end),
-            "issued_at": datetime.now(timezone.utc).isoformat(),
-        }
-        envelope = sign_entitlement(
-            entitlement,
-            private_key_path=str(config.signing_key_path),
-            keyid=config.keyid,
-            identity=config.identity,
-            issuer=config.issuer,
-        )
-        subscription_id = str(obj.get("id") or "")
-        created = event.get("created")
-        created_int = int(created) if isinstance(created, (int, float)) else None
-        applied = state.apply_subscription_event(
-            subscription_id=subscription_id or customer_id,
-            created=created_int,
-            customer_id=customer_id,
-            kind="active",
-            envelope=envelope,
-        )
-        if not applied.get("applied"):
-            logger.info(
-                "subscription %s %s event not applied (%s)",
-                _log_value(subscription_id),
-                _log_value(event_type),
-                applied.get("reason"),
-            )
-            return {"handled": False, "reason": applied.get("reason")}
-        logger.info(
-            "entitlement issued for customer %s (%d seat(s), %s..%s)",
-            _log_value(customer_id),
-            entitlement["seats"],
-            entitlement["not_before"],
-            entitlement["not_after"],
-        )
-        return {"handled": True, "entitlement_id": entitlement["entitlement_id"]}
+        return _handle_subscription_changed(event, event_type, obj, config, state)
     if event_type == "customer.subscription.deleted":
-        customer_id = _customer_id(obj.get("customer"))
-        if customer_id:
-            subscription_id = str(obj.get("id") or customer_id)
-            created = event.get("created")
-            created_int = int(created) if isinstance(created, (int, float)) else None
-            outcome = state.apply_subscription_event(
-                subscription_id=subscription_id,
-                created=created_int,
-                customer_id=customer_id,
-                kind="deleted",
-            )
-            logger.info(
-                "subscription %s deleted for %s; outcome=%s",
-                _log_value(subscription_id),
-                _log_value(customer_id),
-                outcome,
-            )
-            return {"handled": True, **outcome}
-        return {"handled": False, "reason": "missing_customer"}
+        return _handle_subscription_deleted(event, obj, state)
     logger.debug("ignoring Stripe event %s", event_type)
     return {"handled": False, "reason": "ignored"}
 

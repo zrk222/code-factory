@@ -146,11 +146,18 @@ def add_parser(sub: Any) -> None:
         action="store_true",
         help="run the proof on one of your own pytest tests, in a temporary copy",
     )
-    first_proof.add_argument(
+    proof_manifests = first_proof.add_mutually_exclusive_group()
+    proof_manifests.add_argument(
         "--typescript-manifest",
         type=Path,
         metavar="PATH",
         help="run one reviewed JS or TS mutant and its trusted local tests through ForgeLine",
+    )
+    proof_manifests.add_argument(
+        "--native-manifest",
+        type=Path,
+        metavar="PATH",
+        help="run one reviewed native-language mutant and its trusted local tests",
     )
     first_proof.add_argument(
         "--python",
@@ -339,11 +346,11 @@ def _first_proof_checkpoint(args: Any) -> int:
         )
         return 2
     require_spec = getattr(args, "require_strict_spec", False)
-    if getattr(args, "typescript_manifest", None) and any(
-        (args.python, args.current_mission, args.checkpoint_mission)
-    ):
+    if any(
+        getattr(args, name, None) for name in ("typescript_manifest", "native_manifest")
+    ) and any((args.python, args.current_mission, args.checkpoint_mission)):
         print(
-            "Select the reviewed JavaScript or TypeScript proof without Python or mission flags.",
+            "Select one reviewed manifest without Python or mission flags.",
             file=sys.stderr,
         )
         return 2
@@ -371,6 +378,7 @@ def _first_proof_checkpoint(args: Any) -> int:
             python=args.python,
             status_only=args.checkpoint_status,
             typescript_manifest=getattr(args, "typescript_manifest", None),
+            native_manifest=getattr(args, "native_manifest", None),
         )
     except (
         AdoptionError,
@@ -463,7 +471,50 @@ def _first_proof_typescript(args: Any) -> int:
     return {"CAUGHT": 0, "MISSED": 1, "BLOCKED": 2}[result["status"]]
 
 
+def _first_proof_native(args: Any) -> int:
+    """Run a hash-bound native-language mutation proof from a reviewed manifest."""
+    from .e2e_proof import E2EProofError, run_native_first_proof
+
+    if any(
+        getattr(args, name, None)
+        for name in (
+            "mine",
+            "test",
+            "since",
+            "python",
+            "typescript_manifest",
+            "checkpoint_status",
+            "checkpoint_store",
+            "current_mission",
+            "checkpoint_mission",
+            "require_strict_spec",
+        )
+    ):
+        print("--native-manifest is a separate First Proof selection", file=sys.stderr)
+        return 2
+    try:
+        result = run_native_first_proof(
+            Path(args.root),
+            args.native_manifest,
+            out_dir=Path(args.out_dir) if args.out_dir else None,
+        )
+    except (E2EProofError, OSError, TypeError, ValueError) as exc:
+        print(f"Native First Proof BLOCKED · {exc}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+    else:
+        print(
+            f"Native First Proof {result['status']} · evidence {result['receipt_path']}"
+        )
+    return {"CAUGHT": 0, "MISSED": 1, "INCOMPLETE": 2}.get(result["status"], 2)
+
+
 def _run_first_proof(args: Any) -> int:
+    if getattr(args, "native_manifest", None) and not getattr(
+        args, "t3_checkpoint", None
+    ):
+        return _first_proof_native(args)
     if getattr(args, "typescript_manifest", None) and not getattr(
         args, "t3_checkpoint", None
     ):
