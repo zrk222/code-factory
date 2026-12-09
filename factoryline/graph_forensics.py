@@ -38,6 +38,40 @@ _AUTHORITY = {
 }
 
 
+def absent_proof_artifact(
+    root: Path, raw: object, source: str
+) -> dict[str, Any] | None:
+    """Project a literal missing input declaration without treating it as file bytes."""
+    if not isinstance(raw, str) or not raw or Path(raw).is_absolute():
+        return None
+    try:
+        if (root / raw).resolve().relative_to(root).as_posix() != raw or raw == ".":
+            return None
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return {
+        "node_id": f"artifact:{_digest({'path': raw, 'absent': True})[:24]}",
+        "kind": "artifact",
+        "label": raw,
+        "source": source,
+        "status": "expected_absent",
+        "facts": {"path": raw, "role": "input", "absent": True},
+    }
+
+
+def unmatched_impact_paths(
+    changed: list[str], matched: list[dict[str, Any]]
+) -> list[str]:
+    """Return changed paths with no matched proof input edge."""
+    covered = {
+        path
+        for proof in matched
+        for artifact in proof["input_artifacts"]
+        for path in artifact["changed_paths"]
+    }
+    return [path for path in changed if path not in covered]
+
+
 def forge_workflow_nodes(root: Path):
     """Project standard Forge receipts linked to the exact native evidence lines."""
     from functools import cache

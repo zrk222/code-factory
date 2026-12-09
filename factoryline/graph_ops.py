@@ -21,7 +21,12 @@ from .product_missions import (
 from .proof import verify_trace
 from .proof_reuse import verify_proof_receipt
 from .graph_forensics import deep_audit_chain_label, graph_forensics
-from .graph_forensics import forge_workflow_nodes, verify_graph_lineage
+from .graph_forensics import (
+    absent_proof_artifact,
+    forge_workflow_nodes,
+    verify_graph_lineage,
+)
+from .graph_forensics import unmatched_impact_paths
 from .proofsearch import verify_proofsearch_evaluation
 from .evidence_frontier import verify_evidence_frontier
 from .reality_check import RealityCheckError, validate_reality_check_receipt
@@ -692,9 +697,13 @@ def _append_proof_artifacts(
         for item in receipt.get(role, []):
             if not isinstance(item, dict):
                 continue
-            artifact_id = _artifact(
-                state, root, item.get("path"), source=source, role=role[:-1]
-            )
+            if role == "inputs" and item.get("absent") is True:
+                node = absent_proof_artifact(root, item.get("path"), source)
+                artifact_id = node["node_id"] if node and _node(state, **node) else None
+            else:
+                artifact_id = _artifact(
+                    state, root, item.get("path"), source=source, role=role[:-1]
+                )
             if artifact_id:
                 _edge(
                     state,
@@ -5773,20 +5782,6 @@ def _finalize_impact_proofs(
     return rows, current, stale
 
 
-def _unmatched_impact_paths(
-    changed: list[str], matched_rows: list[dict[str, Any]]
-) -> list[str]:
-    return [
-        path
-        for path in changed
-        if not any(
-            path in artifact["changed_paths"]
-            for item in matched_rows
-            for artifact in item["input_artifacts"]
-        )
-    ]
-
-
 def graph_ops_impact(root: Path, changed_paths: list[str]) -> dict[str, Any]:
     """Return exact input-edge impact facts without running or skipping validation."""
     changed = sorted({_changed_path(value) for value in changed_paths})
@@ -5811,7 +5806,7 @@ def graph_ops_impact(root: Path, changed_paths: list[str]) -> dict[str, Any]:
         "matched_proofs": matched_rows,
         "verified_current_proofs": verified_current,
         "rerun_proofs": stale,
-        "unmatched_changed_paths": _unmatched_impact_paths(changed, matched_rows),
+        "unmatched_changed_paths": unmatched_impact_paths(changed, matched_rows),
         "authority": _AUTHORITY,
         "graph_sha256": snapshot["graph_sha256"],
         "complete": snapshot["complete"],

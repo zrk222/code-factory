@@ -80,6 +80,63 @@ def test_proof_key_is_stable_and_changes_with_input(tmp_path):
     assert proof_key(tmp_path, gate) != first
 
 
+def test_deleted_proof_input_goes_stale_when_reintroduced(tmp_path):
+    from factoryline.graph_ops import graph_ops_impact
+
+    _, _, gate = _workspace(tmp_path)
+    deleted = "src/aaa-legacy.py"
+    gate["absent_inputs"] = [deleted]
+    receipt = record_proof(tmp_path, gate, elapsed_ms=100)
+    assert {"path": deleted, "absent": True} in receipt["inputs"]
+    impact = graph_ops_impact(tmp_path, [deleted, "unrelated.py"])
+    assert impact["unmatched_changed_paths"] == ["unrelated.py"]
+    assert len(impact["verified_current_proofs"]) == 1
+    assert challenge_proof_receipt(tmp_path, receipt["receipt"])["passed"]
+    assert not (tmp_path / deleted).exists()
+
+    (tmp_path / deleted).write_text("restored", encoding="utf-8")
+    assert not verify_proof_receipt(tmp_path, receipt["receipt"])["valid"]
+    impact = graph_ops_impact(tmp_path, [deleted])
+    assert not impact["verified_current_proofs"]
+    assert len(impact["rerun_proofs"]) == 1
+    with pytest.raises(ProofReuseError, match="expected input to be absent"):
+        record_proof(tmp_path, gate, elapsed_ms=100)
+
+
+@pytest.mark.parametrize("paths", [["../outside.py"], ["missing.py", "./missing.py"]])
+def test_absent_proof_inputs_reject_escaping_or_duplicate_declarations(tmp_path, paths):
+    _, _, gate = _workspace(tmp_path)
+    gate["absent_inputs"] = paths
+    with pytest.raises(ProofReuseError):
+        record_proof(tmp_path, gate, elapsed_ms=100)
+
+
+def test_absent_proof_artifact_cannot_bind_an_alias_or_outside_path(tmp_path):
+    from factoryline.graph_forensics import absent_proof_artifact
+
+    for path in ("../outside.py", "./legacy.py", str(tmp_path / "legacy.py")):
+        assert absent_proof_artifact(tmp_path, path, "receipt.json") is None
+    node = absent_proof_artifact(tmp_path, "legacy.py", "receipt.json")
+    assert node["facts"] == {"path": "legacy.py", "role": "input", "absent": True}
+    assert node["status"] == "expected_absent"
+
+
+def test_unmatched_impact_paths_preserves_only_paths_without_input_edges():
+    from factoryline.graph_forensics import unmatched_impact_paths
+
+    matched = [
+        {"input_artifacts": [{"changed_paths": ["old.py", "src"]}]},
+        {
+            "input_artifacts": [
+                {"changed_paths": ["old.py"]},
+                {"changed_paths": ["new.py"]},
+            ]
+        },
+    ]
+    changed = ["new.py", "unbound.py", "old.py", "nested/old.py", "src"]
+    assert unmatched_impact_paths(changed, matched) == ["unbound.py", "nested/old.py"]
+
+
 def test_exact_green_receipt_is_reused(tmp_path):
     _, _, gate = _workspace(tmp_path)
     receipt = record_proof(tmp_path, gate, elapsed_ms=60_000, tokens=1200)
