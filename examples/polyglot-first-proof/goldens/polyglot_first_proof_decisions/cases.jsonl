@@ -1,0 +1,6 @@
+{"extracted":{"mutant":"assertion","recheck":"passed","baseline":"passed","current":true},"input_text":"Project test observations 40","case_id":"route40","expected":{"reason":"NamedAssertion","status":"CAUGHT"}}
+{"extracted":{"mutant":"passed","recheck":"passed","baseline":"passed","current":true},"input_text":"Project test observations 41","case_id":"route41","expected":{"reason":"MutantPassed","status":"MISSED"}}
+{"extracted":{"mutant":"error","recheck":"passed","baseline":"passed","current":true},"input_text":"Project test observations 42","case_id":"route42","expected":{"reason":"InsufficientEvidence","status":"INCOMPLETE"}}
+{"extracted":{"mutant":"assertion","recheck":"passed","baseline":"error","current":true},"input_text":"Project test observations 43","case_id":"route43","expected":{"reason":"InsufficientEvidence","status":"INCOMPLETE"}}
+{"extracted":{"mutant":"assertion","recheck":"error","baseline":"passed","current":true},"input_text":"Project test observations 44","case_id":"route44","expected":{"reason":"InsufficientEvidence","status":"INCOMPLETE"}}
+{"extracted":{"mutant":"assertion","recheck":"passed","baseline":"passed","current":false},"input_text":"Project test observations 45","case_id":"route45","expected":{"reason":"InsufficientEvidence","status":"INCOMPLETE"}}

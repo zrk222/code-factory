@@ -1081,3 +1081,13 @@ Durable SpecLine gate receipts for focused feature work.
 - [2026-12-08 06:44] GATE spec harness-e2e approver=human strict=True sha=032cff1157d2f7f3
 - [2026-12-08 06:44] GATE plan harness-e2e approver=human tasks=3 sha=032cff1157d2f7f3
 - [2026-12-08 06:50] GATE plan harness-e2e approver=human tasks=4 sha=032cff1157d2f7f3
+- [2026-12-09 07:06] GATE spec polyglot-first-proof approver=codex strict=True sha=b1b844e436bc83f7
+- [2026-12-09 07:06] GATE plan polyglot-first-proof approver=codex tasks=7 sha=b1b844e436bc83f7
+- [2026-12-09 08:49] GATE spec polyglot-first-proof approver=human strict=True sha=96250025e6e10038
+- [2026-12-09 08:56] GATE plan polyglot-first-proof approver=human tasks=12 sha=96250025e6e10038
+- [2026-12-09 09:03] GATE spec polyglot-first-proof approver=human strict=True sha=c2f7f15b87593daf
+- [2026-12-09 09:03] GATE plan polyglot-first-proof approver=human tasks=11 sha=c2f7f15b87593daf
+- [2026-12-09 10:18] GATE spec polyglot-first-proof approver=human strict=True sha=9ec076b79e04fbd9
+- [2026-12-09 10:22] GATE spec polyglot-first-proof approver=human strict=True sha=e247d1b8687d3b6f
+- [2026-12-09 10:22] GATE plan polyglot-first-proof approver=human tasks=10 sha=e247d1b8687d3b6f
+- [2026-12-09 10:28] GATE spec polyglot-first-proof approver=human strict=True sha=e247d1b8687d3b6f
