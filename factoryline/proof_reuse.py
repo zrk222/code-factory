@@ -253,6 +253,47 @@ def _command_digest(command: object) -> str:
     return _sha_bytes(_canonical(command))
 
 
+def _absent_input(root: Path, raw: str) -> dict[str, Any]:
+    if _path_has_symlink(root, raw):
+        raise ProofReuseError(
+            "PROOF_REUSE_BLOCKED", f"absent input traverses a symlink: {raw}"
+        )
+    relative, candidate = _relative_file(root, raw, "absent input", require_file=False)
+    try:
+        candidate.lstat()
+    except FileNotFoundError:
+        return {"path": relative, "absent": True}
+    except OSError as error:
+        raise ProofReuseError(
+            "PROOF_REUSE_BLOCKED", f"cannot verify absent input: {relative}"
+        ) from error
+    raise ProofReuseError(
+        "PROOF_REUSE_BLOCKED", f"expected input to be absent: {relative}"
+    )
+
+
+def _proof_inputs(
+    root: Path,
+    gate: dict[str, Any],
+    cache: dict[tuple[str, str], dict[str, Any]] | None,
+) -> list[dict[str, Any]]:
+    present = _snapshot(root, gate.get("inputs"), "inputs", cache=cache)
+    absent = gate.get("absent_inputs", [])
+    if not isinstance(absent, list) or not all(
+        isinstance(path, str) and path.strip() for path in absent
+    ):
+        raise ProofReuseError(
+            "PROOF_INPUT_INVALID", "absent_inputs must be a list of paths"
+        )
+    absent_rows = [_absent_input(root, path) for path in absent]
+    rows = present + absent_rows
+    if len({row["path"] for row in rows}) != len(rows):
+        raise ProofReuseError(
+            "PROOF_INPUT_INVALID", "absent input declarations must be unique"
+        )
+    return sorted(rows, key=lambda row: row["path"])
+
+
 def _proof_key(facts: dict[str, Any]) -> str:
     # Older harness keys cannot distinguish direct observations from historic heal imports.
     if str(facts.get("gate", "")).startswith("harness:"):
@@ -286,9 +327,7 @@ def _proof_facts(
         "schema": RECEIPT_SCHEMA,
         "gate": name.strip(),
         "command_sha256": _command_digest(gate.get("command")),
-        "inputs": _snapshot(
-            Path(root), gate.get("inputs"), "inputs", cache=snapshot_cache
-        ),
+        "inputs": _proof_inputs(Path(root), gate, snapshot_cache),
         "toolchain": _normalized_mapping(gate.get("toolchain"), "toolchain"),
         "environment": _normalized_mapping(gate.get("environment"), "environment"),
     }
@@ -436,6 +475,8 @@ def _declared_output_paths(root: Path, paths: object) -> list[str]:
 
 
 def _verify_row(root: Path, row: dict[str, Any], field: str) -> str | None:
+    if field == "inputs" and row.get("absent") is True:
+        return _verify_absent_input(root, row)
     try:
         raw_path = row.get("path")
         if isinstance(raw_path, str) and _path_has_symlink(root, raw_path):
@@ -465,6 +506,18 @@ def _verify_row(root: Path, row: dict[str, Any], field: str) -> str | None:
         return f"{field}: {error}"
     if relative != row.get("path"):
         return f"{field} path mismatch: {relative}"
+    return None
+
+
+def _verify_absent_input(root: Path, row: dict[str, Any]) -> str | None:
+    raw = row.get("path")
+    if not isinstance(raw, str) or not raw.strip() or set(row) != {"path", "absent"}:
+        return "inputs: invalid absent input record"
+    try:
+        if _absent_input(root, raw) != row:
+            return "inputs: absent input path mismatch"
+    except (ProofReuseError, OSError, RuntimeError, ValueError) as error:
+        return f"inputs: {error}"
     return None
 
 
@@ -847,6 +900,11 @@ def _copy_challenge_artifacts(
 ) -> None:
     for field in ("inputs", "outputs"):
         for row in payload.get(field, []):
+            if field == "inputs" and row.get("absent") is True:
+                error = _verify_absent_input(root, row)
+                if error:
+                    raise ProofReuseError("PROOF_REUSE_BLOCKED", error)
+                continue
             relative, source = _relative_file(root, row["path"], field)
             destination = challenge_root / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
@@ -861,6 +919,8 @@ def _rebind_challenge_receipt(
     challenged = json.loads(json.dumps(payload))
     for field in ("inputs", "outputs"):
         for row in challenged.get(field, []):
+            if field == "inputs" and row.get("absent") is True:
+                continue
             copied = challenge_root / row["path"]
             identity, digest = _stable_file_read(copied, label=field)
             row["identity"] = identity
@@ -879,7 +939,9 @@ def _mutate_challenge(
     baseline = verify_proof_receipt(challenge_root, receipt_path)
     first_row = next(iter(rows))
     target = challenge_root / first_row["path"]
-    target.write_bytes(target.read_bytes() + b"\nproof-mutation")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    original = b"" if first_row.get("absent") is True else target.read_bytes()
+    target.write_bytes(original + b"\nproof-mutation")
     mutated = verify_proof_receipt(challenge_root, receipt_path)
     return baseline, mutated
 
@@ -907,7 +969,11 @@ def challenge_proof_receipt(root: Path, receipt_path: Path) -> dict[str, Any]:
         "baseline_valid": baseline["valid"],
         "mutated_valid": mutated["valid"],
         "disposition_after_mutation": "RUN" if not mutated["valid"] else "REUSE",
-        "mutation": "append bytes to one isolated declared input",
+        "mutation": (
+            "restore one isolated absent input"
+            if rows[0].get("absent") is True
+            else "append bytes to one isolated declared input"
+        ),
     }
 
 
