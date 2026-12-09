@@ -5,31 +5,33 @@
 [![CI](https://github.com/zrk222/code-factory/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/zrk222/code-factory/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-MIT%20or%20Apache--2.0-b45309)](LICENSE)
 
-**Ship AI code with confidence.** Find the tests that would not notice your
-code breaking. By default, Code Factory keeps your source and release decisions local.
+**Your tests pass. Would they catch a broken feature?**
+Code Factory changes one line in a temporary copy and shows whether your test
+notices. Your project files stay untouched.
+
+[Try the free-shipping example in your browser](https://zrk222.github.io/code-factory/playground/#first-proof).
+Then run First Proof from a project with pytest:
+
+```sh
+uvx --from factoryline-code-factory factory first-proof --mine
+```
+
+| The test | Same pricing change: `qty > 10` → `qty <= 10` |
+| --- | --- |
+| Calls `total(12)` | **MISSED.** The test still passed with the broken price. |
+| Asserts `total(12) == 96` | **CAUGHT.** The test failed on the broken copy. |
+
+Add the missing assertion, then re-check the test using the name in your result:
+
+```sh
+uvx --from factoryline-code-factory factory first-proof --test tests/test_pricing.py::test_bulk_total
+```
+
+First Proof saves a local proof card you can share without your source
+or repository name. If it helped you catch a gap, [star Code Factory on GitHub](https://github.com/zrk222/code-factory).
+
+By default, Code Factory keeps your source and release decisions local.
 Opt-in model review sends selected code context to the configured provider.
-
-```text
-cd your-project
-uvx --from factoryline-code-factory factory
-```
-
-It picks a pytest test that calls your own code, breaks one line of that code
-in a temporary copy, and runs the test on both. Your files are not changed.
-
-```text
-MISSED  tests/test_pricing.py::test_bulk_total
-        shop/pricing.py:total, line 2:  qty > 10  ->  qty <= 10
-        Your test runs this line but has no assertion, so it cannot fail when it breaks.
-
-Next
-  Fix it:     in tests/test_pricing.py::test_bulk_total, assert on what total() returns
-  Re-check:   factory first-proof --test tests/test_pricing.py::test_bulk_total
-```
-
-No Python tests yet? See the built-in example with
-`uvx --from factoryline-code-factory factory first-proof`, or
-[try it in the browser](https://zrk222.github.io/code-factory/playground/#first-proof).
 
 Run a reviewed JavaScript or TypeScript proof with the [JavaScript example](examples/first-proof-js)
 or the [TypeScript example](examples/first-proof-ts). Node 22 and the factory extra
@@ -57,7 +59,10 @@ CI options.
 
 ## The five bricks
 
-Start with the core. Add a brick when you need what it delivers.
+Start with First Proof. For a full mission, SpecLine records intent, ForgeLine
+checks the build against it, HSF compiles recurring decisions, Prestige checks
+design, and FactoryLine ties the evidence together. AppForge packages the
+delivery evidence for app and mobile releases.
 The core works on Python 3.10+. The full `[factory]` install requires Python 3.11+.
 
 | Brick | What it gives you | First command |
