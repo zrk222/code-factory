@@ -562,44 +562,48 @@ def _latest_reviewed_proof(root: Path) -> dict:
         if len(matches) != 1:
             return {"status": "UNAVAILABLE"}
         path = matches[0]
-        relative = path.relative_to(root).as_posix()
-        raw = _guided_read(_guided_path(root, relative, required=True), 256_000)
-        receipt = json.loads(raw)
-        digest = receipt.pop("receipt_sha256")
-        native = path.name.endswith(".native.json")
-        schema = (
-            "factory.first-proof.native.v1"
-            if native
-            else "factory.first-proof.typescript.v1"
-        )
-        if (
-            receipt["schema"] != schema
-            or receipt["status"] not in {"CAUGHT", "MISSED", "BLOCKED", "INCOMPLETE"}
-            or digest != _guided_digest(_guided_canonical(receipt))
-        ):
-            return {"status": "UNAVAILABLE"}
-        summary = {
-            "receipt": relative,
-            "receipt_sha256": digest,
-            "source": receipt["source_path"],
-        }
-        fields = ("source", "manifest", "test") if native else ("source", "manifest")
-        for field in fields:
-            path = _guided_path(root, receipt[f"{field}_path"])
-            if (
-                not path.is_file()
-                or _guided_digest(_guided_read(path, 2_000_000))
-                != receipt[f"{field}_sha256"]
-            ):
-                return {**summary, "status": "STALE"}
-        if native and receipt["status"] != "INCOMPLETE":
-            from .e2e_proof import native_snapshot_sha256
-
-            if native_snapshot_sha256(root) != receipt["snapshot_sha256"]:
-                return {**summary, "status": "STALE"}
-        return {**summary, "status": receipt["status"]}
+        return _reviewed_proof_status(root, path)
     except (AttributeError, KeyError, OSError, TypeError, ValueError, RuntimeError):
         return {"status": "UNAVAILABLE"}
+
+
+def _reviewed_proof_status(root, path):
+    relative = path.relative_to(root).as_posix()
+    raw = _guided_read(_guided_path(root, relative, required=True), 256_000)
+    receipt = json.loads(raw)
+    digest = receipt.pop("receipt_sha256")
+    native = path.name.endswith(".native.json")
+    schema = (
+        "factory.first-proof.native.v1"
+        if native
+        else "factory.first-proof.typescript.v1"
+    )
+    if (
+        receipt["schema"] != schema
+        or receipt["status"] not in {"CAUGHT", "MISSED", "BLOCKED", "INCOMPLETE"}
+        or digest != _guided_digest(_guided_canonical(receipt))
+    ):
+        return {"status": "UNAVAILABLE"}
+    summary = {
+        "receipt": relative,
+        "receipt_sha256": digest,
+        "source": receipt["source_path"],
+    }
+    fields = ("source", "manifest", "test") if native else ("source", "manifest")
+    for field in fields:
+        path = _guided_path(root, receipt[f"{field}_path"])
+        if (
+            not path.is_file()
+            or _guided_digest(_guided_read(path, 2_000_000))
+            != receipt[f"{field}_sha256"]
+        ):
+            return {**summary, "status": "STALE"}
+    if native and receipt["status"] != "INCOMPLETE":
+        from .e2e_proof import native_snapshot_sha256
+
+        if native_snapshot_sha256(root) != receipt["snapshot_sha256"]:
+            return {**summary, "status": "STALE"}
+    return {**summary, "status": receipt["status"]}
 
 
 def studio_dashboard(root: Path) -> dict[str, Any]:

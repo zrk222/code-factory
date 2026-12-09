@@ -227,6 +227,7 @@ def test_reviewed_go_project_receipt(tmp_path):
     import shutil
     import subprocess
     from factoryline.e2e_proof import run_native_first_proof
+    from factoryline.studio import _latest_reviewed_proof
 
     if not shutil.which("go"):
         pytest.skip("Go toolchain unavailable")
@@ -257,6 +258,9 @@ def test_reviewed_go_project_receipt(tmp_path):
         "passed",
     ]
     assert (tmp_path / "shipping.go").read_text() == source
+    assert _latest_reviewed_proof(tmp_path)["status"] == "CAUGHT"
+    (tmp_path / "go.mod").write_text("module example.test/changed\n\ngo 1.20\n")
+    assert _latest_reviewed_proof(tmp_path)["status"] == "STALE"
 
 
 @pytest.mark.parametrize("language,extension", [("java", "java"), ("php", "php")])

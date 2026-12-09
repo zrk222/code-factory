@@ -865,20 +865,28 @@ def _native_observation(manifest, stdout, reports, trial):
     if language in {"php", "java"}:
         return _native_xml_result(language, reports, trial, test, name)
     if language == "ruby":
-        if not re.search(rf"#{re.escape(name)}\s*=", stdout):
-            return "incomplete"
-        if re.search(
-            r"\b1 runs?, [1-9]\d* assertions?, 0 failures?, 0 errors?, 0 skips?", stdout
-        ):
-            return "passed"
-        if re.search(
-            r"\b1 runs?, [1-9]\d* assertions?, 1 failures?, 0 errors?, 0 skips?", stdout
-        ) and re.search(
-            rf"Failure:\s*\w[\w:]*#{name}\s+\[[^\]\n]*{re.escape(test.name)}:\d+\]",
-            stdout,
-        ):
-            return "assertion"
+        return _native_ruby_observation(stdout, test, name)
+    return _native_go_observation(stdout, trial, test, name)
+
+
+def _native_ruby_observation(stdout, test, name):
+    if not re.search(rf"#{re.escape(name)}\s*=", stdout):
         return "incomplete"
+    if re.search(
+        r"\b1 runs?, [1-9]\d* assertions?, 0 failures?, 0 errors?, 0 skips?", stdout
+    ):
+        return "passed"
+    if re.search(
+        r"\b1 runs?, [1-9]\d* assertions?, 1 failures?, 0 errors?, 0 skips?", stdout
+    ) and re.search(
+        rf"Failure:\s*\w[\w:]*#{name}\s+\[[^\]\n]*{re.escape(test.name)}:\d+\]",
+        stdout,
+    ):
+        return "assertion"
+    return "incomplete"
+
+
+def _native_go_observation(stdout, trial, test, name):
     events = [json.loads(line) for line in stdout.splitlines() if line.strip()]
     if not all(isinstance(event, dict) for event in events):
         return "incomplete"
