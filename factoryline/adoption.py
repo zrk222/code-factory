@@ -2168,6 +2168,7 @@ def _scan_static_security(
     inventory: dict[str, Any],
     oracle_options: dict[str, str] | None = None,
     max_files: int | None = None,
+    source_partition: tuple[int, int] | None = None,
 ) -> dict[str, Any]:
     python_count = int(inventory.get("file_types", {}).get("python", 0))
     if not python_count:
@@ -2186,6 +2187,7 @@ def _scan_static_security(
         return security_scan(
             workspace,
             max_files=max_files,
+            source_partition=source_partition,
             tenant_read_calls=tuple(calls),
             tenant_read_bindings=tuple(bindings),
             tenant_read_scopes=contract.get("scoped_reads"),
@@ -2272,6 +2274,7 @@ def run_repo_scan(
     worker_config: str | None = None,
     oracle_options: dict[str, str] | None = None,
     max_files: int | None = None,
+    source_partition: tuple[int, int] | None = None,
 ) -> dict[str, Any]:
     """Run every local audit lane unless explicitly restricted to static checks.
 
@@ -2281,6 +2284,10 @@ def run_repo_scan(
     """
     if worker_config is not None and not deep:
         raise ValueError("--worker-config requires --deep")
+    if source_partition and (deep or oracle_options):
+        raise ValueError(
+            "--partition requires --static-only without runtime oracle evidence"
+        )
     from .review_audits import _validate_source_file_limit
 
     max_files = _validate_source_file_limit(max_files)
@@ -2299,9 +2306,15 @@ def run_repo_scan(
         _measure_phase("source_audit"),
         advisory_collection_context(not oracle_options),
     ):
-        static_security, deep_audit, security_error = _scan_security_and_deep_audit(
-            workspace, inventory, deep, worker_config, oracle_options, max_files
-        )
+        if source_partition:
+            static_security = _scan_static_security(
+                workspace, inventory, None, max_files, source_partition
+            )
+            deep_audit = security_error = None
+        else:
+            static_security, deep_audit, security_error = _scan_security_and_deep_audit(
+                workspace, inventory, deep, worker_config, oracle_options, max_files
+            )
     state, verdict = _repo_scan_state(deep_audit, static_security, deep, inventory)
     next_actions = (
         list(deep_audit["next_actions"])
@@ -2337,6 +2350,19 @@ def run_repo_scan(
     }
     if security_error:
         result["static_security_error"] = security_error
+    if source_partition:
+        index, count = source_partition
+        result["source_partition"] = {
+            "index": index,
+            "count": count,
+            "scope": "partial_python_static",
+            "workspace_inventory_python_files": inventory["file_types"]["python"],
+            "workspace_inventory_truncated": bool(inventory["files_truncated"]),
+        }
+        result["evidence_limits"].insert(
+            0,
+            "Partial source scan. Files and context outside this partition are unmeasured.",
+        )
     identity = result if deep_audit is None else _scan_identity_projection(result)
     result["scan_sha256"] = _sha(identity)
     result["run_receipt_sha256"] = _sha(result)

@@ -36,7 +36,7 @@ or the [TypeScript example](examples/first-proof-ts). Node 22 and the factory ex
 run the test against one declared change in a temporary copy.
 
 ```sh
-uvx --from 'factoryline-code-factory[factory]' factory first-proof --root examples/first-proof-ts --typescript-manifest mutant.json
+uvx --python 3.11 --from 'factoryline-code-factory[factory]' factory first-proof --root examples/first-proof-ts --typescript-manifest mutant.json
 ```
 
 In [T3 Code](docs/T3_CODE.md), run First Proof and follow live brick activity beside the thread.

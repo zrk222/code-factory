@@ -22,6 +22,12 @@ pipes and CI it prints the machine-readable status instead.
 
 Scan a Python project in one command with
 `uvx --from factoryline-code-factory factory scan --static-only`.
+
+For a repository over the Python source limit, run
+`factory scan --static-only --partition 1/3` and the remaining numbered
+partitions against the same revision. Files are distributed in sorted path
+order. Each receipt covers its selected subset and leaves cross-partition
+analysis incomplete.
 Use your current tests and CI alongside the scan.
 
 First Proof and the static scan run locally without Docker or a model API key.
@@ -117,7 +123,7 @@ The package extra selects the published versions of SpecLine, ForgeLine, HSF,
 and Prestige that match the installed core.
 
 ```powershell
-python -m pip install "factoryline-code-factory[factory]"
+uv tool install --python 3.11 "factoryline-code-factory[factory]"
 ```
 
 For ForgeLine JavaScript checks, install Node.js. For exact JavaScript and

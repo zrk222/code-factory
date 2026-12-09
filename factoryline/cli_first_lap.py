@@ -41,6 +41,11 @@ def add_scan_parser(sub: Any, *, telemetry: bool = False) -> None:
         type=int,
         help="Python source budget, 1..2000 (default: 2000); over-budget inventories are blocked without truncation",
     )
+    scan.add_argument(
+        "--partition",
+        metavar="INDEX/COUNT",
+        help="scan one numbered subset of Python files with --static-only (e.g. 1/3)",
+    )
     scan_scope = scan.add_mutually_exclusive_group()
     scan_scope.add_argument(
         "--deep",
@@ -55,7 +60,9 @@ def add_scan_parser(sub: Any, *, telemetry: bool = False) -> None:
         help="run Python source checks without configured workers",
     )
     scan_scope.add_argument(
-        "--staged", action="store_true", help="scan exact staged Git blobs offline"
+        "--staged",
+        action="store_true",
+        help="scan bounded regular staged Git blobs offline, excluding reserved .factory paths",
     )
     scan.add_argument(
         "--worker-config",
@@ -819,6 +826,7 @@ def _scan_staged(args: Any) -> dict:
     if (
         args.worker_config
         or args.check_deps
+        or getattr(args, "partition", None) is not None
         or any(
             getattr(args, key, None)
             for key in (
@@ -839,6 +847,9 @@ def _scan_staged(args: Any) -> dict:
     names = set(changed.decode("utf-8").split("\0")) - {""}
     rows = _janitor_selected(workspace, staged=True, base=None)
     selected = {name for name, _ in rows}
+    generated = sorted(name for name in selected if name.startswith(".factory/"))
+    generated_names = set(generated)
+    rows = [row for row in rows if row[0] not in generated_names]
     with TemporaryDirectory(prefix="factory-staged-") as directory:
         captured = Path(directory)
         packets, excluded = _janitor_capture(workspace, captured, rows)
@@ -849,6 +860,7 @@ def _scan_staged(args: Any) -> dict:
         "kind": "git_index",
         "captured": packets,
         "excluded": excluded,
+        "excluded_factory_paths": generated,
         "deleted_or_nonregular": sorted(names - selected),
     }
     result["evidence_limits"].insert(
@@ -862,12 +874,30 @@ def _scan_staged(args: Any) -> dict:
     return result
 
 
+def _scan_partition(value: str | None) -> tuple[int, int] | None:
+    if value is None:
+        return None
+    try:
+        index, count = map(int, value.split("/"))
+        if 1 <= index <= count <= 2000 and count >= 2:
+            return index, count
+    except ValueError:
+        pass
+    raise ValueError(
+        "--partition needs INDEX/COUNT with 1 <= INDEX <= COUNT and 2 <= COUNT <= 2000"
+    )
+
+
 def _workspace_scan(args: Any) -> dict:
     from .adoption import run_repo_scan
 
+    partition = _scan_partition(getattr(args, "partition", None))
+    if partition and args.check_deps:
+        raise ValueError("--partition cannot use --check-deps")
     return run_repo_scan(
         Path(args.root).resolve(),
         max_files=args.max_files,
+        source_partition=partition,
         deep=args.deep,
         worker_config=args.worker_config,
         oracle_options={
@@ -939,6 +969,7 @@ def _attach_fast_checks(result: dict, args: Any) -> None:
     """
     if (
         result.get("schema") != "factory.repo-scan.v1"
+        or result.get("source_partition")
         or getattr(args, "sarif", False)
         or getattr(args, "no_fast_checks", False)
     ):
@@ -971,6 +1002,7 @@ def _print_repo_scan(result: dict, code: int) -> None:
     if scope := result.get("staged_scope"):
         print(
             f"Git index: {len(scope['captured'])} captured, {len(scope['excluded'])} excluded by size, "
+            f"{len(scope.get('excluded_factory_paths', []))} reserved .factory paths skipped, "
             f"{len(scope['deleted_or_nonregular'])} deleted or nonregular; offline source checks."
         )
     assessment = result.get("assessment", {})
@@ -979,6 +1011,11 @@ def _print_repo_scan(result: dict, code: int) -> None:
     )
     security = result.get("static_security", {})
     coverage = security.get("audit_coverage", {})
+    coverage = coverage.get("python_ast_security", coverage)
+    if partition := result.get("source_partition"):
+        print(
+            f"scope    : partition {partition['index']}/{partition['count']}; Python counts below cover this partition only."
+        )
     print(
         f"security : {security.get('state', 'unavailable')}; Python audited {coverage.get('files_audited', 0)}/{coverage.get('files_discovered', 0)}, limit {coverage.get('limit', 'unavailable')}"
     )
@@ -1062,6 +1099,11 @@ def _print_scan_findings(result: dict) -> int:
         label = row.get("severity", "INFO")
         if code == "SECURITY_HARDCODED_SECRET":
             label = "CREDENTIAL LEAD"
+            if row.get("facts", {}).get("source_role") in {
+                "test_signing_value",
+                "example_signing_default",
+            }:
+                label += " (test/example context; review required)"
         print(
             f"  {label} {code} {row.get('path', '.')}:{row.get('line', 1)}:{row.get('column', 0)} - {row.get('message', row.get('summary', row.get('remediation', 'Review finding evidence.')))}"
         )
@@ -1213,6 +1255,7 @@ def _sarif_result(row: dict) -> dict:
 
 def _sarif_scan_properties(result: dict, code: int) -> dict:
     coverage = result.get("static_security", {}).get("audit_coverage", {})
+    coverage = coverage.get("python_ast_security", coverage)
     keys = (
         "complete",
         "measurement_state",
@@ -1237,6 +1280,8 @@ def _sarif_scan_properties(result: dict, code: int) -> dict:
     scan_hash = result.get("scan_sha256")
     if isinstance(scan_hash, str) and re.fullmatch("[0-9a-f]{64}", scan_hash):
         properties["scanSha256"] = scan_hash
+    if partition := result.get("source_partition"):
+        properties["sourcePartition"] = partition
     properties.update(_sarif_native_context(result))
     properties["contractSha256"] = scan_output_contract()["contract_sha256"]
     return properties

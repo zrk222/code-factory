@@ -2075,6 +2075,12 @@ def _nested_async_runner_invocations(test, definitions, targets, aliases):
     module = getattr(test, "_oracle_module", None)
     if not isinstance(module, ast.Module):
         return set()
+    if not any(
+        isinstance(definitions.get(name), ast.AsyncFunctionDef)
+        and not definitions[name].decorator_list
+        for name in targets
+    ):
+        return set()
     imports = audit._scope_security_aliases(
         audit._module_security_aliases(module), module
     )
