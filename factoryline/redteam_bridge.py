@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-SCHEMA = "factory.redteam-bridge.v1"
+SCHEMA = "factory.redteam-bridge.v2"
 FREE_FULL_PASSES = 2
 DEFAULT_URL = "http://127.0.0.1:8901/api/mcp"
 KEY_ENV = "FACTORY_REDTEAM_KEY"
