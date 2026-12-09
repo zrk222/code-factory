@@ -23,7 +23,7 @@ from .enterprise_receipts import (
     verify_signed_document,
 )
 from .semantic_authority import verify_semantic_binding
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from .enterprise_ops import (
     CommercialUsageError,
@@ -946,7 +946,7 @@ deterministic admission decisions:
 The bundled DEFAULT_POLICY is the launch policy (activation=True), so the
 gate enforces from the launch date. Before 2027-01-02 every run is
 PRELAUNCH_FREE. The CLI entry point defaults FACTORY_COMMERCIAL_MODE to
-enforce from the launch date (see factoryline.commercial_launch); library
+enforce from the launch date (see factoryline.cli_bootstrap); library
 callers that construct CommercialGate directly keep the old default (off
 unless an explicit mode is given).
 
@@ -1289,7 +1289,7 @@ Modes (FACTORY_COMMERCIAL_MODE):
 
 The `factory` CLI entry point derives the effective mode from the bundled
 policy when FACTORY_COMMERCIAL_MODE is unset: enforce from the launch date
-(2027-01-02), off before it (see factoryline.commercial_launch). An explicit
+(2027-01-02), off before it (see factoryline.cli_bootstrap). An explicit
 FACTORY_COMMERCIAL_MODE always wins.
 
 Invariants enforced here and by the wiring in runtime_audit:
@@ -1601,3 +1601,120 @@ class CommercialGate:
         except CommercialUsageError:
             # Settlement must never crash the workflow it meters.
             pass
+
+
+SCAN_LEDGER_SUBDIR = "scans"
+
+
+def scan_policy(policy: Policy | None = None) -> Policy:
+    """The scan policy: bundled policy with scan allowances in place.
+
+    The scan limits are policy fields (``free_monthly_scans`` /
+    ``paid_monthly_scans``), read from the same policy document as the
+    workflow limits (the bundled policy, or ``FACTORY_COMMERCIAL_POLICY``
+    when set). The derived policy reuses the workflow allowance
+    slots because the gate and ledger are single-unit counters; the scan
+    ledger is separate, so the two units never mix.
+    """
+    base = policy if policy is not None else load_configured_policy()
+    return replace(
+        base,
+        free_monthly_workflows=base.free_monthly_scans,
+        paid_monthly_workflows=base.paid_monthly_scans,
+        repair_reruns_per_workflow=0,
+    )
+
+
+def scan_home(home: str | Path | None = None) -> Path:
+    """The scan ledger home (a subdir of the commercial home)."""
+    base = Path(home) if home is not None else default_home()
+    return base / SCAN_LEDGER_SUBDIR
+
+
+def _scan_gate(*, mode: str) -> CommercialGate:
+    return CommercialGate(
+        policy=scan_policy(),
+        ledger=UsageLedger(scan_home()),
+        home=default_home(),
+        mode=mode,
+    )
+
+
+def _scan_message(reason: str) -> str:
+    """Render a workflow-worded refusal reason for a scan refusal."""
+    return reason.replace("workflows", "full security scans").replace(
+        "workflow", "full security scan"
+    )
+
+
+def scan_workflow_id(*, root: Path, staged: bool, deep: bool, period: str) -> str:
+    """Stable ledger grouping for one workspace scan shape and billing period."""
+    raw = f"{period}|{root}|staged={staged}|deep={deep}".encode("utf-8")
+    return f"scan:{hashlib.sha256(raw).hexdigest()[:16]}"
+
+
+def admit_scan(
+    *,
+    subject: str,
+    root: Path,
+    staged: bool,
+    deep: bool,
+    version: str,
+    now: datetime | None = None,
+) -> Any | None:
+    """Admit one full security scan, or return None when metering is off.
+
+    Returns the admission (with a reservation in enforce mode) or None when
+    the commercial gate is disabled or scanning staged blobs. Raises ``CommercialAdmissionError`` on
+    ``UPGRADE_REQUIRED`` / ``ENTITLEMENT_INVALID``; the refusal message is
+    worded for scans. Callers refuse the start before any analysis runs.
+    """
+    from .cli_bootstrap import effective_commercial_mode
+
+    from uuid import uuid4
+
+    if staged:
+        return None
+    moment = now if now is not None else datetime.now(timezone.utc)
+    mode = effective_commercial_mode(now=moment)
+    if mode == "off":
+        return None
+    period = period_for(moment)
+    gate = _scan_gate(mode=mode)
+    try:
+        return gate.admit(
+            subject=subject,
+            workflow_id=scan_workflow_id(
+                root=root, staged=staged, deep=deep, period=period
+            ),
+            idempotency_key=uuid4().hex,
+            binding={
+                "scan_root": str(root),
+                "staged": staged,
+                "deep": deep,
+            },
+            version=version,
+            now=moment,
+        )
+    except CommercialAdmissionError as exc:
+        decision = exc.decision
+        if decision is not None:
+            decision = replace(decision, reason=_scan_message(decision.reason))
+        raise CommercialAdmissionError(
+            exc.code, _scan_message(exc.message), decision
+        ) from exc
+
+
+def settle_scan(admission: Any | None, *, outcome: str) -> None:
+    """Settle a scan admission at its terminal result; never raises.
+
+    ``completed`` counts against the allowance; ``tool_error`` and
+    ``rejected`` release the reservation. Never call this mid-scan.
+    """
+    if admission is None:
+        return
+    try:
+        gate = _scan_gate(mode="enforce")
+        gate.settle(admission, outcome=outcome, now=datetime.now(timezone.utc))
+    except Exception:
+        pass

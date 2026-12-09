@@ -44,13 +44,13 @@ but keep basic free with 2 full security scans inc."):
 - **Counting units, precisely.** A `workflow` is one Proof Agent run
   (`execute_proof_agent`) that reaches a terminal result. A `scan` is one
   `factory scan` invocation that executes analysis (deep or `--static-only`,
-  workspace or `--staged`, any output format). A scan that completes — even
+  workspace only, any output format). A scan that completes — even
   with blocking findings or an incomplete verdict — counts once. A scan
   that fails with a tool error, and a rejected start, never counts.
   Interface-only invocations (`--output-contract`, `--pre-commit-config`)
   run no analysis and are never counted. `first-proof` is unmetered: it is
-  the free top-of-funnel check (one mutation against one test), not a
-  complete proof workflow.
+  the free check that shows whether a test catches a deliberate break.
+  `factory scan --staged` and `factory ops janitor guard` stay unmetered.
 - Each workflow includes its checks and **2 repair reruns for the same change
   within 7 days**. Scans have no reruns: each scan run counts.
 - One seat covers that person's **agents and devices**. The seat subject is the
@@ -109,16 +109,16 @@ The launch branch (revision `2026-12-08-stripe-launch` in
 - `factoryline/cli_first_lap.py` — `factory scan` passes through the scan
   gate after the interface-only branches and before any analysis runs.
   Over allowance, the scan is refused before dispatch with a clear upgrade
-  message and exit code 2.
-- `factoryline/commercial_launch.py` — the launch-default mode: an explicit
+  message and exit code 3.
+- `factoryline/cli_bootstrap.py` — the launch-default mode: an explicit
   `FACTORY_COMMERCIAL_MODE` always wins; otherwise the CLI defaults to
   `enforce` once the policy is active and the launch date has passed, and
   to `off` before that. Also resolves the human seat subject.
-- `factoryline/commercial_scans.py` — scan metering: the scan policy
+- `factoryline/enterprise_enforcement.py` — scan metering: the scan policy
   (bundled policy with the scan allowances in place), the separate scan
-  ledger (`~/.factoryline/commercial/scans`), per-period idempotency, and
+  ledger (`~/.factoryline/commercial/scans`), one reservation per workspace invocation, and
   scan-worded refusal messages.
-- `factoryline/entitlement_service.py` — the hosted Stripe webhook ->
+- `factoryline/cli_enterprise.py` — the hosted Stripe webhook ->
   entitlement service (stdlib HTTP server; no `stripe` package needed).
   Verifies the Stripe webhook signature, mints a license key on
   `checkout.session.completed`, issues a one-billing-period signed
@@ -138,7 +138,7 @@ The launch branch (revision `2026-12-08-stripe-launch` in
   usage counts stay local until a hosted metering service exists. Reliable
   cross-device limits require that hosted service with its own privacy,
   retention, outage and billing design; the webhook/issuance half is built
-  (`entitlement_service.py`), the hosted metering half is not.
+  (`cli_enterprise.py`), the hosted metering half is not.
 - **Coverage is two routes.** The gate is wired into the Proof Agent
   execution route (`cli_agent.run` -> `execute_proof_agent`) and the
   `factory scan` route (`cli_first_lap._run_scan`). Other execution routes
@@ -146,13 +146,9 @@ The launch branch (revision `2026-12-08-stripe-launch` in
   CI) are **not** wrapped; no global quota is claimed. Read-only MCP gains
   no execution authority. The repo's own CI runs `factory first-proof`
   only, which is unmetered, so metering does not break the repo's CI.
-- **Pre-commit / CI metering is strict.** Every `factory scan` invocation
-  that executes analysis counts, including `factory scan --static-only
-  --sarif` from a pre-commit hook. A Basic user's hook exhausts 2 scans
-  and then fails commits with the upgrade message until the next month;
-  a paid seat covers CI and pre-commit use. This is deliberate — exempting
-  `--sarif` would be gameable — but it is a behaviour change for Basic
-  users who run scans in hooks.
+- **Pre-commit and CI.** Use `factory scan --staged` or the Janitor guard for
+  unmetered checks. A full workspace scan uses quota regardless of output
+  format. An entitlement or quota refusal exits 3 before analysis starts.
 - **Proof integrity is untouched.** Quota status never changes a finding,
   never skips a check or negative control, never interrupts an admitted run,
   and never hides existing receipts. Payment status never replaces signed-plan
@@ -177,7 +173,7 @@ The launch branch (revision `2026-12-08-stripe-launch` in
 3. **Create a payment link** for that price. Set the payment link metadata
    `seat_subject` to the buyer's email where possible (the service also
    falls back to the checkout customer email).
-4. **Deploy the entitlement service** (`factoryline/entitlement_service.py`)
+4. **Deploy the entitlement service** with `factory commercial serve`
    on a host with a public HTTPS URL. Generate the issuer key material
    (Ed25519) and set: `FACTORY_ENTITLEMENT_SIGNING_KEY_PATH`,
    `FACTORY_ENTITLEMENT_KEYID`, `FACTORY_ENTITLEMENT_IDENTITY`,
@@ -234,7 +230,7 @@ rules, entitlement signature/window/version validation, gate modes, and the
 Proof Agent wiring (refusal before dispatch, settlement on completion and on
 internal error, and the invariant that quota state never alters a proof
 result). See `tests/test_commercial_*.py`. The launch tests
-(`tests/test_commercial_stripe_launch.py`) additionally cover the scan gate
+(`tests/test_commercial_packaging.py`) additionally cover the scan gate
 (2 scans allowed, 3rd refused, tool errors release, separate ledgers),
 the launch-default mode derivation, seat-subject resolution, Stripe
 webhook signature verification, event-to-entitlement mapping, and the

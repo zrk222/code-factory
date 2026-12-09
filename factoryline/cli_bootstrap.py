@@ -2,14 +2,19 @@
 
 The entry point also applies the commercial launch default before dispatch:
 from January 2, 2027 the CLI defaults to commercial enforcement unless the
-operator set FACTORY_COMMERCIAL_MODE explicitly (see
-factoryline.commercial_launch). Before the launch date this changes
+operator set FACTORY_COMMERCIAL_MODE explicitly. Before the launch date this changes
 nothing. Quick paths (--help / --version / live) return before dispatch.
 """
+
+from __future__ import annotations
 
 import sys
 import time
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from datetime import datetime
 
 
 _QUICK_HELP = """Code Factory - find the tests that would not notice your code breaking.
@@ -94,8 +99,6 @@ def _run_command(values: list[str]) -> int:
     # unless the operator set FACTORY_COMMERCIAL_MODE explicitly. Before
     # the launch date this is a no-op. Applied here (not in main) so the
     # --help / --version quick paths stay free of commercial imports.
-    from .commercial_launch import apply_launch_default_mode
-
     apply_launch_default_mode()
     if values and values[0] in {"blame", "ir-runbook"}:
         from .cli_ops import janitor_command
@@ -108,6 +111,90 @@ def _run_command(values: list[str]) -> int:
         with _measure_phase("entrypoint_startup"):
             from .cli import main as cli_main
         return cli_main(values)
+
+
+_MODES = frozenset({"off", "shadow", "enforce"})
+
+
+def effective_commercial_mode(
+    *,
+    policy: Any | None = None,
+    now: datetime | None = None,
+    env: dict[str, str] | None = None,
+) -> str:
+    """Resolve the commercial mode for this run.
+
+    An explicitly set ``FACTORY_COMMERCIAL_MODE`` wins (normalized; an
+    unknown value falls back to ``off``, matching ``commercial_mode``).
+    Otherwise the mode follows the bundled policy: ``enforce`` once the
+    policy is active and the launch date has passed, ``off`` before that.
+    """
+    import os
+
+    selected = os.environ if env is None else env
+    raw = selected.get("FACTORY_COMMERCIAL_MODE")
+    if raw is not None and raw.strip():
+        mode = raw.strip().lower()
+        return mode if mode in _MODES else "off"
+    if policy is None:
+        from .enterprise_enforcement import default_policy
+
+        policy = default_policy()
+    from datetime import datetime, timezone
+
+    moment = now if now is not None else datetime.now(timezone.utc)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    if policy.activation and moment.date() >= policy.prelaunch_free_until:
+        return "enforce"
+    return "off"
+
+
+def apply_launch_default_mode() -> str:
+    """Apply the launch-derived mode as an environment default.
+
+    Only sets ``FACTORY_COMMERCIAL_MODE`` when the operator has not set it
+    and the derived mode is not ``off``. Returns the mode in effect after
+    this call. Safe to call on every CLI invocation: before the launch date
+    it changes nothing.
+    """
+    import os
+
+    mode = effective_commercial_mode()
+    if mode != "off":
+        os.environ.setdefault("FACTORY_COMMERCIAL_MODE", mode)
+    return os.environ.get("FACTORY_COMMERCIAL_MODE", "off")
+
+
+def resolve_commercial_subject(*, env: dict[str, str] | None = None) -> str:
+    """Resolve the human seat subject for local metering.
+
+    Order: ``FACTORY_COMMERCIAL_SUBJECT`` (explicit), the local git user
+    email (best effort, usually the checkout email), the operating-system
+    login name. Never empty: the login name is the last resort.
+    """
+    import os
+
+    selected = os.environ if env is None else env
+    import getpass
+    import subprocess
+
+    explicit = (selected.get("FACTORY_COMMERCIAL_SUBJECT") or "").strip()
+    if explicit:
+        return explicit
+    try:
+        proc = subprocess.run(
+            ["git", "config", "user.email"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+        )
+        email = (proc.stdout or "").strip()
+        if proc.returncode == 0 and email:
+            return email
+    except Exception:
+        pass
+    return getpass.getuser()
 
 
 if __name__ == "__main__":

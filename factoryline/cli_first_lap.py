@@ -25,6 +25,7 @@ def add_scan_parser(sub: Any, *, telemetry: bool = False) -> None:
         epilog=(
             "Exit 0: no blocking findings/checks (advisories may remain). Exit 2: "
             "blocked or invalid analysis, or an incomplete result under --strict. "
+            "Exit 3: workspace scan could not start due to quota or entitlement. "
             "INCOMPLETE means evidence gaps remain. Base static analysis covers Python. "
             "Supplemental leads are advisory."
         ),
@@ -929,11 +930,14 @@ def _admit_scan(args: Any) -> Any:
     printed here, before any analysis runs). Interface-only invocations
     never reach this helper: they return from _run_scan first.
     """
+    if getattr(args, "staged", False):
+        return None
+
     import os
 
     from . import __version__
-    from .commercial_launch import resolve_commercial_subject
-    from .commercial_scans import admit_scan
+    from .cli_bootstrap import resolve_commercial_subject
+    from .enterprise_enforcement import admit_scan
     from .enterprise_enforcement import CommercialAdmissionError
 
     try:
@@ -981,10 +985,10 @@ def _run_scan(args: Any) -> int:
     # releases the reservation and never counts.
     admission = _admit_scan(args)
     if admission is _SCAN_REFUSED:
-        return 2
-    from .commercial_scans import settle_scan
+        return 3
+    from .enterprise_enforcement import settle_scan
 
-    tool_error = False
+    completed = False
     try:
         staged = getattr(args, "staged", False)
         result = _scan_staged(args) if staged else _workspace_scan(args)
@@ -995,6 +999,9 @@ def _run_scan(args: Any) -> int:
             result.get("state") != "PASS" or result.get("verdict") != "PASS"
         ):
             code = 2
+        completed = _scan_execution_successful(result)
+        if not completed:
+            code = 2
     except (OSError, UnicodeError, ValueError) as exc:
         result = {
             "schema": "factory.repo-scan.error.v1",
@@ -1003,8 +1010,12 @@ def _run_scan(args: Any) -> int:
             "message": str(exc),
         }
         code = 2
-        tool_error = True
-    settle_scan(admission, outcome="tool_error" if tool_error else "completed")
+    finally:
+        settle_scan(admission, outcome="completed" if completed else "tool_error")
+    return _render_scan_result(result, args, code)
+
+
+def _render_scan_result(result: dict, args: Any, code: int) -> int:
     if getattr(args, "sarif", False):
         try:
             document = _scan_sarif(result, code)
