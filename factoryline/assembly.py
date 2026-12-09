@@ -157,11 +157,13 @@ def _latest_forge_ship(
     return latest
 
 
-def _forge_mutation_evidence(root: Path, feature: str, output: str) -> dict | None:
-    results = [row for row in _output_objects(output) if "verified" in row]
+def _forge_mutation_evidence(
+    root: Path, feature: str, output: str | None = None
+) -> dict | None:
+    """Validate the native challenge receipt, and its stdout binding when supplied."""
     lines = _forge_receipt_lines(root, feature)
     latest = _latest_forge_ship(lines, phase="verify_tests") if lines else None
-    if not latest or not results:
+    if not latest:
         return None
     row, raw = latest
     seal = row.pop("h", None)
@@ -170,15 +172,14 @@ def _forge_mutation_evidence(root: Path, feature: str, output: str) -> dict | No
         != hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest()[:12]
     ):
         return None
-    result = results[-1]
     fingerprint = row.get("input_fingerprint")
     if (
         row.get("verified") is not True
-        or result.get("verified") is not True
         or not isinstance(fingerprint, str)
         or not re.fullmatch("[a-f0-9]{64}", fingerprint)
-        or result.get("input_fingerprint") != fingerprint
     ):
+        return None
+    if output is not None and not _forge_verification_matches(output, fingerprint):
         return None
     attribution = row.get("attribution")
     if not isinstance(attribution, dict):
@@ -193,6 +194,15 @@ def _forge_mutation_evidence(root: Path, feature: str, output: str) -> dict | No
         "mutants_total": killed,
         "mutants_killed": killed,
     }
+
+
+def _forge_verification_matches(output: str, fingerprint: str) -> bool:
+    results = [row for row in _output_objects(output) if "verified" in row]
+    return bool(
+        results
+        and results[-1].get("verified") is True
+        and results[-1].get("input_fingerprint") == fingerprint
+    )
 
 
 def _forge_mutants_killed(attribution: dict) -> int:
@@ -850,6 +860,9 @@ def _assembly_spec_bootstrap(
 
 def _forge_spec_block(root: Path, feature: str, report: dict) -> bool:
     spec = root / "specs" / f"{feature}.md"
+    reason = "SpecLine draft is missing or outside the project"
+    command = f"specline new {feature} --root ."
+    stage = "draft"
     try:
         if (
             spec.is_file()
@@ -857,20 +870,42 @@ def _forge_spec_block(root: Path, feature: str, report: dict) -> bool:
             and not spec.is_symlink()
             and spec.resolve().is_relative_to(root)
         ):
-            return False
-    except OSError:
+            if _current_spec_gate(root, feature):
+                return False
+            reason = "SpecLine gate is missing or stale for this draft"
+            command = f"specline gate spec {feature} --root ."
+            stage = "gate-spec"
+    except (OSError, ValueError):
         pass
-    report["halted_at"] = "specline:draft"
-    report["next_command"] = f"specline new {feature} --root ."
+    report["halted_at"] = f"specline:{stage}"
+    report["next_command"] = command
     report["stages"].append(
         {
             "module": "specline",
-            "stage": "draft",
+            "stage": stage,
             "status": "blocked",
-            "reason": "SpecLine draft is missing or outside the project",
+            "reason": reason,
         }
     )
     return True
+
+
+def _current_spec_gate(root: Path, feature: str) -> bool:
+    """Use the native gate check with bounded regular inputs."""
+    try:
+        from specline.gates import spec_gate_current
+
+        for relative in (f"specs/{feature}.md", "context/PROGRESS.md"):
+            path = root / relative
+            if (
+                path.resolve(strict=True) != path
+                or not path.is_file()
+                or path.stat().st_size > MAX_RECEIPT_BYTES
+            ):
+                return False
+        return spec_gate_current(root, feature)
+    except (ImportError, OSError, ValueError):
+        return False
 
 
 def _forge_product_intent(root: Path, feature: str, binding: dict) -> None:
@@ -908,6 +943,10 @@ def _generation_blocked(root, feature, stage, installed, report, binding) -> boo
             return True
     if stage.name != "architect" or not installed["prestige"].installed:
         return False
+    return _assembly_prestige_intake_blocked(root, feature, report, binding)
+
+
+def _assembly_prestige_intake_blocked(root, feature, report, binding) -> bool:
     if not (root / "smoke" / f"{feature}.ui").is_file():
         return False
     from .intake_grill import verify_prestige_intake
@@ -915,6 +954,12 @@ def _generation_blocked(root, feature, stage, installed, report, binding) -> boo
 
     try:
         intake = verify_prestige_intake(root, feature)
+        previous = binding.setdefault("prestige_intake_sha256", intake["sha256"])
+        if previous != intake["sha256"]:
+            raise ProductMissionError(
+                "PRESTIGE_INTAKE_DRIFT",
+                "The Prestige intake changed. Restart assembly on the reviewed intake.",
+            )
     except ProductMissionError as error:
         report["halted_at"] = "prestige:intake"
         report["next_command"] = str(error)
@@ -928,7 +973,6 @@ def _generation_blocked(root, feature, stage, installed, report, binding) -> boo
         )
         return True
     report["prestige_intake"] = intake
-    binding["prestige_intake_sha256"] = intake["sha256"]
     return False
 
 
@@ -1090,6 +1134,40 @@ def _assembly_scope_blocked(
     return False
 
 
+def _prestige_ship_blocked(root, feature, stage, report, activity) -> bool:
+    """Verify the declared UI evidence again immediately before ForgeLine ships."""
+    if not (
+        report.get("prestige_intake") or (root / "smoke" / f"{feature}.ui").exists()
+    ):
+        return False
+    from .verification import _stage_source_blockers, verify_sequence
+
+    sequence = verify_sequence(root, feature, report["run_id"], {"prestige:score"})
+    scores = [
+        row
+        for row in sequence["stages"]
+        if (row["module"], row["stage"]) == ("prestige", "score")
+    ]
+    if sequence["status"] != "unverifiable" and scores:
+        score = scores[-1]
+        challenge = score["outputs"].get("design_challenge") or {}
+        if (
+            score["status"] == "ok"
+            and challenge.get("passed") is True
+            and not _stage_source_blockers(root, feature, [score], strict=True)
+        ):
+            return False
+    _assembly_stage_failure(
+        stage,
+        report,
+        activity,
+        "Prestige evidence is missing or stale for the declared UI",
+        "PRESTIGE_SHIP_EVIDENCE_REQUIRED",
+    )
+    report["next_command"] = f"factory assemble {feature}"
+    return True
+
+
 def _assembly_ship_policy_blocked(
     root: Path,
     feature: str,
@@ -1097,7 +1175,23 @@ def _assembly_ship_policy_blocked(
     report: dict,
     activity: LiveActivity,
 ) -> bool:
-    if stage.stage_id != "forgeline:ship" or stage.release_policy_path is None:
+    if stage.stage_id != "forgeline:ship":
+        return False
+    if _forge_mutation_evidence(root, feature) is None:
+        _assembly_stage_failure(
+            stage,
+            report,
+            activity,
+            "No verified planted failure was caught",
+            "FORGE_CHALLENGE_REQUIRED",
+        )
+        report["next_command"] = (
+            f"forge verify-tests {feature} {_ssat_contract(root, feature).relative_to(root)}"
+        )
+        return True
+    if _prestige_ship_blocked(root, feature, stage, report, activity):
+        return True
+    if stage.release_policy_path is None:
         return False
     reason = "release_contract_changed_or_invalid"
     marker = "RELEASE_CONTRACT_EVIDENCE_BLOCKED"
@@ -1641,7 +1735,12 @@ def _stage_source_inputs(root, feature, stage_id, exported=None):
     """Record files consumed by gates that must survive recheck and continuation."""
     paths = {}
     if stage_id.startswith("prestige:"):
-        paths = {"ui": f"smoke/{feature}.ui"}
+        paths = {
+            "ui": f"smoke/{feature}.ui",
+            "intake": f".factory/prestige-intake/{feature}.json",
+        }
+        if stage_id == "prestige:score" and (root / "DESIGN.md").exists():
+            paths["tokens"] = "DESIGN.md"
     elif stage_id == "hsf:compile":
         paths = _decision_inputs(root, feature, exported)
     elif stage_id == "hsf:harness-check":
@@ -1677,6 +1776,12 @@ def _bind_stage_source_inputs(root, feature, stage, report, receipt):
         receipt.inputs["source_inputs_error"] = str(error)[:240]
         return
     if inputs:
+        if "intake" in inputs and inputs["intake"]["sha256"] != receipt.inputs.get(
+            "prestige_intake_sha256"
+        ):
+            receipt.inputs["source_inputs_error"] = (
+                "Prestige intake changed before dispatch"
+            )
         receipt.inputs["source_inputs"] = inputs
 
 
@@ -1731,6 +1836,85 @@ def _record_prestige_states(result, stage, ok, action, report):
     if not ok:
         report["next_command"] = f"{stage.cli} {' '.join(stage.args)}"
     return ok, {"design_states": evidence}
+
+
+def _prestige_source_challenge(root, receipt):
+    """Verify at least one design mutant against the same bounded markup input."""
+    try:
+        from prestige_design.challenge import challenge_html
+
+        ui = receipt.inputs["source_inputs"]["ui"]
+        path = root / ui["path"]
+        with path.open("rb") as stream:
+            source = stream.read(MAX_RECEIPT_BYTES + 1)
+        if len(source) > MAX_RECEIPT_BYTES:
+            return None
+        if hashlib.sha256(source).hexdigest() != ui["sha256"]:
+            return None
+        return challenge_html(source.decode("utf-8"))
+    except (ImportError, OSError, ValueError, KeyError):
+        return None
+
+
+def _record_prestige_challenge(root, receipt, action):
+    challenge = _prestige_source_challenge(root, receipt)
+    killed = challenge.get("mutants_killed") if challenge else None
+    if (
+        not challenge
+        or challenge.get("passed") is not True
+        or type(killed) is not int
+        or killed < 1
+        or challenge.get("mutants_total") != killed
+    ):
+        action.update(
+            state="INCOMPLETE", reason="Prestige did not catch a planted design failure"
+        )
+        return False, {"design_challenge": challenge}
+    return _record_prestige_tokens(
+        root, receipt, action, {"design_challenge": challenge}
+    )
+
+
+def _record_prestige_tokens(root, receipt, action, evidence):
+    sources = receipt.inputs.get("source_inputs", {})
+    if "tokens" not in sources:
+        return True, evidence
+    from .full_stack_ux_harness import _visual_prestige, _visual_prestige_findings
+
+    design = {"html": sources["ui"], "contract": sources["tokens"], "css": []}
+    try:
+        observed = _visual_prestige(root, design)
+        passed = not _visual_prestige_findings(observed, design)
+    except (ImportError, OSError, ValueError, KeyError):
+        observed = None
+        passed = False
+    if not passed:
+        action.update(
+            state="INCOMPLETE",
+            reason="Prestige tokens or token deletion mutations failed",
+        )
+    return passed, {**evidence, "design_tokens": observed}
+
+
+def _native_stage_evidence(
+    root, feature, stage, receipt, result, ok, action, report, output
+):
+    """Require stage-specific evidence in addition to the subprocess exit."""
+    if stage.stage_id == "prestige:states":
+        return _record_prestige_states(
+            result if isinstance(result, dict) else {}, stage, ok, action, report
+        )
+    if ok and stage.stage_id == "prestige:score":
+        return _record_prestige_challenge(root, receipt, action)
+    if ok and stage.stage_id == "forgeline:verify-tests":
+        challenge = _forge_mutation_evidence(root, feature, output)
+        if challenge is None:
+            action.update(
+                state="INCOMPLETE", reason="No verified planted failure was caught"
+            )
+            return False, {}
+        return True, {"forge_challenge": challenge}
+    return ok, {}
 
 
 def _cli_action_id(
@@ -1863,20 +2047,9 @@ def _execute_assembly_stage(
     out = result.get("output", "") if isinstance(result, dict) else ""
     if not isinstance(out, str):
         out = ""
-    stage_evidence = {}
-    if stage.stage_id == "prestige:states":
-        ok, stage_evidence = _record_prestige_states(
-            result if isinstance(result, dict) else {}, stage, ok, action_result, report
-        )
-    if ok and stage.stage_id == "forgeline:verify-tests":
-        challenge = _forge_mutation_evidence(root, feature, out)
-        if challenge is None:
-            ok = False
-            action_result.update(
-                state="INCOMPLETE", reason="No verified planted failure was caught"
-            )
-        else:
-            stage_evidence["forge_challenge"] = challenge
+    ok, stage_evidence = _native_stage_evidence(
+        root, feature, stage, receipt, result, ok, action_result, report, out
+    )
     ok = _verify_stage_source_binding(root, receipt, out, action_result, ok=ok)
     receipt.ok = ok
     attribution_block, reported_meter, ship_result = _stage_output_evidence(
@@ -2001,6 +2174,13 @@ def _assembly_stage_halts(
     availability = _assembly_availability_action(root, feature, stage, report, activity)
     if availability is not None:
         return availability == "halt"
+    if (
+        not dry_run
+        and stage.module == "prestige"
+        and _assembly_prestige_intake_blocked(root, feature, report, release_binding)
+    ):
+        activity.stage_finished("prestige", "intake", "failed")
+        return True
     if _assembly_forge_satisfied(root, feature, dry_run, stage, report, activity):
         return False
     if _assembly_forge_architect(
