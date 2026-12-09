@@ -5,6 +5,8 @@ Status: reviewed
 
 A developer selects a production mutation and one test in a trusted project. TypeScript, Ruby, Go, PHP and Java use their own test runners. A first-proof receipt records the response of the selected test to that mutation.
 
+For Java, each phase gets a bounded disposable Maven cache copy. Windows traverses source components relative to verified parent handles using `NtCreateFile` and `FILE_OPEN_REPARSE_POINT`; POSIX uses directory descriptors with `O_NOFOLLOW`. Both paths verify source identity while copying.
+
 ### Requirements (EARS)
 
 - When `caught_control` holds, the source and test bindings remain current, the baseline and recheck pass with exit zero, and the mutant fails the selected assertion with exit one, the system shall return `CAUGHT`.
@@ -28,6 +30,12 @@ Scenario: A build error or stale snapshot prevents a decision
   Given the conditions of `incomplete_control`
   When the native trial receipt is evaluated
   Then the system returns `INCOMPLETE`
+
+Scenario: Java phases do not write to the host Maven cache
+  Given Java is selected for a native trial
+  When baseline, mutant and recheck run
+  Then each phase uses a bounded disposable cache copy
+  And the host cache remains unchanged
 
 Scenario Outline: Decide from bound trial observations
   Given the snapshot binding is <current>

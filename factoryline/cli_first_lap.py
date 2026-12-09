@@ -1010,6 +1010,19 @@ def _print_oracle_hint(result: dict) -> None:
     )
 
 
+def _print_scan_collection(collection: dict) -> None:
+    if collection.get("collection_state") == "UNKNOWN":
+        print(
+            f"collection: UNKNOWN ({collection.get('path') or 'collection hooks'}; {collection.get('reason', 'unmodeled collection')}); source findings retained; test behavior has not been verified."
+        )
+    elif collection.get("collection_state") == "DISCOVERY_ONLY":
+        print(
+            f"collection: {len(collection['static_test_sources'])} test modules and "
+            f"{len(collection['static_doctest_sources'])} Python doctest modules matched static discovery; "
+            "imports and test behavior have not been verified."
+        )
+
+
 def _print_repo_scan(
     result: dict, code: int, *, root: str = ".", max_files: int | None = None
 ) -> None:
@@ -1039,16 +1052,7 @@ def _print_repo_scan(
     if result["state"] == "BLOCKED":
         _print_scan_blocking_reason(security, coverage)
     collection = security.get("oracle_context", {}).get("static_pytest_collection", {})
-    if collection.get("collection_state") == "UNKNOWN":
-        print(
-            f"collection: UNKNOWN ({collection.get('path') or 'collection hooks'}; {collection.get('reason', 'unmodeled collection')}); source findings retained; test behavior has not been verified."
-        )
-    elif collection.get("collection_state") == "DISCOVERY_ONLY":
-        print(
-            f"collection: {len(collection['static_test_sources'])} test modules and "
-            f"{len(collection['static_doctest_sources'])} Python doctest modules matched static discovery; "
-            "imports and test behavior have not been verified."
-        )
+    _print_scan_collection(collection)
     print(
         "scope    : Python static checks. JS/shell and other languages need applicable workers for measured coverage."
     )
