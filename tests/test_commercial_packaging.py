@@ -1,5 +1,24 @@
 from __future__ import annotations
 
+import hashlib
+import hmac
+import time
+
+from factoryline.cli_bootstrap import (
+    apply_launch_default_mode,
+    effective_commercial_mode,
+    resolve_commercial_subject,
+)
+from factoryline.cli_enterprise import (
+    EntitlementHTTPServer,
+    ServiceConfig,
+    ServiceState,
+    activate_with_license_key,
+    handle_stripe_event,
+    verify_stripe_signature,
+)
+from factoryline.enterprise_enforcement import admit_scan, scan_policy, settle_scan
+
 import json
 from pathlib import Path
 from datetime import datetime, timezone
@@ -56,9 +75,11 @@ def test_load_policy_and_load_configured_policy_retain_default_policy_monthly_li
     tmp_path,
 ):
     policy = default_policy()
-    assert policy.activation is False
+    assert policy.activation is True
     assert policy.monthly_limit(False) == 5
     assert policy.monthly_limit(True) == 100
+    assert policy.free_monthly_scans == 2
+    assert policy.paid_monthly_scans == 100
     assert load_configured_policy({}) == policy
     path = tmp_path / "policy.json"
     raw = dict(cp.DEFAULT_POLICY, revision="explicit-local-only")
@@ -66,7 +87,7 @@ def test_load_policy_and_load_configured_policy_retain_default_policy_monthly_li
     assert load_policy(path).revision == "explicit-local-only"
     assert (
         load_configured_policy({"FACTORY_COMMERCIAL_POLICY": str(path)}).activation
-        is False
+        is True
     )
     with pytest.raises(cp.CommercialPolicyError) as missing:
         load_policy(tmp_path / "absent.json")
@@ -75,6 +96,28 @@ def test_load_policy_and_load_configured_policy_retain_default_policy_monthly_li
     with pytest.raises(cp.CommercialPolicyError) as invalid:
         load_configured_policy({"FACTORY_COMMERCIAL_POLICY": str(path)})
     assert invalid.value.code == "E_POLICY_SCHEMA"
+
+
+def test_effective_commercial_mode_uses_configured_policy_override(
+    monkeypatch, tmp_path
+):
+    configured = dict(cp.DEFAULT_POLICY, prelaunch_free_until="2027-01-01")
+    path = tmp_path / "launch-policy.json"
+    path.write_text(json.dumps(configured), encoding="utf-8")
+    monkeypatch.setenv("FACTORY_COMMERCIAL_POLICY", str(path))
+    monkeypatch.delenv("FACTORY_COMMERCIAL_MODE", raising=False)
+    assert (
+        effective_commercial_mode(now=datetime(2027, 1, 1, tzinfo=timezone.utc), env={})
+        == "enforce"
+    )
+
+
+def test_launch_mode_replaces_blank_environment_default(monkeypatch):
+    monkeypatch.setenv("FACTORY_COMMERCIAL_MODE", "  ")
+    monkeypatch.setattr(
+        "factoryline.cli_bootstrap.effective_commercial_mode", lambda: "enforce"
+    )
+    assert apply_launch_default_mode() == "enforce"
 
 
 def test_default_home_resolves_explicit_and_default_local_storage(
@@ -135,17 +178,25 @@ def test_add_commercial_parser_and_run_commercial_plan_usage_json(
     add_commercial_parser(parser.add_subparsers(dest="cmd", required=True))
     assert run_commercial(parser.parse_args(["commercial", "plan", "--json"])) == 0
     plan = json.loads(capsys.readouterr().out)
-    assert plan["activation"] is False
+    assert plan["activation"] is True
     assert plan["mode"] == "off"
+    assert plan["effective_mode"] == "off"  # explicit FACTORY_COMMERCIAL_MODE wins
+    assert plan["payment_provider"] == "stripe"
+    assert plan["checkout_url"] is None  # no Stripe payment link created yet
     assert plan["allowances"]["free_monthly_workflows"] == 5
+    assert plan["allowances"]["free_monthly_scans"] == 2
+    assert plan["allowances"]["paid_monthly_scans"] == 100
     assert (
         run_commercial(
             parser.parse_args(["commercial", "usage", "--subject", "rick", "--json"])
         )
         == 0
     )
-    assert json.loads(capsys.readouterr().out)["subjects"] == {}
+    usage = json.loads(capsys.readouterr().out)
+    assert usage["subjects"] == {}
+    assert usage["scan_clock_rollback_seen"] is False
     assert not (tmp_path / "usage-ledger.jsonl").exists()
+    assert not (tmp_path / "scans" / "usage-ledger.jsonl").exists()
     with pytest.raises(SystemExit) as invalid:
         parser.parse_args(["commercial", "unknown"])
     assert invalid.value.code == 2
@@ -363,15 +414,24 @@ def _commercial_policy_activated_policy(**overrides):
     return cp.parse_policy(raw)
 
 
-def test_repo_policy_document_is_inert_and_valid():
+def _commercial_policy_inactive_policy():
+    """An explicitly inactive policy (the bundled policy is active since launch)."""
+    raw = dict(cp.DEFAULT_POLICY)
+    raw["activation"] = False
+    return cp.parse_policy(raw)
+
+
+def test_repo_policy_document_is_launch_policy_and_valid():
     raw = json.loads((ROOT / "commercial-policy.v1.json").read_text(encoding="utf-8"))
     policy = cp.parse_policy(raw)
-    assert policy.activation is False
-    assert policy.prelaunch_free_until.isoformat() == "2027-01-01"
+    assert policy.activation is True
+    assert policy.prelaunch_free_until.isoformat() == "2027-01-02"
     assert policy.seat_monthly_price == pytest.approx(12.95)
     assert policy.currency == "USD"
     assert policy.free_monthly_workflows == 5
     assert policy.paid_monthly_workflows == 100
+    assert policy.free_monthly_scans == 2
+    assert policy.paid_monthly_scans == 100
     assert policy.repair_reruns_per_workflow == 2
     assert policy.repair_rerun_window_days == 7
 
@@ -386,7 +446,7 @@ def test_default_policy_is_free_before_2027_even_when_activated():
 
 
 def test_inactive_policy_is_free_regardless_of_date():
-    policy = cp.default_policy()
+    policy = _commercial_policy_inactive_policy()
     decision = cp.decide(
         policy, now=COMMERCIAL_POLICY_NOW_PAID_ERA, used=999, entitlement_valid=False
     )
@@ -1047,7 +1107,9 @@ def test_shadow_mode_computes_without_persisting_or_refusing(tmp_path):
 
 
 def test_enforce_prelaunch_policy_is_free(tmp_path):
-    gate = CommercialGate(policy=cp.default_policy(), home=tmp_path, mode="enforce")
+    gate = CommercialGate(
+        policy=_commercial_policy_inactive_policy(), home=tmp_path, mode="enforce"
+    )
     admission = _commercial_gate_admit(gate)
     assert admission.decision.outcome == cp.PRELAUNCH_FREE
     assert admission.reservation is None
@@ -1322,3 +1384,688 @@ def test_wiring_tool_error_releases_reservation(monkeypatch, tmp_path):
     state = ledger.load(real_now)
     period = real_now.strftime("%Y-%m")
     assert state.used("rick", period) == 0
+
+
+LAUNCH_T0 = datetime(2027, 2, 10, 12, 0, tzinfo=timezone.utc)
+LAUNCH_PERIOD = "2027-02"
+
+
+def _launch_policy_file(tmp_path, **allowance_overrides):
+    raw = json.loads(json.dumps(cp.DEFAULT_POLICY))
+    raw["allowances"].update(allowance_overrides)
+    path = tmp_path / "policy.json"
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    return path
+
+
+def _scan_env(monkeypatch, tmp_path, **allowance_overrides):
+    policy_path = _launch_policy_file(tmp_path, **allowance_overrides)
+    monkeypatch.setenv("FACTORY_COMMERCIAL_HOME", str(tmp_path))
+    monkeypatch.setenv("FACTORY_COMMERCIAL_MODE", "enforce")
+    monkeypatch.setenv("FACTORY_COMMERCIAL_POLICY", str(policy_path))
+    monkeypatch.setenv("FACTORY_COMMERCIAL_SUBJECT", "rick")
+    return policy_path
+
+
+def test_launch_policy_document_is_valid_and_priced():
+    raw = json.loads((ROOT / "commercial-policy.v1.json").read_text(encoding="utf-8"))
+    policy = cp.parse_policy(raw)
+    assert policy.revision == "2026-12-08-stripe-launch"
+    assert policy.activation is True
+    assert policy.prelaunch_free_until.isoformat() == "2027-01-02"
+    assert policy.seat_monthly_price == pytest.approx(12.95)
+    assert raw["pricing"]["payment_provider"] == "stripe"
+    assert policy.free_monthly_workflows == 5
+    assert policy.paid_monthly_workflows == 100
+    assert policy.free_monthly_scans == 2
+    assert policy.paid_monthly_scans == 100
+
+
+def test_scan_policy_derives_from_the_policy_document():
+    policy = scan_policy()
+    assert policy.free_monthly_workflows == 2
+    assert policy.paid_monthly_workflows == 100
+    assert policy.repair_reruns_per_workflow == 0
+    custom = cp.parse_policy(
+        dict(
+            cp.DEFAULT_POLICY,
+            allowances=dict(
+                cp.DEFAULT_POLICY["allowances"],
+                free_monthly_scans=5,
+                paid_monthly_scans=50,
+            ),
+        )
+    )
+    derived = scan_policy(custom)
+    assert derived.free_monthly_workflows == 5
+    assert derived.paid_monthly_workflows == 50
+
+
+def test_effective_mode_derives_from_policy_when_env_is_unset():
+    assert (
+        effective_commercial_mode(
+            policy=cp.default_policy(),
+            now=datetime(2027, 2, 15, tzinfo=timezone.utc),
+            env={},
+        )
+        == "enforce"
+    )
+    assert (
+        effective_commercial_mode(
+            policy=cp.default_policy(),
+            now=datetime(2026, 12, 8, tzinfo=timezone.utc),
+            env={},
+        )
+        == "off"
+    )
+    inactive = cp.parse_policy(dict(cp.DEFAULT_POLICY, activation=False))
+    assert (
+        effective_commercial_mode(
+            policy=inactive,
+            now=datetime(2027, 2, 15, tzinfo=timezone.utc),
+            env={},
+        )
+        == "off"
+    )
+    assert (
+        effective_commercial_mode(env={"FACTORY_COMMERCIAL_MODE": "shadow"}) == "shadow"
+    )
+    assert effective_commercial_mode(env={"FACTORY_COMMERCIAL_MODE": "bogus"}) == "off"
+
+
+def test_subject_resolution_prefers_env_then_git_then_login(monkeypatch):
+    assert (
+        resolve_commercial_subject(
+            env={"FACTORY_COMMERCIAL_SUBJECT": "  rick@example.com "}
+        )
+        == "rick@example.com"
+    )
+
+    class _Proc:
+        returncode = 0
+        stdout = "git-user@example.com\n"
+
+    monkeypatch.setattr("subprocess.run", lambda *a, **k: _Proc())
+    assert resolve_commercial_subject(env={}) == "git-user@example.com"
+
+    def _boom(*a, **k):
+        raise OSError("no git")
+
+    monkeypatch.setattr("subprocess.run", _boom)
+    import getpass
+
+    assert resolve_commercial_subject(env={}) == getpass.getuser()
+
+
+def _freeze_scan_clock(monkeypatch):
+    """Run the scan path on the launch-era clock (2027-02-10)."""
+
+    class _FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return LAUNCH_T0
+
+    monkeypatch.setattr("factoryline.enterprise_enforcement.datetime", _FrozenDatetime)
+
+
+def test_scan_gate_allows_two_free_scans_then_refuses(monkeypatch, tmp_path):
+    _scan_env(monkeypatch, tmp_path)
+    _freeze_scan_clock(monkeypatch)
+    root_a = tmp_path / "a"
+    root_b = tmp_path / "b"
+    root_c = tmp_path / "c"
+    for root in (root_a, root_b, root_c):
+        root.mkdir()
+    for root in (root_a, root_b):
+        admission = admit_scan(
+            subject="rick",
+            root=root,
+            staged=False,
+            deep=True,
+            version="0.53.0",
+            now=LAUNCH_T0,
+        )
+        assert admission is not None
+        settle_scan(admission, outcome="completed")
+    scan_state = UsageLedger(tmp_path / "scans").load(LAUNCH_T0)
+    assert scan_state.used("rick", LAUNCH_PERIOD) == 2
+    # scans never touch the workflow ledger
+    assert UsageLedger(tmp_path).load(LAUNCH_T0).used("rick", LAUNCH_PERIOD) == 0
+    with pytest.raises(CommercialAdmissionError) as exc:
+        admit_scan(
+            subject="rick",
+            root=root_c,
+            staged=False,
+            deep=True,
+            version="0.53.0",
+            now=LAUNCH_T0,
+        )
+    assert exc.value.code == "E_COMMERCIAL_UPGRADE_REQUIRED"
+    assert "full security scans" in exc.value.message
+    assert "full security scans" in exc.value.decision.reason
+
+
+def test_scan_gate_tool_error_releases_and_retry_counts_when_completed(
+    monkeypatch, tmp_path
+):
+    _scan_env(monkeypatch, tmp_path)
+    _freeze_scan_clock(monkeypatch)
+    root = tmp_path / "a"
+    root.mkdir()
+    first = admit_scan(
+        subject="rick",
+        root=root,
+        staged=False,
+        deep=True,
+        version="0.53.0",
+        now=LAUNCH_T0,
+    )
+    settle_scan(first, outcome="tool_error")
+    assert (
+        UsageLedger(tmp_path / "scans").load(LAUNCH_T0).used("rick", LAUNCH_PERIOD) == 0
+    )
+    second = admit_scan(
+        subject="rick",
+        root=root,
+        staged=False,
+        deep=True,
+        version="0.53.0",
+        now=LAUNCH_T0,
+    )
+    assert second.reservation.reservation_id != first.reservation.reservation_id
+    settle_scan(second, outcome="completed")
+    assert (
+        UsageLedger(tmp_path / "scans").load(LAUNCH_T0).used("rick", LAUNCH_PERIOD) == 1
+    )
+    next_scan = admit_scan(
+        subject="rick",
+        root=root,
+        staged=False,
+        deep=True,
+        version="0.53.0",
+        now=LAUNCH_T0,
+    )
+    assert next_scan.reservation.reservation_id != second.reservation.reservation_id
+    settle_scan(next_scan, outcome="completed")
+    assert (
+        UsageLedger(tmp_path / "scans").load(LAUNCH_T0).used("rick", LAUNCH_PERIOD) == 2
+    )
+
+
+def test_scan_gate_rolls_over_to_a_fresh_month(monkeypatch, tmp_path):
+    _scan_env(monkeypatch, tmp_path)
+    _freeze_scan_clock(monkeypatch)
+    march = datetime(2027, 3, 1, 12, 0, tzinfo=timezone.utc)
+    for index in (1, 2):
+        root = tmp_path / f"r{index}"
+        root.mkdir()
+        admission = admit_scan(
+            subject="rick",
+            root=root,
+            staged=False,
+            deep=True,
+            version="0.53.0",
+            now=LAUNCH_T0,
+        )
+        settle_scan(admission, outcome="completed")
+    assert (
+        UsageLedger(tmp_path / "scans").load(LAUNCH_T0).used("rick", LAUNCH_PERIOD) == 2
+    )
+    root = tmp_path / "r3"
+    root.mkdir()
+    admission = admit_scan(
+        subject="rick",
+        root=root,
+        staged=False,
+        deep=True,
+        version="0.53.0",
+        now=march,
+    )
+    assert admission is not None
+    settle_scan(admission, outcome="completed")
+    assert UsageLedger(tmp_path / "scans").load(march).used("rick", "2027-03") == 1
+
+
+def test_run_scan_refuses_before_dispatch_when_over_allowance(
+    monkeypatch, tmp_path, capsys
+):
+    _scan_env(monkeypatch, tmp_path, free_monthly_scans=0)
+    _freeze_scan_clock(monkeypatch)
+    from factoryline import cli_first_lap
+
+    calls = {"scans": 0}
+
+    def _fake_scan(args):
+        calls["scans"] += 1
+        return {"schema": "factory.repo-scan.v1", "state": "PASS", "verdict": "PASS"}
+
+    monkeypatch.setattr(cli_first_lap, "_workspace_scan", _fake_scan)
+    args = argparse.Namespace(
+        output_contract=False,
+        pre_commit_config=False,
+        root=str(tmp_path),
+        staged=False,
+        deep=True,
+        sarif=False,
+        json=True,
+        require_complete=False,
+        max_files=None,
+        worker_config=None,
+        check_deps=False,
+        no_fast_checks=True,
+    )
+    assert cli_first_lap._run_scan(args) == 3
+    assert calls["scans"] == 0
+    assert "scan refused" in capsys.readouterr().err
+    assert (
+        admit_scan(
+            subject="rick",
+            root=tmp_path,
+            staged=True,
+            deep=False,
+            version="0.52.4",
+        )
+        is None
+    )
+    args.staged = True
+    monkeypatch.setattr(cli_first_lap, "_scan_staged", _fake_scan)
+    assert cli_first_lap._run_scan(args) == 0
+    assert calls["scans"] == 1
+
+
+def test_run_scan_counts_a_completed_scan_and_releases_a_tool_error(
+    monkeypatch, tmp_path
+):
+    _scan_env(monkeypatch, tmp_path)
+    _freeze_scan_clock(monkeypatch)
+    from factoryline import cli_first_lap
+
+    def _fake_scan(args):
+        return {"schema": "factory.repo-scan.v1", "state": "PASS", "verdict": "PASS"}
+
+    monkeypatch.setattr(cli_first_lap, "_workspace_scan", _fake_scan)
+    args = argparse.Namespace(
+        output_contract=False,
+        pre_commit_config=False,
+        root=str(tmp_path),
+        staged=False,
+        deep=True,
+        sarif=False,
+        json=True,
+        require_complete=False,
+        max_files=None,
+        worker_config=None,
+        check_deps=False,
+        no_fast_checks=True,
+    )
+    assert cli_first_lap._run_scan(args) == 0
+    assert (
+        UsageLedger(tmp_path / "scans").load(LAUNCH_T0).used("rick", LAUNCH_PERIOD) == 1
+    )
+
+    def _boom(args):
+        raise ValueError("boom")
+
+    monkeypatch.setattr(cli_first_lap, "_workspace_scan", _boom)
+    assert cli_first_lap._run_scan(args) == 2
+    # the completed scan counted once; the tool error released its reservation
+    assert (
+        UsageLedger(tmp_path / "scans").load(LAUNCH_T0).used("rick", LAUNCH_PERIOD) == 1
+    )
+    monkeypatch.setattr(
+        cli_first_lap,
+        "_workspace_scan",
+        lambda _: {
+            "schema": "factory.repo-scan.v1",
+            "state": "BLOCKED",
+            "verdict": "BLOCKED",
+            "static_security": {"state": "INVALID"},
+        },
+    )
+    assert cli_first_lap._run_scan(args) == 2
+    assert (
+        UsageLedger(tmp_path / "scans").load(LAUNCH_T0).used("rick", LAUNCH_PERIOD) == 1
+    )
+
+
+def test_stripe_signature_verification():
+    secret = "whsec-test"
+    payload = b'{"id": "evt_1", "type": "checkout.session.completed"}'
+    timestamp = int(time.time())
+    signed = f"{timestamp}.".encode("ascii") + payload
+    signature = hmac.new(secret.encode(), signed, hashlib.sha256).hexdigest()
+    header = f"t={timestamp},v1={signature}"
+    assert verify_stripe_signature(
+        payload=payload, signature_header=header, secret=secret, now=float(timestamp)
+    )
+    assert verify_stripe_signature(
+        payload=payload,
+        signature_header=f"t={timestamp},v1=deadbeef,v1={signature}",
+        secret=secret,
+        now=float(timestamp),
+    )
+    assert not verify_stripe_signature(
+        payload=b'{"id": "evt_2"}',
+        signature_header=header,
+        secret=secret,
+        now=float(timestamp),
+    )
+    assert not verify_stripe_signature(
+        payload=payload,
+        signature_header=header,
+        secret="whsec-wrong",
+        now=float(timestamp),
+    )
+    assert not verify_stripe_signature(
+        payload=payload,
+        signature_header=header,
+        secret=secret,
+        now=float(timestamp) + 400,
+    )
+    assert not verify_stripe_signature(
+        payload=payload, signature_header="", secret=secret, now=float(timestamp)
+    )
+
+
+def _service_config(tmp_path):
+    material = generate_key_material(
+        out_dir=tmp_path / "keys",
+        keyid="launch-test",
+        identity="launch-issuer",
+        issuer="factoryline",
+    )
+    return ServiceConfig(
+        signing_key_path=Path(material["private_key"]),
+        keyid=material["keyid"],
+        identity=material["identity"],
+        issuer=material["issuer"],
+        covered_min="0.52.0",
+        covered_max="0.59.9",
+        state_path=tmp_path / "service-state.json",
+        webhook_secret="whsec-test",
+        stripe_price_ids=frozenset({"price_cf_launch"}),
+    ), material
+
+
+def _checkout_event(customer="cus_1", subject="rick@example.com"):
+    return {
+        "type": "checkout.session.completed",
+        "data": {
+            "object": {
+                "customer": customer,
+                "metadata": {"seat_subject": subject},
+                "customer_details": {"email": subject},
+            }
+        },
+    }
+
+
+def _subscription_event(customer="cus_1", status="active", sub_id="sub_1"):
+    return {
+        "type": f"customer.subscription.{'created' if status == 'active' else 'updated'}",
+        "data": {
+            "object": {
+                "id": sub_id,
+                "customer": customer,
+                "status": status,
+                "items": {
+                    "data": [
+                        {
+                            "price": {"id": "price_cf_launch"},
+                            "quantity": 2,
+                            "current_period_start": 1790000000,
+                            "current_period_end": 1792592000,
+                        }
+                    ]
+                },
+            }
+        },
+    }
+
+
+def test_stripe_events_issue_and_revoke_entitlements(tmp_path):
+    config, _material = _service_config(tmp_path)
+    state = ServiceState(config.state_path)
+    state.load()
+    outcome = handle_stripe_event(_checkout_event(), config=config, state=state)
+    assert outcome["handled"] is True
+    assert outcome["license_key_issued"] is True
+    assert state.subject_for("cus_1") == "rick@example.com"
+    outcome = handle_stripe_event(_subscription_event(), config=config, state=state)
+    assert outcome["handled"] is True
+    envelope = state.entitlement_for("cus_1")
+    assert envelope is not None
+    entitlement = verify_entitlement_envelope(
+        envelope, trust_root=config.effective_trust_root()
+    )
+    assert entitlement.subject == "rick@example.com"
+    assert entitlement.seats == 2
+    assert entitlement.covers(
+        subject="rick@example.com",
+        product="code-factory",
+        version="0.53.0",
+        now=datetime.fromtimestamp(1790000000 + 86400, tz=timezone.utc),
+    )
+    # a past-due update does not issue a new entitlement
+    outcome = handle_stripe_event(
+        _subscription_event(status="past_due"), config=config, state=state
+    )
+    assert outcome["handled"] is False
+    assert state.entitlement_for("cus_1") is not None
+    # deletion revokes the stored entitlement
+    outcome = handle_stripe_event(
+        {
+            "type": "customer.subscription.deleted",
+            "data": {"object": {"id": "sub_1", "customer": "cus_1"}},
+        },
+        config=config,
+        state=state,
+    )
+    assert outcome["handled"] is True
+    assert outcome["revoked"] is True
+    assert state.entitlement_for("cus_1") is None
+    # payment failures and unknown events are ignored, not retried
+    assert (
+        handle_stripe_event(
+            {"type": "invoice.payment_failed", "data": {"object": {}}},
+            config=config,
+            state=state,
+        )["handled"]
+        is False
+    )
+
+
+def test_subscription_before_checkout_is_retryable_and_allowlisted(tmp_path):
+    config, _material = _service_config(tmp_path)
+    state = ServiceState(config.state_path)
+    state.load()
+    pending = handle_stripe_event(_subscription_event(), config=config, state=state)
+    assert pending == {
+        "handled": False,
+        "reason": "missing_subject",
+        "retryable": True,
+    }
+    handle_stripe_event(_checkout_event(), config=config, state=state)
+    applied = handle_stripe_event(_subscription_event(), config=config, state=state)
+    assert applied["handled"] is True
+
+    unrelated = _subscription_event()
+    unrelated["data"]["object"]["items"]["data"][0]["price"]["id"] = (
+        "price_other_product"
+    )
+    ignored = handle_stripe_event(unrelated, config=config, state=state)
+    assert ignored == {"handled": False, "reason": "unrecognized_price"}
+
+
+def test_license_key_save_failure_rolls_back_memory(tmp_path, monkeypatch):
+    config, _material = _service_config(tmp_path)
+    state = ServiceState(config.state_path)
+    state.load()
+
+    def fail_save():
+        raise OSError("disk full")
+
+    monkeypatch.setattr(state, "_save_locked", fail_save)
+    with pytest.raises(OSError, match="disk full"):
+        state.mint_license_key(customer_id="cus_1", subject="rick@example.com")
+    assert state.customer_for_license_key("unissued") is None
+    assert state.subject_for("cus_1") is None
+    assert (
+        handle_stripe_event(
+            {"type": "customer.updated", "data": {"object": {}}},
+            config=config,
+            state=state,
+        )["handled"]
+        is False
+    )
+    # a subscription with no known subject issues nothing
+    assert (
+        handle_stripe_event(
+            _subscription_event(customer="cus_unknown"),
+            config=config,
+            state=state,
+        )["handled"]
+        is False
+    )
+
+
+def test_license_key_activation_round_trip(monkeypatch, tmp_path):
+    config, _material = _service_config(tmp_path)
+    state = ServiceState(config.state_path)
+    state.load()
+    handle_stripe_event(_checkout_event(), config=config, state=state)
+    handle_stripe_event(_subscription_event(), config=config, state=state)
+    stored = json.loads(config.state_path.read_text(encoding="utf-8"))
+    license_key = next(iter(stored["license_keys"]))
+    config.port = 0
+    server = EntitlementHTTPServer(config)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        port = server.server_address[1]
+        url = f"http://127.0.0.1:{port}"
+        payload = activate_with_license_key(service_url=url, license_key=license_key)
+        entitlement = verify_entitlement_envelope(
+            payload["envelope"], trust_root=payload["trust_root"]
+        )
+        assert entitlement.subject == "rick@example.com"
+        import httpx
+
+        with pytest.raises(httpx.HTTPStatusError):
+            activate_with_license_key(service_url=url, license_key="nope")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    # the same key activates through the CLI and imports the entitlement
+    monkeypatch.setenv("FACTORY_COMMERCIAL_HOME", str(tmp_path))
+    from factoryline.cli_enterprise import run_commercial
+
+    config.port = 0
+    server = EntitlementHTTPServer(config)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        port = server.server_address[1]
+        args = argparse.Namespace(
+            commercial_cmd="activate",
+            license_key=license_key,
+            service_url=f"http://127.0.0.1:{port}",
+        )
+        assert run_commercial(args) == 0
+    finally:
+        server.shutdown()
+        server.server_close()
+    from factoryline.enterprise_receipts import load_entitlements
+
+    loaded = load_entitlements(tmp_path)
+    assert len(loaded) == 1
+    assert loaded[0].subject == "rick@example.com"
+    assert not (tmp_path / "license-key").exists()
+
+
+def test_subscription_requires_a_configured_code_factory_price(tmp_path):
+    config, _material = _service_config(tmp_path)
+    state = ServiceState(config.state_path)
+    state.load()
+    handle_stripe_event(_checkout_event(), config=config, state=state)
+    event = _subscription_event()
+    event["data"]["object"]["items"]["data"][0]["price"]["id"] = (
+        "price_for_another_product"
+    )
+    outcome = handle_stripe_event(event, config=config, state=state)
+    assert outcome == {"handled": False, "reason": "unrecognized_price"}
+    assert state.entitlement_for("cus_1") is None
+
+
+def test_webhook_returns_retryable_status_when_subscription_precedes_checkout(
+    tmp_path,
+):
+    import httpx
+
+    config, _material = _service_config(tmp_path)
+    config.port = 0
+    server = EntitlementHTTPServer(config)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        event = _subscription_event()
+        payload = json.dumps(event).encode("utf-8")
+        timestamp = int(time.time())
+        signed = str(timestamp).encode("ascii") + b"." + payload
+        signature = hmac.new(
+            config.webhook_secret.encode("utf-8"), signed, hashlib.sha256
+        ).hexdigest()
+        response = httpx.post(
+            f"http://127.0.0.1:{server.server_address[1]}/stripe-webhook",
+            content=payload,
+            headers={
+                "Content-Type": "application/json",
+                "Stripe-Signature": f"t={timestamp},v1={signature}",
+            },
+        )
+        assert response.status_code == 503
+        assert response.json()["reason"] == "missing_subject"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_scan_settlement_uses_the_admitting_policy_and_ledger(monkeypatch, tmp_path):
+    monkeypatch.setenv("FACTORY_COMMERCIAL_MODE", "enforce")
+    monkeypatch.setenv("FACTORY_COMMERCIAL_HOME", str(tmp_path / "commercial"))
+    admission = admit_scan(
+        subject="rick@example.com",
+        root=tmp_path,
+        staged=False,
+        deep=True,
+        version="0.52.4",
+    )
+    assert admission is not None
+    assert admission.settlement_gate is not None
+    monkeypatch.setattr(
+        cp,
+        "_scan_gate",
+        lambda **_kwargs: pytest.fail("settlement reloaded the current policy"),
+    )
+    settle_scan(admission, outcome="completed")
+
+
+def test_scan_upgrade_refusal_is_rendered_without_traceback(
+    monkeypatch, tmp_path, capsys
+):
+    from factoryline.cli_first_lap import _SCAN_REFUSED, _admit_scan
+
+    def refuse(**_kwargs):
+        raise CommercialAdmissionError("UPGRADE_REQUIRED", "allowance exhausted")
+
+    monkeypatch.setenv("FACTORY_COMMERCIAL_MODE", "enforce")
+    monkeypatch.delenv("FACTORY_CHECKOUT_URL", raising=False)
+    monkeypatch.setattr(cp, "admit_scan", refuse)
+    result = _admit_scan(
+        argparse.Namespace(staged=False, root=str(tmp_path), deep=True)
+    )
+    captured = capsys.readouterr()
+    assert result is _SCAN_REFUSED
+    assert "scan refused: allowance exhausted" in captured.err
+    assert "Traceback" not in captured.err

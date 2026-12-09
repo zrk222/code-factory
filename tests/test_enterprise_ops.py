@@ -783,3 +783,317 @@ def test_export_and_status_keep_authority_explicit(tmp_path: Path):
     assert status["checks"]["decision"] == "NOT_EVALUATED"
     assert status["authority"]["merge"] is False
     assert status["authority"]["sla_activation"] is False
+
+
+# ---------------------------------------------------------------------------
+# Entitlement webhook hardening (ordering, deletion-wins, sub-scoped revoke,
+# trust-root pinning) — review-driven regression coverage.
+# ---------------------------------------------------------------------------
+
+
+def _state(tmp_path):
+    from factoryline.cli_enterprise import ServiceState
+
+    st = ServiceState(tmp_path / "state.json")
+    st.load()
+    return st
+
+
+def _env(envelope_id: str = "e1"):
+    return {
+        "schema": "factory.commercial.entitlement.v1",
+        "entitlement_id": envelope_id,
+        "payload": {},
+        "signatures": [],
+    }
+
+
+def test_late_active_after_deletion_never_restores(tmp_path):
+    st = _state(tmp_path)
+    # deletion at t=200
+    r = st.apply_subscription_event(
+        subscription_id="sub_A", created=200, customer_id="cus_1", kind="deleted"
+    )
+    assert r["applied"] is True
+    # late ACTIVE update created at t=100 arrives after: must be refused
+    r = st.apply_subscription_event(
+        subscription_id="sub_A",
+        created=100,
+        customer_id="cus_1",
+        kind="active",
+        envelope=_env(),
+    )
+    assert r["applied"] is False and r["reason"] == "deletion_wins"
+    assert st.entitlement_for("cus_1") is None
+
+
+def test_stale_replay_of_older_active_is_ignored(tmp_path):
+    st = _state(tmp_path)
+    assert st.apply_subscription_event(
+        subscription_id="sub_A",
+        created=100,
+        customer_id="cus_1",
+        kind="active",
+        envelope=_env("v1"),
+    )["applied"]
+    # replay of an older event must not overwrite newer state
+    r = st.apply_subscription_event(
+        subscription_id="sub_A",
+        created=50,
+        customer_id="cus_1",
+        kind="active",
+        envelope=_env("v0"),
+    )
+    assert r["applied"] is False and r["reason"] == "stale_event"
+    assert st.entitlement_for("cus_1")["entitlement_id"] == "v1"
+
+
+def test_newer_active_after_deletion_restores(tmp_path):
+    st = _state(tmp_path)
+    st.apply_subscription_event(
+        subscription_id="sub_A", created=200, customer_id="cus_1", kind="deleted"
+    )
+    r = st.apply_subscription_event(
+        subscription_id="sub_A",
+        created=300,
+        customer_id="cus_1",
+        kind="active",
+        envelope=_env("v2"),
+    )
+    assert r["applied"] is True
+    assert st.entitlement_for("cus_1")["entitlement_id"] == "v2"
+
+
+def test_revocation_is_subscription_scoped_not_customer(tmp_path):
+    st = _state(tmp_path)
+    st.apply_subscription_event(
+        subscription_id="sub_A",
+        created=10,
+        customer_id="cus_1",
+        kind="active",
+        envelope=_env("A"),
+    )
+    st.apply_subscription_event(
+        subscription_id="sub_B",
+        created=11,
+        customer_id="cus_1",
+        kind="active",
+        envelope=_env("B"),
+    )
+    # deleting sub A must NOT revoke the still-active sub B
+    r = st.apply_subscription_event(
+        subscription_id="sub_A", created=12, customer_id="cus_1", kind="deleted"
+    )
+    assert r["applied"] is True
+    active = st.entitlement_for("cus_1")
+    assert active is not None and active["entitlement_id"] == "B"
+
+
+def test_service_state_helpers_persist_subject_and_entitlement_lifecycle(tmp_path):
+    st = _state(tmp_path)
+    st.record_subject(customer_id="cus_1", subject="owner@example.test")
+    envelope = _env("active")
+    st.store_entitlement(
+        customer_id="cus_1", subscription_id="sub_1", envelope=envelope
+    )
+    assert st.subject_for("cus_1") == "owner@example.test"
+    assert st.active_entitlements_for("cus_1") == envelope
+
+    st.apply_subscription_event(
+        subscription_id="sub_1",
+        created=100,
+        customer_id="cus_1",
+        kind="active",
+        envelope=envelope,
+    )
+    assert st.subscription_state("sub_1")["last_event_created"] == 100
+    assert st.is_stale_subscription_event("sub_1", 100)
+    assert not st.is_stale_subscription_event("sub_1", 101)
+
+    st.store_entitlement(customer_id="cus_legacy", envelope=_env("legacy"))
+    assert st.revoke_entitlement(customer_id="cus_legacy")
+    assert not st.revoke_entitlement(customer_id="cus_missing")
+    assert st.entitlement_for("cus_legacy") is None
+
+    reloaded = _state(tmp_path)
+    assert reloaded.subject_for("cus_1") == "owner@example.test"
+    assert reloaded.active_entitlements_for("cus_1") == envelope
+
+
+def test_cli_enterprise_service_delegates_to_http_server(monkeypatch):
+    from types import SimpleNamespace
+
+    from factoryline import cli_enterprise, entitlement_http_server
+
+    config = SimpleNamespace(host="127.0.0.1", port=0)
+    received = []
+    monkeypatch.setattr(
+        entitlement_http_server, "run_service", lambda value: received.append(value)
+    )
+
+    cli_enterprise.run_service(config)
+
+    assert received == [config]
+
+
+def test_entitlement_http_server_closes_after_keyboard_interrupt(monkeypatch):
+    from types import SimpleNamespace
+
+    from factoryline import entitlement_http_server
+
+    instances = []
+
+    class InterruptedServer:
+        def __init__(self, config):
+            self.config = config
+            self.closed = False
+            instances.append(self)
+
+        def serve_forever(self):
+            raise KeyboardInterrupt
+
+        def server_close(self):
+            self.closed = True
+
+    monkeypatch.setattr(
+        entitlement_http_server, "EntitlementHTTPServer", InterruptedServer
+    )
+    entitlement_http_server.run_service(SimpleNamespace(host="127.0.0.1", port=0))
+
+    assert len(instances) == 1
+    assert instances[0].closed
+
+
+def test_scan_home_and_scan_workflow_id_are_stable_and_scope_aware(tmp_path):
+    from factoryline.enterprise_enforcement import scan_home, scan_workflow_id
+
+    root = tmp_path / "workspace"
+    expected_home = tmp_path / "commercial" / "scans"
+    assert scan_home(tmp_path / "commercial") == expected_home
+
+    identity = scan_workflow_id(root=root, staged=True, deep=False, period="2026-12")
+    assert identity == scan_workflow_id(
+        root=root, staged=True, deep=False, period="2026-12"
+    )
+    assert identity != scan_workflow_id(
+        root=root, staged=False, deep=False, period="2026-12"
+    )
+    assert identity != scan_workflow_id(
+        root=root, staged=True, deep=True, period="2026-12"
+    )
+    assert identity != scan_workflow_id(
+        root=root, staged=True, deep=False, period="2027-01"
+    )
+
+
+def test_concurrent_out_of_order_delivery_keeps_deletion_wins(tmp_path):
+    import threading
+
+    st = _state(tmp_path)
+    results = []
+
+    def deliver(kind, created):
+        results.append(
+            st.apply_subscription_event(
+                subscription_id="sub_A",
+                created=created,
+                customer_id="cus_1",
+                kind=kind,
+                envelope=_env(f"v{created}") if kind == "active" else None,
+            )
+        )
+
+    threads = [
+        threading.Thread(target=deliver, args=("deleted", 200)),
+        threading.Thread(target=deliver, args=("active", 100)),
+        threading.Thread(target=deliver, args=("active", 150)),
+        threading.Thread(target=deliver, args=("active", 120)),
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    # regardless of arrival order, the t=200 deletion wins over all older actives
+    assert st.entitlement_for("cus_1") is None
+    applied_active = [
+        r
+        for r in results
+        if r.get("applied") and r.get("reason") == "entitlement_stored"
+    ]
+    # no older active may survive the tombstone
+    for _ in applied_active:
+        assert st.entitlement_for("cus_1") is None
+
+
+def test_import_entitlement_rejects_unpinned_trust_root(tmp_path, monkeypatch):
+    import json
+
+    from factoryline.enterprise_receipts import (
+        CommercialEntitlementError,
+        import_entitlement,
+    )
+
+    envelope = tmp_path / "env.json"
+    root = tmp_path / "root.json"
+    envelope.write_text(json.dumps({"x": 1}), encoding="utf-8")
+    root.write_text(json.dumps({"keys": []}), encoding="utf-8")
+
+    # production posture: no pin configured -> fail closed
+    monkeypatch.delenv("FACTORY_COMMERCIAL_ALLOW_UNPINNED", raising=False)
+    monkeypatch.delenv("FACTORY_COMMERCIAL_TRUST_PIN", raising=False)
+    try:
+        import_entitlement(envelope, trust_root_path=root, home=tmp_path / "h")
+        raise AssertionError("expected E_TRUST_ROOT_UNPINNED")
+    except CommercialEntitlementError as exc:
+        assert exc.code == "E_TRUST_ROOT_UNPINNED"
+
+    # a supplied root != pin must be rejected even with a pin configured
+    monkeypatch.setenv("FACTORY_COMMERCIAL_TRUST_PIN", "0" * 64)
+    try:
+        import_entitlement(envelope, trust_root_path=root, home=tmp_path / "h")
+        raise AssertionError("expected E_TRUST_ROOT_UNPINNED for mismatch")
+    except CommercialEntitlementError as exc:
+        assert exc.code == "E_TRUST_ROOT_UNPINNED"
+
+
+def test_precommit_hook_uses_staged_unmetered_scan():
+    from factoryline.cli_first_lap import _precommit_configuration
+
+    config = _precommit_configuration()
+    assert "factory scan --staged --sarif" in config
+    assert "--static-only" not in config
+
+
+def test_subject_matching_is_case_and_space_insensitive():
+    from factoryline.enterprise_receipts import subject_matches
+
+    assert subject_matches("User@Example.COM ", "user@example.com")
+    assert subject_matches("user@example.com", " USER@example.com")
+    assert not subject_matches("a@example.com", "b@example.com")
+
+
+def test_expired_entitlement_is_diagnosed_separately(tmp_path):
+    from datetime import datetime, timedelta, timezone
+
+    from factoryline import enterprise_receipts as er
+
+    now = datetime.now(timezone.utc)
+    ent = er.Entitlement(
+        entitlement_id="ent-1",
+        subject="a@example.com",
+        product=er.PRODUCT,
+        version_min="0.0.0",
+        version_max="99.99.99",
+        seats=1,
+        not_before=now - timedelta(days=40),
+        not_after=now - timedelta(days=1),
+        payload_sha256="x",
+    )
+    found = er.expired_entitlement_for(
+        [ent], subject="A@example.com ", product=er.PRODUCT, version="0.52.4"
+    )
+    assert found is not None
+    covering = er.covering_entitlement(
+        [ent], subject="a@example.com", product=er.PRODUCT, version="0.52.4", now=now
+    )
+    assert covering is None

@@ -25,6 +25,7 @@ def add_scan_parser(sub: Any, *, telemetry: bool = False) -> None:
         epilog=(
             "Exit 0: no blocking findings/checks (advisories may remain). Exit 2: "
             "blocked or invalid analysis, or an incomplete result under --strict. "
+            "Exit 3: workspace scan could not start due to quota or entitlement. "
             "INCOMPLETE means evidence gaps remain. Base static analysis covers Python. "
             "Supplemental leads are advisory."
         ),
@@ -145,18 +146,18 @@ def add_parser(sub: Any) -> None:
         action="store_true",
         help="run the proof on one of your own pytest tests, in a temporary copy",
     )
-    reviewed = first_proof.add_mutually_exclusive_group()
-    reviewed.add_argument(
+    proof_manifests = first_proof.add_mutually_exclusive_group()
+    proof_manifests.add_argument(
         "--typescript-manifest",
         type=Path,
         metavar="PATH",
         help="run one reviewed JS or TS mutant and its trusted local tests through ForgeLine",
     )
-    reviewed.add_argument(
+    proof_manifests.add_argument(
         "--native-manifest",
         type=Path,
         metavar="PATH",
-        help="test a reviewed Ruby, Go, PHP, or Java mutation in an isolated project copy",
+        help="run one reviewed native-language mutant and its trusted local tests",
     )
     first_proof.add_argument(
         "--python",
@@ -345,11 +346,11 @@ def _first_proof_checkpoint(args: Any) -> int:
         )
         return 2
     require_spec = getattr(args, "require_strict_spec", False)
-    if (args.typescript_manifest or args.native_manifest) and any(
-        (args.python, args.current_mission, args.checkpoint_mission)
-    ):
+    if any(
+        getattr(args, name, None) for name in ("typescript_manifest", "native_manifest")
+    ) and any((args.python, args.current_mission, args.checkpoint_mission)):
         print(
-            "Select a reviewed manifest without Python or mission flags.",
+            "Select one reviewed manifest without Python or mission flags.",
             file=sys.stderr,
         )
         return 2
@@ -377,7 +378,7 @@ def _first_proof_checkpoint(args: Any) -> int:
             python=args.python,
             status_only=args.checkpoint_status,
             typescript_manifest=getattr(args, "typescript_manifest", None),
-            native_manifest=args.native_manifest,
+            native_manifest=getattr(args, "native_manifest", None),
         )
     except (
         AdoptionError,
@@ -418,7 +419,7 @@ def _mission_text(mission: dict) -> str:
     )
 
 
-def _first_proof_manifest(args: Any) -> int:
+def _first_proof_typescript(args: Any) -> int:
     """Report a reviewed ForgeLine proof in human and machine modes."""
     from .adoption import AdoptionError, run_first_proof_typescript
 
@@ -437,20 +438,14 @@ def _first_proof_manifest(args: Any) -> int:
             "require_strict_spec",
         )
     ):
-        option = (
-            "--native-manifest" if args.native_manifest else "--typescript-manifest"
+        print(
+            "--typescript-manifest is a separate First Proof selection", file=sys.stderr
         )
-        print(f"{option} is a separate First Proof selection", file=sys.stderr)
         return 2
     try:
-        runner = run_first_proof_typescript
-        if getattr(args, "native_manifest", None):
-            from .e2e_proof import run_native_first_proof
-
-            runner = run_native_first_proof
-        result = runner(
+        result = run_first_proof_typescript(
             Path(args.root),
-            getattr(args, "native_manifest", None) or args.typescript_manifest,
+            args.typescript_manifest,
             out_dir=Path(args.out_dir) if args.out_dir else None,
         )
     except ImportError:
@@ -471,17 +466,59 @@ def _first_proof_manifest(args: Any) -> int:
         print(json.dumps(result, indent=2, sort_keys=True))
     else:
         print(
-            f"{result.get('language', 'JavaScript or TypeScript')} proof: {result['status']}. Evidence {result['receipt_path']}"
+            f"JavaScript or TypeScript proof: {result['status']}. Evidence {result['receipt_path']}"
         )
-    return {"CAUGHT": 0, "MISSED": 1, "BLOCKED": 2, "INCOMPLETE": 2}[result["status"]]
+    return {"CAUGHT": 0, "MISSED": 1, "BLOCKED": 2}[result["status"]]
+
+
+def _first_proof_native(args: Any) -> int:
+    """Run a hash-bound native-language mutation proof from a reviewed manifest."""
+    from .e2e_proof import E2EProofError, run_native_first_proof
+
+    if any(
+        getattr(args, name, None)
+        for name in (
+            "mine",
+            "test",
+            "since",
+            "python",
+            "typescript_manifest",
+            "checkpoint_status",
+            "checkpoint_store",
+            "current_mission",
+            "checkpoint_mission",
+            "require_strict_spec",
+        )
+    ):
+        print("--native-manifest is a separate First Proof selection", file=sys.stderr)
+        return 2
+    try:
+        result = run_native_first_proof(
+            Path(args.root),
+            args.native_manifest,
+            out_dir=Path(args.out_dir) if args.out_dir else None,
+        )
+    except (E2EProofError, OSError, TypeError, ValueError) as exc:
+        print(f"Native First Proof BLOCKED · {exc}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+    else:
+        print(
+            f"Native First Proof {result['status']} · evidence {result['receipt_path']}"
+        )
+    return {"CAUGHT": 0, "MISSED": 1, "INCOMPLETE": 2}.get(result["status"], 2)
 
 
 def _run_first_proof(args: Any) -> int:
-    if (
-        getattr(args, "typescript_manifest", None)
-        or getattr(args, "native_manifest", None)
-    ) and not getattr(args, "t3_checkpoint", None):
-        return _first_proof_manifest(args)
+    if getattr(args, "native_manifest", None) and not getattr(
+        args, "t3_checkpoint", None
+    ):
+        return _first_proof_native(args)
+    if getattr(args, "typescript_manifest", None) and not getattr(
+        args, "t3_checkpoint", None
+    ):
+        return _first_proof_typescript(args)
     if any(
         getattr(args, flag, None)
         for flag in (
@@ -933,6 +970,65 @@ def scan_workspace_arg(args: Any) -> str:
     return args.root or getattr(args, "workspace", None) or "."
 
 
+_SCAN_REFUSED = object()
+
+
+def _admit_scan(args: Any) -> Any:
+    """Admit one metered full security scan, or return None when off.
+
+    Returns the admission, None when commercial metering is disabled, or
+    the _SCAN_REFUSED sentinel when the start is refused (the refusal is
+    printed here, before any analysis runs). Interface-only invocations
+    never reach this helper: they return from _run_scan first.
+    """
+    if getattr(args, "staged", False):
+        return None
+
+    import os
+
+    from . import __version__
+    from .cli_bootstrap import resolve_commercial_subject
+    from .enterprise_enforcement import admit_scan
+    from .enterprise_enforcement import CommercialAdmissionError
+
+    try:
+        return admit_scan(
+            subject=resolve_commercial_subject(),
+            root=Path(args.root).resolve(),
+            staged=bool(getattr(args, "staged", False)),
+            deep=bool(getattr(args, "deep", True)),
+            version=__version__,
+        )
+    except CommercialAdmissionError as exc:
+        checkout = os.environ.get("FACTORY_CHECKOUT_URL")
+        print(f"scan refused: {exc.message}", file=sys.stderr)
+        if checkout:
+            print(
+                "Upgrade to the full suite ($12.95/seat/month) for 100 scans a month: "
+                f"{checkout}",
+                file=sys.stderr,
+            )
+        else:
+            print(
+                "Basic is free for 2 full security scans per month. "
+                "Upgrade to the full suite ($12.95/seat/month) for 100 scans a month: "
+                "run `factory commercial plan` for the checkout link.",
+                file=sys.stderr,
+            )
+        return _SCAN_REFUSED
+    except Exception as exc:  # noqa: BLE001 - friendly refusal, no traceback
+        import logging
+
+        logging.getLogger(__name__).warning("commercial admission error: %s", exc)
+        print(
+            f"scan refused: admission error ({type(exc).__name__}); "
+            "no allowance was consumed. Retry, or run "
+            "`factory commercial doctor` for diagnostics.",
+            file=sys.stderr,
+        )
+        return _SCAN_REFUSED
+
+
 def _run_scan(args: Any) -> int:
     if getattr(args, "output_contract", False):
         try:
@@ -945,6 +1041,16 @@ def _run_scan(args: Any) -> int:
         print(_precommit_configuration(), end="")
         return 0
     args.root = scan_workspace_arg(args)
+    # Commercial metering (launch 2027-01-02): one full security scan counts
+    # against the Basic allowance (2/month) or the paid seat (100/month).
+    # A completed scan counts even when findings block it; a tool error
+    # releases the reservation and never counts.
+    admission = _admit_scan(args)
+    if admission is _SCAN_REFUSED:
+        return 3
+    from .enterprise_enforcement import settle_scan
+
+    completed = False
     try:
         staged = getattr(args, "staged", False)
         result = _scan_staged(args) if staged else _workspace_scan(args)
@@ -955,6 +1061,9 @@ def _run_scan(args: Any) -> int:
             result.get("state") != "PASS" or result.get("verdict") != "PASS"
         ):
             code = 2
+        completed = _scan_execution_successful(result)
+        if not completed:
+            code = 2
     except (OSError, UnicodeError, ValueError) as exc:
         result = {
             "schema": "factory.repo-scan.error.v1",
@@ -963,6 +1072,12 @@ def _run_scan(args: Any) -> int:
             "message": str(exc),
         }
         code = 2
+    finally:
+        settle_scan(admission, outcome="completed" if completed else "tool_error")
+    return _render_scan_result(result, args, code)
+
+
+def _render_scan_result(result: dict, args: Any, code: int) -> int:
     if getattr(args, "sarif", False):
         try:
             document = _scan_sarif(result, code)
@@ -1008,19 +1123,6 @@ def _print_oracle_hint(result: dict) -> None:
         f" Prove whether {first.get('path', 'one')} (line {first.get('line', '?')}) can fail:"
         f" factory first-proof --test {first.get('path', '')}"
     )
-
-
-def _print_scan_collection(collection: dict) -> None:
-    if collection.get("collection_state") == "UNKNOWN":
-        print(
-            f"collection: UNKNOWN ({collection.get('path') or 'collection hooks'}; {collection.get('reason', 'unmodeled collection')}); source findings retained; test behavior has not been verified."
-        )
-    elif collection.get("collection_state") == "DISCOVERY_ONLY":
-        print(
-            f"collection: {len(collection['static_test_sources'])} test modules and "
-            f"{len(collection['static_doctest_sources'])} Python doctest modules matched static discovery; "
-            "imports and test behavior have not been verified."
-        )
 
 
 def _print_scan_lane_blocks(result: dict) -> None:
@@ -1072,7 +1174,16 @@ def _print_repo_scan(
     if result["state"] == "BLOCKED":
         _print_scan_blocking_reason(security, coverage)
     collection = security.get("oracle_context", {}).get("static_pytest_collection", {})
-    _print_scan_collection(collection)
+    if collection.get("collection_state") == "UNKNOWN":
+        print(
+            f"collection: UNKNOWN ({collection.get('path') or 'collection hooks'}; {collection.get('reason', 'unmodeled collection')}); source findings retained; test behavior has not been verified."
+        )
+    elif collection.get("collection_state") == "DISCOVERY_ONLY":
+        print(
+            f"collection: {len(collection['static_test_sources'])} test modules and "
+            f"{len(collection['static_doctest_sources'])} Python doctest modules matched static discovery; "
+            "imports and test behavior have not been verified."
+        )
     print(
         "scope    : Python static checks. JS/shell and other languages need applicable workers for measured coverage."
     )
@@ -1263,8 +1374,8 @@ def scan_output_contract() -> dict:
 def _precommit_configuration() -> str:
     return (
         "repos:\n  - repo: local\n    hooks:\n"
-        "      - id: code-factory-scan\n        name: Code Factory static scan\n"
-        "        entry: factory scan --static-only --sarif --root .\n"
+        "      - id: code-factory-scan\n        name: Code Factory staged scan (unmetered)\n"
+        "        entry: factory scan --staged --sarif\n"
         "        language: system\n        pass_filenames: false\n"
         "        require_serial: true\n        types_or: [python]\n"
         "        stages: [pre-commit]\n"

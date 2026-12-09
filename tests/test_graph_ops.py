@@ -22,6 +22,7 @@ def test_graph_ops_opens_forge_workflow_nodes_and_detects_missing_native_evidenc
     tmp_path,
 ):
     from factoryline.contract import Receipt
+    from factoryline.graph_forensics import forge_workflow_nodes
 
     native = tmp_path / ".forge" / "example" / "receipts.jsonl"
     native.parent.mkdir(parents=True)
@@ -45,6 +46,9 @@ def test_graph_ops_opens_forge_workflow_nodes_and_detects_missing_native_evidenc
         )
         sources[stage] = record.write(tmp_path).relative_to(tmp_path).as_posix()
     native.write_bytes(b"".join(raw))
+    direct_nodes = list(forge_workflow_nodes(tmp_path))
+    assert len(direct_nodes) == len(phases)
+    assert {node["status"] for node in direct_nodes} == {"passed"}
     graph = graph_ops_snapshot(tmp_path)
     nodes = {
         node["source"]: node

@@ -22,6 +22,14 @@ _NODE_STDERR_CHUNK_BYTES = 1024
 _NODE_PROTOCOL_LINE_BYTES = 65536
 
 
+@pytest.fixture(autouse=True)
+def _dev_entitlement_pin_default(monkeypatch):
+    """Tests that are not about pinning run in dev mode."""
+    monkeypatch.setenv("FACTORY_COMMERCIAL_ALLOW_UNPINNED", "1")
+    monkeypatch.delenv("FACTORY_COMMERCIAL_TRUST_PIN", raising=False)
+    yield
+
+
 def _parse_ci_shard(value):
     error = "expected a shard number and count such as 1/4"
     try:
