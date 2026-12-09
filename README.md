@@ -132,7 +132,7 @@ establish complete coverage. The default command can return 0 with
 
 ## What changed
 
-**Code Factory 0.52.4**
+**Code Factory 0.52.5**
 
 - The Janitor adds signed credential review, Git history tracing, and a
   human-owned incident runbook. Start with `factory ops janitor keygen`.
@@ -143,7 +143,7 @@ establish complete coverage. The default command can return 0 with
 - Studio shows live brick handoffs and verified HSF decisions. Local OpenGrep
   skips redundant launches for inapplicable rules while retaining signed profile
   and per-rule evidence.
-- [Changelog](CHANGELOG.md) · [Release notes](https://github.com/zrk222/code-factory/releases/tag/v0.52.4)
+- [Changelog](CHANGELOG.md) · [Release notes](https://github.com/zrk222/code-factory/releases/tag/v0.52.5)
 
 ## Reference
 

@@ -1,0 +1,706 @@
+﻿Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	∩╗┐2026-12-09T08:29:46.1025494Z Current runner version: '2.338.2'
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:46.1041982Z ##[group]Runner Image Provisioner
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:46.1042562Z Hosted Compute Agent
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:46.1042930Z Version: 20261111.635
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:46.1043577Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:46.1044002Z Build Date: 2026-11-11T01:49:01Z
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:46.1044431Z Worker ID: {7b5d47de-8cba-4546-bf22-e5c9f44a97c6}
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:46.1044886Z Region: westus3
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:46.1045214Z Cloud: Azure
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:46.1045575Z ##[endgroup]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:46.1046358Z ##[group]Operating System
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:46.1046703Z Ubuntu
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:46.1047100Z 26.04.1
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:46.1047431Z LTS
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:46.1047764Z ##[endgroup]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:46.1048089Z ##[group]Runner Image
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:46.1048425Z Image: ubuntu-26.04
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:46.1048833Z Version: 20261129.15.1
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:46.1049551Z Included Software: https://github.com/actions/runner-images/blob/ubuntu26/20261129.15/images/ubuntu/Ubuntu2604-Readme.md
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:46.1050465Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu26%2F20261129.15
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:46.1051037Z ##[endgroup]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:46.1051732Z ##[group]GITHUB_TOKEN Permissions
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:46.1052846Z Contents: read
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:46.1053453Z Metadata: read
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:46.1053789Z ##[endgroup]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:46.1055517Z Secret source: Actions
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:46.1056106Z Cache mode: write
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:46.1056538Z Prepare workflow directory
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:46.1265969Z Prepare all required actions
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:46.1297170Z Getting action download info
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:46.5732155Z Download action repository 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' (SHA:3d3c42e5aac5ba805825da76410c181273ba90b1)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:46.6368166Z Download action repository 'actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0' (SHA:6d4fd22b20465ccc0f7354476588e8df7c9ca0e0)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:46.6987843Z Download action repository 'actions/setup-node@820762786026740c76f36085b0efc47a31fe5020' (SHA:820762786026740c76f36085b0efc47a31fe5020)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:46.7915180Z Download action repository 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9' (SHA:cf430e030ddbb5b0abf93d22962f4752f3646cd9)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:46.9326317Z Complete job name: Ubuntu Python 3.10 shard 2/2
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:46.9869226Z ##[group]Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:46.9869788Z with:
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:46.9870067Z   repository: zrk222/code-factory
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:46.9872354Z   token: ***
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:46.9872619Z   ssh-strict: true
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:46.9872884Z   ssh-user: git
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:46.9873291Z   persist-credentials: true
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:46.9873591Z   clean: true
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:46.9873868Z   sparse-checkout-cone-mode: true
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:46.9874189Z   fetch-depth: 1
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:46.9874466Z   fetch-tags: false
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:46.9874743Z   show-progress: true
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:46.9875033Z   lfs: false
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:46.9875287Z   submodules: false
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:46.9875565Z   set-safe-directory: true
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:46.9875866Z   allow-unsafe-pr-checkout: false
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:46.9876260Z ##[endgroup]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:47.2058113Z Syncing repository: zrk222/code-factory
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:47.2059974Z ##[group]Getting Git version info
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:47.2060692Z Working directory is '/home/runner/work/code-factory/code-factory'
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:47.2061687Z [command]/usr/bin/git version
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:47.2065957Z git version 2.56.1
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:47.2079131Z ##[endgroup]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:47.2086714Z Temporarily overriding HOME='/home/runner/work/_temp/15ba2707-1bbd-46ee-92e8-47ee86dff56d' before making global git config changes
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:47.2087684Z Adding repository directory to the temporary git global config as a safe directory
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:47.2090706Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/code-factory/code-factory
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:47.2142363Z Deleting the contents of '/home/runner/work/code-factory/code-factory'
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:47.2144474Z ##[group]Determining repository object format
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:47.2145428Z ##[endgroup]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:47.2145852Z ##[group]Initializing the repository
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:47.2148366Z [command]/usr/bin/git init /home/runner/work/code-factory/code-factory
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:47.2232649Z hint: Using 'master' as the name for the initial branch. This default branch name
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:47.2303895Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:47.2304937Z hint: to use in all of your new repositories, which will suppress this warning,
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:47.2305386Z hint: call:
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:47.2305640Z hint:
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:47.2306099Z hint: 	git config --global init.defaultBranch <name>
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:47.2306650Z hint:
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:47.2307281Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:47.2308299Z hint: 'development'. The just-created branch can be renamed via this command:
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:47.2309086Z hint:
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:47.2309483Z hint: 	git branch -m <name>
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:47.2309916Z hint:
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:47.2310839Z hint: Disable this message with "git config set advice.defaultBranchName false"
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:47.2312008Z Initialized empty Git repository in /home/runner/work/code-factory/code-factory/.git/
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:47.2314808Z [command]/usr/bin/git remote add origin https://github.com/zrk222/code-factory
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:47.2316591Z ##[endgroup]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:47.2317389Z ##[group]Disabling automatic garbage collection
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:47.2318099Z [command]/usr/bin/git config --local gc.auto 0
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:47.2340130Z ##[endgroup]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:47.2341020Z ##[group]Setting up auth
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:47.2341558Z Removing SSH command configuration
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:47.2344585Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:47.2377483Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:47.2748391Z Removing HTTP extra header
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:47.2753506Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:47.2786735Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:47.2992765Z Removing includeIf entries pointing to credentials config files
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:47.2996269Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:47.3021407Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:47.3230400Z [command]/usr/bin/git config --file /home/runner/work/_temp/git-credentials-75b99c52-e9f4-4d88-983e-f1be47d2bfb8.config http.https://github.com/.extraheader AUTHORIZATION: basic ***
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:47.3259955Z [command]/usr/bin/git config --local includeIf.gitdir:/home/runner/work/code-factory/code-factory/.git.path /home/runner/work/_temp/git-credentials-75b99c52-e9f4-4d88-983e-f1be47d2bfb8.config
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:47.3286058Z [command]/usr/bin/git config --local includeIf.gitdir:/home/runner/work/code-factory/code-factory/.git/worktrees/*.path /home/runner/work/_temp/git-credentials-75b99c52-e9f4-4d88-983e-f1be47d2bfb8.config
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:47.3314472Z [command]/usr/bin/git config --local includeIf.gitdir:/github/workspace/.git.path /github/runner_temp/git-credentials-75b99c52-e9f4-4d88-983e-f1be47d2bfb8.config
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:47.3340851Z [command]/usr/bin/git config --local includeIf.gitdir:/github/workspace/.git/worktrees/*.path /github/runner_temp/git-credentials-75b99c52-e9f4-4d88-983e-f1be47d2bfb8.config
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:47.3365660Z ##[endgroup]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:47.3366417Z ##[group]Fetching the repository
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:47.3370517Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +5afa8cc7a24f05e4e96443302dc83d63086c9cb2:refs/remotes/pull/627/merge
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:49.7891182Z From https://github.com/zrk222/code-factory
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:49.7892749Z  * [new ref]         5afa8cc7a24f05e4e96443302dc83d63086c9cb2 -> pull/627/merge
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:49.7895148Z ##[endgroup]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:49.7895748Z ##[group]Determining the checkout info
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:49.7896401Z ##[endgroup]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:49.7898728Z [command]/usr/bin/git sparse-checkout disable
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:49.7941274Z [command]/usr/bin/git config --local --unset-all extensions.worktreeConfig
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:49.7966255Z ##[group]Checking out the ref
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:49.7968296Z [command]/usr/bin/git checkout --progress --force refs/remotes/pull/627/merge
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:50.0357297Z Note: switching to 'refs/remotes/pull/627/merge'.
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:50.0357672Z 
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:50.0357891Z You are in 'detached HEAD' state. You can look around, make experimental
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:50.0358351Z changes and commit them, and you can discard any commits you make in this
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:50.0359003Z state without impacting any branches by switching back to a branch.
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:50.0359898Z 
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:50.0360148Z If you want to create a new branch to retain commits you create, you may
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:50.0364040Z do so (now or later) by using -c with the switch command. Example:
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:50.0364580Z 
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:50.0364886Z   git switch -c <new-branch-name>
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:50.0365071Z 
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:50.0365194Z Or undo this operation with:
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:50.0365358Z 
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:50.0365461Z   git switch -
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:50.0365612Z 
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:50.0365833Z Turn off this advice by setting config variable advice.detachedHead to false
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:50.0366187Z 
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:50.0366510Z HEAD is now at 5afa8cc Merge e5073f14c7b92c2539770da3997574f2f27a73de into 0f46701cfebf048ba02100def5a4bf8eabb4e3cd
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:50.0377617Z ##[endgroup]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:50.0428845Z [command]/usr/bin/git log -1 --format=%H
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:50.0452885Z 5afa8cc7a24f05e4e96443302dc83d63086c9cb2
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:50.0668783Z ##[group]Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:50.0669018Z with:
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:50.0669154Z   python-version: 3.10
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:50.0669293Z   cache: pip
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:50.0669415Z   check-latest: false
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:50.0670841Z   token: ***
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:50.0671040Z   mirror: https://raw.githubusercontent.com/actions/python-versions/main
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:50.0671300Z   update-environment: true
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:50.0671450Z   allow-prereleases: false
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:50.0671589Z   freethreaded: false
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:50.0671731Z ##[endgroup]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:50.1419026Z ##[group]Installed versions
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:50.1485946Z Version 3.10 was not found in the local cache
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:51.3935737Z Version 3.10 is available for downloading
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:51.3936787Z Download from "https://github.com/actions/python-versions/releases/download/3.10.22-36876129702/python-3.10.22-linux-26.04-x64.tar.gz"
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:51.9014023Z Extract downloaded archive
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:51.9114549Z [command]/usr/bin/tar xz --warning=no-unknown-keyword --overwrite -C /home/runner/work/_temp/1eb2f2f4-68c3-4092-bd01-1d6a45f1647a -f /home/runner/work/_temp/8db30305-78e5-4f29-a2e0-3a8a93300dc5
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:52.6175409Z Execute installation script
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:52.6290686Z Check if Python hostedtoolcache folder exist...
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:52.6291027Z Create Python 3.10.22 folder
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:52.6311590Z Copy Python binaries to hostedtoolcache folder
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:52.9652738Z Create additional symlinks (Required for the UsePythonVersion Azure Pipelines task and the setup-python GitHub Action)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:52.9736377Z Upgrading pip...
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:54.3843538Z Collecting pip
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:54.4051704Z Downloading pip-26.3-py3-none-any.whl (2.0 MB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:54.4271645Z ΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöü 2.0/2.0 MB 97.7 MB/s eta 0:00:00
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:54.4272022Z 
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:54.4583319Z Installing collected packages: pip
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:54.4583960Z Attempting uninstall: pip
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:54.4587391Z Found existing installation: pip 23.0.1
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:54.5645380Z Uninstalling pip-23.0.1:
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:54.5687079Z Successfully uninstalled pip-23.0.1
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:55.1224153Z Successfully installed pip-26.3
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:55.1645812Z Create complete file
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:55.1695005Z Successfully set up CPython (3.10.22)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:55.1695936Z ##[endgroup]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:55.2895417Z [command]/opt/hostedtoolcache/Python/3.10.22/x64/bin/pip cache dir
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:55.3740481Z /home/runner/.cache/pip
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:55.6060420Z Cache hit for: setup-python-Linux-x64-26.04-Ubuntu-python-3.10.22-pip-e18ff3919c860d5255d75f52059780b2da9669c96c47aacc6a0be1eee782f2db
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:56.8925095Z Received 46137344 of 73216062 (63.0%), 44.0 MBs/sec
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:56.9975891Z Received 73216062 of 73216062 (100.0%), 63.1 MBs/sec
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:56.9976724Z Cache Size: ~70 MB (73216062 B)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:56.9998217Z [command]/usr/bin/tar -xf /home/runner/work/_temp/2f7a39e4-1cce-445a-ab08-eabdf2dd02af/cache.tzst -P -C /home/runner/work/code-factory/code-factory --use-compress-program unzstd
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:57.1052147Z Cache restored successfully
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:57.1086730Z Cache restored from key: setup-python-Linux-x64-26.04-Ubuntu-python-3.10.22-pip-e18ff3919c860d5255d75f52059780b2da9669c96c47aacc6a0be1eee782f2db
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:57.1335441Z ##[group]Run actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:57.1335665Z with:
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:57.1335792Z   node-version: 22
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:57.1335926Z   check-latest: false
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:57.1337404Z   token: ***
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:57.1337538Z   package-manager-cache: true
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:57.1337694Z env:
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:57.1337854Z   pythonLocation: /opt/hostedtoolcache/Python/3.10.22/x64
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:57.1338116Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.10.22/x64/lib/pkgconfig
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:57.1338366Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.10.22/x64
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:57.1338599Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.10.22/x64
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:57.1338825Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.10.22/x64
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:57.1339052Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.10.22/x64/lib
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:57.1339248Z ##[endgroup]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:57.2191328Z Found in cache @ /opt/hostedtoolcache/node/22.23.5/x64
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:57.2193594Z ##[group]Environment details
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:57.5255440Z node: v22.23.5
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:57.5255745Z npm: 10.9.9
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:57.5255875Z yarn: 1.22.22
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:57.5256214Z ##[endgroup]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:57.5374125Z ##[group]Run python -m pip install -e ".[dev,enterprise]"
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:57.5374420Z [36;1mpython -m pip install -e ".[dev,enterprise]"[0m
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:57.5411597Z shell: /usr/bin/bash -e {0}
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:57.5411762Z env:
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:57.5411935Z   pythonLocation: /opt/hostedtoolcache/Python/3.10.22/x64
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:57.5412195Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.10.22/x64/lib/pkgconfig
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:57.5412513Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.10.22/x64
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:57.5412834Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.10.22/x64
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:57.5429857Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.10.22/x64
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:57.5430141Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.10.22/x64/lib
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:57.5430338Z ##[endgroup]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:57.7391289Z Obtaining file:///home/runner/work/code-factory/code-factory
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:57.7408515Z   Installing build dependencies: started
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:58.1265723Z   Installing build dependencies: finished with status 'done'
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:58.1281474Z   Checking if build backend supports build_editable: started
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:58.3044315Z   Checking if build backend supports build_editable: finished with status 'done'
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:58.3049951Z   Getting requirements to build editable: started
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:58.5569684Z   Getting requirements to build editable: finished with status 'done'
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:58.5577388Z   Preparing editable metadata (pyproject.toml): started
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:58.7365022Z   Preparing editable metadata (pyproject.toml): finished with status 'done'
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:58.9239404Z Collecting cryptography<50,>=42 (from factoryline-code-factory==0.52.4)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:58.9253517Z   Using cached cryptography-49.0.0-cp39-abi3-manylinux_2_34_x86_64.whl.metadata (4.3 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:58.9437727Z Collecting httpx<1,>=0.28 (from factoryline-code-factory==0.52.4)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:58.9448534Z   Using cached httpx-0.29.0-py3-none-any.whl.metadata (7.1 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:58.9738576Z Collecting PyYAML<7,>=6 (from factoryline-code-factory==0.52.4)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:58.9747037Z   Using cached pyyaml-6.0.4-cp310-cp310-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl.metadata (2.3 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:59.0410109Z Collecting sqlglot==30.23.0 (from factoryline-code-factory==0.52.4)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:59.0418248Z   Using cached sqlglot-30.23.0-py3-none-any.whl.metadata (25 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:59.0645168Z Collecting tomli>=2.0 (from factoryline-code-factory==0.52.4)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:59.0652774Z   Using cached tomli-2.5.0-py3-none-any.whl.metadata (10 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:59.0824336Z Collecting psycopg<4,>=3.2 (from psycopg[binary]<4,>=3.2; extra == "dev"->factoryline-code-factory==0.52.4)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:59.1113200Z   Downloading psycopg-3.3.10-py3-none-any.whl.metadata (4.3 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:59.1888368Z Collecting reportlab<5,>=4 (from factoryline-code-factory==0.52.4)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:59.1900721Z   Using cached reportlab-4.5.1-py3-none-any.whl.metadata (1.7 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:59.3136523Z Collecting Pillow==12.3.0 (from factoryline-code-factory==0.52.4)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:59.3146566Z   Using cached pillow-12.3.0-cp310-cp310-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl.metadata (9.1 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:59.3173732Z Requirement already satisfied: setuptools<83,>=77 in /opt/hostedtoolcache/Python/3.10.22/x64/lib/python3.10/site-packages (from factoryline-code-factory==0.52.4) (79.0.1)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:59.6592439Z Collecting hypothesis<7,>=6.135 (from factoryline-code-factory==0.52.4)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:59.6603838Z   Using cached hypothesis-6.168.5-cp310-cp310-manylinux_2_17_x86_64.manylinux2014_x86_64.whl.metadata (5.7 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:59.8102338Z Collecting jsonschema==4.26.0 (from factoryline-code-factory==0.52.4)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:59.8110707Z   Using cached jsonschema-4.26.0-py3-none-any.whl.metadata (7.6 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:59.8515664Z Collecting pytest>=8.0 (from factoryline-code-factory==0.52.4)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:59.8523975Z   Using cached pytest-9.2.0-py3-none-any.whl.metadata (7.9 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:59.8860077Z Collecting pytest-asyncio<1,>=0.24 (from factoryline-code-factory==0.52.4)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:59.8868130Z   Using cached pytest_asyncio-0.26.0-py3-none-any.whl.metadata (4.0 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:59.9233498Z Collecting pytest-cov<8,>=7 (from factoryline-code-factory==0.52.4)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:59.9241674Z   Using cached pytest_cov-7.1.0-py3-none-any.whl.metadata (32 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:59.9442243Z Collecting pytest-xdist==3.8.0 (from factoryline-code-factory==0.52.4)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:29:59.9450921Z   Using cached pytest_xdist-3.8.0-py3-none-any.whl.metadata (3.0 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:00.1751947Z Collecting ruff<0.15,>=0.14 (from factoryline-code-factory==0.52.4)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:00.1763272Z   Using cached ruff-0.14.14-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl.metadata (26 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:00.2792160Z Collecting mypy==2.1.0 (from factoryline-code-factory==0.52.4)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:00.2802493Z   Using cached mypy-2.1.0-cp310-cp310-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl.metadata (2.3 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:00.3109971Z Collecting attrs>=22.2.0 (from jsonschema==4.26.0->factoryline-code-factory==0.52.4)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:00.3118223Z   Using cached attrs-26.1.0-py3-none-any.whl.metadata (8.8 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:00.3333353Z Collecting jsonschema-specifications>=2023.03.6 (from jsonschema==4.26.0->factoryline-code-factory==0.52.4)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:00.3341331Z   Using cached jsonschema_specifications-2025.9.1-py3-none-any.whl.metadata (2.9 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:00.3571980Z Collecting referencing>=0.28.4 (from jsonschema==4.26.0->factoryline-code-factory==0.52.4)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:00.3581786Z   Using cached referencing-0.37.0-py3-none-any.whl.metadata (2.8 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:00.5181634Z Collecting rpds-py>=0.25.0 (from jsonschema==4.26.0->factoryline-code-factory==0.52.4)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:00.5193009Z   Using cached rpds_py-0.30.0-cp310-cp310-manylinux_2_17_x86_64.manylinux2014_x86_64.whl.metadata (4.1 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:00.5511103Z Collecting typing_extensions>=4.6.0 (from mypy==2.1.0->factoryline-code-factory==0.52.4)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:00.5519825Z   Using cached typing_extensions-4.16.0-py3-none-any.whl.metadata (3.3 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:00.5680338Z Collecting mypy_extensions>=1.0.0 (from mypy==2.1.0->factoryline-code-factory==0.52.4)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:00.5688782Z   Using cached mypy_extensions-1.2.0-py3-none-any.whl.metadata (1.1 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:00.7477427Z Collecting pathspec>=1.0.0 (from mypy==2.1.0->factoryline-code-factory==0.52.4)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:00.7485829Z   Using cached pathspec-1.1.1-py3-none-any.whl.metadata (14 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:00.8655236Z Collecting librt>=0.11.0 (from mypy==2.1.0->factoryline-code-factory==0.52.4)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:00.8667063Z   Using cached librt-0.17.0-cp310-cp310-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl.metadata (1.3 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:00.9087171Z Collecting ast-serialize<1.0.0,>=0.3.0 (from mypy==2.1.0->factoryline-code-factory==0.52.4)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:00.9095472Z   Using cached ast_serialize-0.13.1-cp39-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl.metadata (1.4 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:00.9271639Z Collecting execnet>=2.1 (from pytest-xdist==3.8.0->factoryline-code-factory==0.52.4)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:00.9279916Z   Using cached execnet-2.1.2-py3-none-any.whl.metadata (2.9 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:01.0095841Z Collecting cffi>=2.0.0 (from cryptography<50,>=42->factoryline-code-factory==0.52.4)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:01.0106660Z   Using cached cffi-2.1.1-cp310-cp310-manylinux2014_x86_64.manylinux_2_17_x86_64.whl.metadata (2.5 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:01.1111273Z Collecting anyio (from httpx<1,>=0.28->factoryline-code-factory==0.52.4)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:01.1119597Z   Using cached anyio-4.16.0-py3-none-any.whl.metadata (4.7 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:01.1791048Z Collecting certifi (from httpx<1,>=0.28->factoryline-code-factory==0.52.4)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:01.1799418Z   Using cached certifi-2026.11.20-py3-none-any.whl.metadata (2.5 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:01.2180447Z Collecting httpcore==1.* (from httpx<1,>=0.28->factoryline-code-factory==0.52.4)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:01.2189293Z   Using cached httpcore-1.0.9-py3-none-any.whl.metadata (21 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:01.2594404Z Collecting idna (from httpx<1,>=0.28->factoryline-code-factory==0.52.4)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:01.2622015Z   Downloading idna-3.21-py3-none-any.whl.metadata (7.2 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:01.2937194Z Collecting h11>=0.16 (from httpcore==1.*->httpx<1,>=0.28->factoryline-code-factory==0.52.4)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:01.2945182Z   Using cached h11-0.16.0-py3-none-any.whl.metadata (8.3 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:01.3088237Z Collecting exceptiongroup>=1.0.0 (from hypothesis<7,>=6.135->factoryline-code-factory==0.52.4)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:01.3096431Z   Using cached exceptiongroup-1.3.2-py3-none-any.whl.metadata (7.1 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:01.3374414Z Collecting sortedcontainers<3.0.0,>=2.1.0 (from hypothesis<7,>=6.135->factoryline-code-factory==0.52.4)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:01.3382770Z   Using cached sortedcontainers-2.4.0-py2.py3-none-any.whl.metadata (10 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:01.4933069Z Collecting psycopg-binary==3.3.10 (from psycopg[binary]<4,>=3.2; extra == "dev"->factoryline-code-factory==0.52.4)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:01.4972812Z   Downloading psycopg_binary-3.3.10-cp310-cp310-manylinux2014_x86_64.manylinux_2_17_x86_64.whl.metadata (2.7 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:01.5072722Z Collecting pytest>=8.0 (from factoryline-code-factory==0.52.4)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:01.5081949Z   Using cached pytest-8.4.2-py3-none-any.whl.metadata (7.7 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:01.5323456Z Collecting iniconfig>=1 (from pytest>=8.0->factoryline-code-factory==0.52.4)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:01.5331660Z   Using cached iniconfig-2.3.1-py3-none-any.whl.metadata (2.8 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:01.5649729Z Collecting packaging>=20 (from pytest>=8.0->factoryline-code-factory==0.52.4)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:01.5658237Z   Using cached packaging-26.4-py3-none-any.whl.metadata (3.5 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:01.5833392Z Collecting pluggy<2,>=1.5 (from pytest>=8.0->factoryline-code-factory==0.52.4)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:01.5841560Z   Using cached pluggy-1.7.0-py3-none-any.whl.metadata (5.0 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:01.6093601Z Collecting pygments>=2.7.2 (from pytest>=8.0->factoryline-code-factory==0.52.4)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:01.6101639Z   Using cached pygments-2.21.0-py3-none-any.whl.metadata (2.5 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:01.9329257Z Collecting coverage>=7.10.6 (from coverage[toml]>=7.10.6->pytest-cov<8,>=7->factoryline-code-factory==0.52.4)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:01.9340932Z   Using cached coverage-7.16.2-cp310-cp310-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl.metadata (8.2 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.1258816Z Collecting charset-normalizer (from reportlab<5,>=4->factoryline-code-factory==0.52.4)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.1268183Z   Using cached charset_normalizer-3.5.3-cp310-cp310-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl.metadata (43 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.1499073Z Collecting pycparser (from cffi>=2.0.0->cryptography<50,>=42->factoryline-code-factory==0.52.4)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.1507757Z   Using cached pycparser-3.11-py3-none-any.whl.metadata (8.2 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.1645543Z Using cached jsonschema-4.26.0-py3-none-any.whl (90 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.1653227Z Using cached mypy-2.1.0-cp310-cp310-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl (15.0 MB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.1698356Z Using cached pillow-12.3.0-cp310-cp310-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl (6.9 MB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.1721661Z Using cached pytest_xdist-3.8.0-py3-none-any.whl (46 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.1728922Z Using cached sqlglot-30.23.0-py3-none-any.whl (783 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.1738070Z Using cached ast_serialize-0.13.1-cp39-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl (1.3 MB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.1748073Z Using cached cryptography-49.0.0-cp39-abi3-manylinux_2_34_x86_64.whl (4.7 MB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.1765756Z Using cached httpx-0.29.0-py3-none-any.whl (73 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.1772875Z Using cached httpcore-1.0.9-py3-none-any.whl (78 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.1781354Z Using cached hypothesis-6.168.5-cp310-cp310-manylinux_2_17_x86_64.manylinux2014_x86_64.whl (1.2 MB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.1817194Z Downloading psycopg-3.3.10-py3-none-any.whl (228 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.2017797Z Downloading psycopg_binary-3.3.10-cp310-cp310-manylinux2014_x86_64.manylinux_2_17_x86_64.whl (4.0 MB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.2585564Z    ΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöü 4.0/4.0 MB 69.2 MB/s  0:00:00
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.2593500Z Using cached pytest_asyncio-0.26.0-py3-none-any.whl (19 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.2600482Z Using cached pytest-8.4.2-py3-none-any.whl (365 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.2608357Z Using cached pluggy-1.7.0-py3-none-any.whl (27 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.2615431Z Using cached pytest_cov-7.1.0-py3-none-any.whl (22 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.2622331Z Using cached pyyaml-6.0.4-cp310-cp310-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl (798 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.2630498Z Using cached reportlab-4.5.1-py3-none-any.whl (2.0 MB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.2641600Z Using cached ruff-0.14.14-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl (11.2 MB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.2674084Z Using cached sortedcontainers-2.4.0-py2.py3-none-any.whl (29 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.2680645Z Using cached attrs-26.1.0-py3-none-any.whl (67 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.2687789Z Using cached cffi-2.1.1-cp310-cp310-manylinux2014_x86_64.manylinux_2_17_x86_64.whl (218 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.2695165Z Using cached coverage-7.16.2-cp310-cp310-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl (252 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.2702082Z Using cached exceptiongroup-1.3.2-py3-none-any.whl (16 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.2708834Z Using cached execnet-2.1.2-py3-none-any.whl (40 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.2715545Z Using cached h11-0.16.0-py3-none-any.whl (37 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.2722119Z Using cached iniconfig-2.3.1-py3-none-any.whl (7.6 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.2729021Z Using cached jsonschema_specifications-2025.9.1-py3-none-any.whl (18 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.2735851Z Using cached librt-0.17.0-cp310-cp310-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl (604 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.2743813Z Using cached mypy_extensions-1.2.0-py3-none-any.whl (5.1 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.2750219Z Using cached packaging-26.4-py3-none-any.whl (140 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.2757257Z Using cached pathspec-1.1.1-py3-none-any.whl (57 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.2764045Z Using cached pygments-2.21.0-py3-none-any.whl (1.3 MB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.2773959Z Using cached referencing-0.37.0-py3-none-any.whl (26 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.2780621Z Using cached rpds_py-0.30.0-cp310-cp310-manylinux_2_17_x86_64.manylinux2014_x86_64.whl (390 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.2788231Z Using cached tomli-2.5.0-py3-none-any.whl (14 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.2795038Z Using cached typing_extensions-4.16.0-py3-none-any.whl (45 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.2801573Z Using cached anyio-4.16.0-py3-none-any.whl (134 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.2832460Z Downloading idna-3.21-py3-none-any.whl (69 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.3786396Z Using cached certifi-2026.11.20-py3-none-any.whl (127 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.3794434Z Using cached charset_normalizer-3.5.3-cp310-cp310-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl (263 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.3802180Z Using cached pycparser-3.11-py3-none-any.whl (51 kB)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.4634450Z Building wheels for collected packages: factoryline-code-factory
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.4640626Z   Building editable for factoryline-code-factory (pyproject.toml): started
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.6631513Z   Building editable for factoryline-code-factory (pyproject.toml): finished with status 'done'
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.6637824Z   /tmp/pip-build-env-8oh19rxo/overlay/lib/python3.10/site-packages/setuptools/command/editable_wheel.py:354: BuildBackendWarning: Editable installation.
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.6638463Z   !!
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.6638645Z   
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.6638924Z           ********************************************************************************
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.6639393Z           Please be careful with folders in your working directory with the same
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.6640153Z           name as your package as they may take precedence during imports.
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.6640610Z           ********************************************************************************
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.6640918Z   
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.6641102Z   !!
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.6641403Z     with strategy, WheelFile(wheel_path, "w") as wheel_obj:
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.6642321Z   Created wheel for factoryline-code-factory: filename=factoryline_code_factory-0.52.4-0.editable-py3-none-any.whl size=11146 sha256=0c9cfed3dc57b3db77fde439cfa93be696b5a0443605d56ca2d9ceaa6658a46d
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.6643601Z   Stored in directory: /tmp/pip-ephem-wheel-cache-e2q720id/wheels/de/23/84/e7d6d76179ddde8abf3faf287c0c7f8808ce69135b47f05081
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.6655419Z Successfully built factoryline-code-factory
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:02.7162440Z Installing collected packages: sortedcontainers, typing_extensions, tomli, sqlglot, ruff, rpds-py, PyYAML, pygments, pycparser, psycopg-binary, pluggy, Pillow, pathspec, packaging, mypy_extensions, iniconfig, idna, h11, execnet, coverage, charset-normalizer, certifi, attrs, ast-serialize, reportlab, referencing, psycopg, librt, httpcore, exceptiongroup, cffi, pytest, mypy, jsonschema-specifications, hypothesis, cryptography, anyio, pytest-xdist, pytest-cov, pytest-asyncio, jsonschema, httpx, factoryline-code-factory
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:05.9471691Z 
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:05.9502630Z Successfully installed Pillow-12.3.0 PyYAML-6.0.4 anyio-4.16.0 ast-serialize-0.13.1 attrs-26.1.0 certifi-2026.11.20 cffi-2.1.1 charset-normalizer-3.5.3 coverage-7.16.2 cryptography-49.0.0 exceptiongroup-1.3.2 execnet-2.1.2 factoryline-code-factory-0.52.4 h11-0.16.0 httpcore-1.0.9 httpx-0.29.0 hypothesis-6.168.5 idna-3.21 iniconfig-2.3.1 jsonschema-4.26.0 jsonschema-specifications-2025.9.1 librt-0.17.0 mypy-2.1.0 mypy_extensions-1.2.0 packaging-26.4 pathspec-1.1.1 pluggy-1.7.0 psycopg-3.3.10 psycopg-binary-3.3.10 pycparser-3.11 pygments-2.21.0 pytest-8.4.2 pytest-asyncio-0.26.0 pytest-cov-7.1.0 pytest-xdist-3.8.0 referencing-0.37.0 reportlab-4.5.1 rpds-py-0.30.0 ruff-0.14.14 sortedcontainers-2.4.0 sqlglot-30.23.0 tomli-2.5.0 typing_extensions-4.16.0
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:06.1094734Z ##[group]Run python -m pytest -n 3 -q --factory-ci-shard=2/2 --junitxml=pytest-results.xml --durations=20
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:06.1095171Z [36;1mpython -m pytest -n 3 -q --factory-ci-shard=2/2 --junitxml=pytest-results.xml --durations=20[0m
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:06.1121923Z shell: /usr/bin/bash -e {0}
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:06.1122068Z env:
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:06.1122226Z   pythonLocation: /opt/hostedtoolcache/Python/3.10.22/x64
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:06.1122469Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.10.22/x64/lib/pkgconfig
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:06.1122711Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.10.22/x64
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:06.1122926Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.10.22/x64
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:06.1123278Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.10.22/x64
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:06.1123499Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.10.22/x64/lib
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:06.1123702Z ##[endgroup]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:32.8344337Z bringing up nodes...
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:32.8373917Z bringing up nodes...
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:32.8403510Z 
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:33.7726320Z ......................FF................................................ [  0%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:37.4408797Z ........................................................................ [  1%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:38.1614666Z ........................................................................ [  2%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:38.9820464Z ........................................................................ [  3%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:41.6142211Z ........................................................................ [  4%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:43.3001160Z ........................................................................ [  5%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:45.1646088Z ........................................................................ [  5%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:46.0716614Z .............................................ss......................... [  6%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:48.1554958Z ........................................................................ [  7%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:49.7817288Z ........................................................................ [  8%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:50.5394262Z ........................................................................ [  9%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:52.6761575Z ........................................................................ [ 10%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:54.3952463Z ........................................................................ [ 11%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:56.7410301Z ........................................................................ [ 11%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:58.1241288Z ........................................................................ [ 12%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:30:59.5019358Z ........................................................................ [ 13%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:31:00.3342285Z ........................................................................ [ 14%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:31:02.4305933Z ........................................................................ [ 15%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:31:05.2418675Z .....................F........s......................................... [ 16%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:31:06.6588032Z ........................................................................ [ 17%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:31:07.4930409Z ........................................................................ [ 17%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:31:08.0462328Z ........................................................................ [ 18%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:31:09.0978008Z ........................................................................ [ 19%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:31:11.1286687Z ........................................................................ [ 20%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:31:11.4271295Z ........................................................................ [ 21%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:31:13.3540325Z ........................................................................ [ 22%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:31:13.7579656Z ........................................................................ [ 23%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:31:13.9128832Z ........................................................................ [ 23%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:31:14.6100803Z ........................................................................ [ 24%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:31:14.9765493Z ........................................................................ [ 25%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:31:15.7694976Z ........................................................................ [ 26%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:31:17.3694302Z ........................................................................ [ 27%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:31:23.0461170Z ........................................................................ [ 28%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:31:23.7604697Z ........................................................................ [ 29%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:31:23.8745400Z ........................................................................ [ 29%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:31:23.9901151Z ........................................................................ [ 30%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:31:24.2745425Z ........................................................................ [ 31%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:31:24.4170695Z ........................................................................ [ 32%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:31:24.5616669Z ........................................................................ [ 33%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:31:24.6682364Z ........................................................................ [ 34%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:31:26.0385636Z ........................................................................ [ 34%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:31:27.5495277Z ........................................................................ [ 35%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:31:28.7893610Z ........................................................................ [ 36%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:31:32.3013418Z ............................................s........................... [ 37%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:31:35.6127852Z ........................................................................ [ 38%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:31:36.9169790Z .................................sssssss................................ [ 39%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:31:37.5628772Z ........................................................................ [ 40%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:31:37.8871767Z ........................................................................ [ 40%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:31:46.3912614Z .................s...................................................... [ 41%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:31:49.0591631Z .............................s.......................................... [ 42%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:31:49.7111794Z ........................................................................ [ 43%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:31:56.0064256Z ................s....................................................... [ 44%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:32:03.6707512Z ........................................................................ [ 45%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:32:05.1671425Z ........................................................................ [ 46%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:32:05.3220539Z ........................................................................ [ 46%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:32:05.4974249Z ........................................................................ [ 47%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:32:07.7474555Z ........................................................................ [ 48%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:32:09.7963276Z ........................................................................ [ 49%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:32:11.5344932Z ........................................................................ [ 50%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:32:13.3614081Z ..........................................s............................. [ 51%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:32:18.0322086Z ........................................................................ [ 52%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:32:33.6182389Z ........................................................................ [ 52%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:32:42.1039611Z ........................................................................ [ 53%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:32:42.6152016Z ........................................................................ [ 54%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:32:43.8529002Z ........................................................................ [ 55%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:32:49.3234713Z ........................................................................ [ 56%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:32:52.0620047Z ........................................................................ [ 57%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:33:02.5096174Z ........................................................................ [ 58%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:33:09.0360217Z ........................................................................ [ 58%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:33:12.3512182Z ........................................................................ [ 59%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:33:14.9474557Z ........................................................................ [ 60%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:33:18.5629524Z ........................................................................ [ 61%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:33:18.9942354Z ........................................................................ [ 62%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:33:19.9485708Z ........................................................................ [ 63%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:33:21.9941476Z .............................................s.......................... [ 63%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:33:23.2631156Z ........................................................................ [ 64%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:33:25.2320934Z ........................................................................ [ 65%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:33:26.3847690Z ........................................................................ [ 66%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:33:27.0017173Z ........................................................................ [ 67%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:33:28.0717002Z ........................................................................ [ 68%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:33:30.7218068Z ........................................................................ [ 69%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:33:32.6001139Z ........................................................................ [ 69%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:33:33.9767100Z ........................................................................ [ 70%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:33:36.8063049Z ........................................................................ [ 71%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:33:41.1085142Z ........................................................................ [ 72%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:33:45.8451332Z ........................................................................ [ 73%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:33:48.6561247Z ........................................................................ [ 74%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:33:57.8507301Z ........................................................................ [ 75%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:33:59.2641632Z ........................................................................ [ 75%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:34:02.2351570Z ........................................................................ [ 76%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:34:04.3576863Z ........................................................................ [ 77%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:34:09.4749654Z ........................................................................ [ 78%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:34:09.9616603Z ........................................................................ [ 79%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:34:12.1692892Z ........................................................................ [ 80%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:34:15.5734272Z ........................................................................ [ 81%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:34:16.5609203Z ........................................................................ [ 81%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:34:18.7180821Z ........................................................................ [ 82%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:34:23.1742294Z ......ssssss............................................................ [ 83%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:34:23.9828558Z ..........................ssssss........................................ [ 84%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:34:25.1061606Z ........................................................................ [ 85%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:34:26.4857158Z ........................................................................ [ 86%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:34:26.7663885Z ........................................................................ [ 87%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:34:29.2640496Z ........................................................................ [ 87%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:34:29.5571381Z ........................................................................ [ 88%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:34:30.9945846Z ..................................................................s..... [ 89%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:34:31.3941951Z ........................................................................ [ 90%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:34:36.4557661Z ........................................................................ [ 91%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:34:38.3763254Z ........................................................................ [ 92%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:34:41.2099051Z ........................................................................ [ 93%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:34:42.9000371Z ........................................................................ [ 93%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:34:46.2135040Z ........................................................................ [ 94%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:34:50.3557842Z ........................................................................ [ 95%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:34:51.7456077Z ......ssss.............................................................. [ 96%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:34:53.4958247Z .......................................................................s [ 97%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:34:55.7319537Z ........................................................................ [ 98%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:34:57.1577536Z ........................................................................ [ 98%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:00.3420736Z ........................................................................ [ 99%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6438762Z ..............                                                           [100%]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6439385Z =================================== FAILURES ===================================
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6439959Z _____ test_scan_precommit_configuration_is_print_only[--pre-commit-config] _____
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6440561Z [gw0] linux -- Python 3.10.22 /opt/hostedtoolcache/Python/3.10.22/x64/bin/python
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6440884Z 
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6441280Z tmp_path = PosixPath('/tmp/pytest-of-runner/pytest-0/popen-gw0/test_scan_precommit_configurat0')
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6441912Z monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x78ff4bfa80a0>
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6442453Z capsys = <_pytest.capture.CaptureFixture object at 0x78ff4bfa99c0>
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6442852Z option = '--pre-commit-config'
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6443020Z 
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6443441Z     @pytest.mark.parametrize("option", ["--pre-commit-config", "--pre-commit-confi"])
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6443938Z     def test_scan_precommit_configuration_is_print_only(
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6444295Z         tmp_path, monkeypatch, capsys, option
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6444573Z     ):
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6444772Z         import yaml
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6445028Z         import factoryline.adoption as adoption
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6445287Z     
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6445482Z         monkeypatch.setattr(
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6446435Z             adoption, "run_repo_scan", lambda *a, **k: pytest.fail("config scanned")
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6446800Z         )
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6447115Z         assert main(["scan", "--root", str(tmp_path / "missing"), option]) == 0
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6447487Z         text = capsys.readouterr().out
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6447819Z         hook = yaml.safe_load(text)["repos"][0]["hooks"][0]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6448268Z >       assert hook["entry"] == "factory scan --static-only --sarif --root ."
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6448833Z E       AssertionError: assert 'factory scan...taged --sarif' == 'factory scan...arif --root .'
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6449220Z E         
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6449494Z E         - factory scan --static-only --sarif --root .
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6449821Z E         + factory scan --staged --sarif
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6449991Z 
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6450149Z tests/test_adoption.py:134: AssertionError
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6450592Z _____ test_scan_precommit_configuration_is_print_only[--pre-commit-confi] ______
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6451279Z [gw0] linux -- Python 3.10.22 /opt/hostedtoolcache/Python/3.10.22/x64/bin/python
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6451545Z 
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6451883Z tmp_path = PosixPath('/tmp/pytest-of-runner/pytest-0/popen-gw0/test_scan_precommit_configurat1')
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6452458Z monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x78ff4e5fe410>
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6452938Z capsys = <_pytest.capture.CaptureFixture object at 0x78ff531d0490>
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6453409Z option = '--pre-commit-confi'
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6453552Z 
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6453802Z     @pytest.mark.parametrize("option", ["--pre-commit-config", "--pre-commit-confi"])
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6454249Z     def test_scan_precommit_configuration_is_print_only(
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6454565Z         tmp_path, monkeypatch, capsys, option
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6454804Z     ):
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6454971Z         import yaml
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6455213Z         import factoryline.adoption as adoption
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6455468Z     
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6455649Z         monkeypatch.setattr(
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6456015Z             adoption, "run_repo_scan", lambda *a, **k: pytest.fail("config scanned")
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6456340Z         )
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6456628Z         assert main(["scan", "--root", str(tmp_path / "missing"), option]) == 0
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6456984Z         text = capsys.readouterr().out
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6457298Z         hook = yaml.safe_load(text)["repos"][0]["hooks"][0]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6457723Z >       assert hook["entry"] == "factory scan --static-only --sarif --root ."
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6458277Z E       AssertionError: assert 'factory scan...taged --sarif' == 'factory scan...arif --root .'
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6458655Z E         
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6458912Z E         - factory scan --static-only --sarif --root .
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6459228Z E         + factory scan --staged --sarif
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6459391Z 
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6459537Z tests/test_adoption.py:134: AssertionError
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6459962Z __________ test_full_cli_help_leaves_linear_oauth_transport_unloaded ___________
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6460473Z [gw2] linux -- Python 3.10.22 /opt/hostedtoolcache/Python/3.10.22/x64/bin/python
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6460731Z 
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6460924Z     def test_full_cli_help_leaves_linear_oauth_transport_unloaded():
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6461273Z         result = subprocess.run(
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6461500Z             [
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6461709Z                 sys.executable,
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6461927Z                 "-c",
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6462228Z                 "import sys; from factoryline.cli import _build_parser; "
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6462588Z                 "print(_build_parser().format_help()); "
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6462963Z                 "assert not {'webbrowser', 'http.server'} & sys.modules.keys()",
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6463385Z             ],
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6463615Z             cwd=Path(__file__).resolve().parents[1],
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6464012Z             capture_output=True,
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6464318Z             check=False,
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6464554Z             text=True,
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6464750Z             timeout=15,
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6464944Z         )
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6465195Z >       assert result.returncode == 0, result.stderr
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6465546Z E       AssertionError: Traceback (most recent call last):
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6465884Z E           File "<string>", line 1, in <module>
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6466141Z E         AssertionError
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6466337Z E         
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6466517Z E       assert 1 == 0
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6467544Z E        +  where 1 = CompletedProcess(args=['/opt/hostedtoolcache/Python/3.10.22/x64/bin/python', '-c', "import sys; from factoryline.cli i...e and exit\n\n', stderr='Traceback (most recent call last):\n  File "<string>", line 1, in <module>\nAssertionError\n').returncode
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6468328Z 
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6468493Z tests/test_cli_bootstrap.py:971: AssertionError
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6468977Z =============================== warnings summary ===============================
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6469494Z tests/test_deep_audit.py::test_codeql_archived_sources_ignores_duplicate_member_names
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6470393Z   /opt/hostedtoolcache/Python/3.10.22/x64/lib/python3.10/zipfile.py:1567: UserWarning: Duplicate name: 'tmp/pytest-of-runner/pytest-0/popen-gw2/test_codeql_archived_sources_i0/source-root/src/a.js'
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6471179Z     return self._open_to_write(zinfo, force_zip64=force_zip64)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6471402Z 
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6471768Z tests/test_release_integrity.py::test_wheel_excludes_stale_modules_and_data_without_deleting_caches[False]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6472480Z tests/test_release_integrity.py::test_wheel_excludes_stale_modules_and_data_without_deleting_caches[True]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6473477Z   /opt/hostedtoolcache/Python/3.10.22/x64/lib/python3.10/site-packages/setuptools/_distutils/cmd.py:90: SetuptoolsDeprecationWarning: setup.py install is deprecated.
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6474076Z   !!
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6474240Z   
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6474490Z           ********************************************************************************
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6474839Z           Please avoid running ``setup.py`` directly.
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6475176Z           Instead, use pypa/build, pypa/installer or other
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6475468Z           standards-based tools.
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6475675Z   
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6476028Z           See https://blog.ganssle.io/articles/2021/10/setup-py-deprecated.html for details.
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6476486Z           ********************************************************************************
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6476761Z   
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6476921Z   !!
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6477098Z     self.initialize_options()
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6477243Z 
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6477487Z -- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6478040Z - generated xml file: /home/runner/work/code-factory/code-factory/pytest-results.xml -
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6478541Z ============================= slowest 20 durations =============================
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6479201Z 12.16s call     tests/test_runtime_audit_contract.py::test_proof_agent_cli_preserves_real_failure_and_returns_nonzero[postflight]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6480040Z 12.01s call     tests/test_runtime_audit_contract.py::test_proof_agent_cli_preserves_real_failure_and_returns_nonzero[target]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6480766Z 11.84s call     tests/test_runtime_audit_contract.py::test_proof_agent_runs_real_approved_six_lane_packet
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6481420Z 11.49s call     tests/test_deep_audit.py::test_semgrep_signed_mutation_preserves_every_other_rule[6]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6482061Z 11.28s call     tests/test_deep_audit.py::test_semgrep_signed_mutation_preserves_every_other_rule[5]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6482697Z 11.11s call     tests/test_deep_audit.py::test_semgrep_signed_mutation_preserves_every_other_rule[0]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6483544Z 10.87s call     tests/test_deep_audit.py::test_semgrep_signed_mutation_preserves_every_other_rule[2]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6484176Z 10.72s call     tests/test_deep_audit.py::test_semgrep_signed_mutation_preserves_every_other_rule[3]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6484820Z 10.04s call     tests/test_pytest_readiness.py::test_typecheck_probe_widens_return_annotation_to_object
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6485520Z 9.97s call     tests/test_pytest_readiness.py::test_typecheck_probe_observes_strict_callable_argument_transfer
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6486189Z 9.53s call     tests/test_deep_audit.py::test_semgrep_signed_mutation_preserves_every_other_rule[4]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6486831Z 9.48s call     tests/test_deep_audit.py::test_semgrep_signed_mutation_preserves_every_other_rule[1]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6487526Z 9.37s call     tests/test_pytest_readiness.py::test_typecheck_probe_fails_closed_when_any_sink_accepts_mutation
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6488240Z 8.84s call     tests/test_pytest_readiness.py::test_typecheck_resolves_explicit_top_level_callback_transfer
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6489051Z 4.42s call     tests/test_deep_audit.py::test_native_artifact_byte_budgets_accept_boundary_and_reject_overflow
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6489761Z 3.96s call     tests/test_review_audits.py::test_missing_or_malicious_local_recorder_keeps_original_finding
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6490474Z 3.09s call     tests/test_mock_fixture_provenance.py::test_request273_selected_signature_closure_native[closed]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6491198Z 3.06s call     tests/test_context_efficiency.py::test_oracle_database_projection_reuses_only_fresh_owned_tree
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6491971Z 2.58s call     tests/test_mock_fixture_provenance.py::test_request273_typing_provider_reads_do_not_forgive_mutation[readonly]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6492717Z 2.50s call     tests/test_review_audits.py::test_cached_security_scan_recomputes_canary_after_source_change
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6493370Z =========================== short test summary info ============================
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6494278Z FAILED tests/test_adoption.py::test_scan_precommit_configuration_is_print_only[--pre-commit-config] - AssertionError: assert 'factory scan...taged --sarif' == 'factory scan...arif --root .'
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6494955Z   
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6495182Z   - factory scan --static-only --sarif --root .
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.6495480Z   + factory scan --staged --sarif
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.8455601Z FAILED tests/test_adoption.py::test_scan_precommit_configuration_is_print_only[--pre-commit-confi] - AssertionError: assert 'factory scan...taged --sarif' == 'factory scan...arif --root .'
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.8456357Z   
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.8456604Z   - factory scan --static-only --sarif --root .
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.8456919Z   + factory scan --staged --sarif
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.8457627Z FAILED tests/test_cli_bootstrap.py::test_full_cli_help_leaves_linear_oauth_transport_unloaded - AssertionError: Traceback (most recent call last):
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.8458214Z     File "<string>", line 1, in <module>
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.8458541Z   AssertionError
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.8458685Z   
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.8458799Z assert 1 == 0
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.8459365Z  +  where 1 = CompletedProcess(args=['/opt/hostedtoolcache/Python/3.10.22/x64/bin/python', '-c', "import sys; from factoryline.cli i...e and exit\n\n', stderr='Traceback (most recent call last):\n  File "<string>", line 1, in <module>\nAssertionError\n').returncode
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:04.8460198Z 3 failed, 8401 passed, 34 skipped, 3 warnings in 298.24s (0:04:58)
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:05.0465829Z ##[error]Process completed with exit code 1.
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:05.4341410Z ##[group]Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:05.4341644Z with:
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:05.4341778Z   name: pytest-ubuntu-latest-3.10-shard-2
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:05.4341951Z   path: pytest-results.xml
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:05.4342096Z   if-no-files-found: error
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:05.4342234Z   compression-level: 6
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:05.4342364Z   overwrite: false
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:05.4342633Z   include-hidden-files: false
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:05.4342772Z   archive: true
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:05.4342888Z env:
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:05.4343039Z   pythonLocation: /opt/hostedtoolcache/Python/3.10.22/x64
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:05.4343479Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.10.22/x64/lib/pkgconfig
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:05.4343716Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.10.22/x64
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:05.4343930Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.10.22/x64
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:05.4344144Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.10.22/x64
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:05.4344395Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.10.22/x64/lib
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:05.4344581Z ##[endgroup]
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:05.5272425Z With the provided path, there will be 1 file uploaded
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:05.5276284Z Artifact name is valid!
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:05.5276783Z Root directory input is valid!
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:05.8975543Z Uploading artifact: pytest-ubuntu-latest-3.10-shard-2.zip
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:05.8998616Z Beginning upload of artifact content to blob storage
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:06.3391932Z Uploaded bytes 193886
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:06.4083581Z Finished uploading artifact content to blob storage!
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:06.4084263Z SHA256 digest of uploaded artifact is eb46366498eef41a0a81207aaa49f62a842aafa7b54ba20359706609f49eddf7
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:06.4084652Z Finalizing artifact upload
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:06.9282592Z Artifact pytest-ubuntu-latest-3.10-shard-2 successfully finalized. Artifact ID 16262483824
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:06.9283279Z Artifact pytest-ubuntu-latest-3.10-shard-2 has been successfully uploaded! Final size is 193886 bytes. Artifact ID is 16262483824
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:06.9286209Z Artifact download URL: https://github.com/zrk222/code-factory/actions/runs/48255407661/artifacts/16262483824
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:06.9449202Z Post job cleanup.
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:06.9995066Z [command]/usr/bin/git version
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:07.0031193Z git version 2.56.1
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:07.0054438Z Temporarily overriding HOME='/home/runner/work/_temp/cc0f55b8-1368-425e-b29a-f84f6c7e695c' before making global git config changes
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:07.0055177Z Adding repository directory to the temporary git global config as a safe directory
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:07.0057280Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/code-factory/code-factory
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:07.0087162Z Removing SSH command configuration
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:07.0092492Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:07.0122453Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:07.0376344Z Removing HTTP extra header
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:07.0381448Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:07.0415096Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:07.0649547Z Removing includeIf entries pointing to credentials config files
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:07.0654919Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:07.0676488Z includeif.gitdir:/home/runner/work/code-factory/code-factory/.git.path
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:07.0677083Z includeif.gitdir:/home/runner/work/code-factory/code-factory/.git/worktrees/*.path
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:07.0677581Z includeif.gitdir:/github/workspace/.git.path
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:07.0677970Z includeif.gitdir:/github/workspace/.git/worktrees/*.path
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:07.0682742Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/home/runner/work/code-factory/code-factory/.git.path
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:07.0701716Z /home/runner/work/_temp/git-credentials-75b99c52-e9f4-4d88-983e-f1be47d2bfb8.config
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:07.0708751Z [command]/usr/bin/git config --local --unset includeif.gitdir:/home/runner/work/code-factory/code-factory/.git.path \/home\/runner\/work\/_temp\/git\-credentials\-75b99c52\-e9f4\-4d88\-983e\-f1be47d2bfb8\.config
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:07.0773445Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/home/runner/work/code-factory/code-factory/.git/worktrees/*.path
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:07.0792554Z /home/runner/work/_temp/git-credentials-75b99c52-e9f4-4d88-983e-f1be47d2bfb8.config
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:07.0798886Z [command]/usr/bin/git config --local --unset includeif.gitdir:/home/runner/work/code-factory/code-factory/.git/worktrees/*.path \/home\/runner\/work\/_temp\/git\-credentials\-75b99c52\-e9f4\-4d88\-983e\-f1be47d2bfb8\.config
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:07.0836520Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/github/workspace/.git.path
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:07.0843401Z /github/runner_temp/git-credentials-75b99c52-e9f4-4d88-983e-f1be47d2bfb8.config
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:07.0848670Z [command]/usr/bin/git config --local --unset includeif.gitdir:/github/workspace/.git.path \/github\/runner_temp\/git\-credentials\-75b99c52\-e9f4\-4d88\-983e\-f1be47d2bfb8\.config
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:07.0875548Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/github/workspace/.git/worktrees/*.path
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:07.0894347Z /github/runner_temp/git-credentials-75b99c52-e9f4-4d88-983e-f1be47d2bfb8.config
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:07.0900025Z [command]/usr/bin/git config --local --unset includeif.gitdir:/github/workspace/.git/worktrees/*.path \/github\/runner_temp\/git\-credentials\-75b99c52\-e9f4\-4d88\-983e\-f1be47d2bfb8\.config
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:07.0927416Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:07.1130767Z Removing credentials config '/home/runner/work/_temp/git-credentials-75b99c52-e9f4-4d88-983e-f1be47d2bfb8.config'
+Ubuntu Python 3.10 shard 2/2	UNKNOWN STEP	2026-12-09T08:35:07.1248961Z Cleaning up orphan processes
