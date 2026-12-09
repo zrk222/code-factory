@@ -2175,6 +2175,43 @@ def test_daily_scan_help_and_invalid_budget(tmp_path, capsys):
     assert "max_files must be" in report["message"]
 
 
+def test_scan_guidance_preserves_deep_audit_actions_when_adding_tenant_review():
+    from factoryline.adoption import _repo_scan_next_actions
+
+    deep_audit = {"next_actions": ["Review the worker receipt."]}
+    actions = _repo_scan_next_actions(
+        deep_audit, {"findings": [{"code": "SECURITY_TENANT_READ_UNDECLARED"}]}
+    )
+    assert "tenant-read-contract" in actions[0]
+    assert actions[1:] == deep_audit["next_actions"] == ["Review the worker receipt."]
+
+
+def test_sqlite_parameter_bindings_respect_position_and_scope():
+    import ast
+
+    from factoryline.audit_action_refs import sqlite_parameter_bindings
+    from factoryline.semantic_credential_sensor import _security_scope_request_aliases
+
+    module = ast.parse(
+        "import sqlite3 as db\n"
+        "from sqlite3 import Cursor as ResultCursor\n"
+        "def load(conn: db.Connection, /, *, cursor: ResultCursor, other: Cursor):\n"
+        "    def nested(cursor: ResultCursor):\n"
+        "        return cursor\n"
+        "    return conn\n"
+    )
+    top_level = module.body[-1]
+    assert sqlite_parameter_bindings(
+        top_level, module, {}, _security_scope_request_aliases
+    ) == (
+        {("sql-connection", "sqlite3", "conn")},
+        {("sql-cursor", "sqlite3", "cursor")},
+    )
+    assert sqlite_parameter_bindings(
+        top_level.body[0], module, {}, _security_scope_request_aliases
+    ) == (set(), set())
+
+
 def test_static_partitions_cover_disjoint_sources_without_a_full_verdict(
     tmp_path, capsys
 ):

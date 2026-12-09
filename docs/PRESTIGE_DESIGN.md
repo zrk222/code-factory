@@ -48,8 +48,11 @@ release decision.
 ## How it fits FactoryLine
 
 When UI scope is declared and the `prestige` CLI is installed, the FactoryLine
-assembly chain includes its design-quality score stage. The resulting receipt
-is one piece of a broader proof path:
+assembly chain requires Intake Grill readiness of at least 80, a passing
+design score, and a source challenge that catches a planted design failure.
+If `DESIGN.md` is present, the same receipt also requires its token checks
+and deletion mutations to pass. Assembly rechecks these inputs before
+ForgeLine ships. Rerun `factory assemble <feature>` after changing them.
 
 For teams using a Prestige build with `prestige states`, add
 `prestige:states` to the feature's release contract to check interaction states

@@ -99,12 +99,196 @@ def _detailed_result(output, *, ok=True, exit_code=0, cleanup=True, streams=True
     }
 
 
+def _approved_spec(monkeypatch):
+    monkeypatch.setattr("factoryline.assembly._current_spec_gate", lambda *_: True)
+
+
+def _forge_challenge_line(caught=True):
+    row = {
+        "phase": "verify_tests",
+        "verified": True,
+        "input_fingerprint": "b" * 64,
+        "attribution": {
+            "n_checked": 1,
+            "n_passed": 1,
+            "units": [
+                {
+                    "passed": True,
+                    "evidence": "correctly failed on stub: result"
+                    if caught
+                    else "exempt",
+                }
+            ],
+        },
+    }
+    row["h"] = hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest()[:12]
+    return json.dumps(row) + "\n"
+
+
+def _native_challenge(root, feature, caught=True):
+    path = root / ".forge" / feature / "receipts.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(_forge_challenge_line(caught), encoding="utf-8")
+
+
+def _prestige_intake(root, feature, score=80):
+    from factoryline.intake_grill import _PRESTIGE_ANSWERS, _PRESTIGE_PILLARS
+
+    path = root / ".factory" / "prestige-intake" / f"{feature}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {
+                "project": feature,
+                "answers": dict.fromkeys(_PRESTIGE_ANSWERS, "Reviewed"),
+                "pillar_scores": dict.fromkeys(_PRESTIGE_PILLARS, score),
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
 def test_assembly_stage_order_accepts_legacy_receipts():
     from factoryline.protocol import assembly_stage_order
 
     legacy = assembly_stage_order("specline", "gate_plan")
     assert legacy == assembly_stage_order("specline", "gate-plan")
     assert legacy < assembly_stage_order("specline", "unregistered")
+
+
+def test_assembly_rechecks_spec_gate_before_forge_dispatch(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    _installed(monkeypatch, spec_gate=False)
+    spec = tmp_path / "specs" / "feature.md"
+    spec.parent.mkdir()
+    spec.write_text("Approved draft", encoding="utf-8")
+    progress = tmp_path / "context" / "PROGRESS.md"
+    progress.parent.mkdir()
+    progress.write_text(hashlib.sha256(spec.read_bytes()).hexdigest(), encoding="utf-8")
+    monkeypatch.setitem(
+        sys.modules,
+        "specline.gates",
+        SimpleNamespace(
+            spec_gate_current=lambda *_: hashlib.sha256(spec.read_bytes()).hexdigest()
+            == progress.read_text(encoding="utf-8")
+        ),
+    )
+    calls = []
+    monkeypatch.setattr(
+        "factoryline.assembly.run_cli_detailed",
+        lambda *_a, **_kw: calls.append("forge") or _detailed_result(""),
+    )
+    chain = [("forgeline", ["verify-tests", "{f}", "{f}.ssat.yaml"])]
+    assert (
+        assemble(tmp_path, "feature", chain=chain)["halted_at"]
+        == "forgeline:verify-tests"
+    )
+    assert calls == ["forge"]
+    spec.write_text("Changed draft", encoding="utf-8")
+    blocked = assemble(tmp_path, "feature", chain=chain)
+    assert blocked["halted_at"] == "specline:gate-spec"
+    assert blocked["next_command"] == "specline gate spec feature --root ."
+    assert calls == ["forge"]
+
+
+@pytest.mark.parametrize("caught", [None, False, True])
+def test_assembly_ship_requires_proven_planted_failure(tmp_path, monkeypatch, caught):
+    _installed(monkeypatch)
+    spec = tmp_path / "specs" / "f.md"
+    spec.parent.mkdir()
+    spec.write_text("Approved draft", encoding="utf-8")
+    if caught is not None:
+        _native_challenge(tmp_path, "f", caught)
+    calls = []
+    monkeypatch.setattr(
+        "factoryline.assembly.run_cli_detailed",
+        lambda *_a, **_kw: calls.append("ship") or _detailed_result(""),
+    )
+    report = assemble(tmp_path, "f", chain=[("forgeline", ["ship", "{f}"])])
+    if caught:
+        assert calls == ["ship"]
+        assert report["stages"][-1]["status"] == "ok"
+    else:
+        assert calls == []
+        assert report["halted_at"] == "forgeline:ship"
+        assert report["stages"][-1]["marker"] == "FORGE_CHALLENGE_REQUIRED"
+
+
+@pytest.mark.parametrize(
+    "readiness, killed, halted",
+    [(79, 1, "prestige:intake"), (80, 0, "prestige:score"), (80, 1, None)],
+)
+def test_assembly_prestige_gates_intake_and_mutations(
+    tmp_path, monkeypatch, readiness, killed, halted
+):
+    _installed(monkeypatch)
+    (tmp_path / "specs").mkdir()
+    (tmp_path / "specs/f.md").write_text("# f", encoding="utf-8")
+    (tmp_path / "smoke").mkdir()
+    (tmp_path / "smoke/f.ui").write_text("<main>Save</main>", encoding="utf-8")
+    _prestige_intake(tmp_path, "f", readiness)
+    calls = []
+    monkeypatch.setattr(
+        "factoryline.assembly.run_cli_detailed",
+        lambda *_a, **_kw: calls.append("score") or _detailed_result(""),
+    )
+    monkeypatch.setattr(
+        "factoryline.assembly._prestige_source_challenge",
+        lambda *_: {"passed": True, "mutants_total": 1, "mutants_killed": killed},
+    )
+    report = assemble(tmp_path, "f", chain=[("prestige", ["score", "smoke/{f}.ui"])])
+    assert report.get("halted_at") == halted
+    assert calls == (["score"] if readiness >= 80 else [])
+    if halted is None:
+        receipt = json.loads((tmp_path / report["stages"][-1]["receipt"]).read_text())
+        assert receipt["outputs"]["design_challenge"]["mutants_killed"] == 1
+        assert "intake" in receipt["inputs"]["source_inputs"]
+
+
+@pytest.mark.parametrize("changed", [None, "ui", "intake"])
+def test_assembly_rechecks_prestige_evidence_before_ship(
+    tmp_path, monkeypatch, changed
+):
+    _installed(monkeypatch)
+    (tmp_path / "specs").mkdir()
+    (tmp_path / "specs/f.md").write_text("# f", encoding="utf-8")
+    (tmp_path / "smoke").mkdir()
+    ui = tmp_path / "smoke/f.ui"
+    ui.write_text("<main>Original</main>", encoding="utf-8")
+    _prestige_intake(tmp_path, "f")
+    _native_challenge(tmp_path, "f")
+    calls = []
+
+    def run(_cli, args, *_rest, **_keywords):
+        calls.append(args[0])
+        if args[0] == "strict":
+            if changed == "ui":
+                ui.write_text("<main>Changed</main>", encoding="utf-8")
+            elif changed == "intake":
+                _prestige_intake(tmp_path, "f", 81)
+        return _detailed_result("")
+
+    monkeypatch.setattr("factoryline.assembly.run_cli_detailed", run)
+    monkeypatch.setattr(
+        "factoryline.assembly._prestige_source_challenge",
+        lambda *_: {"passed": True, "mutants_total": 1, "mutants_killed": 1},
+    )
+    report = assemble(
+        tmp_path,
+        "f",
+        chain=[
+            ("prestige", ["score", "smoke/{f}.ui"]),
+            ("specline", ["strict", "{f}"]),
+            ("forgeline", ["ship", "{f}"]),
+        ],
+    )
+    if changed:
+        assert report["stages"][-1]["marker"] == "PRESTIGE_SHIP_EVIDENCE_REQUIRED"
+        assert calls == ["score", "strict"]
+    else:
+        assert report.get("halted_at") is None
+        assert calls == ["score", "strict", "ship"]
 
 
 def test_default_chain_contains_conditional_prestige_gate():
@@ -177,6 +361,7 @@ def test_assembly_fails_closed_when_release_contract_declares_missing_ui_scope(
 @pytest.mark.parametrize("outcome", ["undeclared", "pass", "fail", "invalid"])
 def test_declared_prestige_states_retains_the_verdict(tmp_path, monkeypatch, outcome):
     _installed(monkeypatch)
+    _prestige_intake(tmp_path, "feature")
     (tmp_path / "specs").mkdir()
     (tmp_path / "specs" / "feature.md").write_text("# feature\n", encoding="utf-8")
     (tmp_path / "smoke").mkdir()
@@ -263,7 +448,10 @@ def test_assembly_preserves_explicit_unverified_forge_intent_status_in_standard_
     }
     forge_receipts = tmp_path / ".forge" / "adapter-feature" / "receipts.jsonl"
     forge_receipts.parent.mkdir(parents=True)
-    forge_receipts.write_text(json.dumps(ship_line) + "\n", encoding="utf-8")
+    forge_receipts.write_text(
+        _forge_challenge_line() + json.dumps(ship_line) + "\n", encoding="utf-8"
+    )
+    _approved_spec(monkeypatch)
     (tmp_path / "specs").mkdir()
     (tmp_path / "specs" / "adapter-feature.md").write_text(
         "# adapter\n", encoding="utf-8"
@@ -315,10 +503,12 @@ def test_assembly_omits_inferred_forge_intent_trace_when_cli_flag_is_missing(
         "factoryline.assembly.detect",
         lambda: [Module(name) for name in ("specline", "forgeline", "hsf", "prestige")],
     )
+    _approved_spec(monkeypatch)
     forge_receipts = tmp_path / ".forge" / "missing-adapter" / "receipts.jsonl"
     forge_receipts.parent.mkdir(parents=True)
     forge_receipts.write_text(
-        json.dumps({"phase": "ship", "shipped": True}) + "\n", encoding="utf-8"
+        _forge_challenge_line() + json.dumps({"phase": "ship", "shipped": True}) + "\n",
+        encoding="utf-8",
     )
     (tmp_path / "specs").mkdir()
     (tmp_path / "specs" / "missing-adapter.md").write_text(
@@ -352,6 +542,8 @@ def test_assembly_enrolls_and_records_detailed_cli_attempts(tmp_path, monkeypatc
     )
     (tmp_path / "specs").mkdir()
     (tmp_path / "specs" / "repeat.md").write_text("# repeat\n", encoding="utf-8")
+    _approved_spec(monkeypatch)
+    _native_challenge(tmp_path, "repeat")
     seen = []
 
     def run_detailed(*args, **kwargs):
@@ -425,6 +617,7 @@ def test_default_assembly_binds_whole_run_with_optional_scopes_absent(
 ):
     from types import SimpleNamespace
 
+    _approved_spec(monkeypatch)
     monkeypatch.setattr(
         "factoryline.assembly.detect",
         lambda: [
@@ -612,6 +805,8 @@ def test_assembly_cleanup_failure_does_not_mark_cli_action_success(
     )
     (tmp_path / "specs").mkdir()
     (tmp_path / "specs" / "bad.md").write_text("# bad\n", encoding="utf-8")
+    _approved_spec(monkeypatch)
+    _native_challenge(tmp_path, "bad")
     monkeypatch.setattr(
         "factoryline.assembly.run_cli_detailed",
         lambda *args, **kwargs: _detailed_result(
@@ -2010,7 +2205,9 @@ def test_mission_ship_handoff_preserves_release_supersession(run):
     assert not _mission_ship_evidence(root, feature, trace)
 
 
-def _installed(monkeypatch, names=("specline", "forgeline", "hsf", "prestige")):
+def _installed(
+    monkeypatch, names=("specline", "forgeline", "hsf", "prestige"), *, spec_gate=True
+):
     from types import SimpleNamespace
 
     monkeypatch.setattr(
@@ -2019,6 +2216,8 @@ def _installed(monkeypatch, names=("specline", "forgeline", "hsf", "prestige")):
             SimpleNamespace(name=name, installed=True, cli=name) for name in names
         ],
     )
+    if spec_gate:
+        _approved_spec(monkeypatch)
 
 
 _FORGE_CHAIN = [
@@ -2383,6 +2582,12 @@ def test_prestige_and_hsf_harness_sources_are_rechecked(
     from factoryline.verification import _stage_source_blockers
 
     _installed(monkeypatch)
+    if module == "prestige":
+        _prestige_intake(tmp_path, "f")
+        monkeypatch.setattr(
+            "factoryline.assembly._prestige_source_challenge",
+            lambda *_: {"passed": True, "mutants_total": 1, "mutants_killed": 1},
+        )
     ui = tmp_path / source
     ui.parent.mkdir()
     ui.write_text("<main>Original</main>", encoding="utf-8")

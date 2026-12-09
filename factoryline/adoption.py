@@ -2101,10 +2101,13 @@ def _scan_security_and_deep_audit(
     worker_config: str | None,
     oracle_options: dict[str, str] | None = None,
     max_files: int | None = None,
+    source_partition: tuple[int, int] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any] | None, str | None]:
     if not deep:
         return (
-            _scan_static_security(workspace, inventory, oracle_options, max_files),
+            _scan_static_security(
+                workspace, inventory, oracle_options, max_files, source_partition
+            ),
             None,
             None,
         )
@@ -2267,6 +2270,27 @@ def _validated_oracle_options(
     return dict(options)
 
 
+def _repo_scan_next_actions(deep_audit, static_security) -> list[str]:
+    """Preserve audit guidance and surface the specific tenant-read action first."""
+    actions = (
+        list(deep_audit["next_actions"])
+        if deep_audit is not None
+        else [
+            "Run applicable workers and bind clean, commit-scoped receipts before treating the result as complete.",
+            "Review every finding and unmeasured lane before making a merge or release decision.",
+        ]
+    )
+    if any(
+        finding.get("code") == "SECURITY_TENANT_READ_UNDECLARED"
+        for finding in static_security.get("findings", [])
+    ):
+        actions.insert(
+            0,
+            "Review the observed potential ORM read for tenant scope; if tenant isolation applies, declare it in .factory/tenant-read-contract.json and bind its tenant scope.",
+        )
+    return actions
+
+
 def run_repo_scan(
     root: Path,
     *,
@@ -2306,32 +2330,16 @@ def run_repo_scan(
         _measure_phase("source_audit"),
         advisory_collection_context(not oracle_options),
     ):
-        if source_partition:
-            static_security = _scan_static_security(
-                workspace, inventory, None, max_files, source_partition
-            )
-            deep_audit = security_error = None
-        else:
-            static_security, deep_audit, security_error = _scan_security_and_deep_audit(
-                workspace, inventory, deep, worker_config, oracle_options, max_files
-            )
-    state, verdict = _repo_scan_state(deep_audit, static_security, deep, inventory)
-    next_actions = (
-        list(deep_audit["next_actions"])
-        if deep_audit is not None
-        else [
-            "Run applicable workers and bind clean, commit-scoped receipts before treating the result as complete.",
-            "Review every finding and unmeasured lane before making a merge or release decision.",
-        ]
-    )
-    if any(
-        finding.get("code") == "SECURITY_TENANT_READ_UNDECLARED"
-        for finding in static_security.get("findings", [])
-    ):
-        next_actions.insert(
-            0,
-            "Review the observed potential ORM read for tenant scope; if tenant isolation applies, declare it in .factory/tenant-read-contract.json and bind its tenant scope.",
+        static_security, deep_audit, security_error = _scan_security_and_deep_audit(
+            workspace,
+            inventory,
+            deep,
+            worker_config,
+            oracle_options,
+            max_files,
+            source_partition,
         )
+    state, verdict = _repo_scan_state(deep_audit, static_security, deep, inventory)
     result = {
         "schema": "factory.repo-scan.v1",
         "state": state,
@@ -2346,12 +2354,18 @@ def run_repo_scan(
             "Tests, dependency analysis, runtime behavior, and deployment behavior require explicit project evidence and are not inferred.",
             "Deep orchestration is not a penetration test, runtime certification, or release approval.",
         ],
-        "next_actions": next_actions,
+        "next_actions": _repo_scan_next_actions(deep_audit, static_security),
     }
+    return _seal_repo_scan_result(result, security_error, source_partition)
+
+
+def _seal_repo_scan_result(result, security_error, source_partition) -> dict[str, Any]:
+    """Bind scanner errors and partition limits into the returned receipt."""
     if security_error:
         result["static_security_error"] = security_error
     if source_partition:
         index, count = source_partition
+        inventory = result["assessment"]
         result["source_partition"] = {
             "index": index,
             "count": count,
@@ -2363,7 +2377,9 @@ def run_repo_scan(
             0,
             "Partial source scan. Files and context outside this partition are unmeasured.",
         )
-    identity = result if deep_audit is None else _scan_identity_projection(result)
+    identity = (
+        result if result["deep_audit"] is None else _scan_identity_projection(result)
+    )
     result["scan_sha256"] = _sha(identity)
     result["run_receipt_sha256"] = _sha(result)
     return result

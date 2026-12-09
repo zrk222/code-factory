@@ -2663,11 +2663,17 @@ def security_scan(
         oracle_environment_sha256,
     )
     runtime_requested = any(value is not None for value in evidence)
-    if source_partition is not None and (
-        runtime_requested
-        or bind_collection_receipt
-        or analysis_profile != "source-closed-v1"
-        or defect_policy != "legacy-v1"
+    evidence_profile = (
+        runtime_requested,
+        bool(bind_collection_receipt),
+        analysis_profile,
+        defect_policy,
+    )
+    if source_partition is not None and evidence_profile != (
+        False,
+        False,
+        "source-closed-v1",
+        "legacy-v1",
     ):
         raise ValueError("Partitioned scans support local static evidence only.")
     with _security_scan_context(
