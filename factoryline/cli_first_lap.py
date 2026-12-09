@@ -41,6 +41,11 @@ def add_scan_parser(sub: Any, *, telemetry: bool = False) -> None:
         type=int,
         help="Python source budget, 1..2000 (default: 2000); over-budget inventories are blocked without truncation",
     )
+    scan.add_argument(
+        "--partition",
+        metavar="INDEX/COUNT",
+        help="scan one numbered subset of Python files with --static-only (e.g. 1/3)",
+    )
     scan_scope = scan.add_mutually_exclusive_group()
     scan_scope.add_argument(
         "--deep",
@@ -55,7 +60,9 @@ def add_scan_parser(sub: Any, *, telemetry: bool = False) -> None:
         help="run Python source checks without configured workers",
     )
     scan_scope.add_argument(
-        "--staged", action="store_true", help="scan exact staged Git blobs offline"
+        "--staged",
+        action="store_true",
+        help="scan bounded regular staged Git blobs offline, excluding reserved .factory paths",
     )
     scan.add_argument(
         "--worker-config",
@@ -138,11 +145,18 @@ def add_parser(sub: Any) -> None:
         action="store_true",
         help="run the proof on one of your own pytest tests, in a temporary copy",
     )
-    first_proof.add_argument(
+    reviewed = first_proof.add_mutually_exclusive_group()
+    reviewed.add_argument(
         "--typescript-manifest",
         type=Path,
         metavar="PATH",
         help="run one reviewed JS or TS mutant and its trusted local tests through ForgeLine",
+    )
+    reviewed.add_argument(
+        "--native-manifest",
+        type=Path,
+        metavar="PATH",
+        help="test a reviewed Ruby, Go, PHP, or Java mutation in an isolated project copy",
     )
     first_proof.add_argument(
         "--python",
@@ -331,11 +345,11 @@ def _first_proof_checkpoint(args: Any) -> int:
         )
         return 2
     require_spec = getattr(args, "require_strict_spec", False)
-    if getattr(args, "typescript_manifest", None) and any(
+    if (args.typescript_manifest or args.native_manifest) and any(
         (args.python, args.current_mission, args.checkpoint_mission)
     ):
         print(
-            "Select the reviewed JavaScript or TypeScript proof without Python or mission flags.",
+            "Select a reviewed manifest without Python or mission flags.",
             file=sys.stderr,
         )
         return 2
@@ -363,6 +377,7 @@ def _first_proof_checkpoint(args: Any) -> int:
             python=args.python,
             status_only=args.checkpoint_status,
             typescript_manifest=getattr(args, "typescript_manifest", None),
+            native_manifest=args.native_manifest,
         )
     except (
         AdoptionError,
@@ -403,7 +418,7 @@ def _mission_text(mission: dict) -> str:
     )
 
 
-def _first_proof_typescript(args: Any) -> int:
+def _first_proof_manifest(args: Any) -> int:
     """Report a reviewed ForgeLine proof in human and machine modes."""
     from .adoption import AdoptionError, run_first_proof_typescript
 
@@ -422,14 +437,20 @@ def _first_proof_typescript(args: Any) -> int:
             "require_strict_spec",
         )
     ):
-        print(
-            "--typescript-manifest is a separate First Proof selection", file=sys.stderr
+        option = (
+            "--native-manifest" if args.native_manifest else "--typescript-manifest"
         )
+        print(f"{option} is a separate First Proof selection", file=sys.stderr)
         return 2
     try:
-        result = run_first_proof_typescript(
+        runner = run_first_proof_typescript
+        if getattr(args, "native_manifest", None):
+            from .e2e_proof import run_native_first_proof
+
+            runner = run_native_first_proof
+        result = runner(
             Path(args.root),
-            args.typescript_manifest,
+            getattr(args, "native_manifest", None) or args.typescript_manifest,
             out_dir=Path(args.out_dir) if args.out_dir else None,
         )
     except ImportError:
@@ -450,16 +471,17 @@ def _first_proof_typescript(args: Any) -> int:
         print(json.dumps(result, indent=2, sort_keys=True))
     else:
         print(
-            f"JavaScript or TypeScript proof: {result['status']}. Evidence {result['receipt_path']}"
+            f"{result.get('language', 'JavaScript or TypeScript')} proof: {result['status']}. Evidence {result['receipt_path']}"
         )
-    return {"CAUGHT": 0, "MISSED": 1, "BLOCKED": 2}[result["status"]]
+    return {"CAUGHT": 0, "MISSED": 1, "BLOCKED": 2, "INCOMPLETE": 2}[result["status"]]
 
 
 def _run_first_proof(args: Any) -> int:
-    if getattr(args, "typescript_manifest", None) and not getattr(
-        args, "t3_checkpoint", None
-    ):
-        return _first_proof_typescript(args)
+    if (
+        getattr(args, "typescript_manifest", None)
+        or getattr(args, "native_manifest", None)
+    ) and not getattr(args, "t3_checkpoint", None):
+        return _first_proof_manifest(args)
     if any(
         getattr(args, flag, None)
         for flag in (
@@ -819,6 +841,7 @@ def _scan_staged(args: Any) -> dict:
     if (
         args.worker_config
         or args.check_deps
+        or getattr(args, "partition", None) is not None
         or any(
             getattr(args, key, None)
             for key in (
@@ -839,6 +862,9 @@ def _scan_staged(args: Any) -> dict:
     names = set(changed.decode("utf-8").split("\0")) - {""}
     rows = _janitor_selected(workspace, staged=True, base=None)
     selected = {name for name, _ in rows}
+    generated = sorted(name for name in selected if name.startswith(".factory/"))
+    generated_names = set(generated)
+    rows = [row for row in rows if row[0] not in generated_names]
     with TemporaryDirectory(prefix="factory-staged-") as directory:
         captured = Path(directory)
         packets, excluded = _janitor_capture(workspace, captured, rows)
@@ -849,6 +875,7 @@ def _scan_staged(args: Any) -> dict:
         "kind": "git_index",
         "captured": packets,
         "excluded": excluded,
+        "excluded_factory_paths": generated,
         "deleted_or_nonregular": sorted(names - selected),
     }
     result["evidence_limits"].insert(
@@ -862,12 +889,30 @@ def _scan_staged(args: Any) -> dict:
     return result
 
 
+def _scan_partition(value: str | None) -> tuple[int, int] | None:
+    if value is None:
+        return None
+    try:
+        index, count = map(int, value.split("/"))
+        if 1 <= index <= count <= 2000 and count >= 2:
+            return index, count
+    except ValueError:
+        pass
+    raise ValueError(
+        "--partition needs INDEX/COUNT with 1 <= INDEX <= COUNT and 2 <= COUNT <= 2000"
+    )
+
+
 def _workspace_scan(args: Any) -> dict:
     from .adoption import run_repo_scan
 
+    partition = _scan_partition(getattr(args, "partition", None))
+    if partition and args.check_deps:
+        raise ValueError("--partition cannot use --check-deps")
     return run_repo_scan(
         Path(args.root).resolve(),
         max_files=args.max_files,
+        source_partition=partition,
         deep=args.deep,
         worker_config=args.worker_config,
         oracle_options={
@@ -927,7 +972,7 @@ def _run_scan(args: Any) -> int:
     elif args.json:
         print(json.dumps(result, indent=2, sort_keys=True))
     else:
-        _print_repo_scan(result, code)
+        _print_repo_scan(result, code, root=args.root, max_files=args.max_files)
     return code
 
 
@@ -939,6 +984,7 @@ def _attach_fast_checks(result: dict, args: Any) -> None:
     """
     if (
         result.get("schema") != "factory.repo-scan.v1"
+        or result.get("source_partition")
         or getattr(args, "sarif", False)
         or getattr(args, "no_fast_checks", False)
     ):
@@ -964,25 +1010,7 @@ def _print_oracle_hint(result: dict) -> None:
     )
 
 
-def _print_repo_scan(result: dict, code: int) -> None:
-    print("factory scan\n" + "=" * 44)
-    print(f"state    : {result['state']}")
-    print(f"verdict  : {result['verdict']}")
-    if scope := result.get("staged_scope"):
-        print(
-            f"Git index: {len(scope['captured'])} captured, {len(scope['excluded'])} excluded by size, "
-            f"{len(scope['deleted_or_nonregular'])} deleted or nonregular; offline source checks."
-        )
-    assessment = result.get("assessment", {})
-    print(
-        f"inventory: {assessment.get('files_discovered', 0)} files ({assessment.get('inventory_sha256', 'unavailable')[:12]})"
-    )
-    security = result.get("static_security", {})
-    coverage = security.get("audit_coverage", {})
-    print(
-        f"security : {security.get('state', 'unavailable')}; Python audited {coverage.get('files_audited', 0)}/{coverage.get('files_discovered', 0)}, limit {coverage.get('limit', 'unavailable')}"
-    )
-    collection = security.get("oracle_context", {}).get("static_pytest_collection", {})
+def _print_scan_collection(collection: dict) -> None:
     if collection.get("collection_state") == "UNKNOWN":
         print(
             f"collection: UNKNOWN ({collection.get('path') or 'collection hooks'}; {collection.get('reason', 'unmodeled collection')}); source findings retained; test behavior has not been verified."
@@ -993,6 +1021,58 @@ def _print_repo_scan(result: dict, code: int) -> None:
             f"{len(collection['static_doctest_sources'])} Python doctest modules matched static discovery; "
             "imports and test behavior have not been verified."
         )
+
+
+def _print_scan_lane_blocks(result: dict) -> None:
+    if result.get("fast_checks"):
+        from .security_sensors.fast_checks import format_fast_checks
+
+        for line in format_fast_checks(result["fast_checks"]):
+            print(line)
+    labels = {
+        "python_ast_security": "Python security checks",
+        "native_worker_execution": "Configured workers",
+        "runtime_coverage": "Runtime coverage",
+        "dependencies_and_supply_chain": "Dependencies and supply chain",
+    }
+    for lane in (result.get("deep_audit") or {}).get("lanes", []):
+        if lane.get("state") == "BLOCKED":
+            label = labels.get(lane["measurement_id"], lane["measurement_id"])
+            print(
+                f"blocking : {label}: {lane.get('next_action', 'Review this check.')}"
+            )
+
+
+def _print_repo_scan(
+    result: dict, code: int, *, root: str = ".", max_files: int | None = None
+) -> None:
+    print("factory scan\n" + "=" * 44)
+    print(f"state    : {result['state']}")
+    print(f"verdict  : {result['verdict']}")
+    if scope := result.get("staged_scope"):
+        print(
+            f"Git index: {len(scope['captured'])} captured, {len(scope['excluded'])} excluded by size, "
+            f"{len(scope.get('excluded_factory_paths', []))} reserved .factory paths skipped, "
+            f"{len(scope['deleted_or_nonregular'])} deleted or nonregular; offline source checks."
+        )
+    assessment = result.get("assessment", {})
+    print(
+        f"inventory: {assessment.get('files_discovered', 0)} files ({assessment.get('inventory_sha256', 'unavailable')[:12]})"
+    )
+    security = result.get("static_security", {})
+    coverage = security.get("audit_coverage", {})
+    coverage = coverage.get("python_ast_security", coverage)
+    if partition := result.get("source_partition"):
+        print(
+            f"scope    : partition {partition['index']}/{partition['count']}; Python counts below cover this partition only."
+        )
+    print(
+        f"security : {security.get('state', 'unavailable')}; Python audited {coverage.get('files_audited', 0)}/{coverage.get('files_discovered', 0)}, limit {coverage.get('limit', 'unavailable')}"
+    )
+    if result["state"] == "BLOCKED":
+        _print_scan_blocking_reason(security, coverage)
+    collection = security.get("oracle_context", {}).get("static_pytest_collection", {})
+    _print_scan_collection(collection)
     print(
         "scope    : Python static checks. JS/shell and other languages need applicable workers for measured coverage."
     )
@@ -1005,23 +1085,8 @@ def _print_repo_scan(result: dict, code: int) -> None:
     )
     finding_count = _print_scan_findings(result)
     _print_oracle_hint(result)
-    if result.get("fast_checks"):
-        from .security_sensors.fast_checks import format_fast_checks
-
-        for line in format_fast_checks(result["fast_checks"]):
-            print(line)
-    for lane in (result.get("deep_audit") or {}).get("lanes", []):
-        if lane.get("state") == "BLOCKED":
-            label = {
-                "python_ast_security": "Python security checks",
-                "native_worker_execution": "Configured workers",
-                "runtime_coverage": "Runtime coverage",
-                "dependencies_and_supply_chain": "Dependencies and supply chain",
-            }.get(lane["measurement_id"], lane["measurement_id"])
-            print(
-                f"blocking : {label}: {lane.get('next_action', 'Review this check.')}"
-            )
-    _print_scan_next_actions(result, finding_count)
+    _print_scan_lane_blocks(result)
+    _print_scan_next_actions(result, finding_count, root, max_files)
     error = (
         result.get("message")
         or result.get("static_security_error")
@@ -1029,6 +1094,43 @@ def _print_repo_scan(result: dict, code: int) -> None:
     )
     if error:
         print(f"error    : {error}", file=sys.stderr)
+
+
+def _print_scan_blocking_reason(security: dict, coverage: dict) -> None:
+    discovered = coverage.get("files_discovered", 0)
+    limit = coverage.get("limit") or discovered
+    if discovered > limit and coverage.get("files_attempted") == 0:
+        from .runtime_audit_common import MAX_SECURITY_SOURCE_FILES
+
+        print(
+            f"why      : BLOCKED: {discovered} Python files exceed the scan limit of {limit}."
+        )
+        if discovered <= MAX_SECURITY_SOURCE_FILES:
+            print(
+                f"next     : Rerun with --max-files {discovered} or scan a smaller folder."
+            )
+        else:
+            print("next     : Scan a smaller folder with factory scan --root PATH.")
+        return
+    blocking = [
+        row
+        for row in security.get("findings", [])
+        if str(row.get("severity", "")).upper() in {"CRITICAL", "HIGH"}
+    ]
+    if len(blocking) == 1:
+        finding = blocking[0]
+        kind = (
+            "credential lead"
+            if finding.get("code") == "SECURITY_HARDCODED_SECRET"
+            else "finding"
+        )
+        print(
+            f"why      : BLOCKED: 1 {finding['severity'].upper()} {kind} at {finding.get('path', '.')}:{finding.get('line', 1)}"
+        )
+    elif blocking:
+        print(
+            f"why      : BLOCKED: {len(blocking)} HIGH or CRITICAL source results. Review their locations below."
+        )
 
 
 def _scan_findings(result: dict) -> list:
@@ -1062,6 +1164,11 @@ def _print_scan_findings(result: dict) -> int:
         label = row.get("severity", "INFO")
         if code == "SECURITY_HARDCODED_SECRET":
             label = "CREDENTIAL LEAD"
+            if row.get("facts", {}).get("source_role") in {
+                "test_signing_value",
+                "example_signing_default",
+            }:
+                label += " (test/example context; review required)"
         print(
             f"  {label} {code} {row.get('path', '.')}:{row.get('line', 1)}:{row.get('column', 0)} - {row.get('message', row.get('summary', row.get('remediation', 'Review finding evidence.')))}"
         )
@@ -1073,8 +1180,38 @@ def _print_scan_findings(result: dict) -> int:
     return len(displayed)
 
 
-def _print_scan_next_actions(result: dict, finding_count: int) -> None:
+def _print_scan_evidence_command(
+    result: dict, root: str, max_files: int | None
+) -> None:
+    import os
+    import shlex
+
+    if result.get("staged_scope"):
+        return
+    deep = result.get("deep_audit")
+    quoted_root = (
+        "'" + root.replace("'", "''") + "'" if os.name == "nt" else shlex.quote(root)
+    )
+    command = f"factory scan --root {quoted_root} --deep"
+    if max_files is not None:
+        command += f" --max-files {max_files}"
+    if deep is None:
+        print(f"next     : Run applicable local evidence checks: {command}")
+    elif any(
+        lane.get("measurement_id") == "native_worker_execution"
+        and lane.get("state") == "NOT_RUN"
+        for lane in deep.get("lanes", [])
+    ):
+        print(
+            f"next     : After configuring signed workers, run: {command} --worker-config .factory/native-worker-config.json"
+        )
+
+
+def _print_scan_next_actions(
+    result: dict, finding_count: int, root: str, max_files: int | None
+) -> None:
     if result["state"] == "INCOMPLETE":
+        _print_scan_evidence_command(result, root, max_files)
         print(
             "next     : Resolve the reported evidence gaps. Use --strict if automation requires complete evidence."
         )
@@ -1213,6 +1350,7 @@ def _sarif_result(row: dict) -> dict:
 
 def _sarif_scan_properties(result: dict, code: int) -> dict:
     coverage = result.get("static_security", {}).get("audit_coverage", {})
+    coverage = coverage.get("python_ast_security", coverage)
     keys = (
         "complete",
         "measurement_state",
@@ -1237,6 +1375,8 @@ def _sarif_scan_properties(result: dict, code: int) -> dict:
     scan_hash = result.get("scan_sha256")
     if isinstance(scan_hash, str) and re.fullmatch("[0-9a-f]{64}", scan_hash):
         properties["scanSha256"] = scan_hash
+    if partition := result.get("source_partition"):
+        properties["sourcePartition"] = partition
     properties.update(_sarif_native_context(result))
     properties["contractSha256"] = scan_output_contract()["contract_sha256"]
     return properties

@@ -1,7 +1,7 @@
 name: auditability-hardening
 modules:
   - name: receipt_challenge
-    path: factoryline/receipt_challenge.py
+    path: factoryline/signed_receipts.py
     imports:
       - pathlib.Path
       - typing.Any

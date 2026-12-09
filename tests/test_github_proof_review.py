@@ -93,6 +93,39 @@ def test_native_proof_review_structural_policy():
     assert audit["unconfigured_tools"] == []
 
 
+def test_core_proof_review_binds_brick_and_auditability_contracts():
+    from factoryline.proof_reuse import proof_facts
+
+    request = json.loads(
+        (ROOT / "evidence/core-proof-review-request.json").read_bytes()
+    )
+    gates = {gate["name"]: gate for gate in request["gates"]}
+    assembly = gates["assembly-brick-gates"]
+    assert "docs/PRESTIGE_DESIGN.md" in assembly["inputs"]
+    assert (
+        "tests/test_assembly.py::test_assembly_rechecks_prestige_evidence_before_ship"
+        in assembly["command"]
+    )
+    for gate in gates.values():
+        facts = proof_facts(ROOT, gate)
+        assert {row["path"] for row in facts["inputs"]} == (
+            set(gate["inputs"]) | set(gate.get("absent_inputs", []))
+        )
+        assert gate["safe_to_skip"] is False
+
+    auditability = gates["core-auditability-receipts"]
+    for spec in (
+        path for path in auditability["inputs"] if path.endswith(".forge.yaml")
+    ):
+        source_paths = {
+            line.split(": ", 1)[1]
+            for line in (ROOT / spec).read_text(encoding="utf-8").splitlines()
+            if line.startswith("  path: factoryline/")
+        }
+        assert "factoryline/signed_receipts.py" in source_paths
+        assert source_paths.isdisjoint(auditability["absent_inputs"])
+
+
 def workflow_cli_observation(endpoint):
     if endpoint == "user":
         return {"login": "operator"}

@@ -2145,8 +2145,61 @@ def test_daily_scan_human_output_explains_findings_and_exit(
         assert "test_app.py:2:" in output
     if finding == "findings : 0":
         assert "Use --strict if automation requires complete evidence." in output
+        assert "Run applicable local evidence checks: factory scan --root " in output
+        assert f"{tmp_path}" in output and "--deep" in output
         assert "Review every finding" not in output
         assert "Review unmeasured lanes" in output
+
+
+def test_scan_blocking_reason_names_critical_credential_lead(tmp_path, capsys):
+    (tmp_path / "db.py").write_text(
+        'password = "fixture-only-placeholder-613"\n', encoding="utf-8"
+    )
+    (tmp_path / "helpers.py").write_text("value = 1\n", encoding="utf-8")
+    assert main(["scan", str(tmp_path), "--static-only"]) == 2
+    output = capsys.readouterr().out
+    assert "BLOCKED: 1 CRITICAL credential lead at db.py:1" in output
+    assert "Python audited 2/2" in output
+    assert "fixture-only-placeholder-613" not in output
+
+
+def test_scan_evidence_command_keeps_scope_and_incomplete_exit(tmp_path, capsys):
+    root = tmp_path / "example repo"
+    root.mkdir()
+    (root / "app.py").write_text("value = 1\n", encoding="utf-8")
+    assert (
+        main(["scan", str(root), "--static-only", "--strict", "--max-files", "9"]) == 2
+    )
+    output = capsys.readouterr().out
+    command = next(
+        line for line in output.splitlines() if "local evidence checks:" in line
+    )
+    assert f"factory scan --root '{root}' --deep --max-files 9" in command
+    assert "state    : INCOMPLETE" in output
+    assert main(["scan", str(root), "--deep"]) == 0
+    output = capsys.readouterr().out
+    assert "state    : INCOMPLETE" in output
+    assert (
+        f"factory scan --root '{root}' --deep --worker-config .factory/native-worker-config.json"
+        in output
+    )
+
+
+def test_scan_guidance_keeps_the_hard_cap_and_staged_scope(capsys):
+    from factoryline.cli_first_lap import (
+        _print_scan_blocking_reason,
+        _print_scan_evidence_command,
+    )
+
+    _print_scan_blocking_reason(
+        {}, {"files_discovered": 2001, "files_attempted": 0, "limit": 2000}
+    )
+    output = capsys.readouterr().out
+    assert "2001 Python files exceed the scan limit of 2000" in output
+    assert "factory scan --root PATH" in output
+    assert "--max-files 2001" not in output
+    _print_scan_evidence_command({"staged_scope": {"kind": "git_index"}}, ".", None)
+    assert capsys.readouterr().out == ""
 
 
 @pytest.mark.parametrize("deep", [False, True])
@@ -2162,6 +2215,10 @@ def test_daily_scan_cli_threads_explicit_budget(tmp_path, capsys, deep):
     assert report["static_security"]["audit_coverage"]["files_attempted"] == 0
     if deep:
         assert report["deep_audit"]["scope"]["python_source_limit"] == 1
+    assert main([arg for arg in args if arg != "--json"]) == 2
+    output = capsys.readouterr().out
+    assert "BLOCKED: 2 Python files exceed the scan limit of 1" in output
+    assert "--max-files 2 or scan a smaller folder" in output
 
 
 def test_daily_scan_help_and_invalid_budget(tmp_path, capsys):
@@ -2173,6 +2230,146 @@ def test_daily_scan_help_and_invalid_budget(tmp_path, capsys):
     report = json.loads(capsys.readouterr().out)
     assert report["state"] == "INVALID"
     assert "max_files must be" in report["message"]
+
+
+def test_scan_guidance_preserves_deep_audit_actions_when_adding_tenant_review():
+    from factoryline.adoption import _repo_scan_next_actions
+
+    deep_audit = {"next_actions": ["Review the worker receipt."]}
+    actions = _repo_scan_next_actions(
+        deep_audit, {"findings": [{"code": "SECURITY_TENANT_READ_UNDECLARED"}]}
+    )
+    assert "tenant-read-contract" in actions[0]
+    assert actions[1:] == deep_audit["next_actions"] == ["Review the worker receipt."]
+
+
+def test_sqlite_parameter_bindings_respect_position_and_scope():
+    import ast
+
+    from factoryline.audit_action_refs import sqlite_parameter_bindings
+    from factoryline.semantic_credential_sensor import _security_scope_request_aliases
+
+    module = ast.parse(
+        "import sqlite3 as db\n"
+        "from sqlite3 import Cursor as ResultCursor\n"
+        "def load(conn: db.Connection, /, *, cursor: ResultCursor, other: Cursor):\n"
+        "    def nested(cursor: ResultCursor):\n"
+        "        return cursor\n"
+        "    return conn\n"
+    )
+    top_level = module.body[-1]
+    assert sqlite_parameter_bindings(
+        top_level, module, {}, _security_scope_request_aliases
+    ) == (
+        {("sql-connection", "sqlite3", "conn")},
+        {("sql-cursor", "sqlite3", "cursor")},
+    )
+    assert sqlite_parameter_bindings(
+        top_level.body[0], module, {}, _security_scope_request_aliases
+    ) == (set(), set())
+
+
+def test_static_partitions_cover_disjoint_sources_without_a_full_verdict(
+    tmp_path, capsys
+):
+    for name in "abcd":
+        (tmp_path / f"{name}.py").write_text("value = 1\n", encoding="utf-8")
+    args = [
+        "scan",
+        "--root",
+        str(tmp_path),
+        "--static-only",
+        "--max-files",
+        "2",
+        "--json",
+    ]
+    for index in (1, 2):
+        assert main([*args, "--partition", f"{index}/2"]) == 0
+        report = json.loads(capsys.readouterr().out)
+        assert report["source_partition"] == {
+            "index": index,
+            "count": 2,
+            "scope": "partial_python_static",
+            "workspace_inventory_python_files": 4,
+            "workspace_inventory_truncated": False,
+        }
+        assert report["verdict"] == "INCOMPLETE"
+        assert report["static_security"]["audit_coverage"]["files_audited"] == 2
+        assert [row["path"] for row in report["static_security"]["sources"]] == [
+            f"{name}.py" for name in "abcd"[index - 1 :: 2]
+        ]
+        assert "fast_checks" not in report
+    assert main([*args, "--partition", "1/2", "--strict"]) == 2
+    capsys.readouterr()
+    assert main([*args, "--partition", "3/2"]) == 2
+    assert "INDEX/COUNT" in json.loads(capsys.readouterr().out)["message"]
+    sarif_args = [arg for arg in args if arg != "--json"]
+    assert main([*sarif_args, "--partition", "2/2", "--sarif"]) == 0
+    props = json.loads(capsys.readouterr().out)["runs"][0]["properties"]
+    assert props["sourcePartition"] == {
+        "index": 2,
+        "count": 2,
+        "scope": "partial_python_static",
+        "workspace_inventory_python_files": 4,
+        "workspace_inventory_truncated": False,
+    }
+    assert props["staticCoverage"]["files_audited"] == 2
+
+
+@pytest.mark.parametrize("static", [True, False])
+@pytest.mark.parametrize(
+    ("driver_type", "statement"),
+    [
+        ("Connection", "'SELECT name FROM records WHERE id=%s' % value"),
+        ("Cursor", "f'SELECT name FROM records WHERE id={value}'"),
+    ],
+)
+def test_scan_recognizes_typed_sqlite_sinks(
+    tmp_path, capsys, static, driver_type, statement
+):
+    (tmp_path / "query.py").write_text(
+        f"from sqlite3 import {driver_type} as Database\n"
+        f"def lookup(db: Database, value):\n    return db.execute({statement})\n"
+        "def bound(db: Database, value):\n"
+        "    return db.execute('SELECT name FROM records WHERE id=?', (value,))\n"
+        "def unrelated(db, value):\n"
+        f"    return db.execute({statement})\n",
+        encoding="utf-8",
+    )
+    args = ["scan", "--root", str(tmp_path), "--json", "--no-fast-checks"]
+    if static:
+        args.append("--static-only")
+    assert main(args) == 2
+    report = json.loads(capsys.readouterr().out)
+    rows = [
+        row
+        for row in report["static_security"]["findings"]
+        if row["code"] == "SECURITY_SQL_INJECTION"
+    ]
+    assert [row["line"] for row in rows] == [3]
+
+
+def test_test_source_context_does_not_clear_literal_credential_blocks(tmp_path, capsys):
+    source = tmp_path / "tests" / "test_session.py"
+    source.parent.mkdir()
+    source.write_text(
+        "from flask import Flask\n"
+        "def test_session():\n"
+        "    app = Flask(__name__)\n"
+        "    app.secret_key = 'sample'\n",
+        encoding="utf-8",
+    )
+    assert main(["scan", str(tmp_path), "--static-only", "--json"]) == 2
+    result = json.loads(capsys.readouterr().out)
+    rows = [
+        row
+        for row in result["static_security"]["findings"]
+        if row["code"] == "SECURITY_HARDCODED_SECRET"
+    ]
+    assert len(rows) == 1
+    assert rows[0]["facts"]["source_role"] == "test_signing_value"
+    assert rows[0]["severity"] == "CRITICAL"
+    assert result["verdict"] == "BLOCKED"
 
 
 @pytest.mark.parametrize("worker_state", ["OBSERVED", "INCOMPLETE"])
@@ -3554,7 +3751,11 @@ def test_staged_scan_binds_git_bytes_without_scanning_worktree_edits(tmp_path, c
     staged = b"def double(value):\n    return value * 2\n"
     path = tmp_path / "calculation.py"
     path.write_bytes(staged)
+    generated = tmp_path / ".factory" / "generated.json"
+    generated.parent.mkdir()
+    generated.write_text("{}", encoding="utf-8")
     git("add", "--", "calculation.py")
+    git("add", "-f", "--", ".factory/generated.json")
     path.write_bytes(b"# different worktree bytes\n")
     (tmp_path / "untracked.py").write_text("raise AssertionError()\n", encoding="utf-8")
     assert main(["scan", "--staged", "--root", str(tmp_path), "--json"]) == 0
@@ -3563,6 +3764,9 @@ def test_staged_scan_binds_git_bytes_without_scanning_worktree_edits(tmp_path, c
         {"path": path.name, "sha256": hashlib.sha256(staged).hexdigest()}
     ]
     assert result["deep_audit"] is None
+    assert result["staged_scope"]["excluded_factory_paths"] == [
+        ".factory/generated.json"
+    ]
     assert path.read_bytes() == b"# different worktree bytes\n"
 
 
@@ -3621,19 +3825,51 @@ def test_require_strict_t3_spec_rejects_missing_and_stale_gates(tmp_path):
         _require_strict_t3_spec(tmp_path, "prooflab")
 
 
-def test_t3_typescript_snapshot_binds_proof_to_the_changed_git_candidate(tmp_path):
+@pytest.mark.parametrize("language", ["typescript", "go"])
+def test_t3_reviewed_snapshot_binds_proof_to_the_changed_git_candidate(
+    tmp_path, language
+):
     import shutil
     import subprocess
 
-    from factoryline.adoption import t3_checkpoint_first_proof
+    from factoryline.adoption import t3_checkpoint_first_proof, t3_current_mission
 
-    pytest.importorskip("forgeline.gates.typescript_mutants")
-    if not shutil.which("node"):
-        pytest.skip("Node is required for the local TypeScript proof")
-    sample = Path(__file__).resolve().parents[1] / "examples" / "first-proof-ts"
     root = tmp_path / "project"
-    shutil.copytree(sample, root)
-    source = root / "pricing.ts"
+    if language == "typescript":
+        pytest.importorskip("forgeline.gates.typescript_mutants")
+        if not shutil.which("node"):
+            pytest.skip("Node is required for the local TypeScript proof")
+        sample = Path(__file__).resolve().parents[1] / "examples" / "first-proof-ts"
+        shutil.copytree(sample, root)
+        source = root / "pricing.ts"
+        selector = "typescript_manifest"
+    else:
+        if not shutil.which("go"):
+            pytest.skip("Go is required for the local checkpoint proof")
+        root.mkdir()
+        source = root / "shipping.go"
+        source.write_text(
+            "package shipping\nfunc Ships(total int) bool { return total >= 75 }\n"
+        )
+        (root / "go.mod").write_text("module example.test/shipping\ngo 1.20\n")
+        (root / "shipping_test.go").write_text(
+            'package shipping\nimport "testing"\n'
+            'func TestShipping(t *testing.T) { if !Ships(75) { t.Errorf("wrong boundary") } }\n'
+        )
+        (root / "mutant.json").write_text(
+            json.dumps(
+                {
+                    "schema": "factory.native-mutant.v1",
+                    "language": "go",
+                    "source_path": source.name,
+                    "test_path": "shipping_test.go",
+                    "test_name": "TestShipping",
+                    "original": "total >= 75",
+                    "replacement": "total > 75",
+                }
+            )
+        )
+        selector = "native_manifest"
     original = source.read_bytes()
 
     def git(*args):
@@ -3677,14 +3913,16 @@ def test_t3_typescript_snapshot_binds_proof_to_the_changed_git_candidate(tmp_pat
     export.write_text(json.dumps(record), encoding="utf8")
     store = tmp_path / "receipts"
     proof = t3_checkpoint_first_proof(
-        root, export, store, typescript_manifest=Path("mutant.json")
+        root, export, store, **{selector: Path("mutant.json")}
     )
     assert proof["status"] == "CAUGHT"
-    assert proof["proof"]["source_path"] == "pricing.ts"
+    assert proof["proof"]["source_path"] == source.name
+    assert (
+        t3_current_mission(root, export, store)["feedback"]["receipt_sha256"]
+        == proof["receipt_sha256"]
+    )
     with pytest.raises(ValueError, match="already has a different proof"):
-        t3_checkpoint_first_proof(
-            root, export, store, typescript_manifest=Path("other.json")
-        )
+        t3_checkpoint_first_proof(root, export, store, **{selector: Path("other.json")})
     assert t3_checkpoint_first_proof(root, export, store, status_only=True) == proof
     assert source.read_bytes() == original
     source.write_bytes(original + b"\n")
@@ -3692,6 +3930,19 @@ def test_t3_typescript_snapshot_binds_proof_to_the_changed_git_candidate(tmp_pat
         t3_checkpoint_first_proof(root, export, store, status_only=True)["status"]
         == "STALE"
     )
+    assert (
+        t3_current_mission(root, export, store)["feedback"]["status"]
+        == "NO_CURRENT_PROOF"
+    )
+    source.write_bytes(original)
+    record["base_commit"] = record["candidate_commit"]
+    record["generation"] = "2"
+    export.write_text(json.dumps(record), encoding="utf8")
+    skipped = t3_checkpoint_first_proof(
+        root, export, store, **{selector: Path("mutant.json")}
+    )
+    assert skipped["status"] == "SKIPPED"
+    assert skipped["proof"] is None
 
 
 def test_t3_checkpoint_first_proof_binds_exact_commits_and_retires_old_generation(
@@ -3767,6 +4018,8 @@ def test_t3_checkpoint_first_proof_binds_exact_commits_and_retires_old_generatio
         str(export),
         "--checkpoint-store",
         str(tmp_path / "receipts"),
+        "--python",
+        sys.executable,
         "--json",
     ]
     assert main(args) == 0

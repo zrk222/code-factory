@@ -89,6 +89,13 @@ the evidence and report paths it still cannot match. The
 job's scratch directory and checks digest validation and audit-state ordering
 in the review renderer.
 
+The [Core proof request](../evidence/core-proof-review-request.json) runs
+focused Assembly, scan routing, and auditability tests for the paths each
+gate covers. Each receipt binds the inputs and JUnit report. A gate fails
+if a selected test is skipped or an input changes while running.
+`absent_inputs` declares exact files that must be absent. Restoring one
+invalidates the receipt and marks its proof stale in Graph Ops.
+
 ### Path-cohort table
 
 The cohort label comes from this fixed table; every changed path appears once,

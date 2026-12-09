@@ -84,6 +84,68 @@ jobs:
           else
             echo "::warning::Focused native-lane checks failed. No proof receipt was recorded."
           fi
+      - name: Record scoped Assembly and auditability proof inputs
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import subprocess
+          import sys
+          from time import monotonic_ns
+          from xml.etree import ElementTree
+
+          from factoryline.proof_reuse import proof_facts, record_proof
+
+          root = Path.cwd()
+          request = json.loads(Path("evidence/core-proof-review-request.json").read_bytes())
+          changed = set(subprocess.check_output([
+              "git", "diff", "--no-renames", "--name-only", "-z", os.environ["BASE_SHA"], os.environ["HEAD_SHA"],
+          ], text=True, encoding="utf-8").split("\0"))
+          gates = [
+              gate for gate in request["gates"]
+              if not changed.isdisjoint(gate["inputs"] + gate.get("absent_inputs", []))
+          ]
+          if gates:
+              subprocess.run([
+                  sys.executable,
+                  "-m",
+                  "pip",
+                  "install",
+                  "pytest==9.0.2",
+                  "code-factory-2-forge==0.10.9",
+              ], check=True)
+          for gate in gates:
+              name = gate["name"]
+              if not re.fullmatch(r"[a-z][a-z0-9-]+", name):
+                  raise SystemExit("invalid proof gate name")
+              output = Path(".factory/github-proof-review") / f"{name}.xml"
+              prefix = ["python", "-m", "pytest", "-q", f"--junitxml={output.as_posix()}"]
+              command = gate["command"]
+              selectors = command[len(prefix):]
+              if command[:len(prefix)] != prefix or gate["outputs"] != [output.as_posix()] or not selectors:
+                  raise SystemExit(f"invalid test command or output for {name}")
+              if not all(re.fullmatch(r"tests/test_\w+\.py::test_\w+", selector) for selector in selectors):
+                  raise SystemExit(f"invalid test selector for {name}")
+              initial = proof_facts(root, gate)
+              output.parent.mkdir(parents=True, exist_ok=True)
+              started = monotonic_ns()
+              subprocess.run([sys.executable, *command[1:]], check=True)
+              cases = list(ElementTree.parse(output).iter("testcase"))
+              if not cases or any(case.find("skipped") is not None for case in cases):
+                  raise SystemExit(f"test coverage incomplete for {name}")
+              if initial != proof_facts(root, gate):
+                  raise SystemExit(f"proof inputs changed during {name}")
+              elapsed = max(1, (monotonic_ns() - started) // 1_000_000)
+              receipt = record_proof(root, gate, elapsed_ms=elapsed, replace=True)
+              (output.parent / f"{name}.json").write_text(json.dumps(receipt), encoding="utf-8")
+          PY
       - name: Compile the local advisory payload
         shell: bash
         run: |

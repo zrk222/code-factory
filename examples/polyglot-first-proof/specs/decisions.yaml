@@ -1,0 +1,37 @@
+workflow_spec: polyglot_first_proof_decisions
+version: 1
+metadata:
+  owner: specline
+  compliance: []
+inputs:
+  input_data:
+    text: string
+steps:
+- id: extract_facts
+  type: bounded_invocation
+  schema:
+    baseline: string
+    current: boolean
+    mutant: string
+    recheck: string
+  on_out_of_bounds: human_review
+- id: decide
+  type: branch
+  rules:
+  - if: current == true and baseline == "passed" and mutant == "assertion" and recheck
+      == "passed"
+    then:
+      status: CAUGHT
+      reason: NamedAssertion
+  - if: current == true and baseline == "passed" and mutant == "passed" and recheck
+      == "passed"
+    then:
+      status: MISSED
+      reason: MutantPassed
+  - else:
+      status: INCOMPLETE
+      reason: InsufficientEvidence
+outputs:
+  AuthResult:
+    status: enum[CAUGHT, DENIED, HUMAN_REVIEW, INCOMPLETE, MISSED]
+    reason: string

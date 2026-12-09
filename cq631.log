@@ -1,0 +1,499 @@
+﻿candidate-quality	Set up job	∩╗┐2026-12-09T08:25:23.5614746Z Current runner version: '2.338.2'
+candidate-quality	Set up job	2026-12-09T08:25:23.5632002Z ##[group]Runner Image Provisioner
+candidate-quality	Set up job	2026-12-09T08:25:23.5632544Z Hosted Compute Agent
+candidate-quality	Set up job	2026-12-09T08:25:23.5633002Z Version: 20261111.635
+candidate-quality	Set up job	2026-12-09T08:25:23.5633353Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+candidate-quality	Set up job	2026-12-09T08:25:23.5633780Z Build Date: 2026-11-11T01:49:01Z
+candidate-quality	Set up job	2026-12-09T08:25:23.5634168Z Worker ID: {41ded42b-5053-4246-8695-ed3dabafa121}
+candidate-quality	Set up job	2026-12-09T08:25:23.5634561Z Region: westus3
+candidate-quality	Set up job	2026-12-09T08:25:23.5634945Z Cloud: Azure
+candidate-quality	Set up job	2026-12-09T08:25:23.5635257Z ##[endgroup]
+candidate-quality	Set up job	2026-12-09T08:25:23.5635958Z ##[group]Operating System
+candidate-quality	Set up job	2026-12-09T08:25:23.5636367Z Ubuntu
+candidate-quality	Set up job	2026-12-09T08:25:23.5636665Z 26.04.1
+candidate-quality	Set up job	2026-12-09T08:25:23.5637143Z LTS
+candidate-quality	Set up job	2026-12-09T08:25:23.5637436Z ##[endgroup]
+candidate-quality	Set up job	2026-12-09T08:25:23.5637736Z ##[group]Runner Image
+candidate-quality	Set up job	2026-12-09T08:25:23.5638127Z Image: ubuntu-26.04
+candidate-quality	Set up job	2026-12-09T08:25:23.5638444Z Version: 20261129.15.1
+candidate-quality	Set up job	2026-12-09T08:25:23.5639064Z Included Software: https://github.com/actions/runner-images/blob/ubuntu26/20261129.15/images/ubuntu/Ubuntu2604-Readme.md
+candidate-quality	Set up job	2026-12-09T08:25:23.5640011Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu26%2F20261129.15
+candidate-quality	Set up job	2026-12-09T08:25:23.5640586Z ##[endgroup]
+candidate-quality	Set up job	2026-12-09T08:25:23.5641234Z ##[group]GITHUB_TOKEN Permissions
+candidate-quality	Set up job	2026-12-09T08:25:23.5642358Z Contents: read
+candidate-quality	Set up job	2026-12-09T08:25:23.5642681Z Metadata: read
+candidate-quality	Set up job	2026-12-09T08:25:23.5643033Z ##[endgroup]
+candidate-quality	Set up job	2026-12-09T08:25:23.5644290Z Secret source: Actions
+candidate-quality	Set up job	2026-12-09T08:25:23.5644888Z Cache mode: write
+candidate-quality	Set up job	2026-12-09T08:25:23.5645302Z Prepare workflow directory
+candidate-quality	Set up job	2026-12-09T08:25:23.5844073Z Prepare all required actions
+candidate-quality	Set up job	2026-12-09T08:25:23.5873997Z Getting action download info
+candidate-quality	Set up job	2026-12-09T08:25:24.0043768Z Download action repository 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' (SHA:3d3c42e5aac5ba805825da76410c181273ba90b1)
+candidate-quality	Set up job	2026-12-09T08:25:24.0825112Z Download action repository 'actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0' (SHA:6d4fd22b20465ccc0f7354476588e8df7c9ca0e0)
+candidate-quality	Set up job	2026-12-09T08:25:24.1668825Z Download action repository 'actions/setup-node@820762786026740c76f36085b0efc47a31fe5020' (SHA:820762786026740c76f36085b0efc47a31fe5020)
+candidate-quality	Set up job	2026-12-09T08:25:24.2789153Z Download action repository 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9' (SHA:cf430e030ddbb5b0abf93d22962f4752f3646cd9)
+candidate-quality	Set up job	2026-12-09T08:25:24.4217503Z Complete job name: candidate-quality
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	∩╗┐2026-12-09T08:25:24.4796269Z ##[group]Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.4797194Z with:
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.4797478Z   persist-credentials: false
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.4797789Z   repository: zrk222/code-factory
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.4800217Z   token: ***
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.4800461Z   ssh-strict: true
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.4800713Z   ssh-user: git
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.4800963Z   clean: true
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.4801231Z   sparse-checkout-cone-mode: true
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.4801537Z   fetch-depth: 1
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.4864231Z   fetch-tags: false
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.4864531Z   show-progress: true
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.4864850Z   lfs: false
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.4865121Z   submodules: false
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.4865420Z   set-safe-directory: true
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.4865773Z   allow-unsafe-pr-checkout: false
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.4867071Z ##[endgroup]
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.7355007Z Syncing repository: zrk222/code-factory
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.7356617Z ##[group]Getting Git version info
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.7357558Z Working directory is '/home/runner/work/code-factory/code-factory'
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.7358538Z [command]/usr/bin/git version
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.7358990Z git version 2.56.1
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.7360028Z ##[endgroup]
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.7363434Z Temporarily overriding HOME='/home/runner/work/_temp/fe471f54-428d-4a59-89b5-93ace3114dd7' before making global git config changes
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.7364223Z Adding repository directory to the temporary git global config as a safe directory
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.7366228Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/code-factory/code-factory
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.7419050Z Deleting the contents of '/home/runner/work/code-factory/code-factory'
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.7421007Z ##[group]Determining repository object format
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.7421942Z ##[endgroup]
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.7422767Z ##[group]Initializing the repository
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.7424721Z [command]/usr/bin/git init /home/runner/work/code-factory/code-factory
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.7513014Z hint: Using 'master' as the name for the initial branch. This default branch name
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.7514135Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.7515099Z hint: to use in all of your new repositories, which will suppress this warning,
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.7515815Z hint: call:
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.7516194Z hint:
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.7516680Z hint: 	git config --global init.defaultBranch <name>
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.7517360Z hint:
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.7517904Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.7518797Z hint: 'development'. The just-created branch can be renamed via this command:
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.7519547Z hint:
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.7519931Z hint: 	git branch -m <name>
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.7520379Z hint:
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.7520984Z hint: Disable this message with "git config set advice.defaultBranchName false"
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.7522075Z Initialized empty Git repository in /home/runner/work/code-factory/code-factory/.git/
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.7530227Z [command]/usr/bin/git remote add origin https://github.com/zrk222/code-factory
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.7577511Z ##[endgroup]
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.7578310Z ##[group]Disabling automatic garbage collection
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.7584274Z [command]/usr/bin/git config --local gc.auto 0
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.7617763Z ##[endgroup]
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.7619003Z ##[group]Setting up auth
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.7619665Z Removing SSH command configuration
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.7621969Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.7658464Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.8071383Z Removing HTTP extra header
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.8076239Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.8104235Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.8311235Z Removing includeIf entries pointing to credentials config files
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.8315591Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.8343064Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.8552697Z [command]/usr/bin/git config --file /home/runner/work/_temp/git-credentials-a515e0c8-9571-4df8-9290-73568d484be5.config http.https://github.com/.extraheader AUTHORIZATION: basic ***
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.8583705Z [command]/usr/bin/git config --local includeIf.gitdir:/home/runner/work/code-factory/code-factory/.git.path /home/runner/work/_temp/git-credentials-a515e0c8-9571-4df8-9290-73568d484be5.config
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.8609099Z [command]/usr/bin/git config --local includeIf.gitdir:/home/runner/work/code-factory/code-factory/.git/worktrees/*.path /home/runner/work/_temp/git-credentials-a515e0c8-9571-4df8-9290-73568d484be5.config
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.8638272Z [command]/usr/bin/git config --local includeIf.gitdir:/github/workspace/.git.path /github/runner_temp/git-credentials-a515e0c8-9571-4df8-9290-73568d484be5.config
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.8663817Z [command]/usr/bin/git config --local includeIf.gitdir:/github/workspace/.git/worktrees/*.path /github/runner_temp/git-credentials-a515e0c8-9571-4df8-9290-73568d484be5.config
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.8689774Z ##[endgroup]
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.8690496Z ##[group]Fetching the repository
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:24.8694724Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +1a63029c6aa929eed85c1b339afce335f13515fa:refs/remotes/pull/631/merge
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:27.3851163Z From https://github.com/zrk222/code-factory
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:27.3854419Z  * [new ref]         1a63029c6aa929eed85c1b339afce335f13515fa -> pull/631/merge
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:27.3856045Z ##[endgroup]
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:27.3856494Z ##[group]Determining the checkout info
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:27.3857105Z ##[endgroup]
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:27.3859563Z [command]/usr/bin/git sparse-checkout disable
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:27.3905644Z [command]/usr/bin/git config --local --unset-all extensions.worktreeConfig
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:27.3931434Z ##[group]Checking out the ref
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:27.3934613Z [command]/usr/bin/git checkout --progress --force refs/remotes/pull/631/merge
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:27.6299174Z Note: switching to 'refs/remotes/pull/631/merge'.
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:27.6299711Z 
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:27.6299972Z You are in 'detached HEAD' state. You can look around, make experimental
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:27.6300511Z changes and commit them, and you can discard any commits you make in this
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:27.6301059Z state without impacting any branches by switching back to a branch.
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:27.6301410Z 
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:27.6301632Z If you want to create a new branch to retain commits you create, you may
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:27.6301975Z do so (now or later) by using -c with the switch command. Example:
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:27.6302175Z 
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:27.6302278Z   git switch -c <new-branch-name>
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:27.6302419Z 
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:27.6302527Z Or undo this operation with:
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:27.6302653Z 
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:27.6302737Z   git switch -
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:27.6302859Z 
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:27.6303062Z Turn off this advice by setting config variable advice.detachedHead to false
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:27.6303320Z 
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:27.6303583Z HEAD is now at 1a63029 Merge 1e27e3fc57edbbbf8dca1f1811fb4c688223e930 into 0f46701cfebf048ba02100def5a4bf8eabb4e3cd
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:27.6319949Z ##[endgroup]
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:27.6365630Z [command]/usr/bin/git log -1 --format=%H
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:27.6390220Z 1a63029c6aa929eed85c1b339afce335f13515fa
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:27.6398086Z ##[group]Removing auth
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:27.6398954Z Removing SSH command configuration
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:27.6400986Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:27.6429936Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:27.6665754Z Removing HTTP extra header
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:27.6666662Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:27.6695857Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:27.6914917Z Removing includeIf entries pointing to credentials config files
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:27.6916946Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:27.6940076Z includeif.gitdir:/home/runner/work/code-factory/code-factory/.git.path
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:27.6940851Z includeif.gitdir:/home/runner/work/code-factory/code-factory/.git/worktrees/*.path
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:27.6941364Z includeif.gitdir:/github/workspace/.git.path
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:27.6941701Z includeif.gitdir:/github/workspace/.git/worktrees/*.path
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:27.6947358Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/home/runner/work/code-factory/code-factory/.git.path
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:27.6967167Z /home/runner/work/_temp/git-credentials-a515e0c8-9571-4df8-9290-73568d484be5.config
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:27.6975258Z [command]/usr/bin/git config --local --unset includeif.gitdir:/home/runner/work/code-factory/code-factory/.git.path \/home\/runner\/work\/_temp\/git\-credentials\-a515e0c8\-9571\-4df8\-9290\-73568d484be5\.config
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:27.7010879Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/home/runner/work/code-factory/code-factory/.git/worktrees/*.path
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:27.7031886Z /home/runner/work/_temp/git-credentials-a515e0c8-9571-4df8-9290-73568d484be5.config
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:27.7038017Z [command]/usr/bin/git config --local --unset includeif.gitdir:/home/runner/work/code-factory/code-factory/.git/worktrees/*.path \/home\/runner\/work\/_temp\/git\-credentials\-a515e0c8\-9571\-4df8\-9290\-73568d484be5\.config
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:27.7066215Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/github/workspace/.git.path
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:27.7085887Z /github/runner_temp/git-credentials-a515e0c8-9571-4df8-9290-73568d484be5.config
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:27.7091215Z [command]/usr/bin/git config --local --unset includeif.gitdir:/github/workspace/.git.path \/github\/runner_temp\/git\-credentials\-a515e0c8\-9571\-4df8\-9290\-73568d484be5\.config
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:27.7150617Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/github/workspace/.git/worktrees/*.path
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:27.7170986Z /github/runner_temp/git-credentials-a515e0c8-9571-4df8-9290-73568d484be5.config
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:27.7176996Z [command]/usr/bin/git config --local --unset includeif.gitdir:/github/workspace/.git/worktrees/*.path \/github\/runner_temp\/git\-credentials\-a515e0c8\-9571\-4df8\-9290\-73568d484be5\.config
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:27.7204889Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:27.7414982Z Removing credentials config '/home/runner/work/_temp/git-credentials-a515e0c8-9571-4df8-9290-73568d484be5.config'
+candidate-quality	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:27.7422381Z ##[endgroup]
+candidate-quality	Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0	∩╗┐2026-12-09T08:25:27.7610814Z ##[group]Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+candidate-quality	Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0	2026-12-09T08:25:27.7611148Z with:
+candidate-quality	Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0	2026-12-09T08:25:27.7611328Z   python-version: 3.11
+candidate-quality	Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0	2026-12-09T08:25:27.7611518Z   check-latest: false
+candidate-quality	Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0	2026-12-09T08:25:27.7613461Z   token: ***
+candidate-quality	Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0	2026-12-09T08:25:27.7613711Z   mirror: https://raw.githubusercontent.com/actions/python-versions/main
+candidate-quality	Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0	2026-12-09T08:25:27.7614018Z   update-environment: true
+candidate-quality	Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0	2026-12-09T08:25:27.7614227Z   allow-prereleases: false
+candidate-quality	Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0	2026-12-09T08:25:27.7614429Z   freethreaded: false
+candidate-quality	Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0	2026-12-09T08:25:27.7614609Z ##[endgroup]
+candidate-quality	Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0	2026-12-09T08:25:27.8620784Z ##[group]Installed versions
+candidate-quality	Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0	2026-12-09T08:25:27.8698810Z Successfully set up CPython (3.11.18)
+candidate-quality	Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0	2026-12-09T08:25:27.8699313Z ##[endgroup]
+candidate-quality	Run actions/setup-node@820762786026740c76f36085b0efc47a31fe5020	∩╗┐2026-12-09T08:25:27.9138323Z ##[group]Run actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+candidate-quality	Run actions/setup-node@820762786026740c76f36085b0efc47a31fe5020	2026-12-09T08:25:27.9140059Z with:
+candidate-quality	Run actions/setup-node@820762786026740c76f36085b0efc47a31fe5020	2026-12-09T08:25:27.9140365Z   node-version: 22
+candidate-quality	Run actions/setup-node@820762786026740c76f36085b0efc47a31fe5020	2026-12-09T08:25:27.9140635Z   check-latest: false
+candidate-quality	Run actions/setup-node@820762786026740c76f36085b0efc47a31fe5020	2026-12-09T08:25:27.9144224Z   token: ***
+candidate-quality	Run actions/setup-node@820762786026740c76f36085b0efc47a31fe5020	2026-12-09T08:25:27.9144613Z   package-manager-cache: true
+candidate-quality	Run actions/setup-node@820762786026740c76f36085b0efc47a31fe5020	2026-12-09T08:25:27.9145044Z env:
+candidate-quality	Run actions/setup-node@820762786026740c76f36085b0efc47a31fe5020	2026-12-09T08:25:27.9146644Z   pythonLocation: /opt/hostedtoolcache/Python/3.11.18/x64
+candidate-quality	Run actions/setup-node@820762786026740c76f36085b0efc47a31fe5020	2026-12-09T08:25:27.9147454Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib/pkgconfig
+candidate-quality	Run actions/setup-node@820762786026740c76f36085b0efc47a31fe5020	2026-12-09T08:25:27.9148135Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+candidate-quality	Run actions/setup-node@820762786026740c76f36085b0efc47a31fe5020	2026-12-09T08:25:27.9149898Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+candidate-quality	Run actions/setup-node@820762786026740c76f36085b0efc47a31fe5020	2026-12-09T08:25:27.9150440Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+candidate-quality	Run actions/setup-node@820762786026740c76f36085b0efc47a31fe5020	2026-12-09T08:25:27.9150992Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib
+candidate-quality	Run actions/setup-node@820762786026740c76f36085b0efc47a31fe5020	2026-12-09T08:25:27.9152806Z ##[endgroup]
+candidate-quality	Run actions/setup-node@820762786026740c76f36085b0efc47a31fe5020	2026-12-09T08:25:28.0142833Z Found in cache @ /opt/hostedtoolcache/node/22.23.5/x64
+candidate-quality	Run actions/setup-node@820762786026740c76f36085b0efc47a31fe5020	2026-12-09T08:25:28.0144679Z ##[group]Environment details
+candidate-quality	Run actions/setup-node@820762786026740c76f36085b0efc47a31fe5020	2026-12-09T08:25:28.3250704Z node: v22.23.5
+candidate-quality	Run actions/setup-node@820762786026740c76f36085b0efc47a31fe5020	2026-12-09T08:25:28.3250973Z npm: 10.9.9
+candidate-quality	Run actions/setup-node@820762786026740c76f36085b0efc47a31fe5020	2026-12-09T08:25:28.3251094Z yarn: 1.22.22
+candidate-quality	Run actions/setup-node@820762786026740c76f36085b0efc47a31fe5020	2026-12-09T08:25:28.3251656Z ##[endgroup]
+candidate-quality	Install fixed audit and TypeScript parser versions	∩╗┐2026-12-09T08:25:28.3361661Z ##[group]Run python -m pip install "code-factory-2-forge @ git+https://github.com/zrk222/code-factory-2-forge.git@06a1d6cc21a00d580bc631a04f7b4d4a41c1d859" "code-factory-3-compile==0.6.0"
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:28.3362597Z [36;1mpython -m pip install "code-factory-2-forge @ git+https://github.com/zrk222/code-factory-2-forge.git@06a1d6cc21a00d580bc631a04f7b4d4a41c1d859" "code-factory-3-compile==0.6.0"[0m
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:28.3363053Z [36;1mnpm install --no-save --no-package-lock typescript@5.9.3[0m
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:28.3452361Z shell: /usr/bin/bash -e {0}
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:28.3452531Z env:
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:28.3452692Z   pythonLocation: /opt/hostedtoolcache/Python/3.11.18/x64
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:28.3452940Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib/pkgconfig
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:28.3453177Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:28.3453389Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:28.3453602Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:28.3453852Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:28.3454034Z ##[endgroup]
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:30.5140327Z Collecting code-factory-2-forge @ git+https://github.com/zrk222/code-factory-2-forge.git@06a1d6cc21a00d580bc631a04f7b4d4a41c1d859
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:30.5141231Z   Cloning https://github.com/zrk222/code-factory-2-forge.git (to revision 06a1d6cc21a00d580bc631a04f7b4d4a41c1d859) to /tmp/pip-install-tlorwux2/code-factory-2-forge_b0f1d8b1a09f40968fde3461e9d2831a
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:30.5155887Z   Running command git clone --filter=blob:none --quiet https://github.com/zrk222/code-factory-2-forge.git /tmp/pip-install-tlorwux2/code-factory-2-forge_b0f1d8b1a09f40968fde3461e9d2831a
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:31.5124189Z   Running command git rev-parse -q --verify '06a1d6cc21a00d580bc631a04f7b4d4a41c1d859^{commit}'
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:31.5135858Z   06a1d6cc21a00d580bc631a04f7b4d4a41c1d859
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:31.5150879Z   Running command git checkout -q 06a1d6cc21a00d580bc631a04f7b4d4a41c1d859
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:31.9397842Z   Resolved https://github.com/zrk222/code-factory-2-forge.git to commit 06a1d6cc21a00d580bc631a04f7b4d4a41c1d859
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:31.9424141Z   Installing build dependencies: started
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:32.5571764Z   Installing build dependencies: finished with status 'done'
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:32.5575670Z   Getting requirements to build wheel: started
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:32.8997510Z   Getting requirements to build wheel: finished with status 'done'
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:32.9004769Z   Preparing metadata (pyproject.toml): started
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:33.0103211Z   Preparing metadata (pyproject.toml): finished with status 'done'
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:33.0569930Z Collecting code-factory-3-compile==0.6.0
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:33.0758923Z   Downloading code_factory_3_compile-0.6.0-py3-none-any.whl.metadata (24 kB)
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:33.1159718Z Collecting PyYAML>=6.0 (from code-factory-2-forge @ git+https://github.com/zrk222/code-factory-2-forge.git@06a1d6cc21a00d580bc631a04f7b4d4a41c1d859)
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:33.1187533Z   Downloading pyyaml-6.0.4-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl.metadata (2.3 kB)
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:33.1935872Z Collecting pydantic>=2.5 (from code-factory-3-compile==0.6.0)
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:33.1966958Z   Downloading pydantic-2.14.4-py3-none-any.whl.metadata (143 kB)
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:33.2174091Z Collecting jinja2>=3.1 (from code-factory-3-compile==0.6.0)
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:33.2202266Z   Downloading jinja2-3.1.6-py3-none-any.whl.metadata (2.9 kB)
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:33.2536500Z Collecting MarkupSafe>=2.0 (from jinja2>=3.1->code-factory-3-compile==0.6.0)
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:33.2569530Z   Downloading markupsafe-3.0.4-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl.metadata (2.7 kB)
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:33.2725120Z Collecting annotated-types>=0.6.0 (from pydantic>=2.5->code-factory-3-compile==0.6.0)
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:33.2754077Z   Downloading annotated_types-0.8.0-py3-none-any.whl.metadata (15 kB)
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:33.6593746Z Collecting pydantic-core==2.50.5 (from pydantic>=2.5->code-factory-3-compile==0.6.0)
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:33.6628521Z   Downloading pydantic_core-2.50.5-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl.metadata (6.6 kB)
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:33.8801461Z Collecting typing-extensions>=4.16.0 (from pydantic>=2.5->code-factory-3-compile==0.6.0)
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:33.8832165Z   Downloading typing_extensions-4.16.0-py3-none-any.whl.metadata (3.3 kB)
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:34.1575600Z Collecting typing-inspection>=0.4.4 (from pydantic>=2.5->code-factory-3-compile==0.6.0)
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:34.1611097Z   Downloading typing_inspection-0.4.5-py3-none-any.whl.metadata (2.6 kB)
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:34.1719738Z Downloading code_factory_3_compile-0.6.0-py3-none-any.whl (110 kB)
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:34.1886232Z Downloading jinja2-3.1.6-py3-none-any.whl (134 kB)
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:34.2084295Z Downloading markupsafe-3.0.4-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl (22 kB)
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:34.2123840Z Downloading pydantic-2.14.4-py3-none-any.whl (494 kB)
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:34.2192682Z Downloading pydantic_core-2.50.5-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl (2.3 MB)
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:34.2426135Z    ΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöü 2.3/2.3 MB 99.0 MB/s  0:00:00
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:34.2454493Z Downloading annotated_types-0.8.0-py3-none-any.whl (13 kB)
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:34.2499719Z Downloading pyyaml-6.0.4-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl (828 kB)
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:34.2550135Z    ΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöü 828.0/828.0 kB 156.6 MB/s  0:00:00
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:34.2576268Z Downloading typing_extensions-4.16.0-py3-none-any.whl (45 kB)
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:34.2616553Z Downloading typing_inspection-0.4.5-py3-none-any.whl (14 kB)
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:34.2781803Z Building wheels for collected packages: code-factory-2-forge
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:34.2822030Z   Building wheel for code-factory-2-forge (pyproject.toml): started
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:34.4122130Z   Building wheel for code-factory-2-forge (pyproject.toml): finished with status 'done'
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:34.4127238Z   Created wheel for code-factory-2-forge: filename=code_factory_2_forge-0.10.8-py3-none-any.whl size=95673 sha256=584df5194f3c04d74d569cb0d9a230693a4a71abd9402fafc36cd3a874854cc0
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:34.4128207Z   Stored in directory: /home/runner/.cache/pip/wheels/7f/b8/e3/52c2b60e6de7ff7aaf9d2e2fac6631e976ce78d82c82673dbf
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:34.4145056Z Successfully built code-factory-2-forge
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:34.4337068Z Installing collected packages: typing-extensions, PyYAML, MarkupSafe, annotated-types, typing-inspection, pydantic-core, jinja2, code-factory-2-forge, pydantic, code-factory-3-compile
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:34.8191890Z 
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:34.8200350Z Successfully installed MarkupSafe-3.0.4 PyYAML-6.0.4 annotated-types-0.8.0 code-factory-2-forge-0.10.8 code-factory-3-compile-0.6.0 jinja2-3.1.6 pydantic-2.14.4 pydantic-core-2.50.5 typing-extensions-4.16.0 typing-inspection-0.4.5
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:36.6057680Z 
+candidate-quality	Install fixed audit and TypeScript parser versions	2026-12-09T08:25:36.6058221Z added 1 package in 2s
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	∩╗┐2026-12-09T08:25:36.6445807Z ##[group]Run set -euo pipefail
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:36.6446062Z [36;1mset -euo pipefail[0m
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:36.6446245Z [36;1mpython -m pip install 'cryptography>=42,<50'[0m
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:36.6446485Z [36;1mkey_dir="$(mktemp -d "$RUNNER_TEMP/janitor-key.XXXXXX")"[0m
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:36.6446694Z [36;1mtrap 'rm -rf -- "$key_dir"' EXIT[0m
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:36.6447431Z [36;1mpython -c 'import sys; from pathlib import Path; from factoryline.enterprise_receipts import generate_key_material; generate_key_material(out_dir=Path(sys.argv[1]), keyid="janitor-ci", identity="forge-ci", issuer="github-actions")' "$key_dir"[0m
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:36.6447988Z [36;1mif ! git cat-file -e "$JANITOR_BASE^{commit}"; then[0m
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:36.6448220Z [36;1m  git fetch --no-tags --depth=1 origin "$JANITOR_BASE"[0m
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:36.6448406Z [36;1mfi[0m
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:36.6448617Z [36;1mcp -- "$key_dir/janitor-ci.public.b64" "$RUNNER_TEMP/janitor-guard.public.b64"[0m
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:36.6448995Z [36;1mstatus=0[0m
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:36.6449223Z [36;1mpython -m factoryline.cli ops janitor guard --ci --base "$JANITOR_BASE" \[0m
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:36.6449595Z [36;1m  --signing-key "$key_dir/janitor-ci.private.pem" --receipt-out "$RUNNER_TEMP/janitor-guard.json" || status=$?[0m
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:36.6449923Z [36;1mif [[ -f "$RUNNER_TEMP/janitor-guard.json" ]]; then[0m
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:36.6450196Z [36;1m  python -m factoryline.cli ops janitor verify "$RUNNER_TEMP/janitor-guard.json" \[0m
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:36.6450486Z [36;1m    --public-key "$RUNNER_TEMP/janitor-guard.public.b64"[0m
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:36.6450678Z [36;1mfi[0m
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:36.6450808Z [36;1mif [[ "$status" == "2" ]]; then[0m
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:36.6451084Z [36;1m  echo "::warning::Janitor guard incomplete. Review its signed receipt and finish the credential check."[0m
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:36.6451364Z [36;1melif [[ "$status" != "0" ]]; then[0m
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:36.6451522Z [36;1m  exit "$status"[0m
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:36.6451656Z [36;1mfi[0m
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:36.6479878Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:36.6480081Z env:
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:36.6480247Z   pythonLocation: /opt/hostedtoolcache/Python/3.11.18/x64
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:36.6480498Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib/pkgconfig
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:36.6480742Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:36.6480957Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:36.6481185Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:36.6481406Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:36.6481629Z   JANITOR_BASE: 0f46701cfebf048ba02100def5a4bf8eabb4e3cd
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:36.6481811Z ##[endgroup]
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:36.9851411Z Collecting cryptography<50,>=42
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:37.0226672Z   Downloading cryptography-49.0.0-cp311-abi3-manylinux_2_34_x86_64.whl.metadata (4.3 kB)
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:37.0782233Z Collecting cffi>=2.0.0 (from cryptography<50,>=42)
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:37.0885825Z   Downloading cffi-2.1.1-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl.metadata (2.5 kB)
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:37.1035428Z Collecting pycparser (from cffi>=2.0.0->cryptography<50,>=42)
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:37.1135108Z   Downloading pycparser-3.12-py3-none-any.whl.metadata (9.7 kB)
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:37.1262636Z Downloading cryptography-49.0.0-cp311-abi3-manylinux_2_34_x86_64.whl (4.7 MB)
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:37.2080216Z    ΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöüΓöü 4.7/4.7 MB 78.8 MB/s  0:00:00
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:37.2182740Z Downloading cffi-2.1.1-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl (217 kB)
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:37.2300934Z Downloading pycparser-3.12-py3-none-any.whl (62 kB)
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:37.2551926Z Installing collected packages: pycparser, cffi, cryptography
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:37.4168080Z 
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:37.4176601Z Successfully installed cffi-2.1.1 cryptography-49.0.0 pycparser-3.12
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:37.5250712Z fatal: Not a valid object name 0f46701cfebf048ba02100def5a4bf8eabb4e3cd^{commit}
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:37.8688063Z From https://github.com/zrk222/code-factory
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:37.8688595Z  * branch            0f46701cfebf048ba02100def5a4bf8eabb4e3cd -> FETCH_HEAD
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:38.5782596Z Janitor CI passed.
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:38.7366339Z {
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:38.7366627Z   "body": {
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:38.7366968Z     "actor": "janitor",
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:38.7367293Z     "base": "0f46701cfebf048ba02100def5a4bf8eabb4e3cd",
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:38.7367588Z     "blocked": false,
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:38.7367827Z     "classification": "NO_LEADS",
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:38.7368100Z     "classifier_policy": "source-role-v3",
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:38.7368358Z     "excluded_paths": [],
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:38.7368566Z     "findings": [],
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:38.7368819Z     "head": "1a63029c6aa929eed85c1b339afce335f13515fa",
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:38.7369081Z     "inputs": [
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:38.7369258Z       {
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:38.7369717Z         "path": "factoryline/cli.py",
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:38.7370112Z         "sha256": "f5fa98c91346f0f559806759fd61906096f93d020fb10b7a16713e8629bcc460"
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:38.7370465Z       },
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:38.7370638Z       {
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:38.7370856Z         "path": "factoryline/redteam_bridge.py",
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:38.7371254Z         "sha256": "10bf5dd00e09ec3c77ff88c2dedb630205ab574d9044a922d5177b5df7d782ef"
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:38.7371588Z       },
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:38.7371746Z       {
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:38.7371958Z         "path": "tests/test_redteam_bridge.py",
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:38.7372353Z         "sha256": "e073e9e792b8a4d934dd125df8507ace2f64cd8bfc207a1d380046d84e42b0a0"
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:38.7372682Z       }
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:38.7372840Z     ],
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:38.7373013Z     "lead_reviews": [],
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:38.7373204Z     "leads": [],
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:38.7373632Z     "next_action": "No matched leads in the captured inputs. Continue the required readiness checks.",
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:38.7374081Z     "policy_excluded_paths": [],
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:38.7374369Z     "receipt_id": "2cbb51d865614bc994bd88f6f4b118a2",
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:38.7374684Z     "recorded_at": "2026-12-09T08:25:38.574185+00:00",
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:38.7375007Z     "root": "/home/runner/work/code-factory/code-factory",
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:38.7375323Z     "schema": "factory.janitor.guard.v1",
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:38.7375558Z     "scope": "diff",
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:38.7375918Z     "selection_sha256": "bf3145aa32bf060360a7105b543b558f39bb191f1e765197256cff4383c8eb2c",
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:38.7376290Z     "source": "committed",
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:38.7376501Z     "state": "OBSERVED",
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:38.7376939Z     "workspace": "/home/runner/work/code-factory/code-factory"
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:38.7377220Z   },
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:38.7377386Z   "receipt": {
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:38.7377568Z     "actor": "janitor",
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:38.7377792Z     "generated_at": "2026-12-09T08:25:38",
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:38.7378034Z     "payload_bytes": 1122,
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:38.7378430Z     "payload_digest": "c64cdc8ecefd6eb5c73fd1f35a5f3961124388fe933070f052986d3c50a767e2",
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:38.7378806Z     "payload_type": "dict",
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:38.7379058Z     "schema": "factory.janitor.receipt.v1",
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:38.7382949Z     "signable_input": "{\"actor\":\"janitor\",\"base\":\"0f46701cfebf048ba02100def5a4bf8eabb4e3cd\",\"blocked\":false,\"classification\":\"NO_LEADS\",\"classifier_policy\":\"source-role-v3\",\"excluded_paths\":[],\"findings\":[],\"head\":\"1a63029c6aa929eed85c1b339afce335f13515fa\",\"inputs\":[{\"path\":\"factoryline/cli.py\",\"sha256\":\"f5fa98c91346f0f559806759fd61906096f93d020fb10b7a16713e8629bcc460\"},{\"path\":\"factoryline/redteam_bridge.py\",\"sha256\":\"10bf5dd00e09ec3c77ff88c2dedb630205ab574d9044a922d5177b5df7d782ef\"},{\"path\":\"tests/test_redteam_bridge.py\",\"sha256\":\"e073e9e792b8a4d934dd125df8507ace2f64cd8bfc207a1d380046d84e42b0a0\"}],\"lead_reviews\":[],\"leads\":[],\"next_action\":\"No matched leads in the captured inputs. Continue the required readiness checks.\",\"policy_excluded_paths\":[],\"receipt_id\":\"2cbb51d865614bc994bd88f6f4b118a2\",\"recorded_at\":\"2026-12-09T08:25:38.574185+00:00\",\"root\":\"/home/runner/work/code-factory/code-factory\",\"schema\":\"factory.janitor.guard.v1\",\"scope\":\"diff\",\"selection_sha256\":\"bf3145aa32bf060360a7105b543b558f39bb191f1e765197256cff4383c8eb2c\",\"source\":\"committed\",\"state\":\"OBSERVED\",\"workspace\":\"/home/runner/work/code-factory/code-factory\"}"
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:38.7386655Z   },
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:38.7386989Z   "schema": "factory.janitor.guard.v1",
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:38.7387222Z   "signature": {
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:38.7387412Z     "algorithm": "ed25519",
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:38.7387760Z     "keyid": "4a010b408e1c39b042e0a1e7598b9a65e8bb4b7689791a25015665ebc135c6bd",
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:38.7388189Z     "public_key": "XDPvQGcL6J7z32ZrxAomC3MEBsXMzoztMs6NGZEhz8Y",
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:38.7388785Z     "sig": "Zgag8XI8Ev0QgXrhrh1OgXLuGgu9bTDEmYK2Au-lw-KYCu-gkDz10HIXlNd15pQtPOISD2S4wyx-fXYAqP_bAQ"
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:38.7389354Z   }
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:38.7389514Z }
+candidate-quality	Run the Janitor guard with a signed ForgeLine gate receipt	2026-12-09T08:25:38.8518734Z {"valid": true, "schema": "factory.janitor.guard.v1", "receipt_id": "2cbb51d865614bc994bd88f6f4b118a2"}
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	∩╗┐2026-12-09T08:25:38.8776096Z ##[group]Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	2026-12-09T08:25:38.8776351Z with:
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	2026-12-09T08:25:38.8776488Z   name: janitor-guard-receipt
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	2026-12-09T08:25:38.8776758Z   path: /home/runner/work/_temp/janitor-guard.json
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	/home/runner/work/_temp/janitor-guard.public.b64
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	2026-12-09T08:25:38.8777253Z   if-no-files-found: warn
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	2026-12-09T08:25:38.8777397Z   compression-level: 6
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	2026-12-09T08:25:38.8777531Z   overwrite: false
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	2026-12-09T08:25:38.8777663Z   include-hidden-files: false
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	2026-12-09T08:25:38.8777811Z   archive: true
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	2026-12-09T08:25:38.8777929Z env:
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	2026-12-09T08:25:38.8778087Z   pythonLocation: /opt/hostedtoolcache/Python/3.11.18/x64
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	2026-12-09T08:25:38.8778339Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib/pkgconfig
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	2026-12-09T08:25:38.8778595Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	2026-12-09T08:25:38.8778818Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	2026-12-09T08:25:38.8779043Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	2026-12-09T08:25:38.8779291Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	2026-12-09T08:25:38.8779481Z ##[endgroup]
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	2026-12-09T08:25:38.9730252Z Multiple search paths detected. Calculating the least common ancestor of all paths
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	2026-12-09T08:25:38.9752522Z The least common ancestor is /home/runner/work/_temp. This will be the root directory of the artifact
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	2026-12-09T08:25:38.9752928Z With the provided path, there will be 2 files uploaded
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	2026-12-09T08:25:38.9753244Z Artifact name is valid!
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	2026-12-09T08:25:38.9753411Z Root directory input is valid!
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	2026-12-09T08:25:39.3560874Z Uploading artifact: janitor-guard-receipt.zip
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	2026-12-09T08:25:39.3583630Z Beginning upload of artifact content to blob storage
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	2026-12-09T08:25:39.6560704Z Uploaded bytes 1567
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	2026-12-09T08:25:39.7258303Z Finished uploading artifact content to blob storage!
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	2026-12-09T08:25:39.7259079Z SHA256 digest of uploaded artifact is 6b783f7de42e6fed0a3c4bd504d46dd9a3f97b346b82b534001e48d7d6f73cd3
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	2026-12-09T08:25:39.7259635Z Finalizing artifact upload
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	2026-12-09T08:25:40.2729804Z Artifact janitor-guard-receipt successfully finalized. Artifact ID 16262802449
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	2026-12-09T08:25:40.2730587Z Artifact janitor-guard-receipt has been successfully uploaded! Final size is 1567 bytes. Artifact ID is 16262802449
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	2026-12-09T08:25:40.2733020Z Artifact download URL: https://github.com/zrk222/code-factory/actions/runs/48254384315/artifacts/16262802449
+candidate-quality	Require changed HSF decisions to compile and pass their goldens	∩╗┐2026-12-09T08:25:40.2847345Z ##[group]Run if ! git cat-file -e "$HSF_BASE^{commit}"; then
+candidate-quality	Require changed HSF decisions to compile and pass their goldens	2026-12-09T08:25:40.2847771Z [36;1mif ! git cat-file -e "$HSF_BASE^{commit}"; then[0m
+candidate-quality	Require changed HSF decisions to compile and pass their goldens	2026-12-09T08:25:40.2848114Z [36;1m  git fetch --no-tags --depth=1 origin "$HSF_BASE"[0m
+candidate-quality	Require changed HSF decisions to compile and pass their goldens	2026-12-09T08:25:40.2848390Z [36;1mfi[0m
+candidate-quality	Require changed HSF decisions to compile and pass their goldens	2026-12-09T08:25:40.2848744Z [36;1mpython -m factoryline.cli studio --root . --compile-decisions --decision-base "$HSF_BASE"[0m
+candidate-quality	Require changed HSF decisions to compile and pass their goldens	2026-12-09T08:25:40.2884896Z shell: /usr/bin/bash -e {0}
+candidate-quality	Require changed HSF decisions to compile and pass their goldens	2026-12-09T08:25:40.2885143Z env:
+candidate-quality	Require changed HSF decisions to compile and pass their goldens	2026-12-09T08:25:40.2885399Z   pythonLocation: /opt/hostedtoolcache/Python/3.11.18/x64
+candidate-quality	Require changed HSF decisions to compile and pass their goldens	2026-12-09T08:25:40.2885801Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib/pkgconfig
+candidate-quality	Require changed HSF decisions to compile and pass their goldens	2026-12-09T08:25:40.2886199Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+candidate-quality	Require changed HSF decisions to compile and pass their goldens	2026-12-09T08:25:40.2886553Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+candidate-quality	Require changed HSF decisions to compile and pass their goldens	2026-12-09T08:25:40.2887082Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+candidate-quality	Require changed HSF decisions to compile and pass their goldens	2026-12-09T08:25:40.2887440Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib
+candidate-quality	Require changed HSF decisions to compile and pass their goldens	2026-12-09T08:25:40.2887813Z   HSF_BASE: 0f46701cfebf048ba02100def5a4bf8eabb4e3cd
+candidate-quality	Require changed HSF decisions to compile and pass their goldens	2026-12-09T08:25:40.2888076Z ##[endgroup]
+candidate-quality	Require changed HSF decisions to compile and pass their goldens	2026-12-09T08:25:41.1659059Z {
+candidate-quality	Require changed HSF decisions to compile and pass their goldens	2026-12-09T08:25:41.1659371Z   "compiled": [],
+candidate-quality	Require changed HSF decisions to compile and pass their goldens	2026-12-09T08:25:41.1659595Z   "matched_sources": 0
+candidate-quality	Require changed HSF decisions to compile and pass their goldens	2026-12-09T08:25:41.1659807Z }
+candidate-quality	Require A grade at 97.9, 99.85% attribution and the strict 476 Python file ceiling	∩╗┐2026-12-09T08:25:41.2170299Z ##[group]Run forge qa --repo-wide --root . --strict > candidate-quality.json
+candidate-quality	Require A grade at 97.9, 99.85% attribution and the strict 476 Python file ceiling	2026-12-09T08:25:41.2170682Z [36;1mforge qa --repo-wide --root . --strict > candidate-quality.json[0m
+candidate-quality	Require A grade at 97.9, 99.85% attribution and the strict 476 Python file ceiling	2026-12-09T08:25:41.2170907Z [36;1mpython - <<'PY'[0m
+candidate-quality	Require A grade at 97.9, 99.85% attribution and the strict 476 Python file ceiling	2026-12-09T08:25:41.2171066Z [36;1mimport json, subprocess[0m
+candidate-quality	Require A grade at 97.9, 99.85% attribution and the strict 476 Python file ceiling	2026-12-09T08:25:41.2171334Z [36;1mfrom pathlib import Path[0m
+candidate-quality	Require A grade at 97.9, 99.85% attribution and the strict 476 Python file ceiling	2026-12-09T08:25:41.2171614Z [36;1mreport = json.loads(Path('candidate-quality.json').read_text())[0m
+candidate-quality	Require A grade at 97.9, 99.85% attribution and the strict 476 Python file ceiling	2026-12-09T08:25:41.2171950Z [36;1massert report['grade'] == 'A' and report['passed'] is True[0m
+candidate-quality	Require A grade at 97.9, 99.85% attribution and the strict 476 Python file ceiling	2026-12-09T08:25:41.2172393Z [36;1massert report['metrics']['composite'] >= 97.9[0m
+candidate-quality	Require A grade at 97.9, 99.85% attribution and the strict 476 Python file ceiling	2026-12-09T08:25:41.2172807Z [36;1massert report['attribution']['rate'] >= 0.9985, 'static test-intent attribution fell below 99.85%'[0m
+candidate-quality	Require A grade at 97.9, 99.85% attribution and the strict 476 Python file ceiling	2026-12-09T08:25:41.2173206Z [36;1massert report['metrics']['max_complexity'] <= 10[0m
+candidate-quality	Require A grade at 97.9, 99.85% attribution and the strict 476 Python file ceiling	2026-12-09T08:25:41.2173512Z [36;1massert not report.get('findings'), 'quality findings remain'[0m
+candidate-quality	Require A grade at 97.9, 99.85% attribution and the strict 476 Python file ceiling	2026-12-09T08:25:41.2173914Z [36;1massert not report['metrics'].get('skipped_paths'), 'source was unreadable'[0m
+candidate-quality	Require A grade at 97.9, 99.85% attribution and the strict 476 Python file ceiling	2026-12-09T08:25:41.2174364Z [36;1mpaths = subprocess.check_output(['git', 'ls-files', '-z']).decode().split('\0')[0m
+candidate-quality	Require A grade at 97.9, 99.85% attribution and the strict 476 Python file ceiling	2026-12-09T08:25:41.2174785Z [36;1mscripts = {path for path in paths if path.startswith('scripts/')[0m
+candidate-quality	Require A grade at 97.9, 99.85% attribution and the strict 476 Python file ceiling	2026-12-09T08:25:41.2175158Z [36;1m           and Path(path).suffix in {'.js', '.mjs', '.cjs'} and '.test.' not in Path(path).name}[0m
+candidate-quality	Require A grade at 97.9, 99.85% attribution and the strict 476 Python file ceiling	2026-12-09T08:25:41.2175544Z [36;1minventory = {row['path'] for row in report['metrics']['function_inventory'][0m
+candidate-quality	Require A grade at 97.9, 99.85% attribution and the strict 476 Python file ceiling	2026-12-09T08:25:41.2175951Z [36;1m             if row['parser'] == 'typescript-compiler' and row['status'] == 'exact'}[0m
+candidate-quality	Require A grade at 97.9, 99.85% attribution and the strict 476 Python file ceiling	2026-12-09T08:25:41.2176414Z [36;1massert scripts <= inventory, f'production scripts missing complexity coverage: {sorted(scripts - inventory)}'[0m
+candidate-quality	Require A grade at 97.9, 99.85% attribution and the strict 476 Python file ceiling	2026-12-09T08:25:41.2177021Z [36;1massert sum(path.endswith('.py') for path in paths if path) <= 476[0m
+candidate-quality	Require A grade at 97.9, 99.85% attribution and the strict 476 Python file ceiling	2026-12-09T08:25:41.2177369Z [36;1mpolicy = json.loads(Path('architecture-policy.json').read_text())[0m
+candidate-quality	Require A grade at 97.9, 99.85% attribution and the strict 476 Python file ceiling	2026-12-09T08:25:41.2177687Z [36;1massert policy['budgets']['max_python_files'] == 476[0m
+candidate-quality	Require A grade at 97.9, 99.85% attribution and the strict 476 Python file ceiling	2026-12-09T08:25:41.2178019Z [36;1massert policy['budgets']['max_core_modules'] == 140[0m
+candidate-quality	Require A grade at 97.9, 99.85% attribution and the strict 476 Python file ceiling	2026-12-09T08:25:41.2190780Z [36;1mprint('CANDIDATE_QUALITY_A_97_9_AND_476_CEILING_OK')[0m
+candidate-quality	Require A grade at 97.9, 99.85% attribution and the strict 476 Python file ceiling	2026-12-09T08:25:41.2191090Z [36;1mPY[0m
+candidate-quality	Require A grade at 97.9, 99.85% attribution and the strict 476 Python file ceiling	2026-12-09T08:25:41.2217793Z shell: /usr/bin/bash -e {0}
+candidate-quality	Require A grade at 97.9, 99.85% attribution and the strict 476 Python file ceiling	2026-12-09T08:25:41.2217943Z env:
+candidate-quality	Require A grade at 97.9, 99.85% attribution and the strict 476 Python file ceiling	2026-12-09T08:25:41.2218114Z   pythonLocation: /opt/hostedtoolcache/Python/3.11.18/x64
+candidate-quality	Require A grade at 97.9, 99.85% attribution and the strict 476 Python file ceiling	2026-12-09T08:25:41.2218374Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib/pkgconfig
+candidate-quality	Require A grade at 97.9, 99.85% attribution and the strict 476 Python file ceiling	2026-12-09T08:25:41.2218628Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+candidate-quality	Require A grade at 97.9, 99.85% attribution and the strict 476 Python file ceiling	2026-12-09T08:25:41.2218856Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+candidate-quality	Require A grade at 97.9, 99.85% attribution and the strict 476 Python file ceiling	2026-12-09T08:25:41.2219088Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+candidate-quality	Require A grade at 97.9, 99.85% attribution and the strict 476 Python file ceiling	2026-12-09T08:25:41.2219316Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib
+candidate-quality	Require A grade at 97.9, 99.85% attribution and the strict 476 Python file ceiling	2026-12-09T08:25:41.2219509Z ##[endgroup]
+candidate-quality	Require A grade at 97.9, 99.85% attribution and the strict 476 Python file ceiling	2026-12-09T08:25:46.9741508Z ##[error]Process completed with exit code 1.
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	∩╗┐2026-12-09T08:25:46.9789018Z ##[group]Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	2026-12-09T08:25:46.9789275Z with:
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	2026-12-09T08:25:46.9789406Z   name: candidate-quality
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	2026-12-09T08:25:46.9789625Z   path: candidate-quality.json
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	.factory/decision-tables/
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	2026-12-09T08:25:46.9789834Z   include-hidden-files: true
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	2026-12-09T08:25:46.9789990Z   if-no-files-found: error
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	2026-12-09T08:25:46.9790140Z   compression-level: 6
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	2026-12-09T08:25:46.9790281Z   overwrite: false
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	2026-12-09T08:25:46.9790404Z   archive: true
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	2026-12-09T08:25:46.9790522Z env:
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	2026-12-09T08:25:46.9790680Z   pythonLocation: /opt/hostedtoolcache/Python/3.11.18/x64
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	2026-12-09T08:25:46.9790941Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib/pkgconfig
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	2026-12-09T08:25:46.9791189Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	2026-12-09T08:25:46.9791416Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	2026-12-09T08:25:46.9791771Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	2026-12-09T08:25:46.9792028Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	2026-12-09T08:25:46.9792220Z ##[endgroup]
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	2026-12-09T08:25:47.0805194Z Multiple search paths detected. Calculating the least common ancestor of all paths
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	2026-12-09T08:25:47.0807184Z The least common ancestor is /home/runner/work/code-factory/code-factory. This will be the root directory of the artifact
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	2026-12-09T08:25:47.0808305Z With the provided path, there will be 1 file uploaded
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	2026-12-09T08:25:47.0822891Z Artifact name is valid!
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	2026-12-09T08:25:47.0823464Z Root directory input is valid!
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	2026-12-09T08:25:47.4423241Z Uploading artifact: candidate-quality.zip
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	2026-12-09T08:25:47.4447660Z Beginning upload of artifact content to blob storage
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	2026-12-09T08:25:47.9910884Z Uploaded bytes 323511
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	2026-12-09T08:25:48.0581193Z Finished uploading artifact content to blob storage!
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	2026-12-09T08:25:48.0581878Z SHA256 digest of uploaded artifact is 013d2cff52c2aa99aee2039dfac46aa2809c18f549348447b06f25f3c39bb9c3
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	2026-12-09T08:25:48.0582248Z Finalizing artifact upload
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	2026-12-09T08:25:48.6121644Z Artifact candidate-quality successfully finalized. Artifact ID 16262658956
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	2026-12-09T08:25:48.6122164Z Artifact candidate-quality has been successfully uploaded! Final size is 323511 bytes. Artifact ID is 16262658956
+candidate-quality	Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9	2026-12-09T08:25:48.6124572Z Artifact download URL: https://github.com/zrk222/code-factory/actions/runs/48254384315/artifacts/16262658956
+candidate-quality	Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	∩╗┐2026-12-09T08:25:48.6285190Z Post job cleanup.
+candidate-quality	Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:48.6826285Z [command]/usr/bin/git version
+candidate-quality	Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:48.6872425Z git version 2.56.1
+candidate-quality	Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:48.6895486Z Temporarily overriding HOME='/home/runner/work/_temp/e56ce32d-e5e8-4a7c-81d0-08afe485dc6f' before making global git config changes
+candidate-quality	Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:48.6896313Z Adding repository directory to the temporary git global config as a safe directory
+candidate-quality	Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:48.6899045Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/code-factory/code-factory
+candidate-quality	Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:48.6929333Z Removing SSH command configuration
+candidate-quality	Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:48.6934446Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+candidate-quality	Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:48.6965940Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+candidate-quality	Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:48.7235374Z Removing HTTP extra header
+candidate-quality	Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:48.7240848Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+candidate-quality	Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:48.7276342Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+candidate-quality	Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:48.7523534Z Removing includeIf entries pointing to credentials config files
+candidate-quality	Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:48.7530917Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+candidate-quality	Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-09T08:25:48.7565401Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+candidate-quality	Complete job	∩╗┐2026-12-09T08:25:48.7916537Z Cleaning up orphan processes

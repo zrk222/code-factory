@@ -123,7 +123,7 @@ def _run_coverage(a) -> int:
 
 
 def _run_policy(a) -> int:
-    from .optimizer import write_policy
+    from .proof import write_policy
 
     path = write_policy(Path(a.root), force=a.force)
     payload = json.loads(path.read_text(encoding="utf-8"))

@@ -17,7 +17,7 @@ from factoryline.full_stack_ux_harness import (
     quality_harness_template,
     verify_quality_harness,
 )
-from factoryline.optimizer import optimize_pr
+from factoryline.proof import optimize_pr
 
 
 def _write_manifest(root: Path, *, ui: bool = True) -> Path:

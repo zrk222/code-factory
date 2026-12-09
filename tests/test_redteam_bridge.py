@@ -1,8 +1,14 @@
 """Tests appended: Security-Check MCP bridge + tiering (claude/redteam-mcp-tiering)."""
 
 import json
+import os
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+import pytest
 
 from factoryline import redteam_bridge as rb
+from factoryline.cli import main as factory_main
 
 
 SAMPLE_FINDINGS = [
@@ -103,3 +109,211 @@ def test_gate_tool_shim_equivalence():
     assert out["tier"] == "pro"
     out = rb.gate_tool(report, {"passes_used": 0}, "recon_surface")
     assert out["tier"].startswith("free-trial")
+
+
+def test_v2_surface_contract_is_complete():
+    # The bridge contract must be exactly the 25-tool v2 roster.
+    assert len(rb.EXPECTED_TOOLS_V2) == 25
+    result = rb.verify_tool_surface(rb.EXPECTED_TOOLS_V2)
+    assert result["complete"] is True
+    assert result["missing"] == [] and result["unexpected"] == []
+
+
+def test_v2_surface_contract_detects_truncation():
+    truncated = set(rb.EXPECTED_TOOLS_V2) - {
+        "subdomain_probe",
+        "tech_fingerprint",
+        "cors_abuse",
+        "jwt_attack",
+        "injection_lint",
+        "job_submit",
+        "job_status",
+        "job_report",
+        "job_list",
+        "redteam_drop_zone",
+    }
+    result = rb.verify_tool_surface(truncated)
+    assert result["complete"] is False
+    assert "subdomain_probe" in result["missing"]
+    assert "redteam_drop_zone" in result["missing"]
+
+
+def test_v2_pipeline_and_deep_tools_in_recipe():
+    for tool in (
+        "job_submit",
+        "job_status",
+        "job_report",
+        "job_list",
+        "redteam_drop_zone",
+        "subdomain_probe",
+        "tech_fingerprint",
+        "cors_abuse",
+        "jwt_attack",
+        "injection_lint",
+        "leaked_secrets_hunt",
+    ):
+        assert tool in rb.RECIPE, tool
+
+
+def test_v2_full_pass_tools_subset_of_surface():
+    assert set(rb.FULL_PASS_TOOLS) <= rb.EXPECTED_TOOLS_V2
+
+
+# ---------------------------------------------------------------- CLI / doctor
+
+
+def _serve(tool_names, seen):
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers.get("content-length", 0))
+            seen.append(
+                (json.loads(self.rfile.read(length)), self.headers.get("authorization"))
+            )
+            body = json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "result": {"tools": [{"name": n} for n in tool_names]},
+                }
+            ).encode()
+            self.send_response(200)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, f"http://127.0.0.1:{server.server_address[1]}/api/mcp"
+
+
+def _wired(tmp_path, url):
+    rb.wire(tmp_path, url=url, key="rt_secret_key_value")
+    return tmp_path
+
+
+def test_doctor_refusal_handles_unwired_and_remote_targets():
+    unwired = rb._doctor_refusal("", allow_remote=False)
+    assert unwired["state"] == "NOT_WIRED"
+    remote = rb._doctor_refusal("https://example.test/mcp", allow_remote=False)
+    assert remote["state"] == "REFUSED_REMOTE"
+
+
+def test_doctor_surface_report_requires_the_complete_tool_surface():
+    complete = rb._doctor_surface_report(
+        {"schema": rb.SCHEMA, "url": rb.DEFAULT_URL},
+        sorted(rb.EXPECTED_TOOLS_V2),
+    )
+    assert complete["state"] == "OK" and complete["tools_live"] == 25
+    truncated = rb._doctor_surface_report(
+        {"schema": rb.SCHEMA, "url": rb.DEFAULT_URL},
+        sorted(rb.EXPECTED_TOOLS_V2 - {"jwt_attack"}),
+    )
+    assert truncated["state"] == "TRUNCATED"
+
+
+def test_fetch_tools_sends_tools_list_and_authenticates_request():
+    seen = []
+    server, url = _serve(["platform_health"], seen)
+    try:
+        assert rb.fetch_tools(url, key="local_test_key") == ["platform_health"]
+    finally:
+        server.shutdown()
+    assert seen[0][0] == {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+    assert seen[0][1] == "Bearer local_test_key"
+
+
+def test_doctor_ok_when_server_offers_the_full_surface(tmp_path):
+    seen = []
+    server, url = _serve(sorted(rb.EXPECTED_TOOLS_V2), seen)
+    try:
+        report = rb.doctor(_wired(tmp_path, url))
+    finally:
+        server.shutdown()
+    assert report["state"] == "OK" and report["tools_live"] == 25
+    assert seen[0][0]["method"] == "tools/list"  # lists tools, never calls one
+    assert seen[0][1] == "Bearer rt_secret_key_value"
+
+
+def test_doctor_reports_truncation_and_extras(tmp_path):
+    names = sorted(rb.EXPECTED_TOOLS_V2 - {"jwt_attack"}) + ["new_tool"]
+    server, url = _serve(names, [])
+    try:
+        report = rb.doctor(_wired(tmp_path, url))
+    finally:
+        server.shutdown()
+    assert report["state"] == "TRUNCATED"
+    assert report["surface"]["missing"] == ["jwt_attack"]
+    assert report["surface"]["unexpected"] == ["new_tool"]
+
+
+def test_doctor_unreachable_and_not_wired(tmp_path):
+    assert rb.doctor(tmp_path)["state"] == "NOT_WIRED"
+    down = _wired(tmp_path, "http://127.0.0.1:9/api/mcp")
+    assert rb.doctor(down, timeout=0.5)["state"] == "UNREACHABLE"
+
+
+def test_doctor_refuses_to_send_the_key_off_loopback(tmp_path):
+    calls = []
+    rb.wire(tmp_path, url="http://203.0.113.9:8901/api/mcp", key="rt_k")
+    report = rb.doctor(tmp_path, fetch=lambda *a: calls.append(a) or [])
+    assert report["state"] == "REFUSED_REMOTE" and calls == []
+    allowed = rb.doctor(tmp_path, allow_remote=True, fetch=lambda *a: [])
+    assert allowed["state"] == "TRUNCATED"
+
+
+def test_parse_tools_reads_sse_replies():
+    raw = 'event: message\ndata: {"result": {"tools": [{"name": "a"}, "b"]}}\n\n'
+    assert rb.parse_tools(raw, "text/event-stream") == ["a", "b"]
+    with pytest.raises(ValueError):
+        rb.parse_tools('{"result": {}}')
+
+
+def test_status_never_returns_the_key(tmp_path):
+    _wired(tmp_path, rb.DEFAULT_URL)
+    info = rb.status(tmp_path)
+    assert info["wired"] and info["key_present"] and info["recipe_present"]
+    assert "rt_secret_key_value" not in json.dumps(info)
+    assert rb.status(tmp_path / "other")["wired"] is False
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+def test_wire_makes_the_config_owner_only(tmp_path):
+    _wired(tmp_path, rb.DEFAULT_URL)
+    mode = (tmp_path / ".factory" / "mcp.json").stat().st_mode & 0o777
+    assert mode == 0o600 and rb.status(tmp_path)["config_mode"] == "owner-only"
+
+
+def test_key_resolution_order(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "nohome"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "nohome"))
+    monkeypatch.delenv(rb.KEY_ENV, raising=False)
+    with pytest.raises(ValueError, match="no agent key"):
+        rb.resolve_key()
+    monkeypatch.setenv(rb.KEY_ENV, "from_env")
+    assert rb.resolve_key() == "from_env"
+    key_file = tmp_path / "k"
+    key_file.write_text("from_file\n", encoding="utf-8")
+    assert rb.resolve_key(key_file=str(key_file)) == "from_file"
+    assert rb.resolve_key(key="explicit", key_file=str(key_file)) == "explicit"
+
+
+def test_factory_redteam_command_end_to_end(tmp_path, capsys, monkeypatch):
+    monkeypatch.delenv(rb.KEY_ENV, raising=False)
+    ws = str(tmp_path)
+    assert factory_main(["redteam", "status", "--workspace", ws, "--json"]) == 2
+    capsys.readouterr()
+    assert factory_main(["redteam", "wire", "--workspace", ws, "--key", "k1"]) == 0
+    capsys.readouterr()
+    assert factory_main(["redteam", "status", "--workspace", ws, "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["wired"] is True
+    server, url = _serve(sorted(rb.EXPECTED_TOOLS_V2)[:-1], [])
+    try:
+        args = ["redteam", "doctor", "--workspace", ws, "--url", url, "--json"]
+        assert factory_main(args) == 1
+        assert json.loads(capsys.readouterr().out)["state"] == "TRUNCATED"
+    finally:
+        server.shutdown()

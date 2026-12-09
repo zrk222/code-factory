@@ -139,17 +139,9 @@ export function assertStructuralParity(first, repeat) {
   if (differing) throw new Error(`Native report or source coverage changed on repeat (${differing})`);
 }
 
-function main([image, output, target]) {
-  const language = {
-    'codeql-java-worker': 'java',
-    'codeql-csharp-worker': 'csharp',
-    'codeql-go-worker': 'go',
-    'codeql-rust-worker': 'rust',
-  }[target];
-  if (!image || !output || !language) throw new Error('Specify image, output, and a compiled CodeQL target');
-  const fixtures = {
-    java: { 'Example.java': 'public class Example { int sum(int x, int y) { return x + y; } }\n',
-      'Controls.java': `import java.net.URL;
+export const javaStructuralFixture = {
+  'Example.java': 'public class Example { int sum(int x, int y) { return x + y; } }\n',
+  'Controls.java': `import java.net.URL;
 import com.microfocus.sv.svconfigurator.serverclient.impl.CommandExecutorFactory;
 class Controls {
   Object legacy(URL url) { return new CommandExecutorFactory().createCommandExecutor(url, null); }
@@ -160,13 +152,25 @@ class OtherFactory {
   Object createCommandExecutor(URL url, Object context) { return new Object(); }
 }
 `,
-      'CommandExecutorFactory.java': `package com.microfocus.sv.svconfigurator.serverclient.impl;
+  'CommandExecutorFactory.java': `package com.microfocus.sv.svconfigurator.serverclient.impl;
 import java.net.URL;
 public class CommandExecutorFactory {
   public Object createCommandExecutor(URL address, Object context) { return new Object(); }
   public Object createCommandExecutor(URL address, boolean trustAll, Object context) { return new Object(); }
 }
-` },
+`,
+};
+
+function main([image, output, target]) {
+  const language = {
+    'codeql-java-worker': 'java',
+    'codeql-csharp-worker': 'csharp',
+    'codeql-go-worker': 'go',
+    'codeql-rust-worker': 'rust',
+  }[target];
+  if (!image || !output || !language) throw new Error('Specify image, output, and a compiled CodeQL target');
+  const fixtures = {
+    java: javaStructuralFixture,
     csharp: { 'FrameWriter.cs': `using System;
 class FrameWriter {
     void WriteInt32(int value) { }
@@ -294,20 +298,7 @@ class PolicyControls {
       receipt.peer_certificate_control = verifyGoPeerCertificate(runs[0].sarif);
     }
     if (language === 'java') {
-      const rule = 'factory/java/svconfigurator-legacy-tls';
-      const cwe = 'external/cwe/cwe-295';
-      const alerts = runs[0].sarif.runs.flatMap(run => run.results ?? []).filter(result => result.ruleId === rule);
-      const locations = alerts.flatMap(alert => alert.locations ?? []).map(({ physicalLocation }) => {
-        const region = physicalLocation?.region;
-        return [physicalLocation?.artifactLocation?.uri, region?.startLine, region?.startColumn, region?.endColumn];
-      });
-      const metadata = runs[0].sarif.runs.flatMap(run => run.tool.driver.rules ?? [])
-        .filter(descriptor => descriptor.id === rule);
-      if (alerts.length !== 1 || !isDeepStrictEqual(locations, [['Controls.java', 4, 35, 96]])
-          || metadata.length !== 1 || !metadata[0].properties?.tags?.includes(cwe)) {
-        throw new Error('Expected one exact legacy TLS finding with CWE-295 and clean verified and unrelated controls');
-      }
-      receipt.legacy_tls_control = { rule, cwe, locations };
+      receipt.legacy_tls_control = verifyJavaLegacyTls(runs[0].sarif);
     }
     if (language === 'csharp') {
       const rule = 'factory/cs/unchecked-binary-frame-length';
@@ -334,6 +325,23 @@ class PolicyControls {
   }
   console.log(JSON.stringify({ state: receipt.state, image_id: receipt.image_id, error: receipt.error }));
   process.exitCode = receipt.state === 'PASS' ? 0 : 1;
+}
+
+export function verifyJavaLegacyTls(sarif) {
+  const rule = 'factory/java/svconfigurator-legacy-tls';
+  const cwe = 'external/cwe/cwe-295';
+  const alerts = sarif.runs.flatMap(run => run.results ?? []).filter(result => result.ruleId === rule);
+  const locations = alerts.flatMap(alert => alert.locations ?? []).map(({ physicalLocation }) => {
+    const region = physicalLocation?.region;
+    return [physicalLocation?.artifactLocation?.uri, region?.startLine, region?.startColumn, region?.endColumn];
+  });
+  const metadata = sarif.runs.flatMap(run => run.tool.driver.rules ?? [])
+    .filter(descriptor => descriptor.id === rule);
+  if (alerts.length !== 1 || !isDeepStrictEqual(locations, [['Controls.java', 4, 35, 96]])
+      || metadata.length !== 1 || !metadata[0].properties?.tags?.includes(cwe)) {
+    throw new Error('Expected one exact legacy TLS finding with CWE-295 and clean verified and unrelated controls');
+  }
+  return { rule, cwe, locations };
 }
 
 export function verifyGoBuildOptions(sarif) {

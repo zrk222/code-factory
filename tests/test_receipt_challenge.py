@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 from factoryline.cli import main
 from factoryline.enterprise_receipts import canonical_json
-from factoryline.receipt_challenge import MUTATION_GATE_SCHEMA, verify_receipt_mutations
+from factoryline.signed_receipts import MUTATION_GATE_SCHEMA, verify_receipt_mutations
 from factoryline.receipt_index import build_receipt_index
 import pytest
 from factoryline.runtime_audit import runtime_audit_status
@@ -48,7 +48,7 @@ def test_verify_receipts_cli_emits_json_and_fails_when_a_mutant_survives(
     assert output["marker"] == "RECEIPT_MUTATIONS_REJECTED"
 
     monkeypatch.setattr(
-        "factoryline.receipt_challenge.verify_receipt_mutations",
+        "factoryline.signed_receipts.verify_receipt_mutations",
         lambda root, out=None: {
             "schema": MUTATION_GATE_SCHEMA,
             "passed": False,
@@ -65,7 +65,7 @@ def test_verify_receipts_cli_emits_json_and_fails_when_a_mutant_survives(
 def test_unclassified_mutation_failure_cannot_be_reported_as_a_pass(
     tmp_path: Path, monkeypatch
 ) -> None:
-    from factoryline import receipt_challenge
+    from factoryline import signed_receipts as receipt_challenge
 
     original = receipt_challenge.verify_receipt_v2
     calls = 0

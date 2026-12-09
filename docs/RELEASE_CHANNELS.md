@@ -23,7 +23,7 @@ not turn a source merge into release approval.
 | Channel | Artifact or surface | Release path | Success evidence |
 | --- | --- | --- | --- |
 | GitHub | Source tag, wheel, sdist, media and any editor packages included in the selected release mode | Dispatch `publish.yml` with an existing draft tag; its protected publisher attaches the verified bundle and publishes the release after PyPI | Public release URL and green workflow |
-| PyPI | `factoryline-code-factory==0.52.4` | Trusted Publishing from `publish.yml` | PyPI project version and attestation |
+| PyPI | `factoryline-code-factory==0.52.5` | Trusted Publishing from `publish.yml` | PyPI project version and attestation |
 | Official MCP Registry | `io.github.zrk222/code-factory` local stdio descriptor | Post-PyPI GitHub OIDC job in `publish.yml` | Public registry entry and green registry job |
 | Hugging Face | Static Code Factory Space | Manually dispatch the `huggingface` environment workflow | Green Space workflow and public Space |
 | Zenodo | Versioned source archive under concept DOI | GitHub release integration | Public version record; concept DOI remains stable |
@@ -33,9 +33,9 @@ not turn a source merge into release approval.
 | OpenCode | Native `code-factory-opencode` plugin 0.1.0 | Build a self-contained module and install under `.opencode/plugins/`; publish a registry package only after registry authentication and independent receipt | Project plugin loads and CF/ForgeLine lanes run or report exact limits |
 | Product Hunt | Product page, gallery, and YouTube link | Signed-in maker editor | Public page visibly reflects the new copy/media |
 
-### Core 0.52.4 and editor 1.4.0
+### Core 0.52.5 and editor 1.4.0
 
-Core 0.52.4 includes verified HSF decision receipts, live brick handoffs,
+Core 0.52.5 includes verified HSF decision receipts, live brick handoffs,
 source-role classification for Janitor history leads, and more efficient signed
 local OpenGrep execution.
 
@@ -158,7 +158,7 @@ available for a later release; the 4-per-30-day cap and 7-day minimum remain in
 force. Historical exception receipts and already published tags/artifacts are
 retained as immutable records; this policy does not change their status.
 
-The owner approved a one-time exception for v0.52.4 on Dec 7, 2026 for GitHub
+The owner approved a one-time exception for v0.52.5 on Dec 7, 2026 for GitHub
 and PyPI. It requires core-only owner dispatch, the exact source tag, the
 protected PyPI environment and an expiring run receipt. The normal build, test
 and signing gates still apply.

@@ -221,3 +221,409 @@ def test_native_e2e_cli_is_json_safe_and_returns_one_for_a_hollow_check(
     assert output["receipt"]["marker"] == "HOLLOW_E2E_TEST"
     assert output["artifacts"]["marker"] == "E2E_PROOF_ARTIFACTS_WRITTEN"
     assert "_captures" not in output["receipt"]
+
+
+def test_reviewed_go_project_receipt(tmp_path):
+    import shutil
+    import subprocess
+    from factoryline.e2e_proof import run_native_first_proof
+    from factoryline.studio import _latest_reviewed_proof
+
+    if not shutil.which("go"):
+        pytest.skip("Go toolchain unavailable")
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / "go.mod").write_text("module example.test/shipping\n\ngo 1.20\n")
+    source = "package shipping\nfunc Free(total int) bool { return total >= 50 }\n"
+    (tmp_path / "shipping.go").write_text(source)
+    (tmp_path / "shipping_test.go").write_text(
+        'package shipping\nimport "testing"\nfunc TestShipping(t *testing.T) {\n'
+        ' if !Free(50) { t.Errorf("threshold excluded") }\n}\n'
+    )
+    subprocess.run(["git", "-C", str(tmp_path), "add", "."], check=True)
+    manifest = {
+        "schema": "factory.native-mutant.v1",
+        "language": "go",
+        "source_path": "shipping.go",
+        "test_path": "shipping_test.go",
+        "test_name": "TestShipping",
+        "original": "total >= 50",
+        "replacement": "total > 50",
+    }
+    (tmp_path / "mutant.json").write_text(json.dumps(manifest))
+    result = run_native_first_proof(tmp_path, Path("mutant.json"))
+    assert result["status"] == "CAUGHT", result
+    assert [phase["observation"] for phase in result["phases"]] == [
+        "passed",
+        "assertion",
+        "passed",
+    ]
+    assert (tmp_path / "shipping.go").read_text() == source
+    assert _latest_reviewed_proof(tmp_path)["status"] == "CAUGHT"
+    (tmp_path / "go.mod").write_text("module example.test/changed\n\ngo 1.20\n")
+    assert _latest_reviewed_proof(tmp_path)["status"] == "STALE"
+
+
+@pytest.mark.parametrize("language,extension", [("java", "java"), ("php", "php")])
+def test_native_xml_requires_named_assertion(tmp_path, language, extension):
+    from factoryline.e2e_proof import _native_xml_result
+
+    reports = tmp_path / "target/surefire-reports" if language == "java" else tmp_path
+    reports.mkdir(parents=True, exist_ok=True)
+    report = reports / ("TEST-ShippingTest.xml" if language == "java" else "result.xml")
+    test = Path("ShippingTest." + extension)
+    for body, outcome in [
+        ("", "passed"),
+        ('<failure type="org.opentest4j.AssertionFailedError"/>', "assertion"),
+        ('<failure type="RuntimeException"/>', "incomplete"),
+        ('<error type="TypeError"/>', "incomplete"),
+        ("<skipped/>", "incomplete"),
+    ]:
+        report.write_text(
+            f'<testsuite><testcase classname="ShippingTest" name="testFree">{body}</testcase></testsuite>'
+        )
+        assert (
+            _native_xml_result(language, reports, tmp_path, test, "testFree") == outcome
+        )
+        assert (
+            _native_xml_result(language, reports, tmp_path, test, "testOther")
+            == "incomplete"
+        )
+
+
+def test_java_native_trial_uses_bounded_disposable_maven_cache(tmp_path, monkeypatch):
+    import shutil
+
+    from factoryline import e2e_proof, runtime_audit_process
+
+    home = tmp_path / "host"
+    host_repository = home / ".m2/repository"
+    artifact = host_repository / "org/example/dependency.jar"
+    artifact.parent.mkdir(parents=True)
+    artifact.write_bytes(b"host-cache")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setattr(shutil, "which", lambda name: "mvn" if name == "mvn" else None)
+
+    parent = tmp_path / "proof-run"
+    parent.mkdir()
+    observed = {}
+
+    def run(argv, cwd, timeout, workdir, *, stdout_path, **kwargs):
+        assert "--offline" in argv
+        local_arg = next(arg for arg in argv if arg.startswith("-Dmaven.repo.local="))
+        repository = Path(local_arg.split("=", 1)[1])
+        repository.relative_to(parent)
+        assert repository != host_repository
+        assert (repository / "org/example/dependency.jar").read_bytes() == b"host-cache"
+        (repository / "org/example/dependency.jar").write_bytes(b"trial-write")
+        observed["repository"] = repository
+        stdout_path.write_text("", encoding="utf-8")
+        return {"exit_code": 0}
+
+    monkeypatch.setattr(runtime_audit_process, "run_bounded_command", run)
+    monkeypatch.setattr(
+        runtime_audit_process,
+        "validate_production_mutation_process",
+        lambda process: True,
+    )
+    monkeypatch.setattr(e2e_proof, "_native_observation", lambda *args: "passed")
+    result = e2e_proof._native_trial(
+        parent,
+        "baseline",
+        {"ShippingTest.java": b"class ShippingTest {}"},
+        {
+            "language": "java",
+            "test_path": "ShippingTest.java",
+            "test_name": "testFree",
+            "timeout_s": 10,
+        },
+    )
+
+    assert result["observation"] == "passed", result
+    assert observed["repository"].is_dir()
+    assert artifact.read_bytes() == b"host-cache"
+
+
+def test_private_maven_repository_rejects_cache_over_budget(tmp_path, monkeypatch):
+    from factoryline import e2e_proof
+
+    home = tmp_path / "host"
+    (home / ".m2/repository").mkdir(parents=True)
+    (home / ".m2/repository/cache.bin").write_bytes(b"too large")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setattr(e2e_proof, "MAX_MAVEN_REPOSITORY_BYTES", 4)
+
+    with pytest.raises(ValueError, match="isolated-copy limit"):
+        e2e_proof._private_maven_repository(tmp_path, "baseline")
+
+
+def test_private_maven_repository_rejects_entry_count_over_budget(
+    tmp_path, monkeypatch
+):
+    from factoryline import e2e_proof
+
+    home = tmp_path / "host"
+    repository = home / ".m2/repository"
+    repository.mkdir(parents=True)
+    for index in range(3):
+        (repository / f"entry-{index}.pom").write_text("", encoding="utf-8")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setattr(e2e_proof, "MAX_MAVEN_REPOSITORY_ENTRIES", 2)
+
+    with pytest.raises(ValueError, match="entry isolated-copy limit"):
+        e2e_proof._private_maven_repository(tmp_path, "baseline")
+
+
+def test_maven_cache_copy_rejects_changed_entry_identity():
+    from factoryline.e2e_proof import _maven_windows_validate
+
+    opened = {
+        "volume": 1,
+        "file_id": 2,
+        "attributes": 32,
+        "size": 8,
+        "creation": 3,
+        "write": 4,
+        "change": 5,
+    }
+    enumerated = {**opened, "file_id": 9}
+
+    with pytest.raises(ValueError, match="changed during isolated copy"):
+        _maven_windows_validate(opened, False, enumerated, volume=1)
+
+
+def test_maven_cache_copy_rejects_changed_entry_metadata():
+    from factoryline.e2e_proof import _maven_windows_validate
+
+    enumerated = {
+        "volume": 1,
+        "file_id": 2,
+        "attributes": 32,
+        "size": 8,
+        "creation": 3,
+        "write": 4,
+        "change": 5,
+    }
+    opened = {**enumerated, "write": 6}
+
+    with pytest.raises(ValueError, match="write"):
+        _maven_windows_validate(opened, False, enumerated, volume=1)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX cache race check")
+def test_maven_posix_repository_rejects_file_changed_after_stat(tmp_path, monkeypatch):
+    import os
+
+    from factoryline.e2e_proof import _maven_posix_repository
+
+    source = tmp_path / "host" / ".m2" / "repository"
+    source.mkdir(parents=True)
+    cache_file = source / "sentinel.pom"
+    cache_file.write_bytes(b"original")
+    destination = tmp_path / "isolated"
+    destination.mkdir()
+    real_open = os.open
+    changed = False
+
+    def mutate_before_open(path, flags, *args, **kwargs):
+        nonlocal changed
+        if path == "sentinel.pom" and kwargs.get("dir_fd") is not None and not changed:
+            changed = True
+            cache_file.write_bytes(b"replaced")
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", mutate_before_open)
+    with pytest.raises(ValueError, match="changed during isolated copy"):
+        _maven_posix_repository(source, destination)
+    assert changed
+    assert not tuple(destination.iterdir())
+
+
+@pytest.mark.skipif(
+    sys.platform != "win32", reason="Windows handle-relative path check"
+)
+def test_maven_windows_repository_rejects_ancestor_junction(tmp_path):
+    import subprocess
+
+    from factoryline.e2e_proof import _maven_windows_repository
+
+    home = tmp_path / "home"
+    home.mkdir()
+    outside = tmp_path / "outside"
+    (outside / "repository").mkdir(parents=True)
+    (outside / "repository" / "sentinel.pom").write_text("sentinel", encoding="utf-8")
+    junction = home / ".m2"
+    subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(junction), str(outside)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    destination = tmp_path / "isolated"
+    destination.mkdir()
+
+    try:
+        with pytest.raises(ValueError, match="link"):
+            _maven_windows_repository(junction / "repository", destination)
+        assert not tuple(destination.iterdir())
+    finally:
+        junction.rmdir()
+
+
+@pytest.mark.skipif(
+    sys.platform != "win32", reason="Windows handle-relative race check"
+)
+def test_maven_windows_repository_rejects_file_changed_after_enumeration(
+    tmp_path, monkeypatch
+):
+    from factoryline import e2e_proof
+
+    source = tmp_path / "host" / ".m2" / "repository"
+    source.mkdir(parents=True)
+    cache_file = source / "sentinel.pom"
+    cache_file.write_bytes(b"original")
+    destination = tmp_path / "isolated"
+    destination.mkdir()
+    real_open = e2e_proof._maven_windows_open_relative
+    changed = False
+
+    def mutate_before_open(api, parent, name, directory, expected=None, volume=None):
+        nonlocal changed
+        if name == cache_file.name and not directory and not changed:
+            changed = True
+            cache_file.write_bytes(b"replaced")
+        return real_open(api, parent, name, directory, expected, volume)
+
+    monkeypatch.setattr(e2e_proof, "_maven_windows_open_relative", mutate_before_open)
+    with pytest.raises(ValueError, match="changed during isolated copy"):
+        e2e_proof._maven_windows_repository(source, destination)
+    assert changed
+    assert not tuple(destination.iterdir())
+
+
+def test_java_native_trial_returns_incomplete_when_cache_exceeds_limit(
+    tmp_path, monkeypatch
+):
+    import shutil
+
+    from factoryline import e2e_proof, runtime_audit_process
+
+    home = tmp_path / "host"
+    cache_file = home / ".m2/repository/large.pom"
+    cache_file.parent.mkdir(parents=True)
+    cache_file.write_bytes(b"too large")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setattr(shutil, "which", lambda name: "mvn")
+    monkeypatch.setattr(e2e_proof, "MAX_MAVEN_REPOSITORY_BYTES", 1)
+    monkeypatch.setattr(
+        runtime_audit_process,
+        "run_bounded_command",
+        lambda *args, **kwargs: pytest.fail(
+            "Maven must not run on an incomplete cache"
+        ),
+    )
+
+    parent = tmp_path / "proof-run"
+    parent.mkdir()
+    row = e2e_proof._native_trial(
+        parent,
+        "baseline",
+        {"ShippingTest.java": b"class ShippingTest {}"},
+        {
+            "language": "java",
+            "test_path": "ShippingTest.java",
+            "test_name": "testFree",
+            "timeout_s": 10,
+        },
+    )
+
+    assert row["observation"] == "incomplete"
+    assert row["process"]["exit_code"] is None
+    assert "byte isolated-copy limit" in row["process"]["isolation_error"]
+
+
+def test_native_ruby_error_never_counts_as_assertion(tmp_path):
+    from factoryline.e2e_proof import _native_observation
+
+    manifest = {
+        "language": "ruby",
+        "test_name": "test_free",
+        "test_path": "test/shipping_test.rb",
+    }
+    output = (
+        "ShippingTest#test_free = 0.00 s = F\nFailure:\nShippingTest#test_free [test/shipping_test.rb:7]:\n"
+        "Expected false to be truthy\n1 runs, 1 assertions, 1 failures, 0 errors, 0 skips"
+    )
+    assert _native_observation(manifest, output, tmp_path, tmp_path) == "assertion"
+    assert (
+        _native_observation(
+            manifest, output.replace("0 errors", "1 errors"), tmp_path, tmp_path
+        )
+        == "incomplete"
+    )
+
+
+@pytest.mark.parametrize(
+    "outcomes,expected",
+    [
+        ([("passed", 0), ("passed", 0), ("passed", 0)], "MISSED"),
+        ([("passed", 0), ("incomplete", 1), ("passed", 0)], "INCOMPLETE"),
+        ([("passed", 0), ("assertion", 1), ("incomplete", 1)], "INCOMPLETE"),
+        ([("incomplete", None)], "INCOMPLETE"),
+    ],
+)
+def test_reviewed_native_status_requires_complete_sequence(
+    tmp_path, monkeypatch, outcomes, expected
+):
+    from factoryline import e2e_proof
+
+    (tmp_path / "shipping.rb").write_text("def free(total)\n total >= 50\nend\n")
+    (tmp_path / "shipping_test.rb").write_text("def test_free\n assert free(50)\nend\n")
+    manifest = {
+        "schema": "factory.native-mutant.v1",
+        "language": "ruby",
+        "source_path": "shipping.rb",
+        "test_path": "shipping_test.rb",
+        "test_name": "test_free",
+        "original": "total >= 50",
+        "replacement": "total > 50",
+    }
+    (tmp_path / "mutant.json").write_text(json.dumps(manifest))
+    replies = iter(outcomes)
+
+    def trial(parent, phase, files, manifest):
+        observation, code = next(replies)
+        assert (b"total > 50" in files["shipping.rb"]) == (phase == "mutant")
+        return {
+            "phase": phase,
+            "observation": observation,
+            "process": {"exit_code": code},
+        }
+
+    monkeypatch.setattr(e2e_proof, "_native_trial", trial)
+    paths = ("shipping.rb", "shipping_test.rb")
+    result = e2e_proof.run_native_first_proof(
+        tmp_path, Path("mutant.json"), snapshot_paths=paths
+    )
+    assert result["status"] == expected
+    assert result["snapshot_sha256"] == e2e_proof.native_snapshot_sha256(
+        tmp_path, paths
+    )
+    assert Path(result["receipt_path"]).is_file()
+
+
+def test_read_native_manifest_rejects_paths_outside_the_project(tmp_path):
+    from factoryline.e2e_proof import read_native_manifest
+
+    manifest = dict(
+        schema="factory.native-mutant.v1",
+        language="go",
+        source_path="../other.go",
+        test_path="shipping_test.go",
+        test_name="TestBoundary",
+        original="n >= 50",
+        replacement="n > 50",
+    )
+    (tmp_path / "review.json").write_text(json.dumps(manifest))
+    (tmp_path / "shipping_test.go").write_text("package shipping")
+    with pytest.raises(ValueError, match="invalid relative native source"):
+        read_native_manifest(tmp_path, Path("review.json"))
