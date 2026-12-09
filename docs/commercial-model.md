@@ -1,7 +1,11 @@
 # Code Factory commercial model: decision record
 
-November 21, 2026. Status: recorded and implemented **disabled**. No
-enforcement, billing, telemetry, checkout or license replacement is active.
+November 21, 2026 (approved model) and December 8, 2026 (Stripe launch
+decision). Status: **launch branch** (`stripe-launch-2027-01-02`) — built,
+not merged, not published. Monetization starts **January 2, 2027** via
+Stripe. Nothing is charged before that date: the bundled policy returns
+`PRELAUNCH_FREE` until January 2, 2027, so the branch is safe to merge
+earlier.
 
 ## Published Python package licenses
 
@@ -18,39 +22,63 @@ when the SPDX field supplies the declaration. [Metadata standard](https://peps.p
 | [HSF](https://pypi.org/project/code-factory-3-compile/0.5.5/) | 0.5.5 | MIT OR Apache-2.0 | 3.11+ |
 | [Prestige](https://pypi.org/project/code-factory-4-design/0.8.0/) | 0.8.0 | MIT OR Apache-2.0 | 3.11+ |
 
-The full `factoryline-code-factory[factory]` installation requires Python 3.11
+(The table is the November 21, 2026 snapshot.) The full
+`factoryline-code-factory[factory]` installation requires Python 3.11
 or newer. The core-only installation supports Python 3.10 or newer.
-The [November 21 commercial policy](../commercial-policy.v1.json) is a separate
-source record with activation disabled.
+The [November 21 commercial policy](../commercial-policy.v1.json) is now
+superseded by the launch policy (revision `2026-12-08-stripe-launch`).
 
 ## Approved model
 
 Approved by the project owner on November 21, 2026 (WhatsApp, model proposal
 accepted with "Yes"; implementation and commit requested with "Resolve and
-commit"):
+commit"), and the launch shape decided by the owner on December 8, 2026
+("Set the monetization with stripe for cf to start Jan 2nd for full suite
+but keep basic free with 2 full security scans inc."):
 
-- **Free:** 5 complete proof workflows per person per calendar month (UTC).
-- **Paid:** 100 workflows per named human seat per month at **US$12.95** per
-  seat, starting **January 1, 2027**. Everything before that date is free.
+- **Basic (free):** 5 complete proof workflows **plus 2 full security
+  scans** per person per calendar month (UTC).
+- **Full suite (paid):** 100 proof workflows **and 100 full security
+  scans** per named human seat per month at **US$12.95** per seat,
+  starting **January 2, 2027**. Everything before that date is free.
+- **Counting units, precisely.** A `workflow` is one Proof Agent run
+  (`execute_proof_agent`) that reaches a terminal result. A `scan` is one
+  `factory scan` invocation that executes analysis (deep or `--static-only`,
+  workspace only, any output format). A scan that completes — even
+  with blocking findings or an incomplete verdict — counts once. A scan
+  that fails with a tool error, and a rejected start, never counts.
+  Interface-only invocations (`--output-contract`, `--pre-commit-config`)
+  run no analysis and are never counted. `first-proof` is unmetered: it is
+  the free check that shows whether a test catches a deliberate break.
+  `factory scan --staged` and `factory ops janitor guard` stay unmetered.
 - Each workflow includes its checks and **2 repair reruns for the same change
-  within 7 days**.
+  within 7 days**. Scans have no reruns: each scan run counts.
 - One seat covers that person's **agents and devices**. The seat subject is the
   human owner; an AI agent's declared identity is never proof of subscription.
+  The subject resolves from `FACTORY_COMMERCIAL_SUBJECT`, then the local git
+  user email (best effort, so it usually matches the checkout email), then
+  the operating-system login name.
 - **Reading and exporting results stays free.** Rejected starts and internal
   tool errors never consume allowance. **No overage charges**: over allowance
   is a hard stop with an upgrade path, never a bill.
-- Personal users keep the recurring 5-workflow free allowance and can upgrade
+- Personal users keep the recurring free allowance and can upgrade
   for heavier use; the paid seat is available to individuals and businesses.
+- **Payment is Stripe.** No Stripe product, price, or checkout link exists
+  yet — creating them is the owner's step on Stripe's page once Stripe is
+  connected (see the launch checklist below). The Polar founding seats
+  ($99 one-time, live since November 28, 2026) are a separate offer and are
+  unaffected by this launch.
 
 The allowance counts are approved starting policy, not usage-tested economics.
 Promotion duration and any price lock are unspecified.
 
 ## What was built
 
-All of it disabled by default (`FACTORY_COMMERCIAL_MODE=off`; `activation:
-false` in `commercial-policy.v1.json`):
+The launch branch (revision `2026-12-08-stripe-launch` in
+`commercial-policy.v1.json`; `activation: true`,
+`prelaunch_free_until: 2027-01-02`):
 
-- `commercial-policy.v1.json` — the versioned, inert policy document above.
+- `commercial-policy.v1.json` — the versioned launch policy document.
 - `factoryline/enterprise_enforcement.py` — policy parsing and pure admission
   decisions: `PRELAUNCH_FREE`, `ALLOW`, `ALLOW_INCLUDED_RERUN`,
   `UPGRADE_REQUIRED`, `ENTITLEMENT_INVALID`.
@@ -69,24 +97,58 @@ false` in `commercial-policy.v1.json`):
 - `factoryline/enterprise_enforcement.py` — one admission boundary (`off` / `shadow`
   / `enforce`) combining policy, ledger and entitlements.
 - `factoryline/cli_enterprise.py` — `factory commercial plan | usage | export |
-  reset | import-entitlement | entitlements`. No purchase or activation path.
-- `factoryline/runtime_audit.py` — the Proof Agent execution route now passes
+  reset | import-entitlement | entitlements`, plus the launch additions
+  `activate` (redeem a license key against the entitlement service) and
+  `serve` (run the entitlement service). `plan` now reports scans, the
+  payment provider (`stripe`), the checkout URL (null until the owner
+  creates the Stripe payment link), and the effective mode. `usage` shows
+  per-unit usage (workflows and scans).
+- `factoryline/runtime_audit.py` — the Proof Agent execution route passes
   through the gate after safety preflight and before dispatch, settling once
   at the terminal result.
+- `factoryline/cli_first_lap.py` — `factory scan` passes through the scan
+  gate after the interface-only branches and before any analysis runs.
+  Over allowance, the scan is refused before dispatch with a clear upgrade
+  message and exit code 3.
+- `factoryline/cli_bootstrap.py` — the launch-default mode: an explicit
+  `FACTORY_COMMERCIAL_MODE` always wins; otherwise the CLI defaults to
+  `enforce` once the policy is active and the launch date has passed, and
+  to `off` before that. Also resolves the human seat subject.
+- `factoryline/enterprise_enforcement.py` — scan metering: the scan policy
+  (bundled policy with the scan allowances in place), the separate scan
+  ledger (`~/.factoryline/commercial/scans`), one reservation per workspace invocation, and
+  scan-worded refusal messages.
+- `factoryline/cli_enterprise.py` — the hosted Stripe webhook ->
+  entitlement service (stdlib HTTP server; no `stripe` package needed).
+  Verifies the Stripe webhook signature, mints a license key on
+  `checkout.session.completed`, issues a one-billing-period signed
+  entitlement on `customer.subscription.created/updated` (active/trialing),
+  revokes the stored entitlement on `customer.subscription.deleted`, and
+  serves `POST /activate` for license-key redemption. No Stripe API calls
+  server-side and no Stripe secret key on the service. **The service is
+  built, not deployed** — deployment is an owner step (see below).
 
 ## Honest boundaries
 
 - **Soft local enforcement only.** The ledger is a transparent local file. A
   determined user can reset it (`factory commercial reset --yes` is explicit
-  and visible), and it cannot see other devices. Reliable cross-device limits
-  require a separately approved account/entitlement service with its own
-  privacy, retention, outage and billing design; that service is **not built
-  or authorized** by this change.
-- **Coverage is one route.** The gate is wired into the Proof Agent execution
-  route (`cli_agent.run` -> `execute_proof_agent`). Other execution routes
-  (direct runtime-audit commands, assembly/repair paths, IDE subprocesses, CI)
-  are **not** wrapped; no global quota is claimed. Read-only MCP gains no
-  execution authority.
+  and visible, and clears both the workflow and scan ledgers), and it cannot
+  see other devices. The paid seat itself is not forgeable — it is a signed
+  entitlement whose issuer key never leaves the entitlement service — but
+  usage counts stay local until a hosted metering service exists. Reliable
+  cross-device limits require that hosted service with its own privacy,
+  retention, outage and billing design; the webhook/issuance half is built
+  (`cli_enterprise.py`), the hosted metering half is not.
+- **Coverage is two routes.** The gate is wired into the Proof Agent
+  execution route (`cli_agent.run` -> `execute_proof_agent`) and the
+  `factory scan` route (`cli_first_lap._run_scan`). Other execution routes
+  (direct runtime-audit commands, assembly/repair paths, IDE subprocesses,
+  CI) are **not** wrapped; no global quota is claimed. Read-only MCP gains
+  no execution authority. The repo's own CI runs `factory first-proof`
+  only, which is unmetered, so metering does not break the repo's CI.
+- **Pre-commit and CI.** Use `factory scan --staged` or the Janitor guard for
+  unmetered checks. A full workspace scan uses quota regardless of output
+  format. An entitlement or quota refusal exits 3 before analysis starts.
 - **Proof integrity is untouched.** Quota status never changes a finding,
   never skips a check or negative control, never interrupts an admitted run,
   and never hides existing receipts. Payment status never replaces signed-plan
@@ -99,6 +161,56 @@ false` in `commercial-policy.v1.json`):
   different plan is a new workflow. The Proof Agent route currently always
   admits as a new workflow; included reruns are supported by the gate API for
   callers that supply the original workflow reference.
+- **The RED-TEAM MCP Pro paywall is separate.** PR #611 tiers a different
+  product (RED-TEAM MCP, 2 free full passes, Pro paywall) with its own
+  undecided price. It is not part of this launch and is not folded in.
+
+## Launch checklist (owner steps, after Stripe is connected)
+
+1. **Connect Stripe** on Stripe's page (the unblocker for everything below).
+2. **Create the product** "Code Factory — Full Suite" and a recurring
+   **$12.95/month price**. Copy the price ID.
+3. **Create a payment link** for that price. Set the payment link metadata
+   `seat_subject` to the buyer's email where possible (the service also
+   falls back to the checkout customer email).
+4. **Deploy the entitlement service** with `factory commercial serve`
+   on a host with a public HTTPS URL. Generate the issuer key material
+   (Ed25519) and set: `FACTORY_ENTITLEMENT_SIGNING_KEY_PATH`,
+   `FACTORY_ENTITLEMENT_KEYID`, `FACTORY_ENTITLEMENT_IDENTITY`,
+   `FACTORY_ENTITLEMENT_ISSUER`, `FACTORY_ENTITLEMENT_COVERED_MIN`,
+   `FACTORY_ENTITLEMENT_COVERED_MAX` (must cover the launch release
+   version), `FACTORY_ENTITLEMENT_STRIPE_PRICE_IDS` (comma-separated IDs of
+   the exact Code Factory recurring prices), `STRIPE_WEBHOOK_SECRET`, and the
+   state path. The service rejects subscriptions whose items do not match this
+   allowlist. Buyers should activate against the deployed HTTPS service URL,
+   not the local-only default: pass `--service-url <production HTTPS URL>` or
+   set `FACTORY_ENTITLEMENT_SERVICE_URL`.
+   Keep the signing private key off every client machine.
+5. **Add the Stripe webhook endpoint** `POST <service>/stripe-webhook`,
+   subscribed to `checkout.session.completed`,
+   `customer.subscription.created`, `customer.subscription.updated`,
+   `customer.subscription.deleted`, and `invoice.payment_failed`. Copy the
+   endpoint's signing secret into `STRIPE_WEBHOOK_SECRET`.
+6. **Set the checkout URL** in `factory commercial plan` (the
+   `checkout_url` field is null until the payment link exists) and in any
+   upgrade message shown to users.
+7. **Test end to end** with a real $12.95 checkout: license key minted,
+   entitlement issued, `factory commercial activate --license-key <key>`
+   imports it, and a 6th proof workflow / 3rd scan is admitted.
+8. **Deliver license keys** to buyers (the service stores them in its
+   state file; email / success-page delivery is the operator's step).
+   Before running paid workflows, set `FACTORY_COMMERCIAL_SUBJECT` and the
+   Proof Agent mission owner to the exact subject carried by the signed
+   entitlement. Renewal updates the service-side copy only; buyers must run
+   `factory commercial activate --license-key <key> --service-url <service URL>`
+   again before the imported entitlement expires.
+9. **Decide the launch release version** (0.53.0 expected) and confirm the
+   entitlement `covered_versions` range includes it; a buyer whose
+   entitlement does not cover their installed version gets
+   `ENTITLEMENT_INVALID`.
+10. **Keep Polar founding seats live** ($99 one-time, manual activation,
+    50-seat cap enforced manually) — they are a separate offer; do not
+    point them at the Stripe flow.
 
 ## License route
 
@@ -116,7 +228,9 @@ than invented:
    Prestige changes; no license switch was approved for core 0.50.0 or plugins 1.3.6).
 2. Promotion duration and renewal treatment.
 3. Counsel review of final terms; refunds, taxes, cancellation, seat
-   reassignment and shared CI use before any payment launch.
+   reassignment and shared CI use before any payment launch. Stripe tax
+   handling and the terms of service / refund policy for the $12.95 seat
+   are still open.
 
 ## Verification
 
@@ -125,4 +239,11 @@ retry, crash recovery, period rollover, clock rollback, rerun window/scope
 rules, entitlement signature/window/version validation, gate modes, and the
 Proof Agent wiring (refusal before dispatch, settlement on completion and on
 internal error, and the invariant that quota state never alters a proof
-result). See `tests/test_commercial_*.py`.
+result). See `tests/test_commercial_*.py`. The launch tests
+(`tests/test_commercial_packaging.py`) additionally cover the scan gate
+(2 scans allowed, 3rd refused, tool errors release, separate ledgers),
+the launch-default mode derivation, seat-subject resolution, Stripe
+webhook signature verification, event-to-entitlement mapping, and the
+license-key activation round-trip against a local test server. Tests are
+not executable in the sandbox used to author this branch; CI on the pull
+request must run them.
