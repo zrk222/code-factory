@@ -79,7 +79,7 @@ on:
         default: false
         type: boolean
       core_0523_cadence_exception:
-        description: Owner-approved one-time GitHub and PyPI cadence exception for v0.52.4
+        description: Owner-approved one-time GitHub and PyPI cadence exception for v0.52.5
         required: false
         default: false
         type: boolean
@@ -317,9 +317,9 @@ jobs:
               print("Owner-authorized v0.52.2 core cadence exception admitted")
               raise SystemExit(0)
           if os.environ.get("CORE_0523_EXCEPTION") == "true":
-              if (os.environ.get("RELEASE_TAG"), os.environ.get("GITHUB_ACTOR"), os.environ.get("CORE_ONLY")) != ("v0.52.4", "zrk222", "true"):
-                  raise SystemExit("v0.52.4 cadence exception requires owner dispatch in core-only mode")
-              print("Owner-authorized v0.52.4 core cadence exception admitted")
+              if (os.environ.get("RELEASE_TAG"), os.environ.get("GITHUB_ACTOR"), os.environ.get("CORE_ONLY")) != ("v0.52.5", "zrk222", "true"):
+                  raise SystemExit("v0.52.5 cadence exception requires owner dispatch in core-only mode")
+              print("Owner-authorized v0.52.5 core cadence exception admitted")
               raise SystemExit(0)
           if os.environ.get("CORE_0521_EXCEPTION") == "true":
               if (os.environ.get("RELEASE_TAG"), os.environ.get("GITHUB_ACTOR"), os.environ.get("CORE_ONLY")) != ("v0.52.1", "zrk222", "true"):
@@ -684,7 +684,7 @@ jobs:
           candidate = os.environ.get("CORE_0510_EXCEPTION") == "true"
           core_requests = {
               "0.52.5": ("CORE_0525_EXCEPTION", "APPROVE ALL EXCEPTIONS TO 0.52.5 RELEASES"),
-              "0.52.4": ("CORE_0523_EXCEPTION", "APPROVED"),
+              "0.52.5": ("CORE_0523_EXCEPTION", "APPROVED"),
               "0.52.2": ("CORE_0522_EXCEPTION", "Approve the 0.52.2 exception"),
               "0.52.1": ("CORE_0521_EXCEPTION", "Approve the 0.52.1 exception"),
               "0.52.0": ("CORE_0520_EXCEPTION", "package and release for GH and pypi now"),
@@ -835,7 +835,7 @@ jobs:
   publish_mcp_registry:
     name: publish Official MCP Registry metadata
     needs: [guard, publish]
-    if: ${{ inputs.approved_source_sha == '' && (!inputs.core_only || (inputs.release_tag != 'v0.52.0' && inputs.release_tag != 'v0.52.1' && inputs.release_tag != 'v0.52.2' && inputs.release_tag != 'v0.52.4' && inputs.release_tag != 'v0.52.5')) }}
+    if: ${{ inputs.approved_source_sha == '' && (!inputs.core_only || (inputs.release_tag != 'v0.52.0' && inputs.release_tag != 'v0.52.1' && inputs.release_tag != 'v0.52.2' && inputs.release_tag != 'v0.52.5' && inputs.release_tag != 'v0.52.5')) }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
