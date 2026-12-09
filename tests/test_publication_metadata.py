@@ -373,7 +373,7 @@ def test_publish_workflow_uses_trusted_publishing_without_stored_credentials():
     assert "must exist and remain a draft" in workflow
     assert "environment: pypi" in workflow
     assert "id-token: write" in workflow
-    assert "actions/setup-node@820762786026740c76f36085b0efc47a31fe5020" in workflow
+    assert "actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce" in workflow
     assert (
         "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9" in workflow
     )
@@ -1150,7 +1150,7 @@ def test_ci_builds_checks_and_smokes_the_installable_package():
     assert "python -m build" in workflow
     assert "python -m twine check dist/*" in workflow
     assert "python -m pip install dist/*.whl" in workflow
-    assert "actions/setup-node@820762786026740c76f36085b0efc47a31fe5020" in workflow
+    assert "actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce" in workflow
     assert (
         "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9" in workflow
     )
