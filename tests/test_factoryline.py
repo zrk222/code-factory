@@ -20,7 +20,7 @@ from factoryline.assembly import (
     rollup_receipts,
     _attribution_from_output,
 )
-from factoryline.refinement import (
+from factoryline.attribution import (
     assert_no_attribution_in_artifact,
     assert_build_metadata_locations,
 )
@@ -1371,7 +1371,7 @@ def test_overhead_reports_measured_gate_times(tmp_path):
 
 
 def test_override_is_append_only_owned_receipt(tmp_path):
-    from factoryline.overrides import record_override
+    from factoryline.guardrails import record_override
 
     payload = record_override(
         tmp_path,
@@ -1387,7 +1387,7 @@ def test_override_is_append_only_owned_receipt(tmp_path):
 
 
 def test_ci_template_comments_without_masking_failed_verification():
-    from factoryline.overrides import ci_template
+    from factoryline.guardrails import ci_template
 
     workflow = ci_template("checkout")
     assert "continue-on-error: true" in workflow
@@ -1564,7 +1564,7 @@ def test_output_ingestion_and_receipt_rollup(tmp_path):
 
 
 def test_factory_refine_plateau_and_rejection_rates(tmp_path):
-    from factoryline.refinement import refine
+    from factoryline.attribution import refine
 
     state = {"rates": {"specline:strict": 0.5}, "tree": b"before"}
     result = refine(
@@ -1586,7 +1586,7 @@ def test_factory_refine_plateau_and_rejection_rates(tmp_path):
 
 
 def test_hollow_test_attribution_round_trips_and_selects_structural_edit():
-    from factoryline.refinement import select_edit
+    from factoryline.attribution import select_edit
 
     payload = Attribution(
         "forgeline:verify_tests",
@@ -1611,7 +1611,7 @@ def test_hollow_test_attribution_round_trips_and_selects_structural_edit():
 
 
 def test_hollow_validator_attribution_round_trips_and_selects_structural_edit():
-    from factoryline.refinement import select_edit
+    from factoryline.attribution import select_edit
 
     payload = Attribution(
         "validator_mutation",
@@ -2001,7 +2001,7 @@ def test_cli_no_args_returns_agent_home_with_definitive_empty_states(
 
 
 def test_policy_writes_hollow_gate_defaults(tmp_path):
-    from factoryline.optimizer import write_policy
+    from factoryline.proof import write_policy
 
     path = write_policy(tmp_path)
     payload = json.loads(path.read_text())
@@ -2011,7 +2011,7 @@ def test_policy_writes_hollow_gate_defaults(tmp_path):
 
 
 def test_optimize_pr_adds_design_and_release_stages(tmp_path):
-    from factoryline.optimizer import optimize_pr
+    from factoryline.proof import optimize_pr
 
     plan = optimize_pr(
         tmp_path, changed=["app/page.tsx", "pyproject.toml"], feature="f"
@@ -2023,7 +2023,7 @@ def test_optimize_pr_adds_design_and_release_stages(tmp_path):
 
 
 def test_pr_pack_writes_reviewer_markdown(tmp_path):
-    from factoryline.optimizer import pr_pack
+    from factoryline.proof import pr_pack
 
     _write_proof_fixture(tmp_path)
     packet = pr_pack(tmp_path, "f")

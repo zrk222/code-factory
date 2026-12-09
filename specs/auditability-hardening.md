@@ -89,7 +89,7 @@ Scenario: Preserve the existing Sigstore path and product boundary
 
 ## SHOULD - Technical and structural
 
-- Put the runnable challenge in `factoryline/receipt_challenge.py`; keep the core verifier independent from CLI orchestration.
+- Put the runnable challenge in `factoryline/signed_receipts.py`; keep the core verifier independent from CLI orchestration.
 - Expose the exact interface as `factory verify-receipts --root . --out receipt.json --json` and default the receipt to `.factory/challenges/verify-receipts.json`.
 - Use Hypothesis only in the development/test extra; runtime installation remains unchanged.
 - Keep the existing protected PyPI and Sigstore workflows unchanged except for deterministic contract assertions if needed.

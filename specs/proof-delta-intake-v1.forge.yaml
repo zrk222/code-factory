@@ -311,6 +311,28 @@ modules:
     - 'stage: str'
     - 'units: Iterable[UnitResult]'
     returns: Attribution
+  - name: select_edit
+    args:
+    - 'target_stage: str'
+    - 'failure_class: FailureClass'
+    returns: Edit
+  - name: pareto_win
+    args:
+    - 'current: dict[str'
+    - float]
+    - 'previous: dict[str'
+    - float]
+    - 'target: str'
+    returns: bool
+  - name: refine
+    args:
+    - evaluate
+    - propose
+    - apply
+    - revert
+    - 'root: Path'
+    - 'max_iters: int = 6'
+    returns: dict
 - name: factoryline_boundary
   path: factoryline/boundary.py
   language: python
@@ -2558,6 +2580,19 @@ modules:
     args:
     - 'value: object'
     returns: dict[str, Any]
+  - name: record_override
+    args:
+    - 'root: Path'
+    - 'issue: str'
+    - '*'
+    - 'reason: str'
+    - 'approved_by: str'
+    - 'expires: str | None = None'
+    returns: dict
+  - name: ci_template
+    args:
+    - 'feature: str'
+    returns: str
 - name: factoryline_habituation
   path: factoryline/habituation.py
   language: python
@@ -4161,42 +4196,6 @@ modules:
     - 'attributes: dict[str'
     - Any] | None = None
     returns: dict[str, Any]
-- name: factoryline_optimizer
-  path: factoryline/optimizer.py
-  language: python
-  functions:
-  - name: write_policy
-    args:
-    - 'root: Path'
-    - '*'
-    - 'force: bool = False'
-    returns: Path
-  - name: _git_current_branch
-    args:
-    - 'root: Path'
-    returns: str | None
-  - name: _changed_paths
-    args:
-    - 'root: Path'
-    - 'base: str'
-    - 'explicit: list[str] | None = None'
-    returns: list[str]
-  - name: pr_pack
-    args:
-    - 'root: Path'
-    - 'feature: str'
-    - '*'
-    - 'trace_path: Path | None = None'
-    - 'out: Path | None = None'
-    returns: dict
-  - name: optimize_pr
-    args:
-    - 'root: Path'
-    - '*'
-    - 'base: str = "main"'
-    - 'changed: list[str] | None = None'
-    - 'feature: str | None = None'
-    returns: dict
 - name: factoryline_output_map
   path: factoryline/output_map.py
   language: python
@@ -4221,23 +4220,6 @@ modules:
     - 'source_sha256: str'
     - 'status: str'
     - 'paths: list[str]'
-    returns: str
-- name: factoryline_overrides
-  path: factoryline/overrides.py
-  language: python
-  functions:
-  - name: record_override
-    args:
-    - 'root: Path'
-    - 'issue: str'
-    - '*'
-    - 'reason: str'
-    - 'approved_by: str'
-    - 'expires: str | None = None'
-    returns: dict
-  - name: ci_template
-    args:
-    - 'feature: str'
     returns: str
 - name: factoryline_passport
   path: factoryline/passport.py
@@ -5176,6 +5158,38 @@ modules:
     args:
     - 'evidence: dict'
     returns: str
+  - name: write_policy
+    args:
+    - 'root: Path'
+    - '*'
+    - 'force: bool = False'
+    returns: Path
+  - name: _git_current_branch
+    args:
+    - 'root: Path'
+    returns: str | None
+  - name: _changed_paths
+    args:
+    - 'root: Path'
+    - 'base: str'
+    - 'explicit: list[str] | None = None'
+    returns: list[str]
+  - name: pr_pack
+    args:
+    - 'root: Path'
+    - 'feature: str'
+    - '*'
+    - 'trace_path: Path | None = None'
+    - 'out: Path | None = None'
+    returns: dict
+  - name: optimize_pr
+    args:
+    - 'root: Path'
+    - '*'
+    - 'base: str = "main"'
+    - 'changed: list[str] | None = None'
+    - 'feature: str | None = None'
+    returns: dict
 - name: factoryline_proof_delta
   path: factoryline/proof_delta.py
   language: python
@@ -5860,8 +5874,8 @@ modules:
     - Any]
     - 'out_dir: Path'
     returns: dict[str, str]
-- name: factoryline_receipt_challenge
-  path: factoryline/receipt_challenge.py
+- name: factoryline_signed_receipts
+  path: factoryline/signed_receipts.py
   language: python
   functions:
   - name: _b64e
@@ -5892,32 +5906,6 @@ modules:
     - 'root: Path'
     - 'out: Path | None = None'
     returns: dict[str, Any]
-- name: factoryline_refinement
-  path: factoryline/refinement.py
-  language: python
-  functions:
-  - name: select_edit
-    args:
-    - 'target_stage: str'
-    - 'failure_class: FailureClass'
-    returns: Edit
-  - name: pareto_win
-    args:
-    - 'current: dict[str'
-    - float]
-    - 'previous: dict[str'
-    - float]
-    - 'target: str'
-    returns: bool
-  - name: refine
-    args:
-    - evaluate
-    - propose
-    - apply
-    - revert
-    - 'root: Path'
-    - 'max_iters: int = 6'
-    returns: dict
 - name: factoryline_release_integrity
   path: factoryline/release_integrity.py
   language: python

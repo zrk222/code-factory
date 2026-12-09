@@ -4159,7 +4159,7 @@ def _dispatch_route_group_34(a, capture_command, p):
 
 def _dispatch_route_group_35(a, capture_command, p):
     if a.cmd == "override":
-        from .overrides import record_override
+        from .guardrails import record_override
 
         payload = record_override(
             Path(a.root),
@@ -4216,7 +4216,7 @@ def _dispatch_route_group_35(a, capture_command, p):
 def _dispatch_route_group_36(a, capture_command, p):
     if a.cmd == "verify-receipts":
         from .enterprise_receipts import EnterpriseReceiptError
-        from .receipt_challenge import MUTATION_GATE_SCHEMA, verify_receipt_mutations
+        from .signed_receipts import MUTATION_GATE_SCHEMA, verify_receipt_mutations
 
         try:
             result = verify_receipt_mutations(
@@ -4560,7 +4560,7 @@ def _dispatch_route_group_40(a, capture_command, p):
         )
         return 0
     if a.cmd == "ci":
-        from .overrides import ci_template
+        from .guardrails import ci_template
 
         path = Path(a.out)
         path.parent.mkdir(parents=True, exist_ok=True)
