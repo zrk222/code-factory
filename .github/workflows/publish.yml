@@ -684,7 +684,6 @@ jobs:
           candidate = os.environ.get("CORE_0510_EXCEPTION") == "true"
           core_requests = {
               "0.52.5": ("CORE_0525_EXCEPTION", "APPROVE ALL EXCEPTIONS TO 0.52.5 RELEASES"),
-              "0.52.5": ("CORE_0523_EXCEPTION", "APPROVED"),
               "0.52.2": ("CORE_0522_EXCEPTION", "Approve the 0.52.2 exception"),
               "0.52.1": ("CORE_0521_EXCEPTION", "Approve the 0.52.1 exception"),
               "0.52.0": ("CORE_0520_EXCEPTION", "package and release for GH and pypi now"),
