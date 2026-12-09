@@ -32,6 +32,60 @@ ACTIONABLE_FIELDS = ("exposure_effect", "fix", "reproduce", "blast_radius")
 ACTIONABLE = ACTIONABLE_FIELDS
 FULL_PASS_TOOLS = frozenset({"recon_surface", "leaked_secrets_hunt", "dotfile_sweep"})
 
+#: Complete RED-TEAM v2 tool surface this bridge expects on the server.
+#: Any removal/rename on either side trips verify_tool_surface -> no silent
+#: truncation of service abilities.
+EXPECTED_TOOLS_V2 = frozenset(
+    {
+        # platform
+        "platform_health",
+        "route_inventory",
+        # engagements
+        "engage_create",
+        "engage_run_status",
+        "engage_abort",
+        # probes (v1)
+        "recon_surface",
+        "auth_posture",
+        "tls_grade",
+        "header_strike",
+        "dotfile_sweep",
+        # evidence
+        "findings_list",
+        "evidence_fetch",
+        # hygiene
+        "hygiene_verify",
+        "hygiene_sweep_manifest",
+        # worker report pipeline (restricted-agent safe)
+        "job_submit",
+        "job_status",
+        "job_report",
+        "job_list",
+        "redteam_drop_zone",
+        # deep probes (v2)
+        "subdomain_probe",
+        "tech_fingerprint",
+        "cors_abuse",
+        "jwt_attack",
+        "injection_lint",
+        "leaked_secrets_hunt",
+    }
+)
+
+
+def verify_tool_surface(live_tools) -> dict:
+    """Compare a server tools/list against the v2 contract.
+
+    Returns missing/unexpected names; empty both == full surface present.
+    """
+    live = {str(name) for name in live_tools}
+    return {
+        "schema": SCHEMA,
+        "missing": sorted(EXPECTED_TOOLS_V2 - live),
+        "unexpected": sorted(live - EXPECTED_TOOLS_V2),
+        "complete": live >= EXPECTED_TOOLS_V2,
+    }
+
 
 # --------------------------------------------------------------- tiers
 def is_paid(entry: Any) -> bool:
@@ -159,7 +213,8 @@ Tier model: 2 free full passes per agent key, then free = reports with
 
 ## Agent rules
 1. `engage_create` first -- verify only hosts in its in_scope list.
-2. Allowed: recon_surface, auth_posture, tls_grade, header_strike,
+2. Allowed: recon_surface, subdomain_probe, auth_posture, tls_grade,
+   header_strike,
    dotfile_sweep, leaked_secrets_hunt, tech_fingerprint, cors_abuse,
    jwt_attack (simulated), injection_lint (benign markers).
 3. Never write to the target, flood, brute-force, or leave scope.
