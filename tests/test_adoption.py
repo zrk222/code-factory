@@ -4018,6 +4018,8 @@ def test_t3_checkpoint_first_proof_binds_exact_commits_and_retires_old_generatio
         str(export),
         "--checkpoint-store",
         str(tmp_path / "receipts"),
+        "--python",
+        sys.executable,
         "--json",
     ]
     assert main(args) == 0
