@@ -1743,5 +1743,12 @@ def settle_scan(admission: Any | None, *, outcome: str) -> None:
     try:
         gate = _scan_gate(mode="enforce")
         gate.settle(admission, outcome=outcome, now=datetime.now(timezone.utc))
-    except Exception:
-        pass
+    except Exception:  # noqa: BLE001 - settlement must never crash the scan
+        import logging
+
+        logging.getLogger(__name__).warning(
+            "commercial settlement failed for outcome %s; reservation may "
+            "expire with the period (investigate ledger health)",
+            outcome,
+            exc_info=True,
+        )

@@ -948,6 +948,21 @@ def _admit_scan(args: Any) -> Any:
             deep=bool(getattr(args, "deep", True)),
             version=__version__,
         )
+    except Exception as exc:  # noqa: BLE001 - friendly refusal, no traceback
+        import logging
+
+        if isinstance(exc, CommercialAdmissionError):
+            raise
+        logging.getLogger(__name__).warning(
+            "commercial admission error: %s", exc, exc_info=True
+        )
+        print(
+            f"scan refused: admission error ({type(exc).__name__}); "
+            "no allowance was consumed. Retry, or run "
+            "`factory commercial doctor` for diagnostics.",
+            file=sys.stderr,
+        )
+        return _SCAN_REFUSED
     except CommercialAdmissionError as exc:
         checkout = os.environ.get("FACTORY_CHECKOUT_URL")
         print(f"scan refused: {exc.message}", file=sys.stderr)

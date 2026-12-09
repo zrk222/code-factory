@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import hmac
 import json
 import logging
@@ -394,7 +395,9 @@ checkout happens on Stripe's page.
 
 COMMERCIAL_COMMAND_GROUP = "commercial"
 COMMERCIAL_OWNER = "commercial-model-maintainers"
-DEFAULT_ENTITLEMENT_SERVICE_URL = "http://127.0.0.1:8765"
+DEFAULT_ENTITLEMENT_SERVICE_URL = os.environ.get(
+    "FACTORY_ENTITLEMENT_SERVICE_URL", "http://127.0.0.1:8765"
+)
 
 
 def add_commercial_parser(sub: Any) -> None:
