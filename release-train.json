@@ -243,6 +243,13 @@
         "candidate_tag": "jetbrains-v1.3.6",
         "environment": "jetbrains-marketplace",
         "owner_request": "published now"
+      },
+      {
+        "version": "0.52.5",
+        "channel": "core",
+        "candidate_tag": "v0.52.5",
+        "environment": "pypi",
+        "owner_request": "APPROVED"
       }
     ]
   },

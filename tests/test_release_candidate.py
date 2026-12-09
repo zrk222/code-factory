@@ -1091,6 +1091,7 @@ def test_monthly_cap_receipt_flag_rejects_wrong_tag(
         ("0.52.1", "Approve the 0.52.1 exception"),
         ("0.52.2", "Approve the 0.52.2 exception"),
         ("0.52.3", "APPROVED"),
+        ("0.52.5", "APPROVE ALL EXCEPTIONS TO 0.52.5 RELEASES"),
     ],
 )
 def test_core_cadence_exception_is_owner_source_and_run_bound(
@@ -1162,7 +1163,7 @@ def test_core_cadence_exception_is_owner_source_and_run_bound(
     with pytest.raises(ValueError, match="candidate identity"):
         load(sha="d" * 40)
     with pytest.raises(ValueError, match="exact approved"):
-        load(version="0.51.1")
+        load(version="0.53.0")
     monkeypatch.setenv("GITHUB_ACTOR", "other")
     with pytest.raises(ValueError, match="owner dispatch"):
         load()
