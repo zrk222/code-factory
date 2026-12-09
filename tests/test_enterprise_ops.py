@@ -783,3 +783,185 @@ def test_export_and_status_keep_authority_explicit(tmp_path: Path):
     assert status["checks"]["decision"] == "NOT_EVALUATED"
     assert status["authority"]["merge"] is False
     assert status["authority"]["sla_activation"] is False
+
+
+# ---------------------------------------------------------------------------
+# Entitlement webhook hardening (ordering, deletion-wins, sub-scoped revoke,
+# trust-root pinning) — review-driven regression coverage.
+# ---------------------------------------------------------------------------
+
+
+def _state(tmp_path):
+    from factoryline.cli_enterprise import ServiceState
+
+    st = ServiceState(tmp_path / "state.json")
+    st.load()
+    return st
+
+
+def _env(envelope_id: str = "e1"):
+    return {
+        "schema": "factory.commercial.entitlement.v1",
+        "entitlement_id": envelope_id,
+        "payload": {},
+        "signatures": [],
+    }
+
+
+def test_late_active_after_deletion_never_restores(tmp_path):
+    st = _state(tmp_path)
+    # deletion at t=200
+    r = st.apply_subscription_event(
+        subscription_id="sub_A", created=200, customer_id="cus_1", kind="deleted"
+    )
+    assert r["applied"] is True
+    # late ACTIVE update created at t=100 arrives after: must be refused
+    r = st.apply_subscription_event(
+        subscription_id="sub_A",
+        created=100,
+        customer_id="cus_1",
+        kind="active",
+        envelope=_env(),
+    )
+    assert r["applied"] is False and r["reason"] == "deletion_wins"
+    assert st.entitlement_for("cus_1") is None
+
+
+def test_stale_replay_of_older_active_is_ignored(tmp_path):
+    st = _state(tmp_path)
+    assert st.apply_subscription_event(
+        subscription_id="sub_A",
+        created=100,
+        customer_id="cus_1",
+        kind="active",
+        envelope=_env("v1"),
+    )["applied"]
+    # replay of an older event must not overwrite newer state
+    r = st.apply_subscription_event(
+        subscription_id="sub_A",
+        created=50,
+        customer_id="cus_1",
+        kind="active",
+        envelope=_env("v0"),
+    )
+    assert r["applied"] is False and r["reason"] == "stale_event"
+    assert st.entitlement_for("cus_1")["entitlement_id"] == "v1"
+
+
+def test_newer_active_after_deletion_restores(tmp_path):
+    st = _state(tmp_path)
+    st.apply_subscription_event(
+        subscription_id="sub_A", created=200, customer_id="cus_1", kind="deleted"
+    )
+    r = st.apply_subscription_event(
+        subscription_id="sub_A",
+        created=300,
+        customer_id="cus_1",
+        kind="active",
+        envelope=_env("v2"),
+    )
+    assert r["applied"] is True
+    assert st.entitlement_for("cus_1")["entitlement_id"] == "v2"
+
+
+def test_revocation_is_subscription_scoped_not_customer(tmp_path):
+    st = _state(tmp_path)
+    st.apply_subscription_event(
+        subscription_id="sub_A",
+        created=10,
+        customer_id="cus_1",
+        kind="active",
+        envelope=_env("A"),
+    )
+    st.apply_subscription_event(
+        subscription_id="sub_B",
+        created=11,
+        customer_id="cus_1",
+        kind="active",
+        envelope=_env("B"),
+    )
+    # deleting sub A must NOT revoke the still-active sub B
+    r = st.apply_subscription_event(
+        subscription_id="sub_A", created=12, customer_id="cus_1", kind="deleted"
+    )
+    assert r["applied"] is True
+    active = st.entitlement_for("cus_1")
+    assert active is not None and active["entitlement_id"] == "B"
+
+
+def test_concurrent_out_of_order_delivery_keeps_deletion_wins(tmp_path):
+    import threading
+
+    st = _state(tmp_path)
+    results = []
+
+    def deliver(kind, created):
+        results.append(
+            st.apply_subscription_event(
+                subscription_id="sub_A",
+                created=created,
+                customer_id="cus_1",
+                kind=kind,
+                envelope=_env(f"v{created}") if kind == "active" else None,
+            )
+        )
+
+    threads = [
+        threading.Thread(target=deliver, args=("deleted", 200)),
+        threading.Thread(target=deliver, args=("active", 100)),
+        threading.Thread(target=deliver, args=("active", 150)),
+        threading.Thread(target=deliver, args=("active", 120)),
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    # regardless of arrival order, the t=200 deletion wins over all older actives
+    assert st.entitlement_for("cus_1") is None
+    applied_active = [
+        r
+        for r in results
+        if r.get("applied") and r.get("reason") == "entitlement_stored"
+    ]
+    # no older active may survive the tombstone
+    for _ in applied_active:
+        assert st.entitlement_for("cus_1") is None
+
+
+def test_import_entitlement_rejects_unpinned_trust_root(tmp_path, monkeypatch):
+    import json
+
+    from factoryline.enterprise_receipts import (
+        CommercialEntitlementError,
+        import_entitlement,
+    )
+
+    envelope = tmp_path / "env.json"
+    root = tmp_path / "root.json"
+    envelope.write_text(json.dumps({"x": 1}), encoding="utf-8")
+    root.write_text(json.dumps({"keys": []}), encoding="utf-8")
+
+    # production posture: no pin configured -> fail closed
+    monkeypatch.delenv("FACTORY_COMMERCIAL_ALLOW_UNPINNED", raising=False)
+    monkeypatch.delenv("FACTORY_COMMERCIAL_TRUST_PIN", raising=False)
+    try:
+        import_entitlement(envelope, trust_root_path=root, home=tmp_path / "h")
+        raise AssertionError("expected E_TRUST_ROOT_UNPINNED")
+    except CommercialEntitlementError as exc:
+        assert exc.code == "E_TRUST_ROOT_UNPINNED"
+
+    # a supplied root != pin must be rejected even with a pin configured
+    monkeypatch.setenv("FACTORY_COMMERCIAL_TRUST_PIN", "0" * 64)
+    try:
+        import_entitlement(envelope, trust_root_path=root, home=tmp_path / "h")
+        raise AssertionError("expected E_TRUST_ROOT_UNPINNED for mismatch")
+    except CommercialEntitlementError as exc:
+        assert exc.code == "E_TRUST_ROOT_UNPINNED"
+
+
+def test_precommit_hook_uses_staged_unmetered_scan():
+    from factoryline.cli_first_lap import _precommit_configuration
+
+    config = _precommit_configuration()
+    assert "factory scan --staged --sarif" in config
+    assert "--static-only" not in config

@@ -1307,8 +1307,8 @@ def scan_output_contract() -> dict:
 def _precommit_configuration() -> str:
     return (
         "repos:\n  - repo: local\n    hooks:\n"
-        "      - id: code-factory-scan\n        name: Code Factory static scan\n"
-        "        entry: factory scan --static-only --sarif --root .\n"
+        "      - id: code-factory-scan\n        name: Code Factory staged scan (unmetered)\n"
+        "        entry: factory scan --staged --sarif\n"
         "        language: system\n        pass_filenames: false\n"
         "        require_serial: true\n        types_or: [python]\n"
         "        stages: [pre-commit]\n"

@@ -888,6 +888,7 @@ class ServiceState:
             self._data.setdefault("license_keys", {})
             self._data.setdefault("entitlements", {})
             self._data.setdefault("subjects", {})
+            self._data.setdefault("subscription_state", {})
 
     def _save_locked(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -924,17 +925,36 @@ class ServiceState:
         with self._lock:
             return self._data["subjects"].get(customer_id)
 
-    def store_entitlement(self, *, customer_id: str, envelope: dict[str, Any]) -> None:
-        """Persist the issued entitlement envelope for a Stripe customer."""
+    def store_entitlement(
+        self,
+        *,
+        customer_id: str,
+        envelope: dict[str, Any],
+        subscription_id: str | None = None,
+    ) -> None:
+        """Persist the issued entitlement envelope (v2: keyed by subscription)."""
         with self._lock:
-            self._data["entitlements"][customer_id] = envelope
+            key = subscription_id or customer_id
+            self._data["entitlements"][key] = {
+                "customer_id": customer_id,
+                "envelope": envelope,
+            }
             self._save_locked()
 
     def entitlement_for(self, customer_id: str) -> dict[str, Any] | None:
-        """Read a copy of the currently stored entitlement envelope."""
+        """Read the active entitlement envelope for a customer.
+
+        Scans subscription-keyed records first (v2 model); falls back to the
+        legacy customer-keyed map for previously stored state.
+        """
+        active = self.active_entitlements_for(customer_id)
+        if active is not None:
+            return active
         with self._lock:
             value = self._data["entitlements"].get(customer_id)
-            return dict(value) if isinstance(value, dict) else None
+            if isinstance(value, dict) and "envelope" not in value:
+                return dict(value)
+            return None
 
     def revoke_entitlement(self, *, customer_id: str) -> bool:
         """Remove the stored entitlement and report whether a record existed."""
@@ -950,6 +970,105 @@ class ServiceState:
         with self._lock:
             record = self._data["license_keys"].get(license_key)
             return dict(record) if isinstance(record, dict) else None
+
+    # -- subscription state machine: ordering + tombstones (deletion wins) --
+    def subscription_state(self, subscription_id: str) -> dict[str, Any]:
+        """Return a copy of the ordering state for one subscription id."""
+        with self._lock:
+            rows = self._data.setdefault("subscription_state", {})
+            row = rows.get(subscription_id)
+            return dict(row) if isinstance(row, dict) else {}
+
+    def is_stale_subscription_event(
+        self, subscription_id: str, created: int | None
+    ) -> bool:
+        """True when this event must not change entitlements (replay/out-of-order).
+
+        Rules (deletion wins):
+          - any event older or equal to the recorded watermark is stale;
+          - once a subscription is deleted, no later *older* active event may
+            restore it (tombstone check is inside the atomic apply).
+        """
+        if created is None:
+            return False
+        with self._lock:
+            row = self._data.setdefault("subscription_state", {}).get(subscription_id)
+            if not isinstance(row, dict):
+                return False
+            watermark = row.get("last_event_created")
+            if isinstance(watermark, int) and created <= watermark:
+                return True
+            return False
+
+    def apply_subscription_event(
+        self,
+        *,
+        subscription_id: str,
+        created: int | None,
+        customer_id: str,
+        kind: str,
+        envelope: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Atomically apply one subscription event.
+
+        kind in {"active", "deleted"}. Returns {"applied": bool, "reason": ...}.
+        Serializes all webhook state changes under one lock: a late, older
+        "active" update after a deletion can never restore the entitlement.
+        """
+        with self._lock:
+            rows = self._data.setdefault("subscription_state", {})
+            row = rows.setdefault(
+                subscription_id,
+                {
+                    "last_event_created": -1,
+                    "deleted": False,
+                    "customer_id": customer_id,
+                },
+            )
+            watermark = int(row.get("last_event_created") or -1)
+            # tombstone first: deletions win, with an explicit reason, over any
+            # restore attempt that is not strictly newer than the deletion.
+            if kind == "active" and row.get("deleted"):
+                if created is None or created <= int(row.get("deleted_created") or 0):
+                    return {"applied": False, "reason": "deletion_wins"}
+            if created is not None and created <= watermark:
+                return {"applied": False, "reason": "stale_event"}
+            if kind == "active":
+                if envelope is None:
+                    return {"applied": False, "reason": "missing_envelope"}
+                row["deleted"] = False
+                row["customer_id"] = customer_id
+                self._data["entitlements"][subscription_id] = {
+                    "customer_id": customer_id,
+                    "envelope": envelope,
+                }
+                row["last_event_created"] = (
+                    created if created is not None else watermark
+                )
+                self._save_locked()
+                return {"applied": True, "reason": "entitlement_stored"}
+            # kind == "deleted": revoke ONLY this subscription id
+            row["deleted"] = True
+            row["deleted_created"] = created if created is not None else watermark
+            row["last_event_created"] = created if created is not None else watermark
+            removed = self._data["entitlements"].pop(subscription_id, None) is not None
+            self._save_locked()
+            return {
+                "applied": True,
+                "reason": "revoked_by_subscription",
+                "revoked": removed,
+            }
+
+    def active_entitlements_for(self, customer_id: str) -> dict[str, Any] | None:
+        """Active envelope for a customer (any non-deleted subscription)."""
+        with self._lock:
+            rows = self._data.setdefault("subscription_state", {})
+            for sub_id, record in self._data.get("entitlements", {}).items():
+                if record.get("customer_id") == customer_id:
+                    state = rows.get(sub_id) or {}
+                    if not state.get("deleted"):
+                        return dict(record.get("envelope") or {})
+            return None
 
 
 # ---------------------------------------------------------------------------
@@ -1063,7 +1182,24 @@ def handle_stripe_event(
             identity=config.identity,
             issuer=config.issuer,
         )
-        state.store_entitlement(customer_id=customer_id, envelope=envelope)
+        subscription_id = str(obj.get("id") or "")
+        created = event.get("created")
+        created_int = int(created) if isinstance(created, (int, float)) else None
+        applied = state.apply_subscription_event(
+            subscription_id=subscription_id or customer_id,
+            created=created_int,
+            customer_id=customer_id,
+            kind="active",
+            envelope=envelope,
+        )
+        if not applied.get("applied"):
+            logger.info(
+                "subscription %s %s event not applied (%s)",
+                subscription_id,
+                event_type,
+                applied.get("reason"),
+            )
+            return {"handled": False, "reason": applied.get("reason")}
         logger.info(
             "entitlement issued for %s (%s, %d seat(s), %s..%s)",
             subject,
@@ -1076,13 +1212,22 @@ def handle_stripe_event(
     if event_type == "customer.subscription.deleted":
         customer_id = _customer_id(obj.get("customer"))
         if customer_id:
-            revoked = state.revoke_entitlement(customer_id=customer_id)
-            logger.info(
-                "subscription deleted for %s; entitlement revoked=%s",
-                customer_id,
-                revoked,
+            subscription_id = str(obj.get("id") or customer_id)
+            created = event.get("created")
+            created_int = int(created) if isinstance(created, (int, float)) else None
+            outcome = state.apply_subscription_event(
+                subscription_id=subscription_id,
+                created=created_int,
+                customer_id=customer_id,
+                kind="deleted",
             )
-            return {"handled": True, "revoked": revoked}
+            logger.info(
+                "subscription %s deleted for %s; outcome=%s",
+                subscription_id,
+                customer_id,
+                outcome,
+            )
+            return {"handled": True, **outcome}
         return {"handled": False, "reason": "missing_customer"}
     logger.debug("ignoring Stripe event %s", event_type)
     return {"handled": False, "reason": "ignored"}
