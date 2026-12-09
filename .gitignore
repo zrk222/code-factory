@@ -32,3 +32,4 @@ receipts/
 editors/intellij/.kotlin/
 .vercel
 /factoryline/security_sensors/sensors_rs.pyd
+release-bundle/
