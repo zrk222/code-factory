@@ -2,6 +2,7 @@ from copy import deepcopy
 import json
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -19,6 +20,48 @@ from factoryline.deep_audit_contract import verify_deep_audit_plan
 from factoryline.deep_audit_sarif import normalize_sarif
 from factoryline.deep_audit_io import digest
 from factoryline.runtime_audit_common import RuntimeAuditError, sha256_bytes
+
+
+@pytest.mark.parametrize(
+    ("relative_path", "verifier_name"),
+    [
+        (
+            "deploy/deep-adapters/rules/codeql-models/clickhouse-query/verify.mjs",
+            "verifyClickHouseModel",
+        ),
+        (
+            "deploy/deep-adapters/rules/codeql-models/javascript-https-guard/verify.mjs",
+            "verifyJavaScriptHttpsGuard",
+        ),
+    ],
+)
+def test_codeql_model_verifiers_reject_mutable_images_before_docker(
+    relative_path, verifier_name
+):
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node.js is required to exercise the CodeQL model verifier")
+
+    verifier_path = Path(__file__).resolve().parents[1] / relative_path
+    script = (
+        f"import * as verifierModule from {json.dumps(verifier_path.as_uri())};\n"
+        "import assert from 'node:assert/strict';\n"
+        "let dockerCalled = false;\n"
+        f"assert.throws(() => verifierModule.{verifier_name}({{"
+        "image: 'codeql:latest', output: 'unused', workspace: 'unused', "
+        "docker: () => { dockerCalled = true; return '{}'; }"
+        "}), /Immutable image ID required/);\n"
+        "assert.equal(dockerCalled, false);\n"
+    )
+    result = subprocess.run(
+        [node, "--input-type=module", "-e", script],
+        cwd=verifier_path.parents[5],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 @pytest.mark.parametrize("failure", ["timeout", "launch", "output", "cleanup", "exit"])

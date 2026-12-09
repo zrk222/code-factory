@@ -29,6 +29,19 @@ IDENTITY = (
 ISSUER = "https://token.actions.githubusercontent.com"
 
 
+def test_pinned_trust_root_digest_uses_trimmed_override_and_default(monkeypatch):
+    from factoryline.enterprise_receipts import (
+        PINNED_COMMERCIAL_TRUST_DIGEST,
+        pinned_trust_root_digest,
+    )
+
+    monkeypatch.setenv("FACTORY_COMMERCIAL_TRUST_PIN", "  operator-pin\n")
+    assert pinned_trust_root_digest() == "operator-pin"
+
+    monkeypatch.delenv("FACTORY_COMMERCIAL_TRUST_PIN")
+    assert pinned_trust_root_digest() == PINNED_COMMERCIAL_TRUST_DIGEST
+
+
 def _keys(tmp_path: Path) -> dict:
     return generate_key_material(
         out_dir=tmp_path / "keys",

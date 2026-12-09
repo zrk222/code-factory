@@ -889,6 +889,103 @@ def test_revocation_is_subscription_scoped_not_customer(tmp_path):
     assert active is not None and active["entitlement_id"] == "B"
 
 
+def test_service_state_helpers_persist_subject_and_entitlement_lifecycle(tmp_path):
+    st = _state(tmp_path)
+    st.record_subject(customer_id="cus_1", subject="owner@example.test")
+    envelope = _env("active")
+    st.store_entitlement(
+        customer_id="cus_1", subscription_id="sub_1", envelope=envelope
+    )
+    assert st.subject_for("cus_1") == "owner@example.test"
+    assert st.active_entitlements_for("cus_1") == envelope
+
+    st.apply_subscription_event(
+        subscription_id="sub_1",
+        created=100,
+        customer_id="cus_1",
+        kind="active",
+        envelope=envelope,
+    )
+    assert st.subscription_state("sub_1")["last_event_created"] == 100
+    assert st.is_stale_subscription_event("sub_1", 100)
+    assert not st.is_stale_subscription_event("sub_1", 101)
+
+    st.store_entitlement(customer_id="cus_legacy", envelope=_env("legacy"))
+    assert st.revoke_entitlement(customer_id="cus_legacy")
+    assert not st.revoke_entitlement(customer_id="cus_missing")
+    assert st.entitlement_for("cus_legacy") is None
+
+    reloaded = _state(tmp_path)
+    assert reloaded.subject_for("cus_1") == "owner@example.test"
+    assert reloaded.active_entitlements_for("cus_1") == envelope
+
+
+def test_cli_enterprise_service_delegates_to_http_server(monkeypatch):
+    from types import SimpleNamespace
+
+    from factoryline import cli_enterprise, entitlement_http_server
+
+    config = SimpleNamespace(host="127.0.0.1", port=0)
+    received = []
+    monkeypatch.setattr(
+        entitlement_http_server, "run_service", lambda value: received.append(value)
+    )
+
+    cli_enterprise.run_service(config)
+
+    assert received == [config]
+
+
+def test_entitlement_http_server_closes_after_keyboard_interrupt(monkeypatch):
+    from types import SimpleNamespace
+
+    from factoryline import entitlement_http_server
+
+    instances = []
+
+    class InterruptedServer:
+        def __init__(self, config):
+            self.config = config
+            self.closed = False
+            instances.append(self)
+
+        def serve_forever(self):
+            raise KeyboardInterrupt
+
+        def server_close(self):
+            self.closed = True
+
+    monkeypatch.setattr(
+        entitlement_http_server, "EntitlementHTTPServer", InterruptedServer
+    )
+    entitlement_http_server.run_service(SimpleNamespace(host="127.0.0.1", port=0))
+
+    assert len(instances) == 1
+    assert instances[0].closed
+
+
+def test_scan_home_and_scan_workflow_id_are_stable_and_scope_aware(tmp_path):
+    from factoryline.enterprise_enforcement import scan_home, scan_workflow_id
+
+    root = tmp_path / "workspace"
+    expected_home = tmp_path / "commercial" / "scans"
+    assert scan_home(tmp_path / "commercial") == expected_home
+
+    identity = scan_workflow_id(root=root, staged=True, deep=False, period="2026-12")
+    assert identity == scan_workflow_id(
+        root=root, staged=True, deep=False, period="2026-12"
+    )
+    assert identity != scan_workflow_id(
+        root=root, staged=False, deep=False, period="2026-12"
+    )
+    assert identity != scan_workflow_id(
+        root=root, staged=True, deep=True, period="2026-12"
+    )
+    assert identity != scan_workflow_id(
+        root=root, staged=True, deep=False, period="2027-01"
+    )
+
+
 def test_concurrent_out_of_order_delivery_keeps_deletion_wins(tmp_path):
     import threading
 
