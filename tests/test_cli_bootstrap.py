@@ -626,6 +626,46 @@ def test_scan_family_parser_preserves_full_registry_arguments(argv):
 
 
 @pytest.mark.parametrize(
+    ("status", "expected_code"),
+    [("CAUGHT", 0), ("MISSED", 1), ("INCOMPLETE", 2)],
+)
+def test_native_first_proof_manifest_routes_to_the_reviewed_runner(
+    tmp_path, monkeypatch, capsys, status, expected_code
+):
+    from factoryline import cli, cli_first_lap, e2e_proof
+
+    result = {
+        "schema": "factory.first-proof.native.v1",
+        "status": status,
+        "receipt_path": ".factory/first-proof/native.json",
+        "receipt_sha256": "a" * 64,
+    }
+    calls = []
+
+    def run_native(root, manifest, *, out_dir=None):
+        calls.append((root, manifest, out_dir))
+        return result
+
+    monkeypatch.setattr(e2e_proof, "run_native_first_proof", run_native)
+    args = cli._build_parser().parse_args(
+        [
+            "first-proof",
+            "--root",
+            str(tmp_path),
+            "--native-manifest",
+            "review.json",
+            "--json",
+        ]
+    )
+
+    assert cli_first_lap._first_proof_native(args) == expected_code
+    assert json.loads(capsys.readouterr().out) == result
+    assert calls == [(tmp_path, Path("review.json"), None)]
+    assert cli_first_lap.run(args) == expected_code
+    assert json.loads(capsys.readouterr().out) == result
+
+
+@pytest.mark.parametrize(
     "argv",
     [
         ["scan", "--bogus"],

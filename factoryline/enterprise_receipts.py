@@ -1032,9 +1032,14 @@ class Entitlement:
     def covers(
         self, *, subject: str, product: str, version: str, now: datetime
     ) -> bool:
-        """Check subject, product, version and validity-window coverage."""
+        """Check subject, product, version and validity-window coverage.
+
+        Subject comparison is case- and whitespace-insensitive: the checkout
+        email, git author email and seat subject frequently differ only in
+        casing; a paid seat must never be gated by that.
+        """
         return (
-            self.subject == subject
+            _subject_key(self.subject) == _subject_key(subject)
             and self.product == product
             and version_in_range(version, self.version_min, self.version_max)
             and self.not_before <= _commercial_entitlement_utc(now) <= self.not_after
@@ -1186,6 +1191,32 @@ def _commercial_store_home(home: str | Path | None) -> Path:
     return default_home()
 
 
+#: Pinned issuer identity for commercial entitlements. The offline commercial
+#: trust root is a fixed, bundled trust anchor; an operator-supplied root is
+#: accepted ONLY when its canonical digest matches this pin. This defeats a
+#: shipped-with-the-entitlement trust root (signature-model bypass).
+PINNED_COMMERCIAL_TRUST_DIGEST = (
+    ""  # release CI writes the issuer-anchor digest here; env can override
+)
+
+
+def _canonical_root_digest(trust_root: dict[str, Any]) -> str:
+    import hashlib as _hashlib
+
+    body = json.dumps(trust_root, sort_keys=True, separators=(",", ":"))
+    return _hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+
+def pinned_trust_root_digest() -> str:
+    """Return the digest operators must match when supplying a trust root."""
+    import os
+
+    return (
+        os.environ.get("FACTORY_COMMERCIAL_TRUST_PIN", "").strip()
+        or PINNED_COMMERCIAL_TRUST_DIGEST
+    )
+
+
 def import_entitlement(
     envelope_path: str | Path,
     *,
@@ -1204,6 +1235,29 @@ def import_entitlement(
     if not isinstance(envelope, dict):
         raise CommercialEntitlementError(
             "E_ENTITLEMENT_SCHEMA", "entitlement envelope must be an object"
+        )
+    if not isinstance(trust_root, dict):
+        raise CommercialEntitlementError(
+            "E_TRUST_ROOT_SCHEMA", "trust root must be an object"
+        )
+    observed = _canonical_root_digest(trust_root)
+    pinned = pinned_trust_root_digest()
+    if not pinned:
+        import os
+
+        if os.environ.get("FACTORY_COMMERCIAL_ALLOW_UNPINNED", "") != "1":
+            raise CommercialEntitlementError(
+                "E_TRUST_ROOT_UNPINNED",
+                "no commercial trust-root pin configured; set "
+                "FACTORY_COMMERCIAL_TRUST_PIN (issuer anchor digest) or, for "
+                "local development only, FACTORY_COMMERCIAL_ALLOW_UNPINNED=1",
+            )
+    elif observed != pinned:
+        raise CommercialEntitlementError(
+            "E_TRUST_ROOT_UNPINNED",
+            "the supplied commercial trust root does not match the pinned "
+            "issuer anchor; refusing to trust a root shipped with the "
+            "entitlement",
         )
     entitlement = verify_entitlement_envelope(envelope, trust_root=trust_root)
     base = _commercial_store_home(home)
@@ -1245,6 +1299,40 @@ def load_entitlements(home: str | Path | None = None) -> list[Entitlement]:
         except CommercialEntitlementError:
             continue
     return valid
+
+
+def _subject_key(value: str) -> str:
+    """Normalize a seat subject for comparison (case/whitespace-insensitive)."""
+    return " ".join(str(value or "").split()).casefold()
+
+
+def subject_matches(left: str, right: str) -> bool:
+    """Public predicate matching the coverage rule for seat subjects."""
+    return _subject_key(left) == _subject_key(right)
+
+
+def expired_entitlement_for(
+    entitlements: list["Entitlement"],
+    *,
+    subject: str,
+    product: str,
+    version: str,
+) -> "Entitlement | None":
+    """Latest entitlement for this subject/product/version that is simply out of date.
+
+    Used to distinguish EXPIRED (renew refresh will fix) from NEVER-PAID when
+    refusing a gated run.
+    """
+    candidates = [
+        e
+        for e in entitlements
+        if _subject_key(e.subject) == _subject_key(subject)
+        and e.product == product
+        and version_in_range(version, e.version_min, e.version_max)
+    ]
+    if not candidates:
+        return None
+    return max(candidates, key=lambda e: e.not_after)
 
 
 def covering_entitlement(
