@@ -119,6 +119,40 @@ entrypoint = "api.index:app"
 
 [tool.pytest.ini_options]
 pythonpath = ["tests", "."]
+testpaths = ["tests"]
+addopts = [
+  "-p", "no:langsmith_plugin",
+  "-p", "no:pytest_anchorpy",
+  "-p", "no:faker",
+  "-p", "no:typeguard",
+  "-p", "no:xprocess",
+]
+norecursedirs = [
+  ".git",
+  ".factory",
+  ".venv",
+  "venv",
+  "dist",
+  "build",
+  "node_modules",
+  "release-bundle",
+  "videos",
+  "deploy",
+  "editors",
+  "examples",
+  "docs",
+  "evidence",
+  "envelopes",
+  "evals",
+  "packets",
+  "plans",
+  "public",
+  "specs",
+  "skills",
+  "smoke",
+  "context",
+  "adr",
+]
 asyncio_default_fixture_loop_scope = "function"
 
 [tool.ruff]

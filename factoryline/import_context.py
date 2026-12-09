@@ -325,15 +325,25 @@ def _owned_ast_query_facts(epoch, roots, *, source=None):
         return None
     if epoch.query_facts is None:
         epoch.query_facts = SimpleNamespace(
-            nodes=_owned_ast_query_nodes(epoch), bindings={}, imports={}, bound_names={}
+            nodes=_owned_ast_query_nodes(epoch),
+            bindings={},
+            imports={},
+            bound_names={},
+            valid_roots=set(),
         )
-    nodes = epoch.query_facts.nodes
-    if not roots or any(nodes.get(id(node), (None,))[0] is not node for node in roots):
+    valid_roots = epoch.query_facts.valid_roots
+    if not roots:
         return None
     try:
-        hash(roots)
+        if roots in valid_roots:
+            return epoch.query_facts
     except TypeError:
         return None
+    nodes = epoch.query_facts.nodes
+    if any(nodes.get(id(node), (None,))[0] is not node for node in roots):
+        return None
+    if all(type(node).__eq__ is object.__eq__ for node in roots):
+        valid_roots.add(roots)
     return epoch.query_facts
 
 

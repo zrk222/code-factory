@@ -7,66 +7,248 @@
   <style>
     :root {
       color-scheme: dark;
-      --bg: #101416; --panel: #181e20; --border: #334042;
-      --text: #f0f5f3; --muted: #a7b7b3; --accent: #78e2ba; --warm: #f5ca8a;
-      font: 15px/1.6 system-ui, sans-serif;
+      --bg: #070b10;
+      --surface: #0f1620;
+      --panel: #131c27;
+      --panel-2: #192433;
+      --border: rgba(140, 178, 200, 0.18);
+      --border-strong: rgba(140, 178, 200, 0.34);
+      --text: #f3f8fc;
+      --muted: #93a9bd;
+      --accent: #5ef2be;
+      --cyan: #56ccf2;
+      --warm: #ffcb6b;
+      --violet: #b692ff;
+      --danger: #ff7b93;
+      font: 15px/1.55 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     }
     * { box-sizing: border-box; }
-    body { line-height: 1.6; margin: 0; background: var(--bg); color: var(--text); }
-    main { width: min(100%, 1080px); margin: auto; padding: clamp(16px, 4vw, 44px); }
+    body {
+      margin: 0; color: var(--text); min-height: 100vh;
+      background:
+        radial-gradient(960px 480px at 10% -6%, rgba(94, 242, 190, 0.12), transparent 58%),
+        radial-gradient(840px 440px at 90% -10%, rgba(86, 204, 242, 0.11), transparent 58%),
+        radial-gradient(700px 420px at 50% 110%, rgba(182, 146, 255, 0.08), transparent 62%),
+        var(--bg);
+    }
+    main { width: min(100%, 1180px); margin: auto; padding: clamp(16px, 3.2vw, 36px); }
     h1, h2, p { margin: 0; }
-    h1 { font-size: clamp(1.7rem, 4vw, 2.6rem); line-height: 1.1; letter-spacing: -.055em; }
-    h2 { font-size: 1.06rem; letter-spacing: -.02em; }
-    .bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; }
-    .subtitle { margin-top: 7px; color: var(--muted); }
+    h1 {
+      font-size: clamp(1.75rem, 3.6vw, 2.5rem); line-height: 1.08; letter-spacing: -.04em;
+      background: linear-gradient(120deg, #ffffff 30%, #9ff8da 78%, #8be0ff 100%);
+      -webkit-background-clip: text; background-clip: text; color: transparent;
+    }
+    h2 { font-size: 1.02rem; letter-spacing: -.015em; font-weight: 700; }
+    .bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px; }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .brand-mark {
+      width: 40px; height: 40px; border-radius: 12px; flex: none;
+      display: grid; place-items: center;
+      background: linear-gradient(135deg, rgba(94, 242, 190, 0.2), rgba(86, 204, 242, 0.18));
+      border: 1px solid rgba(94, 242, 190, 0.42);
+      box-shadow: 0 0 24px rgba(94, 242, 190, 0.18);
+    }
+    .brand-mark svg { width: 22px; height: 22px; stroke: var(--accent); fill: none; stroke-width: 1.9; }
+    .subtitle { margin-top: 4px; color: var(--muted); font-size: .92rem; }
     .controls { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; }
-    button { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--border); border-radius: 9px; padding: 5px 11px; min-height: 36px; cursor: pointer; transition: background-color 150ms ease; }
-    button:hover { background-color: #273431; }
-    button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
-    .pill { padding: 4px 10px; border: 1px solid var(--border); border-radius: 99px; color: var(--muted); white-space: nowrap; }
-    .pill[data-state="active"] { color: var(--accent); border-color: #47866f; }
-    .pill[data-state="offline"] { color: var(--warm); }
-    .summary { display: flex; flex-wrap: wrap; gap: 8px 18px; color: var(--muted); margin-top: 15px; }
-    .summary strong { color: var(--text); font-variant-numeric: tabular-nums; }
-    .summary > span { white-space: nowrap; }
-    .summary .running-count { color: var(--accent); }
-    .summary .open-count { color: var(--warm); }
-    .summary .token-savings { white-space: normal; }
-    .token-savings[data-state="saved"] strong { color: var(--accent); }
-    .token-savings[data-state="more"] strong { color: var(--warm); }
-    .progress { width: min(100%, 360px); height: 9px; display: block; margin-top: 10px; accent-color: var(--accent); }
-    .progress[hidden], .star[hidden] { display: none; }
-    .star { color: var(--accent); text-underline-offset: 3px; }
-    .star:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+    button {
+      font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--border);
+      border-radius: 10px; padding: 6px 13px; min-height: 36px; cursor: pointer;
+      transition: background-color 150ms ease, border-color 150ms ease, transform 120ms ease, box-shadow 150ms ease;
+    }
+    button:hover { background-color: var(--panel-2); border-color: var(--border-strong); }
+    button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 5px 12px; border: 1px solid var(--border); border-radius: 99px;
+      color: var(--muted); white-space: nowrap; font-size: .84rem; font-weight: 600;
+      background: rgba(19, 28, 39, 0.9);
+    }
+    .pill::before { content: ""; width: 8px; height: 8px; border-radius: 99px; background: var(--muted); }
+    .pill[data-state="active"] {
+      color: var(--accent); border-color: rgba(94, 242, 190, 0.5);
+      background: rgba(16, 48, 39, 0.72);
+    }
+    .pill[data-state="active"]::before {
+      background: var(--accent); box-shadow: 0 0 10px var(--accent);
+      animation: dot-pulse 1.4s ease-in-out infinite;
+    }
+    .pill[data-state="offline"] { color: var(--warm); border-color: rgba(255, 203, 107, 0.45); }
+    .pill[data-state="offline"]::before { background: var(--warm); }
+    @keyframes dot-pulse { 50% { transform: scale(1.35); opacity: .65; } }
+
+    /* Highlighted KPI Stats Grid */
+    .summary {
+      display: grid; gap: 12px; margin-top: 20px;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+    }
+    .stat-card {
+      position: relative; overflow: hidden;
+      padding: 15px 17px 14px; border-radius: 15px;
+      background: linear-gradient(160deg, rgba(25, 36, 51, 0.92), rgba(15, 22, 32, 0.96));
+      border: 1px solid var(--border);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+      display: flex; flex-direction: column; gap: 4px;
+    }
+    .stat-card::before {
+      content: ""; position: absolute; inset: 0 0 auto 0; height: 3px;
+      background: var(--stat-accent, var(--accent));
+      box-shadow: 0 0 14px var(--stat-accent, var(--accent));
+    }
+    .stat-card.stat-running { --stat-accent: var(--accent); }
+    .stat-card.stat-complete { --stat-accent: var(--cyan); }
+    .stat-card.stat-attention { --stat-accent: var(--warm); }
+    .stat-card.stat-attention[data-alert="true"] {
+      --stat-accent: var(--danger);
+      border-color: rgba(255, 123, 147, 0.42);
+      background: linear-gradient(160deg, rgba(48, 22, 31, 0.85), rgba(18, 18, 28, 0.96));
+    }
+    .stat-card.stat-tokens { --stat-accent: var(--violet); }
+    .stat-label {
+      font-size: .76rem; font-weight: 700; letter-spacing: .07em; text-transform: uppercase;
+      color: var(--muted); display: flex; align-items: center; justify-content: space-between;
+    }
+    .stat-badge {
+      font-size: .7rem; font-weight: 700; padding: 2px 7px; border-radius: 99px;
+      color: var(--stat-accent); background: rgba(255, 255, 255, 0.05);
+      border: 1px solid rgba(255, 255, 255, 0.09); letter-spacing: .02em; text-transform: none;
+    }
+    .stat-value {
+      font-size: clamp(1.55rem, 2.6vw, 2.15rem); font-weight: 800; line-height: 1.12;
+      font-variant-numeric: tabular-nums; letter-spacing: -.03em; color: var(--text);
+      margin-top: 2px;
+    }
+    .stat-running .stat-value { color: var(--accent); }
+    .stat-complete .stat-value { color: var(--cyan); }
+    .stat-attention .stat-value { color: var(--warm); }
+    .stat-attention[data-alert="true"] .stat-value { color: var(--danger); }
+    .token-savings[data-state="saved"] .stat-value { color: var(--accent); }
+    .token-savings[data-state="more"] .stat-value { color: var(--warm); }
+    .stat-sub { font-size: .8rem; color: var(--muted); }
+
+    /* Brick-to-brick live pipeline + connectors */
+    .pipeline-wrap {
+      margin-top: 18px; padding: 16px; border-radius: 16px;
+      background: linear-gradient(180deg, rgba(19, 28, 39, 0.86), rgba(12, 18, 26, 0.92));
+      border: 1px solid var(--border);
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.3);
+    }
+    .pipeline-header {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 10px; margin-bottom: 14px;
+    }
+    .pipeline-header .live-flow-tag {
+      font-size: .8rem; color: var(--muted); display: inline-flex; align-items: center; gap: 8px;
+    }
+    .handoff-banner {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+      padding: 9px 13px; margin-bottom: 14px; border-radius: 12px;
+      background: rgba(10, 17, 25, 0.78); border: 1px solid rgba(94, 242, 190, 0.22);
+      font-size: .88rem;
+    }
+    .handoff-banner[data-active="true"] {
+      border-color: rgba(94, 242, 190, 0.55);
+      background: linear-gradient(90deg, rgba(16, 48, 40, 0.68), rgba(16, 36, 56, 0.65));
+      box-shadow: 0 0 22px rgba(94, 242, 190, 0.12);
+    }
+    .handoff-tag {
+      font-size: .72rem; font-weight: 800; letter-spacing: .07em; text-transform: uppercase;
+      padding: 3px 8px; border-radius: 99px;
+      color: var(--accent); background: rgba(94, 242, 190, 0.14);
+      border: 1px solid rgba(94, 242, 190, 0.35);
+    }
+    .handoff-chain { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex: 1; }
+    .handoff-node {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 3px 10px; border-radius: 8px; font-weight: 600; font-size: .84rem;
+      background: rgba(255, 255, 255, 0.05); border: 1px solid var(--border);
+    }
+    .handoff-node[data-role="to"] { border-color: rgba(94, 242, 190, 0.45); color: var(--accent); }
+    .conduit-svg { width: 42px; height: 16px; flex: none; overflow: visible; }
+    .conduit-track { stroke: rgba(147, 169, 189, 0.28); stroke-width: 2; fill: none; }
+    .conduit-flow {
+      stroke: var(--accent); stroke-width: 2.2; fill: none;
+      stroke-dasharray: 5 5; animation: conduit-dash .75s linear infinite;
+    }
+    .conduit-head { fill: var(--accent); }
+    @keyframes conduit-dash { to { stroke-dashoffset: -20; } }
+
     .lane {
-      margin-block: 16px 12px; display: grid; gap: 8px;
-      grid-template-columns: repeat(auto-fit, minmax(min(100%, 123px), 1fr));
+      display: grid; gap: 10px; align-items: stretch;
+      grid-template-columns: repeat(6, minmax(0, 1fr));
     }
+    @media (max-width: 980px) { .lane { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+    @media (max-width: 600px) { .lane { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+    .brick-slot { position: relative; display: flex; align-items: stretch; min-width: 0; }
+    .brick-link {
+      position: absolute; right: -12px; top: 50%; transform: translateY(-50%);
+      width: 14px; height: 14px; z-index: 3; pointer-events: none;
+      display: grid; place-items: center;
+    }
+    .brick-slot:last-child .brick-link { display: none; }
+    @media (max-width: 980px) { .brick-link { display: none; } }
+    .brick-link svg { width: 16px; height: 16px; overflow: visible; }
+    .brick-link path { stroke: rgba(147, 169, 189, 0.35); stroke-width: 2; fill: none; stroke-linecap: round; stroke-linejoin: round; }
+    .brick-link[data-hot="true"] path {
+      stroke: var(--accent);
+      filter: drop-shadow(0 0 5px var(--accent));
+      animation: link-pulse 1s ease-in-out infinite;
+    }
+    @keyframes link-pulse { 50% { transform: translateX(2px); opacity: .7; } }
+
     .brick {
-      --status-ink: var(--warm);
-      --status-edge: #8f6d43;
-      --status-surface: #25231e;
-      border: 1px solid var(--status-edge); border-radius: 12px;
-      background: linear-gradient(var(--status-surface), var(--panel));
-      box-shadow: 0 2px 0 #080d0c; padding: 9px 10px; min-width: 0; text-align: left; width: 100%;
+      --brick-tint: var(--accent);
+      --status-ink: var(--muted);
+      --status-edge: var(--border);
+      --status-surface: #17212e;
+      position: relative;
+      border: 1px solid var(--status-edge); border-radius: 14px;
+      background: linear-gradient(170deg, var(--status-surface), var(--panel));
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+      padding: 12px 12px 11px; min-width: 0; text-align: left; width: 100%;
+      display: flex; flex-direction: column;
     }
-    .brick[aria-pressed="true"] { outline: 1px solid var(--status-ink); outline-offset: 2px; }
+    .brick[data-brick="factory"] { --brick-tint: #5ef2be; }
+    .brick[data-brick="specline"] { --brick-tint: #56ccf2; }
+    .brick[data-brick="forge"] { --brick-tint: #ffcb6b; }
+    .brick[data-brick="hsf"] { --brick-tint: #b692ff; }
+    .brick[data-brick="prestige"] { --brick-tint: #f472b6; }
+    .brick[data-brick="appforge"] { --brick-tint: #38bdf8; }
+    .brick:hover { transform: translateY(-2px); border-color: var(--brick-tint); }
+    .brick[aria-pressed="true"] {
+      outline: 2px solid var(--brick-tint); outline-offset: 2px;
+      box-shadow: 0 0 0 4px rgba(94, 242, 190, 0.1), 0 8px 20px rgba(0, 0, 0, 0.35);
+    }
+    .brick[data-state="idle"] { --status-ink: var(--brick-tint); }
     .brick[data-state="running"], .brick[data-state="complete"] {
-      --status-ink: #81edaa; --status-edge: #509e70; --status-surface: #193427;
+      --status-ink: #6ef5c3; --status-edge: rgba(94, 242, 190, 0.55); --status-surface: #12332a;
     }
     .brick[data-state="error"] {
-      --status-ink: #ff9ba8; --status-edge: #b76472; --status-surface: #342027;
+      --status-ink: #ff8ea2; --status-edge: rgba(255, 123, 147, 0.62); --status-surface: #331922;
     }
-    .brick[data-state="running"] { animation: working-glow 1.7s ease-in-out infinite; }
+    .brick[data-state="running"] { animation: working-glow 1.5s ease-in-out infinite; }
     @keyframes working-glow {
-      50% { border-color: #81edaa; box-shadow: 0 0 0 2px #66e29a65, 0 2px 14px #45bc7650; }
+      50% { border-color: #7ef8cb; box-shadow: 0 0 0 2px rgba(94, 242, 190, 0.35), 0 6px 22px rgba(94, 242, 190, 0.25); }
     }
-    .brick-title { display: block; margin-bottom: 3px; font-size: 1.06rem; font-weight: 700; }
-    .brick-description, .brick-state { color: var(--muted); font-size: .82rem; overflow-wrap: anywhere; }
-    .brick-state { display: block; margin-top: 5px; color: var(--status-ink); font-variant-numeric: tabular-nums; }
+    .brick-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 3px; }
+    .brick-title { display: block; font-size: .98rem; font-weight: 700; color: var(--text); }
+    .kbd {
+      font: 700 .7rem/1 ui-monospace, SFMono-Regular, Consolas, monospace;
+      color: var(--muted); border: 1px solid var(--border); border-radius: 5px;
+      padding: 2px 5px; background: rgba(7, 11, 16, 0.72);
+    }
+    .brick-description { color: var(--muted); font-size: .78rem; overflow-wrap: anywhere; flex: 1; }
+    .brick-state {
+      display: inline-flex; align-items: center; gap: 5px; align-self: flex-start;
+      margin-top: 8px; padding: 2px 8px; border-radius: 99px;
+      font-size: .75rem; font-weight: 600; font-variant-numeric: tabular-nums;
+      color: var(--status-ink); background: rgba(7, 11, 16, 0.55);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+    }
     .glyph {
-      display: block; width: 100%; height: 49px; margin: 0 0 5px; color: var(--status-ink);
-      fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round;
+      display: block; width: 100%; height: 42px; margin: 0 0 6px; color: var(--status-ink);
+      fill: none; stroke: currentColor; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round;
     }
     .ink { stroke: var(--status-ink); }
     .glyph .motion { transform-box: fill-box; transform-origin: center; }
@@ -82,105 +264,224 @@
     @keyframes route { from { transform: translateX(-9px); opacity: .4; } to { transform: translateX(8px); opacity: 1; } }
     @keyframes inspect { 50% { transform: translateY(15px); } }
     @keyframes assemble { 50% { transform: translateX(5px) translateY(-4px); } }
-    [data-paused="true"] .brick, [data-paused="true"] .glyph .motion { animation-play-state: paused !important; }
+    [data-paused="true"] .brick, [data-paused="true"] .glyph .motion, [data-paused="true"] .conduit-flow, [data-paused="true"] .pill::before { animation-play-state: paused !important; }
     @media (prefers-reduced-motion: reduce) {
-      button { transition: none; }
-      .brick[data-state="running"], .handoff-arrow { animation: none !important; }
+      button, .brick { transition: none; }
+      .brick:hover { transform: none; }
+      .brick[data-state="running"], .handoff-arrow, .conduit-flow, .brick-link[data-hot="true"] path, .pill::before { animation: none !important; }
       [data-running="true"] .glyph .motion { animation: none !important; }
     }
-    .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 16px; margin-top: 12px; }
+
+    .progress { width: min(100%, 420px); height: 10px; display: block; margin-top: 10px; accent-color: var(--accent); }
+    .progress[hidden], .star[hidden] { display: none; }
+    .star { color: var(--accent); text-underline-offset: 3px; font-weight: 600; }
+    .star:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+    .grid-2 { display: grid; gap: 14px; margin-top: 14px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); }
+    .panel {
+      background: linear-gradient(180deg, rgba(19, 28, 39, 0.92), rgba(14, 20, 29, 0.96));
+      border: 1px solid var(--border); border-radius: 15px; padding: 16px 18px;
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.24);
+    }
+    .panel-full { margin-top: 14px; }
     .panel[hidden] { display: none; }
-    .handoffs { display: grid; gap: 6px; margin-top: 6px; }
-    .handoff { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-    .handoff-arrow { width: 30px; height: 14px; fill: none; stroke: var(--accent); stroke-width: 2; }
+    .panel-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+    .filters { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+    .chip { min-height: 30px; padding: 3px 11px; font-size: .8rem; font-weight: 600; border-radius: 99px; background: var(--surface); }
+    .chip[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); background: rgba(20, 62, 50, 0.72); }
+    .search {
+      font: inherit; font-size: .84rem; color: var(--text); background: var(--bg);
+      border: 1px solid var(--border); border-radius: 9px; padding: 4px 10px; min-height: 30px; width: min(100%, 215px);
+    }
+    .handoffs { display: grid; gap: 8px; margin-top: 10px; }
+    .handoff {
+      display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+      padding: 8px 11px; border-radius: 10px; font-size: .88rem;
+      background: rgba(8, 13, 19, 0.72); border: 1px solid var(--border);
+    }
+    .handoff-arrow { width: 32px; height: 14px; fill: none; stroke: var(--accent); stroke-width: 2.2; }
     .handoff-arrow.arrived { animation: transfer 900ms ease-out both; }
     [data-paused="true"] .handoff-arrow { animation-play-state: paused; }
-    @keyframes transfer { from { transform: translateX(-5px); opacity: .4; } to { transform: translateX(2px); opacity: 1; } }
-    .details { color: var(--muted); margin-top: 5px; overflow-wrap: anywhere; }
+    @keyframes transfer { from { transform: translateX(-6px); opacity: .35; } to { transform: translateX(2px); opacity: 1; } }
+    .details { color: var(--muted); margin-top: 7px; overflow-wrap: anywhere; font-size: .9rem; }
     .timeline { list-style: none; margin: 10px 0 0; padding: 0; }
-    .timeline li { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 9px 0; border-bottom: 1px solid var(--border); }
+    .timeline li {
+      display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 8px;
+      padding: 9px 0; border-bottom: 1px solid var(--border);
+    }
     .timeline li:last-child { border-bottom: 0; padding-bottom: 0; }
-    .timeline span { color: var(--muted); font-variant-numeric: tabular-nums; }
-    .timeline .failure { color: var(--warm); }
-    footer { margin-top: 15px; font-size: .83rem; color: var(--muted); }
+    .timeline span { color: var(--muted); font-variant-numeric: tabular-nums; font-size: .86rem; }
+    .timeline .failure { color: var(--danger); font-weight: 600; }
+    .copy-cmd { font-size: .8rem; min-height: 30px; padding: 4px 11px; color: var(--accent); border-color: rgba(94, 242, 190, 0.35); }
+    footer { margin-top: 18px; font-size: .82rem; color: var(--muted); }
   </style>
 </head>
 <body>
   <main>
     <header class="bar">
-      <div><h1>Code Factory Live</h1><p class="subtitle">See each brick work and hand off to the next</p></div>
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><path d="M12 2 20 6.5v11L12 22 4 17.5v-11L12 2Z M4 6.5 12 11l8-4.5 M12 11v11"/></svg>
+        </div>
+        <div>
+          <h1>Code Factory Live</h1>
+          <p class="subtitle">Real-time 5-brick pipeline, live brick-to-brick handoffs, and highlighted proof stats</p>
+        </div>
+      </div>
       <div class="controls">
         <span id="connection" class="pill" role="status">Connecting</span>
         <button id="pause" type="button">Pause updates</button>
       </div>
     </header>
-    <div id="summary" class="summary" aria-label="Local activity statistics">
-      <span><strong id="running-count" class="running-count">—</strong> running</span>
-      <span><strong id="complete-count">—</strong> completed</span>
-      <span><strong id="attention-count" class="open-count">—</strong> need attention</span>
-      <span id="token-savings" class="token-savings">Token savings <strong id="tokens-saved">Not measured</strong><span id="token-pairs"></span></span>
+
+    <section id="summary" class="summary" aria-label="Local activity statistics">
+      <article class="stat-card stat-running">
+        <div class="stat-label"><span>Running now</span><span class="stat-badge">Active</span></div>
+        <strong id="running-count" class="stat-value running-count">—</strong>
+        <span class="stat-sub">Bricks executing right now</span>
+      </article>
+      <article class="stat-card stat-complete">
+        <div class="stat-label"><span>Completed</span><span class="stat-badge">Verified</span></div>
+        <strong id="complete-count" class="stat-value">—</strong>
+        <span class="stat-sub">Commands finished exit 0</span>
+      </article>
+      <article id="attention-card" class="stat-card stat-attention" data-alert="false">
+        <div class="stat-label"><span>Need attention</span><span class="stat-badge">Review</span></div>
+        <strong id="attention-count" class="stat-value open-count">—</strong>
+        <span class="stat-sub">Failures, stalls, or interrupts</span>
+      </article>
+      <article id="token-savings" class="stat-card stat-tokens token-savings">
+        <div class="stat-label"><span>Token savings</span><span class="stat-badge">Efficiency</span></div>
+        <strong class="stat-value" id="tokens-saved">Not measured</strong>
+        <span class="stat-sub">Measured proof reuse<span id="token-pairs"></span></span>
+      </article>
+    </section>
+
+    <section class="pipeline-wrap" aria-label="Code Factory and its bricks">
+      <div class="pipeline-header">
+        <h2>5-Brick Assembly Pipeline</h2>
+        <span class="live-flow-tag">Keys <span class="kbd">1</span>–<span class="kbd">6</span> inspect · <span class="kbd">Space</span> pause · <span class="kbd">/</span> filter</span>
+      </div>
+      <div id="live-handoff-banner" class="handoff-banner" data-active="false" role="status">
+        <span class="handoff-tag" id="handoff-badge">Handoff flow</span>
+        <div id="handoff-banner-chain" class="handoff-chain">
+          <span class="handoff-node">Code Factory</span>
+          <svg class="conduit-svg" viewBox="0 0 42 16" aria-hidden="true">
+            <path class="conduit-track" d="M2 8h34"/>
+            <path class="conduit-flow" d="M2 8h34"/>
+            <polygon class="conduit-head" points="35,4 41,8 35,12"/>
+          </svg>
+          <span class="handoff-node">SpecLine → ForgeLine → HSF → Prestige</span>
+          <span style="color:var(--muted);font-size:.82rem;margin-left:auto">Waiting for live brick handoff</span>
+        </div>
+      </div>
+
+      <div class="lane">
+        <div class="brick-slot">
+          <button type="button" class="brick" aria-pressed="false" aria-controls="brick-detail" data-state="idle" data-brick="factory" data-cmd="factory scan --root .">
+            <svg class="glyph" viewBox="0 0 96 64" aria-hidden="true">
+              <path d="M25 17 48 7l23 10v28L48 57 25 45Z M25 17l23 12 23-12M48 29v28"/>
+              <circle class="ink motion" cx="48" cy="29" r="7" fill="#17382e"/>
+            </svg>
+            <span class="brick-head"><span class="brick-title">Code Factory</span><span class="kbd">1</span></span>
+            <span class="brick-description">Scan, proof, and orchestrate</span><span class="brick-state">Idle</span>
+          </button>
+          <span class="brick-link" data-link="factory" data-hot="false" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M2 8h10m-4-4 4 4-4 4"/></svg></span>
+        </div>
+        <div class="brick-slot">
+          <button type="button" class="brick" aria-pressed="false" aria-controls="brick-detail" data-state="idle" data-brick="specline" data-cmd="specline strict <feature>">
+            <svg class="glyph" viewBox="0 0 96 64" aria-hidden="true">
+              <path d="M31 50h-7V11h35v8M32 18h40v37H32Z M41 28h22m-22 8h22m-22 8h11"/>
+              <path class="ink motion" d="m55 45 4 4 8-9"/>
+            </svg>
+            <span class="brick-head"><span class="brick-title">SpecLine</span><span class="kbd">2</span></span>
+            <span class="brick-description">Define and verify intent</span><span class="brick-state">Idle</span>
+          </button>
+          <span class="brick-link" data-link="specline" data-hot="false" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M2 8h10m-4-4 4 4-4 4"/></svg></span>
+        </div>
+        <div class="brick-slot">
+          <button type="button" class="brick" aria-pressed="false" aria-controls="brick-detail" data-state="idle" data-brick="forge" data-cmd="forge architect <feature> <ssat>">
+            <svg class="glyph" viewBox="0 0 96 64" aria-hidden="true">
+              <path d="M22 48h52l-12 9H34Z M31 47l-4-7h42l-4 7"/>
+              <g class="motion ink"><path d="m42 20 8-8 18 10-8 8Z M47 24 34 37"/><path d="m54 34 2 3m7-5 5 4"/></g>
+            </svg>
+            <span class="brick-head"><span class="brick-title">ForgeLine</span><span class="kbd">3</span></span>
+            <span class="brick-description">Build and challenge code</span><span class="brick-state">Idle</span>
+          </button>
+          <span class="brick-link" data-link="forge" data-hot="false" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M2 8h10m-4-4 4 4-4 4"/></svg></span>
+        </div>
+        <div class="brick-slot">
+          <button type="button" class="brick" aria-pressed="false" aria-controls="brick-detail" data-state="idle" data-brick="hsf" data-cmd="hsf harness check --json">
+            <svg class="glyph" viewBox="0 0 96 64" aria-hidden="true">
+              <path d="M18 27h12v11H18zM42 25l8 8-8 8-8-8zM30 33h4m16 0h8V17h10m-10 16v15h10M68 12h10v10H68zM68 43h10v10H68z"/>
+              <circle class="ink motion" cx="57" cy="33" r="2.7" fill="currentColor"/>
+            </svg>
+            <span class="brick-head"><span class="brick-title">HSF</span><span class="kbd">4</span></span>
+            <span class="brick-description">Compile decision tables</span><span class="brick-state">Idle</span>
+          </button>
+          <span class="brick-link" data-link="hsf" data-hot="false" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M2 8h10m-4-4 4 4-4 4"/></svg></span>
+        </div>
+        <div class="brick-slot">
+          <button type="button" class="brick" aria-pressed="false" aria-controls="brick-detail" data-state="idle" data-brick="prestige" data-cmd="prestige score smoke/<feature>.ui">
+            <svg class="glyph" viewBox="0 0 96 64" aria-hidden="true">
+              <path d="M20 14h56v37H20Z M20 23h56M27 19h2m4 0h2 M30 32h19v13H30z m25 0h11m-11 6h11m-11 6h8"/>
+              <path class="ink motion" d="M24 28h48"/>
+            </svg>
+            <span class="brick-head"><span class="brick-title">Prestige</span><span class="kbd">5</span></span>
+            <span class="brick-description">Audit design evidence</span><span class="brick-state">Idle</span>
+          </button>
+          <span class="brick-link" data-link="prestige" data-hot="false" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M2 8h10m-4-4 4 4-4 4"/></svg></span>
+        </div>
+        <div class="brick-slot">
+          <button type="button" class="brick" aria-pressed="false" aria-controls="brick-detail" data-state="idle" data-brick="appforge" data-cmd="factory appforge --help">
+            <svg class="glyph" viewBox="0 0 96 64" aria-hidden="true">
+              <path d="M16 13h52v35H16Z M16 21h52M24 28h20v12H24zM31 54h22"/>
+              <g class="motion ink"><rect x="59" y="24" width="21" height="32" rx="5" fill="#172c38"/><path d="M65 32h9m-9 6h9m-7 13h5"/></g>
+            </svg>
+            <span class="brick-head"><span class="brick-title">AppForge</span><span class="kbd">6</span></span>
+            <span class="brick-description">Assemble app delivery</span><span class="brick-state">Idle</span>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <div class="grid-2">
+      <section id="brick-detail" class="panel" hidden aria-labelledby="brick-detail-title">
+        <div class="panel-head">
+          <h2 id="brick-detail-title"></h2>
+          <button id="copy-brick-cmd" type="button" class="copy-cmd">Copy command</button>
+        </div>
+        <ul id="brick-work" class="timeline"></ul>
+      </section>
+      <section id="handoffs" class="panel" hidden aria-labelledby="handoffs-title">
+        <h2 id="handoffs-title">Assembly handoffs</h2>
+        <div id="handoff-rows" class="handoffs"></div>
+      </section>
     </div>
-    <section class="lane" aria-label="Code Factory and its bricks">
-      <button type="button" class="brick" aria-pressed="false" aria-controls="brick-detail" data-state="idle" data-brick="factory">
-        <svg class="glyph" viewBox="0 0 96 64" aria-hidden="true">
-          <path d="M25 17 48 7l23 10v28L48 57 25 45Z M25 17l23 12 23-12M48 29v28"/>
-          <circle class="ink motion" cx="48" cy="29" r="7" fill="#263a33"/>
-        </svg>
-        <span class="brick-title">Code Factory</span><span class="brick-description">Run and verify the chain</span><span class="brick-state">Idle</span>
-      </button>
-      <button type="button" class="brick" aria-pressed="false" aria-controls="brick-detail" data-state="idle" data-brick="specline">
-        <svg class="glyph" viewBox="0 0 96 64" aria-hidden="true">
-          <path d="M31 50h-7V11h35v8M32 18h40v37H32Z M41 28h22m-22 8h22m-22 8h11"/>
-          <path class="ink motion" d="m55 45 4 4 8-9"/>
-        </svg>
-        <span class="brick-title">SpecLine</span><span class="brick-description">Define and check intent</span><span class="brick-state">Idle</span>
-      </button>
-      <button type="button" class="brick" aria-pressed="false" aria-controls="brick-detail" data-state="idle" data-brick="forge">
-        <svg class="glyph" viewBox="0 0 96 64" aria-hidden="true">
-          <path d="M22 48h52l-12 9H34Z M31 47l-4-7h42l-4 7"/>
-          <g class="motion ink"><path d="m42 20 8-8 18 10-8 8Z M47 24 34 37"/><path d="m54 34 2 3m7-5 5 4"/></g>
-        </svg>
-        <span class="brick-title">ForgeLine</span><span class="brick-description">Build and challenge</span><span class="brick-state">Idle</span>
-      </button>
-      <button type="button" class="brick" aria-pressed="false" aria-controls="brick-detail" data-state="idle" data-brick="hsf">
-        <svg class="glyph" viewBox="0 0 96 64" aria-hidden="true">
-          <path d="M18 27h12v11H18zM42 25l8 8-8 8-8-8zM30 33h4m16 0h8V17h10m-10 16v15h10M68 12h10v10H68zM68 43h10v10H68z"/>
-          <circle class="ink motion" cx="57" cy="33" r="2.7" fill="currentColor"/>
-        </svg>
-        <span class="brick-title">HSF</span><span class="brick-description">Compile decision tables</span><span class="brick-state">Idle</span>
-      </button>
-      <button type="button" class="brick" aria-pressed="false" aria-controls="brick-detail" data-state="idle" data-brick="prestige">
-        <svg class="glyph" viewBox="0 0 96 64" aria-hidden="true">
-          <path d="M20 14h56v37H20Z M20 23h56M27 19h2m4 0h2 M30 32h19v13H30z m25 0h11m-11 6h11m-11 6h8"/>
-          <path class="ink motion" d="M24 28h48"/>
-        </svg>
-        <span class="brick-title">Prestige</span><span class="brick-description">Check design evidence</span><span class="brick-state">Idle</span>
-      </button>
-      <button type="button" class="brick" aria-pressed="false" aria-controls="brick-detail" data-state="idle" data-brick="appforge">
-        <svg class="glyph" viewBox="0 0 96 64" aria-hidden="true">
-          <path d="M16 13h52v35H16Z M16 21h52M24 28h20v12H24zM31 54h22"/>
-          <g class="motion ink"><rect x="59" y="24" width="21" height="32" rx="5" fill="#253932"/><path d="M65 32h9m-9 6h9m-7 13h5"/></g>
-        </svg>
-        <span class="brick-title">AppForge</span><span class="brick-description">Assemble app evidence</span><span class="brick-state">Idle</span>
-      </button>
-    </section>
-    <section id="brick-detail" class="panel" hidden aria-labelledby="brick-detail-title">
-      <h2 id="brick-detail-title"></h2><ul id="brick-work" class="timeline"></ul>
-    </section>
-    <section id="handoffs" class="panel" hidden aria-labelledby="handoffs-title">
-      <h2 id="handoffs-title">Assembly handoffs</h2><div id="handoff-rows" class="handoffs"></div>
-    </section>
-    <section id="assembly" class="panel" hidden aria-label="Current Assembly stage">
-      <h2>Assembly stage</h2><p id="assembly-stage" class="details"></p>
+
+    <section id="assembly" class="panel panel-full" hidden aria-label="Current Assembly stage">
+      <h2>Assembly stage</h2>
+      <p id="assembly-stage" class="details"></p>
       <progress id="assembly-progress" class="progress" aria-label="Assembly stages closed" hidden></progress>
     </section>
-    <section class="panel" aria-labelledby="operations-title">
-      <h2 id="operations-title">Recent commands</h2>
+
+    <section class="panel panel-full" aria-labelledby="operations-title">
+      <div class="panel-head">
+        <h2 id="operations-title">Recent commands</h2>
+        <div class="filters" role="group" aria-label="Filter recent commands">
+          <button type="button" class="chip" data-filter="all" aria-pressed="true">All</button>
+          <button type="button" class="chip" data-filter="running" aria-pressed="false">Running</button>
+          <button type="button" class="chip" data-filter="attention" aria-pressed="false">Attention</button>
+          <button type="button" class="chip" data-filter="complete" aria-pressed="false">Complete</button>
+          <input id="op-search" class="search" type="search" placeholder="Filter commands (/)" aria-label="Filter commands">
+        </div>
+      </div>
       <p id="empty" class="details">Waiting for the first local command.</p>
       <ul id="operations" class="timeline"></ul>
     </section>
+
     <footer class="bar">
-      <p>Local telemetry · command output stays in the terminal</p>
+      <p>Local telemetry · adaptive 350ms active refresh · command output stays in the terminal</p>
       <a id="github-star" class="star" href="https://github.com/zrk222/code-factory" target="_blank" rel="noopener noreferrer" hidden>Star Code Factory on GitHub</a>
     </footer>
   </main>
@@ -188,7 +489,9 @@
     "use strict";
     const token = __FACTORY_TOKEN__;
     const cards = Array.from(document.querySelectorAll("[data-brick]"));
+    const links = Array.from(document.querySelectorAll("[data-link]"));
     const names = Object.fromEntries(cards.map(card => [card.dataset.brick, card.querySelector(".brick-title").textContent]));
+    const commands = Object.fromEntries(cards.map(card => [card.dataset.brick, card.dataset.cmd || "factory"]));
     const connection = document.getElementById("connection");
     const operations = document.getElementById("operations");
     const empty = document.getElementById("empty");
@@ -199,11 +502,18 @@
     const runningCount = document.getElementById("running-count");
     const completeCount = document.getElementById("complete-count");
     const attentionCount = document.getElementById("attention-count");
+    const attentionCard = document.getElementById("attention-card");
     const tokenSavings = document.getElementById("token-savings");
     const tokenValue = document.getElementById("tokens-saved");
     const tokenPairs = document.getElementById("token-pairs");
+    const copyCmdBtn = document.getElementById("copy-brick-cmd");
+    const filterChips = Array.from(document.querySelectorAll(".chip[data-filter]"));
+    const searchInput = document.getElementById("op-search");
+    const handoffBanner = document.getElementById("live-handoff-banner");
+    const handoffBadge = document.getElementById("handoff-badge");
+    const handoffBannerChain = document.getElementById("handoff-banner-chain");
     const countFormat = new Intl.NumberFormat();
-    const elapsed = ms => Number.isFinite(ms) ? (ms / 1000).toFixed(1) + " s" : "—";
+    const elapsed = ms => Number.isFinite(ms) ? (ms >= 1000 ? (ms / 1000).toFixed(2) + " s" : Math.round(ms) + " ms") : "—";
     const host = { codex: "Codex", claude: "Claude Code", junie: "Junie", terminal: "Terminal" };
     const stageBrick = { spec: "specline", specline: "specline", forge: "forge", forgeline: "forge",
       hsf: "hsf", "harness-factory": "hsf", prestige: "prestige", "prestige-design": "prestige",
@@ -213,10 +523,15 @@
     const handoffs = document.getElementById("handoffs");
     const handoffRows = document.getElementById("handoff-rows");
     let selected, lastPaint, handoffKey;
+    let activeFilter = "all";
+    let searchQuery = "";
+    let isActive = false;
     let shownHandoffs = new Set();
+
     function selectBrick(brick) {
       selected = brick;
       for (const card of cards) card.setAttribute("aria-pressed", String(card.dataset.brick === brick));
+      if (copyCmdBtn && selected) copyCmdBtn.textContent = "Copy: " + commands[selected];
     }
     for (const card of cards) {
       card.addEventListener("click", () => {
@@ -224,6 +539,44 @@
         paintDetail(...(lastPaint || [[], null]));
       });
     }
+    if (copyCmdBtn) {
+      copyCmdBtn.addEventListener("click", async () => {
+        const cmd = commands[selected] || "factory";
+        try {
+          await navigator.clipboard.writeText(cmd);
+          copyCmdBtn.textContent = "Copied!";
+          setTimeout(() => { if (selected) copyCmdBtn.textContent = "Copy: " + commands[selected]; }, 1200);
+        } catch {
+          copyCmdBtn.textContent = cmd;
+        }
+      });
+    }
+    for (const chip of filterChips) {
+      chip.addEventListener("click", () => {
+        activeFilter = chip.dataset.filter;
+        for (const other of filterChips) other.setAttribute("aria-pressed", String(other === chip));
+        if (lastPaint) paintOperations(lastPaint[0]);
+      });
+    }
+    searchInput.addEventListener("input", () => {
+      searchQuery = searchInput.value.trim().toLowerCase();
+      if (lastPaint) paintOperations(lastPaint[0]);
+    });
+    document.addEventListener("keydown", (event) => {
+      if (event.target === searchInput) {
+        if (event.key === "Escape") { searchInput.value = ""; searchQuery = ""; searchInput.blur(); if (lastPaint) paintOperations(lastPaint[0]); }
+        return;
+      }
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (event.key === "/") { event.preventDefault(); searchInput.focus(); return; }
+      if (event.key === " ") { event.preventDefault(); pause.click(); return; }
+      const idx = Number(event.key) - 1;
+      if (idx >= 0 && idx < cards.length) {
+        selectBrick(cards[idx].dataset.brick);
+        paintDetail(...(lastPaint || [[], null]));
+      }
+    });
+
     let timer;
     let inFlight = false;
     let paused = false;
@@ -259,6 +612,23 @@
       item.append(label, text);
       return item;
     }
+    function makeConduitSvg() {
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.setAttribute("class", "conduit-svg");
+      svg.setAttribute("viewBox", "0 0 42 16");
+      svg.setAttribute("aria-hidden", "true");
+      const track = document.createElementNS(svg.namespaceURI, "path");
+      track.setAttribute("class", "conduit-track");
+      track.setAttribute("d", "M2 8h34");
+      const flow = document.createElementNS(svg.namespaceURI, "path");
+      flow.setAttribute("class", "conduit-flow");
+      flow.setAttribute("d", "M2 8h34");
+      const head = document.createElementNS(svg.namespaceURI, "polygon");
+      head.setAttribute("class", "conduit-head");
+      head.setAttribute("points", "35,4 41,8 35,12");
+      svg.append(track, flow, head);
+      return svg;
+    }
     function paintDetail(rows, live) {
       if (!selected) return;
       const entries = [];
@@ -266,9 +636,9 @@
       if (current && brickOf(current.module) === selected) {
         entries.push(line(current.stage, "Assembly · Running · " + elapsed(Date.now() - Date.parse(current.started_at))));
       }
-      for (const stage of (live?.recent_stages || []).slice().reverse()) {
-        if (brickOf(stage.module) === selected)
-          entries.push(line(stage.stage, "Assembly · " + stageSummary(stage.status) + " · " + elapsed(stage.wall_ms), stage.status === "failed"));
+      for (const stg of (live?.recent_stages || []).slice().reverse()) {
+        if (brickOf(stg.module) === selected)
+          entries.push(line(stg.stage, "Assembly · " + stageSummary(stg.status) + " · " + elapsed(stg.wall_ms), stg.status === "failed"));
       }
       for (const row of rows.filter(row => row.brick === selected)) {
         entries.push(line(row.action, (host[row.host] || "Local") + " · " + outcome(row) + " · " + elapsed(row.elapsed_ms),
@@ -279,12 +649,58 @@
       work.replaceChildren(...entries);
       detail.hidden = false;
     }
-    function paintHandoffs(live) {
+    function paintHandoffs(live, rows) {
       const transfers = (live?.recent_handoffs || []).filter(transfer => {
         const from = brickOf(transfer.from_module), to = brickOf(transfer.to_module);
         return from && to && from !== to;
-      }).slice(-4);
-      const key = transfers.at(-1)?.started_at;
+      }).slice(-5);
+      const hotFrom = new Set();
+      const latestTransfer = transfers.at(-1);
+      if (latestTransfer) {
+        const fromB = brickOf(latestTransfer.from_module);
+        const toB = brickOf(latestTransfer.to_module);
+        hotFrom.add(fromB);
+        handoffBanner.dataset.active = "true";
+        handoffBadge.textContent = "Live handoff";
+        const fromNode = document.createElement("span");
+        fromNode.className = "handoff-node";
+        fromNode.textContent = names[fromB] + " · " + latestTransfer.from_stage;
+        const toNode = document.createElement("span");
+        toNode.className = "handoff-node";
+        toNode.dataset.role = "to";
+        toNode.textContent = names[toB] + " · " + latestTransfer.to_stage;
+        const meta = document.createElement("span");
+        meta.style.cssText = "color:var(--muted);font-size:.82rem;margin-left:auto";
+        meta.textContent = transfers.length + (transfers.length === 1 ? " handoff observed" : " handoffs observed");
+        handoffBannerChain.replaceChildren(fromNode, makeConduitSvg(), toNode, meta);
+      } else {
+        const distinct = [];
+        for (const r of rows) {
+          if (r.brick && distinct[distinct.length - 1] !== r.brick) distinct.push(r.brick);
+          if (distinct.length >= 2) break;
+        }
+        if (distinct.length === 2) {
+          const [toB, fromB] = distinct;
+          hotFrom.add(fromB);
+          handoffBanner.dataset.active = "true";
+          handoffBadge.textContent = "Recent flow";
+          const fromNode = document.createElement("span");
+          fromNode.className = "handoff-node";
+          fromNode.textContent = names[fromB] || fromB;
+          const toNode = document.createElement("span");
+          toNode.className = "handoff-node";
+          toNode.dataset.role = "to";
+          toNode.textContent = names[toB] || toB;
+          handoffBannerChain.replaceChildren(fromNode, makeConduitSvg(), toNode);
+        } else {
+          handoffBanner.dataset.active = "false";
+          handoffBadge.textContent = "Handoff flow";
+        }
+      }
+      for (const link of links) {
+        link.dataset.hot = String(hotFrom.has(link.dataset.link));
+      }
+      const key = latestTransfer?.started_at;
       if (key === handoffKey) return;
       handoffKey = key;
       handoffs.hidden = !transfers.length;
@@ -292,14 +708,17 @@
         const row = document.createElement("div");
         row.className = "handoff";
         const from = document.createElement("span"), to = document.createElement("span");
+        from.className = "handoff-node";
+        to.className = "handoff-node";
+        to.dataset.role = "to";
         from.textContent = names[brickOf(transfer.from_module)] + " · " + transfer.from_stage;
         to.textContent = names[brickOf(transfer.to_module)] + " · " + transfer.to_stage;
         const arrow = document.createElementNS("http://www.w3.org/2000/svg", "svg");
         const path = document.createElementNS(arrow.namespaceURI, "path");
         arrow.setAttribute("aria-hidden", "true");
-        arrow.setAttribute("viewBox", "0 0 30 14");
+        arrow.setAttribute("viewBox", "0 0 32 14");
         arrow.setAttribute("class", !shownHandoffs.has(transfer.started_at) && Date.now() - Date.parse(transfer.started_at) < 4000 ? "handoff-arrow arrived" : "handoff-arrow");
-        path.setAttribute("d", "M1 7h26m-6-5 6 5-6 5");
+        path.setAttribute("d", "M1 7h28m-6-5 6 5-6 5");
         arrow.append(path);
         row.append(from, arrow, to);
         return row;
@@ -311,29 +730,56 @@
       const total = measured ? BigInt(savings.saved_tokens) : 0n;
       const change = countFormat.format(total < 0n ? -total : total);
       tokenSavings.dataset.state = total > 0n ? "saved" : total < 0n ? "more" : "";
-      tokenValue.textContent = measured ? change + (total < 0n ? " more used" : " saved") : "Not measured";
-      tokenPairs.textContent = measured ? " · " + countFormat.format(savings.pairs) + (savings.pairs === 1 ? " measured pair" : " measured pairs") : "";
+      tokenValue.textContent = measured ? change + (total < 0n ? " more" : " saved") : "Not measured";
+      tokenPairs.textContent = measured ? " · " + countFormat.format(savings.pairs) + (savings.pairs === 1 ? " pair" : " pairs") : "";
+    }
+    function matchesFilter(row) {
+      if (activeFilter === "running" && row.status !== "running") return false;
+      if (activeFilter === "complete" && !(row.status === "finished" && row.exit_code === 0)) return false;
+      if (activeFilter === "attention" && (row.status === "running" || (row.status === "finished" && row.exit_code === 0))) return false;
+      if (searchQuery) {
+        const hay = ((names[row.brick] || row.brick) + " " + row.action + " " + outcome(row)).toLowerCase();
+        if (!hay.includes(searchQuery)) return false;
+      }
+      return true;
+    }
+    function paintOperations(rows) {
+      const filtered = rows.filter(matchesFilter);
+      empty.hidden = filtered.length > 0;
+      if (!filtered.length) {
+        empty.textContent = rows.length ? "No commands match the current filter." : "Waiting for the first local command.";
+      }
+      const list = document.createDocumentFragment();
+      for (const row of filtered) {
+        list.append(line((names[row.brick] || row.brick) + " · " + row.action,
+          (host[row.host] || "Local") + " · " + outcome(row) + " · " + elapsed(row.elapsed_ms),
+          row.status === "finished" && row.exit_code !== 0));
+      }
+      operations.replaceChildren(list);
     }
     function paint(rows, live, savings) {
       paintTokenSavings(savings);
       lastPaint = [rows, live];
       const running = rows.filter(row => row.status === "running");
       const completed = rows.filter(row => row.status === "finished" && row.exit_code === 0).length;
+      const attention = rows.length - running.length - completed;
       runningCount.textContent = running.length;
       completeCount.textContent = completed;
-      attentionCount.textContent = rows.length - running.length - completed;
+      attentionCount.textContent = attention;
+      attentionCard.dataset.alert = String(attention > 0);
       star.hidden = !completed && !(Number(live?.completed_stages) > 0);
       const current = currentStage(live);
       const activeBrick = current && brickOf(current.module);
+      isActive = Boolean(running.length || current);
       const firstWork = activeBrick || running[0]?.brick || rows[0]?.brick;
       if (!selected && firstWork) selectBrick(firstWork);
-      signal(running.length || current ? "active" : "idle", running.length || current ? "Live" : "Connected");
+      signal(isActive ? "active" : "idle", isActive ? "Live · fast refresh" : "Connected");
       const nativeStages = (live?.recent_stages || []).slice().reverse();
       for (const card of cards) {
         const brick = card.dataset.brick;
         const latest = rows.find(row => row.brick === brick);
         const active = running.find(row => row.brick === brick);
-        const native = nativeStages.find(stage => brickOf(stage.module) === brick);
+        const native = nativeStages.find(stg => brickOf(stg.module) === brick);
         const working = Boolean(active || brick === activeBrick);
         const newerStage = native && (!latest || Date.parse(native.finished_at) > Date.parse(latest.heartbeat_at));
         const result = newerStage ? native.status
@@ -346,8 +792,8 @@
         const label = card.querySelector(".brick-state");
         label.textContent = active ? "Running · " + active.action + " · " + elapsed(active.elapsed_ms)
           : brick === activeBrick ? "Running · " + current.stage
-          : newerStage ? stageSummary(native.status)
-          : latest ? outcome(latest) : "Idle";
+          : newerStage ? stageSummary(native.status) + " · " + elapsed(native.wall_ms)
+          : latest ? outcome(latest) + " · " + elapsed(latest.elapsed_ms) : "Idle";
       }
       assembly.hidden = !live?.available;
       if (!assembly.hidden) {
@@ -361,16 +807,9 @@
           progress.value = done;
         }
       }
-      empty.hidden = rows.length > 0;
-      const list = document.createDocumentFragment();
-      for (const row of rows) {
-        list.append(line((names[row.brick] || row.brick) + " · " + row.action,
-          (host[row.host] || "Local") + " · " + outcome(row) + " · " + elapsed(row.elapsed_ms),
-          row.status === "finished" && row.exit_code !== 0));
-      }
       paintDetail(rows, live);
-      paintHandoffs(live);
-      operations.replaceChildren(list);
+      paintHandoffs(live, rows);
+      paintOperations(rows);
     }
     async function poll() {
       if (inFlight || paused || document.hidden) return;
@@ -382,15 +821,15 @@
         if (!paused) paint(data.operations, data.assembly, data.token_savings);
       } catch {
         if (!paused) {
+          isActive = false;
           signal("offline", "Viewer offline · run attach again");
           for (const card of cards) card.dataset.running = "false";
         }
       } finally {
         inFlight = false;
-        if (!paused && !document.hidden) timer = setTimeout(poll, 1000);
+        if (!paused && !document.hidden) timer = setTimeout(poll, isActive ? 350 : 1800);
       }
     }
-    // Keep the attached viewer reachable without reading activity while paused.
     setInterval(() => {
       if (paused || document.hidden) fetch("/api/live/health", {signal: AbortSignal.timeout(3500)}).catch(() => {});
     }, 60000);

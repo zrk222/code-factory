@@ -227,6 +227,8 @@ def _run_feature_canary(
 
 
 def _forgeline_feature_canaries(module, payload: dict, provenance_ok: bool) -> dict:
+    from concurrent.futures import ThreadPoolExecutor
+
     project_root = Path.cwd()
     ts_suffixes, ts_roots, inventory_complete = _project_typescript_inventory(
         project_root
@@ -248,18 +250,30 @@ def _forgeline_feature_canaries(module, payload: dict, provenance_ok: bool) -> d
         return _typescript_node_path(ts_roots)
 
     with tempfile.TemporaryDirectory(prefix="factory-doctor-") as directory:
-        root = Path(directory)
-        (root / "services").mkdir()
-        for suffix in suffixes:
-            failure = _run_feature_canary(
+        base_root = Path(directory)
+
+        def run_one(suffix: str) -> dict | None:
+            sub_root = base_root / suffix
+            (sub_root / "services").mkdir(parents=True, exist_ok=True)
+            return _run_feature_canary(
                 module,
-                root,
+                sub_root,
                 payload,
                 provenance_ok,
                 suffix,
                 ts_roots,
                 compiler_path=compiler_path,
             )
+
+        if len(suffixes) > 1:
+            if any(s != "py" for s in suffixes):
+                compiler_path()
+            with ThreadPoolExecutor(max_workers=min(4, len(suffixes))) as pool:
+                failures = list(pool.map(run_one, suffixes))
+        else:
+            failures = [run_one(s) for s in suffixes]
+
+        for suffix, failure in zip(suffixes, failures):
             if failure is not None:
                 if suffix != "py" and compiler_path() is None:
                     failure["remediation"] = (
@@ -356,19 +370,98 @@ def _doctor_binary(cli: str) -> str | None:
     return str(Path(located).resolve()) if located else None
 
 
-def _doctor_module_check(module: Any) -> tuple[Any, dict]:
+def _probe_module_help(module: Any) -> str | None:
+    if not module.installed:
+        return None
+    proc = _run_cli_bounded(
+        _cli_command(module.cli), ["--help"], Path.cwd(), timeout=20
+    )
+    if proc["ok"]:
+        return (proc["stdout"] + proc["stderr"]).decode("utf-8", errors="replace")
+    return ""
+
+
+def _doctor_cache_path() -> Path:
+    return Path.home() / ".factoryline" / "cache" / "doctor-v1.json"
+
+
+def _doctor_cache_allowed(no_cache: bool) -> bool:
+    return (
+        not no_cache
+        and not os.environ.get("PYTEST_CURRENT_TEST")
+        and os.environ.get("FACTORY_DOCTOR_CACHE") != "0"
+        and _run_cli_bounded is _DEFAULT_RUN_CLI_BOUNDED
+        and _workflow_canary is _DEFAULT_WORKFLOW_CANARY
+    )
+
+
+def _doctor_module_fingerprint(module: Any, binary: str | None) -> str | None:
+    if not module.installed or not binary:
+        return None
+    try:
+        st = Path(binary).stat()
+    except OSError:
+        return None
+    extra = ""
+    if module.name == "forgeline":
+        ts_suffixes, _, complete = _project_typescript_inventory(Path.cwd())
+        extra = f"|ts={sorted(ts_suffixes)}|ok={complete}|node_path={os.environ.get('NODE_PATH', '')}"
+    meta = _lazy_import("contract", "MODULES")[module.name]
+    pkg_ver = import_module(".protocol", __package__).package_version(meta["pip"])
+    return f"{module.name}|{binary}|{st.st_size}|{st.st_mtime_ns}|{pkg_ver}{extra}"
+
+
+def _load_doctor_cache() -> dict:
+    try:
+        data = json.loads(_doctor_cache_path().read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_doctor_cache(cache: dict) -> None:
+    try:
+        path = _doctor_cache_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(cache, sort_keys=True), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _doctor_module_check(
+    module: Any, *, cache: dict | None = None, cache_out: dict | None = None
+) -> tuple[Any, dict]:
     """Probe one companion: help text, workflow canary, protocol compatibility, binary and version agreement."""
-    help_text = None
-    if module.installed:
-        help_text = ""
-        proc = _run_cli_bounded(
-            _cli_command(module.cli), ["--help"], Path.cwd(), timeout=20
-        )
-        if proc["ok"]:
-            help_text = (proc["stdout"] + proc["stderr"]).decode(
-                "utf-8", errors="replace"
-            )
-    workflow = _workflow_canary(module)
+    from concurrent.futures import ThreadPoolExecutor
+
+    binary = _doctor_binary(module.cli) if module.installed else None
+    fingerprint = (
+        _doctor_module_fingerprint(module, binary) if cache is not None else None
+    )
+    cached = cache.get(module.name) if cache is not None and fingerprint else None
+    if isinstance(cached, dict) and cached.get("fingerprint") == fingerprint:
+        help_text = cached.get("help_text")
+        workflow = dict(cached["workflow"])
+    else:
+        if module.installed:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                help_future = pool.submit(_probe_module_help, module)
+                workflow = _workflow_canary(module)
+                help_text = help_future.result()
+        else:
+            help_text = None
+            workflow = _workflow_canary(module)
+        if (
+            cache_out is not None
+            and fingerprint
+            and workflow.get("ok")
+            and workflow.get("provenance_ok")
+        ):
+            cache_out[module.name] = {
+                "fingerprint": fingerprint,
+                "help_text": help_text,
+                "workflow": dict(workflow),
+            }
     provenance = workflow.get("provenance")
     if not isinstance(provenance, dict):
         provenance = {}
@@ -382,21 +475,36 @@ def _doctor_module_check(module: Any) -> tuple[Any, dict]:
     metadata_version = import_module(".protocol", __package__).package_version(
         meta["pip"]
     )
-    workflow["binary"] = _doctor_binary(module.cli) if module.installed else None
+    workflow["binary"] = binary
     workflow["version_mismatch"] = bool(
         reported_version and metadata_version and reported_version != metadata_version
     )
     return check, workflow
 
 
-def _doctor_checks() -> tuple[list, list]:
+def _doctor_checks(*, no_cache: bool = False) -> tuple[list, list]:
     from concurrent.futures import ThreadPoolExecutor
 
     mods = _lazy_import("assembly", "detect")()
+    use_cache = _doctor_cache_allowed(no_cache)
+    cache = _load_doctor_cache() if use_cache else None
+    cache_out: dict | None = dict(cache) if cache is not None else None
     with ThreadPoolExecutor(
         max_workers=4
     ) as pool:  # X-SPD-3a: probes are independent subprocesses
-        return mods, list(pool.map(_doctor_module_check, mods))
+        results = list(
+            pool.map(
+                lambda mod: _doctor_module_check(mod, cache=cache, cache_out=cache_out),
+                mods,
+            )
+        )
+    if cache_out is not None and cache_out != cache:
+        _save_doctor_cache(cache_out)
+    return mods, results
+
+
+_DEFAULT_RUN_CLI_BOUNDED = _run_cli_bounded
+_DEFAULT_WORKFLOW_CANARY = _workflow_canary
 
 
 def _doctor_json(checks: list, strict: bool) -> int:
@@ -493,20 +601,28 @@ def _print_doctor_summary(failed: list) -> None:
         )
 
 
-def _doctor_text(mods: list, checks: list, strict: bool) -> int:
+def _doctor_text(
+    mods: list, checks: list, strict: bool, *, elapsed: float | None = None
+) -> int:
     print("factoryline doctor - Lego assembly compatibility\n" + "=" * 48)
     for module, (check, workflow) in zip(mods, checks):
         _print_doctor_module(module, check, workflow)
     failed = _doctor_failures(checks)
     _print_doctor_summary(failed)
+    if elapsed is not None:
+        print(f"checked in {elapsed:.2f}s")
     return 1 if strict and failed else 0
 
 
-def _doctor(strict: bool = False, as_json: bool = False) -> int:
-    mods, checks = _doctor_checks()
+def _doctor(
+    strict: bool = False, as_json: bool = False, *, no_cache: bool = False
+) -> int:
+    started = time.perf_counter()
+    mods, checks = _doctor_checks(no_cache=no_cache)
+    elapsed = time.perf_counter() - started
     if as_json:
         return _doctor_json(checks, strict)
-    return _doctor_text(mods, checks, strict)
+    return _doctor_text(mods, checks, strict, elapsed=elapsed)
 
 
 def _plan() -> int:
@@ -538,6 +654,17 @@ def __getattr__(name: str):
     raise AttributeError(name)
 
 
+def _add_assemble_parser(sub) -> None:
+    s = sub.add_parser("assemble", help="run the assembly line for a feature")
+    s.add_argument("feature")
+    s.add_argument("--root", default=".")
+    s.add_argument("--dry-run", action="store_true")
+    s.add_argument(
+        "--release-contract",
+        help="explicit release contract path to carry into stage receipts",
+    )
+
+
 def _build_parser(
     *, common_only: bool = False, first_lap_only: bool = False
 ) -> argparse.ArgumentParser:
@@ -555,6 +682,11 @@ def _build_parser(
     s = sub.add_parser("doctor", help="show brick versions and command compatibility")
     s.add_argument("--strict", action="store_true")
     s.add_argument("--json", action="store_true")
+    s.add_argument(
+        "--no-cache",
+        action="store_true",
+        help="re-run all brick probes and canaries without reading the binary-fingerprint cache",
+    )
     plan = sub.add_parser(
         "plan", help="print the assembly pipeline or verify a human-approved agent plan"
     )
@@ -583,6 +715,7 @@ def _build_parser(
         from .cli_first_lap import add_scan_parser
 
         add_scan_parser(sub)
+        _add_assemble_parser(sub)
         return p
 
     from .cli_foundations import add_parser as add_foundation_parsers
@@ -767,14 +900,7 @@ def _build_parser(
     s = sub.add_parser("init", help="create the shared factory layout")
     s.add_argument("root", nargs="?", default=".")
 
-    s = sub.add_parser("assemble", help="run the assembly line for a feature")
-    s.add_argument("feature")
-    s.add_argument("--root", default=".")
-    s.add_argument("--dry-run", action="store_true")
-    s.add_argument(
-        "--release-contract",
-        help="explicit release contract path to carry into stage receipts",
-    )
+    _add_assemble_parser(sub)
 
     s = sub.add_parser(
         "release-contract", help="create or verify a hash-bound local release policy"
@@ -2416,7 +2542,7 @@ def _dispatch_route_group_01(a, capture_command, p):
     if a.cmd == "home":
         return _home(Path(a.root), a.json, a.schedule)
     if a.cmd == "doctor":
-        return _doctor(a.strict, a.json)
+        return _doctor(a.strict, a.json, no_cache=getattr(a, "no_cache", False))
     return _UNHANDLED
 
 
@@ -4657,6 +4783,7 @@ FAST_GROUP_MODULES = {
     "pack": "cli_pack",
     "verifier": "cli_verifier",
     "ops": "cli_ops",
+    "studio": "cli_studio",
 }
 
 
@@ -4691,6 +4818,7 @@ def _dispatch(argv=None) -> int:
             "doctor",
             "plan",
             "scan",
+            "assemble",
             "first-lap",
             "first-proof",
         }:

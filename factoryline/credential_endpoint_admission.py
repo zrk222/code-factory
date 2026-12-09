@@ -779,16 +779,65 @@ def _read(raw):
         return ()
 
 
+_CATALOG_LOCK = threading.Lock()
+_CATALOG_BYTES_CACHE: tuple[tuple[str, int, int, int], bytes] | None = None
+_CATALOG_PARSED_CACHE: (
+    tuple[
+        bytes,
+        str,
+        tuple[MappingProxyType, ...],
+        dict[str, tuple[MappingProxyType, ...]],
+    ]
+    | None
+) = None
+
+
 def _catalog_bytes():
+    global _CATALOG_BYTES_CACHE
     try:
         resource = resources.files("factoryline").joinpath(
             "data/protocol_publications.json"
         )
+        if isinstance(resource, Path):
+            st = resource.stat()
+            stamp = (str(resource), st.st_ino, st.st_size, st.st_mtime_ns)
+            with _CATALOG_LOCK:
+                if (
+                    _CATALOG_BYTES_CACHE is not None
+                    and _CATALOG_BYTES_CACHE[0] == stamp
+                ):
+                    return _CATALOG_BYTES_CACHE[1]
+            with resource.open("rb") as stream:
+                raw = stream.read(1048577)
+            with _CATALOG_LOCK:
+                _CATALOG_BYTES_CACHE = (stamp, raw)
+            return raw
         with resource.open("rb") as stream:
             raw = stream.read(1048577)
     except (OSError, ValueError):
         return None
     return raw
+
+
+def _parsed_catalog(
+    raw: bytes | None,
+) -> tuple[tuple[MappingProxyType, ...], dict[str, tuple[MappingProxyType, ...]]]:
+    global _CATALOG_PARSED_CACHE
+    if not isinstance(raw, bytes):
+        return (), {}
+    expected_sha = CATALOG_SHA256
+    with _CATALOG_LOCK:
+        cached = _CATALOG_PARSED_CACHE
+        if cached is not None and cached[1] == expected_sha and cached[0] == raw:
+            return cached[2], cached[3]
+    facts = tuple(MappingProxyType(fact) for fact in _read(raw))
+    grouped: dict[str, list[MappingProxyType]] = {}
+    for fact in facts:
+        grouped.setdefault(fact["value"], []).append(fact)
+    index = {value: tuple(items) for value, items in grouped.items()}
+    with _CATALOG_LOCK:
+        _CATALOG_PARSED_CACHE = (raw, expected_sha, facts, index)
+    return facts, index
 
 
 def catalog_content_digest():
@@ -799,16 +848,16 @@ def catalog_content_digest():
 
 def endpoint_publications():
     """Read one immutable historical publication snapshot; never a safety verdict."""
-    from types import MappingProxyType
-
-    return tuple(MappingProxyType(fact) for fact in _read(_catalog_bytes()))
+    facts, _ = _parsed_catalog(_catalog_bytes())
+    return facts
 
 
 def endpoint_publication(value):
     """Exact published endpoint equality; no prefix/template or safety verdict."""
     if not isinstance(value, str):
         return None
-    matches = [fact for fact in endpoint_publications() if fact["value"] == value]
+    _, index = _parsed_catalog(_catalog_bytes())
+    matches = index.get(value, ())
     return dict(matches[0]) if len(matches) == 1 else None
 
 

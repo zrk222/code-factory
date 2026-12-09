@@ -2439,7 +2439,7 @@ def run_first_proof(
     }
     manifest_path = destination / "first-proof.manifest.json"
     _atomic_json(manifest_path, manifest)
-    proof = verify_e2e_proof(workspace, manifest_path)
+    proof = verify_e2e_proof(workspace, manifest_path, parallel=True)
     if proof["marker"] != "HOLLOW_E2E_TEST":
         raise AdoptionError(
             "E_FIRST_PROOF_UNEXPECTED",
@@ -2572,7 +2572,7 @@ class _Check:
             import threading
             threading.settrace(_trace)
             sys.settrace(_trace)
-code = int(pytest.main([nodeid, "-q", "-x", "-p", "no:cacheprovider", "--rootdir", copy], plugins=[_Check()]))
+code = int(pytest.main([nodeid, "-q", "-x", "-p", "no:cacheprovider", "-p", "no:langsmith_plugin", "-p", "no:pytest_anchorpy", "-p", "no:faker", "-p", "no:typeguard", "-p", "no:pytest_cov", "--rootdir", copy], plugins=[_Check()]))
 sys.settrace(None)
 with open(marker, "w", encoding="utf-8") as handle:
     json.dump({"loaded": seen["loaded"] or bool(lines), "exit": code, "lines": sorted(lines)}, handle)
@@ -3096,29 +3096,50 @@ def _first_proof_path_python() -> str | None:
     return None
 
 
-def _first_proof_copy(root: Path, dest: Path) -> None:
+def _first_proof_copy_one(
+    src_file: Path, dst_file: Path, total: int, *, hardlink: bool
+) -> int:
     import shutil
 
-    total = 0
-    for current, dirs, files in os.walk(root):
-        dirs[:] = [d for d in dirs if d not in FIRST_PROOF_SKIP_DIRS]
-        total += sum(
-            (Path(current) / name).stat().st_size
-            for name in files
-            if (Path(current) / name).is_file()
+    if src_file.is_symlink():
+        if dst_file.exists() or dst_file.is_symlink():
+            dst_file.unlink()
+        os.symlink(os.readlink(src_file), dst_file)
+        return total
+    try:
+        st = src_file.stat()
+    except OSError:
+        return total
+    total += st.st_size
+    if total > FIRST_PROOF_MAX_COPY_BYTES:
+        raise AdoptionError(
+            "E_FIRST_PROOF_REPO_TOO_LARGE",
+            "repository is too large to copy for a first proof",
         )
-        if total > FIRST_PROOF_MAX_COPY_BYTES:
-            raise AdoptionError(
-                "E_FIRST_PROOF_REPO_TOO_LARGE",
-                "repository is too large to copy for a first proof",
-            )
-    shutil.copytree(
-        root,
-        dest,
-        ignore=shutil.ignore_patterns(*FIRST_PROOF_SKIP_DIRS, "*.pyc"),
-        symlinks=True,
-        dirs_exist_ok=True,
-    )
+    if hardlink:
+        try:
+            dst_file.unlink(missing_ok=True)
+            os.link(src_file, dst_file)
+            return total
+        except OSError:
+            pass
+    shutil.copy2(src_file, dst_file)
+    return total
+
+
+def _first_proof_copy(root: Path, dest: Path, *, hardlink: bool = False) -> None:
+    total = 0
+    dest.mkdir(parents=True, exist_ok=True)
+    for current, dirs, files in os.walk(root, topdown=True):
+        dirs[:] = [d for d in dirs if d not in FIRST_PROOF_SKIP_DIRS]
+        rel = os.path.relpath(current, root)
+        target_dir = dest if rel == "." else dest / rel
+        target_dir.mkdir(parents=True, exist_ok=True)
+        for name in files:
+            if not name.endswith(".pyc"):
+                total = _first_proof_copy_one(
+                    Path(current) / name, target_dir / name, total, hardlink=hardlink
+                )
 
 
 def _first_proof_marker(path: Path) -> dict[str, Any] | None:
@@ -3237,7 +3258,7 @@ def _first_proof_pair(
     manifest_path = _atomic_json(
         destination / f"first-proof-{index}.manifest.json", manifest
     )
-    proof = verify_e2e_proof(workspace, manifest_path)
+    proof = verify_e2e_proof(workspace, manifest_path, parallel=True)
     negative = _first_proof_marker(markers["negative"]) or {}
     if proof["marker"] not in {"HOLLOW_E2E_TEST", "E2E_PROOF_PASS"}:
         return {"outcome": "test_failed_on_your_code"}, proof
@@ -3269,12 +3290,15 @@ def _first_proof_try(
     original, broken, broken_source, line = choice
     target = setup["broken"] / candidate["module_file"]
     pristine = target.read_text(encoding="utf-8")
+    # Unlink before writing so a hardlinked mirror never mutates setup["original"].
+    target.unlink(missing_ok=True)
     target.write_text(broken_source, encoding="utf-8")
     try:
         result, proof = _first_proof_pair(
             workspace, destination, setup, index, candidate
         )
     finally:
+        target.unlink(missing_ok=True)
         target.write_text(pristine, encoding="utf-8")
     mutation = {"line": line, "original": original, "broken": broken}
     return {
@@ -3323,10 +3347,10 @@ WHOLE_REPO = "\0whole"
 
 
 def _first_proof_copy_whole(workspace: Path, setup: dict[str, Any]) -> set[str]:
-    """Copy the whole repository when it fits; otherwise copy project folders on demand."""
+    """Copy the whole repository when it fits; mirror broken/ via hardlinks when possible."""
     try:
-        for side in ("original", "broken"):
-            _first_proof_copy(workspace, setup[side])
+        _first_proof_copy(workspace, setup["original"])
+        _first_proof_copy(setup["original"], setup["broken"], hardlink=True)
     except AdoptionError:
         return set()
     return {WHOLE_REPO}
@@ -3344,8 +3368,10 @@ def _first_proof_try_copied(
     base = candidate["base"]
     if WHOLE_REPO not in copied and base not in copied:
         try:
-            for side in ("original", "broken"):
-                _first_proof_copy(workspace / base, setup[side] / base)
+            _first_proof_copy(workspace / base, setup["original"] / base)
+            _first_proof_copy(
+                setup["original"] / base, setup["broken"] / base, hardlink=True
+            )
         except AdoptionError:
             return {
                 "test": candidate["nodeid"],

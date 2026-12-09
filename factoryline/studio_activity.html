@@ -5,47 +5,95 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Code Factory · Live activity</title>
 <style>
-:root{color-scheme:dark;--bg:#10151d;--panel:#1b2532;--edge:#506174;--text:#f2f6fb;--sub:#b4c5d6;--active:#76e4c2}
+:root{color-scheme:dark;--bg:#070b10;--panel:#131c27;--panel2:#192534;--edge:rgba(140,178,200,.2);--text:#f3f8fc;--sub:#93a9bd;--active:#5ef2be;--cyan:#56ccf2;--warn:#ffcb6b;--danger:#ff7b93;--violet:#b692ff}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--text);font:1rem/1.6 system-ui,sans-serif}
-main{max-width:60rem;margin:auto;padding:clamp(1rem,4vw,2.5rem)}
-header,.handoff{display:flex;flex-wrap:wrap;align-items:center;gap:.6rem 1rem}
+body{margin:0;min-height:100vh;background:radial-gradient(920px 440px at 10% -8%,rgba(94,242,190,.12),transparent 58%),radial-gradient(760px 400px at 90% -10%,rgba(86,204,242,.1),transparent 58%),var(--bg);color:var(--text);font:15px/1.55 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+main{max-width:70rem;margin:auto;padding:clamp(1rem,3.4vw,2.4rem)}
+header,.handoff,.nav{display:flex;flex-wrap:wrap;align-items:center;gap:.65rem 1rem}
 header{justify-content:space-between}
-h1{font-size:clamp(1.45rem,4vw,2.3rem);margin:0}
-h2{font-size:1.2rem;margin:0 0 .4rem}
-p{margin:.45rem 0;color:var(--sub)}
-a{color:var(--active);text-underline-offset:.2em}
-a:focus-visible,button:focus-visible{outline:3px solid var(--active);outline-offset:4px}
-.summary,.details{margin-block:1.2rem;padding:1rem 1.25rem;border:1px solid var(--edge);border-radius:.8rem;background:var(--panel)}
-.bricks{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr));gap:.65rem}
-button{display:block;min-height:4.6rem;text-align:left;color:var(--text);font:inherit;padding:.7rem .9rem;border:1px solid var(--edge);border-radius:.65rem;background:linear-gradient(#263344,#1a2431);cursor:pointer;transition:border-color .18s,background-color .18s;box-shadow:0 2px 0 #080c12}
-button:hover{border-color:var(--sub)}
-button[aria-pressed=true]{border-color:var(--active)}
-button[data-working=true]{background:#164038}
-button span{display:block;font-size:.84rem;color:var(--sub)}
+h1{font-size:clamp(1.6rem,3.6vw,2.35rem);margin:0;letter-spacing:-.04em;background:linear-gradient(120deg,#fff 32%,#9ff8da 80%,#8be0ff 100%);-webkit-background-clip:text;background-clip:text;color:transparent}
+h2{font-size:1.05rem;margin:0 0 .35rem;letter-spacing:-.02em}
+p{margin:.35rem 0;color:var(--sub)}
+a{color:var(--active);text-underline-offset:.2em;font-weight:600;text-decoration:none;padding:6px 12px;border:1px solid rgba(94,242,190,.3);border-radius:10px;background:rgba(19,28,39,.85);transition:background-color .15s,border-color .15s}
+a:hover{background:rgba(22,60,49,.65);border-color:var(--active)}
+a:focus-visible,button:focus-visible{outline:2px solid var(--active);outline-offset:3px}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,13.5rem),1fr));gap:.8rem;margin:1.2rem 0}
+.kpi{position:relative;overflow:hidden;padding:.95rem 1.1rem;border:1px solid var(--edge);border-radius:.95rem;background:linear-gradient(160deg,rgba(25,37,52,.92),rgba(14,21,30,.96));box-shadow:0 8px 22px rgba(0,0,0,.26)}
+.kpi::before{content:"";position:absolute;inset:0 0 auto 0;height:3px;background:var(--kpi-c,var(--active));box-shadow:0 0 12px var(--kpi-c,var(--active))}
+.kpi-label{font-size:.74rem;font-weight:700;letter-spacing:.07em;text-transform:uppercase;color:var(--sub)}
+.kpi-val{display:block;font-size:clamp(1.45rem,2.4vw,1.95rem);font-weight:800;line-height:1.15;margin-top:.2rem;font-variant-numeric:tabular-nums;color:var(--kpi-c,var(--text))}
+.kpi-sub{display:block;font-size:.78rem;color:var(--sub);margin-top:.15rem}
+.summary,.details{margin-block:1rem;padding:1.05rem 1.25rem;border:1px solid var(--edge);border-radius:.95rem;background:linear-gradient(180deg,rgba(19,28,39,.92),rgba(13,20,29,.96));box-shadow:0 6px 20px rgba(0,0,0,.24)}
+.handoff-box{margin-top:.8rem;padding:.7rem .95rem;border-radius:.8rem;background:rgba(8,13,20,.78);border:1px solid rgba(94,242,190,.28)}
+.handoff-box[data-moving=true]{border-color:rgba(94,242,190,.6);background:linear-gradient(90deg,rgba(16,50,41,.68),rgba(15,35,54,.68));box-shadow:0 0 20px rgba(94,242,190,.12)}
+.handoff-pill{padding:3px 10px;border-radius:8px;font-weight:700;font-size:.86rem;background:rgba(255,255,255,.06);border:1px solid var(--edge)}
+.handoff-pill.to{color:var(--active);border-color:rgba(94,242,190,.48)}
+.bricks{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:.75rem;margin-block:1rem}
+@media(max-width:920px){.bricks{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:560px){.bricks{grid-template-columns:repeat(2,minmax(0,1fr))}}
+button{position:relative;display:flex;flex-direction:column;min-height:5.6rem;text-align:left;color:var(--text);font:inherit;padding:.8rem .95rem;border:1px solid var(--edge);border-radius:.85rem;background:linear-gradient(170deg,var(--panel2),var(--panel));cursor:pointer;transition:border-color .16s,background-color .16s,transform .12s,box-shadow .16s;box-shadow:0 4px 14px rgba(0,0,0,.24)}
+button:hover{border-color:var(--sub);transform:translateY(-2px)}
+button[aria-pressed=true]{border-color:var(--active);box-shadow:0 0 0 2px rgba(94,242,190,.32),0 8px 18px rgba(0,0,0,.32)}
+button[data-working=true]{background:linear-gradient(170deg,#133d32,#102620);border-color:var(--active);animation:glow 1.5s ease-in-out infinite}
+@keyframes glow{50%{box-shadow:0 0 0 2px rgba(94,242,190,.4),0 6px 20px rgba(94,242,190,.24)}}
+button span{display:inline-block;align-self:flex-start;margin-top:auto;padding:2px 8px;border-radius:99px;font-size:.76rem;font-weight:600;color:var(--active);background:rgba(7,11,16,.55);border:1px solid rgba(255,255,255,.08);font-variant-numeric:tabular-nums}
+.head-row{display:flex;align-items:center;justify-content:space-between;gap:.5rem;font-weight:700;margin-bottom:.35rem}
+.kbd{font:700 .7rem/1 ui-monospace,SFMono-Regular,Consolas,monospace;color:var(--sub);border:1px solid var(--edge);border-radius:5px;padding:2px 5px;background:rgba(7,11,16,.7)}
 strong,li,p{overflow-wrap:anywhere}
-.handoff svg{width:3rem;height:1.2rem;flex:none;color:var(--active)}
-.route{stroke-dasharray:4 4}
-.handoff[data-moving=true] .route{animation:flow .8s linear infinite}
-@keyframes flow{to{stroke-dashoffset:-16}}
-@media(prefers-reduced-motion:reduce){.route{animation:none!important}button{transition:none}}
+.handoff svg{width:3.4rem;height:1.2rem;flex:none;color:var(--active)}
+.route{stroke-dasharray:5 5}
+.handoff[data-moving=true] .route{animation:flow .75s linear infinite}
+@keyframes flow{to{stroke-dashoffset:-20}}
+@media(prefers-reduced-motion:reduce){.route,button[data-working=true]{animation:none!important}button{transition:none}button:hover{transform:none}}
 [hidden]{display:none}
+ul{margin:.6rem 0 0;padding-left:1.2rem}
+li{padding:.26rem 0;font-variant-numeric:tabular-nums}
 </style>
 </head>
 <body>
 <main>
 <header>
-  <h1>Code Factory activity</h1>
-  <a href="/graph-ops">Open evidence</a>
+  <div>
+    <h1>Code Factory activity</h1>
+    <p style="margin:.2rem 0 0;font-size:.88rem">Live 5-brick pipeline telemetry &amp; brick-to-brick handoffs · press <span class="kbd">1</span>–<span class="kbd">6</span></p>
+  </div>
+  <nav class="nav" aria-label="Studio views">
+    <a href="/graph-ops">Open evidence</a>
+    <a href="/janitor">Janitor</a>
+  </nav>
 </header>
+
+<section class="kpis" aria-label="Pipeline stats">
+  <article class="kpi" style="--kpi-c:var(--active)">
+    <span class="kpi-label">Pipeline status</span>
+    <strong class="kpi-val" id="kpi-state">Connecting</strong>
+    <span class="kpi-sub" id="kpi-feature">Workspace telemetry</span>
+  </article>
+  <article class="kpi" style="--kpi-c:var(--cyan)">
+    <span class="kpi-label">Completed stages</span>
+    <strong class="kpi-val" id="kpi-completed">0</strong>
+    <span class="kpi-sub">Verified &amp; closed</span>
+  </article>
+  <article class="kpi" style="--kpi-c:var(--danger)">
+    <span class="kpi-label">Failed stages</span>
+    <strong class="kpi-val" id="kpi-failed">0</strong>
+    <span class="kpi-sub">Blocked gates</span>
+  </article>
+  <article class="kpi" style="--kpi-c:var(--violet)">
+    <span class="kpi-label">Brick handoffs</span>
+    <strong class="kpi-val" id="kpi-handoffs">0</strong>
+    <span class="kpi-sub">Observed transfers</span>
+  </article>
+</section>
+
 <section class="summary" aria-labelledby="run-heading">
-  <h2 id="run-heading">Current run</h2>
+  <h2 id="run-heading">Current run &amp; live handoff</h2>
   <p id="run-status" role="status">Connecting to this workspace…</p>
   <p id="stage-count"></p>
-  <div class="handoff" id="handoff" hidden>
-    <span id="from"></span>
-    <svg aria-hidden="true" viewBox="0 0 48 16" fill="none" stroke="currentColor" stroke-width="2"><path class="route" d="M2 8h40"/><path d="m38 3 5 5-5 5"/></svg>
-    <span id="to"></span>
+  <div class="handoff handoff-box" id="handoff" hidden>
+    <span class="handoff-pill" id="from"></span>
+    <svg aria-hidden="true" viewBox="0 0 54 16" fill="none" stroke="currentColor" stroke-width="2.2"><path class="route" d="M2 8h44"/><path d="m42 3 6 5-6 5"/></svg>
+    <span class="handoff-pill to" id="to"></span>
   </div>
 </section>
 <div class="bricks" id="bricks" aria-label="Inspect a brick"></div>
@@ -66,55 +114,85 @@ const bricks = {
   appforge: ["AppForge", "Builds app targets and assembles delivery evidence."],
   janitor: ["The Janitor", "Checks readiness and reports hygiene advice."]
 };
+const brickKeys = Object.keys(bricks);
 const byId = id => document.getElementById(id);
 const write = (id, value) => {
   const element = byId(id);
-  if (element.textContent !== value) element.textContent = value;
+  if (element && element.textContent !== value) element.textContent = value;
 };
 const label = key => Object.hasOwn(bricks, key) ? bricks[key][0] : "Factory";
 const stageName = value => String(value ?? "").replaceAll("_", " ").slice(0, 120);
 const completed = row => ({ok: "Completed", failed: "Failed", skipped: "Skipped", "would-run": "Planned"})[row.status] ?? "Observed";
+const fmtMs = ms => Number.isFinite(ms) ? (ms >= 1000 ? ` · ${(ms / 1000).toFixed(2)}s` : ` · ${Math.round(ms)}ms`) : "";
 let selected = "specline";
 let live = {};
 let timer;
 let pending = false;
 const buttons = new Map();
-for (const [key, [name]] of Object.entries(bricks)) {
+brickKeys.forEach((key, idx) => {
+  const [name] = bricks[key];
   const button = document.createElement("button");
   button.type = "button";
-  button.append(name, document.createElement("span"));
+  const head = document.createElement("div");
+  head.className = "head-row";
+  const title = document.createElement("strong");
+  title.textContent = name;
+  const kbd = document.createElement("kbd");
+  kbd.className = "kbd";
+  kbd.textContent = String(idx + 1);
+  head.append(title, kbd);
+  button.append(head, document.createElement("span"));
   button.setAttribute("aria-controls", "details");
   button.onclick = () => { selected = key; render(); };
   byId("bricks").append(button);
   buttons.set(key, button);
-}
+});
+document.addEventListener("keydown", (event) => {
+  if (event.metaKey || event.ctrlKey || event.altKey) return;
+  const idx = Number(event.key) - 1;
+  if (idx >= 0 && idx < brickKeys.length) {
+    selected = brickKeys[idx];
+    render();
+  }
+});
 function render() {
   const current = live.status === "active" ? live.current_stage : null;
   const recent = Array.isArray(live.recent_stages) ? live.recent_stages.slice(-12) : [];
-  const status = ({active: "Running", completed: "Completed", finished: "Completed", waiting_for_human: "Waiting for input", halted: "Stopped at a gate", failed: "Failed", cancelled: "Stopped", stale: "Waiting for a new heartbeat"})[live.status];
+  const handoffsList = Array.isArray(live.recent_handoffs) ? live.recent_handoffs : [];
+  const status = ({active: "Running", completed: "Completed", finished: "Completed", waiting_for_human: "Waiting for input", halted: "Stopped at a gate", failed: "Failed", cancelled: "Stopped", stale: "Waiting for heartbeat"})[live.status];
   const detail = current ? ` · ${label(current.module)} · ${stageName(current.stage)}` : "";
   const blocker = !current && (live.paused_at || live.halted_at);
+  write("kpi-state", live.available ? (status ?? stageName(live.status || "Idle")) : "Ready");
+  write("kpi-feature", live.feature ? `Feature: ${live.feature}` : "Waiting for Assembly run");
+  write("kpi-completed", String(live.completed_stages ?? 0));
+  write("kpi-failed", String(live.failed_stages ?? 0));
+  write("kpi-handoffs", String(handoffsList.length));
   write("run-status", live.available ? `${status ?? stageName(live.status)}${detail || (blocker ? " · " + stageName(blocker) : "")}` : "Waiting for Assembly activity in this workspace.");
   write("stage-count", live.available ? `${live.completed_stages ?? 0} completed · ${live.failed_stages ?? 0} failed · ${live.skipped_stages ?? 0} skipped` : "");
   const previous = recent.at(-1);
+  const latestHandoff = handoffsList.at(-1);
   const transition = current && previous?.module !== current.module && previous?.status === "ok";
-  byId("handoff").hidden = !transition;
+  const showHandoff = Boolean(transition || latestHandoff);
+  byId("handoff").hidden = !showHandoff;
   byId("handoff").dataset.moving = String(Boolean(transition));
   if (transition) {
-    write("from", label(previous.module));
-    write("to", label(current.module));
+    write("from", `${label(previous.module)} · ${stageName(previous.stage)}`);
+    write("to", `${label(current.module)} · ${stageName(current.stage)}`);
+  } else if (latestHandoff) {
+    write("from", `${label(latestHandoff.from_module)} · ${stageName(latestHandoff.from_stage)}`);
+    write("to", `${label(latestHandoff.to_module)} · ${stageName(latestHandoff.to_stage)}`);
   }
   for (const [key, button] of buttons) {
     const working = current?.module === key;
     const last = recent.findLast(row => row.module === key);
     button.dataset.working = String(working);
     button.setAttribute("aria-pressed", String(key === selected));
-    const text = working ? `Running · ${stageName(current.stage)}` : last ? completed(last) : "No observed stage";
+    const text = working ? `Running · ${stageName(current.stage)}` : last ? completed(last) + fmtMs(last.wall_ms) : "Idle";
     if (button.lastElementChild.textContent !== text) button.lastElementChild.textContent = text;
   }
   write("detail-title", bricks[selected][0]);
   write("detail-role", bricks[selected][1]);
-  const rows = recent.filter(row => row.module === selected).map(row => `${completed(row)} · ${stageName(row.stage)}`);
+  const rows = recent.filter(row => row.module === selected).map(row => `${completed(row)} · ${stageName(row.stage)}${fmtMs(row.wall_ms)}`);
   if (current?.module === selected) rows.push(`Running · ${stageName(current.stage)}`);
   byId("no-stage").hidden = rows.length > 0;
   byId("stages").replaceChildren(...rows.map(text => Object.assign(document.createElement("li"), {textContent:text})));
@@ -134,7 +212,7 @@ async function refresh() {
     write("run-status", "Connection lost. Reconnecting to this workspace…");
   } finally {
     pending = false;
-    if (!document.hidden) timer = setTimeout(refresh, live.status === "active" ? 750 : 1600);
+    if (!document.hidden) timer = setTimeout(refresh, live.status === "active" ? 350 : 1800);
   }
 }
 document.addEventListener("visibilitychange", refresh);

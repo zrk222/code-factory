@@ -847,10 +847,16 @@ def _unknown_expression(node, aliases, *, strict_calls=False, material_values=Fa
     )
 
 
-def _value_trace(node, operation):
-    from .audit_action_refs import ast_dump_digest
+_AST_DUMP_DIGEST = None
 
-    digest = ast_dump_digest(node)
+
+def _value_trace(node, operation):
+    global _AST_DUMP_DIGEST
+    if _AST_DUMP_DIGEST is None:
+        from .audit_action_refs import ast_dump_digest
+
+        _AST_DUMP_DIGEST = ast_dump_digest
+    digest = _AST_DUMP_DIGEST(node)
     return (
         operation,
         (
