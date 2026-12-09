@@ -7,8 +7,8 @@ A developer selects a production mutation and one test in a trusted project. Typ
 
 ### Requirements (EARS)
 
-- When the source and test bindings remain current, the baseline and recheck both report `passed` with exit zero, and the mutant reports `assertion` with exit one for the selected test, the system shall return `CAUGHT` under `caught_control`.
-- When the bindings remain current and all three trials report `passed` with exit zero, the system shall return `MISSED` under `missed_control`.
+- When `caught_control` holds, the source and test bindings remain current, the baseline and recheck pass with exit zero, and the mutant fails the selected assertion with exit one, the system shall return `CAUGHT`.
+- When `missed_control` holds, the bindings remain current and all three trials pass with exit zero, the system shall return `MISSED`.
 - When either snapshot binding changes or a required trial has an absent, contradictory, or unrecognized outcome, the system shall return `INCOMPLETE` under `incomplete_control`.
 
 ### Acceptance criteria (Gherkin)
