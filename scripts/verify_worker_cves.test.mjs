@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { downloadFeed, evaluate, matchesVersion, parseManifest, parseTrackerSnapshot, targets, trackerUrl, useTrackerSnapshot } from './verify_worker_cves.mjs';
-import { assertStructuralParity, verifyGoBuildOptions, verifyGoPeerCertificate, verifyStructuralBundle } from './verify_codeql_structural.mjs';
+import { assertStructuralParity, verifyGoBuildOptions, verifyGoPeerCertificate, verifyJavaLegacyTls, verifyStructuralBundle } from './verify_codeql_structural.mjs';
 
 test('tracker fallback binds exact bytes and uses only unqualified unstable package rows', () => {
   const [id] = targets;
@@ -72,6 +72,29 @@ test('Go peer-certificate control requires its pinned location and CWE', () => {
   assert.deepEqual(verifyGoPeerCertificate(sarif), { rule, locations: [['nested/peer/peer_certificates.go', 16]] });
   region.startLine = 17;
   assert.throws(() => verifyGoPeerCertificate(sarif), /Unexpected locations/);
+});
+
+test('Java qualification requires the legacy TLS control at the exact span and CWE', () => {
+  const rule = 'factory/java/svconfigurator-legacy-tls';
+  const cwe = 'external/cwe/cwe-295';
+  const region = { startLine: 4, startColumn: 35, endColumn: 96 };
+  const location = { physicalLocation: { artifactLocation: { uri: 'Controls.java' }, region } };
+  const run = {
+    tool: { driver: { rules: [{ id: rule, properties: { tags: [cwe] } }] } },
+    results: [{ ruleId: rule, locations: [location] }],
+  };
+  const sarif = { runs: [run] };
+  assert.deepEqual(verifyJavaLegacyTls(sarif), { rule, cwe, locations: [['Controls.java', 4, 35, 96]] });
+  for (const mutate of [
+    value => { value.results = []; },
+    value => { value.results.push({ ruleId: rule, locations: [location] }); },
+    value => { value.results[0].locations[0].physicalLocation.region.endColumn--; },
+    value => { value.tool.driver.rules[0].properties.tags = []; },
+  ]) {
+    const changed = structuredClone(run);
+    mutate(changed);
+    assert.throws(() => verifyJavaLegacyTls({ runs: [changed] }), /Expected one exact legacy TLS finding/);
+  }
 });
 
 test('compiled fixture parity ignores known timing fields and detects native evidence drift', () => {
@@ -308,4 +331,11 @@ test('official HTTPS feed preserves raw SHA256 and rejects errors, redirects and
   await assert.rejects(downloadFeed(async () => new Response('', { status: 503 })), /HTTP 503/);
   await assert.rejects(downloadFeed(async () => new Response('[]')), /Invalid tracker/);
   await assert.rejects(downloadFeed(async () => new Response('{')), SyntaxError);
+});
+
+test("compiledStructure rejects another worker or commit before reading any bundles", async () => {
+  const { compiledStructure } = await import("./verify_polyglot_qualification.mjs");
+  const unopened = () => assert.fail("unexpected bundle read");
+  assert.throws(() => compiledStructure({ target: "codeql-go-worker" }, unopened, "pinned", "java"));
+  assert.throws(() => compiledStructure({ target: "codeql-java-worker", candidate_commit: "other" }, unopened, "pinned", "java"));
 });

@@ -605,3 +605,1137 @@ def public_e2e_proof_receipt(receipt: dict) -> dict:
     """Return the JSON-safe receipt projection without captured command bytes."""
     validate_e2e_proof_receipt(receipt)
     return _public(receipt)
+
+
+_NATIVE_SUFFIX = {"ruby": ".rb", "go": ".go", "php": ".php", "java": ".java"}
+_NATIVE_FLIPS = {
+    "<=": "<",
+    ">=": ">",
+    "<": "<=",
+    ">": ">=",
+    "==": "!=",
+    "!=": "==",
+    "true": "false",
+    "false": "true",
+}
+
+
+def read_native_manifest(root: Path, manifest_path: Path) -> tuple[bytes, dict]:
+    """Validate a reviewed production mutation and a single named test."""
+    from .cli_ops import _janitor_inside
+    from .runtime_audit_process import bounded_file_sha256
+
+    path = _janitor_inside(root, manifest_path)
+    if not path.is_file():
+        raise ValueError("manifest must be a regular file")
+    _, raw = bounded_file_sha256(path, 64_000, include_bytes=True)
+    manifest = json.loads(raw)
+    required = {
+        "schema",
+        "language",
+        "source_path",
+        "test_path",
+        "test_name",
+        "original",
+        "replacement",
+    }
+    if (
+        not isinstance(manifest, dict)
+        or not required <= manifest.keys()
+        or manifest.keys() - required - {"timeout_s"}
+        or manifest["schema"] != "factory.native-mutant.v1"
+    ):
+        raise ValueError("expected one factory.native-mutant.v1 reviewed mutation")
+    _validate_native_tool(manifest)
+    _validate_native_paths(root, manifest)
+    _validate_native_selection(manifest)
+    _validate_native_flip(manifest)
+    return raw, manifest
+
+
+def _validate_native_tool(manifest):
+    language = manifest["language"]
+    timeout = manifest.get("timeout_s", 60)
+    if (
+        not isinstance(language, str)
+        or language not in _NATIVE_SUFFIX
+        or type(timeout) is not int
+        or not 1 <= timeout <= 120
+    ):
+        raise ValueError("unsupported native language or timeout")
+
+
+def _validate_native_paths(root, manifest):
+    from .cli_ops import _janitor_inside
+
+    language = manifest["language"]
+    for key in ("test_path", "source_path"):
+        relative = manifest[key]
+        if (
+            not isinstance(relative, str)
+            or not re.fullmatch(r"[\w./-]+", relative)
+            or any(part in {"", ".", "..", ".git"} for part in relative.split("/"))
+            or Path(relative).suffix != _NATIVE_SUFFIX[language]
+        ):
+            raise ValueError("invalid relative native source or test path")
+        if not _janitor_inside(root, Path(relative)).is_file():
+            raise ValueError("selected test and source must be regular files")
+
+
+def _validate_native_selection(manifest):
+    if manifest["source_path"] == manifest["test_path"]:
+        raise ValueError("select distinct production and test files")
+    source = Path(manifest["source_path"])
+    if {"test", "tests", "spec"} & {
+        part.lower() for part in source.parts
+    } or source.stem.lower().endswith(("_test", "test", "_spec")):
+        raise ValueError("mutation must target a production file")
+    if not isinstance(manifest["test_name"], str) or not re.fullmatch(
+        r"[A-Za-z_][A-Za-z0-9_]{0,127}", manifest["test_name"]
+    ):
+        raise ValueError("select one named test method or function")
+
+
+def _validate_native_flip(manifest):
+    old, new = manifest["original"], manifest["replacement"]
+    if not isinstance(old, str) or not isinstance(new, str) or not 0 < len(old) <= 4096:
+        raise ValueError("invalid reviewed mutation text")
+    if not any(
+        old[: m.start()] + _NATIVE_FLIPS[m.group()] + old[m.end() :] == new
+        for m in re.finditer(r"<=|>=|!=|==|<|>|\btrue\b|\bfalse\b", old)
+    ):
+        raise ValueError("review one comparison boundary, equality or boolean flip")
+
+
+def _native_files(root, paths):
+    from .adoption import _t3_git_environment
+    from .cli_ops import _janitor_git, _janitor_inside
+    from .runtime_audit_process import bounded_file_sha256
+
+    if paths is None:
+        env = _t3_git_environment()
+        if _janitor_git(root, "rev-parse", "--show-prefix", env=env).strip():
+            raise ValueError("run native first-proof from the Git project root")
+        paths = (
+            _janitor_git(root, "ls-files", "--cached", "-z", env=env)
+            .decode()
+            .split("\0")[:-1]
+        )
+    if len(paths) > 4096:
+        raise ValueError("native snapshot exceeds 4096 files")
+    files = {}
+    total = 0
+    for name in paths:
+        relative = Path(name)
+        if (
+            relative.is_absolute()
+            or relative.drive
+            or ".." in relative.parts
+            or ".git" in relative.parts
+        ):
+            raise ValueError("invalid native snapshot path")
+        path = _janitor_inside(root, relative)
+        if not path.is_file():
+            raise ValueError("snapshot entry must be a regular file")
+        _, data = bounded_file_sha256(
+            path, min(4_000_000, 32_000_000 - total), include_bytes=True
+        )
+        files[name] = data
+        total += len(data)
+    return files
+
+
+def _native_inputs_digest(files):
+    from . import compat_sha
+
+    return compat_sha(
+        [
+            {"path": name, "sha256": _sha_bytes(data)}
+            for name, data in sorted(files.items())
+        ]
+    )
+
+
+def native_snapshot_sha256(root: Path, snapshot_paths=None) -> str:
+    """Recompute the reviewed project input binding without executing its code."""
+    return _native_inputs_digest(
+        _native_files(root.resolve(strict=True), snapshot_paths)
+    )
+
+
+MAX_MAVEN_REPOSITORY_BYTES = 300 * 1024 * 1024
+MAX_MAVEN_REPOSITORY_ENTRIES = 50_000
+MAX_MAVEN_COPY_WORKERS = 8
+MAX_MAVEN_COPY_QUEUE = 64
+
+
+def _maven_reap(futures, *, block=False):
+    import concurrent.futures
+
+    if not futures:
+        return
+    if block:
+        finished, _ = concurrent.futures.wait(
+            futures, return_when=concurrent.futures.FIRST_COMPLETED
+        )
+    else:
+        finished = {future for future in futures if future.done()}
+    for future in finished:
+        future.result()
+    futures.difference_update(finished)
+
+
+def _maven_entry_identity(info):
+    return (
+        info.st_dev,
+        info.st_ino,
+        info.st_mode,
+        info.st_size,
+        info.st_mtime_ns,
+        info.st_ctime_ns,
+        getattr(info, "st_file_attributes", 0),
+    )
+
+
+def _maven_posix_copy_stream(original, copied_file, expected):
+    import os
+
+    copied = 0
+    while chunk := original.read(min(1024 * 1024, expected[3] - copied + 1)):
+        copied += len(chunk)
+        if copied > expected[3]:
+            raise ValueError("Maven cache entry grew during isolated copy")
+        copied_file.write(chunk)
+    if _maven_entry_identity(os.fstat(original.fileno())) != expected:
+        raise ValueError("Maven cache entry changed during isolated copy")
+    if copied != expected[3]:
+        raise ValueError("Maven cache entry changed during isolated copy")
+
+
+def _maven_posix_copy_file(descriptor, target, expected):
+    import os
+
+    output, original, created = None, None, False
+    try:
+        if _maven_entry_identity(os.fstat(descriptor)) != expected:
+            raise ValueError("Maven cache entry changed during isolated copy")
+        original = os.fdopen(descriptor, "rb")
+        descriptor = -1
+        output = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        created = True
+        with original, os.fdopen(output, "wb") as copied_file:
+            output = None
+            _maven_posix_copy_stream(original, copied_file, expected)
+    except BaseException:
+        if descriptor >= 0:
+            os.close(descriptor)
+        if original is not None:
+            original.close()
+        if output is not None:
+            os.close(output)
+        if created:
+            target.unlink(missing_ok=True)
+        raise
+
+
+def _maven_posix_open_directory(root, relative, identities):
+    import os
+
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    descriptor, current = os.dup(root), Path()
+    try:
+        for name in relative.parts:
+            current /= name
+            child = os.open(name, flags, dir_fd=descriptor)
+            if _maven_entry_identity(os.fstat(child)) != identities[current]:
+                os.close(child)
+                raise ValueError("Maven cache directory changed during isolated copy")
+            os.close(descriptor)
+            descriptor = child
+        return descriptor
+    except BaseException:
+        os.close(descriptor)
+        raise
+
+
+def _maven_windows_api():
+    import ctypes as c
+    from ctypes import wintypes as w
+
+    class FileTime(c.Structure):
+        _fields_ = [("low", w.DWORD), ("high", w.DWORD)]
+
+    class HandleInfo(c.Structure):
+        _fields_ = [
+            ("attributes", w.DWORD),
+            ("creation", FileTime),
+            ("access", FileTime),
+            ("write", FileTime),
+            ("volume", w.DWORD),
+            ("size_high", w.DWORD),
+            ("size_low", w.DWORD),
+            ("links", w.DWORD),
+            ("index_high", w.DWORD),
+            ("index_low", w.DWORD),
+        ]
+
+    class BasicInfo(c.Structure):
+        _fields_ = [
+            ("creation", c.c_longlong),
+            ("access", c.c_longlong),
+            ("write", c.c_longlong),
+            ("change", c.c_longlong),
+            ("attributes", w.DWORD),
+        ]
+
+    class DirectoryInfo(c.Structure):
+        _fields_ = [
+            ("next", w.DWORD),
+            ("index", w.DWORD),
+            ("creation", c.c_longlong),
+            ("access", c.c_longlong),
+            ("write", c.c_longlong),
+            ("change", c.c_longlong),
+            ("size", c.c_longlong),
+            ("allocation", c.c_longlong),
+            ("attributes", w.DWORD),
+            ("name_length", w.DWORD),
+            ("ea_size", w.DWORD),
+            ("short_length", c.c_ubyte),
+            ("short_name", w.WCHAR * 12),
+            ("file_id", c.c_longlong),
+            ("name", w.WCHAR * 1),
+        ]
+
+    class UnicodeString(c.Structure):
+        _fields_ = [
+            ("length", w.USHORT),
+            ("maximum_length", w.USHORT),
+            ("buffer", w.LPWSTR),
+        ]
+
+    class ObjectAttributes(c.Structure):
+        _fields_ = [
+            ("length", w.ULONG),
+            ("root_directory", w.HANDLE),
+            ("object_name", c.POINTER(UnicodeString)),
+            ("attributes", w.ULONG),
+            ("security_descriptor", w.LPVOID),
+            ("security_quality_of_service", w.LPVOID),
+        ]
+
+    class IoStatusUnion(c.Union):
+        _fields_ = [("status", c.c_long), ("pointer", c.c_void_p)]
+
+    class IoStatusBlock(c.Structure):
+        _anonymous_ = ("value",)
+        _fields_ = [("value", IoStatusUnion), ("information", c.c_size_t)]
+
+    kernel = c.WinDLL("kernel32", use_last_error=True)
+    signatures = {
+        "CreateFileW": (
+            [w.LPCWSTR, w.DWORD, w.DWORD, w.LPVOID, w.DWORD, w.DWORD, w.HANDLE],
+            w.HANDLE,
+        ),
+        "GetFileInformationByHandle": ([w.HANDLE, c.POINTER(HandleInfo)], w.BOOL),
+        "GetFileInformationByHandleEx": (
+            [w.HANDLE, c.c_int, w.LPVOID, w.DWORD],
+            w.BOOL,
+        ),
+        "ReadFile": (
+            [w.HANDLE, w.LPVOID, w.DWORD, c.POINTER(w.DWORD), w.LPVOID],
+            w.BOOL,
+        ),
+        "CloseHandle": ([w.HANDLE], w.BOOL),
+    }
+    for name, (arguments, result) in signatures.items():
+        function = getattr(kernel, name)
+        function.argtypes, function.restype = arguments, result
+    ntdll = c.WinDLL("ntdll")
+    ntdll.NtCreateFile.argtypes = [
+        c.POINTER(w.HANDLE),
+        w.DWORD,
+        c.POINTER(ObjectAttributes),
+        c.POINTER(IoStatusBlock),
+        c.c_void_p,
+        w.DWORD,
+        w.DWORD,
+        w.DWORD,
+        w.DWORD,
+        c.c_void_p,
+        w.DWORD,
+    ]
+    ntdll.NtCreateFile.restype = c.c_long
+    ntdll.RtlNtStatusToDosError.argtypes = [c.c_long]
+    ntdll.RtlNtStatusToDosError.restype = w.ULONG
+    return {
+        "kernel": kernel,
+        "ntdll": ntdll,
+        "handle_info": HandleInfo,
+        "basic_info": BasicInfo,
+        "directory_info": DirectoryInfo,
+        "unicode_string": UnicodeString,
+        "object_attributes": ObjectAttributes,
+        "io_status_block": IoStatusBlock,
+    }
+
+
+def _maven_windows_handle_info(api, handle):
+    import ctypes as c
+
+    kernel = api["kernel"]
+    info = api["handle_info"]()
+    basic = api["basic_info"]()
+    if not kernel.GetFileInformationByHandle(handle, c.byref(info)):
+        raise c.WinError(c.get_last_error())
+    if not kernel.GetFileInformationByHandleEx(
+        handle, 0, c.byref(basic), c.sizeof(basic)
+    ):
+        raise c.WinError(c.get_last_error())
+    return {
+        "volume": info.volume,
+        "file_id": (info.index_high << 32) | info.index_low,
+        "attributes": info.attributes,
+        "size": (info.size_high << 32) | info.size_low,
+        "creation": basic.creation,
+        "write": basic.write,
+        "change": basic.change,
+    }
+
+
+def _maven_windows_validate(info, directory, expected=None, volume=None):
+    if info["attributes"] & 0x00000400 or bool(info["attributes"] & 0x10) != directory:
+        raise ValueError("Maven cache contains a link or changed entry")
+    if volume is not None and info["volume"] != volume:
+        raise ValueError("Maven cache entry changed during isolated copy")
+    if expected is not None:
+        keys = ("file_id", "attributes")
+        if not directory:
+            keys += ("size", "creation", "write", "change")
+        changed = [key for key in keys if info[key] != expected[key]]
+        if changed:
+            raise ValueError(
+                "Maven cache entry changed during isolated copy: " + ", ".join(changed)
+            )
+
+
+def _maven_windows_open_relative(
+    api, parent, name, directory, expected=None, volume=None
+):
+    import ctypes as c
+
+    from ctypes import wintypes as w
+
+    if not name or name in {".", ".."} or any(char in name for char in "\\/\0"):
+        raise ValueError("Maven cache entry is not a single path component")
+    name_buffer = c.create_unicode_buffer(name)
+    name_length = len(name.encode("utf-16-le"))
+    unicode_name = api["unicode_string"](
+        name_length,
+        name_length + 2,
+        c.cast(name_buffer, w.LPWSTR),
+    )
+    attributes = api["object_attributes"](
+        c.sizeof(api["object_attributes"]),
+        parent,
+        c.pointer(unicode_name),
+        0x00000040,  # OBJ_CASE_INSENSITIVE
+        None,
+        None,
+    )
+    io_status = api["io_status_block"]()
+    handle = w.HANDLE()
+    access = 0x0001 | 0x0080 | 0x00100000
+    options = 0x00200000 | 0x00000020 | (0x00000001 if directory else 0x00000040)
+    status = api["ntdll"].NtCreateFile(
+        c.byref(handle),
+        access,
+        c.byref(attributes),
+        c.byref(io_status),
+        None,
+        0x00000080,  # FILE_ATTRIBUTE_NORMAL
+        0x00000001,  # FILE_SHARE_READ
+        0x00000001,  # FILE_OPEN
+        options,
+        None,
+        0,
+    )
+    if status < 0:
+        raise c.WinError(api["ntdll"].RtlNtStatusToDosError(status))
+    try:
+        info = _maven_windows_handle_info(api, handle)
+        _maven_windows_validate(info, directory, expected, volume)
+        return handle, info
+    except BaseException:
+        api["kernel"].CloseHandle(handle)
+        raise
+
+
+def _maven_windows_open_root(api, source):
+    import ctypes as c
+
+    anchor = source.anchor
+    if not anchor:
+        raise ValueError("Maven cache path must be absolute")
+    kernel = api["kernel"]
+    handle = kernel.CreateFileW(
+        anchor,
+        0x0001 | 0x0080 | 0x00100000,
+        0x00000001,
+        None,
+        3,
+        0x00200000 | 0x02000000,
+        None,
+    )
+    if not handle or handle == c.c_void_p(-1).value:
+        raise c.WinError(c.get_last_error())
+    try:
+        info = _maven_windows_handle_info(api, handle)
+        _maven_windows_validate(info, True)
+        for part in source.parts[1:]:
+            child, child_info = _maven_windows_open_relative(
+                api, handle, part, True, volume=info["volume"]
+            )
+            kernel.CloseHandle(handle)
+            handle, info = child, child_info
+        return handle, info
+    except BaseException:
+        kernel.CloseHandle(handle)
+        raise
+
+
+def _maven_windows_directory_entries(api, handle):
+    import ctypes as c
+
+    kernel = api["kernel"]
+    info_type = api["directory_info"]
+    size, query_class = 64 * 1024, 11
+    while True:
+        buffer = c.create_string_buffer(size)
+        if not kernel.GetFileInformationByHandleEx(handle, query_class, buffer, size):
+            error = c.get_last_error()
+            if error == 18:
+                return
+            if error in {122, 234} and size < 16 * 1024 * 1024:
+                size *= 2
+                continue
+            raise c.WinError(error)
+        offset = 0
+        while True:
+            entry = c.cast(c.addressof(buffer) + offset, c.POINTER(info_type)).contents
+            name = c.wstring_at(
+                c.addressof(buffer) + offset + info_type.name.offset,
+                entry.name_length // 2,
+            )
+            if name not in {".", ".."}:
+                yield (
+                    name,
+                    {
+                        "file_id": entry.file_id & 0xFFFFFFFFFFFFFFFF,
+                        "attributes": entry.attributes,
+                        "size": entry.size,
+                        "creation": entry.creation,
+                        "write": entry.write,
+                        "change": entry.change,
+                    },
+                )
+            if not entry.next:
+                break
+            offset += entry.next
+        query_class, size = 10, 64 * 1024
+
+
+def _maven_windows_copy_file(api, handle, expected, target):
+    import ctypes as c
+    from ctypes import wintypes as w
+
+    kernel = api["kernel"]
+    created = False
+    try:
+        copied = 0
+        data, read = c.create_string_buffer(1024 * 1024), w.DWORD()
+        with target.open("xb") as output:
+            created = True
+            while True:
+                if not kernel.ReadFile(handle, data, len(data), c.byref(read), None):
+                    raise c.WinError(c.get_last_error())
+                if not read.value:
+                    break
+                copied += read.value
+                if copied > expected["size"]:
+                    raise ValueError("Maven cache entry grew during isolated copy")
+                output.write(data.raw[: read.value])
+        if (
+            copied != expected["size"]
+            or _maven_windows_handle_info(api, handle) != expected
+        ):
+            raise ValueError("Maven cache entry changed during isolated copy")
+    except BaseException:
+        if created:
+            target.unlink(missing_ok=True)
+        raise
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def _maven_windows_handle_key(handle):
+    return handle.value if hasattr(handle, "value") else handle
+
+
+def _maven_windows_copy_entry(api, handle, name, entry, relative, volume, state, pool):
+    state["entries"] += 1
+    if state["entries"] > MAX_MAVEN_REPOSITORY_ENTRIES:
+        raise ValueError("Maven cache exceeds the entry isolated-copy limit")
+    if entry["attributes"] & 0x00000400:
+        raise ValueError("Maven cache contains a symbolic or reparse link")
+    target_relative = relative / name
+    key = target_relative.as_posix().casefold()
+    if key in state["seen"]:
+        raise ValueError("Maven cache has colliding destination paths")
+    state["seen"].add(key)
+    target = state["destination"] / target_relative
+    volume = state["volume"] if volume is None else volume
+    if entry["attributes"] & 0x10:
+        child_handle, _ = _maven_windows_open_relative(
+            api, handle, name, True, entry, volume
+        )
+        try:
+            target.mkdir()
+        except BaseException:
+            api["kernel"].CloseHandle(child_handle)
+            raise
+        state["open_directories"][_maven_windows_handle_key(child_handle)] = (
+            child_handle
+        )
+        state["pending"].append((target_relative, entry, volume, child_handle))
+        return
+    state["copied_bytes"] += entry["size"]
+    if state["copied_bytes"] > MAX_MAVEN_REPOSITORY_BYTES:
+        raise ValueError("Maven cache exceeds the byte isolated-copy limit")
+    file_handle, file_info = _maven_windows_open_relative(
+        api, handle, name, False, entry, volume
+    )
+    try:
+        state["futures"].add(
+            pool.submit(_maven_windows_copy_file, api, file_handle, file_info, target)
+        )
+    except BaseException:
+        api["kernel"].CloseHandle(file_handle)
+        raise
+    if len(state["futures"]) >= MAX_MAVEN_COPY_QUEUE:
+        _maven_reap(state["futures"], block=True)
+
+
+def _maven_windows_scan_directory(api, handle, relative, expected, volume, state, pool):
+    current = _maven_windows_handle_info(api, handle)
+    _maven_windows_validate(
+        current, True, expected, None if expected is None else volume
+    )
+    for name, entry in _maven_windows_directory_entries(api, handle):
+        _maven_windows_copy_entry(
+            api, handle, name, entry, relative, volume, state, pool
+        )
+    if _maven_windows_handle_info(api, handle) != current:
+        raise ValueError("Maven cache directory changed during isolated copy")
+
+
+def _maven_windows_repository(source, destination):
+    import concurrent.futures
+
+    api = _maven_windows_api()
+    try:
+        root_handle, root_info = _maven_windows_open_root(api, source)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) in {2, 3}:
+            return
+        raise
+    state = {
+        "destination": destination,
+        "volume": root_info["volume"],
+        "pending": [(Path(), None, root_info["volume"], root_handle)],
+        "open_directories": {_maven_windows_handle_key(root_handle): root_handle},
+        "futures": set(),
+        "seen": set(),
+        "copied_bytes": 0,
+        "entries": 0,
+    }
+    try:
+        with concurrent.futures.ThreadPoolExecutor(
+            max_workers=MAX_MAVEN_COPY_WORKERS
+        ) as pool:
+            while state["pending"]:
+                relative, expected, volume, handle = state["pending"].pop()
+                try:
+                    _maven_windows_scan_directory(
+                        api, handle, relative, expected, volume, state, pool
+                    )
+                finally:
+                    api["kernel"].CloseHandle(handle)
+                    state["open_directories"].pop(
+                        _maven_windows_handle_key(handle), None
+                    )
+                _maven_reap(state["futures"])
+            _maven_reap(state["futures"], block=True)
+    finally:
+        for handle in state["open_directories"].values():
+            api["kernel"].CloseHandle(handle)
+
+
+def _maven_posix_open_root(source, directory_flags):
+    import os
+
+    parent = os.open("/", directory_flags)
+    try:
+        for name in source.parts[1:-1]:
+            child = os.open(name, directory_flags, dir_fd=parent)
+            os.close(parent)
+            parent = child
+        root = os.open(source.name, directory_flags, dir_fd=parent)
+    finally:
+        os.close(parent)
+    return root
+
+
+def _maven_posix_open_entry(
+    current, name, info, is_directory, directory_flags, file_flags
+):
+    import os
+
+    try:
+        descriptor = os.open(
+            name, directory_flags if is_directory else file_flags, dir_fd=current
+        )
+    except OSError as exc:
+        raise ValueError("Maven cache entry changed during isolated copy") from exc
+    identity = _maven_entry_identity(os.fstat(descriptor))
+    if identity != _maven_entry_identity(info):
+        os.close(descriptor)
+        raise ValueError("Maven cache entry changed during isolated copy")
+    return descriptor, identity
+
+
+def _maven_posix_copy_entry(current, name, relative, state, pool):
+    import os
+    import stat
+
+    try:
+        info = os.stat(name, dir_fd=current, follow_symlinks=False)
+    except OSError as exc:
+        raise ValueError("Maven cache entry changed during isolated copy") from exc
+    if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & getattr(
+        stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400
+    ):
+        raise ValueError("Maven cache contains a symbolic or reparse link")
+    target_relative = relative / name
+    target = state["destination"] / target_relative
+    is_directory = stat.S_ISDIR(info.st_mode)
+    descriptor, identity = _maven_posix_open_entry(
+        current, name, info, is_directory, state["directory_flags"], state["file_flags"]
+    )
+    if is_directory:
+        os.close(descriptor)
+        target.mkdir()
+        state["identities"][target_relative] = identity
+        state["pending"].append(target_relative)
+        return
+    if not stat.S_ISREG(info.st_mode):
+        os.close(descriptor)
+        raise ValueError("Maven cache contains a non-regular file")
+    state["copied_bytes"] += info.st_size
+    if state["copied_bytes"] > MAX_MAVEN_REPOSITORY_BYTES:
+        os.close(descriptor)
+        raise ValueError("Maven cache exceeds the byte isolated-copy limit")
+    try:
+        state["futures"].add(
+            pool.submit(_maven_posix_copy_file, descriptor, target, identity)
+        )
+    except BaseException:
+        os.close(descriptor)
+        raise
+    if len(state["futures"]) >= MAX_MAVEN_COPY_QUEUE:
+        _maven_reap(state["futures"], block=True)
+
+
+def _maven_posix_scan_directory(current, relative, expected, state, pool):
+    import os
+
+    with os.scandir(current) as children:
+        for child in children:
+            state["entries"] += 1
+            if state["entries"] > MAX_MAVEN_REPOSITORY_ENTRIES:
+                raise ValueError("Maven cache exceeds the entry isolated-copy limit")
+            _maven_posix_copy_entry(current, child.name, relative, state, pool)
+    if _maven_entry_identity(os.fstat(current)) != expected:
+        raise ValueError("Maven cache directory changed during isolated copy")
+
+
+def _maven_posix_verify_directories(root, state):
+    import os
+
+    for relative, expected in state["identities"].items():
+        current = _maven_posix_open_directory(root, relative, state["identities"])
+        try:
+            if _maven_entry_identity(os.fstat(current)) != expected:
+                raise ValueError("Maven cache directory changed during isolated copy")
+        finally:
+            os.close(current)
+
+
+def _maven_posix_repository(source, destination):
+    import concurrent.futures
+    import os
+
+    if not all(hasattr(os, name) for name in ("O_NOFOLLOW", "O_DIRECTORY")):
+        raise ValueError("safe Maven-cache isolation is unavailable on this platform")
+    directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    file_flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0)
+    root = _maven_posix_open_root(source, directory_flags)
+    state = {
+        "destination": destination,
+        "directory_flags": directory_flags,
+        "file_flags": file_flags,
+        "identities": {Path(): _maven_entry_identity(os.fstat(root))},
+        "pending": [Path()],
+        "futures": set(),
+        "copied_bytes": 0,
+        "entries": 0,
+    }
+    try:
+        with concurrent.futures.ThreadPoolExecutor(
+            max_workers=MAX_MAVEN_COPY_WORKERS
+        ) as pool:
+            while state["pending"]:
+                relative = state["pending"].pop()
+                current = _maven_posix_open_directory(
+                    root, relative, state["identities"]
+                )
+                try:
+                    _maven_posix_scan_directory(
+                        current, relative, state["identities"][relative], state, pool
+                    )
+                finally:
+                    os.close(current)
+                _maven_reap(state["futures"])
+            _maven_reap(state["futures"], block=True)
+        _maven_posix_verify_directories(root, state)
+    finally:
+        os.close(root)
+
+
+def _private_maven_repository(parent, phase):
+    """Copy the bounded offline cache to isolated, identity-checked files."""
+    import os
+
+    source = Path.home() / ".m2" / "repository"
+    destination = parent / (phase + "-maven-repository")
+    destination.mkdir()
+    if os.name == "nt":
+        _maven_windows_repository(source, destination)
+        return destination
+    try:
+        _maven_posix_repository(source, destination)
+    except FileNotFoundError:
+        return destination
+    return destination
+
+
+def _native_command(manifest, reports, maven_repository=None):
+    import shutil
+
+    language = manifest["language"]
+    test = Path(manifest["test_path"])
+    name = manifest["test_name"]
+    executable = {"ruby": "ruby", "go": "go", "php": "phpunit", "java": "mvn"}[language]
+    tool = shutil.which(executable)
+    if not tool:
+        raise ValueError(f"{executable} unavailable")
+    if language == "ruby":
+        args = [
+            "-Ilib",
+            "-Itest",
+            "--",
+            "./" + test.as_posix(),
+            "--name",
+            name,
+            "--verbose",
+        ]
+    elif language == "go":
+        args = [
+            "test",
+            "-mod=readonly",
+            "-json",
+            "-count=1",
+            "-run",
+            f"^{name}$",
+            "./" + test.parent.as_posix(),
+        ]
+    elif language == "php":
+        args = [
+            "--filter",
+            f"/::{name}$/",
+            "--log-junit",
+            str(reports / "result.xml"),
+            "./" + test.as_posix(),
+        ]
+    else:
+        if not re.fullmatch(r"[A-Za-z_$][\w$]*", test.stem):
+            raise ValueError("invalid Maven test class")
+        if maven_repository is None:
+            raise ValueError("a disposable Maven repository is required")
+        args = [
+            "--offline",
+            "--batch-mode",
+            "-Dmaven.repo.local=" + str(maven_repository),
+            f"-Dtest={test.stem}#{name}",
+            "test",
+        ]
+    return [tool, *args]
+
+
+def _native_xml_result(language, reports, trial, test, name):
+    from xml.etree import ElementTree
+    from .runtime_audit_process import bounded_file_sha256, regular_target_within
+
+    files = (
+        [reports / "result.xml"]
+        if language == "php"
+        else list((trial / "target/surefire-reports").glob("TEST-*.xml"))
+    )
+    if len(files) != 1:
+        return "incomplete"
+    base = reports if language == "php" else trial
+    if not regular_target_within(base, files[0]):
+        return "incomplete"
+    _, raw = bounded_file_sha256(files[0], 2_000_000, include_bytes=True)
+    if b"<!DOCTYPE" in raw.upper() or b"<!ENTITY" in raw.upper():
+        return "incomplete"
+    try:
+        cases = ElementTree.fromstring(raw).findall(".//testcase")
+    except ElementTree.ParseError:
+        return "incomplete"
+    if len(cases) != 1:
+        return "incomplete"
+    case = cases[0]
+    classname = re.split(r"[.\\]", case.get("classname") or case.get("class", ""))[-1]
+    if (
+        case.get("name") != name
+        or classname != test.stem
+        or any(case.find(tag) is not None for tag in ("error", "skipped"))
+    ):
+        return "incomplete"
+    failure = case.find("failure")
+    if failure is None:
+        return "passed"
+    kind = failure.get("type", "")
+    return (
+        "assertion"
+        if re.search(
+            r"(Assertion(Failed)?Error|ExpectationFailedException|ComparisonFailure)$",
+            kind,
+        )
+        else "incomplete"
+    )
+
+
+def _native_observation(manifest, stdout, reports, trial):
+    language, name = manifest["language"], manifest["test_name"]
+    test = Path(manifest["test_path"])
+    if language in {"php", "java"}:
+        return _native_xml_result(language, reports, trial, test, name)
+    if language == "ruby":
+        return _native_ruby_observation(stdout, test, name)
+    return _native_go_observation(stdout, trial, test, name)
+
+
+def _native_ruby_observation(stdout, test, name):
+    if not re.search(rf"#{re.escape(name)}\s*=", stdout):
+        return "incomplete"
+    if re.search(
+        r"\b1 runs?, [1-9]\d* assertions?, 0 failures?, 0 errors?, 0 skips?", stdout
+    ):
+        return "passed"
+    if re.search(
+        r"\b1 runs?, [1-9]\d* assertions?, 1 failures?, 0 errors?, 0 skips?", stdout
+    ) and re.search(
+        rf"Failure:\s*\w[\w:]*#{name}\s+\[[^\]\n]*{re.escape(test.name)}:\d+\]",
+        stdout,
+    ):
+        return "assertion"
+    return "incomplete"
+
+
+def _native_go_observation(stdout, trial, test, name):
+    events = [json.loads(line) for line in stdout.splitlines() if line.strip()]
+    if not all(isinstance(event, dict) for event in events):
+        return "incomplete"
+    selected = [event for event in events if event.get("Test") == name]
+    outcomes = [
+        row["Action"]
+        for row in selected
+        if row.get("Action") in {"pass", "fail", "skip"}
+    ]
+    if outcomes == ["pass"]:
+        return "passed"
+    output = "".join(row.get("Output", "") for row in selected)
+    if outcomes == ["fail"] and "panic:" not in output:
+        lines = (trial / test).read_text(encoding="utf-8").splitlines()
+        for match in re.finditer(rf"(?m)^\s*{re.escape(test.name)}:(\d+):", output):
+            index = int(match[1]) - 1
+            if 0 <= index < len(lines) and re.search(
+                r"\.\s*(?:Errorf?|Fatalf?)\s*\(", lines[index]
+            ):
+                return "assertion"
+    return "incomplete"
+
+
+def _native_trial(parent, phase, files, manifest):
+    from .runtime_audit_process import (
+        run_bounded_command,
+        validate_production_mutation_process,
+    )
+
+    trial, reports = parent / phase, parent / (phase + "-reports")
+    reports.mkdir()
+    trial.mkdir()
+    for name, data in files.items():
+        target = trial / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+    if (trial / "target/surefire-reports").exists() and manifest["language"] == "java":
+        raise ValueError("pre-existing Surefire reports in native snapshot")
+    try:
+        maven_repository = (
+            _private_maven_repository(parent, phase)
+            if manifest["language"] == "java"
+            else None
+        )
+    except (OSError, ValueError) as exc:
+        return {
+            "phase": phase,
+            "observation": "incomplete",
+            "process": {"exit_code": None, "isolation_error": str(exc)},
+        }
+    argv = _native_command(manifest, reports, maven_repository)
+    stdout = reports / "stdout"
+    kwargs = {"go_cache": parent / "go-cache"} if manifest["language"] == "go" else {}
+    process = run_bounded_command(
+        argv,
+        trial,
+        manifest.get("timeout_s", 60),
+        parent / (phase + "-runtime"),
+        stdout_path=stdout,
+        **kwargs,
+    )
+    observed = "incomplete"
+    if validate_production_mutation_process(process):
+        observed = _native_observation(
+            manifest,
+            stdout.read_text(encoding="utf-8", errors="replace"),
+            reports,
+            trial,
+        )
+    return {"phase": phase, "observation": observed, "process": process}
+
+
+def _reviewed_native_change(files, manifest, hashes):
+    source, test = manifest["source_path"], manifest["test_path"]
+    if any(
+        name not in files or hashes[name] != _sha_bytes(files[name]) for name in hashes
+    ):
+        raise ValueError("source and test must be present in the captured snapshot")
+    test_pattern = {
+        "go": r"(?m)^\s*func\s+%s\s*\(",
+        "java": r"\bvoid\s+%s\s*\(",
+        "php": r"\bfunction\s+%s\s*\(",
+        "ruby": r"(?m)^\s*def\s+%s\b",
+    }[manifest["language"]]
+    if not re.search(test_pattern % manifest["test_name"], files[test].decode("utf-8")):
+        raise ValueError("selected test declaration missing from reviewed test file")
+    old, new = manifest["original"].encode(), manifest["replacement"].encode()
+    if files[source].count(old) != 1:
+        raise ValueError("mutation must match production bytes exactly once")
+    return files[source].replace(old, new, 1)
+
+
+def _run_reviewed_trials(files, manifest, mutant, phases):
+    from tempfile import TemporaryDirectory
+
+    source = manifest["source_path"]
+    status = "INCOMPLETE"
+    with TemporaryDirectory(prefix="cf-polyglot-oracle-") as temp:
+        for phase in ("baseline", "mutant", "recheck"):
+            inputs = {**files, source: mutant} if phase == "mutant" else files
+            row = _native_trial(Path(temp).resolve(), phase, inputs, manifest)
+            phases.append(row)
+            if phase == "baseline" and (
+                row["observation"],
+                row["process"]["exit_code"],
+            ) != ("passed", 0):
+                break
+    outcomes = [(row["observation"], row["process"]["exit_code"]) for row in phases]
+    if len(outcomes) == 3 and outcomes[0] == outcomes[2] == ("passed", 0):
+        status = {("assertion", 1): "CAUGHT", ("passed", 0): "MISSED"}.get(
+            outcomes[1], "INCOMPLETE"
+        )
+    return status
+
+
+def run_native_first_proof(
+    root: Path, manifest_path: Path, *, out_dir: Path | None = None, snapshot_paths=None
+) -> dict:
+    """Execute baseline, reviewed mutant and clean recheck in separate disposable trees."""
+    from . import compat_sha
+    from .adoption import record_adoption_event
+    from .cli_ops import _janitor_inside
+    from .contract import write_atomic_json
+    from .runtime_audit_process import bounded_file_sha256
+
+    root = root.resolve(strict=True)
+    raw, manifest = read_native_manifest(root, manifest_path)
+    source, test = manifest["source_path"], manifest["test_path"]
+    hashes = {
+        name: bounded_file_sha256(root / name, 4_000_000) for name in (source, test)
+    }
+    manifest_file = _janitor_inside(root, manifest_path)
+    destination = _janitor_inside(
+        root, out_dir or Path(".factory/first-proof"), missing=True
+    )
+    snapshot_sha256 = None
+    status, reason, phases = "INCOMPLETE", "", []
+    try:
+        files = _native_files(root, snapshot_paths)
+        snapshot_sha256 = _native_inputs_digest(files)
+        mutant = _reviewed_native_change(files, manifest, hashes)
+        status = _run_reviewed_trials(files, manifest, mutant, phases)
+        if snapshot_sha256 != native_snapshot_sha256(root, snapshot_paths):
+            raise ValueError("captured project inputs changed during proof")
+        if bounded_file_sha256(manifest_file, 64_000) != _sha_bytes(raw) or any(
+            bounded_file_sha256(_janitor_inside(root, Path(name)), 4_000_000) != digest
+            for name, digest in hashes.items()
+        ):
+            raise ValueError("manifest, source or test changed during proof")
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        status, reason = "INCOMPLETE", str(exc)
+    core = {
+        "schema": "factory.first-proof.native.v1",
+        "status": status,
+        "language": manifest["language"],
+        "manifest_path": manifest_file.relative_to(root).as_posix(),
+        "manifest_sha256": _sha_bytes(raw),
+        "source_path": source,
+        "source_sha256": hashes[source],
+        "test_path": test,
+        "test_sha256": hashes[test],
+        "test_name": manifest["test_name"],
+        "snapshot_sha256": snapshot_sha256,
+        "phases": phases,
+        "reason": reason,
+    }
+    receipt = {**core, "receipt_sha256": compat_sha(core)}
+    path = destination / (receipt["receipt_sha256"] + ".native.json")
+    write_atomic_json(path, receipt)
+    if status != "INCOMPLETE":
+        record_adoption_event(
+            root, "first_proof_completed", evidence_sha256=receipt["receipt_sha256"]
+        )
+    return {**receipt, "receipt_path": str(path)}

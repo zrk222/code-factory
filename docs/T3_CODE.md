@@ -179,3 +179,23 @@ existing independent golden file.
 [Project Actions](https://github.com/pingdotgg/t3code/blob/v0.1.14/docs/user/t3-json.md)
 · [Preview browser](https://github.com/pingdotgg/t3code/blob/v0.1.14/docs/user/browser.md)
 · [MCP configuration](https://github.com/pingdotgg/t3code/blob/v0.1.14/docs/user/tools.md)
+
+### Reviewed project tests
+
+Use `factory first-proof --native-manifest review.json --json` at the root of a trusted Git project to check one Ruby Minitest, Go test, PHPUnit method or Maven Surefire method. TypeScript projects use the existing `--typescript-manifest` format. Stage the project files the test needs. The runner copies their current working-tree contents into temporary trial directories.
+
+A Go project that tests the boundary for free shipping can use this manifest.
+
+```json
+{
+  "schema": "factory.native-mutant.v1",
+  "language": "go",
+  "source_path": "shipping.go",
+  "test_path": "shipping_test.go",
+  "test_name": "TestFree",
+  "original": "total >= 50",
+  "replacement": "total > 50"
+}
+```
+
+The selected test must pass before and after the mutant trial. A named assertion failure on the mutant earns `CAUGHT`. A passing mutant earns `MISSED`. Missing tools, build failures and insufficient evidence yield `INCOMPLETE`. Provision the framework executable on PATH and resolve Maven test dependencies before offline execution. Each receipt identifies the reviewed inputs. Studio shows the latest receipt, and the T3 checkpoint watcher accepts the same native manifest option.
