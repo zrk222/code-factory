@@ -23,6 +23,7 @@
         "docs/PRESTIGE_DESIGN.md",
         "evidence/core-proof-review-request.json",
         "factoryline/assembly.py",
+        "factoryline/redteam_bridge.py",
         "tests/test_appforge_mobile_evidence.py",
         "tests/test_assembly.py",
         "tests/test_github_proof_review.py",
@@ -48,7 +49,8 @@
         "tests/test_adoption.py::test_staged_scan_binds_git_bytes_without_scanning_worktree_edits",
         "tests/test_adoption.py::test_mixed_parent_keeps_python_coverage_and_fail_closed_controls",
         "tests/test_adoption.py::test_first_proof_since_includes_worktree_edits_before_commit",
-        "tests/test_audit_rule_search.py::test_counterexample_rejects_vague_requirement_before_planning"
+        "tests/test_audit_rule_search.py::test_counterexample_rejects_vague_requirement_before_planning",
+        "tests/test_redteam_bridge.py::test_v2_surface_contract_is_complete"
       ],
       "inputs": [
         ".github/workflows/factory-pr-proof-review.yml",
@@ -58,8 +60,10 @@
         "factoryline/adoption.py",
         "factoryline/audit_action_refs.py",
         "factoryline/cli_first_lap.py",
+        "factoryline/redteam_bridge.py",
         "tests/test_adoption.py",
-        "tests/test_audit_rule_search.py"
+        "tests/test_audit_rule_search.py",
+        "tests/test_redteam_bridge.py"
       ],
       "outputs": [
         ".factory/github-proof-review/scan-and-first-proof-routing.xml"
@@ -102,6 +106,7 @@
         "factoryline/proof.py",
         "factoryline/proof_reuse.py",
         "factoryline/provenance.py",
+        "factoryline/redteam_bridge.py",
         "factoryline/review_audits.py",
         "factoryline/review_integrity.py",
         "factoryline/signed_receipts.py",
