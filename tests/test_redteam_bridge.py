@@ -103,3 +103,51 @@ def test_gate_tool_shim_equivalence():
     assert out["tier"] == "pro"
     out = rb.gate_tool(report, {"passes_used": 0}, "recon_surface")
     assert out["tier"].startswith("free-trial")
+
+
+def test_v2_surface_contract_is_complete():
+    # The bridge contract must be exactly the 25-tool v2 roster.
+    assert len(rb.EXPECTED_TOOLS_V2) == 25
+    result = rb.verify_tool_surface(rb.EXPECTED_TOOLS_V2)
+    assert result["complete"] is True
+    assert result["missing"] == [] and result["unexpected"] == []
+
+
+def test_v2_surface_contract_detects_truncation():
+    truncated = set(rb.EXPECTED_TOOLS_V2) - {
+        "subdomain_probe",
+        "tech_fingerprint",
+        "cors_abuse",
+        "jwt_attack",
+        "injection_lint",
+        "job_submit",
+        "job_status",
+        "job_report",
+        "job_list",
+        "redteam_drop_zone",
+    }
+    result = rb.verify_tool_surface(truncated)
+    assert result["complete"] is False
+    assert "subdomain_probe" in result["missing"]
+    assert "redteam_drop_zone" in result["missing"]
+
+
+def test_v2_pipeline_and_deep_tools_in_recipe():
+    for tool in (
+        "job_submit",
+        "job_status",
+        "job_report",
+        "job_list",
+        "redteam_drop_zone",
+        "subdomain_probe",
+        "tech_fingerprint",
+        "cors_abuse",
+        "jwt_attack",
+        "injection_lint",
+        "leaked_secrets_hunt",
+    ):
+        assert tool in rb.RECIPE, tool
+
+
+def test_v2_full_pass_tools_subset_of_surface():
+    assert set(rb.FULL_PASS_TOOLS) <= rb.EXPECTED_TOOLS_V2
