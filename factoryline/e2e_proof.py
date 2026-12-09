@@ -646,6 +646,14 @@ def read_native_manifest(root: Path, manifest_path: Path) -> tuple[bytes, dict]:
         or manifest["schema"] != "factory.native-mutant.v1"
     ):
         raise ValueError("expected one factory.native-mutant.v1 reviewed mutation")
+    _validate_native_tool(manifest)
+    _validate_native_paths(root, manifest)
+    _validate_native_selection(manifest)
+    _validate_native_flip(manifest)
+    return raw, manifest
+
+
+def _validate_native_tool(manifest):
     language = manifest["language"]
     timeout = manifest.get("timeout_s", 60)
     if (
@@ -655,6 +663,12 @@ def read_native_manifest(root: Path, manifest_path: Path) -> tuple[bytes, dict]:
         or not 1 <= timeout <= 60
     ):
         raise ValueError("unsupported native language or timeout")
+
+
+def _validate_native_paths(root, manifest):
+    from .cli_ops import _janitor_inside
+
+    language = manifest["language"]
     for key in ("test_path", "source_path"):
         relative = manifest[key]
         if (
@@ -666,6 +680,9 @@ def read_native_manifest(root: Path, manifest_path: Path) -> tuple[bytes, dict]:
             raise ValueError("invalid relative native source or test path")
         if not _janitor_inside(root, Path(relative)).is_file():
             raise ValueError("selected test and source must be regular files")
+
+
+def _validate_native_selection(manifest):
     if manifest["source_path"] == manifest["test_path"]:
         raise ValueError("select distinct production and test files")
     source = Path(manifest["source_path"])
@@ -677,6 +694,9 @@ def read_native_manifest(root: Path, manifest_path: Path) -> tuple[bytes, dict]:
         r"[A-Za-z_][A-Za-z0-9_]{0,127}", manifest["test_name"]
     ):
         raise ValueError("select one named test method or function")
+
+
+def _validate_native_flip(manifest):
     old, new = manifest["original"], manifest["replacement"]
     if not isinstance(old, str) or not isinstance(new, str) or not 0 < len(old) <= 4096:
         raise ValueError("invalid reviewed mutation text")
@@ -685,7 +705,6 @@ def read_native_manifest(root: Path, manifest_path: Path) -> tuple[bytes, dict]:
         for m in re.finditer(r"<=|>=|!=|==|<|>|\btrue\b|\bfalse\b", old)
     ):
         raise ValueError("review one comparison boundary, equality or boolean flip")
-    return raw, manifest
 
 
 def _native_files(root, paths):
@@ -920,11 +939,53 @@ def _native_trial(parent, phase, files, manifest):
     return {"phase": phase, "observation": observed, "process": process}
 
 
+def _reviewed_native_change(files, manifest, hashes):
+    source, test = manifest["source_path"], manifest["test_path"]
+    if any(
+        name not in files or hashes[name] != _sha_bytes(files[name]) for name in hashes
+    ):
+        raise ValueError("source and test must be present in the captured snapshot")
+    test_pattern = {
+        "go": r"(?m)^\s*func\s+%s\s*\(",
+        "java": r"\bvoid\s+%s\s*\(",
+        "php": r"\bfunction\s+%s\s*\(",
+        "ruby": r"(?m)^\s*def\s+%s\b",
+    }[manifest["language"]]
+    if not re.search(test_pattern % manifest["test_name"], files[test].decode("utf-8")):
+        raise ValueError("selected test declaration missing from reviewed test file")
+    old, new = manifest["original"].encode(), manifest["replacement"].encode()
+    if files[source].count(old) != 1:
+        raise ValueError("mutation must match production bytes exactly once")
+    return files[source].replace(old, new, 1)
+
+
+def _run_reviewed_trials(files, manifest, mutant, phases):
+    from tempfile import TemporaryDirectory
+
+    source = manifest["source_path"]
+    status = "INCOMPLETE"
+    with TemporaryDirectory(prefix="cf-polyglot-oracle-") as temp:
+        for phase in ("baseline", "mutant", "recheck"):
+            inputs = {**files, source: mutant} if phase == "mutant" else files
+            row = _native_trial(Path(temp).resolve(), phase, inputs, manifest)
+            phases.append(row)
+            if phase == "baseline" and (
+                row["observation"],
+                row["process"]["exit_code"],
+            ) != ("passed", 0):
+                break
+    outcomes = [(row["observation"], row["process"]["exit_code"]) for row in phases]
+    if len(outcomes) == 3 and outcomes[0] == outcomes[2] == ("passed", 0):
+        status = {("assertion", 1): "CAUGHT", ("passed", 0): "MISSED"}.get(
+            outcomes[1], "INCOMPLETE"
+        )
+    return status
+
+
 def run_native_first_proof(
     root: Path, manifest_path: Path, *, out_dir: Path | None = None, snapshot_paths=None
 ) -> dict:
     """Execute baseline, reviewed mutant and clean recheck in separate disposable trees."""
-    from tempfile import TemporaryDirectory
     from . import compat_sha
     from .adoption import record_adoption_event
     from .cli_ops import _janitor_inside
@@ -946,45 +1007,8 @@ def run_native_first_proof(
     try:
         files = _native_files(root, snapshot_paths)
         snapshot_sha256 = _native_inputs_digest(files)
-        if any(
-            name not in files or hashes[name] != _sha_bytes(files[name])
-            for name in hashes
-        ):
-            raise ValueError("source and test must be present in the captured snapshot")
-        test_pattern = {
-            "go": r"(?m)^\s*func\s+%s\s*\(",
-            "java": r"\bvoid\s+%s\s*\(",
-            "php": r"\bfunction\s+%s\s*\(",
-            "ruby": r"(?m)^\s*def\s+%s\b",
-        }[manifest["language"]]
-        if not re.search(
-            test_pattern % manifest["test_name"], files[test].decode("utf-8")
-        ):
-            raise ValueError(
-                "selected test declaration missing from reviewed test file"
-            )
-        old, new = manifest["original"].encode(), manifest["replacement"].encode()
-        if files[source].count(old) != 1:
-            raise ValueError("mutation must match production bytes exactly once")
-        with TemporaryDirectory(prefix="cf-polyglot-oracle-") as temp:
-            for phase in ("baseline", "mutant", "recheck"):
-                inputs = (
-                    {**files, source: files[source].replace(old, new, 1)}
-                    if phase == "mutant"
-                    else files
-                )
-                row = _native_trial(Path(temp).resolve(), phase, inputs, manifest)
-                phases.append(row)
-                if phase == "baseline" and (
-                    row["observation"],
-                    row["process"]["exit_code"],
-                ) != ("passed", 0):
-                    break
-        outcomes = [(row["observation"], row["process"]["exit_code"]) for row in phases]
-        if len(outcomes) == 3 and outcomes[0] == outcomes[2] == ("passed", 0):
-            status = {("assertion", 1): "CAUGHT", ("passed", 0): "MISSED"}.get(
-                outcomes[1], "INCOMPLETE"
-            )
+        mutant = _reviewed_native_change(files, manifest, hashes)
+        status = _run_reviewed_trials(files, manifest, mutant, phases)
         if snapshot_sha256 != native_snapshot_sha256(root, snapshot_paths):
             raise ValueError("captured project inputs changed during proof")
         if bounded_file_sha256(manifest_file, 64_000) != _sha_bytes(raw) or any(

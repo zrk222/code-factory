@@ -354,3 +354,21 @@ def test_reviewed_native_status_requires_complete_sequence(
         tmp_path, paths
     )
     assert Path(result["receipt_path"]).is_file()
+
+
+def test_read_native_manifest_rejects_paths_outside_the_project(tmp_path):
+    from factoryline.e2e_proof import read_native_manifest
+
+    manifest = dict(
+        schema="factory.native-mutant.v1",
+        language="go",
+        source_path="../other.go",
+        test_path="shipping_test.go",
+        test_name="TestBoundary",
+        original="n >= 50",
+        replacement="n > 50",
+    )
+    (tmp_path / "review.json").write_text(json.dumps(manifest))
+    (tmp_path / "shipping_test.go").write_text("package shipping")
+    with pytest.raises(ValueError, match="invalid relative native source"):
+        read_native_manifest(tmp_path, Path("review.json"))
