@@ -247,19 +247,32 @@ def _forgeline_feature_canaries(module, payload: dict, provenance_ok: bool) -> d
     def compiler_path():
         return _typescript_node_path(ts_roots)
 
+    from .cli_foundations import _run_canary_batch
+
     with tempfile.TemporaryDirectory(prefix="factory-doctor-") as directory:
-        root = Path(directory)
-        (root / "services").mkdir()
-        for suffix in suffixes:
-            failure = _run_feature_canary(
+        base_root = Path(directory)
+
+        def run_one(suffix: str) -> dict | None:
+            sub_root = base_root / suffix
+            (sub_root / "services").mkdir(parents=True, exist_ok=True)
+            return _run_feature_canary(
                 module,
-                root,
+                sub_root,
                 payload,
                 provenance_ok,
                 suffix,
                 ts_roots,
                 compiler_path=compiler_path,
             )
+
+        failures = _run_canary_batch(
+            suffixes,
+            run_one,
+            compiler_path,
+            parallel=_run_feature_canary is _DEFAULT_RUN_FEATURE_CANARY,
+        )
+
+        for suffix, failure in zip(suffixes, failures):
             if failure is not None:
                 if suffix != "py" and compiler_path() is None:
                     failure["remediation"] = (
@@ -356,47 +369,42 @@ def _doctor_binary(cli: str) -> str | None:
     return str(Path(located).resolve()) if located else None
 
 
-def _doctor_module_check(module: Any) -> tuple[Any, dict]:
-    """Probe one companion: help text, workflow canary, protocol compatibility, binary and version agreement."""
-    help_text = None
-    if module.installed:
-        help_text = ""
-        proc = _run_cli_bounded(
-            _cli_command(module.cli), ["--help"], Path.cwd(), timeout=20
-        )
-        if proc["ok"]:
-            help_text = (proc["stdout"] + proc["stderr"]).decode(
-                "utf-8", errors="replace"
-            )
-    workflow = _workflow_canary(module)
-    provenance = workflow.get("provenance")
-    if not isinstance(provenance, dict):
-        provenance = {}
-    reported_version = provenance.get("version")
-    if not isinstance(reported_version, str):
-        reported_version = None
-    meta = _lazy_import("contract", "MODULES")[module.name]
-    check = _lazy_import("protocol", "compatibility")(
-        module.name, meta, help_text, reported_version=reported_version
+def _probe_module_help(module: Any) -> str | None:
+    if not module.installed:
+        return None
+    p = _run_cli_bounded(_cli_command(module.cli), ["--help"], Path.cwd(), timeout=20)
+    return (
+        (p["stdout"] + p["stderr"]).decode("utf-8", errors="replace") if p["ok"] else ""
     )
-    metadata_version = import_module(".protocol", __package__).package_version(
-        meta["pip"]
-    )
-    workflow["binary"] = _doctor_binary(module.cli) if module.installed else None
-    workflow["version_mismatch"] = bool(
-        reported_version and metadata_version and reported_version != metadata_version
-    )
-    return check, workflow
 
 
-def _doctor_checks() -> tuple[list, list]:
-    from concurrent.futures import ThreadPoolExecutor
+def _doctor_module_check(
+    module: Any, *, cache: dict | None = None, cache_out: dict | None = None
+) -> tuple[Any, dict]:
+    """Probe one companion for help text, workflow canary, and compatibility."""
+    from .cli_foundations import _build_doctor_check_result, _doctor_probe_module
 
-    mods = _lazy_import("assembly", "detect")()
-    with ThreadPoolExecutor(
-        max_workers=4
-    ) as pool:  # X-SPD-3a: probes are independent subprocesses
-        return mods, list(pool.map(_doctor_module_check, mods))
+    binary = _doctor_binary(module.cli) if module.installed else None
+    help_text, workflow = _doctor_probe_module(
+        module, binary, _probe_module_help, _workflow_canary, cache, cache_out
+    )
+    return _build_doctor_check_result(module, binary, help_text, workflow)
+
+
+def _doctor_checks(*, no_cache: bool = False) -> tuple[list, list]:
+    from .cli_foundations import _run_doctor_checks
+
+    return _run_doctor_checks(
+        _lazy_import("assembly", "detect")(),
+        _doctor_module_check,
+        no_cache=no_cache,
+        default_hooks=_run_cli_bounded is _D_RUN and _workflow_canary is _D_CANARY,
+    )
+
+
+_D_RUN = _run_cli_bounded
+_D_CANARY = _workflow_canary
+_DEFAULT_RUN_FEATURE_CANARY = _run_feature_canary
 
 
 def _doctor_json(checks: list, strict: bool) -> int:
@@ -493,20 +501,28 @@ def _print_doctor_summary(failed: list) -> None:
         )
 
 
-def _doctor_text(mods: list, checks: list, strict: bool) -> int:
+def _doctor_text(
+    mods: list, checks: list, strict: bool, *, elapsed: float | None = None
+) -> int:
     print("factoryline doctor - Lego assembly compatibility\n" + "=" * 48)
     for module, (check, workflow) in zip(mods, checks):
         _print_doctor_module(module, check, workflow)
     failed = _doctor_failures(checks)
     _print_doctor_summary(failed)
+    if elapsed is not None:
+        print(f"checked in {elapsed:.2f}s")
     return 1 if strict and failed else 0
 
 
-def _doctor(strict: bool = False, as_json: bool = False) -> int:
-    mods, checks = _doctor_checks()
+def _doctor(
+    strict: bool = False, as_json: bool = False, *, no_cache: bool = False
+) -> int:
+    started = time.perf_counter()
+    mods, checks = _doctor_checks(no_cache=no_cache)
+    elapsed = time.perf_counter() - started
     if as_json:
         return _doctor_json(checks, strict)
-    return _doctor_text(mods, checks, strict)
+    return _doctor_text(mods, checks, strict, elapsed=elapsed)
 
 
 def _plan() -> int:
@@ -555,6 +571,7 @@ def _build_parser(
     s = sub.add_parser("doctor", help="show brick versions and command compatibility")
     s.add_argument("--strict", action="store_true")
     s.add_argument("--json", action="store_true")
+    s.add_argument("--no-cache", action="store_true", help="bypass doctor cache")
     plan = sub.add_parser(
         "plan", help="print the assembly pipeline or verify a human-approved agent plan"
     )
@@ -581,8 +598,10 @@ def _build_parser(
     plan_verify.add_argument("--json", action="store_true")
     if common_only:
         from .cli_first_lap import add_scan_parser
+        from .cli_foundations import _add_assemble_subparser
 
         add_scan_parser(sub)
+        _add_assemble_subparser(sub)
         return p
 
     from .cli_foundations import add_parser as add_foundation_parsers
@@ -767,14 +786,9 @@ def _build_parser(
     s = sub.add_parser("init", help="create the shared factory layout")
     s.add_argument("root", nargs="?", default=".")
 
-    s = sub.add_parser("assemble", help="run the assembly line for a feature")
-    s.add_argument("feature")
-    s.add_argument("--root", default=".")
-    s.add_argument("--dry-run", action="store_true")
-    s.add_argument(
-        "--release-contract",
-        help="explicit release contract path to carry into stage receipts",
-    )
+    from .cli_foundations import _add_assemble_subparser
+
+    _add_assemble_subparser(sub)
 
     s = sub.add_parser(
         "release-contract", help="create or verify a hash-bound local release policy"
@@ -2416,7 +2430,7 @@ def _dispatch_route_group_01(a, capture_command, p):
     if a.cmd == "home":
         return _home(Path(a.root), a.json, a.schedule)
     if a.cmd == "doctor":
-        return _doctor(a.strict, a.json)
+        return _doctor(a.strict, a.json, no_cache=getattr(a, "no_cache", False))
     return _UNHANDLED
 
 
@@ -4657,6 +4671,7 @@ FAST_GROUP_MODULES = {
     "pack": "cli_pack",
     "verifier": "cli_verifier",
     "ops": "cli_ops",
+    "studio": "cli_studio",
 }
 
 
@@ -4691,6 +4706,7 @@ def _dispatch(argv=None) -> int:
             "doctor",
             "plan",
             "scan",
+            "assemble",
             "first-lap",
             "first-proof",
         }:

@@ -70,8 +70,19 @@ def _scan_root_from_argv(argv: list[str]) -> Path | None:
     return None if unknown else Path(scan_workspace_arg(args))
 
 
+def _configure_utf8_streams() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
+
+
 def main(argv=None) -> int:
     """Show quick help and version probes without loading the command registry."""
+    _configure_utf8_streams()
     values = list(sys.argv[1:] if argv is None else argv)
     if values in (["--help"], ["-h"]):
         print(_QUICK_HELP, end="")

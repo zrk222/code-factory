@@ -11,6 +11,8 @@ api.osv.dev only when the lookup is explicitly requested and a manifest exists.
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
@@ -27,14 +29,26 @@ LIMITS = [
 ]
 
 
+def _sensor_cache_path(root: Path) -> Path | None:
+    factory_dir = root / ".factory"
+    if not factory_dir.is_dir():
+        return None
+    cache_dir = factory_dir / "cache"
+    try:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return None
+    return cache_dir / "security-sensors.v1.json"
+
+
 def _sensor_section(root: Path) -> tuple[dict, list[dict]]:
-    count = sum(1 for _ in iter_source_files(root))
-    if count > MAX_SENSOR_FILES:
+    files = list(islice(iter_source_files(root), MAX_SENSOR_FILES + 1))
+    if len(files) > MAX_SENSOR_FILES:
         return {
             "state": "SKIPPED",
-            "reason": f"{count} files exceeds {MAX_SENSOR_FILES}",
+            "reason": f">{MAX_SENSOR_FILES} files exceeds {MAX_SENSOR_FILES}",
         }, []
-    report = scan_tree(root)
+    report = scan_tree(root, cache_path=_sensor_cache_path(root), files=files)
     rows = [
         {
             "source": "pattern",
@@ -50,6 +64,7 @@ def _sensor_section(root: Path) -> tuple[dict, list[dict]]:
     return {
         "state": "OK",
         "files_scanned": report["files_scanned"],
+        "cache_hits": report.get("cache_hits", 0),
         "finding_count": len(rows),
     }, rows
 
@@ -83,6 +98,13 @@ def _dependency_section(root: Path) -> tuple[dict, list[dict]]:
     }, rows
 
 
+def _run_section_safe(section, root: Path) -> tuple[dict, list[dict]]:
+    try:
+        return section(root)
+    except Exception as exc:  # advisory lane must never break the scan
+        return {"state": "ERROR", "message": str(exc)[:120]}, []
+
+
 def run_fast_checks(
     root: Path, *, patterns: bool = True, deps: bool = False
 ) -> dict[str, Any]:
@@ -94,18 +116,30 @@ def run_fast_checks(
         "limits": LIMITS,
     }
     rows: list[dict] = []
+    enabled_sections = []
     for key, enabled, section in (
         ("patterns", patterns, _sensor_section),
         ("dependencies", deps, _dependency_section),
     ):
         if not enabled:
             out[key] = {"state": "SKIPPED", "reason": "disabled by flag"}
-            continue
-        try:
-            out[key], found = section(root)
+        else:
+            enabled_sections.append((key, section))
+    if len(enabled_sections) > 1:
+        with ThreadPoolExecutor(max_workers=len(enabled_sections)) as pool:
+            futures = [
+                (key, pool.submit(_run_section_safe, section, root))
+                for key, section in enabled_sections
+            ]
+            for key, future in futures:
+                section_out, found = future.result()
+                out[key] = section_out
+                rows.extend(found)
+    else:
+        for key, section in enabled_sections:
+            section_out, found = _run_section_safe(section, root)
+            out[key] = section_out
             rows.extend(found)
-        except Exception as exc:  # advisory lane must never break the scan
-            out[key] = {"state": "ERROR", "message": str(exc)[:120]}
     rows.sort(
         key=lambda r: (_ORDER.get(r["severity"], 3), r["path"], r["line"], r["rule_id"])
     )

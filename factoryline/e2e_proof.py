@@ -382,23 +382,44 @@ def _public(receipt: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in receipt.items() if key != "_captures"}
 
 
-def verify_e2e_proof(root: Path, manifest_path: Path) -> dict[str, Any]:
+def verify_e2e_proof(
+    root: Path, manifest_path: Path, *, parallel: bool = False
+) -> dict[str, Any]:
     """Run the exact approved E2E command pair and return a bounded receipt."""
+    from concurrent.futures import ThreadPoolExecutor
+
     workspace = Path(root).resolve()
     manifest = validate_e2e_proof_manifest(workspace, manifest_path)
     cwd = _workspace_path(
         workspace, manifest["working_directory"], "working_directory", directory=True
     )
-    positive, positive_captures = _run_command(
-        manifest["positive"]["argv"],
-        cwd=cwd,
-        timeout_seconds=manifest["timeout_seconds"],
-    )
-    negative, negative_captures = _run_command(
-        manifest["negative"]["argv"],
-        cwd=cwd,
-        timeout_seconds=manifest["timeout_seconds"],
-    )
+    if parallel and not manifest["artifact_paths"]:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            pos_future = pool.submit(
+                _run_command,
+                manifest["positive"]["argv"],
+                cwd=cwd,
+                timeout_seconds=manifest["timeout_seconds"],
+            )
+            neg_future = pool.submit(
+                _run_command,
+                manifest["negative"]["argv"],
+                cwd=cwd,
+                timeout_seconds=manifest["timeout_seconds"],
+            )
+            positive, positive_captures = pos_future.result()
+            negative, negative_captures = neg_future.result()
+    else:
+        positive, positive_captures = _run_command(
+            manifest["positive"]["argv"],
+            cwd=cwd,
+            timeout_seconds=manifest["timeout_seconds"],
+        )
+        negative, negative_captures = _run_command(
+            manifest["negative"]["argv"],
+            cwd=cwd,
+            timeout_seconds=manifest["timeout_seconds"],
+        )
     artifacts, missing_artifacts = _artifact_hashes(
         workspace, manifest["artifact_paths"]
     )

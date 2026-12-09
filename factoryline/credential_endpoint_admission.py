@@ -781,14 +781,14 @@ def _read(raw):
 
 def _catalog_bytes():
     try:
-        resource = resources.files("factoryline").joinpath(
-            "data/protocol_publications.json"
-        )
-        with resource.open("rb") as stream:
-            raw = stream.read(1048577)
+        with (
+            resources.files("factoryline")
+            .joinpath("data/protocol_publications.json")
+            .open("rb") as stream
+        ):
+            return stream.read(1048577)
     except (OSError, ValueError):
         return None
-    return raw
 
 
 def catalog_content_digest():
@@ -799,17 +799,19 @@ def catalog_content_digest():
 
 def endpoint_publications():
     """Read one immutable historical publication snapshot; never a safety verdict."""
-    from types import MappingProxyType
+    from .audit_action_refs import _cached_protocol_catalog as _cc
 
-    return tuple(MappingProxyType(fact) for fact in _read(_catalog_bytes()))
+    return _cc(_catalog_bytes(), CATALOG_SHA256, _read)[0]
 
 
 def endpoint_publication(value):
     """Exact published endpoint equality; no prefix/template or safety verdict."""
     if not isinstance(value, str):
         return None
-    matches = [fact for fact in endpoint_publications() if fact["value"] == value]
-    return dict(matches[0]) if len(matches) == 1 else None
+    from .audit_action_refs import _cached_protocol_catalog as _cc
+
+    m = _cc(_catalog_bytes(), CATALOG_SHA256, _read)[1].get(value, ())
+    return dict(m[0]) if len(m) == 1 else None
 
 
 # Consolidated from factoryline/credential_publication_excerpt.py.

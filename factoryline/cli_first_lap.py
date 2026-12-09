@@ -1029,7 +1029,55 @@ def _admit_scan(args: Any) -> Any:
         return _SCAN_REFUSED
 
 
+def _tty_status(message: str | None) -> None:
+    """Show ephemeral single-line progress on interactive stderr without polluting stdout."""
+    if not sys.stderr.isatty():
+        return
+    if message is None:
+        sys.stderr.write("\r\033[K")
+    else:
+        sys.stderr.write(f"\r\033[K{message}")
+    sys.stderr.flush()
+
+
+def _execute_scan_request(args: Any, interactive: bool) -> tuple[dict, int, bool]:
+    if interactive:
+        _tty_status(f"Scanning {args.root} ...")
+    try:
+        staged = getattr(args, "staged", False)
+        result = _scan_staged(args) if staged else _workspace_scan(args)
+        code = 2 if result["state"] == "BLOCKED" else 0
+        if not staged:
+            if interactive:
+                _tty_status(f"Running fast checks on {args.root} ...")
+            _attach_fast_checks(result, args)
+        if getattr(args, "require_complete", False) and (
+            result.get("state") != "PASS" or result.get("verdict") != "PASS"
+        ):
+            code = 2
+        completed = _scan_execution_successful(result)
+        if not completed:
+            code = 2
+        return result, code, completed
+    except (OSError, UnicodeError, ValueError) as exc:
+        return (
+            {
+                "schema": "factory.repo-scan.error.v1",
+                "state": "INVALID",
+                "verdict": "INCOMPLETE",
+                "message": str(exc),
+            },
+            2,
+            False,
+        )
+    finally:
+        if interactive:
+            _tty_status(None)
+
+
 def _run_scan(args: Any) -> int:
+    import time
+
     if getattr(args, "output_contract", False):
         try:
             contract = scan_output_contract()
@@ -1050,34 +1098,21 @@ def _run_scan(args: Any) -> int:
         return 3
     from .enterprise_enforcement import settle_scan
 
+    interactive = not (getattr(args, "sarif", False) or args.json)
+    started = time.perf_counter()
     completed = False
     try:
-        staged = getattr(args, "staged", False)
-        result = _scan_staged(args) if staged else _workspace_scan(args)
-        code = 2 if result["state"] == "BLOCKED" else 0
-        if not staged:
-            _attach_fast_checks(result, args)
-        if getattr(args, "require_complete", False) and (
-            result.get("state") != "PASS" or result.get("verdict") != "PASS"
-        ):
-            code = 2
-        completed = _scan_execution_successful(result)
-        if not completed:
-            code = 2
-    except (OSError, UnicodeError, ValueError) as exc:
-        result = {
-            "schema": "factory.repo-scan.error.v1",
-            "state": "INVALID",
-            "verdict": "INCOMPLETE",
-            "message": str(exc),
-        }
-        code = 2
+        result, code, completed = _execute_scan_request(args, interactive)
     finally:
         settle_scan(admission, outcome="completed" if completed else "tool_error")
-    return _render_scan_result(result, args, code)
+    return _render_scan_result(
+        result, args, code, elapsed=time.perf_counter() - started
+    )
 
 
-def _render_scan_result(result: dict, args: Any, code: int) -> int:
+def _render_scan_result(
+    result: dict, args: Any, code: int, *, elapsed: float | None = None
+) -> int:
     if getattr(args, "sarif", False):
         try:
             document = _scan_sarif(result, code)
@@ -1087,7 +1122,9 @@ def _render_scan_result(result: dict, args: Any, code: int) -> int:
     elif args.json:
         print(json.dumps(result, indent=2, sort_keys=True))
     else:
-        _print_repo_scan(result, code, root=args.root, max_files=args.max_files)
+        _print_repo_scan(
+            result, code, root=args.root, max_files=args.max_files, elapsed=elapsed
+        )
     return code
 
 
@@ -1145,12 +1182,26 @@ def _print_scan_lane_blocks(result: dict) -> None:
             )
 
 
+def _print_scan_elapsed(result: dict, elapsed: float | None) -> None:
+    if elapsed is None:
+        return
+    cached = ((result.get("fast_checks") or {}).get("patterns") or {}).get("cache_hits")
+    suffix = f" ({cached} sensor files cached)" if cached else ""
+    print(f"elapsed  : {elapsed:.2f}s{suffix}")
+
+
 def _print_repo_scan(
-    result: dict, code: int, *, root: str = ".", max_files: int | None = None
+    result: dict,
+    code: int,
+    *,
+    root: str = ".",
+    max_files: int | None = None,
+    elapsed: float | None = None,
 ) -> None:
     print("factory scan\n" + "=" * 44)
     print(f"state    : {result['state']}")
     print(f"verdict  : {result['verdict']}")
+    _print_scan_elapsed(result, elapsed)
     if scope := result.get("staged_scope"):
         print(
             f"Git index: {len(scope['captured'])} captured, {len(scope['excluded'])} excluded by size, "
