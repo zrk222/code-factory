@@ -416,6 +416,50 @@ def _exception_run_identity(value: dict[str, Any]) -> tuple[str, str]:
     return run_id, run_attempt
 
 
+# --- manifest extension point (release-train.json cadence.one_time_exceptions)
+def _cadence_manifest_rows(root) -> list[dict]:
+    try:
+        policy = json.loads(
+            (Path(root) / "release-train.json").read_text(encoding="utf-8")
+        )
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return []
+    rows = (policy.get("cadence") or {}).get("one_time_exceptions")
+    return (
+        [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+    )
+
+
+def _manifest_allowed(root) -> set:
+    out = set()
+    for row in _cadence_manifest_rows(root):
+        try:
+            out.add(
+                (
+                    str(row["channel"]),
+                    str(row["version"]),
+                    str(row["candidate_tag"]),
+                    str(row["environment"]),
+                )
+            )
+        except (KeyError, TypeError):
+            continue
+    return out
+
+
+def _manifest_core_tuples(root) -> set:
+    """Core tuples eligible for the monthly-cap override.
+
+    Entries flagged {"monthly_cap": false} (e.g. 0.48.1) are cadence-only and
+    must never unlock a month whose cap is already reached.
+    """
+    return {
+        (str(row["channel"]), str(row["version"]), str(row["candidate_tag"]))
+        for row in _cadence_manifest_rows(root)
+        if str(row.get("channel")) == "core" and row.get("monthly_cap", True)
+    }
+
+
 def _require_cadence_exceptions_enabled(
     root: Path, value: dict[str, Any], identity: dict[str, Any]
 ) -> str | None:
@@ -701,7 +745,9 @@ def _exception_timestamp(value: Any, field: str) -> datetime:
 
 
 def _cadence_admission(
-    cadence: dict[str, Any], exception: dict[str, Any] | None
+    cadence: dict[str, Any],
+    exception: dict[str, Any] | None,
+    root: Path | None = None,
 ) -> tuple[bool, dict[str, Any], dict[str, str] | None]:
     admitted, check, blocker = _cadence_preflight(cadence)
     if admitted or exception is None:
@@ -775,6 +821,7 @@ def _cadence_admission(
                 ("vscode", "1.2.1", "vscode-v1.2.1"),
                 ("jetbrains", "1.2.0", "jetbrains-v1.2.0"),
             }
+            | _manifest_core_tuples(Path(root or "."))
         )
     )
     if not cooldown_only and not monthly_cap_override:

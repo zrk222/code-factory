@@ -624,6 +624,13 @@ jobs:
             "${source_args[@]}" \
             --approved-by "$APPROVED_BY"
 
+      - name: Retain the prepared release contract as a review artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: release-contract-${{ inputs.release_tag }}
+          path: .factory/release-contracts/release.json
+          if-no-files-found: error
+
       - name: Require sealed release candidate preflight before external publication
         env:
           CORE_ONLY: ${{ inputs.core_only }}

@@ -1,0 +1,537 @@
+{
+  "architecture_health": {
+    "accepted_baseline_debt": [],
+    "accepted_debt": null,
+    "accepted_regressions": [],
+    "baseline_debt": [],
+    "decision": "HEALTHY",
+    "metrics": {
+      "cli_command_declarations": 177,
+      "cli_lines": 4840,
+      "core_modules": 139,
+      "documentation_index": {
+        "canonical_count": 4,
+        "coverage_patterns": 5,
+        "status": "valid",
+        "unmatched": []
+      },
+      "evidence_tree_bytes": 8635532,
+      "file_size_guard": {
+        "coverage_gaps": [],
+        "coverage_thresholds": {
+          "max_bytes": 240000,
+          "max_lines": 6000
+        },
+        "enforced": true,
+        "files": {
+          "factoryline/analysis_evidence.py": {
+            "bytes": 68649,
+            "lines": 1909,
+            "max_bytes": 72000,
+            "max_lines": 2000,
+            "remaining_bytes": 3351,
+            "remaining_lines": 91
+          },
+          "factoryline/architecture_health.py": {
+            "bytes": 46925,
+            "lines": 1319,
+            "max_bytes": 50993,
+            "max_lines": 1414,
+            "remaining_bytes": 4068,
+            "remaining_lines": 95
+          },
+          "factoryline/audit_log_flow.py": {
+            "bytes": 15617,
+            "lines": 400,
+            "max_bytes": 18000,
+            "max_lines": 400,
+            "remaining_bytes": 2383,
+            "remaining_lines": 0
+          },
+          "factoryline/audit_taxonomy.py": {
+            "bytes": 48472,
+            "lines": 807,
+            "max_bytes": 49071,
+            "max_lines": 814,
+            "remaining_bytes": 599,
+            "remaining_lines": 7
+          },
+          "factoryline/audit_trace.py": {
+            "bytes": 23572,
+            "lines": 662,
+            "max_bytes": 24995,
+            "max_lines": 709,
+            "remaining_bytes": 1423,
+            "remaining_lines": 47
+          },
+          "factoryline/benchmark_lab.py": {
+            "bytes": 19887,
+            "lines": 514,
+            "max_bytes": 20093,
+            "max_lines": 521,
+            "remaining_bytes": 206,
+            "remaining_lines": 7
+          },
+          "factoryline/change_review.py": {
+            "bytes": 48488,
+            "lines": 1330,
+            "max_bytes": 56000,
+            "max_lines": 1400,
+            "remaining_bytes": 7512,
+            "remaining_lines": 70
+          },
+          "factoryline/cli.py": {
+            "bytes": 182213,
+            "lines": 4840,
+            "max_bytes": 182806,
+            "max_lines": 4932,
+            "remaining_bytes": 593,
+            "remaining_lines": 92
+          },
+          "factoryline/deep_audit.py": {
+            "bytes": 211834,
+            "lines": 5881,
+            "max_bytes": 240000,
+            "max_lines": 6000,
+            "remaining_bytes": 28166,
+            "remaining_lines": 119
+          },
+          "factoryline/deep_audit_attestation.py": {
+            "bytes": 154446,
+            "lines": 4042,
+            "max_bytes": 240000,
+            "max_lines": 6000,
+            "remaining_bytes": 85554,
+            "remaining_lines": 1958
+          },
+          "factoryline/deep_audit_contract.py": {
+            "bytes": 120539,
+            "lines": 3104,
+            "max_bytes": 240000,
+            "max_lines": 6000,
+            "remaining_bytes": 119461,
+            "remaining_lines": 2896
+          },
+          "factoryline/deep_audit_io.py": {
+            "bytes": 72089,
+            "lines": 1995,
+            "max_bytes": 80000,
+            "max_lines": 2000,
+            "remaining_bytes": 7911,
+            "remaining_lines": 5
+          },
+          "factoryline/deep_audit_loop.py": {
+            "bytes": 157826,
+            "lines": 4329,
+            "max_bytes": 240000,
+            "max_lines": 6000,
+            "remaining_bytes": 82174,
+            "remaining_lines": 1671
+          },
+          "factoryline/deep_audit_sarif.py": {
+            "bytes": 198191,
+            "lines": 5305,
+            "max_bytes": 240000,
+            "max_lines": 6000,
+            "remaining_bytes": 41809,
+            "remaining_lines": 695
+          },
+          "factoryline/github_account_overview.py": {
+            "bytes": 26261,
+            "lines": 778,
+            "max_bytes": 27663,
+            "max_lines": 821,
+            "remaining_bytes": 1402,
+            "remaining_lines": 43
+          },
+          "factoryline/graph_ops.py": {
+            "bytes": 220332,
+            "lines": 5830,
+            "max_bytes": 220566,
+            "max_lines": 5842,
+            "remaining_bytes": 234,
+            "remaining_lines": 12
+          },
+          "factoryline/implementation_audit.py": {
+            "bytes": 28125,
+            "lines": 800,
+            "max_bytes": 32000,
+            "max_lines": 800,
+            "remaining_bytes": 3875,
+            "remaining_lines": 0
+          },
+          "factoryline/jev_classifier.py": {
+            "bytes": 49926,
+            "lines": 1293,
+            "max_bytes": 51000,
+            "max_lines": 1300,
+            "remaining_bytes": 1074,
+            "remaining_lines": 7
+          },
+          "factoryline/junie_review.py": {
+            "bytes": 72999,
+            "lines": 1684,
+            "max_bytes": 81706,
+            "max_lines": 1879,
+            "remaining_bytes": 8707,
+            "remaining_lines": 195
+          },
+          "factoryline/junie_taxonomy.py": {
+            "bytes": 35439,
+            "lines": 821,
+            "max_bytes": 38638,
+            "max_lines": 910,
+            "remaining_bytes": 3199,
+            "remaining_lines": 89
+          },
+          "factoryline/mcp.py": {
+            "bytes": 194366,
+            "lines": 4537,
+            "max_bytes": 196619,
+            "max_lines": 4556,
+            "remaining_bytes": 2253,
+            "remaining_lines": 19
+          },
+          "factoryline/operations.py": {
+            "bytes": 43398,
+            "lines": 1199,
+            "max_bytes": 46000,
+            "max_lines": 1300,
+            "remaining_bytes": 2602,
+            "remaining_lines": 101
+          },
+          "factoryline/review_audits.py": {
+            "bytes": 209244,
+            "lines": 5831,
+            "max_bytes": 225000,
+            "max_lines": 5997,
+            "remaining_bytes": 15756,
+            "remaining_lines": 166
+          },
+          "factoryline/review_integrity.py": {
+            "bytes": 173426,
+            "lines": 4993,
+            "max_bytes": 180000,
+            "max_lines": 5000,
+            "remaining_bytes": 6574,
+            "remaining_lines": 7
+          },
+          "factoryline/runtime_audit_common.py": {
+            "bytes": 71937,
+            "lines": 1994,
+            "max_bytes": 76000,
+            "max_lines": 2000,
+            "remaining_bytes": 4063,
+            "remaining_lines": 6
+          },
+          "factoryline/runtime_audit_runner.py": {
+            "bytes": 48354,
+            "lines": 1288,
+            "max_bytes": 53000,
+            "max_lines": 1300,
+            "remaining_bytes": 4646,
+            "remaining_lines": 12
+          },
+          "factoryline/security_configuration.py": {
+            "bytes": 10758,
+            "lines": 297,
+            "max_bytes": 16000,
+            "max_lines": 300,
+            "remaining_bytes": 5242,
+            "remaining_lines": 3
+          },
+          "scripts/evaluate_jev.mjs": {
+            "bytes": 58320,
+            "lines": 1002,
+            "max_bytes": 63000,
+            "max_lines": 1100,
+            "remaining_bytes": 4680,
+            "remaining_lines": 98
+          },
+          "scripts/evaluate_jev.test.mjs": {
+            "bytes": 60246,
+            "lines": 1080,
+            "max_bytes": 65000,
+            "max_lines": 1100,
+            "remaining_bytes": 4754,
+            "remaining_lines": 20
+          }
+        }
+      },
+      "largest_production_script_lines": 2956,
+      "markdown_files": 652,
+      "markdown_python_ratio": 1.3697,
+      "module_domains": {
+        "agent_protocols": 11,
+        "appforge": 15,
+        "cli_surfaces": 39,
+        "core": 139,
+        "enterprise": 7,
+        "graph_ops": 5,
+        "verification": 62
+      },
+      "production_script_lines": 13951,
+      "python_files": 476,
+      "release_train": {
+        "cadence": {
+          "effective_at": "2026-09-21T15:01:54Z",
+          "exception_requires": "human-release-authority",
+          "max_releases_30d": 4,
+          "minimum_days_between_releases": 7,
+          "requires_changelog_entry": true,
+          "scope": "per_channel"
+        },
+        "channels": 3,
+        "status": "valid"
+      },
+      "total_factoryline_modules": 278,
+      "tracked_files": 2453,
+      "version": "0.52.4"
+    },
+    "next_action": "Architecture budgets are within policy. Release admission is blocked by the cadence guard: 6 version tags are inside the rolling 30-day budget of 4. Next eligible at 2026-12-23T08:58:27.000001Z.",
+    "policy": {
+      "baseline": {
+        "captured_at": "2026-09-15",
+        "cli_command_declarations": 484,
+        "cli_lines": 6505,
+        "core_modules": 196,
+        "markdown_files": 655,
+        "markdown_python_ratio": 1.6416,
+        "python_files": 399,
+        "version": "0.46.5"
+      },
+      "budgets": {
+        "max_cli_command_declarations": 184,
+        "max_cli_lines": 4977,
+        "max_core_modules": 140,
+        "max_evidence_tree_bytes": 9000000,
+        "max_markdown_files": 659,
+        "max_markdown_python_ratio": 1.7,
+        "max_production_script_lines": 14000,
+        "max_production_script_module_lines": 3000,
+        "max_python_files": 476
+      },
+      "path": "C:\\Users\\rkatz\\code-factory\\architecture-policy.json",
+      "sha256": "sha256:659ee742c238372c19743124f4ba9bc0e6874ef8aa6079a89911aa8f272accaf"
+    },
+    "regressions": [],
+    "release_cadence": {
+      "admission": false,
+      "available": true,
+      "channel": "core",
+      "cooldown_until": "2026-12-15T11:20:06Z",
+      "effective_at": "2026-09-21T15:01:54Z",
+      "excluded_candidate_tag": null,
+      "latest_interval_days": 2.85,
+      "latest_release_at": "2026-12-08T11:20:06Z",
+      "latest_tag": "v0.52.4",
+      "max_releases_30d": 4,
+      "minimum_days_between_releases": 7,
+      "next_eligible_at": "2026-12-23T08:58:27.000001Z",
+      "pre_policy_release_count": 89,
+      "reason": "6 version tags are inside the rolling 30-day budget of 4.",
+      "recent_count": 6,
+      "release_train_status": "valid",
+      "state": "rate_limited",
+      "window_budget_until": "2026-12-23T08:58:27.000001Z"
+    },
+    "root": "C:\\Users\\rkatz\\code-factory",
+    "schema": "factory.architecture-health.v1"
+  },
+  "artifacts": {
+    "artifacts": [
+      {
+        "expected_version": "0.52.4",
+        "path": "release-bundle/python/factoryline_code_factory-0.52.4-py3-none-any.whl",
+        "platform": "python",
+        "sha256": "67e6c7b585b73f4a0fd43c882766035e447c50153a200b213f68bc44773a6a6b",
+        "version": "0.52.4"
+      },
+      {
+        "expected_version": "0.52.4",
+        "path": "release-bundle/python/factoryline_code_factory-0.52.4.tar.gz",
+        "platform": "python",
+        "sha256": "4dfd9ad79d3015be27d2e986503acd458470152f4d409129cd0b49cdfb51e606",
+        "version": "0.52.4"
+      }
+    ],
+    "blockers": [],
+    "directories": [
+      "C:/Users/rkatz/code-factory/release-bundle/python"
+    ],
+    "versions_match": true
+  },
+  "authority": {
+    "approval": false,
+    "credential": false,
+    "deployment": false,
+    "execution": false,
+    "merge": false,
+    "provider_call": false,
+    "publication": false,
+    "repair": false,
+    "signing": false
+  },
+  "blockers": [
+    {
+      "code": "E_RELEASE_CADENCE_BLOCKED",
+      "detail": "5 version tags are inside the rolling 30-day budget of 4. Next eligible at 2026-12-22T17:38:04.000001Z."
+    },
+    {
+      "code": "E_RELEASE_CADENCE_EXCEPTION_INVALID",
+      "detail": "cadence exception workflow run identity is invalid"
+    }
+  ],
+  "checks": [
+    {
+      "evidence": "HEALTHY",
+      "id": "STRICT_ARCHITECTURE_HEALTH",
+      "passed": true
+    },
+    {
+      "evidence": "RELEASE_CONTRACT_VALID",
+      "id": "RELEASE_CONTRACT_VALID",
+      "passed": true
+    },
+    {
+      "evidence": "5 version tags are inside the rolling 30-day budget of 4.",
+      "id": "RELEASE_CADENCE_ADMISSION",
+      "passed": false
+    },
+    {
+      "evidence": "cadence exception workflow run identity is invalid",
+      "id": "RELEASE_CADENCE_EXCEPTION",
+      "passed": false
+    },
+    {
+      "evidence": "candidate binding equals source version and commit",
+      "id": "RELEASE_CONTRACT_SOURCE_MATCH",
+      "passed": true
+    },
+    {
+      "evidence": "2 candidate artifact(s) match source 0.52.4",
+      "id": "RELEASE_ARTIFACT_VERSIONS_MATCH",
+      "passed": true
+    },
+    {
+      "evidence": "active metadata audit passed",
+      "id": "CODEX_METADATA_INTEGRITY_ACTIVE",
+      "passed": true
+    },
+    {
+      "evidence": "not requested",
+      "id": "INTAKE_PARAMETERS_AUTHORITATIVE",
+      "passed": true
+    }
+  ],
+  "claim_boundary": "Read-only local candidate identity and artifact-version proof. A supplied cadence exception is not authenticated by this receipt; protected workflow authorization remains separate. No execution, credentials, signing, provider call, publication, deployment, approval, or merge authority.",
+  "contract": {
+    "feature": "release-v0.52.4",
+    "marker": "RELEASE_CONTRACT_VALID",
+    "path": ".factory/release-contracts/release.json",
+    "policy_digest": "8271c5c215f1c9b56ac86dc093ffe444f9ae5708bac5b55d79de45193a3d97e8"
+  },
+  "facts": {
+    "architecture_health_admissible": true,
+    "artifact_versions_match": true,
+    "contract_valid": true,
+    "intake_binding_verified": null,
+    "ledger_drift": false,
+    "metadata_lineage_valid": true,
+    "release_cadence_admissible": false,
+    "release_cadence_exception_valid": false,
+    "release_gate_admissible": false,
+    "supply_chain_verified": null,
+    "windows_binding_proven": true
+  },
+  "intake_parameters": {
+    "status": "NOT_REQUESTED"
+  },
+  "marker": "RELEASE_CANDIDATE_PREFLIGHT_WRITTEN",
+  "metadata": {
+    "audit_sha256": "22f6a99de19472a0326495cc0d3a18e847c24929d6ccbc817dcb982bc2976148",
+    "authority": {
+      "billing": false,
+      "deploy": false,
+      "execute": false,
+      "merge": false,
+      "publish": false,
+      "release": false
+    },
+    "claim_boundary": "local metadata integrity only; this audit does not verify provider state, production readiness, or grant authority",
+    "files": [
+      {
+        "bytes": 118501,
+        "format": "md",
+        "metadata_kind": "execution_record",
+        "path": "context/PROGRESS.md",
+        "sha256": "6e766306c7f1b7c0c76bd7b0abb274375f60931c44f37580f124cf57bd20e87f"
+      }
+    ],
+    "findings": [],
+    "markers": [
+      "CODEX_METADATA_INPUT_ACCEPTED",
+      "CODEX_METADATA_HASHED",
+      "CODEX_METADATA_CLAIMS_CHECKED"
+    ],
+    "metadata_lineage_valid": true,
+    "schema": "factory.codex-metadata-integrity.v1",
+    "schema_version": 2,
+    "scope": "active",
+    "scope_counts": {
+      "active": 0,
+      "archive": 0
+    },
+    "status": "VERIFIED",
+    "workspace": "C:\\Users\\rkatz\\code-factory"
+  },
+  "next_action": "repair_release_candidate",
+  "ok": false,
+  "path": "release-bundle/release-preflight.json",
+  "receipt_sha256": "265782eaeb79c1c664171bac020824646525a40f560956635593ae3af62472c5",
+  "release_cadence": {
+    "admission": false,
+    "available": true,
+    "channel": "core",
+    "cooldown_until": "2026-12-12T14:59:39Z",
+    "effective_at": "2026-09-21T15:01:54Z",
+    "excluded_candidate_tag": "v0.52.4",
+    "latest_interval_days": 3.35,
+    "latest_release_at": "2026-12-05T14:59:39Z",
+    "latest_tag": "v0.52.0",
+    "max_releases_30d": 4,
+    "minimum_days_between_releases": 7,
+    "next_eligible_at": "2026-12-22T17:38:04.000001Z",
+    "pre_policy_release_count": 89,
+    "reason": "5 version tags are inside the rolling 30-day budget of 4.",
+    "recent_count": 5,
+    "release_train_status": "valid",
+    "state": "rate_limited",
+    "window_budget_until": "2026-12-22T17:38:04.000001Z"
+  },
+  "release_cadence_exception": null,
+  "schema": "factory.release-candidate-preflight.v1",
+  "source": {
+    "commit": "c625d061aefb78ef3b1052d759cf5dcd1016b900",
+    "files": {
+      "factoryline/__init__.py": {
+        "sha256": "585c38753f3104ed166f8967de94d1421ab88b4dbeadf38109c4b0944292bdb0",
+        "version": "0.52.4"
+      },
+      "pyproject.toml": {
+        "sha256": "1cfaa168cb25465c1ae8b523aa6c33bca050ef738dbc690f771a77b07aa5b3f5",
+        "version": "0.52.4"
+      }
+    },
+    "ok": true,
+    "platform_versions": {
+      "intellij": "1.4.0",
+      "python": "0.52.4",
+      "vscode": "1.4.0"
+    },
+    "version": "0.52.4"
+  },
+  "supply_chain": {
+    "status": "NOT_REQUESTED"
+  }
+}
