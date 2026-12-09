@@ -98,7 +98,7 @@ from factoryline.live_feedback import (
 )
 from factoryline.ops_telemetry import record_lifecycle
 from factoryline.receipt_index import indexed_receipt_paths
-from factoryline.refinement import pareto_win
+from factoryline.attribution import pareto_win
 from factoryline.run_metrics import export_public_metrics, load_run_receipts
 from factoryline.savings import load_savings_pairs
 from factoryline.update_notifier import read_manifest

@@ -2175,6 +2175,146 @@ def test_daily_scan_help_and_invalid_budget(tmp_path, capsys):
     assert "max_files must be" in report["message"]
 
 
+def test_scan_guidance_preserves_deep_audit_actions_when_adding_tenant_review():
+    from factoryline.adoption import _repo_scan_next_actions
+
+    deep_audit = {"next_actions": ["Review the worker receipt."]}
+    actions = _repo_scan_next_actions(
+        deep_audit, {"findings": [{"code": "SECURITY_TENANT_READ_UNDECLARED"}]}
+    )
+    assert "tenant-read-contract" in actions[0]
+    assert actions[1:] == deep_audit["next_actions"] == ["Review the worker receipt."]
+
+
+def test_sqlite_parameter_bindings_respect_position_and_scope():
+    import ast
+
+    from factoryline.audit_action_refs import sqlite_parameter_bindings
+    from factoryline.semantic_credential_sensor import _security_scope_request_aliases
+
+    module = ast.parse(
+        "import sqlite3 as db\n"
+        "from sqlite3 import Cursor as ResultCursor\n"
+        "def load(conn: db.Connection, /, *, cursor: ResultCursor, other: Cursor):\n"
+        "    def nested(cursor: ResultCursor):\n"
+        "        return cursor\n"
+        "    return conn\n"
+    )
+    top_level = module.body[-1]
+    assert sqlite_parameter_bindings(
+        top_level, module, {}, _security_scope_request_aliases
+    ) == (
+        {("sql-connection", "sqlite3", "conn")},
+        {("sql-cursor", "sqlite3", "cursor")},
+    )
+    assert sqlite_parameter_bindings(
+        top_level.body[0], module, {}, _security_scope_request_aliases
+    ) == (set(), set())
+
+
+def test_static_partitions_cover_disjoint_sources_without_a_full_verdict(
+    tmp_path, capsys
+):
+    for name in "abcd":
+        (tmp_path / f"{name}.py").write_text("value = 1\n", encoding="utf-8")
+    args = [
+        "scan",
+        "--root",
+        str(tmp_path),
+        "--static-only",
+        "--max-files",
+        "2",
+        "--json",
+    ]
+    for index in (1, 2):
+        assert main([*args, "--partition", f"{index}/2"]) == 0
+        report = json.loads(capsys.readouterr().out)
+        assert report["source_partition"] == {
+            "index": index,
+            "count": 2,
+            "scope": "partial_python_static",
+            "workspace_inventory_python_files": 4,
+            "workspace_inventory_truncated": False,
+        }
+        assert report["verdict"] == "INCOMPLETE"
+        assert report["static_security"]["audit_coverage"]["files_audited"] == 2
+        assert [row["path"] for row in report["static_security"]["sources"]] == [
+            f"{name}.py" for name in "abcd"[index - 1 :: 2]
+        ]
+        assert "fast_checks" not in report
+    assert main([*args, "--partition", "1/2", "--strict"]) == 2
+    capsys.readouterr()
+    assert main([*args, "--partition", "3/2"]) == 2
+    assert "INDEX/COUNT" in json.loads(capsys.readouterr().out)["message"]
+    sarif_args = [arg for arg in args if arg != "--json"]
+    assert main([*sarif_args, "--partition", "2/2", "--sarif"]) == 0
+    props = json.loads(capsys.readouterr().out)["runs"][0]["properties"]
+    assert props["sourcePartition"] == {
+        "index": 2,
+        "count": 2,
+        "scope": "partial_python_static",
+        "workspace_inventory_python_files": 4,
+        "workspace_inventory_truncated": False,
+    }
+    assert props["staticCoverage"]["files_audited"] == 2
+
+
+@pytest.mark.parametrize("static", [True, False])
+@pytest.mark.parametrize(
+    ("driver_type", "statement"),
+    [
+        ("Connection", "'SELECT name FROM records WHERE id=%s' % value"),
+        ("Cursor", "f'SELECT name FROM records WHERE id={value}'"),
+    ],
+)
+def test_scan_recognizes_typed_sqlite_sinks(
+    tmp_path, capsys, static, driver_type, statement
+):
+    (tmp_path / "query.py").write_text(
+        f"from sqlite3 import {driver_type} as Database\n"
+        f"def lookup(db: Database, value):\n    return db.execute({statement})\n"
+        "def bound(db: Database, value):\n"
+        "    return db.execute('SELECT name FROM records WHERE id=?', (value,))\n"
+        "def unrelated(db, value):\n"
+        f"    return db.execute({statement})\n",
+        encoding="utf-8",
+    )
+    args = ["scan", "--root", str(tmp_path), "--json", "--no-fast-checks"]
+    if static:
+        args.append("--static-only")
+    assert main(args) == 2
+    report = json.loads(capsys.readouterr().out)
+    rows = [
+        row
+        for row in report["static_security"]["findings"]
+        if row["code"] == "SECURITY_SQL_INJECTION"
+    ]
+    assert [row["line"] for row in rows] == [3]
+
+
+def test_test_source_context_does_not_clear_literal_credential_blocks(tmp_path, capsys):
+    source = tmp_path / "tests" / "test_session.py"
+    source.parent.mkdir()
+    source.write_text(
+        "from flask import Flask\n"
+        "def test_session():\n"
+        "    app = Flask(__name__)\n"
+        "    app.secret_key = 'sample'\n",
+        encoding="utf-8",
+    )
+    assert main(["scan", str(tmp_path), "--static-only", "--json"]) == 2
+    result = json.loads(capsys.readouterr().out)
+    rows = [
+        row
+        for row in result["static_security"]["findings"]
+        if row["code"] == "SECURITY_HARDCODED_SECRET"
+    ]
+    assert len(rows) == 1
+    assert rows[0]["facts"]["source_role"] == "test_signing_value"
+    assert rows[0]["severity"] == "CRITICAL"
+    assert result["verdict"] == "BLOCKED"
+
+
 @pytest.mark.parametrize("worker_state", ["OBSERVED", "INCOMPLETE"])
 def test_daily_scan_human_output_preserves_native_worker_findings(capsys, worker_state):
     from factoryline.cli_first_lap import _print_repo_scan
@@ -3554,7 +3694,11 @@ def test_staged_scan_binds_git_bytes_without_scanning_worktree_edits(tmp_path, c
     staged = b"def double(value):\n    return value * 2\n"
     path = tmp_path / "calculation.py"
     path.write_bytes(staged)
+    generated = tmp_path / ".factory" / "generated.json"
+    generated.parent.mkdir()
+    generated.write_text("{}", encoding="utf-8")
     git("add", "--", "calculation.py")
+    git("add", "-f", "--", ".factory/generated.json")
     path.write_bytes(b"# different worktree bytes\n")
     (tmp_path / "untracked.py").write_text("raise AssertionError()\n", encoding="utf-8")
     assert main(["scan", "--staged", "--root", str(tmp_path), "--json"]) == 0
@@ -3563,6 +3707,9 @@ def test_staged_scan_binds_git_bytes_without_scanning_worktree_edits(tmp_path, c
         {"path": path.name, "sha256": hashlib.sha256(staged).hexdigest()}
     ]
     assert result["deep_audit"] is None
+    assert result["staged_scope"]["excluded_factory_paths"] == [
+        ".factory/generated.json"
+    ]
     assert path.read_bytes() == b"# different worktree bytes\n"
 
 

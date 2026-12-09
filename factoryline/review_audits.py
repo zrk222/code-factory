@@ -5760,6 +5760,7 @@ def security_scan(
     security_only: bool = False,
     tenant_read_configuration: dict | None = None,
     bind_collection_receipt: bool = False,
+    source_partition: tuple[int, int] | None = None,
 ) -> dict[str, Any]:
     """Scan captured Python sources with bounded security and oracle evidence."""
     from .audit_action_refs import security_scan as scan
@@ -5783,6 +5784,7 @@ def security_scan(
         security_only=security_only,
         tenant_read_configuration=tenant_read_configuration,
         bind_collection_receipt=bind_collection_receipt,
+        source_partition=source_partition,
     )
 
 

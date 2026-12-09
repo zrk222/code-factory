@@ -814,17 +814,64 @@ jobs:
           tests/test_adoption.py::test_run_first_proof_typescript_uses_reviewed_mutant_without_changing_source
           tests/test_adoption.py::test_t3_typescript_snapshot_binds_proof_to_the_changed_git_candidate
           tests/test_adoption.py::test_require_strict_t3_spec_rejects_missing_and_stale_gates
+          tests/test_appforge_mobile_evidence.py
       - run: factory doctor --strict
       - name: Build and verify five-brick Factory Passport
         shell: bash
         run: |
           mkdir -p .factory/test-reports
           python -I scripts/prooflab_e2e.py | tee .factory/test-reports/prooflab.json
+      - name: Check out ForgeLine TypeScript candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: zrk222/code-factory-2-forge
+          ref: 38f488c61f8c4075228179c4dfe0c9146c5bb4a8
+          path: .factory/prooflab-companions/forge
+          persist-credentials: false
+      - name: Check out Prestige directory-audit candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: zrk222/code-factory-4-design
+          ref: 22b294959465bdff60e61a0cbf4b3b49b9dd9ab0
+          path: .factory/prooflab-companions/prestige
+          persist-credentials: false
+      - name: Verify the pinned companion candidates
+        shell: bash
+        run: |
+          python -m pip install --no-deps --force-reinstall \
+            .factory/prooflab-companions/forge .factory/prooflab-companions/prestige
+          factory doctor --strict --json > .factory/test-reports/prooflab-companion-doctor.json
+          python - <<'PY'
+          import json
+          import subprocess
+          from pathlib import Path
+
+          report = json.loads(Path(".factory/test-reports/prooflab-companion-doctor.json").read_text())
+          commits = {
+              row["module"]: row["workflow"]["provenance"]["source_commit"]
+              for row in report["modules"]
+          }
+          for brick, checkout in (("forgeline", "forge"), ("prestige", "prestige")):
+              expected = subprocess.check_output(
+                  ["git", "-C", f".factory/prooflab-companions/{checkout}", "rev-parse", "HEAD"],
+                  text=True,
+              ).strip()
+              if commits.get(brick) != expected:
+                  raise SystemExit(f"{brick} installation does not match its pinned checkout")
+          PY
+          python -m pytest -q --import-mode=importlib \
+            .factory/prooflab-companions/forge/tests/test_r3_speed.py \
+            .factory/prooflab-companions/prestige/tests/test_prestige.py \
+            -k 'test_tsx_without_supported_compiler or test_batched_parse_matches_per_file_parse or test_cli_audit_directory or test_cli_audit_empty_directory'
+          python -I scripts/prooflab_e2e.py | tee .factory/test-reports/prooflab-companions.json
       - name: Upload ProofLab artifact acceptance evidence
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: prooflab-acceptance
-          path: .factory/test-reports/prooflab.json
+          path: |
+            .factory/test-reports/prooflab.json
+            .factory/test-reports/prooflab-companion-doctor.json
+            .factory/test-reports/prooflab-companions.json
           if-no-files-found: error
       - name: Prove complete release decisions and reject incomplete ones
         run: python scripts/release_train_e2e.py
