@@ -23,7 +23,7 @@ from .enterprise_receipts import (
     verify_signed_document,
 )
 from .semantic_authority import verify_semantic_binding
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from .enterprise_ops import (
     CommercialUsageError,
@@ -924,21 +924,31 @@ def enterprise_enforcement_projection(root: Path) -> dict[str, Any]:
 """factoryline.commercial_policy - approved commercial policy, parsed and applied.
 
 This module records the commercial model approved by the project owner on
-2026-11-21 and turns it into deterministic admission decisions:
+2026-11-21 and the Stripe launch decided on 2026-12-08, and turns it into
+deterministic admission decisions:
 
-- Free: 5 complete proof workflows per person per calendar month (UTC).
-- Paid: 100 workflows per named human seat per month at USD 12.95 per seat,
-  starting 2027-01-01. Everything before that date is PRELAUNCH_FREE.
+- Basic (free): 5 complete proof workflows plus 2 full security scans per
+  person per calendar month (UTC).
+- Full suite (paid): 100 proof workflows and 100 full security scans per
+  named human seat per month at USD 12.95 per seat, starting 2027-01-02.
+  Everything before that date is PRELAUNCH_FREE.
 - Each workflow includes 2 repair reruns for the same change within 7 days.
+  Scans have no reruns: each scan run counts.
 - One seat covers that person's agents and devices; the seat subject is the
   human owner supplied by the caller, never an AI agent's declared identity.
 - Reading and exporting results is free. Rejected starts and internal tool
   errors never consume allowance. There are no overage charges: a person over
   allowance gets UPGRADE_REQUIRED, never a bill.
+- Payment is Stripe. Paid access is a signed DSSE Ed25519 entitlement
+  issued by the entitlement service from a Stripe subscription; the free
+  tier is a local ledger and is soft enforcement.
 
-The bundled DEFAULT_POLICY has activation=False, so even an explicitly enabled
-commercial gate returns PRELAUNCH_FREE for every run. Nothing here restricts,
-bills, phones home, or changes a proof result.
+The bundled DEFAULT_POLICY is the launch policy (activation=True), so the
+gate enforces from the launch date. Before 2027-01-02 every run is
+PRELAUNCH_FREE. The CLI entry point defaults FACTORY_COMMERCIAL_MODE to
+enforce from the launch date (see factoryline.cli_bootstrap); library
+callers that construct CommercialGate directly keep the old default (off
+unless an explicit mode is given).
 
 This module decides admission only. It never interrupts an admitted workflow,
 never changes PASS/BLOCKED/INCOMPLETE, and is unrelated to agent_license.py,
@@ -1013,6 +1023,8 @@ class Policy:
     paid_monthly_workflows: int
     repair_reruns_per_workflow: int
     repair_rerun_window_days: int
+    free_monthly_scans: int = 2
+    paid_monthly_scans: int = 100
 
     def monthly_limit(self, paid: bool) -> int:
         """Return the configured monthly limit for the selected tier."""
@@ -1083,6 +1095,12 @@ def parse_policy(value: Any) -> Policy:
         repair_rerun_window_days=_require_int(
             allowances.get("repair_rerun_window_days"), "repair_rerun_window_days", 1
         ),
+        free_monthly_scans=_require_int(
+            allowances.get("free_monthly_scans", 2), "free_monthly_scans", 0
+        ),
+        paid_monthly_scans=_require_int(
+            allowances.get("paid_monthly_scans", 100), "paid_monthly_scans", 1
+        ),
     )
 
 
@@ -1099,18 +1117,21 @@ def load_policy(path: str | Path) -> Policy:
 
 DEFAULT_POLICY: dict[str, Any] = {
     "schema": COMMERCIAL_POLICY_SCHEMA,
-    "revision": "2026-11-21-approved-start",
-    "activation": False,
-    "prelaunch_free_until": "2027-01-01",
+    "revision": "2026-12-08-stripe-launch",
+    "activation": True,
+    "prelaunch_free_until": "2027-01-02",
     "pricing": {
         "currency": "USD",
         "seat_monthly": 12.95,
-        "effective_from": "2027-01-01",
+        "effective_from": "2027-01-02",
+        "payment_provider": "stripe",
         "promotion_end": None,
     },
     "allowances": {
         "free_monthly_workflows": 5,
         "paid_monthly_workflows": 100,
+        "free_monthly_scans": 2,
+        "paid_monthly_scans": 100,
         "repair_reruns_per_workflow": 2,
         "repair_rerun_window_days": 7,
     },
@@ -1126,7 +1147,7 @@ DEFAULT_POLICY: dict[str, Any] = {
 
 
 def default_policy() -> Policy:
-    """Parse the bundled inactive commercial policy without side effects."""
+    """Parse the bundled launch commercial policy without side effects."""
     return parse_policy(DEFAULT_POLICY)
 
 
@@ -1202,7 +1223,7 @@ def decide(
             None,
             used,
             None,
-            "commercial policy is not active before 2027-01-01",
+            f"commercial policy is not active before {policy.prelaunch_free_until.isoformat()}",
             False,
         )
     if entitlement_invalid_reason is not None:
@@ -1255,8 +1276,9 @@ The gate combines the versioned policy, the local usage ledger and any imported
 signed entitlements into one admission call used by execution entry points.
 
 Modes (FACTORY_COMMERCIAL_MODE):
-- off (default): fully inert. No files are created, no decision is recorded,
-  admission always returns DISABLED. This is the shipped default.
+- off: fully inert. No files are created, no decision is recorded,
+  admission always returns DISABLED. This is the shipped default for
+  library callers that construct CommercialGate directly.
 - shadow: the decision and hypothetical counts are computed and returned to
   the caller for inspection, but nothing is persisted and nothing is refused.
 - enforce: soft local enforcement. Over-allowance starts are refused with
@@ -1264,6 +1286,11 @@ Modes (FACTORY_COMMERCIAL_MODE):
   with E_COMMERCIAL_ENTITLEMENT_INVALID. "Soft" is literal: the ledger is a
   local file a determined user can reset, and enforcement only covers entry
   points actually wired to this gate.
+
+The `factory` CLI entry point derives the effective mode from the bundled
+policy when FACTORY_COMMERCIAL_MODE is unset: enforce from the launch date
+(2027-01-02), off before it (see factoryline.cli_bootstrap). An explicit
+FACTORY_COMMERCIAL_MODE always wins.
 
 Invariants enforced here and by the wiring in runtime_audit:
 - Quota status never changes a proof finding, never skips a check or negative
@@ -1295,6 +1322,7 @@ class Admission:
     reservation: Reservation | None = None
     mode: str = "off"
     shadow: bool = False
+    settlement_gate: Any | None = None
 
     @property
     def admitted(self) -> bool:
@@ -1319,7 +1347,7 @@ def commercial_mode(env: dict[str, str] | None = None) -> str:
 
 
 def load_configured_policy(env: dict[str, str] | None = None) -> Policy:
-    """Load an explicit policy override or the inactive bundled policy."""
+    """Load an explicit policy override or the bundled launch policy."""
     selected_env = os.environ if env is None else env
     override = selected_env.get(POLICY_ENV)
     if override:
@@ -1427,14 +1455,41 @@ class CommercialGate:
             except CommercialEntitlementError as exc:
                 entitlement_invalid_reason = f"{exc.code}: {exc.message}"
         else:
+            entitlements = load_entitlements(self.home)
             covering = covering_entitlement(
-                load_entitlements(self.home),
+                entitlements,
                 subject=subject,
                 product=PRODUCT,
                 version=version,
                 now=state.effective_now(now),
             )
             entitlement_valid = covering is not None
+            if not entitlement_valid:
+                try:
+                    from .enterprise_receipts import expired_entitlement_for
+
+                    expired = expired_entitlement_for(
+                        entitlements,
+                        subject=subject,
+                        product=PRODUCT,
+                        version=version,
+                    )
+                except CommercialEntitlementError:
+                    expired = None
+                if expired is not None:
+                    entitlement_invalid_reason = (
+                        "ENTITLEMENT_EXPIRED: the imported offline entitlement "
+                        f"ended {expired.not_after.isoformat()}; renewals are "
+                        "re-issued by the entitlement service on each Stripe "
+                        "period. Refresh the offline copy with: factory "
+                        "commercial activate --service-url <url> --license-key "
+                        "<key> (the activation endpoint returns the current "
+                        "period entitlement)."
+                    )
+                else:
+                    # Never-paid keeps reason None: callers must surface
+                    # UPGRADE_REQUIRED (not ENTITLEMENT_INVALID) for free users.
+                    entitlement_invalid_reason = None
         return entitlement_valid, entitlement_invalid_reason
 
     def admit(
@@ -1574,3 +1629,131 @@ class CommercialGate:
         except CommercialUsageError:
             # Settlement must never crash the workflow it meters.
             pass
+
+
+SCAN_LEDGER_SUBDIR = "scans"
+
+
+def scan_policy(policy: Policy | None = None) -> Policy:
+    """The scan policy: bundled policy with scan allowances in place.
+
+    The scan limits are policy fields (``free_monthly_scans`` /
+    ``paid_monthly_scans``), read from the same policy document as the
+    workflow limits (the bundled policy, or ``FACTORY_COMMERCIAL_POLICY``
+    when set). The derived policy reuses the workflow allowance
+    slots because the gate and ledger are single-unit counters; the scan
+    ledger is separate, so the two units never mix.
+    """
+    base = policy if policy is not None else load_configured_policy()
+    return replace(
+        base,
+        free_monthly_workflows=base.free_monthly_scans,
+        paid_monthly_workflows=base.paid_monthly_scans,
+        repair_reruns_per_workflow=0,
+    )
+
+
+def scan_home(home: str | Path | None = None) -> Path:
+    """The scan ledger home (a subdir of the commercial home)."""
+    base = Path(home) if home is not None else default_home()
+    return base / SCAN_LEDGER_SUBDIR
+
+
+def _scan_gate(*, mode: str) -> CommercialGate:
+    return CommercialGate(
+        policy=scan_policy(),
+        ledger=UsageLedger(scan_home()),
+        home=default_home(),
+        mode=mode,
+    )
+
+
+def _scan_message(reason: str) -> str:
+    """Render a workflow-worded refusal reason for a scan refusal."""
+    return reason.replace("workflows", "full security scans").replace(
+        "workflow", "full security scan"
+    )
+
+
+def scan_workflow_id(*, root: Path, staged: bool, deep: bool, period: str) -> str:
+    """Stable ledger grouping for one workspace scan shape and billing period."""
+    raw = f"{period}|{root}|staged={staged}|deep={deep}".encode("utf-8")
+    return f"scan:{hashlib.sha256(raw).hexdigest()[:16]}"
+
+
+def admit_scan(
+    *,
+    subject: str,
+    root: Path,
+    staged: bool,
+    deep: bool,
+    version: str,
+    now: datetime | None = None,
+) -> Any | None:
+    """Admit one full security scan, or return None when metering is off.
+
+    Returns the admission (with a reservation in enforce mode) or None when
+    the commercial gate is disabled or scanning staged blobs. Raises ``CommercialAdmissionError`` on
+    ``UPGRADE_REQUIRED`` / ``ENTITLEMENT_INVALID``; the refusal message is
+    worded for scans. Callers refuse the start before any analysis runs.
+    """
+    from .cli_bootstrap import effective_commercial_mode
+
+    from uuid import uuid4
+
+    if staged:
+        return None
+    moment = now if now is not None else datetime.now(timezone.utc)
+    mode = effective_commercial_mode(now=moment)
+    if mode == "off":
+        return None
+    period = period_for(moment)
+    gate = _scan_gate(mode=mode)
+    try:
+        admission = gate.admit(
+            subject=subject,
+            workflow_id=scan_workflow_id(
+                root=root, staged=staged, deep=deep, period=period
+            ),
+            idempotency_key=uuid4().hex,
+            binding={
+                "scan_root": str(root),
+                "staged": staged,
+                "deep": deep,
+            },
+            version=version,
+            now=moment,
+        )
+        admission.settlement_gate = gate
+        return admission
+    except CommercialAdmissionError as exc:
+        decision = exc.decision
+        if decision is not None:
+            decision = replace(decision, reason=_scan_message(decision.reason))
+        raise CommercialAdmissionError(
+            exc.code, _scan_message(exc.message), decision
+        ) from exc
+
+
+def settle_scan(admission: Any | None, *, outcome: str) -> None:
+    """Settle a scan admission at its terminal result; never raises.
+
+    ``completed`` counts against the allowance; ``tool_error`` and
+    ``rejected`` release the reservation. Never call this mid-scan.
+    """
+    if admission is None:
+        return
+    try:
+        gate = getattr(admission, "settlement_gate", None)
+        if gate is None:
+            gate = _scan_gate(mode="enforce")
+        gate.settle(admission, outcome=outcome, now=datetime.now(timezone.utc))
+    except Exception:  # noqa: BLE001 - settlement must never crash the scan
+        import logging
+
+        logging.getLogger(__name__).warning(
+            "commercial settlement failed for outcome %s; reservation may "
+            "expire with the period (investigate ledger health)",
+            outcome,
+            exc_info=True,
+        )

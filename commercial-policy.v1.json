@@ -1,17 +1,20 @@
 {
   "schema": "factory.commercial.policy.v1",
-  "revision": "2026-11-21-approved-start",
-  "activation": false,
-  "prelaunch_free_until": "2027-01-01",
+  "revision": "2026-12-08-stripe-launch",
+  "activation": true,
+  "prelaunch_free_until": "2027-01-02",
   "pricing": {
     "currency": "USD",
     "seat_monthly": 12.95,
-    "effective_from": "2027-01-01",
+    "effective_from": "2027-01-02",
+    "payment_provider": "stripe",
     "promotion_end": null
   },
   "allowances": {
     "free_monthly_workflows": 5,
     "paid_monthly_workflows": 100,
+    "free_monthly_scans": 2,
+    "paid_monthly_scans": 100,
     "repair_reruns_per_workflow": 2,
     "repair_rerun_window_days": 7
   },
@@ -27,9 +30,11 @@
   ],
   "overage": "none_hard_stop",
   "notes": [
-    "Approved by the project owner on 2026-11-21 as the starting commercial model.",
-    "activation=false: nothing is restricted, billed or metered by default.",
-    "Free until 2027-01-01; the allowance counts are approved starting policy, not usage-tested economics.",
-    "Unresolved and explicit: covered future versions, promotion duration, and third-party rights review. No retroactive license change is made or implied."
+    "Launch decision 2026-12-08: monetization starts 2027-01-02 via Stripe; full suite USD 12.95 per seat per month.",
+    "Basic stays free: 5 proof workflows plus 2 full security scans per person per UTC calendar month.",
+    "Paid seat: 100 proof workflows and 100 full security scans per seat per month.",
+    "Paid access is a signed DSSE Ed25519 entitlement issued by the entitlement service from a Stripe subscription; the free tier is a local ledger and is soft enforcement (factory commercial reset --yes clears it).",
+    "first-proof is unmetered (top-of-funnel check, one mutation against one test). Reading and exporting results is free.",
+    "No retroactive license change is made or implied."
   ]
 }
