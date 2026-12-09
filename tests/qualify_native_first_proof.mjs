@@ -54,7 +54,7 @@ function qualify(language) {
     write(root, test, assertion);
     write(root, "review.json", JSON.stringify({
       schema: "factory.native-mutant.v1", language, source_path: source, test_path: test,
-      test_name: project.name, original: "total >= 50", replacement: "total > 50",
+      test_name: project.name, original: "total >= 50", replacement: "total > 50", timeout_s: 120,
     }));
     run(root, "git", ["init", "-q"]);
     run(root, "git", ["add", "."]);

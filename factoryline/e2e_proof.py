@@ -660,7 +660,7 @@ def _validate_native_tool(manifest):
         not isinstance(language, str)
         or language not in _NATIVE_SUFFIX
         or type(timeout) is not int
-        or not 1 <= timeout <= 60
+        or not 1 <= timeout <= 120
     ):
         raise ValueError("unsupported native language or timeout")
 
