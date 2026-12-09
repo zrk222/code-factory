@@ -5,6 +5,7 @@ import hmac
 import time
 
 from factoryline.cli_bootstrap import (
+    apply_launch_default_mode,
     effective_commercial_mode,
     resolve_commercial_subject,
 )
@@ -95,6 +96,28 @@ def test_load_policy_and_load_configured_policy_retain_default_policy_monthly_li
     with pytest.raises(cp.CommercialPolicyError) as invalid:
         load_configured_policy({"FACTORY_COMMERCIAL_POLICY": str(path)})
     assert invalid.value.code == "E_POLICY_SCHEMA"
+
+
+def test_effective_commercial_mode_uses_configured_policy_override(
+    monkeypatch, tmp_path
+):
+    configured = dict(cp.DEFAULT_POLICY, prelaunch_free_until="2027-01-01")
+    path = tmp_path / "launch-policy.json"
+    path.write_text(json.dumps(configured), encoding="utf-8")
+    monkeypatch.setenv("FACTORY_COMMERCIAL_POLICY", str(path))
+    monkeypatch.delenv("FACTORY_COMMERCIAL_MODE", raising=False)
+    assert (
+        effective_commercial_mode(now=datetime(2027, 1, 1, tzinfo=timezone.utc), env={})
+        == "enforce"
+    )
+
+
+def test_launch_mode_replaces_blank_environment_default(monkeypatch):
+    monkeypatch.setenv("FACTORY_COMMERCIAL_MODE", "  ")
+    monkeypatch.setattr(
+        "factoryline.cli_bootstrap.effective_commercial_mode", lambda: "enforce"
+    )
+    assert apply_launch_default_mode() == "enforce"
 
 
 def test_default_home_resolves_explicit_and_default_local_storage(
@@ -1760,6 +1783,7 @@ def _service_config(tmp_path):
         covered_max="0.59.9",
         state_path=tmp_path / "service-state.json",
         webhook_secret="whsec-test",
+        stripe_price_ids=frozenset({"price_cf_launch"}),
     ), material
 
 
@@ -1784,9 +1808,16 @@ def _subscription_event(customer="cus_1", status="active", sub_id="sub_1"):
                 "id": sub_id,
                 "customer": customer,
                 "status": status,
-                "current_period_start": 1790000000,
-                "current_period_end": 1792592000,
-                "items": {"data": [{"quantity": 2}]},
+                "items": {
+                    "data": [
+                        {
+                            "price": {"id": "price_cf_launch"},
+                            "quantity": 2,
+                            "current_period_start": 1790000000,
+                            "current_period_end": 1792592000,
+                        }
+                    ]
+                },
             }
         },
     }
@@ -1842,6 +1873,43 @@ def test_stripe_events_issue_and_revoke_entitlements(tmp_path):
         )["handled"]
         is False
     )
+
+
+def test_subscription_before_checkout_is_retryable_and_allowlisted(tmp_path):
+    config, _material = _service_config(tmp_path)
+    state = ServiceState(config.state_path)
+    state.load()
+    pending = handle_stripe_event(_subscription_event(), config=config, state=state)
+    assert pending == {
+        "handled": False,
+        "reason": "missing_subject",
+        "retryable": True,
+    }
+    handle_stripe_event(_checkout_event(), config=config, state=state)
+    applied = handle_stripe_event(_subscription_event(), config=config, state=state)
+    assert applied["handled"] is True
+
+    unrelated = _subscription_event()
+    unrelated["data"]["object"]["items"]["data"][0]["price"]["id"] = (
+        "price_other_product"
+    )
+    ignored = handle_stripe_event(unrelated, config=config, state=state)
+    assert ignored == {"handled": False, "reason": "unrecognized_price"}
+
+
+def test_license_key_save_failure_rolls_back_memory(tmp_path, monkeypatch):
+    config, _material = _service_config(tmp_path)
+    state = ServiceState(config.state_path)
+    state.load()
+
+    def fail_save():
+        raise OSError("disk full")
+
+    monkeypatch.setattr(state, "_save_locked", fail_save)
+    with pytest.raises(OSError, match="disk full"):
+        state.mint_license_key(customer_id="cus_1", subject="rick@example.com")
+    assert state.customer_for_license_key("unissued") is None
+    assert state.subject_for("cus_1") is None
     assert (
         handle_stripe_event(
             {"type": "customer.updated", "data": {"object": {}}},
@@ -1914,3 +1982,90 @@ def test_license_key_activation_round_trip(monkeypatch, tmp_path):
     assert len(loaded) == 1
     assert loaded[0].subject == "rick@example.com"
     assert not (tmp_path / "license-key").exists()
+
+
+def test_subscription_requires_a_configured_code_factory_price(tmp_path):
+    config, _material = _service_config(tmp_path)
+    state = ServiceState(config.state_path)
+    state.load()
+    handle_stripe_event(_checkout_event(), config=config, state=state)
+    event = _subscription_event()
+    event["data"]["object"]["items"]["data"][0]["price"]["id"] = (
+        "price_for_another_product"
+    )
+    outcome = handle_stripe_event(event, config=config, state=state)
+    assert outcome == {"handled": False, "reason": "unrecognized_price"}
+    assert state.entitlement_for("cus_1") is None
+
+
+def test_webhook_returns_retryable_status_when_subscription_precedes_checkout(
+    tmp_path,
+):
+    import httpx
+
+    config, _material = _service_config(tmp_path)
+    config.port = 0
+    server = EntitlementHTTPServer(config)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        event = _subscription_event()
+        payload = json.dumps(event).encode("utf-8")
+        timestamp = int(time.time())
+        signed = str(timestamp).encode("ascii") + b"." + payload
+        signature = hmac.new(
+            config.webhook_secret.encode("utf-8"), signed, hashlib.sha256
+        ).hexdigest()
+        response = httpx.post(
+            f"http://127.0.0.1:{server.server_address[1]}/stripe-webhook",
+            content=payload,
+            headers={
+                "Content-Type": "application/json",
+                "Stripe-Signature": f"t={timestamp},v1={signature}",
+            },
+        )
+        assert response.status_code == 503
+        assert response.json()["reason"] == "missing_subject"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_scan_settlement_uses_the_admitting_policy_and_ledger(monkeypatch, tmp_path):
+    monkeypatch.setenv("FACTORY_COMMERCIAL_MODE", "enforce")
+    monkeypatch.setenv("FACTORY_COMMERCIAL_HOME", str(tmp_path / "commercial"))
+    admission = admit_scan(
+        subject="rick@example.com",
+        root=tmp_path,
+        staged=False,
+        deep=True,
+        version="0.52.4",
+    )
+    assert admission is not None
+    assert admission.settlement_gate is not None
+    monkeypatch.setattr(
+        cp,
+        "_scan_gate",
+        lambda **_kwargs: pytest.fail("settlement reloaded the current policy"),
+    )
+    settle_scan(admission, outcome="completed")
+
+
+def test_scan_upgrade_refusal_is_rendered_without_traceback(
+    monkeypatch, tmp_path, capsys
+):
+    from factoryline.cli_first_lap import _SCAN_REFUSED, _admit_scan
+
+    def refuse(**_kwargs):
+        raise CommercialAdmissionError("UPGRADE_REQUIRED", "allowance exhausted")
+
+    monkeypatch.setenv("FACTORY_COMMERCIAL_MODE", "enforce")
+    monkeypatch.delenv("FACTORY_CHECKOUT_URL", raising=False)
+    monkeypatch.setattr(cp, "admit_scan", refuse)
+    result = _admit_scan(
+        argparse.Namespace(staged=False, root=str(tmp_path), deep=True)
+    )
+    captured = capsys.readouterr()
+    assert result is _SCAN_REFUSED
+    assert "scan refused: allowance exhausted" in captured.err
+    assert "Traceback" not in captured.err

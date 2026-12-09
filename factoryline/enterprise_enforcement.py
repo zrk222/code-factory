@@ -1322,6 +1322,7 @@ class Admission:
     reservation: Reservation | None = None
     mode: str = "off"
     shadow: bool = False
+    settlement_gate: Any | None = None
 
     @property
     def admitted(self) -> bool:
@@ -1709,7 +1710,7 @@ def admit_scan(
     period = period_for(moment)
     gate = _scan_gate(mode=mode)
     try:
-        return gate.admit(
+        admission = gate.admit(
             subject=subject,
             workflow_id=scan_workflow_id(
                 root=root, staged=staged, deep=deep, period=period
@@ -1723,6 +1724,8 @@ def admit_scan(
             version=version,
             now=moment,
         )
+        admission.settlement_gate = gate
+        return admission
     except CommercialAdmissionError as exc:
         decision = exc.decision
         if decision is not None:
@@ -1741,7 +1744,9 @@ def settle_scan(admission: Any | None, *, outcome: str) -> None:
     if admission is None:
         return
     try:
-        gate = _scan_gate(mode="enforce")
+        gate = getattr(admission, "settlement_gate", None)
+        if gate is None:
+            gate = _scan_gate(mode="enforce")
         gate.settle(admission, outcome=outcome, now=datetime.now(timezone.utc))
     except Exception:  # noqa: BLE001 - settlement must never crash the scan
         import logging

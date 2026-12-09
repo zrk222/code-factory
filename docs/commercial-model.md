@@ -179,7 +179,12 @@ The launch branch (revision `2026-12-08-stripe-launch` in
    `FACTORY_ENTITLEMENT_KEYID`, `FACTORY_ENTITLEMENT_IDENTITY`,
    `FACTORY_ENTITLEMENT_ISSUER`, `FACTORY_ENTITLEMENT_COVERED_MIN`,
    `FACTORY_ENTITLEMENT_COVERED_MAX` (must cover the launch release
-   version), `STRIPE_WEBHOOK_SECRET`, and the state path.
+   version), `FACTORY_ENTITLEMENT_STRIPE_PRICE_IDS` (comma-separated IDs of
+   the exact Code Factory recurring prices), `STRIPE_WEBHOOK_SECRET`, and the
+   state path. The service rejects subscriptions whose items do not match this
+   allowlist. Buyers should activate against the deployed HTTPS service URL,
+   not the local-only default: pass `--service-url <production HTTPS URL>` or
+   set `FACTORY_ENTITLEMENT_SERVICE_URL`.
    Keep the signing private key off every client machine.
 5. **Add the Stripe webhook endpoint** `POST <service>/stripe-webhook`,
    subscribed to `checkout.session.completed`,
@@ -194,6 +199,11 @@ The launch branch (revision `2026-12-08-stripe-launch` in
    imports it, and a 6th proof workflow / 3rd scan is admitted.
 8. **Deliver license keys** to buyers (the service stores them in its
    state file; email / success-page delivery is the operator's step).
+   Before running paid workflows, set `FACTORY_COMMERCIAL_SUBJECT` and the
+   Proof Agent mission owner to the exact subject carried by the signed
+   entitlement. Renewal updates the service-side copy only; buyers must run
+   `factory commercial activate --license-key <key> --service-url <service URL>`
+   again before the imported entitlement expires.
 9. **Decide the launch release version** (0.53.0 expected) and confirm the
    entitlement `covered_versions` range includes it; a buyer whose
    entitlement does not cover their installed version gets

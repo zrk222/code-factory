@@ -780,6 +780,7 @@ class ServiceConfig:
     trust_root: dict[str, Any] | None = None
     host: str = "127.0.0.1"
     port: int = 8765
+    stripe_price_ids: frozenset[str] = frozenset()
 
     @classmethod
     def from_env(cls) -> "ServiceConfig":
@@ -793,6 +794,7 @@ class ServiceConfig:
             "FACTORY_ENTITLEMENT_ISSUER",
             "FACTORY_ENTITLEMENT_COVERED_MIN",
             "FACTORY_ENTITLEMENT_COVERED_MAX",
+            "FACTORY_ENTITLEMENT_STRIPE_PRICE_IDS",
             "STRIPE_WEBHOOK_SECRET",
         ):
             value = os.environ.get(name, "").strip()
@@ -809,6 +811,15 @@ class ServiceConfig:
         ).strip()
         if trust_root_path:
             trust_root = json.loads(Path(trust_root_path).read_text(encoding="utf-8"))
+        stripe_price_ids = frozenset(
+            price_id.strip()
+            for price_id in values["FACTORY_ENTITLEMENT_STRIPE_PRICE_IDS"].split(",")
+            if price_id.strip()
+        )
+        if not stripe_price_ids:
+            raise ValueError(
+                "FACTORY_ENTITLEMENT_STRIPE_PRICE_IDS must contain at least one price ID"
+            )
         state_path = Path(
             os.environ.get(
                 "FACTORY_ENTITLEMENT_STATE_PATH",
@@ -827,6 +838,7 @@ class ServiceConfig:
             trust_root=trust_root,
             host=os.environ.get("FACTORY_ENTITLEMENT_HOST", "127.0.0.1"),
             port=int(os.environ.get("FACTORY_ENTITLEMENT_PORT", "8765")),
+            stripe_price_ids=stripe_price_ids,
         )
 
     def effective_trust_root(self) -> dict[str, Any]:
@@ -906,13 +918,22 @@ class ServiceState:
                 if record.get("customer_id") == customer_id:
                     return key
             key = secrets.token_urlsafe(32)
-            self._data["license_keys"][key] = {
+            previous = self._data
+            candidate = dict(previous)
+            candidate["license_keys"] = dict(previous["license_keys"])
+            candidate["subjects"] = dict(previous["subjects"])
+            candidate["license_keys"][key] = {
                 "customer_id": customer_id,
                 "subject": subject,
                 "created_at": datetime.now(timezone.utc).isoformat(),
             }
-            self._data["subjects"][customer_id] = subject
-            self._save_locked()
+            candidate["subjects"][customer_id] = subject
+            self._data = candidate
+            try:
+                self._save_locked()
+            except BaseException:
+                self._data = previous
+                raise
             return key
 
     def record_subject(self, *, customer_id: str, subject: str) -> None:
@@ -1091,25 +1112,71 @@ def _customer_id(value: Any) -> str | None:
     return None
 
 
-def _subscription_seats(subscription: dict[str, Any]) -> int:
-    metadata = subscription.get("metadata") or {}
-    raw = metadata.get("seats")
-    try:
-        seats = int(raw)
-        if seats >= 1:
-            return seats
-    except (TypeError, ValueError):
-        pass
+def _log_value(value: Any) -> str:
+    """Escape line breaks before untrusted event values reach text logs."""
+    return str(value).replace("\r", "\\r").replace("\n", "\\n")
+
+
+def _stripe_price_id(item: dict[str, Any]) -> str | None:
+    """Return the price identifier from a current or legacy Stripe item."""
+    for key in ("price", "plan"):
+        value = item.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+        if isinstance(value, dict):
+            item_id = value.get("id")
+            if isinstance(item_id, str) and item_id.strip():
+                return item_id.strip()
+    return None
+
+
+def _matched_subscription_item(
+    subscription: dict[str, Any], allowed_price_ids: frozenset[str]
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Select exactly one allowlisted paid item; reject ambiguous bundles."""
+    if not allowed_price_ids:
+        return None, "price_allowlist_unconfigured"
     items = (subscription.get("items") or {}).get("data") or []
-    if items:
-        quantity = items[0].get("quantity")
+    matches = [
+        item
+        for item in items
+        if isinstance(item, dict) and _stripe_price_id(item) in allowed_price_ids
+    ]
+    if not matches:
+        return None, "unrecognized_price"
+    if len(matches) != 1:
+        return None, "ambiguous_price_items"
+    return matches[0], None
+
+
+def _subscription_period(
+    subscription: dict[str, Any], item: dict[str, Any]
+) -> tuple[int, int] | None:
+    """Read Basil item periods, retaining compatibility with legacy payloads."""
+    try:
+        start = int(item["current_period_start"])
+        end = int(item["current_period_end"])
+    except (KeyError, TypeError, ValueError):
+        start = end = 0
+    if start <= 0 or end <= start:
         try:
-            seats = int(quantity)
-            if seats >= 1:
-                return seats
-        except (TypeError, ValueError):
-            pass
-    return 1
+            start = int(subscription["current_period_start"])
+            end = int(subscription["current_period_end"])
+        except (KeyError, TypeError, ValueError):
+            return None
+    return (start, end) if start > 0 and end > start else None
+
+
+def _subscription_seats(item: dict[str, Any]) -> int | None:
+    """Derive seat count from the allowlisted recurring item quantity."""
+    quantity = item.get("quantity")
+    if isinstance(quantity, bool):
+        return None
+    try:
+        seats = int(quantity)
+    except (TypeError, ValueError):
+        return None
+    return seats if seats >= 1 else None
 
 
 def handle_stripe_event(
@@ -1134,9 +1201,7 @@ def handle_stripe_event(
             )
             return {"handled": False, "reason": "missing_customer_or_subject"}
         state.mint_license_key(customer_id=customer_id, subject=subject)
-        logger.info(
-            "license key minted for customer %s (subject %s)", customer_id, subject
-        )
+        logger.info("license key minted for customer %s", _log_value(customer_id))
         # The key is NOT returned in the webhook response (Stripe logs
         # responses): the operator reads it from the state file and
         # delivers it to the customer.
@@ -1145,24 +1210,45 @@ def handle_stripe_event(
         status = (obj.get("status") or "").lower()
         if status not in ISSUABLE_SUBSCRIPTION_STATUSES:
             logger.info(
-                "subscription %s is %s; no entitlement issued", obj.get("id"), status
+                "subscription %s is not issuable; no entitlement issued",
+                _log_value(obj.get("id")),
             )
-            return {"handled": False, "reason": f"status_{status}"}
+            return {"handled": False, "reason": "status_not_issuable"}
+        item, item_error = _matched_subscription_item(obj, config.stripe_price_ids)
+        if item_error:
+            logger.info(
+                "subscription %s was not issued an entitlement (%s)",
+                _log_value(obj.get("id")),
+                item_error,
+            )
+            return {"handled": False, "reason": item_error}
         customer_id = _customer_id(obj.get("customer"))
         subject = state.subject_for(customer_id) if customer_id else None
         if not customer_id or not subject:
             logger.warning(
-                "subscription %s has no known subject; ignored", obj.get("id")
+                "subscription %s has no known subject; retrying",
+                _log_value(obj.get("id")),
             )
-            return {"handled": False, "reason": "missing_subject"}
-        try:
-            period_start = int(obj["current_period_start"])
-            period_end = int(obj["current_period_end"])
-        except (KeyError, TypeError, ValueError):
+            return {
+                "handled": False,
+                "reason": "missing_subject",
+                "retryable": True,
+            }
+        period = _subscription_period(obj, item)
+        seats = _subscription_seats(item)
+        if period is None:
             logger.warning(
-                "subscription %s lacks a billing period; ignored", obj.get("id")
+                "subscription %s lacks a billing period; ignored",
+                _log_value(obj.get("id")),
             )
             return {"handled": False, "reason": "missing_period"}
+        if seats is None:
+            logger.warning(
+                "subscription %s has no valid quantity on its allowlisted item",
+                _log_value(obj.get("id")),
+            )
+            return {"handled": False, "reason": "invalid_quantity"}
+        period_start, period_end = period
         from .enterprise_receipts import PRODUCT, sign_entitlement
 
         entitlement = {
@@ -1171,7 +1257,7 @@ def handle_stripe_event(
             "subject": subject,
             "product": PRODUCT,
             "covered_versions": {"min": config.covered_min, "max": config.covered_max},
-            "seats": _subscription_seats(obj),
+            "seats": seats,
             "not_before": _iso(period_start),
             "not_after": _iso(period_end),
             "issued_at": datetime.now(timezone.utc).isoformat(),
@@ -1196,15 +1282,14 @@ def handle_stripe_event(
         if not applied.get("applied"):
             logger.info(
                 "subscription %s %s event not applied (%s)",
-                subscription_id,
-                event_type,
+                _log_value(subscription_id),
+                _log_value(event_type),
                 applied.get("reason"),
             )
             return {"handled": False, "reason": applied.get("reason")}
         logger.info(
-            "entitlement issued for %s (%s, %d seat(s), %s..%s)",
-            subject,
-            customer_id,
+            "entitlement issued for customer %s (%d seat(s), %s..%s)",
+            _log_value(customer_id),
             entitlement["seats"],
             entitlement["not_before"],
             entitlement["not_after"],
@@ -1224,8 +1309,8 @@ def handle_stripe_event(
             )
             logger.info(
                 "subscription %s deleted for %s; outcome=%s",
-                subscription_id,
-                customer_id,
+                _log_value(subscription_id),
+                _log_value(customer_id),
                 outcome,
             )
             return {"handled": True, **outcome}
@@ -1274,24 +1359,3 @@ def __getattr__(name: str):
 
         return getattr(_http, name)
     raise AttributeError(name)
-
-
-def run_service(config: ServiceConfig) -> None:
-    """Serve the webhook + activation endpoints until interrupted."""
-    from .enterprise_receipts import PRODUCT
-
-    handler, server_class = _server_classes()
-    config._handler = handler  # consumed by server_class.__init__
-    server = server_class(config)
-    logger.info(
-        "entitlement service listening on %s:%d (product %s)",
-        config.host,
-        config.port,
-        PRODUCT,
-    )
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        server.server_close()

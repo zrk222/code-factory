@@ -77,6 +77,9 @@ class _Handler(BaseHTTPRequestHandler):
         outcome = handle_stripe_event(
             event, config=self.server.config, state=self.server.state
         )
+        if outcome.get("retryable"):
+            self._send_json(503, {"received": False, **outcome})
+            return
         self._send_json(200, {"received": True, **outcome})
 
     def _handle_activate(self) -> None:

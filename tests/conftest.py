@@ -1,15 +1,3 @@
-import os
-import pytest
-
-
-@pytest.fixture(autouse=True)
-def _dev_entitlement_pin_default(monkeypatch):
-    """Tests that are not about pinning run in dev mode."""
-    monkeypatch.setenv("FACTORY_COMMERCIAL_ALLOW_UNPINNED", "1")
-    monkeypatch.delenv("FACTORY_COMMERCIAL_TRUST_PIN", raising=False)
-    yield
-
-
 from argparse import ArgumentTypeError
 from collections import deque
 from hashlib import sha256
@@ -32,6 +20,14 @@ _NODE_STDOUT_QUEUE_SIZE = 8
 _NODE_STDERR_CHUNKS = 16
 _NODE_STDERR_CHUNK_BYTES = 1024
 _NODE_PROTOCOL_LINE_BYTES = 65536
+
+
+@pytest.fixture(autouse=True)
+def _dev_entitlement_pin_default(monkeypatch):
+    """Tests that are not about pinning run in dev mode."""
+    monkeypatch.setenv("FACTORY_COMMERCIAL_ALLOW_UNPINNED", "1")
+    monkeypatch.delenv("FACTORY_COMMERCIAL_TRUST_PIN", raising=False)
+    yield
 
 
 def _parse_ci_shard(value):

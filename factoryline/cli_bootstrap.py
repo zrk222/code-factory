@@ -137,9 +137,9 @@ def effective_commercial_mode(
         mode = raw.strip().lower()
         return mode if mode in _MODES else "off"
     if policy is None:
-        from .enterprise_enforcement import default_policy
+        from .enterprise_enforcement import load_configured_policy
 
-        policy = default_policy()
+        policy = load_configured_policy()
     from datetime import datetime, timezone
 
     moment = now if now is not None else datetime.now(timezone.utc)
@@ -161,8 +161,8 @@ def apply_launch_default_mode() -> str:
     import os
 
     mode = effective_commercial_mode()
-    if mode != "off":
-        os.environ.setdefault("FACTORY_COMMERCIAL_MODE", mode)
+    if mode != "off" and not os.environ.get("FACTORY_COMMERCIAL_MODE", "").strip():
+        os.environ["FACTORY_COMMERCIAL_MODE"] = mode
     return os.environ.get("FACTORY_COMMERCIAL_MODE", "off")
 
 
