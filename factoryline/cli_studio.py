@@ -168,7 +168,7 @@ def _workflow_id(text: str) -> str | None:
     return value
 
 
-def _decision_rows(source_name: str, raw: bytes) -> list[str]:
+def _decision_rows(workflow: str, raw: bytes) -> list[str]:
     """Name every declared branch row with the compiler's emitted trace format."""
     import yaml
 
@@ -177,7 +177,7 @@ def _decision_rows(source_name: str, raw: bytes) -> list[str]:
     except yaml.YAMLError as exc:
         raise ValueError("Malformed decision table source") from exc
     return [
-        f"{source_name}#{step['id']}.rules[{index}]"
+        f"{workflow}.yaml#{step['id']}.rules[{index}]"
         for step in document["steps"]
         if step["type"] == "branch"
         for index, _ in enumerate(step["rules"])
@@ -285,7 +285,7 @@ def _compile_decision(root: Path, source: Path, executable: str, compiler: str) 
     goldens = _guided_path(root, goldens.relative_to(root).as_posix(), required=True)
     golden_bytes = goldens.read_bytes()
     source_hash, goldens_hash = sha256_hex(source_bytes), sha256_hex(golden_bytes)
-    rows = _decision_rows(source.name, source_bytes)
+    rows = _decision_rows(workflow, source_bytes)
     with tempfile.TemporaryDirectory(prefix="factory-hsf-") as directory:
         stage = Path(directory)
         spec = stage / "specs" / source.name

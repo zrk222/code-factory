@@ -133,6 +133,60 @@
       ],
       "read_only": true,
       "safe_to_skip": false
+    },
+    {
+      "name": "native-first-proof-runtime-and-hsf",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "--junitxml=.factory/github-proof-review/native-first-proof-runtime-and-hsf.xml",
+        "tests/test_studio.py::test_hsf_decision_rows_follow_the_compiler_workflow_trace_name",
+        "tests/test_e2e_proof.py::test_native_e2e_gate_proves_a_declared_negative_case_and_writes_explicit_artifacts",
+        "tests/test_e2e_proof.py::test_java_native_trial_uses_bounded_disposable_maven_cache",
+        "tests/test_e2e_proof.py::test_private_maven_repository_rejects_cache_over_budget",
+        "tests/test_e2e_proof.py::test_private_maven_repository_rejects_entry_count_over_budget",
+        "tests/test_e2e_proof.py::test_maven_cache_copy_rejects_changed_entry_identity",
+        "tests/test_e2e_proof.py::test_maven_cache_copy_rejects_changed_entry_metadata",
+        "tests/test_e2e_proof.py::test_maven_posix_repository_rejects_file_changed_after_stat",
+        "tests/test_e2e_proof.py::test_java_native_trial_returns_incomplete_when_cache_exceeds_limit",
+        "tests/test_adoption.py::test_normal_scan_collection_error_reports_cause",
+        "tests/test_adoption.py::test_normal_scan_collection_gap_is_visible_in_human_output",
+        "tests/test_adoption.py::test_run_first_proof_typescript_uses_reviewed_mutant_without_changing_source",
+        "tests/test_adoption.py::test_t3_reviewed_snapshot_binds_proof_to_the_changed_git_candidate",
+        "tests/test_adoption.py::test_t3_checkpoint_first_proof_binds_exact_commits_and_retires_old_generation"
+      ],
+      "inputs": [
+        ".github/workflows/ci.yml",
+        ".github/workflows/worker-verification.yml",
+        "context/PROGRESS.md",
+        "docs/T3_CODE.md",
+        "evidence/core-proof-review-request.json",
+        "examples/polyglot-first-proof/goldens/polyglot_first_proof_decisions/cases.jsonl",
+        "examples/polyglot-first-proof/specs/decisions.yaml",
+        "factoryline/adoption.py",
+        "factoryline/cli_first_lap.py",
+        "factoryline/cli_studio.py",
+        "factoryline/e2e_proof.py",
+        "factoryline/studio.py",
+        "plans/polyglot-first-proof.md",
+        "scripts/t3_checkpoint_projection.mjs",
+        "scripts/t3_checkpoint_projection.test.mjs",
+        "scripts/verify_codeql_structural.mjs",
+        "scripts/verify_polyglot_qualification.mjs",
+        "scripts/verify_worker_cves.test.mjs",
+        "specs/polyglot-first-proof.md",
+        "tests/qualify_native_first_proof.mjs",
+        "tests/test_adoption.py",
+        "tests/test_e2e_proof.py",
+        "tests/test_studio.py"
+      ],
+      "outputs": [
+        ".factory/github-proof-review/native-first-proof-runtime-and-hsf.xml"
+      ],
+      "read_only": true,
+      "safe_to_skip": false
     }
   ]
 }

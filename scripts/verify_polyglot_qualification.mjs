@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { assertStructuralParity, verifyGoBuildOptions, verifyGoPeerCertificate, verifyStructuralBundle } from './verify_codeql_structural.mjs';
+import { assertStructuralParity, javaStructuralFixture, verifyJavaLegacyTls, verifyGoBuildOptions, verifyGoPeerCertificate, verifyStructuralBundle } from './verify_codeql_structural.mjs';
 import { verifyRuleMutation } from './semgrep_mutation_controls.mjs';
 
 const hash = value => createHash('sha256').update(value).digest('hex');
@@ -13,6 +13,7 @@ const profiles = 'deploy/deep-adapters/profiles';
 const receiptNames = {
   typescript: ['codeql-cross-file-verification', 'codeql-typescript-verification.json'],
   ruby: ['codeql-ruby-verification', 'codeql-ruby-verification.json'],
+  java: ['compiled-codeql-codeql-java-worker', 'compiled-codeql.json'],
   go: ['compiled-codeql-codeql-go-worker', 'compiled-codeql.json'],
   php: ['php-interfile-verification', 'php-interfile.json'],
   patterns: ['semgrep-surface-verification', 'semgrep-surface-verification.json'],
@@ -108,28 +109,40 @@ function crossFile(receipt, load, variant) {
   return controls;
 }
 
-function goStructure(receipt, load, commit) {
-  assert.equal(receipt.target, 'codeql-go-worker');
+export function compiledStructure(receipt, load, commit, language) {
+  assert.equal(receipt.target, `codeql-${language}-worker`);
   assert.equal(receipt.candidate_commit, commit);
   sourcePins({ 'deploy/deep-adapters/Dockerfile': receipt.recipe_sha256,
-    [`${profiles}/codeql-go-full.json`]: receipt.profile_sha256 }, []);
+    [`${profiles}/codeql-${language}-full.json`]: receipt.profile_sha256 }, []);
   const files = receipt.source_bindings;
-  const paths = ['nested/compiler_options.go', 'nested/compute.go', 'nested/compute_test.go', 'nested/peer/peer_certificates.go'];
-  assert.equal(sourceBindings(files, 'go', paths), receipt.candidate_sha256);
-  assert.deepEqual(files.filter(file => file.language === 'dependency').map(file => file.path), ['nested/go.mod']);
+  if (language === 'java') {
+    const expected = Object.entries(javaStructuralFixture).map(([path, content]) => ({ path, sha256: hash(content), language }));
+    assert.deepEqual(files, expected, 'Java bindings differ from the structural control sources');
+    assert.equal(jsonHash(expected), receipt.candidate_sha256);
+    assert.equal(receipt.compiled_query_readable, true);
+  } else {
+    assert.equal(language, 'go');
+    const paths = ['nested/compiler_options.go', 'nested/compute.go', 'nested/compute_test.go', 'nested/peer/peer_certificates.go'];
+    assert.equal(sourceBindings(files, 'go', paths), receipt.candidate_sha256);
+    assert.deepEqual(files.filter(file => file.language === 'dependency').map(file => file.path), ['nested/go.mod']);
+  }
   const runs = ['', '.repeat'].map((suffix, index) => {
     const run = receipt.repeat.runs[index === 0 ? 'first' : 'second'];
     assert.equal(run.status, 0);
     load(`${suffix}.stderr.txt`, run.stderr_sha256, false);
     const bundle = load(`${suffix}.bundle.json`, run.stdout_sha256);
     const result = verifyStructuralBundle(bundle, receipt.candidate_sha256,
-      files.filter(file => file.language === 'go'), codeqlPins('go'));
+      files.filter(file => file.language === language), codeqlPins(language));
     assert.equal(result.coverage.fallback, false);
     return result;
   });
   assertStructuralParity(...runs);
-  assert.deepEqual(verifyGoBuildOptions(runs[0].sarif), receipt.build_option_control);
-  assert.deepEqual(verifyGoPeerCertificate(runs[0].sarif), receipt.peer_certificate_control);
+  if (language === 'java') {
+    assert.deepEqual(verifyJavaLegacyTls(runs[0].sarif), receipt.legacy_tls_control);
+  } else {
+    assert.deepEqual(verifyGoBuildOptions(runs[0].sarif), receipt.build_option_control);
+    assert.deepEqual(verifyGoPeerCertificate(runs[0].sarif), receipt.peer_certificate_control);
+  }
   return { structural_repeats: runs.length, source_sha256: sourceHashes(files) };
 }
 
@@ -260,12 +273,13 @@ export function qualify(evidenceRoot, provenance) {
     schema: 'factory.polyglot-static-qualification.v1',
     state: 'PASS',
     authority: 'none',
-    scope: 'Four language lanes on bounded static fixtures only. No recall, production, six-family assurance, or release qualification.',
+    scope: 'Five language lanes on bounded static fixtures only. No recall, production, six-family assurance, or release qualification.',
     provenance,
     lanes: {
       typescript: crossFile(...lane('typescript', 'factory.codeql-cross-file-controls.v1'), 'typescript'),
       ruby: crossFile(...lane('ruby', 'factory.codeql-cross-file-controls.v1'), 'ruby'),
-      go: goStructure(...lane('go', 'factory.codeql-structural-controls.v1'), provenance.candidate_commit),
+      go: compiledStructure(...lane('go', 'factory.codeql-structural-controls.v1'), provenance.candidate_commit, 'go'),
+      java: compiledStructure(...lane('java', 'factory.codeql-structural-controls.v1'), provenance.candidate_commit, 'java'),
       php: phpInterfile(...lane('php', 'factory.php-interfile-verification.v1'), provenance.candidate_commit),
     },
     opengrep_pattern_controls: patternControls(...lane('patterns', 'factory.semgrep-surface-controls.v1')),

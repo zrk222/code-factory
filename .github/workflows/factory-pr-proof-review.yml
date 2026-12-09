@@ -113,7 +113,14 @@ jobs:
               if not changed.isdisjoint(gate["inputs"] + gate.get("absent_inputs", []))
           ]
           if gates:
-              subprocess.run([sys.executable, "-m", "pip", "install", "pytest==9.0.2"], check=True)
+              subprocess.run([
+                  sys.executable,
+                  "-m",
+                  "pip",
+                  "install",
+                  "pytest==9.0.2",
+                  "code-factory-2-forge==0.10.9",
+              ], check=True)
           for gate in gates:
               name = gate["name"]
               if not re.fullmatch(r"[a-z][a-z0-9-]+", name):
