@@ -3279,7 +3279,9 @@ def _assert_worker_image_imports(
         for path in [Path.cwd() / source for source in copied]
         + [package_root / "factoryline/data/junie_pack.json"]
     )
-    assert closure_bytes <= 1_250_000
+    assert (
+        closure_bytes <= 1_260_000
+    )  # +10KB: entitlement verification (signed-doc handling) now ships in the worker closure
     result = _run_worker_import(package_root)
     assert result.returncode == 0, result.stderr
     assert "usage:" in result.stdout

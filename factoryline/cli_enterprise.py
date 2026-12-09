@@ -1260,110 +1260,20 @@ def activate_with_license_key(
 # ---------------------------------------------------------------------------
 
 
-def _server_classes():
-    """Define the entitlement HTTP server lazily (factory --help stays clean)."""
-    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+def run_service(config: ServiceConfig) -> None:
+    """Serve the webhook + activation endpoints (implementation lazily loaded)."""
+    from .entitlement_http_server import run_service as _serve
 
-    class _Handler(BaseHTTPRequestHandler):
-        server: "EntitlementHTTPServer"
+    _serve(config)
 
-        def log_message(self, fmt: str, *args: Any) -> None:  # keep stdout quiet
-            logger.debug(fmt, *args)
 
-        def _send_json(self, status: int, payload: dict[str, Any]) -> None:
-            body = json.dumps(payload).encode("utf-8")
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+def __getattr__(name: str):
+    """Back-compat: EntitlementHTTPServer/_Handler live in the lazy module."""
+    if name in {"EntitlementHTTPServer", "_Handler"}:
+        from . import entitlement_http_server as _http
 
-        def _read_json(self) -> tuple[dict[str, Any] | None, bytes]:
-            length = int(self.headers.get("Content-Length") or 0)
-            if length <= 0 or length > MAX_BODY_BYTES:
-                return None, b""
-            raw = self.rfile.read(length)
-            try:
-                return json.loads(raw.decode("utf-8")), raw
-            except (ValueError, UnicodeDecodeError):
-                return None, raw
-
-        def do_GET(self) -> None:  # noqa: N802
-            if self.path.rstrip("/") == "/health":
-                from .enterprise_receipts import PRODUCT
-
-                self._send_json(200, {"status": "ok", "product": PRODUCT})
-            else:
-                self._send_json(404, {"error": "not_found"})
-
-        def do_POST(self) -> None:  # noqa: N802
-            if self.path.rstrip("/") == "/stripe-webhook":
-                self._handle_webhook()
-            elif self.path.rstrip("/") == "/activate":
-                self._handle_activate()
-            else:
-                self._send_json(404, {"error": "not_found"})
-
-        def _handle_webhook(self) -> None:
-            event, raw = self._read_json()
-            if event is None:
-                self._send_json(400, {"error": "invalid_json"})
-                return
-            signature = self.headers.get("Stripe-Signature") or ""
-            if not verify_stripe_signature(
-                payload=raw,
-                signature_header=signature,
-                secret=self.server.config.webhook_secret,
-            ):
-                logger.warning("rejected Stripe webhook with a bad signature")
-                self._send_json(400, {"error": "bad_signature"})
-                return
-            outcome = handle_stripe_event(
-                event, config=self.server.config, state=self.server.state
-            )
-            self._send_json(200, {"received": True, **outcome})
-
-        def _handle_activate(self) -> None:
-            payload, _raw = self._read_json()
-            if not isinstance(payload, dict):
-                self._send_json(400, {"error": "invalid_json"})
-                return
-            license_key = (payload.get("license_key") or "").strip()
-            if not license_key:
-                self._send_json(400, {"error": "license_key_required"})
-                return
-            record = self.server.state.customer_for_license_key(license_key)
-            if record is None:
-                self._send_json(404, {"error": "unknown_license_key"})
-                return
-            envelope = self.server.state.entitlement_for(record["customer_id"])
-            if envelope is None:
-                self._send_json(
-                    409,
-                    {
-                        "error": "no_active_entitlement",
-                        "detail": "no active subscription entitlement yet",
-                    },
-                )
-                return
-            self._send_json(
-                200,
-                {
-                    "envelope": envelope,
-                    "trust_root": self.server.config.effective_trust_root(),
-                },
-            )
-
-    class EntitlementHTTPServer(ThreadingHTTPServer):
-        daemon_threads = True
-
-        def __init__(self, config: ServiceConfig) -> None:
-            self.config = config
-            self.state = ServiceState(config.state_path)
-            self.state.load()
-            super().__init__((config.host, config.port), config._handler)
-
-    return _Handler, EntitlementHTTPServer
+        return getattr(_http, name)
+    raise AttributeError(name)
 
 
 def run_service(config: ServiceConfig) -> None:
