@@ -965,3 +965,38 @@ def test_precommit_hook_uses_staged_unmetered_scan():
     config = _precommit_configuration()
     assert "factory scan --staged --sarif" in config
     assert "--static-only" not in config
+
+
+def test_subject_matching_is_case_and_space_insensitive():
+    from factoryline.enterprise_receipts import subject_matches
+
+    assert subject_matches("User@Example.COM ", "user@example.com")
+    assert subject_matches("user@example.com", " USER@example.com")
+    assert not subject_matches("a@example.com", "b@example.com")
+
+
+def test_expired_entitlement_is_diagnosed_separately(tmp_path):
+    from datetime import datetime, timedelta, timezone
+
+    from factoryline import enterprise_receipts as er
+
+    now = datetime.now(timezone.utc)
+    ent = er.Entitlement(
+        entitlement_id="ent-1",
+        subject="a@example.com",
+        product=er.PRODUCT,
+        version_min="0.0.0",
+        version_max="99.99.99",
+        seats=1,
+        not_before=now - timedelta(days=40),
+        not_after=now - timedelta(days=1),
+        payload_sha256="x",
+    )
+    found = er.expired_entitlement_for(
+        [ent], subject="A@example.com ", product=er.PRODUCT, version="0.52.4"
+    )
+    assert found is not None
+    covering = er.covering_entitlement(
+        [ent], subject="a@example.com", product=er.PRODUCT, version="0.52.4", now=now
+    )
+    assert covering is None

@@ -1454,14 +1454,44 @@ class CommercialGate:
             except CommercialEntitlementError as exc:
                 entitlement_invalid_reason = f"{exc.code}: {exc.message}"
         else:
+            entitlements = load_entitlements(self.home)
             covering = covering_entitlement(
-                load_entitlements(self.home),
+                entitlements,
                 subject=subject,
                 product=PRODUCT,
                 version=version,
                 now=state.effective_now(now),
             )
             entitlement_valid = covering is not None
+            if not entitlement_valid:
+                try:
+                    from .enterprise_receipts import expired_entitlement_for
+
+                    expired = expired_entitlement_for(
+                        entitlements,
+                        subject=subject,
+                        product=PRODUCT,
+                        version=version,
+                    )
+                except CommercialEntitlementError:
+                    expired = None
+                if expired is not None:
+                    entitlement_invalid_reason = (
+                        "ENTITLEMENT_EXPIRED: the imported offline entitlement "
+                        f"ended {expired.not_after.isoformat()}; renewals are "
+                        "re-issued by the entitlement service on each Stripe "
+                        "period. Refresh the offline copy with: factory "
+                        "commercial activate --service-url <url> --license-key "
+                        "<key> (the activation endpoint returns the current "
+                        "period entitlement)."
+                    )
+                else:
+                    entitlement_invalid_reason = (
+                        "no entitlement covers this seat subject; if you have "
+                        "paid, run factory commercial activate --service-url "
+                        "<url> --license-key <key> (checkout email and git "
+                        "email may differ only in case, which is tolerated)"
+                    )
         return entitlement_valid, entitlement_invalid_reason
 
     def admit(
