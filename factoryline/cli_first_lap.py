@@ -1023,6 +1023,26 @@ def _print_scan_collection(collection: dict) -> None:
         )
 
 
+def _print_scan_lane_blocks(result: dict) -> None:
+    if result.get("fast_checks"):
+        from .security_sensors.fast_checks import format_fast_checks
+
+        for line in format_fast_checks(result["fast_checks"]):
+            print(line)
+    labels = {
+        "python_ast_security": "Python security checks",
+        "native_worker_execution": "Configured workers",
+        "runtime_coverage": "Runtime coverage",
+        "dependencies_and_supply_chain": "Dependencies and supply chain",
+    }
+    for lane in (result.get("deep_audit") or {}).get("lanes", []):
+        if lane.get("state") == "BLOCKED":
+            label = labels.get(lane["measurement_id"], lane["measurement_id"])
+            print(
+                f"blocking : {label}: {lane.get('next_action', 'Review this check.')}"
+            )
+
+
 def _print_repo_scan(
     result: dict, code: int, *, root: str = ".", max_files: int | None = None
 ) -> None:
@@ -1065,22 +1085,7 @@ def _print_repo_scan(
     )
     finding_count = _print_scan_findings(result)
     _print_oracle_hint(result)
-    if result.get("fast_checks"):
-        from .security_sensors.fast_checks import format_fast_checks
-
-        for line in format_fast_checks(result["fast_checks"]):
-            print(line)
-    for lane in (result.get("deep_audit") or {}).get("lanes", []):
-        if lane.get("state") == "BLOCKED":
-            label = {
-                "python_ast_security": "Python security checks",
-                "native_worker_execution": "Configured workers",
-                "runtime_coverage": "Runtime coverage",
-                "dependencies_and_supply_chain": "Dependencies and supply chain",
-            }.get(lane["measurement_id"], lane["measurement_id"])
-            print(
-                f"blocking : {label}: {lane.get('next_action', 'Review this check.')}"
-            )
+    _print_scan_lane_blocks(result)
     _print_scan_next_actions(result, finding_count, root, max_files)
     error = (
         result.get("message")

@@ -1132,6 +1132,9 @@ def _build_parser(
     from .cli_enterprise import add_commercial_parser
 
     add_commercial_parser(sub)
+    from .redteam_bridge import add_parser as add_redteam_parser
+
+    add_redteam_parser(sub)
     from .cli_controls import add_parser as add_control_parser
 
     add_control_parser(sub)
@@ -2343,6 +2346,7 @@ _DIRECT_ROUTES = {
 _DIRECT_ROUTES.update(
     {
         "commercial": ("cli_enterprise", "run_commercial"),
+        "redteam": ("redteam_bridge", "run_cli"),
         "appforge": ("cli_revenue", "run"),
         "evidence-audit": ("cli_quality", "run_evidence"),
         "quality-harness": ("cli_quality", "run_quality"),
