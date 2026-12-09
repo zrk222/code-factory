@@ -3679,12 +3679,17 @@ def _security_helper_call(node, kind, aliases, helpers):
 
 
 def _security_scope_source_sink_findings(relative, scope, aliases, helpers):
+    from .audit_action_refs import sqlite_parameter_bindings
+
+    connections, cursors = sqlite_parameter_bindings(
+        scope, _security_module_scope(scope), aliases, _security_scope_request_aliases
+    )
     states = (
         _SecurityFlowState(bound=getattr(scope, "_security_parameter_names", ())),
         set(),
         set(getattr(scope, "_security_parameter_names", ())),
-        set(),
-        set(),
+        connections,
+        cursors,
     )
     return _security_analyze_source_sink_block(
         relative, scope.body, scope, aliases, *states, helpers

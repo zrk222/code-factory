@@ -1,0 +1,192 @@
+{
+  "schema": "factory.proof-request.v1",
+  "gates": [
+    {
+      "name": "assembly-brick-gates",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "--junitxml=.factory/github-proof-review/assembly-brick-gates.xml",
+        "tests/test_assembly.py::test_assembly_rechecks_spec_gate_before_forge_dispatch",
+        "tests/test_assembly.py::test_assembly_prestige_gates_intake_and_mutations",
+        "tests/test_assembly.py::test_assembly_rechecks_prestige_evidence_before_ship",
+        "tests/test_assembly.py::test_required_forge_stage_is_not_skipped_without_a_prior_passing_receipt",
+        "tests/test_janitor.py::test_janitor_receipt_replacement_halts_ship_and_resume",
+        "tests/test_appforge_mobile_evidence.py::test_release_contract_rejects_mobile_evidence_for_another_commit",
+        "tests/test_github_proof_review.py::test_core_proof_review_binds_brick_and_auditability_contracts"
+      ],
+      "inputs": [
+        ".github/workflows/ci.yml",
+        ".github/workflows/factory-pr-proof-review.yml",
+        "docs/PRESTIGE_DESIGN.md",
+        "evidence/core-proof-review-request.json",
+        "factoryline/assembly.py",
+        "factoryline/redteam_bridge.py",
+        "tests/test_appforge_mobile_evidence.py",
+        "tests/test_assembly.py",
+        "tests/test_github_proof_review.py",
+        "tests/test_janitor.py"
+      ],
+      "outputs": [
+        ".factory/github-proof-review/assembly-brick-gates.xml"
+      ],
+      "read_only": true,
+      "safe_to_skip": false
+    },
+    {
+      "name": "scan-and-first-proof-routing",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "--junitxml=.factory/github-proof-review/scan-and-first-proof-routing.xml",
+        "tests/test_adoption.py::test_static_partitions_cover_disjoint_sources_without_a_full_verdict",
+        "tests/test_adoption.py::test_sqlite_parameter_bindings_respect_position_and_scope",
+        "tests/test_adoption.py::test_scan_recognizes_typed_sqlite_sinks",
+        "tests/test_adoption.py::test_staged_scan_binds_git_bytes_without_scanning_worktree_edits",
+        "tests/test_adoption.py::test_mixed_parent_keeps_python_coverage_and_fail_closed_controls",
+        "tests/test_adoption.py::test_first_proof_since_includes_worktree_edits_before_commit",
+        "tests/test_audit_rule_search.py::test_counterexample_rejects_vague_requirement_before_planning",
+        "tests/test_redteam_bridge.py::test_v2_surface_contract_is_complete"
+      ],
+      "inputs": [
+        ".github/workflows/factory-pr-proof-review.yml",
+        "README.md",
+        "docs/START_HERE.md",
+        "evidence/core-proof-review-request.json",
+        "factoryline/adoption.py",
+        "factoryline/audit_action_refs.py",
+        "factoryline/cli_first_lap.py",
+        "factoryline/redteam_bridge.py",
+        "tests/test_adoption.py",
+        "tests/test_audit_rule_search.py",
+        "tests/test_redteam_bridge.py"
+      ],
+      "outputs": [
+        ".factory/github-proof-review/scan-and-first-proof-routing.xml"
+      ],
+      "read_only": true,
+      "safe_to_skip": false
+    },
+    {
+      "name": "core-auditability-receipts",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "--junitxml=.factory/github-proof-review/core-auditability-receipts.xml",
+        "tests/test_factoryline.py::test_override_is_append_only_owned_receipt",
+        "tests/test_factoryline.py::test_attribution_validation_and_deterministic_tie",
+        "tests/test_factoryline.py::test_proof_trace_detects_receipt_tampering",
+        "tests/test_factoryline.py::test_provenance_is_cached_across_processes_until_a_source_file_changes",
+        "tests/test_full_stack_ux_harness.py::test_receipt_cannot_replace_manifest_even_with_equivalent_relative_path",
+        "tests/test_receipt_challenge.py::test_receipt_mutation_gate_rejects_every_declared_mutant",
+        "tests/test_proof_reuse.py::test_deleted_proof_input_goes_stale_when_reintroduced",
+        "tests/test_proof_reuse.py::test_absent_proof_inputs_reject_escaping_or_duplicate_declarations",
+        "tests/test_proof_reuse.py::test_absent_proof_artifact_cannot_bind_an_alias_or_outside_path",
+        "tests/test_proof_reuse.py::test_unmatched_impact_paths_preserves_only_paths_without_input_edges",
+        "tests/test_github_proof_review.py::test_core_proof_review_binds_brick_and_auditability_contracts"
+      ],
+      "inputs": [
+        ".github/workflows/factory-pr-proof-review.yml",
+        "docs/GITHUB_PROOF_REVIEW.md",
+        "evidence/core-proof-review-request.json",
+        "factoryline/attribution.py",
+        "factoryline/cli.py",
+        "factoryline/cli_artifacts.py",
+        "factoryline/cli_pr.py",
+        "factoryline/context_efficiency.py",
+        "factoryline/graph_forensics.py",
+        "factoryline/graph_ops.py",
+        "factoryline/guardrails.py",
+        "factoryline/proof.py",
+        "factoryline/proof_reuse.py",
+        "factoryline/provenance.py",
+        "factoryline/redteam_bridge.py",
+        "factoryline/review_audits.py",
+        "factoryline/review_integrity.py",
+        "factoryline/signed_receipts.py",
+        "plans/auditability-hardening.md",
+        "smoke/auditability-hardening.json",
+        "specs/auditability-hardening.md",
+        "specs/auditability-hardening.ssat.yaml",
+        "specs/gauntlet-survival-card-v1.forge.yaml",
+        "specs/proof-delta-intake-v1.forge.yaml",
+        "tests/test_factoryline.py",
+        "tests/test_full_stack_ux_harness.py",
+        "tests/test_github_proof_review.py",
+        "tests/test_proof_reuse.py",
+        "tests/test_receipt_challenge.py"
+      ],
+      "absent_inputs": [
+        "factoryline/optimizer.py",
+        "factoryline/overrides.py",
+        "factoryline/receipt_challenge.py",
+        "factoryline/refinement.py"
+      ],
+      "outputs": [
+        ".factory/github-proof-review/core-auditability-receipts.xml"
+      ],
+      "read_only": true,
+      "safe_to_skip": false
+    },
+    {
+      "name": "native-first-proof-runtime-and-hsf",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "--junitxml=.factory/github-proof-review/native-first-proof-runtime-and-hsf.xml",
+        "tests/test_studio.py::test_hsf_decision_rows_follow_the_compiler_workflow_trace_name",
+        "tests/test_e2e_proof.py::test_native_e2e_gate_proves_a_declared_negative_case_and_writes_explicit_artifacts",
+        "tests/test_e2e_proof.py::test_java_native_trial_uses_bounded_disposable_maven_cache",
+        "tests/test_e2e_proof.py::test_private_maven_repository_rejects_cache_over_budget",
+        "tests/test_e2e_proof.py::test_private_maven_repository_rejects_entry_count_over_budget",
+        "tests/test_e2e_proof.py::test_maven_cache_copy_rejects_changed_entry_identity",
+        "tests/test_e2e_proof.py::test_maven_cache_copy_rejects_changed_entry_metadata",
+        "tests/test_e2e_proof.py::test_maven_posix_repository_rejects_file_changed_after_stat",
+        "tests/test_e2e_proof.py::test_java_native_trial_returns_incomplete_when_cache_exceeds_limit",
+        "tests/test_adoption.py::test_normal_scan_collection_error_reports_cause",
+        "tests/test_adoption.py::test_normal_scan_collection_gap_is_visible_in_human_output",
+        "tests/test_adoption.py::test_run_first_proof_typescript_uses_reviewed_mutant_without_changing_source",
+        "tests/test_adoption.py::test_t3_reviewed_snapshot_binds_proof_to_the_changed_git_candidate",
+        "tests/test_adoption.py::test_t3_checkpoint_first_proof_binds_exact_commits_and_retires_old_generation"
+      ],
+      "inputs": [
+        ".github/workflows/ci.yml",
+        ".github/workflows/worker-verification.yml",
+        "context/PROGRESS.md",
+        "docs/T3_CODE.md",
+        "evidence/core-proof-review-request.json",
+        "examples/polyglot-first-proof/goldens/polyglot_first_proof_decisions/cases.jsonl",
+        "examples/polyglot-first-proof/specs/decisions.yaml",
+        "factoryline/adoption.py",
+        "factoryline/cli_first_lap.py",
+        "factoryline/cli_studio.py",
+        "factoryline/e2e_proof.py",
+        "factoryline/studio.py",
+        "plans/polyglot-first-proof.md",
+        "scripts/t3_checkpoint_projection.mjs",
+        "scripts/t3_checkpoint_projection.test.mjs",
+        "scripts/verify_codeql_structural.mjs",
+        "scripts/verify_polyglot_qualification.mjs",
+        "scripts/verify_worker_cves.test.mjs",
+        "specs/polyglot-first-proof.md",
+        "tests/qualify_native_first_proof.mjs",
+        "tests/test_adoption.py",
+        "tests/test_e2e_proof.py",
+        "tests/test_studio.py"
+      ],
+      "outputs": [
+        ".factory/github-proof-review/native-first-proof-runtime-and-hsf.xml"
+      ],
+      "read_only": true,
+      "safe_to_skip": false
+    }
+  ]
+}

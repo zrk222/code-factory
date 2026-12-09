@@ -29,7 +29,7 @@ def add_parser(sub) -> None:
 
 def run(a) -> int:
     """Dispatch PR evidence planning without merging, publishing, or deployment."""
-    from .optimizer import optimize_pr, pr_pack
+    from .proof import optimize_pr, pr_pack
 
     if a.cmd == "pr-pack":
         try:

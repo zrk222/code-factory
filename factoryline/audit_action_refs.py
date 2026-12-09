@@ -2455,6 +2455,39 @@ def _security_scan_context(audit, security_only, evidence, configuration=None):
     return audit._security_only_scan_context(enabled)
 
 
+def sqlite_parameter_bindings(scope, module, aliases, resolve_imports):
+    """Recognize explicitly imported SQLite types at a top-level function signature."""
+    if not isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return set(), set()
+    if module is None or scope not in module.body:
+        return set(), set()
+    imports = resolve_imports(module, aliases, scope)
+    annotations = {
+        "sqlite3.Connection": set(),
+        "sqlite3.Cursor": set(),
+    }
+    arguments = scope.args
+    for arg in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs):
+        annotation = arg.annotation
+        if isinstance(annotation, ast.Name):
+            name = imports.get(annotation.id)
+        elif isinstance(annotation, ast.Attribute) and isinstance(
+            annotation.value, ast.Name
+        ):
+            name = f"{imports.get(annotation.value.id)}.{annotation.attr}"
+        else:
+            continue
+        if name in annotations:
+            annotations[name].add(arg.arg)
+    return (
+        {
+            ("sql-connection", "sqlite3", name)
+            for name in annotations["sqlite3.Connection"]
+        },
+        {("sql-cursor", "sqlite3", name) for name in annotations["sqlite3.Cursor"]},
+    )
+
+
 def _prepare_security_scan_transaction(
     audit,
     root,
@@ -2470,6 +2503,7 @@ def _prepare_security_scan_transaction(
     max_files,
     tenant_read_configuration,
     bind_collection_receipt,
+    source_partition,
 ):
     from .finite_capture import provider_analysis_profile
     from .primitive_observation_binding import validate_security_defect_policy
@@ -2497,6 +2531,9 @@ def _prepare_security_scan_transaction(
     tenant_read_scopes = audit._validate_tenant_scopes(workspace, tenant_read_scopes)
     cache_enabled = audit._validate_cache_enabled(cache_enabled)
     files = audit._security_source_files(workspace)
+    if source_partition is not None:
+        index, count = source_partition
+        files = files[index - 1 :: count]
     if tenant_policy_applies:
         tenant_read_scopes[""] = {
             "calls": (),
@@ -2616,6 +2653,7 @@ def security_scan(
     security_only: bool = False,
     tenant_read_configuration: dict | None = None,
     bind_collection_receipt: bool = False,
+    source_partition: tuple[int, int] | None = None,
 ) -> dict[str, Any]:
     """Run a bounded AST scan with content-bound process-local context reuse."""
     evidence = (
@@ -2625,6 +2663,19 @@ def security_scan(
         oracle_environment_sha256,
     )
     runtime_requested = any(value is not None for value in evidence)
+    evidence_profile = (
+        runtime_requested,
+        bool(bind_collection_receipt),
+        analysis_profile,
+        defect_policy,
+    )
+    if source_partition is not None and evidence_profile != (
+        False,
+        False,
+        "source-closed-v1",
+        "legacy-v1",
+    ):
+        raise ValueError("Partitioned scans support local static evidence only.")
     with _security_scan_context(
         audit, security_only, evidence, tenant_read_configuration
     ):
@@ -2643,6 +2694,7 @@ def security_scan(
             max_files,
             tenant_read_configuration,
             bind_collection_receipt,
+            source_partition,
         )
         if transaction.blocked is not None:
             return transaction.blocked
