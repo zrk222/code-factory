@@ -21,12 +21,19 @@ never probes in-process, respects signed engagement scope.
 from __future__ import annotations
 
 import json
+import os
+import sys
+import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 SCHEMA = "factory.redteam-bridge.v1"
 FREE_FULL_PASSES = 2
 DEFAULT_URL = "http://127.0.0.1:8901/api/mcp"
+KEY_ENV = "FACTORY_REDTEAM_KEY"
+LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 PAID_DOMAINS = {"pro"}
 ACTIONABLE_FIELDS = ("exposure_effect", "fix", "reproduce", "blast_radius")
 ACTIONABLE = ACTIONABLE_FIELDS
@@ -159,6 +166,37 @@ def gate_tool(
     )
 
 
+# --------------------------------------------------------------- keys
+def resolve_key(key: str = "", key_file: str = "") -> str:
+    """Agent key from --key, --key-file, $FACTORY_REDTEAM_KEY, then legacy file."""
+    if key:
+        return key
+    if key_file:
+        return Path(key_file).read_text(encoding="utf-8").strip()
+    env = os.environ.get(KEY_ENV, "").strip()
+    if env:
+        return env
+    legacy = Path.home() / "RED-TEAM" / ".agent.key"
+    if legacy.exists():
+        return legacy.read_text(encoding="utf-8").strip()
+    raise ValueError(
+        f"no agent key: pass --key or --key-file, set ${KEY_ENV}, or run "
+        "`python redteam.py issue <agent>` in the RED-TEAM repo"
+    )
+
+
+def _owner_only(path: Path) -> None:
+    """The workspace config holds a bearer key; keep it readable by the owner."""
+    try:
+        path.chmod(0o600)
+    except OSError:
+        pass
+
+
+def _is_loopback(url: str) -> bool:
+    return (urlparse(url).hostname or "") in LOOPBACK_HOSTS
+
+
 # --------------------------------------------------------------- wiring
 def wire(
     workspace: Path,
@@ -170,14 +208,7 @@ def wire(
     ws = Path(workspace).resolve()
     if not ws.is_dir():
         raise ValueError(f"workspace missing: {ws}")
-    if not key:
-        kf = Path(key_file) if key_file else Path.home() / "RED-TEAM" / ".agent.key"
-        if not kf.exists():
-            raise ValueError(
-                "no agent key: run `python redteam.py issue <agent>` in the "
-                "RED-TEAM repo, or pass --key"
-            )
-        key = kf.read_text(encoding="utf-8").strip()
+    key = resolve_key(key, key_file)
 
     cfg_path = ws / ".factory" / "mcp.json"
     cfg = (
@@ -193,6 +224,7 @@ def wire(
     }
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
     cfg_path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+    _owner_only(cfg_path)
     recipe_path = ws / ".factory" / "red-team-recipe.md"
     recipe_path.write_text(RECIPE.replace("{url}", url), encoding="utf-8")
     return {
@@ -231,3 +263,167 @@ NEVER execute probes in-process. Use the worker pipeline:
 Heavy execution happens in the RED-TEAM worker process -- agent sandboxes
 stay clean.
 """
+
+
+# ----------------------------------------------------------- status / doctor
+def _config_entry(workspace: Path) -> tuple[Path, dict[str, Any] | None]:
+    cfg_path = Path(workspace).resolve() / ".factory" / "mcp.json"
+    if not cfg_path.exists():
+        return cfg_path, None
+    try:
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return cfg_path, None
+    entry = (cfg.get("mcpServers") or {}).get("red-team")
+    return cfg_path, entry if isinstance(entry, dict) else None
+
+
+def _mode_label(path: Path) -> str:
+    if os.name == "nt":
+        return "unchecked"
+    try:
+        loose = path.stat().st_mode & 0o077
+    except OSError:
+        return "unreadable"
+    return "loose (run chmod 600)" if loose else "owner-only"
+
+
+def status(workspace: Path) -> dict[str, Any]:
+    """Describe the workspace wiring without ever returning the key."""
+    cfg_path, entry = _config_entry(workspace)
+    recipe = cfg_path.parent / "red-team-recipe.md"
+    auth = str(((entry or {}).get("headers") or {}).get("authorization", ""))
+    return {
+        "schema": SCHEMA,
+        "wired": entry is not None,
+        "url": (entry or {}).get("url"),
+        "key_present": auth.startswith("Bearer ") and len(auth) > len("Bearer "),
+        "config_mode": _mode_label(cfg_path) if entry is not None else None,
+        "recipe_present": recipe.exists(),
+        "config": str(cfg_path),
+    }
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+
+def parse_tools(raw: str, content_type: str = "") -> list[str]:
+    """Tool names from a JSON-RPC tools/list reply (plain JSON or one SSE event)."""
+    text = raw
+    if "event-stream" in content_type:
+        events = [ln[5:].strip() for ln in raw.splitlines() if ln.startswith("data:")]
+        text = events[-1] if events else ""
+    tools = (json.loads(text).get("result") or {}).get("tools")
+    if not isinstance(tools, list):
+        raise ValueError("reply has no result.tools list")
+    return [str(t.get("name") if isinstance(t, dict) else t) for t in tools]
+
+
+def fetch_tools(url: str, key: str = "", timeout: float = 5.0) -> list[str]:
+    """Ask the MCP server which tools it offers (JSON-RPC tools/list, no calls)."""
+    headers = {
+        "content-type": "application/json",
+        "accept": "application/json, text/event-stream",
+    }
+    if key:
+        headers["authorization"] = f"Bearer {key}"
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+    request = urllib.request.Request(
+        url, data=body.encode("utf-8"), headers=headers, method="POST"
+    )
+    with urllib.request.build_opener(_NoRedirect).open(request, timeout=timeout) as r:
+        raw = r.read(2_000_000).decode("utf-8", "replace")
+        return parse_tools(raw, r.headers.get("content-type", ""))
+
+
+def doctor(
+    workspace: Path,
+    url: str = "",
+    timeout: float = 5.0,
+    allow_remote: bool = False,
+    fetch: Any = fetch_tools,
+) -> dict[str, Any]:
+    """Check the live server against the v2 tool contract. Exit-code semantics:
+    state OK -> 0, TRUNCATED -> 1, NOT_WIRED / REFUSED_REMOTE / UNREACHABLE -> 2."""
+    _, entry = _config_entry(workspace)
+    target = url or (entry or {}).get("url") or ""
+    report: dict[str, Any] = {"schema": SCHEMA, "url": target or None}
+    if not target:
+        return {**report, "state": "NOT_WIRED", "detail": "run: factory redteam wire"}
+    if not _is_loopback(target) and not allow_remote:
+        return {
+            **report,
+            "state": "REFUSED_REMOTE",
+            "detail": "non-loopback URL; pass --allow-remote to send the key there",
+        }
+    auth = str(((entry or {}).get("headers") or {}).get("authorization", ""))
+    try:
+        live = fetch(target, auth.removeprefix("Bearer ").strip(), timeout)
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        return {**report, "state": "UNREACHABLE", "detail": str(exc)[:200]}
+    surface = verify_tool_surface(live)
+    state = "OK" if surface["complete"] else "TRUNCATED"
+    return {**report, "state": state, "surface": surface, "tools_live": len(live)}
+
+
+_EXIT = {"OK": 0, "TRUNCATED": 1}
+
+
+def add_parser(sub: Any) -> None:
+    """Register `factory redteam wire | status | doctor`."""
+    top = sub.add_parser(
+        "redteam", help="wire and verify the RED-TEAM MCP security lane"
+    )
+    cmds = top.add_subparsers(required=True, dest="redteam_cmd")
+    for name, text in (
+        ("wire", "write .factory/mcp.json and the agent recipe for this workspace"),
+        ("status", "show the workspace wiring (never prints the key)"),
+        ("doctor", "check the live server's tool list against the v2 contract"),
+    ):
+        p = cmds.add_parser(name, help=text)
+        p.add_argument("--workspace", default=".")
+        p.add_argument("--json", action="store_true")
+        if name != "status":
+            p.add_argument("--url", default="")
+        if name == "wire":
+            p.add_argument("--key", default="")
+            p.add_argument("--key-file", default="")
+        if name == "doctor":
+            p.add_argument("--timeout", type=float, default=5.0)
+            p.add_argument("--allow-remote", action="store_true")
+
+
+def _render(result: dict[str, Any]) -> str:
+    lines = [f"{k}: {v}" for k, v in result.items() if k not in {"schema", "surface"}]
+    surface = result.get("surface") or {}
+    for field in ("missing", "unexpected"):
+        if surface.get(field):
+            lines.append(f"{field}: {', '.join(surface[field])}")
+    return "\n".join(lines)
+
+
+def run_cli(args: Any) -> int:
+    """Execute one `factory redteam` command; returns the process exit code."""
+    workspace = Path(args.workspace)
+    try:
+        if args.redteam_cmd == "wire":
+            result = wire(
+                workspace,
+                url=args.url or DEFAULT_URL,
+                key=args.key,
+                key_file=args.key_file,
+            )
+            code = 0
+        elif args.redteam_cmd == "status":
+            result = status(workspace)
+            code = 0 if result["wired"] else 2
+        else:
+            result = doctor(workspace, args.url, args.timeout, args.allow_remote)
+            code = _EXIT.get(result["state"], 2)
+    except (ValueError, OSError) as exc:
+        print(f"redteam: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(result, indent=2) if args.json else _render(result))
+    return code
