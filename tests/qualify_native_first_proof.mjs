@@ -72,6 +72,12 @@ function qualify(language) {
       assert.equal(result.language, language);
       assert.equal(readFileSync(join(root, source), "utf8"), original);
       assert.equal(readFileSync(join(root, test), "utf8"), testBody);
+      const reportDirectory = process.env.CF_NATIVE_TEST_REPORTS;
+      if (reportDirectory) {
+        const receipt = readFileSync(result.receipt_path, "utf8");
+        assert.equal(JSON.parse(receipt).receipt_sha256, result.receipt_sha256);
+        write(reportDirectory, `${language}-${expected.toLowerCase()}.json`, receipt);
+      }
       console.log(JSON.stringify({ language, expected, receipt: result.receipt_sha256 }));
     }
   } finally {
