@@ -17,6 +17,7 @@ test("watcher help requires no session or worktree", () => {
   assert.match(help, /--session-file PATH/);
   assert.match(help, /--current-thread/);
   assert.match(help, /--bind-mission FEATURE/);
+  assert.match(help, /--native-manifest PATH/);
 });
 
 test("T3 full projection resolves exact linked-worktree checkpoint pair", async (t) => {
@@ -142,7 +143,9 @@ test("T3 full projection resolves exact linked-worktree checkpoint pair", async 
     const flag = process.argv.indexOf("--t3-checkpoint");
     const cp = JSON.parse(readFileSync(process.argv[flag + 1]));
     if (!process.argv.includes("--current-mission")) {
-      console.log(JSON.stringify({ checkpoint: cp, status: "CAUGHT", receipt_sha256: "f".repeat(64) }));
+      const native = process.argv.indexOf("--native-manifest");
+      const status = native >= 0 && process.argv[native + 1] === "native.json" ? "MISSED" : "CAUGHT";
+      console.log(JSON.stringify({ checkpoint: cp, status, receipt_sha256: "f".repeat(64) }));
       process.exit(0);
     }
     console.log(JSON.stringify({
@@ -176,6 +179,8 @@ test("T3 full projection resolves exact linked-worktree checkpoint pair", async 
   assert.deepEqual(JSON.parse((await runCurrent(worktree)).stdout), receipt);
   const currentMission = await runCurrent(worktree, ["--mission", "--factory", process.execPath]);
   assert.deepEqual(JSON.parse(currentMission.stdout), mission);
+  const native = await runCurrent(worktree, ["--proof", "--factory", process.execPath, "--native-manifest", "native.json"]);
+  assert.match(native.stdout, /MISSED/);
   const watch = await runCurrent(worktree, [
     "--watch", "1", "--factory", process.execPath, "--notify-home", join(folder, "forbidden-notify"),
   ]);

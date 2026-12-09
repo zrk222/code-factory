@@ -191,7 +191,9 @@ async function proofResult(args, registration, record) {
     if (args.mission) command.push("--current-mission");
     if (args["bind-mission"] !== undefined) command.push("--checkpoint-mission", args["bind-mission"]);
     if (args["strict-spec"]) command.push("--require-strict-spec");
-    if (args["typescript-manifest"]) command.push("--typescript-manifest", args["typescript-manifest"]);
+    for (const key of ["typescript-manifest", "native-manifest"]) {
+      if (args[key] !== undefined) command.push(`--${key}`, args[key]);
+    }
     const output = execFileSync(args.factory ?? "factory", command, {
       encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 180000,
       maxBuffer: 8 * 1024 * 1024,
@@ -212,7 +214,7 @@ async function proofResult(args, registration, record) {
       return receipt;
     }
     if (receipt.checkpoint?.generation !== record.generation
-      || !["CAUGHT", "MISSED", "SKIPPED", "STALE", "NO_CURRENT_PROOF"].includes(receipt.status)) {
+      || !["CAUGHT", "MISSED", "SKIPPED", "INCOMPLETE", "STALE", "NO_CURRENT_PROOF"].includes(receipt.status)) {
       blocked("First Proof receipt does not match the checkpoint");
     }
     return { status: receipt.status, receiptSha: receipt.receipt_sha256 };
@@ -298,7 +300,7 @@ async function main() {
     options: {
       ...Object.fromEntries(
         ["environment-id", "project-id", "thread-id", "worktree", "snapshot", "url", "session-file",
-          "checkpoint-store", "factory", "watch", "notify-home", "t3", "bind-mission", "typescript-manifest"].map((key) => [key, { type: "string" }]),
+          "checkpoint-store", "factory", "watch", "notify-home", "t3", "bind-mission", "typescript-manifest", "native-manifest"].map((key) => [key, { type: "string" }]),
       ),
       help: { type: "boolean", short: "h" },
       "strict-spec": { type: "boolean" },
@@ -314,6 +316,7 @@ async function main() {
       "  --snapshot PATH | --url http://127.0.0.1:PORT --session-file PATH",
       "  With live intake, --current-thread replaces --project-id and --thread-id in a T3 terminal.",
       "  --proof | --status | --watch SECONDS | --mission | --bind-mission FEATURE",
+      "  Reviewed proof selection: --native-manifest PATH | --typescript-manifest PATH",
       "  Live watch can send advisory feedback with --notify-home PATH.",
       "",
     ].join("\n"));

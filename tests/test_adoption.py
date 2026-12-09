@@ -3825,19 +3825,51 @@ def test_require_strict_t3_spec_rejects_missing_and_stale_gates(tmp_path):
         _require_strict_t3_spec(tmp_path, "prooflab")
 
 
-def test_t3_typescript_snapshot_binds_proof_to_the_changed_git_candidate(tmp_path):
+@pytest.mark.parametrize("language", ["typescript", "go"])
+def test_t3_reviewed_snapshot_binds_proof_to_the_changed_git_candidate(
+    tmp_path, language
+):
     import shutil
     import subprocess
 
-    from factoryline.adoption import t3_checkpoint_first_proof
+    from factoryline.adoption import t3_checkpoint_first_proof, t3_current_mission
 
-    pytest.importorskip("forgeline.gates.typescript_mutants")
-    if not shutil.which("node"):
-        pytest.skip("Node is required for the local TypeScript proof")
-    sample = Path(__file__).resolve().parents[1] / "examples" / "first-proof-ts"
     root = tmp_path / "project"
-    shutil.copytree(sample, root)
-    source = root / "pricing.ts"
+    if language == "typescript":
+        pytest.importorskip("forgeline.gates.typescript_mutants")
+        if not shutil.which("node"):
+            pytest.skip("Node is required for the local TypeScript proof")
+        sample = Path(__file__).resolve().parents[1] / "examples" / "first-proof-ts"
+        shutil.copytree(sample, root)
+        source = root / "pricing.ts"
+        selector = "typescript_manifest"
+    else:
+        if not shutil.which("go"):
+            pytest.skip("Go is required for the local checkpoint proof")
+        root.mkdir()
+        source = root / "shipping.go"
+        source.write_text(
+            "package shipping\nfunc Ships(total int) bool { return total >= 75 }\n"
+        )
+        (root / "go.mod").write_text("module example.test/shipping\ngo 1.20\n")
+        (root / "shipping_test.go").write_text(
+            'package shipping\nimport "testing"\n'
+            'func TestShipping(t *testing.T) { if !Ships(75) { t.Errorf("wrong boundary") } }\n'
+        )
+        (root / "mutant.json").write_text(
+            json.dumps(
+                {
+                    "schema": "factory.native-mutant.v1",
+                    "language": "go",
+                    "source_path": source.name,
+                    "test_path": "shipping_test.go",
+                    "test_name": "TestShipping",
+                    "original": "total >= 75",
+                    "replacement": "total > 75",
+                }
+            )
+        )
+        selector = "native_manifest"
     original = source.read_bytes()
 
     def git(*args):
@@ -3881,14 +3913,16 @@ def test_t3_typescript_snapshot_binds_proof_to_the_changed_git_candidate(tmp_pat
     export.write_text(json.dumps(record), encoding="utf8")
     store = tmp_path / "receipts"
     proof = t3_checkpoint_first_proof(
-        root, export, store, typescript_manifest=Path("mutant.json")
+        root, export, store, **{selector: Path("mutant.json")}
     )
     assert proof["status"] == "CAUGHT"
-    assert proof["proof"]["source_path"] == "pricing.ts"
+    assert proof["proof"]["source_path"] == source.name
+    assert (
+        t3_current_mission(root, export, store)["feedback"]["receipt_sha256"]
+        == proof["receipt_sha256"]
+    )
     with pytest.raises(ValueError, match="already has a different proof"):
-        t3_checkpoint_first_proof(
-            root, export, store, typescript_manifest=Path("other.json")
-        )
+        t3_checkpoint_first_proof(root, export, store, **{selector: Path("other.json")})
     assert t3_checkpoint_first_proof(root, export, store, status_only=True) == proof
     assert source.read_bytes() == original
     source.write_bytes(original + b"\n")
@@ -3896,6 +3930,19 @@ def test_t3_typescript_snapshot_binds_proof_to_the_changed_git_candidate(tmp_pat
         t3_checkpoint_first_proof(root, export, store, status_only=True)["status"]
         == "STALE"
     )
+    assert (
+        t3_current_mission(root, export, store)["feedback"]["status"]
+        == "NO_CURRENT_PROOF"
+    )
+    source.write_bytes(original)
+    record["base_commit"] = record["candidate_commit"]
+    record["generation"] = "2"
+    export.write_text(json.dumps(record), encoding="utf8")
+    skipped = t3_checkpoint_first_proof(
+        root, export, store, **{selector: Path("mutant.json")}
+    )
+    assert skipped["status"] == "SKIPPED"
+    assert skipped["proof"] is None
 
 
 def test_t3_checkpoint_first_proof_binds_exact_commits_and_retires_old_generation(

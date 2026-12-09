@@ -145,11 +145,18 @@ def add_parser(sub: Any) -> None:
         action="store_true",
         help="run the proof on one of your own pytest tests, in a temporary copy",
     )
-    first_proof.add_argument(
+    reviewed = first_proof.add_mutually_exclusive_group()
+    reviewed.add_argument(
         "--typescript-manifest",
         type=Path,
         metavar="PATH",
         help="run one reviewed JS or TS mutant and its trusted local tests through ForgeLine",
+    )
+    reviewed.add_argument(
+        "--native-manifest",
+        type=Path,
+        metavar="PATH",
+        help="test a reviewed Ruby, Go, PHP, or Java mutation in an isolated project copy",
     )
     first_proof.add_argument(
         "--python",
@@ -338,11 +345,11 @@ def _first_proof_checkpoint(args: Any) -> int:
         )
         return 2
     require_spec = getattr(args, "require_strict_spec", False)
-    if getattr(args, "typescript_manifest", None) and any(
+    if (args.typescript_manifest or args.native_manifest) and any(
         (args.python, args.current_mission, args.checkpoint_mission)
     ):
         print(
-            "Select the reviewed JavaScript or TypeScript proof without Python or mission flags.",
+            "Select a reviewed manifest without Python or mission flags.",
             file=sys.stderr,
         )
         return 2
@@ -370,6 +377,7 @@ def _first_proof_checkpoint(args: Any) -> int:
             python=args.python,
             status_only=args.checkpoint_status,
             typescript_manifest=getattr(args, "typescript_manifest", None),
+            native_manifest=args.native_manifest,
         )
     except (
         AdoptionError,
@@ -410,7 +418,7 @@ def _mission_text(mission: dict) -> str:
     )
 
 
-def _first_proof_typescript(args: Any) -> int:
+def _first_proof_manifest(args: Any) -> int:
     """Report a reviewed ForgeLine proof in human and machine modes."""
     from .adoption import AdoptionError, run_first_proof_typescript
 
@@ -429,14 +437,20 @@ def _first_proof_typescript(args: Any) -> int:
             "require_strict_spec",
         )
     ):
-        print(
-            "--typescript-manifest is a separate First Proof selection", file=sys.stderr
+        option = (
+            "--native-manifest" if args.native_manifest else "--typescript-manifest"
         )
+        print(f"{option} is a separate First Proof selection", file=sys.stderr)
         return 2
     try:
-        result = run_first_proof_typescript(
+        runner = run_first_proof_typescript
+        if getattr(args, "native_manifest", None):
+            from .e2e_proof import run_native_first_proof
+
+            runner = run_native_first_proof
+        result = runner(
             Path(args.root),
-            args.typescript_manifest,
+            getattr(args, "native_manifest", None) or args.typescript_manifest,
             out_dir=Path(args.out_dir) if args.out_dir else None,
         )
     except ImportError:
@@ -457,16 +471,17 @@ def _first_proof_typescript(args: Any) -> int:
         print(json.dumps(result, indent=2, sort_keys=True))
     else:
         print(
-            f"JavaScript or TypeScript proof: {result['status']}. Evidence {result['receipt_path']}"
+            f"{result.get('language', 'JavaScript or TypeScript')} proof: {result['status']}. Evidence {result['receipt_path']}"
         )
-    return {"CAUGHT": 0, "MISSED": 1, "BLOCKED": 2}[result["status"]]
+    return {"CAUGHT": 0, "MISSED": 1, "BLOCKED": 2, "INCOMPLETE": 2}[result["status"]]
 
 
 def _run_first_proof(args: Any) -> int:
-    if getattr(args, "typescript_manifest", None) and not getattr(
-        args, "t3_checkpoint", None
-    ):
-        return _first_proof_typescript(args)
+    if (
+        getattr(args, "typescript_manifest", None)
+        or getattr(args, "native_manifest", None)
+    ) and not getattr(args, "t3_checkpoint", None):
+        return _first_proof_manifest(args)
     if any(
         getattr(args, flag, None)
         for flag in (

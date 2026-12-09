@@ -605,3 +605,415 @@ def public_e2e_proof_receipt(receipt: dict) -> dict:
     """Return the JSON-safe receipt projection without captured command bytes."""
     validate_e2e_proof_receipt(receipt)
     return _public(receipt)
+
+
+_NATIVE_SUFFIX = {"ruby": ".rb", "go": ".go", "php": ".php", "java": ".java"}
+_NATIVE_FLIPS = {
+    "<=": "<",
+    ">=": ">",
+    "<": "<=",
+    ">": ">=",
+    "==": "!=",
+    "!=": "==",
+    "true": "false",
+    "false": "true",
+}
+
+
+def read_native_manifest(root: Path, manifest_path: Path) -> tuple[bytes, dict]:
+    """Validate a reviewed production mutation and a single named test."""
+    from .cli_ops import _janitor_inside
+    from .runtime_audit_process import bounded_file_sha256
+
+    path = _janitor_inside(root, manifest_path)
+    if not path.is_file():
+        raise ValueError("manifest must be a regular file")
+    _, raw = bounded_file_sha256(path, 64_000, include_bytes=True)
+    manifest = json.loads(raw)
+    required = {
+        "schema",
+        "language",
+        "source_path",
+        "test_path",
+        "test_name",
+        "original",
+        "replacement",
+    }
+    if (
+        not isinstance(manifest, dict)
+        or not required <= manifest.keys()
+        or manifest.keys() - required - {"timeout_s"}
+        or manifest["schema"] != "factory.native-mutant.v1"
+    ):
+        raise ValueError("expected one factory.native-mutant.v1 reviewed mutation")
+    language = manifest["language"]
+    timeout = manifest.get("timeout_s", 60)
+    if (
+        not isinstance(language, str)
+        or language not in _NATIVE_SUFFIX
+        or type(timeout) is not int
+        or not 1 <= timeout <= 60
+    ):
+        raise ValueError("unsupported native language or timeout")
+    for key in ("test_path", "source_path"):
+        relative = manifest[key]
+        if (
+            not isinstance(relative, str)
+            or not re.fullmatch(r"[\w./-]+", relative)
+            or any(part in {"", ".", "..", ".git"} for part in relative.split("/"))
+            or Path(relative).suffix != _NATIVE_SUFFIX[language]
+        ):
+            raise ValueError("invalid relative native source or test path")
+        if not _janitor_inside(root, Path(relative)).is_file():
+            raise ValueError("selected test and source must be regular files")
+    if manifest["source_path"] == manifest["test_path"]:
+        raise ValueError("select distinct production and test files")
+    source = Path(manifest["source_path"])
+    if {"test", "tests", "spec"} & {
+        part.lower() for part in source.parts
+    } or source.stem.lower().endswith(("_test", "test", "_spec")):
+        raise ValueError("mutation must target a production file")
+    if not isinstance(manifest["test_name"], str) or not re.fullmatch(
+        r"[A-Za-z_][A-Za-z0-9_]{0,127}", manifest["test_name"]
+    ):
+        raise ValueError("select one named test method or function")
+    old, new = manifest["original"], manifest["replacement"]
+    if not isinstance(old, str) or not isinstance(new, str) or not 0 < len(old) <= 4096:
+        raise ValueError("invalid reviewed mutation text")
+    if not any(
+        old[: m.start()] + _NATIVE_FLIPS[m.group()] + old[m.end() :] == new
+        for m in re.finditer(r"<=|>=|!=|==|<|>|\btrue\b|\bfalse\b", old)
+    ):
+        raise ValueError("review one comparison boundary, equality or boolean flip")
+    return raw, manifest
+
+
+def _native_files(root, paths):
+    from .adoption import _t3_git_environment
+    from .cli_ops import _janitor_git, _janitor_inside
+    from .runtime_audit_process import bounded_file_sha256
+
+    if paths is None:
+        env = _t3_git_environment()
+        if _janitor_git(root, "rev-parse", "--show-prefix", env=env).strip():
+            raise ValueError("run native first-proof from the Git project root")
+        paths = (
+            _janitor_git(root, "ls-files", "--cached", "-z", env=env)
+            .decode()
+            .split("\0")[:-1]
+        )
+    if len(paths) > 4096:
+        raise ValueError("native snapshot exceeds 4096 files")
+    files = {}
+    total = 0
+    for name in paths:
+        relative = Path(name)
+        if (
+            relative.is_absolute()
+            or relative.drive
+            or ".." in relative.parts
+            or ".git" in relative.parts
+        ):
+            raise ValueError("invalid native snapshot path")
+        path = _janitor_inside(root, relative)
+        if not path.is_file():
+            raise ValueError("snapshot entry must be a regular file")
+        _, data = bounded_file_sha256(
+            path, min(4_000_000, 32_000_000 - total), include_bytes=True
+        )
+        files[name] = data
+        total += len(data)
+    return files
+
+
+def _native_inputs_digest(files):
+    from . import compat_sha
+
+    return compat_sha(
+        [
+            {"path": name, "sha256": _sha_bytes(data)}
+            for name, data in sorted(files.items())
+        ]
+    )
+
+
+def native_snapshot_sha256(root: Path, snapshot_paths=None) -> str:
+    """Recompute the reviewed project input binding without executing its code."""
+    return _native_inputs_digest(
+        _native_files(root.resolve(strict=True), snapshot_paths)
+    )
+
+
+def _native_command(manifest, reports):
+    import shutil
+
+    language = manifest["language"]
+    test = Path(manifest["test_path"])
+    name = manifest["test_name"]
+    executable = {"ruby": "ruby", "go": "go", "php": "phpunit", "java": "mvn"}[language]
+    tool = shutil.which(executable)
+    if not tool:
+        raise ValueError(f"{executable} unavailable")
+    if language == "ruby":
+        args = [
+            "-Ilib",
+            "-Itest",
+            "--",
+            "./" + test.as_posix(),
+            "--name",
+            name,
+            "--verbose",
+        ]
+    elif language == "go":
+        args = [
+            "test",
+            "-mod=readonly",
+            "-json",
+            "-count=1",
+            "-run",
+            f"^{name}$",
+            "./" + test.parent.as_posix(),
+        ]
+    elif language == "php":
+        args = [
+            "--filter",
+            f"/::{name}$/",
+            "--log-junit",
+            str(reports / "result.xml"),
+            "./" + test.as_posix(),
+        ]
+    else:
+        if not re.fullmatch(r"[A-Za-z_$][\w$]*", test.stem):
+            raise ValueError("invalid Maven test class")
+        args = [
+            "--offline",
+            "--batch-mode",
+            "-Dmaven.repo.local=" + str(Path.home() / ".m2/repository"),
+            f"-Dtest={test.stem}#{name}",
+            "test",
+        ]
+    return [tool, *args]
+
+
+def _native_xml_result(language, reports, trial, test, name):
+    from xml.etree import ElementTree
+    from .runtime_audit_process import bounded_file_sha256, regular_target_within
+
+    files = (
+        [reports / "result.xml"]
+        if language == "php"
+        else list((trial / "target/surefire-reports").glob("TEST-*.xml"))
+    )
+    if len(files) != 1:
+        return "incomplete"
+    base = reports if language == "php" else trial
+    if not regular_target_within(base, files[0]):
+        return "incomplete"
+    _, raw = bounded_file_sha256(files[0], 2_000_000, include_bytes=True)
+    if b"<!DOCTYPE" in raw.upper() or b"<!ENTITY" in raw.upper():
+        return "incomplete"
+    try:
+        cases = ElementTree.fromstring(raw).findall(".//testcase")
+    except ElementTree.ParseError:
+        return "incomplete"
+    if len(cases) != 1:
+        return "incomplete"
+    case = cases[0]
+    classname = re.split(r"[.\\]", case.get("classname") or case.get("class", ""))[-1]
+    if (
+        case.get("name") != name
+        or classname != test.stem
+        or any(case.find(tag) is not None for tag in ("error", "skipped"))
+    ):
+        return "incomplete"
+    failure = case.find("failure")
+    if failure is None:
+        return "passed"
+    kind = failure.get("type", "")
+    return (
+        "assertion"
+        if re.search(
+            r"(Assertion(Failed)?Error|ExpectationFailedException|ComparisonFailure)$",
+            kind,
+        )
+        else "incomplete"
+    )
+
+
+def _native_observation(manifest, stdout, reports, trial):
+    language, name = manifest["language"], manifest["test_name"]
+    test = Path(manifest["test_path"])
+    if language in {"php", "java"}:
+        return _native_xml_result(language, reports, trial, test, name)
+    if language == "ruby":
+        if not re.search(rf"#{re.escape(name)}\s*=", stdout):
+            return "incomplete"
+        if re.search(
+            r"\b1 runs?, [1-9]\d* assertions?, 0 failures?, 0 errors?, 0 skips?", stdout
+        ):
+            return "passed"
+        if re.search(
+            r"\b1 runs?, [1-9]\d* assertions?, 1 failures?, 0 errors?, 0 skips?", stdout
+        ) and re.search(
+            rf"Failure:\s*\w[\w:]*#{name}\s+\[[^\]\n]*{re.escape(test.name)}:\d+\]",
+            stdout,
+        ):
+            return "assertion"
+        return "incomplete"
+    events = [json.loads(line) for line in stdout.splitlines() if line.strip()]
+    if not all(isinstance(event, dict) for event in events):
+        return "incomplete"
+    selected = [event for event in events if event.get("Test") == name]
+    outcomes = [
+        row["Action"]
+        for row in selected
+        if row.get("Action") in {"pass", "fail", "skip"}
+    ]
+    if outcomes == ["pass"]:
+        return "passed"
+    output = "".join(row.get("Output", "") for row in selected)
+    if outcomes == ["fail"] and "panic:" not in output:
+        lines = (trial / test).read_text(encoding="utf-8").splitlines()
+        for match in re.finditer(rf"(?m)^\s*{re.escape(test.name)}:(\d+):", output):
+            index = int(match[1]) - 1
+            if 0 <= index < len(lines) and re.search(
+                r"\.\s*(?:Errorf?|Fatalf?)\s*\(", lines[index]
+            ):
+                return "assertion"
+    return "incomplete"
+
+
+def _native_trial(parent, phase, files, manifest):
+    from .runtime_audit_process import (
+        run_bounded_command,
+        validate_production_mutation_process,
+    )
+
+    trial, reports = parent / phase, parent / (phase + "-reports")
+    reports.mkdir()
+    trial.mkdir()
+    for name, data in files.items():
+        target = trial / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+    if (trial / "target/surefire-reports").exists() and manifest["language"] == "java":
+        raise ValueError("pre-existing Surefire reports in native snapshot")
+    argv = _native_command(manifest, reports)
+    stdout = reports / "stdout"
+    kwargs = {"go_cache": parent / "go-cache"} if manifest["language"] == "go" else {}
+    process = run_bounded_command(
+        argv,
+        trial,
+        manifest.get("timeout_s", 60),
+        parent / (phase + "-runtime"),
+        stdout_path=stdout,
+        **kwargs,
+    )
+    observed = "incomplete"
+    if validate_production_mutation_process(process):
+        observed = _native_observation(
+            manifest,
+            stdout.read_text(encoding="utf-8", errors="replace"),
+            reports,
+            trial,
+        )
+    return {"phase": phase, "observation": observed, "process": process}
+
+
+def run_native_first_proof(
+    root: Path, manifest_path: Path, *, out_dir: Path | None = None, snapshot_paths=None
+) -> dict:
+    """Execute baseline, reviewed mutant and clean recheck in separate disposable trees."""
+    from tempfile import TemporaryDirectory
+    from . import compat_sha
+    from .adoption import record_adoption_event
+    from .cli_ops import _janitor_inside
+    from .contract import write_atomic_json
+    from .runtime_audit_process import bounded_file_sha256
+
+    root = root.resolve(strict=True)
+    raw, manifest = read_native_manifest(root, manifest_path)
+    source, test = manifest["source_path"], manifest["test_path"]
+    hashes = {
+        name: bounded_file_sha256(root / name, 4_000_000) for name in (source, test)
+    }
+    manifest_file = _janitor_inside(root, manifest_path)
+    destination = _janitor_inside(
+        root, out_dir or Path(".factory/first-proof"), missing=True
+    )
+    snapshot_sha256 = None
+    status, reason, phases = "INCOMPLETE", "", []
+    try:
+        files = _native_files(root, snapshot_paths)
+        snapshot_sha256 = _native_inputs_digest(files)
+        if any(
+            name not in files or hashes[name] != _sha_bytes(files[name])
+            for name in hashes
+        ):
+            raise ValueError("source and test must be present in the captured snapshot")
+        test_pattern = {
+            "go": r"(?m)^\s*func\s+%s\s*\(",
+            "java": r"\bvoid\s+%s\s*\(",
+            "php": r"\bfunction\s+%s\s*\(",
+            "ruby": r"(?m)^\s*def\s+%s\b",
+        }[manifest["language"]]
+        if not re.search(
+            test_pattern % manifest["test_name"], files[test].decode("utf-8")
+        ):
+            raise ValueError(
+                "selected test declaration missing from reviewed test file"
+            )
+        old, new = manifest["original"].encode(), manifest["replacement"].encode()
+        if files[source].count(old) != 1:
+            raise ValueError("mutation must match production bytes exactly once")
+        with TemporaryDirectory(prefix="cf-polyglot-oracle-") as temp:
+            for phase in ("baseline", "mutant", "recheck"):
+                inputs = (
+                    {**files, source: files[source].replace(old, new, 1)}
+                    if phase == "mutant"
+                    else files
+                )
+                row = _native_trial(Path(temp).resolve(), phase, inputs, manifest)
+                phases.append(row)
+                if phase == "baseline" and (
+                    row["observation"],
+                    row["process"]["exit_code"],
+                ) != ("passed", 0):
+                    break
+        outcomes = [(row["observation"], row["process"]["exit_code"]) for row in phases]
+        if len(outcomes) == 3 and outcomes[0] == outcomes[2] == ("passed", 0):
+            status = {("assertion", 1): "CAUGHT", ("passed", 0): "MISSED"}.get(
+                outcomes[1], "INCOMPLETE"
+            )
+        if snapshot_sha256 != native_snapshot_sha256(root, snapshot_paths):
+            raise ValueError("captured project inputs changed during proof")
+        if bounded_file_sha256(manifest_file, 64_000) != _sha_bytes(raw) or any(
+            bounded_file_sha256(_janitor_inside(root, Path(name)), 4_000_000) != digest
+            for name, digest in hashes.items()
+        ):
+            raise ValueError("manifest, source or test changed during proof")
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        status, reason = "INCOMPLETE", str(exc)
+    core = {
+        "schema": "factory.first-proof.native.v1",
+        "status": status,
+        "language": manifest["language"],
+        "manifest_path": manifest_file.relative_to(root).as_posix(),
+        "manifest_sha256": _sha_bytes(raw),
+        "source_path": source,
+        "source_sha256": hashes[source],
+        "test_path": test,
+        "test_sha256": hashes[test],
+        "test_name": manifest["test_name"],
+        "snapshot_sha256": snapshot_sha256,
+        "phases": phases,
+        "reason": reason,
+    }
+    receipt = {**core, "receipt_sha256": compat_sha(core)}
+    path = destination / (receipt["receipt_sha256"] + ".native.json")
+    write_atomic_json(path, receipt)
+    if status != "INCOMPLETE":
+        record_adoption_event(
+            root, "first_proof_completed", evidence_sha256=receipt["receipt_sha256"]
+        )
+    return {**receipt, "receipt_path": str(path)}

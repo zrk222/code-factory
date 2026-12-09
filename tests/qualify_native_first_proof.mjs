@@ -1,0 +1,82 @@
+// Exercise the installed factory executable outside the source checkout.
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+
+const projects = {
+  ruby: {
+    source: ["shipping.rb", "def free(total)\n  total >= 50\nend\n"],
+    test: ["shipping_test.rb", 'require_relative "shipping"\nrequire "minitest/autorun"\nclass ShippingTest < Minitest::Test\n  def test_free\n    assert free(50)\n  end\nend\n'],
+    name: "test_free",
+  },
+  go: {
+    source: ["shipping.go", "package shipping\nfunc Free(total int) bool { return total >= 50 }\n"],
+    test: ["shipping_test.go", 'package shipping\nimport "testing"\nfunc TestFree(t *testing.T) {\n if !Free(50) { t.Error("excluded threshold") }\n}\n'],
+    name: "TestFree",
+    extra: {"go.mod": "module example.test/shipping\n\ngo 1.20\n"},
+  },
+  php: {
+    source: ["shipping.php", "<?php\nfunction shippingFree(int $total): bool { return $total >= 50; }\n"],
+    test: ["ShippingTest.php", "<?php\nrequire_once __DIR__.'/shipping.php';\nfinal class ShippingTest extends PHPUnit\\Framework\\TestCase {\n public function testFree(): void { self::assertTrue(shippingFree(50)); }\n}\n"],
+    name: "testFree",
+  },
+  java: {
+    source: ["src/main/java/Shipping.java", "public class Shipping { public static boolean free(int total) { return total >= 50; } }\n"],
+    test: ["src/test/java/ShippingTest.java", "import org.junit.Test;\nimport static org.junit.Assert.assertTrue;\npublic class ShippingTest { @Test public void testFree() { assertTrue(Shipping.free(50)); } }\n"],
+    name: "testFree",
+    extra: {"pom.xml": '<project><modelVersion>4.0.0</modelVersion><groupId>example.test</groupId><artifactId>shipping</artifactId><version>1</version><properties><maven.compiler.source>8</maven.compiler.source><maven.compiler.target>8</maven.compiler.target></properties><dependencies><dependency><groupId>junit</groupId><artifactId>junit</artifactId><version>4.13.2</version><scope>test</scope></dependency></dependencies><build><plugins><plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><version>3.5.2</version></plugin></plugins></build></project>'},
+  },
+};
+
+function run(cwd, executable, args, expected = 0) {
+  const result = spawnSync(executable, args, { cwd, encoding: "utf8", timeout: 300000 });
+  if (result.error) throw result.error;
+  assert.equal(result.status, expected, result.stderr + result.stdout);
+  return result.stdout;
+}
+
+function write(root, name, contents) {
+  mkdirSync(dirname(join(root, name)), { recursive: true });
+  writeFileSync(join(root, name), contents);
+}
+
+function qualify(language) {
+  const project = projects[language];
+  assert.ok(project, "select ruby, go, php or java");
+  const root = mkdtempSync(join(tmpdir(), "cf-native-project-"));
+  try {
+    const [source, original] = project.source;
+    const [test, assertion] = project.test;
+    for (const [name, data] of Object.entries(project.extra ?? {})) write(root, name, data);
+    write(root, source, original);
+    write(root, test, assertion);
+    write(root, "review.json", JSON.stringify({
+      schema: "factory.native-mutant.v1", language, source_path: source, test_path: test,
+      test_name: project.name, original: "total >= 50", replacement: "total > 50",
+    }));
+    run(root, "git", ["init", "-q"]);
+    run(root, "git", ["add", "."]);
+    // Resolve dependencies on this owned fixture before CF's offline Maven trials.
+    if (language === "java") run(root, "mvn", ["--batch-mode", "test"]);
+    for (const [expected, exitCode, testBody] of [
+      ["CAUGHT", 0, assertion],
+      ["MISSED", 1, assertion.replace("(50)", "(51)")],
+    ]) {
+      write(root, test, testBody);
+      const result = JSON.parse(run(root, "factory", [
+        "first-proof", "--native-manifest", "review.json", "--json",
+      ], exitCode));
+      assert.equal(result.status, expected);
+      assert.equal(result.language, language);
+      assert.equal(readFileSync(join(root, source), "utf8"), original);
+      assert.equal(readFileSync(join(root, test), "utf8"), testBody);
+      console.log(JSON.stringify({ language, expected, receipt: result.receipt_sha256 }));
+    }
+  } finally {
+    rmSync(root, {recursive: true, force: true});
+  }
+}
+
+for (const language of process.argv.slice(2)) qualify(language);

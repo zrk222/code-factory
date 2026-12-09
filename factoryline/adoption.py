@@ -3672,71 +3672,87 @@ def _t3_checkpoint_proof(
     root: Path,
     checkpoint: dict,
     python: str | None,
-    typescript_manifest: Path | None = None,
+    selection: dict[str, str],
 ) -> tuple[str, dict | None, list[dict]]:
     from tempfile import TemporaryDirectory
 
-    if typescript_manifest is not None:
-        typescript_manifest = _workspace_path(root, typescript_manifest).relative_to(
-            root
-        )
     with TemporaryDirectory(prefix="factory-t3-proof-") as directory:
         snapshot = Path(directory)
         changed, packets = _t3_checkpoint_sources(root, checkpoint, snapshot)
         if not _t3_checkpoint_fresh(root, packets):
             raise ValueError("Live worktree differs from the captured T3 candidate")
-        if typescript_manifest is not None:
-            return _t3_typescript_snapshot(
-                root, snapshot, typescript_manifest, packets, changed
+        if selection:
+            kind, manifest = next(iter(selection.items()))
+            result, proof = _t3_reviewed_snapshot(
+                snapshot, Path(manifest), kind, changed
             )
-        proof = None
+        else:
+            result, proof = "SKIPPED", None
+            try:
+                run = run_first_proof_on_repo(
+                    snapshot,
+                    python=first_proof_python(root, python),
+                    changed_lines=changed,
+                )
+            except AdoptionError as exc:
+                if exc.code != "E_FIRST_PROOF_NO_CHANGED_CANDIDATE":
+                    raise
+            else:
+                result = {
+                    "TEST_CAUGHT_BREAK": "CAUGHT",
+                    "HOLLOW_TEST_DETECTED": "MISSED",
+                }[run["activation"]["marker"]]
+                proof = run["proof"]
+    if not _t3_checkpoint_fresh(root, packets):
+        raise ValueError("Worktree changed while the checkpoint proof was running")
+    return result, proof, packets
+
+
+def _t3_reviewed_snapshot(
+    snapshot: Path, manifest: Path, kind: str, changed: dict
+) -> tuple[str, dict | None]:
+    """Run an explicit reviewed mutant only when its source changed in this checkpoint."""
+    if kind == "native_manifest":
+        from .e2e_proof import read_native_manifest, run_native_first_proof
+
+        _, data = read_native_manifest(snapshot, manifest)
+        if data["source_path"] not in changed:
+            return "SKIPPED", None
+        proof = run_native_first_proof(snapshot, manifest)
+    else:
+        _, data = _read_reviewed_typescript_manifest(snapshot / manifest)
+        source = _reviewed_typescript_mutant(snapshot, data)
+        if source.relative_to(snapshot).as_posix() not in changed:
+            return "SKIPPED", None
         try:
-            proof = run_first_proof_on_repo(
-                snapshot, python=first_proof_python(root, python), changed_lines=changed
-            )
-        except AdoptionError as exc:
-            if exc.code != "E_FIRST_PROOF_NO_CHANGED_CANDIDATE":
-                raise
-    if not _t3_checkpoint_fresh(root, packets):
-        raise ValueError("Worktree changed while the checkpoint proof was running")
-    if proof is None:
-        return "SKIPPED", None, packets
-    activation = proof["activation"]
-    result = {"TEST_CAUGHT_BREAK": "CAUGHT", "HOLLOW_TEST_DETECTED": "MISSED"}[
-        activation["marker"]
-    ]
-    return result, proof["proof"], packets
-
-
-def _t3_typescript_snapshot(
-    root: Path, snapshot: Path, manifest: Path, packets: list[dict], changed: dict
-) -> tuple[str, dict | None, list[dict]]:
-    """Run the explicitly selected mutant only for a source file in this checkpoint diff."""
-    _, data = _read_reviewed_typescript_manifest(snapshot / manifest)
-    source = _reviewed_typescript_mutant(snapshot, data)
-    if source.relative_to(snapshot).as_posix() not in changed:
-        return "SKIPPED", None, packets
-    try:
-        proof = run_first_proof_typescript(snapshot, manifest)
-    except ImportError as exc:
-        raise AdoptionError(
-            "E_FIRST_PROOF_TS_ENGINE",
-            "JavaScript and TypeScript proof needs the Code Factory [factory] extra",
-        ) from exc
-    if not _t3_checkpoint_fresh(root, packets):
-        raise ValueError("Worktree changed while the checkpoint proof was running")
-    if proof["status"] == "BLOCKED":
-        raise ValueError(
-            "The reviewed JavaScript or TypeScript test could not complete"
-        )
+            proof = run_first_proof_typescript(snapshot, manifest)
+        except ImportError as exc:
+            raise AdoptionError(
+                "E_FIRST_PROOF_TS_ENGINE",
+                "JavaScript and TypeScript proof needs the Code Factory [factory] extra",
+            ) from exc
+    if proof["status"] not in {"CAUGHT", "MISSED"} and not (
+        kind == "native_manifest" and proof["status"] == "INCOMPLETE"
+    ):
+        raise ValueError("The reviewed checkpoint test could not complete")
     proof.pop("receipt_path")
-    return proof["status"], proof, packets
+    return proof["status"], proof
 
 
 def _validate_t3_checkpoint_proof(data: dict) -> None:
-    """Verify a stored native proof with the matching receipt validator."""
+    """Verify a stored proof against the matching runner and checkpoint sources."""
     proof = data["proof"]
-    if proof.get("schema") != "factory.first-proof.typescript.v1":
+    fields = ("source", "manifest")
+    if proof.get("schema") == "factory.first-proof.native.v1":
+        if proof["status"] != "INCOMPLETE" and proof["snapshot_sha256"] != _sha(
+            sorted(data["source_packets"], key=lambda packet: packet["path"])
+        ):
+            raise ValueError("Checkpoint native proof failed snapshot binding")
+        manifest = data.get("native_manifest")
+        fields += ("test",)
+    elif proof.get("schema") == "factory.first-proof.typescript.v1":
+        manifest = data.get("typescript_manifest")
+    else:
         validate_e2e_proof_receipt(proof)
         return
     payload = {key: value for key, value in proof.items() if key != "receipt_sha256"}
@@ -3744,12 +3760,13 @@ def _validate_t3_checkpoint_proof(data: dict) -> None:
     if (
         proof["receipt_sha256"] != _sha(payload)
         or proof["status"] != data["status"]
-        or hashes.get(proof["source_path"]) != proof["source_sha256"]
-        or hashes.get(proof["manifest_path"]) != proof["manifest_sha256"]
-    ):
-        raise ValueError(
-            "Checkpoint JavaScript or TypeScript proof failed receipt binding"
+        or manifest != proof["manifest_path"]
+        or any(
+            hashes[proof[f"{field}_path"]] != proof[f"{field}_sha256"]
+            for field in fields
         )
+    ):
+        raise ValueError("Checkpoint reviewed proof failed receipt binding")
 
 
 def _t3_worktree_head(root: Path) -> str:
@@ -3790,13 +3807,13 @@ def _t3_checkpoint_read(path: Path, root: Path, checkpoint: dict) -> dict:
 
 
 def _read_selected_t3_proof(
-    path: Path, root: Path, checkpoint: dict, manifest: Path | None
+    path: Path, root: Path, checkpoint: dict, selection: dict[str, str]
 ) -> dict:
     receipt = _t3_checkpoint_read(path, root, checkpoint)
     if (
-        manifest is not None
-        and receipt["status"] in {"CAUGHT", "MISSED", "SKIPPED"}
-        and receipt.get("typescript_manifest") != manifest.as_posix()
+        selection
+        and receipt["status"] in {"CAUGHT", "MISSED", "SKIPPED", "INCOMPLETE"}
+        and any(receipt.get(key) != value for key, value in selection.items())
     ):
         raise ValueError(
             "This generation already has a different proof. Use the next checkpoint."
@@ -3812,17 +3829,24 @@ def t3_checkpoint_first_proof(
     python: str | None = None,
     status_only: bool = False,
     typescript_manifest: Path | None = None,
+    native_manifest: Path | None = None,
 ) -> dict:
     """Run once on an exact T3 checkpoint pair or read its still-current outcome."""
     root = root.resolve(strict=True)
     checkpoint = _t3_checkpoint_identity(root, input_path)
-    if typescript_manifest is not None:
-        typescript_manifest = _workspace_path(root, typescript_manifest).relative_to(
-            root
+    if typescript_manifest is not None and native_manifest is not None:
+        raise ValueError("Select one reviewed manifest per checkpoint")
+    selection = {
+        key: _workspace_path(root, value).relative_to(root).as_posix()
+        for key, value in (
+            ("typescript_manifest", typescript_manifest),
+            ("native_manifest", native_manifest),
         )
+        if value is not None
+    }
     path = store.expanduser() / (_sha(checkpoint) + ".json")
     if status_only or path.exists():
-        return _read_selected_t3_proof(path, root, checkpoint, typescript_manifest)
+        return _read_selected_t3_proof(path, root, checkpoint, selection)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     lock = path.with_suffix(".pending")
     try:
@@ -3834,10 +3858,10 @@ def t3_checkpoint_first_proof(
         ) from exc
     try:
         if path.is_file():
-            return _read_selected_t3_proof(path, root, checkpoint, typescript_manifest)
+            return _read_selected_t3_proof(path, root, checkpoint, selection)
         worktree_head = _t3_worktree_head(root)
         result, proof, packets = _t3_checkpoint_proof(
-            root, checkpoint, python, typescript_manifest
+            root, checkpoint, python, selection
         )
         if _t3_worktree_head(root) != worktree_head:
             raise ValueError("Worktree HEAD changed while First Proof was running")
@@ -3849,8 +3873,7 @@ def t3_checkpoint_first_proof(
             "source_packets": packets,
             "worktree_head": worktree_head,
         }
-        if typescript_manifest is not None:
-            receipt["typescript_manifest"] = typescript_manifest.as_posix()
+        receipt.update(selection)
         receipt["receipt_sha256"] = _sha(receipt)
         _atomic_json(path, receipt)
         return receipt
@@ -3950,11 +3973,18 @@ def _t3_mission_feedback(receipt: dict, head: str) -> dict:
     action = {
         "CAUGHT": "Review the proof receipt and continue the mission.",
         "MISSED": "Review First Proof and add an assertion for the changed behavior.",
-        "SKIPPED": "Add or select a test that reaches a changed Python function.",
+        "SKIPPED": "Select a proof covering a source change in the current checkpoint.",
         "INCOMPLETE": "Record a new T3 checkpoint and rerun First Proof to bind HEAD.",
         "NO_CURRENT_PROOF": "Run First Proof against the current ready checkpoint.",
     }[status]
     current = status in {"CAUGHT", "MISSED", "SKIPPED"}
+    if (
+        status == "INCOMPLETE"
+        and receipt.get("native_manifest")
+        and "worktree_head" in receipt
+    ):
+        action = "Inspect the native runner evidence and rerun on a new checkpoint."
+        current = True
     return {
         "status": status,
         "failed_stage": "first-proof" if status == "MISSED" else None,

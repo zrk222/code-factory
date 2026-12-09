@@ -1081,3 +1081,5 @@ Durable SpecLine gate receipts for focused feature work.
 - [2026-12-08 06:44] GATE spec harness-e2e approver=human strict=True sha=032cff1157d2f7f3
 - [2026-12-08 06:44] GATE plan harness-e2e approver=human tasks=3 sha=032cff1157d2f7f3
 - [2026-12-08 06:50] GATE plan harness-e2e approver=human tasks=4 sha=032cff1157d2f7f3
+- [2026-12-09 07:06] GATE spec polyglot-first-proof approver=codex strict=True sha=b1b844e436bc83f7
+- [2026-12-09 07:06] GATE plan polyglot-first-proof approver=codex tasks=7 sha=b1b844e436bc83f7
