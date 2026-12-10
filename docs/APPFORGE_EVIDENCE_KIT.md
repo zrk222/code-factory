@@ -98,3 +98,42 @@ hash-valid gate receipts plus a current Oracle authority receipt for the same ca
 
 See [Submission Assurance](APPFORGE_SUBMISSION_ASSURANCE.md) for the final
 Markdown/PDF dossier command and its strict authority boundary.
+# Returning evidence from mobile CI
+
+Run the build or capture in your existing CI account. Have that workflow export
+the completed artifacts into the AppForge workspace with relative paths and SHA-256
+digests. Keep credentials and URLs with signed query strings in the CI account.
+
+On a strict Mobile Evidence contract, add a `provider_preflights` map. Each key
+selects a required provider and platform, and its value is a reviewed
+`{"path": "...", "sha256": "..."}` reference. Add the matching `provider_results`
+map to the Mobile Evidence input after CI finishes. The export shape is defined
+in the [AppForge evidence schema](schemas/factory.appforge.evidence.schema.json).
+
+| Key | Reviewed preflight | Completed CI export |
+| --- | --- | --- |
+| `eas:ios` | Receipt from `factory appforge eas` | Completed build ID, build profile, submission profile and App Store Connect app ID, matching IPA, and build report. |
+| `codemagic:ios`, `codemagic:android` | `factory.appforge.codemagic-preflight.v1` document with candidate, `config` reference to `codemagic.yaml`, and a named workflow | Completed build ID, workflow name, matching binary, and build report. Use the actual CI commit as the candidate source commit. |
+| `fastlane:ios` | Capture receipt from `factory appforge fastlane-capture` | Completed capture ID, capture mode, matching IPA, and reviewed `media_contract` and `media_evidence` references. Raw frames must cover the exact sealed set and capture IDs. |
+
+EAS identity uses the keys `build`, `submit`, and `asc_app_id`. Codemagic uses
+`workflow`. Fastlane uses `capture_mode`. EAS and Codemagic require a
+`build_report` artifact and can include `test_report`, `update_manifest`, and
+`submission_report` as supporting artifacts. A submission report records
+supplied evidence and grants no store authority. Use file bytes for the
+digest instead of a provider's metadata checksum.
+
+```sh
+factory appforge mobile-evidence --candidate .factory/appforge/kit-42/release-candidate.json \
+  --contract .factory/appforge/kit-42/mobile-contract.json \
+  --evidence .factory/appforge/kit-42/observations.json
+factory appforge next
+```
+
+The command checks that completed exports match the preflight, current inputs,
+candidate and independently identified platform binary. Fastlane also replays
+Store Media against the exported frames. Device First Proof still supplies
+the device assertions for an explicit release workflow. The verified provider
+references become part of the mobile receipt and its dossier replay. An absent
+or changed export blocks a required provider. Treat the source and accuracy
+of each CI export as properties of the producer and its trust controls.

@@ -246,6 +246,50 @@
       ],
       "read_only": true,
       "safe_to_skip": false
+    },
+    {
+      "name": "ci-evidence-continuity",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "--junitxml=.factory/github-proof-review/ci-evidence-continuity.xml",
+        "tests/test_appforge_eas.py::test_completed_eas_export_uses_reviewed_candidate_profile_and_app_id",
+        "tests/test_appforge_mobile_evidence.py::test_provider_return_replays_through_mobile_and_t3",
+        "tests/test_appforge_submission_assurance.py::test_completed_fastlane_return_replays_exact_store_media",
+        "tests/test_studio.py::test_hsf_oracle_replay_is_checkpoint_bound_and_fails_closed"
+      ],
+      "inputs": [
+        ".github/workflows/factory-pr-proof-review.yml",
+        "context/PROGRESS.md",
+        "docs/APPFORGE_EVIDENCE_KIT.md",
+        "docs/T3_CODE.md",
+        "docs/schemas/factory.appforge.evidence.schema.json",
+        "evidence/core-proof-review-request.json",
+        "factoryline/adoption.py",
+        "factoryline/appforge_eas.py",
+        "factoryline/appforge_fastlane_capture.py",
+        "factoryline/appforge_mobile_evidence.py",
+        "factoryline/appforge_store_media.py",
+        "factoryline/cli_studio.py",
+        "factoryline/studio.py",
+        "plans/mobile-agent-assurance.md",
+        "scripts/t3_checkpoint_projection.mjs",
+        "scripts/t3_checkpoint_projection.test.mjs",
+        "specs/mobile-agent-assurance.md",
+        "t3.json",
+        "tests/test_appforge_eas.py",
+        "tests/test_appforge_fastlane_capture.py",
+        "tests/test_appforge_mobile_evidence.py",
+        "tests/test_appforge_submission_assurance.py",
+        "tests/test_studio.py"
+      ],
+      "outputs": [
+        ".factory/github-proof-review/ci-evidence-continuity.xml"
+      ],
+      "read_only": true,
+      "safe_to_skip": false
     }
   ]
 }

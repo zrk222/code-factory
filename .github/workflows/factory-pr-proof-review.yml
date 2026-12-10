@@ -114,8 +114,11 @@ jobs:
           ]
           if gates:
               packages = ["pytest==9.0.2", "code-factory-2-forge==0.10.9"]
-              if any(gate["name"] == "mobile-agent-assurance" for gate in gates):
-                  packages.extend(["code-factory-3-compile==0.6.0", "langgraph==1.3.1"])
+              names = {gate["name"] for gate in gates}
+              if {"mobile-agent-assurance", "ci-evidence-continuity"} & names:
+                  packages.append("code-factory-3-compile==0.6.0")
+              if "mobile-agent-assurance" in names:
+                  packages.append("langgraph==1.3.1")
               subprocess.run([
                   sys.executable,
                   "-m",

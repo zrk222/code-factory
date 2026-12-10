@@ -639,7 +639,7 @@ def _write_media_receipt(
 
 
 def verify_store_media(
-    root: Path, contract_path: Path, evidence_path: Path, out_path: Path
+    root: Path, contract_path: Path, evidence_path: Path, out_path: Path | None
 ) -> dict[str, Any]:
     """Verify image artifacts, candidate binding, and stated journey coverage."""
     workspace = Path(root).resolve()
@@ -678,4 +678,6 @@ def verify_store_media(
         grouped,
         findings,
     )
+    if out_path is None:
+        return {**core, "receipt_sha256": _sha(core)}
     return _write_media_receipt(workspace, out_path, core)

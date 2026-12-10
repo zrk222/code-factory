@@ -455,11 +455,43 @@ def _decision_in_force(root: Path, path: Path) -> dict:
     changed, bound = _decision_inputs(root, record)
     if changed:
         return {**row, "state": "drifted", "changed": changed}
-    return {
+    verified = {
         **row,
         **_decision_status(
             record, bound, _decision_coverage, _decision_proof, _decision_rows
         ),
+    }
+    return _decision_oracle_status(root, record, verified)
+
+
+def _decision_oracle_status(root: Path, record: dict, row: dict) -> dict:
+    """Recheck declared oracle evidence and expose its review state without facts."""
+    from .cli_studio import _decision_oracle
+
+    source = root / row["source"]
+    manifest = source.with_name(source.name + ".oracle.json")
+    saved = record.get("oracle_replay", {})
+    if not (saved or manifest.exists() or manifest.is_symlink()):
+        return row
+    current = saved
+    if saved.get("state") == "verified":
+        current = _decision_oracle(
+            root, source, record, replays=1, expected_manifest=saved["manifest_sha256"]
+        )
+        if current == saved:
+            row["input_sha256"][current["manifest"]] = current["manifest_sha256"]
+            return {**row, "oracle_replay": current}
+    return {
+        **row,
+        "state": "blocked",
+        "changed": ["oracle replay"],
+        "oracle_replay": {
+            "state": "blocked",
+            "next_action": current.get(
+                "next_action",
+                "Review the pinned oracle evidence and recompile the table.",
+            ),
+        },
     }
 
 
@@ -2452,7 +2484,9 @@ list.replaceChildren(...values.map(item=>{{
   const title=document.createElement('strong');title.textContent=item.workflow+' · '+item.state;
   const detail=document.createElement('p');detail.className='empty-data';
   const coverage=item.decision_rows ? (item.decision_rows-item.uncovered_rows.length)+'/'+item.decision_rows+' rows tested' : '';
-  detail.textContent=[coverage,item.compiler,item.compiled_at].filter(Boolean).join(' · ');
+  const oracle=item.oracle_replay;
+  const oracleLabel=oracle?.state==='verified'?'Oracle replay verified':oracle?.next_action;
+  detail.textContent=[coverage,oracleLabel,item.compiler,item.compiled_at].filter(Boolean).join(' · ');
   card.append(title,detail);
   if(item.uncovered_rows?.length || item.changed?.length){{
     const gap=document.createElement('p');gap.textContent=item.uncovered_rows?.length

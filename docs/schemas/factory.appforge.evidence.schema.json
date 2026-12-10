@@ -17,6 +17,12 @@
     },
     {
       "$ref": "#/$defs/outcomeLabels"
+    },
+    {
+      "$ref": "#/$defs/providerReturn"
+    },
+    {
+      "$ref": "#/$defs/codemagicPreflight"
     }
   ],
   "$defs": {
@@ -447,6 +453,94 @@
               }
             }
           }
+        }
+      }
+    },
+    "providerReturn": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "candidate",
+        "provider",
+        "platform",
+        "status",
+        "run_id",
+        "preflight_sha256",
+        "identity",
+        "binary",
+        "artifacts"
+      ],
+      "properties": {
+        "schema": {
+          "const": "factory.appforge.provider-return.v1"
+        },
+        "candidate": {
+          "$ref": "#/$defs/candidate"
+        },
+        "provider": {
+          "enum": [
+            "eas",
+            "codemagic",
+            "fastlane"
+          ]
+        },
+        "platform": {
+          "enum": [
+            "ios",
+            "android"
+          ]
+        },
+        "status": {
+          "const": "completed"
+        },
+        "run_id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]*$",
+          "maxLength": 120
+        },
+        "preflight_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "identity": {
+          "type": "object"
+        },
+        "binary": {
+          "$ref": "#/$defs/artifact"
+        },
+        "artifacts": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 4,
+          "additionalProperties": {
+            "$ref": "#/$defs/artifact"
+          }
+        }
+      }
+    },
+    "codemagicPreflight": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "candidate",
+        "config",
+        "workflow"
+      ],
+      "properties": {
+        "schema": {
+          "const": "factory.appforge.codemagic-preflight.v1"
+        },
+        "candidate": {
+          "$ref": "#/$defs/candidate"
+        },
+        "config": {
+          "$ref": "#/$defs/artifact"
+        },
+        "workflow": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
         }
       }
     }

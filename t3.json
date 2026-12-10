@@ -17,6 +17,11 @@
       "icon": "lint"
     },
     {
+      "name": "Check AppForge delivery",
+      "command": "factory appforge next --root .",
+      "icon": "test"
+    },
+    {
       "name": "Open Code Factory activity",
       "command": "factory studio --activity --no-browser --root .",
       "icon": "play",

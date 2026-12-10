@@ -26,6 +26,13 @@ Extend AppForge's release evidence to Android and connect LangGraph's live runti
 - When `approved_device_mutant_fails_the_named_assertion` is true, Device First Proof shall return `APPFORGE_DEVICE_FIRST_PROOF_CAUGHT`.
 - If `initialized_mobile_candidate_uses_legacy_release_evidence` is true, Assembly shall return `RELEASE_CONTRACT_MOBILE_WORKFLOW_REQUIRED`.
 
+- When `provider_results_match_pins` is true, Mobile Evidence shall return `APPFORGE_MOBILE_EVIDENCE_READY`.
+- If `provider_results_are_missing_or_drifted` is true, Mobile Evidence shall return `APPFORGE_PROVIDER_RESULT_BLOCKED`.
+- When `mission_delivery_evidence_matches_checkpoint` is true, T3 shall return `delivery_proof`.
+- If `mission_delivery_evidence_is_stale` is true, T3 shall return `drifted`.
+- When `signed_oracle_facts_replay_consistently` is true, HSF shall return `active`.
+- If `required_oracle_evidence_is_unavailable` is true, HSF shall return `blocked`.
+
 ### Acceptance criteria (Gherkin)
 ```gherkin
 Scenario: Android adaptive source and reviewed merged manifest
@@ -85,6 +92,36 @@ Scenario: a selected mobile profile cannot fall back to legacy evidence
   Given `initialized_mobile_candidate_uses_legacy_release_evidence` is true
   When Assembly verifies the approved release contract
   Then the gate returns `RELEASE_CONTRACT_MOBILE_WORKFLOW_REQUIRED`
+
+Scenario: reviewed CI return matches the candidate
+  Given `provider_results_match_pins` is true
+  When Mobile Evidence verifies the exports for the required platforms
+  Then the verifier returns `APPFORGE_MOBILE_EVIDENCE_READY`
+
+Scenario: drifted or omitted CI return
+  Given `provider_results_are_missing_or_drifted` is true
+  When Mobile Evidence validates the required continuity references
+  Then the verifier records `APPFORGE_PROVIDER_RESULT_BLOCKED`
+
+Scenario: delivery receipt is useful inside T3
+  Given `mission_delivery_evidence_matches_checkpoint` is true
+  When T3 reads the current local mission
+  Then the mission exposes `delivery_proof`
+
+Scenario: rewind or working source drift
+  Given `mission_delivery_evidence_is_stale` is true
+  When T3 reads the current local mission
+  Then the delivery proof state is `drifted`
+
+Scenario: replay an HSF decision from pinned facts
+  Given `signed_oracle_facts_replay_consistently` is true
+  When HSF verifies and replays the declared decision
+  Then the decision state is `active`
+
+Scenario: pin or replay evidence is absent
+  Given `required_oracle_evidence_is_unavailable` is true
+  When HSF verifies the declared decision
+  Then the decision state is `blocked`
 ```
 
 ## SHOULD — Technical/structural

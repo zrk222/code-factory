@@ -2932,6 +2932,155 @@ def test_related_decision_sources_resolves_project_goldens(tmp_path):
         _related_decision_sources(tmp_path, ["billing/goldens/removed/cases.jsonl"])
 
 
+def _install_oracle_fixture(root, record):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from hsf.registry.artifacts import store_artifact
+
+    from factoryline import canonical_json_bytes, canonical_sha, sha256_hex
+
+    key = Ed25519PrivateKey.generate()
+    directory = root / "oracle-evidence" / "entitlement"
+    artifact = (root / record["artifact"]["path"]).read_bytes()
+    signed, _digest = store_artifact(
+        artifact.decode("utf-8"),
+        directory,
+        "entitlement",
+        signing_key=key.private_bytes_raw(),
+    )
+    signed.rename(directory / "decision.py")
+    signed.with_suffix(".py.sig").rename(directory / "decision.py.sig")
+    evidence = {
+        "artifact": ("decision.py", artifact),
+        "signature": ("decision.py.sig", (directory / "decision.py.sig").read_bytes()),
+        "public_key": ("issuer.ed25519", key.public_key().public_bytes_raw()),
+        "facts": ("facts.json", canonical_json_bytes({"paid": True, "member": True})),
+    }
+    for filename, content in evidence.values():
+        (directory / filename).write_bytes(content)
+    manifest = root / "specs/entitlement.yaml.oracle.json"
+    manifest.write_bytes(
+        canonical_json_bytes(
+            {
+                "schema": "factory.hsf-oracle-pins.v1",
+                "source_sha256": record["source"]["sha256"],
+                "expected_output_sha256": canonical_sha(
+                    {"status": "APPROVED", "reason": "Paid Access"}
+                ),
+                **{
+                    label: sha256_hex(content)
+                    for label, (_name, content) in evidence.items()
+                },
+            }
+        )
+    )
+    return manifest, directory
+
+
+def test_hsf_oracle_replay_is_checkpoint_bound_and_fails_closed(tmp_path, capsys):
+    import inspect
+    import shutil
+    import subprocess
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from factoryline import canonical_sha, sha256_hex
+    from factoryline.adoption import _t3_mission_decision
+    from factoryline.cli_studio import (
+        _decision_oracle,
+        _related_decision_sources,
+        _run_decisions,
+    )
+    from factoryline.studio import _decisions_in_force
+
+    runtime = pytest.importorskip("hsf.runtime")
+    if (
+        shutil.which("hsf") is None
+        or "structured_only" not in inspect.signature(runtime.Orchestrator).parameters
+    ):
+        pytest.skip("HSF signed structured runtime is required")
+    demo = Path(__file__).resolve().parents[1] / "examples" / "decision-tables"
+    shutil.copytree(demo, tmp_path, dirs_exist_ok=True)
+    source = "specs/entitlement.yaml"
+    assert _run_decisions(tmp_path, None, source) == 0
+    baseline = json.loads(capsys.readouterr().out)["compiled"][0]
+    manifest, directory = _install_oracle_fixture(tmp_path, baseline)
+    assert _decisions_in_force(tmp_path)[0]["state"] == "blocked"
+    assert _run_decisions(tmp_path, None, source) == 0
+    replay = json.loads(capsys.readouterr().out)["compiled"][0]["oracle_replay"]
+    assert replay["state"] == "verified"
+    assert set(replay) == {"state", "manifest", "manifest_sha256", "output_sha256"}
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=tmp_path, text=True).strip()
+
+    git("init")
+    git("config", "--local", "core.autocrlf", "false")
+    git("add", "--", "specs", "goldens")
+    git(
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.test",
+        "commit",
+        "-m",
+        "Bind the oracle pins",
+    )
+    head = git("rev-parse", "HEAD")
+    [current] = _decisions_in_force(tmp_path)
+    assert current["state"] == "active"
+    t3 = _t3_mission_decision(tmp_path, "entitlement", head, head)
+    assert t3["state"] == "active" and t3["oracle_replay"] == replay
+    assert t3["input_sha256"][replay["manifest"]] == replay["manifest_sha256"]
+    stale = _t3_mission_decision(tmp_path, "entitlement", head, "f" * 40)
+    assert stale["state"] == "drifted"
+    assert stale["oracle_replay"]["state"] == "blocked"
+    assert "output_sha256" not in stale["oracle_replay"]
+
+    original = manifest.read_bytes()
+    wrong_output = canonical_sha({"status": "DENIED", "reason": "Wrong decision"})
+    manifest.write_text(
+        json.dumps({**json.loads(original), "expected_output_sha256": wrong_output}),
+        encoding="utf-8",
+    )
+    assert (
+        _decision_oracle(tmp_path, tmp_path / source, baseline, 1)["state"] == "blocked"
+    )
+    issuer = directory / "issuer.ed25519"
+    original_key = issuer.read_bytes()
+    wrong_key = Ed25519PrivateKey.generate().public_key().public_bytes_raw()
+    issuer.write_bytes(wrong_key)
+    manifest.write_text(
+        json.dumps({**json.loads(original), "public_key": sha256_hex(wrong_key)}),
+        encoding="utf-8",
+    )
+    assert (
+        _decision_oracle(tmp_path, tmp_path / source, baseline, 1)["state"] == "blocked"
+    )
+    issuer.write_bytes(original_key)
+    manifest.write_bytes(original)
+    assert (
+        _t3_mission_decision(tmp_path, "entitlement", head, head)["state"] == "active"
+    )
+
+    facts = directory / "facts.json"
+    assert _related_decision_sources(
+        tmp_path, [facts.relative_to(tmp_path).as_posix()]
+    ) == {tmp_path / source}
+    facts.write_bytes(b'{"paid":false,"member":true}')
+    assert (
+        _t3_mission_decision(tmp_path, "entitlement", head, head)["state"] == "blocked"
+    )
+    assert _run_decisions(tmp_path, None, source) == 2
+    assert (
+        json.loads(capsys.readouterr().out)["compiled"][0]["oracle_replay"]["state"]
+        == "blocked"
+    )
+    manifest.unlink()
+    with pytest.raises(StudioRequestError, match="missing"):
+        _related_decision_sources(tmp_path, [replay["manifest"]])
+    assert _decisions_in_force(tmp_path)[0]["state"] == "blocked"
+
+
 def test_t3_mission_decision_shares_active_proof_only_at_its_checkpoint(tmp_path):
     import shutil
     import subprocess

@@ -208,6 +208,8 @@ def _validate_contract_identity(
         fields.add("candidate_reports_required")
         if value.get("release_workflow_required") is True:
             fields.add("release_workflow_required")
+        if "provider_preflights" in value:
+            fields.add("provider_preflights")
     if set(value) != fields or value.get("candidate") != candidate:
         raise RevenueForgeError(
             "APPFORGE_MOBILE_EVIDENCE_CONTRACT_INVALID",
@@ -296,7 +298,28 @@ def _contract(value: dict[str, Any], candidate: dict[str, str]) -> dict[str, Any
         "production_thresholds": numeric,
         "candidate_reports_required": value.get("candidate_reports_required") is True,
         "release_workflow_required": value.get("release_workflow_required") is True,
+        "provider_preflights": _provider_preflights(
+            value["provider_preflights"], platforms
+        )
+        if "provider_preflights" in value
+        else {},
     }
+
+
+def _provider_preflights(value: object, platforms: list[str]) -> dict:
+    from .appforge_eas import PROVIDER_PREFLIGHTS
+
+    if (
+        not isinstance(value, dict)
+        or not value
+        or set(value) - set(PROVIDER_PREFLIGHTS)
+        or any(key.split(":")[1] not in platforms for key in value)
+    ):
+        raise RevenueForgeError(
+            "APPFORGE_PROVIDER_RESULT_BLOCKED",
+            "configure a supported CI provider for each named platform",
+        )
+    return value
 
 
 def _candidate_workflow(value: dict, contract: dict) -> None:
@@ -732,23 +755,78 @@ def _required_evidence(platforms: list[str]) -> dict[str, set[str]]:
     return gates
 
 
-def _validate_reports(
-    contract: dict[str, Any], evidence: dict[str, Any], root: Path
-) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
-    findings: list[dict[str, str]] = []
+def _provider_findings(
+    root: Path, contract: dict, evidence: dict, verified: dict, binaries: dict
+) -> tuple[list[dict], list[dict]]:
+    from .appforge_eas import verify_provider_return
+
+    preflights = contract["provider_preflights"]
+    if not preflights:
+        return [], []
+    returned = evidence.get("provider_results")
+    code = "APPFORGE_PROVIDER_RESULT_BLOCKED"
+    if not isinstance(returned, dict) or returned.keys() != preflights.keys():
+        return [], [
+            {"code": code, "detail": "export a result for every pinned CI preflight"}
+        ]
+    results, findings = [], []
+    for key, anchor in sorted(preflights.items()):
+        try:
+            results.append(
+                verify_provider_return(
+                    root,
+                    contract["candidate"],
+                    key,
+                    anchor,
+                    returned[key],
+                    verified=verified,
+                    binaries=binaries,
+                )
+            )
+        except (
+            RevenueForgeError,
+            OSError,
+            TypeError,
+            ValueError,
+            KeyError,
+            AttributeError,
+        ):
+            findings.append(
+                {
+                    "code": code,
+                    "detail": f"{key} export is invalid, stale or differs from its reviewed preflight",
+                }
+            )
+    return results, findings
+
+
+def _mobile_evidence_fields(contract: dict) -> set[str]:
     fields = {"schema", "candidate", "contract_sha256", "reports"}
-    strict = contract["candidate_reports_required"]
-    if strict:
+    if contract["candidate_reports_required"]:
         fields.add("privacy")
     if contract["release_workflow_required"]:
         fields.update(("mobile_spec", "device_proofs"))
+    return fields
+
+
+def _validate_reports(
+    contract: dict[str, Any], evidence: dict[str, Any], root: Path
+) -> tuple[list[dict], list[dict], list[dict]]:
+    findings: list[dict[str, str]] = []
+    fields = _mobile_evidence_fields(contract)
+    if contract["provider_preflights"] and "provider_results" in evidence:
+        fields.add("provider_results")
     if set(evidence) != fields or evidence.get("candidate") != contract["candidate"]:
-        return [], [
-            {
-                "code": "APPFORGE_MOBILE_EVIDENCE_BINDING_INVALID",
-                "detail": "evidence must bind the exact candidate and fixed fields",
-            }
-        ]
+        return (
+            [],
+            [],
+            [
+                {
+                    "code": "APPFORGE_MOBILE_EVIDENCE_BINDING_INVALID",
+                    "detail": "evidence must bind the exact candidate and fixed fields",
+                }
+            ],
+        )
     supplied = _digest(evidence.get("contract_sha256"), "evidence.contract_sha256")
     if supplied != contract["contract_sha256"]:
         findings.append(
@@ -759,12 +837,17 @@ def _validate_reports(
         )
     raw_reports = evidence.get("reports")
     if not isinstance(raw_reports, list) or not raw_reports or len(raw_reports) > 32:
-        return [], findings + [
-            {
-                "code": "APPFORGE_MOBILE_EVIDENCE_REPORTS_MISSING",
-                "detail": "evidence must contain 1-32 source-bound reports",
-            }
-        ]
+        return (
+            [],
+            [],
+            findings
+            + [
+                {
+                    "code": "APPFORGE_MOBILE_EVIDENCE_REPORTS_MISSING",
+                    "detail": "evidence must contain 1-32 source-bound reports",
+                }
+            ],
+        )
     reports: list[dict[str, Any]] = []
     verified: dict[Path, tuple[str, int]] = {}
     binaries: dict[str, str] = {}
@@ -773,7 +856,7 @@ def _validate_reports(
         findings.extend(errors)
         if report:
             reports.append(report)
-    if strict:
+    if contract["candidate_reports_required"]:
         findings.extend(
             _candidate_evidence_findings(
                 contract, evidence["privacy"], root, verified, binaries
@@ -783,7 +866,10 @@ def _validate_reports(
         findings.extend(
             _mobile_workflow_findings(root, contract, evidence, verified, binaries)
         )
-    return reports, findings
+    returned, provider_issues = _provider_findings(
+        root, contract, evidence, verified, binaries
+    )
+    return reports, findings + provider_issues, returned
 
 
 def _verify_mobile_spec(
@@ -1076,7 +1162,7 @@ def verify_mobile_evidence(
     _candidate_workflow(candidate_input, contract)
     contract["contract_sha256"] = _file_sha(contract_source)
     evidence, evidence_source = _read(workspace, evidence_path, EVIDENCE_SCHEMA)
-    reports, findings = _validate_reports(contract, evidence, workspace)
+    reports, findings, returned = _validate_reports(contract, evidence, workspace)
     findings.extend(_findings(contract, reports))
     findings.sort(key=lambda item: (item["code"], item["detail"]))
     core: dict[str, Any] = {
@@ -1103,6 +1189,7 @@ def verify_mobile_evidence(
             "sha256": _file_sha(evidence_source),
         },
         "reports": reports,
+        **({"provider_returns": returned} if contract["provider_preflights"] else {}),
         "findings": findings,
         "release_chain_states": {
             stage: sorted({report["release_stages"][stage] for report in reports})
@@ -1262,6 +1349,10 @@ def _project_mobile_receipt(workspace: Path, path: Path) -> dict[str, Any] | Non
             "candidate": value.get("candidate"),
             "receipt_sha256": value.get("receipt_sha256"),
             "finding_count": len(value.get("findings", [])),
+            "provider_returns": [
+                {"provider": item["provider"], "state": item["state"]}
+                for item in verified.get("provider_returns", [])
+            ],
         }
     except (
         OSError,
@@ -1300,10 +1391,14 @@ def verify_mobile_evidence_receipt(root: Path, receipt_path: Path) -> dict[str, 
         contract = _bound_contract(workspace, value.get("contract"), candidate)
         _candidate_workflow(candidate_input, contract)
         evidence, _source = _bound_evidence(workspace, value.get("evidence_source"))
-        reports, findings = _validate_reports(contract, evidence, workspace)
+        reports, findings, returned = _validate_reports(contract, evidence, workspace)
         findings.extend(_findings(contract, reports))
         findings.sort(key=lambda item: (item["code"], item["detail"]))
-        if findings or reports != value.get("reports"):
+        if (
+            findings
+            or reports != value.get("reports")
+            or returned != value.get("provider_returns", [])
+        ):
             raise RevenueForgeError(
                 "APPFORGE_MOBILE_EVIDENCE_RECEIPT_STALE",
                 "replayed evidence differs from the sealed receipt",
@@ -1311,6 +1406,7 @@ def verify_mobile_evidence_receipt(root: Path, receipt_path: Path) -> dict[str, 
         return {
             **_mobile_receipt_success(supplied, candidate),
             "release_workflow_required": contract["release_workflow_required"],
+            **({"provider_returns": returned} if returned else {}),
         }
     except (
         RevenueForgeError,
