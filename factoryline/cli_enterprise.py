@@ -8,6 +8,7 @@ import hmac
 import json
 import logging
 import secrets
+import sys
 import threading
 import time
 from dataclasses import dataclass
@@ -456,6 +457,33 @@ def add_commercial_parser(sub: Any) -> None:
         default=None,
         help="entitlement service URL (default: $FACTORY_ENTITLEMENT_SERVICE_URL or http://127.0.0.1:8765)",
     )
+    activate.add_argument(
+        "--no-save-refresh",
+        action="store_true",
+        help="do not store activation binding for automatic/CLI renewal refresh",
+    )
+
+    refresh = commercial_sub.add_parser(
+        "refresh",
+        help="refresh an imported entitlement from the entitlement service after billing renewal",
+    )
+    refresh.add_argument(
+        "--license-key",
+        default=None,
+        help="license key override (defaults to $FACTORY_LICENSE_KEY or saved activation binding)",
+    )
+    refresh.add_argument(
+        "--service-url",
+        default=None,
+        help="entitlement service URL override (defaults to $FACTORY_ENTITLEMENT_SERVICE_URL or saved activation binding)",
+    )
+    refresh.add_argument("--json", action="store_true")
+
+    doctor = commercial_sub.add_parser(
+        "doctor",
+        help="diagnose commercial seat subject alignment, trust-root pin, and renewal state",
+    )
+    doctor.add_argument("--json", action="store_true")
 
     serve = commercial_sub.add_parser(
         "serve",
@@ -509,9 +537,15 @@ def _commercial_plan_payload(args: Any, policy_mod: Any, commercial_mode: Any) -
 def _commercial_entitlements_payload(
     args: Any, now: datetime, product: str, load_entitlements: Any
 ) -> dict:
+    from .cli_bootstrap import resolve_commercial_subject_info
+    from .enterprise_receipts import entitlement_lifecycle, load_activation_binding
+
     rows = []
     for entitlement in load_entitlements():
-        row = entitlement.as_dict()
+        row = {
+            **entitlement.as_dict(),
+            **entitlement_lifecycle(entitlement, now=now),
+        }
         if args.subject:
             row["covers_subject_now"] = entitlement.covers(
                 subject=args.subject,
@@ -520,7 +554,16 @@ def _commercial_entitlements_payload(
                 now=now,
             )
         rows.append(row)
-    return {"entitlements": rows, "count": len(rows)}
+    alignment = resolve_commercial_subject_info()
+    return {
+        "entitlements": rows,
+        "count": len(rows),
+        "resolved_subject": alignment["subject"],
+        "refresh_configured": load_activation_binding() is not None,
+        "subject_alignment_warnings": (
+            [alignment["warning"]] if alignment.get("warning") else []
+        ),
+    }
 
 
 def _commercial_usage_payload(
@@ -554,9 +597,136 @@ def _commercial_usage_payload(
     }
 
 
+def _import_service_activation_payload(
+    payload: dict[str, Any],
+    *,
+    service_url: str,
+    license_key: str,
+    home: str | Path | None = None,
+    save_binding: bool = True,
+) -> tuple[Any, bool]:
+    import tempfile
+
+    from .enterprise_receipts import import_entitlement, save_activation_binding
+
+    with tempfile.TemporaryDirectory() as tmp:
+        envelope_path = Path(tmp) / "entitlement.json"
+        trust_root_path = Path(tmp) / "trust-root.json"
+        envelope_path.write_text(json.dumps(payload["envelope"]), encoding="utf-8")
+        trust_root_path.write_text(json.dumps(payload["trust_root"]), encoding="utf-8")
+        entitlement = import_entitlement(
+            envelope_path, trust_root_path=trust_root_path, home=home
+        )
+    saved = False
+    if save_binding:
+        save_activation_binding(
+            service_url=service_url,
+            license_key=license_key,
+            subject=entitlement.subject,
+            entitlement_id=entitlement.entitlement_id,
+            not_after=entitlement.not_after.isoformat(),
+            home=home,
+        )
+        saved = True
+    return entitlement, saved
+
+
+def _latest_entitlement_not_after(home: str | Path | None = None) -> str | None:
+    from .enterprise_receipts import load_entitlements
+
+    items = load_entitlements(home)
+    if not items:
+        return None
+    return max(items, key=lambda item: item.not_after).not_after.isoformat()
+
+
+def _resolve_refresh_credentials(
+    service_url: str | None,
+    license_key: str | None,
+    home: str | Path | None,
+) -> tuple[str, str]:
+    """Resolve activation service URL and license key from args, env, or saved binding."""
+    from .enterprise_receipts import load_activation_binding
+
+    binding = load_activation_binding(home) or {}
+    url_candidates = (
+        (service_url or "").strip(),
+        os.environ.get("FACTORY_ENTITLEMENT_SERVICE_URL", "").strip(),
+        str(binding.get("service_url") or "").strip(),
+        DEFAULT_ENTITLEMENT_SERVICE_URL,
+    )
+    key_candidates = (
+        (license_key or "").strip(),
+        os.environ.get("FACTORY_LICENSE_KEY", "").strip(),
+        str(binding.get("license_key") or "").strip(),
+    )
+    resolved_url = next(
+        (v for v in url_candidates if v), DEFAULT_ENTITLEMENT_SERVICE_URL
+    )
+    resolved_key = next((v for v in key_candidates if v), "")
+    if not resolved_key:
+        raise ValueError(
+            "no license key configured for refresh; run `factory commercial "
+            "activate --license-key <key> --service-url <url>` first"
+        )
+    return resolved_url, resolved_key
+
+
+def refresh_entitlement_from_service(
+    *,
+    service_url: str | None = None,
+    license_key: str | None = None,
+    home: str | Path | None = None,
+    timeout: float = 10.0,
+) -> dict[str, Any]:
+    """Redeem the saved or supplied license key to import any renewed entitlement."""
+    from .cli_bootstrap import resolve_commercial_subject_info
+
+    resolved_url, resolved_key = _resolve_refresh_credentials(
+        service_url, license_key, home
+    )
+    previous_not_after = _latest_entitlement_not_after(home)
+    payload = activate_with_license_key(
+        service_url=resolved_url, license_key=resolved_key, timeout=timeout
+    )
+    entitlement, _ = _import_service_activation_payload(
+        payload,
+        service_url=resolved_url,
+        license_key=resolved_key,
+        home=home,
+        save_binding=True,
+    )
+    new_not_after = entitlement.not_after.isoformat()
+    alignment = resolve_commercial_subject_info(home=home)
+    return {
+        "refreshed": True,
+        "changed": previous_not_after != new_not_after,
+        "previous_not_after": previous_not_after,
+        "entitlement": entitlement.as_dict(),
+        "subject_alignment": alignment,
+    }
+
+
+def _print_activation_service_error(service_url: str, exc: Exception) -> None:
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    if status == 404:
+        print("unknown license key; check the key the operator sent you")
+    elif status == 409:
+        print(
+            "no active subscription entitlement yet; the subscription may "
+            "not be active — try again after the first payment clears"
+        )
+    else:
+        print(f"could not reach the entitlement service at {service_url}: {exc}")
+        print(
+            "the service is deployed by the operator; see "
+            "docs/commercial-model.md launch checklist"
+        )
+
+
 def _commercial_activate(args: Any) -> int:
     """Redeem a license key against the entitlement service and import it."""
-    import tempfile
+    from .cli_bootstrap import resolve_commercial_subject_info
 
     service_url = (
         args.service_url
@@ -569,35 +739,148 @@ def _commercial_activate(args: Any) -> int:
             service_url=service_url, license_key=license_key
         )
     except Exception as exc:
-        status = getattr(getattr(exc, "response", None), "status_code", None)
-        if status == 404:
-            print("unknown license key; check the key the operator sent you")
-        elif status == 409:
-            print(
-                "no active subscription entitlement yet; the subscription may "
-                "not be active — try again after the first payment clears"
-            )
-        else:
-            print(f"could not reach the entitlement service at {service_url}: {exc}")
-            print(
-                "the service is deployed by the operator; see "
-                "docs/commercial-model.md launch checklist"
-            )
+        _print_activation_service_error(service_url, exc)
         return 2
-    from .enterprise_receipts import import_entitlement
-
-    with tempfile.TemporaryDirectory() as tmp:
-        envelope_path = Path(tmp) / "entitlement.json"
-        trust_root_path = Path(tmp) / "trust-root.json"
-        envelope_path.write_text(json.dumps(payload["envelope"]), encoding="utf-8")
-        trust_root_path.write_text(json.dumps(payload["trust_root"]), encoding="utf-8")
-        entitlement = import_entitlement(envelope_path, trust_root_path=trust_root_path)
+    entitlement, refresh_saved = _import_service_activation_payload(
+        payload,
+        service_url=service_url,
+        license_key=license_key,
+        save_binding=not getattr(args, "no_save_refresh", False),
+    )
+    alignment = resolve_commercial_subject_info()
+    if not alignment["aligned"]:
+        print(
+            f"warning: {alignment['warning']} {alignment['remediation']}",
+            file=sys.stderr,
+        )
     _print_commercial(
         {
             "activated": entitlement.as_dict(),
+            "refresh_saved": refresh_saved,
+            "subject_alignment": alignment,
         },
         True,
     )
+    return 0
+
+
+def _commercial_refresh(args: Any) -> int:
+    """Refresh an imported entitlement using explicit flags or the saved binding."""
+    try:
+        result = refresh_entitlement_from_service(
+            service_url=args.service_url, license_key=args.license_key
+        )
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    except Exception as exc:
+        binding_url = (
+            args.service_url
+            or os.environ.get("FACTORY_ENTITLEMENT_SERVICE_URL")
+            or DEFAULT_ENTITLEMENT_SERVICE_URL
+        )
+        _print_activation_service_error(binding_url, exc)
+        return 2
+    alignment = result.get("subject_alignment") or {}
+    if not alignment.get("aligned", True):
+        print(
+            f"warning: {alignment['warning']} {alignment['remediation']}",
+            file=sys.stderr,
+        )
+    _print_commercial(result, True)
+    return 0
+
+
+def _commercial_doctor_payload(now: datetime) -> dict[str, Any]:
+    from .cli_bootstrap import (
+        effective_commercial_mode,
+        resolve_commercial_subject_info,
+    )
+    from .enterprise_receipts import (
+        entitlement_lifecycle,
+        load_activation_binding,
+        load_entitlements,
+        pinned_trust_root_digest,
+    )
+
+    alignment = resolve_commercial_subject_info()
+    binding = load_activation_binding()
+    pinned_digest = pinned_trust_root_digest()
+    rows = [
+        {
+            **item.as_dict(),
+            **entitlement_lifecycle(item, now=now),
+        }
+        for item in load_entitlements()
+    ]
+    issues: list[dict[str, str]] = []
+    if not pinned_digest and os.environ.get("FACTORY_COMMERCIAL_ALLOW_UNPINNED") != "1":
+        issues.append(
+            {
+                "code": "E_TRUST_ROOT_UNPINNED",
+                "message": "No commercial trust-root pin configured; offline imports will fail closed.",
+                "remediation": "Set FACTORY_COMMERCIAL_TRUST_PIN to the operator's trust-root SHA-256.",
+            }
+        )
+    if not alignment["aligned"]:
+        issues.append(
+            {
+                "code": "SUBJECT_MISMATCH",
+                "message": str(alignment["warning"]),
+                "remediation": str(alignment["remediation"]),
+            }
+        )
+    if any(row.get("needs_refresh") for row in rows):
+        issues.append(
+            {
+                "code": "ENTITLEMENT_REFRESH_DUE",
+                "message": "One or more imported entitlements are expired or expiring within 7 days.",
+                "remediation": (
+                    "Run `factory commercial refresh`."
+                    if binding is not None
+                    else "Run `factory commercial activate --service-url <url> --license-key <key>`."
+                ),
+            }
+        )
+    return {
+        "schema": "factory.commercial.doctor.v1",
+        "effective_mode": effective_commercial_mode(),
+        "trust_root_pinned": bool(pinned_digest),
+        "subject": alignment,
+        "refresh_binding": {
+            "configured": binding is not None,
+            "service_url": binding.get("service_url") if binding else None,
+            "subject": binding.get("subject") if binding else None,
+            "not_after": binding.get("not_after") if binding else None,
+            "updated_at": binding.get("updated_at") if binding else None,
+        },
+        "entitlements": rows,
+        "issues": issues,
+        "healthy": not issues,
+        "next_action": issues[0]["remediation"]
+        if issues
+        else "Commercial configuration looks healthy.",
+    }
+
+
+def _commercial_doctor(args: Any, now: datetime) -> int:
+    payload = _commercial_doctor_payload(now)
+    if getattr(args, "json", False):
+        _print_commercial(payload, True)
+        return 0
+    print(f"mode          : {payload['effective_mode']}")
+    subj = payload["subject"]
+    print(
+        f"seat subject  : {subj['subject']} (source: {subj['source']}, aligned: {subj['aligned']})"
+    )
+    rb = payload["refresh_binding"]
+    print(
+        f"refresh       : {'configured -> ' + str(rb['service_url']) if rb['configured'] else 'not configured'}"
+    )
+    print(f"entitlements  : {len(payload['entitlements'])} imported")
+    for issue in payload["issues"]:
+        print(f"  [{issue['code']}] {issue['message']} -> {issue['remediation']}")
+    print(f"next          : {payload['next_action']}")
     return 0
 
 
@@ -646,59 +929,86 @@ def _commercial_ledger_command(args: Any, now: datetime) -> int:
     return 0
 
 
+def _dispatch_commercial_cmd(
+    args: Any,
+    now: datetime,
+    policy_mod: Any,
+    commercial_mode: Any,
+    product: str,
+    import_entitlement: Any,
+    load_entitlements: Any,
+    usage_ledger: Any,
+) -> int:
+    cmd = args.commercial_cmd
+    handlers = {
+        "plan": lambda: (
+            _print_commercial(
+                _commercial_plan_payload(args, policy_mod, commercial_mode), True
+            ),
+            0,
+        )[1],
+        "usage": lambda: (
+            _print_commercial(
+                _commercial_usage_payload(args, now, usage_ledger, policy_mod), True
+            ),
+            0,
+        )[1],
+        "export": lambda: _commercial_ledger_command(args, now),
+        "reset": lambda: _commercial_ledger_command(args, now),
+        "import-entitlement": lambda: (
+            _print_commercial(
+                {
+                    "imported": import_entitlement(
+                        args.envelope, trust_root_path=args.trust_root
+                    ).as_dict()
+                },
+                True,
+            ),
+            0,
+        )[1],
+        "entitlements": lambda: (
+            _print_commercial(
+                _commercial_entitlements_payload(args, now, product, load_entitlements),
+                True,
+            ),
+            0,
+        )[1],
+        "activate": lambda: _commercial_activate(args),
+        "refresh": lambda: _commercial_refresh(args),
+        "doctor": lambda: _commercial_doctor(args, now),
+        "serve": lambda: _commercial_serve(args),
+    }
+    handler = handlers.get(cmd)
+    if handler is None:
+        print(f"unknown commercial command {cmd}")
+        return 2
+    return handler()
+
+
 def run_commercial(args: Any) -> int:
     """Execute one commercial command."""
     now = datetime.now(timezone.utc)
     from . import enterprise_enforcement as policy_mod
-    from .enterprise_enforcement import commercial_mode
+    from .enterprise_enforcement import CommercialPolicyError, commercial_mode
     from .enterprise_receipts import (
         PRODUCT,
         CommercialEntitlementError,
         import_entitlement,
         load_entitlements,
     )
-    from .enterprise_enforcement import CommercialPolicyError
     from .enterprise_ops import CommercialUsageError, UsageLedger
 
     try:
-        if args.commercial_cmd == "plan":
-            _print_commercial(
-                _commercial_plan_payload(args, policy_mod, commercial_mode), True
-            )
-            return 0
-
-        if args.commercial_cmd == "usage":
-            _print_commercial(
-                _commercial_usage_payload(args, now, UsageLedger, policy_mod),
-                True,
-            )
-            return 0
-
-        if args.commercial_cmd in {"export", "reset"}:
-            return _commercial_ledger_command(args, now)
-
-        if args.commercial_cmd == "import-entitlement":
-            entitlement = import_entitlement(
-                args.envelope, trust_root_path=args.trust_root
-            )
-            _print_commercial({"imported": entitlement.as_dict()}, True)
-            return 0
-
-        if args.commercial_cmd == "entitlements":
-            _print_commercial(
-                _commercial_entitlements_payload(args, now, PRODUCT, load_entitlements),
-                True,
-            )
-            return 0
-
-        if args.commercial_cmd == "activate":
-            return _commercial_activate(args)
-
-        if args.commercial_cmd == "serve":
-            return _commercial_serve(args)
-
-        print(f"unknown commercial command {args.commercial_cmd}")
-        return 2
+        return _dispatch_commercial_cmd(
+            args,
+            now,
+            policy_mod,
+            commercial_mode,
+            PRODUCT,
+            import_entitlement,
+            load_entitlements,
+            UsageLedger,
+        )
     except (
         CommercialPolicyError,
         CommercialEntitlementError,
@@ -914,10 +1224,28 @@ class ServiceState:
         os.replace(tmp, self.path)
 
     def mint_license_key(self, *, customer_id: str, subject: str) -> str:
-        """Mint (or return the existing) license key for a customer."""
+        """Mint (or update and return the existing) license key for a customer."""
+        from .enterprise_receipts import normalize_commercial_subject
+
+        clean_subject = normalize_commercial_subject(subject)
         with self._lock:
             for key, record in self._data["license_keys"].items():
                 if record.get("customer_id") == customer_id:
+                    if clean_subject and record.get("subject") != clean_subject:
+                        previous = self._data
+                        candidate = dict(previous)
+                        candidate["license_keys"] = dict(previous["license_keys"])
+                        candidate["subjects"] = dict(previous["subjects"])
+                        updated = dict(record)
+                        updated["subject"] = clean_subject
+                        candidate["license_keys"][key] = updated
+                        candidate["subjects"][customer_id] = clean_subject
+                        self._data = candidate
+                        try:
+                            self._save_locked()
+                        except BaseException:
+                            self._data = previous
+                            raise
                     return key
             key = secrets.token_urlsafe(32)
             previous = self._data
@@ -926,10 +1254,10 @@ class ServiceState:
             candidate["subjects"] = dict(previous["subjects"])
             candidate["license_keys"][key] = {
                 "customer_id": customer_id,
-                "subject": subject,
+                "subject": clean_subject,
                 "created_at": datetime.now(timezone.utc).isoformat(),
             }
-            candidate["subjects"][customer_id] = subject
+            candidate["subjects"][customer_id] = clean_subject
             self._data = candidate
             try:
                 self._save_locked()
@@ -1257,8 +1585,18 @@ def _subscription_issue_context(
             item_error,
         )
         return None, {"handled": False, "reason": item_error}
+    from .enterprise_receipts import normalize_commercial_subject
+
     customer_id = _customer_id(obj.get("customer"))
     subject = state.subject_for(customer_id) if customer_id else None
+    if customer_id and not subject:
+        sub_meta = obj.get("metadata") or {}
+        sub_subject = normalize_commercial_subject(
+            str(sub_meta.get("seat_subject") or "")
+        )
+        if sub_subject:
+            state.record_subject(customer_id=customer_id, subject=sub_subject)
+            subject = sub_subject
     if not customer_id or not subject:
         logger.warning(
             "subscription %s has no known subject; retrying",
@@ -1291,10 +1629,19 @@ def _subscription_issue_context(
 def _handle_checkout_completed(
     obj: dict[str, Any], state: ServiceState
 ) -> dict[str, Any]:
+    from .enterprise_receipts import normalize_commercial_subject
+
     customer_id = _customer_id(obj.get("customer"))
     metadata = obj.get("metadata") or {}
     details = obj.get("customer_details") or {}
-    subject = (metadata.get("seat_subject") or details.get("email") or "").strip()
+    subject = normalize_commercial_subject(
+        str(
+            metadata.get("seat_subject")
+            or details.get("email")
+            or obj.get("customer_email")
+            or ""
+        )
+    )
     if not customer_id or not subject:
         logger.warning("checkout.session.completed without customer/subject; ignored")
         return {"handled": False, "reason": "missing_customer_or_subject"}
