@@ -2335,3 +2335,82 @@ def test_auto_refresh_and_subject_alignment_doctor_and_proof_agent(
         verification={"payload_sha256": "p" * 64},
     )
     assert seen_subjects == ["alice@co.com"]
+
+
+def _commercial_lifecycle_fixture(**overrides):
+    from factoryline import canonical_sha
+
+    payload = _commercial_entitlement_payload(**overrides)
+    return entitlement_from_payload(payload, payload_sha256=canonical_sha(payload))
+
+
+def test_commercial_subject_alignment_respects_explicit_owner(tmp_path, monkeypatch):
+    from factoryline import cli_bootstrap, enterprise_receipts
+
+    subject = "Alice Cooper <ALICE@example.invalid>"
+    entitlement = _commercial_lifecycle_fixture(subject=subject)
+    monkeypatch.setattr(
+        cli_bootstrap, "_git_user_email", lambda: "wrong@example.invalid"
+    )
+    monkeypatch.setattr(
+        enterprise_receipts, "load_entitlements", lambda home: [entitlement]
+    )
+    assert (
+        enterprise_receipts.normalize_commercial_subject("  Alice\tCooper  ")
+        == "Alice Cooper"
+    )
+
+    explicit = cli_bootstrap.resolve_commercial_subject_info(
+        env={"FACTORY_COMMERCIAL_SUBJECT": "alice@example.invalid"}, home=tmp_path
+    )
+    assert explicit["aligned"] and explicit["source"] == "env"
+    assert explicit["entitlement_subjects"] == [subject]
+
+    diagnostic = cli_bootstrap.resolve_commercial_subject_info(env={}, home=tmp_path)
+    assert diagnostic["source"] == "git" and diagnostic["aligned"] is False
+    assert "wrong@example.invalid" in diagnostic["warning"]
+    assert subject in diagnostic["remediation"]
+
+
+@pytest.mark.parametrize(
+    ("relative_to_expiration", "status", "refresh"),
+    [
+        (-365, "not_yet_valid", False),
+        (-10, "active", False),
+        (-7, "expiring_soon", True),
+        (1, "expired", True),
+    ],
+)
+def test_entitlement_lifecycle_bounds_the_renewal_window(
+    relative_to_expiration, status, refresh
+):
+    from factoryline.enterprise_receipts import entitlement_lifecycle
+
+    entitlement = _commercial_lifecycle_fixture()
+    now = entitlement.not_after + timedelta(days=relative_to_expiration)
+    result = entitlement_lifecycle(entitlement, now=now)
+    assert (result["status"], result["needs_refresh"]) == (status, refresh)
+
+
+def test_mismatched_entitlement_for_ignores_expired_wrong_product_and_covered_seat():
+    from factoryline.enterprise_receipts import mismatched_entitlement_for
+
+    applicable = _commercial_lifecycle_fixture(subject="Other")
+    expired = _commercial_lifecycle_fixture(
+        subject="Other", not_after="2027-01-31T00:00:00+00:00"
+    )
+    unrelated = _commercial_lifecycle_fixture(
+        subject="Other", product="another-product"
+    )
+    covered = _commercial_lifecycle_fixture(subject=" RICK ")
+    args = {
+        "subject": "Rick",
+        "product": "code-factory",
+        "version": "0.50.0",
+        "now": COMMERCIAL_ENTITLEMENT_NOW,
+    }
+    assert mismatched_entitlement_for([expired, unrelated, covered], **args) is None
+    assert (
+        mismatched_entitlement_for([expired, unrelated, covered, applicable], **args)
+        == applicable
+    )
