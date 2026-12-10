@@ -317,3 +317,205 @@ def test_factory_redteam_command_end_to_end(tmp_path, capsys, monkeypatch):
         assert json.loads(capsys.readouterr().out)["state"] == "TRUNCATED"
     finally:
         server.shutdown()
+
+
+def _serve_rpc(handler_fn):
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers.get("content-length", 0))
+            req = json.loads(self.rfile.read(length))
+            status_code, content_type, body = handler_fn(
+                req, self.headers.get("authorization")
+            )
+            encoded = body.encode("utf-8") if isinstance(body, str) else body
+            self.send_response(status_code)
+            self.send_header("content-type", content_type)
+            self.send_header("content-length", str(len(encoded)))
+            self.end_headers()
+            self.wfile.write(encoded)
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, f"http://127.0.0.1:{server.server_address[1]}/api/mcp"
+
+
+def test_doctor_and_invoke_classify_http_401_as_unauthorized(tmp_path):
+    server, url = _serve_rpc(
+        lambda req, auth: (401, "application/json", '{"error": "invalid agent key"}')
+    )
+    try:
+        ws = _wired(tmp_path, url)
+        doc = rb.doctor(ws)
+        assert doc["state"] == "UNAUTHORIZED"
+        assert "factory redteam wire" in doc["detail"]
+        inv = rb.invoke(ws, "job_list")
+        assert inv["state"] == "UNAUTHORIZED"
+        assert inv["tool"] == "job_list"
+    finally:
+        server.shutdown()
+
+
+def test_parse_call_result_handles_json_sse_errors_and_is_error():
+    plain = json.dumps(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "content": [{"type": "text", "text": '{"jobs": [{"job_id": "j1"}]}'}],
+                "isError": False,
+            },
+        }
+    )
+    assert rb.parse_call_result(plain) == {
+        "data": {"jobs": [{"job_id": "j1"}]},
+        "is_error": False,
+    }
+    sse = (
+        'event: message\ndata: {"jsonrpc":"2.0","id":1,"result":'
+        '{"content":[{"type":"text","text":"bad scope"}],"isError":true}}\n\n'
+    )
+    assert rb.parse_call_result(sse, "text/event-stream") == {
+        "data": "bad scope",
+        "is_error": True,
+    }
+    with pytest.raises(ValueError, match="MCP error: boom"):
+        rb.parse_call_result('{"jsonrpc":"2.0","id":1,"error":{"message":"boom"}}')
+
+
+def test_redteam_cli_call_submit_jobs_report_and_drop_zone_end_to_end(tmp_path, capsys):
+    polls = {"count": 0}
+
+    def rpc(req, auth):
+        assert auth == "Bearer rt_secret_key_value"
+        params = req.get("params") or {}
+        name = params.get("name")
+        args = params.get("arguments") or {}
+        if name == "job_submit":
+            payload = {"job_id": "job-42", "tool": args["tool"], "status": "QUEUED"}
+        elif name == "job_status":
+            polls["count"] += 1
+            payload = {
+                "job_id": args["job_id"],
+                "status": "DONE" if polls["count"] >= 2 else "RUNNING",
+            }
+        elif name == "job_report":
+            payload = {"job_id": args["job_id"], "tier": "pro", "findings": []}
+        elif name == "job_list":
+            payload = {"jobs": [{"job_id": "job-42", "status": "DONE"}]}
+        elif name == "redteam_drop_zone":
+            payload = {"drop_zone": str(tmp_path / "reports")}
+        else:
+            payload = {"echo": name, "args": args}
+        body = json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": {
+                    "content": [{"type": "text", "text": json.dumps(payload)}],
+                    "isError": False,
+                },
+            }
+        )
+        return 200, "application/json", body
+
+    server, url = _serve_rpc(rpc)
+    try:
+        ws = str(_wired(tmp_path, url))
+
+        assert (
+            factory_main(
+                [
+                    "redteam",
+                    "call",
+                    "platform_health",
+                    "--workspace",
+                    ws,
+                    "--args",
+                    '{"a":1}',
+                    "--json",
+                ]
+            )
+            == 0
+        )
+        call_out = json.loads(capsys.readouterr().out)
+        assert call_out["state"] == "OK" and call_out["result"] == {
+            "echo": "platform_health",
+            "args": {"a": 1},
+        }
+
+        assert (
+            factory_main(
+                [
+                    "redteam",
+                    "submit",
+                    "recon_surface",
+                    "--workspace",
+                    ws,
+                    "--args",
+                    '{"target":"x"}',
+                    "--json",
+                ]
+            )
+            == 0
+        )
+        sub_out = json.loads(capsys.readouterr().out)
+        assert sub_out["result"]["job_id"] == "job-42"
+
+        direct_sub = rb.submit_job(
+            tmp_path, "recon_surface", {"target": "x"}, key_hint="k1"
+        )
+        assert (
+            direct_sub["state"] == "OK" and direct_sub["result"]["job_id"] == "job-42"
+        )
+
+        assert factory_main(["redteam", "jobs", "--workspace", ws, "--json"]) == 0
+        assert (
+            json.loads(capsys.readouterr().out)["result"]["jobs"][0]["job_id"]
+            == "job-42"
+        )
+
+        assert factory_main(["redteam", "drop-zone", "--workspace", ws, "--json"]) == 0
+        assert json.loads(capsys.readouterr().out)["result"]["drop_zone"].endswith(
+            "reports"
+        )
+
+        rep = rb.fetch_report(
+            tmp_path, "job-42", wait=True, poll_interval=0.01, max_wait=2.0
+        )
+        assert (
+            rep["state"] == "OK"
+            and rep["result"]["tier"] == "pro"
+            and polls["count"] == 2
+        )
+
+        assert (
+            factory_main(["redteam", "report", "job-42", "--workspace", ws, "--json"])
+            == 0
+        )
+        assert json.loads(capsys.readouterr().out)["result"]["job_id"] == "job-42"
+    finally:
+        server.shutdown()
+
+
+def test_invoke_refuses_remote_without_flag_and_rejects_bad_args(tmp_path, capsys):
+    rb.wire(tmp_path, url="http://203.0.113.9:8901/api/mcp", key="rt_k")
+    res = rb.invoke(tmp_path, "job_list")
+    assert res["state"] == "REFUSED_REMOTE"
+    assert (
+        factory_main(
+            [
+                "redteam",
+                "call",
+                "job_list",
+                "--workspace",
+                str(tmp_path),
+                "--args",
+                "[]",
+            ]
+        )
+        == 2
+    )
+    assert "JSON object" in capsys.readouterr().err
