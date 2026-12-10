@@ -156,7 +156,8 @@
         "tests/test_adoption.py::test_normal_scan_collection_gap_is_visible_in_human_output",
         "tests/test_adoption.py::test_run_first_proof_typescript_uses_reviewed_mutant_without_changing_source",
         "tests/test_adoption.py::test_t3_reviewed_snapshot_binds_proof_to_the_changed_git_candidate",
-        "tests/test_adoption.py::test_t3_checkpoint_first_proof_binds_exact_commits_and_retires_old_generation"
+        "tests/test_adoption.py::test_t3_checkpoint_first_proof_binds_exact_commits_and_retires_old_generation",
+        "tests/test_e2e_proof.py::test_maven_fixture_retries_only_transient_dependency_transfers"
       ],
       "inputs": [
         ".github/workflows/ci.yml",
