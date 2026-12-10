@@ -38,6 +38,8 @@ Extend AppForge's release evidence to Android and connect LangGraph's live runti
 - When `mission_summary_is_requested` is true, T3 shall return `Release evidence`.
 - When `isolated_shadow_matches_reviewed_delta` is true, HSF shall return `DECLARED_CHANGE_VERIFIED`.
 
+- When `the_selected_mobile_kit_receipt_is_current` is true, AppForge shall return `selected_delivery_evidence`.
+
 ### Acceptance criteria (Gherkin)
 ```gherkin
 Scenario: Android adaptive source and reviewed merged manifest
@@ -147,6 +149,11 @@ Scenario: verify a repaired decision without changing active files
   Given `isolated_shadow_matches_reviewed_delta` is true
   When the approved evidence is replayed in independent workspaces
   Then HSF returns `DECLARED_CHANGE_VERIFIED`
+
+Scenario: AppForge, Studio and T3 use the selected mobile kit
+  Given `the_selected_mobile_kit_receipt_is_current` is true
+  When the workflow rechecks the newest attempt in that kit
+  Then it returns `selected_delivery_evidence`
 ```
 
 ## SHOULD — Technical/structural

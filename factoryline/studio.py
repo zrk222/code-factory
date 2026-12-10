@@ -719,31 +719,21 @@ def studio_dashboard(root: Path) -> dict[str, Any]:
 
 def studio_delivery_evidence(root: Path) -> dict:
     """Inspect release evidence only when requested by the local operator."""
-    from .appforge_design import appforge_design_projection, appforge_next
-    from .revenue_evidence import receipt_paths
+    from .appforge_design import appforge_next
     from .revenueforge import RevenueForgeError
 
-    inventory = tuple(receipt_paths(root, "*.json"))
     try:
-        projection = appforge_design_projection(root, inventory=inventory)
-        step = appforge_next(root, projection=projection, inventory=inventory)
+        step = appforge_next(root, include_delivery=True)
     except (RevenueForgeError, OSError, ValueError):
         return {"state": "blocked", "why": "Review the local AppForge evidence files."}
-    mobile = projection["mobile_evidence"]
-    latest = mobile.get("latest")
-    drifted = "mobile-evidence" in step.get("stale_for_candidate", [])
-    if drifted or mobile.get("invalid_count"):
-        state = "blocked"
-    else:
-        state = "verified" if latest else "awaiting_evidence"
     return {
-        "state": state,
+        "state": step["delivery_state"],
         "stage": step.get("stage"),
         "why": step.get("why"),
         "next_argv": step.get("argv"),
         "inputs_missing": step.get("inputs_missing", []),
         "human_required": bool(step.get("human_required")),
-        "delivery_evidence": latest if state == "verified" else None,
+        "delivery_evidence": step.get("selected_delivery_evidence"),
     }
 
 
@@ -2365,14 +2355,14 @@ h1,h2,h3 {{ letter-spacing:-.02em; }}
 a {{ color:var(--accent); }}
 .topbar {{ min-height:64px; display:flex; align-items:center; justify-content:space-between; gap:16px; padding:0 5vw; color:#ffffff; background:var(--accent-dark); }}
 .topbar strong {{ font-size:17px; }}
-.topbar span {{ color:#b9d8c9; font-size:15px; }}
+.topbar span {{ color:#b9d8c9; font-size:16px; }}
 .topbar a {{ color:#eaf5ee; font-weight:700; text-decoration:none; padding:8px 16px; border:1px solid rgba(255,255,255,.28); border-radius:999px; }}
 .topbar a:hover {{ background:rgba(255,255,255,.1); }}
 main {{ width:min(1180px,90vw); margin:0 auto; padding:44px 0 72px; }}
 .intro {{ display:grid; grid-template-columns:1fr auto; gap:28px; align-items:end; padding-bottom:32px; border-bottom:1px solid var(--line); }}
 .eyebrow {{ margin:0; color:var(--muted); font-size:.78rem; font-weight:750; letter-spacing:.14em; text-transform:uppercase; }}
-h1 {{ margin:10px 0 0; font-size:clamp(1.9rem,3.6vw,2.6rem); line-height:1.15; letter-spacing:-.03em; max-width:24ch; }}
-.boundary {{ padding:14px 18px; border:1px solid var(--line); border-left:4px solid var(--accent); border-radius:12px; background:var(--wash); font-size:15px; max-width:46ch; }}
+h1 {{ margin:10px 0 0; font-size:clamp(1.9rem,3.6vw,2.6rem); line-height:1.5; letter-spacing:-.03em; max-width:24ch; }}
+.boundary {{ padding:14px 18px; border:1px solid var(--line); border-left:4px solid var(--accent); border-radius:12px; background:var(--wash); font-size:16px; max-width:46ch; }}
 form {{ margin-top:32px; display:grid; gap:24px; }}
 fieldset {{ border:0; padding:0; margin:0; }}
 legend,label {{ font-weight:700; }}
@@ -2398,16 +2388,16 @@ button:disabled {{ opacity:.55; cursor:wait; }}
 .mode {{ box-shadow:none; transition:none; }}
 .mode:hover:not(:disabled) {{ transform:none; box-shadow:none; }}
 .mode.active:hover:not(:disabled) {{ background:var(--accent); }}
-#result {{ min-height:48px; padding:16px 18px; border:1px solid var(--line); border-radius:12px; background:#ffffff; white-space:pre-wrap; font:15px/1.65 ui-monospace,SFMono-Regular,Consolas,monospace; }}
+#result {{ min-height:48px; padding:16px 18px; border:1px solid var(--line); border-radius:12px; background:#ffffff; white-space:pre-wrap; font:16px/1.65 ui-monospace,SFMono-Regular,Consolas,monospace; }}
 .error {{ color:#991b1b; border-color:#fecaca!important; background:#fff1f2!important; }}
 .decision-bar {{ display:flex; flex-wrap:wrap; gap:8px; margin-top:14px; }}
 .decision-bar button {{ padding:9px 12px; }}
 .decision-bar .defer {{ color:#78350f; background:#fef3c7; }}
 .decision-bar .reject {{ color:#991b1b; background:#fee2e2; }}
 .result-title {{ margin:0 0 8px; font:700 16px/1.4 Inter,ui-sans-serif,system-ui,sans-serif; }}
-.result-row {{ margin:6px 0; color:var(--muted); font:15px/1.6 Inter,ui-sans-serif,system-ui,sans-serif; }}
+.result-row {{ margin:6px 0; color:var(--muted); font:16px/1.6 Inter,ui-sans-serif,system-ui,sans-serif; }}
 .resolution-list {{ display:grid; gap:8px; margin-top:12px; }}
-.resolution-item {{ padding:10px 12px; border-left:3px solid var(--orange); border-radius:0 8px 8px 0; background:#fff7ed; font:15px/1.6 Inter,ui-sans-serif,system-ui,sans-serif; }}
+.resolution-item {{ padding:10px 12px; border-left:3px solid var(--orange); border-radius:0 8px 8px 0; background:#fff7ed; font:16px/1.6 Inter,ui-sans-serif,system-ui,sans-serif; }}
 .dashboard {{ margin-top:28px; }}
 .stats {{ display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:14px; }}
 .stat {{ min-height:104px; padding:18px 20px; border:1px solid var(--line); border-radius:var(--radius); background:#ffffff; box-shadow:0 1px 2px rgba(24,61,52,.05); }}
@@ -2415,25 +2405,25 @@ button:disabled {{ opacity:.55; cursor:wait; }}
 .stat strong {{ display:block; margin-top:10px; font-size:1.65rem; letter-spacing:-.02em; }}
 .dash-group {{ margin-top:40px; }}
 .dash-group-title {{ margin:0 0 4px; font-size:.8rem; font-weight:750; letter-spacing:.14em; text-transform:uppercase; color:var(--muted); }}
-.dash-group-hint {{ margin:0 0 6px; color:var(--muted); font-size:15px; max-width:75ch; }}
+.dash-group-hint {{ margin:0 0 6px; color:var(--muted); font-size:16px; max-width:75ch; }}
 .dash-grid {{ display:grid; grid-template-columns:1.2fr 1fr; gap:16px; margin-top:16px; }}
 .panel {{ padding:22px 24px; border:1px solid var(--line); border-radius:var(--radius); background:#ffffff; box-shadow:0 1px 2px rgba(24,61,52,.05); }}
 .panel h2 {{ margin:0 0 12px; font-size:1.15rem; }}
 .panel h3 {{ margin:0 0 10px; font-size:1.05rem; }}
 .data-list {{ display:grid; gap:8px; }}
-.data-list:empty::after {{ content:"Loading local records…"; color:var(--muted); font-size:15px; }}
-details.fold summary {{ cursor:pointer; color:var(--muted); font-size:13px; font-weight:600; letter-spacing:.04em; text-transform:uppercase; list-style:none; padding:4px 0; }}
+.data-list:empty::after {{ content:"Loading local records…"; color:var(--muted); font-size:16px; }}
+details.fold summary {{ cursor:pointer; color:var(--muted); font-size:16px; font-weight:600; letter-spacing:.04em; text-transform:uppercase; list-style:none; padding:4px 0; }}
 details.fold summary::-webkit-details-marker {{ display:none; }}
 details.fold summary::before {{ content:"▸ "; color:var(--accent); }}
 details.fold[open] summary::before {{ content:"▾ "; }}
 details.fold summary:hover {{ color:var(--ink); }}
-.data-row {{ display:flex; justify-content:space-between; gap:16px; padding:9px 0; border-bottom:1px solid #e7ede4; color:var(--muted); font-size:15px; }}
+.data-row {{ display:flex; justify-content:space-between; gap:16px; padding:9px 0; border-bottom:1px solid #e7ede4; color:var(--muted); font-size:16px; }}
 .data-row strong {{ color:var(--ink); text-align:right; }}
 .data-row-actions {{ align-items:center; }}
 .mini-actions {{ display:flex; flex-wrap:wrap; justify-content:flex-end; gap:6px; }}
-.mini-actions button {{ padding:7px 10px; font-size:14px; border-radius:8px; }}
-.empty-data {{ color:var(--muted); font-size:15px; }}
-.muted {{ color:var(--muted); font-size:15px; }}
+.mini-actions button {{ padding:7px 10px; font-size:16px; border-radius:8px; }}
+.empty-data {{ color:var(--muted); font-size:16px; }}
+.muted {{ color:var(--muted); font-size:16px; }}
 .wide-panel {{ grid-column:1/-1; }}
 .delivery-step {{ display:grid; gap:8px; margin-top:14px; padding:14px; border:1px solid #dce8df; border-radius:10px; background:#f5f8f4; }}
 .delivery-step[hidden] {{ display:none; }}
@@ -2441,7 +2431,7 @@ details.fold summary:hover {{ color:var(--ink); }}
 .delivery-step code {{ overflow-wrap:anywhere; }}
 .delivery-step p {{ margin:0; }}
 .delivery-state[data-state="verified"] {{ color:#12604b; font-weight:650; }}
-.delivery-state[data-state="blocked"] {{ color:#852b22; font-weight:650; }}
+.delivery-state[data-state="blocked"],.delivery-state[data-state="drifted"] {{ color:#852b22; font-weight:650; }}
 .live-dot {{ display:inline-block; width:8px; height:8px; margin-right:7px; border-radius:50%; background:#22c55e; }}
 .memory-studio-flow {{ display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; margin-top:14px; }}
 .memory-studio-step {{ min-height:104px; padding:14px; border:1px solid #b9cbe0; border-radius:12px; background:linear-gradient(145deg,#f8fbff,#eef5ff); }}
@@ -2449,15 +2439,15 @@ details.fold summary:hover {{ color:var(--ink); }}
 .memory-studio-step[data-state="required"],.memory-studio-step[data-state="review"] {{ border-color:#f5c46a; background:#fffbeb; }}
 .memory-studio-step[data-state="ready"] {{ border-color:#86d2a5; background:#ecfdf5; }}
 .memory-studio-step strong,.memory-studio-step span {{ display:block; }}
-.memory-studio-step span {{ margin-top:6px; color:var(--muted); font-size:14px; line-height:1.6; }}
+.memory-studio-step span {{ margin-top:6px; color:var(--muted); font-size:16px; line-height:1.6; }}
 .memory-studio-actions {{ display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; margin-top:12px; }}
 .memory-studio-action {{ padding:14px; border:1px solid #bfdbfe; border-left:4px solid #3b82f6; border-radius:12px; background:#f8fbff; }}
 .memory-studio-action[data-severity="blocking"] {{ border-color:#fca5a5; border-left-color:#dc2626; background:#fff1f2; }}
 .memory-studio-action[data-severity="required"],.memory-studio-action[data-severity="review"] {{ border-color:#f5c46a; border-left-color:#d97706; background:#fffbeb; }}
 .memory-studio-action[data-severity="ready"] {{ border-color:#86d2a5; border-left-color:#15803d; background:#ecfdf5; }}
 .memory-studio-action strong,.memory-studio-action span {{ display:block; }}
-.memory-studio-action span {{ margin-top:5px; color:var(--muted); font-size:14px; line-height:1.6; }}
-.memory-studio-team {{ margin-top:12px; padding:12px 14px; border-radius:12px; background:#f2f0e4; color:var(--muted); font-size:14px; }}
+.memory-studio-action span {{ margin-top:5px; color:var(--muted); font-size:16px; line-height:1.6; }}
+.memory-studio-team {{ margin-top:12px; padding:12px 14px; border-radius:12px; background:#f2f0e4; color:var(--muted); font-size:16px; }}
 .dashboard-decision-form {{ display:grid; gap:8px; margin-top:8px; }}
 @media(max-width:900px) {{ .targets {{ grid-template-columns:1fr 1fr; }} .inputs {{ grid-template-columns:1fr; }} .intro {{ grid-template-columns:1fr; }} }}
 @media(max-width:900px) {{ .stats {{ grid-template-columns:1fr 1fr; }} .dash-grid {{ grid-template-columns:1fr; }} .memory-studio-flow,.memory-studio-actions {{ grid-template-columns:1fr 1fr; }} }}
@@ -2528,7 +2518,7 @@ function evidenceCommand(argv){{
 }}
 function renderDeliveryEvidence(details,payload,notice){{
   const proof=payload.delivery_evidence;
-  const labels={{verified:'Mobile evidence verified',blocked:'Mobile evidence needs review',awaiting_evidence:'Waiting for mobile evidence'}};
+  const labels={{verified:'Mobile evidence verified',blocked:'Mobile evidence needs review',drifted:'Mobile evidence belongs to another candidate',awaiting_evidence:'Waiting for mobile evidence'}};
   notice.dataset.state=payload.state;
   notice.textContent=labels[payload.state]||'Evidence status unavailable';
   const stages={{init:'Start the release workspace','evidence-kit':'Prepare the evidence kit','mobile-evidence':'Verify the mobile evidence',dossier:'Verify the release dossier'}};

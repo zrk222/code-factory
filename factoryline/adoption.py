@@ -4161,14 +4161,14 @@ def _t3_mission_decision(
 def _t3_delivery_candidate(root: Path) -> dict | None:
     """Use the latest initialized AppForge project, including nested kit paths."""
     from itertools import islice
-    from .appforge_evidence_kit import _read_candidate, appforge_init_projection
+    from .appforge_evidence_kit import _candidate_input, appforge_init_projection
     from .revenue_evidence import receipt_paths, receipts_by_age
 
     fallback = Path(".factory/appforge/release-candidate.json")
     records = list(islice(receipt_paths(root, "appforge-init-receipt.json"), 101))
     if not records:
         return (
-            _read_candidate(root, fallback)[0] if (root / fallback).is_file() else None
+            _candidate_input(root, fallback)[0] if (root / fallback).is_file() else None
         )
     if len(records) > 100:
         raise ValueError("AppForge init receipt inventory exceeds 100 entries")
@@ -4179,33 +4179,32 @@ def _t3_delivery_candidate(root: Path) -> dict | None:
     summary = appforge_init_projection(root, inventory=(latest,))["latest"]
     if summary is None:
         raise ValueError("AppForge initialization receipt failed verification")
-    candidate, _ = _read_candidate(root, latest.with_name("release-candidate.json"))
-    if summary["candidate"] != candidate:
+    current, _ = _candidate_input(root, latest.with_name("release-candidate.json"))
+    if summary["candidate"] != current["candidate"] or summary.get(
+        "mobile_workflow"
+    ) != current.get("mobile_workflow"):
         raise ValueError("AppForge initialization candidate changed")
-    return candidate
+    return current
 
 
 def _t3_mission_delivery(root: Path, head: str, checkpoint_commit: str) -> dict | None:
     """Expose current AppForge evidence in the same local checkpoint mission."""
-    from .appforge_mobile_evidence import mobile_evidence_projection
+    from .appforge_design import appforge_checkpoint_delivery
     from .revenueforge import RevenueForgeError
 
     command = ["factory", "appforge", "next", "--root", "."]
     try:
-        candidate = _t3_delivery_candidate(root)
-        if candidate is None:
+        current = _t3_delivery_candidate(root)
+        if current is None:
             return None
-        if candidate["source_commit"] != head or head != checkpoint_commit:
+        if current["candidate"]["source_commit"] != head or head != checkpoint_commit:
             return {"state": "drifted", "next_argv": command}
-        projected = mobile_evidence_projection(root)
+        projected = appforge_checkpoint_delivery(root, current)
     except (RevenueForgeError, OSError, ValueError):
         return {"state": "blocked", "next_argv": command}
-    latest = projected["latest"]
+    latest = projected.get("selected_delivery_evidence")
     if latest is None:
-        state = "blocked" if projected["invalid_count"] else "awaiting_evidence"
-        return {"state": state, "next_argv": command}
-    if latest["candidate"] != candidate:
-        return {"state": "drifted", "next_argv": command}
+        return {"state": projected["delivery_state"], "next_argv": command}
     return {
         "state": "verified",
         "receipt_path": latest["path"],

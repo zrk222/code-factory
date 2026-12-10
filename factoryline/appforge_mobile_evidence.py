@@ -9,7 +9,7 @@ or an explicit ``not_attempted`` release stage.
 
 from __future__ import annotations
 
-from .revenue_evidence import read_receipt, receipt_paths
+from .revenue_evidence import receipt_paths
 
 from .contract import write_atomic_json
 
@@ -1219,11 +1219,13 @@ def verify_mobile_evidence(
 
 def _read_mobile_receipt(workspace: Path, receipt_path: Path) -> dict[str, Any]:
     source = _local(workspace, receipt_path)
-    if source.stat().st_size > MAX_BYTES:
+    with source.open("rb") as handle:
+        raw = handle.read(MAX_BYTES + 1)
+    if len(raw) > MAX_BYTES:
         raise RevenueForgeError(
             "APPFORGE_MOBILE_EVIDENCE_RECEIPT_INVALID", "receipt exceeds 1 MiB"
         )
-    value = json.loads(source.read_text(encoding="utf-8-sig"))
+    value = json.loads(raw.decode("utf-8-sig"))
     if not isinstance(value, dict) or value.get("schema") != RECEIPT_SCHEMA:
         raise RevenueForgeError(
             "APPFORGE_MOBILE_EVIDENCE_RECEIPT_INVALID", "receipt schema is invalid"
@@ -1335,34 +1337,21 @@ def _rank_mobile_receipts(
 
 
 def _project_mobile_receipt(workspace: Path, path: Path) -> dict[str, Any] | None:
-    try:
-        if path.stat().st_size > MAX_BYTES:
-            raise ValueError("mobile evidence receipt exceeds 1 MiB")
-        value = read_receipt(workspace, path)
-        verified = verify_mobile_evidence_receipt(workspace, path)
-        if not verified.get("ok"):
-            return None
-        return {
-            "path": path.relative_to(workspace).as_posix(),
-            "marker": value.get("marker"),
-            "ok": value.get("ok"),
-            "candidate": value.get("candidate"),
-            "receipt_sha256": value.get("receipt_sha256"),
-            "finding_count": len(value.get("findings", [])),
-            "provider_returns": [
-                {"provider": item["provider"], "state": item["state"]}
-                for item in verified.get("provider_returns", [])
-            ],
-        }
-    except (
-        OSError,
-        UnicodeDecodeError,
-        json.JSONDecodeError,
-        TypeError,
-        ValueError,
-        RevenueForgeError,
-    ):
+    verified = verify_mobile_evidence_receipt(workspace, path)
+    if not verified["ok"]:
         return None
+    return {
+        "path": path.relative_to(workspace).as_posix(),
+        "marker": verified["marker"],
+        "ok": True,
+        "candidate": verified["candidate"],
+        "receipt_sha256": verified["receipt_sha256"],
+        "finding_count": 0,
+        "provider_returns": [
+            {"provider": item["provider"], "state": item["state"]}
+            for item in verified.get("provider_returns", [])
+        ],
+    }
 
 
 def _projection_marker(truncated: bool, invalid: list[str]) -> str:
@@ -1438,6 +1427,12 @@ def mobile_evidence_projection(
             current.append(projected)
     if truncated:
         invalid.append(".factory/appforge/<scan-truncated>")
+    return _mobile_projection_result(current, invalid, truncated=truncated)
+
+
+def _mobile_projection_result(
+    current: list[dict[str, Any]], invalid: list[str], *, truncated: bool = False
+) -> dict[str, Any]:
     # Any malformed/newer stale receipt invalidates the aggregate view; do not
     # surface an older READY value that could be mistaken for current state.
     latest = current[-1] if current and not invalid and not truncated else None

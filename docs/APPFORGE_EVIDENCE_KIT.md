@@ -124,6 +124,9 @@ factory appforge ci-export --candidate release-candidate.json \
 In Studio, choose **Check release evidence** to see the next action and copy
 its command. The delivery check refreshes on demand so background telemetry
 does not repeatedly read build artifacts.
+AppForge, Studio and the local T3 mission check the newest mobile receipt
+inside the selected kit. If that receipt or its inputs have changed, review the
+current evidence before moving on to the dossier.
 
 | Key | Reviewed preflight | Completed CI export |
 | --- | --- | --- |
