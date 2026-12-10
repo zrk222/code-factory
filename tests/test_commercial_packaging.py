@@ -2069,3 +2069,348 @@ def test_scan_upgrade_refusal_is_rendered_without_traceback(
     assert result is _SCAN_REFUSED
     assert "scan refused: allowance exhausted" in captured.err
     assert "Traceback" not in captured.err
+
+
+def test_activation_saves_binding_and_refresh_updates_expired_entitlement(
+    monkeypatch, tmp_path, capsys
+):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives import serialization
+    from factoryline.cli_enterprise import (
+        DEFAULT_ENTITLEMENT_SERVICE_URL,
+        refresh_entitlement_from_service,
+    )
+    from factoryline.enterprise_receipts import load_activation_binding
+
+    home = tmp_path / "commercial"
+    monkeypatch.setenv("FACTORY_COMMERCIAL_HOME", str(home))
+    monkeypatch.setenv("FACTORY_COMMERCIAL_SUBJECT", "buyer@example.com")
+    monkeypatch.setenv("FACTORY_COMMERCIAL_ALLOW_UNPINNED", "1")
+    priv = Ed25519PrivateKey.generate()
+    key_path = tmp_path / "issuer.pem"
+    key_path.write_bytes(
+        priv.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+    cfg = ServiceConfig(
+        signing_key_path=key_path,
+        keyid="k1",
+        identity="issuer@example.com",
+        issuer="issuer@example.com",
+        covered_min="0.0.0",
+        covered_max="9.9.9",
+        state_path=tmp_path / "state.json",
+        webhook_secret="whsec_test",
+        host="127.0.0.1",
+        port=0,
+        stripe_price_ids=frozenset({"price_monthly"}),
+    )
+    server = EntitlementHTTPServer(cfg)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        url = f"http://127.0.0.1:{server.server_address[1]}"
+        handle_stripe_event(
+            {
+                "type": "checkout.session.completed",
+                "data": {
+                    "object": {
+                        "customer": "cus_refresh_1",
+                        "customer_email": "buyer@example.com",
+                    }
+                },
+            },
+            config=cfg,
+            state=server.state,
+        )
+        license_key = server.state.mint_license_key(
+            customer_id="cus_refresh_1", subject="buyer@example.com"
+        )
+        now_ts = int(datetime.now(timezone.utc).timestamp())
+        handle_stripe_event(
+            {
+                "id": "evt_p1",
+                "type": "customer.subscription.created",
+                "created": now_ts,
+                "data": {
+                    "object": {
+                        "id": "sub_refresh_1",
+                        "customer": "cus_refresh_1",
+                        "status": "active",
+                        "items": {
+                            "data": [
+                                {
+                                    "price": {"id": "price_monthly"},
+                                    "quantity": 1,
+                                    "current_period_start": now_ts - 3600,
+                                    "current_period_end": now_ts + 86400,
+                                }
+                            ]
+                        },
+                    }
+                },
+            },
+            config=cfg,
+            state=server.state,
+        )
+        parser = argparse.ArgumentParser()
+        add_commercial_parser(parser.add_subparsers(dest="cmd", required=True))
+        assert (
+            run_commercial(
+                parser.parse_args(
+                    [
+                        "commercial",
+                        "activate",
+                        "--license-key",
+                        license_key,
+                        "--service-url",
+                        url,
+                    ]
+                )
+            )
+            == 0
+        )
+        activated_out = json.loads(capsys.readouterr().out)
+        assert activated_out["refresh_saved"] is True
+        assert activated_out["subject_alignment"]["aligned"] is True
+        binding = load_activation_binding(home)
+        assert binding is not None and binding["service_url"] == url
+
+        # Renew period 2 via webhook and verify explicit refresh picks it up
+        handle_stripe_event(
+            {
+                "id": "evt_p2",
+                "type": "customer.subscription.updated",
+                "created": now_ts + 10,
+                "data": {
+                    "object": {
+                        "id": "sub_refresh_1",
+                        "customer": "cus_refresh_1",
+                        "status": "active",
+                        "items": {
+                            "data": [
+                                {
+                                    "price": {"id": "price_monthly"},
+                                    "quantity": 1,
+                                    "current_period_start": now_ts + 10,
+                                    "current_period_end": now_ts + 31 * 86400,
+                                }
+                            ]
+                        },
+                    }
+                },
+            },
+            config=cfg,
+            state=server.state,
+        )
+        refreshed = refresh_entitlement_from_service(home=home)
+        assert refreshed["refreshed"] is True
+        assert refreshed["changed"] is True
+        assert DEFAULT_ENTITLEMENT_SERVICE_URL
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_auto_refresh_and_subject_alignment_doctor_and_proof_agent(
+    monkeypatch, tmp_path, capsys
+):
+    from factoryline.enterprise_receipts import save_activation_binding
+    from factoryline.runtime_audit import _commercial_admission
+
+    keys = generate_key_material(
+        out_dir=tmp_path / "keys", keyid="k1", identity="iss", issuer="iss"
+    )
+    home = tmp_path / "commercial"
+    monkeypatch.setenv("FACTORY_COMMERCIAL_HOME", str(home))
+    monkeypatch.setenv("FACTORY_COMMERCIAL_MODE", "enforce")
+    monkeypatch.setenv("FACTORY_COMMERCIAL_ALLOW_UNPINNED", "1")
+    monkeypatch.setenv("FACTORY_COMMERCIAL_SUBJECT", "Alice <alice@co.com>")
+
+    # 1. Angle-email display format matches canonical email entitlement
+    now = datetime(2027, 2, 10, 12, 0, tzinfo=timezone.utc)
+    past_env = sign_entitlement(
+        {
+            "schema": "factory.commercial.entitlement.v1",
+            "entitlement_id": "ent-old",
+            "subject": "alice@co.com",
+            "product": "code-factory",
+            "covered_versions": {"min": "0.0.0", "max": "9.9.9"},
+            "seats": 1,
+            "not_before": "2027-01-01T00:00:00+00:00",
+            "not_after": "2027-02-01T00:00:00+00:00",
+        },
+        private_key_path=keys["private_key"],
+        keyid="k1",
+        identity="iss",
+        issuer="iss",
+    )
+    ep = tmp_path / "old-ent.json"
+    ep.write_text(json.dumps(past_env), encoding="utf-8")
+    import_entitlement(ep, trust_root_path=keys["trust_root"], home=home)
+
+    # Without activation binding or while offline, refuses cleanly with ENTITLEMENT_EXPIRED
+    save_activation_binding(
+        service_url="http://127.0.0.1:9999",
+        license_key="lic-abc",
+        subject="alice@co.com",
+        entitlement_id="ent-old",
+        not_after="2027-02-01T00:00:00+00:00",
+        home=home,
+    )
+    monkeypatch.setenv("FACTORY_COMMERCIAL_OFFLINE", "1")
+    gate = CommercialGate(policy=default_policy(), home=home, mode="enforce")
+    with pytest.raises(CommercialAdmissionError) as exc_info:
+        gate.admit(
+            subject="Alice <alice@co.com>",
+            workflow_id="wf-1",
+            idempotency_key="k-1",
+            version="0.52.6",
+            now=now,
+        )
+    assert "factory commercial refresh" in exc_info.value.message
+
+    # When auto-refresh succeeds, fresh entitlement is imported and gate admits cleanly
+    monkeypatch.delenv("FACTORY_COMMERCIAL_OFFLINE", raising=False)
+    fresh_env = sign_entitlement(
+        {
+            "schema": "factory.commercial.entitlement.v1",
+            "entitlement_id": "ent-new",
+            "subject": "alice@co.com",
+            "product": "code-factory",
+            "covered_versions": {"min": "0.0.0", "max": "9.9.9"},
+            "seats": 1,
+            "not_before": "2027-02-01T00:00:00+00:00",
+            "not_after": "2027-03-01T00:00:00+00:00",
+        },
+        private_key_path=keys["private_key"],
+        keyid="k1",
+        identity="iss",
+        issuer="iss",
+    )
+    import factoryline.cli_enterprise as ce
+
+    def fake_refresh(*, service_url=None, license_key=None, home=None, timeout=10.0):
+        fp = tmp_path / "fresh-ent.json"
+        fp.write_text(json.dumps(fresh_env), encoding="utf-8")
+        ent = import_entitlement(fp, trust_root_path=keys["trust_root"], home=home)
+        return {"refreshed": True, "changed": True, "entitlement": ent.as_dict()}
+
+    monkeypatch.setattr(ce, "refresh_entitlement_from_service", fake_refresh)
+    admitted = gate.admit(
+        subject="Alice <alice@co.com>",
+        workflow_id="wf-1",
+        idempotency_key="k-1",
+        version="0.52.6",
+        now=now,
+    )
+    assert admitted.decision.outcome == cp.ALLOW
+
+    # 2. Mismatched subject -> UPGRADE_REQUIRED includes alignment hint & doctor catches it
+    monkeypatch.setenv("FACTORY_COMMERCIAL_SUBJECT", "bob-other-login")
+    parser = argparse.ArgumentParser()
+    add_commercial_parser(parser.add_subparsers(dest="cmd", required=True))
+    capsys.readouterr()
+    assert run_commercial(parser.parse_args(["commercial", "doctor", "--json"])) == 0
+    doc = json.loads(capsys.readouterr().out)
+    assert doc["subject"]["aligned"] is False
+    assert any(issue["code"] == "SUBJECT_MISMATCH" for issue in doc["issues"])
+    assert "lic-abc" not in json.dumps(doc)  # license_key never leaked in doctor output
+
+    # 3. Proof Agent uses explicit FACTORY_COMMERCIAL_SUBJECT over owner when set
+    monkeypatch.setenv("FACTORY_COMMERCIAL_SUBJECT", "alice@co.com")
+    seen_subjects = []
+
+    def capture_admit(self, **kwargs):
+        seen_subjects.append(kwargs["subject"])
+        return None
+
+    monkeypatch.setattr(cp.CommercialGate, "admit", capture_admit)
+    _commercial_admission(
+        owner="local-display-owner",
+        binding={"binding_sha256": "b" * 64},
+        verification={"payload_sha256": "p" * 64},
+    )
+    assert seen_subjects == ["alice@co.com"]
+
+
+def _commercial_lifecycle_fixture(**overrides):
+    from factoryline import canonical_sha
+
+    payload = _commercial_entitlement_payload(**overrides)
+    return entitlement_from_payload(payload, payload_sha256=canonical_sha(payload))
+
+
+def test_commercial_subject_alignment_respects_explicit_owner(tmp_path, monkeypatch):
+    from factoryline import cli_bootstrap, enterprise_receipts
+
+    subject = "Alice Cooper <ALICE@example.invalid>"
+    entitlement = _commercial_lifecycle_fixture(subject=subject)
+    monkeypatch.setattr(
+        cli_bootstrap, "_git_user_email", lambda: "wrong@example.invalid"
+    )
+    monkeypatch.setattr(
+        enterprise_receipts, "load_entitlements", lambda home: [entitlement]
+    )
+    assert (
+        enterprise_receipts.normalize_commercial_subject("  Alice\tCooper  ")
+        == "Alice Cooper"
+    )
+
+    explicit = cli_bootstrap.resolve_commercial_subject_info(
+        env={"FACTORY_COMMERCIAL_SUBJECT": "alice@example.invalid"}, home=tmp_path
+    )
+    assert explicit["aligned"] and explicit["source"] == "env"
+    assert explicit["entitlement_subjects"] == [subject]
+
+    diagnostic = cli_bootstrap.resolve_commercial_subject_info(env={}, home=tmp_path)
+    assert diagnostic["source"] == "git" and diagnostic["aligned"] is False
+    assert "wrong@example.invalid" in diagnostic["warning"]
+    assert subject in diagnostic["remediation"]
+
+
+@pytest.mark.parametrize(
+    ("relative_to_expiration", "status", "refresh"),
+    [
+        (-365, "not_yet_valid", False),
+        (-10, "active", False),
+        (-7, "expiring_soon", True),
+        (1, "expired", True),
+    ],
+)
+def test_entitlement_lifecycle_bounds_the_renewal_window(
+    relative_to_expiration, status, refresh
+):
+    from factoryline.enterprise_receipts import entitlement_lifecycle
+
+    entitlement = _commercial_lifecycle_fixture()
+    now = entitlement.not_after + timedelta(days=relative_to_expiration)
+    result = entitlement_lifecycle(entitlement, now=now)
+    assert (result["status"], result["needs_refresh"]) == (status, refresh)
+
+
+def test_mismatched_entitlement_for_ignores_expired_wrong_product_and_covered_seat():
+    from factoryline.enterprise_receipts import mismatched_entitlement_for
+
+    applicable = _commercial_lifecycle_fixture(subject="Other")
+    expired = _commercial_lifecycle_fixture(
+        subject="Other", not_after="2027-01-31T00:00:00+00:00"
+    )
+    unrelated = _commercial_lifecycle_fixture(
+        subject="Other", product="another-product"
+    )
+    covered = _commercial_lifecycle_fixture(subject=" RICK ")
+    args = {
+        "subject": "Rick",
+        "product": "code-factory",
+        "version": "0.50.0",
+        "now": COMMERCIAL_ENTITLEMENT_NOW,
+    }
+    assert mismatched_entitlement_for([expired, unrelated, covered], **args) is None
+    assert (
+        mismatched_entitlement_for([expired, unrelated, covered, applicable], **args)
+        == applicable
+    )
