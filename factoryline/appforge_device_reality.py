@@ -725,7 +725,9 @@ def _proof_require(condition: bool, detail: str) -> None:
 
 def _proof_time(value: object) -> datetime:
     try:
-        moment = datetime.fromisoformat(_text(value, "timestamp"))
+        moment = datetime.fromisoformat(
+            _text(value, "timestamp").replace("Z", "+00:00")
+        )
         if moment.utcoffset() is not None:
             return moment
     except ValueError:
