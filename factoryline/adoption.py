@@ -4214,6 +4214,62 @@ def _t3_mission_delivery(root: Path, head: str, checkpoint_commit: str) -> dict 
     }
 
 
+def _t3_summary_text(value: object) -> str:
+    from unicodedata import category
+
+    if not isinstance(value, str):
+        return ""
+    return "".join(" " if category(ch) in {"Cc", "Cf"} else ch for ch in value).strip()[
+        :250
+    ]
+
+
+def _t3_decision_summary(decision: dict) -> list[str]:
+    state = decision.get("state")
+    oracle = decision.get("oracle_replay", {})
+    signed = state == "active" and oracle.get("state") == "verified"
+    suffix = " · signed replay verified" if signed else ""
+    lines = [f"Decisions · {_t3_summary_text(state)}{suffix}"]
+    if next_action := _t3_summary_text(oracle.get("next_action")):
+        lines.append(f"  {next_action}")
+    review = decision.get("shadow_review", {})
+    if state == "active" and review.get("state") == "recorded":
+        receipt = _t3_summary_text(review.get("receipt_path"))
+        lines.append(f"  Shadow review recorded · owner review required · {receipt}")
+    return lines
+
+
+def _t3_delivery_summary(delivery: dict) -> list[str]:
+    labels = {
+        "verified": "mobile evidence verified",
+        "awaiting_evidence": "waiting for exports and checks",
+        "drifted": "candidate changed",
+        "blocked": "evidence needs review",
+    }
+    state = delivery.get("state")
+    lines = [f"Release evidence · {labels.get(state, 'status unavailable')}"]
+    if state == "verified" and (
+        receipt := _t3_summary_text(delivery.get("receipt_path"))
+    ):
+        lines.append(f"  Receipt {receipt}")
+    lines.append("  Next: factory appforge next --root .")
+    return lines
+
+
+def _t3_mission_summary(feature, commit, feedback, decision, delivery) -> str:
+    """Render concise terminal readback from the same validated mission fields."""
+    name = _t3_summary_text(feature) or "unbound"
+    status = _t3_summary_text(feedback.get("status")) or "pending"
+    return "\n".join(
+        [
+            f"Mission {name} · checkpoint {commit[:8]}",
+            f"First Proof · {status}",
+            *(_t3_decision_summary(decision) if decision else []),
+            *(_t3_delivery_summary(delivery) if delivery else []),
+        ]
+    )
+
+
 def t3_current_mission(
     root: Path,
     input_path: Path,
@@ -4272,6 +4328,9 @@ def t3_current_mission(
         "recorded_stages": stages,
         "decision_proof": decision,
         "delivery_proof": delivery,
+        "operator_summary": _t3_mission_summary(
+            feature, checkpoint["candidate_commit"], feedback, decision, delivery
+        ),
         "markers": [
             "MISSION_ADVISORY",
             "MISSION_FEEDBACK",

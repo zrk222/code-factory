@@ -4103,3 +4103,30 @@ def test_t3_checkpoint_first_proof_binds_exact_commits_and_retires_old_generatio
     proof.write_bytes(original)
     assert main([*args, "--checkpoint-status"]) == 0
     assert json.loads(capsys.readouterr().out)["status"] == "STALE"
+
+
+def test_t3_mission_summary_keeps_only_current_proof_for_the_operator():
+    from factoryline.adoption import _t3_mission_summary
+
+    decision = {
+        "state": "active",
+        "oracle_replay": {"state": "verified", "next_action": "Review decisions"},
+        "shadow_review": {"state": "recorded", "receipt_path": ".factory/shadow.json"},
+    }
+    delivery = {"state": "verified", "receipt_path": ".factory/mobile-evidence.json"}
+    fields = ("mobile\x1b[2J\nrelease", "a" * 40, {"status": "CAUGHT"})
+    current = _t3_mission_summary(*fields, decision, delivery)
+    assert "signed replay verified" in current
+    assert "Review decisions" in current
+    assert "Shadow review recorded · owner review required" in current
+    assert "Release evidence · mobile evidence verified" in current
+    assert "Receipt .factory/mobile-evidence.json" in current
+    assert "\x1b" not in current
+
+    decision["state"] = delivery["state"] = "drifted"
+    stale = _t3_mission_summary(*fields, decision, delivery)
+    assert "candidate changed" in stale
+    assert "signed replay verified" not in stale
+    assert "Shadow review recorded" not in stale
+    assert "Receipt .factory/mobile-evidence.json" not in stale
+    assert "Next: factory appforge next --root ." in stale

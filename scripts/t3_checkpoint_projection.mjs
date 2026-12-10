@@ -230,49 +230,6 @@ function feedbackLine(record, result) {
   return `First Proof ${result.status}${note} · run ${record.run_id} · checkpoint ${record.checkpoint_id} · receipt ${receipt}`;
 }
 
-function safeLine(value) {
-  return typeof value === "string" ? value.replace(/[\p{Cc}\p{Cf}]/gu, " ").trim().slice(0, 250) : "";
-}
-
-function missionDecisionLines(decision) {
-  if (!decision) return [];
-  const oracle = decision.oracle_replay;
-  const signed = decision.state === "active" && oracle?.state === "verified";
-  const lines = [`Decisions · ${safeLine(decision.state)}${signed ? " · signed replay verified" : ""}`];
-  const next = safeLine(oracle?.next_action);
-  if (next) lines.push(`  ${next}`);
-  const review = decision.shadow_review;
-  if (decision.state === "active" && review?.state === "recorded") {
-    lines.push(`  Shadow review recorded · owner review required · ${safeLine(review.receipt_path)}`);
-  }
-  return lines;
-}
-
-function missionDeliveryLines(delivery) {
-  if (!delivery) return [];
-  const labels = {
-    verified: "mobile evidence verified",
-    awaiting_evidence: "waiting for exports and checks",
-    drifted: "candidate changed",
-    blocked: "evidence needs review",
-  };
-  const label = Object.hasOwn(labels, delivery.state) ? labels[delivery.state] : "status unavailable";
-  const lines = [`Release evidence · ${label}`];
-  const receipt = delivery.state === "verified" ? safeLine(delivery.receipt_path) : "";
-  if (receipt) lines.push(`  Receipt ${receipt}`);
-  lines.push("  Next: factory appforge next --root .");
-  return lines;
-}
-
-export function formatMissionSummary(mission) {
-  return [
-    `Mission ${safeLine(mission.feature) || "unbound"} · checkpoint ${safeLine(mission.candidate_commit).slice(0, 8)}`,
-    `First Proof · ${safeLine(mission.feedback?.status) || "pending"}`,
-    ...missionDecisionLines(mission.decision_proof),
-    ...missionDeliveryLines(mission.delivery_proof),
-  ].join("\n");
-}
-
 async function notifyOnce(args, registration, record, result, line) {
   if (!args["notify-home"] || !["CAUGHT", "MISSED"].includes(result.status)
     || !/^[a-f0-9]{64}$/.test(result.receiptSha ?? "")) return;
@@ -414,7 +371,8 @@ async function main() {
   }
   if (wantsMission) {
     const mission = await proofResult(args, registration, record);
-    process.stdout.write(`${args.summary ? formatMissionSummary(mission) : JSON.stringify(mission)}\n`);
+    if (args.summary && typeof mission.operator_summary !== "string") blocked("mission summary requires a compatible FactoryLine");
+    process.stdout.write(`${args.summary ? mission.operator_summary : JSON.stringify(mission)}\n`);
   } else if (args.proof || args.status) {
     const result = await proofResult(args, registration, record);
     process.stdout.write(`${feedbackLine(record, result)}\n`);
