@@ -3896,6 +3896,8 @@ def test_t3_reviewed_snapshot_binds_proof_to_the_changed_git_candidate(
                     "test_name": "TestShipping",
                     "original": "total >= 75",
                     "replacement": "total > 75",
+                    # Each native trial uses a private cold Go cache.
+                    "timeout_s": 120,
                 }
             )
         )
@@ -3945,7 +3947,7 @@ def test_t3_reviewed_snapshot_binds_proof_to_the_changed_git_candidate(
     proof = t3_checkpoint_first_proof(
         root, export, store, **{selector: Path("mutant.json")}
     )
-    assert proof["status"] == "CAUGHT"
+    assert proof["status"] == "CAUGHT", proof
     assert proof["proof"]["source_path"] == source.name
     assert (
         t3_current_mission(root, export, store)["feedback"]["receipt_sha256"]
