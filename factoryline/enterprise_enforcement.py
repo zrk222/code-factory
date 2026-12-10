@@ -1545,6 +1545,30 @@ class CommercialGate:
             subject=subject, version=version, effective_now=effective_now
         )
 
+    def _upgrade_required_reason(
+        self,
+        *,
+        subject: str,
+        version: str,
+        limit: int | None,
+        effective_now: datetime,
+    ) -> str:
+        reason = f"monthly allowance of {limit} workflows used; no overage charges apply"
+        mismatched = mismatched_entitlement_for(
+            load_entitlements(self.home),
+            subject=subject,
+            product=PRODUCT,
+            version=version,
+            now=effective_now,
+        )
+        if mismatched is None:
+            return reason
+        return (
+            f"{reason} (note: active entitlement imported for '{mismatched.subject}', "
+            f"current subject is '{subject}'; set FACTORY_COMMERCIAL_SUBJECT="
+            f"{mismatched.subject} if this is your seat)"
+        )
+
     def admit(
         self,
         *,
@@ -1642,22 +1666,12 @@ class CommercialGate:
             now=now,
         )
         if reservation is None:
-            reason = (
-                f"monthly allowance of {limit} workflows used; no overage charges apply"
-            )
-            mismatched = mismatched_entitlement_for(
-                load_entitlements(self.home),
+            reason = self._upgrade_required_reason(
                 subject=subject,
-                product=PRODUCT,
                 version=version,
-                now=state.effective_now(now),
+                limit=limit,
+                effective_now=state.effective_now(now),
             )
-            if mismatched is not None:
-                reason += (
-                    f" (note: active entitlement imported for '{mismatched.subject}', "
-                    f"current subject is '{subject}'; set FACTORY_COMMERCIAL_SUBJECT="
-                    f"{mismatched.subject} if this is your seat)"
-                )
             refused = Decision(
                 UPGRADE_REQUIRED,
                 period,

@@ -640,6 +640,36 @@ def _latest_entitlement_not_after(home: str | Path | None = None) -> str | None:
     return max(items, key=lambda item: item.not_after).not_after.isoformat()
 
 
+def _resolve_refresh_credentials(
+    service_url: str | None,
+    license_key: str | None,
+    home: str | Path | None,
+) -> tuple[str, str]:
+    """Resolve activation service URL and license key from args, env, or saved binding."""
+    from .enterprise_receipts import load_activation_binding
+
+    binding = load_activation_binding(home) or {}
+    url_candidates = (
+        (service_url or "").strip(),
+        os.environ.get("FACTORY_ENTITLEMENT_SERVICE_URL", "").strip(),
+        str(binding.get("service_url") or "").strip(),
+        DEFAULT_ENTITLEMENT_SERVICE_URL,
+    )
+    key_candidates = (
+        (license_key or "").strip(),
+        os.environ.get("FACTORY_LICENSE_KEY", "").strip(),
+        str(binding.get("license_key") or "").strip(),
+    )
+    resolved_url = next((v for v in url_candidates if v), DEFAULT_ENTITLEMENT_SERVICE_URL)
+    resolved_key = next((v for v in key_candidates if v), "")
+    if not resolved_key:
+        raise ValueError(
+            "no license key configured for refresh; run `factory commercial "
+            "activate --license-key <key> --service-url <url>` first"
+        )
+    return resolved_url, resolved_key
+
+
 def refresh_entitlement_from_service(
     *,
     service_url: str | None = None,
@@ -649,25 +679,10 @@ def refresh_entitlement_from_service(
 ) -> dict[str, Any]:
     """Redeem the saved or supplied license key to import any renewed entitlement."""
     from .cli_bootstrap import resolve_commercial_subject_info
-    from .enterprise_receipts import load_activation_binding
 
-    binding = load_activation_binding(home) or {}
-    resolved_url = (
-        (service_url or "").strip()
-        or os.environ.get("FACTORY_ENTITLEMENT_SERVICE_URL", "").strip()
-        or str(binding.get("service_url") or "")
-        or DEFAULT_ENTITLEMENT_SERVICE_URL
+    resolved_url, resolved_key = _resolve_refresh_credentials(
+        service_url, license_key, home
     )
-    resolved_key = (
-        (license_key or "").strip()
-        or os.environ.get("FACTORY_LICENSE_KEY", "").strip()
-        or str(binding.get("license_key") or "")
-    )
-    if not resolved_key:
-        raise ValueError(
-            "no license key configured for refresh; run `factory commercial "
-            "activate --license-key <key> --service-url <url>` first"
-        )
     previous_not_after = _latest_entitlement_not_after(home)
     payload = activate_with_license_key(
         service_url=resolved_url, license_key=resolved_key, timeout=timeout
