@@ -6,29 +6,34 @@
 [![License](https://img.shields.io/badge/license-MIT%20or%20Apache--2.0-b45309)](LICENSE)
 
 **Your tests pass. Would they catch a broken feature?**
-Code Factory changes one line in a temporary copy and shows whether your test
-notices. Your project files stay untouched.
+Code Factory is a local proof layer for teams shipping AI-assisted code.
+See what your tests actually catch, then carry the evidence from requirements
+through build, design and release review.
 
-[Try the free-shipping example in your browser](https://zrk222.github.io/code-factory/playground/#first-proof).
-Then run First Proof from a project with pytest:
+[![First Proof demo. A broken checkout still passes a Boolean check. The free-shipping assertion catches the same break.](docs/assets/first-proof-live-demo.gif)](docs/OVERVIEW.md#run-the-demo-yourself)
+
+[Try it in your browser](https://zrk222.github.io/code-factory/playground/#first-proof) ·
+[Run the demo and inspect its proof](docs/OVERVIEW.md#run-the-demo-yourself) ·
+[Download Code Factory](https://github.com/zrk222/code-factory/releases/latest)
+
+With [uv](https://docs.astral.sh/uv/) installed, run the same built-in demo:
+
+```sh
+uvx --from factoryline-code-factory factory first-proof
+```
+
+For an existing Python project with pytest, use First Proof on your own tests:
 
 ```sh
 uvx --from factoryline-code-factory factory first-proof --mine
 ```
 
-| The test | Same pricing change: `qty > 10` → `qty <= 10` |
-| --- | --- |
-| Calls `total(12)` | **MISSED.** The test still passed with the broken price. |
-| Asserts `total(12) == 96` | **CAUGHT.** The test failed on the broken copy. |
+First Proof runs the change in a temporary copy and saves a shareable proof
+card. If it helped you catch a gap, [star Code Factory on GitHub](https://github.com/zrk222/code-factory).
 
-Add the missing assertion, then re-check the test using the name in your result:
-
-```sh
-uvx --from factoryline-code-factory factory first-proof --test tests/test_pricing.py::test_bulk_total
-```
-
-First Proof saves a local proof card you can share without your source
-or repository name. If it helped you catch a gap, [star Code Factory on GitHub](https://github.com/zrk222/code-factory).
+**Try the same idea on a decision rule.** In the five-brick example, changing
+`>= 75` to `> 75` flips an approval at exactly 75. The decision test catches
+it, and FactoryLine verifies the evidence. [Run the five-brick example](docs/OVERVIEW.md#run-the-five-brick-workflow).
 
 By default, Code Factory keeps your source and release decisions local.
 Opt-in model review sends selected code context to the configured provider.
@@ -43,15 +48,14 @@ uvx --python 3.11 --from 'factoryline-code-factory[factory]' factory first-proof
 
 In [T3 Code](docs/T3_CODE.md), run First Proof and follow live brick activity beside the thread.
 
-## From first run to every release
+## Who benefits
 
-| You are | Run | You get |
+| If you | Start with | What you can inspect |
 | --- | --- | --- |
-| **New** (1 minute) | `factory` | One of your tests against a deliberately broken copy of the code it calls: caught or missed, the exact line, and the fix to make. |
-| **Fixing tests** | `factory first-proof --test <test>` | The same check on one test after you add an assertion, plus "caught N of M" and the trend since your last run. |
-| **Reviewing PRs** | `factory first-proof --since origin/main` | Only the functions the branch changed. In GitHub Actions the result lands in the job summary and never blocks a merge. [Workflow](docs/GITHUB_PROOF_REVIEW.md#check-your-tests-on-every-pull-request) |
-| **Securing a codebase** | `factory scan .` | Python security and test-quality findings with file and line, plus an explicit `INCOMPLETE` when required evidence is missing. |
-| **Running a team pipeline** | The five bricks below | A spec, a build checked against it, rules that run the same way every time, and design review, each with a receipt you can re-verify. |
+| **Review AI-assisted PRs** | `factory first-proof --since origin/main` | A deliberate break test for changed code and a [GitHub job summary](docs/GITHUB_PROOF_REVIEW.md#check-your-tests-on-every-pull-request) your reviewer can read. |
+| **Own engineering quality or release evidence** | `factory scan . --strict` and [Proof Review](docs/PROOF_REVIEW_WORKFLOW.md) | What was checked, where evidence is missing, and which receipts support the result. |
+| **Build a product with a small team** | [Product Missions](docs/PRODUCT_MISSIONS.md) and the five bricks below | Acceptance criteria, tested behavior, compiled decisions and design evidence tied to one mission. |
+| **Build in multiple languages or inside T3 Code** | [Runtime examples](docs/OVERVIEW.md#who-benefits) and [T3 setup](docs/T3_CODE.md) | Proof for supported runtimes and a result bound to the worktree's checkpoint. |
 
 `factory --help` shows the common paths, and `factory guide` helps you choose
 the next step. The [quick guide](docs/START_HERE.md) explains scan results and
@@ -79,45 +83,19 @@ the [proof workflow](docs/PROOF_REVIEW_WORKFLOW.md).
 
 ![The Code Factory operational proof loop](docs/assets/operational-proof-loop.svg)
 
-## What we measured, and what we did not
+## What the evidence covers
 
-- **Q8 model-confirmed leads on the fix hunk:** 30 of 120 registered cases
-  had at least one hunter line confirmed by a second model on the fix hunk.
-  Human-labelled validation is pending.
-  [Confirmation record](docs/evidence/q8-lead-hunter/hunter-confirmed.json)
-- **Q8 review lead reach:** combined static and opt-in model review
-  reached 81 of 120 cases (67.5%, 58.7–75.2%), below the preregistered 80%
-  target. The model review reached 78 cases, and static sink coverage reached
-  50. Among 310 model-confirmed lines, Claude reviewers judged 277 true
-  (89.4%, 85.4–92.3%), above the 80% target for that subset.
-  [Q8 receipt](docs/evidence/heldout-recall-results-20261206-q8.json)
-- **Detector recall on known fixes:** 137 of 161 registered development cases
-  (85%) put a finding on the vulnerable lines. These fixes were visible while
-  the rules were tuned, so this is an upper bound.
-- **High-recall review leads on unseen fixes:** with the sink-coverage lane
-  added, 58 of 132 (43.9%, 95% interval 35.8–52.5%) on a fresh held-out set,
-  against 19 (14.4%) for the detector alone, at about 34 times the alerts.
-  Of the lines a reviewer reads first, 14% (28 of 200, 9.9–19.5%) were real
-  weaknesses: these are leads for review, not findings.
-  [Recall receipt](docs/evidence/heldout-recall-results-20261206-q6.json) ·
-  [Precision result](docs/evidence/lead-precision-results-q6.json)
-- **Verified review leads on a second unseen set (Q7):** union recall 50 of
-  119 (42.0%, 33.5–51.0%) against 17 (14.3%) for the detector alone. After the
-  Elephant-Goldfish router, 25% of the first five lines per case were real
-  weaknesses (50 of 200, 19.5–31.4%, up from 14% on Q6), and 65 of the 70
-  lines the router confirmed were real (92.9%, 84.3–96.9%). Verifiers and
-  labellers are all Claude models, so these are model-judged; confirmed lines
-  are still leads until a human checks them.
-  [Q7 receipt](docs/evidence/heldout-recall-results-20261206-q7.json)
-- **AI review precision:** 73.4% of findings in the main tier were confirmed
-  true by two blind reviewers on a held-out set; the recall target was missed.
-  [Results](docs/evidence/checkpoint-20261130/cohortB-prereg.md)
-- **Not measured:** the precision of the quick pattern leads for PHP, JS/TS,
-  Ruby and Go, and native analysis for languages without configured workers.
-  Missing evidence stays `INCOMPLETE`, a clean static scan is not runtime
-  coverage, and Code Factory does not certify software.
+First Proof tests a deliberate break in a defined scope. Scans report their
+coverage and mark missing evidence `INCOMPLETE`. Review leads need human
+review, and release decisions stay with your team. Software certification
+requires a separate assessment.
 
-[Earlier benchmark results and methods](docs/RECALL_PRECISION.md)
+Q8 combined review leads reached 81 of 120 registered cases and missed the
+preregistered 80% target. Confirmation reached the fixed lines in [30 of 120 registered cases](docs/evidence/q8-lead-hunter/hunter-confirmed.json).
+Reviewers judged 277 of 310 model-confirmed lines
+correct within that subset. See the [Q8 receipt](docs/evidence/heldout-recall-results-20261206-q8.json)
+and [recall and precision methods](docs/RECALL_PRECISION.md) for the individual
+lanes, denominators and limits.
 
 ## Built-in quick checks
 
@@ -162,7 +140,8 @@ establish complete coverage. The default command can return 0 with
 
 ## Reference
 
-[Product walkthrough](docs/START_HERE.md) ·
+[Product walkthrough](docs/OVERVIEW.md) ·
+[Quick start](docs/START_HERE.md) ·
 [Runtime assurance](docs/RUNTIME_ASSURANCE.md) ·
 [GitHub review](docs/GITHUB_PROOF_REVIEW.md) ·
 [Release channels and publication evidence](docs/RELEASE_CHANNELS.md) ·
