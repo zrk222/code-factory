@@ -663,6 +663,7 @@ def run_bounded_command(
     go_cache: Path | None = None,
     artifact_tree: Path | None = None,
     tool_context: dict | None = None,
+    swift_sdk: Path | None = None,
 ) -> dict:
     """Hash streams without retaining logs; terminate on timeout/output overflow."""
     facts = _facts()
@@ -693,6 +694,8 @@ def run_bounded_command(
         )
     try:
         environment = _environment(scratch)
+        if swift_sdk is not None:
+            environment["SDKROOT"] = str(swift_sdk)
         if go_cache is not None:
             environment["GOCACHE"] = str(go_cache)
             environment["LOCALAPPDATA"] = environment["HOME"]

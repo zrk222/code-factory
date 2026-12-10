@@ -813,7 +813,7 @@ jobs:
         run: |
           sudo apt-get -qq update
           sudo apt-get -qq install -y ruby-minitest phpunit
-          node tests/qualify_native_first_proof.mjs ruby php java go
+          node tests/qualify_native_first_proof.mjs ruby php java go rust swift
       - name: Compile and check the reviewed First Proof decision table
         working-directory: examples/polyglot-first-proof
         run: hsf compile specs/decisions.yaml --json

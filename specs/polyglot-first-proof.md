@@ -3,7 +3,7 @@ Status: reviewed
 
 ## MUST — Functional core
 
-A developer selects a production mutation and one test in a trusted project. TypeScript, Ruby, Go, PHP and Java use their own test runners. A first-proof receipt records the response of the selected test to that mutation.
+A developer selects a production mutation and one test in a trusted project. TypeScript, Ruby, Go, PHP, Java, Rust and Swift use their own test runners. A first-proof receipt records the response of the selected test to that mutation.
 
 For Java, each phase gets a bounded disposable Maven cache copy. Windows traverses source components relative to verified parent handles using `NtCreateFile` and `FILE_OPEN_REPARSE_POINT`; POSIX uses directory descriptors with `O_NOFOLLOW`. Both paths verify source identity while copying.
 

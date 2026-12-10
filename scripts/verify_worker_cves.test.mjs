@@ -337,5 +337,6 @@ test("compiledStructure rejects another worker or commit before reading any bund
   const { compiledStructure } = await import("./verify_polyglot_qualification.mjs");
   const unopened = () => assert.fail("unexpected bundle read");
   assert.throws(() => compiledStructure({ target: "codeql-go-worker" }, unopened, "pinned", "java"));
+  assert.throws(() => compiledStructure({ target: "codeql-java-worker", candidate_commit: "pinned" }, unopened, "pinned", "rust"));
   assert.throws(() => compiledStructure({ target: "codeql-java-worker", candidate_commit: "other" }, unopened, "pinned", "java"));
 });

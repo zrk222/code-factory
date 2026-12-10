@@ -139,6 +139,13 @@ export function assertStructuralParity(first, repeat) {
   if (differing) throw new Error(`Native report or source coverage changed on repeat (${differing})`);
 }
 
+export const rustStructuralFixture = {
+  'Cargo.toml': '[package]\nname = "native_control"\nversion = "0.0.1"\nedition = "2021"\n',
+  'Cargo.lock': 'version = 4\n\n[[package]]\nname = "native_control"\nversion = "0.0.1"\n',
+  'src/lib.rs': 'pub mod arithmetic;\n',
+  'src/arithmetic.rs': 'pub fn add(left: i32, right: i32) -> i32 { left.wrapping_add(right) }\n',
+};
+
 export const javaStructuralFixture = {
   'Example.java': 'public class Example { int sum(int x, int y) { return x + y; } }\n',
   'Controls.java': `import java.net.URL;
@@ -210,12 +217,7 @@ class PolicyControls {
       'nested/compiler_options.go': readFileSync(new URL('../deploy/deep-adapters/rules/codeql-models/go-build-options/controls.fixture', import.meta.url), 'utf8'),
       'nested/peer/peer_certificates.go': readFileSync(new URL('../deploy/deep-adapters/rules/codeql-models/go-build-options/peer-certificates.fixture', import.meta.url), 'utf8'),
     },
-    rust: {
-      'Cargo.toml': '[package]\nname = "native_control"\nversion = "0.0.1"\nedition = "2021"\n',
-      'Cargo.lock': 'version = 4\n\n[[package]]\nname = "native_control"\nversion = "0.0.1"\n',
-      'src/lib.rs': 'pub mod arithmetic;\n',
-      'src/arithmetic.rs': 'pub fn add(left: i32, right: i32) -> i32 { left.wrapping_add(right) }\n',
-    },
+    rust: rustStructuralFixture,
   }[language];
   const hash = value => createHash('sha256').update(value).digest('hex');
   const profilePath = `deploy/deep-adapters/profiles/codeql-${language}-full.json`;

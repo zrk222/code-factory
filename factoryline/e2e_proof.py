@@ -628,7 +628,14 @@ def public_e2e_proof_receipt(receipt: dict) -> dict:
     return _public(receipt)
 
 
-_NATIVE_SUFFIX = {"ruby": ".rb", "go": ".go", "php": ".php", "java": ".java"}
+_NATIVE_SUFFIX = {
+    "ruby": ".rb",
+    "go": ".go",
+    "php": ".php",
+    "java": ".java",
+    "rust": ".rs",
+    "swift": ".swift",
+}
 _NATIVE_FLIPS = {
     "===": "!==",
     "!==": "===",
@@ -1488,16 +1495,104 @@ def _private_maven_repository(parent, phase):
     return destination
 
 
+def _cargo_proof_tool(tool):
+    import shutil
+
+    # A rustup shim cannot find the user's installation under the trial home.
+    rustup = Path(tool).with_name("rustup" + Path(tool).suffix)
+    if not rustup.is_file():
+        rustc = shutil.which("rustc")
+        if not rustc:
+            raise ValueError("rustc unavailable")
+        return tool, Path(rustc).resolve()
+    from tempfile import TemporaryDirectory
+
+    with TemporaryDirectory(prefix="cf-rustup-") as neutral:
+        result = subprocess.run(
+            [str(rustup), "which", "cargo"],
+            cwd=neutral,
+            timeout=10,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    cargo = Path(result.stdout.strip()).resolve(strict=True)
+    return str(cargo), cargo.with_name("rustc" + cargo.suffix).resolve(strict=True)
+
+
+def _cargo_proof_command(tool, test, name, reports):
+    if test.parent != Path("tests") or not re.fullmatch(r"[\w-]+", test.stem):
+        raise ValueError("select a root Cargo integration test under tests/")
+    cargo, rustc = _cargo_proof_tool(tool)
+    return [
+        cargo,
+        "--config",
+        "build.rustc=" + json.dumps(rustc.as_posix()),
+        "test",
+        "--offline",
+        "--locked",
+        "--color=never",
+        "--target-dir",
+        str(reports / "build"),
+        "--test",
+        test.stem,
+        "--message-format=json",
+        name,
+        "--",
+        "--exact",
+        "--test-threads=1",
+    ]
+
+
+def _swift_proof_command(tool, test, name, reports):
+    if not test.parts or test.parts[0] != "Tests" or not test.stem.isidentifier():
+        raise ValueError("select an XCTest class file under Tests/")
+    import os
+
+    sdk = os.environ.get("SDKROOT") if os.name == "nt" else None
+    sdk_args = ["--sdk", str(Path(sdk).resolve(strict=True))] if sdk else []
+    return [
+        tool,
+        "test",
+        "--disable-swift-testing",
+        "--disable-dependency-cache",
+        "--skip-update",
+        "--parallel",
+        "--num-workers",
+        "1",
+        "--jobs",
+        "2",
+        *sdk_args,
+        "--scratch-path",
+        str(reports / "build"),
+        "--filter",
+        rf"(?:^|\.){re.escape(test.stem)}[./]{name}$",
+        "--xunit-output",
+        str(reports / "result.xml"),
+    ]
+
+
 def _native_command(manifest, reports, maven_repository=None):
     import shutil
 
     language = manifest["language"]
     test = Path(manifest["test_path"])
     name = manifest["test_name"]
-    executable = {"ruby": "ruby", "go": "go", "php": "phpunit", "java": "mvn"}[language]
+    executable = {
+        "ruby": "ruby",
+        "go": "go",
+        "php": "phpunit",
+        "java": "mvn",
+        "rust": "cargo",
+        "swift": "swift",
+    }[language]
     tool = shutil.which(executable)
     if not tool:
         raise ValueError(f"{executable} unavailable")
+    if language == "rust":
+        return _cargo_proof_command(tool, test, name, reports)
+    if language == "swift":
+        return _swift_proof_command(tool, test, name, reports)
     if language == "ruby":
         args = [
             "-Ilib",
@@ -1552,6 +1647,9 @@ _GO_ASSERTION_RE = re.compile(
 
 def _xml_failure_is_assertion(language, failure):
     kind = (failure.get("type") or "").strip()
+    if language == "swift":
+        body = (failure.text or "") + "\n" + (failure.get("message") or "")
+        return bool(re.search(r"\bXCTAssert\w* failed\b|\bXCTFail failed\b", body))
     if kind:
         return bool(_XML_ASSERTION_RE.search(kind))
     if language == "php":
@@ -1560,18 +1658,18 @@ def _xml_failure_is_assertion(language, failure):
     return False
 
 
-def _native_xml_result(language, reports, trial, test, name):
+def _native_xml_result(language, reports, trial, test, name, *, stdout=""):
     from xml.etree import ElementTree
     from .runtime_audit_process import bounded_file_sha256, regular_target_within
 
     files = (
         [reports / "result.xml"]
-        if language == "php"
+        if language in {"php", "swift"}
         else list((trial / "target/surefire-reports").glob("TEST-*.xml"))
     )
     if len(files) != 1:
         return "incomplete"
-    base = reports if language == "php" else trial
+    base = trial if language == "java" else reports
     if not regular_target_within(base, files[0]):
         return "incomplete"
     _, raw = bounded_file_sha256(files[0], 2_000_000, include_bytes=True)
@@ -1595,14 +1693,87 @@ def _native_xml_result(language, reports, trial, test, name):
     failure = case.find("failure")
     if failure is None:
         return "passed"
+    if language == "swift":
+        return _swift_assertion(failure, stdout, test, name)
     return "assertion" if _xml_failure_is_assertion(language, failure) else "incomplete"
+
+
+def _swift_assertion(failure, stdout, test, name):
+    # SwiftPM may emit only "failed" in xUnit, with the assertion in stdout.
+    if _xml_failure_is_assertion("swift", failure):
+        return "assertion"
+    assertion = r"XCTAssert\w* failed|XCTFail failed"
+    file = re.escape(test.as_posix())
+    selector = rf"\b{re.escape(test.stem)}(?:[. /]){re.escape(name)}\b"
+    pattern = (
+        rf"(?m)^.*{file}:\d+(?::\d+)?: error: [^\n]*{selector}[^\n]*: (?:{assertion})\b"
+    )
+    if re.search(pattern, stdout.replace("\\", "/")):
+        return "assertion"
+    return "incomplete"
+
+
+def _cargo_observation(stdout, trial, test, name):
+    messages = [
+        json.loads(line)
+        for line in stdout.splitlines()
+        if line.startswith('{"reason":')
+    ]
+    if not any(
+        row.get("reason") == "build-finished" and row.get("success") is True
+        for row in messages
+    ):
+        return "incomplete"
+    matches = [row for row in messages if _cargo_test_artifact(row, trial / test)]
+    outcomes = re.findall(
+        rf"^test {re.escape(name)} \.\.\. (ok|FAILED|ignored)$", stdout, re.M
+    )
+    if len(matches) != 1 or len(outcomes) != 1:
+        return "incomplete"
+    if outcomes == ["ok"] and re.search(
+        r"^test result: ok\. 1 passed; 0 failed; 0 ignored;", stdout, re.M
+    ):
+        return "passed"
+    return _cargo_assertion(stdout, trial, test, name)
+
+
+def _cargo_test_artifact(row, test):
+    target = row.get("target", {})
+    return (
+        row.get("reason") == "compiler-artifact"
+        and "test" in target.get("kind", [])
+        and Path(target.get("src_path", "")).resolve() == test.resolve()
+        and bool(row.get("executable"))
+    )
+
+
+def _cargo_assertion(stdout, trial, test, name):
+    pattern = (
+        rf"thread '{re.escape(name)}'.* panicked at ([^\n]+):(\d+):\d+:\n(assertion .*)"
+    )
+    failure = re.search(pattern, stdout)
+    if not failure or not re.search(
+        r"^test result: FAILED\. 0 passed; 1 failed; 0 ignored;", stdout, re.M
+    ):
+        return "incomplete"
+    if (trial / failure[1]).resolve() != (trial / test).resolve():
+        return "incomplete"
+    lines = (trial / test).read_text(encoding="utf-8").splitlines()
+    line = int(failure[2])
+    if 1 <= line <= len(lines) and re.search(
+        r"\b(?:debug_)?assert(?:_eq|_ne)?!\s*\(", lines[line - 1]
+    ):
+        return "assertion"
+    return "incomplete"
 
 
 def _native_observation(manifest, stdout, reports, trial):
     language, name = manifest["language"], manifest["test_name"]
     test = Path(manifest["test_path"])
-    if language in {"php", "java"}:
-        return _native_xml_result(language, reports, trial, test, name)
+    if language in {"php", "java", "swift"}:
+        return _native_xml_result(language, reports, trial, test, name, stdout=stdout)
+    if language == "rust":
+        return _cargo_observation(stdout, trial, test, name)
     if language == "ruby":
         return _native_ruby_observation(stdout, test, name)
     return _native_go_observation(stdout, trial, test, name)
@@ -1690,6 +1861,8 @@ def _native_trial(parent, phase, files, manifest):
     argv = _native_command(manifest, reports, maven_repository)
     stdout = reports / "stdout"
     kwargs = {"go_cache": parent / "go-cache"} if manifest["language"] == "go" else {}
+    if manifest["language"] == "swift" and "--sdk" in argv:
+        kwargs["swift_sdk"] = Path(argv[argv.index("--sdk") + 1])
     process = run_bounded_command(
         argv,
         trial,
@@ -1699,7 +1872,10 @@ def _native_trial(parent, phase, files, manifest):
         **kwargs,
     )
     observed = "incomplete"
-    if validate_production_mutation_process(process):
+    exit_code = process.get("exit_code")
+    if manifest["language"] == "rust" and exit_code == 101:
+        exit_code = 1
+    if validate_production_mutation_process({**process, "exit_code": exit_code}):
         observed = _native_observation(
             manifest,
             stdout.read_text(encoding="utf-8", errors="replace"),
@@ -1723,6 +1899,8 @@ def _reviewed_native_change(files, manifest, hashes):
         "java": r"\bvoid\s+%s\s*\(",
         "php": r"\bfunction\s+%s\s*\(",
         "ruby": r"(?m)^\s*def\s+%s\b",
+        "rust": r"(?m)^\s*fn\s+%s\s*\(",
+        "swift": r"\bfunc\s+%s\s*\(",
     }[manifest["language"]]
     if not re.search(test_pattern % manifest["test_name"], files[test].decode("utf-8")):
         raise ValueError("selected test declaration missing from reviewed test file")
@@ -1763,7 +1941,8 @@ def _run_reviewed_trials(files, manifest, mutant, phases):
                 phases.append(_native_trial(base_dir, "recheck", files, manifest))
     outcomes = [(row["observation"], row["process"]["exit_code"]) for row in phases]
     if len(outcomes) == 3 and outcomes[0] == outcomes[2] == ("passed", 0):
-        status = {("assertion", 1): "CAUGHT", ("passed", 0): "MISSED"}.get(
+        failure_code = 101 if manifest["language"] == "rust" else 1
+        status = {("assertion", failure_code): "CAUGHT", ("passed", 0): "MISSED"}.get(
             outcomes[1], "INCOMPLETE"
         )
     return status
