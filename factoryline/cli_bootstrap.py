@@ -177,22 +177,9 @@ def apply_launch_default_mode() -> str:
     return os.environ.get("FACTORY_COMMERCIAL_MODE", "off")
 
 
-def resolve_commercial_subject(*, env: dict[str, str] | None = None) -> str:
-    """Resolve the human seat subject for local metering.
-
-    Order: ``FACTORY_COMMERCIAL_SUBJECT`` (explicit), the local git user
-    email (best effort, usually the checkout email), the operating-system
-    login name. Never empty: the login name is the last resort.
-    """
-    import os
-
-    selected = os.environ if env is None else env
-    import getpass
+def _git_user_email() -> str:
     import subprocess
 
-    explicit = (selected.get("FACTORY_COMMERCIAL_SUBJECT") or "").strip()
-    if explicit:
-        return explicit
     try:
         proc = subprocess.run(
             ["git", "config", "user.email"],
@@ -201,11 +188,77 @@ def resolve_commercial_subject(*, env: dict[str, str] | None = None) -> str:
             timeout=2,
         )
         email = (proc.stdout or "").strip()
-        if proc.returncode == 0 and email:
-            return email
+        return email if proc.returncode == 0 and email else ""
     except Exception:
-        pass
+        return ""
+
+
+def resolve_commercial_subject(*, env: dict[str, str] | None = None) -> str:
+    """Resolve the human seat subject for local metering.
+
+    Order: ``FACTORY_COMMERCIAL_SUBJECT`` (explicit), the local git user
+    email (best effort, usually the checkout email), the operating-system
+    login name. Never empty: the login name is the last resort.
+    """
+    import getpass
+    import os
+
+    selected = os.environ if env is None else env
+    explicit = (selected.get("FACTORY_COMMERCIAL_SUBJECT") or "").strip()
+    if explicit:
+        return explicit
+    email = _git_user_email()
+    if email:
+        return email
     return getpass.getuser()
+
+
+def resolve_commercial_subject_info(
+    *,
+    env: dict[str, str] | None = None,
+    home: str | Path | None = None,
+) -> dict[str, Any]:
+    """Resolve the seat subject with its provenance and entitlement alignment."""
+    import getpass
+    import os
+
+    from .enterprise_receipts import load_entitlements, subject_matches
+
+    selected = os.environ if env is None else env
+    explicit = (selected.get("FACTORY_COMMERCIAL_SUBJECT") or "").strip()
+    git_email = _git_user_email()
+    if explicit:
+        subject, source = explicit, "env"
+    elif git_email:
+        subject, source = git_email, "git"
+    else:
+        subject, source = getpass.getuser(), "os_login"
+    entitlement_subjects = list(
+        dict.fromkeys(e.subject for e in load_entitlements(home))
+    )
+    aligned = not entitlement_subjects or any(
+        subject_matches(subject, item) for item in entitlement_subjects
+    )
+    info: dict[str, Any] = {
+        "subject": subject,
+        "source": source,
+        "git_email": git_email or None,
+        "entitlement_subjects": entitlement_subjects,
+        "aligned": aligned,
+        "warning": None,
+        "remediation": None,
+    }
+    if not aligned:
+        target = entitlement_subjects[0]
+        info["warning"] = (
+            f"Resolved seat subject '{subject}' ({source}) does not match "
+            f"imported entitlement subject '{target}'."
+        )
+        info["remediation"] = (
+            f'Set FACTORY_COMMERCIAL_SUBJECT="{target}" or configure '
+            f'`git config --global user.email "{target}"`.'
+        )
+    return info
 
 
 if __name__ == "__main__":
