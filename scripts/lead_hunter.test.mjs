@@ -469,3 +469,71 @@ test('evaluate deduplicates static-anchor echoes in union_chance and reports hun
     assert.equal(conf.confirmed_fix_hunk_recall.wilson95.length, 2);
   } finally { rmSync(work, { recursive: true, force: true }); }
 });
+
+test('verify-packets extracts sibling callees and falsify-packets + confirm --falsifier enforce dual-TP consensus', () => {
+  const work = mkdtempSync(join(tmpdir(), 'cf-hunter-falsify-'));
+  try {
+    cohort(work);
+    const calleeSrc = 'def read_helper(target):\n    return open(target).read()\n';
+    const appWithCallee = `${source}\ndef run(x):\n    return read_helper(x)\n`;
+    writeFileSync(join(work, 'cases', 'k', 'old', 'app.py'), appWithCallee);
+    writeFileSync(join(work, 'cases', 'k', 'old', 'util.py'), calleeSrc);
+    const out = join(work, 'h');
+    const itemsFile = join(work, 'hunt.json');
+    mkdirSync(join(work, 'hunt', 'cases', 'G', 'old'), { recursive: true });
+    writeFileSync(join(work, 'hunt', 'cases', 'G', 'diff.patch'), caseDiff);
+    writeFileSync(join(work, 'hunt', 'cases', 'G', 'old', 'app.py'), appWithCallee);
+    writeFileSync(join(work, 'hunt', 'cases', 'G', 'old', 'util.py'), calleeSrc);
+    writeFileSync(itemsFile, JSON.stringify({
+      schema: 'factory.hunt-sources.v1', manifest_cases_sha256: 'm',
+      cases: [{ ghsa: 'G', status: 'ready', root: 'cases/G', diff_sha256: digest(caseDiff),
+        old: [{ path: 'app.py', sha256: digest(appWithCallee), bytes: appWithCallee.length },
+              { path: 'util.py', sha256: digest(calleeSrc), bytes: calleeSrc.length }] }],
+    }));
+    const huntArgs = ['--hunt-index', itemsFile, '--hunt-workdir', join(work, 'hunt')];
+    hunterMain(['packets', '--score', join(work, 'sink.json'), '--workdir', work, '--out-dir', out, ...huntArgs]);
+    const itemsList = JSON.parse(readFileSync(join(out, 'items.json'), 'utf8')).items;
+    const appItem = itemsList.find(i => i.path === 'app.py'), utilItem = itemsList.find(i => i.path === 'util.py');
+    writeFileSync(join(out, 'a1.json'), JSON.stringify([
+      { id: appItem.id, findings: [
+        { line: 3, family: 'path', reason: 'unvalidated path join' },
+        { line: 6, family: 'code', reason: 'constant return' },
+        { line: 9, family: 'path', reason: 'passes through read_helper' },
+      ] },
+      { id: utilItem.id, findings: [] },
+    ]));
+    hunterMain(['merge', '--items', join(out, 'items.json'), '--answers', join(out, 'a1.json'), '--out', join(out, 'f.json')]);
+    hunterMain(['verify-packets', '--items', join(out, 'items.json'), '--findings', join(out, 'f.json'),
+      '--workdir', work, '--score', join(work, 'sink.json'), '--out', join(out, 'p.json'), ...huntArgs]);
+    const packets = JSON.parse(readFileSync(join(out, 'p.json'), 'utf8')).packets;
+    const p9 = packets.find(p => p.line === 9);
+    assert.equal(p9.callees[0].symbol, 'read_helper');
+    assert.equal(p9.callees[0].path, 'util.py');
+
+    const e1 = packets.map(p => ({ id: p.id, label: 'TP', reason: 'provisional TP' }));
+    writeFileSync(join(out, 'e1.json'), JSON.stringify(e1));
+    const falsifyMade = hunterMain(['falsify-packets', '--packets', join(out, 'p.json'), '--elephant', join(out, 'e1.json'), '--out', join(out, 'pf.json')]);
+    assert.equal(falsifyMade.packets, 3);
+
+    const p3 = packets.find(p => p.line === 3);
+    const p6 = packets.find(p => p.line === 6);
+    writeFileSync(join(out, 'f_bad.json'), JSON.stringify([{ id: p3.id, label: 'TP', reason: 'ok' }]));
+    assert.throws(() => hunterMain(['confirm', '--items', join(out, 'items.json'), '--findings', join(out, 'f.json'),
+      '--packets', join(out, 'p.json'), '--elephant', join(out, 'e1.json'), '--falsifier', join(out, 'f_bad.json'),
+      '--score', join(work, 'sink.json'), '--workdir', work, '--out', join(out, 'c.json'), ...huntArgs]), /have no falsifier verdict/);
+
+    writeFileSync(join(out, 'f1.json'), JSON.stringify([
+      { id: p3.id, label: 'TP', reason: 'verified sink + untrusted input + no guard' },
+      { id: p6.id, label: 'FP', reason: 'constant literal only' },
+      { id: p9.id, label: 'UNCLEAR', reason: 'caller provenance unshown' },
+    ]));
+    const summary = hunterMain(['confirm', '--items', join(out, 'items.json'), '--findings', join(out, 'f.json'),
+      '--packets', join(out, 'p.json'), '--elephant', join(out, 'e1.json'), '--falsifier', join(out, 'f1.json'),
+      '--score', join(work, 'sink.json'), '--workdir', work, '--out', join(out, 'c.json'), ...huntArgs]);
+    assert.deepEqual([summary.confirmed, summary.falsifier_rejected, summary.disputed], [1, 1, 1]);
+    const conf = JSON.parse(readFileSync(join(out, 'c.json'), 'utf8'));
+    assert.equal(conf.consensus, true);
+    assert.equal(conf.lines[0].line, 3);
+    assert.equal(conf.needs_caller_lines[0].line, 9);
+  } finally { rmSync(work, { recursive: true, force: true }); }
+});
