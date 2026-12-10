@@ -1545,12 +1545,11 @@ def _cargo_proof_command(tool, test, name, reports):
 
 
 def _swift_proof_command(tool, test, name, reports):
-    if not test.parts or test.parts[0] != "Tests" or not test.stem.isidentifier():
-        raise ValueError("select an XCTest class file under Tests/")
     import os
 
-    sdk = os.environ.get("SDKROOT") if os.name == "nt" else None
-    sdk_args = ["--sdk", str(Path(sdk).resolve(strict=True))] if sdk else []
+    if not test.parts or test.parts[0] != "Tests" or not test.stem.isidentifier():
+        raise ValueError("select an XCTest class file under Tests/")
+
     return [
         tool,
         "test",
@@ -1561,8 +1560,7 @@ def _swift_proof_command(tool, test, name, reports):
         "--num-workers",
         "1",
         "--jobs",
-        "2",
-        *sdk_args,
+        "1" if os.name == "nt" else "2",
         "--scratch-path",
         str(reports / "build"),
         "--filter",
@@ -1834,6 +1832,16 @@ def _write_trial_tree(trial: Path, files: dict[str, bytes]) -> None:
         target.write_bytes(data)
 
 
+def _windows_swift_sdk() -> Path | None:
+    """Locate the installed SDK for SwiftPM's native XCTest discovery."""
+    import os
+
+    # SwiftPM discovers the Windows XCTest overlay from SDKROOT. The --sdk
+    # option selects a custom toolchain and disables that discovery.
+    sdk = os.environ.get("SDKROOT") if os.name == "nt" else None
+    return Path(sdk).resolve(strict=True) if sdk else None
+
+
 def _native_trial(parent, phase, files, manifest):
     from .runtime_audit_process import (
         run_bounded_command,
@@ -1861,8 +1869,8 @@ def _native_trial(parent, phase, files, manifest):
     argv = _native_command(manifest, reports, maven_repository)
     stdout = reports / "stdout"
     kwargs = {"go_cache": parent / "go-cache"} if manifest["language"] == "go" else {}
-    if manifest["language"] == "swift" and "--sdk" in argv:
-        kwargs["swift_sdk"] = Path(argv[argv.index("--sdk") + 1])
+    if manifest["language"] == "swift":
+        kwargs["swift_sdk"] = _windows_swift_sdk()
     process = run_bounded_command(
         argv,
         trial,
