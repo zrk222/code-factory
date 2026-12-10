@@ -1477,7 +1477,7 @@ def _sync_key(root, branch, organization, team, test, python):
     return scope, profile
 
 
-def _sync_bindings(root, scope, profile):
+def _sync_bindings(root, scope):
     folder = _issue_local(root, ".factory/issues")
     if not folder.exists():
         return {}
@@ -1497,8 +1497,7 @@ def _sync_bindings(root, scope, profile):
             scope, body["finding"]
         ):
             raise IssueIntegrationError("ISSUE_SYNC_BINDING_INVALID")
-        if body["profile"] == profile:
-            result[body["finding"]] = body
+        result[body["finding"]] = body
     return result
 
 
@@ -1536,6 +1535,13 @@ def _sync_open_body(binding):
     )
 
 
+def _sync_verify_binding(binding, issue, team):
+    if issue["team_id"] != team or _sync_open_body(binding) not in (
+        issue["description"] or ""
+    ):
+        raise IssueIntegrationError("ISSUE_SYNC_REMOTE_BINDING_INVALID")
+
+
 def _sync_open(binding, team):
     finding = binding["finding"]
     body = _sync_open_body(binding)
@@ -1545,8 +1551,7 @@ def _sync_open(binding, team):
         issue = linear_sync_create(
             issue_id, team, f"Code Factory remediation {finding[:12]}", body
         )
-    if issue["team_id"] != team or body not in issue["description"]:
-        raise IssueIntegrationError("ISSUE_SYNC_REMOTE_BINDING_INVALID")
+    _sync_verify_binding(binding, issue, team)
     return issue
 
 
@@ -1633,11 +1638,7 @@ def _sync_close_findings(root, context, bindings, proof):
         issue = linear_sync_issue(_sync_remote_id(binding))
         if issue is None:
             continue
-        if (
-            issue["team_id"] != context["team"]
-            or _sync_open_body(binding) not in issue["description"]
-        ):
-            raise IssueIntegrationError("ISSUE_SYNC_REMOTE_BINDING_INVALID")
+        _sync_verify_binding(binding, issue, context["team"])
         receipt = _sync_verify_comment(root, binding, issue, context)
         if _sync_checkout(root) != (context["branch"], context["head"]):
             raise IssueIntegrationError("ISSUE_SYNC_CHECKOUT_CHANGED")
@@ -1658,6 +1659,14 @@ def _sync_close_findings(root, context, bindings, proof):
     return rows
 
 
+def _sync_profile_review(bindings, profile):
+    return [
+        {"finding": finding, "action": "PROFILE_REVIEW_REQUIRED"}
+        for finding, binding in sorted(bindings.items())
+        if binding["profile"] != profile
+    ]
+
+
 def _sync_apply(root, context, proof):
     folder = _issue_local(root, ".factory/issues")
     folder.mkdir(parents=True, exist_ok=True)
@@ -1669,12 +1678,26 @@ def _sync_apply(root, context, proof):
     try:
         if _sync_checkout(root) != (context["branch"], context["head"]):
             raise IssueIntegrationError("ISSUE_SYNC_CHECKOUT_CHANGED")
-        bindings = _sync_bindings(root, context["scope"], context["profile"])
+        bindings = _sync_bindings(root, context["scope"])
         if len(set(bindings) | set(proof["findings"])) > _SYNC_LIMIT:
             raise IssueIntegrationError("ISSUE_SYNC_SCOPE_LIMIT")
-        return _sync_open_findings(
-            root, context, bindings, proof["findings"]
-        ) + _sync_close_findings(root, context, bindings, proof)
+        reviews = _sync_profile_review(bindings, context["profile"])
+        review_findings = {row["finding"] for row in reviews}
+        findings = {
+            finding: subject
+            for finding, subject in proof["findings"].items()
+            if finding not in review_findings
+        }
+        compatible = {
+            finding: binding
+            for finding, binding in bindings.items()
+            if finding not in review_findings
+        }
+        return (
+            reviews
+            + _sync_open_findings(root, context, compatible, findings)
+            + _sync_close_findings(root, context, compatible, proof)
+        )
     finally:
         lock.unlink()
 
@@ -1698,10 +1721,15 @@ def _sync_preview(root, context, proof, connection, python):
         proof["test"],
         python,
     )
+    bindings = _sync_bindings(root, scope)
+    reviews = _sync_profile_review(bindings, profile)
+    review_findings = {row["finding"] for row in reviews}
+    rows = reviews + [row for row in rows if row["finding"] not in review_findings]
     rows.extend(
         {"finding": finding, "action": "PROPOSE_VERIFY_CLOSE"}
-        for finding, binding in sorted(_sync_bindings(root, scope, profile).items())
-        if _sync_has_fix(root, binding, context, proof)
+        for finding, binding in sorted(bindings.items())
+        if finding not in review_findings
+        and _sync_has_fix(root, binding, context, proof)
     )
     return rows
 
@@ -1748,6 +1776,7 @@ def sync_proof_issues(
         rows = (
             _sync_preview(root, context, proof, connection, python) if complete else []
         )
+    review_required = sum(row["action"].endswith("_REVIEW_REQUIRED") for row in rows)
     return _issue_save(
         root,
         {
@@ -1764,9 +1793,12 @@ def sync_proof_issues(
             else "INCOMPLETE",
             "state": "INCOMPLETE"
             if not complete
+            else "REVIEW_REQUIRED"
+            if apply and review_required
             else "APPLIED"
             if apply
             else "PREVIEW",
+            "review_required": review_required,
             "actions": rows,
         },
         "sync",

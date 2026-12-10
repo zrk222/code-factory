@@ -122,6 +122,10 @@ tracked findings and transition previously tracked issues when evidence clears.
 `CONNECTED` means the local vault holds a grant. Use `sync_enabled` to check
 the write permission. `PREVIEW` reports local findings, `APPLIED` reports the
 verified actions in the receipt, and `INCOMPLETE` calls for review before retrying.
+An item marked `PROFILE_REVIEW_REQUIRED` keeps its existing issue binding.
+Review it against the current proof profile before changing the ticket. If the
+opening evidence was removed from the issue description, restore the original
+finding ID and opening receipt block before retrying sync.
 Use the receipt's gate, commit and proof hash to identify what was checked.
 The default is a local Python static scan. For an explicitly approved test,
 add `--test FILE::NAME --python PATH_TO_PROJECT_PYTHON` to the preview and

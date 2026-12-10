@@ -266,7 +266,7 @@ def _print_issue_manifest(args):
 
 
 def _run_issue_sync(args):
-    from .integrations import sync_proof_issues
+    from .integrations import IssueIntegrationError, sync_proof_issues
 
     try:
         _issue_arguments(args, ("connection", "team", "completed_state"))
@@ -281,18 +281,45 @@ def _run_issue_sync(args):
             python=args.python,
             apply=args.apply,
         )
-    except (ValueError, OSError, KeyError):
-        print(
-            "Issue sync incomplete. Check the local proof, team settings, and Linear connection. Review any pending delivery before retrying.",
-            file=sys.stderr,
+    except (ValueError, OSError, KeyError) as exc:
+        binding_invalid = (
+            isinstance(exc, IssueIntegrationError)
+            and str(exc) == "ISSUE_SYNC_REMOTE_BINDING_INVALID"
         )
-        return 2
-    print(
-        json.dumps(result, indent=2)
-        if args.json
-        else f"Issue sync {result['state']}. Gate: {result['proof_outcome']}. Receipt: {result['path']}."
-    )
+        return _print_issue_sync_error(binding_invalid, json_output=args.json)
+    _print_issue_sync_result(result, json_output=args.json)
     return 0 if result["state"] in {"PREVIEW", "APPLIED"} else 2
+
+
+def _print_issue_sync_error(binding_invalid, *, json_output):
+    reason = (
+        "ISSUE_SYNC_REMOTE_BINDING_INVALID"
+        if binding_invalid
+        else "ISSUE_SYNC_INCOMPLETE"
+    )
+    message = (
+        "Issue sync incomplete. Check the Linear team and restore the original finding ID and opening receipt block before retrying."
+        if binding_invalid
+        else "Issue sync incomplete. Check the local proof, team settings, and Linear connection. Review any pending delivery before retrying."
+    )
+    if json_output:
+        print(json.dumps({"state": "INCOMPLETE", "reason": reason, "message": message}))
+    else:
+        print(message, file=sys.stderr)
+    return 2
+
+
+def _print_issue_sync_result(result, *, json_output):
+    if json_output:
+        print(json.dumps(result, indent=2))
+        return
+    print(
+        f"Issue sync {result['state']}. Gate: {result['proof_outcome']}. Receipt: {result['path']}."
+    )
+    if result["review_required"]:
+        print(
+            f"{result['review_required']} tracked issue(s) need review. Open the receipt for details."
+        )
 
 
 def _run_issue_evidence(args):

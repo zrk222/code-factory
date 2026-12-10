@@ -642,6 +642,51 @@ def test_proof_issue_sync_bounds_a_batch_before_delivery(proof_issue_sync):
     assert not calls
 
 
+@pytest.mark.parametrize("corrected", [False, True])
+def test_proof_issue_sync_cleared_remote_description(proof_issue_sync, corrected):
+    from factoryline import integrations
+
+    sync, fix, _, calls, remote, _ = proof_issue_sync
+    sync()
+    next(iter(remote.values()))["description"] = None
+    if corrected:
+        fix()
+    with pytest.raises(
+        integrations.IssueIntegrationError, match="ISSUE_SYNC_REMOTE_BINDING_INVALID"
+    ):
+        sync()
+    assert calls == ["create"]
+
+
+@pytest.mark.parametrize("corrected", [False, True])
+def test_proof_issue_sync_retains_incompatible_profile(
+    proof_issue_sync, monkeypatch, corrected
+):
+    from importlib import metadata
+
+    sync, fix, _, calls, remote, _ = proof_issue_sync
+    sync()
+    if corrected:
+        fix()
+    original_version = metadata.version
+
+    def upgraded(name):
+        return (
+            "999.0.0" if name == "factoryline-code-factory" else original_version(name)
+        )
+
+    expected = [{"finding": "a" * 64, "action": "PROFILE_REVIEW_REQUIRED"}]
+    with monkeypatch.context() as patch:
+        patch.setattr(metadata, "version", upgraded)
+        assert sync(apply=False)["actions"] == expected
+        assert sync()["actions"] == expected
+    assert calls == ["create"]
+    assert next(iter(remote.values()))["state_type"] == "unstarted"
+    assert sync()["actions"][0]["action"] == (
+        "VERIFIED_CLOSED" if corrected else "TRACKED"
+    )
+
+
 @pytest.mark.parametrize(
     "provider,key,site",
     [
@@ -660,6 +705,52 @@ def test_issue_targets_fail_before_network(
     with pytest.raises(IssueIntegrationError):
         import_issue(issue_workspace, provider, key, site=site)
     assert not issue_provider["calls"]
+
+
+def test_issue_sync_cli_explains_binding_and_profile_review(monkeypatch, capsys):
+    import json
+
+    from factoryline import integrations
+    from factoryline.cli import main
+
+    args = [
+        "issues",
+        "sync",
+        "--connection",
+        "work",
+        "--team",
+        "team",
+        "--completed-state",
+        "completed",
+        "--apply",
+    ]
+
+    def missing_binding(*_, **__):
+        raise integrations.IssueIntegrationError("ISSUE_SYNC_REMOTE_BINDING_INVALID")
+
+    monkeypatch.setattr(integrations, "sync_proof_issues", missing_binding)
+    assert main(args) == 2
+    assert (
+        "restore the original finding ID and opening receipt block"
+        in capsys.readouterr().err
+    )
+    assert main(args + ["--json"]) == 2
+    assert (
+        json.loads(capsys.readouterr().out)["reason"]
+        == "ISSUE_SYNC_REMOTE_BINDING_INVALID"
+    )
+    monkeypatch.setattr(
+        integrations,
+        "sync_proof_issues",
+        lambda *_, **__: {
+            "state": "REVIEW_REQUIRED",
+            "proof_outcome": "GAP",
+            "path": ".factory/issues/example.json",
+            "review_required": 1,
+        },
+    )
+    assert main(args) == 2
+    assert "1 tracked issue(s) need review" in capsys.readouterr().out
 
 
 def test_issue_cli_parser_and_private_errors(issue_workspace, issue_provider, capsys):

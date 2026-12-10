@@ -98,6 +98,7 @@ jobs:
           import re
           import subprocess
           import sys
+          import tomllib
           from time import monotonic_ns
           from xml.etree import ElementTree
 
@@ -113,13 +114,20 @@ jobs:
               if not changed.isdisjoint(gate["inputs"] + gate.get("absent_inputs", []))
           ]
           if gates:
+              packages = ["pytest==9.0.2", "code-factory-2-forge==0.10.9"]
+              if any(gate["name"] == "native-first-proof-runtime-and-hsf" for gate in gates):
+                  companions = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
+                  packages.extend(
+                      requirement
+                      for requirement in companions["project"]["optional-dependencies"]["factory"]
+                      if requirement.startswith("code-factory-3-compile==")
+                  )
               subprocess.run([
                   sys.executable,
                   "-m",
                   "pip",
                   "install",
-                  "pytest==9.0.2",
-                  "code-factory-2-forge==0.10.9",
+                  *packages,
               ], check=True)
           for gate in gates:
               name = gate["name"]

@@ -3346,7 +3346,22 @@ def _entry(root, answer="", environ=None):
     )
 
 
-def test_entry_runs_the_proof_on_your_tests_after_one_keypress(tmp_path, capsys):
+def test_entry_runs_the_proof_on_your_tests_after_one_keypress(
+    tmp_path, capsys, monkeypatch
+):
+    from factoryline import adoption
+
+    trace = adoption._first_proof_trace
+    old_interpreter = str(tmp_path / "older-factory-python")
+
+    def trace_with_stale_path(workspace, destination, setup, index, candidate):
+        if setup["python"] == old_interpreter:
+            return "pytest_missing", set()
+        return trace(workspace, destination, setup, index, candidate)
+
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+    monkeypatch.setattr(adoption, "_first_proof_path_python", lambda: old_interpreter)
+    monkeypatch.setattr(adoption, "_first_proof_trace", trace_with_stale_path)
     root = _first_proof_repo(tmp_path / "repo", FIRST_PROOF_HOLLOW)
     assert _entry(root) == 0
     out = capsys.readouterr().out
@@ -3355,6 +3370,8 @@ def test_entry_runs_the_proof_on_your_tests_after_one_keypress(tmp_path, capsys)
     assert "Fix it:     in tests/test_pricing.py::" in out
     assert "Re-check:   factory first-proof --test tests/test_pricing.py::" in out
     assert (root / ".factory").is_dir()
+    with pytest.raises(adoption.AdoptionError, match="pytest is not installed"):
+        adoption.run_first_proof_on_repo(root, python=old_interpreter)
 
 
 def test_entry_declined_changes_nothing(tmp_path, capsys):
@@ -3362,6 +3379,19 @@ def test_entry_declined_changes_nothing(tmp_path, capsys):
     assert _entry(root, answer="n") == 0
     assert "factory first-proof --mine" in capsys.readouterr().out
     assert not (root / ".factory").exists()
+
+
+def test_first_proof_treats_distinct_venv_launchers_as_distinct(tmp_path):
+    from factoryline.adoption import _first_proof_can_retry
+
+    launcher = tmp_path / "python"
+    try:
+        launcher.symlink_to(sys.executable)
+    except OSError:
+        pytest.skip("Creating a Python launcher symlink is unavailable on this host")
+    missing_pytest = [{"outcome": "pytest_missing"}]
+    assert _first_proof_can_retry(str(launcher), missing_pytest)
+    assert not _first_proof_can_retry(sys.executable, missing_pytest)
 
 
 def test_entry_steps_aside_for_ci_and_pipes(tmp_path):

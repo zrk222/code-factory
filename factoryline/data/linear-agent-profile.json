@@ -32,6 +32,7 @@
     "proof": "Read the sync receipt's gate, head, proof_receipt_sha256, and actions together.",
     "PREVIEW": "Local proof completed and findings were proposed. Remote writes were not attempted.",
     "APPLIED": "The authorized sync completed. Report the verified actions recorded in its receipt.",
+    "REVIEW_REQUIRED": "Report how many issues need review and any verified actions from the receipt.",
     "INCOMPLETE": "Proof or delivery is unresolved. Inspect the receipt or pending delivery before retrying."
   }
 }
