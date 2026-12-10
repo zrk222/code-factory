@@ -1,5 +1,6 @@
 from __future__ import annotations
 import hashlib
+import importlib.util
 import json
 from pathlib import Path
 import pytest
@@ -1203,3 +1204,250 @@ def test_reality_check_rejects_unapproved_contract_without_executing(
     manifest.write_text(json.dumps(value), encoding="utf-8")
     with pytest.raises(RealityCheckError, match="approved"):
         run_reality_check(tmp_path, manifest)
+
+
+def _prd_intent_fixture(tmp_path):
+    prd = tmp_path / "PRD.md"
+    prd.write_text(
+        "# Shipping\n\n## Requirements\n- REQ-SHIPPING: The system shall emit shipping_cents as an integer in the checkout response.\n",
+        encoding="utf-8",
+    )
+    row = {
+        "id": "shipping-tier",
+        "requirement_id": "REQ-SHIPPING",
+        "given": "the cart contains qualifying items",
+        "when": "checkout totals the cart",
+        "metric": "shipping_cents",
+        "expected": 0,
+        "counterexample": 500,
+        "counterexample_reason": "The order qualifies, but the customer pays shipping.",
+        "test": "tests/test_checkout.py::test_shipping_tier",
+    }
+    manifest = tmp_path / "assertions.json"
+
+    def write(*rows, **metadata):
+        manifest.write_text(
+            json.dumps(
+                {"schema": "factory.prd-assertions.v1", "assertions": rows, **metadata}
+            ),
+            encoding="utf-8",
+        )
+
+    write(row)
+    return prd, manifest, row, write
+
+
+def test_prd_intent_compiles_named_test_and_negative_case(tmp_path, capsys):
+    if importlib.util.find_spec("specline") is None:
+        pytest.skip("SpecLine companion is not installed")
+    prd, manifest, row, write = _prd_intent_fixture(tmp_path)
+    write(
+        row,
+        model_leads=[
+            {
+                "model": "fixture-reviewer",
+                "dimension": "edge-case",
+                "reason": "Review rounding.",
+            }
+        ],
+    )
+    assert (
+        main(
+            [
+                "prd",
+                "intent",
+                str(prd),
+                "--assertions",
+                str(manifest),
+                "--root",
+                str(tmp_path),
+                "--json",
+            ]
+        )
+        == 0
+    )
+    result = json.loads(capsys.readouterr().out)
+    assert result["state"] == "AWAITING_HUMAN_APPROVAL", result["findings"]
+    assert result["traceability"]["by_requirement"] == {
+        "REQ-SHIPPING": ["shipping-tier"]
+    }
+    assert result["traceability"]["by_assertion"]["shipping-tier"] == {
+        "requirement_id": "REQ-SHIPPING",
+        "assertion_sha256": result["assertions"][0]["sha256"],
+        "test": row["test"],
+        "forge_evidence": None,
+        "first_proof_evidence": None,
+    }
+    assert result["model_leads"][0]["status"] == "lead"
+    assert result["assertions"][0]["counterexample"] != row["expected"]
+    assert (tmp_path / result["spec_path"]).is_file()
+
+
+@pytest.mark.parametrize(
+    ("changed", "code"),
+    [
+        ({"requirement_id": "REQ-MISSING"}, "ORPHAN_ASSERTION"),
+        ({"counterexample": 0}, "UNTESTABLE"),
+        ({"counterexample": False}, "UNTESTABLE"),
+        ({"test": "../outside.py::test_wrong"}, "UNTESTABLE"),
+    ],
+)
+def test_prd_intent_blocks_unbound_or_hollow_assertions(tmp_path, changed, code):
+    from factoryline.prd_grill import compile_prd_intent
+
+    prd, manifest, row, write = _prd_intent_fixture(tmp_path)
+    write({**row, **changed})
+    draft = compile_prd_intent(tmp_path, prd, manifest)
+    assert not draft["valid"]
+    assert {item["code"] for item in draft["findings"]} >= {
+        code,
+        "REQUIREMENT_WITHOUT_ASSERTION",
+    }
+
+
+def test_prd_intent_detects_conflicting_values_and_missing_domain_evidence(tmp_path):
+    from factoryline.prd_grill import compile_prd_intent
+
+    prd, manifest, row, write = _prd_intent_fixture(tmp_path)
+    write(row, {**row, "id": "conflicting-value", "expected": 200}, domain="mobile")
+    result = compile_prd_intent(tmp_path, prd, manifest)
+    assert {item["code"] for item in result["findings"]} >= {
+        "CONTRADICTORY_EXPECTATIONS",
+        "DOMAIN_EVIDENCE_MISSING",
+    }
+
+
+def test_prd_intent_continuity_and_approval_drift(tmp_path):
+    if importlib.util.find_spec("specline") is None:
+        pytest.skip("SpecLine companion is not installed")
+    from factoryline.prd_grill import verified_prd_intent, write_prd_intent
+    from factoryline.product_missions import ProductMissionError
+
+    prd, manifest, row, write = _prd_intent_fixture(tmp_path)
+    first = write_prd_intent(tmp_path, prd, manifest, None)
+    write({**row, "expected": 200})
+    second = write_prd_intent(tmp_path, prd, manifest, Path(first["path"]))
+    assert second["draft_sha256"] != first["draft_sha256"]
+    assert second["revision"]["changed"] == ["REQ-SHIPPING"]
+    with pytest.raises(ProductMissionError, match="recompile and reapprove"):
+        verified_prd_intent(tmp_path, Path(first["path"]))
+
+
+def _approved_prd_fixture(tmp_path):
+    from factoryline.prd_grill import write_prd_intent
+    from factoryline.signed_receipts import bundle_path_for
+
+    prd, manifest, _, _ = _prd_intent_fixture(tmp_path)
+    draft = write_prd_intent(tmp_path, prd, manifest, None)
+    signer, issuer = "owner@example.invalid", "https://issuer.example.invalid"
+    approval = tmp_path / "approval.json"
+    approval.write_text(
+        json.dumps(
+            {
+                "schema": "factory.receipt.prd-intent-approval.v1",
+                "id": "shipping-intent",
+                "version": 1,
+                "approved_by": signer,
+                "draft_sha256": draft["draft_sha256"],
+                "approval_rationale": "I reviewed the qualifying checkout assumption and negative case.",
+                "scope_paths": ["src/checkout.py"],
+                "waivers": [
+                    {
+                        "finding_id": item["id"],
+                        "rationale": "Fixture scope is limited to the qualifying shipping assertion.",
+                    }
+                    for item in draft["findings"]
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    bundle_path_for(approval).write_text("fixture bundle", encoding="utf-8")
+    return prd, Path(draft["path"]), approval, signer, issuer
+
+
+def test_prd_intent_seals_verified_approval_and_invalidates_live_source(
+    tmp_path, monkeypatch
+):
+    pytest.importorskip("specline")
+    from factoryline import signed_receipts
+    from factoryline.oracle_firewall import seal_prd_intent, verify_oracle_contract
+
+    prd, draft, approval, signer, issuer = _approved_prd_fixture(tmp_path)
+
+    def verify(snapshot, *, cert_identity, cert_oidc_issuer):
+        assert snapshot.read_bytes() == approval.read_bytes()
+        assert signed_receipts.bundle_path_for(snapshot).is_file()
+        assert (cert_identity, cert_oidc_issuer) == (signer, issuer)
+        return signed_receipts.SigstoreResult("", "", "SIGSTORE_IDENTITY_VERIFIED")
+
+    monkeypatch.setattr(signed_receipts, "verify_receipt", verify)
+    out = Path(".factory/shipping-oracle.json")
+    sealed = seal_prd_intent(
+        tmp_path, draft, approval, out, signer=signer, issuer=issuer
+    )
+    assert sealed["approved_by"] == signer
+    assert {source["id"] for source in sealed["sources"]} >= {
+        "live-prd",
+        "human-intent-approval",
+        "human-approval-bundle",
+    }
+    assert verify_oracle_contract(tmp_path, out)["ok"]
+    from factoryline import canonical_sha
+    from factoryline.release_contract import CORE_STAGE_IDS, verify_release_contract
+
+    stages = {min(CORE_STAGE_IDS)}
+    policy = {
+        "schema": "factory.release-contract.v1",
+        "feature": "shipping",
+        "oracle_contract": out.as_posix(),
+        "oracle_contract_sha256": sealed["contract_sha256"],
+        "required_stages": sorted(stages),
+        "approved_by": signer,
+    }
+    policy["policy_digest"] = canonical_sha(policy)
+    policy_path = tmp_path / "release-policy.json"
+    policy_path.write_text(json.dumps(policy), encoding="utf-8")
+    assert verify_release_contract(tmp_path, "shipping", policy_path, stages)["ok"]
+    prd.write_text(
+        prd.read_text(encoding="utf-8") + "\nShipping rules changed.\n",
+        encoding="utf-8",
+    )
+    stale = verify_oracle_contract(tmp_path, out)
+    assert stale["marker"] == "ORACLE_CONTRACT_SOURCE_STALE"
+    assert {source["id"] for source in stale["stale_sources"]} == {"live-prd"}
+    assert (
+        verify_release_contract(tmp_path, "shipping", policy_path, stages)["marker"]
+        == "RELEASE_CONTRACT_ORACLE_BLOCKED"
+    )
+    from factoryline.prd_grill import compile_prd_intent
+
+    second = compile_prd_intent(tmp_path, prd, Path("assertions.json"), previous=out)
+    assert second["revision"]["previous_contract_sha256"] == sealed["contract_sha256"]
+    assert second["revision"]["evidence_requires_reverification"]
+
+
+def test_prd_intent_refuses_unsigned_or_wrong_human(tmp_path, monkeypatch):
+    pytest.importorskip("specline")
+    from factoryline import signed_receipts
+    from factoryline.oracle_firewall import OracleFirewallError, seal_prd_intent
+
+    _, draft, approval, signer, issuer = _approved_prd_fixture(tmp_path)
+    out = Path(".factory/shipping-oracle.json")
+    with pytest.raises(OracleFirewallError, match="expected human signer"):
+        seal_prd_intent(
+            tmp_path,
+            draft,
+            approval,
+            out,
+            signer="wrong@example.invalid",
+            issuer=issuer,
+        )
+    monkeypatch.setattr(
+        signed_receipts,
+        "verify_receipt",
+        lambda *_, **__: signed_receipts.SigstoreResult("", "", "UNSIGNED"),
+    )
+    with pytest.raises(OracleFirewallError, match="verified signature"):
+        seal_prd_intent(tmp_path, draft, approval, out, signer=signer, issuer=issuer)
+    assert not (tmp_path / out).exists()

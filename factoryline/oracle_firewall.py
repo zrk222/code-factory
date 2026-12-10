@@ -18,7 +18,12 @@ import re
 import tempfile
 from typing import Any
 
-from .protocol import AuthorityOrigin, RuleEffect, normalize_agent_identity
+from .protocol import (
+    AGENT_IDENTITY_SCHEMA,
+    AuthorityOrigin,
+    RuleEffect,
+    normalize_agent_identity,
+)
 from . import utc_stamp as _now
 from . import canonical_json_compat_bytes as _canonical  # noqa: F401 - module encoder contract
 from . import compat_sha as _sha
@@ -453,6 +458,14 @@ def _contract_sources(
     sources = {"original-intent": handoff_source}
     for index, item in enumerate(raw_sources):
         binding = _source_binding(root, item, index=index)
+        if (
+            isinstance(item, dict)
+            and "sha256" in item
+            and binding["sha256"] != item["sha256"]
+        ):
+            raise OracleFirewallError(
+                "ORACLE_SOURCE_STALE", "a bound source changed before sealing"
+            )
         if binding["id"] in sources:
             raise OracleFirewallError(
                 "ORACLE_SOURCE_INVALID",
@@ -540,7 +553,9 @@ def _contract_rules(
     return rules
 
 
-def seal_oracle_contract(root: Path, input_path: Path, out: Path) -> dict[str, Any]:
+def seal_oracle_contract(
+    root: Path, input_path: Path, out: Path, *, prd_approval: dict | None = None
+) -> dict[str, Any]:
     """Seal a versioned hash contract from named sources before candidate work."""
     workspace = Path(root).resolve()
     candidate, source = _read_json(workspace, Path(input_path), CONTRACT_INPUT_SCHEMA)
@@ -575,9 +590,282 @@ def seal_oracle_contract(root: Path, input_path: Path, out: Path) -> dict[str, A
         "authority": dict(AUTHORITY),
         "claim_boundary": "Local provenance and contract integrity only. It does not prove identity, source trust, implementation correctness, a human decision, or release approval.",
     }
+    if prd_approval is not None:
+        core["prd_approval"] = prd_approval
     sealed = _hash_receipt(core, "contract_sha256")
     path = _write_new(workspace, Path(out), sealed, digest_field="contract_sha256")
     return {**sealed, "path": path.relative_to(workspace).as_posix()}
+
+
+_PRD_APPROVAL_SCHEMA = "factory.receipt.prd-intent-approval.v1"
+
+
+def _prd_review_waivers(draft: dict, approval: dict) -> None:
+    needed = {item["id"] for item in draft["findings"]}
+    waivers = approval.get("waivers", [])
+    if not isinstance(waivers, list) or len(waivers) != len(needed):
+        raise OracleFirewallError(
+            "INTENT_REVIEW_INCOMPLETE",
+            "resolve or explicitly waive every remaining review finding",
+        )
+    seen = set()
+    for item in waivers:
+        if (
+            not isinstance(item, dict)
+            or not isinstance(item.get("finding_id"), str)
+            or item["finding_id"] not in needed
+        ):
+            raise OracleFirewallError(
+                "INTENT_WAIVER_INVALID", "each waiver must name a current finding"
+            )
+        rationale = _text(item.get("rationale"), "waiver.rationale", limit=1000)
+        if len(rationale) < 20 or item["finding_id"] in seen:
+            raise OracleFirewallError(
+                "INTENT_WAIVER_INVALID",
+                "give every finding a distinct, specific rationale",
+            )
+        seen.add(item["finding_id"])
+
+
+def _prd_signed_approval(
+    root: Path, approval_path: Path, signer: str, issuer: str
+) -> tuple[dict, list[str]]:
+    from .signed_receipts import SignedReceiptError, bundle_path_for, verify_receipt
+
+    path = _inside(root, approval_path)
+    bundle = _inside(root, bundle_path_for(path), exists=False)
+    approval, _ = _read_json(root, path, _PRD_APPROVAL_SCHEMA)
+    if approval.get("approved_by") != signer:
+        raise OracleFirewallError(
+            "INTENT_APPROVER_MISMATCH",
+            "approval must identify the expected human signer",
+        )
+    if not bundle.is_file():
+        raise OracleFirewallError(
+            "INTENT_APPROVAL_UNVERIFIED", "the human approval needs a Sigstore bundle"
+        )
+    with tempfile.TemporaryDirectory(prefix="factory-prd-approval-") as directory:
+        snapshot = Path(directory) / "approval.json"
+        snapshots = [(path, snapshot), (bundle, bundle_path_for(snapshot))]
+        fingerprints = [
+            _copy_prd_approval(source, target) for source, target in snapshots
+        ]
+        if _read_json(Path(directory), snapshot, _PRD_APPROVAL_SCHEMA)[0] != approval:
+            raise OracleFirewallError(
+                "INTENT_APPROVAL_UNVERIFIED", "approval changed before verification"
+            )
+        try:
+            result = verify_receipt(
+                snapshot, cert_identity=signer, cert_oidc_issuer=issuer
+            )
+        except SignedReceiptError as exc:
+            raise OracleFirewallError(
+                "INTENT_APPROVAL_UNVERIFIED", "cannot verify the signed human approval"
+            ) from exc
+    if result.verdict != "SIGSTORE_IDENTITY_VERIFIED":
+        raise OracleFirewallError(
+            "INTENT_APPROVAL_UNVERIFIED",
+            "require a verified signature on the current approval bytes",
+        )
+    return approval, fingerprints
+
+
+def _copy_prd_approval(source: Path, target: Path) -> str:
+    with source.open("rb") as stream:
+        raw = stream.read(MAX_BYTES + 1)
+    if not raw or len(raw) > MAX_BYTES:
+        raise OracleFirewallError(
+            "INTENT_APPROVAL_UNVERIFIED", "approval and bundle must be bounded files"
+        )
+    target.write_bytes(raw)
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _prd_oracle_rules(draft: dict) -> dict:
+    def rule(identifier, statement):
+        return {
+            "id": identifier,
+            "statement": statement,
+            "origin": "human_confirmed",
+            "effect": "blocking",
+            "source_id": "prd-intent-draft",
+            "critical": True,
+        }
+
+    rows = draft["assertions"]
+    return {
+        "requirements": [
+            rule(name, item["statement"])
+            for name, item in draft["requirements"].items()
+        ],
+        "forbidden_behaviors": [
+            rule(item["id"], item["counterexample_reason"]) for item in rows
+        ],
+        "gates": [
+            {
+                **rule(item["id"], item["metric"]),
+                "comparison": "equals",
+                "value": json.dumps(item["expected"]),
+            }
+            for item in rows
+        ],
+        "negative_cases": [
+            rule(
+                item["id"],
+                f"{item['metric']} = {json.dumps(item['counterexample'], ensure_ascii=False)}",
+            )
+            for item in rows
+        ],
+        "invariants": [
+            rule(item["id"], f"Preserve the sealed assertion digest {item['sha256']}.")
+            for item in rows
+        ],
+        "tests": [
+            {**rule(item["id"], item["test"]), "path": item["test"].split("::", 1)[0]}
+            for item in rows
+        ],
+        "exceptions": [
+            {
+                **rule("waiver-boundary", "Signed waivers resolve intent review only."),
+                "source_id": "human-intent-approval",
+                "effect": "advisory",
+                "critical": False,
+            }
+        ],
+    }
+
+
+def _prd_oracle_sources(workspace, draft, draft_path, approval_path, approval_hashes):
+    from .signed_receipts import bundle_path_for
+
+    return [
+        *(
+            {"id": name, "origin": "human_confirmed", **source}
+            for name, source in zip(
+                ("live-prd", "assertion-manifest"), draft["sources"], strict=True
+            )
+        ),
+        {
+            "id": "prd-intent-draft",
+            "origin": "human_confirmed",
+            "path": _relative(workspace, draft_path),
+            "sha256": hashlib.sha256(_canonical(draft) + b"\n").hexdigest(),
+        },
+        {
+            "id": "specline-assertions",
+            "origin": "human_confirmed",
+            "path": _relative(workspace, draft_path.with_name("spec.md")),
+            "sha256": draft["spec_sha256"],
+        },
+        {
+            "id": "human-intent-approval",
+            "origin": "human_confirmed",
+            "path": _relative(workspace, approval_path),
+            "sha256": approval_hashes[0],
+        },
+        {
+            "id": "human-approval-bundle",
+            "origin": "human_confirmed",
+            "path": _relative(workspace, bundle_path_for(approval_path)),
+            "sha256": approval_hashes[1],
+        },
+    ]
+
+
+def _prd_oracle_input(
+    workspace, draft, draft_path, approval_path, approval_hashes, approval
+):
+    directory = (
+        Path(".factory/prd-intents") / draft["draft_sha256"] / approval_hashes[0]
+    )
+    handoff_path = directory / "handoff.json"
+    if _inside(workspace, handoff_path, exists=False).exists():
+        handoff = verify_intent_handoff(workspace, handoff_path)
+        if (
+            not handoff["ok"]
+            or handoff["handoff"]["original_intent"]["sha256"]
+            != draft["sources"][0]["sha256"]
+        ):
+            raise OracleFirewallError(
+                "INTENT_HANDOFF_INVALID", "the saved source handoff is stale"
+            )
+    else:
+        capture_intent_handoff(
+            workspace,
+            Path(draft["sources"][0]["path"]),
+            {
+                "schema": AGENT_IDENTITY_SCHEMA,
+                "subject": "prd-intent",
+                "provider": "factoryline",
+                "model": "deterministic",
+            },
+            f"prd-{draft['draft_sha256'][:24]}",
+            handoff_path,
+        )
+    return directory / "oracle-input.json", {
+        "schema": CONTRACT_INPUT_SCHEMA,
+        "id": approval.get("id"),
+        "version": approval.get("version"),
+        "approved_by": approval["approved_by"],
+        "approval_rationale": approval.get("approval_rationale"),
+        "scope_paths": approval.get("scope_paths"),
+        "handoff": handoff_path.as_posix(),
+        "sources": _prd_oracle_sources(
+            workspace, draft, draft_path, approval_path, approval_hashes
+        ),
+        **_prd_oracle_rules(draft),
+    }
+
+
+def seal_prd_intent(
+    root: Path,
+    draft_path: Path,
+    approval_path: Path,
+    out: Path,
+    *,
+    signer: str,
+    issuer: str,
+) -> dict:
+    """Seal a current, reviewed PRD draft using the existing Oracle contract."""
+    from .prd_grill import verified_prd_intent
+
+    workspace = root.resolve()
+    draft_path = _inside(workspace, draft_path)
+    approval_path = _inside(workspace, approval_path)
+    draft = verified_prd_intent(workspace, draft_path)
+    approval, approval_hashes = _prd_signed_approval(
+        workspace, approval_path, signer, issuer
+    )
+    if approval.get("draft_sha256") != draft["draft_sha256"]:
+        raise OracleFirewallError(
+            "INTENT_APPROVAL_STALE",
+            "the signed approval belongs to a different PRD draft",
+        )
+    _prd_review_waivers(draft, approval)
+    input_path, value = _prd_oracle_input(
+        workspace, draft, draft_path, approval_path, approval_hashes, approval
+    )
+    target = _inside(workspace, input_path, exists=False)
+    if target.exists():
+        if _read_json(workspace, input_path, CONTRACT_INPUT_SCHEMA)[0] != value:
+            raise OracleFirewallError(
+                "INTENT_INPUT_CHANGED",
+                "the saved Oracle input differs from the approved draft",
+            )
+    else:
+        _write_new(workspace, input_path, value, digest_field="input_sha256")
+    return seal_oracle_contract(
+        workspace,
+        input_path,
+        out,
+        prd_approval={
+            "draft_sha256": draft["draft_sha256"],
+            "signer": signer,
+            "issuer": issuer,
+            "approval_sha256": approval_hashes[0],
+            "bundle_sha256": approval_hashes[1],
+        },
+    )
 
 
 def _validated_contract_sources(

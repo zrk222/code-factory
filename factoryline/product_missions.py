@@ -235,7 +235,16 @@ def _requirement_kind(statement: str, section: str) -> str:
     return "functional"
 
 
-def _extract_requirements(text: str) -> list[dict[str, Any]]:
+def _reject_duplicate_requirement(identifier: str, strict: bool) -> None:
+    if strict:
+        raise ProductMissionError(
+            "INTENT_REQUIREMENT_DUPLICATE", f"duplicate requirement: {identifier}"
+        )
+
+
+def _extract_requirements(
+    text: str, *, reject_duplicate_ids: bool = False
+) -> list[dict[str, Any]]:
     headings = _headings(text)
     requirements: list[dict[str, Any]] = []
     seen: set[str] = set()
@@ -253,6 +262,7 @@ def _extract_requirements(text: str) -> list[dict[str, Any]]:
         normalized = " ".join(statement.split())
         requirement_id = _stable_requirement_id(normalized)
         if requirement_id in seen:
+            _reject_duplicate_requirement(requirement_id, reject_duplicate_ids)
             continue
         seen.add(requirement_id)
         dependencies = {
