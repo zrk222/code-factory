@@ -3185,3 +3185,46 @@ steps:
     assert _decision_rows("polyglot_first_proof_decisions", source) == [
         "polyglot_first_proof_decisions.yaml#decide.rules[0]"
     ]
+
+
+def test_studio_dashboard_surfaces_prestige_and_appforge_depth(tmp_path):
+    from factoryline.studio import _studio_html, studio_dashboard
+
+    empty_dash = studio_dashboard(tmp_path)
+    assert empty_dash["prestige"]["present"] is False
+    assert empty_dash["appforge"]["present"] is False
+    assert empty_dash["appforge"]["dossier_total"] >= 8
+
+    # Populate a prestige workflow receipt + appforge directory
+    prestige_dir = tmp_path / ".factory" / "prestige"
+    prestige_dir.mkdir(parents=True)
+    (prestige_dir / "landing-deadbeef.json").write_text(
+        json.dumps(
+            {
+                "schema": "factory.prestige-workflow.v1",
+                "passed": True,
+                "scorecard": {
+                    "overall_score": 92,
+                    "grade": "A",
+                    "token_pass_rate": 100,
+                    "source_mutants_killed": 7,
+                    "source_mutants_total": 7,
+                    "token_mutants_killed": 5,
+                    "token_mutants_total": 5,
+                    "top_fixes": [],
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / ".factory" / "appforge").mkdir(parents=True)
+    populated = studio_dashboard(tmp_path)
+    assert populated["prestige"]["present"] is True
+    assert populated["prestige"]["overall_score"] == 92
+    assert populated["prestige"]["grade"] == "A"
+    assert populated["appforge"]["present"] is True
+
+    page = _studio_html("token")
+    assert "Prestige design quality" in page
+    assert "AppForge iOS delivery readiness" in page
+    assert "renderBrickDepth(payload.prestige,payload.appforge)" in page
