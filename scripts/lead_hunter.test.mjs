@@ -4,8 +4,8 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { chanceOfHit, FAMILY_TEXT, HUNTER_FAMILIES, HUNTER_LIMITS, HUNTER_VERSION, huntedFiles, hunterBatches, hunterId, hunterItem, hunterLeads, hunterRules,
-  parseHunterAnswer } from './lead_hunter.mjs';
+import { chanceOfHit, extractHeaderLines, extractStaticAnchors, FAMILY_TEXT, findEnclosingSymbol, findSiblingCallers, HUNTER_FAMILIES, HUNTER_LIMITS, HUNTER_VERSION,
+  huntedFiles, hunterBatches, hunterId, hunterItem, hunterItemsForFile, hunterLeads, hunterRules, normalizeFindingFamilies, parseHunterAnswer } from './lead_hunter.mjs';
 import { HUNTER_USAGE, hunterMain, HunterUsageError } from './lead_hunter_cli.mjs';
 import { packetId } from './lead_router.mjs';
 import { parseHunks, scopeExtensions, scoreCase } from './recall_harness.mjs';
@@ -18,9 +18,12 @@ const caseDiff = diffOf('app.py', 2, 2, ' def read(name):\n-    return open(os.p
   + diffOf('tests/test_app.py', 1, 1, '-a\n+b');
 
 test('hunter version, families and limits are pinned', () => {
-  assert.equal(HUNTER_VERSION, 'hunter.v4');
+  assert.equal(HUNTER_VERSION, 'hunter.v5');
   assert.deepEqual(HUNTER_FAMILIES, ['cmd', 'code', 'deser', 'incl', 'overflow', 'path', 'sql', 'tls', 'xss']);
-  assert.deepEqual({ ...HUNTER_LIMITS }, { fileLines: 4000, batchLines: 6000, findings: 8, reason: 400, items: 2000 });
+  assert.deepEqual({ ...HUNTER_LIMITS }, {
+    fileLines: 8000, chunkLines: 600, chunkOverlap: 40, chunkThreshold: 900,
+    lineChars: 1200, batchLines: 6000, findings: 8, reason: 400, items: 2000,
+  });
   assert.ok(Object.isFrozen(HUNTER_LIMITS) && Object.isFrozen(HUNTER_FAMILIES) && Object.isFrozen(FAMILY_TEXT));
   assert.deepEqual(Object.keys(FAMILY_TEXT).sort(), HUNTER_FAMILIES);
 });
@@ -40,9 +43,9 @@ test('items are blinded, numbered, capped and stably identified', () => {
   assert.equal(item.text[3], '    3 |     return open(os.path.join("/srv", name)).read()');
   assert.equal(item.text.at(-1), `===== END ${item.id} =====`);
   assert.doesNotMatch(item.text.join('\n'), /GHSA-x/);
-  const long = hunterItem('C', 'big.py', `${'y'.repeat(500)}\n`.repeat(5000));
+  const long = hunterItem('C', 'big.py', `${'y'.repeat(1500)}\n`.repeat(9000));
   assert.equal(long.lines, HUNTER_LIMITS.fileLines);
-  assert.equal(long.text[1].length, 8 + 240);
+  assert.equal(long.text[1].length, 8 + HUNTER_LIMITS.lineChars);
 });
 
 test('batches stay under the line budget, keep item order and list their ids first', () => {
@@ -65,7 +68,11 @@ test('answers are checked strictly against their items', () => {
   const good = [{ id: item.id, findings: [{ line: 3, family: 'path', also: 'incl', reason: 'joined name' }, { line: 6, family: 'code' },
     { line: 2, family: 'incl', also: ['path', 'code'] }] }, { id: other.id }];
   const parsed = parseHunterAnswer(good, [item, other]);
-  assert.deepEqual(parsed.get(item.id), [{ line: 3, families: ['incl', 'path'] }, { line: 6, families: ['code'] }, { line: 2, families: ['code', 'incl', 'path'] }]);
+  assert.deepEqual(parsed.get(item.id), [
+    { line: 3, families: ['incl', 'path'], reason: 'joined name' },
+    { line: 6, families: ['code'] },
+    { line: 2, families: ['code', 'incl', 'path'] },
+  ]);
   assert.deepEqual(parsed.get(other.id), []);
   const bad = (findings, pattern) => assert.throws(() => parseHunterAnswer([{ id: item.id, findings }, { id: other.id }], [item, other]), pattern);
   bad([{ line: 0, family: 'path' }], /outside the file/);
@@ -150,7 +157,7 @@ test('CLI runs packets, merge, evaluate and verify-packets over a scored cohort'
     const evaluate = ['evaluate', '--score', join(work, 'sink.json'), '--baseline', join(work, 'base.json'), '--workdir', work,
       '--items', join(out, 'items.json'), '--findings', join(out, 'f.json')];
     const result = hunterMain([...evaluate, '--out', join(out, 'e.json')]);
-    assert.equal(result.hunter_version, 'hunter.v4');
+    assert.equal(result.hunter_version, 'hunter.v5');
     assert.equal(result.registered, 3);
     assert.deepEqual([result.baseline.hits, result.sink_coverage.hits, result.hunter.hits, result.union.hits], [1, 0, 1, 1]);
     assert.deepEqual([result.hunter.deleted_line.hits, result.baseline.deleted_line.hits, result.union.deleted_line.hits], [1, 1, 1]);
@@ -252,6 +259,86 @@ test('verify packets give the elephant a wide window on each hunter line', () =>
     writeFileSync(withMemory, JSON.stringify([{ label: 'MAYBE' }]));
     assert.throws(() => hunterMain(['verify-packets', '--items', join(out, 'items.json'), '--findings', join(out, 'f.json'), '--workdir', work,
       '--score', join(work, 'sink.json'), '--memory', withMemory, '--out', join(out, 'pm.json')]), HunterUsageError);
+  } finally { rmSync(work, { recursive: true, force: true }); }
+});
+
+test('hunter v5: adaptive chunking, hybrid anchors, deterministic normalization, reason + 1-hop caller expansion', () => {
+  // 1. Adaptive chunking splits >900-line monoliths with overlap & imports header, and deduplicates leads to top-8
+  const bigLines = ['import os', 'import yaml', '', ...Array.from({ length: 1250 }, (_, i) => (i % 50 === 0 ? `def handler_${i}(x):\n    return x` : `    v_${i} = ${i}`)).join('\n').split('\n')];
+  const chunks = hunterItemsForFile('C', 'monolith.py', bigLines.join('\n'), { includeAnchors: true });
+  assert.ok(chunks.length >= 2);
+  assert.equal(chunks[0].start_line, 1);
+  assert.ok(chunks[1].start_line <= chunks[0].end_line, 'chunks overlap cleanly');
+  assert.match(chunks[1].text.join('\n'), /FILE HEADER/);
+
+  // 2. Hybrid static anchors detect template XSS and merge SARIF sink leads
+  const tpl = '<div>\n  {{ user_bio | safe }}\n</div>\n';
+  const anchors = extractStaticAnchors('page.html', tpl, { extraLeads: [{ line: 1, family: 'xss' }] });
+  assert.deepEqual(anchors.map(a => [a.line, a.family]), [[1, 'xss'], [2, 'xss']]);
+
+  // 3. Deterministic out-of-sample-safe family normalization (zero extra lines)
+  assert.deepEqual(normalizeFindingFamilies(['deser'], 'data = yaml.load(raw)', 'loader.py'), ['code', 'deser']);
+  assert.deepEqual(normalizeFindingFamilies(['overflow'], 'IonReader.read(stream)', 'ion.cs'), ['code', 'deser', 'overflow']);
+  assert.deepEqual(normalizeFindingFamilies(['code'], '<p>{{ name | safe }}</p>', 'page.twig'), ['code', 'xss']);
+  assert.deepEqual(normalizeFindingFamilies(['path'], 'include($page);', 'index.php'), ['code', 'incl', 'path']);
+  assert.deepEqual(normalizeFindingFamilies(['path'], 'exec.Command("sh", "-c", p)', 'run.go'), ['cmd', 'path']);
+  assert.deepEqual(normalizeFindingFamilies(['sql'], 'db.query(q)', 'db.py'), ['sql']);
+
+  // 4. Enclosing symbol & sibling 1-hop caller discovery
+  assert.equal(findEnclosingSymbol(source, 3), 'read');
+  const fileMap = new Map([['app.py', source], ['routes.py', 'def endpoint(req):\n    return read(req.args["f"])\n']]);
+  const callers = findSiblingCallers(fileMap, 'app.py', 'read');
+  assert.equal(callers.length, 1);
+  assert.equal(callers[0].path, 'routes.py');
+  assert.equal(callers[0].line, 2);
+  assert.ok(extractHeaderLines(source, 5).length >= 1);
+
+  // 5. End-to-end verify-packets -> confirm (UNCLEAR -> needs_caller) -> caller-packets -> confirm --second-elephant
+  const work = mkdtempSync(join(tmpdir(), 'cf-hunter-v5-'));
+  try {
+    cohort(work);
+    const out = join(work, 'h');
+    hunterMain(['packets', '--score', join(work, 'sink.json'), '--workdir', work, '--out-dir', out]);
+    assert.match(readFileSync(join(out, 'batch-001.txt'), 'utf8'), /ANCHORS \(unverified static leads/);
+    const [item] = JSON.parse(readFileSync(join(out, 'items.json'), 'utf8')).items;
+    writeFileSync(join(out, 'a1.json'), JSON.stringify([{
+      id: item.id,
+      findings: [
+        { line: 3, family: 'path', reason: 'unvalidated name flows into os.path.join and open()' },
+        { line: 6, family: 'code', reason: 'constant return' },
+      ],
+    }]));
+    hunterMain(['merge', '--items', join(out, 'items.json'), '--answers', join(out, 'a1.json'), '--out', join(out, 'f.json')]);
+    const common = ['--items', join(out, 'items.json'), '--findings', join(out, 'f.json'), '--workdir', work, '--score', join(work, 'sink.json')];
+    hunterMain(['verify-packets', ...common, '--out', join(out, 'p.json')]);
+    const packets = JSON.parse(readFileSync(join(out, 'p.json'), 'utf8')).packets;
+    const p3pkt = packets.find(p => p.line === 3);
+    assert.equal(p3pkt.hunter_reason, 'unvalidated name flows into os.path.join and open()');
+    assert.equal(p3pkt.enclosing_symbol, 'read');
+    assert.equal(p3pkt.static_agreement, false);
+
+    // Pass 1: line 3 marked UNCLEAR (needs caller), line 6 marked FP
+    const [p3, p6] = [3, 6].map(line => packetId('G', 'app.py', line));
+    writeFileSync(join(out, 'v1.json'), JSON.stringify([{ id: p3, label: 'UNCLEAR' }, { id: p6, label: 'FP' }]));
+    hunterMain(['confirm', ...common, '--packets', join(out, 'p.json'), '--elephant', join(out, 'v1.json'), '--out', join(out, 'c1.json')]);
+    const c1 = JSON.parse(readFileSync(join(out, 'c1.json'), 'utf8'));
+    assert.equal(c1.confirmed, 0);
+    assert.equal(c1.needs_caller, 1);
+    assert.equal(c1.needs_caller_lines[0].line, 3);
+
+    // Build pass-2 caller-packets strictly for UNCLEAR lines
+    const cp = hunterMain(['caller-packets', '--confirmed', join(out, 'c1.json'), '--packets', join(out, 'p.json'),
+      '--workdir', work, '--score', join(work, 'sink.json'), '--out', join(out, 'p2.json')]);
+    assert.deepEqual(cp, { packets: 1, unreadable_cases: 0 });
+    const p2 = JSON.parse(readFileSync(join(out, 'p2.json'), 'utf8'));
+    assert.equal(p2.pass, 2);
+    assert.equal(p2.packets[0].hunter_reason, 'unvalidated name flows into os.path.join and open()');
+
+    // Pass 2 resolves UNCLEAR -> TP via --second-elephant
+    writeFileSync(join(out, 'v2.json'), JSON.stringify([{ id: p3, label: 'TP' }]));
+    const c2sum = hunterMain(['confirm', ...common, '--packets', join(out, 'p.json'), '--elephant', join(out, 'v1.json'),
+      '--second-elephant', join(out, 'v2.json'), '--out', join(out, 'c2.json')]);
+    assert.deepEqual(c2sum, { verified: 2, confirmed: 1, fix_hunk_lines: 1, advisories: 1 });
   } finally { rmSync(work, { recursive: true, force: true }); }
 });
 

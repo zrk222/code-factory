@@ -1,4 +1,4 @@
-__version__ = "0.52.5"
+__version__ = "0.52.6"
 
 import ast
 import hashlib

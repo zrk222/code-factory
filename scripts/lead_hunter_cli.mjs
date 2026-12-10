@@ -1,37 +1,44 @@
 #!/usr/bin/env node
-// Lead hunter CLI (hunter.v3). Cohort mode over a recall-harness score and its workdir:
+// Lead hunter CLI (hunter.v5). Cohort mode over a recall-harness score and its workdir:
 //   node scripts/lead_hunter_cli.mjs packets --score SCORE --workdir DIR --out-dir D
-//     writes D/items.json and D/batch-NNN.txt (blinded, pageable); one model reviewer per batch,
-//     following deploy/deep-adapters/hunter/hunter.md, answers D/answers-NNN.json
+//     writes D/items.json and D/batch-NNN.txt (blinded, pageable, hybrid-anchored, chunked for large files);
+//     one model reviewer per batch, following deploy/deep-adapters/hunter/hunter.md, answers D/answers-NNN.json
 //   node scripts/lead_hunter_cli.mjs merge --items D/items.json --answers A1,A2,... --out F
 //   node scripts/lead_hunter_cli.mjs evaluate --score SINK --baseline BASE --workdir DIR --items D/items.json
 //     --findings F [--top 8] [--subset CASES] [--out E]
 //   node scripts/lead_hunter_cli.mjs verify-packets --items D/items.json --findings F --workdir DIR --score SINK
 //     [--top 8] [--memory deploy/deep-adapters/router/memory.json] --out P
-//     (elephant packets for a second opinion on hunter lines; split and merge them with lead_router_cli.mjs)
-//   node scripts/lead_hunter_cli.mjs confirm --items D/items.json --findings F --packets P --elephant V --score SINK
-//     --workdir DIR [--top 8] --out C   (hunter lines the elephant called TP: the hunter's confirmed tier)
+//     (confirmation packets carrying hunter_reason, file_header, enclosing_symbol, static_agreement & 1-hop callers;
+//      judge with deploy/deep-adapters/hunter/confirm.md)
+//   node scripts/lead_hunter_cli.mjs caller-packets --confirmed C --packets P --workdir DIR --score SINK
+//     [--hunt-index I --hunt-workdir H] --out P2   (expanded +/-120 line + 1-hop caller packets for UNCLEAR lines)
+//   node scripts/lead_hunter_cli.mjs confirm --items D/items.json --findings F --packets P --elephant V
+//     [--second-elephant V2] --score SINK --workdir DIR [--top 8] --out C
 //   node scripts/lead_hunter_cli.mjs precision-packets --router-evaluation RE --confirmed C --score SINK --workdir DIR
 //     --seed S [--size 400] [--batch 25] --out-dir L   (blinded label batches and a sealed key)
 //   node scripts/lead_hunter_cli.mjs precision --key L/key.json --labels FINAL --out R
 // Every source read is contained to the workdir and checked against the score's retained digest.
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { chanceOfHit, FAMILY_TEXT, HUNTER_LIMITS, HUNTER_VERSION, huntedFiles, hunterBatches, hunterItem, hunterLeads, hunterRules, parseHunterAnswer } from './lead_hunter.mjs';
+import { chanceOfHit, extractHeaderLines, FAMILY_TEXT, findEnclosingSymbol, findSiblingCallers, HUNTER_LIMITS, HUNTER_VERSION,
+  huntedFiles, hunterBatches, hunterItemsForFile, hunterLeads, hunterRules, parseHunterAnswer } from './lead_hunter.mjs';
 import { packetId, parseVerdicts, snippet, STAGES } from './lead_router.mjs';
 import { containedReader, memoryFrom } from './lead_router_cli.mjs';
 import { HUNT_SOURCES_SCHEMA, SOURCE_EXTENSIONS } from './hunt_sources.mjs';
 import { familiesFor, isTestPath, parseHunks, scopeExtensions, scoreCase } from './recall_harness.mjs';
-import { checkRuleFile, normalizeLeadPath, PROFILE_PATH, RULES_PATH, wilson } from './sink_coverage.mjs';
+import { checkRuleFile, normalizeLeadPath, PROFILE_PATH, RULES_PATH, sarifLeads, wilson } from './sink_coverage.mjs';
 import { LEAD_NOTICE } from './sink_coverage_cli.mjs';
 
 /** Bad arguments or inputs; the CLI prints the message and exits 1. */
 export class HunterUsageError extends Error {}
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const need = (value, message) => { if (value === null || value === undefined) throw new HunterUsageError(message); return value; };
-const options = args => ({ option: (name, fallback = null) => { const index = args.indexOf(`--${name}`); return index < 0 ? fallback : args[index + 1] ?? null; } });
+const options = args => ({
+  option: (name, fallback = null) => { const index = args.indexOf(`--${name}`); return index < 0 ? fallback : args[index + 1] ?? null; },
+  flag: name => args.includes(`--${name}`),
+});
 
 function readJson(path, label) {
   try { return JSON.parse(readFileSync(need(path, `${label} is required`), 'utf8')); }
@@ -66,11 +73,21 @@ function huntIndex(option) {
   const get = ghsa => {
     const row = ready.get(ghsa);
     if (!row) return null;
-    const diff = containedReader(workdir)(join(row.root, 'diff.patch'), row.diff_sha256).toString('utf8');
+    const caseReader = containedReader(workdir);
+    const diff = caseReader(join(row.root, 'diff.patch'), row.diff_sha256).toString('utf8');
     const read = containedReader(join(workdir, row.root, 'old'), new Map(row.old.map(item => [normalizeLeadPath(item.path), item.sha256])));
-    return { scope: 'source', diff, read, extensions: SOURCE_EXTENSIONS, paths: row.old.map(item => item.path) };
+    const callers = loadCaseCallers(caseReader, row);
+    return { scope: 'source', diff, read, callers, extensions: SOURCE_EXTENSIONS, paths: row.old.map(item => item.path) };
   };
   return { index, sha256: sha256(readFileSync(path)), ready, get };
+}
+
+function loadCaseCallers(caseReader, row) {
+  if (!row.callers_sha256) return null;
+  try {
+    const parsed = JSON.parse(caseReader(join(row.root, 'callers.json'), row.callers_sha256).toString('utf8'));
+    return parsed?.schema === 'factory.hunt-callers.v1' ? (parsed.callers ?? {}) : null;
+  } catch { return null; }
 }
 
 // The hunt index for this score's cohort, or null when none was given.
@@ -100,16 +117,41 @@ function scoredRows(score) {
   return need(score?.cases, 'score has no cases').filter(row => row.status === 'scored');
 }
 
-function runPackets({ option }) {
+function sinkLeadsForRow(row, workdir, familyOf) {
+  const report = row?.captures?.old?.report_path ?? row?.captures?.old?.sarif_path;
+  if (!report || !workdir) return new Map();
+  const full = join(workdir, report);
+  if (!existsSync(full)) return new Map();
+  try {
+    const byPath = new Map();
+    for (const lead of sarifLeads(JSON.parse(readFileSync(full, 'utf8')))) {
+      const family = familyOf(lead.rule);
+      if (!family) continue;
+      const list = byPath.get(lead.path) ?? [];
+      list.push({ line: lead.line, family, rule: lead.rule });
+      byPath.set(lead.path, list);
+    }
+    return byPath;
+  } catch { return new Map(); }
+}
+
+function runPackets({ option, flag }) {
   const score = readJson(option('score'), '--score');
   const workdir = need(option('workdir'), '--workdir is required');
   const dir = need(option('out-dir'), '--out-dir is required');
   const hunt = huntFor(option, score);
+  const includeAnchors = !flag('no-anchors');
+  const familyOf = includeAnchors ? sinkFamilies() : () => null;
   const items = [], unreadable = [];
   for (const row of huntedRows(score, hunt)) {
     try {
       const { paths, read } = sourcesOf(row.ghsa, scoredOrNull(row), workdir, hunt);
-      for (const path of paths) items.push(hunterItem(row.ghsa, path, read(path).toString('utf8')));
+      const sinkByPath = includeAnchors ? sinkLeadsForRow(row, workdir, familyOf) : new Map();
+      for (const path of paths) {
+        const text = read(path).toString('utf8');
+        const extraLeads = sinkByPath.get(normalizeLeadPath(path)) ?? [];
+        for (const item of hunterItemsForFile(row.ghsa, path, text, { includeAnchors, extraLeads })) items.push(item);
+      }
     } catch (error) { unreadable.push(`${row.ghsa}: ${error.message}`); }
   }
   mkdirSync(dir, { recursive: true });
@@ -164,10 +206,19 @@ const rate = (count, total) => ({ hits: count, of: total, rate: total ? Math.rou
 // expectation of each at the arm's own density of family-matching leads.
 // Static arms come from the score rows (scored cases only); the hunter is scored over `extensions`
 // of the case's sources, and chance spreads each arm's leads over those files' lines.
+function fileLineReader(read) {
+  const cache = new Map();
+  return (path, lineNo) => {
+    let lines = cache.get(path);
+    if (!lines) { lines = read(path).toString('utf8').split('\n'); cache.set(path, lines); }
+    return lines[lineNo - 1] ?? '';
+  };
+}
+
 function hunterCase(row, baseRow, context, sources, extensions = sources.extensions, paths = sources.paths) {
   const inScope = path => extensions.some(ext => path.endsWith(`.${ext}`)) && !isTestPath(path);
   const items = (context.byCase.get(row.ghsa) ?? []).filter(item => inScope(item.path));
-  const leads = hunterLeads(items, context.answers, context.top);
+  const leads = hunterLeads(items, context.answers, context.top, { normalize: true, readLine: fileLineReader(sources.read) });
   const editedLines = {};
   const hunks = parseHunks(sources.diff, extensions, editedLines);
   const rules = hunterRules(leads);
@@ -261,7 +312,20 @@ function armSummary(cases, total) {
     hunter_lines_per_scored_case: cases.length ? Math.round(cases.reduce((sum, item) => sum + item.lines, 0) / cases.length * 100) / 100 : 0 };
 }
 
-// Elephant-style packets (about 80 lines either side) for the router's second opinion on hunter lines.
+function readCaseFiles(paths, read) {
+  const files = new Map();
+  for (const path of paths) {
+    try { files.set(path, read(path).toString('utf8')); }
+    catch { /* skip unreadable sibling */ }
+  }
+  return files;
+}
+
+function hasStaticAgreement(sinkLeads, line) {
+  return (sinkLeads ?? []).some(entry => Math.abs(entry.line - line) <= 2);
+}
+
+// Confirmation packets carrying hunter_reason, file_header, enclosing_symbol, static_agreement & 1-hop callers.
 function runVerifyPackets({ option }) {
   const file = loadItems(option);
   const answers = loadFindings(option, file);
@@ -270,11 +334,17 @@ function runVerifyPackets({ option }) {
   const hunt = huntIndex(option);
   const top = positiveInt(option, 'top', HUNTER_LIMITS.findings);
   const rows = new Map(scoredRows(sink).map(row => [row.ghsa, row]));
+  const familyOf = sinkFamilies();
   const packets = new Map(), skipped = [];
   for (const [caseId, items] of Map.groupBy(file.items, item => item.case)) {
     try {
-      const { read } = sourcesOf(caseId, rows.get(caseId), workdir, hunt);
-      for (const lead of hunterLeads(items, answers, top)) addVerifyPacket(packets, verifyPacket(caseId, lead, read));
+      const sources = sourcesOf(caseId, rows.get(caseId), workdir, hunt);
+      const caseFiles = readCaseFiles(sources.paths, sources.read);
+      const sinkByPath = sinkLeadsForRow(rows.get(caseId), workdir, familyOf);
+      const leads = hunterLeads(items, answers, top, { normalize: true, readLine: fileLineReader(sources.read) });
+      for (const lead of leads) {
+        addVerifyPacket(packets, verifyPacket(caseId, lead, sources, caseFiles, sinkByPath));
+      }
     } catch (error) { skipped.push(`${caseId}: ${error.message}`); }
   }
   const unique = [...packets.values()];
@@ -290,13 +360,62 @@ function addVerifyPacket(packets, packet) {
   if (!known) { packets.set(packet.id, packet); return; }
   const ids = new Set(known.rules.map(rule => rule.id));
   known.rules = [...known.rules, ...packet.rules.filter(rule => !ids.has(rule.id))].sort((a, b) => (a.id < b.id ? -1 : 1));
+  if (!known.hunter_reason && packet.hunter_reason) known.hunter_reason = packet.hunter_reason;
 }
 
-function verifyPacket(caseId, lead, read) {
+function resolveCallers(symbol, path, sources, caseFiles) {
+  if (!symbol) return [];
+  const indexed = sources.callers?.[symbol] ?? [];
+  if (indexed.length) return indexed;
+  return findSiblingCallers(caseFiles, path, symbol);
+}
+
+function verifyPacket(caseId, lead, sources, caseFiles, sinkByPath, window = STAGES.elephant) {
   const families = lead.rule.slice('hunter.'.length).split('-');
-  return { id: packetId(caseId, lead.path, lead.line), stage: 'elephant', path: lead.path, line: lead.line,
+  const text = caseFiles.get(lead.path) ?? sources.read(lead.path).toString('utf8');
+  const symbol = findEnclosingSymbol(text, lead.line);
+  const callers = resolveCallers(symbol, lead.path, sources, caseFiles);
+  const fileHeader = lead.line > window.before + 1 ? extractHeaderLines(text, 25) : [];
+  const staticAgreement = hasStaticAgreement(sinkByPath.get(normalizeLeadPath(lead.path)), lead.line);
+  return {
+    id: packetId(caseId, lead.path, lead.line), stage: 'elephant', path: lead.path, line: lead.line,
     rules: families.map(family => ({ id: `hunter.${family}`, family, tier: 'lead', message: `A first reviewer flagged this line as possible ${FAMILY_TEXT[family]}.` })),
-    context: snippet(read(lead.path).toString('utf8'), lead.line, STAGES.elephant) };
+    ...(lead.reason ? { hunter_reason: lead.reason } : {}),
+    static_agreement: staticAgreement,
+    ...(symbol ? { enclosing_symbol: symbol } : {}),
+    ...(fileHeader.length ? { file_header: fileHeader.join('\n') } : {}),
+    ...(callers.length ? { callers } : {}),
+    context: snippet(text, lead.line, window),
+  };
+}
+
+function runCallerPackets({ option }) {
+  const confirmed = readJson(option('confirmed'), '--confirmed');
+  if (confirmed.schema !== 'factory.lead-hunter-confirmed.v1') throw new HunterUsageError('--confirmed must be lead-hunter confirm output');
+  const prior = readJson(option('packets'), '--packets');
+  const priorById = new Map((prior.packets ?? []).map(p => [p.id, p]));
+  const sink = readJson(option('score'), '--score');
+  const workdir = option('workdir');
+  const hunt = huntIndex(option);
+  const rows = new Map(scoredRows(sink).map(row => [row.ghsa, row]));
+  const familyOf = sinkFamilies();
+  const expanded = [], skipped = [];
+  const wideWindow = { before: 120, after: 120 };
+  for (const [caseId, needs] of Map.groupBy(confirmed.needs_caller_lines ?? [], line => line.case)) {
+    try {
+      const sources = sourcesOf(caseId, rows.get(caseId), workdir, hunt);
+      const caseFiles = readCaseFiles(sources.paths, sources.read);
+      const sinkByPath = sinkLeadsForRow(rows.get(caseId), workdir, familyOf);
+      for (const entry of needs) {
+        const old = priorById.get(entry.id);
+        const lead = { rule: `hunter.${entry.families.join('-')}`, path: entry.path, line: entry.line, reason: old?.hunter_reason };
+        expanded.push(verifyPacket(caseId, lead, sources, caseFiles, sinkByPath, wideWindow));
+      }
+    } catch (error) { skipped.push(`${caseId}: ${error.message}`); }
+  }
+  writeFileSync(need(option('out'), '--out is required'), `${JSON.stringify({ schema: 'factory.lead-router-packets.v1', stage: 'elephant',
+    pass: 2, hunter: HUNTER_VERSION, unreadable_cases: skipped, unreadable_lines: [], packets: expanded }, null, 1)}\n`);
+  return { packets: expanded.length, unreadable_cases: skipped.length };
 }
 
 function routerMemory(path) {
@@ -305,10 +424,15 @@ function routerMemory(path) {
 }
 
 // Hunter lines of every case keyed by packet id, with their case and families.
-function hunterLines(file, answers, top) {
+function hunterLines(file, answers, top, { rows, workdir, hunt } = {}) {
   const lines = new Map();
   for (const [caseId, items] of Map.groupBy(file.items, item => item.case)) {
-    for (const lead of hunterLeads(items, answers, top)) {
+    let readLine = null;
+    if (rows) {
+      try { readLine = fileLineReader(sourcesOf(caseId, rows.get(caseId), workdir, hunt).read); }
+      catch { readLine = null; }
+    }
+    for (const lead of hunterLeads(items, answers, top, { normalize: Boolean(readLine), readLine })) {
       const id = packetId(caseId, lead.path, lead.line);
       const known = lines.get(id);
       const families = lead.rule.slice('hunter.'.length).split('-');
@@ -324,6 +448,18 @@ function fixHunkHit(line, row, families, workdir, hunt) {
   return Boolean(hunks[line.path]?.old.includes(line.line)) && line.families.some(family => families.includes(family));
 }
 
+function mergeSecondPassVerdicts(verdicts, option) {
+  const secondPath = option('second-elephant');
+  if (!secondPath) return verdicts;
+  const unclearIds = [...verdicts.verdicts.entries()].filter(([, label]) => label === 'UNCLEAR').map(([id]) => id);
+  let second;
+  try { second = parseVerdicts(readJson(secondPath, '--second-elephant'), unclearIds); }
+  catch (error) { throw new HunterUsageError(`--second-elephant: ${error.message}`); }
+  const merged = new Map(verdicts.verdicts);
+  for (const [id, label] of second.verdicts.entries()) merged.set(id, label);
+  return { verdicts: merged, missing: verdicts.missing };
+}
+
 function runConfirm({ option }) {
   const file = loadItems(option);
   const answers = loadFindings(option, file);
@@ -333,19 +469,23 @@ function runConfirm({ option }) {
   try { verdicts = parseVerdicts(readJson(option('elephant'), '--elephant'), ids); }
   catch (error) { throw new HunterUsageError(`--elephant: ${error.message}`); }
   if (verdicts.missing.length) throw new HunterUsageError(`${verdicts.missing.length} hunter lines have no elephant verdict (first ${verdicts.missing[0]}); rerun that batch`);
+  verdicts = mergeSecondPassVerdicts(verdicts, option);
   const score = readJson(option('score'), '--score');
   const hunt = huntIndex(option);
   const rows = new Map(scoredRows(score).map(row => [row.ghsa, row]));
   const familiesOf = new Map(score.cases.map(row => [row.ghsa, row.families ?? familiesFor(row.cwes ?? [])]));
   const workdir = option('workdir');
-  const lines = [...hunterLines(file, answers, positiveInt(option, 'top', HUNTER_LIMITS.findings)).values()].filter(line => verdicts.verdicts.has(line.id));
-  const confirmed = lines.filter(line => verdicts.verdicts.get(line.id) === 'TP')
-    .map(line => ({ ...line, fix_hunk: fixHunkHit(line, rows.get(line.case), familiesOf.get(line.case) ?? [], workdir, hunt) }));
+  const lines = [...hunterLines(file, answers, positiveInt(option, 'top', HUNTER_LIMITS.findings), { rows, workdir, hunt }).values()]
+    .filter(line => verdicts.verdicts.has(line.id));
+  const withHunk = line => ({ ...line, fix_hunk: fixHunkHit(line, rows.get(line.case), familiesOf.get(line.case) ?? [], workdir, hunt) });
+  const confirmed = lines.filter(line => verdicts.verdicts.get(line.id) === 'TP').map(withHunk);
+  const needsCaller = lines.filter(line => verdicts.verdicts.get(line.id) === 'UNCLEAR').map(withHunk);
   const cases = new Set(confirmed.filter(line => line.fix_hunk).map(line => line.case));
   const out = { schema: 'factory.lead-hunter-confirmed.v1', hunter: HUNTER_VERSION, scope: scopeOf(hunt), registered: hunt ? score.cases.length : rows.size,
     inputs: Object.fromEntries(['items', 'findings', 'packets', 'elephant', 'score'].map(name => [name, sha256(readFileSync(option(name)))])),
     verified: lines.length, labels: Object.fromEntries(['TP', 'FP', 'UNCLEAR'].map(label => [label, lines.filter(line => verdicts.verdicts.get(line.id) === label).length])),
-    confirmed: confirmed.length, fix_hunk_lines: confirmed.filter(line => line.fix_hunk).length, advisories_with_confirmed_fix_hunk: [...cases].sort(), lines: confirmed };
+    confirmed: confirmed.length, fix_hunk_lines: confirmed.filter(line => line.fix_hunk).length,
+    needs_caller: needsCaller.length, advisories_with_confirmed_fix_hunk: [...cases].sort(), lines: confirmed, needs_caller_lines: needsCaller };
   writeFileSync(need(option('out'), '--out is required'), `${JSON.stringify(out, null, 1)}\n`);
   return { verified: out.verified, confirmed: out.confirmed, fix_hunk_lines: out.fix_hunk_lines, advisories: cases.size };
 }
@@ -424,10 +564,10 @@ function runPrecision({ option }) {
   return result;
 }
 
-const COMMANDS = { packets: runPackets, merge: runMerge, evaluate: runEvaluate, 'verify-packets': runVerifyPackets, confirm: runConfirm,
-  'precision-packets': runPrecisionPackets, precision: runPrecision };
+const COMMANDS = { packets: runPackets, merge: runMerge, evaluate: runEvaluate, 'verify-packets': runVerifyPackets,
+  'caller-packets': runCallerPackets, confirm: runConfirm, 'precision-packets': runPrecisionPackets, precision: runPrecision };
 /** One-line usage; the file header documents each command. */
-export const HUNTER_USAGE = 'Usage: node scripts/lead_hunter_cli.mjs packets|merge|evaluate|verify-packets|confirm|precision-packets|precision (see the header of scripts/lead_hunter_cli.mjs)';
+export const HUNTER_USAGE = 'Usage: node scripts/lead_hunter_cli.mjs packets|merge|evaluate|verify-packets|caller-packets|confirm|precision-packets|precision (see the header of scripts/lead_hunter_cli.mjs)';
 
 /** Runs one hunter command; throws HunterUsageError on bad input. */
 export function hunterMain(args) {

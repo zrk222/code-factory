@@ -250,6 +250,13 @@
         "candidate_tag": "v0.52.5",
         "environment": "pypi",
         "owner_request": "APPROVE ALL EXCEPTIONS TO 0.52.5 RELEASES"
+      },
+      {
+        "version": "0.52.6",
+        "channel": "core",
+        "candidate_tag": "v0.52.6",
+        "environment": "pypi",
+        "owner_request": "publish the new release 0.52.6 with all upgrades and polish included with optimized held-out recall/precision"
       }
     ]
   },

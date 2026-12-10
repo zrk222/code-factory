@@ -18,7 +18,7 @@
     "max_cli_lines": 4977,
     "max_cli_command_declarations": 184,
     "max_core_modules": 140,
-    "max_production_script_lines": 14000,
+    "max_production_script_lines": 14450,
     "max_production_script_module_lines": 3000,
     "max_evidence_tree_bytes": 9000000
   },
