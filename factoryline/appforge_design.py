@@ -1025,7 +1025,7 @@ def _portable_next(
     latest, receipt = _latest_portable_receipt(workspace, directory, inventory)
     status = {}
     if latest:
-        evidence = _portable_delivery(workspace, kit, latest, receipt, projection)
+        evidence = _portable_next_evidence(workspace, kit, latest, receipt, projection)
         if evidence:
             return {
                 **_dossier_handoff(workspace, directory, files),
@@ -1065,7 +1065,7 @@ def _portable_next(
     return {**step, "delivery_state": "blocked" if latest else "awaiting_evidence"}
 
 
-def _portable_delivery(
+def _portable_next_evidence(
     workspace: Path, kit: dict, latest: Path, receipt: dict, projection: dict
 ) -> dict | None:
     status = projection.get("mobile_evidence") or {}
@@ -1082,6 +1082,13 @@ def _portable_delivery(
         and trusted.get("receipt_sha256") == receipt["receipt_sha256"]
     ):
         return trusted
+    return _verified_portable_projection(workspace, latest, receipt)
+
+
+def _verified_portable_projection(
+    workspace: Path, latest: Path, receipt: dict
+) -> dict | None:
+    """Return only the native verifier's allowlisted mobile receipt projection."""
     checked = mobile_evidence_projection(workspace, inventory=(latest,)).get("latest")
     if checked and checked["receipt_sha256"] == receipt["receipt_sha256"]:
         return checked
@@ -1114,7 +1121,11 @@ def _portable_mobile_status(
     )
     if latest is None:
         return _mobile_projection_result([], [])
-    evidence = _portable_delivery(workspace, kit, latest, receipt, {})
+    evidence = (
+        _verified_portable_projection(workspace, latest, receipt)
+        if receipt.get("ok") is True and _portable_inputs_match(workspace, kit, receipt)
+        else None
+    )
     if evidence is None:
         return _mobile_projection_result([], [latest.relative_to(workspace).as_posix()])
     return _mobile_projection_result([evidence], [])

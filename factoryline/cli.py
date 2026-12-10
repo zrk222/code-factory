@@ -843,29 +843,7 @@ def _build_parser(
     s.add_argument("--out")
     s.add_argument("--json", action="store_true")
 
-    s = sub.add_parser("savings", help="record and report exact paired savings")
-    savings_sub = s.add_subparsers(dest="savings_cmd")
-    record = savings_sub.add_parser(
-        "record", help="record one baseline-versus-Factory pair"
-    )
-    record.add_argument("pair_id")
-    record.add_argument("--root", default=".")
-    record.add_argument("--baseline-elapsed-ms", type=int, required=True)
-    record.add_argument("--factory-elapsed-ms", type=int, required=True)
-    record.add_argument("--baseline-tokens", type=int)
-    record.add_argument("--factory-tokens", type=int)
-    record.add_argument("--baseline-cost-usd", type=float)
-    record.add_argument("--factory-cost-usd", type=float)
-    record.add_argument("--equivalent-outcome", action="store_true")
-    record.add_argument("--evidence")
-    record.add_argument("--replace", action="store_true")
-    record.add_argument("--json", action="store_true")
-    report = savings_sub.add_parser(
-        "report", help="show or export aggregate-safe savings"
-    )
-    report.add_argument("--root", default=".")
-    report.add_argument("--out")
-    report.add_argument("--json", action="store_true")
+    _lazy_import("savings", "register_savings_cli")(sub)
 
     s = sub.add_parser(
         "update-check", help="report whether a newer release exists; installs nothing"
@@ -3550,6 +3528,8 @@ def _savings_record(a) -> int:
             equivalent_outcome=a.equivalent_outcome,
             evidence=Path(a.evidence) if a.evidence else None,
             replace=a.replace,
+            baseline_usage=a.baseline_usage_json,
+            factory_usage=a.factory_usage_json,
         )
     except (_lazy_import("savings", "SavingsError"), OSError) as exc:
         return _savings_record_error(a, exc)

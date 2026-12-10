@@ -252,3 +252,55 @@ def test_savings_cli_refuses_unproven_equivalence(tmp_path, capsys):
     )
     failure = json.loads(capsys.readouterr().err)
     assert failure["code"] == "EQUIVALENCE_EVIDENCE_REQUIRED"
+
+
+def test_savings_cli_compares_exact_usage_files_and_keeps_their_digests(
+    tmp_path, capsys
+):
+    from hashlib import sha256
+    from factoryline.run_metrics import RUN_SCHEMA
+
+    baseline = tmp_path / "baseline.json"
+    factory = tmp_path / "factory.json"
+    usage = {"quality": "exact", "model_calls": 4, "tokens_in": 350, "tokens_out": 150}
+    baseline.write_text(
+        json.dumps({**usage, "private": "private baseline prompt"}), encoding="utf-8"
+    )
+    factory.write_text(
+        json.dumps({"schema": RUN_SCHEMA, "usage": {**usage, "tokens_in": 90}}),
+        encoding="utf-8",
+    )
+    proof = tmp_path / "comparison.txt"
+    proof.write_text("Same assertions passed in both runs.", encoding="utf-8")
+    args = [
+        "savings",
+        "record",
+        "usage-compare",
+        "--root",
+        str(tmp_path),
+        "--baseline-elapsed-ms",
+        "100",
+        "--factory-elapsed-ms",
+        "100",
+        "--baseline-usage-json",
+        str(baseline),
+        "--factory-usage-json",
+        str(factory),
+        "--equivalent-outcome",
+        "--evidence",
+        str(proof),
+        "--json",
+    ]
+    assert main(args) == 0
+    output = capsys.readouterr().out
+    receipt = json.loads(output)
+    assert receipt["savings"]["tokens_saved"] == 260
+    assert (
+        receipt["baseline"]["usage"]["source_sha256"]
+        == sha256(baseline.read_bytes()).hexdigest()
+    )
+    assert receipt["factory"]["usage"]["tokens_in"] == 90
+    assert "private baseline prompt" not in output
+    baseline.write_text(json.dumps({**usage, "quality": "estimated"}), encoding="utf-8")
+    assert main([*args, "--replace"]) == 2
+    assert json.loads(capsys.readouterr().err)["code"] == "USAGE_INVALID"

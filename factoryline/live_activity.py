@@ -574,9 +574,9 @@ def _assembly_view(root: Path) -> dict | None:
 @lru_cache(maxsize=16)
 def _live_token_savings(root: Path, refresh_window: int) -> dict[str, Any]:
     """Read bounded local pair receipts once per activity refresh window."""
-    from .savings import MAX_PAIRS, PAIR_SCHEMA, equivalent_token_delta
+    from .savings import MAX_PAIRS, PAIR_SCHEMA, equivalent_token_counts
 
-    count = total = 0
+    recorded = count = baseline = factory = 0
     try:
         directory = _local_directory(_local_directory(root / ".factory") / "savings")
         paths = sorted(directory.glob("*.json"))[:MAX_PAIRS]
@@ -586,11 +586,19 @@ def _live_token_savings(root: Path, refresh_window: int) -> dict[str, Any]:
         row = live_record(path)
         if row.get("schema") != PAIR_SCHEMA or row.get("pair_id") != path.stem:
             continue
-        delta = equivalent_token_delta(row)
-        if delta is not None:
+        recorded += 1
+        counts = equivalent_token_counts(row)
+        if counts is not None:
             count += 1
-            total += delta
-    return {"pairs": count, "saved_tokens": str(total) if count else None}
+            baseline += counts[0]
+            factory += counts[1]
+    return {
+        "pairs": count,
+        "recorded_pairs": recorded,
+        "without_factory_tokens": str(baseline) if count else None,
+        "with_factory_tokens": str(factory) if count else None,
+        "saved_tokens": str(baseline - factory) if count else None,
+    }
 
 
 def live_view_snapshot(root: Path) -> dict[str, Any]:
@@ -606,11 +614,45 @@ def live_view_snapshot(root: Path) -> dict[str, Any]:
     operations.sort(key=lambda row: row["status"] != "running")
     return {
         "operations": operations[:24],
+        "issue_history": [
+            row
+            for row in operations
+            if row["status"] != "running" and _needs_review(row)
+        ][:24],
+        **_command_activity(operations),
+        "failed_commands": sum(
+            row["status"] == "finished" and row["exit_code"] not in (None, 0)
+            for row in operations
+        ),
         "assembly": _assembly_view(root),
         "token_savings": _live_token_savings(
             root.resolve(), int(time.monotonic()) // 5
         ),
     }
+
+
+def _command_activity(operations: list[dict]) -> dict[str, dict]:
+    """Keep the latest result per command type even after the timeline scrolls."""
+    latest_by_brick: dict[str, dict] = {}
+    active_by_brick: dict[str, dict] = {}
+    seen: set[tuple[str, str]] = set()
+    for row in operations:
+        brick, action = row["brick"], row["action"]
+        if row["status"] == "running":
+            active_by_brick.setdefault(brick, row)
+            continue
+        identity = (brick, action)
+        if identity in seen:
+            continue
+        seen.add(identity)
+        previous = latest_by_brick.setdefault(brick, row)
+        if not _needs_review(previous) and _needs_review(row):
+            latest_by_brick[brick] = row
+    return {"latest_by_brick": latest_by_brick, "active_by_brick": active_by_brick}
+
+
+def _needs_review(row: dict) -> bool:
+    return row["status"] != "finished" or row["exit_code"] != 0
 
 
 def activity_identity(root: Path) -> dict:

@@ -3338,6 +3338,34 @@ def test_live_activity_projects_concurrent_bricks_and_assembly(tmp_path):
     assert all("argv" not in row and "output" not in row for row in finished.values())
 
 
+def test_live_retry_clears_current_failure_but_retains_failure_history(tmp_path):
+    """Keep an older failure visible across unrelated work and timeline rollover."""
+    from factoryline.live_activity import (
+        LiveOperation,
+        live_directory,
+        live_view_snapshot,
+    )
+
+    directory = live_directory(tmp_path, create=True)
+    failed = LiveOperation(directory, "forge", "qa", "codex")
+    failed.record(status="finished", exit_code=1)
+    for _ in range(24):
+        unrelated = LiveOperation(directory, "forge", "review", "codex")
+        unrelated.record(status="finished", exit_code=0)
+    retry = LiveOperation(directory, "forge", "qa", "codex")
+    pending = live_view_snapshot(tmp_path)
+    assert pending["active_by_brick"]["forge"]["action"] == "qa"
+    assert pending["latest_by_brick"]["forge"]["exit_code"] == 1
+    assert all(row["exit_code"] != 1 for row in pending["operations"])
+    assert [row["exit_code"] for row in pending["issue_history"]] == [1]
+    assert pending["failed_commands"] == 1
+    retry.record(status="finished", exit_code=0)
+    recovered = live_view_snapshot(tmp_path)
+    assert recovered["latest_by_brick"]["forge"]["exit_code"] == 0
+    assert "forge" not in recovered["active_by_brick"]
+    assert recovered["failed_commands"] == 1
+
+
 def test_live_token_savings_ignores_unknown_pairs_and_refreshes(tmp_path):
     from factoryline.live_activity import _live_token_savings
     from factoryline.savings import record_savings_pair
@@ -3345,7 +3373,14 @@ def test_live_token_savings_ignores_unknown_pairs_and_refreshes(tmp_path):
     baseline = {"elapsed_ms": 20, "tokens": 100}
     candidate = {"elapsed_ms": 10, "tokens": 90}
     record_savings_pair(tmp_path, "unmatched", baseline, candidate)
-    assert _live_token_savings(tmp_path, 1) == {"pairs": 0, "saved_tokens": None}
+    withheld = {
+        "pairs": 0,
+        "recorded_pairs": 1,
+        "without_factory_tokens": None,
+        "with_factory_tokens": None,
+        "saved_tokens": None,
+    }
+    assert _live_token_savings(tmp_path, 1) == withheld
     evidence = tmp_path / "comparison.txt"
     evidence.write_text("fixture", encoding="utf-8")
     record_savings_pair(
@@ -3359,8 +3394,14 @@ def test_live_token_savings_ignores_unknown_pairs_and_refreshes(tmp_path):
     ledger = tmp_path / ".factory" / "savings"
     (ledger / "copied.json").write_bytes((ledger / "measured.json").read_bytes())
     (ledger / "broken.json").write_text("{", encoding="utf-8")
-    assert _live_token_savings(tmp_path, 1) == {"pairs": 0, "saved_tokens": None}
-    assert _live_token_savings(tmp_path, 2) == {"pairs": 1, "saved_tokens": "10"}
+    assert _live_token_savings(tmp_path, 1) == withheld
+    assert _live_token_savings(tmp_path, 2) == {
+        "pairs": 1,
+        "recorded_pairs": 2,
+        "without_factory_tokens": "100",
+        "with_factory_tokens": "90",
+        "saved_tokens": "10",
+    }
 
 
 def test_live_pane_runs_current_svg_states_and_denies_studio_post(tmp_path):
@@ -3422,7 +3463,13 @@ def test_live_pane_runs_current_svg_states_and_denies_studio_post(tmp_path):
             assert response.status == 200
             payload = json.loads(response.read())
             assert payload["operations"][0]["status"] == "running"
-            assert payload["token_savings"] == {"pairs": 1, "saved_tokens": "1200"}
+            assert payload["token_savings"] == {
+                "pairs": 1,
+                "recorded_pairs": 1,
+                "without_factory_tokens": "1800",
+                "with_factory_tokens": "600",
+                "saved_tokens": "1200",
+            }
             connection.request("POST", "/api/activity/stop")
             response = connection.getresponse()
             assert response.status == 405
