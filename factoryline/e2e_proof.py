@@ -14,6 +14,7 @@ from . import canonical_json_compat_bytes as _canonical
 
 from base64 import b64decode, b64encode
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -30,6 +31,14 @@ MAX_ARGV_ITEMS = 64
 MAX_ARGV_ITEM_CHARS = 4096
 _IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$")
 _SHA256 = re.compile(r"^[a-f0-9]{64}$")
+_ISSUE_CONTROL_ENV = frozenset(
+    {
+        "FACTORY_GITHUB_TOKEN",
+        "FACTORY_JIRA_EMAIL",
+        "FACTORY_JIRA_TOKEN",
+        "FACTORY_LINEAR_TOKEN",
+    }
+)
 
 AUTHORITY = {
     "execution": True,
@@ -254,6 +263,15 @@ def _capture(value: bytes | str | None) -> bytes:
     return value.encode("utf-8", errors="replace") if isinstance(value, str) else value
 
 
+def proof_child_environment() -> dict[str, str]:
+    """Keep tracker credentials in the control process."""
+    return {
+        key: value
+        for key, value in os.environ.items()
+        if key.upper() not in _ISSUE_CONTROL_ENV
+    }
+
+
 def _run_command(
     argv: list[str], *, cwd: Path, timeout_seconds: int
 ) -> tuple[dict[str, Any], dict[str, str]]:
@@ -266,6 +284,7 @@ def _run_command(
             capture_output=True,
             timeout=timeout_seconds,
             check=False,
+            env=proof_child_environment(),
         )
         stdout, stderr = _capture(completed.stdout), _capture(completed.stderr)
         status = "completed"

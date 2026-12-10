@@ -137,6 +137,30 @@ one workspace. A separate customer workspace and live comment publication remain
 unverified; fixture tests do not prove those flows.
 A user's ChatGPT Linear connection is separate from CF's product authorization.
 
+### Sync to GitHub Issues or Jira Cloud
+
+Use a GitHub personal access token with Issues read and write access to the
+selected repository, or a Jira Cloud API token with access to the selected
+project. Set `FACTORY_GITHUB_TOKEN` for GitHub, or `FACTORY_JIRA_EMAIL` and
+`FACTORY_JIRA_TOKEN` for Jira, through your secret manager. The profile contains
+only the variable names. Factory excludes these tracker credentials from its
+native proof subprocesses.
+
+```console
+factory issues manifest --provider github --json
+factory issues sync --provider github --expert-token --project OWNER/REPO --json
+factory issues manifest --provider jira --json
+factory issues sync --provider jira --expert-token --site https://TEAM.atlassian.net --project PROJECT --issue-type TYPE_ID --completed-state TRANSITION_ID --json
+```
+
+For Jira, choose a transition into the project's Done category and an issue type
+that accepts summary, description and labels. Preview uses read-only requests
+to verify the project's identity. For an approved apply, repeat the preview
+command with `--apply` using the same account. Factory binds each issue to its
+opening proof and verifies a fresh proof comment before changing its state.
+An interrupted create is reconciled through its delivery key. If the provider
+has yet to index the ticket, the receipt remains incomplete until it can be found.
+
 ## Assembly process evidence (source candidate)
 
 Assembly records an unsuccessful enrollment receipt before each CLI attempt,

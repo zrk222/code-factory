@@ -614,11 +614,20 @@ def test_proof_issue_sync_different_ref_source_and_uncertain_write(
 def test_proof_issue_sync_remote_readback_recovers_a_lost_response(
     proof_issue_sync, monkeypatch
 ):
+    from importlib import metadata
     from factoryline import integrations
 
     sync, fix, _, calls, _, _ = proof_issue_sync
     sync()
     fix()
+    original_version = metadata.version
+    monkeypatch.setattr(
+        metadata,
+        "version",
+        lambda name: "0.49.7"
+        if name == "factoryline-code-factory"
+        else original_version(name),
+    )
     post = integrations._issue_post
 
     def delivered(*args):
@@ -662,22 +671,15 @@ def test_proof_issue_sync_cleared_remote_description(proof_issue_sync, corrected
 def test_proof_issue_sync_retains_incompatible_profile(
     proof_issue_sync, monkeypatch, corrected
 ):
-    from importlib import metadata
+    import factoryline
 
     sync, fix, _, calls, remote, _ = proof_issue_sync
     sync()
     if corrected:
         fix()
-    original_version = metadata.version
-
-    def upgraded(name):
-        return (
-            "999.0.0" if name == "factoryline-code-factory" else original_version(name)
-        )
-
     expected = [{"finding": "a" * 64, "action": "PROFILE_REVIEW_REQUIRED"}]
     with monkeypatch.context() as patch:
-        patch.setattr(metadata, "version", upgraded)
+        patch.setattr(factoryline, "__version__", "999.0.0")
         assert sync(apply=False)["actions"] == expected
         assert sync()["actions"] == expected
     assert calls == ["create"]
@@ -751,6 +753,358 @@ def test_issue_sync_cli_explains_binding_and_profile_review(monkeypatch, capsys)
     )
     assert main(args) == 2
     assert "1 tracked issue(s) need review" in capsys.readouterr().out
+
+
+@pytest.fixture(params=["github", "jira"])
+def rest_tracker_sync(request, tmp_path, proof_issue_sync, monkeypatch):
+    import json
+    from urllib.parse import urlsplit
+
+    from factoryline import integrations
+
+    provider = request.param
+    github = provider == "github"
+    site = "https://fixture.atlassian.net"
+    repo_url = "https://api.github.com/repos/owner/example"
+    prefix = "/repos/owner/example/issues" if github else "/rest/api/3/issue"
+    key = "1" if github else "PROJ-1"
+    closed = "done" if not github else "closed"
+    settings = {"lost": False, "search": True, "transition": "done"}
+    calls, comments = [], []
+    remote = {}
+    actor = {"id": 7} if github else {"accountId": "fixture-actor"}
+    monkeypatch.setenv("FACTORY_GITHUB_TOKEN", "fixture-github")
+    monkeypatch.setenv("FACTORY_JIRA_EMAIL", "fixture@example.invalid")
+    monkeypatch.setenv("FACTORY_JIRA_TOKEN", "fixture-jira")
+
+    def graphql(payload):
+        query, variables = payload["query"], payload["variables"]
+        node = {
+            "id": "issue-node",
+            "number": 1,
+            "repository": {
+                "id": "different-repo" if settings.get("moved") else "repo-node",
+            },
+        }
+        if query.startswith("mutation CFCreate"):
+            create = variables["input"]
+            assert create["repositoryId"] == "repo-node" and not remote
+            calls.append("create")
+            remote.update(
+                number=1,
+                id=88,
+                node_id="issue-node",
+                user=actor,
+                repository_url=repo_url,
+                body=create["body"],
+                state="open",
+                state_reason=None,
+            )
+            if settings["lost"]:
+                raise integrations.IssueIntegrationError("FIXTURE_LOST_RESPONSE")
+            return {"data": {"createIssue": {"issue": node}}}
+        if query.startswith("query CFBoundIssue"):
+            assert variables == {"id": "issue-node"}
+            return {"data": {"node": node}}
+        if query.startswith("query CFComments"):
+            assert variables == {"id": "issue-node"}
+            node["comments"] = {
+                "nodes": comments.copy(),
+                "pageInfo": {"hasNextPage": False},
+            }
+            return {"data": {"node": node}}
+        if query.startswith("mutation CFComment"):
+            assert variables["input"]["subjectId"] == "issue-node"
+            calls.append("comment")
+            comments.append(
+                {
+                    "id": "comment-node",
+                    "body": variables["input"]["body"],
+                    "author": {"databaseId": actor["id"]},
+                }
+            )
+            return {"data": {"addComment": {"subject": {"id": "issue-node"}}}}
+        assert query.startswith("mutation CFClose") and comments
+        assert variables == {
+            "input": {"issueId": "issue-node", "stateReason": "COMPLETED"}
+        }
+        calls.append("close")
+        remote.update(state="closed", state_reason="completed")
+        return {"data": {"closeIssue": {"issue": node}}}
+
+    def response(uri, **options):
+        method = uri.get_method()
+        url = urlsplit(uri.full_url)
+        path = url.path
+        payload = json.loads(uri.data) if uri.data else {}
+        assert url.netloc == ("api.github.com" if github else "fixture.atlassian.net")
+        assert uri.get_header("Authorization").startswith(
+            "Bearer " if github else "Basic "
+        )
+        if path == "/repos/owner/example":
+            return {
+                "id": 20,
+                "node_id": "repo-node",
+                "full_name": "owner/example",
+                "has_issues": True,
+            }
+        if path == "/user":
+            return {"id": 89} if settings.get("other_account") else actor
+        if path == "/graphql":
+            assert github and method == "POST"
+            return graphql(payload)
+        if path == "/rest/api/3/project/PROJ":
+            return {"id": "20", "key": "PROJ"}
+        if path == "/rest/api/3/myself":
+            return (
+                {"accountId": "other-actor"} if settings.get("other_account") else actor
+            )
+        if path == prefix and method == "POST":
+            calls.append("create")
+            assert not github and not remote
+            fields = payload["fields"]
+            assert fields["project"] == {"id": "20"} and fields["issuetype"] == {
+                "id": "12"
+            }
+            remote.update(
+                id="88",
+                key=key,
+                fields={
+                    "project": {"id": "20"},
+                    "creator": actor,
+                    "description": fields["description"],
+                    "status": {"id": "6", "statusCategory": {"key": "new"}},
+                },
+            )
+            if settings["lost"]:
+                raise integrations.IssueIntegrationError("FIXTURE_LOST_RESPONSE")
+            return remote.copy()
+        if path in {"/search/issues", "/rest/api/3/search/jql"}:
+            calls.append("search")
+            items = [remote.copy()] if remote and settings["search"] else []
+            if github:
+                return {
+                    "items": items,
+                    "total_count": len(items),
+                    "incomplete_results": False,
+                }
+            return {"issues": items, "isLast": True}
+        if path == f"{prefix}/{key}" and method == "GET":
+            return remote.copy()
+        if path == f"{prefix}/88/transitions" and method == "GET":
+            return {
+                "transitions": [
+                    {
+                        "id": "31",
+                        "isAvailable": True,
+                        "to": {
+                            "id": "9",
+                            "statusCategory": {"key": settings["transition"]},
+                        },
+                    },
+                ]
+            }
+        if path == f"{prefix}/88/transitions" and method == "POST":
+            assert (
+                not github
+                and options["empty_response"]
+                and payload == {"transition": {"id": "31"}}
+            )
+            assert comments and settings["transition"] == closed
+            calls.append("close")
+            if settings.get("lost_transition"):
+                raise integrations.IssueIntegrationError(
+                    "FIXTURE_TRANSITION_UNCONFIRMED"
+                )
+            remote["fields"]["status"] = {
+                "id": settings.get("landed_status", "9"),
+                "statusCategory": {"key": closed},
+            }
+            return None
+        if path == f"{prefix}/88/comment":
+            if method == "POST":
+                calls.append("comment")
+                if settings.get("lost_comment"):
+                    raise integrations.IssueIntegrationError(
+                        "FIXTURE_COMMENT_UNCONFIRMED"
+                    )
+                row = {
+                    "id": "10",
+                    "body": payload["body"],
+                    "author": actor,
+                }
+                comments.append(row)
+                return row
+            return {"comments": comments.copy(), "total": len(comments)}
+        raise AssertionError(f"Unexpected provider request {method} {path}")
+
+    monkeypatch.setattr(integrations, "_issue_http", response)
+    target = {"provider": provider, "project": "owner/example" if github else "PROJ"}
+    if not github:
+        target.update(site=site, issue_type="12", completed_state="31")
+
+    def sync(*, apply=True):
+        return integrations.sync_proof_issues(tmp_path, apply=apply, **target)
+
+    return provider, sync, proof_issue_sync[1], remote, calls, settings
+
+
+def test_cloud_tracker_sync_requires_proof_and_is_idempotent(rest_tracker_sync):
+    provider, sync, fix, remote, calls, _ = rest_tracker_sync
+    assert sync(apply=False)["actions"][0]["action"] == "PROPOSE_TRACK"
+    assert calls == []
+    receipt = sync()
+    assert (
+        receipt["provider"] == provider and receipt["actions"][0]["action"] == "TRACKED"
+    )
+    assert "app.py" not in str(remote)
+    sync()
+    assert calls == ["create"]
+    fix()
+    assert sync(apply=False)["actions"][0]["action"] == "PROPOSE_VERIFY_CLOSE"
+    result = sync()
+    assert result["actions"][0]["action"] == "VERIFIED_CLOSED"
+    assert result["actions"][0]["verification_receipt_sha256"] == "c" * 64
+    sync()
+    assert calls == ["create", "comment", "close"]
+
+
+def test_cloud_tracker_sync_reconciles_lost_creation(rest_tracker_sync):
+    _, sync, fix, _, calls, settings = rest_tracker_sync
+    from factoryline.integrations import IssueIntegrationError
+
+    settings.update(lost=True, search=False)
+    with pytest.raises(IssueIntegrationError, match="FIXTURE_LOST_RESPONSE"):
+        sync()
+    settings["other_account"] = True
+    with pytest.raises(IssueIntegrationError, match="REMOTE_BINDING_INVALID"):
+        sync()
+    assert calls == ["create"]
+    settings["other_account"] = False
+    with pytest.raises(IssueIntegrationError, match="DELIVERY_UNKNOWN"):
+        sync()
+    assert calls == ["create", "search"]
+    settings["search"] = True
+    assert sync()["actions"][0]["action"] == "TRACKED"
+    fix()
+    assert sync()["actions"][0]["action"] == "VERIFIED_CLOSED"
+    assert calls == ["create", "search", "search", "comment", "close"]
+
+
+def test_cloud_tracker_sync_preserves_noncompleted_remote_states(rest_tracker_sync):
+    provider, sync, fix, remote, calls, settings = rest_tracker_sync
+    from factoryline.integrations import IssueIntegrationError
+
+    sync()
+    fix()
+    if provider == "github":
+        settings["moved"] = True
+        with pytest.raises(IssueIntegrationError, match="REMOTE_BINDING_INVALID"):
+            sync()
+        assert calls == ["create"]
+        settings["moved"] = False
+        remote.update(state="closed", state_reason="not_planned")
+        result = sync()
+        assert result["state"] == "REVIEW_REQUIRED"
+        assert result["actions"][0]["action"] == "REMOTE_STATE_REVIEW_REQUIRED"
+    else:
+        settings["transition"] = "indeterminate"
+        with pytest.raises(IssueIntegrationError, match="COMPLETED_STATE_INVALID"):
+            sync()
+    assert "close" not in calls
+    if provider == "jira":
+        settings.update(transition="done", landed_status="10")
+        with pytest.raises(IssueIntegrationError, match="CLOSE_UNVERIFIED"):
+            sync()
+        result = sync()
+        assert result["actions"][0]["action"] == "REMOTE_STATE_REVIEW_REQUIRED"
+        assert calls.count("close") == 1
+
+
+def test_cloud_tracker_binding_requires_exact_delivery_and_original_actor(
+    rest_tracker_sync,
+):
+    provider, sync, fix, remote, calls, settings = rest_tracker_sync
+    from factoryline.integrations import IssueIntegrationError
+
+    sync()
+    settings["other_account"] = True
+    with pytest.raises(IssueIntegrationError, match="REMOTE_BINDING_INVALID"):
+        sync()
+    settings["other_account"] = False
+    if provider == "github":
+        remote["body"] += "-extra"
+    else:
+        remote["fields"]["description"]["content"][-1]["content"][0]["text"] += "-extra"
+    fix()
+    with pytest.raises(IssueIntegrationError, match="REMOTE_BINDING_INVALID"):
+        sync()
+    assert calls == ["create"]
+
+
+def test_issue_sync_git_child_omits_tracker_credentials(tmp_path, monkeypatch):
+    import subprocess
+    from factoryline import integrations
+
+    monkeypatch.setenv("FACTORY_GITHUB_TOKEN", "fixture-control-credential")
+    monkeypatch.setenv("FACTORY_JIRA_EMAIL", "fixture@example.invalid")
+    monkeypatch.setenv("FACTORY_JIRA_TOKEN", "fixture-control-credential")
+    monkeypatch.setenv("FACTORY_LINEAR_TOKEN", "fixture-control-credential")
+    monkeypatch.setenv("FIXTURE_GIT_SETTING", "kept")
+
+    def run(argv, *, env, **options):
+        assert not set(env) & {
+            "FACTORY_GITHUB_TOKEN",
+            "FACTORY_JIRA_EMAIL",
+            "FACTORY_JIRA_TOKEN",
+            "FACTORY_LINEAR_TOKEN",
+        }
+        assert env["FIXTURE_GIT_SETTING"] == "kept"
+        return subprocess.CompletedProcess(argv, 0, stdout=b"fixture-branch\n")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert integrations._sync_git(tmp_path, "symbolic-ref", "HEAD") == "fixture-branch"
+
+
+@pytest.mark.parametrize("rest_tracker_sync", ["jira"], indirect=True)
+@pytest.mark.parametrize("interruption", ["comment", "transition"])
+def test_jira_sync_requires_attempt_before_claiming_transition(
+    rest_tracker_sync, interruption
+):
+    from factoryline.integrations import IssueIntegrationError
+
+    _, sync, fix, remote, calls, settings = rest_tracker_sync
+    sync()
+    fix()
+    settings[f"lost_{interruption}"] = True
+    with pytest.raises(IssueIntegrationError, match="UNCONFIRMED"):
+        sync()
+    if interruption == "comment":
+        remote["fields"]["status"] = {"id": "9", "statusCategory": {"key": "done"}}
+        assert sync()["actions"][0]["action"] == "REMOTE_STATE_REVIEW_REQUIRED"
+        assert "close" not in calls
+    else:
+        with pytest.raises(IssueIntegrationError, match="TRANSITION_DELIVERY_UNKNOWN"):
+            sync()
+        assert calls.count("close") == 1
+
+
+def test_cloud_tracker_agent_profiles_use_explicit_auth_and_preview(capsys):
+    import json
+    from factoryline.cli import main
+
+    for provider in ("github", "jira"):
+        assert main(["issues", "manifest", "--provider", provider]) == 0
+        profile = json.loads(capsys.readouterr().out)
+        assert profile["provider"] == provider
+        assert "--expert-token" in profile["commands"]["preview"]
+        assert "--apply" not in profile["commands"]["preview"]
+        assert profile["commands"]["apply"]["arguments"][-1] == "--apply"
+        assert main(["issues", "sync", "--provider", provider, "--json"]) == 2
+        assert (
+            json.loads(capsys.readouterr().out)["reason"]
+            == "ISSUE_SYNC_AUTH_MODE_INVALID"
+        )
 
 
 def test_issue_cli_parser_and_private_errors(issue_workspace, issue_provider, capsys):

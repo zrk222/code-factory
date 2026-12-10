@@ -362,8 +362,19 @@ def _issue_request(
             "Accept": "application/json",
         },
     )
+    value = _issue_http(request)
+    if not isinstance(value, dict) or value.get("errors"):
+        raise IssueIntegrationError(
+            "ISSUE_PROVIDER_FAILED: incomplete provider response"
+        )
+    return value
+
+
+def _issue_http(request, *, empty_response=False):
     try:
         with _issue_opener().open(request, timeout=20) as response:
+            if empty_response and response.status == 204:
+                return None
             raw = response.read(_ISSUE_LIMIT + 1)
         if len(raw) > _ISSUE_LIMIT:
             raise IssueIntegrationError("ISSUE_RESPONSE_TOO_LARGE")
@@ -374,10 +385,6 @@ def _issue_request(
         raise IssueIntegrationError(
             "ISSUE_PROVIDER_FAILED: response unavailable or invalid"
         ) from None
-    if not isinstance(value, dict) or value.get("errors"):
-        raise IssueIntegrationError(
-            "ISSUE_PROVIDER_FAILED: incomplete provider response"
-        )
     return value
 
 
@@ -663,6 +670,13 @@ def _linear_connection_lock(connection: str):
     target = _issue_local(root, relative)
     target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     target = _issue_local(root, relative)
+    with _issue_file_lock(target, "LINEAR_CONNECTION_BUSY"):
+        yield
+
+
+@contextmanager
+def _issue_file_lock(target: Path, busy: str):
+    """Use a process-owned lock so an interrupted run can reconcile its journal."""
     flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
     try:
         descriptor = os.open(target, flags, 0o600)
@@ -681,7 +695,7 @@ def _linear_connection_lock(connection: str):
     except (OSError, ImportError):
         if "descriptor" in locals():
             os.close(descriptor)
-        raise IssueIntegrationError("LINEAR_CONNECTION_BUSY") from None
+        raise IssueIntegrationError(busy) from None
     with os.fdopen(descriptor, "r+b"):
         yield
 
@@ -1361,8 +1375,392 @@ _SYNC_BINDING = "factory.issue-sync-binding.v1"
 _SYNC_LIMIT = 50
 
 
+def _sync_positive_id(value):
+    text = str(value)
+    if re.fullmatch(r"[1-9][0-9]{0,18}", text):
+        return text
+    raise IssueIntegrationError("ISSUE_SYNC_REMOTE_ID_INVALID")
+
+
+def _sync_adf(text):
+    return {
+        "type": "doc",
+        "version": 1,
+        "content": [
+            {"type": "paragraph", "content": [{"type": "text", "text": line}]}
+            for line in text.splitlines()
+            if line
+        ],
+    }
+
+
+def _sync_rest_token():
+    value = os.environ.get("FACTORY_GITHUB_TOKEN", "")
+    if not value or len(value) > 4096 or any(char.isspace() for char in value):
+        raise IssueIntegrationError(
+            "ISSUE_CREDENTIALS_MISSING: configure token privately"
+        )
+    return f"Bearer {value}"
+
+
+class _CloudIssueTracker:
+    """Use one authenticated cloud project with a fixed API origin."""
+
+    def __init__(self, provider, site, project, completed_state, issue_type):
+        self.provider = provider
+        self.site = site
+        self.project = project
+        self.completed_state = completed_state
+        self.issue_type = issue_type
+        if provider == "github":
+            self._bind_github()
+        else:
+            self._bind_jira()
+
+    def _bind_github(self):
+        match = re.fullmatch(
+            r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}", self.project
+        )
+        if not match or self.project.split("/")[1] in {".", ".."}:
+            raise IssueIntegrationError("ISSUE_SYNC_REPOSITORY_INVALID")
+        self.api = "https://api.github.com"
+        repository = _issue_object(self.request(f"/repos/{self.project}"))
+        name = _issue_text(repository.get("full_name"), 140)
+        if (
+            name.casefold() != self.project.casefold()
+            or repository.get("has_issues") is not True
+        ):
+            raise IssueIntegrationError("ISSUE_SYNC_REPOSITORY_UNVERIFIED")
+        self.project = name
+        self.target = _sync_positive_id(repository.get("id"))
+        self.repo_node = _issue_text(repository.get("node_id"), 128)
+        self.actor = _sync_positive_id(_issue_object(self.request("/user")).get("id"))
+        self.issue_prefix = f"/repos/{self.project}/issues"
+
+    def _bind_jira(self):
+        _issue_target("jira", "CF-1", self.site)
+        if not re.fullmatch(r"[A-Z][A-Z0-9_]{0,30}|[1-9][0-9]{0,18}", self.project):
+            raise IssueIntegrationError("ISSUE_SYNC_PROJECT_INVALID")
+        self.api = f"{self.site}/rest/api/3"
+        project = _issue_object(self.request(f"/project/{self.project}"))
+        self.target = _sync_positive_id(project.get("id"))
+        if self.project not in {project.get("key"), self.target}:
+            raise IssueIntegrationError("ISSUE_SYNC_PROJECT_UNVERIFIED")
+        self.project = _issue_text(project.get("key"), 32)
+        self.actor = _issue_text(
+            _issue_object(self.request("/myself")).get("accountId"), 128
+        )
+        self.issue_type = _sync_positive_id(self.issue_type)
+        self.completed_state = _sync_positive_id(self.completed_state)
+        self.issue_prefix = "/issue"
+
+    @property
+    def scope(self):
+        return _issue_digest([self.provider, self.api, self.target])
+
+    def request(self, path, method="GET", payload=None, **options):
+        auth = (
+            _sync_rest_token()
+            if self.provider == "github"
+            else _issue_credentials("jira")
+        )
+        headers = {
+            "Authorization": auth,
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+        }
+        if self.provider == "github":
+            headers.update(Accept="application/vnd.github+json")
+            headers["X-GitHub-Api-Version"] = "2022-11-28"
+        request = urllib.request.Request(
+            f"{self.api}{path}",
+            data=canonical_json(payload) if payload is not None else None,
+            headers=headers,
+            method=method,
+        )
+        return _issue_http(request, **options)
+
+    def body(self, body):
+        return (
+            body
+            if self.provider == "github"
+            else "\n".join(line for line in body.splitlines() if line)
+        )
+
+    def _github_query(self, query, variables, field):
+        value = _issue_object(
+            self.request("/graphql", "POST", {"query": query, "variables": variables})
+        )
+        if value.get("errors"):
+            raise IssueIntegrationError(
+                "ISSUE_PROVIDER_FAILED: incomplete GitHub response"
+            )
+        return _issue_object(_issue_object(value.get("data")).get(field))
+
+    def _github_node(self, node):
+        if _issue_object(node.get("repository")).get("id") != self.repo_node:
+            raise IssueIntegrationError("ISSUE_SYNC_REMOTE_BINDING_INVALID")
+        return _issue_text(node.get("id"), 128)
+
+    def read(self, identifier):
+        if self.provider == "github":
+            key = _sync_positive_id(identifier)
+            result = _issue_object(self.request(f"{self.issue_prefix}/{key}"))
+            return self._github_row(result, key)
+        _issue_target("jira", identifier, self.site)
+        result = _issue_object(
+            self.request(
+                f"{self.issue_prefix}/{identifier}?fields=description,creator,project,status"
+            )
+        )
+        return self._jira_row(result, identifier)
+
+    def _github_row(self, value, key):
+        origin = f"{self.api}/repos/{self.project}"
+        if value.get("repository_url") != origin or "pull_request" in value:
+            raise IssueIntegrationError("ISSUE_SYNC_REMOTE_BINDING_INVALID")
+        actor = _issue_object(value.get("user")).get("id")
+        if (
+            _sync_positive_id(value.get("number")) != key
+            or _sync_positive_id(actor) != self.actor
+        ):
+            raise IssueIntegrationError("ISSUE_SYNC_REMOTE_BINDING_INVALID")
+        state = value.get("state")
+        if state not in {"open", "closed"}:
+            raise IssueIntegrationError("ISSUE_SYNC_REMOTE_STATE_INVALID")
+        closed = "completed" if value.get("state_reason") == "completed" else "review"
+        node_id = _issue_text(value.get("node_id"), 128)
+        node = self._github_query(
+            "query CFBoundIssue($id: ID!) { node(id: $id) { ... on Issue { id repository { id } } } }",
+            {"id": node_id},
+            "node",
+        )
+        if self._github_node(node) != node_id:
+            raise IssueIntegrationError("ISSUE_SYNC_REMOTE_BINDING_INVALID")
+        return {
+            "id": _sync_positive_id(value.get("id")),
+            "identifier": key,
+            "team_id": self.target,
+            "description": _issue_description(value.get("body")),
+            "state_id": state,
+            "state_type": closed if state == "closed" else "unstarted",
+            "node": node_id,
+        }
+
+    def _jira_row(self, value, identifier):
+        fields = _issue_object(value.get("fields"))
+        project = _issue_object(fields.get("project"))
+        actor = _issue_object(fields.get("creator")).get("accountId")
+        if (
+            project.get("id") != self.target
+            or value.get("key") != identifier
+            or actor != self.actor
+        ):
+            raise IssueIntegrationError("ISSUE_SYNC_REMOTE_BINDING_INVALID")
+        status = _issue_object(fields.get("status"))
+        category = _issue_object(status.get("statusCategory")).get("key")
+        if category not in {"new", "indeterminate", "done"}:
+            raise IssueIntegrationError("ISSUE_SYNC_REMOTE_STATE_INVALID")
+        return {
+            "id": _sync_positive_id(value.get("id")),
+            "identifier": identifier,
+            "team_id": self.target,
+            "description": _issue_description(fields.get("description")),
+            "state_id": _sync_positive_id(status.get("id")),
+            "state_type": "completed" if category == "done" else "unstarted",
+        }
+
+    def search(self, delivery_key, expected_body):
+        if self.provider == "github":
+            query = urlencode(
+                {
+                    "q": f'repo:{self.project} is:issue in:body "{delivery_key}"',
+                    "per_page": 10,
+                }
+            )
+            result = _issue_object(self.request(f"/search/issues?{query}"))
+            candidates = result.get("items")
+            if result.get("incomplete_results") is not False or not isinstance(
+                candidates, list
+            ):
+                raise IssueIntegrationError("ISSUE_HISTORY_INCOMPLETE")
+            if result.get("total_count") != len(candidates):
+                raise IssueIntegrationError("ISSUE_HISTORY_INCOMPLETE")
+            identifiers = [
+                _sync_positive_id(row["number"])
+                for row in candidates
+                if _sync_exact_block(expected_body, _issue_description(row.get("body")))
+            ]
+        else:
+            result = _issue_object(
+                self.request(
+                    "/search/jql",
+                    "POST",
+                    {
+                        "jql": f'project = {self.target} AND labels = "{delivery_key}"',
+                        "fields": ["key"],
+                        "maxResults": 2,
+                    },
+                )
+            )
+            candidates = result.get("issues")
+            if result.get("isLast") is not True or not isinstance(candidates, list):
+                raise IssueIntegrationError("ISSUE_HISTORY_INCOMPLETE")
+            identifiers = [row["key"] for row in candidates]
+        if len(identifiers) > 1:
+            raise IssueIntegrationError("ISSUE_REMOTE_CONFLICT")
+        return self.read(identifiers[0]) if identifiers else None
+
+    def create(self, title, body, delivery_key):
+        if self.provider == "github":
+            value = self._github_query(
+                "mutation CFCreate($input: CreateIssueInput!) { createIssue(input: $input) { issue { id number repository { id } } } }",
+                {
+                    "input": {
+                        "repositoryId": self.repo_node,
+                        "title": title,
+                        "body": body,
+                    }
+                },
+                "createIssue",
+            )
+            node = _issue_object(value.get("issue"))
+            expected_id = self._github_node(node)
+            issue = self.read(_sync_positive_id(node.get("number")))
+            if issue["node"] != expected_id:
+                raise IssueIntegrationError("ISSUE_SYNC_REMOTE_BINDING_INVALID")
+            return issue
+        value = _issue_object(
+            self.request(
+                self.issue_prefix,
+                "POST",
+                {
+                    "fields": {
+                        "project": {"id": self.target},
+                        "issuetype": {"id": self.issue_type},
+                        "summary": title,
+                        "description": _sync_adf(body),
+                        "labels": [delivery_key],
+                    }
+                },
+            )
+        )
+        return self.read(_issue_text(value.get("key"), 48))
+
+    def comments(self, issue):
+        if self.provider == "github":
+            node = self._github_query(
+                "query CFComments($id: ID!) { node(id: $id) { ... on Issue { id repository { id } comments(first: 100) { pageInfo { hasNextPage } nodes { id body author { ... on User { databaseId } } } } } } }",
+                {"id": issue["node"]},
+                "node",
+            )
+            comments = _issue_object(node.get("comments"))
+            if (
+                self._github_node(node) != issue["node"]
+                or _issue_object(comments.get("pageInfo")).get("hasNextPage")
+                is not False
+            ):
+                raise IssueIntegrationError("ISSUE_HISTORY_INCOMPLETE")
+            return self._owned_comments(comments.get("nodes"), "author", "databaseId")
+        path = f"{self.issue_prefix}/{issue['id']}"
+        value = _issue_object(self.request(f"{path}/comment?maxResults=100"))
+        rows = value.get("comments")
+        if not isinstance(rows, list) or value.get("total") != len(rows):
+            raise IssueIntegrationError("ISSUE_HISTORY_INCOMPLETE")
+        return self._owned_comments(rows, "author", "accountId")
+
+    def _owned_comments(self, rows, actor_field, id_field):
+        if not isinstance(rows, list) or len(rows) > 100:
+            raise IssueIntegrationError("ISSUE_HISTORY_INCOMPLETE")
+        return [
+            {
+                "id": _issue_text(row.get("id"), 128),
+                "body": _issue_description(row.get("body")),
+            }
+            for row in rows
+            if str(_issue_object(row.get(actor_field) or {}).get(id_field))
+            == self.actor
+        ]
+
+    def comment(self, issue, body):
+        if self.provider == "github":
+            response = self._github_query(
+                "mutation CFComment($input: AddCommentInput!) { addComment(input: $input) { subject { id } } }",
+                {"input": {"subjectId": issue["node"], "body": body}},
+                "addComment",
+            )
+            if _issue_object(response.get("subject")).get("id") != issue["node"]:
+                raise IssueIntegrationError("ISSUE_SYNC_COMMENT_UNVERIFIED")
+            return response
+        path = f"{self.issue_prefix}/{issue['id']}"
+        return self.request(f"{path}/comment", "POST", {"body": _sync_adf(body)})
+
+    def close(self, issue, destination, reserve=None):
+        new = self.read(issue["identifier"])
+        if new["id"] != issue["id"] or new["description"] != issue["description"]:
+            raise IssueIntegrationError("ISSUE_SYNC_REMOTE_BINDING_INVALID")
+        if new["state_type"] == "completed":
+            if new["state_id"] == destination and reserve is None:
+                return new
+            raise IssueIntegrationError("ISSUE_SYNC_CLOSE_UNVERIFIED")
+        if new["state_type"] == "review":
+            raise IssueIntegrationError("ISSUE_SYNC_REMOTE_STATE_INVALID")
+        path = f"{self.issue_prefix}/{issue['id']}"
+        if self.provider == "github":
+            response = self._github_query(
+                "mutation CFClose($input: CloseIssueInput!) { closeIssue(input: $input) { issue { id repository { id } } } }",
+                {"input": {"issueId": new["node"], "stateReason": "COMPLETED"}},
+                "closeIssue",
+            )
+            if self._github_node(_issue_object(response.get("issue"))) != new["node"]:
+                raise IssueIntegrationError("ISSUE_SYNC_CLOSE_UNVERIFIED")
+        else:
+            if self.jira_destination(new) != destination:
+                raise IssueIntegrationError("ISSUE_SYNC_COMPLETED_STATE_INVALID")
+            if reserve is None:
+                raise IssueIntegrationError("ISSUE_SYNC_TRANSITION_DELIVERY_UNKNOWN")
+            reserve()
+            self.request(
+                f"{path}/transitions",
+                "POST",
+                {"transition": {"id": self.completed_state}},
+                empty_response=True,
+            )
+        verified = self.read(issue["identifier"])
+        if (
+            verified["id"] != issue["id"]
+            or verified["state_type"] != "completed"
+            or verified["state_id"] != destination
+            or verified["description"] != issue["description"]
+        ):
+            raise IssueIntegrationError("ISSUE_SYNC_CLOSE_UNVERIFIED")
+        return verified
+
+    def jira_destination(self, issue):
+        path = f"{self.issue_prefix}/{issue['id']}"
+        result = _issue_object(
+            self.request(f"{path}/transitions?expand=transitions.fields")
+        )
+        transitions = result.get("transitions", [])
+        allowed = [
+            row
+            for row in transitions
+            if row.get("id") == self.completed_state
+            and row.get("isAvailable") is not False
+            and _issue_object(_issue_object(row.get("to")).get("statusCategory")).get(
+                "key"
+            )
+            == "done"
+        ]
+        if len(allowed) != 1:
+            raise IssueIntegrationError("ISSUE_SYNC_COMPLETED_STATE_INVALID")
+        return _sync_positive_id(allowed[0]["to"].get("id"))
+
+
 def _sync_git(root, *argv):
     import subprocess
+
+    from .e2e_proof import proof_child_environment
 
     try:
         result = subprocess.run(
@@ -1370,6 +1768,7 @@ def _sync_git(root, *argv):
             capture_output=True,
             timeout=15,
             check=False,
+            env=proof_child_environment(),
         )
     except subprocess.TimeoutExpired:
         raise IssueIntegrationError("ISSUE_SYNC_GIT_TIMEOUT") from None
@@ -1462,7 +1861,7 @@ def _sync_first_proof(root, test, python):
 
 
 def _sync_key(root, branch, organization, team, test, python):
-    from importlib.metadata import version
+    from . import __version__
 
     policy = _issue_local(root, ".factory/tenant-read-contract.json")
     policy_hash = (
@@ -1471,9 +1870,7 @@ def _sync_key(root, branch, organization, team, test, python):
         else ""
     )
     scope = _issue_digest([str(root), branch, organization, team, test])
-    profile = _issue_digest(
-        [version("factoryline-code-factory"), policy_hash, test, python]
-    )
+    profile = _issue_digest([__version__, policy_hash, test, python])
     return scope, profile
 
 
@@ -1536,10 +1933,22 @@ def _sync_open_body(binding):
 
 
 def _sync_verify_binding(binding, issue, team):
-    if issue["team_id"] != team or _sync_open_body(binding) not in (
-        issue["description"] or ""
+    if issue["team_id"] != team or not _sync_exact_block(
+        _sync_open_body(binding), issue["description"]
     ):
         raise IssueIntegrationError("ISSUE_SYNC_REMOTE_BINDING_INVALID")
+
+
+def _sync_exact_block(body, description):
+    expected = body.splitlines()
+    actual = (description or "").splitlines()
+    return (
+        sum(
+            actual[index : index + len(expected)] == expected
+            for index in range(len(actual) - len(expected) + 1)
+        )
+        == 1
+    )
 
 
 def _sync_open(binding, team):
@@ -1555,9 +1964,95 @@ def _sync_open(binding, team):
     return issue
 
 
+def _sync_create_reserved(root, path, payload):
+    target = _issue_local(root, path)
+    with target.open("x", encoding="utf-8") as stream:
+        stream.write(json.dumps(payload))
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
+def _sync_rest_issue(root, binding, tracker, *, create):
+    reference = _issue_digest([binding["scope"], binding["finding"]])
+    relative = f".factory/issues/sync-rest-{reference}"
+    try:
+        attempt = _issue_load(root, f"{relative}-attempt.json")
+    except FileNotFoundError:
+        if not create:
+            return None
+        return _sync_new_rest_issue(root, relative, binding, tracker)
+    marker = _issue_text(attempt.get("marker"), 80)
+    if (
+        not re.fullmatch(r"cfsync[0-9a-f]{40}", marker)
+        or attempt.get("actor") != tracker.actor
+    ):
+        raise IssueIntegrationError("ISSUE_SYNC_REMOTE_BINDING_INVALID")
+    body = _sync_rest_body(tracker, binding, marker)
+    try:
+        delivery = _issue_load(root, f"{relative}-delivery.json")
+    except FileNotFoundError:
+        issue = tracker.search(marker, body)
+        if issue is None:
+            raise IssueIntegrationError("ISSUE_SYNC_ISSUE_DELIVERY_UNKNOWN")
+        return _sync_record_rest_delivery(root, relative, issue, body)
+    issue = tracker.read(delivery["identifier"])
+    if issue["id"] != delivery["id"] or not _sync_exact_block(
+        body, issue["description"]
+    ):
+        raise IssueIntegrationError("ISSUE_SYNC_REMOTE_BINDING_INVALID")
+    return issue
+
+
+def _sync_rest_body(tracker, binding, marker):
+    return tracker.body(f"{_sync_open_body(binding)}\nDelivery key: {marker}")
+
+
+def _sync_new_rest_issue(root, relative, binding, tracker):
+    marker = f"cfsync{secrets.token_hex(20)}"
+    body = _sync_rest_body(tracker, binding, marker)
+    _sync_create_reserved(
+        root, f"{relative}-attempt.json", {"marker": marker, "actor": tracker.actor}
+    )
+    title = f"Code Factory remediation {binding['finding'][:12]}"
+    issue = tracker.create(title, body, marker)
+    return _sync_record_rest_delivery(root, relative, issue, body)
+
+
+def _sync_record_rest_delivery(root, relative, issue, body):
+    if not _sync_exact_block(body, issue["description"]):
+        raise IssueIntegrationError("ISSUE_SYNC_REMOTE_BINDING_INVALID")
+    _sync_create_reserved(
+        root,
+        f"{relative}-delivery.json",
+        {
+            "identifier": issue["identifier"],
+            "id": issue["id"],
+        },
+    )
+    return issue
+
+
+def _sync_comments(issue, tracker):
+    return (
+        tracker.comments(issue)
+        if tracker
+        else _issue_comments("linear", issue["identifier"], "")
+    )
+
+
+def _sync_post_verification(issue, body, tracker):
+    if tracker:
+        tracker.comment(issue, body)
+    else:
+        _issue_post("linear", issue["identifier"], "", body, issue["id"])
+
+
 def _sync_verify_comment(root, binding, issue, context):
-    issue_key = issue["identifier"]
-    proof_id = _issue_digest([issue["id"], context["head"], binding["receipt"]])
+    tracker = context.get("tracker")
+    identity = [issue["id"], context["head"], binding["receipt"]]
+    if tracker:
+        identity.append(tracker.scope)
+    proof_id = _issue_digest(identity)
     relative = f".factory/issues/sync-verify-{proof_id}.json"
     try:
         prior = _issue_load(root, relative)
@@ -1570,7 +2065,7 @@ def _sync_verify_comment(root, binding, issue, context):
     body = (
         f"{marker}\nOpening receipt: {binding['receipt']}\nVerified receipt: {receipt}"
     )
-    if _issue_existing(_issue_comments("linear", issue_key, ""), body) is not None:
+    if _issue_existing(_sync_comments(issue, tracker), body) is not None:
         return receipt
     if prior:
         raise IssueIntegrationError("ISSUE_SYNC_COMMENT_DELIVERY_UNKNOWN")
@@ -1580,14 +2075,15 @@ def _sync_verify_comment(root, binding, issue, context):
             json.dump({"receipt": receipt}, stream)
             stream.flush()
             os.fsync(stream.fileno())
-        _issue_post("linear", issue_key, "", body, issue["id"])
-        if _issue_existing(_issue_comments("linear", issue_key, ""), body) is not None:
+        _sync_post_verification(issue, body, tracker)
+        if _issue_existing(_sync_comments(issue, tracker), body) is not None:
             return receipt
     raise IssueIntegrationError("ISSUE_SYNC_COMMENT_UNVERIFIED")
 
 
 def _sync_open_findings(root, context, bindings, findings):
     rows = []
+    tracker = context.get("tracker")
     for finding, subject in sorted(findings.items()):
         binding = bindings.get(finding)
         if binding is None:
@@ -1603,13 +2099,17 @@ def _sync_open_findings(root, context, bindings, findings):
             _sync_record_binding(root, binding)
         if _sync_checkout(root) != (context["branch"], context["head"]):
             raise IssueIntegrationError("ISSUE_SYNC_CHECKOUT_CHANGED")
-        issue = _sync_open(binding, context["team"])
+        issue = (
+            _sync_rest_issue(root, binding, tracker, create=True)
+            if tracker
+            else _sync_open(binding, context["team"])
+        )
         rows.append(
             {
                 "finding": finding,
                 "issue": issue["identifier"],
                 "action": "RECURRENCE_REVIEW_REQUIRED"
-                if issue["state_type"] == "completed"
+                if issue["state_type"] in {"completed", "review"}
                 else "TRACKED",
             }
         )
@@ -1630,23 +2130,91 @@ def _sync_has_fix(root, binding, context, proof):
     return True
 
 
+def _sync_close_destination(root, tracker, issue):
+    if tracker.provider == "github":
+        return "closed"
+    relative = _sync_jira_transition_path(tracker, issue)
+    try:
+        prior = _issue_load(root, f"{relative}-plan.json")
+    except FileNotFoundError:
+        if issue["state_type"] == "completed":
+            return None
+        status = tracker.jira_destination(issue)
+        _sync_create_reserved(root, f"{relative}-plan.json", {"status": status})
+        return status
+    status = _sync_positive_id(prior.get("status"))
+    try:
+        attempted = _issue_load(root, f"{relative}-attempt.json").get("status")
+    except FileNotFoundError:
+        return None if issue["state_type"] == "completed" else status
+    if attempted != status or issue["state_type"] != "completed":
+        raise IssueIntegrationError("ISSUE_SYNC_TRANSITION_DELIVERY_UNKNOWN")
+    return status
+
+
+def _sync_jira_transition_path(tracker, issue):
+    key = _issue_digest([tracker.scope, issue["id"], tracker.completed_state])
+    return f".factory/issues/sync-jira-transition-{key}"
+
+
+def _sync_close_cloud(root, tracker, issue, destination):
+    if tracker.provider == "github" or issue["state_type"] == "completed":
+        return tracker.close(issue, destination)
+    relative = _sync_jira_transition_path(tracker, issue)
+
+    def reserve():
+        _sync_create_reserved(root, f"{relative}-attempt.json", {"status": destination})
+
+    return tracker.close(issue, destination, reserve=reserve)
+
+
+def _sync_remote_review(issue, tracker, destination):
+    if issue["state_type"] == "review":
+        return True
+    return bool(
+        tracker
+        and issue["state_type"] == "completed"
+        and issue["state_id"] != destination
+    )
+
+
 def _sync_close_findings(root, context, bindings, proof):
     rows = []
+    tracker = context.get("tracker")
     for finding, binding in sorted(bindings.items()):
         if not _sync_has_fix(root, binding, context, proof):
             continue
-        issue = linear_sync_issue(_sync_remote_id(binding))
+        issue = (
+            _sync_rest_issue(root, binding, tracker, create=False)
+            if tracker
+            else linear_sync_issue(_sync_remote_id(binding))
+        )
         if issue is None:
             continue
-        _sync_verify_binding(binding, issue, context["team"])
+        destination = _sync_close_destination(root, tracker, issue) if tracker else None
+        if _sync_remote_review(issue, tracker, destination):
+            rows.append(
+                {
+                    "finding": finding,
+                    "issue": issue["identifier"],
+                    "action": "REMOTE_STATE_REVIEW_REQUIRED",
+                }
+            )
+            continue
+        if not tracker:
+            _sync_verify_binding(binding, issue, context["team"])
         receipt = _sync_verify_comment(root, binding, issue, context)
         if _sync_checkout(root) != (context["branch"], context["head"]):
             raise IssueIntegrationError("ISSUE_SYNC_CHECKOUT_CHANGED")
-        issue = linear_sync_transition(
-            issue["id"],
-            context["team"],
-            context["completed_state"],
-            issue["description"],
+        issue = (
+            _sync_close_cloud(root, tracker, issue, destination)
+            if tracker
+            else linear_sync_transition(
+                issue["id"],
+                context["team"],
+                context["completed_state"],
+                issue["description"],
+            )
         )
         rows.append(
             {
@@ -1673,9 +2241,7 @@ def _sync_apply(root, context, proof):
     lock = _issue_local(
         root, folder.relative_to(root) / f"sync-{context['scope']}.lock"
     )
-    with lock.open("x", encoding="utf-8"):
-        pass
-    try:
+    with _issue_file_lock(lock, "ISSUE_SYNC_BUSY"):
         if _sync_checkout(root) != (context["branch"], context["head"]):
             raise IssueIntegrationError("ISSUE_SYNC_CHECKOUT_CHANGED")
         bindings = _sync_bindings(root, context["scope"])
@@ -1698,8 +2264,6 @@ def _sync_apply(root, context, proof):
             + _sync_open_findings(root, context, compatible, findings)
             + _sync_close_findings(root, context, compatible, proof)
         )
-    finally:
-        lock.unlink()
 
 
 def _sync_preview(root, context, proof, connection, python):
@@ -1707,16 +2271,13 @@ def _sync_preview(root, context, proof, connection, python):
         {"finding": finding, "action": "PROPOSE_TRACK"}
         for finding in sorted(proof["findings"])
     ]
-    try:
-        identity = linear_connection_status(connection)
-    except IssueIntegrationError:
-        return rows
-    if not identity.get("organization_id"):
+    organization = _sync_organization(context, connection)
+    if not organization:
         return rows
     scope, profile = _sync_key(
         root,
         context["branch"],
-        identity["organization_id"],
+        organization,
         context["team"],
         proof["test"],
         python,
@@ -1734,12 +2295,55 @@ def _sync_preview(root, context, proof, connection, python):
     return rows
 
 
+def _sync_organization(context, connection):
+    tracker = context.get("tracker")
+    if tracker:
+        return tracker.scope
+    try:
+        return linear_connection_status(connection).get("organization_id")
+    except IssueIntegrationError:
+        return None
+
+
+def _sync_run(root, context, proof, connection, python, *, apply):
+    if not apply:
+        return _sync_preview(root, context, proof, connection, python)
+    tracker = context.get("tracker")
+    if tracker:
+        scope, profile = _sync_key(
+            root,
+            context["branch"],
+            tracker.scope,
+            context["team"],
+            proof["test"],
+            python,
+        )
+        context.update(scope=scope, profile=profile)
+        return _sync_apply(root, context, proof)
+    with use_linear_connection(connection, write=True) as identity:
+        linear_sync_validate_state(context["team"], context["completed_state"])
+        scope, profile = _sync_key(
+            root,
+            context["branch"],
+            identity["organization_id"],
+            context["team"],
+            proof["test"],
+            python,
+        )
+        context.update(scope=scope, profile=profile)
+        return _sync_apply(root, context, proof)
+
+
 def sync_proof_issues(
     root: Path,
     *,
-    connection,
-    team,
-    completed_state,
+    connection=None,
+    team=None,
+    completed_state=None,
+    provider="linear",
+    project=None,
+    site="",
+    issue_type=None,
     test=None,
     python=None,
     apply=False,
@@ -1747,8 +2351,9 @@ def sync_proof_issues(
     """Run the gate locally and apply its evidence only under an authorized connection."""
     root = Path(root).resolve()
     branch, head = _sync_checkout(root)
-    _linear_sync_uuid(team)
-    _linear_sync_uuid(completed_state)
+    tracker = _sync_target(
+        provider, connection, team, site, project, completed_state, issue_type
+    )
     receipt, findings, cleared, complete = (
         _sync_first_proof(root, test, python) if test else _sync_scan(root)
     )
@@ -1758,34 +2363,28 @@ def sync_proof_issues(
         raise IssueIntegrationError("ISSUE_SYNC_CHECKOUT_CHANGED")
     proof = {"test": test, "findings": findings, "cleared": cleared}
     context = {
-        "team": team,
+        "team": tracker.target if tracker else team,
         "completed_state": completed_state,
         "branch": branch,
         "head": head,
         "receipt": receipt,
+        "tracker": tracker,
     }
-    if apply and complete:
-        with use_linear_connection(connection, write=True) as identity:
-            linear_sync_validate_state(team, completed_state)
-            scope, profile = _sync_key(
-                root, branch, identity["organization_id"], team, test, python
-            )
-            context.update(scope=scope, profile=profile)
-            rows = _sync_apply(root, context, proof)
-    else:
-        rows = (
-            _sync_preview(root, context, proof, connection, python) if complete else []
-        )
+    rows = (
+        _sync_run(root, context, proof, connection, python, apply=apply)
+        if complete
+        else []
+    )
     review_required = sum(row["action"].endswith("_REVIEW_REQUIRED") for row in rows)
     return _issue_save(
         root,
         {
             "schema": ISSUE_SYNC_SCHEMA,
-            "provider": "linear",
+            "provider": provider,
             "gate": "first-proof" if test else "python-static",
             "head": head,
             "proof_receipt_sha256": receipt,
-            "team": team,
+            "team": context["team"],
             "proof_outcome": "GAP"
             if findings
             else "CHECK_PASSED"
@@ -1803,3 +2402,19 @@ def sync_proof_issues(
         },
         "sync",
     )
+
+
+def _sync_target(
+    provider, connection, team, site, project, completed_state, issue_type
+):
+    if provider == "linear" and connection and not any((project, site, issue_type)):
+        _linear_sync_uuid(team)
+        _linear_sync_uuid(completed_state)
+        return None
+    if not isinstance(project, str) or not project or connection or team:
+        raise IssueIntegrationError("ISSUE_SYNC_TARGET_INVALID")
+    github = provider == "github" and not any((site, completed_state, issue_type))
+    jira = provider == "jira" and all((site, completed_state, issue_type))
+    if github or jira:
+        return _CloudIssueTracker(provider, site, project, completed_state, issue_type)
+    raise IssueIntegrationError("ISSUE_SYNC_TARGET_INVALID")
