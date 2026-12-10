@@ -1,10 +1,5 @@
-// Lead hunter (hunter.v5): a model reads each in-scope changed file of a case, blind,
-// and names the lines a fix would most likely change. Its lines are review leads, like
-// sink-coverage alerts: they are scored with the registered hit rule and never reported
-// as findings until a reviewer confirms them.
-//
-// Blinding: packets carry the file path, optional blinded static anchor leads, and numbered
-// code only, never the repository, advisory, CWE, fix, diff or hunk.
+// Lead hunter (hunter.v5): blind whole-file vulnerability leads with static anchors, chunking, and callee/caller tracing.
+// Packets omit repository, advisory, CWE, fix diff, and hunk details.
 import { createHash } from 'node:crypto';
 import { FAMILIES, isTestPath, parseHunks, scopeExtensions } from './recall_harness.mjs';
 
@@ -125,6 +120,25 @@ export function findSiblingCallers(fileMap, targetPath, symbol, { maxCallers = 3
   return hits;
 }
 
+/** Find up to `limit` callee definitions invoked on `lineNo` outside its +/-80 window or in sibling files. */
+export function findSiblingCallees(fileMap, currentPath, text, lineNo, limit = 3) {
+  const row = String(text ?? '').split('\n')[lineNo - 1] ?? '';
+  const skip = new Set(['if', 'for', 'while', 'switch', 'return', 'catch', 'new', 'typeof', 'sizeof', 'function', 'def', 'func', 'print', 'len', 'str', 'int', 'bool', 'open', 'join', 'format', 'append', 'push', 'map', 'filter', 'slice', 'split', 'trim', 'toString', 'require', 'import', 'super', 'this']);
+  const names = [...new Set([...row.matchAll(/\b([A-Za-z_][A-Za-z0-9_]{2,})\s*\(/g)].map(m => m[1]))].filter(n => !skip.has(n));
+  const hits = [];
+  for (const sym of names) {
+    const defRe = new RegExp(`^(?:\\s*(?:export|public|private|protected|static|async|override|inline|fn)\\b\\s*)*(?:(?:def|function|func|fn)\\s+${sym}\\b|(?:const|let|var)\\s+${sym}\\s*=\\s*(?:async\\s*)?(?:\\([^)]*\\)|[A-Za-z_][A-Za-z0-9_]*)\\s*=>|(?:[A-Za-z_][\\w<>\\[\\], ]+\\s+)?${sym}\\s*\\()`);
+    for (const [path, raw] of fileMap.entries()) {
+      if (isTestPath(path)) continue;
+      const lines = String(raw).split('\n');
+      const idx = lines.findIndex((l, i) => !(path === currentPath && Math.abs(i + 1 - lineNo) <= 80) && defRe.test(l) && !/[;]$/.test(l.trim()));
+      if (idx >= 0) { hits.push({ path, line: idx + 1, symbol: sym, snippet: lines.slice(idx, idx + 6).map((l, k) => `${String(idx + 1 + k).padStart(5)} | ${l.slice(0, 240)}`).join('\n') }); break; }
+    }
+    if (hits.length >= limit) break;
+  }
+  return hits;
+}
+
 function formatLineSlice(lines, startLine, endLine) {
   const out = [];
   for (let n = startLine; n <= endLine; n += 1) {
@@ -169,10 +183,7 @@ function chooseSplitLine(lines, targetEnd, minEnd, maxEnd) {
   return Math.min(targetEnd, maxEnd);
 }
 
-/**
- * Split oversized files (> chunkThreshold lines) into overlapping function-aligned chunks
- * so monoliths do not suffer middle-of-file attention loss; small files remain a single item.
- */
+/** Split oversized files (> chunkThreshold lines) into overlapping function-aligned chunks. */
 export function hunterItemsForFile(caseId, path, text, options = {}) {
   const lines = String(text).split('\n').slice(0, HUNTER_LIMITS.fileLines);
   if (lines.length <= HUNTER_LIMITS.chunkThreshold) {
@@ -192,10 +203,7 @@ export function hunterItemsForFile(caseId, path, text, options = {}) {
   }));
 }
 
-/**
- * Deterministic plain-text batches a model can page through: items in order, a new batch
- * whenever the next item would pass HUNTER_LIMITS.batchLines. The first line lists the ids.
- */
+/** Deterministic plain-text batches bounded by HUNTER_LIMITS.batchLines; first line lists ids. */
 export function hunterBatches(items) {
   const batches = [];
   let current = [];
@@ -248,10 +256,7 @@ function checkedRow(row, byId, seen) {
   return findings.map(finding => checkedFinding(finding, item));
 }
 
-/**
- * Strictly checks one batch answer against its items: every id exactly once, at most
- * HUNTER_LIMITS.findings findings each, lines inside the file/chunk, known families.
- */
+/** Strictly checks one batch answer against its items (bounds, lines, families). */
 export function parseHunterAnswer(value, items) {
   const byId = new Map(items.map(item => [item.id, item]));
   if (!Array.isArray(value) || value.length > HUNTER_LIMITS.items) throw new Error('hunter answer must be a bounded JSON array');
@@ -305,10 +310,7 @@ function mergeLeadEntry(entries, line, fams, reason) {
   if (!existing.reason && reason) existing.reason = reason;
 }
 
-/**
- * Hunter leads of one case as harness findings: rule `hunter.<family>[-<also>]`, in answer order,
- * deduplicated across chunks of the same file and capped at `top` per file.
- */
+/** Hunter leads of one case as harness findings, deduplicated and capped at `top` per file. */
 export function hunterLeads(items, answers, top = HUNTER_LIMITS.findings, { normalize = false, readLine = null } = {}) {
   const byPath = new Map();
   for (const item of items) {
