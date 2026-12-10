@@ -423,6 +423,27 @@ test('the Q8 registration pins every candidate byte until the scan', () => {
   assert.equal(digest(readFileSync(`docs/evidence/${plan.cohort.file}`)), plan.cohort.sha256);
 });
 
+test('the Q9 registration pins every candidate byte until the scan', () => {
+  const path = 'docs/evidence/fresh-test-plan-q9.json';
+  if (!existsSync(path)) return;
+  const plan = JSON.parse(readFileSync(path, 'utf8'));
+  if (!plan.status.endsWith('not scanned')) return;
+  for (const [file, pinned] of Object.entries(plan.candidate.sha256)) {
+    assert.equal(digest(readFileSync(file)), pinned, `${file} changed after the Q9 registration`);
+  }
+  for (const file of [
+    'scripts/lead_hunter.mjs', 'scripts/lead_hunter_cli.mjs', 'scripts/hunt_sources.mjs',
+    'deploy/deep-adapters/hunter/hunter.md', 'deploy/deep-adapters/hunter/confirm.md', 'deploy/deep-adapters/hunter/falsify.md',
+    'deploy/deep-adapters/router/elephant.md', 'deploy/deep-adapters/router/memory.json',
+    'deploy/deep-adapters/hunter/labeller.md', 'deploy/deep-adapters/hunter/adjudicator.md',
+    'docs/evidence/q9-repo-disjoint-cases.json',
+  ]) {
+    assert.ok(Object.hasOwn(plan.candidate.sha256, file), `${file} is not pinned`);
+  }
+  assert.equal(digest(readFileSync(`docs/evidence/${plan.cohort.file}`)), plan.cohort.sha256);
+  assert.equal(digest(readFileSync(`docs/evidence/${plan.post_cutoff_cohort.file}`)), plan.post_cutoff_cohort.sha256);
+});
+
 test('runModelProvider supports claude-cli and validates provider options', async () => {
   assert.ok(SUPPORTED_MODEL_PROVIDERS.includes('openai-compatible'));
   const cli = await runModelProvider('hello prompt', { provider: 'claude-cli' });
