@@ -146,7 +146,16 @@ def _add_issues_parser(sub):
     )
     parser.add_argument(
         "action",
-        choices=["connect", "status", "disconnect", "import", "draft", "publish"],
+        choices=[
+            "connect",
+            "status",
+            "disconnect",
+            "import",
+            "draft",
+            "publish",
+            "sync",
+            "manifest",
+        ],
     )
     parser.add_argument(
         "--connection", help="your local Linear connection name, for example work"
@@ -178,6 +187,25 @@ def _add_issues_parser(sub):
         "--confirmation", help="publish:<draft sha256>; required for external write"
     )
     parser.add_argument("--json", action="store_true")
+    parser.add_argument(
+        "--enable-sync",
+        action="store_true",
+        help="request Linear issue write permission during connect",
+    )
+    parser.add_argument("--team", help="Linear team UUID for issue sync")
+    parser.add_argument("--python", help="trusted project interpreter for --test")
+    parser.add_argument(
+        "--completed-state", help="completed workflow state UUID in the selected team"
+    )
+    parser.add_argument(
+        "--test",
+        help="run First Proof on this trusted local pytest test instead of the static scan",
+    )
+    parser.add_argument(
+        "--apply",
+        action="store_true",
+        help="allow this sync run to create or close Linear issues",
+    )
 
 
 def _issue_arguments(args, names):
@@ -191,6 +219,10 @@ def _run_issues(args):
     try:
         if args.action in {"connect", "status", "disconnect"}:
             value = _linear_connection_operation(args)
+        elif args.action == "sync":
+            return _run_issue_sync(args)
+        elif args.action == "manifest":
+            return _print_issue_manifest(args)
         else:
             if args.provider == "jira" and (args.connection or not args.expert_token):
                 raise ValueError("Jira requires explicit expert token mode")
@@ -217,6 +249,50 @@ def _run_issues(args):
         else f"Linear connection: {value.get('state', 'INCOMPLETE')}"
     )
     return 0
+
+
+def _print_issue_manifest(args):
+    from importlib.resources import files
+
+    if args.provider not in {None, "linear"}:
+        raise ValueError("Only the Linear sync manifest is currently available")
+    print(
+        files("factoryline")
+        .joinpath("data", "linear-agent-profile.json")
+        .read_text(encoding="utf-8"),
+        end="",
+    )
+    return 0
+
+
+def _run_issue_sync(args):
+    from .integrations import sync_proof_issues
+
+    try:
+        _issue_arguments(args, ("connection", "team", "completed_state"))
+        if args.provider not in {None, "linear"} or args.site or args.expert_token:
+            raise ValueError("ISSUE_SYNC_REQUIRES_LINEAR_CONNECTION")
+        result = sync_proof_issues(
+            Path(args.root),
+            connection=args.connection,
+            team=args.team,
+            completed_state=args.completed_state,
+            test=args.test,
+            python=args.python,
+            apply=args.apply,
+        )
+    except (ValueError, OSError, KeyError):
+        print(
+            "Issue sync incomplete. Check the local proof, team settings, and Linear connection. Review any pending delivery before retrying.",
+            file=sys.stderr,
+        )
+        return 2
+    print(
+        json.dumps(result, indent=2)
+        if args.json
+        else f"Issue sync {result['state']}. Gate: {result['proof_outcome']}. Receipt: {result['path']}."
+    )
+    return 0 if result["state"] in {"PREVIEW", "APPLIED"} else 2
 
 
 def _run_issue_evidence(args):
@@ -260,8 +336,6 @@ def _run_issue_evidence(args):
 
 def _linear_connection_operation(args):
     from .integrations import (
-        begin_linear_oauth,
-        complete_linear_oauth,
         linear_connection_status,
         disconnect_linear_connection,
     )
@@ -273,14 +347,33 @@ def _linear_connection_operation(args):
         return linear_connection_status(args.connection)
     if args.action == "disconnect":
         return disconnect_linear_connection(args.connection)
-    linear_connection_status(
-        args.connection
-    )  # Fail early if secure storage is unavailable.
-    client_id = args.client_id or os.environ.get(
+    return connect_linear_connection(
+        args.connection, client_id=args.client_id, enable_sync=args.enable_sync
+    )
+
+
+def connect_linear_connection(
+    connection, *, client_id=None, enable_sync=False, announce=True
+):
+    """Open the existing loopback consent flow for CLI or local Studio."""
+    from .integrations import (
+        begin_linear_oauth,
+        complete_linear_oauth,
+        linear_connection_status,
+    )
+
+    linear_connection_status(connection)
+    client_id = client_id or os.environ.get(
         "FACTORY_LINEAR_CLIENT_ID", LINEAR_OAUTH_CLIENT_ID
     )
-    session = begin_linear_oauth(client_id)
-    return _linear_connect_callback(session, args.connection, complete_linear_oauth)
+    session = (
+        begin_linear_oauth(client_id, write=True)
+        if enable_sync
+        else begin_linear_oauth(client_id)
+    )
+    return _linear_connect_callback(
+        session, connection, complete_linear_oauth, announce=announce
+    )
 
 
 def _linear_callback_handler(session, connection, complete, outcome):
@@ -316,16 +409,16 @@ def _linear_callback_handler(session, connection, complete, outcome):
     return Callback
 
 
-def _linear_connect_callback(session, connection, complete):
+def _linear_connect_callback(session, connection, complete, *, announce=True):
     from .integrations import cancel_linear_oauth
 
     try:
-        return _linear_wait_callback(session, connection, complete)
+        return _linear_wait_callback(session, connection, complete, announce=announce)
     finally:
         cancel_linear_oauth(session)
 
 
-def _linear_wait_callback(session, connection, complete):
+def _linear_wait_callback(session, connection, complete, *, announce=True):
     from http.server import HTTPServer
     import webbrowser
 
@@ -340,10 +433,11 @@ def _linear_wait_callback(session, connection, complete):
 
     with LoopbackServer(("127.0.0.1", 8767), handler) as server:
         server.timeout = 1
-        print(
-            "Authorize Code Factory in Linear. Only your selected workspace will be connected.",
-            file=sys.stderr,
-        )
+        if announce:
+            print(
+                "Authorize Code Factory in Linear. Only your selected workspace will be connected.",
+                file=sys.stderr,
+            )
         if not webbrowser.open(session["authorization_url"]):
             raise ValueError(
                 "Browser unavailable; configure a default browser and retry connect"

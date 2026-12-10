@@ -66,6 +66,10 @@ distribution gates remain separate.
 The source candidate uses a public Code Factory OAuth application, so every CF
 user can authorize their own workspace. No owner account or shared API token is
 required. Install CF with the `issues` extra to enable secure OS-vault storage.
+Open `factory studio`, then choose **Integrations → Linear**. Enter a connection
+name and choose **Connect Linear**. Complete the consent screen in your browser.
+Enable **Request permission to create issues and update their status during approved syncs** if
+you plan to apply syncs. Use a separate connection name for a separate grant.
 
 ```console
 factory issues connect --connection work
@@ -78,8 +82,9 @@ factory issues disconnect --connection work
 
 Connect opens Linear's own consent screen using PKCE S256. Each connection pins
 the consenting user and workspace; tokens stay in that local user's secure OS
-credential vault. Only read and comment creation are requested. No client secret
-is embedded. Named connections permit separate workspaces without sharing
+credential vault. The default grant requests read and comment creation. To
+authorize status changes from CLI, add `--enable-sync` to `factory issues connect`.
+The OAuth client is public. Named connections permit separate workspaces without sharing
 credentials; refresh preserves identity pins and disconnect confirms revocation.
 The fixed loopback callback closes after completion or timeout.
 
@@ -93,16 +98,40 @@ remote readback. Uncertain writes and more than 100 comments stop safely.
 Jira Cloud and automation may use explicit `--expert-token` mode with private
 `FACTORY_JIRA_EMAIL`/`FACTORY_JIRA_TOKEN` or `FACTORY_LINEAR_TOKEN`. Jira import
 also requires `--site https://your-team.atlassian.net`. An existing Linear OAuth
-access token uses `FACTORY_LINEAR_AUTH=oauth`. No issue is automatically closed;
-a ticket never authorizes code execution, repair or release.
+access token uses `FACTORY_LINEAR_AUTH=oauth`. A ticket never authorizes code
+execution, repair or release.
+
+Give a local agent the bundled
+[Linear agent profile](../factoryline/data/linear-agent-profile.json) and the
+approved connection name. Run `factory issues manifest --json` to print the
+installed profile. It describes CLI argument arrays the agent can run under
+the same OS user. Factory resolves the grant at execution time.
+The agent can check the saved connection and preview evidence sync for the
+supplied team and completed-state UUIDs.
+
+```console
+factory issues status --connection work --json
+factory issues sync --connection work --team TEAM_UUID --completed-state STATE_UUID --json
+factory issues sync --connection work --team TEAM_UUID --completed-state STATE_UUID --apply --json
+```
+
+Replace `TEAM_UUID` and `STATE_UUID` with IDs from the intended Linear team.
+Review the preview before approving an apply. Applying requires the optional
+`issues:create` scope, which covers creation and updates. The sync can create
+tracked findings and transition previously tracked issues when evidence clears.
+`CONNECTED` means the local vault holds a grant. Use `sync_enabled` to check
+the write permission. `PREVIEW` reports local findings, `APPLIED` reports the
+verified actions in the receipt, and `INCOMPLETE` calls for review before retrying.
+Use the receipt's gate, commit and proof hash to identify what was checked.
+The default is a local Python static scan. For an explicitly approved test,
+add `--test FILE::NAME --python PATH_TO_PROJECT_PYTHON` to the preview and
+apply commands. Use a trusted project interpreter with pytest installed.
 
 The public OAuth app is registered. Live Windows consent, OS-vault storage,
 refresh rotation, identity verification and issue import have been exercised in
 one workspace. A separate customer workspace and live comment publication remain
 unverified; fixture tests do not prove those flows.
-New-issue creation, background synchronization and Linear agent sessions remain
-follow-on work. A user's ChatGPT Linear connection is separate from CF's product
-authorization and is not distributed to other users.
+A user's ChatGPT Linear connection is separate from CF's product authorization.
 
 ## Assembly process evidence (source candidate)
 

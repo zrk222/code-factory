@@ -252,6 +252,11 @@ _LINEAR_TOKEN_URL = "https://api.linear.app/oauth/token"
 _LINEAR_REVOKE = "https://api.linear.app/oauth/revoke"
 _LINEAR_VAULT = "factoryline-linear-oauth-v1"
 _LINEAR_SCOPES = ("read", "comments:create")
+_LINEAR_ISSUE_WRITE_SCOPE = "issues:create"
+_LINEAR_WRITE_SCOPES = (*_LINEAR_SCOPES, _LINEAR_ISSUE_WRITE_SCOPE)
+_LINEAR_SYNC_CONTEXT: ContextVar[tuple[str, bool] | None] = ContextVar(
+    "factoryline_linear_sync_connection", default=None
+)
 _LINEAR_TOKEN_CONTEXT: ContextVar[str | None] = ContextVar(
     "factoryline_linear_oauth_token", default=None
 )
@@ -393,6 +398,177 @@ def _issue_graphql(issue, query, variables, *, token=None):
     return value
 
 
+_LINEAR_SYNC_ISSUE_FIELDS = (
+    "id identifier title description url team { id } state { id type team { id } }"
+)
+
+
+def _linear_sync_uuid(value: object) -> str:
+    if not isinstance(value, str) or not re.fullmatch(
+        r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", value
+    ):
+        raise IssueIntegrationError("LINEAR_SYNC_UUID_INVALID")
+    return value
+
+
+def _linear_sync_query(query, variables, field, *, write=False):
+    context = _LINEAR_SYNC_CONTEXT.get()
+    if context is None:
+        raise IssueIntegrationError("LINEAR_SYNC_VERIFIED_CONNECTION_REQUIRED")
+    if write and not context[1]:
+        raise IssueIntegrationError("LINEAR_SYNC_WRITE_SCOPE_REQUIRED")
+    result = _issue_graphql("CF-1", query, variables)
+    if field not in result:
+        raise IssueIntegrationError("LINEAR_SYNC_RESPONSE_INCOMPLETE")
+    return result[field]
+
+
+def _linear_sync_issue_result(value, issue_id):
+    try:
+        team_id = _linear_sync_uuid(value["team"]["id"])
+        state = value["state"]
+        if value["id"] != issue_id or state["team"]["id"] != team_id:
+            raise ValueError
+        description = value["description"]
+        if description is not None and not isinstance(description, str):
+            raise ValueError
+        url = _issue_text(value["url"], 2048)
+        if not url.startswith("https://linear.app/") or any(c.isspace() for c in url):
+            raise ValueError
+        return {
+            "id": issue_id,
+            "team_id": team_id,
+            "state_id": _linear_sync_uuid(state["id"]),
+            "state_type": _issue_text(state["type"], 128),
+            "identifier": _issue_text(value["identifier"], 128),
+            "title": _issue_text(value["title"], 1024),
+            "description": description,
+            "url": url,
+        }
+    except (TypeError, KeyError, ValueError):
+        raise IssueIntegrationError("LINEAR_SYNC_ISSUE_UNVERIFIED") from None
+
+
+def linear_sync_issue(issue_id: str) -> dict[str, Any] | None:
+    """Read one exact issue; only a successful empty result denotes absence."""
+    _linear_sync_uuid(issue_id)
+    value = _linear_sync_query(
+        "query CFSyncIssue($id: ID!) { issues(first: 1, includeArchived: true, filter: {id: {eq: $id}}) "
+        "{ pageInfo { hasNextPage } nodes { " + _LINEAR_SYNC_ISSUE_FIELDS + " } } }",
+        {"id": issue_id},
+        "issues",
+    )
+    if (
+        not isinstance(value, dict)
+        or value.get("pageInfo") != {"hasNextPage": False}
+        or not isinstance(value.get("nodes"), list)
+        or len(value["nodes"]) > 1
+    ):
+        raise IssueIntegrationError("LINEAR_SYNC_RESPONSE_INCOMPLETE")
+    return (
+        _linear_sync_issue_result(value["nodes"][0], issue_id)
+        if value["nodes"]
+        else None
+    )
+
+
+def linear_sync_team(team_id: str) -> dict[str, str]:
+    """Verify the team is visible in the pinned OAuth organization."""
+    _linear_sync_uuid(team_id)
+    value = _linear_sync_query(
+        "query CFSyncTeam($id: String!) { team(id: $id) { id organization { id } } }",
+        {"id": team_id},
+        "team",
+    )
+    if value != {"id": team_id, "organization": {"id": _LINEAR_SYNC_CONTEXT.get()[0]}}:
+        raise IssueIntegrationError("LINEAR_SYNC_TEAM_UNVERIFIED")
+    return {"id": team_id}
+
+
+def linear_sync_create(
+    issue_id: str, team_id: str, title: str, description: str
+) -> dict[str, Any]:
+    """Create using the caller's stable UUID, then verify the exact issue."""
+    _linear_sync_uuid(issue_id)
+    _issue_text(title, 1024)
+    _issue_text(description)
+    linear_sync_team(team_id)
+    payload = _linear_sync_query(
+        "mutation CFSyncCreate($input: IssueCreateInput!) { issueCreate(input: $input) { success issue { id } } }",
+        {
+            "input": {
+                "id": issue_id,
+                "teamId": team_id,
+                "title": title,
+                "description": description,
+            }
+        },
+        "issueCreate",
+        write=True,
+    )
+    _linear_sync_acknowledge(payload, issue_id)
+    result = linear_sync_issue(issue_id)
+    if result is None or (
+        result["team_id"],
+        result["title"],
+        result["description"],
+    ) != (team_id, title, description):
+        raise IssueIntegrationError("LINEAR_SYNC_CREATE_UNVERIFIED")
+    return result
+
+
+def _linear_sync_acknowledge(payload, issue_id):
+    if (
+        not isinstance(payload, dict)
+        or payload.get("success") is not True
+        or not isinstance(payload.get("issue"), dict)
+        or payload["issue"].get("id") != issue_id
+    ):
+        raise IssueIntegrationError("LINEAR_SYNC_MUTATION_UNVERIFIED")
+
+
+def linear_sync_validate_state(team_id: str, state_id: str) -> None:
+    """Verify the destination is a completed state of a team in the OAuth workspace."""
+    _linear_sync_uuid(state_id)
+    linear_sync_team(team_id)
+    state = _linear_sync_query(
+        "query CFSyncState($id: String!) { workflowState(id: $id) { id type team { id } } }",
+        {"id": state_id},
+        "workflowState",
+    )
+    if state != {"id": state_id, "type": "completed", "team": {"id": team_id}}:
+        raise IssueIntegrationError("LINEAR_SYNC_STATE_UNVERIFIED")
+
+
+def linear_sync_transition(
+    issue_id: str, team_id: str, state_id: str, description: str | None = None
+) -> dict[str, Any]:
+    """Close an issue in its own team and leave its description untouched."""
+    linear_sync_validate_state(team_id, state_id)
+    result = linear_sync_issue(issue_id)
+    if result is None or result["team_id"] != team_id:
+        raise IssueIntegrationError("LINEAR_SYNC_TEAM_UNVERIFIED")
+    if description is not None and result["description"] != description:
+        raise IssueIntegrationError("LINEAR_SYNC_DESCRIPTION_CHANGED")
+    if result["state_id"] == state_id and result["state_type"] == "completed":
+        return result
+    payload = _linear_sync_query(
+        "mutation CFSyncClose($id: String!, $input: IssueUpdateInput!) { issueUpdate(id: $id, input: $input) { success issue { id } } }",
+        {"id": issue_id, "input": {"stateId": state_id}},
+        "issueUpdate",
+        write=True,
+    )
+    _linear_sync_acknowledge(payload, issue_id)
+    result = linear_sync_issue(issue_id)
+    if result is None or (
+        result["team_id"],
+        result["state_id"],
+        result["state_type"],
+    ) != (team_id, state_id, "completed"):
+        raise IssueIntegrationError("LINEAR_SYNC_TRANSITION_UNVERIFIED")
+    return result
+
+
 def _linear_alias(value: object) -> str:
     if not isinstance(value, str) or not re.fullmatch(
         r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", value
@@ -442,7 +618,9 @@ def _linear_vault_get(connection: str) -> dict[str, Any] | None:
     )
     if (
         not isinstance(value, dict)
-        or set(value) != required
+        or set(value) - {"scopes"} != required
+        or value.get("scopes", list(_LINEAR_SCOPES))
+        not in (list(_LINEAR_SCOPES), list(_LINEAR_WRITE_SCOPES))
         or value.get("schema") != "factory.linear-oauth-connection.v1"
         or not all(
             isinstance(value.get(name), str) and value[name]
@@ -538,10 +716,14 @@ def _linear_http_form(
     return value
 
 
-def _linear_tokens(value: dict[str, Any], *, previous=None) -> dict[str, Any]:
+def _linear_tokens(
+    value: dict[str, Any], *, previous=None, requested=_LINEAR_SCOPES
+) -> dict[str, Any]:
     access, refresh = value.get("access_token"), value.get("refresh_token")
     expires = value.get("expires_in")
     scope = value.get("scope")
+    if previous:
+        requested = previous.get("scopes", _LINEAR_SCOPES)
     if isinstance(scope, str):
         scope = scope.replace(",", " ").split()
     if (
@@ -553,14 +735,15 @@ def _linear_tokens(value: dict[str, Any], *, previous=None) -> dict[str, Any]:
         or not 1 <= expires <= 31 * 86400
         or not isinstance(scope, list)
         or not all(isinstance(item, str) for item in scope)
-        or len(scope) != len(_LINEAR_SCOPES)
-        or set(scope) != set(_LINEAR_SCOPES)
+        or len(scope) != len(requested)
+        or set(scope) != set(requested)
     ):
         raise IssueIntegrationError("LINEAR_OAUTH_RESPONSE_INVALID")
     return {
         "schema": "factory.linear-oauth-connection.v1",
         "client_id": previous["client_id"] if previous else value.get("client_id", ""),
         "access_token": access,
+        "scopes": list(requested),
         "refresh_token": refresh,
         "expires_at": int(time.time()) + expires,
         "viewer_id": previous["viewer_id"] if previous else "",
@@ -583,7 +766,7 @@ def _linear_viewer(token: str) -> tuple[str, str]:
     return viewer, organization
 
 
-def begin_linear_oauth(client_id: str) -> dict[str, Any]:
+def begin_linear_oauth(client_id: str, *, write: bool = False) -> dict[str, Any]:
     """Create a ten-minute, single-use PKCE authorization request."""
     if not isinstance(client_id, str) or not client_id.strip() or len(client_id) > 256:
         raise IssueIntegrationError("LINEAR_CLIENT_ID_INVALID")
@@ -600,12 +783,14 @@ def begin_linear_oauth(client_id: str) -> dict[str, Any]:
         "client_id": client_id.strip(),
         "expires_at": expires_at,
     }
+    if write:
+        session["write"] = True
     query = urlencode(
         {
             "response_type": "code",
             "client_id": session["client_id"],
             "redirect_uri": _LINEAR_REDIRECT,
-            "scope": ",".join(_LINEAR_SCOPES),
+            "scope": ",".join(_LINEAR_WRITE_SCOPES if write else _LINEAR_SCOPES),
             "actor": "user",
             "prompt": "consent",
             "state": state,
@@ -688,7 +873,10 @@ def _linear_connect(alias, expected, code):
                 "code_verifier": expected["verifier"],
             },
         )
-        record = _linear_tokens(tokens)
+        record = _linear_tokens(
+            tokens,
+            requested=_LINEAR_WRITE_SCOPES if expected.get("write") else _LINEAR_SCOPES,
+        )
         record["client_id"] = expected["client_id"]
         record["viewer_id"], record["organization_id"] = _linear_viewer(
             record["access_token"]
@@ -699,6 +887,9 @@ def _linear_connect(alias, expected, code):
             "viewer_id": record["viewer_id"],
             "organization_id": record["organization_id"],
             "expires_at": record["expires_at"],
+            "scopes": list(record.get("scopes", _LINEAR_SCOPES)),
+            "sync_enabled": _LINEAR_ISSUE_WRITE_SCOPE
+            in record.get("scopes", _LINEAR_SCOPES),
             "state": "CONNECTED",
         }
 
@@ -729,6 +920,9 @@ def linear_connection_status(connection: str) -> dict[str, Any]:
         "viewer_id": record["viewer_id"],
         "organization_id": record["organization_id"],
         "expires_at": record["expires_at"],
+        "scopes": list(record.get("scopes", _LINEAR_SCOPES)),
+        "sync_enabled": _LINEAR_ISSUE_WRITE_SCOPE
+        in record.get("scopes", _LINEAR_SCOPES),
     }
 
 
@@ -750,13 +944,17 @@ def _linear_refresh(connection: str, record: dict[str, Any]) -> dict[str, Any]:
 
 
 @contextmanager
-def use_linear_connection(connection: str):
+def use_linear_connection(connection: str, *, write: bool = False):
     """Bind a verified alias token to the current operation context."""
     alias = _linear_alias(connection)
     with _linear_connection_lock(alias):
         record = _linear_vault_get(alias)
         if record is None:
             raise IssueIntegrationError("LINEAR_CONNECTION_MISSING")
+        if write and _LINEAR_ISSUE_WRITE_SCOPE not in record.get(
+            "scopes", _LINEAR_SCOPES
+        ):
+            raise IssueIntegrationError("LINEAR_SYNC_WRITE_SCOPE_REQUIRED")
         refreshed = record["expires_at"] <= int(time.time()) + 60
         if refreshed:
             record = _linear_refresh(alias, record)
@@ -769,6 +967,7 @@ def use_linear_connection(connection: str):
             ):
                 raise IssueIntegrationError("LINEAR_IDENTITY_CHANGED")
     token = _LINEAR_TOKEN_CONTEXT.set(record["access_token"])
+    sync_token = _LINEAR_SYNC_CONTEXT.set((organization, write))
     try:
         yield {
             "connection": alias,
@@ -776,6 +975,7 @@ def use_linear_connection(connection: str):
             "organization_id": organization,
         }
     finally:
+        _LINEAR_SYNC_CONTEXT.reset(sync_token)
         _LINEAR_TOKEN_CONTEXT.reset(token)
 
 
@@ -1153,4 +1353,421 @@ def publish_issue_update(root: Path, draft: str, confirmation: str) -> dict:
             "release_approved": False,
         },
         "delivery",
+    )
+
+
+ISSUE_SYNC_SCHEMA = "factory.issue-sync.v1"
+_SYNC_BINDING = "factory.issue-sync-binding.v1"
+_SYNC_LIMIT = 50
+
+
+def _sync_git(root, *argv):
+    import subprocess
+
+    try:
+        result = subprocess.run(
+            ["git", "-c", "core.fsmonitor=false", "-C", str(root), *argv],
+            capture_output=True,
+            timeout=15,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        raise IssueIntegrationError("ISSUE_SYNC_GIT_TIMEOUT") from None
+    if result.returncode or len(result.stdout) > 1_000_000:
+        raise IssueIntegrationError("ISSUE_SYNC_GIT_UNVERIFIED")
+    return result.stdout.decode("utf-8", "strict").strip()
+
+
+def _sync_checkout(root):
+    if Path(_sync_git(root, "rev-parse", "--show-toplevel")).resolve() != root:
+        raise IssueIntegrationError("ISSUE_SYNC_REQUIRES_REPO_ROOT")
+    if _sync_git(
+        root,
+        "status",
+        "--porcelain=v1",
+        "--untracked-files=all",
+        "--ignore-submodules=none",
+    ):
+        raise IssueIntegrationError("ISSUE_SYNC_REQUIRES_CLEAN_WORKTREE")
+    return (
+        _sync_git(root, "symbolic-ref", "HEAD"),
+        _sync_git(root, "rev-parse", "--verify", "HEAD"),
+    )
+
+
+def _sync_scan(root):
+    from .adoption import run_repo_scan
+    from .cli_first_lap import _sarif_result
+    from .review_audits import _security_source_files
+
+    result = run_repo_scan(root, deep=False)
+    security = result["static_security"]
+    python = security.get("python_ast_security", security)
+    scope = {path.relative_to(root).as_posix() for path in _security_source_files(root)}
+    coverage = python.get("audit_coverage", {})
+    complete = (
+        coverage.get("complete") is True
+        and coverage.get("inventory_complete") is True
+        and coverage.get("files_audited") == len(scope)
+    )
+    rows = [
+        row
+        for row in python.get("findings", [])
+        if row.get("severity", "").upper() in {"HIGH", "CRITICAL"}
+        and row.get("path") in scope
+    ]
+    findings = (
+        {
+            next(iter(_sarif_result(row)["partialFingerprints"].values())): row["path"]
+            for row in rows
+        }
+        if complete and result["state"] == "BLOCKED"
+        else {}
+    )
+    clear = complete and not python.get("findings") and result["state"] != "BLOCKED"
+    _issue_save(
+        root,
+        {"schema": "factory.issue-sync-source.v1", "receipt": result},
+        "source-scan",
+    )
+    return result["run_receipt_sha256"], findings, scope if clear else set(), complete
+
+
+def _sync_first_proof(root, test, python):
+    from tempfile import mkdtemp
+    from .adoption import run_first_proof_on_repo
+
+    base = _issue_local(root, ".factory/issues")
+    base.mkdir(parents=True, exist_ok=True)
+    out = Path(mkdtemp(prefix="proof-", dir=base))
+    result = run_first_proof_on_repo(root, test=test, python=python, out_dir=out)
+    activation = result["activation"]
+    subject = activation["subject"]
+    mutation = subject["mutation"]
+    identity = _issue_digest(
+        [
+            "factory.first-proof-gap.v1",
+            subject["test"],
+            subject["function"],
+            mutation["original"],
+            mutation["broken"],
+        ]
+    )
+    receipt = activation["proof_receipt_sha256"]
+    if activation["marker"] == "HOLLOW_TEST_DETECTED":
+        return receipt, {identity: subject["test"]}, set(), True
+    if activation["marker"] == "TEST_CAUGHT_BREAK":
+        return receipt, {}, {identity}, True
+    raise IssueIntegrationError("ISSUE_SYNC_FIRST_PROOF_INCOMPLETE")
+
+
+def _sync_key(root, branch, organization, team, test, python):
+    from importlib.metadata import version
+
+    policy = _issue_local(root, ".factory/tenant-read-contract.json")
+    policy_hash = (
+        _issue_load(root, policy.relative_to(root), with_hash=True)[1]
+        if policy.is_file()
+        else ""
+    )
+    scope = _issue_digest([str(root), branch, organization, team, test])
+    profile = _issue_digest(
+        [version("factoryline-code-factory"), policy_hash, test, python]
+    )
+    return scope, profile
+
+
+def _sync_bindings(root, scope, profile):
+    folder = _issue_local(root, ".factory/issues")
+    if not folder.exists():
+        return {}
+    paths = sorted(folder.glob(f"sync-binding-{scope}-*.json"))
+    if len(paths) > _SYNC_LIMIT:
+        raise IssueIntegrationError("ISSUE_SYNC_SCOPE_LIMIT")
+    result = {}
+    for path in paths:
+        binding = _issue_load(root, path.relative_to(root))
+        body = {key: val for key, val in binding.items() if key != "sha256"}
+        if (
+            binding.get("sha256") != _issue_digest(body)
+            or body.get("schema") != _SYNC_BINDING
+        ):
+            raise IssueIntegrationError("ISSUE_SYNC_BINDING_INVALID")
+        if body["scope"] != scope or path.name != _sync_binding_name(
+            scope, body["finding"]
+        ):
+            raise IssueIntegrationError("ISSUE_SYNC_BINDING_INVALID")
+        if body["profile"] == profile:
+            result[body["finding"]] = body
+    return result
+
+
+def _sync_binding_name(scope, finding):
+    if not re.fullmatch(r"[0-9a-f]{64}", finding):
+        raise IssueIntegrationError("ISSUE_SYNC_FINDING_INVALID")
+    return f"sync-binding-{scope}-{finding}.json"
+
+
+def _sync_record_binding(root, payload):
+    name = _sync_binding_name(payload["scope"], payload["finding"])
+    target = _issue_local(root, Path(".factory/issues") / name)
+    raw = canonical_json({**payload, "sha256": _issue_digest(payload)})
+    with target.open("xb") as stream:
+        stream.write(raw)
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
+def _sync_remote_id(binding):
+    from uuid import NAMESPACE_URL, uuid5
+
+    return str(
+        uuid5(
+            NAMESPACE_URL,
+            f"factory.issue-sync.v1:{binding['scope']}:{binding['finding']}",
+        )
+    )
+
+
+def _sync_open_body(binding):
+    return (
+        f"Code Factory finding {binding['finding']}\n\n"
+        f"Opening receipt SHA-256: `{binding['receipt']}`"
+    )
+
+
+def _sync_open(binding, team):
+    finding = binding["finding"]
+    body = _sync_open_body(binding)
+    issue_id = _sync_remote_id(binding)
+    issue = linear_sync_issue(issue_id)
+    if issue is None:
+        issue = linear_sync_create(
+            issue_id, team, f"Code Factory remediation {finding[:12]}", body
+        )
+    if issue["team_id"] != team or body not in issue["description"]:
+        raise IssueIntegrationError("ISSUE_SYNC_REMOTE_BINDING_INVALID")
+    return issue
+
+
+def _sync_verify_comment(root, binding, issue, context):
+    issue_key = issue["identifier"]
+    proof_id = _issue_digest([issue["id"], context["head"], binding["receipt"]])
+    relative = f".factory/issues/sync-verify-{proof_id}.json"
+    try:
+        prior = _issue_load(root, relative)
+    except FileNotFoundError:
+        prior = None
+    receipt = prior["receipt"] if prior else context["receipt"]
+    if not re.fullmatch(r"[0-9a-f]{64}", receipt):
+        raise IssueIntegrationError("ISSUE_SYNC_COMMENT_UNVERIFIED")
+    marker = f"Code Factory re-verification [cf-verify:{proof_id}]"
+    body = (
+        f"{marker}\nOpening receipt: {binding['receipt']}\nVerified receipt: {receipt}"
+    )
+    if _issue_existing(_issue_comments("linear", issue_key, ""), body) is not None:
+        return receipt
+    if prior:
+        raise IssueIntegrationError("ISSUE_SYNC_COMMENT_DELIVERY_UNKNOWN")
+    attempt = _issue_local(root, relative)
+    if _sync_checkout(root) == (context["branch"], context["head"]):
+        with attempt.open("x", encoding="utf-8") as stream:
+            json.dump({"receipt": receipt}, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        _issue_post("linear", issue_key, "", body, issue["id"])
+        if _issue_existing(_issue_comments("linear", issue_key, ""), body) is not None:
+            return receipt
+    raise IssueIntegrationError("ISSUE_SYNC_COMMENT_UNVERIFIED")
+
+
+def _sync_open_findings(root, context, bindings, findings):
+    rows = []
+    for finding, subject in sorted(findings.items()):
+        binding = bindings.get(finding)
+        if binding is None:
+            binding = {
+                "schema": _SYNC_BINDING,
+                "scope": context["scope"],
+                "profile": context["profile"],
+                "finding": finding,
+                "subject": subject,
+                "head": context["head"],
+                "receipt": context["receipt"],
+            }
+            _sync_record_binding(root, binding)
+        if _sync_checkout(root) != (context["branch"], context["head"]):
+            raise IssueIntegrationError("ISSUE_SYNC_CHECKOUT_CHANGED")
+        issue = _sync_open(binding, context["team"])
+        rows.append(
+            {
+                "finding": finding,
+                "issue": issue["identifier"],
+                "action": "RECURRENCE_REVIEW_REQUIRED"
+                if issue["state_type"] == "completed"
+                else "TRACKED",
+            }
+        )
+    return rows
+
+
+def _sync_has_fix(root, binding, context, proof):
+    if context["head"] == binding["head"]:
+        return False
+    tested = proof["test"] and binding["finding"] in proof["cleared"]
+    scanned = not proof["test"] and binding["subject"] in proof["cleared"]
+    if not (tested or scanned):
+        return False
+    try:
+        _sync_git(root, "merge-base", "--is-ancestor", binding["head"], context["head"])
+    except IssueIntegrationError:
+        return False
+    return True
+
+
+def _sync_close_findings(root, context, bindings, proof):
+    rows = []
+    for finding, binding in sorted(bindings.items()):
+        if not _sync_has_fix(root, binding, context, proof):
+            continue
+        issue = linear_sync_issue(_sync_remote_id(binding))
+        if issue is None:
+            continue
+        if (
+            issue["team_id"] != context["team"]
+            or _sync_open_body(binding) not in issue["description"]
+        ):
+            raise IssueIntegrationError("ISSUE_SYNC_REMOTE_BINDING_INVALID")
+        receipt = _sync_verify_comment(root, binding, issue, context)
+        if _sync_checkout(root) != (context["branch"], context["head"]):
+            raise IssueIntegrationError("ISSUE_SYNC_CHECKOUT_CHANGED")
+        issue = linear_sync_transition(
+            issue["id"],
+            context["team"],
+            context["completed_state"],
+            issue["description"],
+        )
+        rows.append(
+            {
+                "finding": finding,
+                "issue": issue["identifier"],
+                "action": "VERIFIED_CLOSED",
+                "verification_receipt_sha256": receipt,
+            }
+        )
+    return rows
+
+
+def _sync_apply(root, context, proof):
+    folder = _issue_local(root, ".factory/issues")
+    folder.mkdir(parents=True, exist_ok=True)
+    lock = _issue_local(
+        root, folder.relative_to(root) / f"sync-{context['scope']}.lock"
+    )
+    with lock.open("x", encoding="utf-8"):
+        pass
+    try:
+        if _sync_checkout(root) != (context["branch"], context["head"]):
+            raise IssueIntegrationError("ISSUE_SYNC_CHECKOUT_CHANGED")
+        bindings = _sync_bindings(root, context["scope"], context["profile"])
+        if len(set(bindings) | set(proof["findings"])) > _SYNC_LIMIT:
+            raise IssueIntegrationError("ISSUE_SYNC_SCOPE_LIMIT")
+        return _sync_open_findings(
+            root, context, bindings, proof["findings"]
+        ) + _sync_close_findings(root, context, bindings, proof)
+    finally:
+        lock.unlink()
+
+
+def _sync_preview(root, context, proof, connection, python):
+    rows = [
+        {"finding": finding, "action": "PROPOSE_TRACK"}
+        for finding in sorted(proof["findings"])
+    ]
+    try:
+        identity = linear_connection_status(connection)
+    except IssueIntegrationError:
+        return rows
+    if not identity.get("organization_id"):
+        return rows
+    scope, profile = _sync_key(
+        root,
+        context["branch"],
+        identity["organization_id"],
+        context["team"],
+        proof["test"],
+        python,
+    )
+    rows.extend(
+        {"finding": finding, "action": "PROPOSE_VERIFY_CLOSE"}
+        for finding, binding in sorted(_sync_bindings(root, scope, profile).items())
+        if _sync_has_fix(root, binding, context, proof)
+    )
+    return rows
+
+
+def sync_proof_issues(
+    root: Path,
+    *,
+    connection,
+    team,
+    completed_state,
+    test=None,
+    python=None,
+    apply=False,
+):
+    """Run the gate locally and apply its evidence only under an authorized connection."""
+    root = Path(root).resolve()
+    branch, head = _sync_checkout(root)
+    _linear_sync_uuid(team)
+    _linear_sync_uuid(completed_state)
+    receipt, findings, cleared, complete = (
+        _sync_first_proof(root, test, python) if test else _sync_scan(root)
+    )
+    if len(findings) > _SYNC_LIMIT:
+        raise IssueIntegrationError("ISSUE_SYNC_SCOPE_LIMIT")
+    if _sync_checkout(root) != (branch, head):
+        raise IssueIntegrationError("ISSUE_SYNC_CHECKOUT_CHANGED")
+    proof = {"test": test, "findings": findings, "cleared": cleared}
+    context = {
+        "team": team,
+        "completed_state": completed_state,
+        "branch": branch,
+        "head": head,
+        "receipt": receipt,
+    }
+    if apply and complete:
+        with use_linear_connection(connection, write=True) as identity:
+            linear_sync_validate_state(team, completed_state)
+            scope, profile = _sync_key(
+                root, branch, identity["organization_id"], team, test, python
+            )
+            context.update(scope=scope, profile=profile)
+            rows = _sync_apply(root, context, proof)
+    else:
+        rows = (
+            _sync_preview(root, context, proof, connection, python) if complete else []
+        )
+    return _issue_save(
+        root,
+        {
+            "schema": ISSUE_SYNC_SCHEMA,
+            "provider": "linear",
+            "gate": "first-proof" if test else "python-static",
+            "head": head,
+            "proof_receipt_sha256": receipt,
+            "team": team,
+            "proof_outcome": "GAP"
+            if findings
+            else "CHECK_PASSED"
+            if cleared
+            else "INCOMPLETE",
+            "state": "INCOMPLETE"
+            if not complete
+            else "APPLIED"
+            if apply
+            else "PREVIEW",
+            "actions": rows,
+        },
+        "sync",
     )

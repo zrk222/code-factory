@@ -189,6 +189,33 @@
       ],
       "read_only": true,
       "safe_to_skip": false
+    },
+    {
+      "name": "proof-issue-sync",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "--junitxml=.factory/github-proof-review/proof-issue-sync.xml",
+        "tests/test_integrations.py",
+        "tests/test_studio.py::test_linear_studio_requires_local_session_and_reuses_saved_grant"
+      ],
+      "inputs": [
+        "docs/AGENT_EXPERIENCE.md",
+        "evidence/core-proof-review-request.json",
+        "factoryline/cli_integrations.py",
+        "factoryline/data/linear-agent-profile.json",
+        "factoryline/integrations.py",
+        "factoryline/studio.py",
+        "tests/test_integrations.py",
+        "tests/test_studio.py"
+      ],
+      "outputs": [
+        ".factory/github-proof-review/proof-issue-sync.xml"
+      ],
+      "read_only": true,
+      "safe_to_skip": false
     }
   ]
 }
