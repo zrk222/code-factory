@@ -25,8 +25,8 @@ jobs:
   verify-preregistration:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "22"
       - name: Verify Q9 registration locks, manifest digests, and harness unit tests
@@ -46,8 +46,8 @@ jobs:
     if: ${{ inputs.verify_only == false }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "22"
       - name: Install and verify pinned OpenGrep 2.1.0 binary
@@ -80,7 +80,7 @@ jobs:
           if [ "${{ inputs.cohort }}" = "postcutoff" ] || [ "${{ inputs.cohort }}" = "both" ]; then
             run_cohort "postcutoff" "docs/evidence/heldout-recall-manifest-20261210-q9-postcutoff.json"
           fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: q9-heldout-static-and-packets
           path: ${{ runner.temp }}/q9-eval
