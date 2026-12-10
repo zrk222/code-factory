@@ -15,11 +15,15 @@ from .revenue_evidence import read_receipt, receipt_paths, receipts_by_age
 from .contract import write_atomic_json as _atomic_json
 
 import json
+from datetime import datetime
+from hashlib import sha256
 from pathlib import Path
 from typing import Any
+from xml.etree import ElementTree
 
 from .appforge_oracle import AUTHORITY_SCHEMA as ORACLE_AUTHORITY_SCHEMA
 from .appforge_oracle import verify_appforge_oracle_authority
+from .appforge_store_media import StoreMediaError, _image_info
 from .oracle_firewall import AUTHORITY_ORIGINS, verify_oracle_contract
 from .revenueforge import _artifact_local, _artifact_json
 from .revenueforge import AUTHORITY, RevenueForgeError
@@ -701,3 +705,344 @@ def device_reality_projection(
         },
         "claim_boundary": "Read-only local receipt status; not device control, a device test, Apple submission, or Apple approval.",
     }
+
+
+DEVICE_FIRST_PROOF_SCHEMA = "factory.appforge.device-first-proof.v1"
+DEVICE_FIRST_PROOF_APPROVAL_SCHEMA = "factory.appforge.device-first-proof-approval.v1"
+DEVICE_FIRST_PROOF_RECEIPT_SCHEMA = "factory.appforge.device-first-proof-receipt.v1"
+_DEVICE_TEST_RUNNERS = {
+    "ios": {"xcuitest", "maestro", "detox"},
+    "android": {"espresso", "maestro", "detox"},
+}
+_DEVICE_PROOF_PHASES = ("baseline", "mutant", "restore")
+_MAX_BUILD_BYTES = 1024 * MAX_BYTES
+
+
+def _proof_require(condition: bool, detail: str) -> None:
+    if not condition:
+        raise RevenueForgeError("APPFORGE_DEVICE_FIRST_PROOF_INVALID", detail)
+
+
+def _proof_time(value: object) -> datetime:
+    try:
+        moment = datetime.fromisoformat(_text(value, "timestamp"))
+        if moment.utcoffset() is not None:
+            return moment
+    except ValueError:
+        pass
+    raise RevenueForgeError(
+        "APPFORGE_DEVICE_FIRST_PROOF_INVALID", "timestamp must include a timezone"
+    )
+
+
+def _proof_artifact(
+    root: Path, value: object, label: str, *, limit: int = MAX_CAPTURE_BYTES
+) -> tuple[Path, str]:
+    _proof_require(isinstance(value, dict), f"{label} must be an artifact reference")
+    assert isinstance(value, dict)
+    path = _local(root, Path(_text(value.get("path"), f"{label}.path", limit=512)))
+    digest = _digest(value.get("sha256"), f"{label}.sha256")
+    _proof_require(
+        0 < path.stat().st_size <= limit, f"{label} artifact size is invalid"
+    )
+    _proof_require(_file_sha(path) == digest, f"{label} artifact digest differs")
+    return path, digest
+
+
+def _device_xml(raw: bytes) -> ElementTree.Element:
+    xml = raw.decode("utf-8-sig")
+    _proof_require(
+        "<!DOCTYPE" not in xml.upper() and "<!ENTITY" not in xml.upper(),
+        "XML must omit DTD and entity declarations",
+    )
+    return ElementTree.fromstring(xml)
+
+
+def _device_junit_outcome(path: Path, classname: str, name: str, assertion: str) -> str:
+    with path.open("rb") as handle:
+        raw = handle.read(MAX_BYTES + 1)
+    _proof_require(len(raw) <= MAX_BYTES, "JUnit result exceeds 1 MiB")
+    try:
+        tree = _device_xml(raw)
+    except (ElementTree.ParseError, UnicodeError) as error:
+        raise RevenueForgeError(
+            "APPFORGE_DEVICE_FIRST_PROOF_INVALID",
+            "JUnit result must be valid UTF-8 XML",
+        ) from error
+    _proof_require(tree.tag in {"testsuites", "testsuite"}, "invalid JUnit result root")
+    cases = list(tree.iter("testcase"))
+    if len(cases) != 1 or (cases[0].get("classname"), cases[0].get("name")) != (
+        classname,
+        name,
+    ):
+        return "test_selection_incomplete"
+    case = cases[0]
+    if case.find("error") is not None or case.find("skipped") is not None:
+        return "test_incomplete"
+    failures = case.findall("failure")
+    if not failures:
+        return "passed"
+    if (
+        len(failures) == 1
+        and failures[0].get("message") == f"APPFORGE_ASSERTION:{assertion}"
+    ):
+        return "named_assertion_failed"
+    return "other_failure"
+
+
+def _device_accessibility_tree(raw: bytes) -> bool:
+    if raw.removeprefix(b"\xef\xbb\xbf").lstrip().startswith(b"<"):
+        tree = _device_xml(raw)
+        return tree.tag in {
+            "hierarchy",
+            "node",
+            "accessibility",
+            "accessibility-tree",
+        } and (bool(tree.attrib) or len(tree) > 0)
+    tree = json.loads(raw)
+    return isinstance(tree, dict) and bool(
+        tree.keys() & {"role", "AXRole", "type", "class", "children", "nodes", "root"}
+    )
+
+
+def _device_oracle_digest(root: Path, name: str, value: object, purpose: str) -> str:
+    limit = MAX_CAPTURE_BYTES if name == "screenshot" else MAX_BYTES
+    path, digest = _proof_artifact(root, value, f"{name} {purpose}", limit=limit)
+    with path.open("rb") as handle:
+        raw = handle.read(limit + 1)
+    _proof_require(len(raw) <= limit, f"{name} {purpose} exceeds the size limit")
+    _proof_require(
+        sha256(raw).hexdigest() == digest, f"{name} {purpose} changed during validation"
+    )
+    try:
+        if name == "screenshot":
+            _image_info(path, raw)
+        else:
+            _proof_require(
+                _device_accessibility_tree(raw),
+                f"{name} {purpose} has invalid tree shape",
+            )
+    except (
+        StoreMediaError,
+        ElementTree.ParseError,
+        UnicodeError,
+        ValueError,
+        RecursionError,
+    ) as error:
+        raise RevenueForgeError(
+            "APPFORGE_DEVICE_FIRST_PROOF_INVALID",
+            f"{name} {purpose} has invalid artifact format",
+        ) from error
+    return digest
+
+
+def _device_proof_oracles(
+    root: Path, approved: object, observed: object
+) -> dict[str, dict[str, Any]]:
+    if approved is None and observed is None:
+        return {}
+    _proof_require(
+        isinstance(approved, dict)
+        and isinstance(observed, dict)
+        and bool(approved)
+        and set(approved) == set(observed)
+        and set(approved) <= {"screenshot", "accessibility_tree"},
+        "oracle observations must match approved oracle categories",
+    )
+    assert isinstance(approved, dict) and isinstance(observed, dict)
+    results = {}
+    for name, reference in sorted(approved.items()):
+        expected = _device_oracle_digest(root, name, reference, "reference")
+        actual = _device_oracle_digest(root, name, observed[name], "observation")
+        results[name] = {
+            "comparison": "exact_artifact_bytes",
+            "reference_sha256": expected,
+            "observed_sha256": actual,
+            "matches": expected == actual,
+        }
+    return results
+
+
+def _device_proof_run_outcome(path: Path, test: dict[str, str], returncode: int) -> str:
+    outcome = _device_junit_outcome(
+        path, test["classname"], test["name"], test["assertion"]
+    )
+    if {"passed": returncode == 0, "named_assertion_failed": returncode != 0}.get(
+        outcome, True
+    ):
+        return outcome
+    return "runner_result_inconsistent"
+
+
+def _device_proof_records(
+    root: Path,
+    runs: list[dict[str, Any]],
+    device: dict[str, str],
+    test: dict[str, str],
+    source_digests: dict[str, str],
+    binary_digests: dict[str, str],
+    approved_time: datetime,
+) -> list[dict[str, Any]]:
+    records = []
+    report_paths = set()
+    report_digests = set()
+    previous_end = approved_time
+    for phase, run in zip(_DEVICE_PROOF_PHASES, runs, strict=True):
+        _proof_require(
+            isinstance(run, dict) and run.get("phase") == phase,
+            "run phases must be baseline, mutant, restore",
+        )
+        run_id = _text(run.get("run_id"), f"{phase}.run_id", limit=160)
+        started = _proof_time(run.get("started_at"))
+        finished = _proof_time(run.get("finished_at"))
+        _proof_require(
+            previous_end < started < finished, f"{phase} timestamp order differs"
+        )
+        previous_end = finished
+        build = "baseline" if phase == "restore" else phase
+        _, binary_sha = _proof_artifact(
+            root, run.get("binary"), f"{phase}.binary", limit=_MAX_BUILD_BYTES
+        )
+        _, source_sha = _proof_artifact(
+            root,
+            run.get("source_snapshot"),
+            f"{phase}.source_snapshot",
+            limit=_MAX_BUILD_BYTES,
+        )
+        _proof_require(
+            binary_sha == binary_digests[build]
+            and source_sha == source_digests[build]
+            and run.get("device_id") == device["id"]
+            and run.get("device_kind") == device["kind"]
+            and run.get("os_version") == device["os_version"],
+            f"{phase} device, source, or installed binary differs",
+        )
+        report, report_sha = _proof_artifact(
+            root, run.get("report"), f"{phase}.report", limit=MAX_BYTES
+        )
+        _proof_require(
+            report not in report_paths and report_sha not in report_digests,
+            "each phase requires a distinct report path and digest",
+        )
+        report_paths.add(report)
+        report_digests.add(report_sha)
+        returncode = run.get("returncode")
+        _proof_require(
+            type(returncode) is int and 0 <= returncode <= 65535,
+            "runner returncode is invalid",
+        )
+        records.append(
+            {
+                "phase": phase,
+                "run_id": run_id,
+                "started_at": started.isoformat(),
+                "finished_at": finished.isoformat(),
+                "report_sha256": report_sha,
+                "binary_sha256": binary_sha,
+                "source_sha256": source_sha,
+                "returncode": returncode,
+                "outcome": _device_proof_run_outcome(report, test, returncode),
+            }
+        )
+    _proof_require(
+        len({run["run_id"] for run in records}) == 3, "run IDs must be distinct"
+    )
+    return records
+
+
+def verify_device_first_proof(
+    root: Path, path: Path, *, expected_sha256: str | None = None
+) -> dict[str, Any]:
+    """Verify imported device runs and produce a read-only sealed receipt."""
+    root = Path(root).resolve()
+    evidence, source = _read(root, path, DEVICE_FIRST_PROOF_SCHEMA)
+    evidence_sha = _file_sha(source)
+    if expected_sha256 is not None:
+        _proof_require(
+            evidence_sha == _digest(expected_sha256, "expected_sha256"),
+            "evidence digest differs",
+        )
+    approval_path, approval_sha = _proof_artifact(
+        root, evidence.get("approval"), "approval", limit=MAX_BYTES
+    )
+    approval, _ = _read(root, approval_path, DEVICE_FIRST_PROOF_APPROVAL_SCHEMA)
+    candidate = _candidate(approval.get("candidate"), "approval.candidate")
+    platform = _text(approval.get("platform"), "approval.platform")
+    runner = _text(approval.get("runner"), "approval.runner")
+    _proof_require(
+        runner in _DEVICE_TEST_RUNNERS.get(platform, ()),
+        "runner is incompatible with platform",
+    )
+    classname = _text(approval.get("test_classname"), "approval.test_classname")
+    test_name = _text(approval.get("test_name"), "approval.test_name")
+    assertion = _text(approval.get("assertion"), "approval.assertion")
+    reviewer = _text(approval.get("approved_by"), "approval.approved_by")
+    approved_time = _proof_time(approval.get("approved_at"))
+    source_digests = {
+        phase: _digest(
+            approval.get(f"{phase}_source_sha256"), f"approval.{phase}_source_sha256"
+        )
+        for phase in ("baseline", "mutant")
+    }
+    binary_digests = {
+        phase: _digest(
+            approval.get(f"{phase}_binary_sha256"), f"approval.{phase}_binary_sha256"
+        )
+        for phase in ("baseline", "mutant")
+    }
+    _proof_require(
+        len(set(source_digests.values())) == len(set(binary_digests.values())) == 2,
+        "approved mutant requires distinct source and binary digests",
+    )
+    _proof_require(
+        _candidate(evidence.get("candidate"), "evidence.candidate") == candidate
+        and evidence.get("platform") == platform
+        and evidence.get("runner") == runner,
+        "evidence candidate, platform, and runner must match approval",
+    )
+    device = _text(evidence.get("device_id"), "device_id", limit=160)
+    os_version = _text(evidence.get("os_version"), "os_version", limit=80)
+    device_kind = _text(evidence.get("device_kind"), "device_kind")
+    _proof_require(
+        device_kind in {"physical", "virtual"},
+        "device_kind must be physical or virtual",
+    )
+    runs = evidence.get("runs")
+    _proof_require(
+        isinstance(runs, list) and len(runs) == 3,
+        "exactly three ordered runs are required",
+    )
+    device_profile = {"id": device, "kind": device_kind, "os_version": os_version}
+    test = {"classname": classname, "name": test_name, "assertion": assertion}
+    records = _device_proof_records(
+        root, runs, device_profile, test, source_digests, binary_digests, approved_time
+    )
+    oracles = _device_proof_oracles(
+        root, approval.get("oracles"), runs[-1].get("oracles")
+    )
+    baseline, mutant, restore = (record["outcome"] for record in records)
+    status = "INCOMPLETE"
+    if baseline == restore == "passed":
+        status = {"named_assertion_failed": "CAUGHT", "passed": "MISSED"}.get(
+            mutant, status
+        )
+    oracle_pass = all(item["matches"] for item in oracles.values())
+    core = {
+        "schema": DEVICE_FIRST_PROOF_RECEIPT_SCHEMA,
+        "marker": f"APPFORGE_DEVICE_FIRST_PROOF_{status}",
+        "ok": status == "CAUGHT" and oracle_pass,
+        "status": status,
+        "evidence_sha256": evidence_sha,
+        "approval_sha256": approval_sha,
+        "approved_by": reviewer,
+        "candidate": candidate,
+        "platform": platform,
+        "runner": runner,
+        "device": device_profile,
+        "test": test,
+        "runs": records,
+        "oracles": oracles,
+        "authority": {**AUTHORITY, "device_control": False, "capture_execution": False},
+        "claim_boundary": "Imported results and local artifact bytes; device and build installation identities are supplied by the evidence producer.",
+    }
+    return {**core, "receipt_sha256": _sha(core)}

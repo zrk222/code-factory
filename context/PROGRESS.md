@@ -1091,3 +1091,9 @@ Durable SpecLine gate receipts for focused feature work.
 - [2026-12-09 10:22] GATE spec polyglot-first-proof approver=human strict=True sha=e247d1b8687d3b6f
 - [2026-12-09 10:22] GATE plan polyglot-first-proof approver=human tasks=10 sha=e247d1b8687d3b6f
 - [2026-12-09 10:28] GATE spec polyglot-first-proof approver=human strict=True sha=e247d1b8687d3b6f
+- [2026-12-10 14:29] GATE spec mobile-agent-assurance approver=codex strict=True sha=6e9e3f31ffd1ff90
+- [2026-12-10 14:29] GATE plan mobile-agent-assurance approver=codex tasks=9 sha=6e9e3f31ffd1ff90
+- [2026-12-10 14:34] GATE spec mobile-agent-assurance approver=codex strict=True sha=e312e0239fd4b390
+- [2026-12-10 14:34] GATE plan mobile-agent-assurance approver=codex tasks=12 sha=e312e0239fd4b390
+- [2026-12-10 14:55] GATE spec mobile-agent-assurance approver=codex strict=True sha=b7839f163b5bc94c
+- [2026-12-10 14:55] GATE plan mobile-agent-assurance approver=codex tasks=15 sha=b7839f163b5bc94c

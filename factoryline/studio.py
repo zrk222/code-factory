@@ -489,7 +489,7 @@ def _decision_status(record, bound, coverage, prove, declared_rows):
     checks = prove(
         native, record["workflow"], record["source"]["sha256"], bound["artifact"]
     )
-    rows = declared_rows(Path(record["source"]["path"]).name, bound["source"])
+    rows = declared_rows(record["workflow"], bound["source"])
     challenge = json.loads(bound["challenge"])
     uncovered = coverage(challenge, record["workflow"], rows)
     expected = {key: record[key]["sha256"] for key in ("source", "goldens", "artifact")}

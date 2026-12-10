@@ -12,6 +12,28 @@ from factoryline.revenueforge import RevenueForgeError
 import factoryline.revenue_evidence as revenue_evidence
 
 
+def test_mobile_brief_keeps_design_review_renderer_neutral(tmp_path):
+    brief = {
+        "app_name": "Wallet",
+        "audience": "Commuters",
+        "primary_job": "Show ticket",
+        "desired_emotion": "confidence",
+        "screens": [{"id": "pass", "user_goal": "Open ticket offline"}],
+        "mobile_workflow": {"platform": "android", "framework": "kmp"},
+    }
+    path = tmp_path / "brief.json"
+    path.write_text(json.dumps(brief))
+    receipt = compile_appforge_design(tmp_path, path, Path("design"))
+    contract = json.loads((tmp_path / receipt["artifacts"]["contract"]).read_text())
+    assert contract["mobile_workflow"] == brief["mobile_workflow"]
+    assert "platform_design" in contract["disciplines"]
+    assert receipt["artifacts"]["storyboard"].endswith("mobile-storyboard.json")
+    assert "offline" in contract["storyboard"][0]["required_states"]
+    assert (
+        "accessibility tree" in (tmp_path / receipt["artifacts"]["skill"]).read_text()
+    )
+
+
 def test_compiles_story_led_seven_discipline_workspace(tmp_path: Path) -> None:
     brief = {
         "app_name": "Calm Ledger",

@@ -1,5 +1,54 @@
 # AppForge evidence kit
 
+## Start from an iOS or Android release candidate
+
+For a native, Flutter, Kotlin Multiplatform or Expo app, select the platform
+and framework during initialization. Replace the commit placeholder with the
+build's full source SHA, or omit that option to use HEAD in a clean checkout.
+
+```powershell
+factory appforge init --out-dir .factory/appforge/start-42 `
+  --app-name "Field Notes" --bundle-identifier com.example.notes --version 2.4.0 `
+  --build-number 42 --audience "Field crews" --primary-job "Save observations offline" `
+  --desired-emotion "Confidence" --platform both --framework kmp `
+  --source-commit <40-character-commit-sha> --json
+```
+
+```powershell
+factory appforge kit --candidate .factory/appforge/start-42/release-candidate.json `
+  --design-input .factory/appforge/start-42/user-design-input.md `
+  --out-dir .factory/appforge/kit-42 --json
+```
+
+```powershell
+factory appforge next --json
+```
+
+Choose `ios`, `android` or `both` for the platform and `native`, `flutter`,
+`kmp` or `expo` for the framework. The candidate stores the selection for the kit.
+For an existing candidate, pass the flags directly to `kit`. A framework alone
+selects both targets. A platform alone selects native. When the two targets
+have distinct app identifiers, versions or build numbers, initialize a kit per
+candidate and select the corresponding platform.
+
+Open the generated `README.md`. It lists the exact file paths for the build,
+the first verification command and the dossier handoff. Review the six mobile
+obligations and record a named approval in `mobile-spec.json`. Adjust the
+example production budgets in `mobile-contract.json` before importing results.
+For each platform, bind actual binary and export bytes in a tool report,
+compare declared and observed privacy inventories and import a Device First
+Proof manifest with a screenshot and accessibility tree. Copy the reviewed
+claims and refreshed SHA-256 references into `observations.json`.
+
+`next` prints an argument list and runs nothing. Running the displayed local
+verifier with the untouched kit produces a blocked receipt. After adding
+evidence, run `next` for a fresh output path. A verified mobile receipt leads
+to the local dossier and independently trusted root check. The workflow needs
+the project's exported artifacts and an authorized reviewer's decisions. It
+requires no store account, CI integration or additional credentials.
+
+## Start an iOS submission review
+
 The AppForge evidence kit is the novice-friendly start to an iOS submission
 review. Give it one exact release candidate and the user-approved design input.
 It creates candidate-bound contracts, intentionally incomplete evidence

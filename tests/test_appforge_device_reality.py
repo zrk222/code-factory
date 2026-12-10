@@ -7,8 +7,11 @@ from pathlib import Path
 import pytest
 
 from factoryline.appforge_device_reality import (
+    DEVICE_FIRST_PROOF_APPROVAL_SCHEMA,
+    DEVICE_FIRST_PROOF_SCHEMA,
     create_device_reality_intent_envelope,
     device_reality_projection,
+    verify_device_first_proof,
     verify_device_reality,
 )
 from factoryline.cli import main
@@ -372,3 +375,172 @@ def test_device_reality_cli_seals_then_verifies_only_workspace_scoped_inputs(
     assert (
         json.loads(capsys.readouterr().out)["marker"] == "APPFORGE_DEVICE_REALITY_READY"
     )
+
+
+def _device_proof(
+    tmp_path: Path, mutant_xml: str, *, oracle_match: bool = True
+) -> Path:
+    def artifact(name: str, text: str) -> dict[str, str]:
+        path = tmp_path / name
+        path.write_text(text, encoding="utf-8")
+        return {"path": name, "sha256": _sha(path)}
+
+    binaries = [artifact("original.apk", "original"), artifact("mutant.apk", "mutant")]
+    sources = [
+        artifact("original.tar", "original source"),
+        artifact("mutant.tar", "mutant source"),
+    ]
+    profile = {"candidate": CANDIDATE, "platform": "android", "runner": "espresso"}
+    approval = _write(
+        tmp_path / "approval.json",
+        {
+            "schema": DEVICE_FIRST_PROOF_APPROVAL_SCHEMA,
+            **profile,
+            "approved_by": "Device tester",
+            "approved_at": "2026-12-10T01:00:00+00:00",
+            "test_classname": "RestoreJourney",
+            "test_name": "expiredAccessStaysBlocked",
+            "assertion": "expired-access-blocked",
+            "baseline_binary_sha256": binaries[0]["sha256"],
+            "mutant_binary_sha256": binaries[1]["sha256"],
+            "baseline_source_sha256": sources[0]["sha256"],
+            "mutant_source_sha256": sources[1]["sha256"],
+            "oracles": {
+                "accessibility_tree": artifact(
+                    "approved-tree.json", '{"role":"button","name":"Restore"}'
+                ),
+            },
+        },
+    )
+    device = {"device_id": "lab-phone", "device_kind": "physical", "os_version": "15"}
+    evidence = {
+        "schema": DEVICE_FIRST_PROOF_SCHEMA,
+        **profile,
+        **device,
+        "approval": {"path": approval.name, "sha256": _sha(approval)},
+        "runs": [],
+    }
+    for index, phase in enumerate(("baseline", "mutant", "restore"), start=1):
+        is_mutant = phase == "mutant"
+        report = (
+            f'<testsuite name="{phase}"><testcase classname="RestoreJourney" '
+            f'name="expiredAccessStaysBlocked">{mutant_xml if is_mutant else ""}'
+            "</testcase></testsuite>"
+        )
+        evidence["runs"].append(
+            {
+                **device,
+                "phase": phase,
+                "run_id": f"device-run-{phase}",
+                "started_at": f"2026-12-10T01:{index}0:00Z",
+                "finished_at": f"2026-12-10T01:{index}1:00Z",
+                "returncode": int(bool(is_mutant and mutant_xml)),
+                "binary": binaries[int(is_mutant)],
+                "source_snapshot": sources[int(is_mutant)],
+                "report": artifact(f"{phase}.xml", report),
+            }
+        )
+    observed_tree = (
+        '{"role":"button","name":"Restore"}'
+        if oracle_match
+        else '{"role":"button","name":""}'
+    )
+    evidence["runs"][-1]["oracles"] = {
+        "accessibility_tree": artifact("observed-tree.json", observed_tree),
+    }
+    return _write(tmp_path / "device-first-proof.json", evidence)
+
+
+@pytest.mark.parametrize(
+    ("outcome", "status"),
+    [
+        ('<failure message="APPFORGE_ASSERTION:expired-access-blocked"/>', "CAUGHT"),
+        ("", "MISSED"),
+        ('<failure message="changed or wrong assertion"/>', "INCOMPLETE"),
+        ('<error message="device disconnected"/>', "INCOMPLETE"),
+        ("<skipped/>", "INCOMPLETE"),
+    ],
+)
+def test_device_first_proof_reads_named_test_outcomes(
+    tmp_path: Path, outcome: str, status: str
+) -> None:
+    manifest = _device_proof(tmp_path, outcome)
+    receipt = verify_device_first_proof(
+        tmp_path, manifest, expected_sha256=_sha(manifest)
+    )
+    assert receipt["status"] == status
+    assert receipt["ok"] is (status == "CAUGHT")
+    assert receipt["device"]["kind"] == "physical"
+    assert receipt["runs"][0]["binary_sha256"] == receipt["runs"][2]["binary_sha256"]
+    assert receipt["runs"][0]["source_sha256"] != receipt["runs"][1]["source_sha256"]
+    assert receipt["oracles"]["accessibility_tree"]["matches"] is True
+
+
+def test_device_first_proof_visual_oracle_mismatch_is_a_separate_blocker(
+    tmp_path: Path,
+) -> None:
+    manifest = _device_proof(
+        tmp_path,
+        '<failure message="APPFORGE_ASSERTION:expired-access-blocked"/>',
+        oracle_match=False,
+    )
+    receipt = verify_device_first_proof(tmp_path, manifest)
+    assert receipt["status"] == "CAUGHT"
+    assert receipt["ok"] is False
+    assert receipt["oracles"]["accessibility_tree"]["matches"] is False
+
+
+def test_device_first_proof_rejects_changed_report_and_manifest_digest(
+    tmp_path: Path,
+) -> None:
+    manifest = _device_proof(tmp_path, "")
+    with pytest.raises(RevenueForgeError, match="evidence digest differs"):
+        verify_device_first_proof(tmp_path, manifest, expected_sha256="0" * 64)
+    (tmp_path / "restore.xml").write_text("changed", encoding="utf-8")
+    with pytest.raises(
+        RevenueForgeError, match="restore.report artifact digest differs"
+    ):
+        verify_device_first_proof(tmp_path, manifest)
+
+
+def test_device_first_proof_rejects_wrong_source_and_chronology(tmp_path: Path) -> None:
+    manifest = _device_proof(tmp_path, "")
+    proof = json.loads(manifest.read_text(encoding="utf-8"))
+    original_source = proof["runs"][2]["source_snapshot"]
+    proof["runs"][2]["source_snapshot"] = proof["runs"][1]["source_snapshot"]
+    _write(manifest, proof)
+    with pytest.raises(
+        RevenueForgeError, match="restore device, source, or installed binary differs"
+    ):
+        verify_device_first_proof(tmp_path, manifest)
+    proof["runs"][2]["source_snapshot"] = original_source
+    proof["runs"][2]["started_at"] = proof["runs"][0]["started_at"]
+    _write(manifest, proof)
+    with pytest.raises(RevenueForgeError, match="restore timestamp order differs"):
+        verify_device_first_proof(tmp_path, manifest)
+
+
+@pytest.mark.parametrize(
+    ("category", "payload", "error"),
+    [
+        ("screenshot", b"arbitrary image bytes", "invalid artifact format"),
+        ("accessibility_tree", b'{"unrelated":"text"}', "invalid artifact format"),
+    ],
+)
+def test_device_first_proof_rejects_matching_non_oracle_artifacts(
+    tmp_path: Path, category: str, payload: bytes, error: str
+) -> None:
+    manifest = _device_proof(tmp_path, "")
+    evidence = json.loads(manifest.read_text(encoding="utf-8"))
+    approval_path = tmp_path / evidence["approval"]["path"]
+    approval = json.loads(approval_path.read_text(encoding="utf-8"))
+    artifact = tmp_path / "invalid-oracle.dat"
+    artifact.write_bytes(payload)
+    reference = {"path": artifact.name, "sha256": _sha(artifact)}
+    approval["oracles"][category] = reference
+    evidence["runs"][-1]["oracles"][category] = reference
+    _write(approval_path, approval)
+    evidence["approval"]["sha256"] = _sha(approval_path)
+    _write(manifest, evidence)
+    with pytest.raises(RevenueForgeError, match=error):
+        verify_device_first_proof(tmp_path, manifest)
