@@ -258,7 +258,9 @@
         "tests/test_appforge_eas.py::test_completed_eas_export_uses_reviewed_candidate_profile_and_app_id",
         "tests/test_appforge_mobile_evidence.py::test_provider_return_replays_through_mobile_and_t3",
         "tests/test_appforge_submission_assurance.py::test_completed_fastlane_return_replays_exact_store_media",
-        "tests/test_studio.py::test_hsf_oracle_replay_is_checkpoint_bound_and_fails_closed"
+        "tests/test_studio.py::test_hsf_oracle_replay_is_checkpoint_bound_and_fails_closed",
+        "tests/test_studio.py::test_hsf_shadow_proposal_proves_declared_change_without_applying",
+        "tests/test_studio.py::test_delivery_evidence_is_explicit_and_token_gated"
       ],
       "inputs": [
         ".github/workflows/factory-pr-proof-review.yml",
@@ -272,6 +274,7 @@
         "factoryline/appforge_fastlane_capture.py",
         "factoryline/appforge_mobile_evidence.py",
         "factoryline/appforge_store_media.py",
+        "factoryline/cli_revenue.py",
         "factoryline/cli_studio.py",
         "factoryline/studio.py",
         "plans/mobile-agent-assurance.md",

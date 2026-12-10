@@ -209,6 +209,12 @@ identity and the current provider binding state. Missing exports show as
 awaiting evidence or blocked. A rewind to a different candidate shows drift.
 See the [mobile CI return path](APPFORGE_EVIDENCE_KIT.md#returning-evidence-from-mobile-ci).
 
+Add `--summary` to the live checkpoint watcher's `--mission` command to show
+First Proof, decision replay and release evidence in the T3 terminal. The
+summary includes the receipt path for verified delivery and the next command.
+For integrations consuming the structured mission response, use `--mission`
+on its own.
+
 The same checkpoint mission shows the HSF decision proof and the
 `oracle_replay` state when the decision uses pinned facts. Compile changed
 tables with the existing **Decisions in force** gate. The mission verifies
@@ -270,3 +276,27 @@ the table gate again. Repair and promotion remain human-approved.
 The receipt verifies the compiled artifact signature and reproduces the
 reviewed output from pinned facts. The origin and factual accuracy of the
 external values depend on the review of the evidence bundle.
+
+### Review a proposed decision change
+
+Keep the active decision table and its proof in place. Put your proposed
+table, goldens and any signed oracle inputs under
+`.factory/decision-proposals/<name>/`, using the same relative paths as the
+active table. Create a `factory.hsf-decision-proposal.v1` manifest with:
+
+- `active_receipt`, a relative `path` and `sha256` for the current table proof.
+- `candidate`, the proposal `root` and exact `source_sha256`,
+  `goldens_sha256`, and `oracle_sha256` pins. Use `null` when there is no oracle.
+- `expected_changes`, the expected behavior changes keyed by golden case ID.
+  Each entry carries `from_sha256` and `to_sha256` of the canonical output.
+  Use `@oracle` for a changed signed replay outcome. Use `{}` for parity.
+- An optional `repair_scope` reference to the existing sealed repair scope.
+
+```sh
+factory studio --shadow-decision .factory/decision-proposals/entitlement/proposal.json
+```
+
+The command verifies the current proof, compiles and challenges both versions in
+temporary workspaces, and writes the comparison receipt. Studio and the T3
+mission show the recorded review while its inputs remain current. A change
+needs an owner decision through the existing repair or review workflow.

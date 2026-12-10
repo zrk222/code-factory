@@ -1019,6 +1019,46 @@ def test_dashboard_mission_decisions_use_an_in_page_rationale_form():
     assert "The scope or risk is not acceptable as written." in interaction
 
 
+def test_delivery_evidence_is_explicit_and_token_gated(tmp_path: Path):
+    from factoryline.appforge_mobile_evidence import verify_mobile_evidence
+    from test_appforge_mobile_evidence import _strict_mobile_fixture
+
+    candidate, contract, evidence = _strict_mobile_fixture(tmp_path)
+    path = Path(".factory/appforge/mobile-evidence.json")
+    assert verify_mobile_evidence(tmp_path, candidate, contract, evidence, path)["ok"]
+    server, token = create_server(tmp_path)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    def get(endpoint, session=None):
+        connection = HTTPConnection("127.0.0.1", server.server_port, timeout=10)
+        headers = {"X-Factory-Studio-Token": session} if session else {}
+        try:
+            connection.request("GET", endpoint, headers=headers)
+            response = connection.getresponse()
+            return response.status, response.read()
+        finally:
+            connection.close()
+
+    try:
+        status, shell = get("/")
+        assert status == 200 and b"Check release evidence" in shell
+        assert get("/api/delivery-evidence")[0] == 403
+        status, raw = get("/api/delivery-evidence", token)
+        payload = json.loads(raw)
+        assert status == 200 and payload["state"] == "verified"
+        assert payload["delivery_evidence"]["path"] == path.as_posix()
+        (tmp_path / "release.apk").write_bytes(b"changed fixture")
+        status, raw = get("/api/delivery-evidence", token)
+        payload = json.loads(raw)
+        assert status == 200 and payload["state"] == "blocked"
+        assert payload["delivery_evidence"] is None
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
 def test_dashboard_refresh_coalesces_clears_failures(tmp_path: Path):
     import shutil
     import subprocess
@@ -2976,14 +3016,16 @@ def _install_oracle_fixture(root, record):
     return manifest, directory
 
 
-def test_hsf_oracle_replay_is_checkpoint_bound_and_fails_closed(tmp_path, capsys):
+def test_hsf_oracle_replay_is_checkpoint_bound_and_fails_closed(
+    tmp_path, capsys, monkeypatch
+):
     import inspect
     import shutil
     import subprocess
 
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-    from factoryline import canonical_sha, sha256_hex
+    from factoryline import canonical_sha, cli_studio, sha256_hex
     from factoryline.adoption import _t3_mission_decision
     from factoryline.cli_studio import (
         _decision_oracle,
@@ -2998,6 +3040,14 @@ def test_hsf_oracle_replay_is_checkpoint_bound_and_fails_closed(tmp_path, capsys
         or "structured_only" not in inspect.signature(runtime.Orchestrator).parameters
     ):
         pytest.skip("HSF signed structured runtime is required")
+    replay_calls = []
+    native_outputs = cli_studio._oracle_outputs
+
+    def capture_replay(evidence, pins, replays):
+        replay_calls.append(replays)
+        return native_outputs(evidence, pins, replays)
+
+    monkeypatch.setattr(cli_studio, "_oracle_outputs", capture_replay)
     demo = Path(__file__).resolve().parents[1] / "examples" / "decision-tables"
     shutil.copytree(demo, tmp_path, dirs_exist_ok=True)
     source = "specs/entitlement.yaml"
@@ -3031,6 +3081,8 @@ def test_hsf_oracle_replay_is_checkpoint_bound_and_fails_closed(tmp_path, capsys
     t3 = _t3_mission_decision(tmp_path, "entitlement", head, head)
     assert t3["state"] == "active" and t3["oracle_replay"] == replay
     assert t3["input_sha256"][replay["manifest"]] == replay["manifest_sha256"]
+    assert _decisions_in_force(tmp_path)[0]["oracle_replay"] == replay
+    assert replay_calls == [2]
     stale = _t3_mission_decision(tmp_path, "entitlement", head, "f" * 40)
     assert stale["state"] == "drifted"
     assert stale["oracle_replay"]["state"] == "blocked"
@@ -3079,6 +3131,112 @@ def test_hsf_oracle_replay_is_checkpoint_bound_and_fails_closed(tmp_path, capsys
     with pytest.raises(StudioRequestError, match="missing"):
         _related_decision_sources(tmp_path, [replay["manifest"]])
     assert _decisions_in_force(tmp_path)[0]["state"] == "blocked"
+
+
+def test_hsf_shadow_proposal_proves_declared_change_without_applying(
+    tmp_path, capsys, monkeypatch
+):
+    import shutil
+
+    from factoryline import canonical_json_bytes, canonical_sha, cli_studio, sha256_hex
+    from factoryline.cli_studio import (
+        _run_decisions,
+        _run_shadow_decision,
+        decision_shadow_readback,
+    )
+    from factoryline.repair_sandbox import create_repair_scope
+
+    if shutil.which("hsf") is None:
+        pytest.skip("HSF compiler is required for native shadow verification")
+    demo = Path(__file__).resolve().parents[1] / "examples" / "decision-tables"
+    shutil.copytree(demo, tmp_path, dirs_exist_ok=True)
+    source = "specs/entitlement.yaml"
+    goldens = "goldens/entitlement/cases.jsonl"
+    assert _run_decisions(tmp_path, None, source) == 0
+    active = json.loads(capsys.readouterr().out)["compiled"][0]
+    (active_receipt,) = (tmp_path / ".factory/decision-tables").glob("*.proof.json")
+    baseline = active_receipt.read_bytes()
+    active_source = (tmp_path / source).read_bytes()
+    active_goldens = (tmp_path / goldens).read_bytes()
+    candidate_root = tmp_path / ".factory/decision-proposals/entitlement"
+    shutil.copytree(demo, candidate_root)
+    candidate_source = active_source.replace(b"Paid Access", b"Pro Plan Access")
+    candidate_goldens = active_goldens.replace(b"Paid Access", b"Pro Plan Access")
+    (candidate_root / source).write_bytes(candidate_source)
+    (candidate_root / goldens).write_bytes(candidate_goldens)
+    scope = create_repair_scope(tmp_path, "Entitlement wording", [source, goldens])
+    scope_path = candidate_root / "repair-scope.json"
+    scope_path.write_bytes(canonical_json_bytes(scope))
+    changes = {
+        "entitlement-2": {
+            "from_sha256": canonical_sha(
+                {"status": "APPROVED", "reason": "Paid Access"}
+            ),
+            "to_sha256": canonical_sha(
+                {"status": "APPROVED", "reason": "Pro Plan Access"}
+            ),
+        },
+    }
+    proposal = {
+        "schema": "factory.hsf-decision-proposal.v1",
+        "active_receipt": {
+            "path": active_receipt.relative_to(tmp_path).as_posix(),
+            "sha256": sha256_hex(baseline),
+        },
+        "candidate": {
+            "root": candidate_root.relative_to(tmp_path).as_posix(),
+            "source_sha256": sha256_hex(candidate_source),
+            "goldens_sha256": sha256_hex(candidate_goldens),
+            "oracle_sha256": None,
+        },
+        "expected_changes": changes,
+        "repair_scope": {
+            "path": scope_path.relative_to(tmp_path).as_posix(),
+            "sha256": sha256_hex(scope_path.read_bytes()),
+        },
+    }
+    manifest = candidate_root / "proposal.json"
+    manifest.write_bytes(canonical_json_bytes(proposal))
+    command = manifest.relative_to(tmp_path).as_posix()
+    assert _run_shadow_decision(tmp_path, command) == 0
+    receipt = json.loads(capsys.readouterr().out)
+    assert receipt["status"] == "DECLARED_CHANGE_VERIFIED"
+    assert receipt["active"]["artifact_sha256"] == active["artifact"]["sha256"]
+    assert receipt["candidate"]["artifact_sha256"] != active["artifact"]["sha256"]
+    assert receipt["comparison"] == {"cases": 3, "oracle_cases": 0, "changes": changes}
+    assert receipt["repair_scope_sha256"] == scope["scope_sha256"]
+    assert receipt["apply"] == {"state": "human_confirmation_required"}
+    receipt_path = receipt.pop("receipt_path")
+    receipt_bytes = (tmp_path / receipt_path).read_bytes()
+    assert json.loads(receipt_bytes) == receipt
+
+    def unexpected_compile(*args):
+        pytest.fail("readback and rejected pins must not compile either table")
+
+    monkeypatch.setattr(cli_studio, "_shadow_compile", unexpected_compile)
+    assert decision_shadow_readback(tmp_path, active_receipt) == {
+        "status": "DECLARED_CHANGE_VERIFIED",
+        "state": "recorded",
+        "cases": 3,
+        "oracle_cases": 0,
+        "changed_cases": 1,
+        "receipt_path": receipt_path,
+    }
+    (tmp_path / receipt_path).write_bytes(receipt_bytes + b"\n")
+    assert decision_shadow_readback(tmp_path, active_receipt) is None
+    (tmp_path / receipt_path).write_bytes(receipt_bytes)
+    assert active_receipt.read_bytes() == baseline
+    assert (tmp_path / source).read_bytes() == active_source
+    assert (tmp_path / goldens).read_bytes() == active_goldens
+    assert not (candidate_root / ".factory").exists()
+
+    manifest.write_bytes(canonical_json_bytes({**proposal, "expected_changes": {}}))
+    assert decision_shadow_readback(tmp_path, active_receipt) is None
+    assert _run_shadow_decision(tmp_path, command) == 2
+    assert "declared behavior change" in json.loads(capsys.readouterr().out)["reason"]
+    (candidate_root / source).write_bytes(candidate_source + b"\n")
+    assert _run_shadow_decision(tmp_path, command) == 2
+    assert "changed after proposal" in json.loads(capsys.readouterr().out)["reason"]
 
 
 def test_t3_mission_decision_shares_active_proof_only_at_its_checkpoint(tmp_path):

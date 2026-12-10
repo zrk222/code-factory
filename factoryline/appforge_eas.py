@@ -29,6 +29,7 @@ PREFLIGHT_SCHEMA = "factory.appforge.eas-preflight.v1"
 RECEIPT_SCHEMA = "factory.appforge.eas-preflight-receipt.v1"
 MAX_BYTES = 1_048_576
 PROVIDER_RETURN_SCHEMA = "factory.appforge.provider-return.v1"
+PROVIDER_EXPORT_PLAN_SCHEMA = "factory.appforge.provider-export-plan.v1"
 CODEMAGIC_PREFLIGHT_SCHEMA = "factory.appforge.codemagic-preflight.v1"
 PROVIDER_PREFLIGHTS = {
     "eas:ios": RECEIPT_SCHEMA,
@@ -41,6 +42,12 @@ _ARTIFACT_ROLES = {
     "test_report",
     "update_manifest",
     "submission_report",
+}
+_MEDIA_ROLES = {"media_contract", "media_evidence"}
+_PROVIDER_IDENTITY_FIELDS = {
+    "eas": {"build", "submit", "asc_app_id"},
+    "codemagic": {"workflow"},
+    "fastlane": {"capture_mode"},
 }
 SENSITIVE_KEYS = {
     "token",
@@ -302,8 +309,11 @@ def _validate_return_wrapper(
         raise _return_error(
             "completed result must match the exact preflight and candidate"
         )
-    run_id = _text(result["run_id"], "provider run id")
-    if re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", run_id) is None:
+    run_id = result["run_id"]
+    if (
+        not isinstance(run_id, str)
+        or re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,119}", run_id) is None
+    ):
         raise _return_error("provider run id must be a plain identifier")
 
 
@@ -418,6 +428,97 @@ def verify_provider_return(
         "binary_sha256": binary["sha256"],
         "run_sha256": _sha(result["run_id"]),
         "artifacts": artifacts,
+    }
+
+
+def _export_inputs(value: dict, candidate: dict) -> dict:
+    from .appforge_mobile_evidence import _digest
+
+    key = f"{value.get('provider')}:{value.get('platform')}"
+    if key not in PROVIDER_PREFLIGHTS:
+        raise _return_error("select a supported export provider and platform")
+    digest = _digest(value.get("preflight_sha256"), "reviewed preflight SHA-256")
+    _validate_return_wrapper(value, candidate, key, {"sha256": digest})
+    identity = value["identity"]
+    if (
+        not isinstance(identity, dict)
+        or identity.keys() != _PROVIDER_IDENTITY_FIELDS[value["provider"]]
+    ):
+        raise _return_error("include the observed build profile or capture identity")
+    if any(
+        not isinstance(item, str)
+        or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_. -]{0,119}", item)
+        for item in identity.values()
+    ):
+        raise _return_error("export identity values must be plain identifiers")
+    return {**value, "schema": PROVIDER_RETURN_SCHEMA}
+
+
+def _export_paths(root: Path, value: dict) -> dict:
+    from .appforge_mobile_evidence import (
+        _MAX_BINARY_BYTES,
+        _MAX_TOOL_BYTES,
+        _artifact_digest,
+    )
+
+    def bind(raw: object, byte_limit: int) -> dict:
+        if not isinstance(raw, str):
+            raise _return_error(
+                "export artifact inputs must be workspace-relative file paths"
+            )
+        path = _local(root, Path(_text(raw, "export artifact path", limit=512)))
+        digest, size = _artifact_digest(path, byte_limit)
+        if size == 0:
+            raise _return_error("export artifact is empty")
+        return {"path": path.relative_to(root).as_posix(), "sha256": digest}
+
+    artifacts = value["artifacts"]
+    if not isinstance(artifacts, dict):
+        raise _return_error("name the exported evidence by artifact role")
+    roles = artifacts.keys()
+    if value["provider"] == "fastlane":
+        if roles != _MEDIA_ROLES:
+            raise _return_error("include both the Store Media contract and evidence")
+    elif "build_report" not in roles or roles - _ARTIFACT_ROLES:
+        raise _return_error("include a build report and supported evidence roles")
+    return {
+        **value,
+        "binary": bind(value["binary"], _MAX_BINARY_BYTES),
+        "artifacts": {
+            role: bind(file, _MAX_TOOL_BYTES)
+            for role, file in sorted(artifacts.items())
+        },
+    }
+
+
+def pack_provider_return(
+    root: Path, plan_path: Path, candidate_path: Path, out: Path
+) -> dict:
+    """Hash completed CI artifacts and write the export referenced by Mobile Evidence."""
+    from .appforge_submission_assurance import _atomic_json as write_dossier_json
+    from .appforge_mobile_evidence import _artifact_digest
+
+    workspace = root.resolve()
+    candidate, _ = _read_candidate(workspace, candidate_path)
+    source = _local(workspace, plan_path)
+    value = _artifact_json(
+        source,
+        "APPFORGE_PROVIDER_EXPORT",
+        MAX_BYTES,
+        schema=PROVIDER_EXPORT_PLAN_SCHEMA,
+    )
+    exported = _export_paths(workspace, _export_inputs(value, candidate))
+    destination = _local(workspace, out, exists=False)
+    write_dossier_json(destination, exported, exclusive=True)
+    digest, _ = _artifact_digest(destination, MAX_BYTES)
+    relative = destination.relative_to(workspace).as_posix()
+    return {
+        "marker": "APPFORGE_PROVIDER_EXPORT_WRITTEN",
+        "ok": True,
+        "path": relative,
+        "provider": f"{exported['provider']}:{exported['platform']}",
+        "reference": {"path": relative, "sha256": digest},
+        "next_action": "Add the reference to provider_results, then run Mobile Evidence.",
     }
 
 

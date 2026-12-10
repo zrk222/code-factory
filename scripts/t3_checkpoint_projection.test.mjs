@@ -8,7 +8,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { resolveCheckpoint } from "./t3_checkpoint_projection.mjs";
+import { formatMissionSummary, resolveCheckpoint } from "./t3_checkpoint_projection.mjs";
 
 test("watcher help requires no session or worktree", () => {
   const watcher = fileURLToPath(new URL("./t3_checkpoint_projection.mjs", import.meta.url));
@@ -18,6 +18,32 @@ test("watcher help requires no session or worktree", () => {
   assert.match(help, /--current-thread/);
   assert.match(help, /--bind-mission FEATURE/);
   assert.match(help, /--native-manifest PATH/);
+  assert.match(help, /--summary/);
+});
+
+test("mission summary tells the operator what survived the current checkpoint", () => {
+  const mission = {
+    feature: "mobile\u001b[2J\nrelease",
+    candidate_commit: "a".repeat(40),
+    feedback: { status: "CAUGHT" },
+    decision_proof: {
+      state: "active",
+      oracle_replay: { state: "verified" },
+      shadow_review: { state: "recorded", receipt_path: ".factory/decision-proposals/review.json" },
+    },
+    delivery_proof: { state: "verified", receipt_path: ".factory/appforge/mobile-evidence.json" },
+  };
+  const formatted = formatMissionSummary(mission);
+  assert.match(formatted, /signed replay verified/);
+  assert.match(formatted, /Shadow review recorded · owner review required/);
+  assert.match(formatted, /Release evidence · mobile evidence verified/);
+  assert.match(formatted, /Next: factory appforge next --root \./);
+  assert.doesNotMatch(formatted, /\u001b/);
+  mission.decision_proof.state = "drifted";
+  mission.delivery_proof.state = "drifted";
+  const stale = formatMissionSummary(mission);
+  assert.match(stale, /candidate changed/);
+  assert.doesNotMatch(stale, /signed replay verified|Shadow review recorded|Receipt .*mobile-evidence/);
 });
 
 test("T3 full projection resolves exact linked-worktree checkpoint pair", async (t) => {

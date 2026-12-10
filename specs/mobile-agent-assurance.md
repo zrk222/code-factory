@@ -33,6 +33,11 @@ Extend AppForge's release evidence to Android and connect LangGraph's live runti
 - When `signed_oracle_facts_replay_consistently` is true, HSF shall return `active`.
 - If `required_oracle_evidence_is_unavailable` is true, HSF shall return `blocked`.
 
+- When `completed_provider_export_paths_are_bound` is true, AppForge shall return `APPFORGE_PROVIDER_EXPORT_WRITTEN`.
+- When `studio_delivery_is_requested` is true, Studio shall return `delivery_evidence`.
+- When `mission_summary_is_requested` is true, T3 shall return `Release evidence`.
+- When `isolated_shadow_matches_reviewed_delta` is true, HSF shall return `DECLARED_CHANGE_VERIFIED`.
+
 ### Acceptance criteria (Gherkin)
 ```gherkin
 Scenario: Android adaptive source and reviewed merged manifest
@@ -122,6 +127,26 @@ Scenario: pin or replay evidence is absent
   Given `required_oracle_evidence_is_unavailable` is true
   When HSF verifies the declared decision
   Then the decision state is `blocked`
+
+Scenario: artifact export at the end of a CI job
+  Given `completed_provider_export_paths_are_bound` is true
+  When AppForge binds the workspace artifact bytes
+  Then it returns `APPFORGE_PROVIDER_EXPORT_WRITTEN`
+
+Scenario: inspect mobile evidence without polling large artifacts
+  Given `studio_delivery_is_requested` is true
+  When the owner chooses the release evidence check
+  Then Studio shows `delivery_evidence`
+
+Scenario: readable mission readback
+  Given `mission_summary_is_requested` is true
+  When T3 requests the current checkpoint mission
+  Then the console shows `Release evidence`
+
+Scenario: verify a repaired decision without changing active files
+  Given `isolated_shadow_matches_reviewed_delta` is true
+  When the approved evidence is replayed in independent workspaces
+  Then HSF returns `DECLARED_CHANGE_VERIFIED`
 ```
 
 ## SHOULD — Technical/structural

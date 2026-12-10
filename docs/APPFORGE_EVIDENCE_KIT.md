@@ -110,6 +110,21 @@ selects a required provider and platform, and its value is a reviewed
 map to the Mobile Evidence input after CI finishes. The export shape is defined
 in the [AppForge evidence schema](schemas/factory.appforge.evidence.schema.json).
 
+In the CI job, write a `factory.appforge.provider-export-plan.v1` with the
+observed candidate, provider, platform, `status: completed`, run ID, reviewed
+`preflight_sha256`, and observed `identity`. Use file paths for `binary` and
+each named `artifacts` entry. One command hashes those files, writes the export
+and prints the reference to put under `provider_results`.
+
+```sh
+factory appforge ci-export --candidate release-candidate.json \
+  --plan exports/completed-build.json --out exports/provider-return.json --json
+```
+
+In Studio, choose **Check release evidence** to see the next action and copy
+its command. The delivery check refreshes on demand so background telemetry
+does not repeatedly read build artifacts.
+
 | Key | Reviewed preflight | Completed CI export |
 | --- | --- | --- |
 | `eas:ios` | Receipt from `factory appforge eas` | Completed build ID, build profile, submission profile and App Store Connect app ID, matching IPA, and build report. |

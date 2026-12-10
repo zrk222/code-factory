@@ -1102,3 +1102,5 @@ Durable SpecLine gate receipts for focused feature work.
 - [2026-12-10 15:17] GATE plan ci-evidence-continuity approver=codex tasks=5 sha=dda6c2d01a274d80
 - [2026-12-10 15:24] GATE spec mobile-agent-assurance approver=codex strict=True sha=64c5dfd8334a37af
 - [2026-12-10 15:24] GATE plan mobile-agent-assurance approver=codex tasks=20 sha=64c5dfd8334a37af
+- [2026-12-10 15:36] GATE spec mobile-agent-assurance approver=codex strict=True sha=e26e440f3110c8f5
+- [2026-12-10 15:36] GATE plan mobile-agent-assurance approver=codex tasks=25 sha=e26e440f3110c8f5

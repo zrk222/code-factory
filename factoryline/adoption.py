@@ -4149,6 +4149,7 @@ def _t3_mission_decision(
     ):
         row["state"] = "drifted"
         row["changed"] = ["checkpoint inputs"]
+        row.pop("shadow_review", None)
         if "oracle_replay" in row:
             row["oracle_replay"] = {
                 "state": "blocked",

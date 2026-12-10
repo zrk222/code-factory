@@ -109,7 +109,9 @@ def test_eas_preflight_fails_closed_for_missing_app_id_or_secret(
     )
 
 
-def test_completed_eas_export_uses_reviewed_candidate_profile_and_app_id(tmp_path):
+def test_completed_eas_export_uses_reviewed_candidate_profile_and_app_id(
+    tmp_path, capsys
+):
     candidate, eas = _candidate(tmp_path), _eas(tmp_path)
     out = tmp_path / "preflight.json"
     preflight = verify_eas_preflight(
@@ -134,7 +136,38 @@ def test_completed_eas_export_uses_reviewed_candidate_profile_and_app_id(tmp_pat
         "binary": ref(binary),
         "artifacts": {"build_report": ref(report)},
     }
-    returned = _write(tmp_path / "return.json", result)
+    plan = _write(
+        tmp_path / "export-plan.json",
+        {
+            **result,
+            "schema": "factory.appforge.provider-export-plan.v1",
+            "binary": binary.name,
+            "artifacts": {"build_report": report.name},
+        },
+    )
+    argv = [
+        "appforge",
+        "ci-export",
+        "--root",
+        str(tmp_path),
+        "--candidate",
+        candidate.name,
+        "--plan",
+        plan.name,
+        "--out",
+        "return.json",
+        "--json",
+    ]
+    assert main(argv) == 0
+    packed = json.loads(capsys.readouterr().out)
+    returned = tmp_path / "return.json"
+    assert packed["reference"] == ref(returned)
+    assert json.loads(returned.read_bytes()) == result
+    assert main(argv) == 2
+    assert (
+        json.loads(capsys.readouterr().err)["code"]
+        == "APPFORGE_ASSURANCE_OUTPUT_EXISTS"
+    )
 
     def check():
         return verify_provider_return(

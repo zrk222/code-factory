@@ -461,7 +461,14 @@ def _decision_in_force(root: Path, path: Path) -> dict:
             record, bound, _decision_coverage, _decision_proof, _decision_rows
         ),
     }
-    return _decision_oracle_status(root, record, verified)
+    row = _decision_oracle_status(root, record, verified)
+    if row["state"] == "active":
+        from .cli_studio import decision_shadow_readback
+
+        shadow = decision_shadow_readback(root, path)
+        if shadow is not None:
+            row["shadow_review"] = shadow
+    return row
 
 
 def _decision_oracle_status(root: Path, record: dict, row: dict) -> dict:
@@ -707,6 +714,36 @@ def studio_dashboard(root: Path) -> dict[str, Any]:
             "STUDIO_PRIOR_RUNS_VISIBLE",
             "STUDIO_DEVELOPER_MEMORY_VISIBLE",
         ],
+    }
+
+
+def studio_delivery_evidence(root: Path) -> dict:
+    """Inspect release evidence only when requested by the local operator."""
+    from .appforge_design import appforge_design_projection, appforge_next
+    from .revenue_evidence import receipt_paths
+    from .revenueforge import RevenueForgeError
+
+    inventory = tuple(receipt_paths(root, "*.json"))
+    try:
+        projection = appforge_design_projection(root, inventory=inventory)
+        step = appforge_next(root, projection=projection, inventory=inventory)
+    except (RevenueForgeError, OSError, ValueError):
+        return {"state": "blocked", "why": "Review the local AppForge evidence files."}
+    mobile = projection["mobile_evidence"]
+    latest = mobile.get("latest")
+    drifted = "mobile-evidence" in step.get("stale_for_candidate", [])
+    if drifted or mobile.get("invalid_count"):
+        state = "blocked"
+    else:
+        state = "verified" if latest else "awaiting_evidence"
+    return {
+        "state": state,
+        "stage": step.get("stage"),
+        "why": step.get("why"),
+        "next_argv": step.get("argv"),
+        "inputs_missing": step.get("inputs_missing", []),
+        "human_required": bool(step.get("human_required")),
+        "delivery_evidence": latest if state == "verified" else None,
     }
 
 
@@ -2398,6 +2435,13 @@ details.fold summary:hover {{ color:var(--ink); }}
 .empty-data {{ color:var(--muted); font-size:15px; }}
 .muted {{ color:var(--muted); font-size:15px; }}
 .wide-panel {{ grid-column:1/-1; }}
+.delivery-step {{ display:grid; gap:8px; margin-top:14px; padding:14px; border:1px solid #dce8df; border-radius:10px; background:#f5f8f4; }}
+.delivery-step[hidden] {{ display:none; }}
+.delivery-step .mini-actions {{ justify-content:flex-start; }}
+.delivery-step code {{ overflow-wrap:anywhere; }}
+.delivery-step p {{ margin:0; }}
+.delivery-state[data-state="verified"] {{ color:#12604b; font-weight:650; }}
+.delivery-state[data-state="blocked"] {{ color:#852b22; font-weight:650; }}
 .live-dot {{ display:inline-block; width:8px; height:8px; margin-right:7px; border-radius:50%; background:#22c55e; }}
 .memory-studio-flow {{ display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; margin-top:14px; }}
 .memory-studio-step {{ min-height:104px; padding:14px; border:1px solid #b9cbe0; border-radius:12px; background:linear-gradient(145deg,#f8fbff,#eef5ff); }}
@@ -2469,6 +2513,68 @@ function syncDashboardDecisionControls(){{document.querySelectorAll("#approval-l
 function approvalRows(missions,refreshId){{const host=document.getElementById('approval-list');dashboardMissionSnapshot=missions;if(dashboardDecisionDraft&&host.querySelector('.dashboard-decision-form')){{if(!dashboardDecisionDraft.uncertain)return;if(refreshId===undefined||refreshId<=dashboardDecisionDraft.uncertainAfter)return;const current=missions.find(item=>item.path===dashboardDecisionDraft.item.path);if(!current)return;if(current.decision!=='awaiting_owner')dashboardDecisionDraft=null;else{{dashboardDecisionDraft.uncertain=false;dashboardDecisionDraft.error='Refresh confirms no decision was recorded. Review the rationale before confirming again.';const error=host.querySelector('.dashboard-decision-form [role="alert"]');if(error){{error.textContent=dashboardDecisionDraft.error;error.hidden=false;}}const confirm=host.querySelector('.dashboard-decision-form button');if(confirm)confirm.disabled=false;return;}}}}host.textContent='';const pending=missions.filter(item=>item.decision==='awaiting_owner');if(!pending.length){{const empty=document.createElement('div');empty.className='empty-data';empty.textContent='No mission is waiting for an owner decision.';host.appendChild(empty);return;}}pending.forEach(item=>{{const row=document.createElement('div');row.className='data-row data-row-actions';const label=document.createElement('span');label.textContent=`${{item.id}} | ${{item.risk}} risk | ${{item.criteria}} criteria`;row.appendChild(label);if(dashboardDecisionDraft&&dashboardDecisionDraft.item.path===item.path){{row.appendChild(dashboardDecisionForm());host.appendChild(row);return;}}const actions=document.createElement('div');actions.className='mini-actions';[['approved_execution','Approve'],['deferred','Defer'],['rejected','Reject']].forEach(([decision,title])=>{{const action=document.createElement('button');action.type='button';action.textContent=title;action.onclick=()=>decideDashboardMission(item,decision);actions.appendChild(action);}});row.appendChild(actions);host.appendChild(row);}});}}
 function dashboardDecisionReasons(decision){{return {{approved_execution:['I reviewed the bounded scope and budget and approve this execution.','The acceptance criteria are clear and appropriate for this mission.'],deferred:['I need more information before deciding.','Review is deferred until a dependency or prerequisite is resolved.'],rejected:['This mission does not fit the current product direction.','The scope or risk is not acceptable as written.']}}[decision]||[];}}
 function dashboardDecisionForm(){{const draft=dashboardDecisionDraft;const panel=document.createElement('section');panel.className='dashboard-decision-form';panel.setAttribute('aria-label',`Rationale for ${{draft.decision.replace('_',' ')}}`);const reasonLabel=document.createElement('label');reasonLabel.className='field';reasonLabel.textContent='Suggested reason or custom answer';const select=document.createElement('select');select.setAttribute('aria-label','Choose a suggested reason or custom answer');const placeholder=document.createElement('option');placeholder.value='';placeholder.textContent='Choose a starting point';placeholder.selected=true;select.appendChild(placeholder);dashboardDecisionReasons(draft.decision).forEach(reason=>{{const option=document.createElement('option');option.value=reason;option.textContent=reason;select.appendChild(option);}});const custom=document.createElement('option');custom.value='custom';custom.textContent='Write a custom reason';select.appendChild(custom);reasonLabel.appendChild(select);const rationaleLabel=document.createElement('label');rationaleLabel.className='field';rationaleLabel.textContent='Decision rationale';const rationale=document.createElement('textarea');rationale.rows=3;rationale.maxLength=4000;rationale.value=draft.rationale;rationale.setAttribute('aria-label','Decision rationale');rationaleLabel.appendChild(rationale);const error=document.createElement('div');error.className='result-row error';error.setAttribute('role','alert');error.setAttribute('aria-live','assertive');error.textContent=draft.error;error.hidden=!draft.error;select.onchange=()=>{{rationale.value=select.value==='custom'?'':select.value;draft.rationale=rationale.value;rationale.focus();}};rationale.oninput=()=>{{draft.rationale=rationale.value;draft.error='';error.textContent='';error.hidden=true;}};const confirm=document.createElement('button');confirm.type='button';confirm.textContent='Confirm decision';confirm.disabled=dashboardDecisionBusy||draft.uncertain;confirm.onclick=submitDashboardMissionDecision;const cancel=document.createElement('button');cancel.type='button';cancel.textContent='Cancel';cancel.disabled=dashboardDecisionBusy;cancel.onclick=cancelDashboardMissionDecision;const actions=document.createElement('div');actions.className='mini-actions';actions.append(confirm,cancel);panel.append(reasonLabel,rationaleLabel,error,actions);return panel;}}
+function copyEvidenceText(label,value,notice){{
+  const button=document.createElement('button');
+  button.type='button';button.textContent=label;
+  button.onclick=async()=>{{
+    try{{await navigator.clipboard.writeText(value);notice.textContent='Copied.';}}
+    catch{{notice.textContent='Select the text to copy it manually.';}}
+  }};
+  return button;
+}}
+function evidenceCommand(argv){{
+  return Array.isArray(argv)&&argv.length&&argv.every(part=>typeof part==='string'&&/^[A-Za-z0-9_./:=+-]+$/.test(part))
+    ? argv.join(' ') : '';
+}}
+function renderDeliveryEvidence(details,payload,notice){{
+  const proof=payload.delivery_evidence;
+  const labels={{verified:'Mobile evidence verified',blocked:'Mobile evidence needs review',awaiting_evidence:'Waiting for mobile evidence'}};
+  notice.dataset.state=payload.state;
+  notice.textContent=labels[payload.state]||'Evidence status unavailable';
+  const stages={{init:'Start the release workspace','evidence-kit':'Prepare the evidence kit','mobile-evidence':'Verify the mobile evidence',dossier:'Verify the release dossier'}};
+  const heading=document.createElement('strong');heading.textContent=stages[payload.stage]||'Next AppForge step';
+  const summary=document.createElement('p');summary.textContent=payload.why||'Review the local AppForge step.';
+  const command=document.createElement('code');
+  command.textContent=evidenceCommand(payload.next_argv)||'factory appforge next --root .';
+  const copyNotice=document.createElement('p');copyNotice.setAttribute('role','status');copyNotice.className='empty-data';
+  const actions=document.createElement('div');actions.className='mini-actions';
+  actions.append(copyEvidenceText(payload.inputs_missing?.length?'Copy command template':'Copy next command',command.textContent,copyNotice));
+  details.hidden=false;details.replaceChildren(heading,summary,command,actions,copyNotice);
+  if(payload.inputs_missing?.length){{
+    const extra=document.createElement('details'),label=document.createElement('summary'),missing=document.createElement('p');
+    label.textContent='Inputs needed ('+payload.inputs_missing.length+')';
+    missing.textContent=payload.inputs_missing.join(', ');extra.append(label,missing);details.appendChild(extra);
+  }}
+  if(proof){{
+    const references=document.createElement('details'),heading=document.createElement('summary');
+    heading.textContent='Receipt and provider exports';
+    const lines=document.createElement('p');lines.textContent=[proof.path,...(proof.provider_returns||[]).map(item=>item.provider)].filter(Boolean).join(' · ');
+    references.append(heading,lines,copyEvidenceText('Copy receipt path',proof.path,copyNotice));
+    details.appendChild(references);
+  }}
+}}
+function addDeliveryEvidencePanel(){{
+  const grid=document.querySelector('#dashboard .dash-grid');
+  const panel=document.createElement('section');panel.className='panel wide-panel';
+  panel.id='delivery-evidence-panel';
+  const title=document.createElement('h2');title.textContent='AppForge release evidence';
+  const check=document.createElement('button');check.type='button';check.textContent='Check release evidence';
+  const status=document.createElement('p');status.setAttribute('role','status');status.className='delivery-state';
+  status.textContent='Check the mobile candidate and see the next step.';
+  const details=document.createElement('div');details.className='delivery-step';details.hidden=true;
+  check.onclick=async()=>{{
+    check.disabled=true;details.setAttribute('aria-busy','true');
+    details.hidden=true;details.replaceChildren();delete status.dataset.state;status.textContent='Checking local evidence…';
+    try{{
+      const response=await fetch('/api/delivery-evidence',{{headers:{{'X-Factory-Studio-Token':token}}}});
+      if(!response.ok)throw new Error('Evidence is unavailable');
+      renderDeliveryEvidence(details,await response.json(),status);
+    }}catch{{status.textContent='Evidence could not be checked. Try again.';}}
+    finally{{check.disabled=false;details.removeAttribute('aria-busy');}}
+  }};
+  panel.append(title,status,check,details);grid.prepend(panel);
+}}
+let lastDecisionRows='';
 function renderDecisions(values){{
 const grid=document.querySelector('#dashboard .dash-grid');if(!grid)return;
 let list=document.getElementById('decision-proof-list');
@@ -2478,6 +2584,9 @@ if(!list){{
   list=document.createElement('div');list.id='decision-proof-list';list.className='data-list';
   panel.append(heading,list);grid.appendChild(panel);
 }}
+const revision=JSON.stringify(values||[]);
+if(revision===lastDecisionRows)return;
+lastDecisionRows=revision;
 if(!values?.length){{rows('decision-proof-list',[['No decisions found','Run factory studio --compile-decisions to compile the examples.']]);return;}}
 list.replaceChildren(...values.map(item=>{{
   const card=document.createElement('div');card.className='data-row';
@@ -2494,17 +2603,22 @@ list.replaceChildren(...values.map(item=>{{
       : 'Check: '+item.changed.join(', ');
     card.append(gap);
   }}
+  const notice=document.createElement('p');notice.setAttribute('role','status');notice.className='empty-data';
   if(item.state!=='active' && /^[A-Za-z0-9_./-]+[.]ya?ml$/.test(item.source || '')){{
     const next=document.createElement('code');
     next.textContent='factory studio --compile-decisions --decision-source '+JSON.stringify(item.source);
-    card.append(next);
+    card.append(next,copyEvidenceText('Copy recheck command',next.textContent,notice));
   }}
   if(item.receipt){{
     const receipt=document.createElement('p');receipt.className='empty-data';receipt.textContent=item.receipt;
-    const copy=document.createElement('button');copy.type='button';copy.textContent='Copy proof path';
-    copy.onclick=async()=>{{try{{await navigator.clipboard.writeText(item.receipt);copy.textContent='Path copied';}}catch{{copy.textContent='Select the path above to copy';}}}};
-    card.append(receipt,copy);
+    card.append(receipt,copyEvidenceText('Copy proof path',item.receipt,notice));
   }}
+  if(item.shadow_review?.state==='recorded'){{
+    const review=document.createElement('p');review.className='empty-data';
+    review.textContent='Shadow review · '+item.shadow_review.cases+' cases · '+item.shadow_review.changed_cases+' changes · owner review required';
+    card.append(review,copyEvidenceText('Copy shadow receipt path',item.shadow_review.receipt_path,notice));
+  }}
+  card.append(notice);
   return card;
 }}));
 }}
@@ -2534,6 +2648,7 @@ async function loadStudioMemory(){{ensureStudioMemoryPanel();try{{const response
 function syncDashboardLivePanels(payload){{const live=payload.live_activity||{{}};const activeStage=live.current_stage?`${{live.current_stage.module}}:${{live.current_stage.stage}}`:'none';rows('activity-list',[['Operation',live.available?`${{live.status||'unknown'}} · ${{live.feature||'local workspace'}}`:'idle - no active local assembly'],['Current stage',activeStage],['Elapsed',live.elapsed_ms===null||live.elapsed_ms===undefined?'not available':`${{live.elapsed_ms}} ms`],['Completed / failed / skipped',live.available?`${{live.completed_stages||0}} / ${{live.failed_stages||0}} / ${{live.skipped_stages||0}}`:'not available'],['Latest heartbeat',live.heartbeat_at||'not available']]);const stop=document.getElementById('dashboard-stop');if(stop)stop.disabled=live.status!=='active';const result=document.getElementById('dashboard-live-result');if(result)result.textContent=`Updated ${{new Date().toLocaleTimeString()}} · local telemetry only`;ensurePriorRunPanel();const runs=Array.isArray(payload.recent_runs)?payload.recent_runs:[];rows('previous-run-list',runs.length?runs.map(run=>[`${{run.feature||'feature unavailable'}} · ${{run.outcome}}`,`${{run.stages_recorded}} stages · ${{run.wall_ms}} ms · tokens ${{run.tokens}} (${{(run.token_quality||[]).join(', ')||'unknown'}}) · failed stages ${{run.failed_stages}}`]):[['Status','No measured run IDs have been recorded yet.']]);if(studioMemoryAutoRefresh)renderStudioMemory(payload.developer_memory);}}
 setInterval(()=>{{if(mode==='dashboard'&&dashboardAutoRefresh)refreshDashboard();}},1000);refreshDashboard();
 function addText(className,text){{const el=document.createElement('div');el.className=className;el.textContent=text;result.appendChild(el);return el;}}
+addDeliveryEvidencePanel();
 function renderFailure(payload){{result.className='error';result.textContent='';addText('result-title',`${{payload.code||'FAILED'}} at ${{payload.failure?.point_of_failure||'workflow'}}`);addText('result-row',payload.failure?.why||payload.message||'The workflow failed.');addText('result-row',`Next: ${{payload.failure?.next_action||'Inspect the failure evidence and retry.'}}`);}}
 function decideDashboardMission(item,decision){{if(dashboardDecisionBusy||dashboardDecisionDraft)return;dashboardDecisionDraft={{item,decision,rationale:'',error:''}};approvalRows(dashboardMissionSnapshot);}}
 function cancelDashboardMissionDecision(){{if(dashboardDecisionBusy)return;dashboardDecisionDraft=null;approvalRows(dashboardMissionSnapshot);refreshDashboard();}}
@@ -2800,6 +2915,9 @@ class _StudioHandler(BaseHTTPRequestHandler):
         api_routes: dict[str, Callable[[], None]] = {
             "/api/status": self._serve_status,
             "/api/dashboard": lambda: self._serve_token_json(studio_dashboard),
+            "/api/delivery-evidence": lambda: self._serve_token_json(
+                studio_delivery_evidence
+            ),
             "/api/activity": lambda: self._serve_token_json(activity_snapshot),
             "/api/savings": lambda: self._serve_token_json(public_savings_report),
             "/api/developer-memory": lambda: self._serve_token_json(

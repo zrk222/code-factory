@@ -23,6 +23,9 @@
     },
     {
       "$ref": "#/$defs/codemagicPreflight"
+    },
+    {
+      "$ref": "#/$defs/providerExportPlan"
     }
   ],
   "$defs": {
@@ -541,6 +544,70 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 120
+        }
+      }
+    },
+    "providerExportPlan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "candidate",
+        "provider",
+        "platform",
+        "status",
+        "run_id",
+        "preflight_sha256",
+        "identity",
+        "binary",
+        "artifacts"
+      ],
+      "properties": {
+        "schema": {
+          "const": "factory.appforge.provider-export-plan.v1"
+        },
+        "candidate": {
+          "$ref": "#/$defs/candidate"
+        },
+        "provider": {
+          "enum": [
+            "eas",
+            "codemagic",
+            "fastlane"
+          ]
+        },
+        "platform": {
+          "enum": [
+            "ios",
+            "android"
+          ]
+        },
+        "status": {
+          "const": "completed"
+        },
+        "run_id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]*$",
+          "maxLength": 120
+        },
+        "preflight_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "identity": {
+          "type": "object"
+        },
+        "binary": {
+          "type": "string",
+          "minLength": 1
+        },
+        "artifacts": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 4,
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1
+          }
         }
       }
     }
