@@ -660,7 +660,9 @@ def _resolve_refresh_credentials(
         os.environ.get("FACTORY_LICENSE_KEY", "").strip(),
         str(binding.get("license_key") or "").strip(),
     )
-    resolved_url = next((v for v in url_candidates if v), DEFAULT_ENTITLEMENT_SERVICE_URL)
+    resolved_url = next(
+        (v for v in url_candidates if v), DEFAULT_ENTITLEMENT_SERVICE_URL
+    )
     resolved_key = next((v for v in key_candidates if v), "")
     if not resolved_key:
         raise ValueError(

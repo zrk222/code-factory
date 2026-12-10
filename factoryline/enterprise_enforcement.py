@@ -1553,7 +1553,9 @@ class CommercialGate:
         limit: int | None,
         effective_now: datetime,
     ) -> str:
-        reason = f"monthly allowance of {limit} workflows used; no overage charges apply"
+        reason = (
+            f"monthly allowance of {limit} workflows used; no overage charges apply"
+        )
         mismatched = mismatched_entitlement_for(
             load_entitlements(self.home),
             subject=subject,
