@@ -329,6 +329,40 @@ def test_swift_native_trial_leaves_xctest_discovery_to_swiftpm(tmp_path, monkeyp
     assert result["observation"] == "incomplete"
 
 
+def test_maven_fixture_retries_only_transient_dependency_transfers():
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is required to exercise the Maven fixture warmup")
+    script = Path(__file__).with_name("qualify_native_first_proof.mjs").as_uri()
+    source = """
+import assert from 'node:assert/strict';
+const { warmMaven } = await import(process.argv[1]);
+const transfer = Error('Could not transfer artifact from central: status code: 429');
+const waits = [];
+const pause = async (ms) => { waits.push(ms); };
+let calls = 0;
+await warmMaven('.', () => { if (++calls < 3) throw transfer; }, pause);
+assert.equal(calls, 3);
+assert.deepEqual(waits, [5000, 15000]);
+calls = 0;
+await assert.rejects(warmMaven('.', () => { calls++; throw transfer; }, pause), /429/);
+assert.equal(calls, 3);
+calls = 0;
+await assert.rejects(warmMaven('.', () => { calls++; throw Error('TestShipping failed'); }, pause), /TestShipping failed/);
+assert.equal(calls, 1);
+"""
+    result = subprocess.run(
+        [node, "--input-type=module", "--eval", source, script],
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert result.returncode == 0, result.stderr
+
+
 def test_java_native_trial_uses_bounded_disposable_maven_cache(tmp_path, monkeypatch):
     import shutil
 

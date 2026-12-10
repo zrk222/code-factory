@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
 
 const projects = {
   rust: {
@@ -74,7 +76,27 @@ function write(root, name, contents) {
   writeFileSync(join(root, name), contents);
 }
 
-function qualify(language) {
+const mavenTransferFailure = /Could not transfer artifact[\s\S]*?status code:\s*(429|502|503|504)\b/i;
+const mavenWarmupDelays = [0, 5_000, 15_000];
+
+export async function warmMaven(root, execute = run, pause = delay) {
+  const build = ["--batch-mode", "--no-transfer-progress", "-Dkotlin.compiler.daemon=false", "test"];
+  const [executable, args] = process.platform === "win32"
+    ? ["cmd.exe", ["/d", "/c", "mvn " + build.join(" ")]]
+    : ["mvn", build];
+  for (const [attempt, wait] of mavenWarmupDelays.entries()) {
+    if (wait) await pause(wait);
+    try {
+      execute(root, executable, args);
+      return;
+    } catch (error) {
+      if (attempt === mavenWarmupDelays.length - 1 || !mavenTransferFailure.test(error.message)) throw error;
+      console.error("Maven dependency transfer failed temporarily; retrying the fixture warmup.");
+    }
+  }
+}
+
+async function qualify(language) {
   const project = projects[language];
   assert.ok(project, "select ruby, go, php, java, kotlin, rust or swift");
   const root = mkdtempSync(join(tmpdir(), "cf-native-project-"));
@@ -92,9 +114,7 @@ function qualify(language) {
     run(root, "git", ["add", "."]);
     // Resolve dependencies on this owned fixture before CF's offline Maven trials.
     if (language === "java" || language === "kotlin") {
-      const build = ["--batch-mode", "-Dkotlin.compiler.daemon=false", "test"];
-      if (process.platform === "win32") run(root, "cmd.exe", ["/d", "/c", "mvn " + build.join(" ")]);
-      else run(root, "mvn", build);
+      await warmMaven(root);
     }
     for (const [expected, exitCode, testBody] of [
       ["CAUGHT", 0, assertion],
@@ -121,13 +141,15 @@ function qualify(language) {
   }
 }
 
-const languages = process.argv.slice(2);
-assert.ok(languages.length, "select at least one native language");
-for (const language of languages) {
-  try {
-    qualify(language);
-  } catch (error) {
-    console.error(language, error.message);
-    process.exitCode = 1;
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  const languages = process.argv.slice(2);
+  assert.ok(languages.length, "select at least one native language");
+  for (const language of languages) {
+    try {
+      await qualify(language);
+    } catch (error) {
+      console.error(language, error.message);
+      process.exitCode = 1;
+    }
   }
 }

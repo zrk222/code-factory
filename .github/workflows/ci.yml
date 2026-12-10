@@ -807,6 +807,11 @@ jobs:
       - name: Install candidate wheel with public companion wheels
         run: >-
           python -m pip install --only-binary=:all: ".[dev,factory]"
+      - name: Cache ProofLab Maven fixture dependencies
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: ~/.m2/repository
+          key: prooflab-maven-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tests/qualify_native_first_proof.mjs') }}
       - name: Qualify native First Proof through the installed CLI
         env:
           CF_NATIVE_TEST_REPORTS: .factory/test-reports/native-first-proof
