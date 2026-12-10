@@ -1240,6 +1240,17 @@ def _prd_intent_fixture(tmp_path):
 def test_prd_intent_compiles_named_test_and_negative_case(tmp_path, capsys):
     if importlib.util.find_spec("specline") is None:
         pytest.skip("SpecLine companion is not installed")
+    from argparse import ArgumentParser
+    from factoryline.cli_domain import add_prd_intent_parsers
+
+    parser = ArgumentParser()
+    add_prd_intent_parsers(parser.add_subparsers(dest="prd_cmd", required=True))
+    args = parser.parse_args(["intent", "PRD.md", "--assertions", "assertions.json"])
+    assert (args.prd_cmd, args.assertions, args.previous) == (
+        "intent",
+        "assertions.json",
+        None,
+    )
     prd, manifest, row, write = _prd_intent_fixture(tmp_path)
     write(
         row,
