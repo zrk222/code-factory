@@ -1665,3 +1665,22 @@ def test_linear_sync_transport_rejects_partial_graphql(linear_vault, monkeypatch
     finally:
         module._LINEAR_TOKEN_CONTEXT.reset(token)
         module._LINEAR_SYNC_CONTEXT.reset(context)
+
+
+def test_linear_sync_team_rejects_another_organization(monkeypatch):
+    from factoryline import integrations
+
+    team = "22222222-2222-4222-8222-222222222222"
+    organization = "11111111-1111-4111-8111-111111111111"
+    response = {"id": team, "organization": {"id": organization}}
+    monkeypatch.setattr(integrations, "_linear_sync_query", lambda *args: response)
+    token = integrations._LINEAR_SYNC_CONTEXT.set((organization, "fixture-token"))
+    try:
+        assert integrations.linear_sync_team(team) == {"id": team}
+        response["organization"]["id"] = "another-organization"
+        with pytest.raises(
+            integrations.IssueIntegrationError, match="LINEAR_SYNC_TEAM_UNVERIFIED"
+        ):
+            integrations.linear_sync_team(team)
+    finally:
+        integrations._LINEAR_SYNC_CONTEXT.reset(token)
