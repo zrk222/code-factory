@@ -99,10 +99,11 @@ but does not post it or modify any user file beyond the output map itself.
 
 ## GitHub social preview asset
 
-`docs/assets/github-social-preview-1280x640.png` is a 1280×640 crop from the
-actual Factory Studio Graph Ops capture. It is source-ready, not proof that a live Open Graph image is configured.
+`docs/assets/github-social-preview-1280x640.png` is the 1280×640 share image
+for the free-shipping demo. Check the repository settings and Open Graph image
+to verify the live preview.
 
-Repository owner handoff:
+Apply and verify the image:
 
 1. Open **GitHub repository Settings → General → Social preview**.
 2. Upload `docs/assets/github-social-preview-1280x640.png`.
