@@ -1486,3 +1486,41 @@ def test_implementation_audit_budget_uses_owner_approved_inventory_ceilings():
     drift["required_paths"].remove(name)
     drift["files"].pop(name)
     assert not file_size_guard_is_pinned(drift)
+
+
+def test_import_coupling_oversized_guard_changelog_and_precommit_hooks(tmp_path):
+    import yaml
+    from factoryline.architecture_guard import (
+        find_oversized_tracked_files,
+        measure_import_coupling,
+    )
+    from factoryline.release_candidate import verify_changelog_prs_in_commit
+
+    root = Path(__file__).resolve().parents[1]
+    hooks = yaml.safe_load(
+        (root / ".pre-commit-hooks.yaml").read_text(encoding="utf-8")
+    )
+    assert {h["id"] for h in hooks} >= {
+        "code-factory-scan",
+        "code-factory-janitor",
+        "code-factory-first-proof",
+    }
+
+    coupling = measure_import_coupling(root / "factoryline")
+    assert coupling["module_count"] > 100
+    assert coupling["function_local_imports"] >= 0
+    assert coupling["largest_import_cycle"] >= 1
+
+    big = tmp_path / "scratch.json"
+    big.write_bytes(b"x" * 6_000_000)
+    assert (
+        find_oversized_tracked_files(tmp_path, [big], max_bytes=5_000_000)[0]["path"]
+        == "scratch.json"
+    )
+    img = tmp_path / "shot.png"
+    img.write_bytes(b"x" * 6_000_000)
+    assert find_oversized_tracked_files(tmp_path, [img], max_bytes=5_000_000) == []
+
+    cl_res = verify_changelog_prs_in_commit(root, "0.52.6", "HEAD")
+    assert cl_res["version"] == "0.52.6"
+    assert cl_res["referenced_prs"]

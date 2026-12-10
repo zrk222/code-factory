@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chanceOfHit, extractHeaderLines, extractStaticAnchors, FAMILY_TEXT, findEnclosingSymbol, findSiblingCallers, HUNTER_FAMILIES, HUNTER_LIMITS, HUNTER_VERSION,
   huntedFiles, hunterBatches, hunterId, hunterItem, hunterItemsForFile, hunterLeads, hunterRules, normalizeFindingFamilies, parseHunterAnswer } from './lead_hunter.mjs';
-import { HUNTER_USAGE, hunterMain, HunterUsageError } from './lead_hunter_cli.mjs';
+import { HUNTER_USAGE, hunterMain, HunterUsageError, runModelProvider, SUPPORTED_MODEL_PROVIDERS } from './lead_hunter_cli.mjs';
 import { packetId } from './lead_router.mjs';
 import { parseHunks, scopeExtensions, scoreCase } from './recall_harness.mjs';
 
@@ -421,4 +421,12 @@ test('the Q8 registration pins every candidate byte until the scan', () => {
     assert.ok(Object.hasOwn(plan.candidate.sha256, file), `${file} is not pinned`);
   }
   assert.equal(digest(readFileSync(`docs/evidence/${plan.cohort.file}`)), plan.cohort.sha256);
+});
+
+test('runModelProvider supports claude-cli and validates provider options', async () => {
+  assert.ok(SUPPORTED_MODEL_PROVIDERS.includes('openai-compatible'));
+  const cli = await runModelProvider('hello prompt', { provider: 'claude-cli' });
+  assert.equal(cli.transport, 'prompt_packet');
+  await assert.rejects(() => runModelProvider('x', { provider: 'bad-provider' }), HunterUsageError);
+  await assert.rejects(() => runModelProvider('x', { provider: 'anthropic', apiKey: '' }), HunterUsageError);
 });

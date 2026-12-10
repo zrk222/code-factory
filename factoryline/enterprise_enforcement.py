@@ -35,7 +35,10 @@ from .enterprise_receipts import (
     PRODUCT,
     CommercialEntitlementError,
     covering_entitlement,
+    expired_entitlement_for,
+    load_activation_binding,
     load_entitlements,
+    mismatched_entitlement_for,
     verify_entitlement_envelope,
 )
 from .enterprise_ops import RERUN_BINDING_FIELDS
@@ -1421,6 +1424,103 @@ class CommercialGate:
             )
         return RerunView(requested=True, eligible=True)
 
+    def _try_auto_refresh_entitlement(self) -> bool:
+        """Best-effort renewal refresh when a saved activation binding exists."""
+        if os.environ.get("FACTORY_COMMERCIAL_OFFLINE") == "1":
+            return False
+        flag = os.environ.get("FACTORY_COMMERCIAL_AUTO_REFRESH", "1").strip().lower()
+        if flag in {"0", "false", "off", "no"}:
+            return False
+        if load_activation_binding(self.home) is None:
+            return False
+        try:
+            from .cli_enterprise import refresh_entitlement_from_service
+
+            refresh_entitlement_from_service(home=self.home, timeout=3.0)
+            return True
+        except Exception:  # noqa: BLE001 - offline/network errors never crash gated runs
+            return False
+
+    def _expired_entitlement_message(self, expired_not_after: str) -> str:
+        if load_activation_binding(self.home) is not None:
+            return (
+                "ENTITLEMENT_EXPIRED: the imported offline entitlement ended "
+                f"{expired_not_after}; auto-refresh did not retrieve a newer "
+                "period yet. Renew or sync your offline copy with: "
+                "`factory commercial refresh`."
+            )
+        return (
+            "ENTITLEMENT_EXPIRED: the imported offline entitlement ended "
+            f"{expired_not_after}; renewals are re-issued by the entitlement "
+            "service on each Stripe period. Refresh the offline copy with: "
+            "`factory commercial activate --service-url <url> --license-key <key>` "
+            "(the activation endpoint returns the current period entitlement)."
+        )
+
+    @staticmethod
+    def _resolve_presented_entitlement(
+        *,
+        subject: str,
+        version: str,
+        presented_envelope: dict[str, Any],
+        presented_trust_root: dict[str, Any] | None,
+        effective_now: datetime,
+    ) -> tuple[bool, str | None]:
+        try:
+            if presented_trust_root is None:
+                raise CommercialEntitlementError(
+                    "E_TRUST_ROOT_REQUIRED",
+                    "a presented entitlement needs its commercial trust root",
+                )
+            presented = verify_entitlement_envelope(
+                presented_envelope, trust_root=presented_trust_root
+            )
+            valid = presented.covers(
+                subject=subject, product=PRODUCT, version=version, now=effective_now
+            )
+            reason = (
+                None
+                if valid
+                else "entitlement does not cover this subject, product, version or date"
+            )
+            return valid, reason
+        except CommercialEntitlementError as exc:
+            return False, f"{exc.code}: {exc.message}"
+
+    def _resolve_imported_entitlement(
+        self, *, subject: str, version: str, effective_now: datetime
+    ) -> tuple[bool, str | None]:
+        entitlements = load_entitlements(self.home)
+        covering = covering_entitlement(
+            entitlements,
+            subject=subject,
+            product=PRODUCT,
+            version=version,
+            now=effective_now,
+        )
+        if covering is not None:
+            return True, None
+        try:
+            expired = expired_entitlement_for(
+                entitlements, subject=subject, product=PRODUCT, version=version
+            )
+        except CommercialEntitlementError:
+            expired = None
+        if expired is None:
+            # Never-paid keeps reason None: callers must surface UPGRADE_REQUIRED.
+            return False, None
+        if self._try_auto_refresh_entitlement():
+            covering = covering_entitlement(
+                load_entitlements(self.home),
+                subject=subject,
+                product=PRODUCT,
+                version=version,
+                now=effective_now,
+            )
+            if covering is not None:
+                return True, None
+        return False, self._expired_entitlement_message(expired.not_after.isoformat())
+
     def _entitlement_status(
         self,
         *,
@@ -1432,65 +1532,18 @@ class CommercialGate:
         now: datetime,
     ) -> tuple[bool, str | None]:
         """Resolve offline entitlement coverage without changing admission state."""
-        entitlement_valid = False
-        entitlement_invalid_reason: str | None = None
+        effective_now = state.effective_now(now)
         if presented_envelope is not None:
-            try:
-                if presented_trust_root is None:
-                    raise CommercialEntitlementError(
-                        "E_TRUST_ROOT_REQUIRED",
-                        "a presented entitlement needs its commercial trust root",
-                    )
-                presented = verify_entitlement_envelope(
-                    presented_envelope, trust_root=presented_trust_root
-                )
-                entitlement_valid = presented.covers(
-                    subject=subject,
-                    product=PRODUCT,
-                    version=version,
-                    now=state.effective_now(now),
-                )
-                if not entitlement_valid:
-                    entitlement_invalid_reason = "entitlement does not cover this subject, product, version or date"
-            except CommercialEntitlementError as exc:
-                entitlement_invalid_reason = f"{exc.code}: {exc.message}"
-        else:
-            entitlements = load_entitlements(self.home)
-            covering = covering_entitlement(
-                entitlements,
+            return self._resolve_presented_entitlement(
                 subject=subject,
-                product=PRODUCT,
                 version=version,
-                now=state.effective_now(now),
+                presented_envelope=presented_envelope,
+                presented_trust_root=presented_trust_root,
+                effective_now=effective_now,
             )
-            entitlement_valid = covering is not None
-            if not entitlement_valid:
-                try:
-                    from .enterprise_receipts import expired_entitlement_for
-
-                    expired = expired_entitlement_for(
-                        entitlements,
-                        subject=subject,
-                        product=PRODUCT,
-                        version=version,
-                    )
-                except CommercialEntitlementError:
-                    expired = None
-                if expired is not None:
-                    entitlement_invalid_reason = (
-                        "ENTITLEMENT_EXPIRED: the imported offline entitlement "
-                        f"ended {expired.not_after.isoformat()}; renewals are "
-                        "re-issued by the entitlement service on each Stripe "
-                        "period. Refresh the offline copy with: factory "
-                        "commercial activate --service-url <url> --license-key "
-                        "<key> (the activation endpoint returns the current "
-                        "period entitlement)."
-                    )
-                else:
-                    # Never-paid keeps reason None: callers must surface
-                    # UPGRADE_REQUIRED (not ENTITLEMENT_INVALID) for free users.
-                    entitlement_invalid_reason = None
-        return entitlement_valid, entitlement_invalid_reason
+        return self._resolve_imported_entitlement(
+            subject=subject, version=version, effective_now=effective_now
+        )
 
     def admit(
         self,
@@ -1589,13 +1642,29 @@ class CommercialGate:
             now=now,
         )
         if reservation is None:
+            reason = (
+                f"monthly allowance of {limit} workflows used; no overage charges apply"
+            )
+            mismatched = mismatched_entitlement_for(
+                load_entitlements(self.home),
+                subject=subject,
+                product=PRODUCT,
+                version=version,
+                now=state.effective_now(now),
+            )
+            if mismatched is not None:
+                reason += (
+                    f" (note: active entitlement imported for '{mismatched.subject}', "
+                    f"current subject is '{subject}'; set FACTORY_COMMERCIAL_SUBJECT="
+                    f"{mismatched.subject} if this is your seat)"
+                )
             refused = Decision(
                 UPGRADE_REQUIRED,
                 period,
                 limit,
                 limit,
                 0,
-                f"monthly allowance of {limit} workflows used; no overage charges apply",
+                reason,
                 False,
             )
             raise CommercialAdmissionError(

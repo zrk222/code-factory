@@ -564,6 +564,26 @@ function runPrecision({ option }) {
   return result;
 }
 
+export const SUPPORTED_MODEL_PROVIDERS = ['claude-cli', 'anthropic', 'openai', 'openai-compatible'];
+
+export async function runModelProvider(prompt, { provider = 'openai-compatible', model, apiKey, baseUrl } = {}) {
+  if (!SUPPORTED_MODEL_PROVIDERS.includes(provider)) throw new HunterUsageError(`unsupported --provider ${provider}; choose ${SUPPORTED_MODEL_PROVIDERS.join('|')}`);
+  if (provider === 'claude-cli') return { provider, transport: 'prompt_packet', prompt };
+  if (provider === 'anthropic') {
+    const key = apiKey ?? process.env.ANTHROPIC_API_KEY;
+    if (!key) throw new HunterUsageError('ANTHROPIC_API_KEY is required for --provider anthropic');
+    const r = await fetch(baseUrl ?? 'https://api.anthropic.com/v1/messages', { method: 'POST', headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' }, body: JSON.stringify({ model: model ?? 'claude-sonnet-4-5', max_tokens: 4096, messages: [{ role: 'user', content: prompt }] }) });
+    if (!r.ok) throw new HunterUsageError(`Anthropic API HTTP ${r.status}`);
+    const d = await r.json(); return { provider, text: (d.content ?? []).map(c => c.text ?? '').join('') };
+  }
+  const url = `${(baseUrl ?? process.env.OPENAI_BASE_URL ?? 'https://api.openai.com/v1').replace(/\/$/, '')}/chat/completions`;
+  const key = apiKey ?? process.env.OPENAI_API_KEY ?? (provider === 'openai-compatible' ? 'local' : '');
+  if (!key) throw new HunterUsageError('OPENAI_API_KEY is required for --provider openai');
+  const r = await fetch(url, { method: 'POST', headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' }, body: JSON.stringify({ model: model ?? 'gpt-4o-mini', messages: [{ role: 'user', content: prompt }] }) });
+  if (!r.ok) throw new HunterUsageError(`OpenAI-compatible API HTTP ${r.status}`);
+  const d = await r.json(); return { provider, text: d.choices?.[0]?.message?.content ?? '' };
+}
+
 const COMMANDS = { packets: runPackets, merge: runMerge, evaluate: runEvaluate, 'verify-packets': runVerifyPackets,
   'caller-packets': runCallerPackets, confirm: runConfirm, 'precision-packets': runPrecisionPackets, precision: runPrecision };
 /** One-line usage; the file header documents each command. */
