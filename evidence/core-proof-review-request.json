@@ -49,13 +49,21 @@
         "tests/test_adoption.py::test_staged_scan_binds_git_bytes_without_scanning_worktree_edits",
         "tests/test_adoption.py::test_mixed_parent_keeps_python_coverage_and_fail_closed_controls",
         "tests/test_adoption.py::test_first_proof_since_includes_worktree_edits_before_commit",
+        "tests/test_publication_metadata.py::test_github_demo_pages_link_the_same_playable_image_and_verified_proof_card",
         "tests/test_audit_rule_search.py::test_counterexample_rejects_vague_requirement_before_planning",
         "tests/test_redteam_bridge.py::test_v2_surface_contract_is_complete"
       ],
       "inputs": [
         ".github/workflows/factory-pr-proof-review.yml",
         "README.md",
+        "docs/GITHUB_DISCOVERY.md",
+        "docs/OVERVIEW.md",
+        "docs/PRODUCT_VISUALS.md",
         "docs/START_HERE.md",
+        "docs/assets/README.md",
+        "docs/assets/first-proof-demo-proof-card.json",
+        "docs/assets/first-proof-live-demo.gif",
+        "docs/assets/github-social-preview-1280x640.png",
         "evidence/core-proof-review-request.json",
         "factoryline/adoption.py",
         "factoryline/audit_action_refs.py",
@@ -63,6 +71,7 @@
         "factoryline/redteam_bridge.py",
         "tests/test_adoption.py",
         "tests/test_audit_rule_search.py",
+        "tests/test_publication_metadata.py",
         "tests/test_redteam_bridge.py"
       ],
       "outputs": [
