@@ -702,6 +702,7 @@ def _commercial_admission(*, owner: str, binding: dict, verification: dict):
     """
     from datetime import datetime, timezone
     import hashlib
+    import os
 
     from . import __version__ as _package_version
     from .enterprise_enforcement import (
@@ -713,6 +714,7 @@ def _commercial_admission(*, owner: str, binding: dict, verification: dict):
     if commercial_mode() == "off":
         return None
     gate = CommercialGate()
+    seat_subject = (os.environ.get("FACTORY_COMMERCIAL_SUBJECT") or "").strip() or owner
     plan_sha = str(verification.get("payload_sha256", ""))
     binding_sha = str(binding.get("binding_sha256", ""))
     # Same approved packet + same mission binding retried in the same period
@@ -720,7 +722,7 @@ def _commercial_admission(*, owner: str, binding: dict, verification: dict):
     idempotency_key = hashlib.sha256(f"{plan_sha}|{binding_sha}".encode()).hexdigest()
     try:
         return gate.admit(
-            subject=owner,
+            subject=seat_subject,
             workflow_id=f"proof-agent:{plan_sha[:16]}",
             idempotency_key=idempotency_key,
             binding={"plan_digest": plan_sha, "scope_digest": binding_sha},
