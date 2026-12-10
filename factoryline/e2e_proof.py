@@ -630,15 +630,20 @@ def public_e2e_proof_receipt(receipt: dict) -> dict:
 
 _NATIVE_SUFFIX = {"ruby": ".rb", "go": ".go", "php": ".php", "java": ".java"}
 _NATIVE_FLIPS = {
+    "===": "!==",
+    "!==": "===",
     "<=": "<",
     ">=": ">",
     "<": "<=",
     ">": ">=",
     "==": "!=",
     "!=": "==",
+    "&&": "||",
+    "||": "&&",
     "true": "false",
     "false": "true",
 }
+_NATIVE_FLIP_RE = re.compile(r"===|!==|<=|>=|!=|==|&&|\|\||<|>|\btrue\b|\bfalse\b")
 
 
 def read_native_manifest(root: Path, manifest_path: Path) -> tuple[bytes, dict]:
@@ -723,15 +728,14 @@ def _validate_native_flip(manifest):
         raise ValueError("invalid reviewed mutation text")
     if not any(
         old[: m.start()] + _NATIVE_FLIPS[m.group()] + old[m.end() :] == new
-        for m in re.finditer(r"<=|>=|!=|==|<|>|\btrue\b|\bfalse\b", old)
+        for m in _NATIVE_FLIP_RE.finditer(old)
     ):
         raise ValueError("review one comparison boundary, equality or boolean flip")
 
 
-def _native_files(root, paths):
+def _native_snapshot_paths(root, paths):
     from .adoption import _t3_git_environment
-    from .cli_ops import _janitor_git, _janitor_inside
-    from .runtime_audit_process import bounded_file_sha256
+    from .cli_ops import _janitor_git
 
     if paths is None:
         env = _t3_git_environment()
@@ -744,20 +748,33 @@ def _native_files(root, paths):
         )
     if len(paths) > 4096:
         raise ValueError("native snapshot exceeds 4096 files")
+    return paths
+
+
+def _native_entry_path(root, name):
+    from .cli_ops import _janitor_inside
+
+    relative = Path(name)
+    if (
+        relative.is_absolute()
+        or relative.drive
+        or ".." in relative.parts
+        or ".git" in relative.parts
+    ):
+        raise ValueError("invalid native snapshot path")
+    path = _janitor_inside(root, relative)
+    if not path.is_file():
+        raise ValueError("snapshot entry must be a regular file")
+    return path
+
+
+def _native_files(root, paths):
+    from .runtime_audit_process import bounded_file_sha256
+
     files = {}
     total = 0
-    for name in paths:
-        relative = Path(name)
-        if (
-            relative.is_absolute()
-            or relative.drive
-            or ".." in relative.parts
-            or ".git" in relative.parts
-        ):
-            raise ValueError("invalid native snapshot path")
-        path = _janitor_inside(root, relative)
-        if not path.is_file():
-            raise ValueError("snapshot entry must be a regular file")
+    for name in _native_snapshot_paths(root, paths):
+        path = _native_entry_path(root, name)
         _, data = bounded_file_sha256(
             path, min(4_000_000, 32_000_000 - total), include_bytes=True
         )
@@ -779,9 +796,20 @@ def _native_inputs_digest(files):
 
 def native_snapshot_sha256(root: Path, snapshot_paths=None) -> str:
     """Recompute the reviewed project input binding without executing its code."""
-    return _native_inputs_digest(
-        _native_files(root.resolve(strict=True), snapshot_paths)
-    )
+    from . import compat_sha
+    from .runtime_audit_process import bounded_file_sha256
+
+    resolved = root.resolve(strict=True)
+    digests = []
+    total = 0
+    for name in sorted(_native_snapshot_paths(resolved, snapshot_paths)):
+        path = _native_entry_path(resolved, name)
+        size = path.stat().st_size
+        budget = min(4_000_000, 32_000_000 - total)
+        digest = bounded_file_sha256(path, budget)
+        total += size
+        digests.append({"path": name, "sha256": digest})
+    return compat_sha(digests)
 
 
 MAX_MAVEN_REPOSITORY_BYTES = 300 * 1024 * 1024
@@ -1484,6 +1512,7 @@ def _native_command(manifest, reports, maven_repository=None):
         args = [
             "test",
             "-mod=readonly",
+            "-vet=off",
             "-json",
             "-count=1",
             "-run",
@@ -1513,6 +1542,24 @@ def _native_command(manifest, reports, maven_repository=None):
     return [tool, *args]
 
 
+_XML_ASSERTION_RE = re.compile(
+    r"(Assertion(Failed)?Error|AssertJError|ExpectationFailedException|ComparisonFailure)$"
+)
+_GO_ASSERTION_RE = re.compile(
+    r"\.\s*(?:Errorf?|Fatalf?|Fail(?:Now)?)\s*\(|\b(?:assert|require)\.[A-Z]\w*\s*\("
+)
+
+
+def _xml_failure_is_assertion(language, failure):
+    kind = (failure.get("type") or "").strip()
+    if kind:
+        return bool(_XML_ASSERTION_RE.search(kind))
+    if language == "php":
+        body = (failure.text or "") + "\n" + (failure.get("message") or "")
+        return "Failed asserting that" in body
+    return False
+
+
 def _native_xml_result(language, reports, trial, test, name):
     from xml.etree import ElementTree
     from .runtime_audit_process import bounded_file_sha256, regular_target_within
@@ -1538,8 +1585,9 @@ def _native_xml_result(language, reports, trial, test, name):
         return "incomplete"
     case = cases[0]
     classname = re.split(r"[.\\]", case.get("classname") or case.get("class", ""))[-1]
+    case_name = (case.get("name") or "").removesuffix("()")
     if (
-        case.get("name") != name
+        case_name != name
         or classname != test.stem
         or any(case.find(tag) is not None for tag in ("error", "skipped"))
     ):
@@ -1547,15 +1595,7 @@ def _native_xml_result(language, reports, trial, test, name):
     failure = case.find("failure")
     if failure is None:
         return "passed"
-    kind = failure.get("type", "")
-    return (
-        "assertion"
-        if re.search(
-            r"(Assertion(Failed)?Error|ExpectationFailedException|ComparisonFailure)$",
-            kind,
-        )
-        else "incomplete"
-    )
+    return "assertion" if _xml_failure_is_assertion(language, failure) else "incomplete"
 
 
 def _native_observation(manifest, stdout, reports, trial):
@@ -1569,24 +1609,29 @@ def _native_observation(manifest, stdout, reports, trial):
 
 
 def _native_ruby_observation(stdout, test, name):
-    if not re.search(rf"#{re.escape(name)}\s*=", stdout):
+    normalized = stdout.replace("\r\n", "\n")
+    escaped = re.escape(name)
+    if not re.search(rf"#{escaped}\s*=", normalized):
         return "incomplete"
     if re.search(
-        r"\b1 runs?, [1-9]\d* assertions?, 0 failures?, 0 errors?, 0 skips?", stdout
+        r"\b1 runs?, [1-9]\d* assertions?, 0 failures?, 0 errors?, 0 skips?", normalized
     ):
         return "passed"
     if re.search(
-        r"\b1 runs?, [1-9]\d* assertions?, 1 failures?, 0 errors?, 0 skips?", stdout
+        r"\b1 runs?, [1-9]\d* assertions?, 1 failures?, 0 errors?, 0 skips?", normalized
     ) and re.search(
-        rf"Failure:\s*\w[\w:]*#{name}\s+\[[^\]\n]*{re.escape(test.name)}:\d+\]",
-        stdout,
+        rf"Failure:\s*\w[\w:]*#{escaped}\s+\[[^\]\n]*{re.escape(test.name)}:\d+\]",
+        normalized,
     ):
         return "assertion"
     return "incomplete"
 
 
 def _native_go_observation(stdout, trial, test, name):
-    events = [json.loads(line) for line in stdout.splitlines() if line.strip()]
+    try:
+        events = [json.loads(line) for line in stdout.splitlines() if line.strip()]
+    except json.JSONDecodeError:
+        return "incomplete"
     if not all(isinstance(event, dict) for event in events):
         return "incomplete"
     selected = [event for event in events if event.get("Test") == name]
@@ -1602,11 +1647,20 @@ def _native_go_observation(stdout, trial, test, name):
         lines = (trial / test).read_text(encoding="utf-8").splitlines()
         for match in re.finditer(rf"(?m)^\s*{re.escape(test.name)}:(\d+):", output):
             index = int(match[1]) - 1
-            if 0 <= index < len(lines) and re.search(
-                r"\.\s*(?:Errorf?|Fatalf?)\s*\(", lines[index]
-            ):
+            if 0 <= index < len(lines) and _GO_ASSERTION_RE.search(lines[index]):
                 return "assertion"
     return "incomplete"
+
+
+def _write_trial_tree(trial: Path, files: dict[str, bytes]) -> None:
+    created_dirs: set[Path] = {trial}
+    for name, data in files.items():
+        target = trial / name
+        parent_dir = target.parent
+        if parent_dir not in created_dirs:
+            parent_dir.mkdir(parents=True, exist_ok=True)
+            created_dirs.add(parent_dir)
+        target.write_bytes(data)
 
 
 def _native_trial(parent, phase, files, manifest):
@@ -1618,10 +1672,7 @@ def _native_trial(parent, phase, files, manifest):
     trial, reports = parent / phase, parent / (phase + "-reports")
     reports.mkdir()
     trial.mkdir()
-    for name, data in files.items():
-        target = trial / name
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(data)
+    _write_trial_tree(trial, files)
     if (trial / "target/surefire-reports").exists() and manifest["language"] == "java":
         raise ValueError("pre-existing Surefire reports in native snapshot")
     try:
@@ -1658,6 +1709,9 @@ def _native_trial(parent, phase, files, manifest):
     return {"phase": phase, "observation": observed, "process": process}
 
 
+_DEFAULT_NATIVE_TRIAL = _native_trial
+
+
 def _reviewed_native_change(files, manifest, hashes):
     source, test = manifest["source_path"], manifest["test_path"]
     if any(
@@ -1679,20 +1733,34 @@ def _reviewed_native_change(files, manifest, hashes):
 
 
 def _run_reviewed_trials(files, manifest, mutant, phases):
+    from concurrent.futures import ThreadPoolExecutor
     from tempfile import TemporaryDirectory
 
     source = manifest["source_path"]
     status = "INCOMPLETE"
     with TemporaryDirectory(prefix="cf-polyglot-oracle-") as temp:
-        for phase in ("baseline", "mutant", "recheck"):
-            inputs = {**files, source: mutant} if phase == "mutant" else files
-            row = _native_trial(Path(temp).resolve(), phase, inputs, manifest)
-            phases.append(row)
-            if phase == "baseline" and (
-                row["observation"],
-                row["process"]["exit_code"],
-            ) != ("passed", 0):
-                break
+        base_dir = Path(temp).resolve()
+        baseline = _native_trial(base_dir, "baseline", files, manifest)
+        phases.append(baseline)
+        if (baseline["observation"], baseline["process"]["exit_code"]) == (
+            "passed",
+            0,
+        ):
+            mutant_inputs = {**files, source: mutant}
+            if _native_trial is _DEFAULT_NATIVE_TRIAL:
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    mut_fut = pool.submit(
+                        _native_trial, base_dir, "mutant", mutant_inputs, manifest
+                    )
+                    rec_fut = pool.submit(
+                        _native_trial, base_dir, "recheck", files, manifest
+                    )
+                    phases.extend((mut_fut.result(), rec_fut.result()))
+            else:
+                phases.append(
+                    _native_trial(base_dir, "mutant", mutant_inputs, manifest)
+                )
+                phases.append(_native_trial(base_dir, "recheck", files, manifest))
     outcomes = [(row["observation"], row["process"]["exit_code"]) for row in phases]
     if len(outcomes) == 3 and outcomes[0] == outcomes[2] == ("passed", 0):
         status = {("assertion", 1): "CAUGHT", ("passed", 0): "MISSED"}.get(
