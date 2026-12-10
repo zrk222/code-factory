@@ -110,6 +110,7 @@ class _Handler(BaseHTTPRequestHandler):
             {
                 "envelope": envelope,
                 "trust_root": self.server.config.effective_trust_root(),
+                "subject": record.get("subject"),
             },
         )
 
