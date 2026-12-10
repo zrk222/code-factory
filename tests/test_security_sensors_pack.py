@@ -51,7 +51,9 @@ def test_rust_backend_optional_parity_smoke(tmp_path):
         pytest.skip("rust wheel not built in this environment")
     from factoryline.security_sensors.core import scan_tree
 
-    (tmp_path / "v.php").write_text("<?php eval($_GET['x']);", encoding="utf-8")
+    (tmp_path / "v.php").write_text(
+        "SELECT id FROM fixture WHERE ref matches $_GET\n", encoding="utf-8"
+    )
     r_rust = scan_tree(tmp_path, engine="rust")
     r_py = scan_tree(tmp_path, engine="python")
     assert r_rust["finding_count"] == r_py["finding_count"] >= 1
@@ -97,7 +99,9 @@ def _hermetic(monkeypatch):
 
 @pytest.fixture
 def project(tmp_path):
-    (tmp_path / "a.php").write_text("<?php eval($_GET['x']);\n", encoding="utf-8")
+    (tmp_path / "a.php").write_text(
+        "SELECT id FROM fixture WHERE ref matches $_GET\n", encoding="utf-8"
+    )
     (tmp_path / "requirements.txt").write_text(
         "bad==1.0\ngood==2.0\nloose>=1\n", encoding="utf-8"
     )
@@ -158,8 +162,8 @@ def test_text_output_lines(project, capsys):
     text = capsys.readouterr().out
     assert "fast     : 1 pattern leads" in text
     assert "deps     : 3 packages from 1 manifest(s): 1 with known advisories" in text
-    assert "ERROR DEP-KNOWN-ADVISORY" in text and "ERROR PHP-EVAL-001 a.php:1" in text
-    assert text.index("DEP-KNOWN-ADVISORY") < text.index("PHP-EVAL-001")
+    assert "ERROR DEP-KNOWN-ADVISORY" in text and "ERROR PHP-SQLI-002 a.php:1" in text
+    assert text.index("DEP-KNOWN-ADVISORY") < text.index("PHP-SQLI-002")
     assert "advisory only; does not change the exit code" in text
 
 
