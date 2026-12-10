@@ -1594,3 +1594,26 @@ def test_workspace_policy319_cli_missing_decision_never_defaults_to_zero(
         == 2
     )
     assert "defect_policy_decision" not in json.loads(capsys.readouterr().out)
+
+
+def test_cpu_kernel_profile_and_optimal_worker_count(monkeypatch):
+    from factoryline.cli_bootstrap import cpu_kernel_profile, optimal_worker_count
+
+    monkeypatch.delenv("FACTORY_WORKERS", raising=False)
+    monkeypatch.delenv("FACTORY_CPU_QUOTA", raising=False)
+    monkeypatch.delenv("FACTORY_SCAN_WORKERS", raising=False)
+    profile = cpu_kernel_profile()
+    assert profile["logical_cpus"] >= 1
+    assert 1 <= profile["effective_cpus"] <= profile["logical_cpus"]
+    assert 1 <= profile["subprocess"] <= 16
+    assert 2 <= profile["io_bound"] <= 32
+    assert optimal_worker_count("io_bound", items=0) == 0
+    assert optimal_worker_count("subprocess", items=2, cap=8) <= 2
+
+    monkeypatch.setenv("FACTORY_WORKERS", "6")
+    assert cpu_kernel_profile()["cpu_bound"] == 6
+    assert optimal_worker_count("cpu_bound", cap=4) == 4
+    monkeypatch.setenv("FACTORY_SCAN_WORKERS", "12")
+    assert (
+        optimal_worker_count("io_bound", env_var="FACTORY_SCAN_WORKERS", cap=16) == 12
+    )
