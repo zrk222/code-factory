@@ -156,6 +156,7 @@
         "-q",
         "--junitxml=.factory/github-proof-review/native-first-proof-runtime-and-hsf.xml",
         "tests/test_studio.py::test_hsf_decision_rows_follow_the_compiler_workflow_trace_name",
+        "tests/test_studio.py::test_studio_route_contract_golden_preserves_public_and_token_bound_surfaces",
         "tests/test_e2e_proof.py::test_native_e2e_gate_proves_a_declared_negative_case_and_writes_explicit_artifacts",
         "tests/test_e2e_proof.py::test_native_xml_requires_named_assertion",
         "tests/test_e2e_proof.py::test_java_native_trial_uses_bounded_disposable_maven_cache",
