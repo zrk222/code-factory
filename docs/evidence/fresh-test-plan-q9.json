@@ -1,0 +1,169 @@
+{
+ "schema": "factory.recall-heldout-plan.v1",
+ "date": "2026-12-10",
+ "status": "registered 2026-12-10 before any Q9 scan; not scanned",
+ "cohort": {
+  "file": "heldout-recall-manifest-20261210-q9.json",
+  "sha256": "0375928f08428e1811e6efada3cb99cb91e5351fae585557be550f3e9ea22049",
+  "cases_sha256": "08b7e7ff4a28c0cfa7ef5e917563232cf6b3bd91c549f0dd382194f3bfb0e412",
+  "window": [
+   "2025-01-01",
+   "2025-03-31"
+  ],
+  "source": {
+   "advisory_database": "https://github.com/github/advisory-database",
+   "commit": "2eeb0202e587c80ca066517c8fc911808a17eba9",
+   "paths": [
+    "advisories/github-reviewed/2025/01",
+    "advisories/github-reviewed/2025/02",
+    "advisories/github-reviewed/2025/03"
+   ]
+  },
+  "candidates": {
+   "file": "candidates-q9.json",
+   "advisories": 864,
+   "rows": 330,
+   "sha256": "d4aaa79ecf9d2ed9132a8a698769e27632db56b7a3bb5be82ffbc2c5bb1f5e8d",
+   "prefilter": "Q7/Q8 metadata-only prefilter",
+   "prefilter_drops": {
+    "no_github_fix_commit": 345,
+    "multiple_fix_commits": 89,
+    "withdrawn": 34,
+    "ecosystem": 50,
+    "multi_ecosystem": 16
+   }
+  },
+  "registered": 102,
+  "counts": {
+   "Go": 12,
+   "npm": 23,
+   "Maven": 10,
+   "PyPI": 27,
+   "Packagist": 28,
+   "RubyGems": 2
+  },
+  "harness_drops": {
+   "family": 216,
+   "prior_id": 3,
+   "prior_fix": 1,
+   "duplicate_fix": 4,
+   "repository_cap": 4
+  },
+  "exclusions": {
+   "prior_ids": 2355,
+   "prior_fix_commits": 3430,
+   "prior_set_sha256": "96a14a75978f196beda377ed49d7b8e87896dd783b32cc0b3c491e94fb304111"
+  },
+  "freeze": "node scripts/recall_harness.mjs freeze --candidates candidates-q9.json --from 2025-01-01 --to 2025-03-31 --out docs/evidence/heldout-recall-manifest-20261210-q9.json --exclude-dir docs/evidence",
+  "isolation": "nothing read",
+  "isolation_scope": "Advisory metadata only. Zero Q9 case sources, fix diffs, scan outputs, or labels were read.",
+  "repository_disjoint": {
+   "file": "q9-repo-disjoint-cases.json",
+   "sha256": "d761d9e52600c7e2218de767cea87ad041865e78912054a29ce63565cde2ac73",
+   "registered": 53,
+   "prior_evidence_commit": "5ee393e3c5a69c691d591237be63d07a08a48c7b",
+   "comparison": "Case-insensitive repository names in earlier evidence JSON, excluding Q9 registration artifacts."
+  }
+ },
+ "post_cutoff_cohort": {
+  "file": "heldout-recall-manifest-20261210-q9-postcutoff.json",
+  "sha256": "4e4b94db792e2a8b1d155b2dda905fcf360e198592c1cc83773b624d96e58c2c",
+  "cases_sha256": "5d906c7afb21a9c052b94b1a0fdb7e701485b93fbb6fac65953d58f06fc2e985",
+  "window": [
+   "2026-11-26",
+   "2026-12-10"
+  ],
+  "source": {
+   "advisory_database": "https://github.com/github/advisory-database",
+   "commit": "2eeb0202e587c80ca066517c8fc911808a17eba9",
+   "paths": [
+    "advisories/github-reviewed/2026/11",
+    "advisories/github-reviewed/2026/12"
+   ]
+  },
+  "candidates": {
+   "file": "candidates-q9-postcutoff.json",
+   "advisories": 951,
+   "rows": 495,
+   "sha256": "b31dbb82e862998f382a31b10a8dbf4e4fb7f8b669d408b0d1b184da6d5a6e25",
+   "prefilter_drops": {
+    "multiple_fix_commits": 310,
+    "ecosystem": 29,
+    "withdrawn": 42,
+    "noncanonical_fix_reference_only": 11,
+    "no_github_fix_commit": 48,
+    "multi_ecosystem": 16
+   }
+  },
+  "registered": 29,
+  "counts": {
+   "PyPI": 8,
+   "npm": 17,
+   "Go": 3,
+   "Maven": 1
+  },
+  "harness_drops": {
+   "window": 266,
+   "family": 178,
+   "prior_id": 15,
+   "prior_fix": 1,
+   "duplicate_fix": 6
+  },
+  "freeze": "node scripts/recall_harness.mjs freeze --candidates candidates-q9-postcutoff.json --from 2026-11-26 --to 2026-12-10 --out docs/evidence/heldout-recall-manifest-20261210-q9-postcutoff.json --exclude-dir docs/evidence",
+  "isolation": "nothing read"
+ },
+ "registered_at": "2026-12-10",
+ "purpose": "Sealed Q9 + unopened post-cutoff evaluation of hunter.v5 (hybrid anchors, monolith chunking, expanded source scope, 1-hop callers+callees, dual-TP falsifier precision gate) with identical-scope v4 vs v5 comparison.",
+ "candidate": {
+  "name": "sink-coverage v2 + lead-router.v2 + hunter.v5 + hunter-confirm.v2 + hunter-falsify.v1",
+  "sha256": {
+   "deploy/deep-adapters/rules/semgrep-sink-coverage.yml": "c7984a81698a6d5f965f73fa6056f2214206b8b214b5215a30ab6ed4f2add212",
+   "deploy/deep-adapters/profiles/semgrep-sink-coverage.json": "2d188b7f11d58961b44fd9aac4a9235134fce04b2dd3f04a14f0a695195cf56b",
+   "deploy/deep-adapters/rules/sink-coverage-priors.json": "5b6eaf03019a387bea8fa907cc2558099809b07d5f0030f86e120265fa8ee7d9",
+   "deploy/deep-adapters/rules/semgrep-pattern-limited.yml": "ac237cd4252b78c82648f841686e7fd862ab98a34fff62d036ae22fa8097b2aa",
+   "deploy/deep-adapters/profiles/semgrep-pattern-limited.json": "657730fbdac5770864220139d3880cadabae9e0903b1ac4a07d7980cfb0bf5ee",
+   "scripts/recall_harness.mjs": "a963ee9e271825e1bad7fb92b51b45c14b3f86fffbc45eb2129e42c412d53ca5",
+   "scripts/recall_coverage.mjs": "56a31e2fd60d3ee7f3cd9dd5c9532d3c959235613322ed70e22e67204240f756",
+   "scripts/sink_coverage.mjs": "339f643ac8d87b54a9e356a3da50c291285988c63fd62769bd85c1ef9c951497",
+   "scripts/sink_coverage_cli.mjs": "85d85e5ae15c5400e1d6c8dbbff5d689e514985c7c20e6a7c5bc1a0028c97cd3",
+   "scripts/lead_router.mjs": "2d118b347369ccf1a73addb0f239b36b94413a5daa9833bd2e39677c92a9463c",
+   "scripts/lead_router_cli.mjs": "11c2478dee1fedee850d1211586c82308cc0eae614aa4ef0aab095e30e62e4fe",
+   "scripts/lead_hunter.mjs": "fe3697dad004e28c147329e17a85fdae42dd8dee8040141d281e9542b6608b43",
+   "scripts/lead_hunter_cli.mjs": "be65a3a115a6c03c86b07a3efb914a5e678f05dcfe2197890f097c9a278c44cf",
+   "scripts/hunt_sources.mjs": "6eb9e29b7b1fcba5a02b96a063b186561179993555ec072c7f9060ab3d96cd67",
+   "scripts/recall_losses.mjs": "b5a622969c6f44c1aa267f0780f5083d18e033316e0e0155a9266093349809d8",
+   "deploy/deep-adapters/router/goldfish.md": "70d1df2e75b3b4efd356799a8fab5a4d601facf2e8d0a8d88e177da105d14da1",
+   "deploy/deep-adapters/router/elephant.md": "46e0f2ad9c45d187b414da25ee812ccdb75fb52ff16853d83ba8660f17573240",
+   "deploy/deep-adapters/router/memory.json": "7629feb09d644992612133b88592bfb8cd9e14333e46eef66b8bc64cd8879a12",
+   "deploy/deep-adapters/hunter/hunter.md": "ca5b9d6af40ba7d8601081f4f03ff67704d1ebe871ad690eb73edcbf881ec29d",
+   "deploy/deep-adapters/hunter/confirm.md": "92035373c817c70e89c04c3fbf865ed55779cba7e9ed2a91678e114ea33349df",
+   "deploy/deep-adapters/hunter/falsify.md": "0c115efe2ab19eb29dd144421a0be29ca373d3dc41ff6b707bc3c6baf4d3cde7",
+   "deploy/deep-adapters/hunter/labeller.md": "6a782030237e4f6d2ccb0833b3fe292d5a34c7e157266318aa9453cb37c61b72",
+   "deploy/deep-adapters/hunter/adjudicator.md": "94a325bd6304c6f46e9c52c77e0c08cc64ea7d34019d97fb01e0fedf9d9969e2",
+   "docs/evidence/q9-repo-disjoint-cases.json": "d761d9e52600c7e2218de767cea87ad041865e78912054a29ce63565cde2ac73"
+  },
+  "note": "Any byte change to pinned files before scan voids registration. Identical-scope v4 control uses pre-v5 hunter prompt + --no-anchors over ecosystem scope."
+ },
+ "metrics": {
+  "primary": [
+   "Confirmed-line precision on the dual-verifier consensus tier (confirm --falsifier), Wilson 95%. Target: >= 98% (with blind 60-item human-labelled audit calibration).",
+   "Confirmed family-matching fix-line recall (confirmed_fix_hunk_recall), Wilson 95%, benchmarked against Q8 (26.7%).",
+   "Union strict fix-hunk recall & deleted-line recall across baseline, sink_coverage, hunter, hunter_novel (static-anchor deduplicated), static_union, and union, with Wilson 95% and chance controls on both identical ecosystem scope (v4 vs v5) and widened source scope.",
+   "Post-cutoff cohort replication across all primary and secondary metrics."
+  ]
+ },
+ "decision": "Report first completed result of every metric regardless of direction. No changes to pinned bytes, prompts, memory, seeds, or sampling between registration commit and final label.",
+ "runner": {
+  "scan_commands": [
+   "node scripts/recall_harness.mjs score --manifest docs/evidence/heldout-recall-manifest-20261210-q9.json --rules deploy/deep-adapters/rules/semgrep-pattern-limited.yml --profile deploy/deep-adapters/profiles/semgrep-pattern-limited.json --opengrep <opengrep> --workdir <W>/work-baseline --checkpoint-dir <W>/ckpt-baseline --jobs 8 --extra-arg --timeout=15 --extra-arg --jobs=1 --scanner-path-policy true --out q9-baseline-score.json",
+   "node scripts/recall_harness.mjs score --manifest docs/evidence/heldout-recall-manifest-20261210-q9.json --rules deploy/deep-adapters/rules/semgrep-sink-coverage.yml --profile deploy/deep-adapters/profiles/semgrep-sink-coverage.json --opengrep <opengrep> --workdir <W>/work-sink --checkpoint-dir <W>/ckpt-sink --jobs 8 --extra-arg --timeout=15 --extra-arg --jobs=1 --scanner-path-policy true --out q9-sink-score.json",
+   "node scripts/sink_coverage_cli.mjs evaluate --score q9-sink-score.json --workdir <W>/work-sink --baseline q9-baseline-score.json --out q9-evaluation.json",
+   "node scripts/hunt_sources.mjs fetch --manifest docs/evidence/heldout-recall-manifest-20261210-q9.json --workdir <W>/hunt --out hunt-index.json --jobs 12 --with-callers"
+  ],
+  "engine_sha256_allowed": {
+   "linux_opengrep_2_1_0": "d6a68a84c01a3d8ee933f60847decf1b4d0fd7791a26833b32b95922baf28974",
+   "windows_opengrep_2_1_0": "fae553cdfd1badcb30a480ec5c47e3e14355744167bff4303dc45ab436253e7a",
+   "windows_opengrep_1_15_0_local": "3f54f4f5c4cb6d10a513c0e7b1c15d40e45a4363d141d141480f7e9c82dd49c6"
+  }
+ }
+}
