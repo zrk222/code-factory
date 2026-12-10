@@ -1,0 +1,87 @@
+name: Q9 Held-Out & Post-Cutoff Evaluation
+
+on:
+  workflow_dispatch:
+    inputs:
+      cohort:
+        description: Which pre-registered cohort to run
+        required: true
+        default: both
+        type: choice
+        options:
+          - both
+          - q9
+          - postcutoff
+      verify_only:
+        description: Verify pre-registration pins and manifests without opening cohort sources
+        required: true
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  verify-preregistration:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "22"
+      - name: Verify Q9 registration locks, manifest digests, and harness unit tests
+        run: |
+          node --test scripts/lead_hunter.test.mjs scripts/hunt_sources.test.mjs scripts/lead_router.test.mjs scripts/sink_coverage.test.mjs
+          node --input-type=module -e "
+            import { readFileSync } from 'node:fs';
+            import { validateRecallManifest } from './scripts/recall_harness.mjs';
+            for (const f of ['docs/evidence/heldout-recall-manifest-20261210-q9.json', 'docs/evidence/heldout-recall-manifest-20261210-q9-postcutoff.json']) {
+              validateRecallManifest(JSON.parse(readFileSync(f, 'utf8')));
+              console.log('Validated', f);
+            }
+          "
+
+  run-static-and-packets:
+    needs: verify-preregistration
+    if: ${{ inputs.verify_only == false }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "22"
+      - name: Install and verify pinned OpenGrep 2.1.0 binary
+        run: |
+          bin="$RUNNER_TEMP/opengrep"
+          curl -fsSL -o "$bin" https://github.com/opengrep/opengrep/releases/download/v2.1.0/opengrep_linux_x86
+          echo "d6a68a84c01a3d8ee933f60847decf1b4d0fd7791a26833b32b95922baf28974  $bin" | sha256sum -c -
+          chmod +x "$bin"
+          echo "OPENGREP_BIN=$bin" >> "$GITHUB_ENV"
+      - name: Score static arms and generate blinded v4/v5 packets
+        run: |
+          out="$RUNNER_TEMP/q9-eval"
+          mkdir -p "$out"
+          run_cohort() {
+            local name="$1"
+            local manifest="$2"
+            local d="$out/$name"
+            mkdir -p "$d"
+            node scripts/recall_harness.mjs score --manifest "$manifest" --rules deploy/deep-adapters/rules/semgrep-pattern-limited.yml --profile deploy/deep-adapters/profiles/semgrep-pattern-limited.json --opengrep "$OPENGREP_BIN" --workdir "$d/work-base" --checkpoint-dir "$d/ckpt-base" --jobs 4 --extra-arg --timeout=15 --extra-arg --jobs=1 --scanner-path-policy true --out "$d/baseline-score.json"
+            node scripts/recall_harness.mjs score --manifest "$manifest" --rules deploy/deep-adapters/rules/semgrep-sink-coverage.yml --profile deploy/deep-adapters/profiles/semgrep-sink-coverage.json --opengrep "$OPENGREP_BIN" --workdir "$d/work-sink" --checkpoint-dir "$d/ckpt-sink" --jobs 4 --extra-arg --timeout=15 --extra-arg --jobs=1 --scanner-path-policy true --out "$d/sink-score.json"
+            node scripts/sink_coverage_cli.mjs evaluate --score "$d/sink-score.json" --workdir "$d/work-sink" --baseline "$d/baseline-score.json" --out "$d/sink-evaluation.json"
+            node scripts/hunt_sources.mjs fetch --manifest "$manifest" --workdir "$d/hunt" --out "$d/hunt-index.json" --jobs 8 --with-callers
+            node scripts/lead_router_cli.mjs packets --score "$d/sink-score.json" --workdir "$d/work-sink" --stage goldfish --top 15 --out "$d/goldfish-packets.json"
+            node scripts/lead_hunter_cli.mjs packets --score "$d/sink-score.json" --workdir "$d/work-sink" --no-anchors --out-dir "$d/hunter-v4-eco"
+            node scripts/lead_hunter_cli.mjs packets --score "$d/sink-score.json" --workdir "$d/work-sink" --hunt-index "$d/hunt-index.json" --hunt-workdir "$d/hunt" --out-dir "$d/hunter-v5-source"
+          }
+          if [ "${{ inputs.cohort }}" = "q9" ] || [ "${{ inputs.cohort }}" = "both" ]; then
+            run_cohort "q9" "docs/evidence/heldout-recall-manifest-20261210-q9.json"
+          fi
+          if [ "${{ inputs.cohort }}" = "postcutoff" ] || [ "${{ inputs.cohort }}" = "both" ]; then
+            run_cohort "postcutoff" "docs/evidence/heldout-recall-manifest-20261210-q9-postcutoff.json"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: q9-heldout-static-and-packets
+          path: ${{ runner.temp }}/q9-eval
+          retention-days: 30
