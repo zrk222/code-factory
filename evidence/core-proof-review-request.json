@@ -239,7 +239,6 @@
         "factoryline/langgraph_assurance.py",
         "factoryline/release_contract.py",
         "factoryline/studio.py",
-        "plans/mobile-agent-assurance.md",
         "specs/mobile-agent-assurance.md",
         "tests/qualify_native_first_proof.mjs",
         "tests/test_appforge_design.py",
