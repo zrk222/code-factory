@@ -876,3 +876,21 @@ def test_appforge_readiness_summary_and_progress_bar_ux(
     lines = list(appforge_status_lines(brief))
     assert any("readiness   : [" in line for line in lines)
     assert lines[-1].startswith("next: ")
+
+
+def test_readiness_stages_presents_bounded_blockers_in_stage_order():
+    from factoryline.appforge_design import _NEXT_CHAIN, _readiness_stages
+
+    first = _NEXT_CHAIN[0][0]
+    label = first.replace("_", "-")
+    findings = [{"detail": f"Repair {n}"} for n in range(9)]
+    statuses = {name: {} for name, *_ in _NEXT_CHAIN}
+    statuses[first] = {
+        "current_count": 1,
+        "latest": {"findings": [findings[0], *findings]},
+    }
+    stages, blockers = _readiness_stages(statuses, {label})
+    assert stages[0]["state"] == "stale"
+    assert stages[0]["blockers"] == [f"Repair {n}" for n in range(4)]
+    assert blockers == [{"stage": label, "detail": f"Repair {n}"} for n in range(8)]
+    assert all(stage["state"] == "missing" for stage in stages[1:])

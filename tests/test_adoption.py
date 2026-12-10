@@ -4250,3 +4250,23 @@ def test_daily_driver_assertion_suggestion_hooks_and_papercuts(tmp_path, capsys)
         _parse_args_json("[]")
     assert _parse_args_json(' {"enabled": true} ') == {"enabled": True}
     assert _parse_args_json("   ") == {}
+
+
+def test_attach_stable_finding_ids_uses_coordinates_only_to_order_identical_spans():
+    from factoryline.adoption import (
+        _finding_coordinate,
+        _finding_scan_order,
+        attach_stable_finding_ids,
+    )
+
+    early = {"path": "app.txt", "line": 1, "column": 2, "code": "DEMO"}
+    late = {**early, "column": 7}
+    native = {**early, "lane_id": "native", "finding_id": "retained"}
+    assert _finding_coordinate({"end_line": "unknown"}, "end_line", 1) == 1
+    assert _finding_scan_order({"line": "unknown", "column": None}) == ("", 0, 0, "")
+    data = {"app.txt": "sample"}
+    attach_stable_finding_ids([late, native, early], file_contents=data)
+    expected = [early["finding_id"], late["finding_id"]]
+    assert len(set(expected)) == 2 and native["finding_id"] == "retained"
+    attach_stable_finding_ids([early, late, native], file_contents=data)
+    assert [early["finding_id"], late["finding_id"]] == expected

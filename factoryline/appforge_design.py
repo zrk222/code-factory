@@ -266,19 +266,9 @@ def _stage_badge(state: str) -> str:
     }.get(state, "[TODO]")
 
 
-def appforge_readiness_summary(
-    root: Path,
-    projection: dict[str, Any] | None = None,
-    inventory: tuple[Path, ...] | None = None,
-) -> dict[str, Any]:
-    """Compute a read-only executive AppForge readiness summary across all stages."""
-    workspace = Path(root).resolve()
-    inv = tuple(receipt_paths(workspace, "*.json")) if inventory is None else inventory
-    proj = projection or appforge_design_projection(workspace, inventory=inv)
-    statuses = _next_statuses(workspace, proj, inv)
-    init_latest = statuses["init"].get("latest") or {}
-    candidate = init_latest.get("candidate")
-    stale_set = set(_candidate_drift(statuses, candidate))
+def _readiness_stages(
+    statuses: dict[str, Any], stale_set: set[str]
+) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
     stages: list[dict[str, Any]] = []
     blockers: list[dict[str, str]] = []
     seen_blockers: set[tuple[str, str]] = set()
@@ -304,6 +294,23 @@ def appforge_readiness_summary(
                 "blockers": stage_msgs[:4],
             }
         )
+    return stages, blockers
+
+
+def appforge_readiness_summary(
+    root: Path,
+    projection: dict[str, Any] | None = None,
+    inventory: tuple[Path, ...] | None = None,
+) -> dict[str, Any]:
+    """Compute a read-only executive AppForge readiness summary across all stages."""
+    workspace = Path(root).resolve()
+    inv = tuple(receipt_paths(workspace, "*.json")) if inventory is None else inventory
+    proj = projection or appforge_design_projection(workspace, inventory=inv)
+    statuses = _next_statuses(workspace, proj, inv)
+    init_latest = statuses["init"].get("latest") or {}
+    candidate = init_latest.get("candidate")
+    stale_set = set(_candidate_drift(statuses, candidate))
+    stages, blockers = _readiness_stages(statuses, stale_set)
     dossier_rows = [s for s in stages if s["tier"] == "dossier"]
     support_rows = [s for s in stages if s["tier"] == "supporting"]
     dossier_done = sum(s["state"] == "done" for s in dossier_rows)

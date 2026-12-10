@@ -2457,6 +2457,20 @@ def _load_scan_source(
     return text
 
 
+def _finding_coordinate(row: dict[str, Any], name: str, default: int = 0) -> int:
+    value = row.get(name)
+    return int(value or default) if isinstance(value, int) else default
+
+
+def _finding_scan_order(row: dict[str, Any]) -> tuple[str, int, int, str]:
+    return (
+        str(row.get("path") or ""),
+        _finding_coordinate(row, "line"),
+        _finding_coordinate(row, "column"),
+        str(row.get("code") or row.get("rule_id") or ""),
+    )
+
+
 def attach_stable_finding_ids(
     findings: list[dict[str, Any]],
     workspace: Path | None = None,
@@ -2466,32 +2480,14 @@ def attach_stable_finding_ids(
     """Populate edit-stable ``finding_id`` and ``legacy_finding_id`` on scan findings."""
     sources = dict(file_contents or {})
     tree_cache: dict[str, ast.AST | None] = {}
-    indexed = list(enumerate(findings))
-    indexed.sort(
-        key=lambda item: (
-            str(item[1].get("path") or ""),
-            int(item[1].get("line") or 0)
-            if isinstance(item[1].get("line"), int)
-            else 0,
-            int(item[1].get("column") or 0)
-            if isinstance(item[1].get("column"), int)
-            else 0,
-            str(item[1].get("code") or item[1].get("rule_id") or ""),
-            item[0],
-        )
-    )
     ordinals: Counter[tuple[str, str, str, str]] = Counter()
-    for _idx, row in indexed:
+    for row in sorted(findings, key=_finding_scan_order):
         if row.get("lane_id") and row.get("finding_id"):
             continue
         rel_path = str(row.get("path") or "")
         rule = str(row.get("code") or row.get("rule_id") or "FINDING")
-        line = int(row.get("line") or 0) if isinstance(row.get("line"), int) else 0
-        end_line = (
-            int(row.get("end_line") or line)
-            if isinstance(row.get("end_line"), int)
-            else line
-        )
+        line = _finding_coordinate(row, "line")
+        end_line = _finding_coordinate(row, "end_line", line)
         source = _load_scan_source(rel_path, workspace, sources)
         is_py = rel_path.endswith(".py")
         symbol = (
