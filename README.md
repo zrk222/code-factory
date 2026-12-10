@@ -137,22 +137,28 @@ establish complete coverage. The default command can return 0 with
 
 ## What changed
 
-**Code Factory 0.52.5**
+**Code Factory 0.52.6**
 
-- **Faster scanning, doctor probes, testing & live Studio UX (#636):**
-  content-keyed protocol catalog caching, pruned security-sensor caching,
-  parallel `factory doctor` probes, plugin-isolated test runs, and a live
-  Studio UI showing brick-to-brick handoffs and highlighted KPI stats.
-- **Polyglot First Proof (#632):** reviewed before/after First Proof across
-  five project languages with clearer blocked and incomplete scan explanations
-  (#615).
-- **RED-TEAM MCP CLI wiring (#631):** `factory redteam wire`, `status`, and
-  `doctor` commands plus Graph Ops proof-link bindings (#629).
-- **Entitlement & offline audit hardening (#627, #628):** deletion-wins
-  webhook ordering, `sub`-scoped revocation, pinned trust roots, complete
-  fail-closed offline audit-surface coverage, and `[sigstore]` OIDC release
-  attestations.
-- [Changelog](CHANGELOG.md) · [Release notes](https://github.com/zrk222/code-factory/releases/tag/v0.52.5)
+- **Held-out recall & precision optimization (`hunter.v5`, #639):** hybrid
+  static-anchor seeding, overlapping monolith chunking (>180 lines), expanded
+  Q9 source scope (C/C++, Go, Java, Kotlin, C#, Swift, Rust, Perl, Elixir,
+  Scala, Lua, Shell), 1-hop cross-file caller packets, deterministic family
+  normalization, and high-precision confirmation (`confirm.md`).
+- **Full RED-TEAM MCP CLI & auth diagnostics (#640, #631):** `factory redteam`
+  now supports `wire`, `status`, `doctor`, `call`, `submit`, `jobs`, `report`,
+  and `drop-zone`, with explicit `UNAUTHORIZED` HTTP 401/403 remediation and
+  Graph Ops proof-link bindings (#629).
+- **Polyglot First Proof, updated `[factory]` pins & Sigstore attestations
+  (#637, #632, #638):** hardened 5-language First Proof performance & accuracy,
+  updated brick pins (`0.6.1`/`0.10.10`/`0.6.1`/`0.9.1`), Sigstore OIDC
+  `.sigstore.json` bundles and GitHub Build Provenance on release artifacts,
+  plus `nesbot/carbon` 3.15.2 security patch in the Blade test runtime.
+- **Faster scanning, doctor probes, testing, live Studio UX & hardening
+  (#636, #615, #627, #628):** content-keyed protocol catalog caching, parallel
+  `factory doctor` probes, live brick-to-brick Studio handoffs and KPI cards,
+  clearer blocked/incomplete scan explanations, entitlement hardening, and
+  complete fail-closed offline audit-surface coverage.
+- [Changelog](CHANGELOG.md) · [Release notes](https://github.com/zrk222/code-factory/releases/tag/v0.52.6)
 
 ## Reference
 

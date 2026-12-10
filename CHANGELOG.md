@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.52.6 (2026-12-09)
+- Held-out recall & precision optimization (`hunter.v5`): hybrid static-anchor seeding, overlapping monolith chunking, expanded Q9 source scope, 1-hop caller extraction (`caller-packets`), deterministic family normalization, and high-precision confirmation prompt (#639)
+- Full RED-TEAM MCP CLI (`factory redteam call/submit/jobs/report/drop-zone`) and explicit `UNAUTHORIZED` HTTP 401/403 remediation diagnostics (#640)
+- Polyglot First Proof 5-language performance & accuracy hardening, updated `[factory]` companion brick pins (`specline==0.6.1`, `forgeline==0.10.10`, `hsf==0.6.1`, `prestige==0.9.1`), and Sigstore OIDC release attestation + GitHub Build Provenance (#637)
+- Bump `nesbot/carbon` from 3.15.1 to 3.15.2 in `/deploy/deep-adapters/tests/blade-runtime` fixing CVE-2026-140253 / CVE-2026-141398 (#638)
+
 ## 0.52.5 (2026-12-09)
 - Optimize scanning, `factory doctor`, test execution, and Studio Live/Activity UX with brick-to-brick handoffs and KPI cards (#636)
 - RED-TEAM MCP CLI wiring: `factory redteam wire/status/doctor` (#631)

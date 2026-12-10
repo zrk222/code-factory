@@ -1,7 +1,7 @@
 {
   "title": "Code Factory: Polyglot Evidence for AI-Built Code",
-  "description": "Versioned source archive for Code Factory 0.52.5. The Janitor adds signed credential review and a human-owned incident runbook. This archive includes the Q8 held-out report and connects Studio intent to resumable assembly, verifies a compiled HSF artifact against acceptance cases, and records a 40-case held-out model review in which the precision gates passed and the second pass missed its recall target. It retains the TypeScript, Ruby, Go and PHP fixture evidence covering 541 annotated synthetic findings and the Blade runtime fixtures. The editor adapters target 1.4.0 in this archive. Licensed under MIT or Apache-2.0.",
-  "version": "0.52.5",
+  "description": "Versioned source archive for Code Factory 0.52.6. The Janitor adds signed credential review and a human-owned incident runbook. This archive includes the Q8 held-out report and connects Studio intent to resumable assembly, verifies a compiled HSF artifact against acceptance cases, and records a 40-case held-out model review in which the precision gates passed and the second pass missed its recall target. It retains the TypeScript, Ruby, Go and PHP fixture evidence covering 541 annotated synthetic findings and the Blade runtime fixtures. The editor adapters target 1.4.0 in this archive. Licensed under MIT or Apache-2.0.",
+  "version": "0.52.6",
   "creators": [
     {
       "name": "Katz, Richard"

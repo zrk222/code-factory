@@ -23,7 +23,7 @@ not turn a source merge into release approval.
 | Channel | Artifact or surface | Release path | Success evidence |
 | --- | --- | --- | --- |
 | GitHub | Source tag, wheel, sdist, media and any editor packages included in the selected release mode | Dispatch `publish.yml` with an existing draft tag; its protected publisher attaches the verified bundle and publishes the release after PyPI | Public release URL and green workflow |
-| PyPI | `factoryline-code-factory==0.52.5` | Trusted Publishing from `publish.yml` | PyPI project version and attestation |
+| PyPI | `factoryline-code-factory==0.52.6` | Trusted Publishing from `publish.yml` | PyPI project version and attestation |
 | Official MCP Registry | `io.github.zrk222/code-factory` local stdio descriptor | Post-PyPI GitHub OIDC job in `publish.yml` | Public registry entry and green registry job |
 | Hugging Face | Static Code Factory Space | Manually dispatch the `huggingface` environment workflow | Green Space workflow and public Space |
 | Zenodo | Versioned source archive under concept DOI | GitHub release integration | Public version record; concept DOI remains stable |
@@ -33,7 +33,16 @@ not turn a source merge into release approval.
 | OpenCode | Native `code-factory-opencode` plugin 0.1.0 | Build a self-contained module and install under `.opencode/plugins/`; publish a registry package only after registry authentication and independent receipt | Project plugin loads and CF/ForgeLine lanes run or report exact limits |
 | Product Hunt | Product page, gallery, and YouTube link | Signed-in maker editor | Public page visibly reflects the new copy/media |
 
-### Core 0.52.5 and editor 1.4.0
+### Core 0.52.6 and editor 1.4.0
+
+Core 0.52.6 upgrades the held-out lead hunter to `hunter.v5` (hybrid static
+anchors, monolith chunking, expanded Q9 source scope, 1-hop caller context,
+deterministic family normalization, and high-precision confirmation), completes
+the RED-TEAM MCP CLI (`call`, `submit`, `jobs`, `report`, `drop-zone`, plus
+`UNAUTHORIZED` diagnostics), hardens 5-language polyglot First Proof, updates
+the `[factory]` extra pins (SpecLine 0.6.1, ForgeLine 0.10.10, HSF 0.6.1,
+Prestige 0.9.1), applies Sigstore OIDC release attestations, and updates
+`nesbot/carbon` in the Blade test runtime.
 
 Core 0.52.5 includes verified HSF decision receipts, live brick handoffs,
 source-role classification for Janitor history leads, and more efficient signed

@@ -1092,6 +1092,10 @@ def test_monthly_cap_receipt_flag_rejects_wrong_tag(
         ("0.52.2", "Approve the 0.52.2 exception"),
         ("0.52.3", "APPROVED"),
         ("0.52.5", "APPROVE ALL EXCEPTIONS TO 0.52.5 RELEASES"),
+        (
+            "0.52.6",
+            "publish the new release 0.52.6 with all upgrades and polish included with optimized held-out recall/precision",
+        ),
     ],
 )
 def test_core_cadence_exception_is_owner_source_and_run_bound(

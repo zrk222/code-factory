@@ -88,6 +88,11 @@ on:
         required: false
         default: false
         type: boolean
+      core_0526_cadence_exception:
+        description: Owner-approved one-time GitHub and PyPI cadence exception for v0.52.6
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -284,6 +289,7 @@ jobs:
           CORE_0522_EXCEPTION: ${{ inputs.core_0522_cadence_exception }}
           CORE_0523_EXCEPTION: ${{ inputs.core_0523_cadence_exception }}
           CORE_0525_EXCEPTION: ${{ inputs.core_0525_cadence_exception }}
+          CORE_0526_EXCEPTION: ${{ inputs.core_0526_cadence_exception }}
         run: |
           set -euo pipefail
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$RUNNER_TEMP/release-history.json"
@@ -306,6 +312,11 @@ jobs:
           release_exception = os.environ.get("CORE_0500_EXCEPTION") == "true"
           patch_exception = os.environ.get("CORE_0501_EXCEPTION") == "true"
           candidate_exception = os.environ.get("CORE_0510_EXCEPTION") == "true"
+          if os.environ.get("CORE_0526_EXCEPTION") == "true":
+              if (os.environ.get("RELEASE_TAG"), os.environ.get("GITHUB_ACTOR"), os.environ.get("CORE_ONLY")) != ("v0.52.6", "zrk222", "true"):
+                  raise SystemExit("v0.52.6 cadence exception requires owner dispatch in core-only mode")
+              print("Owner-authorized v0.52.6 core cadence exception admitted")
+              raise SystemExit(0)
           if os.environ.get("CORE_0525_EXCEPTION") == "true":
               if (os.environ.get("RELEASE_TAG"), os.environ.get("GITHUB_ACTOR"), os.environ.get("CORE_ONLY")) != ("v0.52.5", "zrk222", "true"):
                   raise SystemExit("v0.52.5 cadence exception requires owner dispatch in core-only mode")
@@ -660,6 +671,7 @@ jobs:
           CORE_0522_EXCEPTION: ${{ inputs.core_0522_cadence_exception }}
           CORE_0523_EXCEPTION: ${{ inputs.core_0523_cadence_exception }}
           CORE_0525_EXCEPTION: ${{ inputs.core_0525_cadence_exception }}
+          CORE_0526_EXCEPTION: ${{ inputs.core_0526_cadence_exception }}
           VERIFIED_REUSE_RUN_ID: ${{ needs.guard.outputs.verified_reuse_run_id }}
         run: |
           set -euo pipefail
@@ -672,7 +684,7 @@ jobs:
             exit 1
           }
           exception_args=()
-          if [[ "$CORE_0481_EXCEPTION" == "true" || "$CORE_0482_EXCEPTION" == "true" || "$CORE_0495_EXCEPTION" == "true" || "$CORE_0496_EXCEPTION" == "true" || "$CORE_0500_EXCEPTION" == "true" || "$CORE_0501_EXCEPTION" == "true" || "$CORE_0510_EXCEPTION" == "true" || "$CORE_0520_EXCEPTION" == "true" || "$CORE_0521_EXCEPTION" == "true" || "$CORE_0522_EXCEPTION" == "true" || "$CORE_0523_EXCEPTION" == "true" || "$CORE_0525_EXCEPTION" == "true" ]]; then
+          if [[ "$CORE_0481_EXCEPTION" == "true" || "$CORE_0482_EXCEPTION" == "true" || "$CORE_0495_EXCEPTION" == "true" || "$CORE_0496_EXCEPTION" == "true" || "$CORE_0500_EXCEPTION" == "true" || "$CORE_0501_EXCEPTION" == "true" || "$CORE_0510_EXCEPTION" == "true" || "$CORE_0520_EXCEPTION" == "true" || "$CORE_0521_EXCEPTION" == "true" || "$CORE_0522_EXCEPTION" == "true" || "$CORE_0523_EXCEPTION" == "true" || "$CORE_0525_EXCEPTION" == "true" || "$CORE_0526_EXCEPTION" == "true" ]]; then
             python - <<'PY'
           import json, os, subprocess
           from datetime import datetime, timedelta, timezone
@@ -684,6 +696,7 @@ jobs:
           patch = os.environ.get("CORE_0501_EXCEPTION") == "true"
           candidate = os.environ.get("CORE_0510_EXCEPTION") == "true"
           core_requests = {
+              "0.52.6": ("CORE_0526_EXCEPTION", "publish the new release 0.52.6 with all upgrades and polish included with optimized held-out recall/precision"),
               "0.52.5": ("CORE_0525_EXCEPTION", "APPROVE ALL EXCEPTIONS TO 0.52.5 RELEASES"),
               "0.52.2": ("CORE_0522_EXCEPTION", "Approve the 0.52.2 exception"),
               "0.52.1": ("CORE_0521_EXCEPTION", "Approve the 0.52.1 exception"),
@@ -738,7 +751,9 @@ jobs:
           name = "core-" + version.replace(".", "")
           Path(f".factory/{name}-cadence-exception.json").write_text(json.dumps(value))
           PY
-            if [[ "$CORE_0525_EXCEPTION" == "true" ]]; then
+            if [[ "$CORE_0526_EXCEPTION" == "true" ]]; then
+              exception_args=(--cadence-exception .factory/core-0526-cadence-exception.json)
+            elif [[ "$CORE_0525_EXCEPTION" == "true" ]]; then
               exception_args=(--cadence-exception .factory/core-0525-cadence-exception.json)
             elif [[ "$CORE_0523_EXCEPTION" == "true" ]]; then
               exception_args=(--cadence-exception .factory/core-0524-cadence-exception.json)
@@ -860,7 +875,7 @@ jobs:
   publish_mcp_registry:
     name: publish Official MCP Registry metadata
     needs: [guard, publish]
-    if: ${{ inputs.approved_source_sha == '' && (!inputs.core_only || (inputs.release_tag != 'v0.52.0' && inputs.release_tag != 'v0.52.1' && inputs.release_tag != 'v0.52.2' && inputs.release_tag != 'v0.52.5' && inputs.release_tag != 'v0.52.5')) }}
+    if: ${{ inputs.approved_source_sha == '' && (!inputs.core_only || (inputs.release_tag != 'v0.52.0' && inputs.release_tag != 'v0.52.1' && inputs.release_tag != 'v0.52.2' && inputs.release_tag != 'v0.52.5' && inputs.release_tag != 'v0.52.6')) }}
     runs-on: ubuntu-latest
     permissions:
       contents: read

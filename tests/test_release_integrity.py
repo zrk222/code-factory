@@ -241,7 +241,7 @@ def test_publish_0496_guard_keeps_cooldown_cap_and_exact_owner(
             exec(compile(code, str(WORKFLOW), "exec"), {})
 
 
-@pytest.mark.parametrize("version", ["0.49.6", "0.50.0", "0.50.1", "0.52.5"])
+@pytest.mark.parametrize("version", ["0.49.6", "0.50.0", "0.50.1", "0.52.5", "0.52.6"])
 def test_publish_core_exception_record_binds_request_and_candidate_sha(
     tmp_path, monkeypatch, version
 ):
@@ -266,6 +266,7 @@ def test_publish_core_exception_record_binds_request_and_candidate_sha(
         "CORE_0501_EXCEPTION": "true" if version == "0.50.1" else "false",
         "CORE_0523_EXCEPTION": "false",
         "CORE_0525_EXCEPTION": "true" if version == "0.52.5" else "false",
+        "CORE_0526_EXCEPTION": "true" if version == "0.52.6" else "false",
         "CORE_ONLY": "true",
     }.items():
         monkeypatch.setenv(key, value)
@@ -293,18 +294,23 @@ def test_publish_core_exception_record_binds_request_and_candidate_sha(
         monkeypatch.setenv("CORE_ONLY", "false")
         with pytest.raises(SystemExit, match="core-only"):
             exec(compile(code, str(WORKFLOW), "exec"), {})
-    elif version == "0.52.5":
-        assert record["request"] == "APPROVE ALL EXCEPTIONS TO 0.52.5 RELEASES"
-        assert record["scope"] == ["core 0.52.5"]
+    elif version in {"0.52.5", "0.52.6"}:
+        expected_req = (
+            "APPROVE ALL EXCEPTIONS TO 0.52.5 RELEASES"
+            if version == "0.52.5"
+            else "publish the new release 0.52.6 with all upgrades and polish included with optimized held-out recall/precision"
+        )
+        assert record["request"] == expected_req
+        assert record["scope"] == [f"core {version}"]
         text = WORKFLOW.read_text(encoding="utf-8")
-        assert text.count('"0.52.5":') == 1
+        assert text.count(f'"{version}":') == 1
         train = json.loads(
             (WORKFLOW.parents[2] / "release-train.json").read_text(encoding="utf-8")
         )
         registered = [
             item
             for item in train["cadence"]["one_time_exceptions"]
-            if item.get("candidate_tag") == "v0.52.5"
+            if item.get("candidate_tag") == f"v{version}"
         ]
         assert len(registered) == 1
         assert registered[0]["owner_request"] == record["request"]
