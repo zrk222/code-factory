@@ -1776,30 +1776,30 @@ def sync_proof_issues(
         rows = (
             _sync_preview(root, context, proof, connection, python) if complete else []
         )
-    review_required = sum(row["action"].endswith("_REVIEW_REQUIRED") for row in rows)
     return _issue_save(
-        root,
-        {
-            "schema": ISSUE_SYNC_SCHEMA,
-            "provider": "linear",
-            "gate": "first-proof" if test else "python-static",
-            "head": head,
-            "proof_receipt_sha256": receipt,
-            "team": team,
-            "proof_outcome": "GAP"
-            if findings
-            else "CHECK_PASSED"
-            if cleared
-            else "INCOMPLETE",
-            "state": "INCOMPLETE"
-            if not complete
-            else "REVIEW_REQUIRED"
-            if apply and review_required
-            else "APPLIED"
-            if apply
-            else "PREVIEW",
-            "review_required": review_required,
-            "actions": rows,
-        },
-        "sync",
+        root, _sync_receipt("linear", context, proof, rows, complete, apply), "sync"
     )
+
+
+def _sync_receipt(provider, context, proof, rows, complete, apply):
+    review_required = sum(row["action"].endswith("_REVIEW_REQUIRED") for row in rows)
+    if not complete:
+        state = "INCOMPLETE"
+    elif not apply:
+        state = "PREVIEW"
+    else:
+        state = "REVIEW_REQUIRED" if review_required else "APPLIED"
+    return {
+        "schema": ISSUE_SYNC_SCHEMA,
+        "provider": provider,
+        "gate": "first-proof" if proof["test"] else "python-static",
+        "head": context["head"],
+        "proof_receipt_sha256": context["receipt"],
+        "team": context["team"],
+        "proof_outcome": "GAP"
+        if proof["findings"]
+        else ("CHECK_PASSED" if proof["cleared"] else "INCOMPLETE"),
+        "state": state,
+        "review_required": review_required,
+        "actions": rows,
+    }

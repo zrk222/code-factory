@@ -3494,15 +3494,24 @@ def run_first_proof_on_repo(
         "original": destination / "work" / "original",
         "broken": destination / "work" / "broken",
     }
-    tried, chosen = _first_proof_search(workspace, destination, setup, candidates)
-    if chosen is None and from_path and _first_proof_can_retry(interpreter, tried):
-        setup["python"] = sys.executable
-        tried, chosen = _first_proof_search(workspace, destination, setup, candidates)
+    tried, chosen = _first_proof_search_with_retry(
+        workspace, destination, setup, candidates, from_path=from_path
+    )
     if chosen is None:
         raise _first_proof_not_runnable(tried, setup["python"])
     return _first_proof_finish(
         workspace, destination, chosen, tried, setup["python"], instant
     )
+
+
+def _first_proof_search_with_retry(
+    workspace, destination, setup, candidates, *, from_path
+):
+    tried, chosen = _first_proof_search(workspace, destination, setup, candidates)
+    if chosen is None and from_path and _first_proof_can_retry(setup["python"], tried):
+        setup["python"] = sys.executable
+        return _first_proof_search(workspace, destination, setup, candidates)
+    return tried, chosen
 
 
 def _first_proof_can_retry(interpreter: str, tried: list[dict[str, Any]]) -> bool:
