@@ -10,6 +10,7 @@
 // W/cases/<GHSA>/diff.patch and the old side of every file with old hunk lines (test paths,
 // symlinks, submodules and files over MAX_FILE_BYTES skipped) under W/cases/<GHSA>/old/.
 import { execFile } from 'node:child_process';
+import { availableParallelism } from 'node:os';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -204,7 +205,7 @@ async function pool(items, jobs, run) {
   return out;
 }
 
-export async function huntSources(manifest, { workdir, repoBase, jobs = 4, withCallers = false }) {
+export async function huntSources(manifest, { workdir, repoBase, jobs = Math.min(12, Math.max(4, availableParallelism())), withCallers = false }) {
   const manifestDigest = validateRecallManifest(manifest);
   const cases = await pool(manifest.cases, jobs, row => huntCase(row, { workdir, repoBase, withCallers }));
   const counts = {};
@@ -217,7 +218,7 @@ function cliOptions(args) {
   const option = name => { const index = args.indexOf(`--${name}`); return index < 0 ? null : args[index + 1] ?? null; };
   const [manifest, workdir, out] = ['manifest', 'workdir', 'out'].map(option);
   if (!manifest || !workdir || !out) throw new HuntSourcesUsageError('--manifest, --workdir and --out are required');
-  const jobs = Number(option('jobs') ?? 4);
+  const jobs = Number(option('jobs') ?? Math.min(12, Math.max(4, availableParallelism())));
   if (!Number.isInteger(jobs) || jobs < 1 || jobs > 16) throw new HuntSourcesUsageError('--jobs must be 1..16');
   return { manifest, workdir, out, jobs, repoBase: option('repo-base') ?? undefined, withCallers: args.includes('--with-callers') };
 }
