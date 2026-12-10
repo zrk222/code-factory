@@ -1422,3 +1422,24 @@ def test_security_configuration_size_guard_is_pinned_without_raising_prior_limit
     assert file_size_guard_is_pinned(guard)
     guard["files"]["factoryline/security_configuration.py"]["max_lines"] += 1
     assert not file_size_guard_is_pinned(guard)
+
+
+def test_readme_changelog_freshness_and_sigstore_release_attestation():
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    publish = (ROOT / ".github/workflows/publish.yml").read_text(encoding="utf-8")
+    attest = (ROOT / ".github/workflows/attest-release.yml").read_text(encoding="utf-8")
+
+    for pr_ref in ("#627", "#631", "#632", "#636"):
+        assert pr_ref in readme, f"README.md missing {pr_ref}"
+        assert pr_ref in changelog, f"CHANGELOG.md missing {pr_ref}"
+
+    for workflow_name, workflow in (
+        ("publish.yml", publish),
+        ("attest-release.yml", attest),
+    ):
+        assert '".[sigstore]"' in workflow, workflow_name
+        assert "python -m sigstore sign --bundle" in workflow, workflow_name
+        assert "python -m sigstore verify identity" in workflow, workflow_name
+        assert "attestations: write" in workflow, workflow_name
+        assert ".sigstore.json" in workflow, workflow_name

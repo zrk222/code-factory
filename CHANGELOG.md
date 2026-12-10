@@ -1,10 +1,10 @@
 # Changelog
 
 ## 0.52.5 (2026-12-09)
-- RED-TEAM MCP CLI wiring: factory redteam wire/status/doctor (#631)
-- Entitlement hardening: deletion-wins ordering, sub-scoped revocation, pinned trust root, renewal/subject alignment, commercial settlement hardening (#627)
+- Optimize scanning, `factory doctor`, test execution, and Studio Live/Activity UX with brick-to-brick handoffs and KPI cards (#636)
+- RED-TEAM MCP CLI wiring: `factory redteam wire/status/doctor` (#631)
+- Entitlement hardening: deletion-wins ordering, `sub`-scoped revocation, pinned trust root, renewal/subject alignment, commercial settlement hardening (#627)
 - Polyglot First Proof across five project languages (#632)
-
 - Explain blocked and incomplete first-run scans (#615)
 - 0.52.5 one-time cadence exception (report-only lane removed) (#622)
 - 0.52.4 monthly-cap override completion (#623)

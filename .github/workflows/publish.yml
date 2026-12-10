@@ -500,6 +500,7 @@ jobs:
     permissions:
       contents: write
       id-token: write
+      attestations: write
       actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -792,6 +793,31 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      - name: Sign and verify release artifacts with Sigstore
+        env:
+          CERT_IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/publish.yml@refs/heads/main
+          CERT_OIDC_ISSUER: https://token.actions.githubusercontent.com
+        run: |
+          set -euo pipefail
+          python -m pip install ".[sigstore]"
+          mkdir -p release-bundle/attestations
+          for artifact in release-bundle/python/*.whl release-bundle/python/*.tar.gz release-bundle/release-preflight.json; do
+            test -f "$artifact"
+            bundle="release-bundle/attestations/$(basename "$artifact").sigstore.json"
+            python -m sigstore sign --bundle "$bundle" "$artifact"
+            python -m sigstore verify identity "$artifact" \
+              --bundle "$bundle" \
+              --cert-identity "$CERT_IDENTITY" \
+              --cert-oidc-issuer "$CERT_OIDC_ISSUER"
+          done
+
+      - name: Attest Python release distributions with GitHub build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            release-bundle/python/*.whl
+            release-bundle/python/*.tar.gz
+
       - name: Attach distributions to GitHub release
         env:
           CORE_ONLY: ${{ inputs.core_only }}
@@ -809,7 +835,7 @@ jobs:
           if [[ "$CORE_ONLY" != "true" ]]; then
             editor_assets=(release-bundle/editors/*)
           fi
-          gh release upload "$RELEASE_TAG" release-bundle/python/* "${editor_assets[@]}" docs/assets/factoryline-logo-480.png docs/assets/marketplace/factoryline-0.44-live-dashboard.png docs/assets/marketplace/factoryline-jetbrains-0.44-all-controls.jpg docs/assets/marketplace/factoryline-jetbrains-0.44-in-action.jpg docs/assets/marketplace/factoryline-60-day-personal-case-study.png docs/assets/marketplace/code-factory-60-day-personal-case-study.png docs/assets/marketplace/factory-studio-mvp-1280x800.png docs/assets/marketplace/graph-ops-studio-1280x800.png docs/assets/marketplace/graph-ops-proofsearch.png docs/assets/marketplace/graph-ops-proofsearch-controls.png docs/assets/marketplace/graph-ops-evidence-frontier.png docs/assets/*.svg docs/assets/verify-policy.gif --clobber
+          gh release upload "$RELEASE_TAG" release-bundle/python/* "${editor_assets[@]}" release-bundle/release-preflight.json release-bundle/attestations/*.sigstore.json docs/assets/factoryline-logo-480.png docs/assets/marketplace/factoryline-0.44-live-dashboard.png docs/assets/marketplace/factoryline-jetbrains-0.44-all-controls.jpg docs/assets/marketplace/factoryline-jetbrains-0.44-in-action.jpg docs/assets/marketplace/factoryline-60-day-personal-case-study.png docs/assets/marketplace/code-factory-60-day-personal-case-study.png docs/assets/marketplace/factory-studio-mvp-1280x800.png docs/assets/marketplace/graph-ops-studio-1280x800.png docs/assets/marketplace/graph-ops-proofsearch.png docs/assets/marketplace/graph-ops-proofsearch-controls.png docs/assets/marketplace/graph-ops-evidence-frontier.png docs/assets/*.svg docs/assets/verify-policy.gif --clobber
 
       - name: Publish package distributions to PyPI
         uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33

@@ -1,0 +1,111 @@
+name: attest-release
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Published release tag (vMAJOR.MINOR.PATCH) whose PyPI-matched distributions should be attested with Sigstore
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: attest-release-${{ inputs.release_tag }}
+  cancel-in-progress: false
+
+jobs:
+  attest:
+    name: sign and attest published release distributions
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.12"
+
+      - name: Install Code Factory with the sigstore extra
+        run: python -m pip install ".[sigstore]"
+
+      - name: Download published release distributions and verify exact PyPI SHA-256 parity
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == "refs/heads/main" ]] || {
+            echo "Dispatch release attestation from protected main." >&2
+            exit 1
+          }
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+            echo "RELEASE_TAG must use vMAJOR.MINOR.PATCH." >&2
+            exit 1
+          }
+          is_draft="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft')"
+          [[ "$is_draft" == "false" ]] || {
+            echo "Only published GitHub releases may be attested by attest-release.yml." >&2
+            exit 1
+          }
+          version="${RELEASE_TAG#v}"
+          mkdir -p release-attest/dists release-attest/bundles
+          gh release download "$RELEASE_TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern "factoryline_code_factory-${version}-py3-none-any.whl" \
+            --pattern "factoryline_code_factory-${version}.tar.gz" \
+            --dir release-attest/dists
+          python - "$version" <<'PY'
+          import hashlib, json, sys
+          from pathlib import Path
+          from urllib.request import urlopen
+
+          version = sys.argv[1]
+          with urlopen(f"https://pypi.org/pypi/factoryline-code-factory/{version}/json", timeout=20) as response:
+              pypi = json.load(response)
+          expected = {row["filename"]: row["digests"]["sha256"] for row in pypi["urls"]}
+          for artifact in sorted(Path("release-attest/dists").iterdir()):
+              digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
+              if expected.get(artifact.name) != digest:
+                  raise SystemExit(f"SHA-256 mismatch for {artifact.name}: {digest} != {expected.get(artifact.name)}")
+              print(f"VERIFIED_PYPI_SHA256 {artifact.name}={digest}")
+          PY
+
+      - name: Sign and verify distributions with the sigstore extra
+        env:
+          CERT_IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/attest-release.yml@refs/heads/main
+          CERT_OIDC_ISSUER: https://token.actions.githubusercontent.com
+        run: |
+          set -euo pipefail
+          for artifact in release-attest/dists/*.whl release-attest/dists/*.tar.gz; do
+            test -f "$artifact"
+            bundle="release-attest/bundles/$(basename "$artifact").sigstore.json"
+            python -m sigstore sign --bundle "$bundle" "$artifact"
+            python -m sigstore verify identity "$artifact" \
+              --bundle "$bundle" \
+              --cert-identity "$CERT_IDENTITY" \
+              --cert-oidc-issuer "$CERT_OIDC_ISSUER"
+            echo "SIGSTORE_VERIFIED=$(basename "$bundle")"
+          done
+
+      - name: Publish GitHub build-provenance attestations
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            release-attest/dists/*.whl
+            release-attest/dists/*.tar.gz
+
+      - name: Attach Sigstore bundles to the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          gh release upload "$RELEASE_TAG" release-attest/bundles/*.sigstore.json --clobber

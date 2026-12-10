@@ -139,15 +139,19 @@ establish complete coverage. The default command can return 0 with
 
 **Code Factory 0.52.5**
 
-- The Janitor adds signed credential review, Git history tracing, and a
-  human-owned incident runbook. Start with `factory ops janitor keygen`.
-- Sink coverage supplies review leads for signed deep audits. The Q8 study
-  reports the static and model-assisted results separately.
-- The T3 Code integration binds mission and proof status to the active thread
-  and worktree. The installed wheel also includes the lead hunter's source fetcher.
-- Studio shows live brick handoffs and verified HSF decisions. Local OpenGrep
-  skips redundant launches for inapplicable rules while retaining signed profile
-  and per-rule evidence.
+- **Faster scanning, doctor probes, testing & live Studio UX (#636):**
+  content-keyed protocol catalog caching, pruned security-sensor caching,
+  parallel `factory doctor` probes, plugin-isolated test runs, and a live
+  Studio UI showing brick-to-brick handoffs and highlighted KPI stats.
+- **Polyglot First Proof (#632):** reviewed before/after First Proof across
+  five project languages with clearer blocked and incomplete scan explanations
+  (#615).
+- **RED-TEAM MCP CLI wiring (#631):** `factory redteam wire`, `status`, and
+  `doctor` commands plus Graph Ops proof-link bindings (#629).
+- **Entitlement & offline audit hardening (#627, #628):** deletion-wins
+  webhook ordering, `sub`-scoped revocation, pinned trust roots, complete
+  fail-closed offline audit-surface coverage, and `[sigstore]` OIDC release
+  attestations.
 - [Changelog](CHANGELOG.md) · [Release notes](https://github.com/zrk222/code-factory/releases/tag/v0.52.5)
 
 ## Reference

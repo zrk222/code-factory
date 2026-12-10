@@ -74,10 +74,10 @@ Changelog = "https://github.com/zrk222/code-factory/releases"
 
 [project.optional-dependencies]
 factory = [
-  "code-factory-1-spec==0.6.0",
-  "code-factory-2-forge==0.10.9",
-  "code-factory-3-compile==0.6.0",
-  "code-factory-4-design==0.9.0",
+  "code-factory-1-spec==0.6.1",
+  "code-factory-2-forge==0.10.10",
+  "code-factory-3-compile==0.6.1",
+  "code-factory-4-design==0.9.1",
 ]
 issues = ["keyring>=25,<26", "truststore>=0.10,<1"]
 blade = ["tree-sitter==0.27.0; python_version >= '3.11'"]
