@@ -1,15 +1,21 @@
 # Current product visuals
 
-The current lead captures were taken on October 16, 2026 using installed local
-Code Factory `0.48.2+local.c5acb91`. They are prepared for GitHub and platform
-previews; preparation does not establish publication on each platform.
-Product surfaces use actual local product captures and the
-current FactoryLine identity asset—never
-concept art, recreated dashboards, or made-up activity counts. The operational
-proof loop is explicitly an editorial workflow diagram, never a recreated
-product interface.
+Use actual product results for public previews. The First Proof animation
+reformats output from the released CLI. The operational proof loop illustrates
+how the tools work together.
 
-## Current lead captures
+## First Proof on GitHub
+
+![First Proof shows the Boolean test missing a broken checkout and the behavior assertion catching it](assets/first-proof-live-demo.gif)
+
+The GitHub README and Overview use this six-second animation of the bundled
+Code Factory 0.52.6 free-shipping run. The [shareable card](assets/first-proof-demo-proof-card.json)
+records the missed bug on the sampled test. The broader [workflow demo](OVERVIEW.md)
+shows how the five bricks challenge and verify evidence.
+
+## October 16, 2026 captures
+
+These Studio screens were captured using `0.48.2+local.c5acb91`.
 
 ![CF Studio product mission: a labelled fictional book-sharing example](assets/marketplace/cf-product-mission-20261016.jpg)
 
@@ -59,9 +65,8 @@ the JUnit report is local and has no current-candidate binding.
 
 ![Annotated local Graph Ops capture with labels for run state, telemetry, evidence actions, and the read-only boundary](assets/marketplace/graph-ops-live-annotated.png)
 
-The GitHub README includes this labeled explainer only as a supplement. The
-labels were added to the actual capture below; use the original when exact UI
-pixels are required.
+This labeled explainer is based on the capture below. Use the original when
+exact UI pixels are required.
 
 ![Actual FactoryLine 0.44 Graph Ops dashboard showing a waiting-for-human assembly, live telemetry, and evidence-backed next actions](assets/marketplace/factoryline-0.44-live-dashboard.png)
 
@@ -124,7 +129,7 @@ explicitly unverified, and the UI permits copy, export, and validation only.
 
 ![Code Factory operational proof loop: scope work, inspect proof gaps, bind evidence, then show the reviewer one next action](assets/operational-proof-loop-1600x900.png)
 
-Use this **editorial diagram** in articles, comments, and documentation when a
+Use this **editorial workflow diagram** in articles, comments, and documentation when a
 reader needs the workflow before they need a UI walkthrough. It summarizes the
 current local-first boundary: Code Factory scopes work, finds proof gaps, binds
 supplied evidence, and presents Graph Ops for a human decision. It is not a
