@@ -297,6 +297,38 @@ def test_native_xml_requires_named_assertion(tmp_path, language, extension):
         )
 
 
+def test_swift_native_trial_leaves_xctest_discovery_to_swiftpm(tmp_path, monkeypatch):
+    import shutil
+
+    from factoryline import e2e_proof, runtime_audit_process
+
+    sdk = tmp_path / "Windows.sdk"
+    monkeypatch.setattr(e2e_proof, "_windows_swift_sdk", lambda: sdk)
+    monkeypatch.setattr(
+        shutil, "which", lambda name: "swift" if name == "swift" else None
+    )
+
+    def run(argv, cwd, timeout, workdir, *, stdout_path, swift_sdk):
+        assert "--sdk" not in argv
+        assert swift_sdk == sdk
+        assert argv[0:2] == ["swift", "test"]
+        return {"exit_code": None}
+
+    monkeypatch.setattr(runtime_audit_process, "run_bounded_command", run)
+    result = e2e_proof._native_trial(
+        tmp_path,
+        "baseline",
+        {},
+        {
+            "language": "swift",
+            "test_path": "Tests/ShippingTests.swift",
+            "test_name": "testFree",
+        },
+    )
+
+    assert result["observation"] == "incomplete"
+
+
 def test_java_native_trial_uses_bounded_disposable_maven_cache(tmp_path, monkeypatch):
     import shutil
 
