@@ -14,6 +14,7 @@ import binascii
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 from typing import Any
 from dataclasses import dataclass
@@ -972,6 +973,8 @@ ENTITLEMENT_PAYLOAD_TYPE = "application/vnd.factory.commercial.entitlement.v1+js
 PRODUCT = "code-factory"
 TRUST_ROOT_FILENAME = "commercial-trust-root.json"
 ENTITLEMENTS_DIR = "entitlements"
+ACTIVATION_BINDING_FILENAME = "activation.json"
+ACTIVATION_BINDING_SCHEMA = "factory.commercial.activation.v1"
 
 
 class CommercialEntitlementError(PrefixedCodedRuntimeError):
@@ -1301,14 +1304,132 @@ def load_entitlements(home: str | Path | None = None) -> list[Entitlement]:
     return valid
 
 
+def normalize_commercial_subject(value: str) -> str:
+    """Trim and collapse internal whitespace for a human seat subject."""
+    return " ".join(str(value or "").split())
+
+
 def _subject_key(value: str) -> str:
-    """Normalize a seat subject for comparison (case/whitespace-insensitive)."""
-    return " ".join(str(value or "").split()).casefold()
+    """Normalize a seat subject for comparison (case/whitespace/angle-email)."""
+    cleaned = normalize_commercial_subject(value)
+    match = re.search(r"<([^<>@\s]+@[^<>@\s]+)>", cleaned)
+    if match:
+        cleaned = match.group(1)
+    return cleaned.casefold()
 
 
 def subject_matches(left: str, right: str) -> bool:
     """Public predicate matching the coverage rule for seat subjects."""
     return _subject_key(left) == _subject_key(right)
+
+
+def entitlement_lifecycle(
+    entitlement: Entitlement,
+    *,
+    now: datetime,
+    refresh_window_days: int = 7,
+) -> dict[str, Any]:
+    """Classify an entitlement's validity window and whether renewal refresh is due."""
+    current = _commercial_entitlement_utc(now)
+    if current < entitlement.not_before:
+        return {
+            "status": "not_yet_valid",
+            "days_remaining": None,
+            "needs_refresh": False,
+        }
+    seconds_left = (entitlement.not_after - current).total_seconds()
+    days_remaining = round(seconds_left / 86400.0, 2)
+    if current > entitlement.not_after:
+        return {
+            "status": "expired",
+            "days_remaining": days_remaining,
+            "needs_refresh": True,
+        }
+    if seconds_left <= max(0, int(refresh_window_days)) * 86400:
+        return {
+            "status": "expiring_soon",
+            "days_remaining": days_remaining,
+            "needs_refresh": True,
+        }
+    return {
+        "status": "active",
+        "days_remaining": days_remaining,
+        "needs_refresh": False,
+    }
+
+
+def save_activation_binding(
+    *,
+    service_url: str,
+    license_key: str,
+    subject: str,
+    entitlement_id: str,
+    not_after: str,
+    home: str | Path | None = None,
+) -> Path:
+    """Atomically store service URL + license key metadata for non-interactive renewal refresh."""
+    base = _commercial_store_home(home)
+    base.mkdir(parents=True, exist_ok=True)
+    target = base / ACTIVATION_BINDING_FILENAME
+    payload = {
+        "schema": ACTIVATION_BINDING_SCHEMA,
+        "service_url": str(service_url).rstrip("/"),
+        "license_key": str(license_key).strip(),
+        "subject": normalize_commercial_subject(subject),
+        "entitlement_id": str(entitlement_id).strip(),
+        "not_after": str(not_after).strip(),
+        "updated_at": _now(),
+    }
+    tmp = target.with_name(f"{target.name}.{os.getpid()}.tmp")
+    tmp.write_text(
+        json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    try:
+        os.chmod(tmp, 0o600)
+    except OSError:
+        pass
+    os.replace(tmp, target)
+    return target
+
+
+def load_activation_binding(home: str | Path | None = None) -> dict[str, Any] | None:
+    """Load the saved activation binding for automatic/manual renewal refresh, if valid."""
+    target = _commercial_store_home(home) / ACTIVATION_BINDING_FILENAME
+    if not target.is_file():
+        return None
+    try:
+        data = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+        return None
+    if not isinstance(data, dict) or data.get("schema") != ACTIVATION_BINDING_SCHEMA:
+        return None
+    url = str(data.get("service_url") or "").strip().rstrip("/")
+    key = str(data.get("license_key") or "").strip()
+    if not url or not key:
+        return None
+    return {**data, "service_url": url, "license_key": key}
+
+
+def mismatched_entitlement_for(
+    entitlements: list["Entitlement"],
+    *,
+    subject: str,
+    product: str,
+    version: str,
+    now: datetime,
+) -> "Entitlement | None":
+    """Return the newest active entitlement bound to a different subject (for diagnostics)."""
+    current = _commercial_entitlement_utc(now)
+    subject_id = _subject_key(subject)
+    candidates = [
+        e
+        for e in entitlements
+        if _subject_key(e.subject) != subject_id
+        and e.product == product
+        and version_in_range(version, e.version_min, e.version_max)
+        and e.not_before <= current <= e.not_after
+    ]
+    return max(candidates, key=lambda e: e.not_after) if candidates else None
 
 
 def expired_entitlement_for(
