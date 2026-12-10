@@ -6,6 +6,21 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 const projects = {
+  rust: {
+    source: ["src/lib.rs", "pub fn free(total: i32) -> bool { total >= 50 }\n"],
+    test: ["tests/shipping.rs", "#[test]\nfn test_free() {\n    assert!(shipping::free(50));\n}\n"],
+    name: "test_free",
+    extra: {
+      "Cargo.toml": '[package]\nname = "shipping"\nversion = "0.1.0"\nedition = "2021"\n',
+      "Cargo.lock": 'version = 3\n\n[[package]]\nname = "shipping"\nversion = "0.1.0"\n',
+    },
+  },
+  swift: {
+    source: ["Sources/Shipping/Shipping.swift", "public func free(_ total: Int) -> Bool { total >= 50 }\n"],
+    test: ["Tests/ShippingTests/ShippingTests.swift", "import XCTest\nimport Shipping\nfinal class ShippingTests: XCTestCase {\n    func testFree() { XCTAssertTrue(free(50)) }\n}\n"],
+    name: "testFree",
+    extra: {"Package.swift": '// swift-tools-version: 5.9\nimport PackageDescription\nlet package = Package(name: "Shipping", targets: [.target(name: "Shipping"), .testTarget(name: "ShippingTests", dependencies: ["Shipping"])])\n'},
+  },
   ruby: {
     source: ["shipping.rb", "def free(total)\n  total >= 50\nend\n"],
     test: ["shipping_test.rb", 'require_relative "shipping"\nrequire "minitest/autorun"\nclass ShippingTest < Minitest::Test\n  def test_free\n    assert free(50)\n  end\nend\n'],
@@ -44,7 +59,7 @@ function write(root, name, contents) {
 
 function qualify(language) {
   const project = projects[language];
-  assert.ok(project, "select ruby, go, php or java");
+  assert.ok(project, "select ruby, go, php, java, rust or swift");
   const root = mkdtempSync(join(tmpdir(), "cf-native-project-"));
   try {
     const [source, original] = project.source;

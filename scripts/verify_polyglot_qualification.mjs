@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { assertStructuralParity, javaStructuralFixture, verifyJavaLegacyTls, verifyGoBuildOptions, verifyGoPeerCertificate, verifyStructuralBundle } from './verify_codeql_structural.mjs';
+import { assertStructuralParity, javaStructuralFixture, rustStructuralFixture, verifyJavaLegacyTls, verifyGoBuildOptions, verifyGoPeerCertificate, verifyStructuralBundle } from './verify_codeql_structural.mjs';
 import { verifyRuleMutation } from './semgrep_mutation_controls.mjs';
 
 const hash = value => createHash('sha256').update(value).digest('hex');
@@ -15,6 +15,7 @@ const receiptNames = {
   ruby: ['codeql-ruby-verification', 'codeql-ruby-verification.json'],
   java: ['compiled-codeql-codeql-java-worker', 'compiled-codeql.json'],
   go: ['compiled-codeql-codeql-go-worker', 'compiled-codeql.json'],
+  rust: ['compiled-codeql-codeql-rust-worker', 'compiled-codeql.json'],
   php: ['php-interfile-verification', 'php-interfile.json'],
   patterns: ['semgrep-surface-verification', 'semgrep-surface-verification.json'],
 };
@@ -115,11 +116,14 @@ export function compiledStructure(receipt, load, commit, language) {
   sourcePins({ 'deploy/deep-adapters/Dockerfile': receipt.recipe_sha256,
     [`${profiles}/codeql-${language}-full.json`]: receipt.profile_sha256 }, []);
   const files = receipt.source_bindings;
-  if (language === 'java') {
-    const expected = Object.entries(javaStructuralFixture).map(([path, content]) => ({ path, sha256: hash(content), language }));
-    assert.deepEqual(files, expected, 'Java bindings differ from the structural control sources');
+  const fixture = { java: javaStructuralFixture, rust: rustStructuralFixture }[language];
+  if (fixture) {
+    const expected = Object.entries(fixture).map(([path, content]) => ({
+      path, sha256: hash(content), language: /^Cargo\.(?:toml|lock)$/.test(path) ? 'dependency' : language,
+    }));
+    assert.deepEqual(files, expected, `${language} bindings differ from the structural control sources`);
     assert.equal(jsonHash(expected), receipt.candidate_sha256);
-    assert.equal(receipt.compiled_query_readable, true);
+    if (language === 'java') assert.equal(receipt.compiled_query_readable, true);
   } else {
     assert.equal(language, 'go');
     const paths = ['nested/compiler_options.go', 'nested/compute.go', 'nested/compute_test.go', 'nested/peer/peer_certificates.go'];
@@ -139,7 +143,7 @@ export function compiledStructure(receipt, load, commit, language) {
   assertStructuralParity(...runs);
   if (language === 'java') {
     assert.deepEqual(verifyJavaLegacyTls(runs[0].sarif), receipt.legacy_tls_control);
-  } else {
+  } else if (language === 'go') {
     assert.deepEqual(verifyGoBuildOptions(runs[0].sarif), receipt.build_option_control);
     assert.deepEqual(verifyGoPeerCertificate(runs[0].sarif), receipt.peer_certificate_control);
   }
@@ -187,7 +191,8 @@ function phpInterfile(receipt, load, commit) {
 function patternControls(receipt, load) {
   const rules = 'deploy/deep-adapters/rules/semgrep-pattern-limited.yml';
   const profilePath = `${profiles}/semgrep-pattern-limited.json`;
-  sourcePins(receipt.source, [rules, profilePath, 'scripts/verify_semgrep_surface.mjs']);
+  const swiftFixture = 'deploy/deep-adapters/rules/tests/swift-trust-controls.txt';
+  sourcePins(receipt.source, [rules, profilePath, 'scripts/verify_semgrep_surface.mjs', swiftFixture]);
   const profile = JSON.parse(readFileSync(profilePath, 'utf8'));
   assert.equal(receipt.tool_version, profile.tool_version);
   const { verified, evidence } = load('.rule-execution.json', receipt.native_rule_execution_sha256);
@@ -238,7 +243,9 @@ function patternControls(receipt, load) {
   assert.equal(Object.values(tsx).reduce((count, path) => count + path.annotated_findings, 0),
     receipt.tsx_qualification.expected_tsx_findings);
   return { formats, tsx, detector_removal_controls: receipt.detector_mutations.length,
-    ruby: validatePath('semgrep-pattern-limited.rb'), go: validatePath('semgrep-pattern-limited.go') };
+    ruby: validatePath('semgrep-pattern-limited.rb'), go: validatePath('semgrep-pattern-limited.go'),
+    swift: { engine: 'opengrep', tool_version: profile.tool_version,
+      source_sha256: receipt.source[swiftFixture], ...validatePath('semgrep-pattern-limited.swift') } };
 }
 
 function producerRecord(name, receiptHash, provenance) {
@@ -269,20 +276,23 @@ export function qualify(evidenceRoot, provenance) {
     assert.match(receipt.image_id, /^sha256:[a-f0-9]{64}$/);
     return [receipt, load];
   };
+  const patterns = patternControls(...lane('patterns', 'factory.semgrep-surface-controls.v1'));
   return {
     schema: 'factory.polyglot-static-qualification.v1',
     state: 'PASS',
     authority: 'none',
-    scope: 'Five language lanes on bounded static fixtures only. No recall, production, six-family assurance, or release qualification.',
+    scope: 'Seven language lanes on bounded static fixtures only. No recall, production, six-family assurance, or release qualification.',
     provenance,
     lanes: {
       typescript: crossFile(...lane('typescript', 'factory.codeql-cross-file-controls.v1'), 'typescript'),
       ruby: crossFile(...lane('ruby', 'factory.codeql-cross-file-controls.v1'), 'ruby'),
       go: compiledStructure(...lane('go', 'factory.codeql-structural-controls.v1'), provenance.candidate_commit, 'go'),
       java: compiledStructure(...lane('java', 'factory.codeql-structural-controls.v1'), provenance.candidate_commit, 'java'),
+      rust: compiledStructure(...lane('rust', 'factory.codeql-structural-controls.v1'), provenance.candidate_commit, 'rust'),
+      swift: patterns.swift,
       php: phpInterfile(...lane('php', 'factory.php-interfile-verification.v1'), provenance.candidate_commit),
     },
-    opengrep_pattern_controls: patternControls(...lane('patterns', 'factory.semgrep-surface-controls.v1')),
+    opengrep_pattern_controls: patterns,
     artifact_sha256,
   };
 }

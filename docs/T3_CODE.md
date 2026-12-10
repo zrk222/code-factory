@@ -182,7 +182,7 @@ existing independent golden file.
 
 ### Reviewed project tests
 
-Use `factory first-proof --native-manifest review.json --json` at the root of a trusted Git project to check one Ruby Minitest, Go test, PHPUnit method or Maven Surefire method. TypeScript projects use the existing `--typescript-manifest` format. Stage the project files the test needs. The runner copies their current working-tree contents into temporary trial directories.
+Use `factory first-proof --native-manifest review.json --json` at the root of a trusted Git project to check one Ruby Minitest, Go test, PHPUnit method, Maven Surefire method, Cargo integration test, or SwiftPM XCTest method. TypeScript projects use the existing `--typescript-manifest` format. Stage the project files the test needs. The runner copies their current working-tree contents into temporary trial directories.
 
 A Go project that tests the boundary for free shipping can use this manifest.
 
@@ -198,4 +198,4 @@ A Go project that tests the boundary for free shipping can use this manifest.
 }
 ```
 
-The selected test must pass before and after the mutant trial. A named assertion failure on the mutant earns `CAUGHT`. A passing mutant earns `MISSED`. Missing tools, build failures and insufficient evidence yield `INCOMPLETE`. Provision the framework executable on PATH and resolve Maven test dependencies before offline execution. Each receipt identifies the reviewed inputs. Studio shows the latest receipt, and the T3 checkpoint watcher accepts the same native manifest option.
+The selected test must pass before and after the mutant trial. A named assertion failure on the mutant earns `CAUGHT`. A passing mutant earns `MISSED`. Missing tools, build failures and insufficient evidence yield `INCOMPLETE`. Provision the framework executable on PATH and resolve Maven test dependencies before offline execution. For Rust, stage Cargo.toml, Cargo.lock, and a named integration test in tests/. Cargo uses a fresh build directory and offline locked resolution. For Swift, stage Package.swift and an XCTest file under Tests/ named after its test class. Use an installed SwiftPM toolchain in a trusted workspace. On Windows, SwiftPM also needs the Visual Studio C++ developer environment and the Swift Windows SDK with XCTest. Each receipt identifies the reviewed inputs. Studio shows the latest receipt, and the T3 checkpoint watcher accepts the same native manifest option.

@@ -162,7 +162,7 @@ jobs:
           }
           if (process.env.GITHUB_EVENT_NAME === 'push' && process.env.GITHUB_REF === 'refs/heads/main'
               && process.env.GITHUB_REF_PROTECTED === 'true' && process.env.GITHUB_REPOSITORY === 'zrk222/code-factory') {
-            const qualification = ['codeql-javascript-worker', 'codeql-ruby-worker', 'codeql-go-worker', 'codeql-java-worker', 'php-interfile-worker'];
+            const qualification = ['codeql-javascript-worker', 'codeql-ruby-worker', 'codeql-go-worker', 'codeql-java-worker', 'codeql-rust-worker', 'php-interfile-worker'];
             const selected = result.sdk === 'true' ? JSON.parse(result.matrix) : [];
             result = { sdk: 'true', matrix: JSON.stringify([...new Set([...selected, ...qualification])]),
               reason: 'protected-main-qualification' };
@@ -587,7 +587,7 @@ jobs:
       - name: Bind successful SDK evidence to this attempt
         if: >-
           github.repository == 'zrk222/code-factory' && github.event_name == 'push' && github.ref == 'refs/heads/main'
-          && github.ref_protected && contains(fromJSON('["codeql-javascript-worker", "codeql-ruby-worker", "codeql-go-worker", "codeql-java-worker", "php-interfile-worker"]'), matrix.target)
+          && github.ref_protected && contains(fromJSON('["codeql-javascript-worker", "codeql-ruby-worker", "codeql-go-worker", "codeql-java-worker", "codeql-rust-worker", "php-interfile-worker"]'), matrix.target)
         id: polyglot
         env:
           TARGET: ${{ matrix.target }}
@@ -597,6 +597,7 @@ jobs:
             codeql-ruby-worker) lane=ruby ;;
             codeql-go-worker) lane=go ;;
             codeql-java-worker) lane=java ;;
+            codeql-rust-worker) lane=rust ;;
             php-interfile-worker) lane=php ;;
             *) exit 1 ;;
           esac
@@ -628,7 +629,7 @@ jobs:
       # With no repository, token or run-id inputs, downloads are scoped to this workflow run.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          pattern: '{codeql-cross-file-verification,codeql-ruby-verification,compiled-codeql-codeql-go-worker,compiled-codeql-codeql-java-worker,php-interfile-verification,semgrep-surface-verification,polyglot-producer-*-${{ github.run_attempt }}}'
+          pattern: '{codeql-cross-file-verification,codeql-ruby-verification,compiled-codeql-codeql-go-worker,compiled-codeql-codeql-java-worker,compiled-codeql-codeql-rust-worker,php-interfile-verification,semgrep-surface-verification,polyglot-producer-*-${{ github.run_attempt }}}'
           path: ${{ runner.temp }}/polyglot-evidence
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:

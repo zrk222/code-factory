@@ -393,7 +393,7 @@ def _facts() -> dict:
     }
 
 
-def _environment(scratch: Path) -> dict[str, str]:
+def _environment(scratch: Path, *, swift_sdk: Path | None = None) -> dict[str, str]:
     allowed = {"PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "LANG", "LC_ALL"}
     environment = {
         key: value for key, value in os.environ.items() if key.upper() in allowed
@@ -411,6 +411,8 @@ def _environment(scratch: Path) -> dict[str, str]:
             "PYTHONHASHSEED": "0",
         }
     )
+    if swift_sdk is not None:
+        environment["SDKROOT"] = str(swift_sdk)
     return environment
 
 
@@ -663,6 +665,7 @@ def run_bounded_command(
     go_cache: Path | None = None,
     artifact_tree: Path | None = None,
     tool_context: dict | None = None,
+    swift_sdk: Path | None = None,
 ) -> dict:
     """Hash streams without retaining logs; terminate on timeout/output overflow."""
     facts = _facts()
@@ -692,7 +695,7 @@ def run_bounded_command(
             "E_NATIVE_BUDGET", "native preflight exhausted deadline"
         )
     try:
-        environment = _environment(scratch)
+        environment = _environment(scratch, swift_sdk=swift_sdk)
         if go_cache is not None:
             environment["GOCACHE"] = str(go_cache)
             environment["LOCALAPPDATA"] = environment["HOME"]

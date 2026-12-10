@@ -263,7 +263,9 @@ def test_reviewed_go_project_receipt(tmp_path):
     assert _latest_reviewed_proof(tmp_path)["status"] == "STALE"
 
 
-@pytest.mark.parametrize("language,extension", [("java", "java"), ("php", "php")])
+@pytest.mark.parametrize(
+    "language,extension", [("java", "java"), ("php", "php"), ("swift", "swift")]
+)
 def test_native_xml_requires_named_assertion(tmp_path, language, extension):
     from factoryline.e2e_proof import _native_xml_result
 
@@ -273,7 +275,12 @@ def test_native_xml_requires_named_assertion(tmp_path, language, extension):
     test = Path("ShippingTest." + extension)
     for body, outcome in [
         ("", "passed"),
-        ('<failure type="org.opentest4j.AssertionFailedError"/>', "assertion"),
+        (
+            '<failure message="XCTAssertTrue failed"/>'
+            if language == "swift"
+            else '<failure type="org.opentest4j.AssertionFailedError"/>',
+            "assertion",
+        ),
         ('<failure type="RuntimeException"/>', "incomplete"),
         ('<error type="TypeError"/>', "incomplete"),
         ("<skipped/>", "incomplete"),
