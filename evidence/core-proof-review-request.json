@@ -250,6 +250,41 @@
       ],
       "read_only": true,
       "safe_to_skip": false
+    },
+    {
+      "name": "prd-intent-contract",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "--junitxml=.factory/github-proof-review/prd-intent-contract.xml",
+        "tests/test_first_lap.py::test_prd_intent_compiles_named_test_and_negative_case",
+        "tests/test_first_lap.py::test_prd_intent_blocks_unbound_or_hollow_assertions",
+        "tests/test_first_lap.py::test_prd_intent_detects_conflicting_values_and_missing_domain_evidence",
+        "tests/test_first_lap.py::test_prd_intent_continuity_and_approval_drift",
+        "tests/test_first_lap.py::test_prd_intent_seals_verified_approval_and_invalidates_live_source",
+        "tests/test_first_lap.py::test_prd_intent_refuses_unsigned_or_wrong_human"
+      ],
+      "inputs": [
+        ".github/workflows/factory-pr-proof-review.yml",
+        "docs/PRD_GRILL.md",
+        "evidence/core-proof-review-request.json",
+        "factoryline/cli.py",
+        "factoryline/cli_domain.py",
+        "factoryline/oracle_firewall.py",
+        "factoryline/prd_grill.py",
+        "factoryline/product_missions.py",
+        "factoryline/release_contract.py",
+        "factoryline/signed_receipts.py",
+        "pyproject.toml",
+        "tests/test_first_lap.py"
+      ],
+      "outputs": [
+        ".factory/github-proof-review/prd-intent-contract.xml"
+      ],
+      "read_only": true,
+      "safe_to_skip": false
     }
   ]
 }

@@ -115,12 +115,18 @@ jobs:
           ]
           if gates:
               packages = ["pytest==9.0.2", "code-factory-2-forge==0.10.9"]
-              if any(gate["name"] == "native-first-proof-runtime-and-hsf" for gate in gates):
+              companion_for_gate = {
+                  "native-first-proof-runtime-and-hsf": "code-factory-3-compile",
+                  "prd-intent-contract": "code-factory-1-spec",
+              }
+              selected = {companion_for_gate[gate["name"]] for gate in gates
+                          if gate["name"] in companion_for_gate}
+              if selected:
                   companions = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
                   packages.extend(
                       requirement
                       for requirement in companions["project"]["optional-dependencies"]["factory"]
-                      if requirement.startswith("code-factory-3-compile==")
+                      if requirement.partition("==")[0] in selected
                   )
               subprocess.run([
                   sys.executable,
