@@ -243,6 +243,8 @@ def test_reviewed_go_project_receipt(tmp_path):
     manifest = {
         "schema": "factory.native-mutant.v1",
         "language": "go",
+        # The private Go cache starts cold on shared Windows CI runners.
+        "timeout_s": 120,
         "source_path": "shipping.go",
         "test_path": "shipping_test.go",
         "test_name": "TestShipping",
