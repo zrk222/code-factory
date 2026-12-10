@@ -776,6 +776,7 @@ def _commercial_refresh(args: Any) -> int:
 
 def _commercial_doctor_payload(now: datetime) -> dict[str, Any]:
     from .cli_bootstrap import (
+        cpu_kernel_profile,
         effective_commercial_mode,
         resolve_commercial_subject_info,
     )
@@ -840,6 +841,7 @@ def _commercial_doctor_payload(now: datetime) -> dict[str, Any]:
         "entitlements": rows,
         "issues": issues,
         "healthy": not issues,
+        "runtime_cpu": cpu_kernel_profile(),
         "next_action": issues[0]["remediation"]
         if issues
         else "Commercial configuration looks healthy.",

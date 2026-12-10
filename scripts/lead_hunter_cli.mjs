@@ -215,6 +215,27 @@ function fileLineReader(read) {
   };
 }
 
+function staticInfo(baseRow, row, workdir, familyOf, inScope, families) {
+  const collect = entry => {
+    const map = entry ? sinkLeadsForRow(entry, workdir, familyOf) : new Map();
+    const list = [];
+    for (const [path, items] of map) {
+      if (inScope(path)) for (const it of items) if (families.includes(it.family)) list.push(`${path}\0${it.line}\0${it.family}`);
+    }
+    return { hasSarif: map.size > 0, list };
+  };
+  const base = collect(baseRow), sink = collect(row);
+  return { keys: new Set([...base.list, ...sink.list]), baseHasSarif: base.hasSarif, sinkHasSarif: sink.hasSarif };
+}
+
+function novelHunterLeads(leads, keys) {
+  if (!keys.size) return leads;
+  return leads.flatMap(lead => {
+    const kept = lead.rule.slice('hunter.'.length).split('-').filter(f => !keys.has(`${normalizeLeadPath(lead.path)}\0${lead.line}\0${f}`));
+    return kept.length ? [{ ...lead, rule: `hunter.${kept.join('-')}` }] : [];
+  });
+}
+
 function hunterCase(row, baseRow, context, sources, extensions = sources.extensions, paths = sources.paths) {
   const inScope = path => extensions.some(ext => path.endsWith(`.${ext}`)) && !isTestPath(path);
   const items = (context.byCase.get(row.ghsa) ?? []).filter(item => inScope(item.path));
@@ -227,8 +248,12 @@ function hunterCase(row, baseRow, context, sources, extensions = sources.extensi
   const fileLines = Object.fromEntries(paths.filter(inScope).map(path => [path, sources.read(path).toString('utf8').split('\n').length]));
   const chance = count => chanceOfHit({ hunks, editedLines, fileLines, count });
   const [baseline, sink, hunter] = [scoredOrNull(baseRow) ?? {}, scoredOrNull(row) ?? {}, scored].map(result => armResult(result, chance));
-  return { case: row.ghsa, lines: leads.length, hunk_findings: scored.hunk_findings, baseline, sink, hunter,
-    static_union_chance: chance(baseline.leads + sink.leads), union_chance: chance(baseline.leads + sink.leads + hunter.leads) };
+  const st = staticInfo(scoredOrNull(baseRow), scoredOrNull(row), context.workdir, context.familyOf, inScope, families);
+  const novel = novelHunterLeads(leads, st.keys);
+  const hunter_novel = armResult(novel.length === leads.length ? scored : scoreCase({ families, hunks, editedLines, oldFindings: novel, newFindings: [], rules: hunterRules(novel) }), chance);
+  const staticDistinct = st.keys.size + (st.baseHasSarif ? 0 : baseline.leads) + (st.sinkHasSarif ? 0 : sink.leads);
+  return { case: row.ghsa, lines: leads.length, hunk_findings: scored.hunk_findings, anchor_echo_leads: Math.max(0, hunter.leads - hunter_novel.leads),
+    baseline, sink, hunter, hunter_novel, static_union_chance: chance(staticDistinct), union_chance: chance(staticDistinct + hunter_novel.leads) };
 }
 
 // Source scope (primary from Q9) and ecosystem scope (continuity) from the same hunter answers.
@@ -254,7 +279,7 @@ function runEvaluate({ option }) {
   const hunt = huntFor(option, sink);
   if (scopeOf(hunt) !== (file.scope ?? 'ecosystem')) throw new HunterUsageError('items and --hunt-index disagree on scope');
   const context = { workdir: option('workdir'), hunt, top: positiveInt(option, 'top', HUNTER_LIMITS.findings),
-    answers: loadFindings(option, file), byCase: Map.groupBy(file.items, item => item.case) };
+    familyOf: sinkFamilies(), answers: loadFindings(option, file), byCase: Map.groupBy(file.items, item => item.case) };
   const { cases, ecosystemCases, unreadable } = evaluateRows(huntedRows(sink, hunt), new Map(baseline.cases.map(row => [row.ghsa, row])), context);
   const total = sink.cases.length;
   const result = { schema: 'factory.lead-hunter-evaluation.v1', hunter_version: HUNTER_VERSION, notice: LEAD_NOTICE, top: context.top,
@@ -282,7 +307,7 @@ const inputDigests = option => Object.fromEntries(['score', 'baseline', 'items',
 
 const ARMS = Object.freeze({
   baseline: item => [item.baseline], sink_coverage: item => [item.sink], hunter: item => [item.hunter],
-  static_union: item => [item.baseline, item.sink], union: item => [item.baseline, item.sink, item.hunter],
+  hunter_novel: item => [item.hunter_novel], static_union: item => [item.baseline, item.sink], union: item => [item.baseline, item.sink, item.hunter],
 });
 
 // Per arm: hits under both rules, and the chance-corrected count (hits minus the sum of each
@@ -298,7 +323,8 @@ function armRate(cases, total, pick, chanceOf) {
 }
 
 const CHANCE = Object.freeze({ baseline: item => item.baseline.chance, sink_coverage: item => item.sink.chance,
-  hunter: item => item.hunter.chance, static_union: item => item.static_union_chance, union: item => item.union_chance });
+  hunter: item => item.hunter.chance, hunter_novel: item => item.hunter_novel.chance,
+  static_union: item => item.static_union_chance, union: item => item.union_chance });
 
 function subsetSummary(option, cases, sink) {
   if (!option('subset')) return {};
@@ -481,7 +507,9 @@ function runConfirm({ option }) {
   const confirmed = lines.filter(line => verdicts.verdicts.get(line.id) === 'TP').map(withHunk);
   const needsCaller = lines.filter(line => verdicts.verdicts.get(line.id) === 'UNCLEAR').map(withHunk);
   const cases = new Set(confirmed.filter(line => line.fix_hunk).map(line => line.case));
-  const out = { schema: 'factory.lead-hunter-confirmed.v1', hunter: HUNTER_VERSION, scope: scopeOf(hunt), registered: hunt ? score.cases.length : rows.size,
+  const regCount = hunt ? score.cases.length : rows.size;
+  const out = { schema: 'factory.lead-hunter-confirmed.v1', hunter: HUNTER_VERSION, scope: scopeOf(hunt), registered: regCount,
+    confirmed_fix_hunk_recall: rate(cases.size, regCount),
     inputs: Object.fromEntries(['items', 'findings', 'packets', 'elephant', 'score'].map(name => [name, sha256(readFileSync(option(name)))])),
     verified: lines.length, labels: Object.fromEntries(['TP', 'FP', 'UNCLEAR'].map(label => [label, lines.filter(line => verdicts.verdicts.get(line.id) === label).length])),
     confirmed: confirmed.length, fix_hunk_lines: confirmed.filter(line => line.fix_hunk).length,

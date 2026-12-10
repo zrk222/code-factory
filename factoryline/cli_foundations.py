@@ -774,9 +774,12 @@ def _run_canary_batch(suffixes: list[str], run_one, compiler_path, *, parallel: 
     from concurrent.futures import ThreadPoolExecutor
 
     if len(suffixes) > 1 and parallel:
+        from .cli_bootstrap import optimal_worker_count
+
         if any(s != "py" for s in suffixes):
             compiler_path()
-        with ThreadPoolExecutor(max_workers=min(4, len(suffixes))) as pool:
+        workers = max(1, optimal_worker_count("subprocess", items=len(suffixes), cap=8))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
             return list(pool.map(run_one, suffixes))
     return [run_one(s) for s in suffixes]
 
@@ -792,9 +795,12 @@ def _run_doctor_checks(
         and not os.environ.get("PYTEST_CURRENT_TEST")
         and os.environ.get("FACTORY_DOCTOR_CACHE") != "0"
     )
+    from .cli_bootstrap import optimal_worker_count
+
     cache = _load_doctor_cache() if use_cache else None
     cache_out = dict(cache) if cache is not None else None
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    workers = max(1, optimal_worker_count("subprocess", items=len(mods), cap=8))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
         runner = (
             (lambda m: check_one(m, cache=cache, cache_out=cache_out))
             if cache is not None

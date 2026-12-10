@@ -507,8 +507,12 @@ def _read_lifecycle_inventory(
         # membership, not filesystem-mtime ordering, for this aggregate.
         validate_file_metadata=False,
     )
+    from .cli_bootstrap import optimal_worker_count
+
     scan_bounded = len(paths) >= 10_000
-    workers = min(_LIFECYCLE_READ_WORKERS, len(paths))
+    workers = optimal_worker_count(
+        "io_bound", items=len(paths), cap=max(16, _LIFECYCLE_READ_WORKERS)
+    )
     if workers:
         with ThreadPoolExecutor(
             max_workers=workers, thread_name_prefix="cf-lifecycle"

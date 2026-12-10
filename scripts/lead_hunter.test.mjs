@@ -430,3 +430,42 @@ test('runModelProvider supports claude-cli and validates provider options', asyn
   await assert.rejects(() => runModelProvider('x', { provider: 'bad-provider' }), HunterUsageError);
   await assert.rejects(() => runModelProvider('x', { provider: 'anthropic', apiKey: '' }), HunterUsageError);
 });
+
+test('evaluate deduplicates static-anchor echoes in union_chance and reports hunter_novel + confirmed Wilson CI', () => {
+  const work = mkdtempSync(join(tmpdir(), 'cf-hunter-dedup-'));
+  try {
+    cohort(work);
+    mkdirSync(join(work, 'cases', 'k', 'old-sarif'), { recursive: true });
+    writeFileSync(join(work, 'cases', 'k', 'sink.sarif'), JSON.stringify({
+      runs: [{ results: [{ ruleId: 'python.sink-param-to-path', locations: [{ physicalLocation: { artifactLocation: { uri: 'app.py' }, region: { startLine: 3 } } }] }] }],
+    }));
+    const sink = JSON.parse(readFileSync(join(work, 'sink.json'), 'utf8'));
+    sink.cases[0].captures.old.sarif_path = 'cases/k/sink.sarif';
+    writeFileSync(join(work, 'sink.json'), JSON.stringify(sink));
+    const base = JSON.parse(readFileSync(join(work, 'base.json'), 'utf8'));
+    base.cases[0].family_alerts_in_changed_files = 0;
+    writeFileSync(join(work, 'base.json'), JSON.stringify(base));
+
+    const out = join(work, 'h');
+    hunterMain(['packets', '--score', join(work, 'sink.json'), '--workdir', work, '--out-dir', out]);
+    const [item] = JSON.parse(readFileSync(join(out, 'items.json'), 'utf8')).items;
+    writeFileSync(join(out, 'a1.json'), JSON.stringify([{ id: item.id, findings: [{ line: 3, family: 'path', reason: 'echoed sink lead' }] }]));
+    hunterMain(['merge', '--items', join(out, 'items.json'), '--answers', join(out, 'a1.json'), '--out', join(out, 'f.json')]);
+    const evalEcho = hunterMain(['evaluate', '--score', join(work, 'sink.json'), '--baseline', join(work, 'base.json'),
+      '--workdir', work, '--items', join(out, 'items.json'), '--findings', join(out, 'f.json')]);
+    assert.equal(evalEcho.cases[0].anchor_echo_leads, 1);
+    assert.equal(evalEcho.cases[0].hunter_novel.leads, 0);
+    assert.equal(evalEcho.union.chance.hunk_expected, evalEcho.static_union.chance.hunk_expected);
+
+    hunterMain(['verify-packets', '--items', join(out, 'items.json'), '--findings', join(out, 'f.json'),
+      '--workdir', work, '--score', join(work, 'sink.json'), '--out', join(out, 'p.json')]);
+    const pid = JSON.parse(readFileSync(join(out, 'p.json'), 'utf8')).packets[0].id;
+    writeFileSync(join(out, 'e1.json'), JSON.stringify([{ id: pid, label: 'TP', reason: 'confirmed path traversal' }]));
+    hunterMain(['confirm', '--items', join(out, 'items.json'), '--findings', join(out, 'f.json'),
+      '--packets', join(out, 'p.json'), '--elephant', join(out, 'e1.json'),
+      '--score', join(work, 'sink.json'), '--workdir', work, '--out', join(out, 'c.json')]);
+    const conf = JSON.parse(readFileSync(join(out, 'c.json'), 'utf8'));
+    assert.equal(conf.confirmed_fix_hunk_recall.hits, 1);
+    assert.equal(conf.confirmed_fix_hunk_recall.wilson95.length, 2);
+  } finally { rmSync(work, { recursive: true, force: true }); }
+});
