@@ -1,0 +1,27 @@
+{
+  "authority": {
+    "approval": false,
+    "deployment": false,
+    "merge": false,
+    "publication": false,
+    "share": true
+  },
+  "card_sha256": "bcc96af85b57e243bf03133064b51ee2b8203928c37bb2becce2023bd14411ea",
+  "evidence_schema": "factory.e2e_proof_receipt.v1",
+  "headline": "The feature broke. The test still passed.",
+  "hollow_test_detected": true,
+  "marker": "HOLLOW_E2E_TEST",
+  "negative_case_rejected": false,
+  "outcome": "HOLLOW_TEST_DETECTED",
+  "positive_check_passed": true,
+  "privacy": {
+    "contains_commands": false,
+    "contains_paths": false,
+    "contains_prompts_or_logs": false,
+    "contains_repository_name": false,
+    "contains_user_identity": false
+  },
+  "schema": "factory.proof-card.v1",
+  "scope_limit": "This card summarizes one verified local receipt. It is not a production-readiness, security, coverage, or identity certificate.",
+  "source_receipt_sha256": "e5973d062eff369eb2467fc2c3100811134f2ffd2f2ed30e4ccd8d84fa55c745"
+}
