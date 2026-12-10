@@ -5,11 +5,15 @@ Public product surfaces use only the assets listed in
 asset and current exact product captures. They are product evidence, not
 performance, savings, or readiness evidence.
 
-`marketplace/graph-ops-forensics.png` is the full-page Graph Ops dashboard
-capture used as the GitHub README lead visual; it shows lineage, a forensic
-finding, first divergence, recovery preview, guarded actions, and the next
-action. `marketplace/graph-ops-proofsearch.png` follows it to show candidate
-comparison. `marketplace/factoryline-0.44-live-dashboard.png` shows Graph Ops
+`first-proof-live-demo.gif` is the GitHub lead visual. It shows the two test
+outcomes from the bundled First Proof run. `first-proof-demo-proof-card.json`
+is the CLI's shareable card, and `github-social-preview-1280x640.png` is the
+matching share image.
+
+`marketplace/graph-ops-forensics.png` shows lineage, a forensic finding,
+first divergence, recovery preview, guarded actions, and the next action.
+`marketplace/graph-ops-proofsearch.png` shows candidate comparison.
+`marketplace/factoryline-0.44-live-dashboard.png` shows Graph Ops
 telemetry and evidence-backed next actions for a real local Assembly.
 `marketplace/graph-ops-audit-results-0.46.9.png` shows the updated audit
 results panel with labeled evidence states and individual JUnit test cases.

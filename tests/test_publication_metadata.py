@@ -257,7 +257,7 @@ def test_public_ctas_are_outcome_led_and_preserve_proof_boundaries():
     assert "Your tests pass. Would they catch a broken feature?" in concise_readme
     assert "uvx --from factoryline-code-factory factory first-proof" in concise_readme
     assert "keeps your source and release decisions local" in concise_readme
-    assert "does not certify software" in concise_readme
+    assert "Software certification requires a separate assessment" in concise_readme
     assert "factory --help" in concise_readme
     assert "factory guide" in concise_readme
     assert "[repository self-audit receipt]" in concise_readme
@@ -336,7 +336,7 @@ def test_github_discovery_assets_and_community_drafts_are_reviewable_only():
         width, height = struct.unpack(">II", handle.read(8))
     assert (width, height) == (1280, 640)
     assert "Settings → General → Social preview" in guide
-    assert "not proof that a live Open Graph image is configured" in guide
+    assert "to verify the live preview" in guide
     assert "Show HN" in guide
     assert "Indie Hackers" in guide
     assert (
@@ -350,6 +350,23 @@ def test_github_discovery_assets_and_community_drafts_are_reviewable_only():
     assert "r/sre" in guide
     assert "r/kubernetes" in guide
     assert "Code Factory does not submit, vote on, or coordinate votes" in guide
+
+
+def test_github_demo_pages_link_the_same_playable_image_and_verified_proof_card():
+    from factoryline.adoption import verify_proof_card
+
+    docs = ROOT / "docs"
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    overview = (docs / "OVERVIEW.md").read_text(encoding="utf-8")
+    demo = (docs / "assets/first-proof-live-demo.gif").read_bytes()
+    assert demo.startswith(b"GIF89a") and len(demo) <= 500_000
+    assert "(docs/assets/first-proof-live-demo.gif)" in readme
+    assert "(assets/first-proof-live-demo.gif)" in overview
+    assert "docs/OVERVIEW.md#run-the-demo-yourself" in readme
+    assert "## Run the demo yourself" in overview
+    assert "(assets/first-proof-demo-proof-card.json)" in overview
+    card = json.loads((docs / "assets/first-proof-demo-proof-card.json").read_bytes())
+    assert verify_proof_card(card)["hollow_test_detected"] is True
 
 
 def test_publish_workflow_uses_trusted_publishing_without_stored_credentials():
