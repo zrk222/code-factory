@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { containedPath, huntCase, huntPaths, huntSources, huntSourcesMain, HUNT_SOURCES_SCHEMA, HUNT_SOURCES_USAGE, HuntSourcesUsageError, MAX_FILE_BYTES,
+import { containedPath, extractDefinedSymbols, huntCase, huntPaths, huntSources, huntSourcesMain, HUNT_SOURCES_SCHEMA, HUNT_SOURCES_USAGE, HuntSourcesUsageError, MAX_FILE_BYTES,
   SOURCE_EXTENSIONS } from './hunt_sources.mjs';
 import { caseDigest, LANGUAGES, SCANNABLE_EXTENSIONS, sha256 } from './recall_harness.mjs';
 
@@ -43,8 +43,34 @@ const manifestOf = cases => ({ cases, cases_sha256: caseDigest(cases) });
 test('source scope widens the harness scope with templates and markup', () => {
   for (const ext of SCANNABLE_EXTENSIONS) assert.ok(SOURCE_EXTENSIONS.includes(ext));
   for (const exts of Object.values(LANGUAGES)) for (const ext of exts) assert.ok(SOURCE_EXTENSIONS.includes(ext));
-  for (const ext of ['html', 'twig', 'jsp', 'erb', 'gohtml', 'vue', 'kt']) assert.ok(SOURCE_EXTENSIONS.includes(ext));
+  for (const ext of ['html', 'twig', 'jsp', 'erb', 'gohtml', 'vue', 'kt', 'svg', 'xml', 'phtml', 'aspx', 'mdx', 'eex', 'sh', 'sql']) assert.ok(SOURCE_EXTENSIONS.includes(ext));
   assert.equal(new Set(SOURCE_EXTENSIONS).size, SOURCE_EXTENSIONS.length);
+});
+
+test('extractDefinedSymbols and --with-callers index 1-hop callers from the old-side tree', async () => {
+  assert.deepEqual(extractDefinedSymbols('def render_note(body):\n    return body\n'), ['render_note']);
+  const root = mkdtempSync(join(tmpdir(), 'hunt-callers-'));
+  try {
+    const repo = join(root, 'remotes', 'acme', 'app.git');
+    mkdirSync(repo, { recursive: true });
+    run(repo, 'init', '-q', '-b', 'main');
+    for (const [k, v] of [['uploadpack.allowFilter', 'true'], ['uploadpack.allowAnySHA1InWant', 'true']]) run(repo, 'config', k, v);
+    writeFileSync(join(repo, 'helper.py'), 'def load_user_file(name):\n    return open(name).read()\n');
+    writeFileSync(join(repo, 'views.py'), 'from helper import load_user_file\ndef view(req):\n    return load_user_file(req.args["p"])\n');
+    run(repo, 'add', '-A');
+    run(repo, 'commit', '-q', '-m', 'base');
+    writeFileSync(join(repo, 'helper.py'), 'def load_user_file(name):\n    return open(safe(name)).read()\n');
+    run(repo, 'add', '-A');
+    run(repo, 'commit', '-q', '-m', 'fix');
+    const fix = run(repo, 'rev-parse', 'HEAD');
+    const workdir = join(root, 'work');
+    const row = { ghsa: 'GHSA-1111-2222-3333', ecosystem: 'PyPI', cwes: ['CWE-22'], repository: 'acme/app', fix };
+    const idx = await huntSources(manifestOf([row]), { workdir, repoBase: pathToFileURL(join(root, 'remotes')).href, withCallers: true });
+    assert.equal(idx.cases[0].caller_symbols, 1);
+    const callers = JSON.parse(readFileSync(join(workdir, idx.cases[0].root, 'callers.json'), 'utf8'));
+    assert.equal(callers.callers.load_user_file[0].path, 'views.py');
+    assert.equal(callers.callers.load_user_file[0].line, 3);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test('diff paths are contained and test paths are not hunted', () => {
