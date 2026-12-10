@@ -4239,6 +4239,14 @@ def test_daily_driver_assertion_suggestion_hooks_and_papercuts(tmp_path, capsys)
     scan_out = capsys.readouterr().out
     assert "covered  :" in scan_out and "not cov. :" in scan_out
 
-    # 5. Redteam --args bad JSON gives helpful message with example
-    with pytest.raises(ValueError, match="Example: --args"):
-        _parse_args_json("{bad json")
+    # Invalid input reports its location without logging argument values.
+    with pytest.raises(
+        ValueError, match=r"invalid --args JSON at line 1 col \d+"
+    ) as error:
+        _parse_args_json('{"token": "fixture-value",}')
+    assert "fixture-value" not in str(error.value)
+    assert error.value.__suppress_context__
+    with pytest.raises(ValueError, match="must decode to a JSON object"):
+        _parse_args_json("[]")
+    assert _parse_args_json(' {"enabled": true} ') == {"enabled": True}
+    assert _parse_args_json("   ") == {}

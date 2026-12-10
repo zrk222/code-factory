@@ -643,15 +643,11 @@ def _parse_args_json(raw: str) -> dict[str, Any]:
     try:
         parsed = json.loads(text)
     except json.JSONDecodeError as exc:
-        preview = text[:80] + ("..." if len(text) > 80 else "")
         raise ValueError(
-            f"invalid --args JSON at line {exc.lineno} col {exc.colno}: {exc.msg}. "
-            f'Got {preview!r}. Example: --args \'{{"target": "http://127.0.0.1:8080"}}\''
-        ) from exc
+            f"invalid --args JSON at line {exc.lineno} col {exc.colno}: {exc.msg}."
+        ) from None
     if not isinstance(parsed, dict):
-        raise ValueError(
-            '--args must decode to a JSON object (e.g. \'{"target": "http://127.0.0.1:8080"}\')'
-        )
+        raise ValueError("--args must decode to a JSON object")
     return parsed
 
 
