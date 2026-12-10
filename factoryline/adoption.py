@@ -223,7 +223,13 @@ def _read_reviewed_typescript_manifest(path: Path) -> tuple[bytes, dict]:
             "E_FIRST_PROOF_TS_MANIFEST", "Use a local mutant manifest under 64 KB"
         )
     content = path.read_bytes()
-    manifest = json.loads(content)
+    try:
+        manifest = json.loads(content.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise AdoptionError(
+            "E_FIRST_PROOF_TS_MANIFEST",
+            f"The mutant manifest must be valid UTF-8 JSON: {exc}",
+        ) from exc
     if not isinstance(manifest, dict):
         raise AdoptionError(
             "E_FIRST_PROOF_TS_MANIFEST", "The mutant manifest must be a JSON object"
@@ -245,7 +251,13 @@ def _reviewed_typescript_mutant(root: Path, manifest: dict) -> Path:
             "Declare one reviewed mutant in a ForgeLine manifest",
         )
     mutant = mutants[0]
-    relative = Path(mutant["path"])
+    raw_path = mutant.get("path")
+    if not isinstance(raw_path, str) or not raw_path.strip():
+        raise AdoptionError(
+            "E_FIRST_PROOF_TS_MANIFEST",
+            "Declare a workspace-relative string path for the reviewed mutant",
+        )
+    relative = Path(raw_path)
     if relative.drive or relative.is_absolute() or ".." in relative.parts:
         raise AdoptionError(
             "E_ADOPTION_PATH_ESCAPE", "The mutant path must be workspace-relative"
@@ -288,10 +300,13 @@ def run_first_proof_typescript(
         frozen_manifest = Path(directory) / "manifest.json"
         frozen_manifest.write_bytes(manifest_bytes)
         checked = verify_typescript_tests(root, "first-proof", frozen_manifest)
-    if sha256(source.read_bytes()).hexdigest() != source_hash:
+    if (
+        sha256(source.read_bytes()).hexdigest() != source_hash
+        or sha256(manifest_file.read_bytes()).hexdigest() != manifest_hash
+    ):
         raise AdoptionError(
             "E_FIRST_PROOF_TS_CHANGED",
-            "The source changed during proof. Run the proof again.",
+            "The source or manifest changed during proof. Run the proof again.",
         )
     attribution = checked.attribution.to_dict()
     missed = any(

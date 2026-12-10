@@ -627,3 +627,171 @@ def test_read_native_manifest_rejects_paths_outside_the_project(tmp_path):
     (tmp_path / "shipping_test.go").write_text("package shipping")
     with pytest.raises(ValueError, match="invalid relative native source"):
         read_native_manifest(tmp_path, Path("review.json"))
+
+
+def test_polyglot_mutation_flips_support_strict_equality_and_logical_operators(
+    tmp_path: Path,
+) -> None:
+    from factoryline.e2e_proof import read_native_manifest
+
+    (tmp_path / "shipping.php").write_text(
+        "<?php\nfunction free($a, $b) { return $a === 50 && $b !== 0; }\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "ShippingTest.php").write_text(
+        "<?php\nclass ShippingTest { function testFree() {} }\n",
+        encoding="utf-8",
+    )
+    for original, replacement in (
+        ("$a === 50", "$a !== 50"),
+        ("$a === 50 && $b !== 0", "$a === 50 || $b !== 0"),
+    ):
+        manifest = {
+            "schema": "factory.native-mutant.v1",
+            "language": "php",
+            "source_path": "shipping.php",
+            "test_path": "ShippingTest.php",
+            "test_name": "testFree",
+            "original": original,
+            "replacement": replacement,
+        }
+        (tmp_path / "mutant.json").write_text(json.dumps(manifest), encoding="utf-8")
+        _, parsed = read_native_manifest(tmp_path, Path("mutant.json"))
+        assert parsed["replacement"] == replacement
+
+
+def test_polyglot_go_java_php_ruby_and_typescript_accuracy(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import shutil
+    from factoryline.adoption import (
+        AdoptionError,
+        _read_reviewed_typescript_manifest,
+        _reviewed_typescript_mutant,
+    )
+    from factoryline.e2e_proof import (
+        _native_command,
+        _native_files,
+        _native_go_observation,
+        _native_inputs_digest,
+        _native_ruby_observation,
+        _native_xml_result,
+        native_snapshot_sha256,
+    )
+
+    # Go: non-JSON compile output -> incomplete; assert/require/Fail -> assertion; -vet=off present
+    go_test = tmp_path / "shipping_test.go"
+    go_test.write_text(
+        "package shipping\nfunc TestFree(t *testing.T) {\n"
+        "    assert.Equal(t, true, Free(50))\n"
+        "    t.FailNow()\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    assert (
+        _native_go_observation(
+            "syntax error: unexpected }", tmp_path, Path("shipping_test.go"), "TestFree"
+        )
+        == "incomplete"
+    )
+    go_fail_assert = "\n".join(
+        json.dumps(row)
+        for row in (
+            {
+                "Test": "TestFree",
+                "Action": "output",
+                "Output": "    shipping_test.go:3: not equal\n",
+            },
+            {"Test": "TestFree", "Action": "fail"},
+        )
+    )
+    assert (
+        _native_go_observation(
+            go_fail_assert, tmp_path, Path("shipping_test.go"), "TestFree"
+        )
+        == "assertion"
+    )
+    go_fail_panic = "\n".join(
+        json.dumps(row)
+        for row in (
+            {
+                "Test": "TestFree",
+                "Action": "output",
+                "Output": "panic: nil pointer\n    shipping_test.go:3: boom\n",
+            },
+            {"Test": "TestFree", "Action": "fail"},
+        )
+    )
+    assert (
+        _native_go_observation(
+            go_fail_panic, tmp_path, Path("shipping_test.go"), "TestFree"
+        )
+        == "incomplete"
+    )
+    monkeypatch.setattr(shutil, "which", lambda name: name)
+    go_cmd = _native_command(
+        {"language": "go", "test_path": "shipping_test.go", "test_name": "TestFree"},
+        tmp_path,
+    )
+    assert "-vet=off" in go_cmd
+
+    # Java JUnit 5 empty-paren method name & AssertJError
+    surefire = tmp_path / "target/surefire-reports"
+    surefire.mkdir(parents=True)
+    (surefire / "TEST-ShippingTest.xml").write_text(
+        '<testsuite><testcase classname="ShippingTest" name="testFree()">'
+        '<failure type="org.assertj.core.error.AssertJError"/></testcase></testsuite>',
+        encoding="utf-8",
+    )
+    assert (
+        _native_xml_result(
+            "java", tmp_path, tmp_path, Path("ShippingTest.java"), "testFree"
+        )
+        == "assertion"
+    )
+
+    # PHP PHPUnit 10+ empty type with "Failed asserting that"
+    (tmp_path / "result.xml").write_text(
+        '<testsuite><testcase classname="ShippingTest" name="testFree">'
+        '<failure message="Failed asserting that false is true.">Failed asserting that false is true.</failure>'
+        "</testcase></testsuite>",
+        encoding="utf-8",
+    )
+    assert (
+        _native_xml_result(
+            "php", tmp_path, tmp_path, Path("ShippingTest.php"), "testFree"
+        )
+        == "assertion"
+    )
+
+    # Ruby CRLF output
+    ruby_crlf = (
+        "ShippingTest#test_free = 0.00 s = F\r\n"
+        "Failure:\r\nShippingTest#test_free [shipping_test.rb:7]:\r\n"
+        "Expected false to be truthy\r\n"
+        "1 runs, 1 assertions, 1 failures, 0 errors, 0 skips\r\n"
+    )
+    assert (
+        _native_ruby_observation(ruby_crlf, Path("shipping_test.rb"), "test_free")
+        == "assertion"
+    )
+
+    # Streamed native_snapshot_sha256 parity
+    paths = ("shipping_test.go", "result.xml")
+    assert native_snapshot_sha256(tmp_path, paths) == _native_inputs_digest(
+        _native_files(tmp_path, paths)
+    )
+
+    # TypeScript structured errors for invalid JSON and missing path
+    bad_json = tmp_path / "bad.json"
+    bad_json.write_text("{not-json", encoding="utf-8")
+    with pytest.raises(AdoptionError) as exc:
+        _read_reviewed_typescript_manifest(bad_json)
+    assert exc.value.code == "E_FIRST_PROOF_TS_MANIFEST"
+
+    with pytest.raises(AdoptionError) as exc2:
+        _reviewed_typescript_mutant(
+            tmp_path,
+            {"schema": "forgeline.typescript_mutants.v1", "mutants": [{}]},
+        )
+    assert exc2.value.code == "E_FIRST_PROOF_TS_MANIFEST"
