@@ -1,6 +1,80 @@
 # Code Factory
 
-Code Factory helps you plan, build, improve and review software. Turn requirements into scoped work, generate an app foundation, and check code, security, tests, design and runtime behavior. Collect evidence for team review, CI, mobile releases and monetization. Missing checks stay visible. You decide what ships.
+Code Factory gives engineers who ship AI-assisted code a local way to verify
+what their tests and release gates actually check. Start with one test, then
+carry reviewable evidence from the original requirement through the build,
+design and delivery.
+
+[![First Proof demo. A broken checkout passes the Boolean check and fails the free-shipping assertion.](assets/first-proof-live-demo.gif)](#run-the-demo-yourself)
+
+[Try the checkout in your browser](https://zrk222.github.io/code-factory/playground/#first-proof) ·
+[Download Code Factory](https://github.com/zrk222/code-factory/releases/latest) ·
+[Browse the source and star the repo](https://github.com/zrk222/code-factory)
+
+## Run the demo yourself
+
+The original checkout gives a $60 order free shipping. Code Factory swaps in
+a broken implementation that always charges for shipping. Both versions
+return a Boolean, so the weak test passes. The test that asserts free shipping
+for that order fails on the broken version.
+
+```sh
+uvx --python 3.11 --from factoryline-code-factory==0.52.6 factory first-proof
+```
+
+This command runs the bundled example locally and writes a proof card under
+`.factory/`. The animation uses results from this release's demo.
+[Inspect the shareable demo card](assets/first-proof-demo-proof-card.json).
+
+In your own trusted Python project with pytest, run
+`uvx --from factoryline-code-factory factory first-proof --mine`. If the
+broken version still passes, add an assertion for the missed behavior and
+rerun the specific test with `factory first-proof --test <file>::<test>`.
+
+## Run the five-brick workflow
+
+The [ProofLab fixture](../examples/prooflab) shows how these tools work
+together. A score of exactly 75 should approve. The compiled rule passes all
+five cases. Changing `>= 75` to `> 75` makes that boundary case return
+`DENIED`. The fixture catches that regression and verifies the Factory
+Passport that collects the results.
+
+From the repository root, with [uv](https://docs.astral.sh/uv/) installed:
+
+```sh
+uv run --isolated --no-project --python 3.11 --with 'factoryline-code-factory[factory]==0.52.6' python -I scripts/prooflab_e2e.py
+```
+
+Look for `"verified": true`, `"cases_passed": 5` and the reported decision
+divergence for `approval-at-threshold`. The script runs in a temporary
+workspace. [Inspect the runner](../scripts/prooflab_e2e.py).
+
+| Brick | What it contributes |
+| --- | --- |
+| **SpecLine** | Turns intent into acceptance criteria and checks that the spec validator rejects a planted gap. |
+| **ForgeLine** | Checks the implementation and tests against the approved spec. Its challenge checks that missing tests are detected. |
+| **HSF** | Compiles decision tables such as access, pricing or feature flags. ProofLab tests the compiled artifact and challenges the approval boundary. |
+| **Prestige** | Checks design rules and proves the token and design checks can catch a change. |
+| **FactoryLine** | Links stage receipts in one proof trace, challenges evidence integrity and verifies the Factory Passport. |
+
+Use **AppForge** inside FactoryLine when the target is an app release. It
+collects build, device and store evidence for review. The [AppForge guide](APPFORGE_SUBMISSION_ASSURANCE.md)
+shows that separate release workflow.
+
+## Who benefits
+
+| Who | Why it helps |
+| --- | --- |
+| **Teams reviewing AI-assisted changes and owners of CI** | Reproduce a missed test in a PR and see which required checks still lack evidence. [GitHub proof review](GITHUB_PROOF_REVIEW.md) |
+| **Staff engineers and teams with an audit or release bar** | Use local receipts, Graph Ops and applicable provenance to explain what was checked and who decides what ships. [Proof review workflow](PROOF_REVIEW_WORKFLOW.md) |
+| **Founders and small product teams** | Keep acceptance checks, business rules, design and delivery tied to one outcome. [Product Missions](PRODUCT_MISSIONS.md) |
+| **Polyglot teams** | Start with the [JavaScript example](../examples/first-proof-js) or [TypeScript example](../examples/first-proof-ts), then use the runtime and worker appropriate to your language. [Quick start](START_HERE.md) |
+| **T3 Code and coding-agent users** | Follow the mission and its checkpoint-bound proof alongside the linked worktree. [T3 setup](T3_CODE.md) |
+
+Code Factory fits teams that can act on a failed or incomplete check. Its
+security lanes have different coverage and review requirements. See the
+[measured recall and precision](RECALL_PRECISION.md) when evaluating scanner
+fit. Your team controls approvals, merges and releases.
 
 ## Choose your starting point
 
