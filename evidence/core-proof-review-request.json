@@ -205,7 +205,7 @@
         "tests/test_appforge_native_surface.py",
         "tests/test_appforge_submission_assurance.py",
         "tests/test_langgraph_assurance.py",
-        "tests/test_studio.py::test_hsf_decision_rows_follow_the_compiler_workflow_trace_name"
+        "tests/test_studio.py"
       ],
       "inputs": [
         "context/PROGRESS.md",
