@@ -99,6 +99,8 @@ Run the watcher only while you need it. The handoff is advisory.
 On Windows, use the native executables with `--factory C:\\path\\to\\factory.exe`
 and `--t3 C:\\path\\to\\t3.exe` when they are outside PATH. A proof already
 started when the watch window ends is allowed to finish.
+`--python PATH` uses the project's interpreter for Python proofs when
+the Factory installation's interpreter does not have pytest.
 
 For a trusted project with the `[factory]` extra, add `--typescript-manifest PATH`
 to a proof or watch. Use a Git-tracked, reviewed ForgeLine manifest with one

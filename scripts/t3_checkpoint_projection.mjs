@@ -169,7 +169,7 @@ async function readLocalSnapshot(address, sessionFile, registration) {
   }
   const cookies = storage.cookies?.filter((entry) =>
     entry.domain === url.hostname && entry.path === "/" && !entry.secure
-    && new RegExp(`^t3_session_${url.port}_[a-f0-9]+$`).test(entry.name)
+    && new RegExp(`^t3_session_${url.port}(?:_[a-f0-9]+)?$`).test(entry.name)
     && typeof entry.value === "string" && /^[A-Za-z0-9._~%+-]+$/.test(entry.value)
   ) ?? [];
   if (cookies.length !== 1) blocked("expected one T3 session cookie for this loopback port");
@@ -191,7 +191,7 @@ async function proofResult(args, registration, record) {
     if (args.mission) command.push("--current-mission");
     if (args["bind-mission"] !== undefined) command.push("--checkpoint-mission", args["bind-mission"]);
     if (args["strict-spec"]) command.push("--require-strict-spec");
-    for (const key of ["typescript-manifest", "native-manifest"]) {
+    for (const key of ["python", "typescript-manifest", "native-manifest"]) {
       if (args[key] !== undefined) command.push(`--${key}`, args[key]);
     }
     const output = execFileSync(args.factory ?? "factory", command, {
@@ -343,7 +343,7 @@ async function main() {
     options: {
       ...Object.fromEntries(
         ["environment-id", "project-id", "thread-id", "worktree", "snapshot", "url", "session-file",
-          "checkpoint-store", "factory", "watch", "notify-home", "t3", "bind-mission", "typescript-manifest", "native-manifest"].map((key) => [key, { type: "string" }]),
+          "checkpoint-store", "factory", "watch", "notify-home", "t3", "bind-mission", "python", "typescript-manifest", "native-manifest"].map((key) => [key, { type: "string" }]),
       ),
       help: { type: "boolean", short: "h" },
       "strict-spec": { type: "boolean" },
@@ -361,7 +361,7 @@ async function main() {
       "  With live intake, --current-thread replaces --project-id and --thread-id in a T3 terminal.",
       "  --proof | --status | --watch SECONDS | --mission | --bind-mission FEATURE",
       "  Add --summary to read mission evidence in the T3 terminal.",
-      "  Reviewed proof selection: --native-manifest PATH | --typescript-manifest PATH",
+      "  Proof selection: --python PATH | --native-manifest PATH | --typescript-manifest PATH",
       "  Live watch can send advisory feedback with --notify-home PATH.",
       "",
     ].join("\n"));

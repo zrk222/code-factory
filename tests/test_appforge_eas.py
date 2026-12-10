@@ -112,6 +112,8 @@ def test_eas_preflight_fails_closed_for_missing_app_id_or_secret(
 def test_completed_eas_export_uses_reviewed_candidate_profile_and_app_id(
     tmp_path, capsys
 ):
+    from factoryline.appforge_eas import pack_provider_return
+
     candidate, eas = _candidate(tmp_path), _eas(tmp_path)
     out = tmp_path / "preflight.json"
     preflight = verify_eas_preflight(
@@ -163,6 +165,16 @@ def test_completed_eas_export_uses_reviewed_candidate_profile_and_app_id(
     returned = tmp_path / "return.json"
     assert packed["reference"] == ref(returned)
     assert json.loads(returned.read_bytes()) == result
+    other = _write(
+        tmp_path / "other-candidate.json",
+        {
+            **json.loads(candidate.read_bytes()),
+            "candidate": {**preflight["candidate"], "build_number": "99"},
+        },
+    )
+    with pytest.raises(RevenueForgeError, match="exact preflight and candidate"):
+        pack_provider_return(tmp_path, plan, other, Path("wrong-build.json"))
+    assert not (tmp_path / "wrong-build.json").exists()
     assert main(argv) == 2
     assert (
         json.loads(capsys.readouterr().err)["code"]

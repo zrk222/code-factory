@@ -18,6 +18,7 @@ test("watcher help requires no session or worktree", () => {
   assert.match(help, /--current-thread/);
   assert.match(help, /--bind-mission FEATURE/);
   assert.match(help, /--native-manifest PATH/);
+  assert.match(help, /--python PATH/);
   assert.match(help, /--summary/);
 });
 
@@ -272,10 +273,16 @@ test("live intake sends only the registered loopback session and rejects redirec
   await assert.rejects(run(origin), refused(/not bound to this origin/));
   assert.deepEqual(requests.splice(0), [{ route: "/.well-known/t3/environment", cookie: undefined }]);
 
-  await writeFile(session, JSON.stringify({ origins: [{ origin }], cookies: [cookie] }));
-  await assert.rejects(run(origin), refused(/projection read or checkpoint resolution failed/));
-  assert.deepEqual(requests, [
-    { route: "/.well-known/t3/environment", cookie: undefined },
-    { route: "/api/orchestration/threads/thread", cookie: `${name}=fixture-only` },
-  ]);
+  const nativeCookie = { ...cookie, name: `t3_session_${port}` };
+  await writeFile(session, JSON.stringify({ origins: [{ origin }], cookies: [cookie, nativeCookie] }));
+  await assert.rejects(run(origin), refused(/expected one T3 session cookie/));
+  assert.deepEqual(requests.splice(0), [{ route: "/.well-known/t3/environment", cookie: undefined }]);
+  for (const registered of [nativeCookie, cookie]) {
+    await writeFile(session, JSON.stringify({ origins: [{ origin }], cookies: [registered] }));
+    await assert.rejects(run(origin), refused(/projection read or checkpoint resolution failed/));
+    assert.deepEqual(requests.splice(0), [
+      { route: "/.well-known/t3/environment", cookie: undefined },
+      { route: "/api/orchestration/threads/thread", cookie: `${registered.name}=fixture-only` },
+    ]);
+  }
 });

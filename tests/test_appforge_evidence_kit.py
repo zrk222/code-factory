@@ -160,7 +160,7 @@ def test_completed_portable_kit_hands_off_to_dossier_and_detects_stale_capture(
     """Run _write_mobile_kit and _seal_kit through the public kit path, then replay real verifier decisions."""
     from factoryline import appforge_design, appforge_mobile_evidence
     from factoryline.adoption import _t3_mission_delivery
-    from factoryline.appforge_design import appforge_next
+    from factoryline.appforge_design import appforge_checkpoint_delivery, appforge_next
     from factoryline.appforge_mobile_evidence import verify_mobile_evidence
     from factoryline.cli_revenue import _command_appforge_status
     from factoryline.studio import studio_delivery_evidence
@@ -270,6 +270,9 @@ def test_completed_portable_kit_hands_off_to_dossier_and_detects_stale_capture(
     fallback_input = json.loads(fallback.read_bytes())
     fallback_input["mobile_workflow"]["framework"] = "flutter"
     _write(fallback, fallback_input)
+    assert appforge_checkpoint_delivery(tmp_path, fallback_input) == {
+        "delivery_state": "awaiting_evidence"
+    }
     assert _t3_mission_delivery(tmp_path, head, head)["state"] == "awaiting_evidence"
 
 
