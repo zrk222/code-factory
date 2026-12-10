@@ -80,5 +80,55 @@
   ],
   "context": "      35 |         A string representation of the path argument, if Python support exists.\n      36 |     \"\"\"\n      37 |     if isinstance(path, os.PathLike):\n      38 |         return os.fspath(path)\n      39 |     return path\n      40 | \n      41 | \n      42 | def resolve_path(path):\n      43 |     return os.path.realpath(os.path.abspath(path))\n      44 | \n      45 | \n      46 | def is_path_in_dir(path, base_dir):\n>>    47 |     return resolve_path(os.path.join(base_dir, path)).startswith(base_dir)\n      48 | \n      49 | \n      50 | def is_link_in_dir(info, base):\n      51 |     tip = resolve_path(os.path.join(base, os.path.dirname(info.name)))\n      52 |     return is_path_in_dir(info.linkname, base_dir=tip)\n      53 | \n      54 | \n      55 | def filter_safe_paths(members):\n      56 |     base_dir = resolve_path(\".\")\n      57 |     for finfo in members:\n      58 |         valid_path = False\n      59 |         if is_path_in_dir(finfo.name, base_dir):",
   "why": "Extraction guard is inadequate: plain startswith without a separator admits sibling-prefix directories, it is anchored to cwd rather than the extraction path, and symlink members with in-dir names pass unchecked."
+ },
+ {
+  "label": "FP",
+  "rules": [
+   "hunter.deser"
+  ],
+  "context": "      1 | import cloudpickle\n...\n>>   57 | Configuration.set(request.key, request.value)  # typed pydantic string pair\n",
+  "why": "Config metadata assignment only; no deserialization occurs on this line or anywhere in the file despite unused cloudpickle import."
+ },
+ {
+  "label": "FP",
+  "rules": [
+   "python.sink-param-to-path",
+   "hunter.path"
+  ],
+  "context": "    350 | // Documented MCP screenshot tool: accepts any user-supplied absolute or ~/ output_path.\n>>  355 | return resolveOutputPath(args.output_path, defaultDir);",
+  "why": "Tool contract intentionally accepts any caller path with no confinement boundary; path-traversal rule misreads intended behavior (any shell bug on another line is a different family)."
+ },
+ {
+  "label": "FP",
+  "rules": [
+   "hunter.tls"
+  ],
+  "context": ">>   49 | if ctx.TLSVerify != nil && !*ctx.TLSVerify { insecureSkipVerify = true }",
+  "why": "Explicit caller opt-in TLSVerify configuration switch defaulting to strict verification; disabling TLS only when the caller explicitly requests it is intended behavior."
+ },
+ {
+  "label": "FP",
+  "rules": [
+   "hunter.cmd"
+  ],
+  "context": "    210 | safeData := SanitiseString(record.Data)  // from operator Terraform HCL config\n>>  217 | cmd := fmt.Sprintf(\"Add-DnsServerResourceRecord -Data %s\", safeData)",
+  "why": "Input originates from operator-controlled Terraform configuration and already passed through SanitiseString before reaching the command."
+ },
+ {
+  "label": "FP",
+  "rules": [
+   "hunter.deser"
+  ],
+  "context": ">>   37 | return pickle.loads(Configuration.get(f\"memory:{agent_id}\"))  # internal save_temporary_memory blob",
+  "why": "Deserializes bytes written exclusively by the server's own save_temporary_memory helper; only the lookup key suffix is variable, no attacker supplies serialized bytes."
+ },
+ {
+  "label": "FP",
+  "rules": [
+   "hunter.code",
+   "hunter.xss"
+  ],
+  "context": ">>  118 | await page.evaluate(selector)  // developer-supplied locator expression in browser automation SDK",
+  "why": "Developer-supplied script/selector in a library designed to script headless pages crosses no privilege boundary; similarly localized resource strings are not attacker-controlled."
  }
 ]

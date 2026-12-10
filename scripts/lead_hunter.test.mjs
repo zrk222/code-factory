@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chanceOfHit, extractHeaderLines, extractStaticAnchors, FAMILY_TEXT, findEnclosingSymbol, findSiblingCallers, HUNTER_FAMILIES, HUNTER_LIMITS, HUNTER_VERSION,
   huntedFiles, hunterBatches, hunterId, hunterItem, hunterItemsForFile, hunterLeads, hunterRules, normalizeFindingFamilies, parseHunterAnswer } from './lead_hunter.mjs';
-import { HUNTER_USAGE, hunterMain, HunterUsageError } from './lead_hunter_cli.mjs';
+import { HUNTER_USAGE, hunterMain, HunterUsageError, runModelProvider, SUPPORTED_MODEL_PROVIDERS } from './lead_hunter_cli.mjs';
 import { packetId } from './lead_router.mjs';
 import { parseHunks, scopeExtensions, scoreCase } from './recall_harness.mjs';
 
@@ -421,4 +421,140 @@ test('the Q8 registration pins every candidate byte until the scan', () => {
     assert.ok(Object.hasOwn(plan.candidate.sha256, file), `${file} is not pinned`);
   }
   assert.equal(digest(readFileSync(`docs/evidence/${plan.cohort.file}`)), plan.cohort.sha256);
+});
+
+test('the Q9 registration pins every candidate byte until the scan', () => {
+  const path = 'docs/evidence/fresh-test-plan-q9.json';
+  if (!existsSync(path)) return;
+  const plan = JSON.parse(readFileSync(path, 'utf8'));
+  if (!plan.status.endsWith('not scanned')) return;
+  for (const [file, pinned] of Object.entries(plan.candidate.sha256)) {
+    assert.equal(digest(readFileSync(file)), pinned, `${file} changed after the Q9 registration`);
+  }
+  for (const file of [
+    'scripts/lead_hunter.mjs', 'scripts/lead_hunter_cli.mjs', 'scripts/hunt_sources.mjs',
+    'deploy/deep-adapters/hunter/hunter.md', 'deploy/deep-adapters/hunter/confirm.md', 'deploy/deep-adapters/hunter/falsify.md',
+    'deploy/deep-adapters/router/elephant.md', 'deploy/deep-adapters/router/memory.json',
+    'deploy/deep-adapters/hunter/labeller.md', 'deploy/deep-adapters/hunter/adjudicator.md',
+    'docs/evidence/q9-repo-disjoint-cases.json',
+  ]) {
+    assert.ok(Object.hasOwn(plan.candidate.sha256, file), `${file} is not pinned`);
+  }
+  assert.equal(digest(readFileSync(`docs/evidence/${plan.cohort.file}`)), plan.cohort.sha256);
+  assert.equal(digest(readFileSync(`docs/evidence/${plan.post_cutoff_cohort.file}`)), plan.post_cutoff_cohort.sha256);
+});
+
+test('runModelProvider supports claude-cli and validates provider options', async () => {
+  assert.ok(SUPPORTED_MODEL_PROVIDERS.includes('openai-compatible'));
+  const cli = await runModelProvider('hello prompt', { provider: 'claude-cli' });
+  assert.equal(cli.transport, 'prompt_packet');
+  await assert.rejects(() => runModelProvider('x', { provider: 'bad-provider' }), HunterUsageError);
+  await assert.rejects(() => runModelProvider('x', { provider: 'anthropic', apiKey: '' }), HunterUsageError);
+});
+
+test('evaluate deduplicates static-anchor echoes in union_chance and reports hunter_novel + confirmed Wilson CI', () => {
+  const work = mkdtempSync(join(tmpdir(), 'cf-hunter-dedup-'));
+  try {
+    cohort(work);
+    mkdirSync(join(work, 'cases', 'k', 'old-sarif'), { recursive: true });
+    writeFileSync(join(work, 'cases', 'k', 'sink.sarif'), JSON.stringify({
+      runs: [{ results: [{ ruleId: 'python.sink-param-to-path', locations: [{ physicalLocation: { artifactLocation: { uri: 'app.py' }, region: { startLine: 3 } } }] }] }],
+    }));
+    const sink = JSON.parse(readFileSync(join(work, 'sink.json'), 'utf8'));
+    sink.cases[0].captures.old.sarif_path = 'cases/k/sink.sarif';
+    writeFileSync(join(work, 'sink.json'), JSON.stringify(sink));
+    const base = JSON.parse(readFileSync(join(work, 'base.json'), 'utf8'));
+    base.cases[0].family_alerts_in_changed_files = 0;
+    writeFileSync(join(work, 'base.json'), JSON.stringify(base));
+
+    const out = join(work, 'h');
+    hunterMain(['packets', '--score', join(work, 'sink.json'), '--workdir', work, '--out-dir', out]);
+    const [item] = JSON.parse(readFileSync(join(out, 'items.json'), 'utf8')).items;
+    writeFileSync(join(out, 'a1.json'), JSON.stringify([{ id: item.id, findings: [{ line: 3, family: 'path', reason: 'echoed sink lead' }] }]));
+    hunterMain(['merge', '--items', join(out, 'items.json'), '--answers', join(out, 'a1.json'), '--out', join(out, 'f.json')]);
+    const evalEcho = hunterMain(['evaluate', '--score', join(work, 'sink.json'), '--baseline', join(work, 'base.json'),
+      '--workdir', work, '--items', join(out, 'items.json'), '--findings', join(out, 'f.json')]);
+    assert.equal(evalEcho.cases[0].anchor_echo_leads, 1);
+    assert.equal(evalEcho.cases[0].hunter_novel.leads, 0);
+    assert.equal(evalEcho.union.chance.hunk_expected, evalEcho.static_union.chance.hunk_expected);
+
+    hunterMain(['verify-packets', '--items', join(out, 'items.json'), '--findings', join(out, 'f.json'),
+      '--workdir', work, '--score', join(work, 'sink.json'), '--out', join(out, 'p.json')]);
+    const pid = JSON.parse(readFileSync(join(out, 'p.json'), 'utf8')).packets[0].id;
+    writeFileSync(join(out, 'e1.json'), JSON.stringify([{ id: pid, label: 'TP', reason: 'confirmed path traversal' }]));
+    hunterMain(['confirm', '--items', join(out, 'items.json'), '--findings', join(out, 'f.json'),
+      '--packets', join(out, 'p.json'), '--elephant', join(out, 'e1.json'),
+      '--score', join(work, 'sink.json'), '--workdir', work, '--out', join(out, 'c.json')]);
+    const conf = JSON.parse(readFileSync(join(out, 'c.json'), 'utf8'));
+    assert.equal(conf.confirmed_fix_hunk_recall.hits, 1);
+    assert.equal(conf.confirmed_fix_hunk_recall.wilson95.length, 2);
+  } finally { rmSync(work, { recursive: true, force: true }); }
+});
+
+test('verify-packets extracts sibling callees and falsify-packets + confirm --falsifier enforce dual-TP consensus', () => {
+  const work = mkdtempSync(join(tmpdir(), 'cf-hunter-falsify-'));
+  try {
+    cohort(work);
+    const calleeSrc = 'def read_helper(target):\n    return open(target).read()\n';
+    const appWithCallee = `${source}\ndef run(x):\n    return read_helper(x)\n`;
+    writeFileSync(join(work, 'cases', 'k', 'old', 'app.py'), appWithCallee);
+    writeFileSync(join(work, 'cases', 'k', 'old', 'util.py'), calleeSrc);
+    const out = join(work, 'h');
+    const itemsFile = join(work, 'hunt.json');
+    mkdirSync(join(work, 'hunt', 'cases', 'G', 'old'), { recursive: true });
+    writeFileSync(join(work, 'hunt', 'cases', 'G', 'diff.patch'), caseDiff);
+    writeFileSync(join(work, 'hunt', 'cases', 'G', 'old', 'app.py'), appWithCallee);
+    writeFileSync(join(work, 'hunt', 'cases', 'G', 'old', 'util.py'), calleeSrc);
+    writeFileSync(itemsFile, JSON.stringify({
+      schema: 'factory.hunt-sources.v1', manifest_cases_sha256: 'm',
+      cases: [{ ghsa: 'G', status: 'ready', root: 'cases/G', diff_sha256: digest(caseDiff),
+        old: [{ path: 'app.py', sha256: digest(appWithCallee), bytes: appWithCallee.length },
+              { path: 'util.py', sha256: digest(calleeSrc), bytes: calleeSrc.length }] }],
+    }));
+    const huntArgs = ['--hunt-index', itemsFile, '--hunt-workdir', join(work, 'hunt')];
+    hunterMain(['packets', '--score', join(work, 'sink.json'), '--workdir', work, '--out-dir', out, ...huntArgs]);
+    const itemsList = JSON.parse(readFileSync(join(out, 'items.json'), 'utf8')).items;
+    const appItem = itemsList.find(i => i.path === 'app.py'), utilItem = itemsList.find(i => i.path === 'util.py');
+    writeFileSync(join(out, 'a1.json'), JSON.stringify([
+      { id: appItem.id, findings: [
+        { line: 3, family: 'path', reason: 'unvalidated path join' },
+        { line: 6, family: 'code', reason: 'constant return' },
+        { line: 9, family: 'path', reason: 'passes through read_helper' },
+      ] },
+      { id: utilItem.id, findings: [] },
+    ]));
+    hunterMain(['merge', '--items', join(out, 'items.json'), '--answers', join(out, 'a1.json'), '--out', join(out, 'f.json')]);
+    hunterMain(['verify-packets', '--items', join(out, 'items.json'), '--findings', join(out, 'f.json'),
+      '--workdir', work, '--score', join(work, 'sink.json'), '--out', join(out, 'p.json'), ...huntArgs]);
+    const packets = JSON.parse(readFileSync(join(out, 'p.json'), 'utf8')).packets;
+    const p9 = packets.find(p => p.line === 9);
+    assert.equal(p9.callees[0].symbol, 'read_helper');
+    assert.equal(p9.callees[0].path, 'util.py');
+
+    const e1 = packets.map(p => ({ id: p.id, label: 'TP', reason: 'provisional TP' }));
+    writeFileSync(join(out, 'e1.json'), JSON.stringify(e1));
+    const falsifyMade = hunterMain(['falsify-packets', '--packets', join(out, 'p.json'), '--elephant', join(out, 'e1.json'), '--out', join(out, 'pf.json')]);
+    assert.equal(falsifyMade.packets, 3);
+
+    const p3 = packets.find(p => p.line === 3);
+    const p6 = packets.find(p => p.line === 6);
+    writeFileSync(join(out, 'f_bad.json'), JSON.stringify([{ id: p3.id, label: 'TP', reason: 'ok' }]));
+    assert.throws(() => hunterMain(['confirm', '--items', join(out, 'items.json'), '--findings', join(out, 'f.json'),
+      '--packets', join(out, 'p.json'), '--elephant', join(out, 'e1.json'), '--falsifier', join(out, 'f_bad.json'),
+      '--score', join(work, 'sink.json'), '--workdir', work, '--out', join(out, 'c.json'), ...huntArgs]), /have no falsifier verdict/);
+
+    writeFileSync(join(out, 'f1.json'), JSON.stringify([
+      { id: p3.id, label: 'TP', reason: 'verified sink + untrusted input + no guard' },
+      { id: p6.id, label: 'FP', reason: 'constant literal only' },
+      { id: p9.id, label: 'UNCLEAR', reason: 'caller provenance unshown' },
+    ]));
+    const summary = hunterMain(['confirm', '--items', join(out, 'items.json'), '--findings', join(out, 'f.json'),
+      '--packets', join(out, 'p.json'), '--elephant', join(out, 'e1.json'), '--falsifier', join(out, 'f1.json'),
+      '--score', join(work, 'sink.json'), '--workdir', work, '--out', join(out, 'c.json'), ...huntArgs]);
+    assert.deepEqual([summary.confirmed, summary.falsifier_rejected, summary.disputed], [1, 1, 1]);
+    const conf = JSON.parse(readFileSync(join(out, 'c.json'), 'utf8'));
+    assert.equal(conf.consensus, true);
+    assert.equal(conf.lines[0].line, 3);
+    assert.equal(conf.needs_caller_lines[0].line, 9);
+  } finally { rmSync(work, { recursive: true, force: true }); }
 });

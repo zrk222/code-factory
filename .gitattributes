@@ -55,3 +55,9 @@ docs/evidence/lead-precision-*.json text eol=lf
 docs/evidence/q7-repo-disjoint-cases.json text eol=lf
 docs/evidence/q7-lead-router/* text eol=lf
 docs/evidence/heldout-recall-results-*.json text eol=lf
+# The Q9 registration pins the raw LF bytes of these files (docs/evidence/fresh-test-plan-q9.json).
+deploy/deep-adapters/hunter/* text eol=lf
+scripts/lead_hunter*.mjs text eol=lf
+scripts/hunt_sources*.mjs text eol=lf
+docs/evidence/q9-repo-disjoint-cases.json text eol=lf
+docs/evidence/q9-lead-hunter/* text eol=lf
