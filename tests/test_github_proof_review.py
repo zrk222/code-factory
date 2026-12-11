@@ -430,6 +430,19 @@ def test_github_proof_review_rejects_forged_source_shapes_and_tampered_delivery_
 def test_github_proof_review_cli_is_machine_readable_and_local_only(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    from argparse import ArgumentParser
+
+    from factoryline.cli_foundations import add_github_parser
+
+    parser = ArgumentParser()
+    add_github_parser(parser.add_subparsers())
+    parsed = parser.parse_args(
+        ["github", "proof-review", "--head-sha", HEAD_SHA, "--changed", "src/only.py"]
+    )
+    assert parsed.github_cmd == "proof-review"
+    assert parsed.changed == ["src/only.py"]
+    assert parsed.root == "."
+
     out_dir = tmp_path.parent / "packet"
 
     assert (

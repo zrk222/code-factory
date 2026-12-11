@@ -2164,8 +2164,7 @@ def test_activation_saves_binding_and_refresh_updates_expired_entitlement(
                     [
                         "commercial",
                         "activate",
-                        "--license-key",
-                        license_key,
+                        f"--license-key={license_key}",
                         "--service-url",
                         url,
                     ]

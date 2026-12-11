@@ -157,6 +157,8 @@
         "--junitxml=.factory/github-proof-review/native-first-proof-runtime-and-hsf.xml",
         "tests/test_studio.py::test_hsf_decision_rows_follow_the_compiler_workflow_trace_name",
         "tests/test_studio.py::test_studio_route_contract_golden_preserves_public_and_token_bound_surfaces",
+        "tests/test_studio.py::test_decision_in_force_preserves_uncovered_rows_and_rejects_drift",
+        "tests/test_studio.py::test_t3_mission_decision_shares_active_proof_only_at_its_checkpoint",
         "tests/test_e2e_proof.py::test_native_e2e_gate_proves_a_declared_negative_case_and_writes_explicit_artifacts",
         "tests/test_e2e_proof.py::test_native_xml_requires_named_assertion",
         "tests/test_e2e_proof.py::test_java_native_trial_uses_bounded_disposable_maven_cache",
@@ -168,6 +170,8 @@
         "tests/test_e2e_proof.py::test_java_native_trial_returns_incomplete_when_cache_exceeds_limit",
         "tests/test_adoption.py::test_normal_scan_collection_error_reports_cause",
         "tests/test_adoption.py::test_normal_scan_collection_gap_is_visible_in_human_output",
+        "tests/test_adoption.py::test_entry_runs_the_proof_on_your_tests_after_one_keypress",
+        "tests/test_adoption.py::test_first_proof_treats_distinct_venv_launchers_as_distinct",
         "tests/test_adoption.py::test_run_first_proof_typescript_uses_reviewed_mutant_without_changing_source",
         "tests/test_adoption.py::test_t3_reviewed_snapshot_binds_proof_to_the_changed_git_candidate",
         "tests/test_adoption.py::test_t3_checkpoint_first_proof_binds_exact_commits_and_retires_old_generation",
@@ -175,6 +179,7 @@
       ],
       "inputs": [
         ".github/workflows/ci.yml",
+        ".github/workflows/factory-pr-proof-review.yml",
         ".github/workflows/worker-verification.yml",
         "context/PROGRESS.md",
         "docs/T3_CODE.md",
@@ -188,6 +193,7 @@
         "factoryline/runtime_audit_process.py",
         "factoryline/studio.py",
         "plans/polyglot-first-proof.md",
+        "pyproject.toml",
         "scripts/t3_checkpoint_projection.mjs",
         "scripts/t3_checkpoint_projection.test.mjs",
         "scripts/verify_codeql_structural.mjs",
@@ -201,6 +207,42 @@
       ],
       "outputs": [
         ".factory/github-proof-review/native-first-proof-runtime-and-hsf.xml"
+      ],
+      "read_only": true,
+      "safe_to_skip": false
+    },
+    {
+      "name": "proof-issue-sync",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "--junitxml=.factory/github-proof-review/proof-issue-sync.xml",
+        "tests/test_integrations.py::test_proof_issue_sync_open_retry_and_verify_close",
+        "tests/test_integrations.py::test_proof_issue_sync_different_ref_source_and_uncertain_write",
+        "tests/test_integrations.py::test_proof_issue_sync_remote_readback_recovers_a_lost_response",
+        "tests/test_integrations.py::test_proof_issue_sync_bounds_a_batch_before_delivery",
+        "tests/test_integrations.py::test_proof_issue_sync_cleared_remote_description",
+        "tests/test_integrations.py::test_proof_issue_sync_retains_incompatible_profile",
+        "tests/test_integrations.py::test_issue_sync_cli_explains_binding_and_profile_review",
+        "tests/test_integrations.py::test_linear_sync_transport_lifecycle",
+        "tests/test_integrations.py::test_linear_sync_transport_oauth_opt_in",
+        "tests/test_integrations.py::test_linear_sync_transport_rejects_partial_graphql",
+        "tests/test_studio.py::test_linear_studio_requires_local_session_and_reuses_saved_grant"
+      ],
+      "inputs": [
+        "docs/AGENT_EXPERIENCE.md",
+        "evidence/core-proof-review-request.json",
+        "factoryline/cli_integrations.py",
+        "factoryline/data/linear-agent-profile.json",
+        "factoryline/integrations.py",
+        "factoryline/studio.py",
+        "tests/test_integrations.py",
+        "tests/test_studio.py"
+      ],
+      "outputs": [
+        ".factory/github-proof-review/proof-issue-sync.xml"
       ],
       "read_only": true,
       "safe_to_skip": false
@@ -220,7 +262,11 @@
         "tests/test_appforge_native_surface.py::test_android_native_surface_and_device_matrix_reject_stale_inputs",
         "tests/test_appforge_submission_assurance.py::test_ready_dossier_verifies_after_relocation",
         "tests/test_langgraph_assurance.py::test_native_langgraph_stream_replay_and_frozen_evaluation",
-        "tests/test_studio.py::test_hsf_decision_rows_follow_the_compiler_workflow_trace_name"
+        "tests/test_studio.py::test_hsf_decision_rows_follow_the_compiler_workflow_trace_name",
+        "tests/test_github_proof_review.py::test_github_proof_review_cli_is_machine_readable_and_local_only",
+        "tests/test_specforge_promotion.py::test_specforge_promotion_fails_closed_on_intent_drift_and_missing_selected_gates",
+        "tests/test_studio.py::test_decision_in_force_preserves_uncovered_rows_and_rejects_drift",
+        "tests/test_cli_bootstrap.py::test_deep_audit_registrar_preserves_runtime_parallelism_bounds"
       ],
       "inputs": [
         "context/PROGRESS.md",
@@ -253,7 +299,18 @@
         "tests/test_appforge_native_surface.py",
         "tests/test_appforge_submission_assurance.py",
         "tests/test_langgraph_assurance.py",
-        "tests/test_studio.py"
+        "tests/test_studio.py",
+        "factoryline/cli.py",
+        "factoryline/cli_foundations.py",
+        "factoryline/cli_github.py",
+        "factoryline/cli_studio.py",
+        "factoryline/specforge_packet.py",
+        "factoryline/specforge_promotion.py",
+        "factoryline/studio_evidence.py",
+        "tests/test_github_proof_review.py",
+        "tests/test_specforge_promotion.py",
+        "factoryline/cli_deep_audit.py",
+        "tests/test_cli_bootstrap.py"
       ],
       "outputs": [
         ".factory/github-proof-review/mobile-agent-assurance.xml"
@@ -272,6 +329,7 @@
         "tests/test_adoption.py::test_t3_mission_summary_keeps_only_current_proof_for_the_operator",
         "tests/test_appforge_evidence_kit.py::test_completed_portable_kit_hands_off_to_dossier_and_detects_stale_capture",
         "tests/test_appforge_eas.py::test_completed_eas_export_uses_reviewed_candidate_profile_and_app_id",
+        "tests/test_appforge_eas.py::test_publish_file_exclusive_keeps_the_existing_output",
         "tests/test_appforge_mobile_evidence.py::test_provider_return_replays_through_mobile_and_t3",
         "tests/test_appforge_submission_assurance.py::test_completed_fastlane_return_replays_exact_store_media",
         "tests/test_savings.py::test_savings_cli_compares_exact_usage_files_and_keeps_their_digests",
@@ -300,9 +358,11 @@
         "factoryline/cli.py",
         "factoryline/cli_revenue.py",
         "factoryline/cli_studio.py",
+        "factoryline/contract.py",
         "factoryline/live_activity.py",
         "factoryline/savings.py",
         "factoryline/studio.py",
+        "factoryline/studio_evidence.py",
         "factoryline/studio_live.html",
         "scripts/t3_checkpoint_projection.mjs",
         "scripts/t3_checkpoint_projection.test.mjs",

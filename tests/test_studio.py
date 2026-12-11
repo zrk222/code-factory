@@ -2161,6 +2161,90 @@ def test_http_surface_requires_session_token_and_enforces_body_limit(tmp_path: P
         thread.join(timeout=5)
 
 
+def test_linear_studio_requires_local_session_and_reuses_saved_grant(
+    tmp_path, monkeypatch
+):
+    from factoryline import cli_integrations, integrations
+
+    calls = []
+    grants = {}
+
+    def status(alias):
+        return grants.get(alias, {"connection": alias, "state": "NOT_CONNECTED"})
+
+    def connect(alias, *, enable_sync, announce):
+        calls.append((alias, enable_sync, announce))
+        grants[alias] = {
+            "connection": alias,
+            "state": "CONNECTED",
+            "sync_enabled": enable_sync,
+            "access_token": "fixture-token-must-stay-out",
+        }
+
+    monkeypatch.setattr(integrations, "linear_connection_status", status)
+    monkeypatch.setattr(cli_integrations, "connect_linear_connection", connect)
+    server, token = create_server(tmp_path)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    origin = f"http://127.0.0.1:{server.server_port}"
+    auth = {"X-Factory-Studio-Token": token, "Origin": origin}
+
+    def call(method, path, *, headers=None, payload=None):
+        connection = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+        try:
+            body = json.dumps(payload) if payload is not None else None
+            connection.request(method, path, body=body, headers=headers or {})
+            response = connection.getresponse()
+            content = response.read().decode()
+            return response.status, content
+        finally:
+            connection.close()
+
+    def post(action, *, alias="work", enable_sync=False, headers=auth):
+        code, content = call(
+            "POST",
+            "/api/integrations/linear",
+            headers=headers,
+            payload={"connection": alias, "action": action, "enable_sync": enable_sync},
+        )
+        return code, json.loads(content)
+
+    try:
+        for route in ("/", "/integrations", "/graph-ops", "/janitor", "/activity"):
+            code, content = call("GET", route, headers={"Host": "untrusted.example"})
+            assert code == 403
+            assert token not in content
+        code, page = call("GET", "/integrations")
+        assert code == 200
+        assert "Connect Linear" in page
+        assert "Request permission to create issues and update their status" in page
+        assert token in page
+        assert post("connect", headers={})[0] == 403
+        assert post("connect", headers={**auth, "Host": "untrusted.example"})[0] == 403
+        assert (
+            post("connect", headers={**auth, "Origin": "https://untrusted.example"})[0]
+            == 403
+        )
+        assert post("connect", enable_sync="true")[0] == 400
+        assert post("status")[1]["state"] == "NOT_CONNECTED"
+        assert not calls
+        assert post("connect") == (
+            201,
+            {"connection": "work", "state": "CONNECTED", "sync_enabled": False},
+        )
+        assert post("status")[1]["state"] == "CONNECTED"
+        assert post("connect")[0] == 409
+        assert post("connect", alias="sync", enable_sync=True) == (
+            201,
+            {"connection": "sync", "state": "CONNECTED", "sync_enabled": True},
+        )
+        assert calls == [("work", False, False), ("sync", True, False)]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
 def test_studio_route_contract_golden_preserves_public_and_token_bound_surfaces(
     tmp_path: Path,
 ):
@@ -2938,7 +3022,14 @@ def test_decision_in_force_preserves_uncovered_rows_and_rejects_drift(tmp_path, 
     assert all(
         row["decision_rows"] == 3 and row["uncovered_rows"] == [] for row in records
     )
-    assert {row["state"] for row in _decisions_in_force(tmp_path)} == {"active"}
+    from factoryline.studio_evidence import verify_hsf_decision
+
+    active = _decisions_in_force(tmp_path)
+    assert {row["state"] for row in active} == {"active"}
+    for row in active:
+        verdict = verify_hsf_decision(tmp_path, tmp_path / row["receipt"])
+        assert verdict["state"] == "active"
+        assert verdict["receipt_sha256"] == row["receipt_sha256"]
 
     cases = demo / "goldens" / "entitlement" / "cases.jsonl"
     rows = cases.read_bytes().splitlines(keepends=True)

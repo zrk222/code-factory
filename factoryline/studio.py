@@ -73,6 +73,7 @@ GUIDED_SESSION_SCHEMA = "factory.studio.guided-prd-session.v1"
 GUIDED_CONFIRMATION_SCHEMA = "factory.studio.guided-prd-confirmation.v1"
 UNAUTHORIZED_DRAIN_TIMEOUT_SECONDS = 0.25
 LOOPBACK_HOST = "127.0.0.1"
+_LINEAR_CONSENT_LOCK = threading.Lock()
 NAME_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,47}")
 FORBIDDEN_ACTIONS = {
     "deploy",
@@ -149,6 +150,7 @@ def studio_status(root: Path, port: int) -> dict[str, Any]:
             "can_send_external_messages": False,
             "can_inject_credentials": False,
             "can_grant_connectors": False,
+            "can_open_linear_consent": True,
         },
     }
 
@@ -2256,8 +2258,8 @@ details.fold summary:hover {{ color:var(--ink); }}
 :focus-visible {{ outline:3px solid var(--accent); outline-offset:3px; }}
 .empty-data {{ max-width:75ch; }}
 </style></head><body>
-<style>.janitor-entry{{padding:4px 10px;border:1px solid #508677;border-radius:8px;box-shadow:inset 0 1px 0 #ffffff25,0 3px 10px #0004}}</style><header class="topbar"><strong>Factory Studio</strong><span id="surface-label">Local target compiler</span><a href="/graph-ops">Graph Ops</a><a class="janitor-entry" href="/janitor">The Janitor</a></header>
-<main data-marker="FACTORY_DUAL_TRACK_START GRAPH_OPS_UNIFIED_READ_ONLY"><section class="intro"><div><p class="eyebrow" id="workflow-label">INSTANT MVP TO PROFESSIONAL PROOF</p><h1 id="workflow-title">Describe the outcome. Get a local MVP.</h1></div><div class="boundary">Loopback only. No publish, deploy, signing, credentials, connectors, or external messages.</div></section>
+<style>.janitor-entry{{padding:4px 10px;border:1px solid #508677;border-radius:8px;box-shadow:inset 0 1px 0 #ffffff25,0 3px 10px #0004}}</style><header class="topbar"><strong>Factory Studio</strong><span id="surface-label">Local target compiler</span><a href="/graph-ops">Graph Ops</a><a href="/integrations">Integrations</a><a class="janitor-entry" href="/janitor">The Janitor</a></header>
+<main data-marker="FACTORY_DUAL_TRACK_START GRAPH_OPS_UNIFIED_READ_ONLY"><section class="intro"><div><p class="eyebrow" id="workflow-label">INSTANT MVP TO PROFESSIONAL PROOF</p><h1 id="workflow-title">Describe the outcome. Get a local MVP.</h1></div><div class="boundary">Local workspace. Release and external writes require separate approval.</div></section>
 <div class="modes" role="tablist"><button class="mode" id="starter-mode" type="button">Instant MVP</button><button class="mode active" id="dashboard-mode" type="button">Professional workflow</button><button class="mode" id="assembly-mode" type="button">Assembly</button><button class="mode" id="savings-mode" type="button">Savings</button><button class="mode" id="mission-mode" type="button">Product mission</button></div>
 <section id="dashboard" class="dashboard"><div class="stats"><div class="stat"><small>Stages measured</small><strong id="stat-stages">not available</strong></div><div class="stat"><small>First-pass gates</small><strong id="stat-first-pass">not available</strong></div><div class="stat"><small>Runs observed</small><strong id="stat-runs">not available</strong></div><div class="stat"><small>Flow efficiency</small><strong id="stat-flow">not available</strong></div></div><div class="dash-group"><h2 class="dash-group-title">Review and decide</h2><p class="dash-group-hint">Items that need a person: approvals, audit findings and proof guidance. Missing evidence stays visible.</p><div class="dash-grid"><div class="panel"><h2>Human approval inbox</h2><div id="approval-list" class="data-list"></div></div></div></div><div class="dash-group"><h2 class="dash-group-title">Start here</h2><div class="dash-grid"><div class="panel wide-panel"><h2>Professional workflow</h2><button type="button" id="open-bound-journey">Open bound app workspace</button><p class="empty-data">Inspect the <a href="/graph-ops">read-only Graph Ops map</a>, compile Product Missions, reuse verified proofs, apply policy and assurance controls, then keep release decisions human-owned. The same artifacts can graduate from a first MVP into team and enterprise workflows.</p></div></div></div><div class="dash-group"><h2 class="dash-group-title">Work in progress</h2><div class="dash-grid"><div class="panel"><h2><span class="live-dot"></span>Live factory activity</h2><div id="activity-list" class="data-list"></div></div><div class="panel"><h2>Mission board</h2><div id="mission-list" class="data-list" data-empty="No missions recorded in this workspace yet."></div></div><div class="panel"><h2>Dependency-aware slice queue</h2><div id="slice-list" class="data-list" data-empty="No queued slices recorded in this workspace yet."></div></div><div class="panel wide-panel"><h2>Product Graph and journey map</h2><div id="product-list" class="data-list" data-empty="No product graphs recorded in this workspace yet."></div></div></div></div><div class="dash-group"><h2 class="dash-group-title">Evidence and measured value</h2><div class="dash-grid"><div class="panel wide-panel"><h2>Proof timeline: requirement to receipt</h2><div id="proof-list" class="data-list" data-empty="No proof timeline entries recorded in this workspace yet."></div></div><div class="panel"><h2>Latest reviewed First Proof</h2><div id="reviewed-proof" class="data-list" aria-live="polite"></div></div><div class="panel"><h2>Current vs previous run</h2><div id="comparison-list" class="data-list"></div></div><div class="panel"><h2>Paired savings</h2><div id="savings-list" class="data-list"></div></div><div class="panel wide-panel" aria-labelledby="context-value-title"><h2 id="context-value-title">Context engine: measured user value</h2><p class="empty-data">Target: 50% less total elapsed time with acceptance checks preserved. Preparation and repair count toward the result. Operator-recorded comparisons are unverified until independently validated.</p><div id="context-value-list" class="data-list" aria-live="polite"></div><p id="context-value-next" class="empty-data"></p></div></div></div><div class="dash-group"><h2 class="dash-group-title">Trust and delivery</h2><div class="dash-grid"><div class="panel"><h2>Capability Pack trust</h2><details class="fold"><summary>Loading local records…</summary><div id="pack-list" class="data-list" data-empty="No capability packs recorded in this workspace yet." data-fold-label="packs"></div></details></div><div class="panel"><h2>Deployment routes</h2><details class="fold"><summary>Loading local records…</summary><div id="deployment-list" class="data-list" data-empty="No deployment routes recorded in this workspace yet." data-fold-label="routes"></div></details></div><div class="panel"><h2>Authority boundary</h2><div id="authority-list" class="data-list"></div></div></div></div></section>
 <section id="assembly" class="dashboard hidden"><div class="panel"><h2>Continue an assembly</h2><p class="empty-data">Runs safe local stages, then stops with one explicit human action. Leave feature blank only when exactly one is discoverable.</p><label class="field">Feature<input id="assembly-feature" type="text" maxlength="80" placeholder="feature-name (optional)"></label><button id="assembly-continue" type="button">Continue to next boundary</button><div id="assembly-result" role="status">No continuation started.</div></div></section>
@@ -2586,6 +2588,173 @@ def _janitor_html(token: str) -> str:
     return source.replace("__JANITOR_TOKEN__", json.dumps(token))
 
 
+def _linear_integration_html(token: str) -> str:
+    return r"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Integrations · Factory Studio</title>
+<style>
+:root { color-scheme: dark; background: #101820; color: #e9f2f4; font: 1rem/1.6 system-ui, sans-serif; }
+body { margin: 0; padding: clamp(1rem,4vw,3rem); line-height: 1.6; }
+main { max-width: 37rem; margin: 0 auto; }
+a { color: #9ee9d9; }
+h1, h2 { line-height: 1.2; }
+section { background: #17252d; border: 1px solid #49606c; border-radius: .8rem; padding: 2rem; }
+section h2 { margin-top: 0; }
+label, .hint { display: block; }
+.hint { color: #bed0d7; }
+input, button { font: inherit; }
+input[type=text] { display: block; box-sizing: border-box; width: 100%; margin: .25rem 0 1rem; padding: .5rem .75rem; background: #101820; color: inherit; border: 1px solid #8ba3af; border-radius: .45rem; }
+.actions { display: flex; flex-wrap: wrap; gap: .75rem; margin-top: 1.25rem; }
+button { padding: .5rem .85rem; border: 1px solid #8ba3af; border-radius: .45rem; background: #17252d; color: inherit; cursor: pointer; }
+button[type=submit] { background: #9ee9d9; border-color: #9ee9d9; color: #102621; font-weight: 650; }
+button:not(:disabled):hover { border-color: #e9f2f4; box-shadow: 0 0 0 1px #e9f2f4; }
+button:disabled { opacity: .6; cursor: default; }
+:focus-visible { outline: 3px solid #f5c579; outline-offset: 3px; }
+#result { margin-bottom: 0; }
+@media (max-width: 30rem) {
+  section { padding: 1rem; }
+  .actions > button { width: 100%; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  button { transition: border-color .15s ease, box-shadow .15s ease; }
+}
+</style>
+</head>
+<body>
+<main>
+<header>
+<nav aria-label="Studio"><a href="/">Factory Studio</a></nav>
+<h1>Integrations</h1>
+</header>
+<section aria-labelledby="linear-title">
+<h2 id="linear-title">Linear</h2>
+<p>Connect a Linear workspace so Code Factory can read issues and publish evidence comments with your approval. Linear opens in your browser for consent. Credentials stay in your operating system’s secure vault.</p>
+<form id="linear">
+<label for="alias">Connection name</label>
+<span id="alias-hint" class="hint">Use this name in Factory commands and agent setup.</span>
+<input id="alias" type="text" value="work" required maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9.\x5F\x2D]{0,63}" aria-describedby="alias-hint" autocomplete="off">
+<label><input id="sync" type="checkbox"> Request permission to create issues and update their status during approved syncs</label>
+<div class="actions">
+<button type="submit" id="connect">Connect Linear</button>
+<button type="button" id="status">Check connection</button>
+</div>
+<p id="result" role="status"></p>
+</form>
+</section>
+</main>
+<script>
+const token = __FACTORY_STUDIO_TOKEN__;
+const form = document.getElementById('linear');
+const alias = document.getElementById('alias');
+const sync = document.getElementById('sync');
+const connect = document.getElementById('connect');
+const status = document.getElementById('status');
+const result = document.getElementById('result');
+let busy = false;
+let saved = false;
+function updateControls() {
+  alias.disabled = sync.disabled = status.disabled = busy;
+  connect.disabled = busy || saved;
+}
+async function check(action) {
+  if (busy || !form.reportValidity()) return;
+  busy = true;
+  updateControls();
+  result.textContent = action === 'connect' ? 'Complete consent in the Linear browser window.' : 'Checking your local vault…';
+  try {
+    const response = await fetch('/api/integrations/linear', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', 'X-Factory-Studio-Token': token},
+      body: JSON.stringify({action, connection: alias.value, enable_sync: action === 'connect' && sync.checked})
+    });
+    const value = await response.json();
+    if (!response.ok) {
+      result.textContent = value.message || 'Connection check failed. Try again.';
+      return;
+    }
+    saved = value.state === 'CONNECTED' || value.state === 'EXPIRED';
+    const permission = value.sync_enabled ? 'Status updates enabled for approved syncs.' : 'Read and comment access.';
+    result.textContent =
+      value.state === 'CONNECTED' ? 'Connected as ' + value.connection + '. ' + permission :
+      value.state === 'EXPIRED' ? 'Saved grant for ' + value.connection + '. Factory refreshes the grant on use. ' + permission :
+      'No saved connection for ' + value.connection + '.';
+  } catch {
+    result.textContent = 'Studio did not return a result. Check the connection before retrying.';
+  } finally {
+    busy = false;
+    updateControls();
+  }
+}
+form.onsubmit = event => { event.preventDefault(); check('connect'); };
+status.onclick = () => check('status');
+alias.oninput = () => { saved = false; result.textContent = ''; updateControls(); };
+check('status');
+</script>
+</body>
+</html>
+""".replace("__FACTORY_STUDIO_TOKEN__", json.dumps(token))
+
+
+def _linear_connection_from_studio(payload: dict[str, Any]) -> dict[str, Any]:
+    from .cli_integrations import connect_linear_connection
+    from .integrations import IssueIntegrationError, linear_connection_status
+
+    action, alias = payload.get("action"), payload.get("connection")
+    enable_sync = payload.get("enable_sync", False)
+    if action not in ("status", "connect") or type(enable_sync) is not bool:
+        raise StudioRequestError(
+            "LINEAR_REQUEST_INVALID", "Choose a Linear connection action."
+        )
+    try:
+        current = linear_connection_status(alias)
+        if action == "connect":
+            if current["state"] != "NOT_CONNECTED":
+                raise StudioRequestError(
+                    "LINEAR_CONNECTION_EXISTS",
+                    "Use a new connection name or disconnect the saved grant with Factory CLI.",
+                    409,
+                )
+            if not _LINEAR_CONSENT_LOCK.acquire(blocking=False):
+                raise StudioRequestError(
+                    "LINEAR_CONSENT_BUSY",
+                    "Complete the open Linear consent before retrying.",
+                    409,
+                )
+            try:
+                connect_linear_connection(
+                    alias, enable_sync=enable_sync, announce=False
+                )
+                current = linear_connection_status(alias)
+            finally:
+                _LINEAR_CONSENT_LOCK.release()
+    except IssueIntegrationError as exc:
+        errors = {
+            "LINEAR_CONNECTION_INVALID": "Enter a connection name using letters, numbers, dots, underscores or hyphens.",
+            "LINEAR_SECURE_VAULT_UNAVAILABLE": "Install the Factory issues extra and unlock your operating system’s secure vault.",
+        }
+        message = errors.get(
+            str(exc),
+            "Linear connection could not be completed. Check the connection before retrying.",
+        )
+        raise StudioRequestError("LINEAR_CONNECTION_FAILED", message, 422) from exc
+    except StudioRequestError:
+        raise
+    except (ValueError, OSError) as exc:
+        raise StudioRequestError(
+            "LINEAR_CONNECTION_FAILED",
+            "Linear consent did not complete. Check the connection before retrying.",
+            422,
+        ) from exc
+    return {
+        "connection": current["connection"],
+        "state": current["state"],
+        "sync_enabled": current.get("sync_enabled") is True,
+    }
+
+
 class _StudioHandler(BaseHTTPRequestHandler):
     server_version = "FactoryStudio/1"
     studio_root = Path(".")
@@ -2630,6 +2799,14 @@ class _StudioHandler(BaseHTTPRequestHandler):
             self.headers.get("X-Factory-Studio-Token", ""), self.studio_token
         )
 
+    def _has_local_host(self) -> bool:
+        hosts = self.headers.get_all("Host") or []
+        port = self.server.server_port
+        return len(hosts) == 1 and hosts[0] in {
+            f"{LOOPBACK_HOST}:{port}",
+            f"localhost:{port}",
+        }
+
     def _serve_favicon(self) -> None:
         self._headers(204, "image/x-icon")
 
@@ -2639,6 +2816,9 @@ class _StudioHandler(BaseHTTPRequestHandler):
         return janitor_workspace_summary(root)
 
     def _serve_html(self, renderer: Callable[[str], str]) -> None:
+        if not self._has_local_host():
+            self._error(403, "ORIGIN_REJECTED", "Use the local Studio URL")
+            return
         body = renderer(self.studio_token).encode("utf-8")
         self._headers(200, "text/html; charset=utf-8", len(body))
         self.wfile.write(body)
@@ -2695,6 +2875,7 @@ class _StudioHandler(BaseHTTPRequestHandler):
             "/": _studio_html,
             "/graph-ops": graph_ops_html,
             "/janitor": _janitor_html,
+            "/integrations": _linear_integration_html,
         }
         renderer = page_routes.get(self.path.split("?", 1)[0])
         if renderer is not None:
@@ -2751,6 +2932,7 @@ class _StudioHandler(BaseHTTPRequestHandler):
             "/api/activity/stop",
             "/api/studio-audit/prepare",
             "/api/studio-audit/pause",
+            "/api/integrations/linear",
         }
 
     def _drain_rejected_body(self, content_length: int) -> None:
@@ -2795,6 +2977,8 @@ class _StudioHandler(BaseHTTPRequestHandler):
             raise StudioRequestError("NO_ACTIVE_ASSEMBLY", str(exc), 409) from exc
 
     def _dispatch_post_payload(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if self.path == "/api/integrations/linear":
+            return _linear_connection_from_studio(payload)
         if self.path == "/api/activity/stop":
             return self._stop_activity_from_studio(payload)
         if self.path == "/api/studio-audit/prepare":
@@ -2824,6 +3008,17 @@ class _StudioHandler(BaseHTTPRequestHandler):
                 403, "TOKEN_REQUIRED", "valid Studio session token required"
             )
             return
+        if self.path == "/api/integrations/linear":
+            origins = self.headers.get_all("Origin")
+            if not self._has_local_host() or (
+                origins and origins != [f"http://{self.headers['Host']}"]
+            ):
+                self.close_connection = True
+                length = self._content_length()
+                if length is not None:
+                    self._drain_rejected_body(length)
+                    self._error(403, "ORIGIN_REJECTED", "Use the local Studio URL")
+                return
         try:
             payload = self._read_post_payload()
             if payload is None:
