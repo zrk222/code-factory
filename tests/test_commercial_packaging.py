@@ -1728,6 +1728,16 @@ def test_run_scan_counts_a_completed_scan_and_releases_a_tool_error(
     )
 
 
+def test_unknown_stripe_event_keeps_external_event_name_out_of_logs(caplog):
+    event_type = "unsupported.fixture.event"
+    with caplog.at_level("DEBUG", logger="factoryline.commercial.entitlements"):
+        outcome = handle_stripe_event({"type": event_type}, config=None, state=None)
+
+    assert outcome == {"handled": False, "reason": "ignored"}
+    assert "ignoring unrecognized Stripe event" in caplog.text
+    assert event_type not in caplog.text
+
+
 def test_stripe_signature_verification():
     secret = "whsec-test"
     payload = b'{"id": "evt_1", "type": "checkout.session.completed"}'

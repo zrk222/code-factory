@@ -751,7 +751,7 @@ def handle_stripe_event(
         return _handle_subscription_changed(event, event_type, obj, config, state)
     if event_type == "customer.subscription.deleted":
         return _handle_subscription_deleted(event, obj, state)
-    service_logger.debug("ignoring Stripe event %s", event_type)
+    service_logger.debug("ignoring unrecognized Stripe event")
     return {"handled": False, "reason": "ignored"}
 
 
