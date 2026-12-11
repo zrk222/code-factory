@@ -220,7 +220,10 @@
         "tests/test_appforge_native_surface.py::test_android_native_surface_and_device_matrix_reject_stale_inputs",
         "tests/test_appforge_submission_assurance.py::test_ready_dossier_verifies_after_relocation",
         "tests/test_langgraph_assurance.py::test_native_langgraph_stream_replay_and_frozen_evaluation",
-        "tests/test_studio.py::test_hsf_decision_rows_follow_the_compiler_workflow_trace_name"
+        "tests/test_studio.py::test_hsf_decision_rows_follow_the_compiler_workflow_trace_name",
+        "tests/test_github_proof_review.py::test_github_proof_review_cli_is_machine_readable_and_local_only",
+        "tests/test_specforge_promotion.py::test_specforge_promotion_fails_closed_on_intent_drift_and_missing_selected_gates",
+        "tests/test_studio.py::test_decision_in_force_preserves_uncovered_rows_and_rejects_drift"
       ],
       "inputs": [
         "context/PROGRESS.md",
@@ -253,7 +256,16 @@
         "tests/test_appforge_native_surface.py",
         "tests/test_appforge_submission_assurance.py",
         "tests/test_langgraph_assurance.py",
-        "tests/test_studio.py"
+        "tests/test_studio.py",
+        "factoryline/cli.py",
+        "factoryline/cli_foundations.py",
+        "factoryline/cli_github.py",
+        "factoryline/cli_studio.py",
+        "factoryline/specforge_packet.py",
+        "factoryline/specforge_promotion.py",
+        "factoryline/studio_evidence.py",
+        "tests/test_github_proof_review.py",
+        "tests/test_specforge_promotion.py"
       ],
       "outputs": [
         ".factory/github-proof-review/mobile-agent-assurance.xml"
