@@ -11,6 +11,330 @@ from .cli_foundations import (
 )
 
 
+_BABYSIT_QUERY = """
+query($owner: String!, $repository: String!, $number: Int!) {
+  repository(owner: $owner, name: $repository) {
+    pullRequest(number: $number) {
+      headRefOid baseRefName state mergeStateStatus isDraft
+      baseRef { target { oid } }
+      mergeCommit { oid }
+    }
+  }
+}
+"""
+_BABYSIT_ACTIONS = {
+    "INVALID_INPUT": "Use a positive PR number, owner/repository, exact SHA and valid timeout.",
+    "T3_HANDOFF": "Use watch_pull_request from the owning T3 thread.",
+    "WATCHER_MISSING": "Install babysit-pr so scripts/pr-wait is in your home skill directory.",
+    "GITHUB_UNAVAILABLE": "Check GitHub CLI installation and authentication, then retry.",
+    "STALE_HEAD": "Review the new PR head and restart with its exact SHA.",
+    "STALE_BASE": "Review the new base and restart against the current PR.",
+    "DRAFT": "Mark the PR ready for review before starting the watcher.",
+    "CLOSED": "Review the closed pull request.",
+    "MERGED": "Verify the reported merge commit on the target branch.",
+    "TIMEOUT": "Review the latest checks and resume the PR watch.",
+    "INTERRUPTED": "Resume the PR watch when needed.",
+    "WATCH_UNAVAILABLE": "Check watcher setup or use the existing watcher for this PR.",
+    "ACTION_REQUIRED": "Inspect the current checks and review threads on GitHub.",
+    "CHECKS_UNVERIFIED": "Review required checks, branch freshness, and merge policy on GitHub.",
+    "CHECKS_GREEN": "Check merge eligibility, base freshness, and review state before merging.",
+    "GITHUB_CLEAN": "Fetch the latest base and recheck merge eligibility immediately before merging.",
+}
+
+
+def _babysit_sha(value) -> bool:
+    import re
+
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{40}", value) is not None
+
+
+def _babysit_gh(
+    command: list[str], env: dict[str, str], *, exit_codes: tuple[int, ...] = (0,)
+) -> tuple[int, object]:
+    import subprocess
+
+    result = subprocess.run(
+        command,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=15,
+        cwd=Path(command[0]).parent,
+        env=env,
+    )
+    if result.returncode not in exit_codes:
+        return result.returncode, None
+    return result.returncode, json.loads(result.stdout)
+
+
+def _babysit_merge(payload: dict, item: dict) -> str:
+    commit = item.get("mergeCommit")
+    sha = commit.get("oid") if isinstance(commit, dict) else None
+    if not _babysit_sha(sha):
+        return "GITHUB_UNAVAILABLE"
+    payload["merge_sha"] = sha
+    return "MERGED"
+
+
+def _babysit_base(item: dict) -> str | None:
+    ref = item.get("baseRef")
+    target = ref.get("target") if isinstance(ref, dict) else None
+    oid = target.get("oid") if isinstance(target, dict) else None
+    return oid if _babysit_sha(oid) else None
+
+
+def _babysit_snapshot(payload: dict, item: object) -> str | None:
+    """Record bounded provider fields and return terminal or stale states."""
+    if not isinstance(item, dict) or not _babysit_sha(item.get("headRefOid")):
+        return "GITHUB_UNAVAILABLE"
+    state = item.get("state")
+    merge_state = item.get("mergeStateStatus")
+    base = _babysit_base(item)
+    payload["github"] = {
+        "head_sha": item["headRefOid"],
+        "base_sha": base,
+        "state": state if state in ("OPEN", "MERGED", "CLOSED") else "UNKNOWN",
+        "merge_state": (
+            merge_state
+            if merge_state
+            in ("BEHIND", "BLOCKED", "CLEAN", "DIRTY", "DRAFT", "HAS_HOOKS", "UNSTABLE")
+            else "UNKNOWN"
+        ),
+    }
+    if item["headRefOid"] != payload["head_sha"]:
+        return "STALE_HEAD"
+    if state == "MERGED":
+        return _babysit_merge(payload, item)
+    if state == "CLOSED":
+        return "CLOSED"
+    if state != "OPEN" or base is None or not item.get("baseRefName"):
+        return "GITHUB_UNAVAILABLE"
+    if not isinstance(item.get("isDraft"), bool):
+        return "GITHUB_UNAVAILABLE"
+    return "DRAFT" if item["isDraft"] else None
+
+
+def _babysit_checks(
+    payload: dict, gh: str, target: list[str], env: dict[str, str]
+) -> bool:
+    import subprocess
+    from collections import Counter
+
+    command = [gh, "pr", "checks", *target, "--required", "--json", "name,bucket"]
+    try:
+        exit_code, rows = _babysit_gh(command, env, exit_codes=(0, 1, 8))
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return False
+    if not isinstance(rows, list) or not 1 <= len(rows) <= 100:
+        return False
+    counts = Counter()
+    blockers = []
+    for check in rows:
+        if not isinstance(check, dict):
+            return False
+        name, bucket = check.get("name"), check.get("bucket")
+        if not isinstance(name, str) or bucket not in (
+            "pass",
+            "skipping",
+            "pending",
+            "fail",
+            "cancel",
+        ):
+            return False
+        label = "".join(c for c in name[:160] if c.isprintable()).strip()
+        if not label:
+            return False
+        counts[bucket] += 1
+        if bucket in ("pending", "fail", "cancel"):
+            blockers.append({"name": label, "bucket": bucket})
+    payload["required_checks"] = {
+        "counts": dict(counts),
+        "blockers": blockers[:20],
+        "omitted_blockers": max(0, len(blockers) - 20),
+    }
+    return exit_code == 0 and not blockers
+
+
+def _babysit_wait(
+    a, payload: dict, watcher: Path, gh: str, env: dict[str, str]
+) -> str | None:
+    import subprocess
+
+    command = [
+        sys.executable,
+        "-I",
+        str(watcher),
+        str(a.number),
+        "--repo",
+        payload["repository"],
+        "--until",
+        a.until,
+    ]
+    output = subprocess.DEVNULL if a.json else None
+    try:
+        result = subprocess.run(
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=output,
+            stderr=output,
+            timeout=a.timeout,
+            cwd=Path(gh).parent,
+            env=env,
+        )
+    except subprocess.TimeoutExpired:
+        return "TIMEOUT"
+    except KeyboardInterrupt:
+        return "INTERRUPTED"
+    except OSError:
+        return "WATCH_UNAVAILABLE"
+    payload["watch_exit"] = result.returncode
+    return None
+
+
+def _babysit_readback(
+    a, payload: dict, watcher: Path, gh: str, env: dict[str, str]
+) -> str:
+    owner, repo = payload["repository"].split("/")
+    target = [str(a.number), "--repo", f"github.com/{owner}/{repo}"]
+    view = [
+        gh,
+        "api",
+        "graphql",
+        "--hostname",
+        "github.com",
+        "-f",
+        f"query={_BABYSIT_QUERY}",
+        "-f",
+        f"owner={owner}",
+        "-f",
+        f"repository={repo}",
+        "-F",
+        f"number={a.number}",
+        "--jq",
+        ".data.repository.pullRequest",
+    ]
+    _, before = _babysit_gh(view, env)
+    status = _babysit_snapshot(payload, before) or _babysit_wait(
+        a, payload, watcher, gh, env
+    )
+    if status:
+        return status
+    watch_exit = payload["watch_exit"]
+    checks_green = watch_exit in (0, 1) and _babysit_checks(payload, gh, target, env)
+    _, after = _babysit_gh(view, env)
+    status = _babysit_snapshot(payload, after)
+    if not status and (_babysit_base(before), before["baseRefName"]) != (
+        _babysit_base(after),
+        after["baseRefName"],
+    ):
+        status = "STALE_BASE"
+    if status:
+        payload.pop("required_checks", None)
+        return status
+    if watch_exit != 0:
+        return "WATCH_UNAVAILABLE" if watch_exit == 2 else "ACTION_REQUIRED"
+    if not checks_green or after.get("mergeStateStatus") != "CLEAN":
+        return "CHECKS_UNVERIFIED"
+    return "CHECKS_GREEN" if a.until == "green" else "GITHUB_CLEAN"
+
+
+def _babysit_gh_path() -> Path | None:
+    """Resolve the authenticated CLI outside the current checkout."""
+    import os
+
+    cwd = Path.cwd().resolve()
+    checkout = next((p for p in (cwd, *cwd.parents) if (p / ".git").exists()), cwd)
+    filename = "gh.exe" if os.name == "nt" else "gh"
+    for entry in os.get_exec_path():
+        directory = Path(entry)
+        if not directory.is_absolute() or directory.is_relative_to(checkout):
+            continue
+        candidate = (directory / filename).resolve()
+        if (
+            candidate.is_file()
+            and os.access(candidate, os.X_OK)
+            and not candidate.is_relative_to(checkout)
+        ):
+            return candidate
+    return None
+
+
+def _babysit_local(a, payload: dict) -> str:
+    import os
+    import subprocess
+
+    watcher = next(
+        (
+            candidate
+            for root in (".codex", ".claude", ".agents")
+            if (
+                candidate := Path.home() / root / "skills/babysit-pr/scripts/pr-wait"
+            ).is_file()
+        ),
+        None,
+    )
+    if watcher is None:
+        return "WATCHER_MISSING"
+    gh = _babysit_gh_path()
+    if gh is None:
+        return "GITHUB_UNAVAILABLE"
+    env = {
+        **os.environ,
+        "GH_HOST": "github.com",
+        "GH_PROMPT_DISABLED": "1",
+        "GH_DEBUG": "",
+        "PATH": os.pathsep.join((str(gh.parent), *os.get_exec_path())),
+    }
+    try:
+        return _babysit_readback(a, payload, watcher, str(gh), env)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return "GITHUB_UNAVAILABLE"
+
+
+def _run_babysit(a) -> int:
+    import re
+    from datetime import datetime, timezone
+    from hashlib import sha256
+    from . import canonical_json_compat_bytes
+
+    valid = (
+        1 <= a.number <= 2_147_483_647
+        and re.fullmatch(
+            r"[a-zA-Z0-9][a-zA-Z0-9-]{0,38}/[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}",
+            a.repository,
+        )
+        and _babysit_sha(a.head_sha)
+        and 1 <= a.timeout <= 3600
+    )
+    payload = {
+        "schema": "factory.github.babysit.v1",
+        "repository": a.repository.lower() if valid else None,
+        "number": a.number if valid else None,
+        "head_sha": a.head_sha if valid else None,
+        "until": a.until,
+        "merge_authority": False,
+    }
+    if not valid:
+        status = "INVALID_INPUT"
+    else:
+        payload["url"] = f"https://github.com/{payload['repository']}/pull/{a.number}"
+        status = "T3_HANDOFF" if a.t3 else _babysit_local(a, payload)
+    payload["status"] = status
+    payload["next_action"] = _BABYSIT_ACTIONS[status]
+    payload["observed_at"] = datetime.now(timezone.utc).isoformat()
+    payload["payload_sha256"] = sha256(canonical_json_compat_bytes(payload)).hexdigest()
+    print(
+        json.dumps(payload, sort_keys=True)
+        if a.json
+        else f"{status}: {payload['next_action']}"
+    )
+    if status in {"GITHUB_CLEAN", "CHECKS_GREEN", "MERGED", "T3_HANDOFF"}:
+        return 0
+    if status == "INTERRUPTED":
+        return 130
+    return 2 if status == "INVALID_INPUT" else 3
+
+
 def _compile_policy_snapshot(a) -> dict:
     from .github_assurance_dossier import validate_policy_snapshot
 
@@ -225,6 +549,8 @@ def _success_exit_code(a, payload: dict) -> int:
 
 def run(a) -> int:
     """Run bounded GitHub reads/local intake or compile advisory proof."""
+    if a.github_cmd == "babysit":
+        return _run_babysit(a)
     if a.github_cmd in {"workflow-sync", "workflow-history"}:
         return _run_workflow_sync(a)
     from .github_assurance_dossier import GitHubAssuranceDossierError

@@ -175,6 +175,31 @@ def add_github_parser(sub: Any) -> None:
         "--limit", type=int, default=30, help="maximum rows per section (1-100)"
     )
     github_overview.add_argument("--json", action="store_true")
+    babysit = github_sub.add_parser(
+        "babysit", help="watch one pull request and report current-head readiness"
+    )
+    babysit.add_argument("number", type=int, help="pull request number")
+    babysit.add_argument("--repository", required=True, help="GitHub owner/repository")
+    babysit.add_argument(
+        "--head-sha", required=True, help="expected pull request head SHA"
+    )
+    babysit.add_argument(
+        "--until",
+        choices=("ready", "green"),
+        default="ready",
+        help="wait for required checks and review, or for required checks only",
+    )
+    babysit.add_argument(
+        "--timeout",
+        type=int,
+        default=3600,
+        help="watch timeout in seconds (default: 3600)",
+    )
+    babysit.add_argument(
+        "--t3", action="store_true", help="emit a handoff for the owning T3 thread"
+    )
+    babysit.add_argument("--json", action="store_true")
+
     github_proof_review = github_sub.add_parser(
         "proof-review",
         help="compile a Diff-to-Proof Review into an advisory Check/comment payload",

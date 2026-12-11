@@ -885,6 +885,9 @@ def test_ci_preserves_all_protected_status_identities():
         return yaml.safe_load((workflows / name).read_text())["jobs"]
 
     ci = jobs("ci.yml")
+    scope = ci["registered-recall-scope"]
+    assert scope["runs-on"] == "ubuntu-slim"
+    assert scope["steps"][0]["with"]["persist-credentials"] is False
     assert {
         ci[name].get("name", name)
         for name in (
