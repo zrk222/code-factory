@@ -11,7 +11,11 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from .architecture_guard import file_size_report as evaluate_file_size_guard
+from .architecture_guard import (
+    file_size_report as evaluate_file_size_guard,
+    find_oversized_tracked_files,
+    measure_import_coupling,
+)
 
 DEFAULT_POLICY_NAME = "architecture-policy.json"
 DOCUMENTATION_INDEX_NAME = "docs/DOCUMENTATION_INDEX.json"
@@ -1292,7 +1296,20 @@ def evaluate_architecture_health(
         root, policy, tracked_paths=tracked_paths, finding=_finding
     )
     metrics["file_size_guard"] = file_size_report
+    metrics["import_coupling"] = measure_import_coupling(root / "factoryline")
+    oversized = find_oversized_tracked_files(root, tracked_paths)
+    metrics["oversized_tracked_files"] = oversized
     regressions = _budget_regressions(metrics, budgets)
+    if oversized:
+        regressions.append(
+            _finding(
+                "E_ARCH_OVERSIZED_TRACKED_FILE",
+                "BLOCKER",
+                f"Oversized tracked file: {oversized[0]['path']}",
+                "Remove large scratch data or convert to asset storage.",
+                blocking=True,
+            )
+        )
     regressions.extend(file_size_findings)
     regressions.extend(_integrity_regressions(metrics, policy))
     regressions.extend(_changelog_regressions(root, metrics, policy))

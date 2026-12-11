@@ -1203,3 +1203,30 @@ def test_reality_check_rejects_unapproved_contract_without_executing(
     manifest.write_text(json.dumps(value), encoding="utf-8")
     with pytest.raises(RealityCheckError, match="approved"):
         run_reality_check(tmp_path, manifest)
+
+
+def test_pytest_sessionfinish_only_runs_proof_for_an_opted_in_session(
+    tmp_path, monkeypatch, capsys
+):
+    from types import SimpleNamespace
+
+    from factoryline import adoption, cli_first_lap
+
+    calls = []
+
+    def run_proof(root, *, since):
+        calls.append((root, since))
+        return {"status": "CAUGHT"}
+
+    monkeypatch.setattr(adoption, "run_first_proof_on_repo", run_proof)
+    monkeypatch.setattr(
+        cli_first_lap, "_print_repo_result", lambda result: print(result["status"])
+    )
+    option = SimpleNamespace(first_proof_changed=False)
+    session = SimpleNamespace(config=SimpleNamespace(option=option, rootpath=tmp_path))
+    cli_first_lap.pytest_sessionfinish(session, 0)
+    assert not calls
+    option.first_proof_changed = True
+    cli_first_lap.pytest_sessionfinish(session, 0)
+    assert calls == [(tmp_path.resolve(), "HEAD")]
+    assert capsys.readouterr().out.strip() == "CAUGHT"

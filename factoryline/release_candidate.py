@@ -1592,9 +1592,44 @@ def write_release_candidate_preflight(
     return payload
 
 
+def verify_changelog_prs_in_commit(
+    root: Path, version: str, commit: str = "HEAD"
+) -> dict[str, Any]:
+    """Verify every (#NNN) PR referenced in CHANGELOG.md for ``version`` exists in git log."""
+    changelog = (Path(root).resolve() / "CHANGELOG.md").read_text(encoding="utf-8")
+    pattern = re.compile(rf"^##\s+{re.escape(version)}\b.*?(?=^##\s+|\Z)", re.M | re.S)
+    match = pattern.search(changelog)
+    if not match:
+        return {
+            "ok": False,
+            "version": version,
+            "referenced_prs": [],
+            "missing_prs": [],
+            "error": f"missing CHANGELOG section for {version}",
+        }
+    pr_refs = list(dict.fromkeys(re.findall(r"#(\d+)\b", match.group(0))))
+    if not pr_refs:
+        return {"ok": True, "version": version, "referenced_prs": [], "missing_prs": []}
+    log = subprocess.run(
+        ["git", "-C", str(Path(root).resolve()), "log", "--format=%s", commit],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    subjects = log.stdout if log.returncode == 0 else ""
+    missing = [f"#{num}" for num in pr_refs if f"#{num}" not in subjects]
+    return {
+        "ok": not missing,
+        "version": version,
+        "referenced_prs": [f"#{num}" for num in pr_refs],
+        "missing_prs": missing,
+    }
+
+
 __all__ = [
     "SCHEMA",
     "source_snapshot",
     "release_candidate_preflight",
     "write_release_candidate_preflight",
+    "verify_changelog_prs_in_commit",
 ]
