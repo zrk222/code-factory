@@ -541,6 +541,38 @@ def test_automatic_core_publication_keeps_existing_release_gates():
     assert "inputs.release_tag != 'v0.52.7'" in registry.split("runs-on:", 1)[0]
 
 
+def test_offline_app_is_bound_to_the_validated_release_wheel():
+    import yaml
+
+    workflow = yaml.safe_load(
+        (ROOT / ".github/workflows/publish.yml").read_text(encoding="utf-8")
+    )
+    validate = workflow["jobs"]["validate_python"]["steps"]
+    publish = workflow["jobs"]["publish"]["steps"]
+    gate = next(
+        step
+        for step in validate
+        if step.get("name") == "Build and smoke the offline six-brick application"
+    )
+    assert gate["if"] == "${{ inputs.release_tag == 'v0.52.7' }}"
+    assert "scripts/build_factory_app.sh dist/*.whl" in gate["run"]
+    assert "factory doctor --strict --json" in gate["run"]
+    assert "factory appforge --help" in gate["run"]
+    asset = "release-bundle/app/code-factory-app-v0.52.7.zip"
+    sign = next(
+        step for step in publish if step.get("name", "").startswith("Sign and verify")
+    )
+    assert asset in sign["run"]
+    assert "!= wheel.read_bytes()" in sign["run"]
+    assert any(step.get("with", {}).get("subject-path") == asset for step in publish)
+    publisher = next(
+        step
+        for step in publish
+        if step.get("name") == "Publish package distributions to PyPI"
+    )
+    assert publisher["with"]["packages-dir"] == "release-bundle/python/"
+
+
 def test_tag_dispatch_script_with_git_and_stubbed_actions_api(tmp_path):
     bash = shutil.which("bash")
     if os.name == "nt":

@@ -68,6 +68,8 @@ checks the build against it, HSF compiles recurring decisions, Prestige checks
 design, and FactoryLine ties the evidence together. AppForge packages the
 delivery evidence for app and mobile releases.
 The core works on Python 3.10+. The full `[factory]` install requires Python 3.11+.
+The [offline application bundle](docs/RELEASE_CHANNELS.md#install-all-six-bricks-offline)
+installs FactoryLine and all five companions together.
 
 | Brick | What it gives you | First command |
 | --- | --- | --- |

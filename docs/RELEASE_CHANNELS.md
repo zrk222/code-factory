@@ -33,6 +33,24 @@ not turn a source merge into release approval.
 | OpenCode | Native `code-factory-opencode` plugin 0.1.0 | Build a self-contained module and install under `.opencode/plugins/`; publish a registry package only after registry authentication and independent receipt | Project plugin loads and CF/ForgeLine lanes run or report exact limits |
 | Product Hunt | Product page, gallery, and YouTube link | Signed-in maker editor | Public page visibly reflects the new copy/media |
 
+### Install all six bricks offline
+
+Download `code-factory-app-v0.52.7.zip` and its Sigstore bundle from the
+[GitHub release](https://github.com/zrk222/code-factory/releases/tag/v0.52.7).
+Verify the archive before unpacking it.
+
+```text
+python -m sigstore verify identity --bundle code-factory-app-v0.52.7.zip.sigstore.json --cert-identity https://github.com/zrk222/code-factory/.github/workflows/publish.yml@refs/heads/main --cert-oidc-issuer https://token.actions.githubusercontent.com code-factory-app-v0.52.7.zip
+```
+
+Unpack the archive and use CPython 3.11 to run
+`python factory-app/install.py .factory-app`. The installer verifies the wheel
+inventory and installs all six bricks into a new environment without a package
+index. The wheels target Windows x64, Linux x64 with glibc 2.28 or later, and macOS 11 or
+later on Intel and Apple silicon. Run `factory doctor --strict` with the new
+environment on your PATH. Signed native workers retain their workspace trust
+and authorization requirements.
+
 ### Core 0.52.7 and editor 1.4.0
 
 Core 0.52.7 includes the Q9 static reproduction, sealed PRD intent, tracker
