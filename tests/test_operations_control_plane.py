@@ -285,6 +285,27 @@ def _passing_e2e_receipt(root: Path, label: str) -> Path:
     )
 
 
+def test_operations_receipt_projection_does_not_import_e2e_runner():
+    script = """
+import sys
+from factoryline import operations_control, journey_proof
+assert "factoryline.e2e_proof" not in sys.modules
+from factoryline import e2e_proof
+validator = journey_proof.validate_e2e_proof_receipt
+assert operations_control.validate_e2e_proof_receipt is validator
+assert e2e_proof.validate_e2e_proof_receipt is validator
+assert e2e_proof.E2EProofError is journey_proof.E2EProofError
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert result.returncode == 0, result.stderr
+
+
 def test_operations_control_binds_isolation_repro_scope_and_local_heads(
     tmp_path: Path,
 ) -> None:

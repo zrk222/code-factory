@@ -4715,7 +4715,7 @@ def _dispatch(argv=None) -> int:
 
 def main(argv=None) -> int:
     """Record one lifecycle receipt around the command dispatcher."""
-    from .cli_bootstrap import _root_from_argv
+    from .cli_first_lap import _root_from_argv
     from .ops_telemetry import is_read_only_command, record_lifecycle
 
     started = time.monotonic()

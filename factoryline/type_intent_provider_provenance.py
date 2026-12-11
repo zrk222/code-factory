@@ -274,12 +274,113 @@ def _source_name(node, aliases):
     return ".".join((aliases[node.id], *reversed(parts)))
 
 
+_MAX_PROVIDER_SOURCE_MODULES = 64
+
+
+def captured_initializer_lookup(root, snapshots, eligible, check_generation):
+    """Memoize exact requests and require a fresh final filesystem comparison."""
+    initializer_helper = _provider_package_initializers
+    initializer_code = initializer_helper.__code__
+    initializer_cache = {}
+    canonical_inventory = isinstance(eligible, dict) and all(
+        key == value for key, value in eligible.items()
+    )
+
+    def check_initializers():
+        check_generation(root, eligible)
+        if (
+            _provider_package_initializers is not initializer_helper
+            or initializer_helper.__code__ is not initializer_code
+        ):
+            raise ValueError("Initializer helper changed during captured generation")
+
+    def initializers(sources):
+        check_initializers()
+        key = tuple(sources)
+        if not canonical_inventory or any(source not in eligible for source in key):
+            return list(initializer_helper(root, key, eligible))
+        if key not in initializer_cache:
+            values = tuple(initializer_helper(root, key, eligible))
+            if len(initializer_cache) < 2 * len(snapshots) + 1:
+                initializer_cache[key] = values
+            return list(values)
+        return list(initializer_cache[key])
+
+    def validate_initializers():
+        check_initializers()
+        for sources, expected in initializer_cache.items():
+            if tuple(initializer_helper(root, sources, eligible)) != expected:
+                raise ValueError("Initializer paths changed during captured generation")
+        check_initializers()
+
+    return initializers, validate_initializers
+
+
+def captured_local_import_closure(
+    root,
+    imports,
+    snapshots,
+    eligible,
+    resolver,
+    extra_sources=(),
+    initializer_lookup=None,
+):
+    """Build a bounded, hash-bound closure from already captured source trees."""
+    if initializer_lookup is None:
+
+        def initializer_lookup(sources):
+            return _provider_package_initializers(root, sources, eligible)
+
+    pending = [source for source, _symbol in imports.values()] + list(extra_sources)
+    pending.extend(initializer_lookup(pending))
+    seen, rows = set(), []
+    while pending:
+        source = pending.pop()
+        if source in seen:
+            continue
+        seen.add(source)
+        if len(seen) > _MAX_PROVIDER_SOURCE_MODULES:
+            return [], False
+        tree = snapshots.get(source)
+        digest = getattr(tree, "_oracle_source_sha256", None)
+        if not isinstance(tree, ast.Module) or not isinstance(digest, str):
+            return [], False
+        resolved = resolver(root, source, tree, eligible)
+        try:
+            relative = source.relative_to(root).as_posix()
+        except ValueError:
+            return [], False
+        rows.append(
+            {"path": relative, "sha256": digest, "local_imports": sorted(resolved)}
+        )
+        imported = [target for target, _symbol in resolved.values()]
+        pending.extend(imported)
+        pending.extend(initializer_lookup(imported))
+    return sorted(rows, key=lambda row: row["path"]), True
+
+
+def _provider_package_initializers(root, sources, eligible):
+    paths = (
+        eligible
+        if isinstance(eligible, dict)
+        else {path.resolve(): path for path in eligible}
+    )
+    resolved_root = root.resolve()
+    result = set()
+    for source in sources:
+        for parent in source.resolve().parents:
+            initializer = (parent / "__init__.py").resolve()
+            if initializer in paths:
+                result.add(paths[initializer])
+            if parent == resolved_root:
+                break
+    return sorted(result)
+
+
 def bind_provider_context(
     context, root, path, imports, snapshots, eligible, resolver, initializer_lookup=None
 ):
     """Bind transitive local imports and ancestor conftests to one test source."""
-    from .context_efficiency import captured_local_import_closure
-
     conftests = sorted(
         (
             source

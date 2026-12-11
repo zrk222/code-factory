@@ -2,6 +2,7 @@
 
 import pytest
 from factoryline import import_context as capture
+from factoryline import type_intent_provider_provenance as provider
 from factoryline.proof_reuse import evaluate_proofs, record_proof
 from factoryline.incremental_scheduler import (
     SchedulerError,
@@ -308,7 +309,7 @@ def test_initializer_lookup_rejects_changed_helper(tmp_path, monkeypatch, mutati
         return []
 
     if mutation == "binding":
-        monkeypatch.setattr(context, "_provider_package_initializers", replacement)
+        monkeypatch.setattr(provider, "_provider_package_initializers", replacement)
     else:
         monkeypatch.setattr(
             context._provider_package_initializers, "__code__", replacement.__code__
@@ -330,7 +331,7 @@ def test_initializer_lookup_memoizes_exact_groups_and_returns_copies(
         calls.append(tuple(sources))
         return [root / f"arity_{len(sources)}.py"]
 
-    monkeypatch.setattr(context, "_provider_package_initializers", arbitrary_helper)
+    monkeypatch.setattr(provider, "_provider_package_initializers", arbitrary_helper)
     _, lookup, validate = context.captured_import_resolver(
         tmp_path,
         {first: object(), second: object()},
@@ -415,7 +416,7 @@ def test_initializer_lookup_uses_fresh_results_outside_canonical_inventory(
         seen.append(tuple(sources))
         return []
 
-    monkeypatch.setattr(context, "_provider_package_initializers", counted)
+    monkeypatch.setattr(provider, "_provider_package_initializers", counted)
     eligible = {source: source}
     query = [source]
     if foreign == "inventory":

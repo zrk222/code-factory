@@ -4688,6 +4688,35 @@ def test_default_runner_environment_remains_native_context_free(tmp_path, monkey
     assert "LOCALAPPDATA" not in result
 
 
+def test_swift_runner_forwards_only_absolute_toolchain_library_paths(
+    tmp_path, monkeypatch
+):
+    import os
+
+    from factoryline.runtime_audit_process import _environment
+
+    sdk = tmp_path / "Windows.sdk"
+    sdk.mkdir()
+    libraries = [tmp_path / "MSVC libs", tmp_path / "Windows SDK libs"]
+    for path in libraries:
+        path.mkdir()
+    expected_lib = os.pathsep.join(str(path) for path in libraries)
+    monkeypatch.setenv(
+        "LIB", os.pathsep.join((expected_lib, "relative", str(tmp_path / "missing")))
+    )
+    monkeypatch.setenv("INCLUDE", str(tmp_path))
+    monkeypatch.setenv("FACTORY_PRIVATE_TOKEN", "fake-test-value")
+
+    regular = _environment(tmp_path / "regular")
+    swift = _environment(tmp_path / "swift", swift_sdk=sdk)
+
+    assert "LIB" not in regular
+    assert "INCLUDE" not in swift
+    assert "FACTORY_PRIVATE_TOKEN" not in swift
+    assert swift["SDKROOT"] == str(sdk)
+    assert swift.get("LIB") == (expected_lib if os.name == "nt" else None)
+
+
 def test_native_context_environment_reaches_existing_bounded_runner(tmp_path):
     import os
     import sys

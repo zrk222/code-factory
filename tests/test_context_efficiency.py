@@ -4102,7 +4102,7 @@ def test_provider_colocation_uses_current_captured_import_closure(
         calls.append(args)
         return [], False
 
-    monkeypatch.setattr(context, "captured_local_import_closure", unresolved)
+    monkeypatch.setattr(provider, "captured_local_import_closure", unresolved)
     context.bind_provider_context(
         context_packet, tmp_path, tmp_path / "test_sample.py", {}, {}, {}, None
     )

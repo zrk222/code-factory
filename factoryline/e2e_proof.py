@@ -19,45 +19,29 @@ import re
 import subprocess
 from typing import Any
 from . import sha256_hex as _sha_bytes
-from . import CodedError
 from .assembly_process import proof_child_environment as proof_child_environment
 from .assembly_process import run_captured_command as _run_command
 from .assembly_process import run_supervised_command as run_supervised_command
+from .journey_proof import (
+    E2E_PROOF_AUTHORITY as AUTHORITY,
+    E2E_PROOF_RECEIPT_SCHEMA as E2E_PROOF_RECEIPT_SCHEMA,
+    E2EProofError as E2EProofError,
+    _e2e_markdown as _markdown,
+    _e2e_mermaid as _mermaid,
+    _reject_e2e_proof as _reject,
+    validate_e2e_proof_receipt as validate_e2e_proof_receipt,
+)
 
 
 E2E_PROOF_MANIFEST_SCHEMA = "factory.e2e_proof_manifest.v1"
-E2E_PROOF_RECEIPT_SCHEMA = "factory.e2e_proof_receipt.v1"
 MAX_TIMEOUT_SECONDS = 900
 MAX_ARGV_ITEMS = 64
 MAX_ARGV_ITEM_CHARS = 4096
 _IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$")
-_SHA256 = re.compile(r"^[a-f0-9]{64}$")
-
-AUTHORITY = {
-    "execution": True,
-    "test_execution": True,
-    "approval": False,
-    "publication": False,
-    "deployment": False,
-    "signing": False,
-    "messaging": False,
-    "credential": False,
-    "connector": False,
-    "source_write": False,
-    "repair": False,
-}
-
-
-class E2EProofError(CodedError):
-    """A malformed manifest or tampered E2E Proof receipt."""
 
 
 def _sha(value: object) -> str:
     return _sha_bytes(_canonical(value))
-
-
-def _reject(code: str, message: str) -> None:
-    raise E2EProofError(code, message)
 
 
 def _workspace_path(
@@ -280,46 +264,6 @@ def _terminal(
     return "proof_pass", "E2E_PROOF_PASS", True
 
 
-def _mermaid(receipt: dict[str, Any]) -> str:
-    marker = receipt["marker"]
-    return "\n".join(
-        [
-            "flowchart LR",
-            '  P["Approved positive command"] --> POS["Positive result"]',
-            '  N["Declared negative mutation"] --> NEG["Negative result"]',
-            '  POS --> G["Native E2E Proof Gate"]',
-            "  NEG --> G",
-            f'  G --> R["{marker}"]',
-            '  R --> H["Human release decision remains external"]',
-            "",
-        ]
-    )
-
-
-def _markdown(receipt: dict[str, Any]) -> str:
-    manifest = receipt["manifest"]
-    return "\n".join(
-        [
-            "# E2E Proof Gate",
-            "",
-            f"- Proof ID: `{manifest['id']}`",
-            f"- Approver: `{manifest['approval']['approved_by']}`",
-            f"- Result: `{receipt['marker']}` ({'passing' if receipt['ok'] else 'non-passing'})",
-            f"- Receipt SHA-256: `{receipt['receipt_sha256']}`",
-            "",
-            "## Command evidence",
-            "",
-            f"- Positive: `{receipt['commands']['positive']['status']}`, exit `{receipt['commands']['positive']['exit_code']}`",
-            f"- Negative: `{receipt['commands']['negative']['status']}`, exit `{receipt['commands']['negative']['exit_code']}`",
-            "",
-            "## Scope limit",
-            "",
-            "This receipt proves only the declared local command pair and captured output digests. It does not enforce egress, isolate a browser or host, approve a merge, or establish production readiness.",
-            "",
-        ]
-    )
-
-
 def _public(receipt: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in receipt.items() if key != "_captures"}
 
@@ -390,126 +334,6 @@ def verify_e2e_proof(
         "positive": positive_captures,
         "negative": negative_captures,
     }
-    return receipt
-
-
-def _validate_receipt_shape(value: object) -> dict[str, Any]:
-    if not isinstance(value, dict) or value.get("schema") != E2E_PROOF_RECEIPT_SCHEMA:
-        _reject(
-            "E2E_PROOF_RECEIPT_INVALID",
-            f"a {E2E_PROOF_RECEIPT_SCHEMA} payload is required",
-        )
-    required = {
-        "schema",
-        "marker",
-        "ok",
-        "run_state",
-        "manifest",
-        "commands",
-        "artifacts",
-        "missing_artifacts",
-        "authority",
-        "scope_limits",
-        "receipt_sha256",
-        "mermaid",
-        "receipt_markdown",
-    }
-    allowed = required | {"_captures"}
-    if not required.issubset(value) or set(value) - allowed:
-        _reject(
-            "E2E_PROOF_RECEIPT_INVALID", "receipt has unsupported or missing fields"
-        )
-    if value["authority"] != AUTHORITY:
-        _reject("E2E_PROOF_RECEIPT_INVALID", "E2E Proof authority boundary changed")
-    return value
-
-
-def _validate_receipt_hash(value: dict[str, Any]) -> None:
-    required = set(value) - {"_captures"}
-    core = {
-        key: value[key]
-        for key in required - {"receipt_sha256", "mermaid", "receipt_markdown"}
-    }
-    if not isinstance(value["receipt_sha256"], str) or not _SHA256.fullmatch(
-        value["receipt_sha256"]
-    ):
-        _reject(
-            "E2E_PROOF_RECEIPT_INVALID",
-            "receipt_sha256 must be a lowercase SHA-256 digest",
-        )
-    if value["receipt_sha256"] != _sha(core):
-        _reject("E2E_PROOF_RECEIPT_INVALID", "receipt SHA-256 does not match")
-
-
-def _validate_receipt_result(value: dict[str, Any]) -> None:
-    expected = {
-        "positive_timeout": ("E2E_POSITIVE_TIMEOUT", False),
-        "positive_nonzero": ("E2E_POSITIVE_FAILED", False),
-        "negative_timeout": ("E2E_NEGATIVE_TIMEOUT", False),
-        "negative_zero": ("HOLLOW_E2E_TEST", False),
-        "artifact_missing": ("E2E_ARTIFACT_MISSING", False),
-        "proof_pass": ("E2E_PROOF_PASS", True),
-    }
-    state = value["run_state"]
-    if (
-        not isinstance(value["ok"], bool)
-        or state not in expected
-        or (value["marker"], value["ok"]) != expected[state]
-    ):
-        _reject(
-            "E2E_PROOF_RECEIPT_INVALID", "marker, ok, and run_state are inconsistent"
-        )
-
-
-def _validate_receipt_views(value: dict[str, Any]) -> None:
-    if not isinstance(value["mermaid"], str) or not isinstance(
-        value["receipt_markdown"], str
-    ):
-        _reject("E2E_PROOF_RECEIPT_INVALID", "receipt views must be strings")
-    if value["mermaid"] != _mermaid(value) or value["receipt_markdown"] != _markdown(
-        value
-    ):
-        _reject(
-            "E2E_PROOF_RECEIPT_INVALID",
-            "receipt Markdown or Mermaid does not match the receipt facts",
-        )
-
-
-def _validate_captures(value: dict[str, Any]) -> None:
-    captures = value.get("_captures")
-    if captures is None:
-        return
-    if not isinstance(captures, dict) or set(captures) != {"positive", "negative"}:
-        _reject(
-            "E2E_PROOF_RECEIPT_INVALID",
-            "private captures must contain positive and negative command output",
-        )
-    for name in ("positive", "negative"):
-        capture = captures[name]
-        if not isinstance(capture, dict) or set(capture) != {"stdout", "stderr"}:
-            _reject("E2E_PROOF_RECEIPT_INVALID", f"private {name} capture is invalid")
-        for stream in ("stdout", "stderr"):
-            try:
-                raw = b64decode(capture[stream].encode("ascii"), validate=True)
-            except (AttributeError, ValueError) as exc:
-                raise E2EProofError(
-                    "E2E_PROOF_RECEIPT_INVALID",
-                    f"private {name} {stream} capture is invalid base64",
-                ) from exc
-            if _sha_bytes(raw) != value["commands"][name][f"{stream}_sha256"]:
-                _reject(
-                    "E2E_PROOF_RECEIPT_INVALID",
-                    f"private {name} {stream} capture hash does not match",
-                )
-
-
-def validate_e2e_proof_receipt(value: object) -> dict[str, Any]:
-    """Verify the canonical public receipt and any optional private captures."""
-    receipt = _validate_receipt_shape(value)
-    _validate_receipt_hash(receipt)
-    _validate_receipt_result(receipt)
-    _validate_receipt_views(receipt)
-    _validate_captures(receipt)
     return receipt
 
 
@@ -1847,6 +1671,11 @@ def _reviewed_native_change(files, manifest, hashes):
         name not in files or hashes[name] != _sha_bytes(files[name]) for name in hashes
     ):
         raise ValueError("source and test must be present in the captured snapshot")
+    if manifest["language"] == "rust" and "Cargo.lock" not in files:
+        raise ValueError(
+            "Rust First Proof requires a root Cargo.lock in the Git snapshot. "
+            "Generate it with cargo generate-lockfile if needed, then stage it."
+        )
     test_pattern = {
         "go": r"(?m)^\s*func\s+%s\s*\(",
         "java": r"\bvoid\s+%s\s*\(",

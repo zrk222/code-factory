@@ -130,8 +130,10 @@ def test_scan_precommit_configuration_is_print_only(
     )
     assert main(["scan", "--root", str(tmp_path / "missing"), option]) == 0
     text = capsys.readouterr().out
-    hook = yaml.safe_load(text)["repos"][0]["hooks"][0]
+    scan_hook, janitor_hook = yaml.safe_load(text)["repos"][0]["hooks"]
+    hook = scan_hook
     assert hook["entry"] == "factory scan --staged --sarif"
+    assert janitor_hook["entry"] == "factory ops janitor guard --staged --pre-commit"
     assert hook["language"] == "system"
     assert hook["pass_filenames"] is False and hook["require_serial"] is True
     assert "python" in hook["types_or"] and hook["stages"] == ["pre-commit"]
