@@ -251,6 +251,106 @@ def _stage_status_lines(label: str, status: dict[str, Any]) -> Iterator[str]:
         yield f"{label} has no local receipts"
 
 
+def _ascii_bar(done: int, total: int, width: int = 12) -> str:
+    if total <= 0:
+        return "[" + ("-" * width) + "]"
+    filled = max(0, min(width, round((done / total) * width)))
+    return "[" + ("#" * filled) + ("-" * (width - filled)) + "]"
+
+
+def _stage_badge(state: str) -> str:
+    return {
+        "done": "[PASS]",
+        "blocked": "[BLOCKED]",
+        "stale": "[STALE]",
+    }.get(state, "[TODO]")
+
+
+def _readiness_stages(
+    statuses: dict[str, Any], stale_set: set[str]
+) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+    stages: list[dict[str, Any]] = []
+    blockers: list[dict[str, str]] = []
+    seen_blockers: set[tuple[str, str]] = set()
+    for name, *_ in _NEXT_CHAIN:
+        label = name.replace("_", "-")
+        tier = "dossier" if name in _DOSSIER_STAGES else "supporting"
+        status = statuses[name]
+        state = "stale" if label in stale_set else _stage_state(status)
+        latest = status.get("latest") or {}
+        stage_msgs = list(dict.fromkeys(_repair_messages(latest.get("findings"))))
+        for msg in stage_msgs:
+            key = (label, msg)
+            if key not in seen_blockers and len(blockers) < 8:
+                seen_blockers.add(key)
+                blockers.append({"stage": label, "detail": msg})
+        stages.append(
+            {
+                "stage": label,
+                "tier": tier,
+                "state": state,
+                "marker": latest.get("marker"),
+                "path": latest.get("path"),
+                "blockers": stage_msgs[:4],
+            }
+        )
+    return stages, blockers
+
+
+def appforge_readiness_summary(
+    root: Path,
+    projection: dict[str, Any] | None = None,
+    inventory: tuple[Path, ...] | None = None,
+) -> dict[str, Any]:
+    """Compute a read-only executive AppForge readiness summary across all stages."""
+    workspace = Path(root).resolve()
+    inv = tuple(receipt_paths(workspace, "*.json")) if inventory is None else inventory
+    proj = projection or appforge_design_projection(workspace, inventory=inv)
+    statuses = _next_statuses(workspace, proj, inv)
+    init_latest = statuses["init"].get("latest") or {}
+    candidate = init_latest.get("candidate")
+    stale_set = set(_candidate_drift(statuses, candidate))
+    stages, blockers = _readiness_stages(statuses, stale_set)
+    dossier_rows = [s for s in stages if s["tier"] == "dossier"]
+    support_rows = [s for s in stages if s["tier"] == "supporting"]
+    dossier_done = sum(s["state"] == "done" for s in dossier_rows)
+    dossier_total = len(dossier_rows)
+    step = appforge_next(workspace, proj, inv)
+    return {
+        "schema": "factory.appforge.readiness-summary.v1",
+        "candidate": candidate if isinstance(candidate, dict) else None,
+        "dossier": {
+            "done": dossier_done,
+            "total": dossier_total,
+            "completion_pct": round((dossier_done / dossier_total) * 100)
+            if dossier_total
+            else 0,
+            "blocked": [s["stage"] for s in dossier_rows if s["state"] == "blocked"],
+            "missing": [s["stage"] for s in dossier_rows if s["state"] == "missing"],
+            "stale": [s["stage"] for s in dossier_rows if s["state"] == "stale"],
+        },
+        "supporting": {
+            "done": sum(s["state"] == "done" for s in support_rows),
+            "total": len(support_rows),
+            "blocked": [s["stage"] for s in support_rows if s["state"] == "blocked"],
+            "missing": [s["stage"] for s in support_rows if s["state"] == "missing"],
+        },
+        "stages": stages,
+        "top_blockers": blockers,
+        "next": {
+            key: step.get(key)
+            for key in (
+                "stage",
+                "state",
+                "why",
+                "argv",
+                "inputs_missing",
+                "human_required",
+            )
+        },
+    }
+
+
 def appforge_status_brief(
     root: Path, payload: dict[str, Any], inventory: tuple[Path, ...] | None = None
 ) -> dict[str, Any]:
@@ -265,15 +365,12 @@ def appforge_status_brief(
                 "ok": _stage_state(status) == "done",
                 "path": latest.get("path"),
             }
-    step = appforge_next(root, payload, inventory)
+    summary = appforge_readiness_summary(root, payload, inventory)
     return {
         "schema": "factory.appforge.status-brief.v1",
         "marker": "APPFORGE_DESIGN_READ_ONLY",
         "stages": stages,
-        "next": {
-            key: step[key]
-            for key in ("stage", "argv", "inputs_missing", "human_required")
-        },
+        "next": summary["next"],
     }
 
 
@@ -302,9 +399,56 @@ def _next_line(payload: dict[str, Any]) -> Iterator[str]:
         )
 
 
+def _summary_header_lines(summary: dict[str, Any]) -> Iterator[str]:
+    dossier = summary.get("dossier")
+    if isinstance(dossier, dict):
+        cand = summary.get("candidate")
+        if isinstance(cand, dict) and cand.get("app_name"):
+            yield (
+                f"candidate   : {cand['app_name']} "
+                f"({cand.get('bundle_identifier', '?')} v{cand.get('version', '?')} "
+                f"#{cand.get('build_number', '?')})"
+            )
+        support = summary.get("supporting") or {}
+        done, total = int(dossier.get("done", 0)), int(dossier.get("total", 0))
+        pct = int(dossier.get("completion_pct", 0))
+        blocked_n = len(dossier.get("blocked") or []) + len(
+            support.get("blocked") or []
+        )
+        stale_n = len(dossier.get("stale") or [])
+        yield (
+            f"readiness   : {_ascii_bar(done, total)} {done}/{total} dossier ({pct}%) | "
+            f"supporting {support.get('done', 0)}/{support.get('total', 0)} | "
+            f"blocked {blocked_n} | stale {stale_n}"
+        )
+        return
+    done, total = int(summary.get("done", 0)), int(summary.get("total", 0))
+    pct = int(summary.get("pct", 0))
+    cand_name = summary.get("candidate")
+    prefix = f"{cand_name} | " if cand_name else ""
+    yield (
+        f"readiness   : {prefix}{_ascii_bar(done, total)} {done}/{total} dossier ({pct}%) | "
+        f"supporting {summary.get('sup_done', 0)}/{summary.get('sup_total', 0)} | "
+        f"blockers {summary.get('blockers', 0)}"
+    )
+
+
 def _compact_lines(payload: dict[str, Any]) -> Iterator[str]:
-    for name, row in (payload.get("stages") or {}).items():
-        yield f"{name}  {row['marker']}  {row['path']}"
+    summary = payload.get("summary")
+    stages = payload.get("stages") or {}
+    if isinstance(summary, dict):
+        yield from _summary_header_lines(summary)
+    elif stages:
+        done = sum(1 for row in stages.values() if row.get("ok"))
+        total = len(stages)
+        pct = int(round(100 * done / total))
+        yield f"readiness   : {_ascii_bar(done, total)} {done}/{total} stages ({pct}%)"
+    for name, row in stages.items():
+        badge = "[PASS]" if row.get("ok") else "[BLOCKED]"
+        yield f"{badge} {name:<22} {row['marker']}  {row['path']}"
+    if isinstance(summary, dict) and summary.get("top_blockers"):
+        for item in summary["top_blockers"][:5]:
+            yield f"  ! [{item['stage']}] {item['detail']}"
     if payload.get("stage") and payload.get("why"):
         yield f"{payload['stage']}: {payload['why']}"
     yield from _next_line(payload)
@@ -316,7 +460,11 @@ def _full_status_lines(payload: dict[str, Any]) -> Iterator[str]:
         status = payload if name == "design" else payload[name]
         if status.get("current_count") or status.get("invalid_count"):
             found = True
-            yield from _stage_status_lines(name.replace("_", "-"), status)
+            badge = _stage_badge(_stage_state(status))
+            for idx, line in enumerate(
+                _stage_status_lines(name.replace("_", "-"), status)
+            ):
+                yield f"{badge} {line}" if idx == 0 else line
             yield from _repair_messages((status.get("latest") or {}).get("findings"))
     if not found:
         yield "No local AppForge receipts. Start with factory appforge init --help."

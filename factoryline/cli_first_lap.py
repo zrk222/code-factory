@@ -173,6 +173,11 @@ def add_parser(sub: Any) -> None:
         metavar="NODEID",
         help="re-check one test, e.g. tests/test_pricing.py::test_total (implies --mine)",
     )
+    first_proof.add_argument(
+        "--print-hooks",
+        action="store_true",
+        help="print post-edit First Proof hook configs for Claude Code, Cursor, Codex, and T3 Code",
+    )
     add_scan_parser(sub)
     first_lap = sub.add_parser(
         "first-lap", help="prepare and verify the human-observed first activation lap"
@@ -510,7 +515,146 @@ def _first_proof_native(args: Any) -> int:
     return {"CAUGHT": 0, "MISSED": 1, "INCOMPLETE": 2}.get(result["status"], 2)
 
 
+def _agent_hooks_payload() -> dict[str, Any]:
+    return {
+        "schema": "factory.agent-hooks.v1",
+        "command": "factory first-proof --since HEAD",
+        "claude_code": {
+            "path": ".claude/settings.json",
+            "config": {
+                "hooks": {
+                    "PostToolUse": [
+                        {
+                            "matcher": "Edit|Write",
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "command": "factory first-proof --since HEAD",
+                                }
+                            ],
+                        }
+                    ]
+                }
+            },
+        },
+        "cursor": {
+            "path": ".cursor/hooks.json",
+            "config": {
+                "version": 1,
+                "hooks": {
+                    "afterFileEdit": [{"command": "factory first-proof --since HEAD"}]
+                },
+            },
+        },
+        "codex": {
+            "path": "AGENTS.md / post-edit task",
+            "command": "factory first-proof --since HEAD",
+        },
+        "t3_code": {
+            "path": "t3.json",
+            "command": "factory first-proof --since HEAD --t3-checkpoint .factory/t3-checkpoint.json",
+        },
+        "pre_commit": {
+            "repo": "https://github.com/zrk222/code-factory",
+            "hooks": [
+                "code-factory-scan",
+                "code-factory-janitor",
+                "code-factory-first-proof",
+            ],
+        },
+    }
+
+
+def _find_test_fn(source: str, func_part: str) -> Any:
+    import ast
+
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return None
+    return next(
+        (
+            n
+            for n in ast.walk(tree)
+            if isinstance(n, ast.FunctionDef) and n.name == func_part
+        ),
+        None,
+    )
+
+
+def _suggest_assertion_diff(
+    workspace: Path, subject: dict[str, Any]
+) -> dict[str, str] | None:
+    """Suggest a concrete 1-line assertion for a missed First Proof test."""
+    import ast
+
+    file_part, _, func_part = str(subject.get("test") or "").partition("::")
+    fn_name = str(subject.get("function") or "").rsplit(":", 1)[-1].rsplit(".", 1)[-1]
+    if not file_part or not func_part or not fn_name:
+        return None
+    test_path = (workspace / file_part).resolve()
+    try:
+        if not test_path.is_relative_to(workspace.resolve()) or not test_path.is_file():
+            return None
+        source = test_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    target_test = _find_test_fn(source, func_part)
+    if target_test is None:
+        return None
+    lines = source.splitlines()
+    mut = subject.get("mutation") or {}
+    orig, broken = mut.get("original", "break"), mut.get("broken", "broken")
+    for stmt in target_test.body:
+        indent = lines[stmt.lineno - 1][
+            : len(lines[stmt.lineno - 1]) - len(lines[stmt.lineno - 1].lstrip())
+        ]
+        if (
+            isinstance(stmt, ast.Assign)
+            and isinstance(stmt.value, ast.Call)
+            and isinstance(stmt.targets[0], ast.Name)
+            and getattr(stmt.value.func, "id", None) == fn_name
+        ):
+            var = stmt.targets[0].id
+            return {
+                "file": file_part,
+                "hint": f"Assert `{var}` equals the expected value affected by `{orig}` -> `{broken}`.",
+                "diff": f"+{indent}assert {var} == <expected>  # catches {orig} -> {broken}",
+            }
+        if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
+            call = ast.get_source_segment(source, stmt.value)
+            if call and fn_name in call:
+                return {
+                    "file": file_part,
+                    "hint": f"Capture and assert the return value of `{call}` (catches `{orig}` -> `{broken}`).",
+                    "diff": f"-{indent}{call}\n+{indent}assert {call} == <expected>",
+                }
+    return None
+
+
 def _run_first_proof(args: Any) -> int:
+    if getattr(args, "print_hooks", False):
+        payload = _agent_hooks_payload()
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print("Post-edit agent hooks (runs `factory first-proof --since HEAD`):")
+            print(
+                f"  Claude Code (.claude/settings.json): {json.dumps(payload['claude_code']['config'])}"
+            )
+            print(
+                f"  Cursor      (.cursor/hooks.json)   : {json.dumps(payload['cursor']['config'])}"
+            )
+            print(
+                f"  Codex       (post-edit)            : {payload['codex']['command']}"
+            )
+            print(
+                f"  T3 Code     (t3.json)              : {payload['t3_code']['command']}"
+            )
+            print(
+                "  pre-commit  (.pre-commit-hooks.yaml): code-factory-scan, code-factory-janitor, code-factory-first-proof"
+            )
+        return 0
     if getattr(args, "native_manifest", None) and not getattr(
         args, "t3_checkpoint", None
     ):
@@ -710,6 +854,18 @@ def _step_summary_lines(activation: dict[str, Any], since: str | None) -> list[s
     else:
         verdict = f"`{subject['test']}` caught a break in {where} ({change})."
     lines = [title, "", verdict]
+    if activation["marker"] == "HOLLOW_TEST_DETECTED":
+        suggestion = _suggest_assertion_diff(Path(".").resolve(), subject)
+        if suggestion:
+            lines.extend(
+                [
+                    "",
+                    f"Suggested fix in `{suggestion['file']}`:",
+                    "```diff",
+                    suggestion["diff"],
+                    "```",
+                ]
+            )
     others = [row for row in activation["tried"] if row["test"] != subject["test"]]
     lines += [""] if others else []
     lines += [
@@ -761,6 +917,17 @@ def _print_repo_result(result: dict[str, Any]) -> None:
         print()
         print(_paint(score, "bold"))
     print()
+    if hollow:
+        root_hint = Path(result.get("proof_card", {}).get("root") or ".").resolve()
+        suggestion = _suggest_assertion_diff(
+            root_hint, subject
+        ) or _suggest_assertion_diff(Path(".").resolve(), subject)
+        if suggestion:
+            print(_paint("Suggested assertion fix", "bold"))
+            print(f"  {suggestion['hint']}")
+            for diff_line in suggestion["diff"].splitlines():
+                print(f"  {diff_line}")
+            print()
     _print_repo_next(subject, hollow)
     print(
         _paint(
@@ -1242,6 +1409,13 @@ def _print_repo_scan(
         f"exit     : {code}; 0=no blocking findings/checks (advisories may remain), "
         "2=blocked/invalid or --strict policy unmet."
     )
+    if result.get("state") in {"INCOMPLETE", "BLOCKED"}:
+        audited_n = coverage.get("files_audited", 0)
+        disc_n = coverage.get("files_discovered", 0)
+        print(f"covered  : Python static checks ({audited_n}/{disc_n} files)")
+        print(
+            f"not cov. : runtime tests & configured workers (next: factory scan --root {root} --deep)"
+        )
     print(
         "evidence : INCOMPLETE means missing evidence or review; a clean static scan is not runtime coverage or release approval."
     )
@@ -1450,13 +1624,19 @@ def _sarif_rule(row: dict) -> str:
 def _sarif_message(row: dict) -> str:
     value = row.get("message") or row.get("summary") or row.get("remediation")
     if not isinstance(value, str):
-        return "Review finding evidence."
-    # External diagnostic text is untrusted; do not export local absolute roots.
-    value = re.sub(r"(?:\\\\|[A-Za-z]:[\\/]|(?<!\w)/)[^\s]+", "[local path]", value)
-    return (
-        "".join(c if c.isprintable() else " " for c in value)[:2048]
-        or "Review finding evidence."
-    )
+        text = "Review finding evidence."
+    else:
+        # External diagnostic text is untrusted; do not export local absolute roots.
+        value = re.sub(r"(?:\\\\|[A-Za-z]:[\\/]|(?<!\w)/)[^\s]+", "[local path]", value)
+        text = (
+            "".join(c if c.isprintable() else " " for c in value)[:2048]
+            or "Review finding evidence."
+        )
+    if row.get("code") in {"QUALITY_HOLLOW_TEST", "QUALITY_UNKNOWN_TEST_ORACLE"}:
+        prefix = "This test would not notice a break: "
+        if not text.startswith(prefix):
+            text = (prefix + text)[:2048]
+    return text
 
 
 def _sarif_location(row: dict) -> list:
@@ -1502,6 +1682,12 @@ def _sarif_result(row: dict) -> dict:
         result["partialFingerprints"] = {
             "factoryNativeIdentity/v1": hashlib.sha256(raw).hexdigest()
         }
+    elif isinstance(row.get("finding_id"), str) and row["finding_id"]:
+        fingerprints = {"factoryFinding/v1": row["finding_id"]}
+        legacy = row.get("legacy_finding_id")
+        if isinstance(legacy, str) and legacy:
+            fingerprints["factoryFindingLegacy/v1"] = legacy
+        result["partialFingerprints"] = fingerprints
     else:
         raw = json.dumps(result, sort_keys=True, ensure_ascii=True).encode()
         result["partialFingerprints"] = {
@@ -1944,3 +2130,29 @@ def run_entry(
         print("  factory home                 local status and next action")
         return 0
     return _run_first_proof(args)
+
+
+def pytest_addoption(parser: Any) -> None:
+    """Pytest plugin entry point registering ``--first-proof-changed``."""
+    group = parser.getgroup("code-factory")
+    group.addoption(
+        "--first-proof-changed",
+        action="store_true",
+        default=False,
+        help="Run Code Factory First Proof on tests of functions changed since HEAD.",
+    )
+
+
+def pytest_sessionfinish(session: Any, exitstatus: int) -> None:
+    """Run ``factory first-proof --since HEAD`` when ``--first-proof-changed`` is enabled."""
+    if not getattr(session.config.option, "first_proof_changed", False):
+        return
+    try:
+        from .adoption import run_first_proof_on_repo
+
+        root = Path(str(session.config.rootpath)).resolve()
+        result = run_first_proof_on_repo(root, since="HEAD")
+        if result is not None:
+            _print_repo_result(result)
+    except Exception as exc:  # pragma: no cover - defensive pytest hook boundary
+        print(f"code-factory --first-proof-changed skipped: {exc}", file=sys.stderr)

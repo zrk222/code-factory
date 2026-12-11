@@ -436,6 +436,9 @@ def _add_janitor_ops(parser: Any) -> None:
     guard.add_argument(
         "--ci", action="store_true", help="fail on classified credential findings"
     )
+    guard.add_argument(
+        "--pre-commit", action="store_true", help="use the local staged hook setup"
+    )
     guard.add_argument("--allowlist", type=Path)
     guard.add_argument("--allowlist-public-key", type=Path)
     allowlist = actions.add_parser(
@@ -562,25 +565,35 @@ def _janitor_inside(root: Path, path: Path, *, missing: bool = False) -> Path:
     return current
 
 
-def _janitor_key(path: Path | None) -> Any:
+def _janitor_key_directory() -> Path:
+    return Path.home() / ".factoryline" / "janitor"
+
+
+def _janitor_key(path: Path | None, *, pre_commit: bool = False) -> Any:
     import os
 
     from .enterprise_receipts import _load_private_key
 
     configured = os.getenv("FACTORY_JANITOR_SIGNING_KEY")
-    if path is None and not configured:
-        raise ValueError(
-            "Run factory ops janitor keygen, then pass its private key with "
-            "--signing-key or FACTORY_JANITOR_SIGNING_KEY."
-        )
-    return _load_private_key(path or Path(configured))
+    if path is not None or configured:
+        return _load_private_key(path if path is not None else Path(configured))
+    if pre_commit:
+        directory = _janitor_key_directory()
+        try:
+            directory.lstat()
+        except FileNotFoundError:
+            return None
+        return _load_private_key(directory / "janitor.private.pem")
+    raise ValueError(
+        "Run factory ops janitor keygen, then pass its private key with "
+        "--signing-key or FACTORY_JANITOR_SIGNING_KEY."
+    )
 
 
 def _janitor_keygen(args: Any) -> int:
     from .enterprise_receipts import generate_key_material
 
-    default = Path.home() / ".factoryline" / "janitor"
-    directory = (args.out_dir or default).expanduser().absolute()
+    directory = (args.out_dir or _janitor_key_directory()).expanduser().absolute()
     try:
         directory.mkdir(parents=True, mode=0o700)
     except FileExistsError as exc:
@@ -3277,12 +3290,12 @@ def _run_janitor(args: Any) -> int:
             return _janitor_keygen(args)
         if args.janitor_cmd == "verify":
             return _janitor_verify_command(args)
-        key = _janitor_key(args.signing_key)
         root = Path(args.root).resolve(strict=True)
+        if args.janitor_cmd == "guard":
+            return _janitor_guard_entry(root, args)
+        key = _janitor_key(args.signing_key)
         if args.janitor_cmd == "ir-runbook":
             result = _janitor_ir(root, args, key)
-        elif args.janitor_cmd == "guard":
-            return _janitor_guard_command(root, args, key)
         else:
             body = _janitor_dispatch(root, args, key)
             workspace = Path(body["repo"]) if args.janitor_cmd == "blame" else root
@@ -3328,6 +3341,29 @@ def _janitor_verify_command(args: Any) -> int:
     else:
         print(f"Janitor receipt {body['receipt_id']} verified.")
     return 0
+
+
+def _janitor_guard_entry(root: Path, args: Any) -> int:
+    if args.pre_commit and not args.staged:
+        raise ValueError("--pre-commit requires --staged")
+    hook_setup = args.pre_commit and not any(
+        (
+            args.ci,
+            args.allowlist,
+            args.allowlist_public_key,
+            args.receipt_out,
+            args.json,
+        )
+    )
+    key = _janitor_key(args.signing_key, pre_commit=hook_setup)
+    if key is None:
+        print(
+            "Janitor staged review skipped. Run factory ops janitor keygen "
+            "to enable signed staged review.",
+            file=sys.stderr,
+        )
+        return 0
+    return _janitor_guard_command(root, args, key)
 
 
 def _janitor_guard_command(root: Path, args: Any, key: Any) -> int:
