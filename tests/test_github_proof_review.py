@@ -1,5 +1,6 @@
 from __future__ import annotations
 import json
+import os
 import re
 from pathlib import Path
 import pytest
@@ -1766,3 +1767,269 @@ def test_hsf_shaped_healing_input_is_accepted(tmp_path: Path) -> None:
         tmp_path, _write(tmp_path, "healing.json", document)
     )
     assert receipt["decision"] in {"passed", "admissible_for_human_review"}
+
+
+def _babysit_args(*extra: str) -> list[str]:
+    return [
+        "github",
+        "babysit",
+        "644",
+        "--repository",
+        "Owner/Repo",
+        "--head-sha",
+        HEAD_SHA,
+        "--json",
+        *extra,
+    ]
+
+
+def _pr_babysit_view(**extra) -> dict:
+    return {
+        "headRefOid": HEAD_SHA,
+        "baseRefOid": "c" * 40,
+        "baseRef": {"target": {"oid": "b" * 40}},
+        "baseRefName": "main",
+        "state": "OPEN",
+        "mergeStateStatus": "CLEAN",
+        "isDraft": False,
+        **extra,
+    }
+
+
+@pytest.fixture
+def babysit_processes(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    watcher = home / ".codex/skills/babysit-pr/scripts/pr-wait"
+    watcher.parent.mkdir(parents=True)
+    watcher.touch()
+    monkeypatch.setattr(Path, "home", lambda: home)
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    (checkout / ".git").touch()
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    filename = "gh.exe" if os.name == "nt" else "gh"
+    gh = tools / filename
+    fake = checkout / filename
+    for binary in (gh, fake):
+        binary.touch()
+        binary.chmod(0o700)
+    monkeypatch.chdir(checkout)
+    monkeypatch.setenv("PATH", os.pathsep.join((str(checkout), str(tools))))
+
+    original_run = subprocess.run
+
+    def configure(*, views, checks=None, watch=0):
+        calls = []
+        views = iter(views)
+
+        def run(args, **kwargs):
+            if args[0] != str(gh) and str(watcher) not in args:
+                return original_run(args, **kwargs)
+            calls.append((args, kwargs))
+            assert kwargs["env"]["GH_HOST"] == "github.com"
+            assert kwargs["cwd"] == gh.parent
+            assert kwargs["env"]["PATH"].split(os.pathsep)[0] == str(gh.parent)
+            if args[:3] == [str(gh), "api", "graphql"]:
+                assert args[3:5] == ["--hostname", "github.com"]
+                assert "baseRef { target { oid } }" in args[6]
+                assert args[7:] == [
+                    "-f",
+                    "owner=owner",
+                    "-f",
+                    "repository=repo",
+                    "-F",
+                    "number=644",
+                    "--jq",
+                    ".data.repository.pullRequest",
+                ]
+                item = next(views)
+                return subprocess.CompletedProcess(args, 0, json.dumps(item))
+            if args[:3] == [str(gh), "pr", "checks"]:
+                assert args[3:] == [
+                    "644",
+                    "--repo",
+                    "github.com/owner/repo",
+                    "--required",
+                    "--json",
+                    "name,bucket",
+                ]
+                rows = (
+                    [dict(name="example", **row) for row in checks]
+                    if checks
+                    else checks
+                )
+                return subprocess.CompletedProcess(
+                    args,
+                    8
+                    if rows and rows[0]["bucket"] == "pending"
+                    else 1
+                    if rows and rows[0]["bucket"] == "fail"
+                    else 0,
+                    json.dumps(rows),
+                )
+            assert args[:6] == [
+                sys.executable,
+                "-I",
+                str(watcher),
+                "644",
+                "--repo",
+                "owner/repo",
+            ]
+            assert args[-2] == "--until"
+            assert kwargs["stdout"] == kwargs["stderr"] == subprocess.DEVNULL
+            if isinstance(watch, BaseException):
+                raise watch
+            return subprocess.CompletedProcess(args, watch)
+
+        monkeypatch.setattr(subprocess, "run", run)
+        return calls
+
+    return configure, watcher
+
+
+@pytest.mark.parametrize(
+    ("until", "after", "checks", "watch", "status", "exit_code"),
+    [
+        ("ready", _pr_babysit_view(), [{"bucket": "pass"}], 0, "GITHUB_CLEAN", 0),
+        ("green", _pr_babysit_view(), [{"bucket": "pass"}], 0, "CHECKS_GREEN", 0),
+        (
+            "green",
+            _pr_babysit_view(mergeStateStatus="BEHIND"),
+            [{"bucket": "pass"}],
+            0,
+            "CHECKS_UNVERIFIED",
+            3,
+        ),
+        (
+            "ready",
+            _pr_babysit_view(mergeStateStatus="UNSTABLE"),
+            [{"bucket": "pass"}],
+            0,
+            "CHECKS_UNVERIFIED",
+            3,
+        ),
+        ("ready", _pr_babysit_view(), [], 0, "CHECKS_UNVERIFIED", 3),
+        (
+            "green",
+            _pr_babysit_view(),
+            [{"bucket": "pending"}],
+            0,
+            "CHECKS_UNVERIFIED",
+            3,
+        ),
+        ("ready", _pr_babysit_view(), [{"bucket": "fail"}], 1, "ACTION_REQUIRED", 3),
+        ("ready", _pr_babysit_view(), None, 2, "WATCH_UNAVAILABLE", 3),
+        (
+            "ready",
+            _pr_babysit_view(state="MERGED", mergeCommit={"oid": "c" * 40}),
+            [],
+            0,
+            "MERGED",
+            0,
+        ),
+    ],
+)
+def test_babysit_pr_distinguishes_readiness(
+    babysit_processes, capsys, until, after, checks, watch, status, exit_code
+):
+    from factoryline import canonical_json_compat_bytes
+
+    configure, _ = babysit_processes
+    calls = configure(views=[_pr_babysit_view(), after], checks=checks, watch=watch)
+    assert main(_babysit_args("--until", until)) == exit_code
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == status
+    assert result["head_sha"] == HEAD_SHA
+    assert result["merge_authority"] is False
+    assert result["watch_exit"] == watch
+    assert (
+        result.pop("payload_sha256")
+        == sha256(canonical_json_compat_bytes(result)).hexdigest()
+    )
+    assert calls[1][0][-1] == until
+    assert len(calls) == (4 if watch in (0, 1) else 3)
+    if checks and checks[0]["bucket"] in ("fail", "pending"):
+        assert result["required_checks"]["blockers"] == [
+            {"name": "example", "bucket": checks[0]["bucket"]}
+        ]
+    if status == "MERGED":
+        assert result["merge_sha"] == "c" * 40
+
+
+@pytest.mark.parametrize(
+    ("views", "status", "call_count"),
+    [
+        ([_pr_babysit_view(headRefOid="d" * 40)], "STALE_HEAD", 1),
+        ([_pr_babysit_view(), _pr_babysit_view(headRefOid="d" * 40)], "STALE_HEAD", 4),
+        (
+            [
+                _pr_babysit_view(),
+                _pr_babysit_view(baseRef={"target": {"oid": "d" * 40}}),
+            ],
+            "STALE_BASE",
+            4,
+        ),
+        (
+            [_pr_babysit_view(), _pr_babysit_view(baseRefName="replacement")],
+            "STALE_BASE",
+            4,
+        ),
+        ([_pr_babysit_view(isDraft=True)], "DRAFT", 1),
+        ([_pr_babysit_view(state="CLOSED")], "CLOSED", 1),
+        ([_pr_babysit_view(isDraft=None)], "GITHUB_UNAVAILABLE", 1),
+    ],
+)
+def test_babysit_pr_refuses_stale_candidate(
+    babysit_processes, capsys, views, status, call_count
+):
+    configure, _ = babysit_processes
+    calls = configure(views=views, checks=[{"bucket": "pass"}])
+    assert main(_babysit_args()) == 3
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == status
+    assert "required_checks" not in result
+    assert len(calls) == call_count
+
+
+@pytest.mark.parametrize(
+    ("watch", "status", "exit_code"),
+    [
+        (None, "WATCHER_MISSING", 3),
+        (subprocess.TimeoutExpired("pr-wait", 1), "TIMEOUT", 3),
+        (KeyboardInterrupt(), "INTERRUPTED", 130),
+    ],
+)
+def test_babysit_pr_handles_unavailable_and_interrupted_watch(
+    babysit_processes, capsys, watch, status, exit_code
+):
+    configure, watcher = babysit_processes
+    calls = configure(views=[_pr_babysit_view()], watch=watch)
+    if watch is None:
+        watcher.unlink()
+    assert main(_babysit_args("--timeout", "1")) == exit_code
+    assert json.loads(capsys.readouterr().out)["status"] == status
+    assert len(calls) == (0 if watch is None else 2)
+    if watch is not None:
+        assert calls[1][1]["timeout"] == 1
+
+
+def test_babysit_pr_t3_handoff_never_launches_a_process(babysit_processes, capsys):
+    configure, _ = babysit_processes
+    calls = configure(views=[])
+    assert main(_babysit_args("--t3")) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "T3_HANDOFF"
+    assert "watch_pull_request" in result["next_action"]
+    assert result["merge_authority"] is False
+    assert calls == []
+
+
+def test_babysit_pr_rejects_invalid_target(babysit_processes, capsys):
+    configure, _ = babysit_processes
+    calls = configure(views=[])
+    assert main(_babysit_args("--repository", "example.invalid/owner/repo")) == 2
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "INVALID_INPUT"
+    assert result["repository"] is None
+    assert calls == []
