@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from .revenue_evidence import read_receipt, receipt_paths, receipts_by_age
 
-from .contract import write_atomic_json as _atomic_json
+from .contract import AtomicOutputExistsError, write_atomic_json as _atomic_json
 
 import hashlib
 import json
@@ -495,7 +495,6 @@ def pack_provider_return(
     root: Path, plan_path: Path, candidate_path: Path, out: Path
 ) -> dict:
     """Hash completed CI artifacts and write the export referenced by Mobile Evidence."""
-    from .appforge_submission_assurance import _atomic_json as write_dossier_json
     from .appforge_mobile_evidence import _artifact_digest
 
     workspace = root.resolve()
@@ -509,7 +508,15 @@ def pack_provider_return(
     )
     exported = _export_paths(workspace, _export_inputs(value, candidate))
     destination = _local(workspace, out, exists=False)
-    write_dossier_json(destination, exported, exclusive=True)
+    try:
+        _atomic_json(
+            destination, exported, ensure_ascii=True, durable=True, exclusive=True
+        )
+    except AtomicOutputExistsError as exc:
+        raise RevenueForgeError(
+            "APPFORGE_ASSURANCE_OUTPUT_EXISTS",
+            f"{destination.name} is immutable or is being published; choose a new path",
+        ) from exc
     digest, _ = _artifact_digest(destination, MAX_BYTES)
     relative = destination.relative_to(workspace).as_posix()
     return {

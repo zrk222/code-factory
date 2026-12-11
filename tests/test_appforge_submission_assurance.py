@@ -10,6 +10,7 @@ import zlib
 from pathlib import Path
 import pytest
 import factoryline.appforge_submission_assurance as assurance_module
+from factoryline import contract
 from factoryline.app_review_gate import RULES, verify_app_review_readiness
 from factoryline.appforge_store_media import verify_store_media
 from factoryline.appforge_submission_assurance import (
@@ -768,7 +769,7 @@ def _disable_hard_links(monkeypatch: pytest.MonkeyPatch) -> None:
     def unavailable(*_args: object) -> None:
         raise OSError(errno.ENOTSUP, "hard links are unavailable")
 
-    monkeypatch.setattr(assurance_module.os, "link", unavailable)
+    monkeypatch.setattr(contract.os, "link", unavailable)
 
 
 @pytest.mark.parametrize("hard_links", [True, False])

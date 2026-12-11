@@ -82,7 +82,9 @@ def test_cache_skips_unchanged_files_and_invalidates_on_change(tmp_path):
 
     src = tmp_path / "src"
     src.mkdir()
-    (src / "a.php").write_text("<?php eval($_GET['x']);\n", encoding="utf-8")
+    (src / "a.php").write_text(
+        "SELECT id FROM fixture WHERE ref matches $_GET\n", encoding="utf-8"
+    )
     (src / "b.js").write_text("const x = 1;\n", encoding="utf-8")
     cache = tmp_path / "cache.json"
     first = scan_tree(src, cache_path=cache)
@@ -98,7 +100,9 @@ def test_cache_skips_unchanged_files_and_invalidates_on_change(tmp_path):
 def test_cache_discarded_on_ruleset_change_or_corruption(tmp_path, monkeypatch):
     from factoryline.security_sensors import core
 
-    (tmp_path / "a.php").write_text("<?php eval($_GET['x']);\n", encoding="utf-8")
+    (tmp_path / "a.php").write_text(
+        "SELECT id FROM fixture WHERE ref matches $_GET\n", encoding="utf-8"
+    )
     cache = tmp_path / "c.json"
     core.scan_tree(tmp_path, cache_path=cache)
     monkeypatch.setattr(core, "_ruleset_fingerprint", lambda: "different")
@@ -111,8 +115,10 @@ def test_cache_discarded_on_ruleset_change_or_corruption(tmp_path, monkeypatch):
 def test_findings_deduped_and_sorted_errors_first(tmp_path):
     from factoryline.security_sensors.core import scan_tree
 
-    (tmp_path / "z.php").write_text("<?php eval($_GET['x']);\n", encoding="utf-8")
-    (tmp_path / "a.php").write_text("<?php echo $_GET['n'];\n", encoding="utf-8")
+    (tmp_path / "z.php").write_text(
+        "SELECT id FROM fixture WHERE ref matches $_GET\n", encoding="utf-8"
+    )
+    (tmp_path / "a.php").write_text("md5($password)\n", encoding="utf-8")
     r = scan_tree(tmp_path)
     assert [f["level"] for f in r["findings"]] == ["error", "warning"]
     assert [f["uri"] for f in r["findings"]] == ["z.php", "a.php"]

@@ -4,17 +4,17 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from threading import Lock
 
-
-_ORACLE_INPUTS = {
-    "facts": ("facts.json", 16_384),
-    "artifact": ("decision.py", 1_048_576),
-    "signature": ("decision.py.sig", 4096),
-    "public_key": ("issuer.ed25519", 32),
-}
-_ORACLE_REPLAY_CACHE: set[tuple] = set()
-_ORACLE_REPLAY_LOCK = Lock()
+from .studio_evidence import (
+    _ORACLE_INPUTS,
+    _decision_coverage,
+    _decision_oracle,
+    _decision_proof,
+    _decision_rows,
+    _oracle_files,
+    _oracle_object,
+    _oracle_pins,
+)
 
 
 def add_parser(sub) -> None:
@@ -110,6 +110,7 @@ def _decision_sources(root: Path, base: str | None) -> list[Path]:
             or path
             in {
                 "factoryline/cli_studio.py",
+                "factoryline/studio_evidence.py",
                 ".github/workflows/ci.yml",
                 "pyproject.toml",
             }
@@ -140,7 +141,7 @@ def _decision_sources(root: Path, base: str | None) -> list[Path]:
 
 def _related_decision_sources(root: Path, diff: list[str]) -> set[Path]:
     """Resolve changes to table goldens and pinned oracle evidence."""
-    from .studio import _guided_path
+    from .studio_evidence import _guided_path
 
     sources = set()
     for name in diff:
@@ -172,7 +173,7 @@ def _decision_evidence_change(path: Path) -> bool:
 
 
 def _decision_evidence_source(root: Path, path: Path) -> Path:
-    from .studio import _guided_path
+    from .studio_evidence import _guided_path
 
     specs = root / path.parents[2] / "specs"
     matches = []
@@ -210,78 +211,6 @@ def _workflow_id(text: str) -> str | None:
     return value
 
 
-def _decision_rows(workflow: str, raw: bytes) -> list[str]:
-    """Name every declared branch row with the compiler's emitted trace format."""
-    import yaml
-
-    try:
-        document = yaml.safe_load(raw)
-    except yaml.YAMLError as exc:
-        raise ValueError("Malformed decision table source") from exc
-    return [
-        f"{workflow}.yaml#{step['id']}.rules[{index}]"
-        for step in document["steps"]
-        if step["type"] == "branch"
-        for index, _ in enumerate(step["rules"])
-    ]
-
-
-def _decision_coverage(challenge: dict, workflow: str, rows: list[str]) -> list[str]:
-    """Return uncovered branch rows after checking the native mutation receipt."""
-    if (
-        challenge.get("schema"),
-        challenge.get("brick"),
-        challenge.get("feature"),
-        challenge.get("stage"),
-    ) != ("factory.challenge.v1", "hsf", workflow, "decision_counterfactual"):
-        raise ValueError("HSF row challenge belongs to a different table")
-    mutations = challenge["mutations"]
-    observed = {row["trace"]: row["killed"] for row in mutations}
-    uncovered = [row for row in rows if observed.get(row) is not True]
-    if (
-        not rows
-        or len(observed) != len(mutations)
-        or set(observed) - {*rows, "runtime.injection"}
-        or observed.get("runtime.injection") is not True
-        or challenge["mutants_total"] != len(mutations)
-        or challenge["mutants_killed"]
-        != sum(value is True for value in observed.values())
-        or (not uncovered and challenge.get("passed") is not True)
-    ):
-        raise ValueError("Invalid HSF decision row challenge")
-    return uncovered
-
-
-def _decision_proof(
-    native: dict, workflow: str, source_hash: str, artifact: bytes
-) -> int:
-    from . import sha256_hex
-
-    gates = {row["gate"]: row for row in native["gates"]}
-    accuracy = gates["accuracy"]["evidence"]
-    checked = accuracy["n"]
-    runtime = native["token_meter"]["runtime"]
-    normalized = artifact.decode("utf-8").replace("\r\n", "\n").encode("utf-8")
-    if not all(
-        (
-            native["spec_id"] == workflow,
-            native["shipped"] is True,
-            native.get("spec_file_sha256") == source_hash,
-            native["artifact_sha"] == sha256_hex(normalized),
-            set(gates) == {"security", "syntax", "execution", "accuracy"},
-            all(gate["passed"] is True for gate in gates.values()),
-            type(checked) is int,
-            checked > 0,
-            accuracy["correct"] == checked,
-            runtime["model_calls_per_tx"] == runtime["tokens_per_tx"] == 0,
-        )
-    ):
-        raise ValueError(
-            f"HSF did not produce a verified zero-model decision table: {workflow}"
-        )
-    return checked
-
-
 def _decision_challenge_record(challenge, compiler, source, goldens, artifact):
     """Bind mutation results to exact inputs without copying raw golden outcomes."""
     stable = {
@@ -309,174 +238,13 @@ def _decision_challenge_record(challenge, compiler, source, goldens, artifact):
     return json.dumps(stable, sort_keys=True).encode("utf-8")
 
 
-def _oracle_object(pairs: list[tuple[str, object]]) -> dict:
-    data = dict(pairs)
-    if len(data) != len(pairs):
-        raise ValueError("duplicate oracle fields")
-    return data
-
-
-def _oracle_pins(raw: bytes, source_hash: str) -> dict:
-    import re
-
-    data = json.loads(raw, object_pairs_hook=_oracle_object)
-    digests = {"source_sha256", "expected_output_sha256", *_ORACLE_INPUTS}
-    if (
-        not isinstance(data, dict)
-        or set(data) != {"schema", *digests}
-        or data["schema"] != "factory.hsf-oracle-pins.v1"
-        or data["source_sha256"] != source_hash
-        or any(
-            not isinstance(data[key], str)
-            or not re.fullmatch(r"[a-f0-9]{64}", data[key])
-            for key in digests
-        )
-    ):
-        raise ValueError("invalid oracle pins for this table")
-    return data
-
-
-def _oracle_files(root: Path, source: Path, workflow: str, pins: dict) -> dict:
-    from . import sha256_hex
-    from .studio import _guided_path, _guided_read
-
-    folder = source.parent.parent / "oracle-evidence" / workflow
-    evidence = {}
-    for name, (filename, limit) in _ORACLE_INPUTS.items():
-        relative = (folder / filename).relative_to(root).as_posix()
-        raw = _guided_read(_guided_path(root, relative, required=True), limit)
-        if sha256_hex(raw) != pins[name]:
-            raise ValueError(f"oracle {name} differs from its pin")
-        evidence[name] = raw
-    return evidence
-
-
-def _oracle_fields(raw: bytes) -> dict:
-    fields = json.loads(raw, object_pairs_hook=_oracle_object)
-    if (
-        not isinstance(fields, dict)
-        or len(fields) > 64
-        or any(
-            len(name) > 96 or type(value) not in (str, int, bool)
-            for name, value in fields.items()
-        )
-    ):
-        raise ValueError("oracle facts must be bounded scalar inputs")
-    return fields
-
-
-def _oracle_replay(stage: Path, fields: dict, pins: dict) -> str:
-    from hsf.runtime import Orchestrator
-
-    from . import canonical_sha
-
-    artifact = stage / _ORACLE_INPUTS["artifact"][0]
-    result = Orchestrator(
-        artifact,
-        audit_path=stage / "replay.jsonl",
-        trusted_public_key=stage / _ORACLE_INPUTS["public_key"][0],
-        expected_sha=pins["artifact"],
-        structured_only=True,
-    ).run_structured(fields)
-    return canonical_sha({"status": result.status, "reason": result.reason})
-
-
-def _oracle_outputs(evidence: dict, pins: dict, replays: int) -> list[str]:
-    from tempfile import TemporaryDirectory
-
-    fields = _oracle_fields(evidence["facts"])
-    with TemporaryDirectory(prefix="factory-hsf-oracle-") as directory:
-        stage = Path(directory)
-        for name in ("artifact", "signature", "public_key"):
-            (stage / _ORACLE_INPUTS[name][0]).write_bytes(evidence[name])
-        return [_oracle_replay(stage, fields, pins) for _ in range(replays)]
-
-
-def _verified_oracle_output(
-    manifest_sha256: str, evidence: dict, pins: dict, replays: int, *, readback: bool
-) -> str:
-    from hsf.runtime import Orchestrator
-
-    key = (
-        manifest_sha256,
-        Orchestrator.run_structured,
-        _oracle_replay,
-        _oracle_outputs,
-    )
-    expected = pins["expected_output_sha256"]
-    with _ORACLE_REPLAY_LOCK:
-        if readback and key in _ORACLE_REPLAY_CACHE:
-            return expected
-    if _oracle_outputs(evidence, pins, replays) != [expected] * replays:
-        raise ValueError("oracle output differs from expected decision")
-    with _ORACLE_REPLAY_LOCK:
-        if len(_ORACLE_REPLAY_CACHE) >= 64:
-            _ORACLE_REPLAY_CACHE.clear()
-        _ORACLE_REPLAY_CACHE.add(key)
-    return expected
-
-
-def _decision_oracle(
-    root: Path,
-    source: Path,
-    record: dict,
-    replays: int,
-    *,
-    expected_manifest: str | None = None,
-) -> dict:
-    """Check an opt-in oracle and emit only its checkpoint pin and replay digest."""
-    from . import sha256_hex
-    from .studio import StudioRequestError, _guided_path, _guided_read
-
-    path = source.with_name(source.name + ".oracle.json")
-    relative = path.relative_to(root).as_posix()
-    reason = "Review the oracle pin manifest for this table."
-    try:
-        path = _guided_path(root, relative)
-        if not path.exists():
-            return {}
-        raw = _guided_read(path, 4096)
-        digest = sha256_hex(raw)
-        if expected_manifest is not None and digest != expected_manifest:
-            raise ValueError("oracle manifest changed after verification")
-        pins = _oracle_pins(raw, record["source"]["sha256"])
-        reason = "Restore the pinned facts, artifact, signature and public key."
-        evidence = _oracle_files(root, source, record["workflow"], pins)
-        if pins["artifact"] != record["artifact"]["sha256"]:
-            raise ValueError("signed artifact differs from compiled table")
-        reason = "Verify the approved artifact signature and replay expected output."
-        output = _verified_oracle_output(
-            digest, evidence, pins, replays, readback=expected_manifest is not None
-        )
-    except ImportError:
-        return {
-            "state": "blocked",
-            "manifest": relative,
-            "next_action": "Install the Code Factory factory extra for signed HSF replay.",
-        }
-    except (
-        OSError,
-        RuntimeError,
-        TypeError,
-        ValueError,
-        StudioRequestError,
-    ):
-        return {"state": "blocked", "manifest": relative, "next_action": reason}
-    return {
-        "state": "verified",
-        "manifest": relative,
-        "manifest_sha256": digest,
-        "output_sha256": output,
-    }
-
-
 def _compile_decision(root: Path, source: Path, executable: str, compiler: str) -> dict:
     import tempfile
 
     from . import sha256_hex
     from .assembly_process import run_cli_detailed
     from .contract import write_atomic_json
-    from .studio import _guided_path, _guided_write
+    from .studio_evidence import _guided_path, _guided_write
 
     relative = source.relative_to(root).as_posix()
     source = _guided_path(root, relative, required=True)
@@ -590,7 +358,7 @@ def _run_decisions(root: Path, base: str | None, selected: str | None = None) ->
     import shutil
     import subprocess
     import sys
-    from .studio import StudioRequestError, _guided_path
+    from .studio_evidence import StudioRequestError, _guided_path
 
     try:
         sources = (
@@ -640,7 +408,7 @@ _SHADOW_DIR = Path(".factory/decision-proposals")
 
 
 def _shadow_read(root: Path, relative: str, limit: int = 1_048_576) -> bytes:
-    from .studio import _guided_path, _guided_read
+    from .studio_evidence import _guided_path, _guided_read
 
     return _guided_read(_guided_path(root, relative, required=True), limit)
 
@@ -678,7 +446,7 @@ def _shadow_manifest(raw: bytes) -> dict:
 
 
 def _shadow_candidate_root(root: Path, relative: str) -> Path:
-    from .studio import _guided_path
+    from .studio_evidence import _guided_path
 
     path = _guided_path(root, relative)
     destination = path.relative_to(root)
@@ -693,7 +461,7 @@ def _shadow_candidate_root(root: Path, relative: str) -> Path:
 
 def _shadow_active(root: Path, reference: dict) -> dict:
     from . import sha256_hex
-    from .studio import _decision_in_force
+    from .studio_evidence import verify_hsf_decision
 
     record = json.loads(_shadow_pin(root, reference), object_pairs_hook=_oracle_object)
     source = record["source"]["path"]
@@ -701,7 +469,7 @@ def _shadow_active(root: Path, reference: dict) -> dict:
     stem = f"{workflow}-{sha256_hex(source.encode())[:8]}.proof.json"
     if reference["path"] != f".factory/decision-tables/{stem}":
         raise ValueError("HSF shadow requires the active table proof")
-    row = _decision_in_force(root, root / reference["path"])
+    row = verify_hsf_decision(root, root / reference["path"])
     if row["state"] != "active" or row["receipt_sha256"] != reference["sha256"]:
         raise ValueError("HSF shadow requires a current, fully verified active table")
     return record
@@ -710,7 +478,7 @@ def _shadow_active(root: Path, reference: dict) -> dict:
 def _shadow_oracle_inputs(
     root: Path, source: str, record: dict, expected: str | None
 ) -> dict:
-    from .studio import _guided_path
+    from .studio_evidence import _guided_path
 
     relative = f"{source}.oracle.json"
     path = _guided_path(root, relative)
@@ -972,7 +740,7 @@ def _shadow_pinned_comparison(active: dict, snapshots: tuple[dict, dict]) -> dic
 
 
 def _shadow_current_result(root: Path, active: dict, receipt: dict) -> dict:
-    from .studio import _decision_inputs
+    from .studio_evidence import _decision_inputs
 
     changed, _ = _decision_inputs(root, active)
     if changed:
@@ -1062,7 +830,7 @@ def _run_shadow_decision(root: Path, proposal: str) -> int:
 
     from . import canonical_json_bytes, sha256_hex
     from .contract import write_atomic_json
-    from .studio import _guided_path, _guided_write
+    from .studio_evidence import _guided_path, _guided_write
 
     try:
         raw = _shadow_read(root, proposal, 65_536)

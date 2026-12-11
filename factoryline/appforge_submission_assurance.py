@@ -13,15 +13,15 @@ from .revenue_evidence import read_receipt, receipt_paths
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-import errno
 import hashlib
 import json
-import os
 import tempfile
 
 from .app_review_gate import SCHEMA as APP_REVIEW_SCHEMA
+from .appforge_evidence_kit import DOSSIER_INPUT_SCHEMA, DOSSIER_LANES as _DOSSIER_LANES
 from .appforge_quality_audit import RECEIPT_SCHEMA as QUALITY_AUDIT_SCHEMA
 from .appforge_store_media import RECEIPT_SCHEMA as STORE_MEDIA_SCHEMA
+from .contract import AtomicOutputExistsError, publish_file_exclusive, write_atomic_json
 from .revenueforge import AUTHORITY, RevenueForgeError
 from .saas_proof import RECEIPT_SCHEMA as SAAS_PROOF_SCHEMA
 from .appforge_oracle import (
@@ -145,58 +145,29 @@ def _valid_receipt(value: dict[str, Any], schema: str) -> bool:
     return value.get("schema") == schema and _sha(core) == supplied
 
 
-def _publish_with_claim(source: Path, destination: Path) -> None:
-    """Serialize AppForge publishers on volumes that cannot create hard links."""
-    claim = destination.with_name(f".{destination.name}.publishing")
-    with claim.open("xb"):
-        pass
-    try:
-        if os.path.lexists(destination):
-            raise FileExistsError(destination)
-        os.replace(source, destination)
-    finally:
-        claim.unlink()
-
-
 def _publish_exclusive(source: Path, destination: Path) -> None:
     try:
-        try:
-            os.link(source, destination)
-        except OSError as exc:
-            unavailable = {errno.EPERM, errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP}
-            if exc.errno not in unavailable and getattr(exc, "winerror", None) not in (
-                1,
-                50,
-            ):
-                raise
-            _publish_with_claim(source, destination)
-    except FileExistsError as exc:
-        raise RevenueForgeError(
-            "APPFORGE_ASSURANCE_OUTPUT_EXISTS",
-            f"{destination.name} is immutable or is being published; choose a new path",
-        ) from exc
+        publish_file_exclusive(source, destination)
+    except AtomicOutputExistsError as exc:
+        raise _output_exists(destination) from exc
+
+
+def _output_exists(destination: Path) -> RevenueForgeError:
+    return RevenueForgeError(
+        "APPFORGE_ASSURANCE_OUTPUT_EXISTS",
+        f"{destination.name} is immutable or is being published; choose a new path",
+    )
 
 
 def _atomic_json(
     path: Path, payload: dict[str, Any], *, exclusive: bool = False
 ) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, temporary = tempfile.mkstemp(
-        prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent)
-    )
     try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
-            json.dump(payload, handle, indent=2, sort_keys=True)
-            handle.write("\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        if exclusive:
-            _publish_exclusive(Path(temporary), path)
-        else:
-            os.replace(temporary, path)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
+        write_atomic_json(
+            path, payload, ensure_ascii=True, durable=True, exclusive=exclusive
+        )
+    except AtomicOutputExistsError as exc:
+        raise _output_exists(path) from exc
 
 
 def _persist_oracle_authority_receipt(root: Path, receipt: dict[str, Any]) -> Path:
@@ -917,24 +888,9 @@ def _project_receipts(
     return current
 
 
-DOSSIER_INPUT_SCHEMA = "factory.appforge.dossier-input.v1"
 DOSSIER_SCHEMA = "factory.receipt.appforge-dossier.v1"
 OUTCOME_PLAN_SCHEMA = "factory.appforge.outcome-plan.v1"
 OUTCOME_LABELS_SCHEMA = "factory.appforge.outcome-labels.v1"
-_DOSSIER_LANES = {
-    "first_proof": {
-        "factory.first-proof.native.v1",
-        "factory.first-proof.typescript.v1",
-    },
-    "factoryline_sarif": {"2.1.0"},
-    "specline": {"factory.specline.delivery-packet.v1"},
-    "forgeline": {"factory.forgeline.delivery-state.v1"},
-    "hsf": {"factory.hsf-decision-proof.v2"},
-    "prestige": {"factory.prestige-workflow.v1", QUALITY_AUDIT_SCHEMA},
-    "saas": {SAAS_PROOF_SCHEMA},
-    "release_contract": {"factory.release-contract.v1"},
-    "mobile": {"factory.appforge.mobile-evidence-receipt.v1"},
-}
 _DOSSIER_STATES = {"ready", "blocked", "missing", "stale"}
 
 
@@ -1034,10 +990,10 @@ def _dossier_artifact_state(
         )
         return "ready" if result["ok"] else "blocked"
     if lane == "hsf":
-        from .studio import _decision_in_force
+        from .studio_evidence import verify_hsf_decision
 
         try:
-            decision = _decision_in_force(root, _local(root, path))
+            decision = verify_hsf_decision(root, _local(root, path))
         except (OSError, ValueError, KeyError, TypeError):
             return "stale"
         return "ready" if decision.get("state") == "active" else "blocked"
@@ -1131,11 +1087,11 @@ def _dossier_lane(
 
 
 def _dossier_intent_binding(root: Path, lanes: dict) -> None:
-    from .specforge_promotion import (
-        _forge_findings,
-        _sha as spec_sha,
-        _spec_findings,
-        _validate_spec,
+    from .specforge_packet import (
+        delivery_state_findings,
+        specforge_digest as spec_sha,
+        delivery_packet_findings,
+        validate_delivery_packet,
     )
 
     spec_row, forge_row = lanes["specline"], lanes["forgeline"]
@@ -1144,12 +1100,12 @@ def _dossier_intent_binding(root: Path, lanes: dict) -> None:
             forge_row["state"] = "stale"
         return
     spec, _ = _bound_dossier_object(root, spec_row["artifact"])
-    _validate_spec(spec)
-    if _spec_findings(spec):
+    validate_delivery_packet(spec)
+    if delivery_packet_findings(spec):
         spec_row["state"] = "blocked"
     if forge_row["state"] == "ready":
         forge, _ = _bound_dossier_object(root, forge_row["artifact"])
-        if spec_row["state"] != "ready" or _forge_findings(
+        if spec_row["state"] != "ready" or delivery_state_findings(
             spec, forge, spec_sha(spec["intent"])
         ):
             forge_row["state"] = "stale"

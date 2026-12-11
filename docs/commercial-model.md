@@ -1,11 +1,10 @@
 # Code Factory commercial model: decision record
 
 November 21, 2026 (approved model) and December 8, 2026 (Stripe launch
-decision). Status: **launch branch** (`stripe-launch-2027-01-02`) — built,
-not merged, not published. Monetization starts **January 2, 2027** via
-Stripe. Nothing is charged before that date: the bundled policy returns
-`PRELAUNCH_FREE` until January 2, 2027, so the branch is safe to merge
-earlier.
+decision). Status: **merged in `main`** (`v0.52.5+`); Stripe Checkout and the
+hosted entitlement deployment remain **unconnected** pending owner setup.
+Monetization starts **January 2, 2027** via Stripe. Nothing is charged before
+that date: the bundled policy returns `PRELAUNCH_FREE` until January 2, 2027.
 
 ## Published Python package licenses
 
@@ -97,12 +96,15 @@ The launch branch (revision `2026-12-08-stripe-launch` in
 - `factoryline/enterprise_enforcement.py` — one admission boundary (`off` / `shadow`
   / `enforce`) combining policy, ledger and entitlements.
 - `factoryline/cli_enterprise.py` — `factory commercial plan | usage | export |
-  reset | import-entitlement | entitlements`, plus the launch additions
-  `activate` (redeem a license key against the entitlement service) and
-  `serve` (run the entitlement service). `plan` now reports scans, the
-  payment provider (`stripe`), the checkout URL (null until the owner
-  creates the Stripe payment link), and the effective mode. `usage` shows
-  per-unit usage (workflows and scans).
+  reset | import-entitlement | entitlements | doctor`, plus the launch
+  additions `activate` (redeem a license key and save renewal binding),
+  `refresh` (re-fetch renewed period entitlements on demand or via
+  best-effort auto-refresh), and `serve` (run the entitlement service). `plan`
+  reports scans, the payment provider (`stripe`), the checkout URL (null until
+  the owner creates the Stripe payment link), and the effective mode. `usage`
+  shows per-unit usage (workflows and scans). `doctor` inspects resolved seat
+  subject alignment (`FACTORY_COMMERCIAL_SUBJECT` vs git email vs checkout),
+  trust-root pinning, and renewal readiness.
 - `factoryline/runtime_audit.py` — the Proof Agent execution route passes
   through the gate after safety preflight and before dispatch, settling once
   at the terminal result.
@@ -197,13 +199,15 @@ The launch branch (revision `2026-12-08-stripe-launch` in
 7. **Test end to end** with a real $12.95 checkout: license key minted,
    entitlement issued, `factory commercial activate --license-key <key>`
    imports it, and a 6th proof workflow / 3rd scan is admitted.
-8. **Deliver license keys** to buyers (the service stores them in its
-   state file; email / success-page delivery is the operator's step).
-   Before running paid workflows, set `FACTORY_COMMERCIAL_SUBJECT` and the
-   Proof Agent mission owner to the exact subject carried by the signed
-   entitlement. Renewal updates the service-side copy only; buyers must run
-   `factory commercial activate --license-key <key> --service-url <service URL>`
-   again before the imported entitlement expires.
+8. **Deliver license keys & align subjects** for buyers (the service stores keys in
+   its state file; email / success-page delivery is the operator's step).
+   `activate` saves a local `activation.json` binding so expired entitlements
+   auto-refresh best-effort (`FACTORY_COMMERCIAL_OFFLINE=1` or
+   `FACTORY_COMMERCIAL_AUTO_REFRESH=0` disables network refresh) and buyers can
+   run `factory commercial refresh` manually. Display-name formats like
+   `"Alice <alice@co.com>"` normalize to `alice@co.com` automatically; run
+   `factory commercial doctor` to verify seat-subject alignment across Stripe
+   checkout, `git config user.email`, and `FACTORY_COMMERCIAL_SUBJECT`.
 9. **Decide the launch release version** (0.53.0 expected) and confirm the
    entitlement `covered_versions` range includes it; a buyer whose
    entitlement does not cover their installed version gets

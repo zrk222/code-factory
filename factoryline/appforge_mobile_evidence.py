@@ -875,12 +875,12 @@ def _validate_reports(
 def _verify_mobile_spec(
     root: Path, ref: object, contract: dict, verified: dict
 ) -> None:
-    from .specforge_promotion import _spec_findings, _validate_spec
+    from .specforge_packet import delivery_packet_findings, validate_delivery_packet
 
     source = _tool_artifact(root, ref, MAX_BYTES, verified)
     spec, _ = _read(root, source, "factory.specline.delivery-packet.v1")
-    _validate_spec(spec)
-    if _spec_findings(spec):
+    validate_delivery_packet(spec)
+    if delivery_packet_findings(spec):
         raise RevenueForgeError(
             "APPFORGE_MOBILE_SPEC_UNAPPROVED",
             "approve the complete mobile SpecLine packet",

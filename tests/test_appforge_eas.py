@@ -109,6 +109,34 @@ def test_eas_preflight_fails_closed_for_missing_app_id_or_secret(
     )
 
 
+@pytest.mark.parametrize("force_claim", [False, True])
+def test_publish_file_exclusive_keeps_the_existing_output(
+    tmp_path, monkeypatch, force_claim
+):
+    import errno
+
+    from factoryline import contract
+    from factoryline.contract import AtomicOutputExistsError, publish_file_exclusive
+
+    if force_claim:
+
+        def unavailable(_source, _destination):
+            raise OSError(errno.ENOTSUP, "test volume does not support hard links")
+
+        monkeypatch.setattr(contract.os, "link", unavailable)
+    source, destination = tmp_path / "first", tmp_path / "output.json"
+    source.write_bytes(b'{"first": true}\n')
+    publish_file_exclusive(source, destination)
+    original = destination.read_bytes()
+    replacement = tmp_path / "retry"
+    replacement.write_bytes(b'{"retry": true}\n')
+
+    with pytest.raises(AtomicOutputExistsError):
+        publish_file_exclusive(replacement, destination)
+    assert destination.read_bytes() == original == b'{"first": true}\n'
+    assert not (tmp_path / ".output.json.publishing").exists()
+
+
 def test_completed_eas_export_uses_reviewed_candidate_profile_and_app_id(
     tmp_path, capsys
 ):

@@ -3025,7 +3025,7 @@ def test_hsf_oracle_replay_is_checkpoint_bound_and_fails_closed(
 
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-    from factoryline import canonical_sha, cli_studio, sha256_hex
+    from factoryline import canonical_sha, sha256_hex, studio_evidence
     from factoryline.adoption import _t3_mission_decision
     from factoryline.cli_studio import (
         _decision_oracle,
@@ -3041,13 +3041,13 @@ def test_hsf_oracle_replay_is_checkpoint_bound_and_fails_closed(
     ):
         pytest.skip("HSF signed structured runtime is required")
     replay_calls = []
-    native_outputs = cli_studio._oracle_outputs
+    native_outputs = studio_evidence._oracle_outputs
 
     def capture_replay(evidence, pins, replays):
         replay_calls.append(replays)
         return native_outputs(evidence, pins, replays)
 
-    monkeypatch.setattr(cli_studio, "_oracle_outputs", capture_replay)
+    monkeypatch.setattr(studio_evidence, "_oracle_outputs", capture_replay)
     demo = Path(__file__).resolve().parents[1] / "examples" / "decision-tables"
     shutil.copytree(demo, tmp_path, dirs_exist_ok=True)
     source = "specs/entitlement.yaml"
@@ -3078,6 +3078,9 @@ def test_hsf_oracle_replay_is_checkpoint_bound_and_fails_closed(
     head = git("rev-parse", "HEAD")
     [current] = _decisions_in_force(tmp_path)
     assert current["state"] == "active"
+    bound = studio_evidence.verify_hsf_decision(tmp_path, tmp_path / current["receipt"])
+    assert bound["oracle_replay"] == replay
+    assert bound["input_sha256"][replay["manifest"]] == replay["manifest_sha256"]
     t3 = _t3_mission_decision(tmp_path, "entitlement", head, head)
     assert t3["state"] == "active" and t3["oracle_replay"] == replay
     assert t3["input_sha256"][replay["manifest"]] == replay["manifest_sha256"]
