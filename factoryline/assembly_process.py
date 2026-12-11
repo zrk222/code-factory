@@ -29,6 +29,14 @@ CLEANUP_TIMEOUT_SECONDS = 10.0
 READ_CHUNK_BYTES = 65_536
 PROCESS_SNAPSHOT_TIMEOUT_SECONDS = 1.0
 PROCESS_SNAPSHOT_INTERVAL_SECONDS = 0.25
+_ISSUE_CONTROL_ENV = frozenset(
+    {
+        "FACTORY_GITHUB_TOKEN",
+        "FACTORY_JIRA_EMAIL",
+        "FACTORY_JIRA_TOKEN",
+        "FACTORY_LINEAR_TOKEN",
+    }
+)
 
 
 def _process_creation_identity(pid) -> str | None:
@@ -796,6 +804,15 @@ def _capture(value: bytes | str | None) -> bytes:
     return value.encode("utf-8", errors="replace") if isinstance(value, str) else value
 
 
+def proof_child_environment() -> dict[str, str]:
+    """Keep tracker credentials in the control process."""
+    return {
+        key: value
+        for key, value in os.environ.items()
+        if key.upper() not in _ISSUE_CONTROL_ENV
+    }
+
+
 def _run_command_with_output(
     argv: list[str], *, cwd: Path, timeout_seconds: int
 ) -> tuple[dict[str, Any], bytes, bytes]:
@@ -808,6 +825,7 @@ def _run_command_with_output(
             capture_output=True,
             timeout=timeout_seconds,
             check=False,
+            env=proof_child_environment(),
         )
         stdout, stderr = _capture(completed.stdout), _capture(completed.stderr)
         status = "completed"

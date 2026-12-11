@@ -124,6 +124,33 @@ def test_native_e2e_gate_proves_a_declared_negative_case_and_writes_explicit_art
     assert public_file["receipt_sha256"] == receipt["receipt_sha256"]
 
 
+def test_native_e2e_child_does_not_inherit_issue_credentials(tmp_path, monkeypatch):
+    import sys
+
+    from factoryline.e2e_proof import proof_child_environment, run_supervised_command
+
+    keys = [
+        "FACTORY_GITHUB_TOKEN",
+        "FACTORY_JIRA_EMAIL",
+        "FACTORY_JIRA_TOKEN",
+        "FACTORY_LINEAR_TOKEN",
+    ]
+    for key in keys:
+        monkeypatch.setenv(key, "fixture-control-credential")
+    monkeypatch.setenv("FIXTURE_APP_CONFIGURATION", "enabled")
+    projected = proof_child_environment()
+    assert set(keys).isdisjoint(projected)
+    assert projected["FIXTURE_APP_CONFIGURATION"] == "enabled"
+    command = (
+        f"import os; assert not any(key in os.environ for key in {keys!r}); "
+        "assert os.environ['FIXTURE_APP_CONFIGURATION'] == 'enabled'"
+    )
+    facts = run_supervised_command(
+        [sys.executable, "-I", "-c", command], cwd=tmp_path, timeout_seconds=15
+    )
+    assert facts["exit_code"] == 0
+
+
 def test_native_e2e_gate_reports_hollow_when_negative_command_succeeds(
     tmp_path: Path,
 ) -> None:

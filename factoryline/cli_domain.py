@@ -124,7 +124,45 @@ def _lazy_import(module: str, symbol: str):
     return getattr(import_module(relative, __package__), symbol)
 
 
+def add_prd_intent_parsers(sub) -> None:
+    """Register explicit PRD compilation and signed sealing commands."""
+    draft = sub.add_parser("intent", help="compile named PRD assertions")
+    draft.add_argument("prd")
+    draft.add_argument("--assertions", required=True)
+    draft.add_argument("--previous")
+    seal = sub.add_parser("seal-intent", help="seal a PRD with a signed human approval")
+    seal.add_argument("draft")
+    seal.add_argument("--approval", required=True)
+    seal.add_argument("--signer", required=True)
+    seal.add_argument("--issuer", required=True)
+    seal.add_argument("--out", required=True)
+    for parser in (draft, seal):
+        parser.add_argument("--root", default=".")
+        parser.add_argument("--json", action="store_true")
+
+
+def _prd_intent_action(args):
+    root = Path(args.root)
+    if args.prd_cmd == "intent":
+        return _lazy_import("prd_grill", "write_prd_intent")(
+            root,
+            Path(args.prd),
+            Path(args.assertions),
+            Path(args.previous) if args.previous else None,
+        )
+    return _lazy_import("oracle_firewall", "seal_prd_intent")(
+        root,
+        Path(args.draft),
+        Path(args.approval),
+        Path(args.out),
+        signer=args.signer,
+        issuer=args.issuer,
+    )
+
+
 def _workflow_action_01(a):
+    if a.cmd == "prd" and a.prd_cmd in {"intent", "seal-intent"}:
+        return _prd_intent_action(a)
     if a.cmd == "prd" and a.prd_cmd == "grill":
         result = _lazy_import("prd_grill", "grill_prd")(
             Path(a.prd),
@@ -993,6 +1031,8 @@ def _is_intake_verification(a) -> bool:
 
 
 def _workflow_verification(a) -> bool:
+    if a.cmd == "prd" and a.prd_cmd == "intent":
+        return True
     checks = (
         _is_product_verification,
         _is_mission_verification,
@@ -1023,6 +1063,7 @@ def run_workflow_family(a):
         result = _workflow_result(a)
     except (
         _lazy_import("product_missions", "ProductMissionError"),
+        _lazy_import("oracle_firewall", "OracleFirewallError"),
         _lazy_import("intake_parameters", "IntakeParametersError"),
         _lazy_import("signal_loop", "SignalLoopError"),
         _lazy_import("learning_loop", "LearningLoopError"),

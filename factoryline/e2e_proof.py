@@ -20,6 +20,7 @@ import subprocess
 from typing import Any
 from . import sha256_hex as _sha_bytes
 from . import CodedError
+from .assembly_process import proof_child_environment as proof_child_environment
 from .assembly_process import run_captured_command as _run_command
 from .assembly_process import run_supervised_command as run_supervised_command
 

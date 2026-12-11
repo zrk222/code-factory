@@ -1691,6 +1691,9 @@ def _build_parser(
     prd_grill.add_argument("--confirm", action="store_true")
     prd_grill.add_argument("--force", action="store_true")
     prd_grill.add_argument("--json", action="store_true")
+    from .cli_domain import add_prd_intent_parsers
+
+    add_prd_intent_parsers(prd_sub)
     prd_verify = prd_sub.add_parser(
         "verify", help="verify a source-bound PRD Grill receipt"
     )

@@ -6,14 +6,428 @@ from . import canonical_json_compat_bytes as _canonical
 
 from importlib.resources import files
 import json
+import math
+import re
 import os
 from pathlib import Path
 import tempfile
-from typing import Any
+from typing import Any, Iterable
 
-from .product_missions import ProductMissionError, analyze_product_text
+from .failure_guidance import explain_failure
 from . import utc_iso as _now
-from . import sha256_hex as _sha
+from . import file_sha256, sha256_hex as _sha
+
+
+PRODUCT_GRAPH_SCHEMA = "factory.product_graph.v1"
+MAX_PRD_BYTES = 65536
+MAX_REQUIREMENTS = 500
+UX_STATES = (
+    "loading",
+    "empty",
+    "error",
+    "success",
+    "recovery",
+    "permission",
+    "offline",
+    "accessibility",
+)
+
+
+class ProductMissionError(ValueError):
+    """Closed, machine-readable failure from Product Missions."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(f"{code}: {message}")
+        self.code = code
+        self.message = message
+        self.guidance = explain_failure(code, message)
+
+
+def _slug(value: str, fallback: str = "product") -> str:
+    result = re.sub(r"[^a-z0-9]+", "-", value.lower()).strip("-")
+    return (result or fallback)[:48]
+
+
+def _headings(text: str) -> dict[int, str]:
+    current = "document"
+    result: dict[int, str] = {}
+    in_fence = False
+    for number, line in enumerate(text.splitlines(), 1):
+        if line.strip().startswith("```"):
+            in_fence = not in_fence
+        match = None if in_fence else re.match(r"^#{1,6}\s+(.+?)\s*$", line)
+        if match:
+            current = match.group(1).strip()
+        result[number] = current
+    return result
+
+
+def _clean_bullet(line: str) -> str | None:
+    match = re.match(r"^\s*(?:[-*+]\s+|\d+[.)]\s+)(.+?)\s*$", line)
+    if not match:
+        return None
+    value = re.sub(r"^\[[ xX]\]\s*", "", match.group(1)).strip()
+    return value or None
+
+
+def _stable_requirement_id(statement: str) -> str:
+    explicit = re.match(
+        r"^((?:REQ|FR|NFR)-[A-Za-z0-9_.-]+)\s*[:.-]?\s+", statement, re.I
+    )
+    if explicit:
+        return explicit.group(1).upper()
+    normalized = " ".join(statement.lower().split())
+    return f"REQ-{_sha(normalized.encode('utf-8'))[:10].upper()}"
+
+
+def _is_requirement(statement: str, section: str) -> bool:
+    section_words = section.lower()
+    if any(
+        word in section_words
+        for word in ("requirement", "feature", "user stor", "must")
+    ):
+        return True
+    return bool(
+        re.search(
+            r"\b(?:shall|must|as an?\s+.+?\s+i want|when\s+.+?\s+then)\b",
+            statement,
+            re.I,
+        )
+    )
+
+
+def _requirement_kind(statement: str, section: str) -> str:
+    value = f"{section} {statement}".lower()
+    if any(
+        word in value
+        for word in ("security", "privacy", "permission", "encrypt", "auth")
+    ):
+        return "trust"
+    if any(
+        word in value
+        for word in ("latency", "performance", "availability", "reliability")
+    ):
+        return "nonfunctional"
+    if any(
+        word in value
+        for word in (
+            "screen",
+            "page",
+            "button",
+            "form",
+            "user",
+            "operator",
+            "customer",
+            "dashboard",
+            "login",
+            "mobile",
+            "web",
+        )
+    ):
+        return "experience"
+    return "functional"
+
+
+def _reject_duplicate_requirement(identifier: str, strict: bool) -> None:
+    if strict:
+        raise ProductMissionError(
+            "INTENT_REQUIREMENT_DUPLICATE", f"duplicate requirement: {identifier}"
+        )
+
+
+def _extract_requirements(
+    text: str, *, reject_duplicate_ids: bool = False
+) -> list[dict[str, Any]]:
+    headings = _headings(text)
+    requirements: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    in_fence = False
+    for number, line in enumerate(text.splitlines(), 1):
+        if line.strip().startswith("```"):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        statement = _clean_bullet(line)
+        section = headings[number]
+        if not statement or not _is_requirement(statement, section):
+            continue
+        normalized = " ".join(statement.split())
+        requirement_id = _stable_requirement_id(normalized)
+        if requirement_id in seen:
+            _reject_duplicate_requirement(requirement_id, reject_duplicate_ids)
+            continue
+        seen.add(requirement_id)
+        dependencies = {
+            item.upper()
+            for item in re.findall(
+                r"\b(?:REQ|FR|NFR)-[A-Za-z0-9_.-]+\b", normalized, re.I
+            )
+        }
+        dependencies.discard(requirement_id)
+        kind = _requirement_kind(normalized, section)
+        requirements.append(
+            {
+                "id": requirement_id,
+                "statement": normalized,
+                "section": section,
+                "source_line": number,
+                "kind": kind,
+                "user_facing": kind == "experience",
+                "depends_on_requirements": sorted(dependencies),
+            }
+        )
+    if len(requirements) > MAX_REQUIREMENTS:
+        raise ProductMissionError(
+            "REQUIREMENT_LIMIT",
+            f"PRD contains more than {MAX_REQUIREMENTS} requirement atoms",
+        )
+    return requirements
+
+
+def _bullets_in_sections(text: str, names: Iterable[str]) -> list[str]:
+    headings = _headings(text)
+    needles = tuple(name.lower() for name in names)
+    values: list[str] = []
+    for number, line in enumerate(text.splitlines(), 1):
+        if not any(name in headings[number].lower() for name in needles):
+            continue
+        bullet = _clean_bullet(line)
+        if bullet and bullet not in values:
+            values.append(bullet)
+    return values
+
+
+def _extract_actors(text: str) -> list[str]:
+    actors: list[str] = []
+    for item in _bullets_in_sections(text, ("role", "actor", "persona", "user")):
+        actor = item.split(":", 1)[0].strip()
+        if 1 <= len(actor) <= 80 and actor not in actors:
+            actors.append(actor)
+    for match in re.finditer(r"\bAs an?\s+([^,\n]+)", text, re.I):
+        actor = match.group(1).strip()
+        if actor and actor not in actors:
+            actors.append(actor)
+    return actors
+
+
+def _extract_product_facts(text: str) -> dict[str, list[str]]:
+    """Extract only explicitly declared product facts from named PRD sections."""
+    return {
+        "jobs": _bullets_in_sections(text, ("job", "task", "responsibilit")),
+        "pains": _bullets_in_sections(text, ("pain", "problem", "friction")),
+        "desired_outcomes": _bullets_in_sections(
+            text, ("desired outcome", "outcome", "goal")
+        ),
+        "journeys": _bullets_in_sections(text, ("journey", "workflow", "user flow")),
+        "business_rules": _bullets_in_sections(
+            text, ("business rule", "policy", "decision rule")
+        ),
+        "data_ownership": _bullets_in_sections(
+            text, ("data ownership", "data owner", "retention", "export", "deletion")
+        ),
+        "trust_boundaries": _bullets_in_sections(
+            text, ("trust boundary", "trust", "security boundary", "privacy boundary")
+        ),
+        "external_effects": _bullets_in_sections(
+            text,
+            (
+                "external effect",
+                "side effect",
+                "message",
+                "deploy",
+                "publish",
+                "payment",
+            ),
+        ),
+        "approval_requirements": _bullets_in_sections(
+            text, ("approval", "human review", "authorization")
+        ),
+        "success_events": _bullets_in_sections(
+            text, ("success event", "outcome event", "metric event", "telemetry")
+        ),
+    }
+
+
+def _extract_acceptance(text: str) -> list[dict[str, Any]]:
+    scenarios: list[dict[str, Any]] = []
+    current: dict[str, Any] | None = None
+    for number, line in enumerate(text.splitlines(), 1):
+        match = re.match(r"^\s*Scenario(?: Outline)?:\s*(.+?)\s*$", line, re.I)
+        if match:
+            current = {
+                "id": f"AC-{len(scenarios) + 1:03d}",
+                "title": match.group(1),
+                "source_line": number,
+                "steps": [],
+            }
+            scenarios.append(current)
+            continue
+        if current and re.match(r"^\s*(?:Given|When|Then|And|But)\b", line):
+            current["steps"].append(line.strip())
+    return scenarios
+
+
+def _ux_audit(text: str, requirements: list[dict[str, Any]]) -> dict[str, str]:
+    user_facing = any(item["user_facing"] for item in requirements)
+    lowered = text.lower()
+    result = {}
+    for state in UX_STATES:
+        if not user_facing:
+            result[state] = "not_applicable"
+        else:
+            result[state] = (
+                "declared"
+                if re.search(rf"\b{re.escape(state)}\b", lowered)
+                else "missing"
+            )
+    return result
+
+
+def _project_name(text: str, fallback: str) -> str:
+    title = re.search(r"^#\s+(.+?)\s*$", text, re.M)
+    return _slug(title.group(1) if title else fallback)
+
+
+def _product_gaps(
+    requirements: list[dict[str, Any]],
+    acceptance: list[dict[str, Any]],
+    actors: list[str],
+    outcomes: list[str],
+    ux_states: dict[str, str],
+    facts: dict[str, list[str]],
+) -> list[dict[str, str]]:
+    gaps: list[dict[str, str]] = []
+    checks = (
+        (
+            not requirements,
+            "REQUIREMENTS_MISSING",
+            "blocking",
+            "Add at least one testable requirement.",
+        ),
+        (
+            not acceptance,
+            "ACCEPTANCE_MISSING",
+            "blocking",
+            "Add at least one Gherkin Scenario.",
+        ),
+        (not actors, "ACTORS_MISSING", "advisory", "Name the user or operator roles."),
+        (
+            not outcomes,
+            "OUTCOMES_MISSING",
+            "advisory",
+            "Declare a measurable product outcome.",
+        ),
+        (
+            not facts["journeys"],
+            "JOURNEYS_MISSING",
+            "advisory",
+            "Declare at least one end-to-end user journey.",
+        ),
+        (
+            not facts["data_ownership"],
+            "DATA_OWNERSHIP_MISSING",
+            "advisory",
+            "Declare who owns, exports, retains, and deletes product data.",
+        ),
+        (
+            not facts["trust_boundaries"],
+            "TRUST_BOUNDARIES_MISSING",
+            "advisory",
+            "Declare the product trust boundaries.",
+        ),
+        (
+            not facts["approval_requirements"],
+            "APPROVAL_REQUIREMENTS_MISSING",
+            "advisory",
+            "Declare which external or irreversible effects require approval.",
+        ),
+        (
+            not facts["success_events"],
+            "SUCCESS_EVENTS_MISSING",
+            "advisory",
+            "Declare measurable events that prove the product outcome.",
+        ),
+    )
+    gaps.extend(
+        {"code": code, "severity": severity, "message": message}
+        for missing, code, severity, message in checks
+        if missing
+    )
+    gaps.extend(
+        {
+            "code": f"UX_{state.upper()}_MISSING",
+            "severity": "advisory",
+            "message": f"Declare the {state} experience state.",
+        }
+        for state, status in ux_states.items()
+        if status == "missing"
+    )
+    return gaps
+
+
+def analyze_product_text(
+    text: str,
+    source_name: str,
+    project: str | None = None,
+    bindings: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Return deterministic Product Graph facts without writing product artifacts."""
+    source_bytes = text.encode("utf-8")
+    if not source_bytes or len(source_bytes) > MAX_PRD_BYTES:
+        raise ProductMissionError(
+            "PRD_SIZE_INVALID", f"PRD must be 1-{MAX_PRD_BYTES} UTF-8 bytes"
+        )
+    project_id = (
+        _slug(project) if project else _project_name(text, Path(source_name).stem)
+    )
+    requirements = _extract_requirements(text)
+    acceptance = _extract_acceptance(text)
+    actors = _extract_actors(text)
+    facts = _extract_product_facts(text)
+    outcomes = _bullets_in_sections(text, ("outcome", "success", "goal", "metric"))
+    constraints = _bullets_in_sections(
+        text, ("constraint", "non-functional", "guardrail", "security", "privacy")
+    )
+    non_goals = _bullets_in_sections(text, ("non-goal", "out of scope", "excluded"))
+    assumptions = _bullets_in_sections(text, ("assumption",))
+    unknowns = _bullets_in_sections(text, ("unknown", "question", "open issue"))
+    ux_states = _ux_audit(text, requirements)
+    gaps = _product_gaps(requirements, acceptance, actors, outcomes, ux_states, facts)
+    source_sha = _sha(source_bytes)
+    core = {
+        "schema": PRODUCT_GRAPH_SCHEMA,
+        "project": project_id,
+        "source": {
+            "name": Path(source_name).name,
+            "sha256": source_sha,
+            "bytes": len(source_bytes),
+        },
+        "actors": actors,
+        **facts,
+        "requirements": requirements,
+        "acceptance": acceptance,
+        "outcomes": outcomes,
+        "constraints": constraints,
+        **({"non_goals": non_goals} if non_goals else {}),
+        "assumptions": assumptions,
+        "unknowns": unknowns,
+        "bindings": dict(sorted((bindings or {}).items())),
+        "ux_states": ux_states,
+        "gaps": gaps,
+        "status": "needs_input"
+        if any(item["severity"] == "blocking" for item in gaps)
+        else "ready",
+        "markers": [
+            "PRODUCT_GRAPH_BOUND",
+            "REQUIREMENT_ATOMS_STABLE",
+            "PRODUCT_GAPS_EXPOSED",
+            "UX_STATES_AUDITED",
+            "PRODUCT_TRUST_MODEL_BOUND",
+            "PRODUCT_OUTCOME_EVENTS_BOUND",
+        ],
+    }
+    return core
 
 
 PRD_GRILL_SCHEMA = "factory.prd_grill.v1"
@@ -139,7 +553,8 @@ def _atomic_write(path: Path, data: bytes, *, force: bool) -> Path:
 
 def _read_prd(path: Path) -> bytes:
     try:
-        data = Path(path).read_bytes()
+        with Path(path).open("rb") as stream:
+            data = stream.read(65537)
     except OSError as exc:
         raise ProductMissionError("PRD_NOT_FOUND", f"cannot read PRD: {path}") from exc
     if not data or len(data) > 65536:
@@ -435,3 +850,495 @@ def verify_prd_grill(receipt_path: Path) -> dict[str, Any]:
         "errors": errors,
         "receipt": str(receipt_path),
     }
+
+
+INTENT_DRAFT_SCHEMA = "factory.prd-intent-draft.v1"
+INTENT_FINDING_SCHEMA = "factoryIntentFinding/v1"
+_DOMAIN_EVIDENCE = {
+    "fintech": {"eligibility": "hsf", "audit": "factoryline"},
+    "healthtech": {"privacy": "factoryline", "consent": "factoryline"},
+    "mobile": {"privacy-manifest": "appforge", "store-readiness": "appforge"},
+    "saas": {"billing": "hsf", "entitlement": "commercial", "revocation": "commercial"},
+}
+_INTENT_ID = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,95}\Z")
+_TEST_SELECTOR = re.compile(r"(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_.-]+::[A-Za-z_]\w*\Z")
+
+
+def _intent_path(root: Path, value: Path) -> Path:
+    candidate = (root / value).resolve()
+    if not candidate.is_relative_to(root):
+        raise ProductMissionError(
+            "INTENT_PATH_OUTSIDE_WORKSPACE", "use a workspace path"
+        )
+    return candidate
+
+
+def _intent_digest(value: Any) -> str:
+    return _sha(_canonical(value))
+
+
+def _intent_finding(
+    code: str, subject: str, message: str, *, severity="blocking"
+) -> dict:
+    return {
+        "schema": INTENT_FINDING_SCHEMA,
+        "id": "intent-" + _intent_digest([code, subject])[:20],
+        "code": code,
+        "subject": subject,
+        "severity": severity,
+        "resolution_required": message,
+    }
+
+
+def _intent_text(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and 0 < len(value.strip()) <= 300
+        and "\n" not in value
+        and "\r" not in value
+        and "\x00" not in value
+        and "\x60\x60\x60" not in value
+    )
+
+
+def _intent_observation(value: object) -> bool:
+    if type(value) is float:
+        return math.isfinite(value)
+    return type(value) in (bool, int) or _intent_text(value)
+
+
+def _assertion_error(row: dict) -> str | None:
+    for field in ("id", "requirement_id", "metric"):
+        if not _INTENT_ID.fullmatch(str(row.get(field, ""))):
+            return f"Give the assertion a valid {field}."
+    for field in ("given", "when", "counterexample_reason"):
+        if not _intent_text(row.get(field)):
+            return f"Provide concrete one-line {field} evidence."
+    if not _TEST_SELECTOR.fullmatch(str(row.get("test", ""))):
+        return "Name a workspace-relative test file and test symbol."
+    if not _falsifiable_expected(row.get("expected"), row.get("counterexample")):
+        return (
+            "Provide an expected scalar and a same-type counterexample that fails it."
+        )
+    tag = row.get("domain_evidence")
+    if tag is not None and (not isinstance(tag, str) or not _INTENT_ID.fullmatch(tag)):
+        return "Use a named domain evidence obligation."
+    return None
+
+
+def _falsifiable_expected(expected: object, negative: object) -> bool:
+    return (
+        _intent_observation(expected)
+        and _intent_observation(negative)
+        and type(expected) is type(negative)
+        and expected != negative
+    )
+
+
+def _checked_assertions(requirements: dict, rows: list) -> tuple[list, list]:
+    accepted, findings = [], []
+    names: set[str] = set()
+    expectations: dict[tuple[str, ...], tuple[type, object]] = {}
+    for index, row in enumerate(rows, 1):
+        assertion, finding = _check_assertion(
+            requirements, row, index, names, expectations
+        )
+        if finding:
+            findings.append(finding)
+        else:
+            accepted.append(assertion)
+    return accepted, findings
+
+
+def _check_assertion(requirements, row, index, names, expectations):
+    if not isinstance(row, dict):
+        return None, _intent_finding(
+            "UNTESTABLE", str(index), "Provide an assertion object."
+        )
+    name = str(row.get("id") or index)
+    error = _assertion_error(row)
+    if error:
+        return None, _intent_finding("UNTESTABLE", name, error)
+    if name in names:
+        return None, _intent_finding(
+            "DUPLICATE_ASSERTION", name, "Give each assertion a unique name."
+        )
+    names.add(name)
+    if row["requirement_id"] not in requirements:
+        return None, _intent_finding(
+            "ORPHAN_ASSERTION", name, "Link the assertion to a current PRD requirement."
+        )
+    key = tuple(
+        " ".join(row[field].casefold().split()) for field in ("given", "when", "metric")
+    )
+    expected = type(row["expected"]), row["expected"]
+    if expectations.setdefault(key, expected) != expected:
+        return None, _intent_finding(
+            "CONTRADICTORY_EXPECTATIONS",
+            name,
+            "Resolve conflicting outcomes for the same observation.",
+        )
+    assertion = {
+        field: row[field]
+        for field in (
+            "id",
+            "requirement_id",
+            "metric",
+            "given",
+            "when",
+            "test",
+            "expected",
+            "counterexample",
+            "counterexample_reason",
+        )
+    }
+    assertion["domain_evidence"] = row.get("domain_evidence")
+    assertion["sha256"] = _intent_digest(assertion)
+    return assertion, None
+
+
+def _intent_coverage(requirements: dict, assertions: list, domain: str | None) -> list:
+    covered = {item["requirement_id"] for item in assertions}
+    evidence = {item["domain_evidence"] for item in assertions}
+    return [
+        *(
+            _intent_finding(
+                "REQUIREMENT_WITHOUT_ASSERTION",
+                name,
+                "Add a named assertion with a failing counterexample.",
+            )
+            for name in sorted(requirements.keys() - covered)
+        ),
+        *(
+            _intent_finding(
+                "DOMAIN_EVIDENCE_MISSING",
+                name,
+                "Bind this domain obligation to a testable assertion.",
+            )
+            for name in sorted(_DOMAIN_EVIDENCE.get(domain, {}).keys() - evidence)
+        ),
+    ]
+
+
+def _intent_spec(requirements: dict, assertions: list) -> str:
+    lines = [
+        "# Spec: compiled PRD intent",
+        "Status: draft",
+        "",
+        "## MUST — Functional core",
+        "### Requirements (EARS)",
+    ]
+    for key, item in requirements.items():
+        statement = re.sub(
+            rf"^{re.escape(key)}\s*[:.-]?\s+", "", item["statement"], flags=re.I
+        )
+        lines.append(f"- {statement}")
+    lines.extend(
+        f"- When {item['when']}, the system shall emit {item['metric']} as {json.dumps(item['expected'], ensure_ascii=False)}."
+        for item in assertions
+    )
+    lines.extend(["", "### Acceptance criteria (Gherkin)", "\x60\x60\x60gherkin"])
+    for item in assertions:
+        value = json.dumps(item["expected"], ensure_ascii=False)
+        lines.extend(
+            [
+                f"Scenario: {item['id']} ({item['requirement_id']})",
+                f"  Given {item['given']}",
+                f"  When {item['when']}",
+                f"  Then {item['metric']} equals {value}",
+                "",
+            ]
+        )
+    return "\n".join([*lines, "\x60\x60\x60", ""])
+
+
+def _intent_spec_findings(text: str) -> list:
+    try:
+        from specline.strict_lint import strict_validate_text
+    except ImportError as exc:
+        raise ProductMissionError(
+            "INTENT_SPECLINE_REQUIRED", "install Code Factory with the factory extra"
+        ) from exc
+
+    checks = strict_validate_text(text)
+    return [
+        _intent_finding("SPECLINE_STRICT", f"{item.code}:{index}", str(item))
+        for index, item in enumerate(checks.blocks, 1)
+    ]
+
+
+def _intent_manifest(raw: bytes) -> dict:
+    value = json.loads(raw.decode("utf-8"))
+    if (
+        not isinstance(value, dict)
+        or value.get("schema") != "factory.prd-assertions.v1"
+    ):
+        raise ProductMissionError(
+            "INTENT_ASSERTION_SCHEMA_INVALID", "expected factory.prd-assertions.v1"
+        )
+    rows = value.get("assertions")
+    if not isinstance(rows, list) or len(rows) > 120:
+        raise ProductMissionError(
+            "INTENT_ASSERTION_LIST_INVALID", "provide at most 120 assertion rows"
+        )
+    domain = value.get("domain")
+    if domain is not None and (
+        not isinstance(domain, str) or domain not in _DOMAIN_EVIDENCE
+    ):
+        raise ProductMissionError(
+            "INTENT_DOMAIN_INVALID", "choose fintech, healthtech, mobile, or saas"
+        )
+    return value
+
+
+def _intent_source(root: Path, path: Path, raw: bytes) -> dict:
+    return {
+        "path": path.relative_to(root).as_posix(),
+        "sha256": _sha(raw),
+    }
+
+
+def _intent_trace(requirements: dict, assertions: list) -> dict:
+    by_requirement = {name: [] for name in requirements}
+    by_assertion = {}
+    for item in assertions:
+        by_requirement[item["requirement_id"]].append(item["id"])
+        by_assertion[item["id"]] = {
+            "requirement_id": item["requirement_id"],
+            "assertion_sha256": item["sha256"],
+            "test": item["test"],
+            "forge_evidence": None,
+            "first_proof_evidence": None,
+        }
+    return {"by_requirement": by_requirement, "by_assertion": by_assertion}
+
+
+def _intent_advisory(manifest: dict) -> list:
+    raw = manifest.get("model_leads", [])
+    if not isinstance(raw, list) or len(raw) > 120:
+        raise ProductMissionError(
+            "INTENT_LEADS_INVALID", "provide at most 120 advisory leads"
+        )
+    for lead in raw:
+        if not isinstance(lead, dict) or any(
+            not _intent_text(lead.get(key)) for key in ("model", "dimension", "reason")
+        ):
+            raise ProductMissionError(
+                "INTENT_LEADS_INVALID", "each lead needs a model, dimension, and reason"
+            )
+    return [
+        {
+            "schema": "factory.intent-lead.v1",
+            "status": "lead",
+            "id": _intent_digest([lead["model"], lead["dimension"], lead["reason"]])[
+                :20
+            ],
+            **{key: lead[key] for key in ("model", "dimension", "reason")},
+        }
+        for lead in raw
+    ]
+
+
+def _intent_revision(
+    root: Path, previous: Path | None, requirements: dict, assertions: list
+) -> dict | None:
+    if previous is None:
+        return None
+    prior, predecessor = _prior_intent(root, _intent_path(root, previous))
+    current = _intent_requirement_hashes(requirements, assertions)
+    before = prior["requirement_hashes"]
+    return {
+        "previous_draft_sha256": prior["draft_sha256"],
+        "previous_contract_sha256": predecessor,
+        "added": sorted(current.keys() - before.keys()),
+        "removed": sorted(before.keys() - current.keys()),
+        "changed": sorted(
+            key for key in current.keys() & before.keys() if current[key] != before[key]
+        ),
+        "evidence_requires_reverification": True,
+    }
+
+
+def _intent_requirement_hashes(requirements: dict, assertions: list) -> dict:
+    rows = {name: [] for name in requirements}
+    for item in assertions:
+        rows[item["requirement_id"]].append(item["sha256"])
+    return {
+        name: _intent_digest([item["statement"], sorted(rows[name])])
+        for name, item in requirements.items()
+    }
+
+
+def _read_intent_artifact(path: Path) -> Any:
+    with path.open("rb") as stream:
+        raw = stream.read(1_048_577)
+    if len(raw) > 1_048_576:
+        raise ProductMissionError("INTENT_DRAFT_INVALID", "intent draft exceeds 1 MiB")
+    return json.loads(raw.decode("utf-8"))
+
+
+def _read_intent_draft(path: Path) -> dict:
+    draft = _read_intent_artifact(path)
+    if not isinstance(draft, dict) or draft.get("schema") != INTENT_DRAFT_SCHEMA:
+        raise ProductMissionError(
+            "INTENT_DRAFT_INVALID", "expected a compiled PRD intent draft"
+        )
+    claimed = draft.get("draft_sha256")
+    if claimed != _intent_digest(
+        {k: v for k, v in draft.items() if k != "draft_sha256"}
+    ):
+        raise ProductMissionError(
+            "INTENT_DRAFT_CHANGED", "the draft digest does not match"
+        )
+    return draft
+
+
+def _prior_intent(root: Path, path: Path) -> tuple[dict, str | None]:
+    artifact = _read_intent_artifact(path)
+    if (
+        not isinstance(artifact, dict)
+        or artifact.get("schema") != "factory.oracle-contract.v1"
+    ):
+        return _read_intent_draft(path), None
+    digest = artifact.get("contract_sha256")
+    if digest != _intent_digest(
+        {k: v for k, v in artifact.items() if k != "contract_sha256"}
+    ):
+        raise ProductMissionError(
+            "INTENT_PREDECESSOR_INVALID", "the predecessor contract digest has changed"
+        )
+    sources = artifact.get("sources")
+    if not isinstance(sources, list) or any(
+        not isinstance(item, dict) for item in sources
+    ):
+        raise ProductMissionError(
+            "INTENT_PREDECESSOR_INVALID", "predecessor source bindings are malformed"
+        )
+    source = next(
+        (item for item in sources if item.get("id") == "prd-intent-draft"), None
+    )
+    if not source:
+        raise ProductMissionError(
+            "INTENT_PREDECESSOR_INVALID",
+            "the predecessor does not bind a PRD intent draft",
+        )
+    draft_path = _intent_path(root, Path(source["path"]))
+    draft = _read_intent_draft(draft_path)
+    if source.get("sha256") != file_sha256(draft_path):
+        raise ProductMissionError(
+            "INTENT_PREDECESSOR_INVALID", "the predecessor draft binding does not match"
+        )
+    return draft, digest
+
+
+def compile_prd_intent(
+    root: Path, prd: Path, assertions_path: Path, *, previous: Path | None = None
+) -> dict:
+    """Compile a bounded PRD assertion matrix without granting approval."""
+    root = root.resolve()
+    prd, assertions_path = (_intent_path(root, path) for path in (prd, assertions_path))
+    prd_raw, assertions_raw = (_read_prd(path) for path in (prd, assertions_path))
+    text = prd_raw.decode("utf-8")
+    requirements = {
+        row["id"]: row for row in _extract_requirements(text, reject_duplicate_ids=True)
+    }
+    if not requirements:
+        raise ProductMissionError(
+            "INTENT_REQUIREMENTS_MISSING", "declare at least one requirement in the PRD"
+        )
+    manifest = _intent_manifest(assertions_raw)
+    domain = manifest.get("domain")
+    assertions, findings = _checked_assertions(requirements, manifest["assertions"])
+    assertions.sort(key=lambda item: item["id"])
+    findings.extend(_intent_coverage(requirements, assertions, domain))
+    spec = _intent_spec(requirements, assertions)
+    if not findings:
+        findings.extend(_intent_spec_findings(spec))
+    analysis = analyze_product_text(text, source_name=prd.name)
+    gaps = analysis["gaps"]
+    review = [
+        _intent_finding(
+            gap["code"],
+            prd.name,
+            _question(gap["code"], gap)["prompt"],
+            severity="review_required",
+        )
+        for gap in gaps
+    ]
+    review.extend(
+        _intent_finding(code, prd.name, message, severity="review_required")
+        for field, code, message in (
+            ("non_goals", "NON_GOALS_MISSING", "Declare what this proposal excludes."),
+            (
+                "constraints",
+                "NONFUNCTIONAL_REVIEW",
+                "Record applicable performance, security, privacy, and accessibility constraints.",
+            ),
+        )
+        if not analysis.get(field)
+    )
+    sources = [
+        _intent_source(root, prd, prd_raw),
+        _intent_source(root, assertions_path, assertions_raw),
+    ]
+    draft = {
+        "schema": INTENT_DRAFT_SCHEMA,
+        "valid": not findings,
+        "state": "BLOCKED" if findings else "AWAITING_HUMAN_APPROVAL",
+        "sources": sources,
+        "spec": spec,
+        "spec_sha256": _sha(spec.encode("utf-8")),
+        "requirements": requirements,
+        "constraints": analysis["constraints"],
+        "non_goals": analysis.get("non_goals", []),
+        "assumptions": analysis["assumptions"],
+        "unresolved_dependencies": analysis["unknowns"],
+        "assertions": assertions,
+        "traceability": _intent_trace(requirements, assertions),
+        "requirement_hashes": _intent_requirement_hashes(requirements, assertions),
+        "findings": findings + review,
+        "model_leads": _intent_advisory(manifest),
+        "domain": domain,
+        "domain_evidence": _DOMAIN_EVIDENCE.get(domain, {}),
+        "revision": _intent_revision(root, previous, requirements, assertions),
+    }
+    draft["draft_sha256"] = _intent_digest(draft)
+    return draft
+
+
+def write_prd_intent(
+    root: Path, prd: Path, assertions: Path, previous: Path | None
+) -> dict:
+    """Persist the exact unsigned draft and its generated SpecLine document."""
+    root = root.resolve()
+    draft = compile_prd_intent(root, prd, assertions, previous=previous)
+    digest = draft["draft_sha256"]
+    directory = _intent_path(root, Path(".factory/prd-intents") / digest)
+    draft_path = _intent_path(root, directory / "draft.json")
+    spec_path = _intent_path(root, directory / "spec.md")
+    _atomic_write(draft_path, _canonical(draft) + b"\n", force=False)
+    _atomic_write(spec_path, draft["spec"].encode("utf-8"), force=False)
+    return {
+        **draft,
+        "path": draft_path.relative_to(root).as_posix(),
+        "spec_path": spec_path.relative_to(root).as_posix(),
+    }
+
+
+def verified_prd_intent(root: Path, path: Path) -> dict:
+    """Reject altered, incomplete, or drifted drafts at the approval boundary."""
+    draft = _read_intent_draft(_intent_path(root, path))
+    if not draft.get("valid"):
+        raise ProductMissionError(
+            "INTENT_BLOCKED", "fix every structural assertion finding before sealing"
+        )
+    paths = [_intent_path(root, Path(source["path"])) for source in draft["sources"]]
+    current = compile_prd_intent(root, *paths)
+    excluded = {"revision", "draft_sha256"}
+    if _intent_digest(
+        {k: v for k, v in draft.items() if k not in excluded}
+    ) != _intent_digest({k: v for k, v in current.items() if k not in excluded}):
+        raise ProductMissionError(
+            "INTENT_SOURCE_STALE", "recompile and reapprove intent after a change"
+        )
+    return draft

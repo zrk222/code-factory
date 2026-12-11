@@ -314,7 +314,7 @@ def _add_issues_parser(sub):
         action="store_true",
         help="explicit advanced use of private environment credentials instead of a connection",
     )
-    parser.add_argument("--provider", choices=["linear", "jira"])
+    parser.add_argument("--provider", choices=["linear", "jira", "github"])
     parser.add_argument("--issue", help="project issue key, for example APP-123")
     parser.add_argument("--site", default="", help="HTTPS Jira Cloud site (Jira only)")
     parser.add_argument(
@@ -337,9 +337,14 @@ def _add_issues_parser(sub):
         help="request Linear issue write permission during connect",
     )
     parser.add_argument("--team", help="Linear team UUID for issue sync")
+    parser.add_argument("--project", help="GitHub owner/repository or Jira project key")
+    parser.add_argument(
+        "--issue-type", help="Jira issue type ID for new tracked issues"
+    )
     parser.add_argument("--python", help="trusted project interpreter for --test")
     parser.add_argument(
-        "--completed-state", help="completed workflow state UUID in the selected team"
+        "--completed-state",
+        help="Linear completed state UUID or Jira transition ID into Done",
     )
     parser.add_argument(
         "--test",
@@ -348,7 +353,7 @@ def _add_issues_parser(sub):
     parser.add_argument(
         "--apply",
         action="store_true",
-        help="allow this sync run to create or close Linear issues",
+        help="allow this sync run to create or close issues in the chosen tracker",
     )
 
 

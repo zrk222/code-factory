@@ -5,7 +5,7 @@ from __future__ import annotations
 from . import canonical_json_compat_bytes as _canonical
 
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 import json
 import math
 import os
@@ -21,6 +21,16 @@ from .loop_passport import (
     verify_loop_passport,
 )
 from .failure_guidance import explain_failure
+from .prd_grill import (
+    MAX_PRD_BYTES,
+    MAX_REQUIREMENTS as MAX_REQUIREMENTS,
+    PRODUCT_GRAPH_SCHEMA as PRODUCT_GRAPH_SCHEMA,
+    UX_STATES as UX_STATES,
+    ProductMissionError as ProductMissionError,
+    _extract_requirements as _extract_requirements,
+    _slug,
+    analyze_product_text as analyze_product_text,
+)
 from .assembly_process import run_cli_detailed
 from .migration import verify_migration_readiness, verify_repository_context
 from .agent_contract import AgentContractError, validate_verifier_attestation
@@ -28,7 +38,6 @@ from . import utc_iso as _now
 from . import sha256_hex as _sha_bytes
 
 
-PRODUCT_GRAPH_SCHEMA = "factory.product_graph.v1"
 VALUE_SLICES_SCHEMA = "factory.value_slices.v1"
 MISSION_SCHEMA = "factory.mission.v1"
 MISSION_CONTRACT_REVISION = 2
@@ -41,8 +50,6 @@ _DAILY_VERIFICATION_UNSET = object()
 MISSION_DECISION_SCHEMA = "factory.mission.decision.v1"
 CANDIDATE_BINDING_SCHEMA = "factory.mission.candidate-binding.v1"
 TASK_PACKET_SCHEMA = "factory.small_agent_task_packet.v1"
-MAX_PRD_BYTES = 65536
-MAX_REQUIREMENTS = 500
 MAX_SLICE_REQUIREMENTS = 5
 MAX_NOTES = 4000
 MAX_COMPLETION_CRITERIA = 200
@@ -53,16 +60,6 @@ MAX_DAILY_RECEIPT_BYTES = 1_000_000
 EXECUTORS = frozenset({"manual", "codex", "copilot", "claude", "custom"})
 EVIDENCE_CLASSES = frozenset({"measured", "observed", "modeled", "unknown"})
 MISSION_DECISIONS = frozenset({"approved_execution", "deferred", "rejected"})
-UX_STATES = (
-    "loading",
-    "empty",
-    "error",
-    "success",
-    "recovery",
-    "permission",
-    "offline",
-    "accessibility",
-)
 MISSION_MAXIMA = {
     "max_iterations": 5,
     "max_wall_seconds": 3600,
@@ -71,23 +68,8 @@ MISSION_MAXIMA = {
 }
 
 
-class ProductMissionError(ValueError):
-    """Closed, machine-readable failure from Product Missions."""
-
-    def __init__(self, code: str, message: str):
-        super().__init__(f"{code}: {message}")
-        self.code = code
-        self.message = message
-        self.guidance = explain_failure(code, message)
-
-
 def _sha_path(path: Path) -> str:
     return _sha_bytes(Path(path).read_bytes())
-
-
-def _slug(value: str, fallback: str = "product") -> str:
-    result = re.sub(r"[^a-z0-9]+", "-", value.lower()).strip("-")
-    return (result or fallback)[:48]
 
 
 def _load_json(path: Path, schema: str | None = None) -> dict[str, Any]:
@@ -155,232 +137,6 @@ def _atomic_json(path: Path, value: dict[str, Any], *, force: bool = False) -> P
     )
 
 
-def _headings(text: str) -> dict[int, str]:
-    current = "document"
-    result: dict[int, str] = {}
-    in_fence = False
-    for number, line in enumerate(text.splitlines(), 1):
-        if line.strip().startswith("```"):
-            in_fence = not in_fence
-        match = None if in_fence else re.match(r"^#{1,6}\s+(.+?)\s*$", line)
-        if match:
-            current = match.group(1).strip()
-        result[number] = current
-    return result
-
-
-def _clean_bullet(line: str) -> str | None:
-    match = re.match(r"^\s*(?:[-*+]\s+|\d+[.)]\s+)(.+?)\s*$", line)
-    if not match:
-        return None
-    value = re.sub(r"^\[[ xX]\]\s*", "", match.group(1)).strip()
-    return value or None
-
-
-def _stable_requirement_id(statement: str) -> str:
-    explicit = re.match(
-        r"^((?:REQ|FR|NFR)-[A-Za-z0-9_.-]+)\s*[:.-]?\s+", statement, re.I
-    )
-    if explicit:
-        return explicit.group(1).upper()
-    normalized = " ".join(statement.lower().split())
-    return f"REQ-{_sha_bytes(normalized.encode('utf-8'))[:10].upper()}"
-
-
-def _is_requirement(statement: str, section: str) -> bool:
-    section_words = section.lower()
-    if any(
-        word in section_words
-        for word in ("requirement", "feature", "user stor", "must")
-    ):
-        return True
-    return bool(
-        re.search(
-            r"\b(?:shall|must|as an?\s+.+?\s+i want|when\s+.+?\s+then)\b",
-            statement,
-            re.I,
-        )
-    )
-
-
-def _requirement_kind(statement: str, section: str) -> str:
-    value = f"{section} {statement}".lower()
-    if any(
-        word in value
-        for word in ("security", "privacy", "permission", "encrypt", "auth")
-    ):
-        return "trust"
-    if any(
-        word in value
-        for word in ("latency", "performance", "availability", "reliability")
-    ):
-        return "nonfunctional"
-    if any(
-        word in value
-        for word in (
-            "screen",
-            "page",
-            "button",
-            "form",
-            "user",
-            "operator",
-            "customer",
-            "dashboard",
-            "login",
-            "mobile",
-            "web",
-        )
-    ):
-        return "experience"
-    return "functional"
-
-
-def _extract_requirements(text: str) -> list[dict[str, Any]]:
-    headings = _headings(text)
-    requirements: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    in_fence = False
-    for number, line in enumerate(text.splitlines(), 1):
-        if line.strip().startswith("```"):
-            in_fence = not in_fence
-            continue
-        if in_fence:
-            continue
-        statement = _clean_bullet(line)
-        section = headings[number]
-        if not statement or not _is_requirement(statement, section):
-            continue
-        normalized = " ".join(statement.split())
-        requirement_id = _stable_requirement_id(normalized)
-        if requirement_id in seen:
-            continue
-        seen.add(requirement_id)
-        dependencies = {
-            item.upper()
-            for item in re.findall(
-                r"\b(?:REQ|FR|NFR)-[A-Za-z0-9_.-]+\b", normalized, re.I
-            )
-        }
-        dependencies.discard(requirement_id)
-        kind = _requirement_kind(normalized, section)
-        requirements.append(
-            {
-                "id": requirement_id,
-                "statement": normalized,
-                "section": section,
-                "source_line": number,
-                "kind": kind,
-                "user_facing": kind == "experience",
-                "depends_on_requirements": sorted(dependencies),
-            }
-        )
-    if len(requirements) > MAX_REQUIREMENTS:
-        raise ProductMissionError(
-            "REQUIREMENT_LIMIT",
-            f"PRD contains more than {MAX_REQUIREMENTS} requirement atoms",
-        )
-    return requirements
-
-
-def _bullets_in_sections(text: str, names: Iterable[str]) -> list[str]:
-    headings = _headings(text)
-    needles = tuple(name.lower() for name in names)
-    values: list[str] = []
-    for number, line in enumerate(text.splitlines(), 1):
-        if not any(name in headings[number].lower() for name in needles):
-            continue
-        bullet = _clean_bullet(line)
-        if bullet and bullet not in values:
-            values.append(bullet)
-    return values
-
-
-def _extract_actors(text: str) -> list[str]:
-    actors: list[str] = []
-    for item in _bullets_in_sections(text, ("role", "actor", "persona", "user")):
-        actor = item.split(":", 1)[0].strip()
-        if 1 <= len(actor) <= 80 and actor not in actors:
-            actors.append(actor)
-    for match in re.finditer(r"\bAs an?\s+([^,\n]+)", text, re.I):
-        actor = match.group(1).strip()
-        if actor and actor not in actors:
-            actors.append(actor)
-    return actors
-
-
-def _extract_product_facts(text: str) -> dict[str, list[str]]:
-    """Extract only explicitly declared product facts from named PRD sections."""
-    return {
-        "jobs": _bullets_in_sections(text, ("job", "task", "responsibilit")),
-        "pains": _bullets_in_sections(text, ("pain", "problem", "friction")),
-        "desired_outcomes": _bullets_in_sections(
-            text, ("desired outcome", "outcome", "goal")
-        ),
-        "journeys": _bullets_in_sections(text, ("journey", "workflow", "user flow")),
-        "business_rules": _bullets_in_sections(
-            text, ("business rule", "policy", "decision rule")
-        ),
-        "data_ownership": _bullets_in_sections(
-            text, ("data ownership", "data owner", "retention", "export", "deletion")
-        ),
-        "trust_boundaries": _bullets_in_sections(
-            text, ("trust boundary", "trust", "security boundary", "privacy boundary")
-        ),
-        "external_effects": _bullets_in_sections(
-            text,
-            (
-                "external effect",
-                "side effect",
-                "message",
-                "deploy",
-                "publish",
-                "payment",
-            ),
-        ),
-        "approval_requirements": _bullets_in_sections(
-            text, ("approval", "human review", "authorization")
-        ),
-        "success_events": _bullets_in_sections(
-            text, ("success event", "outcome event", "metric event", "telemetry")
-        ),
-    }
-
-
-def _extract_acceptance(text: str) -> list[dict[str, Any]]:
-    scenarios: list[dict[str, Any]] = []
-    current: dict[str, Any] | None = None
-    for number, line in enumerate(text.splitlines(), 1):
-        match = re.match(r"^\s*Scenario(?: Outline)?:\s*(.+?)\s*$", line, re.I)
-        if match:
-            current = {
-                "id": f"AC-{len(scenarios) + 1:03d}",
-                "title": match.group(1),
-                "source_line": number,
-                "steps": [],
-            }
-            scenarios.append(current)
-            continue
-        if current and re.match(r"^\s*(?:Given|When|Then|And|But)\b", line):
-            current["steps"].append(line.strip())
-    return scenarios
-
-
-def _ux_audit(text: str, requirements: list[dict[str, Any]]) -> dict[str, str]:
-    user_facing = any(item["user_facing"] for item in requirements)
-    lowered = text.lower()
-    result = {}
-    for state in UX_STATES:
-        if not user_facing:
-            result[state] = "not_applicable"
-        else:
-            result[state] = (
-                "declared"
-                if re.search(rf"\b{re.escape(state)}\b", lowered)
-                else "missing"
-            )
-    return result
-
-
 def _graph_mermaid(graph: dict[str, Any]) -> str:
     lines = ["flowchart LR", '    P["PRD source"] --> G["Product Graph"]']
     for index, requirement in enumerate(graph["requirements"], 1):
@@ -394,152 +150,6 @@ def _graph_mermaid(graph: dict[str, Any]) -> str:
         ]
     )
     return "\n".join(lines) + "\n"
-
-
-def _project_name(text: str, fallback: str) -> str:
-    title = re.search(r"^#\s+(.+?)\s*$", text, re.M)
-    return _slug(title.group(1) if title else fallback)
-
-
-def _product_gaps(
-    requirements: list[dict[str, Any]],
-    acceptance: list[dict[str, Any]],
-    actors: list[str],
-    outcomes: list[str],
-    ux_states: dict[str, str],
-    facts: dict[str, list[str]],
-) -> list[dict[str, str]]:
-    gaps: list[dict[str, str]] = []
-    checks = (
-        (
-            not requirements,
-            "REQUIREMENTS_MISSING",
-            "blocking",
-            "Add at least one testable requirement.",
-        ),
-        (
-            not acceptance,
-            "ACCEPTANCE_MISSING",
-            "blocking",
-            "Add at least one Gherkin Scenario.",
-        ),
-        (not actors, "ACTORS_MISSING", "advisory", "Name the user or operator roles."),
-        (
-            not outcomes,
-            "OUTCOMES_MISSING",
-            "advisory",
-            "Declare a measurable product outcome.",
-        ),
-        (
-            not facts["journeys"],
-            "JOURNEYS_MISSING",
-            "advisory",
-            "Declare at least one end-to-end user journey.",
-        ),
-        (
-            not facts["data_ownership"],
-            "DATA_OWNERSHIP_MISSING",
-            "advisory",
-            "Declare who owns, exports, retains, and deletes product data.",
-        ),
-        (
-            not facts["trust_boundaries"],
-            "TRUST_BOUNDARIES_MISSING",
-            "advisory",
-            "Declare the product trust boundaries.",
-        ),
-        (
-            not facts["approval_requirements"],
-            "APPROVAL_REQUIREMENTS_MISSING",
-            "advisory",
-            "Declare which external or irreversible effects require approval.",
-        ),
-        (
-            not facts["success_events"],
-            "SUCCESS_EVENTS_MISSING",
-            "advisory",
-            "Declare measurable events that prove the product outcome.",
-        ),
-    )
-    gaps.extend(
-        {"code": code, "severity": severity, "message": message}
-        for missing, code, severity, message in checks
-        if missing
-    )
-    gaps.extend(
-        {
-            "code": f"UX_{state.upper()}_MISSING",
-            "severity": "advisory",
-            "message": f"Declare the {state} experience state.",
-        }
-        for state, status in ux_states.items()
-        if status == "missing"
-    )
-    return gaps
-
-
-def analyze_product_text(
-    text: str,
-    source_name: str,
-    project: str | None = None,
-    bindings: dict[str, str] | None = None,
-) -> dict[str, Any]:
-    """Return deterministic Product Graph facts without writing product artifacts."""
-    source_bytes = text.encode("utf-8")
-    if not source_bytes or len(source_bytes) > MAX_PRD_BYTES:
-        raise ProductMissionError(
-            "PRD_SIZE_INVALID", f"PRD must be 1-{MAX_PRD_BYTES} UTF-8 bytes"
-        )
-    project_id = (
-        _slug(project) if project else _project_name(text, Path(source_name).stem)
-    )
-    requirements = _extract_requirements(text)
-    acceptance = _extract_acceptance(text)
-    actors = _extract_actors(text)
-    facts = _extract_product_facts(text)
-    outcomes = _bullets_in_sections(text, ("outcome", "success", "goal", "metric"))
-    constraints = _bullets_in_sections(
-        text, ("constraint", "non-functional", "guardrail", "security", "privacy")
-    )
-    non_goals = _bullets_in_sections(text, ("non-goal", "out of scope", "excluded"))
-    assumptions = _bullets_in_sections(text, ("assumption",))
-    unknowns = _bullets_in_sections(text, ("unknown", "question", "open issue"))
-    ux_states = _ux_audit(text, requirements)
-    gaps = _product_gaps(requirements, acceptance, actors, outcomes, ux_states, facts)
-    source_sha = _sha_bytes(source_bytes)
-    core = {
-        "schema": PRODUCT_GRAPH_SCHEMA,
-        "project": project_id,
-        "source": {
-            "name": Path(source_name).name,
-            "sha256": source_sha,
-            "bytes": len(source_bytes),
-        },
-        "actors": actors,
-        **facts,
-        "requirements": requirements,
-        "acceptance": acceptance,
-        "outcomes": outcomes,
-        "constraints": constraints,
-        **({"non_goals": non_goals} if non_goals else {}),
-        "assumptions": assumptions,
-        "unknowns": unknowns,
-        "bindings": dict(sorted((bindings or {}).items())),
-        "ux_states": ux_states,
-        "gaps": gaps,
-        "status": "needs_input"
-        if any(item["severity"] == "blocking" for item in gaps)
-        else "ready",
-        "markers": [
-            "PRODUCT_GRAPH_BOUND",
-            "REQUIREMENT_ATOMS_STABLE",
-            "PRODUCT_GAPS_EXPOSED",
-            "UX_STATES_AUDITED",
-            "PRODUCT_TRUST_MODEL_BOUND",
-            "PRODUCT_OUTCOME_EVENTS_BOUND",
-        ],
-    }
-    return core
 
 
 def compile_product_text(

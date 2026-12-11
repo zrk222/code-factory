@@ -80,8 +80,9 @@ def _run_issues(args):
 def _print_issue_manifest(args):
     from importlib.resources import files
 
-    if args.provider not in {None, "linear"}:
-        raise ValueError("Only the Linear sync manifest is currently available")
+    if args.provider in {"github", "jira"}:
+        print(json.dumps(_rest_issue_manifest(args.provider), indent=2))
+        return 0
     print(
         files("factoryline")
         .joinpath("data", "linear-agent-profile.json")
@@ -91,42 +92,103 @@ def _print_issue_manifest(args):
     return 0
 
 
+def _rest_issue_manifest(provider):
+    github = provider == "github"
+    inputs = {"project": "Owner/repository" if github else "Jira project key or ID"}
+    preview = [
+        "factory",
+        "issues",
+        "sync",
+        "--provider",
+        provider,
+        "--expert-token",
+        "--project",
+        "{project}",
+        "--json",
+    ]
+    if not github:
+        inputs.update(
+            site="Jira Cloud HTTPS site",
+            issue_type="Issue type ID",
+            completed_state="Transition ID into the Done category",
+        )
+        preview.extend(
+            [
+                "--site",
+                "{site}",
+                "--issue-type",
+                "{issue_type}",
+                "--completed-state",
+                "{completed_state}",
+            ]
+        )
+    return {
+        "schema": "factory.issue-agent-profile.v1",
+        "provider": provider,
+        "inputs": inputs,
+        "authorization": {
+            "method": "operator-configured-secret-environment",
+            "variable_names": ["FACTORY_GITHUB_TOKEN"]
+            if github
+            else [
+                "FACTORY_JIRA_EMAIL",
+                "FACTORY_JIRA_TOKEN",
+            ],
+        },
+        "commands": {
+            "preview": preview,
+            "apply": {
+                "arguments": [*preview, "--apply"],
+                "approval": "Get approval for issue creation and status updates in the specific project.",
+            },
+        },
+        "execution": {
+            "automatic": ["preview"],
+            "substitution": "Pass approved inputs as individual arguments without shell interpolation.",
+        },
+    }
+
+
 def _run_issue_sync(args):
     from .integrations import IssueIntegrationError, sync_proof_issues
 
     try:
-        _issue_arguments(args, ("connection", "team", "completed_state"))
-        if args.provider not in {None, "linear"} or args.site or args.expert_token:
-            raise ValueError("ISSUE_SYNC_REQUIRES_LINEAR_CONNECTION")
+        provider = args.provider or "linear"
+        if args.expert_token != (provider in {"github", "jira"}):
+            raise IssueIntegrationError("ISSUE_SYNC_AUTH_MODE_INVALID")
         result = sync_proof_issues(
             Path(args.root),
             connection=args.connection,
             team=args.team,
             completed_state=args.completed_state,
+            provider=provider,
+            project=args.project,
+            site=args.site,
+            issue_type=args.issue_type,
             test=args.test,
             python=args.python,
             apply=args.apply,
         )
     except (ValueError, OSError, KeyError) as exc:
-        binding_invalid = (
-            isinstance(exc, IssueIntegrationError)
-            and str(exc) == "ISSUE_SYNC_REMOTE_BINDING_INVALID"
-        )
-        return _print_issue_sync_error(binding_invalid, json_output=args.json)
+        reason = str(exc) if isinstance(exc, IssueIntegrationError) else ""
+        return _print_issue_sync_error(reason, json_output=args.json)
     _print_issue_sync_result(result, json_output=args.json)
     return 0 if result["state"] in {"PREVIEW", "APPLIED"} else 2
 
 
-def _print_issue_sync_error(binding_invalid, *, json_output):
-    reason = (
-        "ISSUE_SYNC_REMOTE_BINDING_INVALID"
-        if binding_invalid
-        else "ISSUE_SYNC_INCOMPLETE"
-    )
-    message = (
-        "Issue sync incomplete. Check the Linear team and restore the original finding ID and opening receipt block before retrying."
-        if binding_invalid
-        else "Issue sync incomplete. Check the local proof, team settings, and Linear connection. Review any pending delivery before retrying."
+def _print_issue_sync_error(reason, *, json_output):
+    messages = {
+        "ISSUE_SYNC_REMOTE_BINDING_INVALID": "Check the tracker project and restore the original finding ID and opening receipt block before retrying.",
+        "ISSUE_SYNC_ISSUE_DELIVERY_UNKNOWN": "Issue creation is unconfirmed. Inspect the tracker and retry after the original issue is visible in search.",
+        "ISSUE_SYNC_COMPLETED_STATE_INVALID": "Choose an available Jira transition into the Done category.",
+        "ISSUE_SYNC_TRANSITION_DELIVERY_UNKNOWN": "A Jira transition is unconfirmed. Review the ticket history and current status before proceeding.",
+        "ISSUE_SYNC_AUTH_MODE_INVALID": "Use a named OAuth connection for Linear or explicit expert token mode for GitHub or Jira.",
+    }
+    if reason not in messages:
+        reason = "ISSUE_SYNC_INCOMPLETE"
+    message = "Issue sync incomplete. " + messages.get(
+        reason,
+        "Check the local proof, tracker settings, and authorization. Review any pending delivery before retrying.",
     )
     if json_output:
         print(json.dumps({"state": "INCOMPLETE", "reason": reason, "message": message}))

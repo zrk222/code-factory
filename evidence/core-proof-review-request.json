@@ -195,6 +195,7 @@
         "factoryline/adoption.py",
         "factoryline/cli_first_lap.py",
         "factoryline/cli_studio.py",
+        "factoryline/assembly_process.py",
         "factoryline/e2e_proof.py",
         "factoryline/runtime_audit_process.py",
         "factoryline/studio.py",
@@ -232,6 +233,14 @@
         "tests/test_integrations.py::test_proof_issue_sync_cleared_remote_description",
         "tests/test_integrations.py::test_proof_issue_sync_retains_incompatible_profile",
         "tests/test_integrations.py::test_issue_sync_cli_explains_binding_and_profile_review",
+        "tests/test_integrations.py::test_cloud_tracker_sync_requires_proof_and_is_idempotent",
+        "tests/test_integrations.py::test_cloud_tracker_sync_reconciles_lost_creation",
+        "tests/test_integrations.py::test_cloud_tracker_sync_preserves_noncompleted_remote_states",
+        "tests/test_integrations.py::test_cloud_tracker_binding_requires_exact_delivery_and_original_actor",
+        "tests/test_integrations.py::test_issue_sync_git_child_omits_tracker_credentials",
+        "tests/test_integrations.py::test_jira_sync_requires_attempt_before_claiming_transition",
+        "tests/test_integrations.py::test_cloud_tracker_agent_profiles_use_explicit_auth_and_preview",
+        "tests/test_e2e_proof.py::test_native_e2e_child_does_not_inherit_issue_credentials",
         "tests/test_integrations.py::test_linear_sync_transport_lifecycle",
         "tests/test_integrations.py::test_linear_sync_transport_oauth_opt_in",
         "tests/test_integrations.py::test_linear_sync_transport_rejects_partial_graphql",
@@ -240,15 +249,54 @@
       "inputs": [
         "docs/AGENT_EXPERIENCE.md",
         "evidence/core-proof-review-request.json",
+        "factoryline/cli_foundations.py",
         "factoryline/cli_integrations.py",
         "factoryline/data/linear-agent-profile.json",
+        "factoryline/assembly_process.py",
+        "factoryline/e2e_proof.py",
         "factoryline/integrations.py",
         "factoryline/studio.py",
+        "tests/test_e2e_proof.py",
         "tests/test_integrations.py",
         "tests/test_studio.py"
       ],
       "outputs": [
         ".factory/github-proof-review/proof-issue-sync.xml"
+      ],
+      "read_only": true,
+      "safe_to_skip": false
+    },
+    {
+      "name": "prd-intent-contract",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "--junitxml=.factory/github-proof-review/prd-intent-contract.xml",
+        "tests/test_first_lap.py::test_prd_intent_compiles_named_test_and_negative_case",
+        "tests/test_first_lap.py::test_prd_intent_blocks_unbound_or_hollow_assertions",
+        "tests/test_first_lap.py::test_prd_intent_detects_conflicting_values_and_missing_domain_evidence",
+        "tests/test_first_lap.py::test_prd_intent_continuity_and_approval_drift",
+        "tests/test_first_lap.py::test_prd_intent_seals_verified_approval_and_invalidates_live_source",
+        "tests/test_first_lap.py::test_prd_intent_refuses_unsigned_or_wrong_human"
+      ],
+      "inputs": [
+        ".github/workflows/factory-pr-proof-review.yml",
+        "docs/PRD_GRILL.md",
+        "evidence/core-proof-review-request.json",
+        "factoryline/cli.py",
+        "factoryline/cli_domain.py",
+        "factoryline/oracle_firewall.py",
+        "factoryline/prd_grill.py",
+        "factoryline/product_missions.py",
+        "factoryline/release_contract.py",
+        "factoryline/signed_receipts.py",
+        "pyproject.toml",
+        "tests/test_first_lap.py"
+      ],
+      "outputs": [
+        ".factory/github-proof-review/prd-intent-contract.xml"
       ],
       "read_only": true,
       "safe_to_skip": false
@@ -292,6 +340,7 @@
         "factoryline/appforge_native_surface.py",
         "factoryline/appforge_submission_assurance.py",
         "factoryline/cli_revenue.py",
+        "factoryline/assembly_process.py",
         "factoryline/e2e_proof.py",
         "factoryline/langgraph_assurance.py",
         "factoryline/release_contract.py",
