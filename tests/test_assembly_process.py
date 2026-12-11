@@ -853,27 +853,80 @@ def test_ci_runs_native_python_matrix_on_all_supported_host_families() -> None:
         "--junitxml=.factory/test-reports/pytest.xml --durations=20 "
         "--cov=factoryline --cov-branch --cov-report="
     )
-    assert macos["timeout-minutes"] >= primary["timeout-minutes"]
     assert "primary-test-shards" in jobs["test"]["needs"]
-    assert "macos-primary-test-shards" not in jobs
     assert macos["name"] == "test (macos-latest, 3.12)"
-    assert "macos-26" in macos["runs-on"]
+    assert macos["runs-on"] == "ubuntu-slim"
+    assert set(macos["needs"]) == {"registered-recall-scope", "macos-shards"}
     assert "strategy" not in macos
+    macos_shards = jobs["macos-shards"]
+    assert macos_shards["runs-on"] == "macos-26"
+    assert macos_shards["timeout-minutes"] == 25
+    assert macos_shards["strategy"]["matrix"] == {"shard": [1, 2]}
+    assert macos_shards["strategy"]["fail-fast"] is False
     macos_tests = [
-        step for step in macos["steps"] if "python -m pytest" in step.get("run", "")
+        step
+        for step in macos_shards["steps"]
+        if "python -m pytest" in step.get("run", "")
     ]
     assert len(macos_tests) == 1
-    assert macos_tests[0]["if"] == (
-        "needs.registered-recall-scope.outputs.test_scope == 'full'"
-    )
     assert macos_tests[0]["run"] == (
-        "python -m pytest -n 2 -q --junitxml=pytest-results.xml --durations=20"
+        "python -m pytest -n 2 -q --factory-ci-shard=${{ matrix.shard }}/2 "
+        "--junitxml=pytest-results.xml --durations=20"
     )
     assert jobs["native-process-parity"]["runs-on"] == runner
     assert "native-process-parity:" in workflow
     assert "os: [ubuntu-latest, macos-latest]" in workflow
     assert "native-process-parity-${{ matrix.os }}" in workflow
     assert "--junitxml=native-process-parity.junit.xml" in workflow
+
+
+@pytest.mark.parametrize("present", [(1, 2), (1,)])
+def test_macos_shard_report_requires_both_artifacts(tmp_path, present):
+    import subprocess
+    import sys
+    from xml.etree import ElementTree
+
+    import yaml
+
+    job = yaml.safe_load(Path(".github/workflows/ci.yml").read_text())["jobs"][
+        "macos-test"
+    ]
+    step = next(
+        step
+        for step in job["steps"]
+        if step.get("name") == "Preserve the combined macOS test report"
+    )
+    script = step["run"].split("<<'PYTHON'", 1)[1].rsplit("PYTHON", 1)[0]
+    for number in present:
+        folder = (
+            tmp_path
+            / "macos-shard-reports"
+            / f"pytest-macos-latest-3.12-shard-{number}"
+        )
+        folder.mkdir(parents=True)
+        (folder / "pytest-results.xml").write_text(
+            f'<testsuites><testsuite tests="1"><testcase name="case-{number}"/></testsuite></testsuites>',
+            encoding="utf-8",
+        )
+
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+
+    report = tmp_path / "pytest-results.xml"
+    if len(present) == 2:
+        assert result.returncode == 0, result.stderr
+        assert [
+            case.get("name") for case in ElementTree.parse(report).iter("testcase")
+        ] == ["case-1", "case-2"]
+    else:
+        assert result.returncode != 0
+        assert not report.exists()
 
 
 def test_ci_preserves_all_protected_status_identities():
@@ -971,16 +1024,15 @@ def test_ci_requires_same_run_scope_and_shard_verdicts(tmp_path, job_name):
         ("cancelled", "docs-only", "skipped"): False,
         ("", "full", "success"): False,
     }
-    if job_name != "macos-test":
-        cases.update(
-            {
-                ("success", "full", "skipped"): False,
-                ("success", "full", "cancelled"): False,
-                ("success", "full", "failure"): False,
-                ("success", "full", ""): False,
-                ("success", "docs-only", "success"): False,
-            }
-        )
+    cases.update(
+        {
+            ("success", "full", "skipped"): False,
+            ("success", "full", "cancelled"): False,
+            ("success", "full", "failure"): False,
+            ("success", "full", ""): False,
+            ("success", "docs-only", "success"): False,
+        }
+    )
     messages = {
         "ubuntu-test": (
             "Ubuntu shards omitted for allowlisted prose-only changes.",
@@ -991,8 +1043,8 @@ def test_ci_requires_same_run_scope_and_shard_verdicts(tmp_path, job_name):
             "Windows shard results do not match the verified test scope.",
         ),
         "macos-test": (
-            "macOS tests omitted for allowlisted prose-only changes.",
-            "Test scope is unknown or failed.",
+            "macOS shards omitted for allowlisted prose-only changes.",
+            "macOS shard results do not match the verified test scope.",
         ),
     }
     omitted, rejected = messages[job_name]
