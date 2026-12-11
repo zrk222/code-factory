@@ -10,6 +10,7 @@ import zlib
 from pathlib import Path
 import pytest
 import factoryline.appforge_submission_assurance as assurance_module
+from factoryline import contract
 from factoryline.app_review_gate import RULES, verify_app_review_readiness
 from factoryline.appforge_store_media import verify_store_media
 from factoryline.appforge_submission_assurance import (
@@ -452,6 +453,84 @@ def _media(tmp_path: Path) -> Path:
     return tmp_path / ".factory/appforge/store-media.json"
 
 
+def test_completed_fastlane_return_replays_exact_store_media(tmp_path):
+    from factoryline.appforge_eas import PROVIDER_RETURN_SCHEMA, verify_provider_return
+    from factoryline.appforge_evidence_kit import CANDIDATE_SCHEMA
+    from factoryline.appforge_fastlane_capture import create_fastlane_capture_contract
+    from factoryline.revenueforge import RevenueForgeError
+    from test_appforge_fastlane_capture import (
+        _contract as capture_contract,
+        _fastlane_sources,
+        _receipts as capture_receipts,
+        _sha as capture_hash,
+    )
+
+    _media(tmp_path)
+    candidate = _write(
+        tmp_path / "candidate.json",
+        {"schema": CANDIDATE_SCHEMA, "candidate": CANDIDATE},
+    )
+    matrix, story, _ = capture_receipts(tmp_path, CANDIDATE)
+    scenes = [
+        {"set_id": "iphone", "capture_id": name, "journey": name}
+        for name in ("launch", "value")
+    ]
+    story_content = json.loads(story.read_bytes())
+    story_content["scenes"] = scenes
+    story_content.pop("receipt_sha256")
+    _write(story, {**story_content, "receipt_sha256": capture_hash(story_content)})
+    _fastlane_sources(tmp_path, ["01-Launch", "02-Value"])
+    sealed = tmp_path / "fastlane-return-preflight.json"
+    preflight = create_fastlane_capture_contract(
+        tmp_path,
+        candidate,
+        matrix,
+        story,
+        capture_contract(tmp_path, CANDIDATE, matrix, story, scenes),
+        sealed,
+    )
+    binary = tmp_path / "app.ipa"
+    binary.write_bytes(b"fixture build")
+
+    def ref(path):
+        return {"path": path.relative_to(tmp_path).as_posix(), "sha256": _sha(path)}
+
+    returned = _write(
+        tmp_path / "return.json",
+        {
+            "schema": PROVIDER_RETURN_SCHEMA,
+            "candidate": CANDIDATE,
+            "provider": "fastlane",
+            "platform": "ios",
+            "status": "completed",
+            "run_id": "fixture-fastlane",
+            "preflight_sha256": _sha(sealed),
+            "identity": {"capture_mode": preflight["capture_mode"]},
+            "binary": ref(binary),
+            "artifacts": {
+                "media_contract": ref(tmp_path / "media-contract.json"),
+                "media_evidence": ref(tmp_path / "media-evidence.json"),
+            },
+        },
+    )
+
+    def check():
+        return verify_provider_return(
+            tmp_path,
+            CANDIDATE,
+            "fastlane:ios",
+            ref(sealed),
+            ref(returned),
+            verified={},
+            binaries={"ios": _sha(binary)},
+        )
+
+    assert check()["state"] == "BOUND"
+    (tmp_path / "media/value.png").write_bytes(b"changed")
+    with pytest.raises(RevenueForgeError, match="exact Fastlane scene set"):
+        check()
+
+
 def _saas(tmp_path: Path) -> Path:
     types = [
         "auth_success",
@@ -690,7 +769,7 @@ def _disable_hard_links(monkeypatch: pytest.MonkeyPatch) -> None:
     def unavailable(*_args: object) -> None:
         raise OSError(errno.ENOTSUP, "hard links are unavailable")
 
-    monkeypatch.setattr(assurance_module.os, "link", unavailable)
+    monkeypatch.setattr(contract.os, "link", unavailable)
 
 
 @pytest.mark.parametrize("hard_links", [True, False])

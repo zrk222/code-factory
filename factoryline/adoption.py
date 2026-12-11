@@ -4387,7 +4387,125 @@ def _t3_mission_decision(
     ):
         row["state"] = "drifted"
         row["changed"] = ["checkpoint inputs"]
+        row.pop("shadow_review", None)
+        if "oracle_replay" in row:
+            row["oracle_replay"] = {
+                "state": "blocked",
+                "next_action": "Verify oracle pins at this mission checkpoint.",
+            }
     return {**row, "next_argv": next_argv}
+
+
+def _t3_delivery_candidate(root: Path) -> dict | None:
+    """Use the latest initialized AppForge project, including nested kit paths."""
+    from itertools import islice
+    from .appforge_evidence_kit import _candidate_input, appforge_init_projection
+    from .revenue_evidence import receipt_paths, receipts_by_age
+
+    fallback = Path(".factory/appforge/release-candidate.json")
+    records = list(islice(receipt_paths(root, "appforge-init-receipt.json"), 101))
+    if not records:
+        return (
+            _candidate_input(root, fallback)[0] if (root / fallback).is_file() else None
+        )
+    if len(records) > 100:
+        raise ValueError("AppForge init receipt inventory exceeds 100 entries")
+    latest = receipts_by_age(records)[-1]
+    latest.resolve(strict=True).relative_to(root)
+    if latest.stat().st_size > 1_048_576:
+        raise ValueError("AppForge init receipt is oversized")
+    summary = appforge_init_projection(root, inventory=(latest,))["latest"]
+    if summary is None:
+        raise ValueError("AppForge initialization receipt failed verification")
+    current, _ = _candidate_input(root, latest.with_name("release-candidate.json"))
+    if summary["candidate"] != current["candidate"] or summary.get(
+        "mobile_workflow"
+    ) != current.get("mobile_workflow"):
+        raise ValueError("AppForge initialization candidate changed")
+    return current
+
+
+def _t3_mission_delivery(root: Path, head: str, checkpoint_commit: str) -> dict | None:
+    """Expose current AppForge evidence in the same local checkpoint mission."""
+    from .appforge_design import appforge_checkpoint_delivery
+    from .revenueforge import RevenueForgeError
+
+    command = ["factory", "appforge", "next", "--root", "."]
+    try:
+        current = _t3_delivery_candidate(root)
+        if current is None:
+            return None
+        if current["candidate"]["source_commit"] != head or head != checkpoint_commit:
+            return {"state": "drifted", "next_argv": command}
+        projected = appforge_checkpoint_delivery(root, current)
+    except (RevenueForgeError, OSError, ValueError):
+        return {"state": "blocked", "next_argv": command}
+    latest = projected.get("selected_delivery_evidence")
+    if latest is None:
+        return {"state": projected["delivery_state"], "next_argv": command}
+    return {
+        "state": "verified",
+        "receipt_path": latest["path"],
+        "receipt_sha256": latest["receipt_sha256"],
+        "provider_returns": latest["provider_returns"],
+        "next_argv": command,
+    }
+
+
+def _t3_summary_text(value: object) -> str:
+    from unicodedata import category
+
+    if not isinstance(value, str):
+        return ""
+    return "".join(" " if category(ch) in {"Cc", "Cf"} else ch for ch in value).strip()[
+        :250
+    ]
+
+
+def _t3_decision_summary(decision: dict) -> list[str]:
+    state = decision.get("state")
+    oracle = decision.get("oracle_replay", {})
+    signed = state == "active" and oracle.get("state") == "verified"
+    suffix = " · signed replay verified" if signed else ""
+    lines = [f"Decisions · {_t3_summary_text(state)}{suffix}"]
+    if next_action := _t3_summary_text(oracle.get("next_action")):
+        lines.append(f"  {next_action}")
+    review = decision.get("shadow_review", {})
+    if state == "active" and review.get("state") == "recorded":
+        receipt = _t3_summary_text(review.get("receipt_path"))
+        lines.append(f"  Shadow review recorded · owner review required · {receipt}")
+    return lines
+
+
+def _t3_delivery_summary(delivery: dict) -> list[str]:
+    labels = {
+        "verified": "mobile evidence verified",
+        "awaiting_evidence": "waiting for exports and checks",
+        "drifted": "candidate changed",
+        "blocked": "evidence needs review",
+    }
+    state = delivery.get("state")
+    lines = [f"Release evidence · {labels.get(state, 'status unavailable')}"]
+    if state == "verified" and (
+        receipt := _t3_summary_text(delivery.get("receipt_path"))
+    ):
+        lines.append(f"  Receipt {receipt}")
+    lines.append("  Next: factory appforge next --root .")
+    return lines
+
+
+def _t3_mission_summary(feature, commit, feedback, decision, delivery) -> str:
+    """Render concise terminal readback from the same validated mission fields."""
+    name = _t3_summary_text(feature) or "unbound"
+    status = _t3_summary_text(feedback.get("status")) or "pending"
+    return "\n".join(
+        [
+            f"Mission {name} · checkpoint {commit[:8]}",
+            f"First Proof · {status}",
+            *(_t3_decision_summary(decision) if decision else []),
+            *(_t3_delivery_summary(delivery) if delivery else []),
+        ]
+    )
 
 
 def t3_current_mission(
@@ -4426,6 +4544,7 @@ def t3_current_mission(
     feedback = _t3_mission_feedback(
         _t3_checkpoint_read(proof_path, root, checkpoint), head
     )
+    delivery = _t3_mission_delivery(root, head, checkpoint["candidate_commit"])
     if _t3_worktree_head(root) != head:
         raise ValueError("Worktree HEAD changed while reading the mission")
     return {
@@ -4446,6 +4565,10 @@ def t3_current_mission(
         ),
         "recorded_stages": stages,
         "decision_proof": decision,
+        "delivery_proof": delivery,
+        "operator_summary": _t3_mission_summary(
+            feature, checkpoint["candidate_commit"], feedback, decision, delivery
+        ),
         "markers": [
             "MISSION_ADVISORY",
             "MISSION_FEEDBACK",

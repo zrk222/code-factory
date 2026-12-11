@@ -26,6 +26,20 @@ Extend AppForge's release evidence to Android and connect LangGraph's live runti
 - When `approved_device_mutant_fails_the_named_assertion` is true, Device First Proof shall return `APPFORGE_DEVICE_FIRST_PROOF_CAUGHT`.
 - If `initialized_mobile_candidate_uses_legacy_release_evidence` is true, Assembly shall return `RELEASE_CONTRACT_MOBILE_WORKFLOW_REQUIRED`.
 
+- When `provider_results_match_pins` is true, Mobile Evidence shall return `APPFORGE_MOBILE_EVIDENCE_READY`.
+- If `provider_results_are_missing_or_drifted` is true, Mobile Evidence shall return `APPFORGE_PROVIDER_RESULT_BLOCKED`.
+- When `mission_delivery_evidence_matches_checkpoint` is true, T3 shall return `delivery_proof`.
+- If `mission_delivery_evidence_is_stale` is true, T3 shall return `drifted`.
+- When `signed_oracle_facts_replay_consistently` is true, HSF shall return `active`.
+- If `required_oracle_evidence_is_unavailable` is true, HSF shall return `blocked`.
+
+- When `completed_provider_export_paths_are_bound` is true, AppForge shall return `APPFORGE_PROVIDER_EXPORT_WRITTEN`.
+- When `studio_delivery_is_requested` is true, Studio shall return `delivery_evidence`.
+- When `mission_summary_is_requested` is true, T3 shall return `Release evidence`.
+- When `isolated_shadow_matches_reviewed_delta` is true, HSF shall return `DECLARED_CHANGE_VERIFIED`.
+
+- When `the_selected_mobile_kit_receipt_is_current` is true, AppForge shall return `selected_delivery_evidence`.
+
 ### Acceptance criteria (Gherkin)
 ```gherkin
 Scenario: Android adaptive source and reviewed merged manifest
@@ -85,6 +99,61 @@ Scenario: a selected mobile profile cannot fall back to legacy evidence
   Given `initialized_mobile_candidate_uses_legacy_release_evidence` is true
   When Assembly verifies the approved release contract
   Then the gate returns `RELEASE_CONTRACT_MOBILE_WORKFLOW_REQUIRED`
+
+Scenario: reviewed CI return matches the candidate
+  Given `provider_results_match_pins` is true
+  When Mobile Evidence verifies the exports for the required platforms
+  Then the verifier returns `APPFORGE_MOBILE_EVIDENCE_READY`
+
+Scenario: drifted or omitted CI return
+  Given `provider_results_are_missing_or_drifted` is true
+  When Mobile Evidence validates the required continuity references
+  Then the verifier records `APPFORGE_PROVIDER_RESULT_BLOCKED`
+
+Scenario: delivery receipt is useful inside T3
+  Given `mission_delivery_evidence_matches_checkpoint` is true
+  When T3 reads the current local mission
+  Then the mission exposes `delivery_proof`
+
+Scenario: rewind or working source drift
+  Given `mission_delivery_evidence_is_stale` is true
+  When T3 reads the current local mission
+  Then the delivery proof state is `drifted`
+
+Scenario: replay an HSF decision from pinned facts
+  Given `signed_oracle_facts_replay_consistently` is true
+  When HSF verifies and replays the declared decision
+  Then the decision state is `active`
+
+Scenario: pin or replay evidence is absent
+  Given `required_oracle_evidence_is_unavailable` is true
+  When HSF verifies the declared decision
+  Then the decision state is `blocked`
+
+Scenario: artifact export at the end of a CI job
+  Given `completed_provider_export_paths_are_bound` is true
+  When AppForge binds the workspace artifact bytes
+  Then it returns `APPFORGE_PROVIDER_EXPORT_WRITTEN`
+
+Scenario: inspect mobile evidence without polling large artifacts
+  Given `studio_delivery_is_requested` is true
+  When the owner chooses the release evidence check
+  Then Studio shows `delivery_evidence`
+
+Scenario: readable mission readback
+  Given `mission_summary_is_requested` is true
+  When T3 requests the current checkpoint mission
+  Then the console shows `Release evidence`
+
+Scenario: verify a repaired decision without changing active files
+  Given `isolated_shadow_matches_reviewed_delta` is true
+  When the approved evidence is replayed in independent workspaces
+  Then HSF returns `DECLARED_CHANGE_VERIFIED`
+
+Scenario: AppForge, Studio and T3 use the selected mobile kit
+  Given `the_selected_mobile_kit_receipt_is_current` is true
+  When the workflow rechecks the newest attempt in that kit
+  Then it returns `selected_delivery_evidence`
 ```
 
 ## SHOULD — Technical/structural

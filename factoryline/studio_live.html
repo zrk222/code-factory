@@ -34,7 +34,7 @@
     main { width: min(100%, 1180px); margin: auto; padding: clamp(16px, 3.2vw, 36px); }
     h1, h2, p { margin: 0; }
     h1 {
-      font-size: clamp(1.75rem, 3.6vw, 2.5rem); line-height: 1.08; letter-spacing: -.04em;
+      font-size: clamp(1.75rem, 3.6vw, 2.5rem); line-height: 1.5; letter-spacing: -.04em;
       background: linear-gradient(120deg, #ffffff 30%, #9ff8da 78%, #8be0ff 100%);
       -webkit-background-clip: text; background-clip: text; color: transparent;
     }
@@ -53,7 +53,7 @@
     .controls { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; }
     button {
       font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--border);
-      border-radius: 10px; padding: 6px 13px; min-height: 36px; cursor: pointer;
+      border-radius: 10px; padding: 6px 13px; min-height: 44px; cursor: pointer;
       transition: background-color 150ms ease, border-color 150ms ease, transform 120ms ease, box-shadow 150ms ease;
     }
     button:hover { background-color: var(--panel-2); border-color: var(--border-strong); }
@@ -98,6 +98,7 @@
     .stat-card.stat-running { --stat-accent: var(--accent); }
     .stat-card.stat-complete { --stat-accent: var(--cyan); }
     .stat-card.stat-attention { --stat-accent: var(--warm); }
+    .stat-card.stat-attention[data-alert="false"] { --stat-accent: var(--accent); }
     .stat-card.stat-attention[data-alert="true"] {
       --stat-accent: var(--danger);
       border-color: rgba(255, 123, 147, 0.42);
@@ -114,14 +115,13 @@
       border: 1px solid rgba(255, 255, 255, 0.09); letter-spacing: .02em; text-transform: none;
     }
     .stat-value {
-      font-size: clamp(1.55rem, 2.6vw, 2.15rem); font-weight: 800; line-height: 1.12;
+      font-size: clamp(1.55rem, 2.6vw, 2.15rem); font-weight: 800; line-height: 1.5;
       font-variant-numeric: tabular-nums; letter-spacing: -.03em; color: var(--text);
       margin-top: 2px;
     }
     .stat-running .stat-value { color: var(--accent); }
     .stat-complete .stat-value { color: var(--cyan); }
-    .stat-attention .stat-value { color: var(--warm); }
-    .stat-attention[data-alert="true"] .stat-value { color: var(--danger); }
+    .stat-attention .stat-value { color: var(--stat-accent); }
     .token-savings[data-state="saved"] .stat-value { color: var(--accent); }
     .token-savings[data-state="more"] .stat-value { color: var(--warm); }
     .stat-sub { font-size: .8rem; color: var(--muted); }
@@ -287,7 +287,7 @@
     .panel[hidden] { display: none; }
     .panel-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
     .filters { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-    .chip { min-height: 30px; padding: 3px 11px; font-size: .8rem; font-weight: 600; border-radius: 99px; background: var(--surface); }
+    .chip { padding: 3px 11px; font-size: .8rem; font-weight: 600; border-radius: 99px; background: var(--surface); }
     .chip[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); background: rgba(20, 62, 50, 0.72); }
     .search {
       font: inherit; font-size: .84rem; color: var(--text); background: var(--bg);
@@ -312,7 +312,7 @@
     .timeline li:last-child { border-bottom: 0; padding-bottom: 0; }
     .timeline span { color: var(--muted); font-variant-numeric: tabular-nums; font-size: .86rem; }
     .timeline .failure { color: var(--danger); font-weight: 600; }
-    .copy-cmd { font-size: .8rem; min-height: 30px; padding: 4px 11px; color: var(--accent); border-color: rgba(94, 242, 190, 0.35); }
+    .copy-cmd { font-size: .8rem; padding: 4px 11px; color: var(--accent); border-color: rgba(94, 242, 190, 0.35); }
     footer { margin-top: 18px; font-size: .82rem; color: var(--muted); }
   </style>
 </head>
@@ -345,15 +345,17 @@
         <strong id="complete-count" class="stat-value">—</strong>
         <span class="stat-sub">Commands finished exit 0</span>
       </article>
-      <article id="attention-card" class="stat-card stat-attention" data-alert="false">
-        <div class="stat-label"><span>Need attention</span><span class="stat-badge">Review</span></div>
-        <strong id="attention-count" class="stat-value open-count">—</strong>
-        <span class="stat-sub">Failures, stalls, or interrupts</span>
+      <article id="attention-card" class="stat-card stat-attention">
+        <div class="stat-label"><span>Need attention</span><span id="attention-badge" class="stat-badge"></span></div>
+        <strong id="attention-count" class="stat-value open-count" role="status">—</strong>
+        <span id="failure-history" class="stat-sub">Recent command failures · —</span>
+        <span id="stage-failure-history" class="stat-sub" hidden></span>
       </article>
       <article id="token-savings" class="stat-card stat-tokens token-savings">
-        <div class="stat-label"><span>Token savings</span><span class="stat-badge">Efficiency</span></div>
+        <div class="stat-label"><span>Token savings</span><span class="stat-badge">Usage</span></div>
         <strong class="stat-value" id="tokens-saved">Not measured</strong>
-        <span class="stat-sub">Measured proof reuse<span id="token-pairs"></span></span>
+        <span class="stat-sub" id="token-pairs">Waiting for a measured pair</span>
+        <span class="stat-sub" id="token-totals" hidden></span>
       </article>
     </section>
 
@@ -471,7 +473,7 @@
         <div class="filters" role="group" aria-label="Filter recent commands">
           <button type="button" class="chip" data-filter="all" aria-pressed="true">All</button>
           <button type="button" class="chip" data-filter="running" aria-pressed="false">Running</button>
-          <button type="button" class="chip" data-filter="attention" aria-pressed="false">Attention</button>
+          <button type="button" class="chip" data-filter="attention" aria-pressed="false">Past issues</button>
           <button type="button" class="chip" data-filter="complete" aria-pressed="false">Complete</button>
           <input id="op-search" class="search" type="search" placeholder="Filter commands (/)" aria-label="Filter commands">
         </div>
@@ -503,9 +505,13 @@
     const completeCount = document.getElementById("complete-count");
     const attentionCount = document.getElementById("attention-count");
     const attentionCard = document.getElementById("attention-card");
+    const attentionBadge = document.getElementById("attention-badge");
+    const failureHistory = document.getElementById("failure-history");
+    const stageFailureHistory = document.getElementById("stage-failure-history");
     const tokenSavings = document.getElementById("token-savings");
     const tokenValue = document.getElementById("tokens-saved");
     const tokenPairs = document.getElementById("token-pairs");
+    const tokenTotals = document.getElementById("token-totals");
     const copyCmdBtn = document.getElementById("copy-brick-cmd");
     const filterChips = Array.from(document.querySelectorAll(".chip[data-filter]"));
     const searchInput = document.getElementById("op-search");
@@ -731,7 +737,15 @@
       const change = countFormat.format(total < 0n ? -total : total);
       tokenSavings.dataset.state = total > 0n ? "saved" : total < 0n ? "more" : "";
       tokenValue.textContent = measured ? change + (total < 0n ? " more" : " saved") : "Not measured";
-      tokenPairs.textContent = measured ? " · " + countFormat.format(savings.pairs) + (savings.pairs === 1 ? " pair" : " pairs") : "";
+      tokenPairs.textContent = savings?.recorded_pairs > 0
+        ? countFormat.format(savings.pairs) + " of " + countFormat.format(savings.recorded_pairs) + " pairs measured"
+        : "Waiting for a measured pair";
+      tokenTotals.hidden = !measured;
+      if (measured) {
+        const withFactory = countFormat.format(BigInt(savings.with_factory_tokens));
+        const withoutFactory = countFormat.format(BigInt(savings.without_factory_tokens));
+        tokenTotals.textContent = "With CF " + withFactory + " · Without CF " + withoutFactory + " tokens";
+      }
     }
     function matchesFilter(row) {
       if (activeFilter === "running" && row.status !== "running") return false;
@@ -744,6 +758,7 @@
       return true;
     }
     function paintOperations(rows) {
+      if (activeFilter === "attention") rows = lastPaint[2];
       const filtered = rows.filter(matchesFilter);
       empty.hidden = filtered.length > 0;
       if (!filtered.length) {
@@ -757,36 +772,26 @@
       }
       operations.replaceChildren(list);
     }
-    function paint(rows, live, savings) {
-      paintTokenSavings(savings);
-      lastPaint = [rows, live];
-      const running = rows.filter(row => row.status === "running");
-      const completed = rows.filter(row => row.status === "finished" && row.exit_code === 0).length;
-      const attention = rows.length - running.length - completed;
-      runningCount.textContent = running.length;
-      completeCount.textContent = completed;
-      attentionCount.textContent = attention;
-      attentionCard.dataset.alert = String(attention > 0);
-      star.hidden = !completed && !(Number(live?.completed_stages) > 0);
-      const current = currentStage(live);
+    function paintBricks(latestCommands, activeCommands, live, current) {
       const activeBrick = current && brickOf(current.module);
-      isActive = Boolean(running.length || current);
-      const firstWork = activeBrick || running[0]?.brick || rows[0]?.brick;
-      if (!selected && firstWork) selectBrick(firstWork);
-      signal(isActive ? "active" : "idle", isActive ? "Live · fast refresh" : "Connected");
-      const nativeStages = (live?.recent_stages || []).slice().reverse();
+      const nativeStages = latestAssemblyStages(live);
+      let attention = 0;
       for (const card of cards) {
         const brick = card.dataset.brick;
-        const latest = rows.find(row => row.brick === brick);
-        const active = running.find(row => row.brick === brick);
-        const native = nativeStages.find(stg => brickOf(stg.module) === brick);
+        const latest = latestCommands[brick];
+        const active = activeCommands[brick];
+        const stages = nativeStages.filter(stg => brickOf(stg.module) === brick);
+        const native = stages.find(stg => stg.status === "failed") || stages[0];
         const working = Boolean(active || brick === activeBrick);
-        const newerStage = native && (!latest || Date.parse(native.finished_at) > Date.parse(latest.heartbeat_at));
+        const commandNeedsReview = latest && (latest.status !== "finished" || latest.exit_code !== 0);
+        const newerStage = native && (native.status === "failed" || (!commandNeedsReview
+          && (!latest || Date.parse(native.finished_at) > Date.parse(latest.heartbeat_at))));
         const result = newerStage ? native.status
           : latest?.status === "finished" ? latest.exit_code === 0 ? "ok" : "failed"
           : latest?.status;
-        const state = working ? "running" : result === "ok" ? "complete"
-          : ["failed", "interrupted", "stale"].includes(result) ? "error" : "idle";
+        const needsAttention = ["failed", "interrupted", "stale"].includes(result);
+        const state = working ? "running" : result === "ok" ? "complete" : needsAttention ? "error" : "idle";
+        if (needsAttention) attention++;
         card.dataset.state = state;
         card.dataset.running = String(working);
         const label = card.querySelector(".brick-state");
@@ -795,6 +800,43 @@
           : newerStage ? stageSummary(native.status) + " · " + elapsed(native.wall_ms)
           : latest ? outcome(latest) + " · " + elapsed(latest.elapsed_ms) : "Idle";
       }
+      const label = `${attention} ${attention === 1 ? "brick needs" : "bricks need"} attention`;
+      if (attentionCount.textContent !== String(attention)) {
+        attentionCount.textContent = attention;
+        attentionCount.setAttribute("aria-label", label);
+      }
+      attentionCard.dataset.alert = String(attention > 0);
+      attentionBadge.textContent = attention ? "Review" : "Clear";
+    }
+    function latestAssemblyStages(live) {
+      const stages = new Map();
+      for (const row of (live?.recent_stages || []).slice().reverse()) {
+        if (row.status !== "ok" && row.status !== "failed") continue;
+        const key = brickOf(row.module) + ":" + row.stage;
+        if (!stages.has(key)) stages.set(key, row);
+      }
+      return [...stages.values()];
+    }
+    function paint(data) {
+      const {operations: rows, assembly: live, token_savings: savings} = data;
+      paintTokenSavings(savings);
+      lastPaint = [rows, live, data.issue_history];
+      const running = Object.values(data.active_by_brick);
+      const completed = rows.filter(row => row.status === "finished" && row.exit_code === 0).length;
+      runningCount.textContent = running.length;
+      completeCount.textContent = completed;
+      failureHistory.textContent = "Recent command failures · " + countFormat.format(data.failed_commands);
+      stageFailureHistory.hidden = !live?.failed_stages;
+      if (!stageFailureHistory.hidden) {
+        stageFailureHistory.textContent = "Latest assembly stage failures · " + countFormat.format(live.failed_stages);
+      }
+      star.hidden = !completed && !(Number(live?.completed_stages) > 0);
+      const current = currentStage(live);
+      isActive = Boolean(running.length || current);
+      const firstWork = (current && brickOf(current.module)) || running[0]?.brick || rows[0]?.brick;
+      if (!selected && firstWork) selectBrick(firstWork);
+      signal(isActive ? "active" : "idle", isActive ? "Live · fast refresh" : "Connected");
+      paintBricks(data.latest_by_brick, data.active_by_brick, live, current);
       assembly.hidden = !live?.available;
       if (!assembly.hidden) {
         const done = Number(live.completed_stages || 0) + Number(live.failed_stages || 0) + Number(live.skipped_stages || 0);
@@ -818,7 +860,7 @@
         const response = await fetch("/api/live", {headers: {"X-Factory-Studio-Token": token}, signal: AbortSignal.timeout(3500)});
         if (!response.ok) throw new Error("Activity unavailable");
         const data = await response.json();
-        if (!paused) paint(data.operations, data.assembly, data.token_savings);
+        if (!paused) paint(data);
       } catch {
         if (!paused) {
           isActive = false;

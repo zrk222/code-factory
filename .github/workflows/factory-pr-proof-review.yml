@@ -116,7 +116,9 @@ jobs:
           if gates:
               packages = ["pytest==9.0.2", "code-factory-2-forge==0.10.9"]
               selected = {gate["name"] for gate in gates}
-              if selected & {"native-first-proof-runtime-and-hsf", "mobile-agent-assurance"}:
+              if selected & {
+                  "native-first-proof-runtime-and-hsf", "mobile-agent-assurance", "ci-evidence-continuity"
+              }:
                   companions = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
                   packages.extend(
                       requirement

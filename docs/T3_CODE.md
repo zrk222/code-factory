@@ -99,6 +99,8 @@ Run the watcher only while you need it. The handoff is advisory.
 On Windows, use the native executables with `--factory C:\\path\\to\\factory.exe`
 and `--t3 C:\\path\\to\\t3.exe` when they are outside PATH. A proof already
 started when the watch window ends is allowed to finish.
+`--python PATH` uses the project's interpreter for Python proofs when
+the Factory installation's interpreter does not have pytest.
 
 For a trusted project with the `[factory]` extra, add `--typescript-manifest PATH`
 to a proof or watch. Use a Git-tracked, reviewed ForgeLine manifest with one
@@ -201,3 +203,102 @@ A Go project that tests the boundary for free shipping can use this manifest.
 The selected test must pass before and after the mutant trial. A named assertion failure on the mutant earns `CAUGHT`. A passing mutant earns `MISSED`. Missing tools, build failures and insufficient evidence yield `INCOMPLETE`. Provision the framework executable on PATH and resolve Maven test dependencies before offline execution. For Rust, stage Cargo.toml, Cargo.lock, and a named integration test in tests/. Cargo uses a fresh build directory and offline locked resolution. For Swift, stage Package.swift and an XCTest file under Tests/ named after its test class. Use an installed SwiftPM toolchain in a trusted workspace. On Windows, SwiftPM also needs the Visual Studio C++ developer environment and the Swift Windows SDK with XCTest. Each receipt identifies the reviewed inputs. Studio shows the latest receipt, and the T3 checkpoint watcher accepts the same native manifest option.
 
 For Kotlin/JVM, use `language: "kotlin"` and a named JUnit method in a Kotlin class file. Stage the Maven project, production file, and test file. Resolve the Kotlin Maven plugin and JUnit dependencies before execution. First Proof uses an isolated offline Maven cache and disables the Kotlin compiler daemon. Use [Device First Proof](APPFORGE_DEVICE_REALITY.md) for imported mobile interaction results.
+### Review decisions and mobile delivery from a mission
+
+Use **Check AppForge delivery** in the project actions for the next AppForge
+command. The current mission also returns a `delivery_proof` with receipt
+identity and the current provider binding state. Missing exports show as
+awaiting evidence or blocked. A rewind to a different candidate shows drift.
+See the [mobile CI return path](APPFORGE_EVIDENCE_KIT.md#returning-evidence-from-mobile-ci).
+
+Add `--summary` to the live checkpoint watcher's `--mission` command to show
+First Proof, decision replay and release evidence in the T3 terminal. The
+summary includes the receipt path for verified delivery and the next command.
+For integrations consuming the structured mission response, use `--mission`
+on its own.
+
+The same checkpoint mission shows the HSF decision proof and the
+`oracle_replay` state when the decision uses pinned facts. Compile changed
+tables with the existing **Decisions in force** gate. The mission verifies
+the manifest against the checkpoint before showing a verified result.
+See [HSF oracle replay](#replay-an-hsf-decision-with-pinned-external-facts).
+
+## Replay an HSF decision with pinned external facts
+
+Use your existing model, classifier, or API to produce a small JSON object of
+non-sensitive facts. HSF uses those values as inputs to a verified decision
+table. You can reproduce the decision later with the same inputs, even after
+the external provider changes its response.
+
+For a table at `specs/entitlement.yaml` with `workflow_spec: entitlement`,
+put the following files under `oracle-evidence/entitlement/` in the same
+project.
+
+| File | Contents |
+| --- | --- |
+| `facts.json` | A flat JSON object of strings, integers and booleans, up to 16 KiB. |
+| `decision.py` | The template output from compiling the same table and goldens with `hsf compile --engine template --signing-key <key>`. |
+| `decision.py.sig` | The companion Ed25519 signature from that compile. |
+| `issuer.ed25519` | The operator-approved raw 32-byte public key corresponding to the signing key. |
+
+Keep the private key with the signer. Review the public key fingerprint through
+your normal trust process. Review the fact values and expected decision before
+pinning them. Configure signed code and its evidence paths to preserve exact
+bytes across Git checkouts, including line endings.
+
+Add a sibling `specs/entitlement.yaml.oracle.json` manifest. Every digest
+below is a lowercase SHA-256.
+
+| Field | Value |
+| --- | --- |
+| `schema` | `factory.hsf-oracle-pins.v1` |
+| `source_sha256` | Hash of the table YAML bytes. |
+| `facts`, `artifact`, `signature`, `public_key` | Hashes of the four files above. |
+| `expected_output_sha256` | Hash of the reviewed decision object encoded as UTF-8 JSON with sorted keys and no whitespace. The object has `reason` and `status` keys. |
+
+Run the existing gate:
+
+```sh
+factory studio --compile-decisions --decision-source specs/entitlement.yaml
+```
+
+It compiles with the pinned goldens, runs the mutation challenge and checks
+that the signed artifact exactly matches the compiled bytes. Two native
+structured-only replays must match the reviewed output. Missing files, altered
+bytes, an invalid signature or a different result block the gate. The changed
+decision gate in CI also selects tables when their oracle evidence changes.
+Deleting an existing oracle pin blocks the changed decision gate.
+
+Studio shows the replay status in **Decisions in force**. A T3 mission at the
+matching checkpoint shows the same receipt and verifies that the pin manifest
+belongs to its commit. Both surfaces show the digest for a verified replay.
+When the check fails, they guide the user to review the pinned evidence and run
+the table gate again. Repair and promotion remain human-approved.
+
+The receipt verifies the compiled artifact signature and reproduces the
+reviewed output from pinned facts. The origin and factual accuracy of the
+external values depend on the review of the evidence bundle.
+
+### Review a proposed decision change
+
+Keep the active decision table and its proof in place. Put your proposed
+table, goldens and any signed oracle inputs under
+`.factory/decision-proposals/<name>/`, using the same relative paths as the
+active table. Create a `factory.hsf-decision-proposal.v1` manifest with:
+
+- `active_receipt`, a relative `path` and `sha256` for the current table proof.
+- `candidate`, the proposal `root` and exact `source_sha256`,
+  `goldens_sha256`, and `oracle_sha256` pins. Use `null` when there is no oracle.
+- `expected_changes`, the expected behavior changes keyed by golden case ID.
+  Each entry carries `from_sha256` and `to_sha256` of the canonical output.
+  Use `@oracle` for a changed signed replay outcome. Use `{}` for parity.
+- An optional `repair_scope` reference to the existing sealed repair scope.
+
+```sh
+factory studio --shadow-decision .factory/decision-proposals/entitlement/proposal.json
+```
+
+The command verifies the current proof, compiles and challenges both versions in
+temporary workspaces, and writes the comparison receipt. Studio and the T3
+mission show the recorded review while its inputs remain current. A change
+needs an owner decision through the existing repair or review workflow.
