@@ -9,13 +9,16 @@ from __future__ import annotations
 
 from base64 import b64encode, urlsafe_b64decode
 from binascii import Error as Base64Error
-from datetime import datetime, timezone
+from contextlib import ExitStack
+from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import json
 import os
 import re
 import sqlite3
+import stat
 import time
+from pathlib import Path
 from typing import Any, Callable, Mapping
 from urllib.parse import urlsplit
 from urllib.parse import parse_qs
@@ -26,7 +29,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 from .hosted_identity import HttpxTransport, JwksCache, get_jwks
-from . import __version__
+from . import __version__, canonical_sha
 from .pr_assurance import PRAssuranceError, verify_oidc_token
 
 
@@ -79,6 +82,25 @@ MCP_TOOLS = (
         {"audit_id": {"type": "string", "format": "uuid"}},
     ),
 )
+
+
+READ_SCHEMA = "factory.muse.read.v1"
+SCOPE_SCHEMA = "factory.muse.scope.v1"
+PAYLOAD_TYPE = "application/vnd.factory.muse.read.v1+json"
+NOTICE_VERSION = "muse-audit-read-proof-v1"
+SCOPE_HEADER = "HTTP_X_FACTORY_MUSE_SCOPE"
+IDENTITY_CAPTURE = "factory.muse.identity_capture"
+OBJECT_OPERATIONS = {
+    None: "get_audit",
+    "findings": "list_findings",
+    "coverage": "get_coverage",
+    "repair-plan": "get_repair_plan",
+}
+AUDIT_OPERATIONS = frozenset({"list_audits", *OBJECT_OPERATIONS.values()})
+PAGED_OPERATIONS = frozenset({"list_audits", "list_findings"})
+MAX_RECEIPTS = 128
+MAX_BYTES = 1_048_576
+RETENTION = timedelta(days=7)
 
 
 class StorageUnavailable(Exception):
@@ -699,6 +721,9 @@ class MetaConnectorAPI:
                 "ON CONFLICT(tenant,subject) DO NOTHING",
                 (tenant, subject),
             )
+        capture = environ.get(IDENTITY_CAPTURE)
+        if capture is not None:
+            capture.extend((tenant, subject))
         return tenant, subject
 
     def _require_paid_access(self, tenant: str, subject: str) -> None:
@@ -1478,18 +1503,54 @@ class MetaConnectorAPI:
             specification["servers"] = [{"url": self.public_base_url}]
         return specification
 
+    def _receipted_read(self, method: str, path: str, environ: Mapping[str, Any]):
+        from .enterprise_receipts import EnterpriseReceiptError
+
+        target = audit_read_target(path) if method == "GET" else None
+        if target is None:
+            raise ConnectorError(
+                "400 Bad Request", "MUSE_READ_EXCLUDED", "route has no audit read proof"
+            )
+        scope = environ[SCOPE_HEADER]
+        if not isinstance(scope, str) or re.fullmatch(r"[0-9a-f]{64}", scope) is None:
+            raise ConnectorError(
+                "400 Bad Request", "MUSE_SCOPE_INVALID", "supply a scope SHA-256"
+            )
+        account: list[str] = []
+        status, value = self._route(
+            method, path, {**environ, IDENTITY_CAPTURE: account}
+        )
+        if status != "200 OK":
+            return status, value, []
+        try:
+            proof = seal_muse_read(target, account, scope, value, self.clock())
+        except (EnterpriseReceiptError, KeyError, OSError, ValueError) as exc:
+            raise ConnectorError(
+                "503 Service Unavailable",
+                "MUSE_READ_PROOF_UNAVAILABLE",
+                "a signed audit read receipt could not be issued",
+            ) from exc
+        return (
+            status,
+            value,
+            [("X-Factory-Muse-Receipt", json.dumps(proof, separators=(",", ":")))],
+        )
+
+    def _dispatch(self, path: str, environ: Mapping[str, Any]):
+        method = str(environ.get("REQUEST_METHOD", "GET")).upper()
+        if SCOPE_HEADER in environ:
+            return self._receipted_read(method, path, environ)
+        if path == "/mcp":
+            return self._mcp_route(environ)
+        status, value = self._route(method, path, environ)
+        return status, value, []
+
     def __call__(
         self, environ: Mapping[str, Any], start_response: Callable
     ) -> list[bytes]:
+        path = str(environ.get("PATH_INFO", "/"))
         try:
-            path = str(environ.get("PATH_INFO", "/"))
-            if path == "/mcp":
-                status, value, extra_headers = self._mcp_route(environ)
-            else:
-                status, value = self._route(
-                    str(environ.get("REQUEST_METHOD", "GET")).upper(), path, environ
-                )
-                extra_headers = []
+            status, value, extra_headers = self._dispatch(path, environ)
         except ConnectorError as exc:
             status, value = (
                 exc.status,
@@ -1755,3 +1816,290 @@ def app(environ: Mapping[str, Any], start_response: Callable) -> list[bytes]:
 
 
 _APP: MetaConnectorAPI | None = None
+
+
+def audit_read_target(path: str) -> tuple[str, str] | None:
+    """Map a supported route to a fixed operation and opaque resource digest."""
+    if path == "/v1/audits":
+        return "list_audits", canonical_sha(["list_audits"])
+    match = re.fullmatch(
+        r"/v1/audits/([0-9a-f-]{36})(?:/(findings|coverage|repair-plan))?/?", path
+    )
+    if match is None:
+        return None
+    operation = OBJECT_OPERATIONS[match[2]]
+    return operation, canonical_sha([operation, match[1]])
+
+
+def _digest(value: object, label: str) -> str:
+    if not isinstance(value, str) or re.fullmatch(r"[0-9a-f]{64}", value) is None:
+        raise ValueError(f"{label} must be a lowercase SHA-256")
+    return value
+
+
+def seal_muse_read(
+    target: tuple[str, str],
+    account: list[str],
+    scope_sha256: str,
+    value: dict,
+    now: datetime,
+) -> dict:
+    """Sign an actual authorized response using the dedicated connector key."""
+    from .enterprise_receipts import sign_payload
+
+    policy = _digest(os.environ.get("FACTORY_META_MUSE_POLICY_SHA256"), "Muse policy")
+    signer = os.environ.get("FACTORY_META_MUSE_RECEIPT_KEY_FILE")
+    pem = os.environ.get("FACTORY_META_MUSE_RECEIPT_KEY_PEM")
+    if len(account) != 2 or (pem and len(pem) > 16_384):
+        raise ValueError("Muse receipt signing is unavailable")
+    if bool(signer) == bool(pem):
+        raise ValueError("configure exactly one Muse signing key source")
+    operation, object_sha256 = target
+    if operation not in AUDIT_OPERATIONS:
+        raise ValueError("unknown Muse audit operation")
+    return sign_payload(
+        {
+            "schema": READ_SCHEMA,
+            "operation": operation,
+            "object_sha256": _digest(object_sha256, "Muse object"),
+            "page_sha256": canonical_sha(
+                [value["offset"], value["limit"]]
+                if operation in PAGED_OPERATIONS
+                else None
+            ),
+            "account_sha256": canonical_sha(["factory.muse.account.v1", *account]),
+            "scope_sha256": _digest(scope_sha256, "Muse scope"),
+            "policy_sha256": policy,
+            "data_class": "account_audit_metadata",
+            "privacy_notice_version": NOTICE_VERSION,
+            "auth_principal_type": "oauth_account",
+            "oauth_scope": "cf.audit.read",
+            "outcome": "success",
+            "retention_seconds": int(RETENTION.total_seconds()),
+            "observed_at": now.astimezone(timezone.utc).isoformat(),
+            "payload_sha256": canonical_sha(value),
+        },
+        payload_type=PAYLOAD_TYPE,
+        private_key_path=Path(signer) if signer else (pem or "").encode(),
+        keyid="muse-connector",
+        identity="code-factory-muse-connector",
+        issuer="code-factory",
+    )
+
+
+def _checked_windows_descriptor(descriptor: int, target: Path) -> None:
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    final_path = ctypes.WinDLL(
+        "kernel32", use_last_error=True
+    ).GetFinalPathNameByHandleW
+    final_path.argtypes = [
+        wintypes.HANDLE,
+        wintypes.LPWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+    ]
+    final_path.restype = wintypes.DWORD
+    buffer = ctypes.create_unicode_buffer(32_768)
+    length = final_path(msvcrt.get_osfhandle(descriptor), buffer, len(buffer), 0)
+    actual = buffer.value.removeprefix("\\\\?\\")
+    if actual.startswith("UNC\\"):
+        actual = "\\\\" + actual[4:]
+    if not 0 < length < len(buffer) or os.path.normcase(actual) != os.path.normcase(
+        str(target)
+    ):
+        raise ValueError("Muse proof input changed during open")
+
+
+def _workspace_bytes(workspace: Path, target: Path) -> bytes:
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+    relative = target.relative_to(workspace)
+    with ExitStack() as held:
+        if os.name == "nt":
+            fd = os.open(target, flags)
+        else:
+            directory_flags = flags | getattr(os, "O_DIRECTORY", 0)
+            parent = os.open(workspace, directory_flags)
+            held.callback(os.close, parent)
+            for part in relative.parts[:-1]:
+                parent = os.open(part, directory_flags, dir_fd=parent)
+                held.callback(os.close, parent)
+            fd = os.open(relative.name, flags, dir_fd=parent)
+        handle = held.enter_context(os.fdopen(fd, "rb"))
+        if os.name == "nt":
+            _checked_windows_descriptor(fd, target)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError("Muse proof inputs must be regular files")
+        return handle.read(MAX_BYTES + 1)
+
+
+def _read(workspace: Path, path: Path, digest: str) -> object:
+    from hashlib import sha256
+
+    try:
+        target = (workspace / path).resolve()
+    except RuntimeError as exc:
+        raise ValueError("Muse proof path is invalid") from exc
+    if not target.is_relative_to(workspace):
+        raise ValueError("Muse proof inputs must remain inside the workspace")
+    raw = _workspace_bytes(workspace, target)
+    if len(raw) > MAX_BYTES or sha256(raw).hexdigest() != _digest(digest, "input"):
+        raise ValueError("Muse proof input digest or size is invalid")
+    try:
+        return json.loads(raw)
+    except RecursionError as exc:
+        raise ValueError("Muse proof JSON is nested too deeply") from exc
+
+
+def _read_ref(workspace: Path, ref: object) -> object:
+    if not isinstance(ref, dict) or set(ref) != {"path", "sha256"}:
+        raise ValueError("Muse inputs need a path and SHA-256")
+    return _read(workspace, Path(ref["path"]), ref["sha256"])
+
+
+def _read_object(workspace: Path, ref: object, label: str) -> dict:
+    value = _read_ref(workspace, ref)
+    if not isinstance(value, dict):
+        raise ValueError(f"Muse {label} must be an object")
+    return value
+
+
+def _read_operation(row: dict) -> tuple[str, str, str, str | None]:
+    operation = row["operation"]
+    if operation not in AUDIT_OPERATIONS:
+        raise ValueError("unknown Muse audit operation")
+    expected = row.get("payload_sha256")
+    return (
+        operation,
+        _digest(row["object_sha256"], "Muse object"),
+        _digest(row["page_sha256"], "Muse page"),
+        _digest(expected, "Muse expected payload") if expected is not None else None,
+    )
+
+
+def _current_read(
+    payload: dict, scope: dict, scope_sha256: str, now: datetime
+) -> tuple[str, str, str, str]:
+    seen = datetime.fromisoformat(payload["observed_at"])
+    if seen.utcoffset() is None or not (now - RETENTION < seen <= now):
+        raise ValueError("Muse read expired or has an invalid timestamp")
+    expected = {
+        "scope_sha256": scope_sha256,
+        "account_sha256": scope["account_sha256"],
+        "policy_sha256": scope["policy_sha256"],
+        "auth_principal_type": "oauth_account",
+        "oauth_scope": "cf.audit.read",
+        "data_class": "account_audit_metadata",
+        "privacy_notice_version": NOTICE_VERSION,
+        "retention_seconds": int(RETENTION.total_seconds()),
+        "outcome": "success",
+    }
+    if any(payload.get(key) != value for key, value in expected.items()):
+        raise ValueError("Muse read scope, account, policy, or outcome differs")
+    operation, object_sha256, page_sha256, _ = _read_operation(payload)
+    return (
+        operation,
+        object_sha256,
+        page_sha256,
+        _digest(payload["payload_sha256"], "Muse payload"),
+    )
+
+
+def _verified_reads(
+    envelopes: list, scope: dict, scope_sha256: str, trust_root: dict, now: datetime
+) -> tuple[set, list[str], int]:
+    from .enterprise_receipts import (
+        EnterpriseReceiptError,
+        verify_signed_document_value,
+    )
+
+    reads, diagnostics, seen, seen_envelopes = set(), [], set(), set()
+    for index, envelope in enumerate(envelopes, start=1):
+        try:
+            if not isinstance(envelope, dict):
+                raise ValueError("Muse receipt envelope must be an object")
+            stamp = canonical_sha(envelope)
+            if stamp in seen_envelopes:
+                continue
+            seen_envelopes.add(stamp)
+            proof = verify_signed_document_value(
+                envelope,
+                payload_type=PAYLOAD_TYPE,
+                schema=READ_SCHEMA,
+                trust_root=trust_root,
+                required_key_role="muse-read",
+            )
+            reads.add(_current_read(proof["payload"], scope, scope_sha256, now))
+            seen.add(proof["payload_sha256"])
+        except (
+            EnterpriseReceiptError,
+            KeyError,
+            RecursionError,
+            TypeError,
+            ValueError,
+        ):
+            diagnostics.append(f"receipt {index} could not prove a current scoped read")
+    return reads, diagnostics, len(seen)
+
+
+def _scope_targets(scope: dict) -> list[tuple[str, str, str, str | None]]:
+    if scope.get("schema") != SCOPE_SCHEMA:
+        raise ValueError("invalid Muse scope manifest")
+    for field in ("account_sha256", "policy_sha256"):
+        _digest(scope.get(field), field)
+    feature, commit = scope.get("feature"), scope.get("source_commit")
+    if not isinstance(feature, str) or not 0 < len(feature) <= 120:
+        raise ValueError("Muse scope requires a bounded mission name")
+    if not isinstance(commit, str) or re.fullmatch(r"[0-9a-f]{40,64}", commit) is None:
+        raise ValueError("Muse scope requires a source commit")
+    required = scope.get("required")
+    if not isinstance(required, list) or not 0 < len(required) <= MAX_RECEIPTS:
+        raise ValueError("Muse scope must declare 1–128 reads")
+    targets = [_read_operation(row) for row in required]
+    if len(set(targets)) != len(targets):
+        raise ValueError("Muse scope has duplicate reads")
+    return targets
+
+
+def verify_muse_scope(
+    root: Path, scope_ref: dict, receipt_ref: dict, *, now: datetime | None = None
+) -> dict:
+    """Report coverage of the exact declared reads against trusted DSSE proofs."""
+    workspace = Path(root).resolve()
+    scope = _read_object(workspace, scope_ref, "scope")
+    targets = _scope_targets(scope)
+    envelopes = _read_ref(workspace, receipt_ref)
+    if not isinstance(envelopes, list) or len(envelopes) > MAX_RECEIPTS:
+        raise ValueError("Muse proof bundle must contain at most 128 envelopes")
+    trust_root = _read_object(workspace, scope["trust_root"], "trust root")
+    reads, rejected, accepted = _verified_reads(
+        envelopes,
+        scope,
+        scope_ref["sha256"],
+        trust_root,
+        now or datetime.now(timezone.utc),
+    )
+    observed = {row[:3] for row in reads}
+    missing = [
+        row
+        for row in targets
+        if (row not in reads if row[3] is not None else row[:3] not in observed)
+    ]
+    return {
+        "schema": "factory.muse.coverage.v1",
+        "state": "INCOMPLETE" if missing or rejected else "COMPLETE",
+        "scope_sha256": scope_ref["sha256"],
+        "feature": scope["feature"],
+        "source_commit": scope["source_commit"],
+        "evidence_sha256": receipt_ref["sha256"],
+        "required": len(targets),
+        "covered": len(targets) - len(missing),
+        "verified_unique_receipts": accepted,
+        "missing": [
+            {"operation": operation, "object_sha256": target, "page_sha256": page}
+            for operation, target, page, _ in missing
+        ],
+        "rejected": rejected,
+    }

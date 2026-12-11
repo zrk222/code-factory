@@ -230,6 +230,58 @@ The report measures connector reads, including retries and test calls. Muse
 directory impressions, installs, unique accounts, and retention require
 separate measurements.
 
+## Signed read coverage
+
+An operator can enable proofs on the Code Factory connector by provisioning a
+dedicated Ed25519 signing key at `FACTORY_META_MUSE_RECEIPT_KEY_FILE` or the
+host's private `FACTORY_META_MUSE_RECEIPT_KEY_PEM` environment secret, and setting
+`FACTORY_META_MUSE_POLICY_SHA256` to the approved policy digest. Use the
+`muse-connector` key ID, `code-factory-muse-connector` signer identity and
+`code-factory` issuer. Pin the public trust root with the `muse-read` role.
+Keep the key file in the host's private secret store.
+
+Supply `X-Factory-Muse-Scope: <scope SHA-256>` on a GET of an audit list,
+item, findings, coverage, or repair plan. A successful authorized response
+includes a JSON DSSE envelope in `X-Factory-Muse-Receipt`. The signed
+`factory.muse.read.v1` payload binds the exact scope, policy, operation,
+object digest, account digest, canonical JSON response digest, OAuth read
+scope, observation time, seven-day validation window and privacy notice
+version. It contains no raw audit content or tokens. Denied and excluded
+requests return an HTTP error without coverage evidence. If a client opts in
+and signing is unavailable, that request fails closed. Ordinary reads continue.
+
+A `factory.muse.scope.v1` manifest names `account_sha256`, `policy_sha256`,
+the mission `feature`, its `source_commit`, the exact `trust_root` reference,
+and a nonempty `required` list. Each read names `operation`, `object_sha256`
+and `page_sha256`. The page digest hashes the canonical JSON pair
+`[offset, limit]` for a paged read and JSON `null` for other reads.
+To require a specific response, also
+pin its `payload_sha256`. Use account and object digests from a trusted
+exploratory read to prepare the manifest, then request fresh proofs against
+the final manifest digest. Write the response envelopes to a JSON array.
+
+```text
+factory muse status --scope scope.json --scope-sha256 <sha256> --receipts reads.json --receipts-sha256 <sha256> --json
+```
+
+Assembly verifies coverage when the release contract declares `muse:scope`
+and supplies `evidence["muse:scope"]` with `scope` and `receipts` references.
+A reference contains the workspace-relative `path` and exact `sha256`.
+The release operator supplies the approved scope hash separately in
+`FACTORY_MUSE_RELEASE_SCOPE_SHA256`. This pins the trust root, account,
+policy, mission, commit and required operations before Assembly consumes
+them. Withdraw the pin to stop accepting that scope. Rotate keys by approving
+a new scope with the new trust root and collecting fresh reads.
+| Release blocker | Operator action |
+| --- | --- |
+| `RELEASE_CONTRACT_EVIDENCE_REQUIRED` | Supply the scope and bundle references for the declared stage. |
+| `MUSE_SCOPE_INVALID` | Supply valid workspace files that match the supplied hashes. |
+| `MUSE_SCOPE_UNTRUSTED` | Load the independently approved scope pin. |
+| `MUSE_SCOPE_CANDIDATE_MISMATCH` | Use the scope approved for this mission and source commit. |
+| `MUSE_SCOPE_INCOMPLETE` | Read the coverage report and collect missing reads or replace rejected receipts. |
+This lane covers the Code Factory audit API. Ads, Pages, and other Meta assets
+would require a separate authenticated provider data source.
+
 ## Deployment inputs
 
 Create a dedicated Vercel project from the Code Factory repository root. The

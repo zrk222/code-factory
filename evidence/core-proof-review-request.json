@@ -323,7 +323,6 @@
         "tests/test_cli_bootstrap.py::test_deep_audit_registrar_preserves_runtime_parallelism_bounds"
       ],
       "inputs": [
-        "context/PROGRESS.md",
         ".github/workflows/factory-pr-proof-review.yml",
         "docs/APPFORGE_DEVICE_REALITY.md",
         "docs/APPFORGE_EVIDENCE_KIT.md",
@@ -557,6 +556,81 @@
       ],
       "outputs": [
         ".factory/github-proof-review/core-release-and-q9-results.xml"
+      ],
+      "read_only": true,
+      "safe_to_skip": false
+    },
+    {
+      "name": "appforge-device-release-gate",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "--junitxml=.factory/github-proof-review/appforge-device-release-gate.xml",
+        "tests/test_appforge_device_reality.py::test_android_instrumentation_proof_replays_native_observation",
+        "tests/test_appforge_mobile_evidence.py::test_mobile_release_requires_named_intent_and_current_device_oracles",
+        "tests/test_appforge_mobile_evidence.py::test_mobile_target_cannot_omit_release_evidence_at_ship",
+        "tests/test_appforge_mobile_evidence.py::test_mobile_evidence_does_not_use_ios_passes_for_missing_android_checks",
+        "tests/test_assembly.py::test_mobile_ship_plan_points_a_mobile_target_at_appforge",
+        "tests/test_appforge_mobile_evidence.py::test_mobile_release_rejects_initialized_platform_drift"
+      ],
+      "inputs": [
+        ".github/workflows/appforge-device-proof.yml",
+        "context/PROGRESS.md",
+        "docs/APPFORGE_DEVICE_REALITY.md",
+        "evidence/core-proof-review-request.json",
+        "factoryline/appforge_device_reality.py",
+        "factoryline/appforge_evidence_kit.py",
+        "factoryline/appforge_mobile_evidence.py",
+        "factoryline/assembly.py",
+        "factoryline/release_contract.py",
+        "factoryline/revenueforge.py",
+        "tests/test_appforge_device_reality.py",
+        "tests/test_appforge_mobile_evidence.py",
+        "tests/test_assembly.py"
+      ],
+      "outputs": [
+        ".factory/github-proof-review/appforge-device-release-gate.xml"
+      ],
+      "read_only": true,
+      "safe_to_skip": false
+    },
+    {
+      "name": "muse-signed-read-scope",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "--junitxml=.factory/github-proof-review/muse-signed-read-scope.xml",
+        "tests/test_meta_connector_api.py::test_muse_signed_read_bound_to_scope_account_payload_and_expiry",
+        "tests/test_meta_connector_api.py::test_muse_denied_excluded_and_unconfigured_reads_do_not_receive_proof",
+        "tests/test_meta_connector_api.py::test_muse_signer_rejects_non_read_and_unbound_targets",
+        "tests/test_meta_connector_api.py::test_muse_release_gate_rejects_cross_account_and_missing_reads",
+        "tests/test_enterprise_receipts.py::test_verify_signed_document_binds_payload_and_rejects_tampering",
+        "tests/test_cli_bootstrap.py::test_add_integrations_parser_keeps_sync_preview_and_legacy_alias",
+        "tests/test_deep_audit.py::test_worker_images_ship_entrypoint_import_closure_and_detect_omissions"
+      ],
+      "inputs": [
+        "api/index.py",
+        "context/PROGRESS.md",
+        "evidence/core-proof-review-request.json",
+        "factoryline/cli.py",
+        "factoryline/cli_foundations.py",
+        "factoryline/cli_integrations.py",
+        "factoryline/enterprise_receipts.py",
+        "factoryline/meta_connector_api.py",
+        "factoryline/release_contract.py",
+        "public/meta-connector/privacy.html",
+        "specs/meta-connector-rest-v1.md",
+        "tests/test_cli_bootstrap.py",
+        "tests/test_deep_audit.py",
+        "tests/test_enterprise_receipts.py",
+        "tests/test_meta_connector_api.py"
+      ],
+      "outputs": [
+        ".factory/github-proof-review/muse-signed-read-scope.xml"
       ],
       "read_only": true,
       "safe_to_skip": false

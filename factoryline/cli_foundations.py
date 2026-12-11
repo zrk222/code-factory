@@ -170,8 +170,16 @@ def _add_scaffold_arguments(parser, positional: str) -> None:
 
 
 def add_integrations_parser(sub: Any) -> None:
-    """Register MCP and Junie integration commands without loading adapters."""
+    """Register integration commands without loading adapters."""
     _add_issues_parser(sub)
+    muse = sub.add_parser("muse", help="verify signed connector read coverage")
+    status = muse.add_subparsers(required=True).add_parser("status", aliases=["doctor"])
+    status.add_argument("--root", default=".")
+    status.add_argument("--scope", required=True)
+    status.add_argument("--scope-sha256", required=True)
+    status.add_argument("--receipts", required=True)
+    status.add_argument("--receipts-sha256", required=True)
+    status.add_argument("--json", action="store_true")
     mcp = sub.add_parser("mcp", help="serve or inspect the local read-only MCP adapter")
     mcp_sub = mcp.add_subparsers(required=True, dest="mcp_cmd")
     mcp_status = mcp_sub.add_parser(

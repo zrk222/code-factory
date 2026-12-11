@@ -311,15 +311,15 @@ def receipt_v2_from_v1(
     return validate_receipt_v2(converted)
 
 
-def _load_private_key(path: Path):
+def _load_private_key(source: Path | bytes):
     _require_crypto()
     try:
-        raw = Path(path).read_bytes()
+        raw = source if isinstance(source, bytes) else Path(source).read_bytes()
     except OSError as exc:
         raise EnterpriseReceiptError("E_PRIVATE_KEY_UNAVAILABLE", str(exc)) from exc
     try:
         key = serialization.load_pem_private_key(raw, password=None)
-    except ValueError:
+    except (TypeError, ValueError):
         try:
             key = Ed25519PrivateKey.from_private_bytes(
                 _b64d(raw.decode("ascii").strip(), "private_key")
@@ -370,16 +370,16 @@ def sign_payload(
     payload: dict,
     *,
     payload_type: str,
-    private_key_path: Path,
+    private_key_path: Path | bytes,
     keyid: str,
     identity: str,
     issuer: str,
 ) -> dict:
-    """Create a DSSE envelope or raise EnterpriseReceiptError for invalid signing inputs."""
+    """Sign with a key file or bytes. Raise EnterpriseReceiptError on invalid inputs."""
     _require_crypto()
     if not isinstance(payload, dict):
         raise EnterpriseReceiptError("E_INVALID_PAYLOAD", "payload must be an object")
-    private_key = _load_private_key(Path(private_key_path))
+    private_key = _load_private_key(private_key_path)
     payload_bytes = _canonical(payload)
     signature = private_key.sign(dsse_pae(payload_type, payload_bytes))
     return {

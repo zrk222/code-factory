@@ -481,6 +481,55 @@ def test_mobile_release_requires_named_intent_and_current_device_oracles(tmp_pat
     assert not verify_mobile_evidence_receipt(tmp_path, output)["ok"]
 
 
+def test_mobile_target_cannot_omit_release_evidence_at_ship(tmp_path):
+    from unittest.mock import Mock
+
+    from factoryline.assembly import _AssemblyStage, _assembly_release_evidence_blocked
+    from factoryline.release_contract import verify_release_contract
+    from test_continuation import _release_contract_fixture
+
+    stage = _AssemblyStage(
+        "forgeline", "forge", ["ship", "mobile"], "ship", "forgeline:ship", False, True
+    )
+    contract, _ = _release_contract_fixture(tmp_path, "mobile", [])
+    assert verify_release_contract(tmp_path, "mobile", contract, set())["ok"]
+    _write(tmp_path / "target_manifest.json", {"target_kind": "mobile"})
+    issue = verify_release_contract(tmp_path, "mobile", contract, set())
+    assert issue["marker"] == "RELEASE_CONTRACT_MOBILE_WORKFLOW_REQUIRED"
+    report = {"stages": []}
+    assert _assembly_release_evidence_blocked(tmp_path, "mobile", stage, report, Mock())
+    assert report["halted_at"] == "forgeline:ship"
+    assert report["stages"][0]["marker"] == issue["marker"]
+
+
+def test_mobile_release_rejects_initialized_platform_drift(tmp_path):
+    from factoryline.release_contract import _sha, verify_release_contract
+    from test_continuation import _release_contract_fixture
+
+    candidate, contract, evidence, _ = _mobile_release_workflow_fixture(tmp_path)
+    setup = json.loads(candidate.read_bytes())
+    setup["mobile_workflow"] = {"platform": "android", "framework": "native"}
+    _write(candidate, setup)
+    configured = _write(tmp_path / ".factory/appforge/release-candidate.json", setup)
+    stage = "appforge:mobile-evidence"
+    out = Path("mobile-proof.json")
+    assert verify_mobile_evidence(tmp_path, candidate, contract, evidence, out)["ok"]
+    policy, value = _release_contract_fixture(tmp_path, "mobile", [stage])
+    value.pop("policy_digest")
+    value["evidence"] = {stage: out.as_posix()}
+    value["candidate"] = {
+        "source_version": CANDIDATE["version"],
+        "source_commit": CANDIDATE["source_commit"],
+    }
+    _write(policy, {**value, "policy_digest": _sha(value)})
+    assert verify_release_contract(tmp_path, "mobile", policy, {stage})["ok"]
+    setup["mobile_workflow"]["platform"] = "ios"
+    _write(configured, setup)
+    assert verify_release_contract(tmp_path, "mobile", policy, {stage})["marker"] == (
+        "RELEASE_CONTRACT_MOBILE_WORKFLOW_REQUIRED"
+    )
+
+
 def test_mobile_evidence_normalizes_ios_android_and_store_gates(tmp_path: Path) -> None:
     candidate, contract = _candidate(tmp_path), _contract(tmp_path)
     receipt = verify_mobile_evidence(
@@ -604,6 +653,24 @@ def test_mobile_evidence_does_not_use_android_passes_for_missing_ios_checks(
     assert receipt["ok"] is False
     assert any(
         "ios:ios_native lacks passed evidence" in item["detail"]
+        for item in receipt["findings"]
+    )
+
+
+def test_mobile_evidence_does_not_use_ios_passes_for_missing_android_checks(tmp_path):
+    candidate, contract = _candidate(tmp_path), _contract(tmp_path)
+    evidence = _evidence(tmp_path, contract)
+    value = json.loads(evidence.read_bytes())
+    value["reports"] = [
+        report for report in value["reports"] if report["platforms"] != ["android"]
+    ]
+    _write(evidence, value)
+    receipt = verify_mobile_evidence(
+        tmp_path, candidate, contract, evidence, Path("blocked.json")
+    )
+    assert not receipt["ok"]
+    assert any(
+        item["code"] == "APPFORGE_MOBILE_EVIDENCE_ANDROID_TOOL_MISSING"
         for item in receipt["findings"]
     )
 
