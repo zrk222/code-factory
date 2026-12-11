@@ -557,6 +557,16 @@ def test_offline_app_is_bound_to_the_validated_release_wheel():
     assert gate["if"] == "${{ inputs.release_tag == 'v0.52.7' }}"
     assert "scripts/build_factory_app.sh dist/*.whl" in gate["run"]
     assert "factory doctor --strict --json" in gate["run"]
+
+    parser_setup = next(
+        step
+        for step in validate
+        if step.get("name") == "Install the pinned TypeScript parser for the app smoke"
+    )
+    assert validate.index(parser_setup) < validate.index(gate)
+    assert parser_setup["if"] == gate["if"]
+    assert "typescript@5.9.3" in parser_setup["run"]
+    assert 'NODE_PATH="$RUNNER_TEMP/factory-app-parser/node_modules"' in gate["run"]
     assert "factory appforge --help" in gate["run"]
 
     assert "dist/code-factory-app-v0.52.7.zip" in gate["run"]
