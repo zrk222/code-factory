@@ -155,10 +155,16 @@ def test_invalid_saved_mobile_settings_leave_no_kit(tmp_path):
 
 def test_completed_portable_kit_hands_off_to_dossier_and_detects_stale_capture(
     tmp_path,
+    monkeypatch,
 ):
     """Run _write_mobile_kit and _seal_kit through the public kit path, then replay real verifier decisions."""
-    from factoryline.appforge_design import appforge_next
+    from factoryline import appforge_design, appforge_mobile_evidence
+    from factoryline.adoption import _t3_mission_delivery
+    from factoryline.appforge_design import appforge_checkpoint_delivery, appforge_next
     from factoryline.appforge_mobile_evidence import verify_mobile_evidence
+    from factoryline.cli_revenue import _command_appforge_status
+    from factoryline.studio import studio_delivery_evidence
+    from types import SimpleNamespace
     from test_appforge_mobile_evidence import _mobile_release_workflow_fixture
 
     candidate, _, observed, screenshot = _mobile_release_workflow_fixture(tmp_path)
@@ -194,10 +200,62 @@ def test_completed_portable_kit_hands_off_to_dossier_and_detects_stale_capture(
         ),
     )
     assert receipt["ok"], receipt["findings"]
+    sibling = files["candidate"].parent.parent / "old-release"
+    sibling.mkdir()
+    _write(sibling / "mobile-evidence-receipt.json", {"fixture": "unrelated receipt"})
+    checked = []
+
+    def verify_one(root, path):
+        checked.append(path.relative_to(tmp_path).as_posix())
+        return verify_mobile_evidence_receipt(root, path)
+
+    def unexpected_full_projection(*args, **kwargs):
+        pytest.fail("The selected mobile kit does not need the legacy stage inventory")
+
+    verify_mobile_evidence_receipt = (
+        appforge_mobile_evidence.verify_mobile_evidence_receipt
+    )
+    monkeypatch.setattr(
+        appforge_mobile_evidence, "verify_mobile_evidence_receipt", verify_one
+    )
+    status = _command_appforge_status(SimpleNamespace(stage=None, brief=True), tmp_path)
+    assert status["stages"]["mobile-evidence"]["path"] == receipt["path"]
+    assert status["next"]["stage"] == "dossier"
+    assert checked == [receipt["path"]]
+    checked.clear()
+    monkeypatch.setattr(
+        appforge_design, "appforge_design_projection", unexpected_full_projection
+    )
     ready = appforge_next(tmp_path)
     assert ready["stage"] == "dossier" and ready["human_required"]
     assert ready["argv"][3] == kit["artifacts"]["dossier_input"]
     assert not (tmp_path / ready["argv"][5]).exists()
+    assert checked == [receipt["path"]]
+    studio = studio_delivery_evidence(tmp_path)
+    assert studio["state"] == "verified"
+    assert studio["delivery_evidence"]["path"] == receipt["path"]
+    fallback = tmp_path / ".factory/appforge/release-candidate.json"
+    fallback.write_bytes(files["candidate"].read_bytes())
+    head = kit["candidate"]["source_commit"]
+    mission = _t3_mission_delivery(tmp_path, head, head)
+    assert mission["state"] == "verified" and mission["receipt_path"] == receipt["path"]
+    assert checked == [receipt["path"]] * 3
+    duplicated = files["candidate"].with_name("copied-candidate.json")
+    duplicated.write_bytes(files["candidate"].read_bytes())
+    wrong_candidate_receipt = files["candidate"].with_name(
+        "mobile-evidence-receipt_999.json"
+    )
+    wrong = verify_mobile_evidence(
+        tmp_path,
+        duplicated,
+        files["mobile_contract"],
+        files["mobile_input"],
+        wrong_candidate_receipt,
+    )
+    assert wrong["ok"], wrong["findings"]
+    assert studio_delivery_evidence(tmp_path)["state"] == "blocked"
+    assert _t3_mission_delivery(tmp_path, head, head)["state"] == "blocked"
+    wrong_candidate_receipt.unlink()
     (tmp_path / ready["argv"][5]).write_bytes(b"existing dossier")
     verify = appforge_next(tmp_path)
     assert verify["inputs_missing"] == ["--expected-root"]
@@ -205,6 +263,17 @@ def test_completed_portable_kit_hands_off_to_dossier_and_detects_stale_capture(
     screenshot.write_bytes(b"changed capture")
     stale = appforge_next(tmp_path)
     assert stale["stage"] == "mobile-evidence" and stale["state"] == "blocked"
+    assert "selected_delivery_evidence" not in stale
+    assert studio_delivery_evidence(tmp_path)["delivery_evidence"] is None
+    mission = _t3_mission_delivery(tmp_path, head, head)
+    assert mission["state"] == "blocked" and "receipt_path" not in mission
+    fallback_input = json.loads(fallback.read_bytes())
+    fallback_input["mobile_workflow"]["framework"] = "flutter"
+    _write(fallback, fallback_input)
+    assert appforge_checkpoint_delivery(tmp_path, fallback_input) == {
+        "delivery_state": "awaiting_evidence"
+    }
+    assert _t3_mission_delivery(tmp_path, head, head)["state"] == "awaiting_evidence"
 
 
 def test_evidence_kit_binds_templates_to_one_candidate_and_user_design_input(

@@ -14,22 +14,46 @@ from factoryline.cli import main
 
 
 def test_equivalent_token_delta_keeps_unknown_zero_and_negative_distinct():
-    from factoryline.savings import equivalent_token_delta
+    from factoryline.savings import equivalent_token_counts, equivalent_token_delta
 
     row = {
         "equivalence": {"asserted": True, "evidence_sha256": "a" * 64},
         "baseline": {"tokens": 10},
         "factory": {"tokens": 11},
     }
+    assert equivalent_token_counts(row) == (10, 11)
     assert equivalent_token_delta(row) == -1
     row["factory"]["tokens"] = 10
     assert equivalent_token_delta(row) == 0
     for unusable in (None, True, -1, "10"):
         row["factory"]["tokens"] = unusable
+        assert equivalent_token_counts(row) is None
         assert equivalent_token_delta(row) is None
     row["factory"]["tokens"] = 0
     row["equivalence"]["asserted"] = False
     assert equivalent_token_delta(row) is None
+
+
+def test_register_savings_cli_rejects_two_sources_for_the_same_arm():
+    from argparse import ArgumentParser
+    from factoryline.savings import register_savings_cli
+
+    parser = ArgumentParser()
+    register_savings_cli(parser.add_subparsers(dest="cmd"))
+    command = [
+        "savings",
+        "record",
+        "run",
+        "--baseline-elapsed-ms",
+        "100",
+        "--factory-elapsed-ms",
+        "95",
+        "--baseline-usage-json",
+        "baseline.json",
+    ]
+    assert parser.parse_args([*command, "--factory-tokens", "5"]).factory_tokens == 5
+    with pytest.raises(SystemExit, match="2"):
+        parser.parse_args([*command, "--baseline-tokens", "10"])
 
 
 def test_exact_pair_computes_signed_time_token_and_cost_savings(tmp_path):
@@ -252,3 +276,55 @@ def test_savings_cli_refuses_unproven_equivalence(tmp_path, capsys):
     )
     failure = json.loads(capsys.readouterr().err)
     assert failure["code"] == "EQUIVALENCE_EVIDENCE_REQUIRED"
+
+
+def test_savings_cli_compares_exact_usage_files_and_keeps_their_digests(
+    tmp_path, capsys
+):
+    from hashlib import sha256
+    from factoryline.run_metrics import RUN_SCHEMA
+
+    baseline = tmp_path / "baseline.json"
+    factory = tmp_path / "factory.json"
+    usage = {"quality": "exact", "model_calls": 4, "tokens_in": 350, "tokens_out": 150}
+    baseline.write_text(
+        json.dumps({**usage, "private": "private baseline prompt"}), encoding="utf-8"
+    )
+    factory.write_text(
+        json.dumps({"schema": RUN_SCHEMA, "usage": {**usage, "tokens_in": 90}}),
+        encoding="utf-8",
+    )
+    proof = tmp_path / "comparison.txt"
+    proof.write_text("Same assertions passed in both runs.", encoding="utf-8")
+    args = [
+        "savings",
+        "record",
+        "usage-compare",
+        "--root",
+        str(tmp_path),
+        "--baseline-elapsed-ms",
+        "100",
+        "--factory-elapsed-ms",
+        "100",
+        "--baseline-usage-json",
+        str(baseline),
+        "--factory-usage-json",
+        str(factory),
+        "--equivalent-outcome",
+        "--evidence",
+        str(proof),
+        "--json",
+    ]
+    assert main(args) == 0
+    output = capsys.readouterr().out
+    receipt = json.loads(output)
+    assert receipt["savings"]["tokens_saved"] == 260
+    assert (
+        receipt["baseline"]["usage"]["source_sha256"]
+        == sha256(baseline.read_bytes()).hexdigest()
+    )
+    assert receipt["factory"]["usage"]["tokens_in"] == 90
+    assert "private baseline prompt" not in output
+    baseline.write_text(json.dumps({**usage, "quality": "estimated"}), encoding="utf-8")
+    assert main([*args, "--replace"]) == 2
+    assert json.loads(capsys.readouterr().err)["code"] == "USAGE_INVALID"

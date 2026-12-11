@@ -420,7 +420,7 @@ def create_fastlane_capture_contract(
     surface_matrix_path: Path,
     storefront_story_path: Path,
     contract_path: Path,
-    out_path: Path,
+    out_path: Path | None,
 ) -> dict[str, Any]:
     """Seal a capture-only Fastlane handoff without invoking any external tool."""
     workspace = Path(root).resolve()
@@ -526,6 +526,8 @@ def create_fastlane_capture_contract(
         "claim_boundary": "Static local configuration and source binding only. The contract, hashing, audit, receipt, CLI, Graph Ops, and MCP status are Windows-operable. It does not establish that Xcode, simulators, devices, Fastlane, UI tests, accessibility, raw captures, frames, screenshots, Store media, TestFlight, App Review, or Apple approval work. Framing is presentation-only and cannot substantiate a product claim; output must be reviewed against the sealed storefront story separately.",
     }
     receipt = {**core, "receipt_sha256": _sha(core)}
+    if out_path is None:
+        return receipt
     target = _local(workspace, out_path, exists=False)
     if target.exists():
         raise RevenueForgeError(

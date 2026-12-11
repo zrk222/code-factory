@@ -6,9 +6,20 @@ import json
 import os
 import stat
 from pathlib import Path
+from threading import Lock
 from typing import Any
 
 from . import sha256_hex as _guided_digest
+
+
+_ORACLE_INPUTS = {
+    "facts": ("facts.json", 16_384),
+    "artifact": ("decision.py", 1_048_576),
+    "signature": ("decision.py.sig", 4096),
+    "public_key": ("issuer.ed25519", 32),
+}
+_ORACLE_REPLAY_CACHE: set[tuple] = set()
+_ORACLE_REPLAY_LOCK = Lock()
 
 
 class StudioRequestError(ValueError):
@@ -185,7 +196,7 @@ def _decision_proof(
 
 
 def verify_hsf_decision(root: Path, path: Path) -> dict:
-    """Recheck the HSF receipt and its bound artifacts without compiling or running them."""
+    """Recheck the HSF receipt and replay its pinned signed oracle when required."""
     path = _guided_path(root, _guided_rel(root, path), required=True)
     proof_bytes = _guided_read(path)
     record = json.loads(proof_bytes)
@@ -212,11 +223,41 @@ def verify_hsf_decision(root: Path, path: Path) -> dict:
     changed, bound = _decision_inputs(root, record)
     if changed:
         return {**row, "state": "drifted", "changed": changed}
-    return {
+    verified = {
         **row,
         **_decision_status(
             record, bound, _decision_coverage, _decision_proof, _decision_rows
         ),
+    }
+    return _decision_oracle_status(root, record, verified)
+
+
+def _decision_oracle_status(root: Path, record: dict, row: dict) -> dict:
+    """Recheck declared oracle evidence and expose its review state without facts."""
+    source = root / row["source"]
+    manifest = source.with_name(source.name + ".oracle.json")
+    saved = record.get("oracle_replay", {})
+    if not (saved or manifest.exists() or manifest.is_symlink()):
+        return row
+    current = saved
+    if saved.get("state") == "verified":
+        current = _decision_oracle(
+            root, source, record, replays=1, expected_manifest=saved["manifest_sha256"]
+        )
+        if current == saved:
+            row["input_sha256"][current["manifest"]] = current["manifest_sha256"]
+            return {**row, "oracle_replay": current}
+    return {
+        **row,
+        "state": "blocked",
+        "changed": ["oracle replay"],
+        "oracle_replay": {
+            "state": "blocked",
+            "next_action": current.get(
+                "next_action",
+                "Review the pinned oracle evidence and recompile the table.",
+            ),
+        },
     }
 
 
@@ -265,4 +306,163 @@ def _decision_status(record, bound, coverage, prove, declared_rows):
         "compiler": record["compiler"],
         "decision_rows": len(rows),
         "uncovered_rows": uncovered,
+    }
+
+
+def _oracle_object(pairs: list[tuple[str, object]]) -> dict:
+    data = dict(pairs)
+    if len(data) != len(pairs):
+        raise ValueError("duplicate oracle fields")
+    return data
+
+
+def _oracle_pins(raw: bytes, source_hash: str) -> dict:
+    import re
+
+    data = json.loads(raw, object_pairs_hook=_oracle_object)
+    digests = {"source_sha256", "expected_output_sha256", *_ORACLE_INPUTS}
+    if (
+        not isinstance(data, dict)
+        or set(data) != {"schema", *digests}
+        or data["schema"] != "factory.hsf-oracle-pins.v1"
+        or data["source_sha256"] != source_hash
+        or any(
+            not isinstance(data[key], str)
+            or not re.fullmatch(r"[a-f0-9]{64}", data[key])
+            for key in digests
+        )
+    ):
+        raise ValueError("invalid oracle pins for this table")
+    return data
+
+
+def _oracle_files(root: Path, source: Path, workflow: str, pins: dict) -> dict:
+    from . import sha256_hex
+
+    folder = source.parent.parent / "oracle-evidence" / workflow
+    evidence = {}
+    for name, (filename, limit) in _ORACLE_INPUTS.items():
+        relative = (folder / filename).relative_to(root).as_posix()
+        raw = _guided_read(_guided_path(root, relative, required=True), limit)
+        if sha256_hex(raw) != pins[name]:
+            raise ValueError(f"oracle {name} differs from its pin")
+        evidence[name] = raw
+    return evidence
+
+
+def _oracle_fields(raw: bytes) -> dict:
+    fields = json.loads(raw, object_pairs_hook=_oracle_object)
+    if (
+        not isinstance(fields, dict)
+        or len(fields) > 64
+        or any(
+            len(name) > 96 or type(value) not in (str, int, bool)
+            for name, value in fields.items()
+        )
+    ):
+        raise ValueError("oracle facts must be bounded scalar inputs")
+    return fields
+
+
+def _oracle_replay(stage: Path, fields: dict, pins: dict) -> str:
+    from hsf.runtime import Orchestrator
+
+    from . import canonical_sha
+
+    artifact = stage / _ORACLE_INPUTS["artifact"][0]
+    result = Orchestrator(
+        artifact,
+        audit_path=stage / "replay.jsonl",
+        trusted_public_key=stage / _ORACLE_INPUTS["public_key"][0],
+        expected_sha=pins["artifact"],
+        structured_only=True,
+    ).run_structured(fields)
+    return canonical_sha({"status": result.status, "reason": result.reason})
+
+
+def _oracle_outputs(evidence: dict, pins: dict, replays: int) -> list[str]:
+    from tempfile import TemporaryDirectory
+
+    fields = _oracle_fields(evidence["facts"])
+    with TemporaryDirectory(prefix="factory-hsf-oracle-") as directory:
+        stage = Path(directory)
+        for name in ("artifact", "signature", "public_key"):
+            (stage / _ORACLE_INPUTS[name][0]).write_bytes(evidence[name])
+        return [_oracle_replay(stage, fields, pins) for _ in range(replays)]
+
+
+def _verified_oracle_output(
+    manifest_sha256: str, evidence: dict, pins: dict, replays: int, *, readback: bool
+) -> str:
+    from hsf.runtime import Orchestrator
+
+    key = (
+        manifest_sha256,
+        Orchestrator.run_structured,
+        _oracle_replay,
+        _oracle_outputs,
+    )
+    expected = pins["expected_output_sha256"]
+    with _ORACLE_REPLAY_LOCK:
+        if readback and key in _ORACLE_REPLAY_CACHE:
+            return expected
+    if _oracle_outputs(evidence, pins, replays) != [expected] * replays:
+        raise ValueError("oracle output differs from expected decision")
+    with _ORACLE_REPLAY_LOCK:
+        if len(_ORACLE_REPLAY_CACHE) >= 64:
+            _ORACLE_REPLAY_CACHE.clear()
+        _ORACLE_REPLAY_CACHE.add(key)
+    return expected
+
+
+def _decision_oracle(
+    root: Path,
+    source: Path,
+    record: dict,
+    replays: int,
+    *,
+    expected_manifest: str | None = None,
+) -> dict:
+    """Check an opt-in oracle and emit only its checkpoint pin and replay digest."""
+    from . import sha256_hex
+
+    path = source.with_name(source.name + ".oracle.json")
+    relative = path.relative_to(root).as_posix()
+    reason = "Review the oracle pin manifest for this table."
+    try:
+        path = _guided_path(root, relative)
+        if not path.exists():
+            return {}
+        raw = _guided_read(path, 4096)
+        digest = sha256_hex(raw)
+        if expected_manifest is not None and digest != expected_manifest:
+            raise ValueError("oracle manifest changed after verification")
+        pins = _oracle_pins(raw, record["source"]["sha256"])
+        reason = "Restore the pinned facts, artifact, signature and public key."
+        evidence = _oracle_files(root, source, record["workflow"], pins)
+        if pins["artifact"] != record["artifact"]["sha256"]:
+            raise ValueError("signed artifact differs from compiled table")
+        reason = "Verify the approved artifact signature and replay expected output."
+        output = _verified_oracle_output(
+            digest, evidence, pins, replays, readback=expected_manifest is not None
+        )
+    except ImportError:
+        return {
+            "state": "blocked",
+            "manifest": relative,
+            "next_action": "Install the Code Factory factory extra for signed HSF replay.",
+        }
+    except (
+        OSError,
+        RuntimeError,
+        TypeError,
+        ValueError,
+        StudioRequestError,
+    ):
+        return {"state": "blocked", "manifest": relative, "next_action": reason}
+    return {
+        "state": "verified",
+        "manifest": relative,
+        "manifest_sha256": digest,
+        "output_sha256": output,
     }

@@ -98,6 +98,63 @@ hash-valid gate receipts plus a current Oracle authority receipt for the same ca
 
 See [Submission Assurance](APPFORGE_SUBMISSION_ASSURANCE.md) for the final
 Markdown/PDF dossier command and its strict authority boundary.
+# Returning evidence from mobile CI
+
+Run the build or capture in your existing CI account. Have that workflow export
+the completed artifacts into the AppForge workspace with relative paths and SHA-256
+digests. Keep credentials and URLs with signed query strings in the CI account.
+
+On a strict Mobile Evidence contract, add a `provider_preflights` map. Each key
+selects a required provider and platform, and its value is a reviewed
+`{"path": "...", "sha256": "..."}` reference. Add the matching `provider_results`
+map to the Mobile Evidence input after CI finishes. The export shape is defined
+in the [AppForge evidence schema](schemas/factory.appforge.evidence.schema.json).
+
+In the CI job, write a `factory.appforge.provider-export-plan.v1` with the
+observed candidate, provider, platform, `status: completed`, run ID, reviewed
+`preflight_sha256`, and observed `identity`. Use file paths for `binary` and
+each named `artifacts` entry. One command hashes those files, writes the export
+and prints the reference to put under `provider_results`.
+
+```sh
+factory appforge ci-export --candidate release-candidate.json \
+  --plan exports/completed-build.json --out exports/provider-return.json --json
+```
+
+In Studio, choose **Check release evidence** to see the next action and copy
+its command. The delivery check refreshes on demand so background telemetry
+does not repeatedly read build artifacts.
+AppForge, Studio and the local T3 mission check the newest mobile receipt
+inside the selected kit. If that receipt or its inputs have changed, review the
+current evidence before moving on to the dossier.
+
+| Key | Reviewed preflight | Completed CI export |
+| --- | --- | --- |
+| `eas:ios` | Receipt from `factory appforge eas` | Completed build ID, build profile, submission profile and App Store Connect app ID, matching IPA, and build report. |
+| `codemagic:ios`, `codemagic:android` | `factory.appforge.codemagic-preflight.v1` document with candidate, `config` reference to `codemagic.yaml`, and a named workflow | Completed build ID, workflow name, matching binary, and build report. Use the actual CI commit as the candidate source commit. |
+| `fastlane:ios` | Capture receipt from `factory appforge fastlane-capture` | Completed capture ID, capture mode, matching IPA, and reviewed `media_contract` and `media_evidence` references. Raw frames must cover the exact sealed set and capture IDs. |
+
+EAS identity uses the keys `build`, `submit`, and `asc_app_id`. Codemagic uses
+`workflow`. Fastlane uses `capture_mode`. EAS and Codemagic require a
+`build_report` artifact and can include `test_report`, `update_manifest`, and
+`submission_report` as supporting artifacts. A submission report records
+supplied evidence and grants no store authority. Use file bytes for the
+digest instead of a provider's metadata checksum.
+
+```sh
+factory appforge mobile-evidence --candidate .factory/appforge/kit-42/release-candidate.json \
+  --contract .factory/appforge/kit-42/mobile-contract.json \
+  --evidence .factory/appforge/kit-42/observations.json
+factory appforge next
+```
+
+The command checks that completed exports match the preflight, current inputs,
+candidate and independently identified platform binary. Fastlane also replays
+Store Media against the exported frames. Device First Proof still supplies
+the device assertions for an explicit release workflow. The verified provider
+references become part of the mobile receipt and its dossier replay. An absent
+or changed export blocks a required provider. Treat the source and accuracy
+of each CI export as properties of the producer and its trust controls.
 
 ## Mobile and agent assurance implementation plan
 
@@ -127,3 +184,14 @@ Architect verdict: PASS
 - [ ] T13 | slice=factoryline | files=factoryline/appforge_device_reality.py,factoryline/release_contract.py,factoryline/appforge_evidence_kit.py,factoryline/appforge_design.py | verify=`python -m pytest -q tests/test_appforge_device_reality.py tests/test_appforge_evidence_kit.py tests/test_appforge_design.py tests/test_appforge_mobile_evidence.py` | Check device imports, explicit mobile release gates, and the kit handoff.
 - [ ] T14 | slice=tests | files=tests/test_appforge_device_reality.py,tests/test_appforge_evidence_kit.py,tests/test_appforge_design.py | verify=`python -m pytest -q tests/test_appforge_device_reality.py tests/test_appforge_evidence_kit.py tests/test_appforge_design.py` | Verify named device failures, invalid oracle bytes and mobile next actions.
 - [ ] T15 | slice=docs | files=docs/schemas/factory.appforge.evidence.schema.json,docs/T3_CODE.md | verify=`python -m json.tool docs/schemas/factory.appforge.evidence.schema.json` | Publish producer schema definitions and Kotlin host scope in source documentation.
+- [ ] T16 | slice=factoryline | files=factoryline/appforge_eas.py,factoryline/appforge_mobile_evidence.py,factoryline/appforge_fastlane_capture.py,factoryline/appforge_store_media.py | verify=`python -m pytest -q tests/test_appforge_mobile_evidence.py` | Replay provider continuity inside Mobile Evidence.
+- [ ] T17 | slice=factoryline | files=factoryline/adoption.py,factoryline/studio.py,factoryline/cli_studio.py | verify=`python -m pytest -q tests/test_studio.py tests/test_adoption.py` | Project current delivery and pinned decision evidence into T3.
+- [ ] T18 | slice=tests | files=tests/test_appforge_mobile_evidence.py,tests/test_studio.py,tests/test_appforge_eas.py,tests/test_appforge_submission_assurance.py | verify=`python -m pytest -q tests/test_appforge_mobile_evidence.py tests/test_studio.py tests/test_adoption.py` | Test accepted evidence, missing inputs and stale checkpoints.
+- [ ] T19 | slice=docs | files=docs/APPFORGE_EVIDENCE_KIT.md,docs/T3_CODE.md,docs/schemas/factory.appforge.evidence.schema.json | verify=`git diff --check` | Document the CI export and mission handoff.
+- [ ] T20 | slice=evidence | files=evidence/core-proof-review-request.json | verify=`python -m pytest -q tests/test_github_proof_review.py` | Bind the follow-up to focused proof inputs.
+- [ ] T21 | slice=factoryline | files=factoryline/appforge_eas.py,factoryline/cli_revenue.py | verify=`python -m pytest -q tests/test_appforge_eas.py` | Pack CI producer metadata and local artifact hashes in one command.
+- [ ] T22 | slice=factoryline | files=factoryline/studio.py,factoryline/cli_studio.py | verify=`python -m pytest -q tests/test_studio.py` | Explain gate state and add on-demand mobile and HSF inspection.
+- [ ] T23 | slice=scripts | files=scripts/t3_checkpoint_projection.mjs,scripts/t3_checkpoint_projection.test.mjs | verify=`node --test scripts/t3_checkpoint_projection.test.mjs` | Show checkpoint-bound decision and delivery results in a compact human summary.
+- [ ] T24 | slice=docs | files=docs/APPFORGE_EVIDENCE_KIT.md,docs/T3_CODE.md | verify=`git diff --check` | Document the one-command exports and T3 mission readback.
+- [ ] T25 | slice=tests | files=tests/test_studio.py,tests/test_appforge_eas.py | verify=`python -m pytest -q tests/test_studio.py tests/test_appforge_eas.py` | Verify CI-export, shadow, and UI recovery paths.
+- [ ] T26 | slice=factoryline | files=factoryline/adoption.py,factoryline/appforge_design.py,factoryline/appforge_mobile_evidence.py,factoryline/studio.py | verify=`python -m pytest -q tests/test_appforge_evidence_kit.py tests/test_appforge_design.py tests/test_appforge_mobile_evidence.py tests/test_studio.py` | Recheck only the selected mobile kit and show its result in AppForge, Studio and the T3 checkpoint.

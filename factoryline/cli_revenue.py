@@ -462,6 +462,7 @@ APPFORGE_SHORT_NAMES = {
     "submission-assurance": "submission-assurance",
     "rehearse": "appforge-rehearse",
     "mobile-evidence": "appforge-mobile-evidence",
+    "ci-export": "appforge-ci-export",
     "dossier": "appforge-dossier",
     "outcomes": "appforge-outcomes",
     "device-first-proof": "appforge-device-first-proof",
@@ -470,6 +471,14 @@ _APPFORGE_COMMANDS = frozenset(APPFORGE_SHORT_NAMES.values())
 
 
 def _add_appforge_evidence_commands(sub: Any) -> None:
+    export = sub.add_parser(
+        "appforge-ci-export", help="bind completed CI artifact files to a mobile export"
+    )
+    export.add_argument("--plan", required=True)
+    export.add_argument("--candidate", required=True)
+    export.add_argument("--out", required=True)
+    export.add_argument("--root", default=".")
+    export.add_argument("--json", action="store_true")
     dossier = sub.add_parser(
         "appforge-dossier", help="seal or independently verify a mobile release dossier"
     )
@@ -823,6 +832,14 @@ def _command_appforge_submission_integrity(args: Any, root: Path) -> dict:
     return payload
 
 
+def _command_appforge_ci_export(args: Any, root: Path) -> dict:
+    from .appforge_eas import pack_provider_return
+
+    return pack_provider_return(
+        root, Path(args.plan), Path(args.candidate), Path(args.out)
+    )
+
+
 def _command_appforge_mobile_evidence(args: Any, root: Path) -> dict:
     from .appforge_mobile_evidence import verify_mobile_evidence
 
@@ -1072,6 +1089,7 @@ _COMMANDS = {
     "appforge-fastlane-capture": _command_appforge_fastlane_capture,
     "appforge-submission-integrity": _command_appforge_submission_integrity,
     "appforge-mobile-evidence": _command_appforge_mobile_evidence,
+    "appforge-ci-export": _command_appforge_ci_export,
     "appforge-dossier": _command_appforge_dossier,
     "appforge-outcomes": _command_appforge_outcomes,
     "appforge-device-first-proof": _command_appforge_device_first_proof,
@@ -1090,6 +1108,10 @@ def _render_text_command(command: str, payload: dict, root: Path | None = None) 
         print(f"receipt     : {payload['receipt_sha256']}")
     if command == "appforge-advance":
         _print_advance(payload)
+    if command == "appforge-ci-export":
+        print(f"Add under provider_results[{payload['provider']}]:")
+        print(json.dumps(payload["reference"], sort_keys=True))
+        print(payload["next_action"])
     if command in {"appforge-status", "appforge-next"}:
         from .appforge_design import appforge_status_lines
 
@@ -1159,7 +1181,7 @@ def _print_blocked_reasons(payload: dict) -> None:
 
 def _print_appforge_next(command: str, root: Path) -> None:
     """After an AppForge producer, print the chain's next step so `next` need not be run separately."""
-    if command not in _APPFORGE_COMMANDS:
+    if command not in _APPFORGE_COMMANDS or command == "appforge-ci-export":
         return
     from .appforge_design import _next_line, appforge_next
 
