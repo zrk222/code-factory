@@ -584,6 +584,11 @@ def test_offline_app_is_bound_to_the_validated_release_wheel():
     )
     assert asset in sign["run"]
     assert "!= wheel.read_bytes()" in sign["run"]
+
+    assert "rekor_args=(--rekor-version 2)" in sign["run"]
+    assert 'sign --bundle "$bundle" "${rekor_args[@]}"' in sign["run"]
+    assert '--cert-identity "$CERT_IDENTITY"' in sign["run"]
+    assert '--cert-oidc-issuer "$CERT_OIDC_ISSUER"' in sign["run"]
     assert any(step.get("with", {}).get("subject-path") == asset for step in publish)
     publisher = next(
         step
