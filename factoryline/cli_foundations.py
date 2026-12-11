@@ -352,6 +352,394 @@ def _add_issues_parser(sub):
     )
 
 
+def add_github_parser(sub: Any) -> None:
+    """Register GitHub context and advisory proof-review commands."""
+    github = sub.add_parser(
+        "github",
+        help="read connected GitHub context or prepare evidence-bound advisory reviews",
+    )
+    github_sub = github.add_subparsers(required=True, dest="github_cmd")
+    workflow_sync = github_sub.add_parser(
+        "workflow-sync",
+        help="read a connected GitHub issue/PR and persist its local workflow state; no dispatch",
+    )
+    workflow_sync.add_argument("--root", default=".")
+    workflow_sync.add_argument(
+        "--account", required=True, help="allowed authenticated GitHub login"
+    )
+    workflow_sync.add_argument(
+        "--repository", required=True, help="allowed owner/repository"
+    )
+    workflow_sync.add_argument("--number", type=int, required=True)
+    workflow_sync.add_argument(
+        "--kind", choices=["issue", "pull_request"], default="issue"
+    )
+    workflow_sync.add_argument("--json", action="store_true")
+    history = github_sub.add_parser(
+        "workflow-history",
+        help="inspect persisted local transitions; no network or replay",
+    )
+    history.add_argument("--root", default=".")
+    history.add_argument("--account", required=True)
+    history.add_argument("--repository", required=True)
+    history.add_argument("--source-key", required=True)
+    history.add_argument("--after", type=int, default=0)
+    history.add_argument("--limit", type=int, default=50)
+    history.add_argument("--json", action="store_true")
+    github_overview = github_sub.add_parser(
+        "overview",
+        help="read a bounded overview for this workspace's connected GitHub repository",
+    )
+    github_overview.add_argument("--root", default=".")
+    github_overview.add_argument(
+        "--limit", type=int, default=30, help="maximum rows per section (1-100)"
+    )
+    github_overview.add_argument("--json", action="store_true")
+    github_proof_review = github_sub.add_parser(
+        "proof-review",
+        help="compile a Diff-to-Proof Review into an advisory Check/comment payload",
+    )
+    github_proof_review.add_argument("--root", default=".")
+    github_proof_review.add_argument("--base", default="main")
+    github_proof_review.add_argument(
+        "--changed",
+        action="append",
+        default=[],
+        help="workspace-relative changed path; repeat as needed",
+    )
+    github_proof_review.add_argument(
+        "--head-sha",
+        required=True,
+        help="exact 40-character lowercase pull-request head SHA",
+    )
+    github_proof_review.add_argument(
+        "--out-dir",
+        help="explicit local directory for JSON and Markdown payload artifacts",
+    )
+    github_proof_review.add_argument("--json", action="store_true")
+    github_plan_proof = github_sub.add_parser(
+        "plan-proof-review",
+        help="compile Plan-to-Proof facts into one advisory Check/comment payload",
+    )
+    github_plan_proof.add_argument(
+        "--plan", required=True, help="factory.agent_plan.v1 JSON path"
+    )
+    github_plan_proof.add_argument("--root", default=".")
+    github_plan_proof.add_argument("--base", default="main")
+    github_plan_proof.add_argument(
+        "--changed",
+        action="append",
+        default=[],
+        help="workspace-relative changed path; repeat as needed",
+    )
+    github_plan_proof.add_argument(
+        "--head-sha",
+        required=True,
+        help="exact 40-character lowercase pull-request head SHA",
+    )
+    github_plan_proof.add_argument(
+        "--out-dir",
+        help="explicit local directory for JSON and Markdown payload artifacts",
+    )
+    github_plan_proof.add_argument("--json", action="store_true")
+    github_policy_snapshot = github_sub.add_parser(
+        "policy-snapshot",
+        help="validate a supplied local GitHub policy snapshot without a network call",
+    )
+    github_policy_snapshot.add_argument(
+        "snapshot", help="factory.github_policy_snapshot.v1 JSON path"
+    )
+    github_policy_snapshot.add_argument("--json", action="store_true")
+    github_assurance = github_sub.add_parser(
+        "assurance-dossier",
+        help="join local proof review and supplied policy snapshots into merge evidence",
+    )
+    github_assurance.add_argument(
+        "--proof-review", required=True, help="factory.github_proof_review.v1 JSON path"
+    )
+    github_assurance.add_argument(
+        "--policy-snapshot",
+        required=True,
+        help="current factory.github_policy_snapshot.v1 JSON path",
+    )
+    github_assurance.add_argument(
+        "--baseline-policy-snapshot",
+        help="previous comparable policy snapshot JSON path",
+    )
+    github_assurance.add_argument(
+        "--exception",
+        action="append",
+        default=[],
+        help="named expiring exception JSON path; repeat as needed",
+    )
+    github_assurance.add_argument(
+        "--out-dir",
+        help="explicit local directory for dossier JSON, Markdown, and Mermaid artifacts",
+    )
+    github_assurance.add_argument(
+        "--require-aligned",
+        action="store_true",
+        help="exit non-zero after writing when baseline or high drift needs human action",
+    )
+    github_assurance.add_argument("--json", action="store_true")
+
+
+def add_deep_audit_parser(sub: Any) -> None:
+    """Register senior-audit commands without loading audit engines."""
+    deep = sub.add_parser(
+        "deep-audit",
+        help="evaluate signed analyzer evidence or read local repair guidance; never release approval",
+    )
+    deep_sub = deep.add_subparsers(required=True, dest="deep_cmd")
+    coordinator = deep_sub.add_parser(
+        "coordinator",
+        help="serve opt-in foreground signed audit requests over owned raw stdin",
+    )
+    coordinator.add_argument("--root", default=".")
+    coordinator.add_argument("--session-nonce", required=True)
+    coordinator.add_argument("--lease-seconds", type=int, default=300)
+    blade = deep_sub.add_parser(
+        "blade-structure", help="account for Blade expression spans and view references"
+    )
+    blade.add_argument("source", type=Path)
+    blade.add_argument("--grammar-dir", type=Path, required=True)
+    blade.add_argument(
+        "--views-root",
+        type=Path,
+        help="trace literal includes and layouts within this directory",
+    )
+    blade.add_argument("--json", action="store_true")
+    _add_deep_audit_execution_parsers(deep_sub)
+    for action in ("evaluate", "status", "compare", "attestation"):
+        command = deep_sub.add_parser(action)
+        command.add_argument("--root", default=".")
+        command.add_argument("--json", action="store_true")
+        if action == "compare":
+            command.add_argument("--before", required=True)
+            command.add_argument("--after", required=True)
+            command.add_argument("--before-attestation")
+            command.add_argument("--after-attestation")
+            command.add_argument("--trust-root")
+            command.add_argument("--require-attestation", action="store_true")
+            command.add_argument("--max-age-seconds", type=int, default=3600)
+        if action == "attestation":
+            command.add_argument("attestation")
+            command.add_argument("--receipt", required=True)
+            command.add_argument("--trust-root", required=True)
+            command.add_argument("--max-age-seconds", type=int, default=3600)
+        if action == "evaluate":
+            command.add_argument("--plan", required=True)
+            command.add_argument("--trust-root", required=True)
+            command.add_argument("--trust-root-sha256", required=True)
+
+    runtime = sub.add_parser(
+        "runtime-audit", help="run or inspect six signed senior-engineering audit lanes"
+    )
+    runtime_sub = runtime.add_subparsers(required=True, dest="runtime_audit_cmd")
+    diff = runtime_sub.add_parser(
+        "mutation-diff", help="inspect unsigned historical local diff bytes"
+    )
+    diff.add_argument("capture")
+    diff.add_argument("--root", default=".")
+    diff.add_argument("--json", action="store_true")
+    for action in ("inspect", "run"):
+        command = runtime_sub.add_parser(
+            action, help=f"{action} one signed runtime audit plan"
+        )
+        command.add_argument("plan")
+        command.add_argument("--root", default=".")
+        command.add_argument("--trust-root", required=True)
+        command.add_argument("--trust-root-sha256", required=True)
+        command.add_argument("--environment-sha256", required=True)
+        command.add_argument(
+            "--require-intake",
+            action="store_true",
+            help="require the signed plan to bind an authoritative intake-parameter envelope",
+        )
+        if action == "run":
+            command.add_argument("--out", default=".factory/runtime-audits")
+            command.add_argument(
+                "--max-parallelism",
+                type=int,
+                default=1,
+                choices=range(1, 9),
+                metavar="1..8",
+                help="bounded lane concurrency, allowed only by the signed execution policy",
+            )
+        command.add_argument("--json", action="store_true")
+    status = runtime_sub.add_parser(
+        "status", help="read the latest self-hash-verified local runtime audit receipt"
+    )
+    status.add_argument("--root", default=".")
+    status.add_argument("--json", action="store_true")
+
+    senior = sub.add_parser(
+        "senior",
+        help="independent evidence, real-defect benchmarks, and incremental scheduling",
+    )
+    senior_sub = senior.add_subparsers(required=True, dest="senior_cmd")
+    attest = senior_sub.add_parser(
+        "attest", help="verify one DSSE-signed independent execution attestation"
+    )
+    attest.add_argument("receipt")
+    attest.add_argument("--trust-root", required=True)
+    attest.add_argument("--candidate-sha256")
+    attest.add_argument("--plan-sha256")
+    attest.add_argument("--json", action="store_true")
+    boundary = senior_sub.add_parser(
+        "boundary", help="verify one DSSE-signed runtime-boundary attestation"
+    )
+    boundary.add_argument("receipt")
+    boundary.add_argument("--trust-root", required=True)
+    boundary.add_argument("--candidate-sha256")
+    boundary.add_argument("--plan-sha256")
+    boundary.add_argument("--environment-sha256")
+    boundary.add_argument("--json", action="store_true")
+    benchmark = senior_sub.add_parser(
+        "benchmark", help="evaluate supplied defect benchmark or recall observations"
+    )
+    benchmark.add_argument("manifest")
+    benchmark.add_argument("--observations", required=True)
+    benchmark.add_argument("--out")
+    benchmark.add_argument("--json", action="store_true")
+    schedule = senior_sub.add_parser(
+        "schedule", help="plan dependency-aware proof routing without executing gates"
+    )
+    schedule.add_argument("manifest")
+    schedule.add_argument("--root", default=".")
+    schedule.add_argument("--out")
+    schedule.add_argument("--json", action="store_true")
+    shadow = senior_sub.add_parser(
+        "shadow", help="compare incremental and full plan obligations/findings"
+    )
+    shadow.add_argument("incremental")
+    shadow.add_argument("full")
+    shadow.add_argument("--out")
+    shadow.add_argument("--json", action="store_true")
+    replay = senior_sub.add_parser(
+        "replay",
+        help="reproduce one contract-bound candidate in a fresh process workspace",
+    )
+    replay.add_argument("manifest")
+    replay.add_argument("--root", default=".")
+    replay.add_argument(
+        "--execute",
+        action="store_true",
+        help="run the declared argv; without this flag only validate the replay plan",
+    )
+    replay.add_argument("--out")
+    replay.add_argument("--json", action="store_true")
+    repair = senior_sub.add_parser(
+        "repair", help="compare the original failure, repair, and negative controls"
+    )
+    repair.add_argument("manifest")
+    repair.add_argument("--root", default=".")
+    repair.add_argument(
+        "--execute",
+        action="store_true",
+        help="run all declared replay legs; without this flag only validate the comparison",
+    )
+    repair.add_argument("--out")
+    repair.add_argument("--json", action="store_true")
+    reuse = senior_sub.add_parser(
+        "reuse", help="explain exact proof reuse or the reason a gate must run"
+    )
+    reuse.add_argument("manifest")
+    reuse.add_argument("--root", default=".")
+    reuse.add_argument("--out")
+    reuse.add_argument("--json", action="store_true")
+    brief = senior_sub.add_parser(
+        "brief", help="turn one failed receipt into an evidence-linked failure briefing"
+    )
+    brief.add_argument("receipt")
+    brief.add_argument("--out")
+    brief.add_argument("--json", action="store_true")
+    live = senior_sub.add_parser(
+        "live", help="give change-aware feedback and run only affected checks"
+    )
+    live.add_argument("manifest")
+    live.add_argument("--root", default=".")
+    live.add_argument(
+        "--changed",
+        action="append",
+        help="override changed paths; repeat for multiple paths",
+    )
+    live.add_argument(
+        "--execute",
+        action="store_true",
+        help="run affected checks in fresh temporary workspaces",
+    )
+    live.add_argument("--out")
+    live.add_argument("--json", action="store_true")
+    fix = senior_sub.add_parser(
+        "fix",
+        help="reproduce a failure, verify a repair, and challenge negative controls",
+    )
+    fix.add_argument("manifest")
+    fix.add_argument("--root", default=".")
+    fix.add_argument(
+        "--execute",
+        action="store_true",
+        help="run all replay legs in fresh temporary workspaces",
+    )
+    fix.add_argument("--out")
+    fix.add_argument("--json", action="store_true")
+    fix.add_argument("--prior-attempt", action="append", default=[])
+    fix.add_argument("--max-rounds", type=int, default=3)
+    incident = senior_sub.add_parser(
+        "incident", help="prepare an exposed incident regression packet"
+    )
+    incident.add_argument("manifest")
+    incident.add_argument("--root", default=".")
+    incident.add_argument("--out")
+    incident.add_argument("--json", action="store_true")
+
+
+def _add_deep_audit_execution_parsers(sub: Any) -> None:
+    for action in (
+        "inventory",
+        "scan",
+        "progress",
+        "cancel",
+        "pause",
+        "playback",
+        "review",
+        "repairs",
+    ):
+        parser = sub.add_parser(
+            action, help=f"{action} explicit isolated deep-audit execution"
+        )
+        parser.add_argument("--root", default=".")
+        parser.add_argument("--json", action="store_true")
+        if action in {"progress", "cancel", "pause", "playback", "review", "repairs"}:
+            parser.add_argument("--run-id", required=True)
+        if action == "playback":
+            parser.add_argument("--after", type=int, default=0)
+            parser.add_argument("--limit", type=int, default=100)
+        if action == "repairs":
+            parser.add_argument("--before-run")
+        if action == "scan":
+            parser.add_argument("--manifest", required=True)
+            parser.add_argument("--manifest-sha256", required=True)
+            parser.add_argument("--authorization", required=True)
+            parser.add_argument(
+                "--request-file",
+                help="bounded exact operator request under .factory/deep-runs/requests",
+            )
+            parser.add_argument("--resume")
+            parser.add_argument(
+                "--events",
+                action="store_true",
+                help="emit NDJSON progress and final result",
+            )
+        if action in {"scan", "review"}:
+            parser.add_argument("--trust-root", required=True)
+            parser.add_argument("--trust-root-sha256", required=True)
+        if action == "review":
+            parser.add_argument("--attestation", required=True)
+            parser.add_argument("--invocation", required=True)
+
+
 def add_parser(sub: Any) -> None:
     """Register the foundational proof and architecture command families."""
     version = sub.add_parser("version", help="show package provenance")

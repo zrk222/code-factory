@@ -25,6 +25,8 @@ from functools import lru_cache
 from importlib import import_module
 from .cli_foundations import (
     add_app_parser,
+    add_deep_audit_parser,
+    add_github_parser,
     add_integrations_parser,
     cli_command as _cli_command,
     emit_version as _emit_version,
@@ -1592,8 +1594,6 @@ def _build_parser(
 
     add_domain_parser(sub)
 
-    from .cli_deep_audit import add_parser as add_deep_audit_parser
-
     add_deep_audit_parser(sub)
 
     from .cli_proofsearch import add_parser as add_proofsearch_parser
@@ -1614,8 +1614,6 @@ def _build_parser(
     from .cli_governance import add_parser as add_governance_parser
 
     add_governance_parser(sub)
-
-    from .cli_github import add_parser as add_github_parser
 
     add_github_parser(sub)
 

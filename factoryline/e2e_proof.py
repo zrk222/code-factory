@@ -574,9 +574,11 @@ _NATIVE_SUFFIX = {
     "go": ".go",
     "php": ".php",
     "java": ".java",
+    "kotlin": ".kt",
     "rust": ".rs",
     "swift": ".swift",
 }
+_MAVEN_PROOF_LANGUAGES = {"java", "kotlin"}
 _NATIVE_FLIPS = {
     "===": "!==",
     "!==": "===",
@@ -1522,6 +1524,7 @@ def _native_command(manifest, reports, maven_repository=None):
         "go": "go",
         "php": "phpunit",
         "java": "mvn",
+        "kotlin": "mvn",
         "rust": "cargo",
         "swift": "swift",
     }[language]
@@ -1570,6 +1573,7 @@ def _native_command(manifest, reports, maven_repository=None):
             "--offline",
             "--batch-mode",
             "-Dmaven.repo.local=" + str(maven_repository),
+            *(["-Dkotlin.compiler.daemon=false"] if language == "kotlin" else []),
             f"-Dtest={test.stem}#{name}",
             "test",
         ]
@@ -1608,7 +1612,7 @@ def _native_xml_result(language, reports, trial, test, name, *, stdout=""):
     )
     if len(files) != 1:
         return "incomplete"
-    base = trial if language == "java" else reports
+    base = trial if language in _MAVEN_PROOF_LANGUAGES else reports
     if not regular_target_within(base, files[0]):
         return "incomplete"
     _, raw = bounded_file_sha256(files[0], 2_000_000, include_bytes=True)
@@ -1709,7 +1713,7 @@ def _cargo_assertion(stdout, trial, test, name):
 def _native_observation(manifest, stdout, reports, trial):
     language, name = manifest["language"], manifest["test_name"]
     test = Path(manifest["test_path"])
-    if language in {"php", "java", "swift"}:
+    if language in _MAVEN_PROOF_LANGUAGES or language in {"php", "swift"}:
         return _native_xml_result(language, reports, trial, test, name, stdout=stdout)
     if language == "rust":
         return _cargo_observation(stdout, trial, test, name)
@@ -1793,13 +1797,12 @@ def _native_trial(parent, phase, files, manifest):
     reports.mkdir()
     trial.mkdir()
     _write_trial_tree(trial, files)
-    if (trial / "target/surefire-reports").exists() and manifest["language"] == "java":
+    uses_maven = manifest["language"] in _MAVEN_PROOF_LANGUAGES
+    if uses_maven and (trial / "target/surefire-reports").exists():
         raise ValueError("pre-existing Surefire reports in native snapshot")
     try:
         maven_repository = (
-            _private_maven_repository(parent, phase)
-            if manifest["language"] == "java"
-            else None
+            _private_maven_repository(parent, phase) if uses_maven else None
         )
     except (OSError, ValueError) as exc:
         return {
@@ -1846,6 +1849,7 @@ def _reviewed_native_change(files, manifest, hashes):
     test_pattern = {
         "go": r"(?m)^\s*func\s+%s\s*\(",
         "java": r"\bvoid\s+%s\s*\(",
+        "kotlin": r"\bfun\s+%s\s*\(",
         "php": r"\bfunction\s+%s\s*\(",
         "ruby": r"(?m)^\s*def\s+%s\b",
         "rust": r"(?m)^\s*fn\s+%s\s*\(",

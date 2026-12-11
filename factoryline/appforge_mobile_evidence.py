@@ -19,7 +19,7 @@ import math
 from pathlib import Path
 from typing import Any
 
-from .appforge_evidence_kit import _read_candidate
+from .appforge_evidence_kit import _candidate_input, _mobile_workflow
 from .revenueforge import _artifact_local, _artifact_json
 from .revenueforge import AUTHORITY, RevenueForgeError
 from . import canonical_json_bytes as _canonical  # noqa: F401 - module encoder contract
@@ -28,8 +28,13 @@ from . import canonical_sha as _sha
 
 CONTRACT_SCHEMA = "factory.appforge.mobile-evidence-contract.v1"
 EVIDENCE_SCHEMA = "factory.appforge.mobile-evidence-input.v1"
+TOOL_REPORT_SCHEMA = "factory.appforge.tool-report.v1"
+PRIVACY_INVENTORY_SCHEMA = "factory.appforge.privacy-inventory.v1"
 RECEIPT_SCHEMA = "factory.appforge.mobile-evidence-receipt.v1"
 MAX_BYTES = 1_048_576
+_MAX_TOOL_BYTES = 50 * MAX_BYTES
+_MAX_BINARY_BYTES = 1024 * MAX_BYTES
+_MAX_EVIDENCE_BYTES = 2300 * MAX_BYTES
 PLATFORMS = frozenset({"ios", "android"})
 TOOLS = frozenset(
     {
@@ -43,6 +48,11 @@ TOOLS = frozenset(
         "sentry",
         "metrickit",
         "android_vitals",
+        "apk_analyzer",
+        "espresso",
+        "flutter_test",
+        "mobsf",
+        "xcode_cloud",
     }
 )
 CHECKS = frozenset(
@@ -82,6 +92,57 @@ STAGE_STATES = frozenset(
 )
 METRICS = ("crash_free_rate", "anr_rate", "hang_rate", "startup_ms")
 PASS = "passed"
+_MOBILE_OBLIGATIONS = {
+    "mobile-permissions",
+    "mobile-privacy",
+    "mobile-tracking",
+    "mobile-export",
+    "mobile-deep-links",
+    "mobile-offline",
+}
+_BUILD_TOOLS = {"xcodebuild", "android_gradle", "xcode_cloud"}
+_VISUAL_TOOLS = {
+    "adb",
+    "fastlane",
+    "device_cloud",
+    "xcode_cloud",
+    "espresso",
+    "xctest",
+    "flutter_test",
+}
+_INVENTORY_TOOLS = {"mobsf", "apk_analyzer", "xcodebuild", "android_gradle", "adb"}
+_STORE_TOOLS = {"fastlane", "device_cloud", "xcode_cloud"}
+_METRIC_TOOLS = {"crashlytics", "sentry", "metrickit", "android_vitals"}
+_CLAIM_TOOLS = {
+    **dict.fromkeys(("build",), _BUILD_TOOLS),
+    **dict.fromkeys(("tests",), _BUILD_TOOLS | {"xctest", "espresso", "flutter_test"}),
+    **dict.fromkeys(
+        (
+            "snapshot",
+            "device_frames",
+            "layout",
+            "contrast",
+            "accessibility",
+            "adaptive_layout",
+            "design_system_conformance",
+        ),
+        _VISUAL_TOOLS | _BUILD_TOOLS,
+    ),
+    **dict.fromkeys(
+        (
+            "permissions",
+            "privacy_manifest",
+            "tracking_disclosure",
+            "entitlements",
+            "runtime_network",
+            "r8_permissions",
+        ),
+        _INVENTORY_TOOLS,
+    ),
+    **dict.fromkeys(
+        ("store_assets", "listing_metadata", "play_metadata"), _STORE_TOOLS
+    ),
+}
 
 
 def _file_sha(path: Path) -> str:
@@ -143,6 +204,10 @@ def _validate_contract_identity(
         "required_checks",
         "production_thresholds",
     }
+    if value.get("candidate_reports_required") is True:
+        fields.add("candidate_reports_required")
+        if value.get("release_workflow_required") is True:
+            fields.add("release_workflow_required")
     if set(value) != fields or value.get("candidate") != candidate:
         raise RevenueForgeError(
             "APPFORGE_MOBILE_EVIDENCE_CONTRACT_INVALID",
@@ -229,11 +294,26 @@ def _contract(value: dict[str, Any], candidate: dict[str, str]) -> dict[str, Any
         ),
         "required_checks": sorted(CHECKS),
         "production_thresholds": numeric,
+        "candidate_reports_required": value.get("candidate_reports_required") is True,
+        "release_workflow_required": value.get("release_workflow_required") is True,
     }
 
 
+def _candidate_workflow(value: dict, contract: dict) -> None:
+    settings = _mobile_workflow(None, None, value.get("mobile_workflow"))
+    if not settings:
+        return
+    platform = settings["mobile_workflow"]["platform"]
+    expected = ["android", "ios"] if platform == "both" else [platform]
+    if contract["platforms"] != expected or not contract["release_workflow_required"]:
+        raise RevenueForgeError(
+            "APPFORGE_MOBILE_WORKFLOW_UNBOUND",
+            "the selected mobile workflow requires its declared platforms, strict reports, intent and device proof",
+        )
+
+
 def _report_source(
-    root: Path, item: dict[str, Any], index: int
+    root: Path, item: dict[str, Any], index: int, *, max_bytes: int
 ) -> tuple[str, Path, str]:
     tool = _text(item["tool"], f"reports[{index}].tool", limit=64)
     if tool not in TOOLS:
@@ -244,7 +324,7 @@ def _report_source(
         root, Path(_text(item["source_path"], f"reports[{index}].source_path"))
     )
     supplied = _digest(item["source_sha256"], f"reports[{index}].source_sha256")
-    if _file_sha(path) != supplied:
+    if _artifact_digest(path, max_bytes)[0] != supplied:
         raise RevenueForgeError(
             "APPFORGE_MOBILE_EVIDENCE_SOURCE_STALE",
             "source report does not match its supplied digest",
@@ -311,8 +391,10 @@ def _report_signals(value: object) -> dict[str, float]:
     return {key: float(signal) for key, signal in sorted(value.items())}
 
 
-def _normalize_report(root: Path, item: dict[str, Any], index: int) -> dict[str, Any]:
-    tool, path, supplied = _report_source(root, item, index)
+def _normalize_report(
+    root: Path, item: dict[str, Any], index: int, *, max_bytes: int
+) -> dict[str, Any]:
+    tool, path, supplied = _report_source(root, item, index, max_bytes=max_bytes)
     return {
         "tool": tool,
         "source_path": path.relative_to(root).as_posix(),
@@ -324,8 +406,265 @@ def _normalize_report(root: Path, item: dict[str, Any], index: int) -> dict[str,
     }
 
 
+def _artifact_digest(path: Path, limit: int) -> tuple[str, int]:
+    """Hash without allocating artifact-sized memory or overrunning the budget."""
+    digest = hashlib.sha256()
+    count = 0
+    try:
+        if path.stat().st_size > limit:
+            raise RevenueForgeError(
+                "APPFORGE_TOOL_ARTIFACT_LIMIT", "artifact exceeded its read budget"
+            )
+        with path.open("rb") as handle:
+            while chunk := handle.read(min(MAX_BYTES, limit - count + 1)):
+                count += len(chunk)
+                if count > limit:
+                    raise RevenueForgeError(
+                        "APPFORGE_TOOL_ARTIFACT_LIMIT",
+                        "artifact exceeded its read budget",
+                    )
+                digest.update(chunk)
+    except OSError as exc:
+        raise RevenueForgeError(
+            "APPFORGE_TOOL_ARTIFACT_STALE", "artifact cannot be read"
+        ) from exc
+    return digest.hexdigest(), count
+
+
+def _tool_artifact(
+    root: Path, ref: object, limit: int, verified: dict[Path, tuple[str, int]]
+) -> Path:
+    if not isinstance(ref, dict) or set(ref) != {"path", "sha256"}:
+        raise RevenueForgeError(
+            "APPFORGE_TOOL_ARTIFACT_INVALID", "artifact must bind a path and SHA-256"
+        )
+    path = _local(root, Path(_text(ref["path"], "tool artifact path")))
+    expected = _digest(ref["sha256"], "tool artifact SHA-256")
+    if path not in verified:
+        budget = _MAX_EVIDENCE_BYTES - sum(size for _, size in verified.values())
+        verified[path] = _artifact_digest(path, min(limit, budget))
+    actual, size = verified[path]
+    if actual != expected or not 0 < size <= limit:
+        raise RevenueForgeError(
+            "APPFORGE_TOOL_ARTIFACT_STALE", "artifact bytes or size do not match"
+        )
+    return path
+
+
+def _candidate_tool_report(
+    root: Path, row: dict, candidate: dict[str, str], verified: dict, binaries: dict
+) -> dict[str, Any]:
+    value = _read_pinned_report(
+        root, row["source_path"], row["source_sha256"], TOOL_REPORT_SCHEMA
+    )
+    claims = {
+        key: item
+        for key, item in row.items()
+        if key not in {"source_path", "source_sha256"}
+    }
+    expected = {"schema", "candidate", "binary", "artifact", "claims"}
+    if (
+        set(value) != expected
+        or value["candidate"] != candidate
+        or value["claims"] != claims
+    ):
+        raise RevenueForgeError(
+            "APPFORGE_TOOL_REPORT_UNBOUND",
+            "producer report must name this candidate and the exact claims",
+        )
+    _check_producer_scope(row)
+    formats = {"ios": {".ipa"}, "android": {".apk", ".aab"}}
+    platform = row["platforms"][0]
+    if len(row["platforms"]) != 1 or not isinstance(value["binary"], dict):
+        raise RevenueForgeError(
+            "APPFORGE_TOOL_REPORT_UNBOUND",
+            "producer report must bind a binary for one platform",
+        )
+    digest = _digest(value["binary"].get("sha256"), "binary SHA-256")
+    if platform in binaries and binaries[platform] != digest:
+        raise RevenueForgeError(
+            "APPFORGE_MOBILE_BINARY_CONFLICT",
+            f"{platform} reports must identify the same binary",
+        )
+    binary = _tool_artifact(root, value["binary"], _MAX_BINARY_BYTES, verified)
+    if binary.suffix.lower() not in formats[platform]:
+        raise RevenueForgeError(
+            "APPFORGE_TOOL_REPORT_UNBOUND",
+            "binary type does not match the report platform",
+        )
+    _tool_artifact(root, value["artifact"], _MAX_TOOL_BYTES, verified)
+    binaries[platform] = digest
+    return {
+        **row,
+        "artifact_binding": "VERIFIED_ARTIFACT_BINDING",
+        "binary_sha256": digest,
+    }
+
+
+def _read_pinned_report(root: Path, path: str | Path, digest: str, schema: str) -> dict:
+    from .runtime_audit_process import bounded_file_sha256
+
+    try:
+        actual, raw = bounded_file_sha256(
+            _local(root, Path(path)), MAX_BYTES, include_bytes=True
+        )
+        result = json.loads(raw)
+    except (OSError, ValueError, RecursionError) as exc:
+        raise RevenueForgeError(
+            "APPFORGE_TOOL_REPORT_INVALID", "expected bounded JSON report bytes"
+        ) from exc
+    if (
+        actual != _digest(digest, "report SHA-256")
+        or not isinstance(result, dict)
+        or result.get("schema") != schema
+    ):
+        raise RevenueForgeError(
+            "APPFORGE_TOOL_REPORT_UNBOUND", "report schema or reviewed bytes differ"
+        )
+    return result
+
+
+def _check_producer_scope(row: dict) -> None:
+    tool = row["tool"]
+    allowed_platform = {
+        "metrickit": ["ios"],
+        "xctest": ["ios"],
+        "android_vitals": ["android"],
+        "espresso": ["android"],
+        "adb": ["android"],
+        "apk_analyzer": ["android"],
+    }
+    if (
+        tool in allowed_platform
+        and allowed_platform[tool] != row["platforms"]
+        or any(tool not in _CLAIM_TOOLS[check] for check in row["checks"])
+        or row["production_signals"]
+        and tool not in _METRIC_TOOLS
+    ):
+        raise RevenueForgeError(
+            "APPFORGE_TOOL_CLAIM_SCOPE",
+            "producer scope does not cover the declared claims",
+        )
+    for stage, state in row["release_stages"].items():
+        capable = (
+            _BUILD_TOOLS | _STORE_TOOLS
+            if stage in {"build", "signing"}
+            else _STORE_TOOLS
+        )
+        if state not in {"not_attempted", "not_applicable"} and tool not in capable:
+            raise RevenueForgeError(
+                "APPFORGE_TOOL_CLAIM_SCOPE",
+                "producer scope does not cover the declared release stage",
+            )
+
+
+def _privacy_inventory(
+    root: Path,
+    ref: object,
+    candidate: dict[str, str],
+    platform: str,
+    role: str,
+    binary_sha: str | None,
+    verified: dict,
+) -> dict[str, set[str]]:
+    source = _tool_artifact(root, ref, MAX_BYTES, verified)
+    value = _read_pinned_report(root, source, ref["sha256"], PRIVACY_INVENTORY_SCHEMA)
+    if (
+        set(value)
+        != {
+            "schema",
+            "candidate",
+            "platform",
+            "role",
+            "inventory",
+            "artifacts",
+            "binary_sha256",
+        }
+        or (value["candidate"], value["platform"], value["role"])
+        != (candidate, platform, role)
+        or binary_sha is None
+        or _digest(value["binary_sha256"], "privacy binary SHA-256") != binary_sha
+    ):
+        raise RevenueForgeError(
+            "APPFORGE_PRIVACY_INVENTORY_UNBOUND",
+            "privacy evidence must bind this candidate, platform and role",
+        )
+    artifacts = value["artifacts"]
+    if not isinstance(artifacts, list) or not 1 <= len(artifacts) <= 12:
+        raise RevenueForgeError(
+            "APPFORGE_PRIVACY_INVENTORY_UNBOUND",
+            "inventory needs 1-12 backing artifacts",
+        )
+    for artifact in artifacts:
+        _tool_artifact(root, artifact, _MAX_TOOL_BYTES, verified)
+    inventory = value["inventory"]
+    if not isinstance(inventory, dict) or set(inventory) != {
+        "sdks",
+        "network_hosts",
+        "consent_purposes",
+    }:
+        raise RevenueForgeError(
+            "APPFORGE_PRIVACY_INVENTORY_INVALID", "use fixed privacy dimensions"
+        )
+    return {key: _privacy_values(values) for key, values in inventory.items()}
+
+
+def _privacy_values(values: object) -> set[str]:
+    if not isinstance(values, list) or len(values) > 200:
+        raise RevenueForgeError(
+            "APPFORGE_PRIVACY_INVENTORY_INVALID",
+            "inventory dimensions permit at most 200 values",
+        )
+    return {_text(value, "privacy inventory value", limit=200) for value in values}
+
+
+def _privacy_findings(
+    contract: dict, value: object, root: Path, verified: dict, binaries: dict
+) -> list[dict[str, str]]:
+    if not isinstance(value, dict) or set(value) != set(contract["platforms"]):
+        return [
+            {
+                "code": "APPFORGE_PRIVACY_INVENTORY_MISSING",
+                "detail": "supply declared and observed inventory for every platform",
+            }
+        ]
+    findings = []
+    for platform, pair in sorted(value.items()):
+        if not isinstance(pair, dict) or set(pair) != {"declared", "observed"}:
+            raise RevenueForgeError(
+                "APPFORGE_PRIVACY_INVENTORY_UNBOUND",
+                "both inventory roles are required",
+            )
+        declared, observed = (
+            _privacy_inventory(
+                root,
+                pair[role],
+                contract["candidate"],
+                platform,
+                role,
+                binaries.get(platform),
+                verified,
+            )
+            for role in ("declared", "observed")
+        )
+        for dimension, expected in declared.items():
+            if observed[dimension] != expected:
+                findings.append(
+                    {
+                        "code": "APPFORGE_PRIVACY_INVENTORY_MISMATCH",
+                        "detail": f"{platform}:{dimension} has {len(observed[dimension] - expected)} undeclared and {len(expected - observed[dimension])} unobserved entries",
+                    }
+                )
+    return findings
+
+
 def _report(
-    root: Path, item: object, candidate: dict[str, str], index: int
+    root: Path,
+    item: object,
+    contract: dict[str, Any],
+    index: int,
+    verified: dict,
+    binaries: dict,
 ) -> tuple[dict[str, Any] | None, list[dict[str, str]]]:
     findings: list[dict[str, str]] = []
     fields = {
@@ -345,7 +684,15 @@ def _report(
             }
         ]
     try:
-        return _normalize_report(root, item, index), findings
+        strict = contract["candidate_reports_required"]
+        report = _normalize_report(
+            root, item, index, max_bytes=MAX_BYTES if strict else _MAX_TOOL_BYTES
+        )
+        if strict:
+            report = _candidate_tool_report(
+                root, report, contract["candidate"], verified, binaries
+            )
+        return report, findings
     except RevenueForgeError as exc:
         findings.append({"code": exc.code, "detail": str(exc)})
         return None, findings
@@ -389,10 +736,13 @@ def _validate_reports(
     contract: dict[str, Any], evidence: dict[str, Any], root: Path
 ) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
     findings: list[dict[str, str]] = []
-    if (
-        set(evidence) != {"schema", "candidate", "contract_sha256", "reports"}
-        or evidence.get("candidate") != contract["candidate"]
-    ):
+    fields = {"schema", "candidate", "contract_sha256", "reports"}
+    strict = contract["candidate_reports_required"]
+    if strict:
+        fields.add("privacy")
+    if contract["release_workflow_required"]:
+        fields.update(("mobile_spec", "device_proofs"))
+    if set(evidence) != fields or evidence.get("candidate") != contract["candidate"]:
         return [], [
             {
                 "code": "APPFORGE_MOBILE_EVIDENCE_BINDING_INVALID",
@@ -416,12 +766,131 @@ def _validate_reports(
             }
         ]
     reports: list[dict[str, Any]] = []
+    verified: dict[Path, tuple[str, int]] = {}
+    binaries: dict[str, str] = {}
     for index, item in enumerate(raw_reports):
-        report, errors = _report(root, item, contract["candidate"], index)
+        report, errors = _report(root, item, contract, index, verified, binaries)
         findings.extend(errors)
         if report:
             reports.append(report)
+    if strict:
+        findings.extend(
+            _candidate_evidence_findings(
+                contract, evidence["privacy"], root, verified, binaries
+            )
+        )
+    if contract["release_workflow_required"]:
+        findings.extend(
+            _mobile_workflow_findings(root, contract, evidence, verified, binaries)
+        )
     return reports, findings
+
+
+def _verify_mobile_spec(
+    root: Path, ref: object, contract: dict, verified: dict
+) -> None:
+    from .specforge_packet import delivery_packet_findings, validate_delivery_packet
+
+    source = _tool_artifact(root, ref, MAX_BYTES, verified)
+    spec, _ = _read(root, source, "factory.specline.delivery-packet.v1")
+    validate_delivery_packet(spec)
+    if delivery_packet_findings(spec):
+        raise RevenueForgeError(
+            "APPFORGE_MOBILE_SPEC_UNAPPROVED",
+            "approve the complete mobile SpecLine packet",
+        )
+    _text(spec["approval"].get("approved_by"), "mobile spec approver", limit=150)
+    intent = spec["intent"]
+    ids = [row["id"] for row in spec["obligations"]]
+    if (
+        intent.get("candidate") != contract["candidate"]
+        or intent.get("platforms") != contract["platforms"]
+        or intent.get("user_design_input_sha256")
+        != contract["user_design_input_sha256"]
+        or not all(isinstance(name, str) for name in ids)
+        or not _MOBILE_OBLIGATIONS <= set(ids)
+        or len(ids) != len(set(ids))
+    ):
+        raise RevenueForgeError(
+            "APPFORGE_MOBILE_SPEC_UNBOUND",
+            "mobile spec lacks the candidate or required obligations",
+        )
+
+
+def _verify_mobile_device_proof(
+    root: Path,
+    ref: object,
+    platform: str,
+    candidate: dict,
+    binary: str | None,
+    verified: dict,
+) -> None:
+    from .appforge_device_reality import verify_device_first_proof
+
+    source = _tool_artifact(root, ref, MAX_BYTES, verified)
+    proof = verify_device_first_proof(root, source, expected_sha256=ref["sha256"])
+    if (
+        not proof["ok"]
+        or proof["candidate"] != candidate
+        or proof["platform"] != platform
+        or proof["runs"][0]["binary_sha256"] != binary
+        or not {"screenshot", "accessibility_tree"} <= set(proof["oracles"])
+    ):
+        raise RevenueForgeError(
+            "APPFORGE_MOBILE_DEVICE_PROOF_BLOCKED",
+            f"{platform} needs a matching CAUGHT proof with visual and accessibility evidence",
+        )
+
+
+def _mobile_workflow_findings(
+    root: Path, contract: dict, evidence: dict, verified: dict, binaries: dict
+) -> list[dict[str, str]]:
+    findings = []
+    try:
+        _verify_mobile_spec(root, evidence["mobile_spec"], contract, verified)
+    except RevenueForgeError as exc:
+        findings.append({"code": exc.code, "detail": str(exc)})
+    proofs = evidence["device_proofs"]
+    if not isinstance(proofs, dict) or set(proofs) != set(contract["platforms"]):
+        return [
+            *findings,
+            {
+                "code": "APPFORGE_MOBILE_DEVICE_PROOF_MISSING",
+                "detail": "each platform needs imported device proof",
+            },
+        ]
+    for platform, ref in sorted(proofs.items()):
+        try:
+            _verify_mobile_device_proof(
+                root,
+                ref,
+                platform,
+                contract["candidate"],
+                binaries.get(platform),
+                verified,
+            )
+        except RevenueForgeError as exc:
+            findings.append({"code": exc.code, "detail": str(exc)})
+    return findings
+
+
+def _candidate_evidence_findings(
+    contract: dict, privacy: object, root: Path, verified: dict, binaries: dict
+) -> list[dict[str, str]]:
+    findings = []
+    for platform in contract["platforms"]:
+        if platform not in binaries:
+            findings.append(
+                {
+                    "code": "APPFORGE_MOBILE_BINARY_CONFLICT",
+                    "detail": f"{platform} needs one candidate binary digest",
+                }
+            )
+    try:
+        findings.extend(_privacy_findings(contract, privacy, root, verified, binaries))
+    except RevenueForgeError as exc:
+        findings.append({"code": exc.code, "detail": str(exc)})
+    return findings
 
 
 def _platform_checks(
@@ -600,9 +1069,11 @@ def verify_mobile_evidence(
 ) -> dict[str, Any]:
     """Normalize source-bound mobile evidence into one deterministic readiness receipt."""
     workspace = Path(root).resolve()
-    candidate, candidate_source = _read_candidate(workspace, candidate_path)
+    candidate_input, candidate_source = _candidate_input(workspace, candidate_path)
+    candidate = candidate_input["candidate"]
     raw_contract, contract_source = _read(workspace, contract_path, CONTRACT_SCHEMA)
     contract = _contract(raw_contract, candidate)
+    _candidate_workflow(candidate_input, contract)
     contract["contract_sha256"] = _file_sha(contract_source)
     evidence, evidence_source = _read(workspace, evidence_path, EVIDENCE_SCHEMA)
     reports, findings = _validate_reports(contract, evidence, workspace)
@@ -709,14 +1180,14 @@ def _source_binding(info: object, label: str) -> tuple[Path, str]:
     return Path(info["path"]), info["sha256"]
 
 
-def _bound_candidate(workspace: Path, info: object, expected: object) -> dict[str, str]:
+def _bound_candidate(workspace: Path, info: object, expected: object) -> dict[str, Any]:
     path, digest = _source_binding(info, "candidate")
-    candidate, source = _read_candidate(workspace, path)
-    if candidate != expected or _file_sha(source) != digest:
+    value, source = _candidate_input(workspace, path)
+    if value["candidate"] != expected or _file_sha(source) != digest:
         raise RevenueForgeError(
             "APPFORGE_MOBILE_EVIDENCE_RECEIPT_STALE", "candidate source changed"
         )
-    return candidate
+    return value
 
 
 def _bound_contract(
@@ -822,10 +1293,12 @@ def verify_mobile_evidence_receipt(root: Path, receipt_path: Path) -> dict[str, 
         value = _read_mobile_receipt(workspace, receipt_path)
         supplied = _receipt_digest(value)
         _require_ready_receipt(value)
-        candidate = _bound_candidate(
+        candidate_input = _bound_candidate(
             workspace, value.get("candidate_source"), value.get("candidate")
         )
+        candidate = candidate_input["candidate"]
         contract = _bound_contract(workspace, value.get("contract"), candidate)
+        _candidate_workflow(candidate_input, contract)
         evidence, _source = _bound_evidence(workspace, value.get("evidence_source"))
         reports, findings = _validate_reports(contract, evidence, workspace)
         findings.extend(_findings(contract, reports))
@@ -835,7 +1308,10 @@ def verify_mobile_evidence_receipt(root: Path, receipt_path: Path) -> dict[str, 
                 "APPFORGE_MOBILE_EVIDENCE_RECEIPT_STALE",
                 "replayed evidence differs from the sealed receipt",
             )
-        return _mobile_receipt_success(supplied, candidate)
+        return {
+            **_mobile_receipt_success(supplied, candidate),
+            "release_workflow_required": contract["release_workflow_required"],
+        }
     except (
         RevenueForgeError,
         OSError,
@@ -854,12 +1330,10 @@ def mobile_evidence_projection(
     workspace = Path(root).resolve()
     current: list[dict[str, Any]] = []
     ranked, truncated, invalid = _rank_mobile_receipts(workspace, inventory)
-    # A projection is a current-state UI, not an archive browser.  Select the
-    # 100 newest stable files by observed filesystem time, then read them. A
-    # file vanishing during selection is recorded as invalid instead of
-    # crashing the whole projection.
+    # Recheck only the newest candidate. Replaying historical receipts would
+    # repeatedly hash prior release binaries on every status refresh.
     for _mtime, path in sorted(ranked, key=lambda item: (item[0], item[1].as_posix()))[
-        -100:
+        -1:
     ]:
         projected = _project_mobile_receipt(workspace, path)
         if projected is None:

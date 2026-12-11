@@ -129,3 +129,20 @@ tool. All three are read-only.
 
 Apple guidance remains authoritative and can change. This gate is a local
 review aid, not certification or a guarantee of App Store acceptance.
+
+
+## Android and Compose
+
+Use the same Native Surface command with a `factory.appforge.android-native-surface-contract.v1` input. Declare `android_phone`, `android_tablet`, or both. Put one storyboard scene against each declared device class. Supply 1–40 Kotlin paths with their SHA-256 values and a digest for the reviewed merged `AndroidManifest.xml`.
+
+The manifest package, version name and version code must match the candidate. List the expected permissions and approved exported component names in `allowed_permissions` and `approved_exports`. The gate checks the reviewed bytes for adaptive Compose APIs, accessibility semantics, Material 3 imports, unapproved exported components and permissions, unresolved export settings, unsafe release flags, and selected WebView settings. Source signals are static. Use Device First Proof and device reports for layout and accessibility behavior. [Compose adaptive guidance](https://developer.android.com/develop/adaptive-apps/guides/get-started-with-adaptive-apps) · [Compose accessibility semantics](https://developer.android.com/develop/ui/compose/accessibility/semantics)
+
+```sh
+factory appforge native-surface --candidate release-candidate.json \
+  --contract android-surface.json --evidence android-review.json \
+  --out .factory/appforge/native-surface-android.json --json
+factory appforge surface-matrix --candidate release-candidate.json \
+  --native-surface .factory/appforge/native-surface-android.json --json
+```
+
+The Android matrix calls for compact or expanded width, large fonts, TalkBack, reduced animation, and split-screen on tablets. It is a test plan. Its source bindings are rechecked when you generate it.

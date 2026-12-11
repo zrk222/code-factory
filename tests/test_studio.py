@@ -2982,7 +2982,14 @@ def test_decision_in_force_preserves_uncovered_rows_and_rejects_drift(tmp_path, 
     assert all(
         row["decision_rows"] == 3 and row["uncovered_rows"] == [] for row in records
     )
-    assert {row["state"] for row in _decisions_in_force(tmp_path)} == {"active"}
+    from factoryline.studio_evidence import verify_hsf_decision
+
+    active = _decisions_in_force(tmp_path)
+    assert {row["state"] for row in active} == {"active"}
+    for row in active:
+        verdict = verify_hsf_decision(tmp_path, tmp_path / row["receipt"])
+        assert verdict["state"] == "active"
+        assert verdict["receipt_sha256"] == row["receipt_sha256"]
 
     cases = demo / "goldens" / "entitlement" / "cases.jsonl"
     rows = cases.read_bytes().splitlines(keepends=True)

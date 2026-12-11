@@ -181,7 +181,38 @@ def _mobile_evidence(workspace: Path, path: str, candidate: dict | None):
             "marker": "RELEASE_CONTRACT_EVIDENCE_CANDIDATE_MISMATCH",
             "reason": "AppForge mobile evidence must match the declared release source commit",
         }
+    issue = _explicit_mobile_workflow_issue(workspace, mobile)
+    if issue:
+        return None, issue
     return mobile["receipt_sha256"], None
+
+
+def _explicit_mobile_workflow_issue(workspace: Path, mobile: dict) -> dict | None:
+    """Keep the initialized mobile policy authoritative at the assembly seam."""
+    from .appforge_evidence_kit import _candidate_input
+    from .revenueforge import RevenueForgeError
+
+    configured = workspace / ".factory/appforge/release-candidate.json"
+    if not configured.exists():
+        return None
+    try:
+        value, _ = _candidate_input(workspace, configured)
+    except (RevenueForgeError, OSError) as exc:
+        return {
+            "ok": False,
+            "marker": "RELEASE_CONTRACT_MOBILE_WORKFLOW_INVALID",
+            "reason": str(exc),
+        }
+    if "mobile_workflow" in value and (
+        value["candidate"] != mobile["candidate"]
+        or mobile["release_workflow_required"] is not True
+    ):
+        return {
+            "ok": False,
+            "marker": "RELEASE_CONTRACT_MOBILE_WORKFLOW_REQUIRED",
+            "reason": "Use the current initialized candidate with approved mobile intent and imported device proof.",
+        }
+    return None
 
 
 def _janitor_evidence_reference(evidence: Any) -> bool:

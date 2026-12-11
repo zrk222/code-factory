@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
 
 const projects = {
   rust: {
@@ -43,10 +45,27 @@ const projects = {
     name: "testFree",
     extra: {"pom.xml": '<project><modelVersion>4.0.0</modelVersion><groupId>example.test</groupId><artifactId>shipping</artifactId><version>1</version><properties><maven.compiler.source>8</maven.compiler.source><maven.compiler.target>8</maven.compiler.target></properties><dependencies><dependency><groupId>junit</groupId><artifactId>junit</artifactId><version>4.13.2</version><scope>test</scope></dependency></dependencies><build><plugins><plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><version>3.5.2</version></plugin></plugins></build></project>'},
   },
+  kotlin: {
+    source: ["src/main/kotlin/Shipping.kt", "fun free(total: Int): Boolean = total >= 50\n"],
+    test: ["src/test/kotlin/ShippingTest.kt", 'import org.junit.Assert.assertTrue\nimport org.junit.Test\nclass ShippingTest { @Test fun testFree() { assertTrue(free(50)) } }\n'],
+    name: "testFree",
+    extra: {
+      "pom.xml": '<project><modelVersion>4.0.0</modelVersion><groupId>example.test</groupId><artifactId>shipping</artifactId><version>1</version>' +
+        '<properties><kotlin.version>2.2.21</kotlin.version></properties><dependencies>' +
+        '<dependency><groupId>org.jetbrains.kotlin</groupId><artifactId>kotlin-stdlib</artifactId><version>${kotlin.version}</version></dependency>' +
+        '<dependency><groupId>junit</groupId><artifactId>junit</artifactId><version>4.13.2</version><scope>test</scope></dependency></dependencies>' +
+        '<build><sourceDirectory>src/main/kotlin</sourceDirectory><testSourceDirectory>src/test/kotlin</testSourceDirectory><plugins>' +
+        '<plugin><groupId>org.jetbrains.kotlin</groupId><artifactId>kotlin-maven-plugin</artifactId><version>${kotlin.version}</version>' +
+        '<executions><execution><id>compile</id><phase>compile</phase><goals><goal>compile</goal></goals></execution>' +
+        '<execution><id>test-compile</id><phase>test-compile</phase><goals><goal>test-compile</goal></goals></execution></executions></plugin>' +
+        '<plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><version>3.5.2</version></plugin>' +
+        '</plugins></build></project>',
+    },
+  },
 };
 
-function run(cwd, executable, args, expected = 0) {
-  const result = spawnSync(executable, args, { cwd, encoding: "utf8", timeout: 300000 });
+function run(cwd, executable, args, expected = 0, timeout = 300000) {
+  const result = spawnSync(executable, args, { cwd, encoding: "utf8", timeout });
   if (result.error) throw result.error;
   assert.equal(result.status, expected, result.stderr + result.stdout);
   return result.stdout;
@@ -57,9 +76,29 @@ function write(root, name, contents) {
   writeFileSync(join(root, name), contents);
 }
 
-function qualify(language) {
+const mavenTransferFailure = /Could not transfer artifact[\s\S]*?status code:\s*(429|502|503|504)\b/i;
+const mavenWarmupDelays = [0, 5_000, 15_000];
+
+export async function warmMaven(root, execute = run, pause = delay) {
+  const build = ["--batch-mode", "--no-transfer-progress", "-Dkotlin.compiler.daemon=false", "test"];
+  const [executable, args] = process.platform === "win32"
+    ? ["cmd.exe", ["/d", "/c", "mvn " + build.join(" ")]]
+    : ["mvn", build];
+  for (const [attempt, wait] of mavenWarmupDelays.entries()) {
+    if (wait) await pause(wait);
+    try {
+      execute(root, executable, args);
+      return;
+    } catch (error) {
+      if (attempt === mavenWarmupDelays.length - 1 || !mavenTransferFailure.test(error.message)) throw error;
+      console.error("Maven dependency transfer failed temporarily; retrying the fixture warmup.");
+    }
+  }
+}
+
+async function qualify(language) {
   const project = projects[language];
-  assert.ok(project, "select ruby, go, php, java, rust or swift");
+  assert.ok(project, "select ruby, go, php, java, kotlin, rust or swift");
   const root = mkdtempSync(join(tmpdir(), "cf-native-project-"));
   try {
     const [source, original] = project.source;
@@ -74,7 +113,9 @@ function qualify(language) {
     run(root, "git", ["init", "-q"]);
     run(root, "git", ["add", "."]);
     // Resolve dependencies on this owned fixture before CF's offline Maven trials.
-    if (language === "java") run(root, "mvn", ["--batch-mode", "test"]);
+    if (language === "java" || language === "kotlin") {
+      await warmMaven(root);
+    }
     for (const [expected, exitCode, testBody] of [
       ["CAUGHT", 0, assertion],
       ["MISSED", 1, assertion.replace("(50)", "(51)")],
@@ -82,7 +123,7 @@ function qualify(language) {
       write(root, test, testBody);
       const result = JSON.parse(run(root, "factory", [
         "first-proof", "--native-manifest", "review.json", "--json",
-      ], exitCode));
+      ], exitCode, language === "kotlin" ? 600000 : 300000));
       assert.equal(result.status, expected);
       assert.equal(result.language, language);
       assert.equal(readFileSync(join(root, source), "utf8"), original);
@@ -100,13 +141,15 @@ function qualify(language) {
   }
 }
 
-const languages = process.argv.slice(2);
-assert.ok(languages.length, "select at least one native language");
-for (const language of languages) {
-  try {
-    qualify(language);
-  } catch (error) {
-    console.error(language, error.message);
-    process.exitCode = 1;
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  const languages = process.argv.slice(2);
+  assert.ok(languages.length, "select at least one native language");
+  for (const language of languages) {
+    try {
+      await qualify(language);
+    } catch (error) {
+      console.error(language, error.message);
+      process.exitCode = 1;
+    }
   }
 }

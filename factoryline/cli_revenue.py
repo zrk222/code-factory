@@ -153,6 +153,10 @@ def add_parser(sub: Any) -> None:
     revenue_evidence_kit.add_argument("--candidate", required=True)
     revenue_evidence_kit.add_argument("--design-input", required=True)
     revenue_evidence_kit.add_argument("--out-dir", required=True)
+    revenue_evidence_kit.add_argument("--platform", choices=("ios", "android", "both"))
+    revenue_evidence_kit.add_argument(
+        "--framework", choices=("native", "flutter", "kmp", "expo")
+    )
     revenue_evidence_kit.add_argument("--json", action="store_true")
     revenue_appforge_init = revenue_sub.add_parser(
         "appforge-init",
@@ -371,6 +375,11 @@ def add_parser(sub: Any) -> None:
         "--out", default=".factory/appforge/mobile-evidence.json"
     )
     revenue_mobile_evidence.add_argument("--json", action="store_true")
+    _add_appforge_evidence_commands(revenue_sub)
+    revenue_appforge_init.add_argument("--platform", choices=("ios", "android", "both"))
+    revenue_appforge_init.add_argument(
+        "--framework", choices=("native", "flutter", "kmp", "expo")
+    )
     revenue_appforge_status.add_argument(
         "--brief",
         action="store_true",
@@ -453,8 +462,42 @@ APPFORGE_SHORT_NAMES = {
     "submission-assurance": "submission-assurance",
     "rehearse": "appforge-rehearse",
     "mobile-evidence": "appforge-mobile-evidence",
+    "dossier": "appforge-dossier",
+    "outcomes": "appforge-outcomes",
+    "device-first-proof": "appforge-device-first-proof",
 }
 _APPFORGE_COMMANDS = frozenset(APPFORGE_SHORT_NAMES.values())
+
+
+def _add_appforge_evidence_commands(sub: Any) -> None:
+    dossier = sub.add_parser(
+        "appforge-dossier", help="seal or independently verify a mobile release dossier"
+    )
+    dossier.add_argument("path")
+    dossier.add_argument("--root", default=".")
+    mode = dossier.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--out")
+    mode.add_argument("--expected-root")
+    mode.add_argument("--cert-identity")
+    dossier.add_argument("--cert-oidc-issuer")
+    dossier.add_argument("--json", action="store_true")
+    outcomes = sub.add_parser(
+        "appforge-outcomes",
+        help="compare opt-in store outcomes with frozen predictions",
+    )
+    outcomes.add_argument("plan")
+    outcomes.add_argument("labels")
+    outcomes.add_argument("--plan-sha256", required=True)
+    outcomes.add_argument("--root", default=".")
+    outcomes.add_argument("--json", action="store_true")
+    device = sub.add_parser(
+        "appforge-device-first-proof",
+        help="verify externally captured mobile test trials",
+    )
+    device.add_argument("manifest")
+    device.add_argument("--expected-sha256")
+    device.add_argument("--root", default=".")
+    device.add_argument("--json", action="store_true")
 
 
 def _default_stage_inputs(revenue_sub: Any) -> None:
@@ -793,11 +836,45 @@ def _command_appforge_mobile_evidence(args: Any, root: Path) -> dict:
     return payload
 
 
+def _command_appforge_dossier(args: Any, root: Path) -> dict:
+    from .appforge_submission_assurance import appforge_dossier
+
+    return appforge_dossier(
+        root,
+        Path(args.path),
+        out=Path(args.out) if args.out else None,
+        expected_root=args.expected_root,
+        cert_identity=args.cert_identity,
+        cert_oidc_issuer=args.cert_oidc_issuer,
+    )
+
+
+def _command_appforge_outcomes(args: Any, root: Path) -> dict:
+    from .appforge_submission_assurance import evaluate_appforge_outcomes
+
+    return evaluate_appforge_outcomes(
+        root, Path(args.plan), Path(args.labels), args.plan_sha256
+    )
+
+
+def _command_appforge_device_first_proof(args: Any, root: Path) -> dict:
+    from .appforge_device_reality import verify_device_first_proof
+
+    return verify_device_first_proof(
+        root, Path(args.manifest), expected_sha256=args.expected_sha256
+    )
+
+
 def _command_evidence_kit(args: Any, root: Path) -> dict:
     from .appforge_evidence_kit import create_evidence_kit
 
     payload = create_evidence_kit(
-        root, Path(args.candidate), Path(args.design_input), Path(args.out_dir)
+        root,
+        Path(args.candidate),
+        Path(args.design_input),
+        Path(args.out_dir),
+        platform=args.platform,
+        framework=args.framework,
     )
     return payload
 
@@ -808,6 +885,8 @@ def _command_appforge_init(args: Any, root: Path) -> dict:
     payload = initialize_appforge(
         root,
         Path(args.out_dir),
+        platform=args.platform,
+        framework=args.framework,
         app_name=args.app_name,
         bundle_identifier=args.bundle_identifier,
         version=args.version,
@@ -993,6 +1072,9 @@ _COMMANDS = {
     "appforge-fastlane-capture": _command_appforge_fastlane_capture,
     "appforge-submission-integrity": _command_appforge_submission_integrity,
     "appforge-mobile-evidence": _command_appforge_mobile_evidence,
+    "appforge-dossier": _command_appforge_dossier,
+    "appforge-outcomes": _command_appforge_outcomes,
+    "appforge-device-first-proof": _command_appforge_device_first_proof,
     "evidence-kit": _command_evidence_kit,
     "appforge-init": _command_appforge_init,
     "appforge-status": _command_appforge_status,

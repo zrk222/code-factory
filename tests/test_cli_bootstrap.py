@@ -1057,6 +1057,37 @@ def test_daily_schedule_rechecks_parent_identity_after_open(tmp_path, monkeypatc
     assert daily_schedule_plan(tmp_path, "nested/checks.json")["state"] == "INCOMPLETE"
 
 
+def test_deep_audit_registrar_preserves_runtime_parallelism_bounds(capsys):
+    from factoryline.cli import _build_parser
+    from factoryline.cli_deep_audit import add_parser
+    from factoryline.cli_foundations import add_deep_audit_parser
+
+    assert add_parser is add_deep_audit_parser
+    parser = _build_parser()
+    argv = [
+        "runtime-audit",
+        "run",
+        "plan.json",
+        "--trust-root",
+        "trust.json",
+        "--trust-root-sha256",
+        "trust-digest",
+        "--environment-sha256",
+        "environment-digest",
+        "--require-intake",
+    ]
+    assert parser.parse_args(argv).max_parallelism == 1
+    parsed = parser.parse_args([*argv, "--max-parallelism", "8"])
+    assert parsed.max_parallelism == 8
+    assert parsed.require_intake is True
+    assert parsed.trust_root == "trust.json"
+    with pytest.raises(SystemExit) as rejected:
+        parser.parse_args([*argv, "--max-parallelism", "9"])
+    assert rejected.value.code == 2
+    error = capsys.readouterr().err
+    assert "--max-parallelism: invalid choice" in error
+
+
 def test_full_cli_help_leaves_optional_implementations_unloaded():
     result = subprocess.run(
         [
@@ -1065,7 +1096,9 @@ def test_full_cli_help_leaves_optional_implementations_unloaded():
             "import sys; from factoryline.cli import _build_parser; "
             "print(_build_parser().format_help()); "
             "assert not {'webbrowser', 'http.server', 'factoryline.cli_app', "
-            "'factoryline.app_builder', 'factoryline.cli_integrations'} "
+            "'factoryline.app_builder', 'factoryline.cli_integrations',  "
+            "'factoryline.cli_deep_audit', 'factoryline.fix_workflow', "
+            "'factoryline.independent_execution'} "
             "& sys.modules.keys()",
         ],
         cwd=Path(__file__).resolve().parents[1],

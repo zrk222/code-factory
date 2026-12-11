@@ -49,6 +49,17 @@ from .repair_sandbox import (
 )
 from .runtime_coverage import read_junit_report, read_runtime_coverage_report
 from .savings import SavingsError, public_savings_report, record_savings_pair
+from .studio_evidence import (
+    StudioRequestError as StudioRequestError,
+    _decision_inputs as _decision_inputs,
+    _decision_status as _decision_status,
+    _guided_path,
+    _guided_read,
+    _guided_rel,
+    _guided_relative as _guided_relative,
+    _guided_write,
+    verify_hsf_decision as _decision_in_force,
+)
 from .target_compiler import TARGETS, TargetCompileError, create_target_from_prompt
 from . import sha256_hex as _guided_digest
 
@@ -76,15 +87,6 @@ RESOLUTION_MODES = {"human_approval", "auto_resolve_safe"}
 DEVELOPER_MEMORY_REFRESH_INTERVAL_MS = 5_000
 _developer_memory_cache_lock = threading.Lock()
 _developer_memory_cache: dict[str, tuple[float, dict[str, Any]]] = {}
-
-
-class StudioRequestError(ValueError):
-    def __init__(self, code: str, message: str, status: int = 400):
-        super().__init__(f"{code}: {message}")
-        self.code = code
-        self.message = message
-        self.status = status
-        self.guidance = explain_failure(code, message)
 
 
 def developer_memory_snapshot(root: Path) -> dict[str, Any]:
@@ -428,91 +430,6 @@ def _context_number(value: Any) -> int | float | None:
     return value if type(value) in (int, float) and -1e15 <= value <= 1e15 else None
 
 
-def _decision_in_force(root: Path, path: Path) -> dict:
-    from .cli_studio import _decision_coverage, _decision_proof, _decision_rows
-
-    path = _guided_path(root, _guided_rel(root, path), required=True)
-    proof_bytes = _guided_read(path)
-    record = json.loads(proof_bytes)
-    if record.get("schema") not in {
-        "factory.hsf-decision-proof.v1",
-        "factory.hsf-decision-proof.v2",
-    }:
-        raise StudioRequestError("DECISION_RECEIPT_INVALID", "invalid decision receipt")
-    row = {
-        "workflow": record["workflow"],
-        "compiled_at": record["compiled_at"],
-        "receipt": _guided_rel(root, path),
-        "source": record["source"]["path"],
-        "input_sha256": {
-            record[key]["path"]: record[key]["sha256"] for key in ("source", "goldens")
-        },
-        "receipt_sha256": _guided_digest(proof_bytes),
-        "golden_cases": record["golden_cases"],
-        "state": "blocked",
-        "changed": [],
-    }
-    if record["schema"] == "factory.hsf-decision-proof.v1":
-        return {**row, "changed": ["challenge"]}
-    changed, bound = _decision_inputs(root, record)
-    if changed:
-        return {**row, "state": "drifted", "changed": changed}
-    return {
-        **row,
-        **_decision_status(
-            record, bound, _decision_coverage, _decision_proof, _decision_rows
-        ),
-    }
-
-
-def _decision_inputs(root: Path, record: dict) -> tuple[list[str], dict]:
-    """Read each bound receipt input from the workspace and flag stale bytes."""
-    changed = []
-    bound = {}
-    for label in ("source", "goldens", "artifact", "native_receipt", "challenge"):
-        pin = record[label]
-        try:
-            current = _guided_read(
-                _guided_path(root, pin["path"], required=True), 1_048_576
-            )
-        except StudioRequestError:
-            changed.append(label)
-            continue
-        if _guided_digest(current) != pin["sha256"]:
-            changed.append(label)
-        else:
-            bound[label] = current
-    return changed, bound
-
-
-def _decision_status(record, bound, coverage, prove, declared_rows):
-    """Recompute verification fields from exact inputs for Studio readback."""
-    native = json.loads(bound["native_receipt"])
-    checks = prove(
-        native, record["workflow"], record["source"]["sha256"], bound["artifact"]
-    )
-    rows = declared_rows(record["workflow"], bound["source"])
-    challenge = json.loads(bound["challenge"])
-    uncovered = coverage(challenge, record["workflow"], rows)
-    expected = {key: record[key]["sha256"] for key in ("source", "goldens", "artifact")}
-    if (
-        checks != record["golden_cases"]
-        or native.get("goldens_sha256") != record["goldens"]["sha256"]
-        or len(rows) != record["decision_rows"]
-        or uncovered != record["uncovered_rows"]
-        or challenge["bindings"] != {**expected, "compiler": record["compiler"]}
-    ):
-        raise StudioRequestError(
-            "DECISION_RECEIPT_INVALID", "decision evidence differs"
-        )
-    return {
-        "state": "blocked" if uncovered else "active",
-        "compiler": record["compiler"],
-        "decision_rows": len(rows),
-        "uncovered_rows": uncovered,
-    }
-
-
 def _decisions_in_force(root: Path) -> list[dict]:
     store = root / ".factory" / "decision-tables"
     if not store.resolve().is_relative_to(root.resolve()):
@@ -821,98 +738,6 @@ def create_from_studio(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
 
 def _guided_is_digest(value: Any) -> bool:
     return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
-
-
-def _guided_relative(relative: Any) -> Path:
-    if (
-        not isinstance(relative, str)
-        or not relative
-        or "\\" in relative
-        or "\x00" in relative
-    ):
-        raise StudioRequestError("PATH_REJECTED", "artifact path must be relative")
-    rel = Path(relative)
-    if rel.is_absolute() or rel.drive or any(part in {".", ".."} for part in rel.parts):
-        raise StudioRequestError(
-            "PATH_REJECTED", "artifact path must stay in Studio root"
-        )
-    return rel
-
-
-def _guided_path(root: Path, relative: Any, *, required: bool = False) -> Path:
-    rel = _guided_relative(relative)
-    base = Path(root).resolve()
-    path = base
-    for part in rel.parts:
-        path /= part
-        try:
-            info = path.lstat()
-        except FileNotFoundError:
-            continue
-        if path.is_symlink() or getattr(info, "st_file_attributes", 0) & 0x400:
-            raise StudioRequestError("PATH_REJECTED", "artifact path contains a link")
-    if not path.is_relative_to(base) or (required and not path.is_file()):
-        raise StudioRequestError(
-            "ARTIFACT_NOT_FOUND",
-            "guided artifact is missing or outside Studio root",
-            409,
-        )
-    return path
-
-
-def _guided_read(path: Path, limit: int = 32 * 1024) -> bytes:
-    try:
-        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-        with os.fdopen(descriptor, "rb") as stream:
-            info = os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
-                raise StudioRequestError(
-                    "ARTIFACT_SIZE_INVALID",
-                    "guided artifact exceeds its regular-file bound",
-                    409,
-                )
-            data = stream.read(limit + 1)
-    except OSError as exc:
-        raise StudioRequestError(
-            "ARTIFACT_INVALID", "guided artifact cannot be read", 409
-        ) from exc
-    if len(data) > limit:
-        raise StudioRequestError(
-            "ARTIFACT_SIZE_INVALID", "guided artifact exceeds its byte bound", 409
-        )
-    return data
-
-
-def _guided_write(root: Path, relative: str, data: bytes) -> Path:
-    path = _guided_path(root, relative)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    _guided_path(root, relative)
-    if path.exists():
-        if _guided_read(path, max(len(data), 64 * 1024)) == data:
-            return path
-        raise StudioRequestError(
-            "ARTIFACT_EXISTS", "refusing to replace immutable guided artifact", 409
-        )
-    try:
-        descriptor = os.open(
-            path,
-            os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0),
-            0o600,
-        )
-        with os.fdopen(descriptor, "wb") as stream:
-            stream.write(data)
-            stream.flush()
-            os.fsync(stream.fileno())
-    except FileExistsError as exc:
-        raise StudioRequestError(
-            "ARTIFACT_EXISTS", "guided artifact already exists", 409
-        ) from exc
-    _guided_path(root, relative, required=True)
-    return path
-
-
-def _guided_rel(root: Path, path: Path) -> str:
-    return path.resolve().relative_to(Path(root).resolve()).as_posix()
 
 
 def _guided_record(
