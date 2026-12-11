@@ -444,6 +444,15 @@ jobs:
         with:
           python-version: "3.11"
 
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        if: ${{ inputs.release_tag == 'v0.52.7' }}
+        with:
+          node-version: "22"
+
+      - name: Install the pinned TypeScript parser for the app smoke
+        if: ${{ inputs.release_tag == 'v0.52.7' }}
+        run: npm install --ignore-scripts --no-audit --no-fund --no-save --no-package-lock --prefix "$RUNNER_TEMP/factory-app-parser" typescript@5.9.3
+
       - name: Build and smoke the offline six-brick application
         if: ${{ inputs.release_tag == 'v0.52.7' }}
         run: |
@@ -452,6 +461,7 @@ jobs:
           python -m zipfile -e dist/code-factory-app-v0.52.7.zip "$RUNNER_TEMP/app-smoke"
           python "$RUNNER_TEMP/app-smoke/factory-app/install.py" "$RUNNER_TEMP/factory-app-env"
           export PATH="$RUNNER_TEMP/factory-app-env/bin:$PATH"
+          export NODE_PATH="$RUNNER_TEMP/factory-app-parser/node_modules"
           factory doctor --strict --json
           factory appforge --help
 
