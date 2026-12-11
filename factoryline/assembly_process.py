@@ -836,6 +836,7 @@ def _run_command_with_output(
 def run_captured_command(
     argv: list[str], *, cwd: Path, timeout_seconds: int
 ) -> tuple[dict[str, Any], dict[str, str]]:
+    """Run a no-shell command and return receipt facts plus Base64-encoded streams."""
     result, stdout, stderr = _run_command_with_output(
         argv, cwd=cwd, timeout_seconds=timeout_seconds
     )
