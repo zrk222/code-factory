@@ -3004,14 +3004,13 @@ class _StudioHandler(BaseHTTPRequestHandler):
             except (TimeoutError, socket.timeout, OSError):
                 pass
 
-    def _reject_unauthorized_post(self) -> None:
-        rejected_length = self._content_length()
-        if rejected_length is None:
-            self.close_connection = True
-            return
-        self._drain_rejected_body(rejected_length)
+    def _reject_post(self, status: int, code: str, message: str) -> None:
+        # Closing with unread request bytes can reset the socket on Windows.
         self.close_connection = True
-        self._error(403, "TOKEN_REQUIRED", "valid Studio session token required")
+        rejected_length = self._content_length()
+        if rejected_length is not None:
+            self._drain_rejected_body(rejected_length)
+            self._error(status, code, message)
 
     def _read_post_payload(self) -> dict[str, Any] | None:
         length = self._content_length()
@@ -3063,14 +3062,12 @@ class _StudioHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         """Accept one token-bound target creation request within the size limit."""
         if not self._is_post_route():
-            self.close_connection = True
-            self._error(404, "NOT_FOUND", "route not found")
+            self._reject_post(404, "NOT_FOUND", "route not found")
             return
         if not self._has_valid_token():
-            # Consume only a bounded, well-framed request body before closing.
-            # Otherwise Windows may reset a socket that still has unread data,
-            # hiding the deterministic 403 response from the client.
-            self._reject_unauthorized_post()
+            self._reject_post(
+                403, "TOKEN_REQUIRED", "valid Studio session token required"
+            )
             return
         if self.path == "/api/integrations/linear":
             origins = self.headers.get_all("Origin")

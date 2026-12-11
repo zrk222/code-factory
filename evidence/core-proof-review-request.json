@@ -98,7 +98,9 @@
         "tests/test_proof_reuse.py::test_absent_proof_inputs_reject_escaping_or_duplicate_declarations",
         "tests/test_proof_reuse.py::test_absent_proof_artifact_cannot_bind_an_alias_or_outside_path",
         "tests/test_proof_reuse.py::test_unmatched_impact_paths_preserves_only_paths_without_input_edges",
-        "tests/test_github_proof_review.py::test_core_proof_review_binds_brick_and_auditability_contracts"
+        "tests/test_github_proof_review.py::test_core_proof_review_binds_brick_and_auditability_contracts",
+        "tests/test_security_sensors_pack.py::test_text_output_lines",
+        "tests/test_security_sensors_rules.py::test_findings_deduped_and_sorted_errors_first"
       ],
       "inputs": [
         ".github/workflows/factory-pr-proof-review.yml",
@@ -129,7 +131,9 @@
         "tests/test_full_stack_ux_harness.py",
         "tests/test_github_proof_review.py",
         "tests/test_proof_reuse.py",
-        "tests/test_receipt_challenge.py"
+        "tests/test_receipt_challenge.py",
+        "tests/test_security_sensors_pack.py",
+        "tests/test_security_sensors_rules.py"
       ],
       "absent_inputs": [
         "factoryline/optimizer.py",
@@ -152,6 +156,7 @@
         "-q",
         "--junitxml=.factory/github-proof-review/native-first-proof-runtime-and-hsf.xml",
         "tests/test_studio.py::test_hsf_decision_rows_follow_the_compiler_workflow_trace_name",
+        "tests/test_studio.py::test_studio_route_contract_golden_preserves_public_and_token_bound_surfaces",
         "tests/test_studio.py::test_decision_in_force_preserves_uncovered_rows_and_rejects_drift",
         "tests/test_studio.py::test_t3_mission_decision_shares_active_proof_only_at_its_checkpoint",
         "tests/test_e2e_proof.py::test_native_e2e_gate_proves_a_declared_negative_case_and_writes_explicit_artifacts",
