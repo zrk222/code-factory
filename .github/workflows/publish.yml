@@ -882,9 +882,50 @@ jobs:
           python -m pip install ".[sigstore]"
           mkdir -p release-bundle/attestations
           app_assets=()
+          trust_args=()
           rekor_args=()
           if [[ "$RELEASE_TAG" == "v0.52.7" ]]; then
             app_assets=(release-bundle/app/code-factory-app-v0.52.7.zip)
+            trust_config="$RUNNER_TEMP/sigstore-rekor-v2.json"
+            # The default TUF target uses v1. Resolve the opt-in v2 target
+            # from the same signed repository and embedded production root.
+            python - "$trust_config" <<'PY'
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+          import json
+          import sys
+
+          from sigstore._utils import read_embedded
+          from sigstore.models import ClientTrustConfig
+          from tuf.ngclient import Updater
+
+          repository = "https://tuf-repo-cdn.sigstore.dev"
+          with TemporaryDirectory() as directory:
+              metadata = Path(directory) / "metadata"
+              targets = Path(directory) / "targets"
+              metadata.mkdir()
+              targets.mkdir()
+              updater = Updater(
+                  str(metadata), repository, str(targets), f"{repository}/targets/",
+                  bootstrap=read_embedded("root.json", repository),
+              )
+              updater.refresh()
+              documents = {}
+              for name, target in (
+                  ("trustedRoot", "trusted_root.json"),
+                  ("signingConfig", "signing_config_rekor_v2.v0.2.json"),
+              ):
+                  info = updater.get_targetinfo(target)
+                  if info is None:
+                      raise SystemExit(f"Missing trusted Sigstore target: {target}")
+                  documents[name] = json.loads(Path(updater.download_target(info)).read_bytes())
+              config = json.dumps({
+                  "mediaType": ClientTrustConfig.ClientTrustConfigType.CONFIG_0_1.value,
+                  **documents,
+              })
+              Path(sys.argv[1]).write_text(config, encoding="utf-8")
+          PY
+            trust_args=(--trust-config "$trust_config")
             rekor_args=(--rekor-version 2)
             python - "${app_assets[0]}" release-bundle/python/*.whl <<'PY'
           from pathlib import Path
@@ -899,7 +940,7 @@ jobs:
           for artifact in release-bundle/python/*.whl release-bundle/python/*.tar.gz release-bundle/release-preflight.json "${app_assets[@]}"; do
             test -f "$artifact"
             bundle="release-bundle/attestations/$(basename "$artifact").sigstore.json"
-            python -m sigstore sign --bundle "$bundle" "${rekor_args[@]}" "$artifact"
+            python -m sigstore "${trust_args[@]}" sign --bundle "$bundle" "${rekor_args[@]}" "$artifact"
             python -m sigstore verify identity "$artifact" \
               --bundle "$bundle" \
               --cert-identity "$CERT_IDENTITY" \

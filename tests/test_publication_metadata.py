@@ -585,6 +585,10 @@ def test_offline_app_is_bound_to_the_validated_release_wheel():
     assert asset in sign["run"]
     assert "!= wheel.read_bytes()" in sign["run"]
 
+    assert 'read_embedded("root.json", repository)' in sign["run"]
+    assert "signing_config_rekor_v2.v0.2.json" in sign["run"]
+    assert 'trust_args=(--trust-config "$trust_config")' in sign["run"]
+    assert 'sigstore "${trust_args[@]}" sign' in sign["run"]
     assert "rekor_args=(--rekor-version 2)" in sign["run"]
     assert 'sign --bundle "$bundle" "${rekor_args[@]}"' in sign["run"]
     assert '--cert-identity "$CERT_IDENTITY"' in sign["run"]
@@ -1516,7 +1520,12 @@ def test_readme_changelog_freshness_and_sigstore_release_attestation():
         ("attest-release.yml", attest),
     ):
         assert '".[sigstore]"' in workflow, workflow_name
-        assert "python -m sigstore sign --bundle" in workflow, workflow_name
+        sign_command = (
+            'python -m sigstore "${trust_args[@]}" sign --bundle'
+            if workflow_name == "publish.yml"
+            else "python -m sigstore sign --bundle"
+        )
+        assert sign_command in workflow, workflow_name
         assert "python -m sigstore verify identity" in workflow, workflow_name
         assert "attestations: write" in workflow, workflow_name
         assert ".sigstore.json" in workflow, workflow_name
