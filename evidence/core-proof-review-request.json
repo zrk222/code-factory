@@ -437,6 +437,59 @@
       ],
       "read_only": true,
       "safe_to_skip": false
+    },
+    {
+      "name": "merge-ci-scope",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "--junitxml=.factory/github-proof-review/merge-ci-scope.xml",
+        "tests/test_assembly_process.py::test_ci_classifies_actual_git_diff",
+        "tests/test_assembly_process.py::test_ci_runs_native_python_matrix_on_all_supported_host_families",
+        "tests/test_assembly_process.py::test_ci_preserves_all_protected_status_identities",
+        "tests/test_assembly_process.py::test_ci_requires_same_run_scope_and_shard_verdicts",
+        "tests/test_assembly_process.py::test_ci_parallel_quality_retains_signed_janitor_and_recall_verdict"
+      ],
+      "inputs": [
+        ".github/workflows/ci.yml",
+        "evidence/core-proof-review-request.json",
+        "tests/test_assembly_process.py"
+      ],
+      "outputs": [
+        ".factory/github-proof-review/merge-ci-scope.xml"
+      ],
+      "read_only": true,
+      "safe_to_skip": false
+    },
+    {
+      "name": "github-babysit-runtime",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "--junitxml=.factory/github-proof-review/github-babysit-runtime.xml",
+        "tests/test_github_proof_review.py::test_babysit_pr_distinguishes_readiness",
+        "tests/test_github_proof_review.py::test_babysit_pr_refuses_stale_candidate",
+        "tests/test_github_proof_review.py::test_babysit_pr_handles_unavailable_and_interrupted_watch",
+        "tests/test_github_proof_review.py::test_babysit_pr_t3_handoff_never_launches_a_process",
+        "tests/test_github_proof_review.py::test_babysit_pr_rejects_invalid_target",
+        "tests/test_github_proof_review.py::test_core_proof_review_binds_brick_and_auditability_contracts"
+      ],
+      "inputs": [
+        "docs/GITHUB_PROOF_REVIEW.md",
+        "evidence/core-proof-review-request.json",
+        "factoryline/cli_foundations.py",
+        "factoryline/cli_github.py",
+        "tests/test_github_proof_review.py"
+      ],
+      "outputs": [
+        ".factory/github-proof-review/github-babysit-runtime.xml"
+      ],
+      "read_only": true,
+      "safe_to_skip": false
     }
   ]
 }
