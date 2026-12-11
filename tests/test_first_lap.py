@@ -1432,6 +1432,10 @@ def test_prd_intent_seals_verified_approval_and_invalidates_live_source(
         == "RELEASE_CONTRACT_ORACLE_BLOCKED"
     )
     from factoryline.prd_grill import compile_prd_intent
+    from factoryline.product_missions import ProductMissionError
+
+    with pytest.raises(ProductMissionError, match="INTENT_SOURCE_STALE"):
+        seal_prd_intent(tmp_path, draft, approval, out, signer=signer, issuer=issuer)
 
     second = compile_prd_intent(tmp_path, prd, Path("assertions.json"), previous=out)
     assert second["revision"]["previous_contract_sha256"] == sealed["contract_sha256"]
