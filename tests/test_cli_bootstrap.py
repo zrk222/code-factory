@@ -993,14 +993,16 @@ def test_daily_schedule_rechecks_parent_identity_after_open(tmp_path, monkeypatc
     assert daily_schedule_plan(tmp_path, "nested/checks.json")["state"] == "INCOMPLETE"
 
 
-def test_full_cli_help_leaves_linear_oauth_transport_unloaded():
+def test_full_cli_help_leaves_optional_implementations_unloaded():
     result = subprocess.run(
         [
             sys.executable,
             "-c",
             "import sys; from factoryline.cli import _build_parser; "
             "print(_build_parser().format_help()); "
-            "assert not {'webbrowser', 'http.server'} & sys.modules.keys()",
+            "assert not {'webbrowser', 'http.server', 'factoryline.cli_app', "
+            "'factoryline.app_builder', 'factoryline.cli_integrations'} "
+            "& sys.modules.keys()",
         ],
         cwd=Path(__file__).resolve().parents[1],
         capture_output=True,
