@@ -244,6 +244,13 @@ def test_janitor_pre_commit_hook_handles_fresh_and_initialized_homes(
         == Path(keys["public_key"]).read_text().strip()
     )
 
+    manual_guard = [arg for arg in hook if arg != "--pre-commit"]
+    assert main(manual_guard) == 0
+    manual_receipt = json.loads(capsys.readouterr().out)
+    assert (
+        manual_receipt["signature"]["public_key"] == receipt["signature"]["public_key"]
+    )
+
     invalid = tmp_path / "invalid.pem"
     invalid.write_text("invalid key", encoding="ascii")
     monkeypatch.setenv("FACTORY_JANITOR_SIGNING_KEY", str(invalid))

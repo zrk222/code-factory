@@ -403,24 +403,34 @@ def _ci_verify_run_payload(payload: dict, repository: str, details: dict) -> Non
         )
 
 
-def _ci_download_run(repository: str, run_id: str, directory: Path) -> Path:
+def _ci_download_run(
+    repository: str, run_id: str, attempt: int, directory: Path
+) -> Path:
     directory.mkdir()
-    subprocess.run(
-        [
-            "gh",
-            "run",
-            "download",
-            run_id,
-            "--repo",
-            repository,
-            "--name",
-            "signed-factory-receipt",
-            "--dir",
-            str(directory),
-        ],
-        check=True,
-        timeout=120,
-    )
+    args = [
+        "gh",
+        "run",
+        "download",
+        run_id,
+        "--repo",
+        repository,
+        "--dir",
+        str(directory),
+    ]
+    try:
+        subprocess.run(
+            [*args, "--name", f"signed-factory-receipt-attempt-{attempt}"],
+            check=True,
+            timeout=120,
+            text=True,
+            stderr=subprocess.PIPE,
+        )
+    except subprocess.CalledProcessError as exc:
+        if not (exc.stderr or "").startswith("no artifact matches"):
+            raise
+        subprocess.run(
+            [*args, "--name", "signed-factory-receipt"], check=True, timeout=120
+        )
     return directory / "ci-receipt.json"
 
 
@@ -462,7 +472,9 @@ def fetch_ci_receipt(commit: str, output: Path) -> dict:
         run_id = str(run["databaseId"])
         try:
             details = _ci_run_details(repository, run, commit)
-            path = _ci_download_run(repository, run_id, output / run_id)
+            path = _ci_download_run(
+                repository, run_id, details["run_attempt"], output / run_id
+            )
             payload = validate_ci_receipt(path, commit)
             _ci_verify_run_payload(payload, repository, details)
             _ci_verify_attestation(path, repository, details["head_sha"])

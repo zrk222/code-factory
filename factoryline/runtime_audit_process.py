@@ -413,6 +413,15 @@ def _environment(scratch: Path, *, swift_sdk: Path | None = None) -> dict[str, s
     )
     if swift_sdk is not None:
         environment["SDKROOT"] = str(swift_sdk)
+        if os.name == "nt":
+            # SwiftPM needs the configured MSVC and Windows SDK import libraries.
+            library_paths = [
+                str(path)
+                for path in map(Path, os.environ.get("LIB", "").split(os.pathsep))
+                if path.is_absolute() and path.is_dir()
+            ]
+            if library_paths:
+                environment["LIB"] = os.pathsep.join(library_paths)
     return environment
 
 

@@ -509,8 +509,10 @@ def _first_proof_native(args: Any) -> int:
     if args.json:
         print(json.dumps(result, indent=2, sort_keys=True))
     else:
+        reason = f" · {result['reason']}" if result["reason"] else ""
         print(
-            f"Native First Proof {result['status']} · evidence {result['receipt_path']}"
+            f"Native First Proof {result['status']}{reason} · "
+            f"evidence {result['receipt_path']}"
         )
     return {"CAUGHT": 0, "MISSED": 1, "INCOMPLETE": 2}.get(result["status"], 2)
 
@@ -1132,6 +1134,33 @@ def _workspace_scan(args: Any) -> dict:
     )
 
 
+def _root_from_argv(argv: list[str], fallback: Path) -> Path:
+    """Resolve the command workspace before emitting its lifecycle receipt."""
+    if argv[:1] == ["scan"]:
+        scan_root = _scan_root_from_argv(argv)
+        if scan_root is not None:
+            return (fallback / scan_root).resolve()
+    for index, value in enumerate(argv[:-1]):
+        if value == "--root":
+            candidate = Path(argv[index + 1])
+            return (
+                candidate if candidate.is_absolute() else fallback / candidate
+            ).resolve()
+    return Path(fallback).resolve()
+
+
+def _scan_root_from_argv(argv: list[str]) -> Path | None:
+    import argparse
+
+    parser = argparse.ArgumentParser(add_help=False, exit_on_error=False)
+    add_scan_parser(parser.add_subparsers(), telemetry=True)
+    try:
+        args, unknown = parser.parse_known_args(argv)
+    except argparse.ArgumentError:
+        return None
+    return None if unknown else Path(scan_workspace_arg(args))
+
+
 def scan_workspace_arg(args: Any) -> str:
     """Return the workspace selected by the scan parser, defaulting to this directory."""
     return args.root or getattr(args, "workspace", None) or "."
@@ -1606,7 +1635,7 @@ def _precommit_configuration() -> str:
         "        stages: [pre-commit]\n"
         "      - id: factory-janitor-guard\n"
         "        name: The Janitor staged credential review\n"
-        "        entry: factory ops janitor guard --staged\n"
+        "        entry: factory ops janitor guard --staged --pre-commit\n"
         "        language: system\n"
         "        pass_filenames: false\n"
         "        require_serial: true\n"

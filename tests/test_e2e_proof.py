@@ -743,6 +743,44 @@ def test_reviewed_native_status_requires_complete_sequence(
     assert Path(result["receipt_path"]).is_file()
 
 
+def test_rust_proof_reports_untracked_lockfile(tmp_path, capsys):
+    import subprocess
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / "src").mkdir()
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "src/lib.rs").write_text(
+        "pub fn free(total: u32) -> bool { total >= 50 }\n", encoding="utf-8"
+    )
+    (tmp_path / "tests/shipping.rs").write_text(
+        "#[test] fn boundary() { assert!(shipping::free(50)); }\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "Cargo.lock").write_text("version = 3\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(tmp_path), "add", "src", "tests"], check=True)
+    (tmp_path / "mutant.json").write_text(
+        json.dumps(
+            {
+                "schema": "factory.native-mutant.v1",
+                "language": "rust",
+                "source_path": "src/lib.rs",
+                "test_path": "tests/shipping.rs",
+                "test_name": "boundary",
+                "original": "total >= 50",
+                "replacement": "total > 50",
+            }
+        ),
+        encoding="utf-8",
+    )
+    argv = ["first-proof", "--root", str(tmp_path), "--native-manifest", "mutant.json"]
+    assert main(argv) == 2
+    assert "requires a root Cargo.lock in the Git snapshot" in capsys.readouterr().out
+    assert main([*argv, "--json"]) == 2
+    result = json.loads(capsys.readouterr().out)
+    assert "then stage it" in result["reason"]
+    assert result["phases"] == []
+
+
 def test_read_native_manifest_rejects_paths_outside_the_project(tmp_path):
     from factoryline.e2e_proof import read_native_manifest
 

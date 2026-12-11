@@ -18,8 +18,12 @@ import subprocess
 import tempfile
 from typing import Any
 
-from .e2e_proof import E2EProofError, validate_e2e_proof_receipt
-from .journey_proof import JourneyProofError, validate_failure_capsule
+from .journey_proof import (
+    E2EProofError,
+    JourneyProofError,
+    validate_e2e_proof_receipt,
+    validate_failure_capsule,
+)
 from .protocol import OperationsEvidenceTier, OperationsWorkKind
 from . import utc_stamp as _now
 from . import file_sha256 as _file_sha

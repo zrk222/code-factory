@@ -577,17 +577,17 @@ def _janitor_key(path: Path | None, *, pre_commit: bool = False) -> Any:
     configured = os.getenv("FACTORY_JANITOR_SIGNING_KEY")
     if path is not None or configured:
         return _load_private_key(path if path is not None else Path(configured))
-    if pre_commit:
-        directory = _janitor_key_directory()
-        try:
-            directory.lstat()
-        except FileNotFoundError:
+    directory = _janitor_key_directory()
+    try:
+        directory.lstat()
+    except FileNotFoundError:
+        if pre_commit:
             return None
-        return _load_private_key(directory / "janitor.private.pem")
-    raise ValueError(
-        "Run factory ops janitor keygen, then pass its private key with "
-        "--signing-key or FACTORY_JANITOR_SIGNING_KEY."
-    )
+        raise ValueError(
+            "Run factory ops janitor keygen or provide an existing key with "
+            "--signing-key or FACTORY_JANITOR_SIGNING_KEY."
+        ) from None
+    return _load_private_key(directory / "janitor.private.pem")
 
 
 def _janitor_keygen(args: Any) -> int:

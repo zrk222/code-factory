@@ -518,8 +518,9 @@ def test_historical_audit_rejects_issuance_outside_selected_attempt(issued):
         receipts._ci_verify_run_payload(payload, "owner/repo", _historical_run())
 
 
+@pytest.mark.parametrize("legacy_artifact", [False, True])
 def test_historical_fetch_verifies_workflow_digest_and_exact_candidate(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, legacy_artifact
 ):
     import factoryline.signed_receipts as receipts
 
@@ -538,7 +539,14 @@ def test_historical_fetch_verifies_workflow_digest_and_exact_candidate(
     def run(argv, **kwargs):
         commands.append(argv)
         if argv[:3] == ["gh", "run", "download"]:
-            directory = Path(argv[-1])
+            name = argv[argv.index("--name") + 1]
+            if legacy_artifact and name == "signed-factory-receipt-attempt-2":
+                raise receipts.subprocess.CalledProcessError(
+                    1,
+                    argv,
+                    stderr="no artifact matches any of the names or patterns provided",
+                )
+            directory = Path(argv[argv.index("--dir") + 1])
             (directory / "ci-receipt.json").write_text(
                 json.dumps(_historical_payload())
             )
@@ -551,6 +559,14 @@ def test_historical_fetch_verifies_workflow_digest_and_exact_candidate(
     )
     payload = receipts.fetch_ci_receipt("a" * 40, tmp_path / "evidence")
     assert payload["identity"]["commit"] == "a" * 40
+    expected = ["signed-factory-receipt-attempt-2"]
+    if legacy_artifact:
+        expected.append("signed-factory-receipt")
+    assert [
+        argv[argv.index("--name") + 1]
+        for argv in commands
+        if argv[:3] == ["gh", "run", "download"]
+    ] == expected
     assert ["git", "merge-base", "--is-ancestor", "b" * 40, "e" * 40] in commands
     assert ["git", "merge-base", "--is-ancestor", "a" * 40, "b" * 40] in commands
     verify = next(c for c in commands if c[:3] == ["gh", "attestation", "verify"])
