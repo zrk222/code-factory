@@ -127,3 +127,36 @@ unredacted screenshots in these JSON receipts. Store those separately under an
 access-controlled release process and include only content hashes here.
 For a novice-friendly, candidate-bound setup workspace before collecting real
 evidence, start with [AppForge Evidence Kit](APPFORGE_EVIDENCE_KIT.md).
+
+
+## Verify a portable mobile release dossier
+
+Use an explicit mobile kit to generate the input templates. The [producer schemas](schemas/factory.appforge.evidence.schema.json) document the tool-report, privacy, dossier and outcome envelopes.
+
+1. Approve the mobile SpecLine packet. Fill in the imported tool outputs and digest references for each platform. Keep the producer identity, binary digest, and normalized claims together.
+2. Compare the declared privacy inventory with the observed SDKs, network hosts, and consent purposes. Export those inputs from the tools you use to inspect the app. The candidate, platform and binary hash must agree on both sides.
+3. Import the device mutation proof for each platform. A release profile requires an approved screenshot and accessibility tree. Both are checked by exact bytes against the restored run.
+4. Run Mobile Evidence and bind its current receipt into the release contract. Fill in the dossier's typed proof lanes and the previous dossier reference.
+
+```sh
+factory appforge mobile-evidence --candidate release-candidate.json \
+  --contract mobile-contract.json --evidence mobile-evidence-input.json \
+  --out .factory/appforge/mobile-evidence.json --json
+factory appforge dossier dossier-input.json --out dossier.json --json
+factory appforge dossier dossier.json --expected-root "$APPFORGE_TRUSTED_ROOT" --json
+```
+
+A dossier commits the exact candidate, per-platform binary digests, typed lane references, and the prior root. A previously ready lane that is now missing, stale or blocked appears in `regressions`. Copy the dossier and all referenced files at the same relative paths to verify on another machine. Supply the trusted root through an independent channel. A self-reported root alone provides no issuer identity.
+
+For an identity-backed bundle, the publisher can sign `dossier.json` with the existing `factory receipt sign` workflow. The recipient uses `factory appforge dossier dossier.json --cert-identity "$PUBLISHER_IDENTITY" --cert-oidc-issuer "$EXPECTED_ISSUER" --json`. Missing or failed signature verification blocks this mode. The signer attests the supplied evidence packet. Device identity, provider decisions, and store submission are each separate observations.
+
+## Calibrate store-outcome predictions
+
+Freeze the prediction file SHA-256 before release outcomes are known. The file maps dossier roots to predicted rejection booleans. Add only opt-in approve/reject labels to the separate outcome file, with short guideline IDs for rejected releases. No reviewer names, free-form review notes or store account data are needed.
+
+```sh
+factory appforge outcomes outcome-plan.json outcome-labels.json \
+  --plan-sha256 "$REGISTERED_PLAN_SHA256" --json
+```
+
+The result gives the frozen cohort count, decided and unobserved counts, precision and recall numerators and denominators, and the dossier roots for missed rejections. Treat precision and recall as conditional on decided labels and publish the unobserved count with them. Treat results from a synthetic cohort as a workflow test.

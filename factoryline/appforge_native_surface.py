@@ -1,4 +1,4 @@
-"""Static, source-bound Apple native-surface preflight for AppForge.
+"""Static, source-bound native-surface preflight for AppForge.
 
 The gate is intentionally narrower than a device or App Store review.  It
 binds confirmed design intent to local Swift source, checks a small set of
@@ -17,6 +17,7 @@ from pathlib import Path
 import hashlib
 import re
 from typing import Any
+from xml.etree import ElementTree
 
 from .appforge_evidence_kit import _read_candidate
 from .revenueforge import _artifact_local, _artifact_json
@@ -27,10 +28,28 @@ from . import file_sha256 as _file_sha
 
 
 CONTRACT_SCHEMA = "factory.appforge.native-surface-contract.v1"
+ANDROID_CONTRACT_SCHEMA = "factory.appforge.android-native-surface-contract.v1"
 EVIDENCE_SCHEMA = "factory.appforge.native-surface-evidence.v1"
 RECEIPT_SCHEMA = "factory.appforge.native-surface-receipt.v1"
 MAX_BYTES = 1_048_576
 PLATFORMS = frozenset({"iphone", "ipad"})
+ANDROID_PLATFORMS = frozenset({"android_phone", "android_tablet"})
+_ANDROID_NS = "{http://schemas.android.com/apk/res/android}"
+_ANDROID_COMPONENTS = {"activity", "activity-alias", "service", "receiver", "provider"}
+_ANDROID_SIGNALS = {
+    "ADAPTIVE": r"\b(?:currentWindowAdaptiveInfo(?:V2)?|ListDetailPaneScaffold|SupportingPaneScaffold)\s*\(",
+    "ACCESSIBILITY": r"\b(?:contentDescription\s*=\s*(?!null\b)\S|semantics\s*\{)",
+    "MATERIAL": r"\bandroidx\.compose\.material3\.",
+}
+_UNSAFE_WEBVIEW = re.compile(
+    r"\b(?:addJavascriptInterface\s*\(|allow(?:FileAccess|FileAccessFromFileURLs|UniversalAccessFromFileURLs)\s*=\s*true\b"
+    r"|setAllow(?:FileAccess|FileAccessFromFileURLs|UniversalAccessFromFileURLs)\s*\(\s*true\s*\))"
+)
+_KOTLIN_TOKEN = re.compile(
+    r'/\*|//[^\r\n]*|"""[\s\S]*?"""|"(?:\\.|[^"\\\r\n])*"|'
+    r"'(?:\\.|[^'\\\r\n])*'"
+)
+_KOTLIN_COMMENT = re.compile(r"/\*|\*/")
 ADAPTIVE_APIS = (
     "NavigationSplitView",
     "horizontalSizeClass",
@@ -465,6 +484,234 @@ def _atomic(path: Path, payload: dict[str, Any]) -> None:
     write_atomic_json(path, payload, ensure_ascii=True)
 
 
+def _android_binding(root: Path, ref: object, suffix: str) -> tuple[dict, str]:
+    if not isinstance(ref, dict) or set(ref) != {"path", "sha256"}:
+        raise RevenueForgeError(
+            "APPFORGE_ANDROID_BINDING_REQUIRED",
+            "bind each Android input by path and SHA-256",
+        )
+    source = _local(root, Path(_text(ref["path"], "Android input path", limit=600)))
+    if source.suffix.lower() != suffix:
+        raise RevenueForgeError(
+            "APPFORGE_ANDROID_INPUT_INVALID", f"Android input must be {suffix}"
+        )
+    with source.open("rb") as handle:
+        raw = handle.read(MAX_BYTES + 1)
+    digest = hashlib.sha256(raw).hexdigest()
+    if len(raw) > MAX_BYTES or digest != _digest(
+        ref["sha256"], "Android input SHA-256"
+    ):
+        raise RevenueForgeError(
+            "APPFORGE_ANDROID_INPUT_STALE",
+            "Android input exceeds the limit or differs from reviewed bytes",
+        )
+    try:
+        return {
+            "path": source.relative_to(root).as_posix(),
+            "sha256": digest,
+        }, raw.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise RevenueForgeError(
+            "APPFORGE_ANDROID_INPUT_INVALID", "Android input must be UTF-8"
+        ) from exc
+
+
+def _android_names(value: object, field: str, limit: int) -> list[str]:
+    if not isinstance(value, list) or len(value) > limit:
+        raise RevenueForgeError("APPFORGE_ANDROID_CONTRACT_INVALID", f"invalid {field}")
+    names = [_text(item, field, limit=240) for item in value]
+    if len(set(names)) != len(names):
+        raise RevenueForgeError(
+            "APPFORGE_ANDROID_CONTRACT_INVALID", f"duplicate {field}"
+        )
+    return names
+
+
+def _kotlin_code(text: str) -> str:
+    """Mask comments and string contents so they cannot satisfy code checks."""
+    parts: list[str] = []
+    start = depth = 0
+    while depth or start < len(text):
+        grammar = _KOTLIN_COMMENT if depth else _KOTLIN_TOKEN
+        match = grammar.search(text, start)
+        if match is None:
+            if not depth:
+                parts.append(text[start:])
+            break
+        token = match[0]
+        if not depth:
+            parts.extend(
+                (text[start : match.start()], '""' if token.startswith('"') else " ")
+            )
+        depth += int(token == "/*") - int(token == "*/" and depth > 0)
+        start = match.end()
+    return "".join(parts)
+
+
+def _android_finding(code: str, detail: str) -> dict[str, str]:
+    return {"code": f"APPFORGE_ANDROID_{code}", "detail": detail}
+
+
+def _android_compose_findings(code: str) -> list[dict[str, str]]:
+    findings = [
+        _android_finding(
+            f"{name}_SIGNAL_MISSING", f"Compose source needs a {name.lower()} signal"
+        )
+        for name, pattern in _ANDROID_SIGNALS.items()
+        if not re.search(pattern, code)
+    ]
+    if _UNSAFE_WEBVIEW.search(code):
+        findings.append(
+            _android_finding(
+                "WEBVIEW_REVIEW_REQUIRED",
+                "Review WebView bridges and file access before admission",
+            )
+        )
+    return findings
+
+
+def _read_android_manifest(text: str) -> ElementTree.Element:
+    if re.search(r"<!\s*(?:DOCTYPE|ENTITY)\b", text, re.IGNORECASE):
+        raise RevenueForgeError(
+            "APPFORGE_ANDROID_MANIFEST_INVALID",
+            "XML entities and document types are prohibited",
+        )
+    try:
+        manifest = ElementTree.fromstring(text)
+    except ElementTree.ParseError as exc:
+        raise RevenueForgeError(
+            "APPFORGE_ANDROID_MANIFEST_INVALID", "invalid merged Android manifest"
+        ) from exc
+    if manifest.tag != "manifest" or len(manifest.findall("application")) != 1:
+        raise RevenueForgeError(
+            "APPFORGE_ANDROID_MANIFEST_INVALID", "exactly one application is required"
+        )
+    return manifest
+
+
+def _android_component_findings(
+    application: ElementTree.Element, package: str, approved: set[str]
+) -> list[dict[str, str]]:
+    findings = []
+    for element in application:
+        if element.tag not in _ANDROID_COMPONENTS:
+            continue
+        name = element.get(_ANDROID_NS + "name", "")
+        if "." not in name:
+            name = "." + name
+        qualified = package + name if name.startswith(".") else name
+        exported = element.get(_ANDROID_NS + "exported")
+        if exported not in {"true", "false"}:
+            findings.append(
+                _android_finding(
+                    "EXPORTED_UNRESOLVED",
+                    f"{qualified} needs an explicit exported value",
+                )
+            )
+        elif exported == "true" and qualified not in approved:
+            findings.append(
+                _android_finding(
+                    "EXPORT_UNAPPROVED",
+                    f"{qualified} is exported outside the approved list",
+                )
+            )
+    return findings
+
+
+def _android_manifest_findings(
+    text: str, candidate: dict[str, str], permissions: list[str], exports: list[str]
+) -> list[dict[str, str]]:
+    manifest = _read_android_manifest(text)
+    package = candidate["bundle_identifier"]
+    observed = (
+        manifest.get("package"),
+        manifest.get(_ANDROID_NS + "versionName"),
+        manifest.get(_ANDROID_NS + "versionCode"),
+    )
+    findings = []
+    if observed != (package, candidate["version"], candidate["build_number"]):
+        findings.append(
+            _android_finding(
+                "CANDIDATE_MISMATCH",
+                "merged manifest package, version name, or version code differs",
+            )
+        )
+    used = {
+        item.get(_ANDROID_NS + "name", "")
+        for item in manifest
+        if item.tag == "uses-permission" or item.tag.startswith("uses-permission-sdk-")
+    }
+    for permission in sorted(used - set(permissions)):
+        findings.append(
+            _android_finding(
+                "PERMISSION_UNAPPROVED",
+                f"permission outside the approved list: {permission}",
+            )
+        )
+    application = manifest.find("application")
+    assert application is not None
+    for attribute in ("debuggable", "testOnly", "usesCleartextTraffic"):
+        if application.get(_ANDROID_NS + attribute, "false") not in {"false", "0"}:
+            findings.append(
+                _android_finding(
+                    "RELEASE_FLAG_UNSAFE",
+                    f"review Android application flag {attribute}",
+                )
+            )
+    return [*findings, *_android_component_findings(application, package, set(exports))]
+
+
+def _android_surface(
+    root: Path, value: dict[str, Any], candidate: dict[str, str]
+) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, str]]]:
+    required = {
+        "schema",
+        "candidate",
+        "user_design_input_sha256",
+        "platforms",
+        "source_files",
+        "manifest",
+        "allowed_permissions",
+        "approved_exports",
+        "storyboard",
+    }
+    if set(value) != required or value["candidate"] != candidate:
+        raise RevenueForgeError(
+            "APPFORGE_ANDROID_CONTRACT_INVALID",
+            "contract must bind the exact candidate",
+        )
+    platforms = _android_names(value["platforms"], "platforms", 2)
+    if not platforms or set(platforms) - ANDROID_PLATFORMS:
+        raise RevenueForgeError(
+            "APPFORGE_ANDROID_CONTRACT_INVALID", "declare Android phone or tablet"
+        )
+    sources = value["source_files"]
+    if not isinstance(sources, list) or not 1 <= len(sources) <= 40:
+        raise RevenueForgeError(
+            "APPFORGE_ANDROID_CONTRACT_INVALID", "bind 1-40 Compose source files"
+        )
+    bound = [_android_binding(root, source, ".kt") for source in sources]
+    observations = [row for row, _ in bound]
+    _android_names([row["path"] for row in observations], "source paths", 40)
+    manifest, xml = _android_binding(root, value["manifest"], ".xml")
+    permissions = _android_names(
+        value["allowed_permissions"], "allowed permissions", 120
+    )
+    exports = _android_names(value["approved_exports"], "approved exports", 120)
+    findings = _android_manifest_findings(xml, candidate, permissions, exports)
+    findings.extend(
+        _android_compose_findings("\n".join(_kotlin_code(text) for _, text in bound))
+    )
+    contract = {
+        "user_design_input_sha256": _digest(
+            value["user_design_input_sha256"], "design SHA-256"
+        ),
+        "platforms": sorted(platforms),
+        "storyboard": _storyboard_contract(value["storyboard"], platforms),
+    }
+    return contract, [*observations, manifest], findings
+
+
 def verify_native_surface(
     root: Path,
     candidate_path: Path,
@@ -472,25 +719,35 @@ def verify_native_surface(
     evidence_path: Path,
     out_path: Path,
 ) -> dict[str, Any]:
-    """Verify a source-bound native-surface preflight without building or running iOS."""
+    """Verify a static native-surface preflight without building an app."""
     workspace = Path(root).resolve()
     candidate, _candidate_source = _read_candidate(workspace, candidate_path)
-    contract_raw, contract_source = _read_json(
-        workspace, contract_path, CONTRACT_SCHEMA
-    )
-    contract, sources = _contract(workspace, contract_raw, candidate)
+    contract_source = _local(workspace, contract_path)
+    contract_raw = _artifact_json(contract_source, "APPFORGE_NATIVE_SURFACE", MAX_BYTES)
+    contract_sha = _file_sha(contract_source)
     evidence, evidence_source = _read_json(workspace, evidence_path, EVIDENCE_SCHEMA)
-    review = _evidence(evidence, candidate, _file_sha(contract_source))
-    observations, findings = _scan(workspace, sources, contract)
+    review = _evidence(evidence, candidate, contract_sha)
+    if contract_raw.get("schema") == ANDROID_CONTRACT_SCHEMA:
+        contract, observations, findings = _android_surface(
+            workspace, contract_raw, candidate
+        )
+    else:
+        if contract_raw.get("schema") != CONTRACT_SCHEMA:
+            raise RevenueForgeError(
+                "APPFORGE_NATIVE_SURFACE_CONTRACT_INVALID",
+                "unsupported native-surface schema",
+            )
+        contract, sources = _contract(workspace, contract_raw, candidate)
+        observations, findings = _scan(workspace, sources, contract)
     result: dict[str, Any] = {
         "schema": RECEIPT_SCHEMA,
         "marker": "APPFORGE_NATIVE_SURFACE_READY"
         if not findings
         else "APPFORGE_NATIVE_SURFACE_BLOCKED",
         "ok": not findings,
-        "action_summary": "Bind one user-approved Apple design direction to local Swift source, adaptive-layout signals, accessibility fallbacks, restrained custom glass, and a platform storyboard; do not build, run, render, access Apple, upload media, or claim device or App Review approval.",
+        "action_summary": "Check reviewed adaptive layout, accessibility, material and storyboard evidence against native source.",
         "candidate": candidate,
-        "contract_sha256": _file_sha(contract_source),
+        "contract_sha256": contract_sha,
         "evidence_sha256": _file_sha(evidence_source),
         "user_design_input_sha256": contract["user_design_input_sha256"],
         "platforms": contract["platforms"],
@@ -507,7 +764,7 @@ def verify_native_surface(
             "app_review_submit": False,
             "apple_approval_claim": False,
         },
-        "claim_boundary": "Static local source and human-review evidence only. It does not prove runtime layout, VoiceOver behavior, contrast, material hierarchy, screenshot authenticity, device compatibility, TestFlight state, App Review submission, or Apple approval.",
+        "claim_boundary": "Static source and named review evidence only. Runtime layout, accessibility, screenshots, device compatibility and store decisions require separate evidence.",
     }
     result["receipt_sha256"] = _sha(result)
     destination = _local(workspace, out_path, exists=False)
@@ -529,13 +786,13 @@ def native_surface_projection(
     invalid: list[str] = []
     for path in receipts_by_age(
         receipt_paths(workspace, "*native-surface*.json", inventory)
-    )[-100:]:
+    )[-1:]:
         try:
             value = read_receipt(workspace, path)
         except (OSError, ValueError):
             invalid.append(path.relative_to(workspace).as_posix())
             continue
-        if _sealed(value):
+        if _sealed(value) and _android_inputs_current(workspace, value):
             current.append(
                 {
                     "path": path.relative_to(workspace).as_posix(),
@@ -566,6 +823,23 @@ def native_surface_projection(
         },
         "claim_boundary": "Read-only local static preflight status; not a device, accessibility, screenshot, App Store Connect, TestFlight, App Review, or Apple approval result.",
     }
+
+
+def _android_inputs_current(root: Path, receipt: dict[str, Any]) -> bool:
+    platforms = receipt.get("platforms", [])
+    if not isinstance(platforms, list) or not any(
+        name in platforms for name in ANDROID_PLATFORMS
+    ):
+        return True
+    rows = receipt.get("static_observations")
+    if not isinstance(rows, list) or not 2 <= len(rows) <= 41:
+        return False
+    try:
+        for index, row in enumerate(rows):
+            _android_binding(root, row, ".xml" if index == len(rows) - 1 else ".kt")
+    except (OSError, RevenueForgeError):
+        return False
+    return True
 
 
 # Surface matrix (merged from appforge_surface_matrix.py): a device-configuration test plan derived only from a
@@ -606,7 +880,11 @@ def create_surface_matrix(
     workspace = Path(root).resolve()
     candidate, _candidate_source = _read_candidate(workspace, candidate_path)
     native, native_source = _matrix_read(workspace, native_surface_path)
-    if not _sealed_native(native) or native.get("candidate") != candidate:
+    if (
+        not _sealed_native(native)
+        or native.get("candidate") != candidate
+        or not _android_inputs_current(workspace, native)
+    ):
         raise RevenueForgeError(
             "APPFORGE_SURFACE_MATRIX_NATIVE_SURFACE_INVALID",
             "native-surface receipt must be hash-valid, ready, and bound to the exact candidate",
@@ -614,7 +892,7 @@ def create_surface_matrix(
     platforms = native.get("platforms")
     if (
         not isinstance(platforms, list)
-        or set(platforms) - {"iphone", "ipad"}
+        or any(platform not in PLATFORMS | ANDROID_PLATFORMS for platform in platforms)
         or not platforms
     ):
         raise RevenueForgeError(
@@ -652,12 +930,18 @@ def create_surface_matrix(
                 *shared,
             ]
         )
+    scenarios.extend(_android_matrix_scenarios(platforms))
     result: dict[str, Any] = {
         "schema": MATRIX_RECEIPT_SCHEMA,
         "marker": "APPFORGE_SURFACE_MATRIX_WRITTEN",
         "action_summary": "Generate the exact cross-device and accessibility configurations that must be proven later through supervised Device Reality; do not launch a simulator, control hardware, collect captures, access Apple, or claim any configuration passed.",
         "candidate": candidate,
         "native_surface_receipt_sha256": native["receipt_sha256"],
+        **(
+            {"native_surface_path": native_source.relative_to(workspace).as_posix()}
+            if any(platform in ANDROID_PLATFORMS for platform in platforms)
+            else {}
+        ),
         "native_surface_path_sha256": hashlib.sha256(
             native_source.read_bytes()
         ).hexdigest(),
@@ -677,6 +961,51 @@ def create_surface_matrix(
     return {**result, "path": destination.relative_to(workspace).as_posix()}
 
 
+def _android_matrix_scenarios(platforms: list[str]) -> list[dict[str, str]]:
+    configurations = {
+        "android_phone": (
+            "compact width",
+            "large font",
+            "TalkBack",
+            "reduced animations",
+        ),
+        "android_tablet": (
+            "expanded width",
+            "split-screen",
+            "large font",
+            "TalkBack",
+            "reduced animations",
+        ),
+    }
+    return [
+        {
+            "platform": platform,
+            "configuration": item,
+            "required_evidence": "Android device or device-cloud report",
+        }
+        for platform, variants in configurations.items()
+        if platform in platforms
+        for item in variants
+    ]
+
+
+def _matrix_inputs_current(root: Path, value: dict) -> bool:
+    target = value.get("native_surface_path")
+    if target is None:
+        return True
+    if not isinstance(target, str):
+        return False
+    try:
+        native, source = _matrix_read(root, Path(target))
+        return (
+            _file_sha(source) == value.get("native_surface_path_sha256")
+            and _sealed_native(native)
+            and _android_inputs_current(root, native)
+        )
+    except (RevenueForgeError, OSError, ValueError):
+        return False
+
+
 def surface_matrix_projection(
     root: Path, *, inventory: tuple[Path, ...] | None = None
 ) -> dict[str, Any]:
@@ -686,7 +1015,7 @@ def surface_matrix_projection(
     invalid: list[str] = []
     for path in receipts_by_age(
         receipt_paths(workspace, "*surface-matrix*.json", inventory)
-    )[-100:]:
+    )[-1:]:
         try:
             value = read_receipt(workspace, path)
         except (OSError, ValueError):
@@ -701,6 +1030,7 @@ def surface_matrix_projection(
                 {key: item for key, item in value.items() if key != "receipt_sha256"}
             )
             == supplied
+            and _matrix_inputs_current(workspace, value)
         ):
             current.append(
                 {
