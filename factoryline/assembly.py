@@ -1846,6 +1846,14 @@ def _record_prestige_states(result, stage, ok, action, report):
         }
     if not ok:
         report["next_command"] = f"{stage.cli} {' '.join(stage.args)}"
+    evidence["summary"] = (
+        f"Prestige states {evidence['score']}/100 ({'PASS' if ok else 'BLOCKED'}), "
+        f"{evidence['findings_count']} finding(s)"
+    )
+    if not ok:
+        evidence["remediation"] = (
+            f"Run `prestige fix {stage.args[1]}` and rerun states check."
+        )
     return ok, {"design_states": evidence}
 
 
@@ -1870,6 +1878,11 @@ def _prestige_source_challenge(root, receipt):
 def _record_prestige_challenge(root, receipt, action):
     challenge = _prestige_source_challenge(root, receipt)
     killed = challenge.get("mutants_killed") if challenge else None
+    challenge["summary"] = (
+        f"Prestige source challenge: {killed or 0}/{challenge.get('mutants_total', 0)} mutants killed"
+        if challenge
+        else "Prestige source challenge unavailable"
+    )
     if (
         not challenge
         or challenge.get("passed") is not True
@@ -1880,7 +1893,11 @@ def _record_prestige_challenge(root, receipt, action):
         action.update(
             state="INCOMPLETE", reason="Prestige did not catch a planted design failure"
         )
-        return False, {"design_challenge": challenge}
+        challenge_out = {
+            **(challenge or {}),
+            "remediation": "Run `prestige review --strict <html-file>` to inspect surviving mutants.",
+        }
+        return False, {"design_challenge": challenge_out}
     return _record_prestige_tokens(
         root, receipt, action, {"design_challenge": challenge}
     )
@@ -1904,7 +1921,20 @@ def _record_prestige_tokens(root, receipt, action, evidence):
             state="INCOMPLETE",
             reason="Prestige tokens or token deletion mutations failed",
         )
-    return passed, {**evidence, "design_tokens": observed}
+    tokens_out = (
+        {
+            **observed,
+            "summary": "Prestige token contract passed"
+            if passed
+            else "Prestige token contract failed; run `prestige tokens lint --design DESIGN.md <file>`",
+        }
+        if isinstance(observed, dict)
+        else {
+            "status": "unavailable",
+            "remediation": "Run `prestige tokens lint --design DESIGN.md <file>`",
+        }
+    )
+    return passed, {**evidence, "design_tokens": tokens_out}
 
 
 def _native_stage_evidence(

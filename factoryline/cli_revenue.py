@@ -1037,8 +1037,14 @@ def _print_advance(payload: dict) -> None:
             print(f"target      : {target['target']}  {target['marker']}")
             _print_advance(target)
         return
-    for row in payload["steps"]:
-        print(f"ran {row['stage']:<22} {row['marker']}  {row.get('path') or ''}")
+    steps = payload.get("steps") or []
+    passed = sum(1 for row in steps if row.get("ok") is not False)
+    for row in steps:
+        badge = "[PASS]" if row.get("ok") is not False else "[BLOCKED]"
+        print(
+            f"ran {badge} {row['stage']:<22} {row['marker']}  {row.get('path') or ''}"
+        )
+    print(f"progress    : {passed}/{len(steps)} steps succeeded")
     print(f"stopped     : {payload['stopped']}")
 
 
@@ -1046,8 +1052,25 @@ def _print_blocked_reasons(payload: dict) -> None:
     """A blocked gate says why on screen, not only inside its receipt."""
     from .appforge_design import _repair_messages
 
+    seen: set[str] = set()
+    for finding in (payload.get("findings") or [])[:10]:
+        if not isinstance(finding, dict):
+            continue
+        prefix = finding.get("gate") or finding.get("code") or finding.get("stage")
+        detail = next(
+            (
+                str(finding[k]).strip()[:500]
+                for k in ("detail", "message", "remediation", "repair")
+                if isinstance(finding.get(k), str) and finding.get(k).strip()
+            ),
+            "",
+        )
+        if detail and detail not in seen:
+            seen.add(detail)
+            print(f"  - [{prefix}] {detail}" if prefix else f"  - {detail}")
     for message in dict.fromkeys(_repair_messages(payload.get("findings"))):
-        print(f"  - {message}")
+        if message not in seen:
+            print(f"  - {message}")
     if payload.get("path"):
         print(f"receipt path: {payload['path']}")
 
