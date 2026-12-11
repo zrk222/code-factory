@@ -37,6 +37,176 @@ def _candidate(tmp_path: Path) -> Path:
     )
 
 
+@pytest.mark.parametrize(
+    ("platform", "framework", "targets"),
+    [
+        ("ios", "native", ["ios"]),
+        ("android", "kmp", ["android"]),
+        ("both", "flutter", ["android", "ios"]),
+        ("both", "expo", ["android", "ios"]),
+    ],
+)
+def test_portable_kit_cli_generates_real_inputs_and_stops_at_missing_exports(
+    tmp_path, capsys, platform, framework, targets
+):
+    from factoryline.appforge_mobile_evidence import _verify_mobile_spec
+    from factoryline.appforge_submission_assurance import DOSSIER_INPUT_SCHEMA
+
+    def run(*args, success=True):
+        code = main(["appforge", *args, "--root", str(tmp_path), "--json"])
+        result = json.loads(capsys.readouterr().out)
+        assert (code == 0) == success, result
+        return result
+
+    init = run(
+        "init",
+        "--out-dir",
+        ".factory/appforge/start",
+        "--app-name",
+        "Planner",
+        "--bundle-identifier",
+        "app.planner",
+        "--version",
+        "1",
+        "--build-number",
+        "1",
+        "--source-commit",
+        "a" * 40,
+        "--audience",
+        "Parents",
+        "--primary-job",
+        "Plan a day",
+        "--desired-emotion",
+        "Calm",
+        "--platform",
+        platform,
+        "--framework",
+        framework,
+    )
+    kit = run(
+        "kit",
+        "--candidate",
+        init["artifacts"]["candidate"],
+        "--design-input",
+        init["artifacts"]["user_design_input"],
+        "--out-dir",
+        ".factory/appforge/build 1",
+    )
+    files = {key: tmp_path / path for key, path in kit["artifacts"].items()}
+
+    def read(key):
+        return json.loads(files[key].read_text(encoding="utf-8"))
+
+    assert kit["mobile_workflow"] == {"platform": platform, "framework": framework}
+    assert read("mobile_contract")["platforms"] == targets
+    assert read("dossier_input")["schema"] == DOSSIER_INPUT_SCHEMA
+    assert all(
+        row["state"] == "missing" for row in read("dossier_input")["lanes"].values()
+    )
+    assert "eas_profile_template" not in files
+    source = read("mobile_input")
+    assert set(source["device_proofs"]) == set(targets)
+    for target in targets:
+        claims = read(f"{target}_tool_report")["claims"]
+        assert claims["checks"] == {"build": "not_observed"}
+        assert any(
+            row["tool"] == claims["tool"] and row["platforms"] == [target]
+            for row in source["reports"]
+        )
+        for role in ("declared", "observed"):
+            inventory = read(f"{target}_privacy_{role}")
+            assert inventory["role"] == role and inventory["binary_sha256"] is None
+            assert all(value is None for value in inventory["inventory"].values())
+
+    step = run("next")
+    assert (
+        step["stage"] == "mobile-evidence"
+        and step["human_required"]
+        and step["runs_nothing"]
+    )
+    old_out = step["argv"][step["argv"].index("--out") + 1]
+    assert not (tmp_path / old_out).exists()
+    argv = step["argv"][2:-1]
+    blocked = run(*argv, success=False)
+    assert blocked["marker"] == "APPFORGE_MOBILE_EVIDENCE_BLOCKED"
+    assert any(
+        row["code"] == "APPFORGE_MOBILE_SPEC_UNAPPROVED" for row in blocked["findings"]
+    )
+    retry = run("next")
+    assert retry["state"] == "blocked" and old_out not in retry["argv"]
+    spec = read("mobile_spec")
+    spec["approval"] = {"origin": "human_confirmed", "approved_by": "Test reviewer"}
+    _write(files["mobile_spec"], spec)
+    source["mobile_spec"]["sha256"] = hashlib.sha256(
+        files["mobile_spec"].read_bytes()
+    ).hexdigest()
+    _verify_mobile_spec(tmp_path, source["mobile_spec"], read("mobile_contract"), {})
+
+
+def test_invalid_saved_mobile_settings_leave_no_kit(tmp_path):
+    candidate = _candidate(tmp_path)
+    document = json.loads(candidate.read_text())
+    document["mobile_workflow"] = {"platform": "windows", "framework": "native"}
+    _write(candidate, document)
+    with pytest.raises(RevenueForgeError, match="supported mobile platform"):
+        create_evidence_kit(tmp_path, candidate, candidate, Path("out"))
+    assert not (tmp_path / "out").exists()
+
+
+def test_completed_portable_kit_hands_off_to_dossier_and_detects_stale_capture(
+    tmp_path,
+):
+    """Run _write_mobile_kit and _seal_kit through the public kit path, then replay real verifier decisions."""
+    from factoryline.appforge_design import appforge_next
+    from factoryline.appforge_mobile_evidence import verify_mobile_evidence
+    from test_appforge_mobile_evidence import _mobile_release_workflow_fixture
+
+    candidate, _, observed, screenshot = _mobile_release_workflow_fixture(tmp_path)
+    design = tmp_path / "design.md"
+    design.write_bytes(b"approved-design")
+    kit = create_evidence_kit(
+        tmp_path,
+        candidate,
+        design,
+        Path(".factory/appforge/android"),
+        platform="android",
+    )
+    files = {key: tmp_path / path for key, path in kit["artifacts"].items()}
+    spec = json.loads(files["mobile_spec"].read_bytes())
+    spec["approval"] = {"origin": "human_confirmed", "approved_by": "Fixture reviewer"}
+    _write(files["mobile_spec"], spec)
+    evidence = json.loads(observed.read_bytes())
+    evidence["contract_sha256"] = hashlib.sha256(
+        files["mobile_contract"].read_bytes()
+    ).hexdigest()
+    evidence["mobile_spec"] = {
+        "path": kit["artifacts"]["mobile_spec"],
+        "sha256": hashlib.sha256(files["mobile_spec"].read_bytes()).hexdigest(),
+    }
+    _write(files["mobile_input"], evidence)
+    step = appforge_next(tmp_path)
+    args = dict(zip(step["argv"][3:-1:2], step["argv"][4:-1:2], strict=True))
+    receipt = verify_mobile_evidence(
+        tmp_path,
+        *(
+            Path(args[key])
+            for key in ("--candidate", "--contract", "--evidence", "--out")
+        ),
+    )
+    assert receipt["ok"], receipt["findings"]
+    ready = appforge_next(tmp_path)
+    assert ready["stage"] == "dossier" and ready["human_required"]
+    assert ready["argv"][3] == kit["artifacts"]["dossier_input"]
+    assert not (tmp_path / ready["argv"][5]).exists()
+    (tmp_path / ready["argv"][5]).write_bytes(b"existing dossier")
+    verify = appforge_next(tmp_path)
+    assert verify["inputs_missing"] == ["--expected-root"]
+    assert "--out" not in verify["argv"]
+    screenshot.write_bytes(b"changed capture")
+    stale = appforge_next(tmp_path)
+    assert stale["stage"] == "mobile-evidence" and stale["state"] == "blocked"
+
+
 def test_evidence_kit_binds_templates_to_one_candidate_and_user_design_input(
     tmp_path: Path,
 ) -> None:
@@ -308,13 +478,13 @@ def test_doc_example_blocks_run_in_order(tmp_path: Path, monkeypatch, capsys) ->
         Path(__file__).resolve().parents[1] / "docs" / "APPFORGE_EVIDENCE_KIT.md"
     ).read_text(encoding="utf-8")
     blocks = re.findall(
-        r"```powershell\n(factory appforge (?:init|kit) .*?)```",
+        r"```powershell\n(factory appforge (?:init|kit|next) .*?)```",
         doc,
         flags=re.S,
     )
     assert len(blocks) >= 2
     monkeypatch.chdir(tmp_path)
-    for block in blocks[:2]:
+    for block in blocks:
         argv = shlex.split(
             block.replace("`\n", " ").replace("<40-character-commit-sha>", "d" * 40)
         )

@@ -32,7 +32,7 @@ Oracle approval path.
 
 First create a current AppForge Oracle Authority receipt from a sealed Oracle
 contract. Then complete the generated `device-reality-journeys.json` with
-human-confirmed outcomes and negatives—placeholder values are deliberately
+human-confirmed outcomes and negativesâ€”placeholder values are deliberately
 invalid.
 
 ```powershell
@@ -74,3 +74,62 @@ This gate is not Apple policy certification, semantic screenshot analysis,
 hardware compatibility proof, TestFlight completion, App Store Connect state,
 App Review submission, or approval. A ready receipt means only that the
 specified local evidence stayed bound to the specified sealed intent.
+
+## Import device-bound First Proof
+
+Use `verify_device_first_proof(root, manifest_path, expected_sha256=manifest_digest)`
+to qualify one named test from three existing device runs. Scope the native
+runner to that test and export its JUnit XML result. Supported runner profiles
+are XCUITest on iOS, Espresso on Android, and Maestro or Detox on either
+platform. For runners that produce a different report, retain the source
+artifact and use your existing CI export to produce the JUnit representation.
+The importer consumes bounded UTF-8 XML files.
+
+The manifest schema is `factory.appforge.device-first-proof.v1`. It contains
+the following fields.
+
+- `candidate` has the bundle identifier, version, build number, and source
+  commit used by Device Reality. `platform` is `ios` or `android`. `runner`
+  is the lowercase profile name.
+- `device_id`, `device_kind` (`physical` or `virtual`), and `os_version`
+  identify the producer-reported test environment.
+- `approval` references a separately reviewed JSON artifact using
+  `{"path": "...", "sha256": "..."}`. Its schema is
+  `factory.appforge.device-first-proof-approval.v1`. Approval contains the
+  same candidate, platform, and runner, plus `approved_by`, `approved_at`,
+  `test_classname`, `test_name`, `assertion`, and lowercase SHA-256 for
+  `baseline_source_sha256`, `mutant_source_sha256`,
+  `baseline_binary_sha256`, and `mutant_binary_sha256`.
+- `runs` contains `baseline`, `mutant`, and `restore` in that order. Each
+  run carries its `phase`, unique `run_id`, `started_at`, `finished_at`,
+  native runner `returncode`, and matching device fields. Each run also
+  carries `source_snapshot`, `binary`, and `report` artifact references.
+  Use timezone-qualified ISO 8601 times. Restore uses the original build and
+  source snapshot. Distinct run reports require distinct paths and digests.
+
+A `CAUGHT` result requires passing original and restored runs, plus a mutant
+failure from the exact test case. The exporter preserves the assertion as
+`<failure message="APPFORGE_ASSERTION:assertion-id"/>` with the approved ID.
+Use this message only for the named assertion in the underlying test. A
+passing mutant is `MISSED`. A failed baseline or restore, an unrelated
+failure, a missing or duplicate test case, a skipped test, or conflicting
+runner return code yields `INCOMPLETE`. Artifact or metadata binding errors
+reject the manifest. Supply a manifest digest from the trusted handoff to
+detect changes after import.
+
+An optional approval `oracles` object can pin a screenshot and/or accessibility
+tree artifact using the keys `screenshot` and `accessibility_tree`. The restored
+candidate run supplies the same keys with its observed artifacts. The verifier
+checks both references, requires a structurally valid PNG or JPEG and a
+recognizable JSON or XML accessibility tree for each declared category, and
+compares exact bytes by digest. Stabilize export
+format, viewport, and dynamic data in the capture pipeline when byte equality
+is appropriate. Each oracle has its own match result. A mismatch blocks the
+receipt even when the named assertion catches the mutant. This comparison
+does not measure contrast, order, screen reader behavior, or perceptual
+similarity.
+
+All files are local to the workspace. The receipt verifies imported reports
+and artifact bytes. The provider supplies the device identity, installed build
+identity, run timestamps, and approval. Preserve independent device-lab or CI
+provenance when those claims require external verification.

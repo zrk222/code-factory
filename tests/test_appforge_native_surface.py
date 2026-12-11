@@ -7,8 +7,10 @@ from pathlib import Path
 import pytest
 
 from factoryline.appforge_native_surface import (
+    ANDROID_CONTRACT_SCHEMA,
     CONTRACT_SCHEMA,
     EVIDENCE_SCHEMA,
+    create_surface_matrix,
     native_surface_projection,
     verify_native_surface,
 )
@@ -122,6 +124,97 @@ struct HomeView: View {
         encoding="utf-8",
     )
     return source
+
+
+def _android_fixture(root: Path, *, extra_manifest="", source_text=None) -> tuple:
+    candidate = _candidate(root)
+    source = root / "Home.kt"
+    source.write_text(
+        source_text
+        or (
+            "import androidx.compose.material3.MaterialTheme\n"
+            'fun Home() = MaterialTheme { currentWindowAdaptiveInfo(); Icon(icon, contentDescription = "Add") }\n'
+        ),
+        encoding="utf-8",
+    )
+    manifest = root / "AndroidManifest.xml"
+    manifest.write_text(
+        '<manifest xmlns:android="http://schemas.android.com/apk/res/android" '
+        'package="app.example.calm" android:versionName="1.0" android:versionCode="42">'
+        '<uses-permission android:name="android.permission.INTERNET"/>'
+        '<application android:usesCleartextTraffic="false">'
+        '<activity android:name=".MainActivity" android:exported="true"/>'
+        f"{extra_manifest}</application></manifest>",
+        encoding="utf-8",
+    )
+    platforms = ["android_phone", "android_tablet"]
+
+    def artifact(path):
+        return {"path": path.name, "sha256": _sha(path.read_bytes())}
+
+    contract = _write(
+        root / "android.json",
+        {
+            "schema": ANDROID_CONTRACT_SCHEMA,
+            "candidate": CANDIDATE,
+            "user_design_input_sha256": "a" * 64,
+            "platforms": platforms,
+            "source_files": [artifact(source)],
+            "manifest": artifact(manifest),
+            "allowed_permissions": ["android.permission.INTERNET"],
+            "approved_exports": ["app.example.calm.MainActivity"],
+            "storyboard": [
+                {
+                    "id": platform,
+                    "platform": platform,
+                    "journey": "home",
+                    "user_value": "see status",
+                }
+                for platform in platforms
+            ],
+        },
+    )
+    return candidate, contract, _evidence(root, contract)
+
+
+def test_android_native_surface_and_device_matrix_reject_stale_inputs(tmp_path):
+    candidate, contract, evidence = _android_fixture(tmp_path)
+    path = Path(".factory/appforge/native-surface-android.json")
+    receipt = verify_native_surface(tmp_path, candidate, contract, evidence, path)
+    assert receipt["ok"], receipt
+    matrix = create_surface_matrix(tmp_path, candidate, path, Path("matrix.json"))
+    assert {item["platform"] for item in matrix["scenarios"]} == {
+        "android_phone",
+        "android_tablet",
+    }
+    assert "TalkBack" in {item["configuration"] for item in matrix["scenarios"]}
+    assert native_surface_projection(tmp_path)["current_count"] == 1
+    (tmp_path / "Home.kt").write_text("fun Home() = Unit", encoding="utf-8")
+    assert native_surface_projection(tmp_path)["current_count"] == 0
+    with pytest.raises(RevenueForgeError, match="exact candidate"):
+        create_surface_matrix(tmp_path, candidate, path, Path("stale-matrix.json"))
+    with pytest.raises(RevenueForgeError, match="reviewed bytes"):
+        verify_native_surface(
+            tmp_path, candidate, contract, evidence, Path("stale.json")
+        )
+
+
+def test_android_native_surface_rejects_unapproved_exports_and_noncode_signals(
+    tmp_path,
+):
+    paths = _android_fixture(
+        tmp_path,
+        extra_manifest='<service android:name=".PrivateService" android:exported="true"/>',
+        source_text='/* nested /* currentWindowAdaptiveInfo() */ */\nval example = "contentDescription = label"\n',
+    )
+    receipt = verify_native_surface(tmp_path, *paths, Path("blocked.json"))
+    assert receipt["marker"] == "APPFORGE_NATIVE_SURFACE_BLOCKED"
+    assert {finding["code"] for finding in receipt["findings"]} == {
+        "APPFORGE_ANDROID_EXPORT_UNAPPROVED",
+        "APPFORGE_ANDROID_ADAPTIVE_SIGNAL_MISSING",
+        "APPFORGE_ANDROID_ACCESSIBILITY_SIGNAL_MISSING",
+        "APPFORGE_ANDROID_MATERIAL_SIGNAL_MISSING",
+    }
 
 
 def test_native_surface_binds_intent_source_platform_and_storyboard(

@@ -1,5 +1,54 @@
 # AppForge evidence kit
 
+## Start from an iOS or Android release candidate
+
+For a native, Flutter, Kotlin Multiplatform or Expo app, select the platform
+and framework during initialization. Replace the commit placeholder with the
+build's full source SHA, or omit that option to use HEAD in a clean checkout.
+
+```powershell
+factory appforge init --out-dir .factory/appforge/start-42 `
+  --app-name "Field Notes" --bundle-identifier com.example.notes --version 2.4.0 `
+  --build-number 42 --audience "Field crews" --primary-job "Save observations offline" `
+  --desired-emotion "Confidence" --platform both --framework kmp `
+  --source-commit <40-character-commit-sha> --json
+```
+
+```powershell
+factory appforge kit --candidate .factory/appforge/start-42/release-candidate.json `
+  --design-input .factory/appforge/start-42/user-design-input.md `
+  --out-dir .factory/appforge/kit-42 --json
+```
+
+```powershell
+factory appforge next --json
+```
+
+Choose `ios`, `android` or `both` for the platform and `native`, `flutter`,
+`kmp` or `expo` for the framework. The candidate stores the selection for the kit.
+For an existing candidate, pass the flags directly to `kit`. A framework alone
+selects both targets. A platform alone selects native. When the two targets
+have distinct app identifiers, versions or build numbers, initialize a kit per
+candidate and select the corresponding platform.
+
+Open the generated `README.md`. It lists the exact file paths for the build,
+the first verification command and the dossier handoff. Review the six mobile
+obligations and record a named approval in `mobile-spec.json`. Adjust the
+example production budgets in `mobile-contract.json` before importing results.
+For each platform, bind actual binary and export bytes in a tool report,
+compare declared and observed privacy inventories and import a Device First
+Proof manifest with a screenshot and accessibility tree. Copy the reviewed
+claims and refreshed SHA-256 references into `observations.json`.
+
+`next` prints an argument list and runs nothing. Running the displayed local
+verifier with the untouched kit produces a blocked receipt. After adding
+evidence, run `next` for a fresh output path. A verified mobile receipt leads
+to the local dossier and independently trusted root check. The workflow needs
+the project's exported artifacts and an authorized reviewer's decisions. It
+requires no store account, CI integration or additional credentials.
+
+## Start an iOS submission review
+
 The AppForge evidence kit is the novice-friendly start to an iOS submission
 review. Give it one exact release candidate and the user-approved design input.
 It creates candidate-bound contracts, intentionally incomplete evidence
@@ -49,3 +98,32 @@ hash-valid gate receipts plus a current Oracle authority receipt for the same ca
 
 See [Submission Assurance](APPFORGE_SUBMISSION_ASSURANCE.md) for the final
 Markdown/PDF dossier command and its strict authority boundary.
+
+## Mobile and agent assurance implementation plan
+
+Spec: [Mobile agent assurance](../specs/mobile-agent-assurance.md)
+Architect verdict: PASS
+
+### Logical decomposition (phases)
+1. Add Android source and merged manifest controls to native-surface verification.
+2. Bind external reports to the mobile candidate and enforce producer and evidence requirements.
+3. Wire Kotlin proof to a named test with a baseline, mutant, and recheck.
+4. Capture in-process graph observations through the native SDK. Verify trace invariants and frozen samples.
+5. Document bounds and verify through existing CLI entry points.
+
+### Detailed Implementation Plan (atomic — each independently shippable)
+- [ ] T1 | slice=factoryline | files=factoryline/appforge_native_surface.py | verify=`python -m pytest -q tests/test_appforge_native_surface.py` | Add Android static controls.
+- [ ] T2 | slice=tests | files=tests/test_appforge_native_surface.py | verify=`python -m pytest -q tests/test_appforge_native_surface.py` | Exercise Android positives and mutations.
+- [ ] T3 | slice=factoryline | files=factoryline/appforge_mobile_evidence.py | verify=`python -m pytest -q tests/test_appforge_mobile_evidence.py` | Check candidate-bound tool artifacts.
+- [ ] T4 | slice=tests | files=tests/test_appforge_mobile_evidence.py | verify=`python -m pytest -q tests/test_appforge_mobile_evidence.py` | Exercise missing, stale, and contradictory artifact evidence.
+- [ ] T5 | slice=factoryline | files=factoryline/e2e_proof.py | verify=`python -m pytest -q tests/test_e2e_proof.py` | Support a bounded Kotlin test run through First Proof.
+- [ ] T6 | slice=tests | files=tests/test_e2e_proof.py,tests/qualify_native_first_proof.mjs | verify=`node tests/qualify_native_first_proof.mjs kotlin` | Qualify the real Kotlin fixture.
+- [ ] T7 | slice=factoryline | files=factoryline/langgraph_assurance.py,factoryline/cli_domain.py | verify=`python -m pytest -q tests/test_langgraph_assurance.py` | Capture runtime graph events and evaluate frozen lineages.
+- [ ] T8 | slice=tests | files=tests/test_langgraph_assurance.py | verify=`python -m pytest -q tests/test_langgraph_assurance.py` | Exercise a live graph and reject drift.
+- [ ] T9 | slice=docs | files=docs/APPFORGE_NATIVE_SURFACE.md,docs/APPFORGE_DEVICE_REALITY.md,docs/LANGGRAPH_ASSURANCE.md,docs/APPFORGE_EVIDENCE_KIT.md | verify=`git diff --check` | Document candidate inputs and acceptance boundaries.
+- [ ] T10 | slice=factoryline | files=factoryline/appforge_submission_assurance.py,factoryline/cli_revenue.py | verify=`python -m pytest -q tests/test_appforge_submission_assurance.py` | Verify a cross-brick dossier, predecessor link and consented outcome cohort.
+- [ ] T11 | slice=tests | files=tests/test_appforge_submission_assurance.py | verify=`python -m pytest -q tests/test_appforge_submission_assurance.py` | Exercise dossier import, independent verification, tampering and diligence regression.
+- [ ] T12 | slice=docs | files=docs/APPFORGE_SUBMISSION_ASSURANCE.md,docs/APPFORGE_EVIDENCE_KIT.md | verify=`git diff --check` | Document producer evidence, privacy comparison, dossier verification and outcome methodology.
+- [ ] T13 | slice=factoryline | files=factoryline/appforge_device_reality.py,factoryline/release_contract.py,factoryline/appforge_evidence_kit.py,factoryline/appforge_design.py | verify=`python -m pytest -q tests/test_appforge_device_reality.py tests/test_appforge_evidence_kit.py tests/test_appforge_design.py tests/test_appforge_mobile_evidence.py` | Check device imports, explicit mobile release gates, and the kit handoff.
+- [ ] T14 | slice=tests | files=tests/test_appforge_device_reality.py,tests/test_appforge_evidence_kit.py,tests/test_appforge_design.py | verify=`python -m pytest -q tests/test_appforge_device_reality.py tests/test_appforge_evidence_kit.py tests/test_appforge_design.py` | Verify named device failures, invalid oracle bytes and mobile next actions.
+- [ ] T15 | slice=docs | files=docs/schemas/factory.appforge.evidence.schema.json,docs/T3_CODE.md | verify=`python -m json.tool docs/schemas/factory.appforge.evidence.schema.json` | Publish producer schema definitions and Kotlin host scope in source documentation.
