@@ -1,16 +1,16 @@
 # FactoryLine for VS Code
 
-## VS Code 1.4.0
+## VS Code 1.5.0
 
-**Broader code coverage. Findings you can verify.** Pair FactoryLine 1.4.0 with
-Code Factory core 0.51.0 to review TypeScript, Ruby, Go and PHP findings from
-VS Code. Install the CLI separately and configure the native workers you need.
+**See the code, the finding, and the evidence together.** FactoryLine 1.5.0
+pairs with Code Factory 0.52.7. Install the local CLI from the
+[signed offline app bundle](https://github.com/zrk222/code-factory/releases/tag/v0.52.7)
+or PyPI, then configure the workers your project needs.
 
 Use **FactoryLine: Scan Current File** for supported single-file static checks,
 or **FactoryLine: Run CF + ForgeLine Audits** to start a broader review. Open
 findings at their source and inspect what was checked before deciding what to
-repair. The separate core passed 123 local tests for recall scoring, paired
-CodeQL evidence and retention. [Review coverage and benchmark evidence](https://github.com/zrk222/code-factory/blob/main/docs/RECALL_PRECISION.md).
+repair. [Review coverage and benchmark evidence](https://github.com/zrk222/code-factory/blob/main/docs/RECALL_PRECISION.md).
 
 **Run First Proof** is a setup demonstration that checks the local
 CLI; it does not assess repository code. For a repository assessment, run
@@ -222,7 +222,7 @@ Build a local VSIX from this directory, then install it in VS Code:
 ```powershell
 npm ci
 npm run package
-code --install-extension factoryline-vscode-1.4.0.vsix
+code --install-extension factoryline-vscode-1.5.0.vsix
 ```
 
 Set `factoryline.command` if the `factory` executable is not on VS Code's PATH.

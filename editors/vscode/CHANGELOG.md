@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.0
+
+- Pair with Code Factory 0.52.7 and its signed offline six-brick bundle.
+- Update setup and evidence guidance for the published core.
+
 ## 1.4.0 - Release candidate
 
 - Pair with Code Factory core 0.51.0 for broader TypeScript, Ruby, Go and PHP analysis with configured workers.
