@@ -265,7 +265,8 @@
         "tests/test_studio.py::test_hsf_decision_rows_follow_the_compiler_workflow_trace_name",
         "tests/test_github_proof_review.py::test_github_proof_review_cli_is_machine_readable_and_local_only",
         "tests/test_specforge_promotion.py::test_specforge_promotion_fails_closed_on_intent_drift_and_missing_selected_gates",
-        "tests/test_studio.py::test_decision_in_force_preserves_uncovered_rows_and_rejects_drift"
+        "tests/test_studio.py::test_decision_in_force_preserves_uncovered_rows_and_rejects_drift",
+        "tests/test_cli_bootstrap.py::test_deep_audit_registrar_preserves_runtime_parallelism_bounds"
       ],
       "inputs": [
         "context/PROGRESS.md",
@@ -307,7 +308,9 @@
         "factoryline/specforge_promotion.py",
         "factoryline/studio_evidence.py",
         "tests/test_github_proof_review.py",
-        "tests/test_specforge_promotion.py"
+        "tests/test_specforge_promotion.py",
+        "factoryline/cli_deep_audit.py",
+        "tests/test_cli_bootstrap.py"
       ],
       "outputs": [
         ".factory/github-proof-review/mobile-agent-assurance.xml"
