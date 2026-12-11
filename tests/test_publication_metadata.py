@@ -535,7 +535,7 @@ def test_automatic_core_publication_keeps_existing_release_gates():
     assert binding < publisher.index("Enforce cadence using actual GitHub publication")
     assert "environment: pypi" in publisher
     assert "inputs.approved_source_sha == '' && (!inputs.core_only" in publisher
-    require_sha = 'CORE_ONLY" == "true" && "$RELEASE_TAG" == "v0.52.7" && -z'
+    require_sha = '"$RELEASE_TAG" == "v0.52.7" && ( "$CORE_ONLY" != "true" || -z'
     assert publisher.index(require_sha) < binding
     registry = publisher.split("  publish_mcp_registry:", 1)[1]
     assert "inputs.release_tag != 'v0.52.7'" in registry.split("runs-on:", 1)[0]

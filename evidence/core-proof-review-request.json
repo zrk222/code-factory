@@ -529,11 +529,15 @@
         "evidence/core-proof-review-request.json",
         "factoryline/__init__.py",
         "factoryline/release_candidate.py",
+        "factoryline/release_integrity.py",
         "mcp/server.json",
         "pyproject.toml",
         "release-train.json",
+        "scripts/prepare_release_contract.py",
+        "tests/test_intake_admission.py",
         "tests/test_publication_metadata.py",
-        "tests/test_release_candidate.py"
+        "tests/test_release_candidate.py",
+        "tests/test_supply_chain.py"
       ],
       "outputs": [
         ".factory/github-proof-review/core-release-and-q9-results.xml"

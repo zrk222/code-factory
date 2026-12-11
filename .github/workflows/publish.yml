@@ -154,8 +154,8 @@ jobs:
             exit 1
           }
           candidate_commit="$(git rev-parse --verify "refs/tags/${RELEASE_TAG}^{commit}")"
-          if [[ "$CORE_ONLY" == "true" && "$RELEASE_TAG" == "v0.52.7" && -z "$APPROVED_SOURCE_SHA" ]]; then
-            echo "Core v0.52.7 publication requires the exact approved source SHA." >&2
+          if [[ "$RELEASE_TAG" == "v0.52.7" && ( "$CORE_ONLY" != "true" || -z "$APPROVED_SOURCE_SHA" ) ]]; then
+            echo "v0.52.7 publication requires core-only mode and the exact approved source SHA." >&2
             exit 1
           fi
           if [[ -n "$APPROVED_SOURCE_SHA" ]]; then
