@@ -27,11 +27,38 @@ OWNER = "agent-integration-maintainers"
 
 def run(args: Any) -> int:
     """Execute one MCP or Junie integration command."""
+    if args.cmd == "muse":
+        return _run_muse_status(args)
     if args.cmd == "issues":
         return _run_issues(args)
     if args.cmd == "mcp":
         return _run_mcp(args)
     return _run_junie(args)
+
+
+def _run_muse_status(args: Any) -> int:
+    from .meta_connector_api import verify_muse_scope
+
+    try:
+        result = verify_muse_scope(
+            Path(args.root),
+            {"path": args.scope, "sha256": args.scope_sha256},
+            {"path": args.receipts, "sha256": args.receipts_sha256},
+        )
+    except (KeyError, OSError, TypeError, ValueError):
+        result = {
+            "state": "INCOMPLETE",
+            "reason": "Provide a current Muse scope, trust root, and receipt bundle.",
+        }
+    print(
+        json.dumps(result, indent=2)
+        if args.json
+        else (
+            f"Muse {result['state']} "
+            f"({result.get('covered', 0)}/{result.get('required', 0)} declared reads)."
+        )
+    )
+    return 0 if result["state"] == "COMPLETE" else 2
 
 
 def _issue_arguments(args, names):

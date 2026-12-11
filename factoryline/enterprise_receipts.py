@@ -317,9 +317,13 @@ def _load_private_key(path: Path):
         raw = Path(path).read_bytes()
     except OSError as exc:
         raise EnterpriseReceiptError("E_PRIVATE_KEY_UNAVAILABLE", str(exc)) from exc
+    return _parse_private_key(raw)
+
+
+def _parse_private_key(raw: bytes):
     try:
         key = serialization.load_pem_private_key(raw, password=None)
-    except ValueError:
+    except (TypeError, ValueError):
         try:
             key = Ed25519PrivateKey.from_private_bytes(
                 _b64d(raw.decode("ascii").strip(), "private_key")
@@ -370,7 +374,8 @@ def sign_payload(
     payload: dict,
     *,
     payload_type: str,
-    private_key_path: Path,
+    private_key_path: Path | None = None,
+    private_key_pem: bytes | None = None,
     keyid: str,
     identity: str,
     issuer: str,
@@ -379,7 +384,16 @@ def sign_payload(
     _require_crypto()
     if not isinstance(payload, dict):
         raise EnterpriseReceiptError("E_INVALID_PAYLOAD", "payload must be an object")
-    private_key = _load_private_key(Path(private_key_path))
+    if private_key_pem is None:
+        if private_key_path is None:
+            raise EnterpriseReceiptError("E_PRIVATE_KEY_INVALID", "a key is required")
+        private_key = _load_private_key(private_key_path)
+    else:
+        if private_key_path is not None:
+            raise EnterpriseReceiptError(
+                "E_PRIVATE_KEY_INVALID", "provide exactly one private key source"
+            )
+        private_key = _parse_private_key(private_key_pem)
     payload_bytes = _canonical(payload)
     signature = private_key.sign(dsse_pae(payload_type, payload_bytes))
     return {

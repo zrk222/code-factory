@@ -1,12 +1,22 @@
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
+import os
+import re
+import subprocess
+import zipfile
+from datetime import datetime, timezone
+from hashlib import sha256
 from pathlib import Path
+from uuid import uuid4
+from xml.etree import ElementTree as ET
 
 import pytest
 
 from factoryline.appforge_device_reality import (
+    ANDROID_OBSERVATION_SCHEMA,
     DEVICE_FIRST_PROOF_APPROVAL_SCHEMA,
     DEVICE_FIRST_PROOF_SCHEMA,
     create_device_reality_intent_envelope,
@@ -476,6 +486,81 @@ def test_device_first_proof_reads_named_test_outcomes(
     assert receipt["oracles"]["accessibility_tree"]["matches"] is True
 
 
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        "none",
+        "run-id",
+        "installed",
+        "missing",
+        "outcome",
+        "conflicting-code",
+        "duplicate-run",
+    ],
+)
+def test_android_instrumentation_proof_replays_native_observation(tmp_path, mutation):
+    from factoryline.appforge_device_reality import ANDROID_OBSERVATION_SCHEMA
+
+    manifest = _device_proof(
+        tmp_path, '<failure message="APPFORGE_ASSERTION:expired-access-blocked"/>'
+    )
+    evidence = json.loads(manifest.read_bytes())
+    evidence["runner"] = "android-instrumentation"
+    approval = tmp_path / evidence["approval"]["path"]
+    _write(
+        approval, {**json.loads(approval.read_bytes()), "runner": evidence["runner"]}
+    )
+    evidence["approval"]["sha256"] = _sha(approval)
+    for run in evidence["runs"]:
+        name = run["phase"]
+        is_mutant = name == "mutant"
+        outcome = "failed" if is_mutant and mutation != "outcome" else "passed"
+        transcript = tmp_path / f"{name}-native.txt"
+        extra = (
+            {
+                "conflicting-code": "INSTRUMENTATION_CODE: 0\n",
+                "duplicate-run": f"INSTRUMENTATION_RESULT: run_id={run['run_id']}\n",
+            }.get(mutation, "")
+            if is_mutant
+            else ""
+        )
+        transcript.write_text(
+            "INSTRUMENTATION_CODE: -1\n"
+            f"INSTRUMENTATION_RESULT: run_id={run['run_id']}\n"
+            f"INSTRUMENTATION_RESULT: expired-access-blocked={outcome}\n" + extra,
+            encoding="utf-8",
+        )
+        apk = run["binary"]["sha256"]
+        observation = _write(
+            tmp_path / f"{name}-native.json",
+            {
+                "schema": ANDROID_OBSERVATION_SCHEMA,
+                "run_id": "wrong"
+                if is_mutant and mutation == "run-id"
+                else run["run_id"],
+                "device_id": run["device_id"],
+                "installed_before_sha256": apk,
+                "installed_after_sha256": "0" * 64
+                if is_mutant and mutation == "installed"
+                else apk,
+                "transcript": {"path": transcript.name, "sha256": _sha(transcript)},
+            },
+        )
+        if not (is_mutant and mutation == "missing"):
+            run["native_observation"] = {
+                "path": observation.name,
+                "sha256": _sha(observation),
+            }
+    _write(manifest, evidence)
+    if mutation == "none":
+        receipt = verify_device_first_proof(tmp_path, manifest)
+        assert receipt["status"] == "CAUGHT"
+        assert all(run.get("native_observation_sha256") for run in receipt["runs"])
+    else:
+        with pytest.raises(RevenueForgeError, match="Android|native observation"):
+            verify_device_first_proof(tmp_path, manifest)
+
+
 def test_device_first_proof_visual_oracle_mismatch_is_a_separate_blocker(
     tmp_path: Path,
 ) -> None:
@@ -544,3 +629,351 @@ def test_device_first_proof_rejects_matching_non_oracle_artifacts(
     _write(manifest, evidence)
     with pytest.raises(RevenueForgeError, match=error):
         verify_device_first_proof(tmp_path, manifest)
+
+
+PACKAGE = "com.factoryline.deviceprooffixture"
+RUNNER = "android-instrumentation"
+ASSERTION = "deep-link-opens-release"
+TEST_NAME = "deepLinkOpensRelease"
+CONTROL_TEST = "launchRendersText"
+MANIFEST = f"""<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+  package="{PACKAGE}" android:versionCode="1" android:versionName="1.0.0">
+  <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="35"/>
+  <application android:label="AppForge device fixture">
+    <activity android:name=".Surface" android:exported="true">
+      <intent-filter>
+        <action android:name="android.intent.action.VIEW"/>
+        <category android:name="android.intent.category.DEFAULT"/>
+        <category android:name="android.intent.category.BROWSABLE"/>
+        <data android:scheme="appforge-fixture" android:host="release"/>
+      </intent-filter>
+    </activity>
+  </application>
+  <instrumentation android:name=".Probe" android:targetPackage="{PACKAGE}"/>
+</manifest>
+"""
+SURFACE = """package com.factoryline.deviceprooffixture;
+import android.app.Activity;
+import android.os.Bundle;
+import android.widget.TextView;
+public class Surface extends Activity {
+    public void onCreate(Bundle saved) {
+        super.onCreate(saved);
+        TextView view = new TextView(this);
+        view.setId(42);
+        view.setText("HOST".equals(getIntent().getData().getHost()) ? "Release" : "Route missing");
+        setContentView(view);
+    }
+}
+"""
+PROBE = """package com.factoryline.deviceprooffixture;
+import android.app.Activity;
+import android.app.Instrumentation;
+import android.content.Intent;
+import android.net.Uri;
+import android.os.Bundle;
+import android.widget.TextView;
+public class Probe extends Instrumentation {
+    private Bundle arguments;
+    public void onCreate(Bundle args) { arguments = args; start(); }
+    public void onStart() {
+        Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse("appforge-fixture://release/access"))
+            .setPackage(getTargetContext().getPackageName())
+            .addCategory(Intent.CATEGORY_BROWSABLE)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        Activity activity = startActivitySync(intent);
+        Bundle result = new Bundle();
+        runOnMainSync(() -> result.putString(
+            "display", ((TextView) activity.findViewById(42)).getText().toString()));
+        String display = result.getString("display");
+        result.putString("launch-renders-text", display.isEmpty() ? "failed" : "passed");
+        result.putString("deep-link-opens-release", "Release".equals(display) ? "passed" : "failed");
+        result.putString("run_id", arguments.getString("run_id"));
+        finish(Activity.RESULT_OK, result);
+    }
+}
+"""
+
+
+def _run(*args: Path | str) -> str:
+    result = subprocess.run(
+        [str(arg) for arg in args], check=True, capture_output=True, timeout=90
+    )
+    return result.stdout.decode("utf-8", errors="replace").strip()
+
+
+def _ref(root: Path, path: Path) -> dict[str, str]:
+    return {
+        "path": path.relative_to(root).as_posix(),
+        "sha256": sha256(path.read_bytes()).hexdigest(),
+    }
+
+
+def _package(root: Path, sdk: Path, key: Path, phase: str, host: str):
+    directory = root / phase
+    directory.mkdir()
+    tools = sdk / "build-tools/35.0.0"
+    android = sdk / "platforms/android-35/android.jar"
+    xml, surface, probe = (
+        directory / name
+        for name in ("AndroidManifest.xml", "Surface.java", "Probe.java")
+    )
+    sources = {
+        xml: MANIFEST,
+        surface: SURFACE.replace('"HOST"', f'"{host}"'),
+        probe: PROBE,
+    }
+    for path, body in sources.items():
+        path.write_text(body, encoding="utf-8")
+    snapshot = _write(
+        directory / "sources.json", {path.name: body for path, body in sources.items()}
+    )
+    classes = directory / "classes"
+    classes.mkdir()
+    _run(
+        "javac",
+        "-source",
+        "8",
+        "-target",
+        "8",
+        "-cp",
+        android,
+        "-d",
+        classes,
+        surface,
+        probe,
+    )
+    _run(
+        "java",
+        "-cp",
+        tools / "lib/d8.jar",
+        "com.android.tools.r8.D8",
+        "--lib",
+        android,
+        "--output",
+        directory,
+        *sorted(classes.rglob("*.class")),
+    )
+    apk = directory / "fixture.apk"
+    aapt = "aapt.exe" if os.name == "nt" else "aapt"
+    _run(tools / aapt, "package", "-f", "-M", xml, "-I", android, "-F", apk)
+    with zipfile.ZipFile(apk, "a", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.write(directory / "classes.dex", "classes.dex")
+    _run(
+        "java",
+        "-jar",
+        tools / "lib/apksigner.jar",
+        "sign",
+        "--ks",
+        key,
+        "--ks-pass",
+        "pass:fixture-only",
+        apk,
+    )
+    return snapshot, apk
+
+
+def _verify_installed_apk(serial: str, expected: str) -> str:
+    installed = _run("adb", "-s", serial, "shell", "pm", "path", PACKAGE)
+    match = re.fullmatch(
+        rf"package:(/data/app/(?:~~[\w+=-]+/)?{re.escape(PACKAGE)}-[\w+=-]+/base\.apk)",
+        installed,
+        re.ASCII,
+    )
+    if match is None:
+        raise ValueError("fixture package has no single on-device APK")
+    digest = _run("adb", "-s", serial, "shell", "sha256sum", match[1]).split()[0]
+    if digest != expected:
+        raise ValueError("on-device APK digest differs from the approved build")
+    return digest
+
+
+def _junit(root: Path, phase: str, name: str, *, failed: bool = False) -> dict:
+    suite = ET.Element("testsuite", name=phase, tests="1")
+    test = ET.SubElement(suite, "testcase", classname=f"{PACKAGE}.Probe", name=name)
+    if failed:
+        ET.SubElement(test, "failure", message=f"APPFORGE_ASSERTION:{ASSERTION}")
+    report = root / f"{phase}-{name}.xml"
+    ET.ElementTree(suite).write(report, encoding="utf-8", xml_declaration=True)
+    return _ref(root, report)
+
+
+def _observe(
+    root: Path, phase: str, inputs: tuple[Path, Path], device: dict
+) -> tuple[dict, dict]:
+    source, apk = inputs
+    serial = device["device_id"]
+    run_id = uuid4().hex
+    started_at = datetime.now(timezone.utc).isoformat()
+    _run("adb", "-s", serial, "install", "-r", str(apk))
+    binary = _ref(root, apk)
+    installed_before = _verify_installed_apk(serial, binary["sha256"])
+    output = _run(
+        "adb",
+        "-s",
+        serial,
+        "shell",
+        "am",
+        "instrument",
+        "-w",
+        "-e",
+        "run_id",
+        run_id,
+        f"{PACKAGE}/.Probe",
+    )
+    installed_after = _verify_installed_apk(serial, binary["sha256"])
+    transcript = root / f"{phase}-instrumentation.txt"
+    transcript.write_text(output + "\n", encoding="utf-8")
+    lines = set(output.splitlines())
+    displays = lines & {
+        "INSTRUMENTATION_RESULT: display=Release",
+        "INSTRUMENTATION_RESULT: display=Route missing",
+    }
+    if (
+        len(displays) != 1
+        or f"INSTRUMENTATION_RESULT: run_id={run_id}" not in lines
+        or "INSTRUMENTATION_CODE: -1" not in lines
+        or "INSTRUMENTATION_RESULT: launch-renders-text=passed" not in lines
+    ):
+        raise ValueError(
+            f"{phase} instrumentation did not return the named observation"
+        )
+    failed = "INSTRUMENTATION_RESULT: display=Route missing" in displays
+    native = _write(
+        root / f"{phase}-native.json",
+        {
+            "schema": ANDROID_OBSERVATION_SCHEMA,
+            "run_id": run_id,
+            "device_id": serial,
+            "installed_before_sha256": installed_before,
+            "installed_after_sha256": installed_after,
+            "transcript": _ref(root, transcript),
+        },
+    )
+    checked = {
+        "phase": phase,
+        "run_id": run_id,
+        "started_at": started_at,
+        "finished_at": datetime.now(timezone.utc).isoformat(),
+        "returncode": int(failed),
+        "source_snapshot": _ref(root, source),
+        "binary": binary,
+        "native_observation": _ref(root, native),
+        "report": _junit(root, phase, TEST_NAME, failed=failed),
+        **device,
+    }
+    return checked, {
+        **checked,
+        "returncode": 0,
+        "report": _junit(root, phase, CONTROL_TEST),
+    }
+
+
+def _record_proof(
+    root: Path, name: str, context: dict, approval_path: Path, runs: tuple
+) -> dict:
+    manifest = _write(
+        root / f"{name}-manifest.json",
+        {
+            "schema": DEVICE_FIRST_PROOF_SCHEMA,
+            "approval": _ref(root, approval_path),
+            "runs": runs,
+            **context,
+        },
+    )
+    receipt = verify_device_first_proof(
+        root, manifest, expected_sha256=_ref(root, manifest)["sha256"]
+    )
+    _write(root / f"{name}-receipt.json", receipt)
+    return receipt
+
+
+def _android_fixture_main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--serial", required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    args = parser.parse_args()
+    if not re.fullmatch(r"emulator-\d{4,5}", args.serial):
+        parser.error("--serial must name a dedicated Android emulator")
+    if _run("adb", "-s", args.serial, "shell", "getprop", "sys.boot_completed") != "1":
+        parser.error("the selected emulator has not finished booting")
+    if _run("adb", "-s", args.serial, "shell", "pm", "list", "packages", PACKAGE):
+        parser.error("the fixture package already exists on the selected emulator")
+    sdk = Path(os.environ["ANDROID_HOME"]).resolve()
+    root = args.out.resolve()
+    root.mkdir(parents=True, exist_ok=False)
+    key = root / "fixture.p12"
+    _run(
+        "keytool",
+        "-genkeypair",
+        "-keystore",
+        key,
+        "-storepass",
+        "fixture-only",
+        "-keyalg",
+        "RSA",
+        "-keysize",
+        "2048",
+        "-alias",
+        "fixture",
+        "-dname",
+        "CN=AppForge emulator fixture",
+        "-validity",
+        "2",
+    )
+    baseline = _package(root, sdk, key, "baseline", "release")
+    mutant = _package(root, sdk, key, "mutant", "wrong-host")
+    candidate = {
+        "bundle_identifier": PACKAGE,
+        "version": "1.0.0",
+        "build_number": "1",
+        "source_commit": _run("git", "rev-parse", "HEAD"),
+    }
+    context = {"candidate": candidate, "platform": "android", "runner": RUNNER}
+    device = {
+        "device_id": args.serial,
+        "device_kind": "virtual",
+        "os_version": _run(
+            "adb", "-s", args.serial, "shell", "getprop", "ro.build.version.release"
+        ),
+    }
+    approval = {
+        "schema": DEVICE_FIRST_PROOF_APPROVAL_SCHEMA,
+        "approved_by": "AppForge emulator fixture policy",
+        "approved_at": datetime.now(timezone.utc).isoformat(),
+        "test_classname": f"{PACKAGE}.Probe",
+        "test_name": TEST_NAME,
+        "assertion": ASSERTION,
+        "baseline_source_sha256": _ref(root, baseline[0])["sha256"],
+        "baseline_binary_sha256": _ref(root, baseline[1])["sha256"],
+        "mutant_source_sha256": _ref(root, mutant[0])["sha256"],
+        "mutant_binary_sha256": _ref(root, mutant[1])["sha256"],
+        **context,
+    }
+    deep_link = _write(root / "deep-link-approval.json", approval)
+    launch_only = _write(
+        root / "launch-only-approval.json",
+        {**approval, "test_name": CONTROL_TEST, "assertion": "launch-renders-text"},
+    )
+    try:
+        pairs = [
+            _observe(root, phase, build, device)
+            for phase, build in (
+                ("baseline", baseline),
+                ("mutant", mutant),
+                ("restore", baseline),
+            )
+        ]
+    finally:
+        _run("adb", "-s", args.serial, "uninstall", PACKAGE)
+    checked, weak = zip(*pairs, strict=True)
+    reference = {**context, **device}
+    receipt = _record_proof(root, "deep-link", reference, deep_link, checked)
+    control = _record_proof(root, "launch-only", reference, launch_only, weak)
+    print(f"Android emulator deep-link fixture: {receipt['status']}")
+    print(f"Android emulator launch-only control: {control['status']}")
+    return 0 if receipt["ok"] and control["status"] == "MISSED" else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(_android_fixture_main())

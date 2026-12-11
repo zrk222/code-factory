@@ -710,9 +710,10 @@ def device_reality_projection(
 DEVICE_FIRST_PROOF_SCHEMA = "factory.appforge.device-first-proof.v1"
 DEVICE_FIRST_PROOF_APPROVAL_SCHEMA = "factory.appforge.device-first-proof-approval.v1"
 DEVICE_FIRST_PROOF_RECEIPT_SCHEMA = "factory.appforge.device-first-proof-receipt.v1"
+ANDROID_OBSERVATION_SCHEMA = "factory.appforge.android-instrumentation-observation.v1"
 _DEVICE_TEST_RUNNERS = {
     "ios": {"xcuitest", "maestro", "detox"},
-    "android": {"espresso", "maestro", "detox"},
+    "android": {"espresso", "maestro", "detox", "android-instrumentation"},
 }
 _DEVICE_PROOF_PHASES = ("baseline", "mutant", "restore")
 _MAX_BUILD_BYTES = 1024 * MAX_BYTES
@@ -876,6 +877,54 @@ def _device_proof_run_outcome(path: Path, test: dict[str, str], returncode: int)
     return "runner_result_inconsistent"
 
 
+def _android_observation(
+    root: Path, run: dict, binary: str, assertion: str, outcome: str
+) -> str:
+    observation, digest = _proof_artifact(
+        root, run.get("native_observation"), "native observation", limit=MAX_BYTES
+    )
+    record, observed_digest = _artifact_json(
+        observation,
+        "APPFORGE_DEVICE_FIRST_PROOF",
+        MAX_BYTES,
+        schema=ANDROID_OBSERVATION_SCHEMA,
+        include_digest=True,
+    )
+    _proof_require(
+        observed_digest == digest
+        and record.get("run_id") == run["run_id"]
+        and record.get("device_id") == run["device_id"]
+        and record.get("installed_before_sha256") == binary
+        and record.get("installed_after_sha256") == binary,
+        "Android observation disagrees with the run or installed build",
+    )
+    transcript, transcript_digest = _proof_artifact(
+        root, record.get("transcript"), "instrumentation transcript", limit=MAX_BYTES
+    )
+    with transcript.open("rb") as handle:
+        raw = handle.read(MAX_BYTES + 1)
+    _proof_require(
+        sha256(raw).hexdigest() == transcript_digest,
+        "Android instrumentation transcript changed during verification",
+    )
+    lines = raw.decode("utf-8").splitlines()
+    codes = [line for line in lines if line.startswith("INSTRUMENTATION_CODE:")]
+    run_ids = [
+        line for line in lines if line.startswith("INSTRUMENTATION_RESULT: run_id=")
+    ]
+    prefix = f"INSTRUMENTATION_RESULT: {assertion}="
+    statuses = [line.removeprefix(prefix) for line in lines if line.startswith(prefix)]
+    observed = {"passed": ["passed"], "named_assertion_failed": ["failed"]}.get(outcome)
+    _proof_require(
+        codes == ["INSTRUMENTATION_CODE: -1"]
+        and run_ids == [f"INSTRUMENTATION_RESULT: run_id={run['run_id']}"]
+        and observed is not None
+        and statuses == observed,
+        "Android instrumentation transcript disagrees with the named test outcome",
+    )
+    return digest
+
+
 def _device_proof_records(
     root: Path,
     runs: list[dict[str, Any]],
@@ -884,6 +933,7 @@ def _device_proof_records(
     source_digests: dict[str, str],
     binary_digests: dict[str, str],
     approved_time: datetime,
+    runner: str,
 ) -> list[dict[str, Any]]:
     records = []
     report_paths = set()
@@ -933,6 +983,12 @@ def _device_proof_records(
             type(returncode) is int and 0 <= returncode <= 65535,
             "runner returncode is invalid",
         )
+        outcome = _device_proof_run_outcome(report, test, returncode)
+        native = (
+            _android_observation(root, run, binary_sha, test["assertion"], outcome)
+            if runner == "android-instrumentation"
+            else None
+        )
         records.append(
             {
                 "phase": phase,
@@ -943,7 +999,8 @@ def _device_proof_records(
                 "binary_sha256": binary_sha,
                 "source_sha256": source_sha,
                 "returncode": returncode,
-                "outcome": _device_proof_run_outcome(report, test, returncode),
+                "outcome": outcome,
+                **({"native_observation_sha256": native} if native else {}),
             }
         )
     _proof_require(
@@ -1017,7 +1074,14 @@ def verify_device_first_proof(
     device_profile = {"id": device, "kind": device_kind, "os_version": os_version}
     test = {"classname": classname, "name": test_name, "assertion": assertion}
     records = _device_proof_records(
-        root, runs, device_profile, test, source_digests, binary_digests, approved_time
+        root,
+        runs,
+        device_profile,
+        test,
+        source_digests,
+        binary_digests,
+        approved_time,
+        runner,
     )
     oracles = _device_proof_oracles(
         root, approval.get("oracles"), runs[-1].get("oracles")

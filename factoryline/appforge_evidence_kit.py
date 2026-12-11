@@ -171,14 +171,15 @@ def _capture_placeholders() -> list[dict[str, str]]:
     ]
 
 
-def _candidate_input(root: Path, path: Path) -> tuple[dict[str, Any], Path]:
+def _candidate_snapshot(root: Path, path: Path) -> tuple[dict[str, Any], Path, str]:
     source = _local(root, path)
-    value = _artifact_json(
+    value, digest = _artifact_json(
         source,
         "APPFORGE_EVIDENCE_KIT",
         MAX_INPUT_BYTES,
         large_message="candidate input exceeds 1 MiB",
         invalid_message="candidate input must be valid JSON",
+        include_digest=True,
     )
     if (
         not isinstance(value, dict)
@@ -193,6 +194,11 @@ def _candidate_input(root: Path, path: Path) -> tuple[dict[str, Any], Path]:
         key: _text(value["candidate"].get(key), f"candidate.{key}")
         for key in CANDIDATE_KEYS
     }
+    return value, source, digest
+
+
+def _candidate_input(root: Path, path: Path) -> tuple[dict[str, Any], Path]:
+    value, source, _ = _candidate_snapshot(root, path)
     return value, source
 
 

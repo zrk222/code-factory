@@ -4,6 +4,7 @@ from __future__ import annotations
 
 
 from copy import deepcopy
+from hashlib import sha256
 from html import escape
 from pathlib import Path, PurePath
 from typing import Any
@@ -115,20 +116,23 @@ def _artifact_json(
     large_message="JSON input exceeds 1 MiB",
     invalid_message="input must be valid JSON",
     object_message=None,
+    include_digest=False,
 ):
     """Read bounded BOM-tolerant JSON without changing caller validation scope."""
-    if source.stat().st_size > limit:
-        raise RevenueForgeError(prefix + "_INPUT_TOO_LARGE", large_message)
     try:
-        value = json.loads(source.read_text(encoding="utf-8-sig"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        with source.open("rb") as stream:
+            raw = stream.read(limit + 1)
+        if len(raw) > limit:
+            raise RevenueForgeError(prefix + "_INPUT_TOO_LARGE", large_message)
+        value = json.loads(raw.decode("utf-8-sig"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
         raise RevenueForgeError(prefix + "_INPUT_INVALID", invalid_message) from exc
     if schema is not _ARTIFACT_ANY_SCHEMA:
         if not isinstance(value, dict) or value.get("schema") != schema:
             raise RevenueForgeError(prefix + "_SCHEMA_REJECTED", f"expected {schema}")
     elif object_message is not None and not isinstance(value, dict):
         raise RevenueForgeError(prefix + "_INPUT_INVALID", object_message)
-    return value
+    return (value, sha256(raw).hexdigest()) if include_digest else value
 
 
 def _artifact_receipt_sealed(value: dict[str, Any], schema: str, marker: str) -> bool:

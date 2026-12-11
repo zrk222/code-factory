@@ -19,7 +19,7 @@ import math
 from pathlib import Path
 from typing import Any
 
-from .appforge_evidence_kit import _candidate_input, _mobile_workflow
+from .appforge_evidence_kit import _candidate_snapshot, _mobile_workflow
 from .revenueforge import _artifact_local, _artifact_json
 from .revenueforge import AUTHORITY, RevenueForgeError
 from . import canonical_json_bytes as _canonical  # noqa: F401 - module encoder contract
@@ -1155,7 +1155,9 @@ def verify_mobile_evidence(
 ) -> dict[str, Any]:
     """Normalize source-bound mobile evidence into one deterministic readiness receipt."""
     workspace = Path(root).resolve()
-    candidate_input, candidate_source = _candidate_input(workspace, candidate_path)
+    candidate_input, candidate_source, candidate_digest = _candidate_snapshot(
+        workspace, candidate_path
+    )
     candidate = candidate_input["candidate"]
     raw_contract, contract_source = _read(workspace, contract_path, CONTRACT_SCHEMA)
     contract = _contract(raw_contract, candidate)
@@ -1175,7 +1177,7 @@ def verify_mobile_evidence(
         "candidate": candidate,
         "candidate_source": {
             "path": candidate_source.relative_to(workspace).as_posix(),
-            "sha256": _file_sha(candidate_source),
+            "sha256": candidate_digest,
         },
         "contract": {
             "path": contract_source.relative_to(workspace).as_posix(),
@@ -1271,8 +1273,8 @@ def _source_binding(info: object, label: str) -> tuple[Path, str]:
 
 def _bound_candidate(workspace: Path, info: object, expected: object) -> dict[str, Any]:
     path, digest = _source_binding(info, "candidate")
-    value, source = _candidate_input(workspace, path)
-    if value["candidate"] != expected or _file_sha(source) != digest:
+    value, _, actual = _candidate_snapshot(workspace, path)
+    if value["candidate"] != expected or actual != digest:
         raise RevenueForgeError(
             "APPFORGE_MOBILE_EVIDENCE_RECEIPT_STALE", "candidate source changed"
         )
@@ -1394,6 +1396,7 @@ def verify_mobile_evidence_receipt(root: Path, receipt_path: Path) -> dict[str, 
             )
         return {
             **_mobile_receipt_success(supplied, candidate),
+            "candidate_source_sha256": value["candidate_source"]["sha256"],
             "release_workflow_required": contract["release_workflow_required"],
             **({"provider_returns": returned} if returned else {}),
         }

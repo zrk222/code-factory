@@ -437,6 +437,7 @@ def _validate_release_contract_value(
             declared,
             value.get("evidence", {}),
             value.get("candidate"),
+            feature=feature,
         )
         if issue:
             raise _ReleaseEvidenceError(issue)
@@ -1203,7 +1204,16 @@ def _assembly_release_evidence_blocked(
 ) -> bool:
     """Revalidate the release contract before reviewing other ship inputs."""
     if stage.release_policy_path is None:
-        return False
+        from .release_contract import _missing_mobile_stage_issue
+
+        issue = _missing_mobile_stage_issue(root, set())
+        if issue is None:
+            return False
+        _assembly_stage_failure(
+            stage, report, activity, issue["reason"], issue["marker"]
+        )
+        report["next_command"] = "factory appforge next --root ."
+        return True
     reason = "release_contract_changed_or_invalid"
     marker = "RELEASE_CONTRACT_EVIDENCE_BLOCKED"
     complete = None
@@ -2555,22 +2565,18 @@ def dry_run_first_run(workspace: Path, feature: str, stages: list) -> dict[str, 
         "bricks_missing": missing_bricks,
         "inputs_missing": missing_inputs,
         "next": step,
-        **_mobile_after_ship(workspace),
+        **_mobile_ship_hint(workspace),
         "authority": "dry run only; nothing was executed",
     }
 
 
-def _mobile_after_ship(workspace: Path) -> dict[str, str]:
-    """A mobile target continues into AppForge after the core chain; say so in the first-run summary."""
-    try:
-        manifest = json.loads(
-            (Path(workspace) / "target_manifest.json").read_text("utf-8")
-        )
-    except (OSError, ValueError):
+def _mobile_ship_hint(workspace: Path) -> dict[str, str]:
+    """Show the AppForge prerequisite from the first Assembly plan."""
+    from .release_contract import _missing_mobile_stage_issue
+
+    if _missing_mobile_stage_issue(workspace, set()) is None:
         return {}
-    if not isinstance(manifest, dict) or manifest.get("target_kind") != "mobile":
-        return {}
-    return {"after_ship": "factory appforge next --root ."}
+    return {"before_ship": "factory appforge next --root ."}
 
 
 def _assemble_locked_state(

@@ -80,10 +80,45 @@ specified local evidence stayed bound to the specified sealed intent.
 Use `verify_device_first_proof(root, manifest_path, expected_sha256=manifest_digest)`
 to qualify one named test from three existing device runs. Scope the native
 runner to that test and export its JUnit XML result. Supported runner profiles
-are XCUITest on iOS, Espresso on Android, and Maestro or Detox on either
+are XCUITest on iOS, Espresso or `android-instrumentation` on Android, and Maestro or Detox on either
 platform. For runners that produce a different report, retain the source
 artifact and use your existing CI export to produce the JUnit representation.
 The importer consumes bounded UTF-8 XML files.
+
+The AppForge Android device proof workflow exercises an isolated SDK 35
+emulator. The fixture launches a deep link on the original app, changes the
+accepted host in a second APK, and restores the original APK. Its JUnit and
+raw instrumentation results retain the named assertion, build digests, and
+unique run IDs. The deep-link assertion must return `CAUGHT` and a second
+assertion that checks only whether text renders must return `MISSED` on the
+same device observations. Run the fixture from an editable checkout with
+`python tests/test_appforge_device_reality.py --serial emulator-5554 --out .factory/appforge-android-proof`.
+Select a dedicated emulator and a fresh output path. The fixture reports
+the behavior of the fixture APK on that virtual device and provides no
+production app or physical-device qualification.
+
+On the synthetic `com.factoryline.deviceprooffixture` package, the three
+visible outcomes are `Release`, `Route missing`, and `Release`.
+
+For the `android-instrumentation` profile, every run references a
+`factory.appforge.android-instrumentation-observation.v1` document through
+`native_observation`. It binds the run ID, device ID, APK digest before and
+after the test, and a hash-pinned raw transcript. The importer replays the
+named assertion in that transcript against the JUnit outcome. The capture
+producer supplies the device identity. For a candidate release, capture the
+approved APK or IPA and its distinct mutant under the release team's trusted
+capture process. Include the approved restore screenshot and accessibility
+tree alongside the three device reports. Add the manifest path and SHA-256
+to the platform's `device_proofs` entry, verify
+`factory appforge mobile-evidence`, and bind that receipt to the
+`appforge:mobile-evidence` release stage. Run `factory appforge next --root .`
+to find the first missing release input.
+
+Assembly requires the stage when `target_manifest.json` declares
+`target_kind: mobile` or the initialized AppForge candidate declares
+`mobile_workflow`. Missing or mismatched workflow evidence returns
+`RELEASE_CONTRACT_MOBILE_WORKFLOW_REQUIRED`. A malformed target or candidate
+returns `RELEASE_CONTRACT_MOBILE_WORKFLOW_INVALID`.
 
 The manifest schema is `factory.appforge.device-first-proof.v1`. It contains
 the following fields.

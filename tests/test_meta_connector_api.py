@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from base64 import urlsafe_b64encode
+from base64 import urlsafe_b64decode, urlsafe_b64encode
 from io import BytesIO
 import json
 import os
@@ -64,7 +64,7 @@ def _cutoff_app(tmp_path, clock, claims=None, entitled=(), public_base_url=None)
     )
 
 
-def _call(app, method, path, body=None, query="", token="test-token"):
+def _call(app, method, path, body=None, query="", token="test-token", muse_scope=None):
     raw = json.dumps(body).encode() if body is not None else b""
     env = {
         "REQUEST_METHOD": method,
@@ -74,6 +74,8 @@ def _call(app, method, path, body=None, query="", token="test-token"):
         "wsgi.input": BytesIO(raw),
         "HTTP_AUTHORIZATION": f"Bearer {token}" if token else "",
     }
+    if muse_scope is not None:
+        env["HTTP_X_FACTORY_MUSE_SCOPE"] = muse_scope
     captured = {}
 
     def respond(status, headers):
@@ -652,6 +654,216 @@ def test_vercel_adoption_log_failure_preserves_the_read(tmp_path, monkeypatch):
 
     monkeypatch.setattr(vercel_entrypoint, "print", fail_to_log, raising=False)
     assert _call(vercel_entrypoint.app, "GET", "/api/v1/audits")[0] == "200 OK"
+
+
+def _muse_json(root, name, value):
+    from hashlib import sha256
+
+    raw = json.dumps(value).encode()
+    (root / name).write_bytes(raw)
+    return {"path": name, "sha256": sha256(raw).hexdigest()}
+
+
+def _muse_scope_fixture(root, monkeypatch):
+    from factoryline import canonical_sha
+    from factoryline.enterprise_receipts import generate_key_material
+    from factoryline.meta_connector_api import SCOPE_SCHEMA, audit_read_target
+
+    generate_key_material(
+        out_dir=root,
+        keyid="muse-connector",
+        identity="code-factory-muse-connector",
+        issuer="code-factory",
+    )
+    trust = json.loads((root / "trust-root.json").read_bytes())
+    trust["keys"][0]["roles"] = ["muse-read"]
+    policy = "a" * 64
+    monkeypatch.setenv("FACTORY_META_MUSE_POLICY_SHA256", policy)
+    monkeypatch.setenv(
+        "FACTORY_META_MUSE_RECEIPT_KEY_FILE", str(root / "muse-connector.private.pem")
+    )
+    operation, target = audit_read_target("/v1/audits")
+    return _muse_json(
+        root,
+        "scope.json",
+        {
+            "schema": SCOPE_SCHEMA,
+            "account_sha256": canonical_sha(["factory.muse.account.v1", "team", "one"]),
+            "policy_sha256": policy,
+            "feature": "audit",
+            "source_commit": "a" * 40,
+            "trust_root": _muse_json(root, "trust-root.json", trust),
+            "required": [
+                {
+                    "operation": operation,
+                    "object_sha256": target,
+                    "page_sha256": canonical_sha([0, 20]),
+                }
+            ],
+        },
+    )
+
+
+def test_muse_signed_read_bound_to_scope_account_payload_and_expiry(
+    tmp_path, monkeypatch
+):
+    from datetime import timedelta
+
+    from factoryline import canonical_sha
+    from factoryline.meta_connector_api import verify_muse_scope
+
+    scope = _muse_scope_fixture(tmp_path, monkeypatch)
+    app = _app(tmp_path)
+    pem = (tmp_path / "muse-connector.private.pem").read_text(encoding="ascii")
+    monkeypatch.delenv("FACTORY_META_MUSE_RECEIPT_KEY_FILE")
+    monkeypatch.setenv("FACTORY_META_MUSE_RECEIPT_KEY_PEM", pem)
+    status, body, headers = _call(app, "GET", "/v1/audits", muse_scope=scope["sha256"])
+    assert status == "200 OK"
+    envelope = json.loads(headers["X-Factory-Muse-Receipt"])
+    payload = json.loads(urlsafe_b64decode(envelope["payload"] + "==="))
+    assert payload["payload_sha256"] == canonical_sha(body)
+    assert "one" not in payload.values()
+    assert "test-token" not in json.dumps(payload)
+    assert headers["Cache-Control"] == "no-store"
+
+    bundle = _muse_json(tmp_path, "receipts.json", [envelope, envelope])
+    coverage = verify_muse_scope(tmp_path, scope, bundle)
+    assert coverage["state"] == "COMPLETE"
+    assert coverage["verified_unique_receipts"] == 1
+    future = datetime.fromisoformat(payload["observed_at"]) + timedelta(days=7)
+    assert (
+        verify_muse_scope(tmp_path, scope, bundle, now=future)["state"] == "INCOMPLETE"
+    )
+
+    tampered = {**envelope, "payload_sha256": "b" * 64}
+    bundle = _muse_json(tmp_path, "receipts.json", [tampered])
+    assert verify_muse_scope(tmp_path, scope, bundle)["covered"] == 0
+    for query, covered in (("offset=0&limit=20", 1), ("offset=1", 0), ("limit=3", 0)):
+        _, _, response = _call(
+            app, "GET", "/v1/audits", query=query, muse_scope=scope["sha256"]
+        )
+        bundle = _muse_json(
+            tmp_path, "receipts.json", [json.loads(response["X-Factory-Muse-Receipt"])]
+        )
+        assert verify_muse_scope(tmp_path, scope, bundle)["covered"] == covered
+    for malformed in (None, {**envelope, "signatures": [None]}):
+        bundle = _muse_json(tmp_path, "receipts.json", [malformed])
+        assert verify_muse_scope(tmp_path, scope, bundle)["state"] == "INCOMPLETE"
+
+
+def test_muse_denied_excluded_and_unconfigured_reads_do_not_receive_proof(
+    tmp_path, monkeypatch
+):
+    scope = _muse_scope_fixture(tmp_path, monkeypatch)
+    app = _app(tmp_path)
+    for method, path, token, digest, expected in (
+        ("GET", "/v1/audits", "", scope["sha256"], "401 Unauthorized"),
+        ("GET", "/health", "test", scope["sha256"], "400 Bad Request"),
+        ("GET", "/v1/audits", "test", "invalid", "400 Bad Request"),
+        ("POST", "/v1/audits", "test", scope["sha256"], "400 Bad Request"),
+    ):
+        status, _, headers = _call(app, method, path, token=token, muse_scope=digest)
+        assert status == expected
+        assert "X-Factory-Muse-Receipt" not in headers
+    monkeypatch.delenv("FACTORY_META_MUSE_RECEIPT_KEY_FILE")
+    status, _, headers = _call(app, "GET", "/v1/audits", muse_scope=scope["sha256"])
+    assert status == "503 Service Unavailable"
+    assert "X-Factory-Muse-Receipt" not in headers
+    assert _call(app, "GET", "/v1/audits")[0] == "200 OK"
+
+
+@pytest.mark.parametrize("target", [("delete_audit", "a" * 64), ("get_audit", "bad")])
+def test_muse_signer_rejects_non_read_and_unbound_targets(
+    tmp_path, monkeypatch, target
+):
+    from factoryline.meta_connector_api import seal_muse_read
+
+    scope = _muse_scope_fixture(tmp_path, monkeypatch)
+    with pytest.raises(ValueError):
+        seal_muse_read(
+            target, ["team", "one"], scope["sha256"], {}, datetime.now(timezone.utc)
+        )
+
+
+def test_muse_release_gate_rejects_cross_account_and_missing_reads(
+    tmp_path, monkeypatch, capsys
+):
+    from unittest.mock import Mock
+
+    from factoryline import canonical_sha
+    from factoryline.assembly import _AssemblyStage, _assembly_release_evidence_blocked
+    from factoryline.cli import main
+    from factoryline.release_contract import verify_release_contract
+    from test_continuation import _release_contract_fixture
+
+    scope = _muse_scope_fixture(tmp_path, monkeypatch)
+    stage = "muse:scope"
+    contract, policy = _release_contract_fixture(tmp_path, "audit", [stage])
+    core = {key: value for key, value in policy.items() if key != "policy_digest"}
+    core["candidate"] = {"source_commit": "a" * 40, "source_version": "1.0.0"}
+    monkeypatch.setenv("FACTORY_MUSE_RELEASE_SCOPE_SHA256", scope["sha256"])
+    for subject, expected in (("other", "INCOMPLETE"), ("one", "COMPLETE")):
+        app = _app(tmp_path, _claims(subject=subject))
+        _, _, headers = _call(app, "GET", "/v1/audits", muse_scope=scope["sha256"])
+        bundle = _muse_json(
+            tmp_path, "receipts.json", [json.loads(headers["X-Factory-Muse-Receipt"])]
+        )
+        core["evidence"] = {stage: {"scope": scope, "receipts": bundle}}
+        contract.write_text(json.dumps({**core, "policy_digest": canonical_sha(core)}))
+        result = verify_release_contract(tmp_path, "audit", contract, {stage})
+        assert result["ok"] == (expected == "COMPLETE")
+        exit_code = main(
+            [
+                "muse",
+                "status",
+                "--root",
+                str(tmp_path),
+                "--scope",
+                scope["path"],
+                "--scope-sha256",
+                scope["sha256"],
+                "--receipts",
+                bundle["path"],
+                "--receipts-sha256",
+                bundle["sha256"],
+                "--json",
+            ]
+        )
+        assert exit_code == (0 if expected == "COMPLETE" else 2)
+        assert json.loads(capsys.readouterr().out)["state"] == expected
+
+    contract_bundle = tmp_path / bundle["path"]
+    monkeypatch.setenv("FACTORY_MUSE_RELEASE_SCOPE_SHA256", "d" * 64)
+    assert verify_release_contract(tmp_path, "audit", contract, {stage})["marker"] == (
+        "MUSE_SCOPE_UNTRUSTED"
+    )
+    monkeypatch.setenv("FACTORY_MUSE_RELEASE_SCOPE_SHA256", scope["sha256"])
+    core["candidate"]["source_commit"] = "b" * 40
+    contract.write_text(json.dumps({**core, "policy_digest": canonical_sha(core)}))
+    assert verify_release_contract(tmp_path, "audit", contract, {stage})["marker"] == (
+        "MUSE_SCOPE_CANDIDATE_MISMATCH"
+    )
+    core["candidate"]["source_commit"] = "a" * 40
+    digest = canonical_sha(core)
+    contract.write_text(json.dumps({**core, "policy_digest": digest}))
+    ship = _AssemblyStage(
+        "forgeline",
+        "forge",
+        ["ship", "audit"],
+        "ship",
+        "forgeline:ship",
+        True,
+        True,
+        contract,
+        digest,
+    )
+    report = {"stages": []}
+    assert not _assembly_release_evidence_blocked(
+        tmp_path, "audit", ship, report, Mock()
+    )
+    contract_bundle.write_text("[]")
+    assert _assembly_release_evidence_blocked(tmp_path, "audit", ship, report, Mock())
+    assert report["stages"][0]["marker"] == "MUSE_SCOPE_INVALID"
 
 
 def test_retention_purges_expired_rows_without_new_upload(tmp_path):
