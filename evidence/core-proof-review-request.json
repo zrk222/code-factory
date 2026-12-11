@@ -490,6 +490,56 @@
       ],
       "read_only": true,
       "safe_to_skip": false
+    },
+    {
+      "name": "core-release-and-q9-results",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "--junitxml=.factory/github-proof-review/core-release-and-q9-results.xml",
+        "tests/test_publication_metadata.py::test_publish_workflow_uses_trusted_publishing_without_stored_credentials",
+        "tests/test_publication_metadata.py::test_hosted_release_and_editor_versions_are_declared",
+        "tests/test_publication_metadata.py::test_readme_changelog_freshness_and_sigstore_release_attestation",
+        "tests/test_publication_metadata.py::test_q9_hosted_receipt_preserves_qualification_boundary",
+        "tests/test_publication_metadata.py::test_publication_versions_and_citation_are_synchronized",
+        "tests/test_release_candidate.py::test_core_cadence_exception_is_owner_source_and_run_bound",
+        "tests/test_publication_metadata.py::test_automatic_core_publication_keeps_existing_release_gates"
+      ],
+      "inputs": [
+        ".github/CODEOWNERS",
+        ".github/workflows/attest-release.yml",
+        ".github/workflows/hosted-adapter.yml",
+        ".github/workflows/publish-from-tag.yml",
+        ".github/workflows/publish.yml",
+        ".zenodo.json",
+        "CHANGELOG.md",
+        "CITATION.cff",
+        "README.md",
+        "docs/RECALL_PRECISION.md",
+        "docs/RELEASE_CHANNELS.md",
+        "docs/evidence/fresh-test-plan-q9.json",
+        "docs/evidence/heldout-recall-results-20261211-q9-ci.json",
+        "editors/intellij/build.gradle.kts",
+        "editors/vscode/CHANGELOG.md",
+        "editors/vscode/README.md",
+        "editors/vscode/package-lock.json",
+        "editors/vscode/package.json",
+        "evidence/core-proof-review-request.json",
+        "factoryline/__init__.py",
+        "factoryline/release_candidate.py",
+        "mcp/server.json",
+        "pyproject.toml",
+        "release-train.json",
+        "tests/test_publication_metadata.py",
+        "tests/test_release_candidate.py"
+      ],
+      "outputs": [
+        ".factory/github-proof-review/core-release-and-q9-results.xml"
+      ],
+      "read_only": true,
+      "safe_to_skip": false
     }
   ]
 }

@@ -152,6 +152,8 @@ def test_publication_versions_and_citation_are_synchronized():
     citation_version = _match(ROOT / "CITATION.cff", r"^version: ([^\s]+)$")
 
     assert pyproject_version == package_version == citation_version
+    archive = json.loads((ROOT / ".zenodo.json").read_text(encoding="utf-8"))
+    assert archive["version"] == pyproject_version
     citation = (ROOT / "CITATION.cff").read_text(encoding="utf-8")
     assert not re.search(r"^date-released:", citation, re.MULTILINE)
     changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
@@ -533,6 +535,10 @@ def test_automatic_core_publication_keeps_existing_release_gates():
     assert binding < publisher.index("Enforce cadence using actual GitHub publication")
     assert "environment: pypi" in publisher
     assert "inputs.approved_source_sha == '' && (!inputs.core_only" in publisher
+    require_sha = 'CORE_ONLY" == "true" && "$RELEASE_TAG" == "v0.52.7" && -z'
+    assert publisher.index(require_sha) < binding
+    registry = publisher.split("  publish_mcp_registry:", 1)[1]
+    assert "inputs.release_tag != 'v0.52.7'" in registry.split("runs-on:", 1)[0]
 
 
 def test_tag_dispatch_script_with_git_and_stubbed_actions_api(tmp_path):
@@ -823,7 +829,7 @@ def test_hosted_release_and_editor_versions_are_declared():
     )
 
     assert project["version"] == __version__
-    assert project["version"] == "0.52.6"
+    assert f"factoryline-code-factory=={project['version']}" in release_channels
     assert vscode["version"] == "1.4.0"
     assert "hosted" in project["optional-dependencies"]
     assert re.fullmatch(r"\d+\.\d+\.\d+", vscode["version"])
@@ -1174,8 +1180,6 @@ def test_ci_builds_checks_and_smokes_the_installable_package():
 
 
 def test_zenodo_metadata_and_visual_evidence_are_publicly_archivable():
-    from factoryline import __version__
-
     metadata = json.loads((ROOT / ".zenodo.json").read_text(encoding="utf-8"))
 
     assert metadata["upload_type"] == "software"
@@ -1185,7 +1189,6 @@ def test_zenodo_metadata_and_visual_evidence_are_publicly_archivable():
         metadata["related_identifiers"][0]["identifier"]
         == "https://github.com/zrk222/code-factory"
     )
-    assert metadata["version"] == __version__
     assert "publication_date" not in metadata
     assert "TypeScript" in metadata["description"]
     assert "Ruby, Go and PHP" in metadata["description"]
@@ -1460,3 +1463,38 @@ def test_readme_changelog_freshness_and_sigstore_release_attestation():
         assert "python -m sigstore verify identity" in workflow, workflow_name
         assert "attestations: write" in workflow, workflow_name
         assert ".sigstore.json" in workflow, workflow_name
+
+
+def test_q9_hosted_receipt_preserves_qualification_boundary() -> None:
+    import hashlib
+
+    evidence = Path("docs/evidence")
+    registration = (evidence / "fresh-test-plan-q9.json").read_text(encoding="utf-8")
+    plan = json.loads(registration)
+    receipt = json.loads(
+        (evidence / "heldout-recall-results-20261211-q9-ci.json").read_bytes()
+    )
+    assert (
+        receipt["registration_sha256"]
+        == hashlib.sha256(registration.encode("utf-8")).hexdigest()
+    )
+    assert (
+        receipt["engine"]["sha256"]
+        == plan["runner"]["engine_sha256_allowed"]["linux_opengrep_2_1_0"]
+    )
+    for name, cohort in (("q9", "cohort"), ("postcutoff", "post_cutoff_cohort")):
+        actual = receipt["cohorts"][name]
+        registered = plan[cohort]["registered"]
+        assert actual["registered"] == registered
+        assert actual["strict_fix_hunk_recall"]["static_union"]["cases"] == registered
+        assert sum(actual["arm_outcomes"]["sink_coverage"].values()) == registered
+    claims = receipt["qualification"]
+    assert claims["confirmed_line_precision"] is None
+    assert claims["human_audit_verified"] is None
+    assert claims["target_precision"] == 0.98
+    sample = receipt["model_packet_subsample"]
+    assert 0 < sample["cases"] < receipt["cohorts"]["q9"]["registered"]
+    for lane in sample["lanes"].values():
+        assert 0 < lane["subsample_items"] <= sample["per_lane_item_cap"]
+        assert lane["subsample_items"] < lane["full_items"]
+        assert re.fullmatch(r"[0-9a-f]{64}", lane["subsample_sha256"])

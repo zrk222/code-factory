@@ -1,0 +1,25 @@
+# Release, commercial, and intent gates.
+/.github/CODEOWNERS @zrk222
+/.github/workflows/publish*.yml @zrk222
+/.github/workflows/signed-receipts.yml @zrk222
+/.github/workflows/attest-release.yml @zrk222
+/release-train.json @zrk222
+/pyproject.toml @zrk222
+/CHANGELOG.md @zrk222
+/factoryline/cli_release.py @zrk222
+/factoryline/release_*.py @zrk222
+/factoryline/cli_revenue.py @zrk222
+/factoryline/revenue*.py @zrk222
+/factoryline/entitlement*.py @zrk222
+/factoryline/prd_grill.py @zrk222
+/factoryline/intent_*.py @zrk222
+/factoryline/assembly.py @zrk222
+/factoryline/__init__.py @zrk222
+/factoryline/signed_receipts.py @zrk222
+/scripts/prepare_release_contract.py @zrk222
+/scripts/verify_release_preflight.py @zrk222
+/docs/COMMERCIAL_PACKAGING.json @zrk222
+/docs/COMMERCIAL_PACKAGING.md @zrk222
+/CITATION.cff @zrk222
+/.zenodo.json @zrk222
+/mcp/server.json @zrk222
