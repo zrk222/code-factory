@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import json
-import os
 import sys
-import time
 from contextlib import nullcontext
 from functools import partial
 from pathlib import Path
@@ -14,10 +12,17 @@ from typing import Any
 from .cli_foundations import (
     add_integrations_parser as add_parser,  # noqa: F401 - compatibility
 )
+from .integrations import (
+    LINEAR_OAUTH_CLIENT_ID as LINEAR_OAUTH_CLIENT_ID,
+    _linear_callback_handler as _linear_callback_handler,
+    _linear_connect_callback as _linear_connect_callback,
+    _linear_wait_callback as _linear_wait_callback,
+    connect_linear_connection,
+)
+
 
 COMMAND_GROUP = "integrations"
 OWNER = "agent-integration-maintainers"
-LINEAR_OAUTH_CLIENT_ID = "4c540bba7b45718fd184277ee85adca6"
 
 
 def run(args: Any) -> int:
@@ -40,6 +45,10 @@ def _run_issues(args):
     try:
         if args.action in {"connect", "status", "disconnect"}:
             value = _linear_connection_operation(args)
+        elif args.action == "sync":
+            return _run_issue_sync(args)
+        elif args.action == "manifest":
+            return _print_issue_manifest(args)
         else:
             if args.provider == "jira" and (args.connection or not args.expert_token):
                 raise ValueError("Jira requires explicit expert token mode")
@@ -66,6 +75,77 @@ def _run_issues(args):
         else f"Linear connection: {value.get('state', 'INCOMPLETE')}"
     )
     return 0
+
+
+def _print_issue_manifest(args):
+    from importlib.resources import files
+
+    if args.provider not in {None, "linear"}:
+        raise ValueError("Only the Linear sync manifest is currently available")
+    print(
+        files("factoryline")
+        .joinpath("data", "linear-agent-profile.json")
+        .read_text(encoding="utf-8"),
+        end="",
+    )
+    return 0
+
+
+def _run_issue_sync(args):
+    from .integrations import IssueIntegrationError, sync_proof_issues
+
+    try:
+        _issue_arguments(args, ("connection", "team", "completed_state"))
+        if args.provider not in {None, "linear"} or args.site or args.expert_token:
+            raise ValueError("ISSUE_SYNC_REQUIRES_LINEAR_CONNECTION")
+        result = sync_proof_issues(
+            Path(args.root),
+            connection=args.connection,
+            team=args.team,
+            completed_state=args.completed_state,
+            test=args.test,
+            python=args.python,
+            apply=args.apply,
+        )
+    except (ValueError, OSError, KeyError) as exc:
+        binding_invalid = (
+            isinstance(exc, IssueIntegrationError)
+            and str(exc) == "ISSUE_SYNC_REMOTE_BINDING_INVALID"
+        )
+        return _print_issue_sync_error(binding_invalid, json_output=args.json)
+    _print_issue_sync_result(result, json_output=args.json)
+    return 0 if result["state"] in {"PREVIEW", "APPLIED"} else 2
+
+
+def _print_issue_sync_error(binding_invalid, *, json_output):
+    reason = (
+        "ISSUE_SYNC_REMOTE_BINDING_INVALID"
+        if binding_invalid
+        else "ISSUE_SYNC_INCOMPLETE"
+    )
+    message = (
+        "Issue sync incomplete. Check the Linear team and restore the original finding ID and opening receipt block before retrying."
+        if binding_invalid
+        else "Issue sync incomplete. Check the local proof, team settings, and Linear connection. Review any pending delivery before retrying."
+    )
+    if json_output:
+        print(json.dumps({"state": "INCOMPLETE", "reason": reason, "message": message}))
+    else:
+        print(message, file=sys.stderr)
+    return 2
+
+
+def _print_issue_sync_result(result, *, json_output):
+    if json_output:
+        print(json.dumps(result, indent=2))
+        return
+    print(
+        f"Issue sync {result['state']}. Gate: {result['proof_outcome']}. Receipt: {result['path']}."
+    )
+    if result["review_required"]:
+        print(
+            f"{result['review_required']} tracked issue(s) need review. Open the receipt for details."
+        )
 
 
 def _run_issue_evidence(args):
@@ -109,8 +189,6 @@ def _run_issue_evidence(args):
 
 def _linear_connection_operation(args):
     from .integrations import (
-        begin_linear_oauth,
-        complete_linear_oauth,
         linear_connection_status,
         disconnect_linear_connection,
     )
@@ -122,89 +200,9 @@ def _linear_connection_operation(args):
         return linear_connection_status(args.connection)
     if args.action == "disconnect":
         return disconnect_linear_connection(args.connection)
-    linear_connection_status(
-        args.connection
-    )  # Fail early if secure storage is unavailable.
-    client_id = args.client_id or os.environ.get(
-        "FACTORY_LINEAR_CLIENT_ID", LINEAR_OAUTH_CLIENT_ID
+    return connect_linear_connection(
+        args.connection, client_id=args.client_id, enable_sync=args.enable_sync
     )
-    session = begin_linear_oauth(client_id)
-    return _linear_connect_callback(session, args.connection, complete_linear_oauth)
-
-
-def _linear_callback_handler(session, connection, complete, outcome):
-    from http.server import BaseHTTPRequestHandler
-
-    class Callback(BaseHTTPRequestHandler):
-        def log_message(self, *_args):
-            pass  # Authorization codes and state must never enter an access log.
-
-        def do_GET(self):
-            valid_host = self.headers.get_all("Host") == ["127.0.0.1:8767"]
-            if not valid_host or len(self.path) > 4096:
-                self.send_error(400, "Invalid callback")
-                return
-            try:
-                outcome["result"] = complete(
-                    session, "http://127.0.0.1:8767" + self.path, connection
-                )
-            except ValueError:
-                if not session:
-                    outcome["error"] = "Linear token exchange or secure storage failed"
-                self.send_error(400, "Connection not completed")
-                return
-            self.send_response(200)
-            self.send_header("Content-Type", "text/plain; charset=utf-8")
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("Referrer-Policy", "no-referrer")
-            self.end_headers()
-            self.wfile.write(
-                b"Linear connected to Code Factory. You may close this window."
-            )
-
-    return Callback
-
-
-def _linear_connect_callback(session, connection, complete):
-    from .integrations import cancel_linear_oauth
-
-    try:
-        return _linear_wait_callback(session, connection, complete)
-    finally:
-        cancel_linear_oauth(session)
-
-
-def _linear_wait_callback(session, connection, complete):
-    from http.server import HTTPServer
-    import webbrowser
-
-    outcome = {}
-    handler = _linear_callback_handler(session, connection, complete, outcome)
-
-    class LoopbackServer(HTTPServer):
-        def get_request(self):
-            client, address = super().get_request()
-            client.settimeout(2)
-            return client, address
-
-    with LoopbackServer(("127.0.0.1", 8767), handler) as server:
-        server.timeout = 1
-        print(
-            "Authorize Code Factory in Linear. Only your selected workspace will be connected.",
-            file=sys.stderr,
-        )
-        if not webbrowser.open(session["authorization_url"]):
-            raise ValueError(
-                "Browser unavailable; configure a default browser and retry connect"
-            )
-        deadline = time.monotonic() + 180
-        while not outcome and time.monotonic() < deadline:
-            server.handle_request()
-    if "error" in outcome:
-        raise ValueError(outcome["error"])
-    if "result" not in outcome:
-        raise ValueError("Linear authorization timed out")
-    return outcome["result"]
 
 
 def _run_mcp(args: Any) -> int:

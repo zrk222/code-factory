@@ -1021,7 +1021,7 @@ def test_linear_connect_callback_rejects_bad_host_and_closes_listener(
     import http.server
     import threading
     import webbrowser
-    from factoryline import cli_integrations as cli
+    from factoryline import cli_integrations as cli, integrations
 
     requests, threads = [], []
     bound = {}
@@ -1091,7 +1091,7 @@ def test_linear_connect_callback_rejects_bad_host_and_closes_listener(
 
     monotonic_values = iter((0, 181))
     monkeypatch.setattr(
-        cli, "time", SimpleNamespace(monotonic=monotonic_values.__next__)
+        integrations, "time", SimpleNamespace(monotonic=monotonic_values.__next__)
     )
     monkeypatch.setattr(webbrowser, "open", lambda _url: True)
     session = {"authorization_url": "https://linear.app/oauth/authorize?state=timeout"}

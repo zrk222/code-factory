@@ -290,7 +290,16 @@ def _add_issues_parser(sub):
     )
     parser.add_argument(
         "action",
-        choices=["connect", "status", "disconnect", "import", "draft", "publish"],
+        choices=[
+            "connect",
+            "status",
+            "disconnect",
+            "import",
+            "draft",
+            "publish",
+            "sync",
+            "manifest",
+        ],
     )
     parser.add_argument(
         "--connection", help="your local Linear connection name, for example work"
@@ -322,6 +331,25 @@ def _add_issues_parser(sub):
         "--confirmation", help="publish:<draft sha256>; required for external write"
     )
     parser.add_argument("--json", action="store_true")
+    parser.add_argument(
+        "--enable-sync",
+        action="store_true",
+        help="request Linear issue write permission during connect",
+    )
+    parser.add_argument("--team", help="Linear team UUID for issue sync")
+    parser.add_argument("--python", help="trusted project interpreter for --test")
+    parser.add_argument(
+        "--completed-state", help="completed workflow state UUID in the selected team"
+    )
+    parser.add_argument(
+        "--test",
+        help="run First Proof on this trusted local pytest test instead of the static scan",
+    )
+    parser.add_argument(
+        "--apply",
+        action="store_true",
+        help="allow this sync run to create or close Linear issues",
+    )
 
 
 def add_parser(sub: Any) -> None:
