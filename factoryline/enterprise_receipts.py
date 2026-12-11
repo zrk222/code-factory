@@ -375,7 +375,7 @@ def sign_payload(
     identity: str,
     issuer: str,
 ) -> dict:
-    """Create a DSSE envelope using a key file or in-memory key bytes."""
+    """Sign with a key file or bytes. Raise EnterpriseReceiptError on invalid inputs."""
     _require_crypto()
     if not isinstance(payload, dict):
         raise EnterpriseReceiptError("E_INVALID_PAYLOAD", "payload must be an object")
