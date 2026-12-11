@@ -1020,7 +1020,8 @@ def test_deep_audit_registrar_preserves_runtime_parallelism_bounds(capsys):
     with pytest.raises(SystemExit) as rejected:
         parser.parse_args([*argv, "--max-parallelism", "9"])
     assert rejected.value.code == 2
-    assert "invalid choice: 9" in capsys.readouterr().err
+    error = capsys.readouterr().err
+    assert "--max-parallelism: invalid choice" in error
 
 
 def test_full_cli_help_leaves_optional_implementations_unloaded():

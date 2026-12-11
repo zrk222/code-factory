@@ -10,12 +10,14 @@ from .revenueforge import RevenueForgeError
 
 
 def specforge_digest(v: object) -> str:
+    """Hash a value with the canonical encoding used for SpecForge delivery."""
     return hashlib.sha256(
         json.dumps(v, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
 
 
 def validate_delivery_packet(spec: dict[str, Any]) -> None:
+    """Reject packets without the exact spec, approval, obligation, and gate fields."""
     valid = (
         set(spec) == {"schema", "intent", "approval", "obligations", "required_gates"}
         and spec.get("schema") == "factory.specline.delivery-packet.v1"
@@ -32,6 +34,7 @@ def validate_delivery_packet(spec: dict[str, Any]) -> None:
 
 
 def delivery_packet_findings(spec: dict[str, Any]) -> list[str]:
+    """Report unapproved intent or obligations without a declared required gate."""
     findings: list[str] = []
     approval = spec["approval"]
     if not isinstance(approval, dict) or approval.get("origin") not in {
@@ -55,6 +58,7 @@ def delivery_packet_findings(spec: dict[str, Any]) -> list[str]:
 def delivery_state_findings(
     spec: dict[str, Any], forge: dict[str, Any], digest: str
 ) -> list[str]:
+    """Report intent drift, missing gate evidence, or an unverified ForgeLine state."""
     findings: list[str] = []
     if (
         set(forge) != {"schema", "intent_sha256", "state", "gates"}

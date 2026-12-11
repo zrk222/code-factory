@@ -4162,3 +4162,170 @@ def test_t3_mission_summary_keeps_only_current_proof_for_the_operator():
     assert "Shadow review recorded" not in stale
     assert "Receipt .factory/mobile-evidence.json" not in stale
     assert "Next: factory appforge next --root ." in stale
+
+
+def test_issue_614_finding_ids_survive_comments_blanks_and_moves(tmp_path):
+    from factoryline.cli_first_lap import _sarif_result
+
+    base = (
+        "def helper():\n"
+        "    return 1\n\n"
+        "def connect():\n"
+        "    PASSWORD = 'super_secret_password_value_12345'\n"
+        "    return PASSWORD\n"
+    )
+    (tmp_path / "db.py").write_text(base, encoding="utf-8")
+    r0 = run_repo_scan(tmp_path, deep=False)
+    f0 = r0["static_security"]["findings"][0]
+    s0 = _sarif_result(f0)
+
+    # Comment-only edit above finding keeps finding_id & SARIF factoryFinding/v1 identical
+    (tmp_path / "db.py").write_text("# c1\n# c2\n" + base, encoding="utf-8")
+    r1 = run_repo_scan(tmp_path, deep=False)
+    f1 = r1["static_security"]["findings"][0]
+    s1 = _sarif_result(f1)
+    assert f1["line"] != f0["line"]
+    assert f1["finding_id"] == f0["finding_id"]
+    assert f1["legacy_finding_id"] != f0["legacy_finding_id"]
+    assert (
+        s1["partialFingerprints"]["factoryFinding/v1"]
+        == s0["partialFingerprints"]["factoryFinding/v1"]
+    )
+    assert r1["scan_sha256"] != r0["scan_sha256"]
+
+    # Blank lines above keep ID identical
+    (tmp_path / "db.py").write_text("\n\n\n" + base, encoding="utf-8")
+    r2 = run_repo_scan(tmp_path, deep=False)
+    assert r2["static_security"]["findings"][0]["finding_id"] == f0["finding_id"]
+
+    # Moving enclosing function within file keeps ID identical
+    moved = (
+        "def connect():\n"
+        "    PASSWORD = 'super_secret_password_value_12345'\n"
+        "    return PASSWORD\n\n"
+        "def helper():\n"
+        "    return 1\n"
+    )
+    (tmp_path / "db.py").write_text(moved, encoding="utf-8")
+    r3 = run_repo_scan(tmp_path, deep=False)
+    assert r3["static_security"]["findings"][0]["finding_id"] == f0["finding_id"]
+    assert r3["static_security"]["findings"][0]["enclosing_symbol"] == "connect"
+
+    # Changing flagged code changes ID
+    changed = (
+        "def helper():\n"
+        "    return 1\n\n"
+        "def connect():\n"
+        "    API_PASSWORD = 'super_secret_password_value_12345'\n"
+        "    return API_PASSWORD\n"
+    )
+    (tmp_path / "db.py").write_text(changed, encoding="utf-8")
+    r4 = run_repo_scan(tmp_path, deep=False)
+    assert r4["static_security"]["findings"][0]["finding_id"] != f0["finding_id"]
+
+
+def test_daily_driver_assertion_suggestion_hooks_and_papercuts(tmp_path, capsys):
+    from factoryline.cli_first_lap import (
+        _print_repo_scan,
+        _sarif_message,
+        _suggest_assertion_diff,
+        pytest_addoption,
+    )
+    from factoryline.redteam_bridge import _parse_args_json
+
+    # 1. Suggested 1-line assertion diff for missed First Proof test
+    tests_dir = tmp_path / "tests"
+    tests_dir.mkdir()
+    (tests_dir / "test_pricing.py").write_text(
+        "def test_bulk():\n    total(12)\n", encoding="utf-8"
+    )
+    suggestion = _suggest_assertion_diff(
+        tmp_path,
+        {
+            "test": "tests/test_pricing.py::test_bulk",
+            "function": "shop/pricing.py:total",
+            "mutation": {"original": "qty > 10", "broken": "qty <= 10"},
+        },
+    )
+    assert suggestion is not None
+    assert "assert total(12) == <expected>" in suggestion["diff"]
+
+    # 2. --print-hooks prints Claude Code, Cursor, Codex, T3 Code configs
+    assert main(["first-proof", "--print-hooks", "--json"]) == 0
+    hooks = json.loads(capsys.readouterr().out)
+    assert "PostToolUse" in hooks["claude_code"]["config"]["hooks"]
+    assert "afterFileEdit" in hooks["cursor"]["config"]["hooks"]
+
+    # 3. Pytest plugin registers --first-proof-changed
+    added = []
+
+    class DummyGroup:
+        def addoption(self, *a, **kw):
+            added.append(a[0])
+
+    class DummyParser:
+        def getgroup(self, _name):
+            return DummyGroup()
+
+    pytest_addoption(DummyParser())
+    assert "--first-proof-changed" in added
+
+    # 4. SARIF hollow-test diagnostic wording + INCOMPLETE covered/not-covered clarity
+    msg = _sarif_message(
+        {"code": "QUALITY_HOLLOW_TEST", "message": "Test has no assert."}
+    )
+    assert msg.startswith("This test would not notice a break: ")
+    capsys.readouterr()
+    _print_repo_scan(
+        {
+            "state": "INCOMPLETE",
+            "verdict": "INCOMPLETE",
+            "assessment": {"files_discovered": 1, "inventory_sha256": "a" * 64},
+            "static_security": {
+                "state": "PASS",
+                "findings": [],
+                "audit_coverage": {
+                    "files_audited": 1,
+                    "files_discovered": 1,
+                    "limit": 2000,
+                },
+            },
+            "next_actions": [],
+        },
+        0,
+        root=".",
+    )
+    scan_out = capsys.readouterr().out
+    assert "covered  :" in scan_out and "not cov. :" in scan_out
+
+    # Invalid input reports its location without logging argument values.
+    with pytest.raises(
+        ValueError, match=r"invalid --args JSON at line 1 col \d+"
+    ) as error:
+        _parse_args_json('{"token": "fixture-value",}')
+    assert "fixture-value" not in str(error.value)
+    assert error.value.__suppress_context__
+    with pytest.raises(ValueError, match="must decode to a JSON object"):
+        _parse_args_json("[]")
+    assert _parse_args_json(' {"enabled": true} ') == {"enabled": True}
+    assert _parse_args_json("   ") == {}
+
+
+def test_attach_stable_finding_ids_uses_coordinates_only_to_order_identical_spans():
+    from factoryline.adoption import (
+        _finding_coordinate,
+        _finding_scan_order,
+        attach_stable_finding_ids,
+    )
+
+    early = {"path": "app.txt", "line": 1, "column": 2, "code": "DEMO"}
+    late = {**early, "column": 7}
+    native = {**early, "lane_id": "native", "finding_id": "retained"}
+    assert _finding_coordinate({"end_line": "unknown"}, "end_line", 1) == 1
+    assert _finding_scan_order({"line": "unknown", "column": None}) == ("", 0, 0, "")
+    data = {"app.txt": "sample"}
+    attach_stable_finding_ids([late, native, early], file_contents=data)
+    expected = [early["finding_id"], late["finding_id"]]
+    assert len(set(expected)) == 2 and native["finding_id"] == "retained"
+    attach_stable_finding_ids([early, late, native], file_contents=data)
+    assert [early["finding_id"], late["finding_id"]] == expected

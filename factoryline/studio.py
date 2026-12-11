@@ -576,6 +576,8 @@ def studio_dashboard(root: Path) -> dict[str, Any]:
         "developer_memory": developer_memory,
         "context_engine": _context_engine_value(Path(root)),
         "trace_evaluation": trace_evaluation_status(Path(root)),
+        "prestige": _prestige_brick_summary(Path(root)),
+        "appforge": _appforge_brick_summary(Path(root)),
         "approvals": {
             "awaiting_owner": sum(
                 item["decision"] == "awaiting_owner" for item in missions
@@ -1686,12 +1688,15 @@ def verify_prestige_design(
             "path": _guided_rel(root, Path(browser["path"])),
             "sha256": browser["receipt_sha256"],
         }
+    misses = _prestige_misses(design, challenge)
+    scorecard = _prestige_scorecard(design, challenge, misses)
     data = {
         "schema": "factory.prestige-workflow.v1",
         "intake": intake,
         "design": design,
         "source_challenge": challenge,
-        "ranked_misses": _prestige_misses(design, challenge),
+        "ranked_misses": misses,
+        "scorecard": scorecard,
         "browser": browser,
         "passed": not findings,
         "findings": findings,
@@ -1700,6 +1705,146 @@ def verify_prestige_design(
     path = f".factory/prestige/{feature}-{_guided_digest(encoded)}.json"
     _guided_write(root, path, encoded)
     return {**data, "path": path}
+
+
+def _prestige_scorecard(
+    design: dict, challenge: dict, misses: list[dict]
+) -> dict[str, Any]:
+    tokens = design.get("tokens") or {}
+    checked = int(tokens.get("n_checked") or 0)
+    passed_tok = int(tokens.get("n_passed") or 0)
+    token_rate = round((passed_tok / checked) * 100) if checked else 100
+    src_total = int(challenge.get("mutants_total") or 0)
+    src_killed = int(challenge.get("mutants_killed") or 0)
+    mut = design.get("mutations") or {}
+    tok_total = int(mut.get("mutants_total") or len(mut.get("mutations") or []))
+    tok_killed = int(
+        mut.get("mutants_killed")
+        or sum(1 for row in (mut.get("mutations") or []) if row.get("killed"))
+    )
+    src_rate = round((src_killed / src_total) * 100) if src_total else 100
+    tok_mut_rate = round((tok_killed / tok_total) * 100) if tok_total else 100
+    overall = round((token_rate + src_rate + tok_mut_rate) / 3)
+    grade = (
+        "A"
+        if overall >= 88
+        else "B"
+        if overall >= 75
+        else "C"
+        if overall >= 60
+        else "D"
+        if overall >= 45
+        else "F"
+    )
+    return {
+        "overall_score": overall,
+        "grade": grade,
+        "token_pass_rate": token_rate,
+        "source_mutants_killed": src_killed,
+        "source_mutants_total": src_total,
+        "token_mutants_killed": tok_killed,
+        "token_mutants_total": tok_total,
+        "top_fixes": [m.get("remediation") or m.get("check") for m in misses[:5]],
+    }
+
+
+def _appforge_brick_summary(root: Path) -> dict[str, Any]:
+    af_dir = Path(root) / ".factory" / "appforge"
+    if not af_dir.is_dir():
+        return {
+            "present": False,
+            "dossier_done": 0,
+            "dossier_total": 8,
+            "completion_pct": 0,
+            "candidate": None,
+            "top_blockers": [],
+            "next_command": "factory appforge init --help",
+        }
+    try:
+        from .appforge_design import appforge_readiness_summary
+
+        summary = appforge_readiness_summary(Path(root))
+        dossier = summary.get("dossier") or {}
+        next_step = summary.get("next") or {}
+        argv = next_step.get("argv")
+        next_cmd = (
+            " ".join(argv)
+            if isinstance(argv, list) and argv
+            else "factory appforge status"
+        )
+        return {
+            "present": True,
+            "dossier_done": int(dossier.get("done", 0)),
+            "dossier_total": int(dossier.get("total", 8)),
+            "completion_pct": int(dossier.get("completion_pct", 0)),
+            "supporting": summary.get("supporting"),
+            "candidate": summary.get("candidate"),
+            "top_blockers": summary.get("top_blockers") or [],
+            "next_command": next_cmd,
+        }
+    except Exception:
+        return {
+            "present": True,
+            "dossier_done": 0,
+            "dossier_total": 8,
+            "completion_pct": 0,
+            "candidate": None,
+            "top_blockers": [],
+            "next_command": "factory appforge status",
+        }
+
+
+def _prestige_brick_summary(root: Path) -> dict[str, Any]:
+    candidates: list[Path] = []
+    for folder in (Path(root) / ".factory" / "prestige", Path(root) / ".prestige"):
+        if folder.is_dir():
+            candidates.extend(folder.glob("*.json"))
+    candidates.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    for path in candidates[:20]:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        if data.get("schema") == "factory.prestige-workflow.v1":
+            sc = data.get("scorecard") or _prestige_scorecard(
+                data.get("design") or {},
+                data.get("source_challenge") or {},
+                data.get("ranked_misses") or [],
+            )
+            return {
+                "present": True,
+                "latest_feature": path.stem.rsplit("-", 1)[0],
+                "passed": bool(data.get("passed")),
+                "next_command": f"prestige review design/{path.stem.rsplit('-', 1)[0]}.html",
+                **sc,
+            }
+        if data.get("schema") == "prestige.critique.v1":
+            return {
+                "present": True,
+                "latest_feature": path.stem,
+                "passed": bool(data.get("passed")),
+                "overall_score": int(data.get("overall_score") or 0),
+                "grade": data.get("grade") or "-",
+                "token_pass_rate": None,
+                "source_mutants_killed": None,
+                "source_mutants_total": None,
+                "top_fixes": [f.get("fix") for f in (data.get("findings") or [])[:5]],
+                "next_command": "prestige review --strict <html-file>",
+            }
+    return {
+        "present": False,
+        "latest_feature": None,
+        "passed": None,
+        "overall_score": None,
+        "grade": None,
+        "token_pass_rate": None,
+        "source_mutants_killed": None,
+        "source_mutants_total": None,
+        "top_fixes": [],
+        "next_command": "prestige review --help",
+    }
 
 
 def _prestige_browser_binding_matches(expected: dict, observed: dict) -> bool:
@@ -1712,7 +1857,12 @@ def _prestige_browser_binding_matches(expected: dict, observed: dict) -> bool:
 
 def _prestige_misses(design: dict, challenge: dict) -> list[dict]:
     misses = [
-        {"priority": 1, "check": mutant["unit"], "evidence": mutant["evidence"]}
+        {
+            "priority": 1,
+            "check": mutant["unit"],
+            "evidence": mutant["evidence"],
+            "remediation": f"Strengthen source rule check for '{mutant['unit']}' ({mutant['evidence']}).",
+        }
         for mutant in challenge["mutations"]
         if not mutant["killed"]
     ]
@@ -1721,6 +1871,7 @@ def _prestige_misses(design: dict, challenge: dict) -> list[dict]:
             "priority": 2,
             "check": f"{mutant['group']}:{mutant['token']}",
             "evidence": mutant["failure_class"],
+            "remediation": f"Exercise design token {mutant['group']}:{mutant['token']} in HTML/CSS ({mutant['failure_class']}).",
         }
         for mutant in design["mutations"]["mutations"]
         if not mutant["killed"]
@@ -2261,7 +2412,7 @@ details.fold summary:hover {{ color:var(--ink); }}
 <style>.janitor-entry{{padding:4px 10px;border:1px solid #508677;border-radius:8px;box-shadow:inset 0 1px 0 #ffffff25,0 3px 10px #0004}}</style><header class="topbar"><strong>Factory Studio</strong><span id="surface-label">Local target compiler</span><a href="/graph-ops">Graph Ops</a><a href="/integrations">Integrations</a><a class="janitor-entry" href="/janitor">The Janitor</a></header>
 <main data-marker="FACTORY_DUAL_TRACK_START GRAPH_OPS_UNIFIED_READ_ONLY"><section class="intro"><div><p class="eyebrow" id="workflow-label">INSTANT MVP TO PROFESSIONAL PROOF</p><h1 id="workflow-title">Describe the outcome. Get a local MVP.</h1></div><div class="boundary">Local workspace. Release and external writes require separate approval.</div></section>
 <div class="modes" role="tablist"><button class="mode" id="starter-mode" type="button">Instant MVP</button><button class="mode active" id="dashboard-mode" type="button">Professional workflow</button><button class="mode" id="assembly-mode" type="button">Assembly</button><button class="mode" id="savings-mode" type="button">Savings</button><button class="mode" id="mission-mode" type="button">Product mission</button></div>
-<section id="dashboard" class="dashboard"><div class="stats"><div class="stat"><small>Stages measured</small><strong id="stat-stages">not available</strong></div><div class="stat"><small>First-pass gates</small><strong id="stat-first-pass">not available</strong></div><div class="stat"><small>Runs observed</small><strong id="stat-runs">not available</strong></div><div class="stat"><small>Flow efficiency</small><strong id="stat-flow">not available</strong></div></div><div class="dash-group"><h2 class="dash-group-title">Review and decide</h2><p class="dash-group-hint">Items that need a person: approvals, audit findings and proof guidance. Missing evidence stays visible.</p><div class="dash-grid"><div class="panel"><h2>Human approval inbox</h2><div id="approval-list" class="data-list"></div></div></div></div><div class="dash-group"><h2 class="dash-group-title">Start here</h2><div class="dash-grid"><div class="panel wide-panel"><h2>Professional workflow</h2><button type="button" id="open-bound-journey">Open bound app workspace</button><p class="empty-data">Inspect the <a href="/graph-ops">read-only Graph Ops map</a>, compile Product Missions, reuse verified proofs, apply policy and assurance controls, then keep release decisions human-owned. The same artifacts can graduate from a first MVP into team and enterprise workflows.</p></div></div></div><div class="dash-group"><h2 class="dash-group-title">Work in progress</h2><div class="dash-grid"><div class="panel"><h2><span class="live-dot"></span>Live factory activity</h2><div id="activity-list" class="data-list"></div></div><div class="panel"><h2>Mission board</h2><div id="mission-list" class="data-list" data-empty="No missions recorded in this workspace yet."></div></div><div class="panel"><h2>Dependency-aware slice queue</h2><div id="slice-list" class="data-list" data-empty="No queued slices recorded in this workspace yet."></div></div><div class="panel wide-panel"><h2>Product Graph and journey map</h2><div id="product-list" class="data-list" data-empty="No product graphs recorded in this workspace yet."></div></div></div></div><div class="dash-group"><h2 class="dash-group-title">Evidence and measured value</h2><div class="dash-grid"><div class="panel wide-panel"><h2>Proof timeline: requirement to receipt</h2><div id="proof-list" class="data-list" data-empty="No proof timeline entries recorded in this workspace yet."></div></div><div class="panel"><h2>Latest reviewed First Proof</h2><div id="reviewed-proof" class="data-list" aria-live="polite"></div></div><div class="panel"><h2>Current vs previous run</h2><div id="comparison-list" class="data-list"></div></div><div class="panel"><h2>Paired savings</h2><div id="savings-list" class="data-list"></div></div><div class="panel wide-panel" aria-labelledby="context-value-title"><h2 id="context-value-title">Context engine: measured user value</h2><p class="empty-data">Target: 50% less total elapsed time with acceptance checks preserved. Preparation and repair count toward the result. Operator-recorded comparisons are unverified until independently validated.</p><div id="context-value-list" class="data-list" aria-live="polite"></div><p id="context-value-next" class="empty-data"></p></div></div></div><div class="dash-group"><h2 class="dash-group-title">Trust and delivery</h2><div class="dash-grid"><div class="panel"><h2>Capability Pack trust</h2><details class="fold"><summary>Loading local records…</summary><div id="pack-list" class="data-list" data-empty="No capability packs recorded in this workspace yet." data-fold-label="packs"></div></details></div><div class="panel"><h2>Deployment routes</h2><details class="fold"><summary>Loading local records…</summary><div id="deployment-list" class="data-list" data-empty="No deployment routes recorded in this workspace yet." data-fold-label="routes"></div></details></div><div class="panel"><h2>Authority boundary</h2><div id="authority-list" class="data-list"></div></div></div></div></section>
+<section id="dashboard" class="dashboard"><div class="stats"><div class="stat"><small>Stages measured</small><strong id="stat-stages">not available</strong></div><div class="stat"><small>First-pass gates</small><strong id="stat-first-pass">not available</strong></div><div class="stat"><small>Runs observed</small><strong id="stat-runs">not available</strong></div><div class="stat"><small>Flow efficiency</small><strong id="stat-flow">not available</strong></div></div><div class="dash-group"><h2 class="dash-group-title">Review and decide</h2><p class="dash-group-hint">Items that need a person: approvals, audit findings and proof guidance. Missing evidence stays visible.</p><div class="dash-grid"><div class="panel"><h2>Human approval inbox</h2><div id="approval-list" class="data-list"></div></div></div></div><div class="dash-group"><h2 class="dash-group-title">Start here</h2><div class="dash-grid"><div class="panel wide-panel"><h2>Professional workflow</h2><button type="button" id="open-bound-journey">Open bound app workspace</button><p class="empty-data">Inspect the <a href="/graph-ops">read-only Graph Ops map</a>, compile Product Missions, reuse verified proofs, apply policy and assurance controls, then keep release decisions human-owned. The same artifacts can graduate from a first MVP into team and enterprise workflows.</p></div></div></div><div class="dash-group"><h2 class="dash-group-title">Work in progress</h2><div class="dash-grid"><div class="panel"><h2><span class="live-dot"></span>Live factory activity</h2><div id="activity-list" class="data-list"></div></div><div class="panel"><h2>Mission board</h2><div id="mission-list" class="data-list" data-empty="No missions recorded in this workspace yet."></div></div><div class="panel"><h2>Dependency-aware slice queue</h2><div id="slice-list" class="data-list" data-empty="No queued slices recorded in this workspace yet."></div></div><div class="panel wide-panel"><h2>Product Graph and journey map</h2><div id="product-list" class="data-list" data-empty="No product graphs recorded in this workspace yet."></div></div></div></div><div class="dash-group"><h2 class="dash-group-title">Evidence and measured value</h2><div class="dash-grid"><div class="panel wide-panel"><h2>Proof timeline: requirement to receipt</h2><div id="proof-list" class="data-list" data-empty="No proof timeline entries recorded in this workspace yet."></div></div><div class="panel"><h2>Latest reviewed First Proof</h2><div id="reviewed-proof" class="data-list" aria-live="polite"></div></div><div class="panel"><h2>Current vs previous run</h2><div id="comparison-list" class="data-list"></div></div><div class="panel"><h2>Paired savings</h2><div id="savings-list" class="data-list"></div></div><div class="panel wide-panel" aria-labelledby="context-value-title"><h2 id="context-value-title">Context engine: measured user value</h2><p class="empty-data">Target: 50% less total elapsed time with acceptance checks preserved. Preparation and repair count toward the result. Operator-recorded comparisons are unverified until independently validated.</p><div id="context-value-list" class="data-list" aria-live="polite"></div><p id="context-value-next" class="empty-data"></p></div></div></div><div class="dash-group"><h2 class="dash-group-title">Trust and delivery</h2><div class="dash-grid"><div class="panel"><h2>Prestige design quality</h2><div id="prestige-brick-list" class="data-list" data-empty="No Prestige critique or design verification receipts recorded yet."></div></div><div class="panel"><h2>AppForge iOS delivery readiness</h2><div id="appforge-brick-list" class="data-list" data-empty="No AppForge candidate initialized in this workspace yet."></div></div><div class="panel"><h2>Capability Pack trust</h2><details class="fold"><summary>Loading local records…</summary><div id="pack-list" class="data-list" data-empty="No capability packs recorded in this workspace yet." data-fold-label="packs"></div></details></div><div class="panel"><h2>Deployment routes</h2><details class="fold"><summary>Loading local records…</summary><div id="deployment-list" class="data-list" data-empty="No deployment routes recorded in this workspace yet." data-fold-label="routes"></div></details></div><div class="panel"><h2>Authority boundary</h2><div id="authority-list" class="data-list"></div></div></div></div></section>
 <section id="assembly" class="dashboard hidden"><div class="panel"><h2>Continue an assembly</h2><p class="empty-data">Runs safe local stages, then stops with one explicit human action. Leave feature blank only when exactly one is discoverable.</p><label class="field">Feature<input id="assembly-feature" type="text" maxlength="80" placeholder="feature-name (optional)"></label><button id="assembly-continue" type="button">Continue to next boundary</button><div id="assembly-result" role="status">No continuation started.</div></div></section>
 <section id="savings" class="dashboard hidden"><div class="panel"><h2>Record paired savings</h2><p class="empty-data">Compare exact baseline and Factory observations. Productivity stays unavailable unless you explicitly assert equivalent outcomes and provide a validation receipt beneath this workspace.</p><div class="inputs"><label class="field">Pair ID<input id="savings-pair" type="text" maxlength="80" placeholder="checkout-2026-07-25"></label><label class="field">Baseline ms<input id="baseline-ms" type="number" min="1"></label><label class="field">Factory ms<input id="factory-ms" type="number" min="1"></label><label class="field">Evidence path<input id="savings-evidence" type="text" placeholder=".factory/receipts/validation.json"></label></div><div class="inputs"><label class="field">Baseline tokens<input id="baseline-tokens" type="number" min="0"></label><label class="field">Factory tokens<input id="factory-tokens" type="number" min="0"></label><label class="field">Baseline cost USD<input id="baseline-cost" type="number" min="0" step="0.0001"></label><label class="field">Factory cost USD<input id="factory-cost" type="number" min="0" step="0.0001"></label></div><label class="field"><span><input id="equivalent-outcome" type="checkbox"> Outcomes are equivalent and the evidence file proves it</span></label><button id="savings-record" type="button">Record exact pair</button><div id="savings-result" role="status">No pair recorded.</div></div></section>
 <form id="builder" class="hidden"><fieldset id="target-fieldset"><legend>Target</legend><div class="targets">{target_buttons}</div></fieldset>
@@ -2411,6 +2562,12 @@ list.replaceChildren(...values.map(item=>{{
   return card;
 }}));
 }}
+function renderBrickDepth(prestige,appforge){{
+const pr=prestige||{{}};
+rows('prestige-brick-list',pr.present?[['Feature / verdict',`${{pr.latest_feature||'design'}} · ${{pr.passed?'PASS':'NEEDS REVIEW'}}`],['Score / grade',pr.overall_score!==null&&pr.overall_score!==undefined?`${{pr.overall_score}}/100 (Grade ${{pr.grade||'-'}})` :'not available'],['Mutants killed',pr.source_mutants_total?`${{pr.source_mutants_killed}}/${{pr.source_mutants_total}}`:'not measured'],['Token contract',pr.token_pass_rate!==null&&pr.token_pass_rate!==undefined?`${{pr.token_pass_rate}}% on-token`:'not checked'],['Top fixes',(pr.top_fixes||[]).slice(0,2).join(' ; ')||'none'],['Next command',pr.next_command||'prestige review --help']]:[['Status','No Prestige receipts yet'],['Next command',pr.next_command||'prestige review --help']]);
+const af=appforge||{{}};const cand=af.candidate||{{}};const done=af.dossier_done||0,total=af.dossier_total||8;
+rows('appforge-brick-list',af.present?[['Candidate',cand.app_name?`${{cand.app_name}} (${{cand.bundle_identifier||''}} v${{cand.version||''}} #${{cand.build_number||''}})`:'uninitialized'],['Dossier readiness',`${{done}}/${{total}} stages (${{af.completion_pct||0}}%)`],['Top blockers',(af.top_blockers||[]).slice(0,2).map(b=>`${{b.stage}}: ${{b.detail}}`).join(' ; ')||'none'],['Next command',af.next_command||'factory appforge status']]:[['Status','0/8 dossier stages (not initialized)'],['Next command',af.next_command||'factory appforge init --help']]);
+}}
 function renderTraceEvaluation(value){{
 const grid=document.querySelector('#dashboard .dash-grid');if(!grid)return;
 let panel=document.getElementById('trace-evaluation-panel');
@@ -2425,7 +2582,7 @@ const reduction=typeof c.observed_latency_reduction==='number'&&Number.isFinite(
 rows('context-value-list',[["Stored packet integrity",c.state||'MISSING'],["Selection",c.source_selection_status||'not assessed'],["Structural evidence",c.structural_evidence_status||'not assessed'],["Evidence files / roles",`${{measured(c.deep_evidence_file_count)}} / ${{measured(c.evidence_role_count)}}`],["Missing required evidence roles",measured(c.missing_evidence_role_count)],["Reusable candidates / stale packets",`${{measured(c.reusable_packet_count)}} / ${{measured(c.stale_packet_count)}}`],["Recorded cache reuses",measured(c.cache_hits)],["Estimated context tokens",measured(c.estimated_tokens)],["Paired evaluation",c.experiment_status||'not measured'],["Paired samples",measured(c.paired_sample_count)],["Evidence level",c.experiment_evidence_level||'unverified'],["Quality / freshness",`${{c.experiment_quality_status||'UNKNOWN'}} / ${{c.experiment_freshness||'UNVERIFIED'}}`],["Operator-recorded elapsed-time reduction",reduction],["Cost delta (context minus baseline)",measured(c.observed_cost_delta,' USD')],["Token delta (context minus baseline)",measured(c.observed_token_delta,' tokens')],["Missing evidence",measured(c.missing_evidence_count)]]);
 document.getElementById('context-value-next').textContent=c.next_action||'Build and verify context, then record paired runs. No measured gain is available.';
 }}
-function refreshDashboard(){{ensureLiveControls();if(dashboardRefreshInFlight)return dashboardRefreshInFlight;const refreshId=++dashboardRefreshSequence;dashboardRefreshInFlight=(async()=>{{try{{const response=await fetch('/api/dashboard',{{headers:{{'X-Factory-Studio-Token':token}}}});const payload=await response.json();if(!response.ok)throw new Error('dashboard unavailable');const summary=payload.meter.summary||{{}};const activity=payload.meter.activity||{{}};const flow=summary.flow||{{}};const firstPass=flow.first_pass_gate_rate?.value;document.getElementById('stat-stages').textContent=textValue(summary.stages_measured);document.getElementById('stat-first-pass').textContent=firstPass===null||firstPass===undefined?'not available':`${{(firstPass*100).toFixed(1)}}%`;document.getElementById('stat-runs').textContent=textValue(activity.runs_observed);document.getElementById('stat-flow').textContent=flow.flow_efficiency===null||flow.flow_efficiency===undefined?'not available':`${{(flow.flow_efficiency*100).toFixed(1)}}%`;const paired=payload.savings||{{}};rows('savings-list',[["Exact pairs",textValue(paired.pairs)],["Time saved",textValue(paired.time?.saved_total,' ms')],["Tokens saved",textValue(paired.tokens?.saved_total)],["Productivity",paired.productivity?.gain_rate===null||paired.productivity?.gain_rate===undefined?(paired.productivity?.reason||'withheld'):`${{(paired.productivity.gain_rate*100).toFixed(1)}}%`]]);renderContextValue(payload.context_engine);renderTraceEvaluation(payload.trace_evaluation);renderDecisions(payload.decisions_in_force);approvalRows(payload.missions,refreshId);rows('product-list',payload.products.map(item=>[`${{item.project}} | ${{item.requirements}} requirements | ${{item.slice_count}} slices`,`${{item.status}} | journey: ${{item.journeys[0]||'missing'}} | gaps: ${{item.blocking_gaps}} blocking, ${{item.advisory_gaps}} advisory`]));rows('slice-list',payload.slice_queue.map(item=>[`${{item.id}} | priority ${{textValue(item.priority)}}`,`${{item.theme}} | ${{item.risk}} risk | dependencies ${{item.depends_on.length}}`]));rows('mission-list',payload.missions.map(item=>[`${{item.id}} | ${{item.decision}}`,`${{item.branch||'branch unavailable'}} | ${{item.completion}}`]));rows('proof-list',payload.proof_timeline.map(item=>[`${{item.requirement_id}} -> ${{item.slice_id}} -> ${{item.mission_id}}`,item.receipt?`receipt: ${{item.receipt}}`:`${{item.test_state}}; receipt pending`]));const reviewed=payload.latest_reviewed_proof||{{}};rows('reviewed-proof',reviewed.receipt?[['Recorded outcome',reviewed.status],['Source',reviewed.source],['Receipt',reviewed.receipt],['SHA-256',reviewed.receipt_sha256]]:[['Status',reviewed.status==='NO_RECEIPT'?'No reviewed proof recorded.':'Unavailable']]);const compare=payload.receipt_comparison;rows('comparison-list',compare.status==='compared'?[["Run",`${{compare.previous.run_id}} -> ${{compare.current.run_id}}`],["Wall delta",`${{compare.delta.wall_ms}} ms`],["Token delta",String(compare.delta.tokens)],["Failed-stage delta",String(compare.delta.failed_stages)]]:[["Status","Two run IDs are required before comparison."]]);rows('pack-list',payload.packs.map(pack=>[`${{pack.target_kind}} ${{pack.version}}`,pack.valid&&pack.signature_verified?`verified; ${{pack.mutations_rejected}}/${{pack.mutations_attempted}} mutations rejected`:'invalid']));rows('deployment-list',payload.packs.flatMap(pack=>pack.deployment_profiles.map(profile=>[`${{pack.target_kind}}: ${{profile.label}}`,`${{profile.verify}} | approval: ${{profile.approval}}`])));rows('authority-list',[["Create starters",payload.authority.can_create_starters?'allowed':'denied'],["Record exact savings",payload.authority.can_record_exact_savings_pairs?'allowed':'denied'],["Approve bounded mission",payload.authority.can_record_mission_execution_decision?'allowed':'denied'],["Deploy / publish / sign",'denied until a route is selected and separately approved'],["Credentials / connectors / messages",'denied']]);syncDashboardLivePanels(payload);dashboardTelemetryAvailable=true;syncDashboardDecisionControls();return payload;}}catch(error){{dashboardTelemetryAvailable=false;const message=String(error);for(const id of ['stat-stages','stat-first-pass','stat-runs','stat-flow'])document.getElementById(id).textContent='unavailable';ensurePriorRunPanel();for(const id of 'activity-list savings-list product-list slice-list mission-list proof-list reviewed-proof comparison-list pack-list deployment-list authority-list previous-run-list'.split(' '))rows(id,[['Status',message]]);renderTraceEvaluation({{state:'UNAVAILABLE',metrics:{{}},next_actions:['Refresh.']}});renderContextValue({{state:'UNAVAILABLE'}});if(studioMemoryAutoRefresh)renderStudioMemory({{}});document.getElementById('dashboard-stop').disabled=true;document.getElementById('dashboard-live-result').textContent=message;syncDashboardDecisionControls();}}finally{{dashboardRefreshInFlight=null;}}}})();return dashboardRefreshInFlight;}}
+function refreshDashboard(){{ensureLiveControls();if(dashboardRefreshInFlight)return dashboardRefreshInFlight;const refreshId=++dashboardRefreshSequence;dashboardRefreshInFlight=(async()=>{{try{{const response=await fetch('/api/dashboard',{{headers:{{'X-Factory-Studio-Token':token}}}});const payload=await response.json();if(!response.ok)throw new Error('dashboard unavailable');const summary=payload.meter.summary||{{}};const activity=payload.meter.activity||{{}};const flow=summary.flow||{{}};const firstPass=flow.first_pass_gate_rate?.value;document.getElementById('stat-stages').textContent=textValue(summary.stages_measured);document.getElementById('stat-first-pass').textContent=firstPass===null||firstPass===undefined?'not available':`${{(firstPass*100).toFixed(1)}}%`;document.getElementById('stat-runs').textContent=textValue(activity.runs_observed);document.getElementById('stat-flow').textContent=flow.flow_efficiency===null||flow.flow_efficiency===undefined?'not available':`${{(flow.flow_efficiency*100).toFixed(1)}}%`;const paired=payload.savings||{{}};rows('savings-list',[["Exact pairs",textValue(paired.pairs)],["Time saved",textValue(paired.time?.saved_total,' ms')],["Tokens saved",textValue(paired.tokens?.saved_total)],["Productivity",paired.productivity?.gain_rate===null||paired.productivity?.gain_rate===undefined?(paired.productivity?.reason||'withheld'):`${{(paired.productivity.gain_rate*100).toFixed(1)}}%`]]);renderContextValue(payload.context_engine);renderTraceEvaluation(payload.trace_evaluation);renderDecisions(payload.decisions_in_force);renderBrickDepth(payload.prestige,payload.appforge);approvalRows(payload.missions,refreshId);rows('product-list',payload.products.map(item=>[`${{item.project}} | ${{item.requirements}} requirements | ${{item.slice_count}} slices`,`${{item.status}} | journey: ${{item.journeys[0]||'missing'}} | gaps: ${{item.blocking_gaps}} blocking, ${{item.advisory_gaps}} advisory`]));rows('slice-list',payload.slice_queue.map(item=>[`${{item.id}} | priority ${{textValue(item.priority)}}`,`${{item.theme}} | ${{item.risk}} risk | dependencies ${{item.depends_on.length}}`]));rows('mission-list',payload.missions.map(item=>[`${{item.id}} | ${{item.decision}}`,`${{item.branch||'branch unavailable'}} | ${{item.completion}}`]));rows('proof-list',payload.proof_timeline.map(item=>[`${{item.requirement_id}} -> ${{item.slice_id}} -> ${{item.mission_id}}`,item.receipt?`receipt: ${{item.receipt}}`:`${{item.test_state}}; receipt pending`]));const reviewed=payload.latest_reviewed_proof||{{}};rows('reviewed-proof',reviewed.receipt?[['Recorded outcome',reviewed.status],['Source',reviewed.source],['Receipt',reviewed.receipt],['SHA-256',reviewed.receipt_sha256]]:[['Status',reviewed.status==='NO_RECEIPT'?'No reviewed proof recorded.':'Unavailable']]);const compare=payload.receipt_comparison;rows('comparison-list',compare.status==='compared'?[["Run",`${{compare.previous.run_id}} -> ${{compare.current.run_id}}`],["Wall delta",`${{compare.delta.wall_ms}} ms`],["Token delta",String(compare.delta.tokens)],["Failed-stage delta",String(compare.delta.failed_stages)]]:[["Status","Two run IDs are required before comparison."]]);rows('pack-list',payload.packs.map(pack=>[`${{pack.target_kind}} ${{pack.version}}`,pack.valid&&pack.signature_verified?`verified; ${{pack.mutations_rejected}}/${{pack.mutations_attempted}} mutations rejected`:'invalid']));rows('deployment-list',payload.packs.flatMap(pack=>pack.deployment_profiles.map(profile=>[`${{pack.target_kind}}: ${{profile.label}}`,`${{profile.verify}} | approval: ${{profile.approval}}`])));rows('authority-list',[["Create starters",payload.authority.can_create_starters?'allowed':'denied'],["Record exact savings",payload.authority.can_record_exact_savings_pairs?'allowed':'denied'],["Approve bounded mission",payload.authority.can_record_mission_execution_decision?'allowed':'denied'],["Deploy / publish / sign",'denied until a route is selected and separately approved'],["Credentials / connectors / messages",'denied']]);syncDashboardLivePanels(payload);dashboardTelemetryAvailable=true;syncDashboardDecisionControls();return payload;}}catch(error){{dashboardTelemetryAvailable=false;const message=String(error);for(const id of ['stat-stages','stat-first-pass','stat-runs','stat-flow'])document.getElementById(id).textContent='unavailable';ensurePriorRunPanel();for(const id of 'activity-list savings-list product-list slice-list mission-list proof-list reviewed-proof comparison-list pack-list deployment-list authority-list previous-run-list'.split(' '))rows(id,[['Status',message]]);renderTraceEvaluation({{state:'UNAVAILABLE',metrics:{{}},next_actions:['Refresh.']}});renderContextValue({{state:'UNAVAILABLE'}});if(studioMemoryAutoRefresh)renderStudioMemory({{}});document.getElementById('dashboard-stop').disabled=true;document.getElementById('dashboard-live-result').textContent=message;syncDashboardDecisionControls();}}finally{{dashboardRefreshInFlight=null;}}}})();return dashboardRefreshInFlight;}}
 let dashboardAutoRefresh=true;
 function ensureLiveControls(){{if(document.getElementById('dashboard-refresh'))return;const panel=document.getElementById('activity-list').parentElement;const controls=document.createElement('div');controls.className='mini-actions';controls.setAttribute('aria-label','Live activity controls');const refresh=document.createElement('button');refresh.id='dashboard-refresh';refresh.type='button';refresh.textContent='Refresh now';const auto=document.createElement('button');auto.id='dashboard-auto-refresh';auto.type='button';auto.setAttribute('aria-pressed','true');auto.textContent='Auto-refresh on';const stop=document.createElement('button');stop.id='dashboard-stop';stop.type='button';stop.disabled=true;stop.textContent='Request safe stop';const result=document.createElement('div');result.id='dashboard-live-result';result.setAttribute('role','status');result.textContent='Polling local telemetry every second.';refresh.onclick=()=>refreshDashboard();auto.onclick=event=>{{dashboardAutoRefresh=!dashboardAutoRefresh;event.currentTarget.setAttribute('aria-pressed',String(dashboardAutoRefresh));event.currentTarget.textContent=dashboardAutoRefresh?'Auto-refresh on':'Auto-refresh off';}};stop.onclick=async()=>{{if(!window.confirm('Request a cooperative stop for the active local assembly? It cannot publish, deploy, sign, or contact external services.'))return;const response=await fetch('/api/activity/stop',{{method:'POST',headers:{{'Content-Type':'application/json','X-Factory-Studio-Token':token}},body:JSON.stringify({{action:'request-stop'}})}});const payload=await response.json();result.textContent=response.ok?'Stop requested. The current stage will stop at its next local heartbeat.':`${{payload.code||'STOP_FAILED'}}: ${{payload.message||'request rejected'}}`;await refreshDashboard();}};controls.append(refresh,auto,stop);panel.append(controls,result);}}
 function ensurePriorRunPanel(){{if(document.getElementById('previous-run-list'))return;const grid=document.querySelector('#dashboard .dash-grid');if(!grid)return;const panel=document.createElement('section');panel.className='panel';const heading=document.createElement('h3');heading.textContent='Prior measured runs';const note=document.createElement('p');note.className='muted';note.textContent='Append-only meter receipts. A recorded stage is not inferred to be a successful release.';const list=document.createElement('div');list.id='previous-run-list';list.className='data-list';panel.append(heading,note,list);grid.appendChild(panel);}}

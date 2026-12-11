@@ -875,3 +875,44 @@ def test_status_accepts_short_names_and_receipt_only_stages(
     assert (
         _typed_command(argparse.Namespace(revenue_cmd="validate")) == "revenue validate"
     )
+
+
+def test_appforge_readiness_summary_and_progress_bar_ux(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    from factoryline.appforge_design import (
+        appforge_design_projection,
+        appforge_readiness_summary,
+        appforge_status_brief,
+        appforge_status_lines,
+    )
+
+    _af_workspace(tmp_path, monkeypatch)
+    summary = appforge_readiness_summary(tmp_path)
+    assert summary["schema"] == "factory.appforge.readiness-summary.v1"
+    assert summary["dossier"]["done"] >= 2
+    assert summary["dossier"]["total"] >= 8
+    brief = appforge_status_brief(tmp_path, appforge_design_projection(tmp_path))
+    assert brief["next"]
+    assert len(json.dumps(brief, indent=2, sort_keys=True).splitlines()) < 40
+    lines = list(appforge_status_lines(brief))
+    assert any("readiness   : [" in line for line in lines)
+    assert lines[-1].startswith("next: ")
+
+
+def test_readiness_stages_presents_bounded_blockers_in_stage_order():
+    from factoryline.appforge_design import _NEXT_CHAIN, _readiness_stages
+
+    first = _NEXT_CHAIN[0][0]
+    label = first.replace("_", "-")
+    findings = [{"detail": f"Repair {n}"} for n in range(9)]
+    statuses = {name: {} for name, *_ in _NEXT_CHAIN}
+    statuses[first] = {
+        "current_count": 1,
+        "latest": {"findings": [findings[0], *findings]},
+    }
+    stages, blockers = _readiness_stages(statuses, {label})
+    assert stages[0]["state"] == "stale"
+    assert stages[0]["blockers"] == [f"Repair {n}" for n in range(4)]
+    assert blockers == [{"stage": label, "detail": f"Repair {n}"} for n in range(8)]
+    assert all(stage["state"] == "missing" for stage in stages[1:])
