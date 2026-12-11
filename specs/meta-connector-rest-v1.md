@@ -216,6 +216,20 @@ public address is `https://cf.wizeme.app/api`. The `/api` path is a Vercel
 function mount, not a security boundary. Bearer OAuth authorization protects
 all account data.
 
+## Adoption reporting
+
+Set `FACTORY_META_MUSE_ADOPTION=1` on the dedicated connector deployment to
+record one `factory.meta.audit_read.v1` event per successful authenticated
+REST audit read. Filter for that event in the project's runtime logs and count
+rows by day and operation. Each event carries a fixed operation name. Audit
+IDs, account identifiers, tokens, request content, and audit contents stay
+out of these events. Health checks, denied calls, writes, and MCP calls are
+excluded. An empty audit list counts as a successful read.
+
+The report measures connector reads, including retries and test calls. Muse
+directory impressions, installs, unique accounts, and retention require
+separate measurements.
+
 ## Deployment inputs
 
 Create a dedicated Vercel project from the Code Factory repository root. The
