@@ -21,6 +21,8 @@ from .appforge_quality_audit import CONDITIONAL_CHECKS, DESIGN_CHECKS, STACK_CHE
 from .revenue_evidence import _atomic_json
 from .revenueforge import _artifact_local, _artifact_json
 from .revenueforge import AUTHORITY, RevenueForgeError
+from .appforge_quality_audit import RECEIPT_SCHEMA as QUALITY_AUDIT_SCHEMA
+from .saas_proof import RECEIPT_SCHEMA as SAAS_PROOF_SCHEMA
 
 
 CANDIDATE_SCHEMA = "factory.appforge.release-candidate.v1"
@@ -40,6 +42,22 @@ IPHONE_JOURNEYS = (
     "restore",
 )
 IPAD_JOURNEYS = ("landing", "core_workspace", "result")
+
+DOSSIER_INPUT_SCHEMA = "factory.appforge.dossier-input.v1"
+DOSSIER_LANES = {
+    "first_proof": {
+        "factory.first-proof.native.v1",
+        "factory.first-proof.typescript.v1",
+    },
+    "factoryline_sarif": {"2.1.0"},
+    "specline": {"factory.specline.delivery-packet.v1"},
+    "forgeline": {"factory.forgeline.delivery-state.v1"},
+    "hsf": {"factory.hsf-decision-proof.v2"},
+    "prestige": {"factory.prestige-workflow.v1", QUALITY_AUDIT_SCHEMA},
+    "saas": {SAAS_PROOF_SCHEMA},
+    "release_contract": {"factory.release-contract.v1"},
+    "mobile": {"factory.appforge.mobile-evidence-receipt.v1"},
+}
 
 
 def _local(root: Path, path: Path, *, must_exist: bool = True) -> Path:
@@ -505,7 +523,6 @@ def _write_mobile_kit(
     workflow: dict[str, str],
 ) -> dict[str, Path]:
     from . import appforge_mobile_evidence as mobile
-    from .appforge_submission_assurance import DOSSIER_INPUT_SCHEMA, _DOSSIER_LANES
 
     platforms = (
         ["android", "ios"] if workflow["platform"] == "both" else [workflow["platform"]]
@@ -635,7 +652,7 @@ def _write_mobile_kit(
                     "artifact": None,
                     "state": "missing",
                 }
-                for lane in _DOSSIER_LANES
+                for lane in DOSSIER_LANES
             },
         },
     )

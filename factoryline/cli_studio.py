@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from .studio_evidence import _decision_coverage, _decision_proof, _decision_rows
+
 
 def add_parser(sub) -> None:
     """Register the local Studio status and server commands."""
@@ -93,6 +95,7 @@ def _decision_sources(root: Path, base: str | None) -> list[Path]:
             or path
             in {
                 "factoryline/cli_studio.py",
+                "factoryline/studio_evidence.py",
                 ".github/workflows/ci.yml",
                 "pyproject.toml",
             }
@@ -123,7 +126,7 @@ def _decision_sources(root: Path, base: str | None) -> list[Path]:
 
 def _related_decision_sources(root: Path, diff: list[str]) -> set[Path]:
     """Resolve changed golden files through the compiler's table directory convention."""
-    from .studio import _guided_path
+    from .studio_evidence import _guided_path
 
     sources = set()
     for name in diff:
@@ -168,78 +171,6 @@ def _workflow_id(text: str) -> str | None:
     return value
 
 
-def _decision_rows(workflow: str, raw: bytes) -> list[str]:
-    """Name every declared branch row with the compiler's emitted trace format."""
-    import yaml
-
-    try:
-        document = yaml.safe_load(raw)
-    except yaml.YAMLError as exc:
-        raise ValueError("Malformed decision table source") from exc
-    return [
-        f"{workflow}.yaml#{step['id']}.rules[{index}]"
-        for step in document["steps"]
-        if step["type"] == "branch"
-        for index, _ in enumerate(step["rules"])
-    ]
-
-
-def _decision_coverage(challenge: dict, workflow: str, rows: list[str]) -> list[str]:
-    """Return uncovered branch rows after checking the native mutation receipt."""
-    if (
-        challenge.get("schema"),
-        challenge.get("brick"),
-        challenge.get("feature"),
-        challenge.get("stage"),
-    ) != ("factory.challenge.v1", "hsf", workflow, "decision_counterfactual"):
-        raise ValueError("HSF row challenge belongs to a different table")
-    mutations = challenge["mutations"]
-    observed = {row["trace"]: row["killed"] for row in mutations}
-    uncovered = [row for row in rows if observed.get(row) is not True]
-    if (
-        not rows
-        or len(observed) != len(mutations)
-        or set(observed) - {*rows, "runtime.injection"}
-        or observed.get("runtime.injection") is not True
-        or challenge["mutants_total"] != len(mutations)
-        or challenge["mutants_killed"]
-        != sum(value is True for value in observed.values())
-        or (not uncovered and challenge.get("passed") is not True)
-    ):
-        raise ValueError("Invalid HSF decision row challenge")
-    return uncovered
-
-
-def _decision_proof(
-    native: dict, workflow: str, source_hash: str, artifact: bytes
-) -> int:
-    from . import sha256_hex
-
-    gates = {row["gate"]: row for row in native["gates"]}
-    accuracy = gates["accuracy"]["evidence"]
-    checked = accuracy["n"]
-    runtime = native["token_meter"]["runtime"]
-    normalized = artifact.decode("utf-8").replace("\r\n", "\n").encode("utf-8")
-    if not all(
-        (
-            native["spec_id"] == workflow,
-            native["shipped"] is True,
-            native.get("spec_file_sha256") == source_hash,
-            native["artifact_sha"] == sha256_hex(normalized),
-            set(gates) == {"security", "syntax", "execution", "accuracy"},
-            all(gate["passed"] is True for gate in gates.values()),
-            type(checked) is int,
-            checked > 0,
-            accuracy["correct"] == checked,
-            runtime["model_calls_per_tx"] == runtime["tokens_per_tx"] == 0,
-        )
-    ):
-        raise ValueError(
-            f"HSF did not produce a verified zero-model decision table: {workflow}"
-        )
-    return checked
-
-
 def _decision_challenge_record(challenge, compiler, source, goldens, artifact):
     """Bind mutation results to exact inputs without copying raw golden outcomes."""
     stable = {
@@ -273,7 +204,7 @@ def _compile_decision(root: Path, source: Path, executable: str, compiler: str) 
     from . import sha256_hex
     from .assembly_process import run_cli_detailed
     from .contract import write_atomic_json
-    from .studio import _guided_path, _guided_write
+    from .studio_evidence import _guided_path, _guided_write
 
     relative = source.relative_to(root).as_posix()
     source = _guided_path(root, relative, required=True)
@@ -384,7 +315,7 @@ def _run_decisions(root: Path, base: str | None, selected: str | None = None) ->
     import shutil
     import subprocess
     import sys
-    from .studio import StudioRequestError, _guided_path
+    from .studio_evidence import StudioRequestError, _guided_path
 
     try:
         sources = (

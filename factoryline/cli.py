@@ -24,6 +24,7 @@ from typing import Any
 from functools import lru_cache
 from importlib import import_module
 from .cli_foundations import (
+    add_github_parser,
     cli_command as _cli_command,
     emit_version as _emit_version,
     project_script_inventory as _project_typescript_inventory,
@@ -1612,8 +1613,6 @@ def _build_parser(
     from .cli_governance import add_parser as add_governance_parser
 
     add_governance_parser(sub)
-
-    from .cli_github import add_parser as add_github_parser
 
     add_github_parser(sub)
 

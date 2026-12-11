@@ -20,6 +20,7 @@ import os
 import tempfile
 
 from .app_review_gate import SCHEMA as APP_REVIEW_SCHEMA
+from .appforge_evidence_kit import DOSSIER_INPUT_SCHEMA, DOSSIER_LANES as _DOSSIER_LANES
 from .appforge_quality_audit import RECEIPT_SCHEMA as QUALITY_AUDIT_SCHEMA
 from .appforge_store_media import RECEIPT_SCHEMA as STORE_MEDIA_SCHEMA
 from .revenueforge import AUTHORITY, RevenueForgeError
@@ -917,24 +918,9 @@ def _project_receipts(
     return current
 
 
-DOSSIER_INPUT_SCHEMA = "factory.appforge.dossier-input.v1"
 DOSSIER_SCHEMA = "factory.receipt.appforge-dossier.v1"
 OUTCOME_PLAN_SCHEMA = "factory.appforge.outcome-plan.v1"
 OUTCOME_LABELS_SCHEMA = "factory.appforge.outcome-labels.v1"
-_DOSSIER_LANES = {
-    "first_proof": {
-        "factory.first-proof.native.v1",
-        "factory.first-proof.typescript.v1",
-    },
-    "factoryline_sarif": {"2.1.0"},
-    "specline": {"factory.specline.delivery-packet.v1"},
-    "forgeline": {"factory.forgeline.delivery-state.v1"},
-    "hsf": {"factory.hsf-decision-proof.v2"},
-    "prestige": {"factory.prestige-workflow.v1", QUALITY_AUDIT_SCHEMA},
-    "saas": {SAAS_PROOF_SCHEMA},
-    "release_contract": {"factory.release-contract.v1"},
-    "mobile": {"factory.appforge.mobile-evidence-receipt.v1"},
-}
 _DOSSIER_STATES = {"ready", "blocked", "missing", "stale"}
 
 
@@ -1034,10 +1020,10 @@ def _dossier_artifact_state(
         )
         return "ready" if result["ok"] else "blocked"
     if lane == "hsf":
-        from .studio import _decision_in_force
+        from .studio_evidence import verify_hsf_decision
 
         try:
-            decision = _decision_in_force(root, _local(root, path))
+            decision = verify_hsf_decision(root, _local(root, path))
         except (OSError, ValueError, KeyError, TypeError):
             return "stale"
         return "ready" if decision.get("state") == "active" else "blocked"
@@ -1131,11 +1117,11 @@ def _dossier_lane(
 
 
 def _dossier_intent_binding(root: Path, lanes: dict) -> None:
-    from .specforge_promotion import (
-        _forge_findings,
-        _sha as spec_sha,
-        _spec_findings,
-        _validate_spec,
+    from .specforge_packet import (
+        delivery_state_findings,
+        specforge_digest as spec_sha,
+        delivery_packet_findings,
+        validate_delivery_packet,
     )
 
     spec_row, forge_row = lanes["specline"], lanes["forgeline"]
@@ -1144,12 +1130,12 @@ def _dossier_intent_binding(root: Path, lanes: dict) -> None:
             forge_row["state"] = "stale"
         return
     spec, _ = _bound_dossier_object(root, spec_row["artifact"])
-    _validate_spec(spec)
-    if _spec_findings(spec):
+    validate_delivery_packet(spec)
+    if delivery_packet_findings(spec):
         spec_row["state"] = "blocked"
     if forge_row["state"] == "ready":
         forge, _ = _bound_dossier_object(root, forge_row["artifact"])
-        if spec_row["state"] != "ready" or _forge_findings(
+        if spec_row["state"] != "ready" or delivery_state_findings(
             spec, forge, spec_sha(spec["intent"])
         ):
             forge_row["state"] = "stale"
