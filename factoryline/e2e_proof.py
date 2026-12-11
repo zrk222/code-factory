@@ -12,15 +12,16 @@ from __future__ import annotations
 
 from . import canonical_json_compat_bytes as _canonical
 
-from base64 import b64decode, b64encode
+from base64 import b64decode
 import json
 from pathlib import Path
 import re
 import subprocess
-from time import perf_counter_ns
 from typing import Any
 from . import sha256_hex as _sha_bytes
 from . import CodedError
+from .assembly_process import run_captured_command as _run_command
+from .assembly_process import run_supervised_command as run_supervised_command
 
 
 E2E_PROOF_MANIFEST_SCHEMA = "factory.e2e_proof_manifest.v1"
@@ -245,66 +246,6 @@ def validate_e2e_proof_manifest(root: Path, manifest_path: Path) -> dict[str, An
         ),
         "manifest_path": _relative(workspace, path),
         "manifest_sha256": manifest_sha256,
-    }
-
-
-def _capture(value: bytes | str | None) -> bytes:
-    if value is None:
-        return b""
-    return value.encode("utf-8", errors="replace") if isinstance(value, str) else value
-
-
-def _run_command(
-    argv: list[str], *, cwd: Path, timeout_seconds: int
-) -> tuple[dict[str, Any], dict[str, str]]:
-    started = perf_counter_ns()
-    try:
-        completed = subprocess.run(
-            argv,
-            cwd=str(cwd),
-            shell=False,
-            capture_output=True,
-            timeout=timeout_seconds,
-            check=False,
-        )
-        stdout, stderr = _capture(completed.stdout), _capture(completed.stderr)
-        status = "completed"
-        exit_code: int | None = completed.returncode
-    except subprocess.TimeoutExpired as exc:
-        stdout, stderr = _capture(exc.stdout), _capture(exc.stderr)
-        status, exit_code = "timed_out", None
-    except OSError as exc:
-        stdout, stderr = (
-            b"",
-            f"E2E_COMMAND_ERROR: {exc}".encode("utf-8", errors="replace"),
-        )
-        status, exit_code = "spawn_error", None
-    duration_ms = (perf_counter_ns() - started) // 1_000_000
-    captures = {
-        "stdout": b64encode(stdout).decode("ascii"),
-        "stderr": b64encode(stderr).decode("ascii"),
-    }
-    return {
-        "argv": list(argv),
-        "status": status,
-        "exit_code": exit_code,
-        "duration_ms": duration_ms,
-        "stdout_sha256": _sha_bytes(stdout),
-        "stderr_sha256": _sha_bytes(stderr),
-    }, captures
-
-
-def run_supervised_command(
-    argv: list[str], *, cwd: Path, timeout_seconds: int
-) -> dict[str, Any]:
-    """Run one caller-approved no-shell argv and return bounded, log-free facts."""
-    result, _captures = _run_command(argv, cwd=cwd, timeout_seconds=timeout_seconds)
-    return {
-        "exit_code": result["exit_code"],
-        "timed_out": result["status"] == "timed_out",
-        "launch_error": result["status"] == "spawn_error",
-        "stdout_sha256": result["stdout_sha256"],
-        "stderr_sha256": result["stderr_sha256"],
     }
 
 

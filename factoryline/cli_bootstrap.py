@@ -261,5 +261,25 @@ def resolve_commercial_subject_info(
     return info
 
 
+def cpu_kernel_profile() -> dict[str, Any]:
+    """Return host CPU topology through the original bootstrap API."""
+    from .worker_budget import cpu_kernel_profile as profile
+
+    return profile()
+
+
+def optimal_worker_count(
+    kind: str = "io_bound",
+    *,
+    items: int | None = None,
+    env_var: str | None = None,
+    cap: int = 32,
+) -> int:
+    """Return the worker budget through the original bootstrap API."""
+    from .worker_budget import optimal_worker_count as count
+
+    return count(kind, items=items, env_var=env_var, cap=cap)
+
+
 if __name__ == "__main__":
     raise SystemExit(main())

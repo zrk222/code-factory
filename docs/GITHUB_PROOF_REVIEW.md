@@ -49,6 +49,36 @@ or updates one comment after a caught or missed result for the current head.
 Forks and drafts are excluded.
 
 
+## Watch a pull request through required checks
+
+Run `factory github babysit <number> --repository owner/repo --head-sha <sha>
+--until green` from the chat that owns the PR. It runs the installed
+`babysit-pr` skill's `pr-wait` under Python and uses your existing GitHub CLI
+sign-in. By default (`--until ready`) it also waits for Greptile or Macroscope
+completion. Use `--until green` for repositories without those review bots.
+
+By default the watcher displays its events in the terminal. Use `--json` for an
+actionable status and SHA-256-bound snapshot of the reported head and base.
+`CHECKS_GREEN` and `GITHUB_CLEAN` require current reported checks and a clean
+merge state from GitHub. `GITHUB_CLEAN` also means the review watcher reached its
+stop condition. `MERGED` reports a merge commit already observed on GitHub.
+The result includes names of pending, failing, or cancelled required checks
+when GitHub returns them. Recheck GitHub protection and the latest head and
+base immediately before merging.
+
+The watch times out after 60 minutes. Set `--timeout <seconds>` for a shorter
+run. Exit 0 covers `GITHUB_CLEAN`, `CHECKS_GREEN`, `MERGED` or `T3_HANDOFF`. Exit 2
+reports invalid input, exit 3 reports an action required or an unavailable
+result, and exit 130 records interruption.
+
+From a T3 chat, append `--t3` to get a handoff for the owning thread's native
+`watch_pull_request` tool. Use that tool as the single watcher, then recheck
+GitHub after a wakeup. The handoff itself starts no process.
+
+In Code Factory's own CI, ordinary text edits limited to `README.md`,
+`docs/OVERVIEW.md` and `docs/START_HERE.md` can omit secondary platform tests.
+Substantive pull requests run the full matrix.
+
 ## Diff-to-Proof Review
 
 `factory github proof-review` turns the existing local Diff-to-Proof Review

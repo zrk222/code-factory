@@ -24,8 +24,10 @@ from typing import Any
 from functools import lru_cache
 from importlib import import_module
 from .cli_foundations import (
+    add_app_parser,
     add_deep_audit_parser,
     add_github_parser,
+    add_integrations_parser,
     cli_command as _cli_command,
     emit_version as _emit_version,
     project_script_inventory as _project_typescript_inventory,
@@ -1601,8 +1603,6 @@ def _build_parser(
 
     add_release_parser(sub)
 
-    from .cli_integrations import add_parser as add_integrations_parser
-
     add_integrations_parser(sub)
 
     from .cli_artifacts import add_parser as add_artifacts_parser
@@ -1612,8 +1612,6 @@ def _build_parser(
     from .cli_pr import add_parser as add_pr_parser
 
     add_pr_parser(sub)
-
-    from .cli_app import add_parser as add_app_parser
 
     add_app_parser(sub)
 

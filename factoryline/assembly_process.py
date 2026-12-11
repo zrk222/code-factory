@@ -17,9 +17,12 @@ import subprocess
 import sys
 import threading
 import time
+from base64 import b64encode
 from dataclasses import dataclass
 from pathlib import Path
-from typing import BinaryIO, Callable
+from typing import Any, BinaryIO, Callable
+
+from . import sha256_hex
 
 MAX_STREAM_BYTES = 4_194_304
 CLEANUP_TIMEOUT_SECONDS = 10.0
@@ -785,6 +788,78 @@ def _observe_started_child(observer, child, unit, readers, outputs) -> None:
             "started observer failed",
         )
         raise
+
+
+def _capture(value: bytes | str | None) -> bytes:
+    if value is None:
+        return b""
+    return value.encode("utf-8", errors="replace") if isinstance(value, str) else value
+
+
+def _run_command_with_output(
+    argv: list[str], *, cwd: Path, timeout_seconds: int
+) -> tuple[dict[str, Any], bytes, bytes]:
+    started = time.perf_counter_ns()
+    try:
+        completed = subprocess.run(
+            argv,
+            cwd=str(cwd),
+            shell=False,
+            capture_output=True,
+            timeout=timeout_seconds,
+            check=False,
+        )
+        stdout, stderr = _capture(completed.stdout), _capture(completed.stderr)
+        status = "completed"
+        exit_code: int | None = completed.returncode
+    except subprocess.TimeoutExpired as exc:
+        stdout, stderr = _capture(exc.stdout), _capture(exc.stderr)
+        status, exit_code = "timed_out", None
+    except OSError as exc:
+        stdout, stderr = (
+            b"",
+            f"E2E_COMMAND_ERROR: {exc}".encode("utf-8", errors="replace"),
+        )
+        status, exit_code = "spawn_error", None
+    duration_ms = (time.perf_counter_ns() - started) // 1_000_000
+    result = {
+        "argv": list(argv),
+        "status": status,
+        "exit_code": exit_code,
+        "duration_ms": duration_ms,
+        "stdout_sha256": sha256_hex(stdout),
+        "stderr_sha256": sha256_hex(stderr),
+    }
+    return result, stdout, stderr
+
+
+def run_captured_command(
+    argv: list[str], *, cwd: Path, timeout_seconds: int
+) -> tuple[dict[str, Any], dict[str, str]]:
+    """Run a no-shell command and return receipt facts plus Base64-encoded streams."""
+    result, stdout, stderr = _run_command_with_output(
+        argv, cwd=cwd, timeout_seconds=timeout_seconds
+    )
+    return result, {
+        "stdout": b64encode(stdout).decode("ascii"),
+        "stderr": b64encode(stderr).decode("ascii"),
+    }
+
+
+def run_supervised_command(
+    argv: list[str], *, cwd: Path, timeout_seconds: int
+) -> dict[str, Any]:
+    """Run one caller-approved no-shell argv and return bounded, log-free facts."""
+    result, _, _ = _run_command_with_output(
+        argv, cwd=cwd, timeout_seconds=timeout_seconds
+    )
+    return {
+        "exit_code": result["exit_code"],
+        "timed_out": result["status"] == "timed_out",
+        "launch_error": result["status"] == "spawn_error",
+        "stdout_sha256": result["stdout_sha256"],
+        "stderr_sha256": result["stderr_sha256"],
+    }
 
 
 def run_cli_detailed(

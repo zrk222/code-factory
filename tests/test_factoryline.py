@@ -2561,7 +2561,6 @@ def test_wait_briefly_returns_when_the_child_exits():
 
 def test_doctor_probes_run_in_parallel_and_keep_module_order(monkeypatch):
     import threading
-    import time
     from types import SimpleNamespace
 
     from factoryline import cli
@@ -2571,15 +2570,13 @@ def test_doctor_probes_run_in_parallel_and_keep_module_order(monkeypatch):
         for name in ("specline", "forgeline", "hsf", "prestige")
     ]
     monkeypatch.setattr(cli, "_lazy_import", lambda module, symbol: (lambda: modules))
-    seen = set()
+    overlap = threading.Barrier(2, timeout=5)
 
     def probe(module):
-        seen.add(threading.get_ident())
-        time.sleep(0.2)
+        overlap.wait()
         return module.name, {}
 
     monkeypatch.setattr(cli, "_doctor_module_check", probe)
-    started = time.monotonic()
     mods, checks = cli._doctor_checks()
     assert [name for name, _ in checks] == ["specline", "forgeline", "hsf", "prestige"]
-    assert time.monotonic() - started < 0.6 and len(seen) > 1
+    assert mods == modules

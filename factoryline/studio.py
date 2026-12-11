@@ -2856,8 +2856,11 @@ check('status');
 
 
 def _linear_connection_from_studio(payload: dict[str, Any]) -> dict[str, Any]:
-    from .cli_integrations import connect_linear_connection
-    from .integrations import IssueIntegrationError, linear_connection_status
+    from .integrations import (
+        IssueIntegrationError,
+        connect_linear_connection,
+        linear_connection_status,
+    )
 
     action, alias = payload.get("action"), payload.get("connection")
     enable_sync = payload.get("enable_sync", False)

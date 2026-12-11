@@ -313,7 +313,17 @@ def _scan_files_python(
     root: Path, file_list: list[Path], cache: dict
 ) -> tuple[list[Finding], dict, int]:
     if len(file_list) >= 32:
-        workers = min(8, os.cpu_count() or 4)
+        from ..worker_budget import optimal_worker_count
+
+        workers = max(
+            1,
+            optimal_worker_count(
+                "io_bound",
+                items=len(file_list),
+                env_var="FACTORY_SCAN_WORKERS",
+                cap=16,
+            ),
+        )
         with ThreadPoolExecutor(max_workers=workers) as pool:
             scanned = list(
                 pool.map(lambda p: _scan_one_cached(p, root, cache), file_list)

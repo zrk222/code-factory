@@ -19,6 +19,7 @@ import os
 import re
 import secrets
 import ssl
+import sys
 import threading
 import time
 import urllib.error
@@ -977,6 +978,101 @@ def use_linear_connection(connection: str, *, write: bool = False):
     finally:
         _LINEAR_SYNC_CONTEXT.reset(sync_token)
         _LINEAR_TOKEN_CONTEXT.reset(token)
+
+
+LINEAR_OAUTH_CLIENT_ID = "4c540bba7b45718fd184277ee85adca6"
+
+
+def connect_linear_connection(
+    connection, *, client_id=None, enable_sync=False, announce=True
+):
+    """Open the existing loopback consent flow for CLI or local Studio."""
+    linear_connection_status(connection)
+    client_id = client_id or os.environ.get(
+        "FACTORY_LINEAR_CLIENT_ID", LINEAR_OAUTH_CLIENT_ID
+    )
+    session = (
+        begin_linear_oauth(client_id, write=True)
+        if enable_sync
+        else begin_linear_oauth(client_id)
+    )
+    return _linear_connect_callback(
+        session, connection, complete_linear_oauth, announce=announce
+    )
+
+
+def _linear_callback_handler(session, connection, complete, outcome):
+    from http.server import BaseHTTPRequestHandler
+
+    class Callback(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass  # Authorization codes and state must never enter an access log.
+
+        def do_GET(self):
+            valid_host = self.headers.get_all("Host") == ["127.0.0.1:8767"]
+            if not valid_host or len(self.path) > 4096:
+                self.send_error(400, "Invalid callback")
+                return
+            try:
+                outcome["result"] = complete(
+                    session, "http://127.0.0.1:8767" + self.path, connection
+                )
+            except ValueError:
+                if not session:
+                    outcome["error"] = "Linear token exchange or secure storage failed"
+                self.send_error(400, "Connection not completed")
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.end_headers()
+            self.wfile.write(
+                b"Linear connected to Code Factory. You may close this window."
+            )
+
+    return Callback
+
+
+def _linear_connect_callback(session, connection, complete, *, announce=True):
+    try:
+        return _linear_wait_callback(session, connection, complete, announce=announce)
+    finally:
+        cancel_linear_oauth(session)
+
+
+def _linear_wait_callback(session, connection, complete, *, announce=True):
+    from http.server import HTTPServer
+    import webbrowser
+
+    outcome = {}
+    handler = _linear_callback_handler(session, connection, complete, outcome)
+
+    class LoopbackServer(HTTPServer):
+        def get_request(self):
+            client, address = super().get_request()
+            client.settimeout(2)
+            return client, address
+
+    with LoopbackServer(("127.0.0.1", 8767), handler) as server:
+        server.timeout = 1
+        if announce:
+            print(
+                "Authorize Code Factory in Linear. Only your selected workspace will be connected.",
+                file=sys.stderr,
+            )
+        if not webbrowser.open(session["authorization_url"]):
+            raise ValueError(
+                "Browser unavailable; configure a default browser and retry connect"
+            )
+        deadline = time.monotonic() + 180
+        while not outcome and time.monotonic() < deadline:
+            server.handle_request()
+    if "error" in outcome:
+        raise ValueError(outcome["error"])
+    if "result" not in outcome:
+        raise ValueError("Linear authorization timed out")
+    return outcome["result"]
 
 
 def disconnect_linear_connection(connection: str) -> dict[str, Any]:

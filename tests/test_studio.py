@@ -2164,7 +2164,7 @@ def test_http_surface_requires_session_token_and_enforces_body_limit(tmp_path: P
 def test_linear_studio_requires_local_session_and_reuses_saved_grant(
     tmp_path, monkeypatch
 ):
-    from factoryline import cli_integrations, integrations
+    from factoryline import integrations
 
     calls = []
     grants = {}
@@ -2182,7 +2182,7 @@ def test_linear_studio_requires_local_session_and_reuses_saved_grant(
         }
 
     monkeypatch.setattr(integrations, "linear_connection_status", status)
-    monkeypatch.setattr(cli_integrations, "connect_linear_connection", connect)
+    monkeypatch.setattr(integrations, "connect_linear_connection", connect)
     server, token = create_server(tmp_path)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
