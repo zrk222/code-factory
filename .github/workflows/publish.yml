@@ -439,6 +439,22 @@ jobs:
             exit 1
           fi
 
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        if: ${{ inputs.release_tag == 'v0.52.7' }}
+        with:
+          python-version: "3.11"
+
+      - name: Build and smoke the offline six-brick application
+        if: ${{ inputs.release_tag == 'v0.52.7' }}
+        run: |
+          set -euo pipefail
+          bash scripts/build_factory_app.sh dist/*.whl dist/code-factory-app-v0.52.7.zip
+          python -m zipfile -e dist/code-factory-app-v0.52.7.zip "$RUNNER_TEMP/app-smoke"
+          python "$RUNNER_TEMP/app-smoke/factory-app/install.py" "$RUNNER_TEMP/factory-app-env"
+          export PATH="$RUNNER_TEMP/factory-app-env/bin:$PATH"
+          factory doctor --strict --json
+          factory appforge --help
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: release-python-${{ inputs.release_tag }}
@@ -540,6 +556,13 @@ jobs:
           path: release-bundle/python
           run-id: ${{ needs.guard.outputs.verified_reuse_run_id || github.run_id }}
           github-token: ${{ github.token }}
+
+      - name: Separate the validated application archive from PyPI distributions
+        if: ${{ inputs.release_tag == 'v0.52.7' }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-bundle/app
+          mv -- release-bundle/python/code-factory-app-v0.52.7.zip release-bundle/app/
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         if: ${{ !inputs.core_only }}
@@ -843,11 +866,25 @@ jobs:
         env:
           CERT_IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/publish.yml@refs/heads/main
           CERT_OIDC_ISSUER: https://token.actions.githubusercontent.com
+          RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           set -euo pipefail
           python -m pip install ".[sigstore]"
           mkdir -p release-bundle/attestations
-          for artifact in release-bundle/python/*.whl release-bundle/python/*.tar.gz release-bundle/release-preflight.json; do
+          app_assets=()
+          if [[ "$RELEASE_TAG" == "v0.52.7" ]]; then
+            app_assets=(release-bundle/app/code-factory-app-v0.52.7.zip)
+            python - "${app_assets[0]}" release-bundle/python/*.whl <<'PY'
+          from pathlib import Path
+          import sys
+          from zipfile import ZipFile
+          app, wheel = map(Path, sys.argv[1:])
+          with ZipFile(app) as archive:
+              if archive.read("factory-app/wheelhouse/" + wheel.name) != wheel.read_bytes():
+                  raise SystemExit("Application bundle and validated core wheel differ.")
+          PY
+          fi
+          for artifact in release-bundle/python/*.whl release-bundle/python/*.tar.gz release-bundle/release-preflight.json "${app_assets[@]}"; do
             test -f "$artifact"
             bundle="release-bundle/attestations/$(basename "$artifact").sigstore.json"
             python -m sigstore sign --bundle "$bundle" "$artifact"
@@ -863,6 +900,12 @@ jobs:
           subject-path: |
             release-bundle/python/*.whl
             release-bundle/python/*.tar.gz
+
+      - name: Attest the complete application bundle
+        if: ${{ inputs.release_tag == 'v0.52.7' }}
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: release-bundle/app/code-factory-app-v0.52.7.zip
 
       - name: Attach distributions to GitHub release
         env:
@@ -881,7 +924,11 @@ jobs:
           if [[ "$CORE_ONLY" != "true" ]]; then
             editor_assets=(release-bundle/editors/*)
           fi
-          gh release upload "$RELEASE_TAG" release-bundle/python/* "${editor_assets[@]}" release-bundle/release-preflight.json release-bundle/attestations/*.sigstore.json docs/assets/factoryline-logo-480.png docs/assets/marketplace/factoryline-0.44-live-dashboard.png docs/assets/marketplace/factoryline-jetbrains-0.44-all-controls.jpg docs/assets/marketplace/factoryline-jetbrains-0.44-in-action.jpg docs/assets/marketplace/factoryline-60-day-personal-case-study.png docs/assets/marketplace/code-factory-60-day-personal-case-study.png docs/assets/marketplace/factory-studio-mvp-1280x800.png docs/assets/marketplace/graph-ops-studio-1280x800.png docs/assets/marketplace/graph-ops-proofsearch.png docs/assets/marketplace/graph-ops-proofsearch-controls.png docs/assets/marketplace/graph-ops-evidence-frontier.png docs/assets/*.svg docs/assets/verify-policy.gif --clobber
+          app_assets=()
+          if [[ "$RELEASE_TAG" == "v0.52.7" ]]; then
+            app_assets=(release-bundle/app/code-factory-app-v0.52.7.zip)
+          fi
+          gh release upload "$RELEASE_TAG" release-bundle/python/* "${editor_assets[@]}" "${app_assets[@]}" release-bundle/release-preflight.json release-bundle/attestations/*.sigstore.json docs/assets/factoryline-logo-480.png docs/assets/marketplace/factoryline-0.44-live-dashboard.png docs/assets/marketplace/factoryline-jetbrains-0.44-all-controls.jpg docs/assets/marketplace/factoryline-jetbrains-0.44-in-action.jpg docs/assets/marketplace/factoryline-60-day-personal-case-study.png docs/assets/marketplace/code-factory-60-day-personal-case-study.png docs/assets/marketplace/factory-studio-mvp-1280x800.png docs/assets/marketplace/graph-ops-studio-1280x800.png docs/assets/marketplace/graph-ops-proofsearch.png docs/assets/marketplace/graph-ops-proofsearch-controls.png docs/assets/marketplace/graph-ops-evidence-frontier.png docs/assets/*.svg docs/assets/verify-policy.gif --clobber
 
       - name: Publish package distributions to PyPI
         uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33

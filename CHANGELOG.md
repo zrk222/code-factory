@@ -2,6 +2,8 @@
 
 ## 0.52.7 (2026-12-11)
 
+- Ship a signed offline application bundle with FactoryLine, SpecLine, ForgeLine, HSF, Prestige and AppForge for CPython 3.11.
+
 - Added Android native-surface checks, Kotlin First Proof, and mobile evidence for design, devices, and submission.
 - Added LangGraph checkpoint and resume assurance, and expanded AppForge return verification with signed HSF decision evidence.
 - Connected proof-backed tracking to Linear, GitHub Issues, and Jira. Sealed falsifiable PRD intent and invalidated downstream evidence when intent changes.

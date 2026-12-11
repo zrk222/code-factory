@@ -509,7 +509,8 @@
         "tests/test_huggingface_surface.py::test_preview_separates_candidate_regressions_from_accuracy_and_review",
         "tests/test_huggingface_surface.py::test_huggingface_space_has_static_metadata_and_canonical_release_links",
         "tests/test_langchain_plugin.py::test_cross_tool_plugin_manifests_are_aligned_and_version_bound",
-        "tests/test_mcp_registry_distribution.py::test_pypi_long_description_source_and_registry_guide_carry_the_exact_marker"
+        "tests/test_mcp_registry_distribution.py::test_pypi_long_description_source_and_registry_guide_carry_the_exact_marker",
+        "tests/test_publication_metadata.py::test_offline_app_is_bound_to_the_validated_release_wheel"
       ],
       "inputs": [
         ".github/CODEOWNERS",
@@ -543,6 +544,7 @@
         "plugins/code-factory-langgraph/.codex-plugin/plugin.json",
         "pyproject.toml",
         "release-train.json",
+        "scripts/build_factory_app.sh",
         "scripts/huggingface_space_metadata.py",
         "scripts/prepare_release_contract.py",
         "tests/test_huggingface_surface.py",
