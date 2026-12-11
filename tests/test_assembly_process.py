@@ -739,6 +739,99 @@ def test_assignment_cannot_prove_its_own_rhs_and_malformed_parents_fail_closed()
     assert not binding_dominates(binding, use, {id(use): use}, scope)
 
 
+@pytest.mark.parametrize(
+    ("change", "event", "expected"),
+    [
+        ("README.md", "pull_request", "docs-only"),
+        ("docs/OVERVIEW.md", "pull_request", "docs-only"),
+        ("docs/START_HERE.md", "pull_request", "docs-only"),
+        ("all", "pull_request", "docs-only"),
+        ("other-doc", "pull_request", "full"),
+        ("source", "pull_request", "full"),
+        ("mixed", "pull_request", "full"),
+        ("rename", "pull_request", "full"),
+        ("mode", "pull_request", "full"),
+        ("add", "pull_request", "full"),
+        ("delete", "pull_request", "full"),
+        ("empty", "pull_request", "full"),
+        ("bad-base", "pull_request", None),
+        ("wrong-head", "pull_request", None),
+        ("README.md", "push", "full"),
+    ],
+)
+def test_ci_classifies_actual_git_diff(tmp_path, change, event, expected):
+    import re
+    import subprocess
+    import yaml
+
+    jobs = yaml.safe_load(Path(".github/workflows/ci.yml").read_text())["jobs"]
+    scope = next(
+        step
+        for step in jobs["registered-recall-scope"]["steps"]
+        if step.get("id") == "scope"
+    )
+    program = re.search(
+        r"<<'(?P<end>\w+)'\n(?P<code>.*?)\n(?P=end)\b", scope["run"], re.S
+    )["code"]
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=tmp_path, text=True).strip()
+
+    git("init", "-q")
+    git("config", "user.email", "ci-test@example.invalid")
+    git("config", "user.name", "CI scope fixture")
+    git("config", "commit.gpgsign", "false")
+    allowed = ("README.md", "docs/OVERVIEW.md", "docs/START_HERE.md")
+    for name in (*allowed, "docs/OTHER.md", "entry.py"):
+        path = tmp_path / name
+        path.parent.mkdir(exist_ok=True)
+        if (name, change) != ("docs/START_HERE.md", "add"):
+            path.write_bytes(f"Original {name}\n".encode())
+    git("add", ".")
+    git("commit", "-qm", "baseline")
+    base = git("rev-parse", "HEAD")
+
+    edits = {
+        "all": allowed,
+        "other-doc": ("docs/OTHER.md",),
+        "source": ("entry.py",),
+        "mixed": ("README.md", "entry.py"),
+        "add": ("docs/START_HERE.md",),
+        **{name: (name,) for name in allowed},
+    }
+    for name in edits.get(change, ()):
+        (tmp_path / name).write_bytes(b"Edited content\n")
+    if change == "rename":
+        git("mv", "README.md", "docs/RENAMED.md")
+    if change == "delete":
+        git("rm", "docs/START_HERE.md")
+    git("add", "--all")
+    if change == "mode":
+        git("update-index", "--chmod=+x", "README.md")
+    git("commit", "-q", "--allow-empty", "-m", "candidate")
+    head = git("rev-parse", "HEAD")
+    result = subprocess.run(
+        [sys.executable, "-", "0" * 40 if change == "bad-base" else base],
+        input=program,
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "BASE_SHA": base,
+            "GITHUB_EVENT_NAME": event,
+            "GITHUB_SHA": base if change == "wrong-head" else head,
+        },
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=10,
+    )
+    if expected is None:
+        assert result.returncode != 0 and result.stdout == ""
+    else:
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.splitlines() == [f"test_scope={expected}"]
+
+
 def test_ci_runs_native_python_matrix_on_all_supported_host_families() -> None:
     import yaml
 
@@ -746,27 +839,230 @@ def test_ci_runs_native_python_matrix_on_all_supported_host_families() -> None:
     jobs = yaml.safe_load(workflow)["jobs"]
     runner = "${{ matrix.os == 'macos-latest' && 'macos-15-intel' || matrix.os }}"
     primary = jobs["primary-test-shards"]
-    macos = jobs["macos-primary-test-shards"]
+    macos = jobs["macos-test"]
     assert primary["runs-on"] == "ubuntu-latest"
-    assert macos["runs-on"] == "macos-26"
     assert primary["strategy"]["matrix"] == {"shard": [1, 2, 3, 4]}
-    assert macos["strategy"]["matrix"] == {"shard": [1, 2]}
-    assert any(
-        "--factory-ci-shard=${{ matrix.shard }}/2" in step.get("run", "")
-        for step in macos["steps"]
+    assert primary["timeout-minutes"] == 25
+    assert "if" not in primary and "needs" not in primary
+    runtime = next(
+        step for step in primary["steps"] if step.get("id") == "runtime-tests"
     )
-    assert primary["timeout-minutes"] == macos["timeout-minutes"] == 25
-    assert jobs["test"]["needs"] == "primary-test-shards"
-    assert jobs["macos-test"]["needs"] == "macos-primary-test-shards"
-    assert jobs["macos-test"]["name"] == "test (macos-latest, 3.12)"
-    assert jobs["macos-test"]["steps"][0]["run"] == (
-        'test "${{ needs.macos-primary-test-shards.result }}" = success'
+    assert runtime["run"] == (
+        "python -m pytest -p pytest_asyncio.plugin -p xdist.plugin -p pytest_cov.plugin "
+        "-q -n 3 --factory-ci-shard=${{ matrix.shard }}/4 --factory-ci-shard-seed=87 "
+        "--junitxml=.factory/test-reports/pytest.xml --durations=20 "
+        "--cov=factoryline --cov-branch --cov-report="
+    )
+    assert macos["timeout-minutes"] >= primary["timeout-minutes"]
+    assert "primary-test-shards" in jobs["test"]["needs"]
+    assert "macos-primary-test-shards" not in jobs
+    assert macos["name"] == "test (macos-latest, 3.12)"
+    assert "macos-26" in macos["runs-on"]
+    assert "strategy" not in macos
+    macos_tests = [
+        step for step in macos["steps"] if "python -m pytest" in step.get("run", "")
+    ]
+    assert len(macos_tests) == 1
+    assert macos_tests[0]["if"] == (
+        "needs.registered-recall-scope.outputs.test_scope == 'full'"
+    )
+    assert macos_tests[0]["run"] == (
+        "python -m pytest -n 2 -q --junitxml=pytest-results.xml --durations=20"
     )
     assert jobs["native-process-parity"]["runs-on"] == runner
     assert "native-process-parity:" in workflow
     assert "os: [ubuntu-latest, macos-latest]" in workflow
     assert "native-process-parity-${{ matrix.os }}" in workflow
     assert "--junitxml=native-process-parity.junit.xml" in workflow
+
+
+def test_ci_preserves_all_protected_status_identities():
+    import yaml
+
+    workflows = Path(".github/workflows")
+
+    def jobs(name):
+        return yaml.safe_load((workflows / name).read_text())["jobs"]
+
+    ci = jobs("ci.yml")
+    assert {
+        ci[name].get("name", name)
+        for name in (
+            "candidate-quality",
+            "five-brick-prooflab",
+            "package-contract",
+            "test",
+            "macos-test",
+        )
+    } == {
+        "candidate-quality",
+        "five-brick-prooflab",
+        "package-contract",
+        "test (ubuntu-latest, 3.11)",
+        "test (macos-latest, 3.12)",
+    }
+    for name, required_versions in (
+        ("ubuntu-test", {"3.12"}),
+        ("windows-test", {"3.11", "3.12"}),
+    ):
+        job = ci[name]
+        labels = {
+            job["name"].replace("${{ matrix.python }}", version)
+            for version in job["strategy"]["matrix"]["python"]
+        }
+        assert {
+            f"test ({name.removesuffix('-test')}-latest, {v})"
+            for v in required_versions
+        } <= labels
+    for workflow, identity in (
+        ("factory-pr-proof-review.yml", "advisory-proof-review"),
+        ("enterprise-receipts.yml", "offline-foundation"),
+        ("hosted-adapter.yml", "postgres-integration"),
+        ("repository-scope-guard.yml", "repository-scope-guard"),
+        ("intellij-plugin.yml", "test-package-verify"),
+        ("intellij-plugin.yml", "test-package"),
+        ("vscode-extension.yml", "test-package"),
+    ):
+        assert jobs(workflow)[identity].get("name", identity) == identity
+
+
+def _run_ci_verdict(step, variables, tmp_path):
+    import shutil
+    import subprocess
+
+    bash = shutil.which("bash")
+    if os.name == "nt":
+        git_exec = subprocess.check_output(["git", "--exec-path"], text=True).strip()
+        bash = str(Path(git_exec).parents[2] / "bin" / "bash.exe")
+    assert bash is not None
+    env = {**os.environ, **dict.fromkeys(step["env"], ""), **variables}
+    return subprocess.run(
+        [bash, "-c", step["run"]],
+        cwd=tmp_path,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=10,
+    )
+
+
+@pytest.mark.parametrize("job_name", ["ubuntu-test", "windows-test", "macos-test"])
+def test_ci_requires_same_run_scope_and_shard_verdicts(tmp_path, job_name):
+    import yaml
+
+    job = yaml.safe_load(Path(".github/workflows/ci.yml").read_text())["jobs"][job_name]
+    step = job["steps"][0]
+    assert job["if"] == "${{ always() }}"
+    assert step["env"]["SCOPE_RESULT"] == "${{ needs.registered-recall-scope.result }}"
+    assert step["env"]["TEST_SCOPE"] == (
+        "${{ needs.registered-recall-scope.outputs.test_scope }}"
+    )
+    assert not step.get("if") and not step.get("continue-on-error")
+    cases = {
+        ("success", "full", "success"): True,
+        ("success", "docs-only", "skipped"): True,
+        ("success", "", "success"): False,
+        ("success", "garbage", "skipped"): False,
+        ("failure", "docs-only", "skipped"): False,
+        ("cancelled", "docs-only", "skipped"): False,
+        ("", "full", "success"): False,
+    }
+    if job_name != "macos-test":
+        cases.update(
+            {
+                ("success", "full", "skipped"): False,
+                ("success", "full", "cancelled"): False,
+                ("success", "full", "failure"): False,
+                ("success", "full", ""): False,
+                ("success", "docs-only", "success"): False,
+            }
+        )
+    messages = {
+        "ubuntu-test": (
+            "Ubuntu shards omitted for allowlisted prose-only changes.",
+            "Ubuntu shard results do not match the verified test scope.",
+        ),
+        "windows-test": (
+            "Windows shards omitted for allowlisted prose-only changes.",
+            "Windows shard results do not match the verified test scope.",
+        ),
+        "macos-test": (
+            "macOS tests omitted for allowlisted prose-only changes.",
+            "Test scope is unknown or failed.",
+        ),
+    }
+    omitted, rejected = messages[job_name]
+    for (scope_result, scope, shard_result), passed in cases.items():
+        result = _run_ci_verdict(
+            step,
+            {
+                "SCOPE_RESULT": scope_result,
+                "TEST_SCOPE": scope,
+                "SHARD_RESULT": shard_result,
+            },
+            tmp_path,
+        )
+        assert result.returncode == (0 if passed else 1), (
+            scope_result,
+            scope,
+            shard_result,
+            result.stdout,
+            result.stderr,
+        )
+        expected_output = (
+            (omitted if scope == "docs-only" else "") if passed else rejected
+        )
+        assert result.stdout.strip() == expected_output
+
+
+def test_ci_parallel_quality_retains_signed_janitor_and_recall_verdict(tmp_path):
+    import yaml
+
+    jobs = yaml.safe_load(Path(".github/workflows/ci.yml").read_text())["jobs"]
+    work, gate = jobs["candidate-quality-work"], jobs["candidate-quality"]
+    assert "needs" not in work and "if" not in work
+    assert set(gate["needs"]) == {
+        "candidate-quality-work",
+        "registered-recall-scope",
+        "registered-recall-retention",
+    }
+    assert gate["if"] == "${{ always() }}"
+    janitor = next(
+        step for step in work["steps"] if "signed ForgeLine" in step.get("name", "")
+    )
+    assert "ops janitor guard --ci" in janitor["run"]
+    assert "--signing-key" in janitor["run"] and "--receipt-out" in janitor["run"]
+    assert "ops janitor verify" in janitor["run"] and "--public-key" in janitor["run"]
+    assert not janitor.get("if") and not janitor.get("continue-on-error")
+    step = gate["steps"][0]
+    assert step["env"] == {
+        "QUALITY_RESULT": "${{ needs.candidate-quality-work.result }}",
+        "SCOPE_RESULT": "${{ needs.registered-recall-scope.result }}",
+        "REPLAY": "${{ needs.registered-recall-scope.outputs.replay }}",
+        "RETENTION_RESULT": "${{ needs.registered-recall-retention.result }}",
+    }
+    for quality, scope, replay, retention, passed in (
+        ("success", "success", "false", "skipped", True),
+        ("success", "success", "true", "success", True),
+        ("success", "success", "true", "skipped", False),
+        ("success", "success", "true", "failure", False),
+        ("success", "success", "true", "cancelled", False),
+        ("success", "success", "false", "success", False),
+        ("success", "success", "", "skipped", False),
+        ("success", "failure", "false", "skipped", False),
+        ("failure", "success", "false", "skipped", False),
+        ("cancelled", "success", "false", "skipped", False),
+        ("", "success", "false", "skipped", False),
+    ):
+        states = dict(zip(step["env"], (quality, scope, replay, retention)))
+        result = _run_ci_verdict(step, states, tmp_path)
+        assert result.returncode == (0 if passed else 1), (states, result.stderr)
+        assert result.stdout.strip() == (
+            ""
+            if passed
+            else "Candidate quality or registered recall retention did not pass."
+        )
 
 
 def test_candidate_quality_gate_keeps_attribution_floor_and_python_cap() -> None:
@@ -804,9 +1100,9 @@ def test_ci_shards_keep_all_profiles_and_existing_bounds(os, versions, count) ->
     assert "env" not in shard or "PYTEST_ADDOPTS" not in shard.get("env", {})
     gate = jobs[f"{os}-test"]
     assert gate["name"] == "test (" + os + "-latest, ${{ matrix.python }})"
-    assert gate["needs"] == f"{os}-shards" and gate["if"] == "${{ !cancelled() }}"
+    assert set(gate["needs"]) == {f"{os}-shards", "registered-recall-scope"}
+    assert gate["if"] == "${{ always() }}"
     assert gate["strategy"]["matrix"]["python"] == versions
-    assert gate["steps"][0]["run"] == 'test "$SHARD_RESULT" = success'
     assert gate["steps"][0]["env"]["SHARD_RESULT"] == (
         "${{ needs." + os + "-shards.result }}"
     )
