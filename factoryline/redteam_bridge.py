@@ -639,7 +639,13 @@ def add_parser(sub: Any) -> None:
 
 
 def _parse_args_json(raw: str) -> dict[str, Any]:
-    parsed = json.loads(raw or "{}")
+    text = (raw or "").strip() or "{}"
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ValueError(
+            f"invalid --args JSON at line {exc.lineno} col {exc.colno}: {exc.msg}."
+        ) from None
     if not isinstance(parsed, dict):
         raise ValueError("--args must decode to a JSON object")
     return parsed

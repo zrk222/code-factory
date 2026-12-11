@@ -196,6 +196,72 @@ def test_janitor_bootstrap_blame_signs_exact_payload_and_binds_git(
     )
 
 
+def test_janitor_pre_commit_hook_handles_fresh_and_initialized_homes(
+    tmp_path, monkeypatch, capsys
+):
+    import shlex
+
+    import yaml
+
+    from factoryline.cli_bootstrap import main
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.delenv("FACTORY_JANITOR_SIGNING_KEY", raising=False)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _janitor._run_git(repo, "init")
+    (repo / "sample.py").write_text("value = 1\n", encoding="utf-8")
+    _janitor._run_git(repo, "add", "sample.py")
+
+    manifest = Path(__file__).resolve().parents[1] / ".pre-commit-hooks.yaml"
+    hooks = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    entry = next(
+        hook["entry"] for hook in hooks if hook["id"] == "code-factory-janitor"
+    )
+    executable, *args = shlex.split(entry)
+    assert executable == "factory"
+    hook = [*args, "--root", str(repo)]
+    assert main(hook) == 0
+    result = capsys.readouterr()
+    assert result.out == ""
+    assert "factory ops janitor keygen" in result.err
+    assert not (repo / ".factory" / "janitor").exists()
+
+    assert main([*hook, "--ci"]) == 2
+    assert "skipped" not in capsys.readouterr().err
+
+    assert main(["ops", "janitor", "keygen", "--json"]) == 0
+    keys = json.loads(capsys.readouterr().out)
+    private = home / ".factoryline" / "janitor" / "janitor.private.pem"
+    assert Path(keys["private_key"]) == private
+    assert main(hook) == 0
+    receipt = json.loads(capsys.readouterr().out)
+    assert receipt["body"]["source"] == "staged"
+    assert (
+        receipt["signature"]["public_key"]
+        == Path(keys["public_key"]).read_text().strip()
+    )
+
+    invalid = tmp_path / "invalid.pem"
+    invalid.write_text("invalid key", encoding="ascii")
+    monkeypatch.setenv("FACTORY_JANITOR_SIGNING_KEY", str(invalid))
+    assert main(hook) == 2
+    assert "skipped" not in capsys.readouterr().err
+    assert main([*hook, "--signing-key", str(private)]) == 0
+    capsys.readouterr()
+
+    monkeypatch.setenv("FACTORY_JANITOR_SIGNING_KEY", str(private))
+    assert main([*hook, "--signing-key", str(invalid)]) == 2
+    assert "skipped" not in capsys.readouterr().err
+
+    monkeypatch.delenv("FACTORY_JANITOR_SIGNING_KEY")
+    private.unlink()
+    assert main(hook) == 2
+    assert "skipped" not in capsys.readouterr().err
+
+
 def test_janitor_keygen_provisions_a_new_private_directory(
     tmp_path, monkeypatch, capsys
 ):

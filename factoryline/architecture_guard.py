@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
+from typing import Any
 
 try:
     import tomllib
@@ -310,3 +311,120 @@ def default_policy_guard_is_pinned(root: Path) -> bool:
     return isinstance(policy, dict) and file_size_guard_is_pinned(
         policy.get("file_size_guard")
     )
+
+
+_ALLOWED_LARGE_BINARY_SUFFIXES = frozenset(
+    {".png", ".jpg", ".jpeg", ".gif", ".mp4", ".vsix", ".zip", ".whl"}
+)
+
+
+def find_oversized_tracked_files(
+    root: Path,
+    tracked_paths: list[Path] | None = None,
+    *,
+    max_bytes: int = 5_000_000,
+) -> list[dict[str, Any]]:
+    """Flag tracked text/JSON/code blobs above ``max_bytes`` (catches scratch dumps)."""
+    resolved = Path(root).resolve()
+    candidates = (
+        tracked_paths
+        if tracked_paths is not None
+        else [p for p in resolved.rglob("*") if p.is_file() and ".git" not in p.parts]
+    )
+    oversized: list[dict[str, Any]] = []
+    for path in candidates:
+        if path.suffix.lower() in _ALLOWED_LARGE_BINARY_SUFFIXES:
+            continue
+        try:
+            size = path.stat().st_size
+        except OSError:
+            continue
+        if size > max_bytes:
+            oversized.append(
+                {
+                    "path": path.relative_to(resolved).as_posix()
+                    if path.is_relative_to(resolved)
+                    else path.as_posix(),
+                    "bytes": size,
+                    "max_bytes": max_bytes,
+                }
+            )
+    return sorted(oversized, key=lambda row: row["bytes"], reverse=True)
+
+
+def _tarjan_largest_scc(graph: dict[str, set[str]]) -> int:
+    index = 0
+    indices: dict[str, int] = {}
+    lowlink: dict[str, int] = {}
+    stack: list[str] = []
+    on_stack: set[str] = set()
+    largest = 1 if graph else 0
+
+    def strongconnect(node: str) -> None:
+        nonlocal index, largest
+        indices[node] = index
+        lowlink[node] = index
+        index += 1
+        stack.append(node)
+        on_stack.add(node)
+        for nxt in graph.get(node, ()):
+            if nxt not in indices:
+                strongconnect(nxt)
+                lowlink[node] = min(lowlink[node], lowlink[nxt])
+            elif nxt in on_stack:
+                lowlink[node] = min(lowlink[node], indices[nxt])
+        if lowlink[node] == indices[node]:
+            size = 0
+            while True:
+                w = stack.pop()
+                on_stack.remove(w)
+                size += 1
+                if w == node:
+                    break
+            largest = max(largest, size)
+
+    for v in sorted(graph):
+        if v not in indices:
+            strongconnect(v)
+    return largest
+
+
+def _module_imports_and_locals(path: Path, pkg: str) -> tuple[set[str], int]:
+    import ast
+
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+    except (OSError, SyntaxError, UnicodeDecodeError):
+        return set(), 0
+    edges: set[str] = set()
+    local_count = 0
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            local_count += sum(
+                1
+                for sub in ast.walk(node)
+                if isinstance(sub, (ast.Import, ast.ImportFrom))
+            )
+        if isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+            if node.module.startswith(f"{pkg}."):
+                edges.add(node.module.split(".")[1])
+        elif isinstance(node, ast.ImportFrom) and node.level >= 1 and node.module:
+            edges.add(node.module.split(".")[0])
+    return edges, local_count
+
+
+def measure_import_coupling(package_root: Path) -> dict[str, int]:
+    """Measure intra-package cycle size and function-local import count."""
+    root = Path(package_root).resolve()
+    modules = {p.stem: p for p in sorted(root.glob("*.py")) if p.stem != "__init__"}
+    graph: dict[str, set[str]] = {}
+    local_imports = 0
+    for name, path in modules.items():
+        edges, locals_n = _module_imports_and_locals(path, root.name)
+        graph[name] = {e for e in edges if e in modules and e != name}
+        local_imports += locals_n
+    return {
+        "module_count": len(modules),
+        "largest_import_cycle": _tarjan_largest_scc(graph),
+        "function_local_imports": local_imports,
+    }

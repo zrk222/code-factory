@@ -1,0 +1,25 @@
+- id: code-factory-scan
+  name: Code Factory staged scan (unmetered)
+  description: Offline Python and static security checks on staged changes without consuming workspace scan quota.
+  entry: factory scan --staged --sarif
+  language: system
+  types: [python]
+  pass_filenames: false
+  require_serial: true
+
+- id: code-factory-janitor
+  name: The Janitor staged credential review
+  description: Review staged credential leads before commit with signed local context.
+  entry: factory ops janitor guard --staged --pre-commit
+  language: system
+  pass_filenames: false
+  require_serial: true
+
+- id: code-factory-first-proof
+  name: Code Factory First Proof on changed tests
+  description: Mutate functions changed since HEAD in temporary copies and check whether tests fail as expected.
+  entry: factory first-proof --since HEAD
+  language: system
+  types: [python]
+  pass_filenames: false
+  require_serial: true

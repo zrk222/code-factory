@@ -170,6 +170,9 @@ indent-style = "space"
 [project.scripts]
 factory = "factoryline.cli_bootstrap:main"
 
+[project.entry-points.pytest11]
+code_factory = "factoryline.cli_first_lap"
+
 [tool.setuptools]
 packages = ["factoryline", "factoryline.builtin_packs", "factoryline.security_sensors"]
 include-package-data = false
