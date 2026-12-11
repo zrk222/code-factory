@@ -59,6 +59,70 @@ def _parser_action_schema(parser):
     return parser.format_help(), result
 
 
+def test_add_app_parser_preserves_scaffold_arguments_and_legacy_alias():
+    from factoryline.cli_app import add_parser
+    from factoryline.cli_foundations import add_app_parser
+
+    parser = argparse.ArgumentParser(prog="factory")
+    add_app_parser(parser.add_subparsers(dest="command"))
+    assert add_parser is add_app_parser
+    assert vars(parser.parse_args(["app", "from-prd", "spec.md"])) == {
+        "command": "app",
+        "app_cmd": "from-prd",
+        "prd": "spec.md",
+        "out": None,
+        "name": None,
+        "stack": "nextjs-fastapi-postgres",
+        "purpose": "auto",
+        "json": False,
+    }
+    args = parser.parse_args(
+        [
+            "app",
+            "from-prompt",
+            "Local demo",
+            "--stack",
+            "react-fastapi-sqlite",
+            "--json",
+        ]
+    )
+    assert (args.prompt, args.stack, args.json) == (
+        "Local demo",
+        "react-fastapi-sqlite",
+        True,
+    )
+
+
+def test_add_integrations_parser_keeps_sync_preview_and_legacy_alias():
+    from factoryline.cli_foundations import add_integrations_parser
+    from factoryline.cli_integrations import add_parser
+
+    parser = argparse.ArgumentParser(prog="factory")
+    add_integrations_parser(parser.add_subparsers(dest="command"))
+    assert add_parser is add_integrations_parser
+    assert list(_parser_subcommands(parser)) == ["issues", "mcp", "junie"]
+    args = parser.parse_args(
+        [
+            "issues",
+            "sync",
+            "--connection",
+            "work",
+            "--team",
+            "team-id",
+            "--completed-state",
+            "done-id",
+            "--json",
+        ]
+    )
+    assert (args.command, args.action, args.connection) == ("issues", "sync", "work")
+    assert (args.team, args.completed_state) == ("team-id", "done-id")
+    assert args.json and not args.apply
+    assert parser.parse_args(["issues", "connect", "--enable-sync"]).enable_sync
+    assert parser.parse_args(["issues", "manifest", "--provider", "linear"]).action == (
+        "manifest"
+    )
+
+
 def test_quality_adapter_matches_root_action_schema_help_and_registration_order():
     from factoryline import cli, cli_quality
 

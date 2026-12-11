@@ -52,6 +52,36 @@ def _manifest(
     return path
 
 
+def test_run_captured_command_preserves_binary_logs_and_receipt_hashes(
+    tmp_path: Path,
+) -> None:
+    from base64 import b64decode
+    from hashlib import sha256
+
+    from factoryline.assembly_process import run_captured_command
+
+    expected = {"stdout": b"output\x00\xff\n", "stderr": b"error\xfe\n"}
+    argv = [
+        sys.executable,
+        "-c",
+        "import sys; "
+        f"sys.stdout.buffer.write({expected['stdout']!r}); "
+        f"sys.stderr.buffer.write({expected['stderr']!r}); "
+        "sys.exit(7)",
+    ]
+    receipt, captures = run_captured_command(argv, cwd=tmp_path, timeout_seconds=10)
+
+    assert (receipt["argv"], receipt["status"], receipt["exit_code"]) == (
+        argv,
+        "completed",
+        7,
+    )
+    assert set(captures) == set(expected)
+    for stream, raw in expected.items():
+        assert b64decode(captures[stream], validate=True) == raw
+        assert receipt[f"{stream}_sha256"] == sha256(raw).hexdigest()
+
+
 def test_native_e2e_gate_proves_a_declared_negative_case_and_writes_explicit_artifacts(
     tmp_path: Path,
 ) -> None:
