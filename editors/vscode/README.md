@@ -3,9 +3,9 @@
 ## VS Code 1.5.0
 
 **See the code, the finding, and the evidence together.** FactoryLine 1.5.0
-pairs with Code Factory 0.52.7. Install the local CLI from the
+pairs with Code Factory core 0.52.7. Install the CLI separately from the
 [signed offline app bundle](https://github.com/zrk222/code-factory/releases/tag/v0.52.7)
-or PyPI, then configure the workers your project needs.
+or PyPI, then configure the native workers you need.
 
 Use **FactoryLine: Scan Current File** for supported single-file static checks,
 or **FactoryLine: Run CF + ForgeLine Audits** to start a broader review. Open

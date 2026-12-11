@@ -1,6 +1,6 @@
 # FactoryLine for IntelliJ Changelog
 
-## 1.5.0
+## 1.5.0 - Release candidate
 
 - Pair with Code Factory 0.52.7 and its signed offline six-brick bundle.
 - Update setup and evidence guidance for the published core.
