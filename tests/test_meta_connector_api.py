@@ -604,6 +604,56 @@ def test_vercel_mount_strips_only_api_prefix(monkeypatch):
         assert seen[-1] == (expected, "limit=1")
 
 
+def test_vercel_adoption_records_only_successful_audit_reads(
+    tmp_path, monkeypatch, capsys
+):
+    core = _app(tmp_path)
+    monkeypatch.setattr(vercel_entrypoint, "connector_app", core)
+    app = vercel_entrypoint.app
+    route = "/api/v1/audits"
+    status, audit, _ = _call(app, "POST", route, _snapshot())
+    assert status == "201 Created"
+    audit_route = f"{route}/{audit['id']}"
+    baseline = _call(app, "GET", audit_route)
+    assert baseline[0] == "200 OK"
+    assert capsys.readouterr().out == ""
+
+    monkeypatch.setenv("FACTORY_META_MUSE_ADOPTION", "1")
+    for path, operation in (
+        (route, "list_audits"),
+        (audit_route, "get_audit"),
+        (f"{audit_route}/findings", "list_findings"),
+        (f"{audit_route}/coverage", "get_coverage"),
+        (f"{audit_route}/repair-plan", "get_repair_plan"),
+    ):
+        response = _call(app, "GET", path, token="fixture-token-never-log")
+        assert response == _call(core, "GET", path.removeprefix("/api"))
+        assert json.loads(capsys.readouterr().out) == {
+            "event": "factory.meta.audit_read.v1",
+            "operation": operation,
+        }
+
+    for method, path, token, expected_status in (
+        ("GET", route, "", "401 Unauthorized"),
+        ("GET", f"{route}/{uuid4()}", "fixture", "404 Not Found"),
+        ("GET", "/api/health", "", "200 OK"),
+        ("DELETE", audit_route, "fixture", "200 OK"),
+    ):
+        assert _call(app, method, path, token=token)[0] == expected_status
+        assert capsys.readouterr().out == ""
+
+
+def test_vercel_adoption_log_failure_preserves_the_read(tmp_path, monkeypatch):
+    monkeypatch.setattr(vercel_entrypoint, "connector_app", _app(tmp_path))
+    monkeypatch.setenv("FACTORY_META_MUSE_ADOPTION", "1")
+
+    def fail_to_log(*args, **kwargs):
+        raise OSError("fixture log unavailable")
+
+    monkeypatch.setattr(vercel_entrypoint, "print", fail_to_log, raising=False)
+    assert _call(vercel_entrypoint.app, "GET", "/api/v1/audits")[0] == "200 OK"
+
+
 def test_retention_purges_expired_rows_without_new_upload(tmp_path):
     database = str(tmp_path / "retention.sqlite")
     api = MetaConnectorAPI(
