@@ -558,6 +558,16 @@ def test_offline_app_is_bound_to_the_validated_release_wheel():
     assert "scripts/build_factory_app.sh dist/*.whl" in gate["run"]
     assert "factory doctor --strict --json" in gate["run"]
     assert "factory appforge --help" in gate["run"]
+
+    assert "dist/code-factory-app-v0.52.7.zip" in gate["run"]
+    split = next(
+        step
+        for step in publish
+        if step.get("name")
+        == "Separate the validated application archive from PyPI distributions"
+    )
+    assert split["if"] == gate["if"]
+    assert "mv -- release-bundle/python/code-factory-app-v0.52.7.zip" in split["run"]
     asset = "release-bundle/app/code-factory-app-v0.52.7.zip"
     sign = next(
         step for step in publish if step.get("name", "").startswith("Sign and verify")
