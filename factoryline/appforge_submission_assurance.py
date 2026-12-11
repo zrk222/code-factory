@@ -20,6 +20,7 @@ import os
 import tempfile
 
 from .app_review_gate import SCHEMA as APP_REVIEW_SCHEMA
+from .appforge_evidence_kit import DOSSIER_INPUT_SCHEMA, DOSSIER_LANES as _DOSSIER_LANES
 from .appforge_quality_audit import RECEIPT_SCHEMA as QUALITY_AUDIT_SCHEMA
 from .appforge_store_media import RECEIPT_SCHEMA as STORE_MEDIA_SCHEMA
 from .revenueforge import AUTHORITY, RevenueForgeError
@@ -915,6 +916,474 @@ def _project_receipts(
         ):
             invalid.append(path.relative_to(workspace).as_posix())
     return current
+
+
+DOSSIER_SCHEMA = "factory.receipt.appforge-dossier.v1"
+OUTCOME_PLAN_SCHEMA = "factory.appforge.outcome-plan.v1"
+OUTCOME_LABELS_SCHEMA = "factory.appforge.outcome-labels.v1"
+_DOSSIER_STATES = {"ready", "blocked", "missing", "stale"}
+
+
+def _dossier_error(message: str) -> RevenueForgeError:
+    return RevenueForgeError("APPFORGE_DOSSIER_INVALID", message)
+
+
+def _bound_dossier_object(root: Path, reference: object) -> tuple[dict, str]:
+    from .runtime_audit_process import bounded_file_sha256
+
+    if not isinstance(reference, dict) or set(reference) != {"path", "sha256"}:
+        raise _dossier_error("every dossier object needs a path and SHA-256")
+    relative = Path(_text(reference["path"], "dossier object path", limit=600))
+    if relative.is_absolute():
+        raise _dossier_error(
+            "dossier object paths must be portable and workspace-relative"
+        )
+    source = _local(root, relative)
+    try:
+        actual, raw = bounded_file_sha256(source, MAX_BYTES, include_bytes=True)
+        value = json.loads(raw)
+    except (OSError, ValueError, RecursionError) as exc:
+        raise _dossier_error("dossier object is not bounded JSON") from exc
+    if actual != _digest(reference["sha256"], "dossier object hash") or not isinstance(
+        value, dict
+    ):
+        raise _dossier_error("dossier object does not match its committed bytes")
+    return value, actual
+
+
+def _sarif_ready(value: dict) -> bool:
+    runs = value.get("runs")
+    if not isinstance(runs, list) or not runs:
+        return False
+    for run in runs:
+        if not isinstance(run, dict) or not isinstance(run.get("results"), list):
+            return False
+        if not _sarif_scan_complete(run):
+            return False
+        for result in run["results"]:
+            fingerprints = (
+                result.get("partialFingerprints", {})
+                if isinstance(result, dict)
+                else {}
+            )
+            if not isinstance(fingerprints, dict) or not (
+                fingerprints.get("factoryFinding/v1")
+                or fingerprints.get("factoryNativeIdentity/v1")
+            ):
+                return False
+    return True
+
+
+def _sarif_scan_complete(run: dict) -> bool:
+    tool, props, invocations = (
+        run.get("tool"),
+        run.get("properties"),
+        run.get("invocations"),
+    )
+    driver = tool.get("driver") if isinstance(tool, dict) else None
+    return (
+        isinstance(driver, dict)
+        and driver.get("name") == "Code Factory"
+        and isinstance(props, dict)
+        and props.get("state") == props.get("verdict") == "PASS"
+        and isinstance(invocations, list)
+        and bool(invocations)
+        and all(
+            isinstance(item, dict) and item.get("executionSuccessful") is True
+            for item in invocations
+        )
+    )
+
+
+def _dossier_artifact_state(
+    root: Path, lane: str, artifact: dict, path: Path, binaries: dict
+) -> str:
+    if lane == "mobile":
+        from .appforge_mobile_evidence import verify_mobile_evidence_receipt
+
+        receipt = verify_mobile_evidence_receipt(root, path)
+        observed = (
+            {
+                item["platforms"][0]: item.get("binary_sha256")
+                for item in artifact["reports"]
+                if item.get("artifact_binding") == "VERIFIED_ARTIFACT_BINDING"
+            }
+            if receipt["ok"]
+            else {}
+        )
+        return "ready" if observed == binaries else "stale"
+    if lane == "release_contract":
+        from .release_contract import verify_release_contract
+
+        result = verify_release_contract(
+            root, artifact.get("feature", ""), path, {"appforge:mobile-evidence"}
+        )
+        return "ready" if result["ok"] else "blocked"
+    if lane == "hsf":
+        from .studio_evidence import verify_hsf_decision
+
+        try:
+            decision = verify_hsf_decision(root, _local(root, path))
+        except (OSError, ValueError, KeyError, TypeError):
+            return "stale"
+        return "ready" if decision.get("state") == "active" else "blocked"
+    ready_tests = {
+        "first_proof": _first_proof_ready,
+        "factoryline_sarif": _sarif_ready,
+        "prestige": _prestige_dossier_ready,
+        "saas": lambda value: value.get("verdict") == "verified"
+        and _valid_receipt(value, SAAS_PROOF_SCHEMA),
+    }
+    check = ready_tests.get(lane)
+    return "blocked" if check and not check(artifact) else "ready"
+
+
+def _prestige_dossier_ready(value: dict) -> bool:
+    if value.get("schema") == QUALITY_AUDIT_SCHEMA:
+        return (
+            _valid_receipt(value, QUALITY_AUDIT_SCHEMA)
+            and value.get("marker") == "APPFORGE_QUALITY_AUDIT_READY"
+            and value.get("ok") is True
+        )
+    challenge = value.get("source_challenge")
+    return (
+        value.get("passed") is True
+        and value.get("findings") == []
+        and isinstance(challenge, dict)
+        and challenge.get("passed") is True
+    )
+
+
+def _first_proof_ready(value: dict) -> bool:
+    from . import compat_sha
+
+    return value.get("status") == "CAUGHT" and value.get(
+        "receipt_sha256"
+    ) == compat_sha(
+        {key: item for key, item in value.items() if key != "receipt_sha256"}
+    )
+
+
+def _dossier_identity_matches(name: str, artifact: dict, candidate: dict) -> bool:
+    claimed = artifact.get("candidate", artifact.get("release_candidate"))
+    if claimed is None:
+        return name not in {"mobile", "saas", "release_contract"}
+    if name == "release_contract":
+        return isinstance(claimed, dict) and (
+            claimed.get("source_commit"),
+            claimed.get("source_version"),
+        ) == (candidate["source_commit"], candidate["version"])
+    return claimed == candidate
+
+
+def _dossier_lane(
+    root: Path, name: str, row: object, candidate: dict, binaries: dict
+) -> dict:
+    if not isinstance(row, dict) or set(row) != {
+        "state",
+        "candidate",
+        "binaries",
+        "artifact",
+    }:
+        raise _dossier_error(
+            f"{name}: evidence needs state, candidate, binaries and artifact"
+        )
+    state = row["state"]
+    if not isinstance(state, str) or state not in _DOSSIER_STATES:
+        raise _dossier_error(f"{name}: unsupported evidence state")
+    if row["candidate"] != candidate or row["binaries"] != binaries:
+        raise _dossier_error(f"{name}: candidate or binary mismatch")
+    if state == "missing" and row["artifact"] is None:
+        return row
+    artifact, _ = _bound_dossier_object(root, row["artifact"])
+    schema = (
+        artifact.get("version")
+        if name == "factoryline_sarif"
+        else artifact.get("schema")
+    )
+    if not isinstance(schema, str) or schema not in _DOSSIER_LANES[name]:
+        raise _dossier_error(f"{name}: wrong proof schema")
+    if not _dossier_identity_matches(name, artifact, candidate):
+        raise _dossier_error(f"{name}: the attached proof names another candidate")
+    if (
+        "source_commit" in artifact
+        and artifact["source_commit"] != candidate["source_commit"]
+    ):
+        raise _dossier_error(f"{name}: the attached proof names another source commit")
+    derived = _dossier_artifact_state(
+        root, name, artifact, Path(row["artifact"]["path"]), binaries
+    )
+    return {**row, "state": derived if state == "ready" else state}
+
+
+def _dossier_intent_binding(root: Path, lanes: dict) -> None:
+    from .specforge_packet import (
+        delivery_state_findings,
+        specforge_digest as spec_sha,
+        delivery_packet_findings,
+        validate_delivery_packet,
+    )
+
+    spec_row, forge_row = lanes["specline"], lanes["forgeline"]
+    if spec_row["state"] != "ready":
+        if forge_row["state"] == "ready":
+            forge_row["state"] = "stale"
+        return
+    spec, _ = _bound_dossier_object(root, spec_row["artifact"])
+    validate_delivery_packet(spec)
+    if delivery_packet_findings(spec):
+        spec_row["state"] = "blocked"
+    if forge_row["state"] == "ready":
+        forge, _ = _bound_dossier_object(root, forge_row["artifact"])
+        if spec_row["state"] != "ready" or delivery_state_findings(
+            spec, forge, spec_sha(spec["intent"])
+        ):
+            forge_row["state"] = "stale"
+
+
+def _dossier_root(value: dict) -> str:
+    from .privacy import merkle_root
+
+    header = {
+        key: row for key, row in value.items() if key not in {"lanes", "root_sha256"}
+    }
+    leaves = [_sha({"header": header})]
+    leaves.extend(
+        _sha({"lane": name, "evidence": row}) for name, row in value["lanes"].items()
+    )
+    return merkle_root(leaves)
+
+
+def _previous_dossier(
+    root: Path, ref: object, candidate: dict
+) -> tuple[str | None, dict]:
+    if ref is None:
+        return None, {}
+    prior, _ = _bound_dossier_object(root, ref)
+    if prior.get("schema") != DOSSIER_SCHEMA or not isinstance(
+        prior.get("lanes"), dict
+    ):
+        raise _dossier_error("predecessor must be a sealed AppForge dossier")
+    before = _candidate(prior.get("candidate"), "predecessor")
+    if before["bundle_identifier"] != candidate["bundle_identifier"] or (
+        before["version"],
+        before["build_number"],
+    ) == (candidate["version"], candidate["build_number"]):
+        raise _dossier_error("predecessor must be a different build of this product")
+    previous_root = _dossier_root(prior)
+    if previous_root != prior.get("root_sha256") or set(prior["lanes"]) != set(
+        _DOSSIER_LANES
+    ):
+        raise _dossier_error("predecessor commitment is invalid")
+    return previous_root, {
+        name: row.get("state")
+        for name, row in prior["lanes"].items()
+        if isinstance(row, dict)
+    }
+
+
+def _dossier_payload(root: Path, manifest: dict) -> dict:
+    fields = {"schema", "candidate", "binaries", "lanes", "previous"}
+    if set(manifest) != fields or not isinstance(manifest["binaries"], dict):
+        raise _dossier_error(
+            "dossier input needs candidate, binaries, lanes and explicit predecessor"
+        )
+    candidate = _candidate(manifest["candidate"], "candidate")
+    binaries = {
+        platform: _digest(digest, "binary SHA-256")
+        for platform, digest in manifest["binaries"].items()
+    }
+    if not binaries or set(binaries) - {"ios", "android"}:
+        raise _dossier_error("dossier binaries must identify iOS and/or Android")
+    declared = manifest["lanes"]
+    if not isinstance(declared, dict) or set(declared) != set(_DOSSIER_LANES):
+        raise _dossier_error(
+            "every dossier lane must be present, including missing lanes"
+        )
+    previous_root, previous_states = _previous_dossier(
+        root, manifest["previous"], candidate
+    )
+    lanes = {
+        name: _dossier_lane(root, name, row, candidate, binaries)
+        for name, row in declared.items()
+    }
+    _dossier_intent_binding(root, lanes)
+    regressions = sorted(
+        name
+        for name, row in lanes.items()
+        if row["state"] != "ready" and previous_states.get(name) == "ready"
+    )
+    core = {
+        "schema": DOSSIER_SCHEMA,
+        "candidate": candidate,
+        "binaries": binaries,
+        "lanes": lanes,
+        "previous": manifest["previous"],
+        "previous_root_sha256": previous_root,
+        "regressions": regressions,
+    }
+    return {**core, "root_sha256": _dossier_root(core)}
+
+
+def appforge_dossier(
+    root: Path,
+    path: Path,
+    *,
+    out: Path | None = None,
+    expected_root: str | None = None,
+    cert_identity: str | None = None,
+    cert_oidc_issuer: str | None = None,
+) -> dict:
+    """Seal an evidence graph or verify it against an independently supplied anchor."""
+    workspace = root.resolve()
+    if out is not None:
+        manifest, _ = _read_json(workspace, path, schema=DOSSIER_INPUT_SCHEMA)
+        sealed = _dossier_payload(workspace, manifest)
+        _atomic_json(_local(workspace, out, exists=False), sealed, exclusive=True)
+        checked = "sealed_local"
+    else:
+        sealed, source = _read_json(workspace, path, schema=DOSSIER_SCHEMA)
+        checked = _verify_dossier_anchor(
+            source, sealed, expected_root, cert_identity, cert_oidc_issuer
+        )
+        manifest = {
+            key: sealed.get(key)
+            for key in ("candidate", "binaries", "lanes", "previous")
+        }
+        manifest["schema"] = DOSSIER_INPUT_SCHEMA
+        if _dossier_payload(workspace, manifest) != sealed:
+            raise _dossier_error(
+                "dossier evidence or continuity differs from the sealed record"
+            )
+    ready = all(row["state"] == "ready" for row in sealed["lanes"].values())
+    marker = {
+        "sealed_local": "APPFORGE_DOSSIER_SEALED",
+        "trusted_merkle_root": "APPFORGE_DOSSIER_VERIFIED",
+        "sigstore_identity": "APPFORGE_DOSSIER_VERIFIED",
+    }[checked]
+    return {
+        **sealed,
+        "ok": ready,
+        "marker": marker if ready else "APPFORGE_DOSSIER_REVIEW_REQUIRED",
+        "verification": checked,
+    }
+
+
+def _verify_dossier_anchor(
+    source: Path,
+    sealed: dict,
+    expected_root: str | None,
+    identity: str | None,
+    issuer: str | None,
+) -> str:
+    from .signed_receipts import SignedReceiptError, verify_receipt
+
+    if identity or issuer:
+        if not identity or not issuer:
+            raise _dossier_error("Sigstore verification needs both identity and issuer")
+        try:
+            result = verify_receipt(
+                source, cert_identity=identity, cert_oidc_issuer=issuer
+            )
+        except SignedReceiptError as exc:
+            raise _dossier_error(str(exc)) from exc
+        if result.verdict != "SIGSTORE_IDENTITY_VERIFIED":
+            raise _dossier_error(
+                "the dossier does not have a verified Sigstore signature"
+            )
+        return "sigstore_identity"
+    if not expected_root or _digest(expected_root, "trusted root") != sealed.get(
+        "root_sha256"
+    ):
+        raise _dossier_error(
+            "provide a matching independently trusted Merkle root or Sigstore identity"
+        )
+    return "trusted_merkle_root"
+
+
+def _outcome_predictions(plan: dict) -> dict[str, bool]:
+    expectation = plan.get("predictions")
+    if (
+        set(plan) != {"schema", "predictions"}
+        or not isinstance(expectation, dict)
+        or not 1 <= len(expectation) <= 2000
+    ):
+        raise _dossier_error("freeze 1-2000 dossier-root predictions")
+    if any(
+        not isinstance(flag, bool) or _digest(root, "predicted dossier root") != root
+        for root, flag in expectation.items()
+    ):
+        raise _dossier_error(
+            "each frozen prediction needs a lowercase dossier root and boolean"
+        )
+    return expectation
+
+
+def evaluate_appforge_outcomes(
+    root: Path, plan_path: Path, labels_path: Path, plan_sha256: str
+) -> dict:
+    """Reconcile opt-in release outcomes against predictions frozen before labels."""
+    plan, path = _read_json(root, plan_path, schema=OUTCOME_PLAN_SCHEMA)
+    if file_sha256(path) != _digest(plan_sha256, "preregistered outcome plan digest"):
+        raise _dossier_error("outcome plan differs from the preregistered bytes")
+    predictions = _outcome_predictions(plan)
+    labels, _ = _read_json(root, labels_path, schema=OUTCOME_LABELS_SCHEMA)
+    rows = labels.get("outcomes")
+    if (
+        set(labels) != {"schema", "plan_sha256", "outcomes"}
+        or labels["plan_sha256"] != plan_sha256
+        or not isinstance(rows, dict)
+        or set(rows) - set(predictions)
+    ):
+        raise _dossier_error("outcomes must match the registered cohort")
+    decided = {key: _consented_outcome(value) for key, value in rows.items()}
+    tp = sum(predictions[key] and value for key, value in decided.items())
+    fp = sum(predictions[key] and not value for key, value in decided.items())
+    misses = sorted(
+        key for key, value in decided.items() if value and not predictions[key]
+    )
+    return {
+        "schema": "factory.appforge.outcome-evaluation.v1",
+        "marker": "APPFORGE_OUTCOMES_MEASURED",
+        "ok": len(rows) == len(predictions),
+        "plan_sha256": plan_sha256,
+        "registered": len(predictions),
+        "decided": len(rows),
+        "unobserved": len(predictions) - len(rows),
+        "precision": {"numerator": tp, "denominator": tp + fp},
+        "recall": {"numerator": tp, "denominator": tp + len(misses)},
+        "missed_dossier_roots": misses,
+        "claim_boundary": "Precision and recall use consented observed labels. Unobserved releases remain in the frozen denominator.",
+    }
+
+
+def _consented_outcome(value: object) -> bool:
+    if (
+        not isinstance(value, dict)
+        or set(value) != {"consent", "outcome", "guidelines"}
+        or value.get("consent") is not True
+    ):
+        raise _dossier_error(
+            "each outcome must be opt-in and contain only the store result and guideline identifiers"
+        )
+    outcome, guidelines = value["outcome"], value["guidelines"]
+    if (
+        outcome not in ("approved", "rejected")
+        or not isinstance(guidelines, list)
+        or len(guidelines) > 12
+    ):
+        raise _dossier_error("unsupported store outcome")
+    if any(
+        not isinstance(item, str)
+        or not item
+        or len(item) > 18
+        or not all(char.isdigit() or char in ".()-" for char in item)
+        for item in guidelines
+    ):
+        raise _dossier_error("retain only short structured guideline identifiers")
+    if (outcome == "rejected") != bool(guidelines):
+        raise _dossier_error("rejections require guideline identifiers")
+    return outcome == "rejected"
 
 
 def submission_assurance_projection(

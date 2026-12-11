@@ -1,10 +1,4 @@
-"""Offline assurance receipts for recorded LangGraph resume paths.
-
-The bridge intentionally does not import LangGraph or invoke an application.
-Teams record hash-only transitions in their own test harness, then compare a
-reference receipt with a separately captured resume receipt.  The result is a
-bounded proof artifact, not a claim about production resilience.
-"""
+"""Declared and locally observed LangGraph receipts with offline replay."""
 
 from __future__ import annotations
 
@@ -15,6 +9,7 @@ import json
 from pathlib import Path
 import re
 import tempfile
+from time import monotonic
 from typing import Any
 
 from .graph_forensics import (
@@ -267,7 +262,9 @@ class LangGraphTransitionRecorder:
             "state_keys": sorted(set(before) | set(after)),
         }
 
-    def seal(self, root: Path, out: Path | str) -> dict[str, object]:
+    def seal(
+        self, root: Path, out: Path | str, *, candidate_sha256: str | None = None
+    ) -> dict[str, object]:
         """Seal the recorded steps below one explicit workspace root."""
         workspace = Path(root).resolve()
         if not workspace.is_dir():
@@ -295,7 +292,7 @@ class LangGraphTransitionRecorder:
                 )
                 temporary = Path(handle.name)
             sealed = seal_graph_lineage(
-                self.run_id, self.graph_id, temporary, destination
+                self.run_id, self.graph_id, temporary, destination, candidate_sha256
             )
         except GraphForensicsError as exc:
             raise LangGraphAssuranceError(INPUT_MARKER, str(exc)) from exc
@@ -513,3 +510,462 @@ def verify_langgraph_resume_parity(
             "path": str(destination.relative_to(workspace).as_posix()),
         }
     return payload
+
+
+_RUNTIME_SCHEMA = "factory.langgraph-runtime-observation.v1"
+_EVALUATION_SCHEMA = "factory.langgraph-frozen-evaluation.v1"
+_DIGEST = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _digest(value: object, label: str) -> str:
+    if not isinstance(value, str) or not _DIGEST.fullmatch(value):
+        raise LangGraphAssuranceError(INPUT_MARKER, f"{label} must be a SHA-256 digest")
+    return value
+
+
+def _observe_task(
+    event: dict[str, Any],
+    pending: dict[str, str],
+    finished: list[tuple[str, tuple[str, ...]]],
+) -> None:
+    task_id, node = event["id"], event["name"]
+    if "input" in event:
+        if task_id in pending:
+            raise LangGraphAssuranceError(INPUT_MARKER, "duplicate task start")
+        pending[task_id] = node
+    elif (
+        pending.pop(task_id, None) == node
+        and not event["error"]
+        and not event["interrupts"]
+    ):
+        finished.append((node, tuple(_state(event["result"], "task result"))))
+    else:
+        raise LangGraphAssuranceError(
+            INPUT_MARKER, "task failed, interrupted, or lacked a start"
+        )
+
+
+def _record_checkpoint_tasks(
+    recorder: LangGraphTransitionRecorder,
+    finished: list[tuple[str, tuple[str, ...]]],
+    before: dict[str, Any],
+    after: dict[str, Any],
+    checkpoint_id: str,
+    step: int,
+) -> None:
+    keys = [key for _, writes in finished for key in writes]
+    changed = {
+        key
+        for key in before.keys() | after.keys()
+        if _sha(before.get(key, _MISSING)) != _sha(after.get(key, _MISSING))
+    }
+    if (
+        len(set(keys)) != len(keys)
+        or not changed <= set(keys)
+        or not set(keys) <= after.keys()
+    ):
+        raise LangGraphAssuranceError(
+            INPUT_MARKER, "checkpoint writes cannot be attributed to individual tasks"
+        )
+    for node, writes in sorted(finished):
+        observed = {**before, **{key: after[key] for key in writes}}
+        recorder.record_transition(
+            node,
+            superstep=step,
+            checkpoint_id=checkpoint_id,
+            before_state=before,
+            after_state=observed,
+            decision={"route": node, "reason": "observed_task"},
+        )
+
+
+def _checkpoint_observation(
+    recorder: LangGraphTransitionRecorder,
+    checkpoint: dict[str, Any] | None,
+    event: dict[str, Any],
+    finished: list[tuple[str, tuple[str, ...]]],
+) -> dict[str, Any]:
+    config = event["config"]["configurable"]
+    checkpoint_id = _identifier(config["checkpoint_id"], "checkpoint_id")
+    step = event["metadata"]["step"]
+    before = _state(checkpoint["values"], "previous checkpoint") if checkpoint else {}
+    after = _state(event["values"], "checkpoint")
+    if len(_canonical(after)) > 1_000_000:
+        raise LangGraphAssuranceError(INPUT_MARKER, "checkpoint exceeds state budget")
+    if checkpoint is not None:
+        previous = checkpoint["config"]["configurable"]
+        parent = (event["parent_config"] or {}).get("configurable", {})
+        if any(
+            parent.get(key) != previous[key]
+            for key in ("checkpoint_id", "checkpoint_ns", "thread_id")
+        ) or any(
+            config[key] != previous[key] for key in ("checkpoint_ns", "thread_id")
+        ):
+            raise LangGraphAssuranceError(
+                INPUT_MARKER, "checkpoint parent or thread differs"
+            )
+    if finished:
+        _record_checkpoint_tasks(recorder, finished, before, after, checkpoint_id, step)
+    return {
+        "checkpoint_id": checkpoint_id,
+        "checkpoint_namespace_sha256": _sha(config["checkpoint_ns"]),
+        "state_sha256": _sha(after),
+        "step": step,
+    }
+
+
+def _runtime_paths(root: Path, out: Path | str) -> tuple[Path, Path]:
+    destination = _inside(root, out, "out", must_exist=False)
+    lineage_path = _inside(
+        root,
+        destination.with_suffix(".lineage.json").relative_to(root),
+        "runtime lineage output",
+        must_exist=False,
+    )
+    if destination == lineage_path or destination.exists() or lineage_path.exists():
+        raise LangGraphAssuranceError(
+            INPUT_MARKER, "runtime and lineage require distinct new paths"
+        )
+    return destination, lineage_path
+
+
+def _runtime_receipt(
+    recorder: LangGraphTransitionRecorder,
+    root: Path,
+    out: Path | str,
+    candidate: str,
+    namespace: str,
+    stream: Iterable[tuple[str, dict[str, Any]]],
+    max_events: int,
+    max_seconds: float,
+    *,
+    terminal_required: bool,
+) -> dict[str, Any]:
+    destination, lineage_path = _runtime_paths(root, out)
+    checkpoint = None
+    start_mode = None
+    pending: dict[str, str] = {}
+    finished: list[tuple[str, tuple[str, ...]]] = []
+    checkpoints: list[dict[str, Any]] = []
+    start = monotonic()
+    events = 0
+    try:
+        for mode, event in stream:
+            events += 1
+            if events > max_events or monotonic() - start > max_seconds:
+                raise LangGraphAssuranceError(
+                    "LANGGRAPH_RUNTIME_BUDGET_EXCEEDED", "stream budget exceeded"
+                )
+            if mode == "tasks":
+                _observe_task(event, pending, finished)
+                continue
+            if mode != "checkpoints":
+                raise LangGraphAssuranceError(INPUT_MARKER, "unexpected stream event")
+            if pending:
+                raise LangGraphAssuranceError(
+                    INPUT_MARKER, "checkpoint has unfinished tasks"
+                )
+            if checkpoint is None:
+                start_mode = (
+                    "new_input"
+                    if event["metadata"]["source"] == "input"
+                    else "checkpoint_resume"
+                )
+            checkpoints.append(
+                _checkpoint_observation(recorder, checkpoint, event, finished)
+            )
+            finished.clear()
+            checkpoint = event
+    finally:
+        close = getattr(stream, "close", None)
+        if close is not None:
+            close()
+    elapsed = monotonic() - start
+    if elapsed > max_seconds:
+        raise LangGraphAssuranceError(
+            "LANGGRAPH_RUNTIME_BUDGET_EXCEEDED", "stream budget exceeded"
+        )
+    if (
+        not checkpoints
+        or pending
+        or finished
+        or (terminal_required and checkpoint["next"])
+    ):
+        raise LangGraphAssuranceError(
+            INPUT_MARKER, "stream ended without the required checkpoint"
+        )
+    relative_lineage = lineage_path.relative_to(root).as_posix()
+    lineage = recorder.seal(root, relative_lineage, candidate_sha256=candidate)[
+        "lineage"
+    ]
+    core = {
+        "schema": _RUNTIME_SCHEMA,
+        "evidence_source": "local_in_process_stream",
+        "external_runtime_attestation": False,
+        "graph_id": recorder.graph_id,
+        "run_id": recorder.run_id,
+        "candidate_sha256": candidate,
+        "namespace": namespace,
+        "event_count": events,
+        "max_events": max_events,
+        "max_seconds": max_seconds,
+        "elapsed_ms": round(elapsed * 1000, 3),
+        "checkpoints": checkpoints,
+        "start_mode": start_mode,
+        "terminal": not checkpoint["next"],
+        "output_sha256": checkpoints[-1]["state_sha256"],
+        "lineage_path": relative_lineage,
+        "lineage_sha256": lineage["lineage_sha256"],
+    }
+    receipt = {**core, "runtime_sha256": _sha(core)}
+    _atomic_json(destination, receipt)
+    return receipt
+
+
+def observe_langgraph_run(
+    root: Path,
+    out: Path | str,
+    *,
+    graph_id: str,
+    run_id: str,
+    candidate_sha256: str,
+    namespace: str,
+    stream: Iterable[tuple[str, dict[str, Any]]],
+    max_events: int = 128,
+    max_seconds: float = 5,
+    terminal_required: bool = True,
+) -> dict[str, Any]:
+    """Consume a caller-owned v1 checkpoint/task stream with cooperative bounds."""
+    if type(max_events) is not int or not 1 <= max_events <= 2048:
+        raise LangGraphAssuranceError(
+            INPUT_MARKER, "max_events must be between 1 and 2048"
+        )
+    if type(max_seconds) not in (int, float) or not 0 < max_seconds <= 60:
+        raise LangGraphAssuranceError(
+            INPUT_MARKER, "max_seconds must be between 0 and 60"
+        )
+    return _runtime_receipt(
+        LangGraphTransitionRecorder(graph_id, run_id),
+        Path(root).resolve(),
+        out,
+        _digest(candidate_sha256, "candidate_sha256"),
+        _identifier(namespace, "namespace"),
+        stream,
+        max_events,
+        max_seconds,
+        terminal_required=terminal_required,
+    )
+
+
+def _read_runtime(root: Path, path: Path | str) -> dict[str, Any]:
+    source = _inside(root, path, "runtime receipt", must_exist=True)
+    try:
+        with source.open("rb") as handle:
+            data = handle.read(2_000_001)
+        if len(data) > 2_000_000:
+            raise ValueError("oversized receipt")
+        receipt = json.loads(data)
+        sealed = receipt.pop("runtime_sha256")
+        if receipt["schema"] != _RUNTIME_SCHEMA or sealed != _sha(receipt):
+            raise ValueError("receipt seal differs")
+        lineage_file = _inside(
+            root, receipt["lineage_path"], "lineage", must_exist=True
+        )
+        lineage = verify_graph_lineage(
+            lineage_file, expected_candidate_sha256=receipt["candidate_sha256"]
+        )
+        if not lineage["valid"] or any(
+            lineage[key] != receipt[key]
+            for key in ("lineage_sha256", "run_id", "graph_id")
+        ):
+            raise ValueError("runtime lineage differs")
+        return {**receipt, "runtime_sha256": sealed}
+    except (
+        GraphForensicsError,
+        OSError,
+        TypeError,
+        ValueError,
+        KeyError,
+        AttributeError,
+    ) as exc:
+        raise LangGraphAssuranceError(
+            INPUT_MARKER, "runtime receipt failed verification"
+        ) from exc
+
+
+def freeze_langgraph_evaluation(
+    root: Path,
+    out: Path | str,
+    *,
+    graph_id: str,
+    candidate_sha256: str,
+    namespace: str,
+    runs: Mapping[str, str],
+    expected_nodes: list[str],
+    expected_output_sha256: str,
+) -> dict[str, Any]:
+    """Register every run and the exact-output rubric before collecting observations."""
+    if not 2 <= len(runs) <= 64 or not 1 <= len(expected_nodes) <= 400:
+        raise LangGraphAssuranceError(
+            INPUT_MARKER, "register 2-64 runs and 1-400 expected nodes"
+        )
+    root = Path(root).resolve()
+    paths = {
+        _identifier(run, "run_id"): _inside(
+            root, path, "runtime receipt", must_exist=False
+        )
+        .relative_to(root)
+        .as_posix()
+        for run, path in runs.items()
+    }
+    out = _inside(root, out, "out", must_exist=False)
+    if any((root / path).exists() for path in paths.values()):
+        raise LangGraphAssuranceError(INPUT_MARKER, "run receipts already exist")
+    if (
+        len(set(paths.values())) != len(paths)
+        or out.relative_to(root).as_posix() in paths.values()
+    ):
+        raise LangGraphAssuranceError(
+            INPUT_MARKER, "plan and run receipt paths must be distinct"
+        )
+    core = {
+        "schema": _EVALUATION_SCHEMA,
+        "graph_id": _identifier(graph_id, "graph_id"),
+        "candidate_sha256": _digest(candidate_sha256, "candidate_sha256"),
+        "namespace": _identifier(namespace, "namespace"),
+        "runs": paths,
+        "expected_nodes": [_identifier(node, "node_id") for node in expected_nodes],
+        "expected_output_sha256": _digest(
+            expected_output_sha256, "expected_output_sha256"
+        ),
+    }
+    receipt = {**core, "plan_sha256": _sha(core)}
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with out.open("x", encoding="utf-8") as handle:
+        json.dump(receipt, handle, sort_keys=True)
+    return receipt
+
+
+def _read_evaluation_plan(root: Path, plan: Path | str, plan_sha256: str) -> dict:
+    source = _inside(root, plan, "frozen plan", must_exist=True)
+    try:
+        with source.open("rb") as handle:
+            data = handle.read(100_001)
+        if len(data) > 100_000:
+            raise ValueError("oversized plan")
+        core = json.loads(data)
+        sealed = core.pop("plan_sha256")
+        if (
+            core["schema"] != _EVALUATION_SCHEMA
+            or sealed != plan_sha256
+            or sealed != _sha(core)
+        ):
+            raise ValueError("plan seal differs")
+    except (OSError, TypeError, ValueError, KeyError, AttributeError) as exc:
+        raise LangGraphAssuranceError(
+            INPUT_MARKER, "frozen plan failed verification"
+        ) from exc
+    return core
+
+
+def _evaluate_runtime_slot(root: Path, core: dict, run: str, path: str) -> dict:
+    invalid = {"run_id": run, "status": "INVALID"}
+    try:
+        if not _inside(root, path, "runtime receipt", must_exist=False).is_file():
+            return {"run_id": run, "status": "MISSING"}
+        receipt = _read_runtime(root, path)
+        lineage = verify_graph_lineage(
+            _inside(root, receipt["lineage_path"], "lineage", must_exist=True)
+        )
+    except (LangGraphAssuranceError, ValueError, OSError):
+        return invalid
+    if receipt["run_id"] != run or any(
+        receipt[key] != core[key]
+        for key in ("graph_id", "candidate_sha256", "namespace")
+    ):
+        return invalid
+    checks = {
+        "terminal_checkpoint": receipt["terminal"],
+        "expected_nodes": [step["node_id"] for step in lineage["steps"]]
+        == core["expected_nodes"],
+        "expected_output": receipt["output_sha256"] == core["expected_output_sha256"],
+    }
+    return {
+        "run_id": run,
+        "status": "PASS" if all(checks.values()) else "FAIL",
+        "checks": checks,
+        "runtime_sha256": receipt["runtime_sha256"],
+    }
+
+
+def evaluate_langgraph_runs(
+    root: Path, plan: Path | str, *, plan_sha256: str
+) -> dict[str, Any]:
+    """Score every frozen slot without executing code or mutating checkpoints."""
+    root = Path(root).resolve()
+    core = _read_evaluation_plan(root, plan, plan_sha256)
+    rows = [
+        _evaluate_runtime_slot(root, core, run, path)
+        for run, path in sorted(core["runs"].items())
+    ]
+    counts = {
+        status.lower(): sum(row["status"] == status for row in rows)
+        for status in ("PASS", "FAIL", "MISSING", "INVALID")
+    }
+    result = {
+        "schema": _EVALUATION_SCHEMA,
+        "marker": "LANGGRAPH_EVALUATION_PASSED"
+        if counts["pass"] == len(rows)
+        else "LANGGRAPH_EVALUATION_BLOCKED",
+        "plan_sha256": plan_sha256,
+        "registered": len(rows),
+        "counts": counts,
+        "rows": rows,
+        "precision": None,
+        "rubric": "exact terminal output digest and node order",
+        "authority": AUTHORITY,
+    }
+    return {**result, "evaluation_sha256": _sha(result)}
+
+
+def replay_langgraph_runs(
+    root: Path,
+    reference_path: Path | str,
+    observed_path: Path | str,
+    *,
+    expected_nodes: list[str],
+) -> dict[str, Any]:
+    """Diff two locally observed runs and check identity, terminal output and node order."""
+    root = Path(root).resolve()
+    reference = _read_runtime(root, reference_path)
+    observed = _read_runtime(root, observed_path)
+    baseline, candidate, comparison, self_comparison = _verified_comparison(
+        _inside(root, reference["lineage_path"], "reference lineage", must_exist=True),
+        _inside(root, observed["lineage_path"], "observed lineage", must_exist=True),
+    )
+    result = _assurance_payload(baseline, candidate, comparison, self_comparison)
+    checks = {
+        "graph_diff": result["verdict"] == "VERIFIED",
+        "independent_runs": reference["run_id"] != observed["run_id"],
+        "candidate_and_namespace": all(
+            reference[key] == observed[key] for key in ("candidate_sha256", "namespace")
+        ),
+        "terminal_checkpoints": reference["terminal"] and observed["terminal"],
+        "matching_output": reference["output_sha256"] == observed["output_sha256"],
+        "expected_node_order": all(
+            [step["node_id"] for step in lineage["steps"]] == expected_nodes
+            for lineage in (baseline, candidate)
+        ),
+    }
+    core = {
+        "schema": "factory.langgraph-runtime-replay.v1",
+        "marker": PARITY_MARKER if all(checks.values()) else DIVERGENCE_MARKER,
+        "invariants": checks,
+        "reference_runtime_sha256": reference["runtime_sha256"],
+        "observed_runtime_sha256": observed["runtime_sha256"],
+        "first_divergence": result["first_divergence"],
+        "anomalies": result["anomalies"],
+        "assurance_sha256": result["assurance_sha256"],
+        "authority": AUTHORITY,
+    }
+    return {**core, "replay_sha256": _sha(core)}

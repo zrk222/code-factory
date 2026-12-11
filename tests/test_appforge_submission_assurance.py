@@ -41,6 +41,253 @@ CANDIDATE = {
     "build_number": "200",
     "source_commit": "b" * 40,
 }
+
+
+def _dossier_binding(root, path):
+    return {
+        "path": path.relative_to(root).as_posix(),
+        "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+    }
+
+
+def _dossier_input(root, candidate, *, proof_path=None, previous=None):
+    binaries = {"android": "e" * 64}
+    lanes = {
+        name: {
+            "state": "missing",
+            "candidate": candidate,
+            "binaries": binaries,
+            "artifact": None,
+        }
+        for name in assurance_module._DOSSIER_LANES
+    }
+    if proof_path:
+        lanes["first_proof"].update(
+            state="ready", artifact=_dossier_binding(root, proof_path)
+        )
+    return {
+        "schema": assurance_module.DOSSIER_INPUT_SCHEMA,
+        "candidate": candidate,
+        "binaries": binaries,
+        "lanes": lanes,
+        "previous": _dossier_binding(root, previous) if previous else None,
+    }
+
+
+def test_dossier_rechecks_trusted_root_and_tracks_prior_ready_regression(
+    tmp_path, capsys
+):
+    from factoryline import compat_sha
+
+    proof = {
+        "schema": "factory.first-proof.native.v1",
+        "status": "CAUGHT",
+        "candidate": CANDIDATE,
+    }
+    proof_path = _write(
+        tmp_path / "proof.json", {**proof, "receipt_sha256": compat_sha(proof)}
+    )
+    old_input = _write(
+        tmp_path / "previous-input.json",
+        _dossier_input(tmp_path, CANDIDATE, proof_path=proof_path),
+    )
+    old = tmp_path / "previous.json"
+    initial = assurance_module.appforge_dossier(tmp_path, old_input, out=old)
+    assert initial["lanes"]["first_proof"]["state"] == "ready"
+    candidate = {**CANDIDATE, "version": "2.1.0", "build_number": "201"}
+    current_input = _write(
+        tmp_path / "dossier-input.json",
+        _dossier_input(tmp_path, candidate, previous=old),
+    )
+    current = tmp_path / "dossier.json"
+    sealed = assurance_module.appforge_dossier(tmp_path, current_input, out=current)
+    assert sealed["previous_root_sha256"] == initial["root_sha256"]
+    assert sealed["regressions"] == ["first_proof"]
+    assert (
+        main(
+            [
+                "appforge",
+                "dossier",
+                str(current),
+                "--root",
+                str(tmp_path),
+                "--expected-root",
+                sealed["root_sha256"],
+                "--json",
+            ]
+        )
+        == 1
+    )
+    replay = json.loads(capsys.readouterr().out)
+    assert replay["marker"] == "APPFORGE_DOSSIER_REVIEW_REQUIRED"
+    assert replay["verification"] == "trusted_merkle_root"
+    with pytest.raises(RevenueForgeError, match="independently trusted Merkle root"):
+        assurance_module.appforge_dossier(tmp_path, current, expected_root="0" * 64)
+    with pytest.raises(RevenueForgeError, match="verified Sigstore signature"):
+        assurance_module.appforge_dossier(
+            tmp_path,
+            current,
+            cert_identity="release@example.invalid",
+            cert_oidc_issuer="https://issuer.example.invalid",
+        )
+    _write(old, {"unexpected": "changed"})
+    with pytest.raises(RevenueForgeError, match="committed bytes"):
+        assurance_module.appforge_dossier(
+            tmp_path, current, expected_root=sealed["root_sha256"]
+        )
+
+
+def test_ready_dossier_verifies_after_relocation(tmp_path, capsys):
+    import shutil
+
+    from factoryline import compat_sha
+    from factoryline.appforge_mobile_evidence import verify_mobile_evidence
+    from factoryline.cli_studio import _run_decisions
+    from factoryline.release_contract import _sha as policy_sha
+    from factoryline.specforge_promotion import _sha as spec_sha
+    from factoryline.studio import _decisions_in_force
+    from test_appforge_mobile_evidence import (
+        CANDIDATE as MOBILE,
+        _mobile_release_workflow_fixture,
+    )
+    from test_continuation import _release_contract_fixture
+
+    if shutil.which("hsf") is None:
+        pytest.skip("native HSF is required to compile the dossier fixture")
+    root = tmp_path / "publisher"
+    root.mkdir()
+    candidate, contract, evidence, _ = _mobile_release_workflow_fixture(root)
+    mobile = Path(".factory/appforge/mobile-evidence.json")
+    assert verify_mobile_evidence(root, candidate, contract, evidence, mobile)["ok"]
+    policy, raw = _release_contract_fixture(
+        root, "mobile-release", ["appforge:mobile-evidence"]
+    )
+    raw.pop("policy_digest")
+    raw.update(
+        candidate={
+            "source_commit": MOBILE["source_commit"],
+            "source_version": MOBILE["version"],
+        },
+        evidence={"appforge:mobile-evidence": mobile.as_posix()},
+    )
+    _write(policy, {**raw, "policy_digest": policy_sha(raw)})
+    demo = Path(__file__).resolve().parents[1] / "examples/decision-tables"
+    shutil.copytree(demo, root / "examples/decision-tables")
+    assert _run_decisions(root, None) == 0
+    capsys.readouterr()
+    hsf = _decisions_in_force(root)[0]
+    spec = json.loads((root / "spec.json").read_bytes())
+    proof = {"schema": "factory.first-proof.native.v1", "status": "CAUGHT"}
+    saas = {
+        "schema": assurance_module.SAAS_PROOF_SCHEMA,
+        "verdict": "verified",
+        "release_candidate": MOBILE,
+    }
+    lane_paths = {
+        "mobile": root / mobile,
+        "release_contract": policy,
+        "hsf": root / hsf["receipt"],
+        "specline": root / "spec.json",
+        "forgeline": _write(
+            root / "forge.json",
+            {
+                "schema": "factory.forgeline.delivery-state.v1",
+                "state": "verified",
+                "intent_sha256": spec_sha(spec["intent"]),
+                "gates": dict.fromkeys(spec["required_gates"], True),
+            },
+        ),
+        "first_proof": _write(
+            root / "proof.json", {**proof, "receipt_sha256": compat_sha(proof)}
+        ),
+        "saas": _write(
+            root / "saas.json", {**saas, "receipt_sha256": _receipt_sha(saas)}
+        ),
+        "prestige": _write(
+            root / "design.json",
+            {
+                "schema": "factory.prestige-workflow.v1",
+                "passed": True,
+                "findings": [],
+                "source_challenge": {"passed": True},
+            },
+        ),
+        "factoryline_sarif": _write(
+            root / "audit.sarif",
+            {
+                "version": "2.1.0",
+                "runs": [
+                    {
+                        "tool": {"driver": {"name": "Code Factory"}},
+                        "properties": {"state": "PASS", "verdict": "PASS"},
+                        "invocations": [{"executionSuccessful": True}],
+                        "results": [],
+                    }
+                ],
+            },
+        ),
+    }
+    binaries = {"android": _dossier_binding(root, root / "release.apk")["sha256"]}
+    draft = _dossier_input(root, MOBILE)
+    draft.update(
+        binaries=binaries,
+        lanes={
+            name: {
+                "candidate": MOBILE,
+                "binaries": binaries,
+                "state": "ready",
+                "artifact": _dossier_binding(root, path),
+            }
+            for name, path in lane_paths.items()
+        },
+    )
+    _write(root / "input.json", draft)
+    sealed = assurance_module.appforge_dossier(
+        root, Path("input.json"), out=Path("dossier.json")
+    )
+    assert sealed["ok"], sealed["lanes"]
+    relocated = tmp_path / "recipient"
+    shutil.copytree(root, relocated)
+    checked = assurance_module.appforge_dossier(
+        relocated, Path("dossier.json"), expected_root=sealed["root_sha256"]
+    )
+    assert checked["marker"] == "APPFORGE_DOSSIER_VERIFIED"
+    (relocated / "release.apk").write_bytes(b"tampered")
+    with pytest.raises(RevenueForgeError, match="evidence or continuity differs"):
+        assurance_module.appforge_dossier(
+            relocated, Path("dossier.json"), expected_root=sealed["root_sha256"]
+        )
+
+
+def test_appforge_outcomes_retain_unobserved_rows_and_rejection_misses(tmp_path):
+    positive, missed, pending = "a" * 64, "b" * 64, "c" * 64
+    plan = _write(
+        tmp_path / "plan.json",
+        {
+            "schema": assurance_module.OUTCOME_PLAN_SCHEMA,
+            "predictions": {positive: True, missed: False, pending: True},
+        },
+    )
+    digest = _dossier_binding(tmp_path, plan)["sha256"]
+    labels = _write(
+        tmp_path / "labels.json",
+        {
+            "schema": assurance_module.OUTCOME_LABELS_SCHEMA,
+            "plan_sha256": digest,
+            "outcomes": {
+                key: {"consent": True, "outcome": "rejected", "guidelines": ["2.1"]}
+                for key in (positive, missed)
+            },
+        },
+    )
+    result = assurance_module.evaluate_appforge_outcomes(tmp_path, plan, labels, digest)
+    assert result["registered"] == 3 and result["unobserved"] == 1
+    assert result["recall"] == {"numerator": 1, "denominator": 2}
+    assert result["missed_dossier_roots"] == [missed]
+    with pytest.raises(RevenueForgeError, match="preregistered bytes"):
+        assurance_module.evaluate_appforge_outcomes(tmp_path, plan, labels, "0" * 64)
+
+
 AGENT = {
     "schema": "factory.agent-identity.v1",
     "subject": "assurance-owner",

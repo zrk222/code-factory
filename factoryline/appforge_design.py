@@ -15,7 +15,7 @@ from .revenue_evidence import _atomic_json, _local, _read_json, _seal
 from .app_review_gate import app_review_gate_projection
 from .appforge_quality_audit import quality_audit_projection
 from .appforge_submission_assurance import submission_assurance_projection
-from .appforge_evidence_kit import appforge_init_projection
+from .appforge_evidence_kit import appforge_init_projection, _mobile_workflow
 from .appforge_oracle import appforge_oracle_projection
 from .appforge_eas import appforge_eas_projection
 from .appforge_device_reality import device_reality_projection
@@ -612,6 +612,17 @@ def _design_contract(
         "claim_boundary": "compiled design and review contract; not rendered UI, device proof, accessibility certification, performance proof, or App Review approval",
     }
     contract["brief_sha256"] = hashlib.sha256(source.read_bytes()).hexdigest()
+    if "mobile_workflow" in brief:
+        contract.update(_mobile_workflow(None, None, brief["mobile_workflow"]))
+        contract["disciplines"] = [
+            "platform_design" if name == "swiftui_design" else name
+            for name in DISCIPLINES
+        ]
+        contract["action_summary"] = (
+            "Compile the mobile storyboard and review requirements for the selected targets."
+        )
+        contract["gates"].pop("voiceover_and_focus_required")
+        contract["gates"]["screen_reader_and_focus_required"] = True
     return contract
 
 
@@ -626,7 +637,10 @@ def compile_appforge_design(
     gates = contract["gates"]
     destination = _local(workspace, out_dir, exists=False)
     contract_path = destination / "appforge-design-contract.json"
-    storyboard_path = destination / "ios-storyboard.json"
+    mobile = contract.get("mobile_workflow")
+    storyboard_path = destination / (
+        "mobile-storyboard.json" if mobile else "ios-storyboard.json"
+    )
     skill_path = destination / "APPFORGE_DESIGN_DIRECTOR.md"
     _atomic_json(contract_path, contract)
     _atomic_json(
@@ -635,6 +649,15 @@ def compile_appforge_design(
     )
     skill = f"""# AppForge Design Director\n\n## Ten-second value\nDescribe who the app serves, what they need to accomplish, and how the experience should feel. AppForge turns that intent into a reviewable iOS storyboard, design contract, and exact next checks without hiding uncertainty or taking release authority.\n\n## Start here\n1. **Describe the mission** — audience, primary job, desired emotion, brand constraints, and screen goals.\n2. **Choose a direction** — compare 2-3 materially different concepts; a color swap is not a new direction.\n3. **Review the story** — follow {" -> ".join(NARRATIVE_BEATS)}.\n4. **Inspect every state** — ready, loading, empty, error, success, and offline.\n5. **Approve or revise** — the human keeps design, monetization, release, and publication authority.\n\n## Recognizable actions\n- **Build storyboard**: turn approved intent into ordered screens and user goals.\n- **Review design**: examine visual direction, accessibility, SwiftUI design, motion, gestures, performance, and color psychology.\n- **Check purchase reality**: compare the observed purchase lifecycle with the reviewed product manifest.\n- **Open TestFlight inbox**: normalize an authorized local feedback export without contacting Apple or replying to testers.\n- **Run failure matrix**: challenge ten monetization failure paths; unknown never becomes pass.\n- **Check policy drift**: identify which reviewed conclusions require human reassessment after an official-source hash changes.\n- **Use evidence memory**: retrieve an unexpired, human-approved exact-app lesson as guidance, never as proof of the current build.\n\n## Nanna narrative discipline\nUse story to make the user's journey easier to understand: establish the mission, name the tension, provide guidance, return agency, show transformation, and end with a calm celebration. Each beat must clarify the user's choice or system state. Never manufacture urgency, shame, dependency, or emotional pressure.\n\n## Operating order\n1. Bind the user's audience, job, desired emotion, brand constraints, and screen goals.\n2. Apply the Nanna narrative spine: {" -> ".join(NARRATIVE_BEATS)}.\n3. Present 2-3 design directions before selection; never treat a color swap as a distinct direction.\n4. Compile semantic design tokens, screen storyboard, real system states, and one signature detail per screen.\n5. Review all seven disciplines: {", ".join(DISCIPLINES)}.\n6. Block on missing human intent, gesture-only actions, color-only meaning, inaccessible motion, unmeasured performance claims, or unsupported App Store claims.\n7. End with a human review packet: what changed, why it serves the user, unresolved evidence, and exact next validation.\n\n## Stop and recovery\nEvery blocked or unknown result must name: what is missing, why it matters, the smallest safe next action, who must approve it, and which receipt will show completion. Never end with a generic error or ask a novice to infer the next command.\n\n## Non-negotiable boundary\nStorytelling may improve comprehension and emotional coherence. It may never hide price, risk, cancellation, recovery, system state, or consequential action. Current-build device, accessibility, performance, and App Store evidence must be collected separately.\n"""
     skill += "\n## Function summaries\nBefore executing any action, show a one-sentence Action summary stating what will happen, which inputs will be read, which artifacts may be written, and which external actions remain locked. After execution, repeat the summary with the status, evidence, changes, untouched boundaries, and next safe action.\n"
+    if mobile:
+        skill = (
+            "# Mobile design review\n\n"
+            f"Review the {mobile['framework']} storyboard for {mobile['platform']}. Walk each screen's primary action, "
+            "loading, empty, failure and offline recovery states. Check large text, screen reader order, contrast, "
+            "reduced motion and gesture alternatives on each selected target.\n\n"
+            "Record the approved reference screenshot and accessibility tree for each device flow. "
+            "Import the device test exports and compare restored observations with both references.\n"
+        )
     skill_path.parent.mkdir(parents=True, exist_ok=True)
     skill_bytes = skill.encode("utf-8")
     try:
@@ -860,6 +883,7 @@ def _receipt_only_status(
     inventory: tuple[Path, ...] | None = None,
     *,
     candidate: dict | None = None,
+    workflow: dict | None = None,
 ) -> dict[str, Any]:
     current = [
         (path, value)
@@ -869,6 +893,12 @@ def _receipt_only_status(
     if not current:
         return {"current_count": 0}
     matching = [item for item in current if item[1].get("candidate") == candidate]
+    if workflow:
+        matching = [
+            item for item in matching if item[1].get("mobile_workflow") == workflow
+        ]
+        if not matching:
+            return {"current_count": 0}
     path, value = (matching or current)[-1] if candidate is not None else current[-1]
     latest = {
         "path": path.relative_to(workspace).as_posix(),
@@ -878,6 +908,11 @@ def _receipt_only_status(
         "candidate": value.get("candidate"),
         "findings": value.get("findings"),
     }
+    if value.get("mobile_workflow"):
+        latest.update(
+            mobile_workflow=value["mobile_workflow"],
+            user_design_input=value.get("user_design_input"),
+        )
     return {"current_count": len(current), "latest": latest}
 
 
@@ -944,14 +979,19 @@ def _candidate_drift(statuses: dict[str, dict[str, Any]], current: object) -> li
 def _next_statuses(
     workspace: Path, projection: dict[str, Any], inventory: tuple[Path, ...]
 ) -> dict[str, dict]:
-    candidate = ((projection.get("init") or {}).get("latest") or {}).get("candidate")
+    init = (projection.get("init") or {}).get("latest") or {}
+    candidate = init.get("candidate")
 
     def status(name: str) -> dict[str, Any]:
         if name == "design":
             return projection
         if name == "evidence_kit" and isinstance(candidate, dict):
             return _receipt_only_status(
-                workspace, _RECEIPT_ONLY[name], inventory, candidate=candidate
+                workspace,
+                _RECEIPT_ONLY[name],
+                inventory,
+                candidate=candidate,
+                workflow=init.get("mobile_workflow"),
             )
         if name in _RECEIPT_ONLY:
             return _receipt_only_status(workspace, _RECEIPT_ONLY[name], inventory)
@@ -1005,6 +1045,130 @@ def _next_step(
     }
 
 
+def _portable_inputs_match(workspace: Path, kit: dict, receipt: dict) -> bool:
+    from .appforge_mobile_evidence import CONTRACT_SCHEMA, _read
+
+    files = kit["artifacts"]
+    expected = kit["mobile_workflow"]["platform"]
+    platforms = ["android", "ios"] if expected == "both" else [expected]
+    if (
+        receipt.get("candidate"),
+        (receipt.get("contract") or {}).get("path"),
+        (receipt.get("evidence_source") or {}).get("path"),
+    ) != (kit["candidate"], files["mobile_contract"], files["mobile_input"]):
+        return False
+    try:
+        contract, _ = _read(workspace, Path(files["mobile_contract"]), CONTRACT_SCHEMA)
+    except (OSError, ValueError):
+        return False
+    return (
+        contract.get("candidate_reports_required") is True
+        and contract.get("release_workflow_required") is True
+        and contract.get("platforms") in (platforms, platforms[::-1])
+        and contract.get("user_design_input_sha256")
+        == kit["user_design_input"]["sha256"]
+    )
+
+
+def _latest_portable_receipt(
+    workspace: Path, directory: Path, inventory: tuple[Path, ...]
+) -> tuple[Path | None, dict]:
+    """Read the newest immutable attempt in this candidate's kit, including a blocked attempt."""
+    receipts = receipts_by_age(
+        path
+        for path in inventory
+        if path.parent == workspace / directory
+        and path.match("mobile-evidence-receipt*.json")
+    )
+    if not receipts:
+        return None, {}
+    latest = receipts[-1]
+    try:
+        if latest.stat().st_size <= 1_048_576:
+            return latest, _sealed_receipt(workspace, latest) or {}
+    except OSError:
+        pass
+    return latest, {}
+
+
+def _dossier_handoff(workspace: Path, directory: Path, files: dict) -> dict:
+    """Hand off sealing or verification without replacing an existing dossier or trusting its own root."""
+    path = (directory / "dossier.json").as_posix()
+    if lexists(workspace / path):
+        return {
+            "stage": "dossier",
+            "state": "awaiting_review",
+            "human_required": True,
+            "why": "Verify the existing dossier against an independently obtained root.",
+            "argv": ["factory", "appforge", "dossier", path, "--json"],
+            "inputs_missing": ["--expected-root"],
+        }
+    return {
+        "stage": "dossier",
+        "state": "awaiting_review",
+        "human_required": True,
+        "why": f"Mobile evidence verified. Review the lane references in {files['dossier_input']} before sealing.",
+        "argv": [
+            "factory",
+            "appforge",
+            "dossier",
+            files["dossier_input"],
+            "--out",
+            path,
+            "--json",
+        ],
+        "inputs_missing": ["reviewed dossier inputs"],
+    }
+
+
+def _portable_next(
+    workspace: Path, kit: dict, inventory: tuple[Path, ...], projection: dict
+) -> dict:
+    """Return the next local import or reviewed dossier handoff for a platform-selected kit."""
+    files = kit["artifacts"]
+    directory = Path(kit["path"]).parent
+    latest, receipt = _latest_portable_receipt(workspace, directory, inventory)
+    status = {}
+    if latest:
+        trusted = (projection.get("mobile_evidence", {}).get("latest") or {}).get(
+            "path"
+        )
+        if (
+            receipt.get("ok") is True
+            and _portable_inputs_match(workspace, kit, receipt)
+            and (
+                trusted == latest.relative_to(workspace).as_posix()
+                or mobile_evidence_projection(workspace, inventory=(latest,)).get(
+                    "latest"
+                )
+            )
+        ):
+            return _dossier_handoff(workspace, directory, files)
+        status = {
+            "current_count": 1,
+            "latest": {"ok": False, "findings": receipt.get("findings", [])},
+        }
+    flags = {
+        "--candidate": "kit:candidate",
+        "--contract": "kit:mobile_contract",
+        "--evidence": "kit:mobile_input",
+        "--out": f"fresh:{directory.as_posix()}/mobile-evidence-receipt.json",
+    }
+    step = _next_step(
+        workspace,
+        "mobile_evidence",
+        "appforge-mobile-evidence",
+        flags,
+        True,
+        status,
+        {"kit": files},
+    )
+    step["why"] = (
+        step["why"] + ". " if latest else ""
+    ) + f"Review the candidate exports listed in {files['readme']}."
+    return step
+
+
 def appforge_next(
     root: Path,
     projection: dict[str, Any] | None = None,
@@ -1032,12 +1196,19 @@ def appforge_next(
         "authority": "none",
         "runs_nothing": True,
     }
+    kit = statuses["evidence_kit"].get("latest") or {}
+    if kit.get("mobile_workflow"):
+        return result | _portable_next(workspace, kit, inventory, projection)
+    return result | _legacy_next(workspace, statuses, artifacts)
+
+
+def _legacy_next(workspace: Path, statuses: dict, artifacts: dict) -> dict:
     open_stages = [
         stage for stage in _NEXT_CHAIN if _stage_state(statuses[stage[0]]) != "done"
     ]
     if open_stages:
         name, command, flags, human = open_stages[0]
-        step = result | _next_step(
+        step = _next_step(
             workspace, name, command, flags, human, statuses[name], artifacts
         )
         dossier = [stage for stage in open_stages if stage[0] in _DOSSIER_STAGES]
@@ -1047,7 +1218,7 @@ def appforge_next(
                 workspace, name, command, flags, human, statuses[name], artifacts
             )
         return step
-    return result | {
+    return {
         "stage": "complete",
         "state": "done",
         "why": "every stage has a current valid receipt",
