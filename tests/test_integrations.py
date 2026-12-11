@@ -471,6 +471,222 @@ def test_issue_provider_rejects_invalid_partial_or_truncated_response(
         import_issue(issue_workspace, "linear", "APP-123")
 
 
+@pytest.fixture
+def proof_issue_sync(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+    import subprocess
+    from factoryline import integrations
+
+    def git(*args):
+        return subprocess.check_output(
+            ["git", "-C", str(tmp_path), *args],
+            stderr=subprocess.STDOUT,
+            text=True,
+        ).strip()
+
+    git("init", "-b", "main")
+    git("config", "user.email", "fixture@example.invalid")
+    git("config", "user.name", "Fixture")
+    (tmp_path / ".gitignore").write_text(".factory/\n", encoding="utf8")
+    source = tmp_path / "app.py"
+    source.write_text("value = 1\n", encoding="utf8")
+    git("add", ".")
+    git("commit", "-m", "Initial source")
+    remote, comments, calls = {}, [], []
+    findings = {"a" * 64: "app.py"}
+    proof = {"value": ("b" * 64, findings, set(), True)}
+
+    @contextmanager
+    def authorization(alias, *, write=False):
+        assert (alias, write) == ("work", True)
+        yield {"organization_id": "fixture"}
+
+    def create(id_, team, title, body):
+        calls.append("create")
+        remote[id_] = {
+            "id": id_,
+            "team_id": team,
+            "identifier": "ENG-1",
+            "description": body,
+            "state_type": "unstarted",
+        }
+        return remote[id_]
+
+    def comment(*args):
+        calls.append("comment")
+        comments.append({"id": "comment-1", "body": args[3]})
+        return "comment-1"
+
+    def close(id_, team, state, body):
+        assert remote[id_]["description"] == body
+        assert remote[id_]["team_id"] == team
+        assert state == "c95abbb8-2497-4b4f-a027-9d934805e87b"
+        calls.append("close")
+        remote[id_]["state_type"] = "completed"
+        return remote[id_]
+
+    monkeypatch.setattr(integrations, "use_linear_connection", authorization)
+    monkeypatch.setattr(integrations, "_sync_scan", lambda _: proof["value"])
+    monkeypatch.setattr(
+        integrations,
+        "linear_connection_status",
+        lambda _: {"organization_id": "fixture"},
+    )
+    monkeypatch.setattr(integrations, "linear_sync_validate_state", lambda *_: None)
+    monkeypatch.setattr(integrations, "linear_sync_issue", remote.get)
+    monkeypatch.setattr(integrations, "linear_sync_create", create)
+    monkeypatch.setattr(integrations, "linear_sync_transition", close)
+    monkeypatch.setattr(integrations, "_issue_post", comment)
+    monkeypatch.setattr(integrations, "_issue_comments", lambda *_: comments)
+
+    def sync(*, apply=True):
+        return integrations.sync_proof_issues(
+            tmp_path,
+            connection="work",
+            team="b83ea237-09be-463f-8ec9-b33c6fa76dd2",
+            completed_state="c95abbb8-2497-4b4f-a027-9d934805e87b",
+            apply=apply,
+        )
+
+    def fix():
+        source.write_text("value = 2\n", encoding="utf8")
+        git("commit", "-am", "Correct the source")
+        proof["value"] = ("c" * 64, {}, {"app.py"}, True)
+
+    return sync, fix, proof, calls, remote, git
+
+
+def test_proof_issue_sync_open_retry_and_verify_close(proof_issue_sync):
+    sync, fix, proof, calls, remote, _ = proof_issue_sync
+    assert sync(apply=False)["actions"] == [
+        {"finding": "a" * 64, "action": "PROPOSE_TRACK"}
+    ]
+    assert not calls
+    assert sync()["actions"][0]["issue"] == "ENG-1"
+    sync()
+    assert calls == ["create"]
+    proof["value"] = ("c" * 64, {}, {"app.py"}, True)
+    assert sync(apply=False)["actions"] == []
+    assert sync()["actions"] == []
+    fix()
+    proof["value"] = ("c" * 64, {}, {"app.py"}, False)
+    assert sync()["state"] == "INCOMPLETE"
+    proof["value"] = ("c" * 64, {}, {"app.py"}, True)
+    assert sync(apply=False)["actions"] == [
+        {"finding": "a" * 64, "action": "PROPOSE_VERIFY_CLOSE"}
+    ]
+    result = sync()
+    assert result["actions"][0]["action"] == "VERIFIED_CLOSED"
+    assert result["actions"][0]["verification_receipt_sha256"] == "c" * 64
+    assert calls == ["create", "comment", "close"]
+    assert "app.py" not in next(iter(remote.values()))["description"]
+
+
+def test_proof_issue_sync_different_ref_source_and_uncertain_write(
+    proof_issue_sync, monkeypatch
+):
+    from factoryline import integrations
+
+    sync, fix, proof, calls, remote, git = proof_issue_sync
+    sync()
+    git("switch", "-c", "other")
+    fix()
+    assert sync()["actions"] == []
+    git("switch", "main")
+    fix()
+    proof["value"] = ("c" * 64, {}, {"other.py"}, True)
+    assert sync()["actions"] == []
+    proof["value"] = ("c" * 64, {}, {"app.py"}, True)
+
+    def unreconciled(*_):
+        calls.append("uncertain")
+        raise integrations.IssueIntegrationError("UNAVAILABLE")
+
+    monkeypatch.setattr(integrations, "_issue_post", unreconciled)
+    with pytest.raises(integrations.IssueIntegrationError, match="UNAVAILABLE"):
+        sync()
+    with pytest.raises(integrations.IssueIntegrationError, match="DELIVERY_UNKNOWN"):
+        sync()
+    assert calls == ["create", "uncertain"]
+    assert next(iter(remote.values()))["state_type"] == "unstarted"
+
+
+def test_proof_issue_sync_remote_readback_recovers_a_lost_response(
+    proof_issue_sync, monkeypatch
+):
+    from factoryline import integrations
+
+    sync, fix, _, calls, _, _ = proof_issue_sync
+    sync()
+    fix()
+    post = integrations._issue_post
+
+    def delivered(*args):
+        post(*args)
+        raise integrations.IssueIntegrationError("LOST_RESPONSE")
+
+    monkeypatch.setattr(integrations, "_issue_post", delivered)
+    with pytest.raises(integrations.IssueIntegrationError, match="LOST_RESPONSE"):
+        sync()
+    assert sync()["actions"][0]["action"] == "VERIFIED_CLOSED"
+    assert calls == ["create", "comment", "close"]
+
+
+def test_proof_issue_sync_bounds_a_batch_before_delivery(proof_issue_sync):
+    from factoryline import integrations
+
+    sync, _, proof, calls, _, _ = proof_issue_sync
+    proof["value"] = ("c" * 64, {f"{n:064x}": "app.py" for n in range(51)}, set(), True)
+    with pytest.raises(integrations.IssueIntegrationError, match="SCOPE_LIMIT"):
+        sync()
+    assert not calls
+
+
+@pytest.mark.parametrize("corrected", [False, True])
+def test_proof_issue_sync_cleared_remote_description(proof_issue_sync, corrected):
+    from factoryline import integrations
+
+    sync, fix, _, calls, remote, _ = proof_issue_sync
+    sync()
+    next(iter(remote.values()))["description"] = None
+    if corrected:
+        fix()
+    with pytest.raises(
+        integrations.IssueIntegrationError, match="ISSUE_SYNC_REMOTE_BINDING_INVALID"
+    ):
+        sync()
+    assert calls == ["create"]
+
+
+@pytest.mark.parametrize("corrected", [False, True])
+def test_proof_issue_sync_retains_incompatible_profile(
+    proof_issue_sync, monkeypatch, corrected
+):
+    from importlib import metadata
+
+    sync, fix, _, calls, remote, _ = proof_issue_sync
+    sync()
+    if corrected:
+        fix()
+    original_version = metadata.version
+
+    def upgraded(name):
+        return (
+            "999.0.0" if name == "factoryline-code-factory" else original_version(name)
+        )
+
+    expected = [{"finding": "a" * 64, "action": "PROFILE_REVIEW_REQUIRED"}]
+    with monkeypatch.context() as patch:
+        patch.setattr(metadata, "version", upgraded)
+        assert sync(apply=False)["actions"] == expected
+        assert sync()["actions"] == expected
+    assert calls == ["create"]
+    assert next(iter(remote.values()))["state_type"] == "unstarted"
+    assert sync()["actions"][0]["action"] == (
+        "VERIFIED_CLOSED" if corrected else "TRACKED"
+    )
+
+
 @pytest.mark.parametrize(
     "provider,key,site",
     [
@@ -489,6 +705,52 @@ def test_issue_targets_fail_before_network(
     with pytest.raises(IssueIntegrationError):
         import_issue(issue_workspace, provider, key, site=site)
     assert not issue_provider["calls"]
+
+
+def test_issue_sync_cli_explains_binding_and_profile_review(monkeypatch, capsys):
+    import json
+
+    from factoryline import integrations
+    from factoryline.cli import main
+
+    args = [
+        "issues",
+        "sync",
+        "--connection",
+        "work",
+        "--team",
+        "team",
+        "--completed-state",
+        "completed",
+        "--apply",
+    ]
+
+    def missing_binding(*_, **__):
+        raise integrations.IssueIntegrationError("ISSUE_SYNC_REMOTE_BINDING_INVALID")
+
+    monkeypatch.setattr(integrations, "sync_proof_issues", missing_binding)
+    assert main(args) == 2
+    assert (
+        "restore the original finding ID and opening receipt block"
+        in capsys.readouterr().err
+    )
+    assert main(args + ["--json"]) == 2
+    assert (
+        json.loads(capsys.readouterr().out)["reason"]
+        == "ISSUE_SYNC_REMOTE_BINDING_INVALID"
+    )
+    monkeypatch.setattr(
+        integrations,
+        "sync_proof_issues",
+        lambda *_, **__: {
+            "state": "REVIEW_REQUIRED",
+            "proof_outcome": "GAP",
+            "path": ".factory/issues/example.json",
+            "review_required": 1,
+        },
+    )
+    assert main(args) == 2
+    assert "1 tracked issue(s) need review" in capsys.readouterr().out
 
 
 def test_issue_cli_parser_and_private_errors(issue_workspace, issue_provider, capsys):
@@ -863,3 +1125,174 @@ def test_linear_vault_rejects_unencrypted_backend(monkeypatch):
     )
     with pytest.raises(module.IssueIntegrationError, match="SECURE_VAULT_UNAVAILABLE"):
         module._linear_secure_keyring()
+
+
+def test_linear_sync_transport_lifecycle(linear_vault, monkeypatch):
+    import time
+
+    module, _ = linear_vault
+    issue, team, completed, started = [
+        f"{n:08d}-0000-4000-8000-000000000000" for n in range(4)
+    ]
+    module._linear_vault_set(
+        "work",
+        {
+            "schema": "factory.linear-oauth-connection.v1",
+            "client_id": "client",
+            "viewer_id": "viewer",
+            "organization_id": "org",
+            "access_token": "access",
+            "refresh_token": "refresh",
+            "expires_at": time.time() + 3600,
+            "scopes": list(module._LINEAR_WRITE_SCOPES),
+        },
+    )
+    monkeypatch.setattr(module, "_linear_viewer", lambda token: ("viewer", "org"))
+    team_row = {"id": team}
+    mutations = []
+    nodes = []
+    state = {"id": completed, "type": "completed", "team": team_row}
+
+    def request(provider, issue_key, site, method, suffix="", payload=None, **kwargs):
+        assert (provider, site, method) == ("linear", "", "POST")
+        assert module._issue_credentials(provider) == "Bearer access"
+        query, variables = payload["query"], payload["variables"]
+        if "CFSyncTeam" in query:
+            assert variables == {"id": team}
+            return {"data": {"team": {**team_row, "organization": {"id": "org"}}}}
+        if "CFSyncIssue" in query:
+            assert variables == {"id": issue}
+            return {
+                "data": {"issues": {"nodes": nodes, "pageInfo": {"hasNextPage": False}}}
+            }
+        if "CFSyncState" in query:
+            assert variables == {"id": completed}
+            return {"data": {"workflowState": state}}
+        mutations.append(variables)
+        if "CFSyncCreate" in query:
+            nodes.append(
+                {
+                    "id": issue,
+                    "team": team_row,
+                    "state": {"id": started, "type": "started", "team": team_row},
+                    "title": "Title",
+                    "description": "Proof",
+                    "url": "https://linear.app/work/issue/CF-1/title",
+                    "identifier": "CF-1",
+                }
+            )
+            return {"data": {"issueCreate": {"success": True, "issue": {"id": issue}}}}
+        assert "CFSyncClose" in query
+        nodes[0]["state"] = state
+        return {"data": {"issueUpdate": {"success": True, "issue": {"id": issue}}}}
+
+    monkeypatch.setattr(module, "_issue_request", request)
+    with pytest.raises(
+        module.IssueIntegrationError, match="VERIFIED_CONNECTION_REQUIRED"
+    ):
+        module.linear_sync_issue(issue)
+    with module.use_linear_connection("work"):
+        assert module.linear_sync_issue(issue) is None
+        with pytest.raises(module.IssueIntegrationError, match="WRITE_SCOPE_REQUIRED"):
+            module.linear_sync_create(issue, team, "Title", "Proof")
+    with module.use_linear_connection("work", write=True):
+        assert module.linear_sync_create(issue, team, "Title", "Proof")["id"] == issue
+        nodes[0]["description"] = "Human edits"
+        state["type"] = "canceled"
+        with pytest.raises(module.IssueIntegrationError, match="STATE_UNVERIFIED"):
+            module.linear_sync_transition(issue, team, completed)
+        state["type"] = "completed"
+        with pytest.raises(module.IssueIntegrationError, match="DESCRIPTION_CHANGED"):
+            module.linear_sync_transition(issue, team, completed, "Proof")
+        result = module.linear_sync_transition(issue, team, completed)
+        assert result["description"] == "Human edits"
+        assert result["state_type"] == "completed"
+        assert module.linear_sync_transition(issue, team, completed) == result
+    assert mutations == [
+        {
+            "input": {
+                "id": issue,
+                "teamId": team,
+                "title": "Title",
+                "description": "Proof",
+            }
+        },
+        {"id": issue, "input": {"stateId": completed}},
+    ]
+
+
+def test_linear_sync_transport_oauth_opt_in(linear_vault, monkeypatch):
+    from urllib.parse import parse_qs, urlsplit
+
+    module, _ = linear_vault
+    session = module.begin_linear_oauth("client", write=True)
+    scope = parse_qs(urlsplit(session["authorization_url"]).query)["scope"][0]
+    assert scope == "read,comments:create,issues:create"
+    monkeypatch.setattr(module, "_linear_viewer", lambda token: ("viewer", "org"))
+    monkeypatch.setattr(
+        module,
+        "_linear_http_form",
+        lambda *a: {
+            "access_token": "access",
+            "refresh_token": "refresh",
+            "expires_in": 3600,
+            "scope": scope,
+        },
+    )
+    result = module.complete_linear_oauth(
+        session, f"{module._LINEAR_REDIRECT}?state={session['state']}&code=code", "work"
+    )
+    assert result["sync_enabled"] is True
+    assert module.linear_connection_status("work")["sync_enabled"] is True
+
+
+def test_linear_sync_transport_rejects_partial_graphql(linear_vault, monkeypatch):
+    from contextlib import nullcontext
+    from io import BytesIO
+    from types import SimpleNamespace
+
+    module, _ = linear_vault
+
+    def open_request(request, timeout):
+        assert request.full_url == "https://api.linear.app/graphql"
+        assert request.get_header("Authorization") == "Bearer access"
+        return nullcontext(
+            BytesIO(
+                b'{"data":{"issues":{"nodes":[],"pageInfo":{"hasNextPage":false}}},'
+                b'"errors":[{"message":"provider secret"}]}'
+            )
+        )
+
+    monkeypatch.setattr(
+        module, "_issue_opener", lambda: SimpleNamespace(open=open_request)
+    )
+    context = module._LINEAR_SYNC_CONTEXT.set(("org", True))
+    token = module._LINEAR_TOKEN_CONTEXT.set("access")
+    try:
+        with pytest.raises(
+            module.IssueIntegrationError,
+            match="^ISSUE_PROVIDER_FAILED: incomplete provider response$",
+        ):
+            module.linear_sync_issue("00000000-0000-4000-8000-000000000000")
+    finally:
+        module._LINEAR_TOKEN_CONTEXT.reset(token)
+        module._LINEAR_SYNC_CONTEXT.reset(context)
+
+
+def test_linear_sync_team_rejects_another_organization(monkeypatch):
+    from factoryline import integrations
+
+    team = "22222222-2222-4222-8222-222222222222"
+    organization = "11111111-1111-4111-8111-111111111111"
+    response = {"id": team, "organization": {"id": organization}}
+    monkeypatch.setattr(integrations, "_linear_sync_query", lambda *args: response)
+    token = integrations._LINEAR_SYNC_CONTEXT.set((organization, "fixture-token"))
+    try:
+        assert integrations.linear_sync_team(team) == {"id": team}
+        response["organization"]["id"] = "another-organization"
+        with pytest.raises(
+            integrations.IssueIntegrationError, match="LINEAR_SYNC_TEAM_UNVERIFIED"
+        ):
+            integrations.linear_sync_team(team)
+    finally:
+        integrations._LINEAR_SYNC_CONTEXT.reset(token)

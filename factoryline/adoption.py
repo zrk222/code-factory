@@ -3264,11 +3264,15 @@ def _first_proof_candidates_for_lines(
 def first_proof_python(root: Path, explicit: str | None = None) -> str:
     """Prefer an explicit interpreter, the active virtualenv, the project's, then PATH.
 
-    Code Factory's own environment (for example the one uvx creates) never counts:
-    it does not have the project's test dependencies.
+    Skip Code Factory's own environment when it lacks pytest.
     """
+    return _first_proof_interpreter(root, explicit)[0]
+
+
+def _first_proof_interpreter(root: Path, explicit: str | None) -> tuple[str, bool]:
+    """Return the selected interpreter and whether it came from PATH."""
     if explicit:
-        return explicit
+        return explicit, False
     active = os.environ.get("VIRTUAL_ENV", "")
     candidates = (
         [Path(active) / "bin" / "python", Path(active) / "Scripts" / "python.exe"]
@@ -3284,8 +3288,9 @@ def first_proof_python(root: Path, explicit: str | None = None) -> str:
         candidates.append(Path(root) / rel)
     for path in candidates:
         if path.is_file() and not _first_proof_own_python(path):
-            return str(path)
-    return _first_proof_path_python() or sys.executable
+            return str(path), False
+    path_interpreter = _first_proof_path_python()
+    return path_interpreter or sys.executable, path_interpreter is not None
 
 
 def _first_proof_own_python(path: Path) -> bool:
@@ -3692,18 +3697,40 @@ def run_first_proof_on_repo(
     destination.mkdir(parents=True, exist_ok=True)
     runner = destination / "first_proof_runner.py"
     runner.write_text(FIRST_PROOF_RUNNER, encoding="utf-8")
+    interpreter, from_path = _first_proof_interpreter(workspace, python)
     setup = {
-        "python": first_proof_python(workspace, python),
+        "python": interpreter,
         "runner": runner,
         "run_id": run_id,
         "original": destination / "work" / "original",
         "broken": destination / "work" / "broken",
     }
-    tried, chosen = _first_proof_search(workspace, destination, setup, candidates)
+    tried, chosen = _first_proof_search_with_retry(
+        workspace, destination, setup, candidates, from_path=from_path
+    )
     if chosen is None:
         raise _first_proof_not_runnable(tried, setup["python"])
     return _first_proof_finish(
         workspace, destination, chosen, tried, setup["python"], instant
+    )
+
+
+def _first_proof_search_with_retry(
+    workspace, destination, setup, candidates, *, from_path
+):
+    tried, chosen = _first_proof_search(workspace, destination, setup, candidates)
+    if chosen is None and from_path and _first_proof_can_retry(setup["python"], tried):
+        setup["python"] = sys.executable
+        return _first_proof_search(workspace, destination, setup, candidates)
+    return tried, chosen
+
+
+def _first_proof_can_retry(interpreter: str, tried: list[dict[str, Any]]) -> bool:
+    """Retry a missing runner once when the current interpreter supplies pytest."""
+    return (
+        {row["outcome"] for row in tried} == {"pytest_missing"}
+        and Path(interpreter).absolute() != Path(sys.executable).absolute()
+        and not _first_proof_own_lacks_pytest()
     )
 
 
