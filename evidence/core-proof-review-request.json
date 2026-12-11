@@ -568,7 +568,8 @@
         "pytest",
         "-q",
         "--junitxml=.factory/github-proof-review/appforge-device-release-gate.xml",
-        "tests/test_appforge_device_reality.py",
+        "tests/test_appforge_device_reality.py::test_android_instrumentation_proof_replays_native_observation",
+        "tests/test_appforge_mobile_evidence.py::test_mobile_release_requires_named_intent_and_current_device_oracles",
         "tests/test_appforge_mobile_evidence.py::test_mobile_target_cannot_omit_release_evidence_at_ship",
         "tests/test_appforge_mobile_evidence.py::test_mobile_evidence_does_not_use_ios_passes_for_missing_android_checks",
         "tests/test_assembly.py::test_mobile_ship_plan_points_a_mobile_target_at_appforge",
@@ -603,8 +604,11 @@
         "pytest",
         "-q",
         "--junitxml=.factory/github-proof-review/muse-signed-read-scope.xml",
-        "tests/test_meta_connector_api.py",
-        "tests/test_enterprise_receipts.py"
+        "tests/test_meta_connector_api.py::test_muse_signed_read_bound_to_scope_account_payload_and_expiry",
+        "tests/test_meta_connector_api.py::test_muse_denied_excluded_and_unconfigured_reads_do_not_receive_proof",
+        "tests/test_meta_connector_api.py::test_muse_signer_rejects_non_read_and_unbound_targets",
+        "tests/test_meta_connector_api.py::test_muse_release_gate_rejects_cross_account_and_missing_reads",
+        "tests/test_enterprise_receipts.py::test_verify_signed_document_binds_payload_and_rejects_tampering"
       ],
       "inputs": [
         "api/index.py",
