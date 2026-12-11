@@ -279,7 +279,7 @@ def test_public_ctas_are_outcome_led_and_preserve_proof_boundaries():
         "design-review",
         "ui-quality",
     }.issubset(vscode_package["keywords"])
-    assert "Broader code coverage. Findings you can verify." in vscode_readme
+    assert "See the code, the finding, and the evidence together." in vscode_readme
     assert "inspect what was checked before deciding what to repair" in " ".join(
         vscode_readme.split()
     )
@@ -891,13 +891,13 @@ def test_hosted_release_and_editor_versions_are_declared():
 
     assert project["version"] == __version__
     assert f"factoryline-code-factory=={project['version']}" in release_channels
-    assert vscode["version"] == "1.4.0"
+    assert vscode["version"] == "1.5.0"
     assert "hosted" in project["optional-dependencies"]
     assert re.fullmatch(r"\d+\.\d+\.\d+", vscode["version"])
     assert vscode_lock["version"] == vscode["version"]
     assert vscode_lock["packages"][""]["version"] == vscode["version"]
     assert f"VS Code {vscode['version']}" in vscode_readme
-    assert "Code Factory core 0.51.0" in vscode_readme
+    assert f"Code Factory core {project['version']}" in vscode_readme
     assert f"factoryline-vscode-{vscode['version']}.vsix" in vscode_readme
     assert (
         _match(ROOT / "editors" / "vscode" / "CHANGELOG.md", r"^## ([^ ]+) - ")
@@ -996,7 +996,7 @@ def test_jetbrains_listing_is_outcome_led_and_first_proof_is_discoverable():
     assert "Review AI changes with evidence in view" in description
     assert "FactoryLine is free." in description
     assert latest_changelog_version == plugin_version
-    assert f"Code coverage and evidence in {plugin_version}" in description
+    assert f"Local evidence in {plugin_version}" in description
     assert f"<strong>{plugin_version}:</strong>" in plugin_xml
     assert "Tools | FactoryLine | Run First Proof" in description
     assert "local setup demonstration, not a repository assessment" in description

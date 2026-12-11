@@ -39,9 +39,9 @@ workspace against subsequent edits. See the [JetBrains VFS persistence guidance]
 
 ## Install
 
-FactoryLine 1.4.0 pairs with Code Factory CLI 0.51.0. The CLI is installed
-separately and supports broader TypeScript, Ruby, Go and PHP analysis when the
-corresponding workers are configured.
+FactoryLine 1.5.0 pairs with Code Factory 0.52.7. Install the local CLI from
+PyPI or the [signed offline app bundle](https://github.com/zrk222/code-factory/releases/tag/v0.52.7),
+then configure the workers your project needs.
 
 In the Junie panel, preview the updated project manifest before installing it.
 The opt-in pack provides project guidance, local MCP registration and a read-only
