@@ -507,7 +507,7 @@ def _read_lifecycle_inventory(
         # membership, not filesystem-mtime ordering, for this aggregate.
         validate_file_metadata=False,
     )
-    from .cli_bootstrap import optimal_worker_count
+    from .worker_budget import optimal_worker_count
 
     scan_bounded = len(paths) >= 10_000
     workers = optimal_worker_count(

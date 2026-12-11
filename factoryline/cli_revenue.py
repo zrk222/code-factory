@@ -884,7 +884,7 @@ def _command_appforge_advance(args: Any, root: Path) -> dict:
             raise ValueError(f"AppForge target overlaps another target: {target}")
         roots.append(workspace)
 
-    from .cli_bootstrap import optimal_worker_count
+    from .worker_budget import optimal_worker_count
 
     workers = max(1, optimal_worker_count("io_bound", items=len(roots), cap=16))
     with ThreadPoolExecutor(max_workers=workers) as pool:

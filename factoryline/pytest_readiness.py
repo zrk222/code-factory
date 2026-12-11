@@ -2499,7 +2499,7 @@ def _typecheck_file_manifest(paths, byte_limit):
             raise ValueError("Source binding exceeds its byte budget")
         files.append((path, size))
 
-    from .cli_bootstrap import optimal_worker_count
+    from .worker_budget import optimal_worker_count
 
     workers = max(1, optimal_worker_count("io_bound", items=len(files), cap=16))
     with ThreadPoolExecutor(max_workers=workers) as pool:

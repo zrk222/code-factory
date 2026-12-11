@@ -763,7 +763,7 @@ def _pre_pr_gate_rows(
         if len(wave) == 1:
             completed = [run(wave[0])]
         else:
-            from .cli_bootstrap import optimal_worker_count
+            from .worker_budget import optimal_worker_count
 
             workers = max(
                 1, optimal_worker_count("subprocess", items=len(wave), cap=16)

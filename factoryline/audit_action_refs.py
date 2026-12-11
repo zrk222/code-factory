@@ -3026,7 +3026,7 @@ def scan_workers(jobs):
         return 1
     if threading.active_count() > 1:  # fork() from a threaded process can deadlock
         return 1
-    from .cli_bootstrap import optimal_worker_count
+    from .worker_budget import optimal_worker_count
 
     return max(
         1,

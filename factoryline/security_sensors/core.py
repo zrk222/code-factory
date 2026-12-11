@@ -313,7 +313,7 @@ def _scan_files_python(
     root: Path, file_list: list[Path], cache: dict
 ) -> tuple[list[Finding], dict, int]:
     if len(file_list) >= 32:
-        from ..cli_bootstrap import optimal_worker_count
+        from ..worker_budget import optimal_worker_count
 
         workers = max(
             1,
