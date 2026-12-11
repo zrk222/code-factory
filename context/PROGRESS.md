@@ -1097,3 +1097,14 @@ Durable SpecLine gate receipts for focused feature work.
 - [2026-12-10 14:34] GATE plan mobile-agent-assurance approver=codex tasks=12 sha=e312e0239fd4b390
 - [2026-12-10 14:55] GATE spec mobile-agent-assurance approver=codex strict=True sha=b7839f163b5bc94c
 - [2026-12-10 14:55] GATE plan mobile-agent-assurance approver=codex tasks=15 sha=b7839f163b5bc94c
+- [2026-12-10 15:07] GATE spec ci-evidence-continuity approver=codex strict=True sha=dda6c2d01a274d80
+- [2026-12-10 15:07] GATE plan ci-evidence-continuity approver=codex tasks=4 sha=dda6c2d01a274d80
+- [2026-12-10 15:17] GATE plan ci-evidence-continuity approver=codex tasks=5 sha=dda6c2d01a274d80
+- [2026-12-10 15:24] GATE spec mobile-agent-assurance approver=codex strict=True sha=64c5dfd8334a37af
+- [2026-12-10 15:24] GATE plan mobile-agent-assurance approver=codex tasks=20 sha=64c5dfd8334a37af
+- [2026-12-10 15:36] GATE spec mobile-agent-assurance approver=codex strict=True sha=e26e440f3110c8f5
+- [2026-12-10 15:36] GATE plan mobile-agent-assurance approver=codex tasks=25 sha=e26e440f3110c8f5
+- [2026-12-10 15:57] GATE spec mobile-agent-assurance approver=codex strict=True sha=afd7252b2f3d33b6
+- [2026-12-10 15:57] GATE plan mobile-agent-assurance approver=codex tasks=26 sha=afd7252b2f3d33b6
+- [2026-12-10 16:06] GATE spec mobile-agent-assurance approver=codex strict=True sha=a04e0d6b3e9da65a
+- [2026-12-10 16:06] GATE plan mobile-agent-assurance approver=codex tasks=26 sha=a04e0d6b3e9da65a

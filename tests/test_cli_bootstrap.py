@@ -59,6 +59,70 @@ def _parser_action_schema(parser):
     return parser.format_help(), result
 
 
+def test_add_app_parser_preserves_scaffold_arguments_and_legacy_alias():
+    from factoryline.cli_app import add_parser
+    from factoryline.cli_foundations import add_app_parser
+
+    parser = argparse.ArgumentParser(prog="factory")
+    add_app_parser(parser.add_subparsers(dest="command"))
+    assert add_parser is add_app_parser
+    assert vars(parser.parse_args(["app", "from-prd", "spec.md"])) == {
+        "command": "app",
+        "app_cmd": "from-prd",
+        "prd": "spec.md",
+        "out": None,
+        "name": None,
+        "stack": "nextjs-fastapi-postgres",
+        "purpose": "auto",
+        "json": False,
+    }
+    args = parser.parse_args(
+        [
+            "app",
+            "from-prompt",
+            "Local demo",
+            "--stack",
+            "react-fastapi-sqlite",
+            "--json",
+        ]
+    )
+    assert (args.prompt, args.stack, args.json) == (
+        "Local demo",
+        "react-fastapi-sqlite",
+        True,
+    )
+
+
+def test_add_integrations_parser_keeps_sync_preview_and_legacy_alias():
+    from factoryline.cli_foundations import add_integrations_parser
+    from factoryline.cli_integrations import add_parser
+
+    parser = argparse.ArgumentParser(prog="factory")
+    add_integrations_parser(parser.add_subparsers(dest="command"))
+    assert add_parser is add_integrations_parser
+    assert list(_parser_subcommands(parser)) == ["issues", "mcp", "junie"]
+    args = parser.parse_args(
+        [
+            "issues",
+            "sync",
+            "--connection",
+            "work",
+            "--team",
+            "team-id",
+            "--completed-state",
+            "done-id",
+            "--json",
+        ]
+    )
+    assert (args.command, args.action, args.connection) == ("issues", "sync", "work")
+    assert (args.team, args.completed_state) == ("team-id", "done-id")
+    assert args.json and not args.apply
+    assert parser.parse_args(["issues", "connect", "--enable-sync"]).enable_sync
+    assert parser.parse_args(["issues", "manifest", "--provider", "linear"]).action == (
+        "manifest"
+    )
+
+
 def test_quality_adapter_matches_root_action_schema_help_and_registration_order():
     from factoryline import cli, cli_quality
 
@@ -1031,8 +1095,10 @@ def test_full_cli_help_leaves_optional_implementations_unloaded():
             "-c",
             "import sys; from factoryline.cli import _build_parser; "
             "print(_build_parser().format_help()); "
-            "assert not {'webbrowser', 'http.server', 'factoryline.cli_deep_audit', "
-            "'factoryline.fix_workflow', 'factoryline.independent_execution'} "
+            "assert not {'webbrowser', 'http.server', 'factoryline.cli_app', "
+            "'factoryline.app_builder', 'factoryline.cli_integrations',  "
+            "'factoryline.cli_deep_audit', 'factoryline.fix_workflow', "
+            "'factoryline.independent_execution'} "
             "& sys.modules.keys()",
         ],
         cwd=Path(__file__).resolve().parents[1],
@@ -1052,7 +1118,7 @@ def test_linear_connect_callback_rejects_bad_host_and_closes_listener(
     import http.server
     import threading
     import webbrowser
-    from factoryline import cli_integrations as cli
+    from factoryline import cli_integrations as cli, integrations
 
     requests, threads = [], []
     bound = {}
@@ -1122,7 +1188,7 @@ def test_linear_connect_callback_rejects_bad_host_and_closes_listener(
 
     monotonic_values = iter((0, 181))
     monkeypatch.setattr(
-        cli, "time", SimpleNamespace(monotonic=monotonic_values.__next__)
+        integrations, "time", SimpleNamespace(monotonic=monotonic_values.__next__)
     )
     monkeypatch.setattr(webbrowser, "open", lambda _url: True)
     session = {"authorization_url": "https://linear.app/oauth/authorize?state=timeout"}
@@ -1627,3 +1693,26 @@ def test_workspace_policy319_cli_missing_decision_never_defaults_to_zero(
         == 2
     )
     assert "defect_policy_decision" not in json.loads(capsys.readouterr().out)
+
+
+def test_cpu_kernel_profile_and_optimal_worker_count(monkeypatch):
+    from factoryline.cli_bootstrap import cpu_kernel_profile, optimal_worker_count
+
+    monkeypatch.delenv("FACTORY_WORKERS", raising=False)
+    monkeypatch.delenv("FACTORY_CPU_QUOTA", raising=False)
+    monkeypatch.delenv("FACTORY_SCAN_WORKERS", raising=False)
+    profile = cpu_kernel_profile()
+    assert profile["logical_cpus"] >= 1
+    assert 1 <= profile["effective_cpus"] <= profile["logical_cpus"]
+    assert 1 <= profile["subprocess"] <= 16
+    assert 2 <= profile["io_bound"] <= 32
+    assert optimal_worker_count("io_bound", items=0) == 0
+    assert optimal_worker_count("subprocess", items=2, cap=8) <= 2
+
+    monkeypatch.setenv("FACTORY_WORKERS", "6")
+    assert cpu_kernel_profile()["cpu_bound"] == 6
+    assert optimal_worker_count("cpu_bound", cap=4) == 4
+    monkeypatch.setenv("FACTORY_SCAN_WORKERS", "12")
+    assert (
+        optimal_worker_count("io_bound", env_var="FACTORY_SCAN_WORKERS", cap=16) == 12
+    )

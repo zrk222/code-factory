@@ -25,7 +25,10 @@ from .appforge_native_surface import surface_matrix_projection
 from .appforge_storefront_story import storefront_story_projection
 from .appforge_fastlane_capture import fastlane_capture_projection
 from .appforge_submission_integrity import submission_integrity_projection
-from .appforge_mobile_evidence import mobile_evidence_projection
+from .appforge_mobile_evidence import (
+    _mobile_projection_result,
+    mobile_evidence_projection,
+)
 from .revenue_evidence import read_receipt, receipt_paths, receipts_by_age
 
 
@@ -175,7 +178,11 @@ def appforge_design_projection(
                 f"Unknown AppForge stage. Choose from {choices}.",
             )
         project, command = selected
-        status = project(workspace)
+        status = (
+            _mobile_stage_status(workspace)
+            if stage == "mobile-evidence"
+            else project(workspace)
+        )
         return {
             "schema": "factory.appforge.stage-projection.v1",
             "marker": "APPFORGE_STAGE_READ_ONLY",
@@ -184,14 +191,21 @@ def appforge_design_projection(
             "repair_messages": _focused_repair_messages(workspace, status),
             "help_command": _command_argv(command) + ["--help"],
         }
+    return _all_stage_statuses(workspace, inventory)
+
+
+def _all_stage_statuses(workspace: Path, inventory: tuple[Path, ...] | None) -> dict:
     if inventory is None:
         inventory = tuple(receipt_paths(workspace, "*.json"))
+    init = appforge_init_projection(workspace, inventory=inventory)
     return {
         **_design_status(workspace),
+        "init": init,
+        "mobile_evidence": _mobile_stage_status(workspace, inventory, init),
         **{
             name: project(workspace, inventory=inventory)
             for name, (project, _) in _STAGES.items()
-            if name != "design"
+            if name not in {"design", "init", "mobile_evidence"}
         },
     }
 
@@ -306,7 +320,8 @@ def appforge_readiness_summary(
     workspace = Path(root).resolve()
     inv = tuple(receipt_paths(workspace, "*.json")) if inventory is None else inventory
     proj = projection or appforge_design_projection(workspace, inventory=inv)
-    statuses = _next_statuses(workspace, proj, inv)
+    kit = _selected_kit(workspace, proj.get("init", {}), inv)
+    statuses = _next_statuses(workspace, proj, inv, kit)
     init_latest = statuses["init"].get("latest") or {}
     candidate = init_latest.get("candidate")
     stale_set = set(_candidate_drift(statuses, candidate))
@@ -871,7 +886,7 @@ def _sealed_receipt(workspace: Path, path: Path) -> dict[str, Any] | None:
         return None
     seal = value.pop("receipt_sha256", None)
     return (
-        value
+        {**value, "receipt_sha256": seal}
         if seal in (canonical_sha(value), compat_sha(value)) and seal is not None
         else None
     )
@@ -977,27 +992,41 @@ def _candidate_drift(statuses: dict[str, dict[str, Any]], current: object) -> li
 
 
 def _next_statuses(
-    workspace: Path, projection: dict[str, Any], inventory: tuple[Path, ...]
+    workspace: Path, projection: dict[str, Any], inventory: tuple[Path, ...], kit: dict
 ) -> dict[str, dict]:
-    init = (projection.get("init") or {}).get("latest") or {}
-    candidate = init.get("candidate")
-
     def status(name: str) -> dict[str, Any]:
         if name == "design":
             return projection
-        if name == "evidence_kit" and isinstance(candidate, dict):
-            return _receipt_only_status(
-                workspace,
-                _RECEIPT_ONLY[name],
-                inventory,
-                candidate=candidate,
-                workflow=init.get("mobile_workflow"),
-            )
+        if name == "evidence_kit":
+            return kit
         if name in _RECEIPT_ONLY:
             return _receipt_only_status(workspace, _RECEIPT_ONLY[name], inventory)
         return projection.get(name, {})
 
     return {name: status(name) for name, *_ in _NEXT_CHAIN}
+
+
+def _selected_kit(workspace: Path, init: dict, inventory: tuple[Path, ...]) -> dict:
+    current = init.get("latest") or {}
+    candidate = current.get("candidate")
+    if not isinstance(candidate, dict):
+        return _receipt_only_status(workspace, _RECEIPT_ONLY["evidence_kit"], inventory)
+    return _receipt_only_status(
+        workspace,
+        _RECEIPT_ONLY["evidence_kit"],
+        inventory,
+        candidate=candidate,
+        workflow=current.get("mobile_workflow"),
+    )
+
+
+def _selected_portable_kit(status: dict, candidate: dict | None) -> dict | None:
+    kit = status.get("latest") or {}
+    if kit.get("mobile_workflow") and (
+        candidate is None or kit.get("candidate") == candidate
+    ):
+        return kit
+    return None
 
 
 def _next_artifacts(
@@ -1046,6 +1075,7 @@ def _next_step(
 
 
 def _portable_inputs_match(workspace: Path, kit: dict, receipt: dict) -> bool:
+    from .appforge_evidence_kit import _candidate_input
     from .appforge_mobile_evidence import CONTRACT_SCHEMA, _read
 
     files = kit["artifacts"]
@@ -1053,21 +1083,35 @@ def _portable_inputs_match(workspace: Path, kit: dict, receipt: dict) -> bool:
     platforms = ["android", "ios"] if expected == "both" else [expected]
     if (
         receipt.get("candidate"),
-        (receipt.get("contract") or {}).get("path"),
-        (receipt.get("evidence_source") or {}).get("path"),
-    ) != (kit["candidate"], files["mobile_contract"], files["mobile_input"]):
+        *(
+            _receipt_input_path(receipt, key)
+            for key in ("candidate_source", "contract", "evidence_source")
+        ),
+    ) != (
+        kit["candidate"],
+        files["candidate"],
+        files["mobile_contract"],
+        files["mobile_input"],
+    ):
         return False
     try:
+        candidate, _ = _candidate_input(workspace, Path(files["candidate"]))
         contract, _ = _read(workspace, Path(files["mobile_contract"]), CONTRACT_SCHEMA)
-    except (OSError, ValueError):
+    except (RevenueForgeError, OSError, ValueError):
         return False
     return (
-        contract.get("candidate_reports_required") is True
+        candidate.get("mobile_workflow") == kit["mobile_workflow"]
+        and contract.get("candidate_reports_required") is True
         and contract.get("release_workflow_required") is True
         and contract.get("platforms") in (platforms, platforms[::-1])
         and contract.get("user_design_input_sha256")
         == kit["user_design_input"]["sha256"]
     )
+
+
+def _receipt_input_path(receipt: dict, key: str) -> object:
+    value = receipt.get(key)
+    return value.get("path") if isinstance(value, dict) else None
 
 
 def _latest_portable_receipt(
@@ -1130,23 +1174,24 @@ def _portable_next(
     latest, receipt = _latest_portable_receipt(workspace, directory, inventory)
     status = {}
     if latest:
-        trusted = (projection.get("mobile_evidence", {}).get("latest") or {}).get(
-            "path"
-        )
-        if (
-            receipt.get("ok") is True
-            and _portable_inputs_match(workspace, kit, receipt)
-            and (
-                trusted == latest.relative_to(workspace).as_posix()
-                or mobile_evidence_projection(workspace, inventory=(latest,)).get(
-                    "latest"
-                )
-            )
-        ):
-            return _dossier_handoff(workspace, directory, files)
+        evidence = _portable_next_evidence(workspace, kit, latest, receipt, projection)
+        if evidence:
+            return {
+                **_dossier_handoff(workspace, directory, files),
+                "delivery_state": "verified",
+                "selected_delivery_evidence": evidence,
+            }
         status = {
             "current_count": 1,
-            "latest": {"ok": False, "findings": receipt.get("findings", [])},
+            "latest": {
+                "ok": False,
+                "findings": receipt.get("findings")
+                or [
+                    {
+                        "detail": "the receipt or its evidence files no longer match this kit"
+                    }
+                ],
+            },
         }
     flags = {
         "--candidate": "kit:candidate",
@@ -1166,40 +1211,158 @@ def _portable_next(
     step["why"] = (
         step["why"] + ". " if latest else ""
     ) + f"Review the candidate exports listed in {files['readme']}."
-    return step
+    return {**step, "delivery_state": "blocked" if latest else "awaiting_evidence"}
+
+
+def _portable_next_evidence(
+    workspace: Path, kit: dict, latest: Path, receipt: dict, projection: dict
+) -> dict | None:
+    status = projection.get("mobile_evidence") or {}
+    relative = latest.relative_to(workspace).as_posix()
+    if relative in status.get("invalid", ()):
+        return None
+    if receipt.get("ok") is not True or not _portable_inputs_match(
+        workspace, kit, receipt
+    ):
+        return None
+    trusted = status.get("latest") or {}
+    if (
+        trusted.get("path") == relative
+        and trusted.get("receipt_sha256") == receipt["receipt_sha256"]
+    ):
+        return trusted
+    return _verified_portable_projection(workspace, latest, receipt)
+
+
+def _verified_portable_projection(
+    workspace: Path, latest: Path, receipt: dict
+) -> dict | None:
+    """Return only the native verifier's allowlisted mobile receipt projection."""
+    checked = mobile_evidence_projection(workspace, inventory=(latest,)).get("latest")
+    if checked and checked["receipt_sha256"] == receipt["receipt_sha256"]:
+        return checked
+    return None
+
+
+def _mobile_stage_status(
+    workspace: Path, inventory: tuple[Path, ...] | None = None, init: dict | None = None
+) -> dict:
+    if inventory is None:
+        inventory = tuple(receipt_paths(workspace, "*.json"))
+    if init is None:
+        init = appforge_init_projection(workspace, inventory=inventory)
+    current = init.get("latest") or {}
+    kit = _selected_portable_kit(
+        _selected_kit(workspace, init, inventory), current.get("candidate")
+    )
+    if kit:
+        return _portable_mobile_status(workspace, kit, inventory)
+    if current.get("mobile_workflow"):
+        return _mobile_projection_result([], [])
+    return mobile_evidence_projection(workspace, inventory=inventory)
+
+
+def _portable_mobile_status(
+    workspace: Path, kit: dict, inventory: tuple[Path, ...]
+) -> dict:
+    latest, receipt = _latest_portable_receipt(
+        workspace, Path(kit["path"]).parent, inventory
+    )
+    if latest is None:
+        return _mobile_projection_result([], [])
+    evidence = (
+        _verified_portable_projection(workspace, latest, receipt)
+        if receipt.get("ok") is True and _portable_inputs_match(workspace, kit, receipt)
+        else None
+    )
+    if evidence is None:
+        return _mobile_projection_result([], [latest.relative_to(workspace).as_posix()])
+    return _mobile_projection_result([evidence], [])
 
 
 def appforge_next(
     root: Path,
     projection: dict[str, Any] | None = None,
     inventory: tuple[Path, ...] | None = None,
+    *,
+    include_delivery: bool = False,
 ) -> dict[str, Any]:
     """The first AppForge stage without a current valid receipt, and the command that produces it. Runs nothing."""
     workspace = Path(root).resolve()
     inventory = (
         tuple(receipt_paths(workspace, "*.json")) if inventory is None else inventory
     )
-    projection = projection or appforge_design_projection(
-        workspace, inventory=inventory
+    init = (
+        projection["init"]
+        if projection and "init" in projection
+        else appforge_init_projection(workspace, inventory=inventory)
     )
-    statuses = _next_statuses(workspace, projection, inventory)
-    stale = _candidate_drift(
-        statuses, (statuses["init"].get("latest") or {}).get("candidate")
-    )
-    for name in stale:
-        statuses[name.replace("-", "_")] = {}
-    artifacts = _next_artifacts(workspace, statuses)
+    kit_status = _selected_kit(workspace, init, inventory)
     result: dict[str, Any] = {
         "schema": "factory.appforge.next.v1",
         "marker": "APPFORGE_NEXT_READ_ONLY",
-        "stale_for_candidate": stale,
+        "stale_for_candidate": [],
         "authority": "none",
         "runs_nothing": True,
     }
-    kit = statuses["evidence_kit"].get("latest") or {}
-    if kit.get("mobile_workflow"):
-        return result | _portable_next(workspace, kit, inventory, projection)
-    return result | _legacy_next(workspace, statuses, artifacts)
+    candidate = (init.get("latest") or {}).get("candidate")
+    kit = _selected_portable_kit(kit_status, candidate)
+    if kit:
+        return result | _portable_next(workspace, kit, inventory, projection or {})
+    if (init.get("latest") or {}).get("mobile_workflow"):
+        return result | _await_mobile_kit(workspace, init)
+    projection = projection or appforge_design_projection(
+        workspace, inventory=inventory
+    )
+    return result | _legacy_workflow_next(
+        workspace, projection, inventory, kit_status, include_delivery
+    )
+
+
+def _legacy_workflow_next(
+    workspace: Path,
+    projection: dict,
+    inventory: tuple[Path, ...],
+    kit: dict,
+    include_delivery: bool,
+) -> dict:
+    statuses = _next_statuses(workspace, projection, inventory, kit)
+    candidate = (statuses["init"].get("latest") or {}).get("candidate")
+    stale = _candidate_drift(statuses, candidate)
+    for name in stale:
+        statuses[name.replace("-", "_")] = {}
+    step = _legacy_next(workspace, statuses, _next_artifacts(workspace, statuses))
+    step["stale_for_candidate"] = stale
+    if include_delivery:
+        step.update(_delivery_state(projection.get("mobile_evidence", {}), candidate))
+    return step
+
+
+def _delivery_state(mobile: dict, candidate: dict | None) -> dict:
+    latest = mobile.get("latest")
+    if mobile.get("invalid_count"):
+        return {"delivery_state": "blocked"}
+    if not latest:
+        return {"delivery_state": "awaiting_evidence"}
+    if candidate and latest["candidate"] != candidate:
+        return {"delivery_state": "drifted"}
+    return {"delivery_state": "verified", "selected_delivery_evidence": latest}
+
+
+def _await_mobile_kit(workspace: Path, init: dict) -> dict:
+    name, command, flags, human = next(
+        row for row in _NEXT_CHAIN if row[0] == "evidence_kit"
+    )
+    artifacts = _next_artifacts(workspace, {"init": init, "evidence_kit": {}})
+    step = _next_step(workspace, name, command, flags, human, {}, artifacts)
+    return {**step, "delivery_state": "awaiting_evidence"}
+
+
+def appforge_checkpoint_delivery(workspace: Path, current: dict) -> dict:
+    """Use the selected kit's evidence for a previously verified T3 candidate."""
+    return _delivery_state(
+        _mobile_stage_status(workspace, init={"latest": current}), current["candidate"]
+    )
 
 
 def _legacy_next(workspace: Path, statuses: dict, artifacts: dict) -> dict:

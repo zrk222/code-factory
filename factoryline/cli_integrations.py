@@ -3,132 +3,26 @@
 from __future__ import annotations
 
 import json
-import os
 import sys
-import time
 from contextlib import nullcontext
 from functools import partial
 from pathlib import Path
 from typing import Any
 
+from .cli_foundations import (
+    add_integrations_parser as add_parser,  # noqa: F401 - compatibility
+)
+from .integrations import (
+    LINEAR_OAUTH_CLIENT_ID as LINEAR_OAUTH_CLIENT_ID,
+    _linear_callback_handler as _linear_callback_handler,
+    _linear_connect_callback as _linear_connect_callback,
+    _linear_wait_callback as _linear_wait_callback,
+    connect_linear_connection,
+)
+
+
 COMMAND_GROUP = "integrations"
 OWNER = "agent-integration-maintainers"
-LINEAR_OAUTH_CLIENT_ID = "4c540bba7b45718fd184277ee85adca6"
-
-
-def add_parser(sub: Any) -> None:
-    """Register MCP and Junie integration commands without loading adapters."""
-    _add_issues_parser(sub)
-    mcp = sub.add_parser("mcp", help="serve or inspect the local read-only MCP adapter")
-    mcp_sub = mcp.add_subparsers(required=True, dest="mcp_cmd")
-    mcp_status = mcp_sub.add_parser(
-        "status", help="show the local read-only MCP boundary"
-    )
-    mcp_status.add_argument("--root", default=".")
-    mcp_status.add_argument("--json", action="store_true")
-    mcp_config = mcp_sub.add_parser(
-        "config", help="render copy-only setup for a local stdio MCP client"
-    )
-    mcp_config.add_argument("--root", default=".")
-    mcp_config.add_argument(
-        "--client",
-        choices=[
-            "generic",
-            "cursor",
-            "opencode",
-            "codex",
-            "junie",
-            "copilot",
-            "devin",
-            "t3",
-        ],
-        default="generic",
-    )
-    mcp_config.add_argument("--json", action="store_true")
-    mcp_install = mcp_sub.add_parser(
-        "install", help="install one explicit, secret-free project MCP entry"
-    )
-    mcp_install.add_argument("--root", default=".")
-    mcp_install.add_argument(
-        "--client", choices=["junie", "copilot", "t3"], required=True
-    )
-    mcp_install.add_argument("--t3-home", type=Path, help="explicit T3 data directory")
-    mcp_install.add_argument(
-        "--t3-project-id", help="limit the entry to this T3 project"
-    )
-    mcp_install.add_argument("--confirmation", required=True)
-    mcp_install.add_argument("--json", action="store_true")
-    mcp_request = mcp_sub.add_parser(
-        "request", help="evaluate one self-contained stateless JSON-RPC request"
-    )
-    mcp_request.add_argument("request", help="workspace-relative JSON request file")
-    mcp_request.add_argument("--root", default=".")
-    mcp_request.add_argument("--json", action="store_true")
-    mcp_serve = mcp_sub.add_parser(
-        "serve", help="serve newline-delimited JSON-RPC over stdio"
-    )
-    mcp_serve.add_argument("--root", default=".")
-    mcp_serve.add_argument("--profile", choices=["full", "devin"], default="full")
-    mcp_http = mcp_sub.add_parser(
-        "serve-http", help="serve stateless MCP Streamable HTTP on loopback only"
-    )
-    mcp_http.add_argument("--root", default=".")
-    mcp_http.add_argument("--port", type=int, default=8765)
-    mcp_http.add_argument(
-        "--token-env",
-        default="FACTORY_MCP_HTTP_TOKEN",
-        help="environment variable containing a local bearer token (minimum 24 characters)",
-    )
-    mcp_http.add_argument(
-        "--auth-mode",
-        choices=["local-token", "oidc"],
-        default="local-token",
-        help="use a local shared token or verify an OIDC JWT against pinned issuer, audience, and JWKS",
-    )
-    mcp_http.add_argument("--oidc-issuer-env", default="FACTORY_MCP_OIDC_ISSUER")
-    mcp_http.add_argument("--oidc-audience-env", default="FACTORY_MCP_OIDC_AUDIENCE")
-    mcp_http.add_argument("--oidc-jwks-url-env", default="FACTORY_MCP_OIDC_JWKS_URL")
-    mcp_http.add_argument("--oidc-tenant-env", default="FACTORY_MCP_OIDC_TENANT_ID")
-    mcp_http.add_argument(
-        "--oidc-required-group-env", default="FACTORY_MCP_OIDC_REQUIRED_GROUP"
-    )
-    mcp_http.add_argument(
-        "--allow-origin",
-        action="append",
-        default=[],
-        help="exact browser Origin to permit. Use PORT or {port} for the bound port on a loopback origin",
-    )
-
-    junie = sub.add_parser(
-        "junie", help="inspect or explicitly install the local Junie FactoryLine pack"
-    )
-    junie_sub = junie.add_subparsers(required=True, dest="junie_cmd")
-    junie_taxonomy_parser = junie_sub.add_parser(
-        "taxonomy", help="show the complete progressive Junie FactoryLine taxonomy"
-    )
-    junie_taxonomy_parser.add_argument("--root", default=".")
-    junie_taxonomy_parser.add_argument("--json", action="store_true")
-    junie_manifest_parser = junie_sub.add_parser(
-        "manifest", help="show the copy-only Junie FactoryLine project-pack manifest"
-    )
-    junie_manifest_parser.add_argument("--root", default=".")
-    junie_manifest_parser.add_argument("--json", action="store_true")
-    junie_install = junie_sub.add_parser(
-        "install",
-        help="install secret-free project Junie guidance and MCP config after exact confirmation",
-    )
-    junie_install.add_argument("--root", default=".")
-    junie_install.add_argument("--confirmation", required=True)
-    junie_install.add_argument("--json", action="store_true")
-    junie_contribution = junie_sub.add_parser(
-        "contribution",
-        help="validate a Junie-declared FactoryLine contribution from a local JSON object",
-    )
-    junie_contribution.add_argument("--root", default=".")
-    junie_contribution.add_argument(
-        "--declaration", required=True, help="workspace-relative JSON declaration file"
-    )
-    junie_contribution.add_argument("--json", action="store_true")
 
 
 def run(args: Any) -> int:
@@ -138,79 +32,6 @@ def run(args: Any) -> int:
     if args.cmd == "mcp":
         return _run_mcp(args)
     return _run_junie(args)
-
-
-def _add_issues_parser(sub):
-    parser = sub.add_parser(
-        "issues", help="import a ticket or review/send exact CF evidence"
-    )
-    parser.add_argument(
-        "action",
-        choices=[
-            "connect",
-            "status",
-            "disconnect",
-            "import",
-            "draft",
-            "publish",
-            "sync",
-            "manifest",
-        ],
-    )
-    parser.add_argument(
-        "--connection", help="your local Linear connection name, for example work"
-    )
-    parser.add_argument(
-        "--client-id",
-        help="public Linear OAuth application ID (advanced/self-hosted setup)",
-    )
-    parser.add_argument("--root", default=".")
-    parser.add_argument(
-        "--expert-token",
-        action="store_true",
-        help="explicit advanced use of private environment credentials instead of a connection",
-    )
-    parser.add_argument("--provider", choices=["linear", "jira", "github"])
-    parser.add_argument("--issue", help="project issue key, for example APP-123")
-    parser.add_argument("--site", default="", help="HTTPS Jira Cloud site (Jira only)")
-    parser.add_argument(
-        "--criterion",
-        action="append",
-        default=[],
-        help="operator-reviewed acceptance criterion; repeat as needed",
-    )
-    parser.add_argument("--imported", help="workspace-relative imported issue JSON")
-    parser.add_argument("--contract", help="existing workflow audit contract")
-    parser.add_argument("--observations", help="existing workflow audit observations")
-    parser.add_argument("--draft", help="workspace-relative exact comment draft")
-    parser.add_argument(
-        "--confirmation", help="publish:<draft sha256>; required for external write"
-    )
-    parser.add_argument("--json", action="store_true")
-    parser.add_argument(
-        "--enable-sync",
-        action="store_true",
-        help="request Linear issue write permission during connect",
-    )
-    parser.add_argument("--team", help="Linear team UUID for issue sync")
-    parser.add_argument("--project", help="GitHub owner/repository or Jira project key")
-    parser.add_argument(
-        "--issue-type", help="Jira issue type ID for new tracked issues"
-    )
-    parser.add_argument("--python", help="trusted project interpreter for --test")
-    parser.add_argument(
-        "--completed-state",
-        help="Linear completed state UUID or Jira transition ID into Done",
-    )
-    parser.add_argument(
-        "--test",
-        help="run First Proof on this trusted local pytest test instead of the static scan",
-    )
-    parser.add_argument(
-        "--apply",
-        action="store_true",
-        help="allow this sync run to create or close issues in the chosen tracker",
-    )
 
 
 def _issue_arguments(args, names):
@@ -444,106 +265,6 @@ def _linear_connection_operation(args):
     return connect_linear_connection(
         args.connection, client_id=args.client_id, enable_sync=args.enable_sync
     )
-
-
-def connect_linear_connection(
-    connection, *, client_id=None, enable_sync=False, announce=True
-):
-    """Open the existing loopback consent flow for CLI or local Studio."""
-    from .integrations import (
-        begin_linear_oauth,
-        complete_linear_oauth,
-        linear_connection_status,
-    )
-
-    linear_connection_status(connection)
-    client_id = client_id or os.environ.get(
-        "FACTORY_LINEAR_CLIENT_ID", LINEAR_OAUTH_CLIENT_ID
-    )
-    session = (
-        begin_linear_oauth(client_id, write=True)
-        if enable_sync
-        else begin_linear_oauth(client_id)
-    )
-    return _linear_connect_callback(
-        session, connection, complete_linear_oauth, announce=announce
-    )
-
-
-def _linear_callback_handler(session, connection, complete, outcome):
-    from http.server import BaseHTTPRequestHandler
-
-    class Callback(BaseHTTPRequestHandler):
-        def log_message(self, *_args):
-            pass  # Authorization codes and state must never enter an access log.
-
-        def do_GET(self):
-            valid_host = self.headers.get_all("Host") == ["127.0.0.1:8767"]
-            if not valid_host or len(self.path) > 4096:
-                self.send_error(400, "Invalid callback")
-                return
-            try:
-                outcome["result"] = complete(
-                    session, "http://127.0.0.1:8767" + self.path, connection
-                )
-            except ValueError:
-                if not session:
-                    outcome["error"] = "Linear token exchange or secure storage failed"
-                self.send_error(400, "Connection not completed")
-                return
-            self.send_response(200)
-            self.send_header("Content-Type", "text/plain; charset=utf-8")
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("Referrer-Policy", "no-referrer")
-            self.end_headers()
-            self.wfile.write(
-                b"Linear connected to Code Factory. You may close this window."
-            )
-
-    return Callback
-
-
-def _linear_connect_callback(session, connection, complete, *, announce=True):
-    from .integrations import cancel_linear_oauth
-
-    try:
-        return _linear_wait_callback(session, connection, complete, announce=announce)
-    finally:
-        cancel_linear_oauth(session)
-
-
-def _linear_wait_callback(session, connection, complete, *, announce=True):
-    from http.server import HTTPServer
-    import webbrowser
-
-    outcome = {}
-    handler = _linear_callback_handler(session, connection, complete, outcome)
-
-    class LoopbackServer(HTTPServer):
-        def get_request(self):
-            client, address = super().get_request()
-            client.settimeout(2)
-            return client, address
-
-    with LoopbackServer(("127.0.0.1", 8767), handler) as server:
-        server.timeout = 1
-        if announce:
-            print(
-                "Authorize Code Factory in Linear. Only your selected workspace will be connected.",
-                file=sys.stderr,
-            )
-        if not webbrowser.open(session["authorization_url"]):
-            raise ValueError(
-                "Browser unavailable; configure a default browser and retry connect"
-            )
-        deadline = time.monotonic() + 180
-        while not outcome and time.monotonic() < deadline:
-            server.handle_request()
-    if "error" in outcome:
-        raise ValueError(outcome["error"])
-    if "result" not in outcome:
-        raise ValueError("Linear authorization timed out")
-    return outcome["result"]
 
 
 def _run_mcp(args: Any) -> int:

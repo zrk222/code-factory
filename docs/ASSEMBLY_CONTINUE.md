@@ -54,12 +54,24 @@ not claim time or token savings without a measured counterfactual baseline.
 
 ## Token savings in Code Factory Live
 
-The live statistics sum the signed token difference across local
-`factory savings record` pairs with exact token totals on both sides and
-recorded equivalent-outcome evidence. Use the provider's observed totals and
-the comparison evidence when recording a pair. The stat shows the number of
-included pairs, **Not measured** for an empty qualifying set, and **more used**
-when the measured total increased. It refreshes on the local activity panel.
+Run the same task with and without Code Factory. Capture the provider's input
+and output totals for each full run, including retries. An exact usage JSON file
+uses `quality: "exact"`, `model_calls`, `tokens_in`, and `tokens_out`. A
+Factory run may also supply its existing Assembly receipt with exact usage.
+
+```console
+factory savings record example --baseline-elapsed-ms 2000 --factory-elapsed-ms 1500 --baseline-usage-json baseline.json --factory-usage-json factory.json --equivalent-outcome --evidence acceptance.txt
+```
+
+Live shows both token totals, the signed difference and how many recorded
+pairs have exact totals and equivalent-outcome evidence. **Not measured**
+means no pair qualifies. The command retains numeric usage and the source
+digest. Provider output and prompts stay outside the receipt.
+
+**Need attention** describes current brick status. When a failed action
+finishes successfully on retry, its brick returns to green if its other
+checks are clear. Earlier failures stay in recent command history and its
+count. Assembly stage failures have their own count for the current run.
 
 Factory Studio exposes the same continuation function on its loopback-only,
 session-token-protected Assembly tab. Studio still has no authority to publish,

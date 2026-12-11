@@ -292,6 +292,95 @@ def _strict_mobile_fixture(root: Path, *, privacy_mismatch=False, claim_mismatch
     return candidate, contract, evidence
 
 
+def test_provider_return_replays_through_mobile_and_t3(tmp_path):
+    from factoryline import canonical_sha
+    from factoryline.adoption import _t3_mission_delivery
+    from factoryline.appforge_mobile_evidence import verify_mobile_evidence_receipt
+
+    candidate, contract, evidence = _strict_mobile_fixture(tmp_path)
+
+    def ref(path):
+        return {"path": path.relative_to(tmp_path).as_posix(), "sha256": _sha(path)}
+
+    canonical = _write(
+        tmp_path / ".factory/appforge/start-42/release-candidate.json",
+        json.loads(candidate.read_bytes()),
+    )
+    init = {"schema": "factory.appforge.init-receipt.v1", "candidate": CANDIDATE}
+    _write(
+        canonical.with_name("appforge-init-receipt.json"),
+        {**init, "receipt_sha256": canonical_sha(init)},
+    )
+    config = tmp_path / "codemagic.yaml"
+    config.write_text(
+        "workflows:\n  android-release:\n    name: Android\n", encoding="utf-8"
+    )
+    preflight = _write(
+        tmp_path / "codemagic-preflight.json",
+        {
+            "schema": "factory.appforge.codemagic-preflight.v1",
+            "candidate": CANDIDATE,
+            "config": ref(config),
+            "workflow": "android-release",
+        },
+    )
+    preflights = {"codemagic:android": ref(preflight)}
+    _write(
+        contract,
+        {**json.loads(contract.read_bytes()), "provider_preflights": preflights},
+    )
+    artifact = _write(tmp_path / "build-report.json", {"fixture": "completed"})
+    returned = _write(
+        tmp_path / "codemagic-return.json",
+        {
+            "schema": "factory.appforge.provider-return.v1",
+            "candidate": CANDIDATE,
+            "provider": "codemagic",
+            "platform": "android",
+            "status": "completed",
+            "run_id": "fixture-build-1",
+            "preflight_sha256": _sha(preflight),
+            "identity": {"workflow": "android-release"},
+            "binary": ref(tmp_path / "release.apk"),
+            "artifacts": {"build_report": ref(artifact)},
+        },
+    )
+    inputs = {**json.loads(evidence.read_bytes()), "contract_sha256": _sha(contract)}
+    head = CANDIDATE["source_commit"]
+    assert _t3_mission_delivery(tmp_path, head, "b" * 40)["state"] == "drifted"
+    assert _t3_mission_delivery(tmp_path, head, head)["state"] == "awaiting_evidence"
+    _write(evidence, inputs)
+    blocked = verify_mobile_evidence(
+        tmp_path, canonical, contract, evidence, Path("blocked.json")
+    )
+    assert not blocked["ok"]
+    assert any(
+        row["code"] == "APPFORGE_PROVIDER_RESULT_BLOCKED" for row in blocked["findings"]
+    )
+
+    _write(
+        evidence, {**inputs, "provider_results": {"codemagic:android": ref(returned)}}
+    )
+    receipt_path = Path(".factory/appforge/mobile-evidence.json")
+    result = verify_mobile_evidence(
+        tmp_path, canonical, contract, evidence, receipt_path
+    )
+    assert result["ok"], result["findings"]
+    assert result["provider_returns"][0]["artifacts"] == {
+        "build_report": _sha(artifact)
+    }
+    projection = _t3_mission_delivery(tmp_path, head, head)
+    assert projection["state"] == "verified"
+    assert projection["provider_returns"] == [
+        {"provider": "codemagic:android", "state": "BOUND"}
+    ]
+    assert "fixture-build-1" not in json.dumps(result)
+
+    config.write_text("workflows: {}\n", encoding="utf-8")
+    assert not verify_mobile_evidence_receipt(tmp_path, receipt_path)["ok"]
+    assert _t3_mission_delivery(tmp_path, head, head)["state"] == "blocked"
+
+
 @pytest.mark.parametrize(
     ("change", "expected_code"),
     [

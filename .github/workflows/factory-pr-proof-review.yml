@@ -119,6 +119,7 @@ jobs:
               companion_for_gate = {
                   "native-first-proof-runtime-and-hsf": "code-factory-3-compile",
                   "mobile-agent-assurance": "code-factory-3-compile",
+                  "ci-evidence-continuity": "code-factory-3-compile",
                   "prd-intent-contract": "code-factory-1-spec",
               }
               selected_companions = {companion_for_gate[name] for name in selected if name in companion_for_gate}

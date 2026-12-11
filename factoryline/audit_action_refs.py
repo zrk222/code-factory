@@ -3026,12 +3026,14 @@ def scan_workers(jobs):
         return 1
     if threading.active_count() > 1:  # fork() from a threaded process can deadlock
         return 1
-    try:
-        wanted = int(os.environ.get("FACTORY_SCAN_WORKERS", "0"))
-    except ValueError:
-        wanted = 0
-    cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else 1
-    return max(1, min(wanted if wanted > 0 else min(8, cpus), jobs))
+    from .worker_budget import optimal_worker_count
+
+    return max(
+        1,
+        optimal_worker_count(
+            "process_pool", items=jobs, env_var="FACTORY_SCAN_WORKERS", cap=16
+        ),
+    )
 
 
 def _run_forked(index):

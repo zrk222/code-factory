@@ -763,7 +763,12 @@ def _pre_pr_gate_rows(
         if len(wave) == 1:
             completed = [run(wave[0])]
         else:
-            with ThreadPoolExecutor(max_workers=len(wave)) as executor:
+            from .worker_budget import optimal_worker_count
+
+            workers = max(
+                1, optimal_worker_count("subprocess", items=len(wave), cap=16)
+            )
+            with ThreadPoolExecutor(max_workers=workers) as executor:
                 completed = list(executor.map(run, wave))
         rows.update((row["id"], row) for row in completed)
         if budget is not None:

@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 from typing import Any
 
-from .run_metrics import _atomic_json
+from .run_metrics import RUN_SCHEMA, _atomic_json, _normalize_usage
 from . import CodedError
 
 
@@ -22,10 +22,42 @@ PUBLIC_RATE_MIN_PAIRS = 20
 PAIR_ID = re.compile(r"^[a-z\d][a-z\d._-]*$")
 MAX_PAIR_ID_LENGTH = 80
 MAX_PAIRS = 10_000
+MAX_USAGE_BYTES = 1_048_576
 
 
 class SavingsError(CodedError):
     """A typed invalid or conflicting savings observation."""
+
+
+def register_savings_cli(commands) -> None:
+    """Register the receipt and reporting commands from their owning module."""
+    parser = commands.add_parser(
+        "savings", help="record and report exact paired savings"
+    )
+    actions = parser.add_subparsers(dest="savings_cmd")
+    record = actions.add_parser(
+        "record", help="record one baseline-versus-Factory pair"
+    )
+    record.add_argument("pair_id")
+    record.add_argument("--root", default=".")
+    for side in ("baseline", "factory"):
+        record.add_argument(f"--{side}-elapsed-ms", type=int, required=True)
+        usage = record.add_mutually_exclusive_group()
+        usage.add_argument(f"--{side}-tokens", type=int)
+        usage.add_argument(
+            f"--{side}-usage-json",
+            type=Path,
+            help="exact run usage or Assembly receipt",
+        )
+        record.add_argument(f"--{side}-cost-usd", type=float)
+    record.add_argument("--equivalent-outcome", action="store_true")
+    record.add_argument("--evidence")
+    record.add_argument("--replace", action="store_true")
+    record.add_argument("--json", action="store_true")
+    report = actions.add_parser("report", help="show or export aggregate-safe savings")
+    report.add_argument("--root", default=".")
+    report.add_argument("--out")
+    report.add_argument("--json", action="store_true")
 
 
 def _positive_elapsed(value: dict[str, Any], label: str) -> int:
@@ -58,16 +90,50 @@ def _optional_cost(value: Any, label: str) -> float | None:
     return float(value) if value is not None else None
 
 
-def _observation(value: dict[str, Any], label: str) -> dict[str, Any]:
+def _read_usage(source: Path) -> dict[str, Any]:
+    """Read an exact usage export or Assembly receipt without retaining its content."""
+    try:
+        with source.open("rb") as stream:
+            raw = stream.read(MAX_USAGE_BYTES + 1)
+        if len(raw) > MAX_USAGE_BYTES:
+            raise ValueError("usage file exceeds 1 MiB")
+        value = json.loads(raw.decode("utf-8-sig"))
+        if isinstance(value, dict) and value.get("schema") == RUN_SCHEMA:
+            value = value.get("usage")
+        if value is None:
+            raise ValueError("exact usage is missing")
+        usage = _normalize_usage(value)
+    except (OSError, ValueError) as exc:
+        raise SavingsError("USAGE_INVALID", str(exc)) from exc
+    return {key: usage[key] for key in ("model_calls", "tokens_in", "tokens_out")} | {
+        "source_sha256": hashlib.sha256(raw).hexdigest(),
+        "cost_usd": usage.get("cost_usd"),
+    }
+
+
+def _observation(
+    value: dict[str, Any], label: str, usage_path: Path | None = None
+) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise SavingsError("OBSERVATION_INVALID", f"{label} must be an object")
     tokens = value.get("tokens")
     cost = value.get("cost_usd")
-    return {
+    observed = {
         "elapsed_ms": _positive_elapsed(value, label),
         "tokens": _optional_tokens(tokens, label),
         "cost_usd": _optional_cost(cost, label),
     }
+    if usage_path is None:
+        return observed
+    if tokens is not None:
+        raise SavingsError("USAGE_CONFLICT", f"{label} accepts one token source")
+    usage = _read_usage(usage_path)
+    observed["tokens"] = usage["tokens_in"] + usage["tokens_out"]
+    usage_cost = usage.pop("cost_usd")
+    if observed["cost_usd"] is None:
+        observed["cost_usd"] = _optional_cost(usage_cost, label)
+    observed["usage"] = usage
+    return observed
 
 
 def _exact(value: Any) -> Any:
@@ -155,6 +221,8 @@ def record_savings_pair(
     equivalent_outcome: bool = False,
     evidence: Path | None = None,
     replace: bool = False,
+    baseline_usage: Path | None = None,
+    factory_usage: Path | None = None,
 ) -> dict[str, Any]:
     """Atomically record one exact baseline-versus-Factory observation."""
     if (
@@ -165,7 +233,8 @@ def record_savings_pair(
         raise SavingsError(
             "PAIR_ID_INVALID", "pair id must match [a-z0-9][a-z0-9._-]{0,79}"
         )
-    before, after = _observation(baseline, "baseline"), _observation(factory, "factory")
+    before = _observation(baseline, "baseline", baseline_usage)
+    after = _observation(factory, "factory", factory_usage)
     destination = _savings_dir(root) / f"{pair_id}.json"
     if destination.exists() and not replace:
         raise SavingsError(
@@ -228,7 +297,7 @@ def load_savings_pairs(root: Path) -> list[dict[str, Any]]:
     return rows
 
 
-def equivalent_token_delta(row: dict[str, Any]) -> int | None:
+def equivalent_token_counts(row: dict[str, Any]) -> tuple[int, int] | None:
     """Read observed token counts only when the ledger records equivalence."""
     equivalence = row.get("equivalence")
     if not isinstance(equivalence, dict) or equivalence.get("asserted") is not True:
@@ -241,7 +310,13 @@ def equivalent_token_delta(row: dict[str, Any]) -> int | None:
         after = _optional_tokens(row["factory"]["tokens"], "factory")
     except (KeyError, TypeError, SavingsError):
         return None
-    return before - after if before is not None and after is not None else None
+    return (before, after) if before is not None and after is not None else None
+
+
+def equivalent_token_delta(row: dict[str, Any]) -> int | None:
+    """Return the signed difference for a measured equivalent-outcome pair."""
+    counts = equivalent_token_counts(row)
+    return counts[0] - counts[1] if counts is not None else None
 
 
 def _metric(rows: list[dict[str, Any]], key: str, saved_key: str) -> dict[str, Any]:

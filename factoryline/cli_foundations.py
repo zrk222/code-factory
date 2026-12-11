@@ -132,6 +132,231 @@ def cli_command(name: str) -> str:
     return name
 
 
+_APP_STACK_CHOICES = (
+    "nextjs-fastapi-postgres",
+    "react-fastapi-postgres",
+    "react-fastapi-sqlite",
+)
+
+
+def add_app_parser(sub: Any) -> None:
+    """Register the PRD and prompt app-scaffolding commands."""
+    s = sub.add_parser("app", help="PRD-to-full-stack app builder")
+    app_sub = s.add_subparsers(dest="app_cmd", required=True)
+    app_sub.add_parser("stacks", help="list supported deterministic starter stacks")
+    a_prd = app_sub.add_parser(
+        "from-prd", help="scaffold an app from a PRD markdown file"
+    )
+    _add_scaffold_arguments(a_prd, "prd")
+    a_prompt = app_sub.add_parser(
+        "from-prompt", help="scaffold an app from a plain-English app idea"
+    )
+    _add_scaffold_arguments(a_prompt, "prompt")
+
+
+def _add_scaffold_arguments(parser, positional: str) -> None:
+    parser.add_argument(positional)
+    parser.add_argument("--out", help="output directory; defaults to app slug")
+    parser.add_argument("--name", help="app slug override")
+    parser.add_argument(
+        "--stack", default="nextjs-fastapi-postgres", choices=sorted(_APP_STACK_CHOICES)
+    )
+    parser.add_argument(
+        "--purpose",
+        default="auto",
+        help="auto, developer, healthcare, fintech, marketplace, saas",
+    )
+    parser.add_argument("--json", action="store_true")
+
+
+def add_integrations_parser(sub: Any) -> None:
+    """Register MCP and Junie integration commands without loading adapters."""
+    _add_issues_parser(sub)
+    mcp = sub.add_parser("mcp", help="serve or inspect the local read-only MCP adapter")
+    mcp_sub = mcp.add_subparsers(required=True, dest="mcp_cmd")
+    mcp_status = mcp_sub.add_parser(
+        "status", help="show the local read-only MCP boundary"
+    )
+    mcp_status.add_argument("--root", default=".")
+    mcp_status.add_argument("--json", action="store_true")
+    mcp_config = mcp_sub.add_parser(
+        "config", help="render copy-only setup for a local stdio MCP client"
+    )
+    mcp_config.add_argument("--root", default=".")
+    mcp_config.add_argument(
+        "--client",
+        choices=[
+            "generic",
+            "cursor",
+            "opencode",
+            "codex",
+            "junie",
+            "copilot",
+            "devin",
+            "t3",
+        ],
+        default="generic",
+    )
+    mcp_config.add_argument("--json", action="store_true")
+    mcp_install = mcp_sub.add_parser(
+        "install", help="install one explicit, secret-free project MCP entry"
+    )
+    mcp_install.add_argument("--root", default=".")
+    mcp_install.add_argument(
+        "--client", choices=["junie", "copilot", "t3"], required=True
+    )
+    mcp_install.add_argument("--t3-home", type=Path, help="explicit T3 data directory")
+    mcp_install.add_argument(
+        "--t3-project-id", help="limit the entry to this T3 project"
+    )
+    mcp_install.add_argument("--confirmation", required=True)
+    mcp_install.add_argument("--json", action="store_true")
+    mcp_request = mcp_sub.add_parser(
+        "request", help="evaluate one self-contained stateless JSON-RPC request"
+    )
+    mcp_request.add_argument("request", help="workspace-relative JSON request file")
+    mcp_request.add_argument("--root", default=".")
+    mcp_request.add_argument("--json", action="store_true")
+    mcp_serve = mcp_sub.add_parser(
+        "serve", help="serve newline-delimited JSON-RPC over stdio"
+    )
+    mcp_serve.add_argument("--root", default=".")
+    mcp_serve.add_argument("--profile", choices=["full", "devin"], default="full")
+    mcp_http = mcp_sub.add_parser(
+        "serve-http", help="serve stateless MCP Streamable HTTP on loopback only"
+    )
+    mcp_http.add_argument("--root", default=".")
+    mcp_http.add_argument("--port", type=int, default=8765)
+    mcp_http.add_argument(
+        "--token-env",
+        default="FACTORY_MCP_HTTP_TOKEN",
+        help="environment variable containing a local bearer token (minimum 24 characters)",
+    )
+    mcp_http.add_argument(
+        "--auth-mode",
+        choices=["local-token", "oidc"],
+        default="local-token",
+        help="use a local shared token or verify an OIDC JWT against pinned issuer, audience, and JWKS",
+    )
+    mcp_http.add_argument("--oidc-issuer-env", default="FACTORY_MCP_OIDC_ISSUER")
+    mcp_http.add_argument("--oidc-audience-env", default="FACTORY_MCP_OIDC_AUDIENCE")
+    mcp_http.add_argument("--oidc-jwks-url-env", default="FACTORY_MCP_OIDC_JWKS_URL")
+    mcp_http.add_argument("--oidc-tenant-env", default="FACTORY_MCP_OIDC_TENANT_ID")
+    mcp_http.add_argument(
+        "--oidc-required-group-env", default="FACTORY_MCP_OIDC_REQUIRED_GROUP"
+    )
+    mcp_http.add_argument(
+        "--allow-origin",
+        action="append",
+        default=[],
+        help="exact browser Origin to permit. Use PORT or {port} for the bound port on a loopback origin",
+    )
+
+    junie = sub.add_parser(
+        "junie", help="inspect or explicitly install the local Junie FactoryLine pack"
+    )
+    junie_sub = junie.add_subparsers(required=True, dest="junie_cmd")
+    junie_taxonomy_parser = junie_sub.add_parser(
+        "taxonomy", help="show the complete progressive Junie FactoryLine taxonomy"
+    )
+    junie_taxonomy_parser.add_argument("--root", default=".")
+    junie_taxonomy_parser.add_argument("--json", action="store_true")
+    junie_manifest_parser = junie_sub.add_parser(
+        "manifest", help="show the copy-only Junie FactoryLine project-pack manifest"
+    )
+    junie_manifest_parser.add_argument("--root", default=".")
+    junie_manifest_parser.add_argument("--json", action="store_true")
+    junie_install = junie_sub.add_parser(
+        "install",
+        help="install secret-free project Junie guidance and MCP config after exact confirmation",
+    )
+    junie_install.add_argument("--root", default=".")
+    junie_install.add_argument("--confirmation", required=True)
+    junie_install.add_argument("--json", action="store_true")
+    junie_contribution = junie_sub.add_parser(
+        "contribution",
+        help="validate a Junie-declared FactoryLine contribution from a local JSON object",
+    )
+    junie_contribution.add_argument("--root", default=".")
+    junie_contribution.add_argument(
+        "--declaration", required=True, help="workspace-relative JSON declaration file"
+    )
+    junie_contribution.add_argument("--json", action="store_true")
+
+
+def _add_issues_parser(sub):
+    parser = sub.add_parser(
+        "issues", help="import a ticket or review/send exact CF evidence"
+    )
+    parser.add_argument(
+        "action",
+        choices=[
+            "connect",
+            "status",
+            "disconnect",
+            "import",
+            "draft",
+            "publish",
+            "sync",
+            "manifest",
+        ],
+    )
+    parser.add_argument(
+        "--connection", help="your local Linear connection name, for example work"
+    )
+    parser.add_argument(
+        "--client-id",
+        help="public Linear OAuth application ID (advanced/self-hosted setup)",
+    )
+    parser.add_argument("--root", default=".")
+    parser.add_argument(
+        "--expert-token",
+        action="store_true",
+        help="explicit advanced use of private environment credentials instead of a connection",
+    )
+    parser.add_argument("--provider", choices=["linear", "jira", "github"])
+    parser.add_argument("--issue", help="project issue key, for example APP-123")
+    parser.add_argument("--site", default="", help="HTTPS Jira Cloud site (Jira only)")
+    parser.add_argument(
+        "--criterion",
+        action="append",
+        default=[],
+        help="operator-reviewed acceptance criterion; repeat as needed",
+    )
+    parser.add_argument("--imported", help="workspace-relative imported issue JSON")
+    parser.add_argument("--contract", help="existing workflow audit contract")
+    parser.add_argument("--observations", help="existing workflow audit observations")
+    parser.add_argument("--draft", help="workspace-relative exact comment draft")
+    parser.add_argument(
+        "--confirmation", help="publish:<draft sha256>; required for external write"
+    )
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument(
+        "--enable-sync",
+        action="store_true",
+        help="request Linear issue write permission during connect",
+    )
+    parser.add_argument("--team", help="Linear team UUID for issue sync")
+    parser.add_argument("--project", help="GitHub owner/repository or Jira project key")
+    parser.add_argument(
+        "--issue-type", help="Jira issue type ID for new tracked issues"
+    )
+    parser.add_argument("--python", help="trusted project interpreter for --test")
+    parser.add_argument(
+        "--completed-state",
+        help="Linear completed state UUID or Jira transition ID into Done",
+    )
+    parser.add_argument(
+        "--test",
+        help="run First Proof on this trusted local pytest test instead of the static scan",
+    )
+    parser.add_argument(
+        "--apply",
+        action="store_true",
+        help="allow this sync run to create or close issues in the chosen tracker",
+    )
+
+
 def add_github_parser(sub: Any) -> None:
     """Register GitHub context and advisory proof-review commands."""
     github = sub.add_parser(
@@ -1162,9 +1387,12 @@ def _run_canary_batch(suffixes: list[str], run_one, compiler_path, *, parallel: 
     from concurrent.futures import ThreadPoolExecutor
 
     if len(suffixes) > 1 and parallel:
+        from .worker_budget import optimal_worker_count
+
         if any(s != "py" for s in suffixes):
             compiler_path()
-        with ThreadPoolExecutor(max_workers=min(4, len(suffixes))) as pool:
+        workers = max(1, optimal_worker_count("subprocess", items=len(suffixes), cap=8))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
             return list(pool.map(run_one, suffixes))
     return [run_one(s) for s in suffixes]
 
@@ -1180,9 +1408,12 @@ def _run_doctor_checks(
         and not os.environ.get("PYTEST_CURRENT_TEST")
         and os.environ.get("FACTORY_DOCTOR_CACHE") != "0"
     )
+    from .worker_budget import optimal_worker_count
+
     cache = _load_doctor_cache() if use_cache else None
     cache_out = dict(cache) if cache is not None else None
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    workers = max(1, optimal_worker_count("subprocess", items=len(mods), cap=8))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
         runner = (
             (lambda m: check_one(m, cache=cache, cache_out=cache_out))
             if cache is not None

@@ -58,7 +58,7 @@ from .studio_evidence import (
     _guided_rel,
     _guided_relative as _guided_relative,
     _guided_write,
-    verify_hsf_decision as _decision_in_force,
+    verify_hsf_decision,
 )
 from .target_compiler import TARGETS, TargetCompileError, create_target_from_prompt
 from . import sha256_hex as _guided_digest
@@ -430,6 +430,17 @@ def _context_number(value: Any) -> int | float | None:
     return value if type(value) in (int, float) and -1e15 <= value <= 1e15 else None
 
 
+def _decision_in_force(root: Path, path: Path) -> dict:
+    row = verify_hsf_decision(root, path)
+    if row["state"] == "active":
+        from .cli_studio import decision_shadow_readback
+
+        shadow = decision_shadow_readback(root, root / row["receipt"])
+        if shadow is not None:
+            row["shadow_review"] = shadow
+    return row
+
+
 def _decisions_in_force(root: Path) -> list[dict]:
     store = root / ".factory" / "decision-tables"
     if not store.resolve().is_relative_to(root.resolve()):
@@ -596,6 +607,26 @@ def studio_dashboard(root: Path) -> dict[str, Any]:
             "STUDIO_PRIOR_RUNS_VISIBLE",
             "STUDIO_DEVELOPER_MEMORY_VISIBLE",
         ],
+    }
+
+
+def studio_delivery_evidence(root: Path) -> dict:
+    """Inspect release evidence only when requested by the local operator."""
+    from .appforge_design import appforge_next
+    from .revenueforge import RevenueForgeError
+
+    try:
+        step = appforge_next(root, include_delivery=True)
+    except (RevenueForgeError, OSError, ValueError):
+        return {"state": "blocked", "why": "Review the local AppForge evidence files."}
+    return {
+        "state": step["delivery_state"],
+        "stage": step.get("stage"),
+        "why": step.get("why"),
+        "next_argv": step.get("argv"),
+        "inputs_missing": step.get("inputs_missing", []),
+        "human_required": bool(step.get("human_required")),
+        "delivery_evidence": step.get("selected_delivery_evidence"),
     }
 
 
@@ -2274,14 +2305,14 @@ h1,h2,h3 {{ letter-spacing:-.02em; }}
 a {{ color:var(--accent); }}
 .topbar {{ min-height:64px; display:flex; align-items:center; justify-content:space-between; gap:16px; padding:0 5vw; color:#ffffff; background:var(--accent-dark); }}
 .topbar strong {{ font-size:17px; }}
-.topbar span {{ color:#b9d8c9; font-size:15px; }}
+.topbar span {{ color:#b9d8c9; font-size:16px; }}
 .topbar a {{ color:#eaf5ee; font-weight:700; text-decoration:none; padding:8px 16px; border:1px solid rgba(255,255,255,.28); border-radius:999px; }}
 .topbar a:hover {{ background:rgba(255,255,255,.1); }}
 main {{ width:min(1180px,90vw); margin:0 auto; padding:44px 0 72px; }}
 .intro {{ display:grid; grid-template-columns:1fr auto; gap:28px; align-items:end; padding-bottom:32px; border-bottom:1px solid var(--line); }}
 .eyebrow {{ margin:0; color:var(--muted); font-size:.78rem; font-weight:750; letter-spacing:.14em; text-transform:uppercase; }}
-h1 {{ margin:10px 0 0; font-size:clamp(1.9rem,3.6vw,2.6rem); line-height:1.15; letter-spacing:-.03em; max-width:24ch; }}
-.boundary {{ padding:14px 18px; border:1px solid var(--line); border-left:4px solid var(--accent); border-radius:12px; background:var(--wash); font-size:15px; max-width:46ch; }}
+h1 {{ margin:10px 0 0; font-size:clamp(1.9rem,3.6vw,2.6rem); line-height:1.5; letter-spacing:-.03em; max-width:24ch; }}
+.boundary {{ padding:14px 18px; border:1px solid var(--line); border-left:4px solid var(--accent); border-radius:12px; background:var(--wash); font-size:16px; max-width:46ch; }}
 form {{ margin-top:32px; display:grid; gap:24px; }}
 fieldset {{ border:0; padding:0; margin:0; }}
 legend,label {{ font-weight:700; }}
@@ -2307,16 +2338,16 @@ button:disabled {{ opacity:.55; cursor:wait; }}
 .mode {{ box-shadow:none; transition:none; }}
 .mode:hover:not(:disabled) {{ transform:none; box-shadow:none; }}
 .mode.active:hover:not(:disabled) {{ background:var(--accent); }}
-#result {{ min-height:48px; padding:16px 18px; border:1px solid var(--line); border-radius:12px; background:#ffffff; white-space:pre-wrap; font:15px/1.65 ui-monospace,SFMono-Regular,Consolas,monospace; }}
+#result {{ min-height:48px; padding:16px 18px; border:1px solid var(--line); border-radius:12px; background:#ffffff; white-space:pre-wrap; font:16px/1.65 ui-monospace,SFMono-Regular,Consolas,monospace; }}
 .error {{ color:#991b1b; border-color:#fecaca!important; background:#fff1f2!important; }}
 .decision-bar {{ display:flex; flex-wrap:wrap; gap:8px; margin-top:14px; }}
 .decision-bar button {{ padding:9px 12px; }}
 .decision-bar .defer {{ color:#78350f; background:#fef3c7; }}
 .decision-bar .reject {{ color:#991b1b; background:#fee2e2; }}
 .result-title {{ margin:0 0 8px; font:700 16px/1.4 Inter,ui-sans-serif,system-ui,sans-serif; }}
-.result-row {{ margin:6px 0; color:var(--muted); font:15px/1.6 Inter,ui-sans-serif,system-ui,sans-serif; }}
+.result-row {{ margin:6px 0; color:var(--muted); font:16px/1.6 Inter,ui-sans-serif,system-ui,sans-serif; }}
 .resolution-list {{ display:grid; gap:8px; margin-top:12px; }}
-.resolution-item {{ padding:10px 12px; border-left:3px solid var(--orange); border-radius:0 8px 8px 0; background:#fff7ed; font:15px/1.6 Inter,ui-sans-serif,system-ui,sans-serif; }}
+.resolution-item {{ padding:10px 12px; border-left:3px solid var(--orange); border-radius:0 8px 8px 0; background:#fff7ed; font:16px/1.6 Inter,ui-sans-serif,system-ui,sans-serif; }}
 .dashboard {{ margin-top:28px; }}
 .stats {{ display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:14px; }}
 .stat {{ min-height:104px; padding:18px 20px; border:1px solid var(--line); border-radius:var(--radius); background:#ffffff; box-shadow:0 1px 2px rgba(24,61,52,.05); }}
@@ -2324,26 +2355,33 @@ button:disabled {{ opacity:.55; cursor:wait; }}
 .stat strong {{ display:block; margin-top:10px; font-size:1.65rem; letter-spacing:-.02em; }}
 .dash-group {{ margin-top:40px; }}
 .dash-group-title {{ margin:0 0 4px; font-size:.8rem; font-weight:750; letter-spacing:.14em; text-transform:uppercase; color:var(--muted); }}
-.dash-group-hint {{ margin:0 0 6px; color:var(--muted); font-size:15px; max-width:75ch; }}
+.dash-group-hint {{ margin:0 0 6px; color:var(--muted); font-size:16px; max-width:75ch; }}
 .dash-grid {{ display:grid; grid-template-columns:1.2fr 1fr; gap:16px; margin-top:16px; }}
 .panel {{ padding:22px 24px; border:1px solid var(--line); border-radius:var(--radius); background:#ffffff; box-shadow:0 1px 2px rgba(24,61,52,.05); }}
 .panel h2 {{ margin:0 0 12px; font-size:1.15rem; }}
 .panel h3 {{ margin:0 0 10px; font-size:1.05rem; }}
 .data-list {{ display:grid; gap:8px; }}
-.data-list:empty::after {{ content:"Loading local records…"; color:var(--muted); font-size:15px; }}
-details.fold summary {{ cursor:pointer; color:var(--muted); font-size:13px; font-weight:600; letter-spacing:.04em; text-transform:uppercase; list-style:none; padding:4px 0; }}
+.data-list:empty::after {{ content:"Loading local records…"; color:var(--muted); font-size:16px; }}
+details.fold summary {{ cursor:pointer; color:var(--muted); font-size:16px; font-weight:600; letter-spacing:.04em; text-transform:uppercase; list-style:none; padding:4px 0; }}
 details.fold summary::-webkit-details-marker {{ display:none; }}
 details.fold summary::before {{ content:"▸ "; color:var(--accent); }}
 details.fold[open] summary::before {{ content:"▾ "; }}
 details.fold summary:hover {{ color:var(--ink); }}
-.data-row {{ display:flex; justify-content:space-between; gap:16px; padding:9px 0; border-bottom:1px solid #e7ede4; color:var(--muted); font-size:15px; }}
+.data-row {{ display:flex; justify-content:space-between; gap:16px; padding:9px 0; border-bottom:1px solid #e7ede4; color:var(--muted); font-size:16px; }}
 .data-row strong {{ color:var(--ink); text-align:right; }}
 .data-row-actions {{ align-items:center; }}
 .mini-actions {{ display:flex; flex-wrap:wrap; justify-content:flex-end; gap:6px; }}
-.mini-actions button {{ padding:7px 10px; font-size:14px; border-radius:8px; }}
-.empty-data {{ color:var(--muted); font-size:15px; }}
-.muted {{ color:var(--muted); font-size:15px; }}
+.mini-actions button {{ padding:7px 10px; font-size:16px; border-radius:8px; }}
+.empty-data {{ color:var(--muted); font-size:16px; }}
+.muted {{ color:var(--muted); font-size:16px; }}
 .wide-panel {{ grid-column:1/-1; }}
+.delivery-step {{ display:grid; gap:8px; margin-top:14px; padding:14px; border:1px solid #dce8df; border-radius:10px; background:#f5f8f4; }}
+.delivery-step[hidden] {{ display:none; }}
+.delivery-step .mini-actions {{ justify-content:flex-start; }}
+.delivery-step code {{ overflow-wrap:anywhere; }}
+.delivery-step p {{ margin:0; }}
+.delivery-state[data-state="verified"] {{ color:#12604b; font-weight:650; }}
+.delivery-state[data-state="blocked"],.delivery-state[data-state="drifted"] {{ color:#852b22; font-weight:650; }}
 .live-dot {{ display:inline-block; width:8px; height:8px; margin-right:7px; border-radius:50%; background:#22c55e; }}
 .memory-studio-flow {{ display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; margin-top:14px; }}
 .memory-studio-step {{ min-height:104px; padding:14px; border:1px solid #b9cbe0; border-radius:12px; background:linear-gradient(145deg,#f8fbff,#eef5ff); }}
@@ -2351,15 +2389,15 @@ details.fold summary:hover {{ color:var(--ink); }}
 .memory-studio-step[data-state="required"],.memory-studio-step[data-state="review"] {{ border-color:#f5c46a; background:#fffbeb; }}
 .memory-studio-step[data-state="ready"] {{ border-color:#86d2a5; background:#ecfdf5; }}
 .memory-studio-step strong,.memory-studio-step span {{ display:block; }}
-.memory-studio-step span {{ margin-top:6px; color:var(--muted); font-size:14px; line-height:1.6; }}
+.memory-studio-step span {{ margin-top:6px; color:var(--muted); font-size:16px; line-height:1.6; }}
 .memory-studio-actions {{ display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; margin-top:12px; }}
 .memory-studio-action {{ padding:14px; border:1px solid #bfdbfe; border-left:4px solid #3b82f6; border-radius:12px; background:#f8fbff; }}
 .memory-studio-action[data-severity="blocking"] {{ border-color:#fca5a5; border-left-color:#dc2626; background:#fff1f2; }}
 .memory-studio-action[data-severity="required"],.memory-studio-action[data-severity="review"] {{ border-color:#f5c46a; border-left-color:#d97706; background:#fffbeb; }}
 .memory-studio-action[data-severity="ready"] {{ border-color:#86d2a5; border-left-color:#15803d; background:#ecfdf5; }}
 .memory-studio-action strong,.memory-studio-action span {{ display:block; }}
-.memory-studio-action span {{ margin-top:5px; color:var(--muted); font-size:14px; line-height:1.6; }}
-.memory-studio-team {{ margin-top:12px; padding:12px 14px; border-radius:12px; background:#f2f0e4; color:var(--muted); font-size:14px; }}
+.memory-studio-action span {{ margin-top:5px; color:var(--muted); font-size:16px; line-height:1.6; }}
+.memory-studio-team {{ margin-top:12px; padding:12px 14px; border-radius:12px; background:#f2f0e4; color:var(--muted); font-size:16px; }}
 .dashboard-decision-form {{ display:grid; gap:8px; margin-top:8px; }}
 @media(max-width:900px) {{ .targets {{ grid-template-columns:1fr 1fr; }} .inputs {{ grid-template-columns:1fr; }} .intro {{ grid-template-columns:1fr; }} }}
 @media(max-width:900px) {{ .stats {{ grid-template-columns:1fr 1fr; }} .dash-grid {{ grid-template-columns:1fr; }} .memory-studio-flow,.memory-studio-actions {{ grid-template-columns:1fr 1fr; }} }}
@@ -2415,6 +2453,68 @@ function syncDashboardDecisionControls(){{document.querySelectorAll("#approval-l
 function approvalRows(missions,refreshId){{const host=document.getElementById('approval-list');dashboardMissionSnapshot=missions;if(dashboardDecisionDraft&&host.querySelector('.dashboard-decision-form')){{if(!dashboardDecisionDraft.uncertain)return;if(refreshId===undefined||refreshId<=dashboardDecisionDraft.uncertainAfter)return;const current=missions.find(item=>item.path===dashboardDecisionDraft.item.path);if(!current)return;if(current.decision!=='awaiting_owner')dashboardDecisionDraft=null;else{{dashboardDecisionDraft.uncertain=false;dashboardDecisionDraft.error='Refresh confirms no decision was recorded. Review the rationale before confirming again.';const error=host.querySelector('.dashboard-decision-form [role="alert"]');if(error){{error.textContent=dashboardDecisionDraft.error;error.hidden=false;}}const confirm=host.querySelector('.dashboard-decision-form button');if(confirm)confirm.disabled=false;return;}}}}host.textContent='';const pending=missions.filter(item=>item.decision==='awaiting_owner');if(!pending.length){{const empty=document.createElement('div');empty.className='empty-data';empty.textContent='No mission is waiting for an owner decision.';host.appendChild(empty);return;}}pending.forEach(item=>{{const row=document.createElement('div');row.className='data-row data-row-actions';const label=document.createElement('span');label.textContent=`${{item.id}} | ${{item.risk}} risk | ${{item.criteria}} criteria`;row.appendChild(label);if(dashboardDecisionDraft&&dashboardDecisionDraft.item.path===item.path){{row.appendChild(dashboardDecisionForm());host.appendChild(row);return;}}const actions=document.createElement('div');actions.className='mini-actions';[['approved_execution','Approve'],['deferred','Defer'],['rejected','Reject']].forEach(([decision,title])=>{{const action=document.createElement('button');action.type='button';action.textContent=title;action.onclick=()=>decideDashboardMission(item,decision);actions.appendChild(action);}});row.appendChild(actions);host.appendChild(row);}});}}
 function dashboardDecisionReasons(decision){{return {{approved_execution:['I reviewed the bounded scope and budget and approve this execution.','The acceptance criteria are clear and appropriate for this mission.'],deferred:['I need more information before deciding.','Review is deferred until a dependency or prerequisite is resolved.'],rejected:['This mission does not fit the current product direction.','The scope or risk is not acceptable as written.']}}[decision]||[];}}
 function dashboardDecisionForm(){{const draft=dashboardDecisionDraft;const panel=document.createElement('section');panel.className='dashboard-decision-form';panel.setAttribute('aria-label',`Rationale for ${{draft.decision.replace('_',' ')}}`);const reasonLabel=document.createElement('label');reasonLabel.className='field';reasonLabel.textContent='Suggested reason or custom answer';const select=document.createElement('select');select.setAttribute('aria-label','Choose a suggested reason or custom answer');const placeholder=document.createElement('option');placeholder.value='';placeholder.textContent='Choose a starting point';placeholder.selected=true;select.appendChild(placeholder);dashboardDecisionReasons(draft.decision).forEach(reason=>{{const option=document.createElement('option');option.value=reason;option.textContent=reason;select.appendChild(option);}});const custom=document.createElement('option');custom.value='custom';custom.textContent='Write a custom reason';select.appendChild(custom);reasonLabel.appendChild(select);const rationaleLabel=document.createElement('label');rationaleLabel.className='field';rationaleLabel.textContent='Decision rationale';const rationale=document.createElement('textarea');rationale.rows=3;rationale.maxLength=4000;rationale.value=draft.rationale;rationale.setAttribute('aria-label','Decision rationale');rationaleLabel.appendChild(rationale);const error=document.createElement('div');error.className='result-row error';error.setAttribute('role','alert');error.setAttribute('aria-live','assertive');error.textContent=draft.error;error.hidden=!draft.error;select.onchange=()=>{{rationale.value=select.value==='custom'?'':select.value;draft.rationale=rationale.value;rationale.focus();}};rationale.oninput=()=>{{draft.rationale=rationale.value;draft.error='';error.textContent='';error.hidden=true;}};const confirm=document.createElement('button');confirm.type='button';confirm.textContent='Confirm decision';confirm.disabled=dashboardDecisionBusy||draft.uncertain;confirm.onclick=submitDashboardMissionDecision;const cancel=document.createElement('button');cancel.type='button';cancel.textContent='Cancel';cancel.disabled=dashboardDecisionBusy;cancel.onclick=cancelDashboardMissionDecision;const actions=document.createElement('div');actions.className='mini-actions';actions.append(confirm,cancel);panel.append(reasonLabel,rationaleLabel,error,actions);return panel;}}
+function copyEvidenceText(label,value,notice){{
+  const button=document.createElement('button');
+  button.type='button';button.textContent=label;
+  button.onclick=async()=>{{
+    try{{await navigator.clipboard.writeText(value);notice.textContent='Copied.';}}
+    catch{{notice.textContent='Select the text to copy it manually.';}}
+  }};
+  return button;
+}}
+function evidenceCommand(argv){{
+  return Array.isArray(argv)&&argv.length&&argv.every(part=>typeof part==='string'&&/^[A-Za-z0-9_./:=+-]+$/.test(part))
+    ? argv.join(' ') : '';
+}}
+function renderDeliveryEvidence(details,payload,notice){{
+  const proof=payload.delivery_evidence;
+  const labels={{verified:'Mobile evidence verified',blocked:'Mobile evidence needs review',drifted:'Mobile evidence belongs to another candidate',awaiting_evidence:'Waiting for mobile evidence'}};
+  notice.dataset.state=payload.state;
+  notice.textContent=labels[payload.state]||'Evidence status unavailable';
+  const stages={{init:'Start the release workspace','evidence-kit':'Prepare the evidence kit','mobile-evidence':'Verify the mobile evidence',dossier:'Verify the release dossier'}};
+  const heading=document.createElement('strong');heading.textContent=stages[payload.stage]||'Next AppForge step';
+  const summary=document.createElement('p');summary.textContent=payload.why||'Review the local AppForge step.';
+  const command=document.createElement('code');
+  command.textContent=evidenceCommand(payload.next_argv)||'factory appforge next --root .';
+  const copyNotice=document.createElement('p');copyNotice.setAttribute('role','status');copyNotice.className='empty-data';
+  const actions=document.createElement('div');actions.className='mini-actions';
+  actions.append(copyEvidenceText(payload.inputs_missing?.length?'Copy command template':'Copy next command',command.textContent,copyNotice));
+  details.hidden=false;details.replaceChildren(heading,summary,command,actions,copyNotice);
+  if(payload.inputs_missing?.length){{
+    const extra=document.createElement('details'),label=document.createElement('summary'),missing=document.createElement('p');
+    label.textContent='Inputs needed ('+payload.inputs_missing.length+')';
+    missing.textContent=payload.inputs_missing.join(', ');extra.append(label,missing);details.appendChild(extra);
+  }}
+  if(proof){{
+    const references=document.createElement('details'),heading=document.createElement('summary');
+    heading.textContent='Receipt and provider exports';
+    const lines=document.createElement('p');lines.textContent=[proof.path,...(proof.provider_returns||[]).map(item=>item.provider)].filter(Boolean).join(' · ');
+    references.append(heading,lines,copyEvidenceText('Copy receipt path',proof.path,copyNotice));
+    details.appendChild(references);
+  }}
+}}
+function addDeliveryEvidencePanel(){{
+  const grid=document.querySelector('#dashboard .dash-grid');
+  const panel=document.createElement('section');panel.className='panel wide-panel';
+  panel.id='delivery-evidence-panel';
+  const title=document.createElement('h2');title.textContent='AppForge release evidence';
+  const check=document.createElement('button');check.type='button';check.textContent='Check release evidence';
+  const status=document.createElement('p');status.setAttribute('role','status');status.className='delivery-state';
+  status.textContent='Check the mobile candidate and see the next step.';
+  const details=document.createElement('div');details.className='delivery-step';details.hidden=true;
+  check.onclick=async()=>{{
+    check.disabled=true;details.setAttribute('aria-busy','true');
+    details.hidden=true;details.replaceChildren();delete status.dataset.state;status.textContent='Checking local evidence…';
+    try{{
+      const response=await fetch('/api/delivery-evidence',{{headers:{{'X-Factory-Studio-Token':token}}}});
+      if(!response.ok)throw new Error('Evidence is unavailable');
+      renderDeliveryEvidence(details,await response.json(),status);
+    }}catch{{status.textContent='Evidence could not be checked. Try again.';}}
+    finally{{check.disabled=false;details.removeAttribute('aria-busy');}}
+  }};
+  panel.append(title,status,check,details);grid.prepend(panel);
+}}
+let lastDecisionRows='';
 function renderDecisions(values){{
 const grid=document.querySelector('#dashboard .dash-grid');if(!grid)return;
 let list=document.getElementById('decision-proof-list');
@@ -2424,13 +2524,18 @@ if(!list){{
   list=document.createElement('div');list.id='decision-proof-list';list.className='data-list';
   panel.append(heading,list);grid.appendChild(panel);
 }}
+const revision=JSON.stringify(values||[]);
+if(revision===lastDecisionRows)return;
+lastDecisionRows=revision;
 if(!values?.length){{rows('decision-proof-list',[['No decisions found','Run factory studio --compile-decisions to compile the examples.']]);return;}}
 list.replaceChildren(...values.map(item=>{{
   const card=document.createElement('div');card.className='data-row';
   const title=document.createElement('strong');title.textContent=item.workflow+' · '+item.state;
   const detail=document.createElement('p');detail.className='empty-data';
   const coverage=item.decision_rows ? (item.decision_rows-item.uncovered_rows.length)+'/'+item.decision_rows+' rows tested' : '';
-  detail.textContent=[coverage,item.compiler,item.compiled_at].filter(Boolean).join(' · ');
+  const oracle=item.oracle_replay;
+  const oracleLabel=oracle?.state==='verified'?'Oracle replay verified':oracle?.next_action;
+  detail.textContent=[coverage,oracleLabel,item.compiler,item.compiled_at].filter(Boolean).join(' · ');
   card.append(title,detail);
   if(item.uncovered_rows?.length || item.changed?.length){{
     const gap=document.createElement('p');gap.textContent=item.uncovered_rows?.length
@@ -2438,17 +2543,22 @@ list.replaceChildren(...values.map(item=>{{
       : 'Check: '+item.changed.join(', ');
     card.append(gap);
   }}
+  const notice=document.createElement('p');notice.setAttribute('role','status');notice.className='empty-data';
   if(item.state!=='active' && /^[A-Za-z0-9_./-]+[.]ya?ml$/.test(item.source || '')){{
     const next=document.createElement('code');
     next.textContent='factory studio --compile-decisions --decision-source '+JSON.stringify(item.source);
-    card.append(next);
+    card.append(next,copyEvidenceText('Copy recheck command',next.textContent,notice));
   }}
   if(item.receipt){{
     const receipt=document.createElement('p');receipt.className='empty-data';receipt.textContent=item.receipt;
-    const copy=document.createElement('button');copy.type='button';copy.textContent='Copy proof path';
-    copy.onclick=async()=>{{try{{await navigator.clipboard.writeText(item.receipt);copy.textContent='Path copied';}}catch{{copy.textContent='Select the path above to copy';}}}};
-    card.append(receipt,copy);
+    card.append(receipt,copyEvidenceText('Copy proof path',item.receipt,notice));
   }}
+  if(item.shadow_review?.state==='recorded'){{
+    const review=document.createElement('p');review.className='empty-data';
+    review.textContent='Shadow review · '+item.shadow_review.cases+' cases · '+item.shadow_review.changed_cases+' changes · owner review required';
+    card.append(review,copyEvidenceText('Copy shadow receipt path',item.shadow_review.receipt_path,notice));
+  }}
+  card.append(notice);
   return card;
 }}));
 }}
@@ -2484,6 +2594,7 @@ async function loadStudioMemory(){{ensureStudioMemoryPanel();try{{const response
 function syncDashboardLivePanels(payload){{const live=payload.live_activity||{{}};const activeStage=live.current_stage?`${{live.current_stage.module}}:${{live.current_stage.stage}}`:'none';rows('activity-list',[['Operation',live.available?`${{live.status||'unknown'}} · ${{live.feature||'local workspace'}}`:'idle - no active local assembly'],['Current stage',activeStage],['Elapsed',live.elapsed_ms===null||live.elapsed_ms===undefined?'not available':`${{live.elapsed_ms}} ms`],['Completed / failed / skipped',live.available?`${{live.completed_stages||0}} / ${{live.failed_stages||0}} / ${{live.skipped_stages||0}}`:'not available'],['Latest heartbeat',live.heartbeat_at||'not available']]);const stop=document.getElementById('dashboard-stop');if(stop)stop.disabled=live.status!=='active';const result=document.getElementById('dashboard-live-result');if(result)result.textContent=`Updated ${{new Date().toLocaleTimeString()}} · local telemetry only`;ensurePriorRunPanel();const runs=Array.isArray(payload.recent_runs)?payload.recent_runs:[];rows('previous-run-list',runs.length?runs.map(run=>[`${{run.feature||'feature unavailable'}} · ${{run.outcome}}`,`${{run.stages_recorded}} stages · ${{run.wall_ms}} ms · tokens ${{run.tokens}} (${{(run.token_quality||[]).join(', ')||'unknown'}}) · failed stages ${{run.failed_stages}}`]):[['Status','No measured run IDs have been recorded yet.']]);if(studioMemoryAutoRefresh)renderStudioMemory(payload.developer_memory);}}
 setInterval(()=>{{if(mode==='dashboard'&&dashboardAutoRefresh)refreshDashboard();}},1000);refreshDashboard();
 function addText(className,text){{const el=document.createElement('div');el.className=className;el.textContent=text;result.appendChild(el);return el;}}
+addDeliveryEvidencePanel();
 function renderFailure(payload){{result.className='error';result.textContent='';addText('result-title',`${{payload.code||'FAILED'}} at ${{payload.failure?.point_of_failure||'workflow'}}`);addText('result-row',payload.failure?.why||payload.message||'The workflow failed.');addText('result-row',`Next: ${{payload.failure?.next_action||'Inspect the failure evidence and retry.'}}`);}}
 function decideDashboardMission(item,decision){{if(dashboardDecisionBusy||dashboardDecisionDraft)return;dashboardDecisionDraft={{item,decision,rationale:'',error:''}};approvalRows(dashboardMissionSnapshot);}}
 function cancelDashboardMissionDecision(){{if(dashboardDecisionBusy)return;dashboardDecisionDraft=null;approvalRows(dashboardMissionSnapshot);refreshDashboard();}}
@@ -2745,8 +2856,11 @@ check('status');
 
 
 def _linear_connection_from_studio(payload: dict[str, Any]) -> dict[str, Any]:
-    from .cli_integrations import connect_linear_connection
-    from .integrations import IssueIntegrationError, linear_connection_status
+    from .integrations import (
+        IssueIntegrationError,
+        connect_linear_connection,
+        linear_connection_status,
+    )
 
     action, alias = payload.get("action"), payload.get("connection")
     enable_sync = payload.get("enable_sync", False)
@@ -2929,6 +3043,9 @@ class _StudioHandler(BaseHTTPRequestHandler):
         api_routes: dict[str, Callable[[], None]] = {
             "/api/status": self._serve_status,
             "/api/dashboard": lambda: self._serve_token_json(studio_dashboard),
+            "/api/delivery-evidence": lambda: self._serve_token_json(
+                studio_delivery_evidence
+            ),
             "/api/activity": lambda: self._serve_token_json(activity_snapshot),
             "/api/savings": lambda: self._serve_token_json(public_savings_report),
             "/api/developer-memory": lambda: self._serve_token_json(

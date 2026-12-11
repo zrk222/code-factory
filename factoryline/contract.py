@@ -55,6 +55,7 @@ from dataclasses import dataclass, field, asdict
 from pathlib import Path
 import datetime as _dt
 import hashlib
+import errno
 import json
 import os
 import tempfile
@@ -63,10 +64,49 @@ import uuid
 from .protocol import RECEIPT_SCHEMA, package_version, provenance
 
 
+class AtomicOutputExistsError(FileExistsError):
+    """An existing file or concurrent exclusive publisher owns the destination."""
+
+
+def _publish_with_claim(source: Path, destination: Path) -> None:
+    """Serialize publishers on volumes that cannot create hard links."""
+    claim = destination.with_name(f".{destination.name}.publishing")
+    with claim.open("xb"):
+        pass
+    try:
+        if os.path.lexists(destination):
+            raise FileExistsError(destination)
+        os.replace(source, destination)
+    finally:
+        claim.unlink()
+
+
+def publish_file_exclusive(source: Path, destination: Path) -> None:
+    """Publish a staged file atomically without overwriting an existing output."""
+    try:
+        try:
+            os.link(source, destination)
+        except OSError as exc:
+            unavailable = {errno.EPERM, errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP}
+            if exc.errno not in unavailable and getattr(exc, "winerror", None) not in (
+                1,
+                50,
+            ):
+                raise
+            _publish_with_claim(source, destination)
+    except FileExistsError as exc:
+        raise AtomicOutputExistsError(destination) from exc
+
+
 def write_atomic_json(
-    path: Path, payload: dict, *, ensure_ascii: bool = False, durable: bool = False
+    path: Path,
+    payload: dict,
+    *,
+    ensure_ascii: bool = False,
+    durable: bool = False,
+    exclusive: bool = False,
 ) -> None:
-    """Write sorted, indented JSON with LF termination using an atomic replace."""
+    """Write sorted, indented JSON with LF termination using atomic publication."""
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(
         prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent)
@@ -80,7 +120,10 @@ def write_atomic_json(
             if durable:
                 handle.flush()
                 os.fsync(handle.fileno())
-        os.replace(temporary, path)
+        if exclusive:
+            publish_file_exclusive(Path(temporary), path)
+        else:
+            os.replace(temporary, path)
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
