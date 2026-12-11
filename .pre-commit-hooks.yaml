@@ -10,7 +10,7 @@
 - id: code-factory-janitor
   name: The Janitor staged credential review
   description: Review staged credential leads before commit with signed local context.
-  entry: factory ops janitor guard --staged
+  entry: factory ops janitor guard --staged --pre-commit
   language: system
   pass_filenames: false
   require_serial: true
