@@ -608,7 +608,9 @@
         "tests/test_meta_connector_api.py::test_muse_denied_excluded_and_unconfigured_reads_do_not_receive_proof",
         "tests/test_meta_connector_api.py::test_muse_signer_rejects_non_read_and_unbound_targets",
         "tests/test_meta_connector_api.py::test_muse_release_gate_rejects_cross_account_and_missing_reads",
-        "tests/test_enterprise_receipts.py::test_verify_signed_document_binds_payload_and_rejects_tampering"
+        "tests/test_enterprise_receipts.py::test_verify_signed_document_binds_payload_and_rejects_tampering",
+        "tests/test_cli_bootstrap.py::test_add_integrations_parser_keeps_sync_preview_and_legacy_alias",
+        "tests/test_deep_audit.py::test_worker_images_ship_entrypoint_import_closure_and_detect_omissions"
       ],
       "inputs": [
         "api/index.py",
@@ -622,6 +624,8 @@
         "factoryline/release_contract.py",
         "public/meta-connector/privacy.html",
         "specs/meta-connector-rest-v1.md",
+        "tests/test_cli_bootstrap.py",
+        "tests/test_deep_audit.py",
         "tests/test_enterprise_receipts.py",
         "tests/test_meta_connector_api.py"
       ],

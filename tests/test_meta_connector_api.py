@@ -765,6 +765,13 @@ def test_muse_denied_excluded_and_unconfigured_reads_do_not_receive_proof(
         status, _, headers = _call(app, method, path, token=token, muse_scope=digest)
         assert status == expected
         assert "X-Factory-Muse-Receipt" not in headers
+    pem = (tmp_path / "muse-connector.private.pem").read_text(encoding="ascii")
+    monkeypatch.setenv("FACTORY_META_MUSE_RECEIPT_KEY_PEM", pem)
+    status, _, headers = _call(app, "GET", "/v1/audits", muse_scope=scope["sha256"])
+    assert status == "503 Service Unavailable"
+    assert "X-Factory-Muse-Receipt" not in headers
+
+    monkeypatch.delenv("FACTORY_META_MUSE_RECEIPT_KEY_PEM")
     monkeypatch.delenv("FACTORY_META_MUSE_RECEIPT_KEY_FILE")
     status, _, headers = _call(app, "GET", "/v1/audits", muse_scope=scope["sha256"])
     assert status == "503 Service Unavailable"

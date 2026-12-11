@@ -170,7 +170,7 @@ def _add_scaffold_arguments(parser, positional: str) -> None:
 
 
 def add_integrations_parser(sub: Any) -> None:
-    """Register MCP and Junie integration commands without loading adapters."""
+    """Register integration commands without loading adapters."""
     _add_issues_parser(sub)
     muse = sub.add_parser("muse", help="verify signed connector read coverage")
     status = muse.add_subparsers(required=True).add_parser("status", aliases=["doctor"])

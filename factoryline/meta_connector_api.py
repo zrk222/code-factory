@@ -1852,6 +1852,8 @@ def seal_muse_read(
     pem = os.environ.get("FACTORY_META_MUSE_RECEIPT_KEY_PEM")
     if len(account) != 2 or (pem and len(pem) > 16_384):
         raise ValueError("Muse receipt signing is unavailable")
+    if bool(signer) == bool(pem):
+        raise ValueError("configure exactly one Muse signing key source")
     operation, object_sha256 = target
     if operation not in AUDIT_OPERATIONS:
         raise ValueError("unknown Muse audit operation")
@@ -1878,8 +1880,7 @@ def seal_muse_read(
             "payload_sha256": canonical_sha(value),
         },
         payload_type=PAYLOAD_TYPE,
-        private_key_path=Path(signer) if signer else None,
-        private_key_pem=pem.encode() if pem else None,
+        private_key_path=Path(signer) if signer else (pem or "").encode(),
         keyid="muse-connector",
         identity="code-factory-muse-connector",
         issuer="code-factory",

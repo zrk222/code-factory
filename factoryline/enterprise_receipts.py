@@ -311,16 +311,12 @@ def receipt_v2_from_v1(
     return validate_receipt_v2(converted)
 
 
-def _load_private_key(path: Path):
+def _load_private_key(source: Path | bytes):
     _require_crypto()
     try:
-        raw = Path(path).read_bytes()
+        raw = source if isinstance(source, bytes) else Path(source).read_bytes()
     except OSError as exc:
         raise EnterpriseReceiptError("E_PRIVATE_KEY_UNAVAILABLE", str(exc)) from exc
-    return _parse_private_key(raw)
-
-
-def _parse_private_key(raw: bytes):
     try:
         key = serialization.load_pem_private_key(raw, password=None)
     except (TypeError, ValueError):
@@ -374,26 +370,16 @@ def sign_payload(
     payload: dict,
     *,
     payload_type: str,
-    private_key_path: Path | None = None,
-    private_key_pem: bytes | None = None,
+    private_key_path: Path | bytes,
     keyid: str,
     identity: str,
     issuer: str,
 ) -> dict:
-    """Create a DSSE envelope or raise EnterpriseReceiptError for invalid signing inputs."""
+    """Create a DSSE envelope using a key file or in-memory key bytes."""
     _require_crypto()
     if not isinstance(payload, dict):
         raise EnterpriseReceiptError("E_INVALID_PAYLOAD", "payload must be an object")
-    if private_key_pem is None:
-        if private_key_path is None:
-            raise EnterpriseReceiptError("E_PRIVATE_KEY_INVALID", "a key is required")
-        private_key = _load_private_key(private_key_path)
-    else:
-        if private_key_path is not None:
-            raise EnterpriseReceiptError(
-                "E_PRIVATE_KEY_INVALID", "provide exactly one private key source"
-            )
-        private_key = _parse_private_key(private_key_pem)
+    private_key = _load_private_key(private_key_path)
     payload_bytes = _canonical(payload)
     signature = private_key.sign(dsse_pae(payload_type, payload_bytes))
     return {
