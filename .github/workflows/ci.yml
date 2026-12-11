@@ -609,42 +609,82 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
 
-  macos-test:
-    name: test (macos-latest, 3.12)
+  macos-shards:
+    name: macOS Python 3.12 shard ${{ matrix.shard }}/2
     needs: registered-recall-scope
-    if: ${{ always() }}
-    runs-on: ${{ needs.registered-recall-scope.result == 'success' && needs.registered-recall-scope.outputs.test_scope == 'docs-only' && 'ubuntu-slim' || 'macos-26' }}
-    timeout-minutes: 35
+    if: ${{ !cancelled() && needs.registered-recall-scope.result == 'success' && needs.registered-recall-scope.outputs.test_scope == 'full' }}
+    runs-on: macos-26
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     steps:
-      - name: Require a valid test scope
-        env:
-          SCOPE_RESULT: ${{ needs.registered-recall-scope.result }}
-          TEST_SCOPE: ${{ needs.registered-recall-scope.outputs.test_scope }}
-        run: |
-          case "$SCOPE_RESULT:$TEST_SCOPE" in
-            success:full) ;;
-            success:docs-only) echo 'macOS tests omitted for allowlisted prose-only changes.' ;;
-            *) echo 'Test scope is unknown or failed.'; exit 1 ;;
-          esac
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        if: needs.registered-recall-scope.outputs.test_scope == 'full'
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
-        if: needs.registered-recall-scope.outputs.test_scope == 'full'
         with:
           python-version: "3.12"
           cache: pip
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
-        if: needs.registered-recall-scope.outputs.test_scope == 'full'
         with:
           node-version: "22"
       - name: Install
-        if: needs.registered-recall-scope.outputs.test_scope == 'full'
         run: python -m pip install -e ".[dev,enterprise]"
-      - name: Test full macOS suite without runtime coverage
+      - name: Test macOS shard without runtime coverage
+        run: >-
+          python -m pytest -n 2 -q --factory-ci-shard=${{ matrix.shard }}/2
+          --junitxml=pytest-results.xml --durations=20
+      - name: Upload macOS shard results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: pytest-macos-latest-3.12-shard-${{ matrix.shard }}
+          overwrite: true
+          path: pytest-results.xml
+          if-no-files-found: error
+
+  macos-test:
+    name: test (macos-latest, 3.12)
+    needs: [registered-recall-scope, macos-shards]
+    if: ${{ always() }}
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    steps:
+      - name: Require both macOS test results for the selected scope
+        env:
+          SCOPE_RESULT: ${{ needs.registered-recall-scope.result }}
+          TEST_SCOPE: ${{ needs.registered-recall-scope.outputs.test_scope }}
+          SHARD_RESULT: ${{ needs.macos-shards.result }}
+        run: |
+          case "$SCOPE_RESULT:$TEST_SCOPE:$SHARD_RESULT" in
+            success:full:success) ;;
+            success:docs-only:skipped) echo 'macOS shards omitted for allowlisted prose-only changes.' ;;
+            *) echo 'macOS shard results do not match the verified test scope.'; exit 1 ;;
+          esac
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         if: needs.registered-recall-scope.outputs.test_scope == 'full'
-        run: python -m pytest -n 2 -q --junitxml=pytest-results.xml --durations=20
+        with:
+          pattern: pytest-macos-latest-3.12-shard-*
+          path: macos-shard-reports
+      - name: Preserve the combined macOS test report
+        if: needs.registered-recall-scope.outputs.test_scope == 'full'
+        run: |
+          python3 - <<'PYTHON'
+          from pathlib import Path
+          from xml.etree import ElementTree as ET
+
+          report = ET.Element("testsuites")
+          for shard in (1, 2):
+              path = Path(f"macos-shard-reports/pytest-macos-latest-3.12-shard-{shard}/pytest-results.xml")
+              root = ET.parse(path).getroot()
+              suites = root.findall("testsuite")
+              if root.tag != "testsuites" or not suites or not root.findall(".//testcase"):
+                  raise SystemExit(f"macOS shard {shard} has no test results")
+              report.extend(suites)
+          ET.ElementTree(report).write("pytest-results.xml", encoding="utf-8", xml_declaration=True)
+          PYTHON
       - name: Upload macOS test results
-        if: ${{ always() && needs.registered-recall-scope.result == 'success' && needs.registered-recall-scope.outputs.test_scope == 'full' }}
+        if: needs.registered-recall-scope.outputs.test_scope == 'full'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: pytest-macos-latest-3.12
