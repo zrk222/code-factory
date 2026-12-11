@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.52.7 (2026-12-11)
+
+- Added Android native-surface checks, Kotlin First Proof, and mobile evidence for design, devices, and submission.
+- Added LangGraph checkpoint and resume assurance, and expanded AppForge return verification with signed HSF decision evidence.
+- Connected proof-backed tracking to Linear, GitHub Issues, and Jira. Sealed falsifiable PRD intent and invalidated downstream evidence when intent changes.
+- Added the preregistered Q9 and post-cutoff evaluation workflow with pinned scanner inputs.
+- Improved CPU worker scaling, import boundaries, and CLI startup. Consolidated macOS CI, ran quality work alongside recall replay, and added a single-watcher PR babysitting command from #653, shipped through #649.
+- Added GitHub review ownership for release, commercial, and intent gates.
+
 ## 0.52.6 (2026-12-09)
 - Held-out recall & precision optimization (`hunter.v5`): hybrid static-anchor seeding, overlapping monolith chunking, expanded Q9 source scope, 1-hop caller extraction (`caller-packets`), deterministic family normalization, and high-precision confirmation prompt (#639)
 - Full RED-TEAM MCP CLI (`factory redteam call/submit/jobs/report/drop-zone`) and explicit `UNAUTHORIZED` HTTP 401/403 remediation diagnostics (#640)

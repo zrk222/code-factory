@@ -1,0 +1,308 @@
+{
+  "schema": "factory.q9-hosted-static-evidence.v1",
+  "date": "2026-12-11",
+  "source_commit": "a68440f5f53d7d58ff96132d3775fe2eef23937e",
+  "workflow_run": "https://github.com/zrk222/code-factory/actions/runs/48727934050",
+  "workflow_attempt": 1,
+  "workflow_conclusion": "success",
+  "workflow_completed_at": "2026-12-11T06:29:58Z",
+  "registration_sha256": "9e751adc6bda1d9e6035313786eb3c851eca77497ddaab3f8bd323813ace797c",
+  "artifact_id": 16493921293,
+  "artifact_sha256": "18a277b4770e2f08e6a662227631c27923c133189d586dc4ac192501e1c99d3d",
+  "engine": {
+    "name": "OpenGrep 2.1.0",
+    "sha256": "d6a68a84c01a3d8ee933f60847decf1b4d0fd7791a26833b32b95922baf28974"
+  },
+  "attribution": {
+    "preparation": "Gemini Neon",
+    "testing": [
+      "Codex",
+      "Claude"
+    ],
+    "attribution_source": "maintainer",
+    "hosted_static_dispatch": "Codex"
+  },
+  "cohorts": {
+    "q9": {
+      "registered": 102,
+      "scored": 95,
+      "strict_fix_hunk_recall": {
+        "baseline": {
+          "hits": 10,
+          "cases": 102,
+          "rate": 0.098,
+          "wilson95": [
+            0.0541,
+            0.1711
+          ]
+        },
+        "sink_coverage": {
+          "hits": 57,
+          "cases": 102,
+          "rate": 0.5588,
+          "wilson95": [
+            0.4621,
+            0.6513
+          ]
+        },
+        "static_union": {
+          "hits": 57,
+          "cases": 102,
+          "rate": 0.5588,
+          "wilson95": [
+            0.4621,
+            0.6513
+          ]
+        }
+      },
+      "deleted_line_recall": {
+        "baseline": {
+          "hits": 8,
+          "cases": 102,
+          "rate": 0.0784,
+          "wilson95": [
+            0.0403,
+            0.1472
+          ]
+        },
+        "sink_coverage": {
+          "hits": 42,
+          "cases": 102,
+          "rate": 0.4118,
+          "wilson95": [
+            0.3212,
+            0.5088
+          ]
+        },
+        "static_union": {
+          "hits": 42,
+          "cases": 102,
+          "rate": 0.4118,
+          "wilson95": [
+            0.3212,
+            0.5088
+          ]
+        }
+      },
+      "changed_file_alerts": {
+        "baseline": 87,
+        "sink_coverage": 2718
+      },
+      "arm_outcomes": {
+        "baseline": {
+          "hit": 10,
+          "miss": 85,
+          "timeout": 0,
+          "unknown": 7,
+          "error": 0,
+          "coverage_incomplete": 0
+        },
+        "sink_coverage": {
+          "hit": 57,
+          "miss": 38,
+          "timeout": 0,
+          "unknown": 7,
+          "error": 0,
+          "coverage_incomplete": 0
+        }
+      },
+      "unreadable_reports": 0,
+      "scores_sha256": {
+        "baseline": "3122af4605c703334e5c69b1fe11cfecf2b2925794dc729f3928c8c86c4e2713",
+        "sink": "ba6060c06df7ee35ea8601917dd8292bdaa7f26b383689cee7d207e42f869c53",
+        "evaluation": "e9752447cff77ed98ede81e701a4778cb67ccac5e294daaefba7086e7c3ece9b"
+      },
+      "repository_disjoint": {
+        "registered": 53,
+        "scored": 50,
+        "strict_fix_hunk_recall": {
+          "baseline": {
+            "hits": 5,
+            "cases": 53,
+            "rate": 0.0943,
+            "wilson95": [
+              0.041,
+              0.2025
+            ]
+          },
+          "sink_coverage": {
+            "hits": 28,
+            "cases": 53,
+            "rate": 0.5283,
+            "wilson95": [
+              0.3966,
+              0.6562
+            ]
+          },
+          "static_union": {
+            "hits": 28,
+            "cases": 53,
+            "rate": 0.5283,
+            "wilson95": [
+              0.3966,
+              0.6562
+            ]
+          }
+        },
+        "deleted_line_recall": {
+          "baseline": {
+            "hits": 4,
+            "cases": 53,
+            "rate": 0.0755,
+            "wilson95": [
+              0.0297,
+              0.1786
+            ]
+          },
+          "sink_coverage": {
+            "hits": 19,
+            "cases": 53,
+            "rate": 0.3585,
+            "wilson95": [
+              0.243,
+              0.4931
+            ]
+          },
+          "static_union": {
+            "hits": 19,
+            "cases": 53,
+            "rate": 0.3585,
+            "wilson95": [
+              0.243,
+              0.4931
+            ]
+          }
+        }
+      }
+    },
+    "postcutoff": {
+      "registered": 29,
+      "scored": 27,
+      "strict_fix_hunk_recall": {
+        "baseline": {
+          "hits": 3,
+          "cases": 29,
+          "rate": 0.1034,
+          "wilson95": [
+            0.0358,
+            0.2639
+          ]
+        },
+        "sink_coverage": {
+          "hits": 15,
+          "cases": 29,
+          "rate": 0.5172,
+          "wilson95": [
+            0.3443,
+            0.6861
+          ]
+        },
+        "static_union": {
+          "hits": 17,
+          "cases": 29,
+          "rate": 0.5862,
+          "wilson95": [
+            0.4074,
+            0.7449
+          ]
+        }
+      },
+      "deleted_line_recall": {
+        "baseline": {
+          "hits": 3,
+          "cases": 29,
+          "rate": 0.1034,
+          "wilson95": [
+            0.0358,
+            0.2639
+          ]
+        },
+        "sink_coverage": {
+          "hits": 12,
+          "cases": 29,
+          "rate": 0.4138,
+          "wilson95": [
+            0.2551,
+            0.5926
+          ]
+        },
+        "static_union": {
+          "hits": 14,
+          "cases": 29,
+          "rate": 0.4828,
+          "wilson95": [
+            0.3139,
+            0.6557
+          ]
+        }
+      },
+      "changed_file_alerts": {
+        "baseline": 11,
+        "sink_coverage": 767
+      },
+      "arm_outcomes": {
+        "baseline": {
+          "hit": 3,
+          "miss": 24,
+          "timeout": 0,
+          "unknown": 2,
+          "error": 0,
+          "coverage_incomplete": 0
+        },
+        "sink_coverage": {
+          "hit": 15,
+          "miss": 12,
+          "timeout": 0,
+          "unknown": 2,
+          "error": 0,
+          "coverage_incomplete": 0
+        }
+      },
+      "unreadable_reports": 0,
+      "scores_sha256": {
+        "baseline": "807616dc8477f0885a4ecd130c3efb17f5c75b3fa414fc8b6aaad4a07347cd69",
+        "sink": "26cfa612b19c2698d03ab4afc581b6c8d2857e4773cdb444d7f6aa9c6b6dd7d6",
+        "evaluation": "b43ef7f88a170941c37f3b5d9d0f819432ab4476577bc03cf4c1bb94ab623557"
+      }
+    }
+  },
+  "qualification": {
+    "static_scoring": "complete",
+    "blinded_packets": "complete",
+    "confirmed_line_precision": null,
+    "target_precision": 0.98,
+    "confirmed_fix_hunk_recall": null,
+    "v4_v5_comparison": "pending",
+    "model_arm_chance_controls": "pending",
+    "human_audit_required": 60,
+    "human_audit_verified": null
+  },
+  "scope": "Hosted static reproduction of the frozen cohorts. The hosted workflow uses four case workers and eight fetch workers. The local preregistration examples use eight and twelve. Scanner arguments and input pins match the registered configuration.",
+  "model_packet_subsample": {
+    "scope": "Local Q9 packet preparation after registration. The frozen hosted static cohorts and denominators are unchanged.",
+    "cases": 40,
+    "per_lane_item_cap": 300,
+    "case_list_sha256": "6e63b3e9b2655f72bdd94c2bb8e5527480c8742208f5008020a0e41e7a6aff64",
+    "selection_receipt_sha256": "8f177c7a87bd9bd1045605f5d04e9658be8b23553e2127837b0ec7425ce35877",
+    "lanes": {
+      "goldfish": {
+        "full_items": 890,
+        "subsample_items": 294,
+        "full_sha256": "5bd7fdac4ac136ab937cbf0db05ce0077f0d134a862e6015045faae00f5a1f45",
+        "subsample_sha256": "b79e8592fe6109e698f9064410c4b58eae00f026bd717cef1f5b5f441a9307ad"
+      },
+      "hunter_v4": {
+        "full_items": 449,
+        "subsample_items": 117,
+        "full_sha256": "3aec13cce39141b1f371038bd78b7085c8748ad1d640b3c7b6c9bbb846b8d1b0",
+        "subsample_sha256": "fc71a6731da721874c374ae980141f046726f7c4233bfebbd018854d58e437a3"
+      },
+      "hunter_v5": {
+        "full_items": 523,
+        "subsample_items": 143,
+        "full_sha256": "942eef454fc2b7ad541b17b71eb1fb85a5a93df5d3b702485d2391a1d1e433d8",
+        "subsample_sha256": "92b4e8958302aac9c57b0316802d504b0956549eb2645f40c18512f48c38f3d4"
+      }
+    }
+  }
+}

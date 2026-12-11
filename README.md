@@ -115,7 +115,7 @@ establish complete coverage. The default command can return 0 with
 
 ## What changed
 
-**Code Factory 0.52.6**
+**Code Factory 0.52.7**
 
 - **Held-out recall & precision optimization (`hunter.v5`, #639):** hybrid
   static-anchor seeding, overlapping monolith chunking (>180 lines), expanded
@@ -136,7 +136,7 @@ establish complete coverage. The default command can return 0 with
   `factory doctor` probes, live brick-to-brick Studio handoffs and KPI cards,
   clearer blocked/incomplete scan explanations, entitlement hardening, and
   complete fail-closed offline audit-surface coverage.
-- [Changelog](CHANGELOG.md) · [Release notes](https://github.com/zrk222/code-factory/releases/tag/v0.52.6)
+- [Changelog](CHANGELOG.md) · [Release notes](https://github.com/zrk222/code-factory/releases/tag/v0.52.7)
 
 ## Reference
 
