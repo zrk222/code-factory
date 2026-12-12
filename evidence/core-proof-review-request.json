@@ -39,6 +39,43 @@
       "safe_to_skip": false
     },
     {
+      "name": "first-proof-github-experience",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "--junitxml=.factory/github-proof-review/first-proof-github-experience.xml",
+        "tests/test_github_proof_review.py::test_first_proof_comment_tells_the_missed_break_story_first",
+        "tests/test_github_proof_review.py::test_first_proof_comment_celebrates_when_every_break_is_caught",
+        "tests/test_github_proof_review.py::test_first_proof_comment_has_a_clear_nothing_to_check_state",
+        "tests/test_github_proof_review.py::test_first_proof_share_links_carry_only_counts_never_repository_details",
+        "tests/test_github_proof_review.py::test_first_proof_comment_escapes_backticks_and_pipes_from_repository_text",
+        "tests/test_github_proof_review.py::test_proof_review_comment_leads_with_plain_language_and_folds_hashes",
+        "tests/test_adoption.py::test_first_proof_writes_a_story_comment_for_the_pull_request",
+        "tests/test_adoption.py::test_first_proof_comment_says_nothing_to_check_when_no_test_covers_the_change",
+        "tests/test_adoption.py::test_first_proof_github_action_is_pasteable_and_privacy_safe",
+        "tests/test_adoption.py::test_first_proof_suggests_a_value_assertion_for_a_type_only_test",
+        "tests/test_adoption.py::test_t3_checkpoint_first_proof_binds_exact_commits_and_retires_old_generation"
+      ],
+      "inputs": [
+        ".github/workflows/first-proof-demo.yml",
+        "docs/FIRST_USE.md",
+        "evidence/core-proof-review-request.json",
+        "examples/first-proof-demo/setup.sh",
+        "factoryline/cli_first_lap.py",
+        "factoryline/github_proof_review.py",
+        "plugins/github-first-proof/action.yml",
+        "tests/test_adoption.py",
+        "tests/test_github_proof_review.py"
+      ],
+      "outputs": [
+        ".factory/github-proof-review/first-proof-github-experience.xml"
+      ],
+      "read_only": true,
+      "safe_to_skip": false
+    },
+    {
       "name": "live-gallery-delivery",
       "command": [
         "python",
