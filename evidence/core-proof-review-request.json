@@ -39,6 +39,42 @@
       "safe_to_skip": false
     },
     {
+      "name": "live-gallery-delivery",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "--junitxml=.factory/github-proof-review/live-gallery-delivery.xml",
+        "tests/test_studio.py::test_live_viewer_can_be_embedded_by_ide_panes_but_studio_cannot",
+        "tests/test_studio.py::test_appforge_gallery_projects_screens_catalogue_and_verified_media",
+        "tests/test_studio.py::test_appforge_gallery_routes_are_token_gated_and_embeddable",
+        "tests/test_studio.py::test_t3_actions_open_the_appforge_gallery",
+        "tests/test_publication_metadata.py::test_python_wheel_data_is_explicit_and_does_not_depend_on_package_discovery",
+        "tests/test_publication_metadata.py::test_release_integrity_rejects_unlisted_studio_asset",
+        "tests/test_studio.py::test_appforge_gallery_media_rejects_matching_hash_for_non_image"
+      ],
+      "inputs": [
+        "docs/T3_CODE.md",
+        "evidence/core-proof-review-request.json",
+        "factoryline/appforge_design.py",
+        "factoryline/appforge_gallery.html",
+        "factoryline/cli_studio.py",
+        "factoryline/release_integrity.py",
+        "factoryline/studio.py",
+        "factoryline/studio_live.html",
+        "pyproject.toml",
+        "t3.json",
+        "tests/test_publication_metadata.py",
+        "tests/test_studio.py"
+      ],
+      "outputs": [
+        ".factory/github-proof-review/live-gallery-delivery.xml"
+      ],
+      "read_only": true,
+      "safe_to_skip": false
+    },
+    {
       "name": "scan-and-first-proof-routing",
       "command": [
         "python",
