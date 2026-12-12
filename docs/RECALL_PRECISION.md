@@ -58,6 +58,18 @@ rates (95, 27 and 50) are recorded as a sensitivity view. Model-arm
 scored-case rates are illustrative only, because the receipts do not show
 that the model arms dropped the same cases.
 
+### Q9 model rebuild · 2026-12-12 (development evidence)
+
+A [rebuild of the model stages](evidence/q9-rebuild-20261212.json) reran the
+Hunter, Goldfish, verifier, caller pass, router review and falsifier from the
+hosted static artifact with current models. Union lead recall was 82/102
+(published 85/102). Confirmed Hunter lines covered 40/102 advisories after the
+caller pass (published 38/102). The falsifier ran on a smaller model and kept
+fewer lines, so consensus recall was 9/102 (published 24/102). Precision is
+not yet measured: the 70-line set is drawn with a seed fixed in advance, and
+model and human labels are pending. The rebuild does not calibrate the
+published result; its deviations are listed in the file.
+
 The 40-case capped subsample feeds no registered metric. Hunter v5 answered
 all 523 items. Sink coverage's 2,718 changed-file alerts became 93 unique
 review lines, about 29 times fewer. Counting only lines that both labellers

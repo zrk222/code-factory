@@ -1174,6 +1174,7 @@
         "docs/T3_CODE.md",
         "docs/evidence/heldout-recall-results-20261212-q9-model.json",
         "docs/evidence/q9-offline-aggregate-20261212.json",
+        "docs/evidence/q9-rebuild-20261212.json",
         "docs/evidence/scan-benchmark-20261212.json",
         "evidence/core-proof-review-request.json",
         "factoryline/adoption.py",
