@@ -27,6 +27,21 @@ allocations from 16,604,241 to 541,600 bytes. It compared identical ordered
 results for 10,000 trivial calls. The timing excludes I/O and file validation.
 Use the cold trials to evaluate scan time separately.
 
+## CI timing balance
+
+The two macOS shards now use seed 35, the two secondary Ubuntu shards use
+27 and the four Windows shards use 99. Primary coverage keeps seed 87.
+The shard counts, test selection, worker counts and timeouts stay unchanged.
+
+Replay used the 28 individual shard reports from GitHub Actions runs
+48937196384 and 48938217349. For each platform, we minimized the worst and
+mean relative imbalance across the 500 slowest tests per profile using
+seeds 1 through 150, excluding 87. Replaying all 17,345 test IDs per profile
+reproduced every original assignment. The largest sum of historical test
+durations per profile fell by 0.7 to 20.8 percent in this replay.
+Parallel execution and queue delays mean these are workload estimates.
+Measure elapsed time on subsequent hosted runs.
+
 ## Delivered slice
 
 Graph Ops previously loaded four evidence projections and loaded them again

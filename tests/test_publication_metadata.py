@@ -62,6 +62,7 @@ def test_public_audit_condition_count_is_recomputed_from_source():
     spec.loader.exec_module(module)
     result = module.inventory()
     assert result["mandatory_audit_lanes"] == 6
+    assert "FACTORY_SCAN_WORKERS" not in module._markers("runtime_audit_performance.py")
     assert result["lane_specific_rejection_conditions"] == 88
     assert result["crosscutting_rejection_conditions"] == len(
         set().union(

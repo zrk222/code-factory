@@ -46,6 +46,7 @@ LANE_LABELS = {
 }
 NON_REJECTION_MARKERS = {
     "ABSTAIN",
+    "FACTORY_SCAN_WORKERS",  # Cold-scan configuration, never a rejection code.
     "BOUND_LOCAL_EVIDENCE",
     "REGRESSION_GATES",
     "PASS",
