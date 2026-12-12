@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from .deep_audit import _read_receipt
-from .graph_forensics import verify_graph_lineage
+from .graph_lineage import verify_graph_lineage
 from .oracle_firewall import verify_oracle_contract
 from . import file_sha256 as _sha_file
 from . import CodedError

@@ -1675,7 +1675,7 @@ def _captured_credential_operand_proof(index, path, node):
         captured_hash_fixture_proof,
         captured_password_validation_proof,
     )
-    from .provenance import (
+    from .source_provenance import (
         captured_oauth_placeholder_proof,
         captured_oauth_service_locator_proof,
     )

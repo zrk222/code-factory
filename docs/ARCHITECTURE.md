@@ -34,17 +34,19 @@ capability-specific document.
 | Responsibility | Start here |
 | --- | --- |
 | Installed package identity for receipts, telemetry, and version reporting | [protocol.py](../factoryline/protocol.py) |
-| Native source evidence and the legacy package launcher | [provenance.py](../factoryline/provenance.py) |
+| Native source evidence | [source_provenance.py](../factoryline/source_provenance.py) |
+| Build provenance and the legacy package launcher | [provenance.py](../factoryline/provenance.py) |
 | Credential flow and finding construction | [semantic_credential_sensor.py](../factoryline/semantic_credential_sensor.py) |
 | Receiver field origins, getter consumers, and method-value use | [credential_role_method_use_getter_audit.py](../factoryline/credential_role_method_use_getter_audit.py) |
 | Constructor binding and identity effects | [constructor bindings](../factoryline/credential_role_constructor_provider.py), [identity effects](../factoryline/credential_role_identity_effects.py) |
 
-Review import boundaries with function-local imports included. They can join
-modules that have no cycle at import time. On the tree based on `5053ad1c`,
-moving package identity out of source-audit consumers removes 20 modules from
-the largest connected import cycle. The tracked Python file count stays at 279.
-Use file-size budgets alongside dependency and ownership evidence when
-choosing a module boundary.
+The import-coupling regression test counts function-local imports and caps
+the largest strongly connected component at 111 modules. Native source-audit
+consumers use the source-evidence implementation directly. Generic graph lineage
+verification uses [graph_lineage.py](../factoryline/graph_lineage.py). The
+verified mission ledger exporter remains in
+[graph_forensics.py](../factoryline/graph_forensics.py), which preserves the
+existing Python entry points.
 
 ### Structural-debt controls
 

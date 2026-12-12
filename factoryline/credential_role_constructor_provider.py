@@ -8,7 +8,7 @@ from pathlib import Path
 from types import FunctionType, MethodType, SimpleNamespace
 from contextlib import contextmanager
 from .finite_capture import finite_provider_mutation_index
-from .provenance import _ast_matches_source
+from .source_provenance import _ast_matches_source
 from .review_audits import _resolved_ast_name
 from .review_integrity import bind_source_call
 from urllib.parse import urlsplit

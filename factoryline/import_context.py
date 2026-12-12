@@ -2594,7 +2594,7 @@ def _full_repository_workspace_security_context(engine, generation, audit):
         }
         symbolic_inputs_complete = set(symbolic_imports) == source_paths
     if symbolic_inputs_complete:
-        from .provenance import bind_credential_consumers
+        from .source_provenance import bind_credential_consumers
 
         bind_credential_consumers(
             audit.integrity,

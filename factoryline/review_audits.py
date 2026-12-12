@@ -1315,14 +1315,14 @@ def _url_quoting_charset(value: str) -> bool:
 
 def _credential_role_witness(node, target, aliases):
     """Describe a symbolic declaration; it is not a non-credential exemption."""
-    from .provenance import credential_role_witness
+    from .source_provenance import credential_role_witness
 
     return credential_role_witness(sys.modules[__name__], node, target, aliases)
 
 
 def _literal_credential_candidate(node, target):
     """Share detection eligibility without constructing or classifying a finding."""
-    from .provenance import literal_credential_candidate
+    from .source_provenance import literal_credential_candidate
 
     return literal_credential_candidate(sys.modules[__name__], node, target)
 

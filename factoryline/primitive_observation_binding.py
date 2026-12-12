@@ -783,7 +783,7 @@ def _finding_credential_evidence(
         return None, None, None
     from . import semantic_credential_sensor as sensor
     from .audit_action_refs import _verifier_signing_inventory
-    from .provenance import literal_credential_consumer_evidence
+    from .source_provenance import literal_credential_consumer_evidence
 
     if "inventory" not in cache:
         cache["inventory"] = _verifier_signing_inventory(sensor, captured, bindings)
@@ -896,7 +896,7 @@ def _decide_finding_tier(
                 else "SUPPORTED_DEFECT"
             )
             return tier, evidence["proof_scope"], details
-        from .provenance import SAME_MODULE_CREDENTIAL_SCOPES as same_module
+        from .source_provenance import SAME_MODULE_CREDENTIAL_SCOPES as same_module
 
         fields = "proof_scope", "schema", "source_role", "consumer_role"
         scope = same_module.get(tuple(map(evidence.get, fields)))
@@ -1149,7 +1149,7 @@ def _matches_proven_primitive(finding, observations):
 
 def fixed_primitive_binding(finding, sources, bindings, integrity, source_bytes=None):
     """Validate a critical hardcoded-secret finding against recognized static test, fixture, endpoint, symbolic, or finite-input evidence and its source hashes."""
-    from .provenance import public_symbolic_binding, finite_template_binding
+    from .source_provenance import public_symbolic_binding, finite_template_binding
     from .credential_endpoint_admission import endpoint_binding
 
     facts = finding.get("facts", {})
@@ -4460,7 +4460,7 @@ def _fixed_builtin_node_is_shadow(audit, item):
 
 def fixed_program_witness(audit, relative, node, call_name):
     """Bind literal-program proof to the captured source and lexical identity."""
-    from .provenance import finite_template_witness
+    from .source_provenance import finite_template_witness
     from .runtime_audit_integrity import (
         closed_declaration_input_witness,
         finite_literal_eval_input_witness,

@@ -1509,7 +1509,7 @@ def test_import_coupling_oversized_guard_changelog_and_precommit_hooks(tmp_path)
     coupling = measure_import_coupling(root / "factoryline")
     assert coupling["module_count"] > 100
     assert coupling["function_local_imports"] >= 0
-    assert coupling["largest_import_cycle"] >= 1
+    assert 1 <= coupling["largest_import_cycle"] <= 111
 
     big = tmp_path / "scratch.json"
     big.write_bytes(b"x" * 6_000_000)
