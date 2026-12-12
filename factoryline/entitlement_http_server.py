@@ -949,7 +949,8 @@ class _PostgresState(ServiceState):
         key = next(iter(self._data["license_keys"]), None)
         digest = hashlib.sha256(key.encode()).hexdigest() if key else None
         db.execute(
-            "UPDATE cf_billing_v1 SET key_hash=%s, payload=%s WHERE customer=%s",
+            "INSERT INTO cf_billing_v1 (key_hash,payload,customer) VALUES (%s,%s,%s) "
+            "ON CONFLICT (customer) DO UPDATE SET key_hash=EXCLUDED.key_hash,payload=EXCLUDED.payload",
             (digest, Jsonb(self._data), customer),
         )
 
@@ -1006,6 +1007,7 @@ def _billing_reconcile(state, config, event):
             state._data.get("pending", {}).pop(obj["id"], None)
             return True
         sub = _customer_id(obj.get("subscription"))
+        _prepare_delivery(state, obj, event, sub)
     _billing_issue_if_ready(state, config, sub)
     return True
 
@@ -1070,11 +1072,73 @@ def _billing_issue_if_ready(state, config, sub):
     del state._data["pending"][sub]
 
 
-def _billing_apply_event(db, config, event):
-    obj = event.get("data", {}).get("object", {})
+def _checkout_digest(session, email):
+    """Bind the unlogged Stripe checkout reference to the seat address."""
+    if not isinstance(session, str) or not isinstance(email, str):
+        return None
+    if not (
+        session.startswith("cs_live_")
+        and 32 <= len(session) <= 256
+        and 3 <= len(email) <= 320
+        and "@" in email
+    ):
+        return None
+    return hashlib.sha256(f"{session}\0{email.strip().casefold()}".encode()).hexdigest()
+
+
+def _prepare_delivery(state, obj, event, sub):
+    """A repeated delivery can never extend the window or reset a claim."""
     customer = _customer_id(obj.get("customer"))
-    if not customer or obj.get("mode") == "payment":
-        return 200, {"received": True, "handled": False}
+    digest = _checkout_digest(obj.get("id"), state.checkout_subject(customer, sub))
+    created = event.get("created")
+    if not digest or not isinstance(created, int):
+        return
+    delivery = state._data.get("delivery", {})
+    if delivery.get("created", 0) >= created or delivery.get("subscription") == sub:
+        return
+    state._data["delivery"] = dict(digest=digest, created=created, subscription=sub)
+
+
+def _billing_claim(db, config, payload):
+    """Serialize redemption with both replays and concurrent cancellations."""
+    from .enterprise_receipts import verify_entitlement_envelope
+
+    digest = _checkout_digest(payload.get("session"), payload.get("email"))
+    if not digest:
+        return 400, {"error": "invalid_request"}
+    row = db.execute(
+        "SELECT customer FROM cf_billing_v1 WHERE payload->'delivery'->>'digest'=%s",
+        (digest,),
+    ).fetchone()
+    unavailable = (409, {"error": "unavailable"})
+    if not row:
+        return unavailable
+    customer = row[0]
+    state = _locked_customer(db, config, customer)
+    delivery = state._data.get("delivery", {})
+    if (
+        delivery.get("digest") != digest
+        or not 0 <= time.time() - delivery["created"] < 1800
+    ):
+        return unavailable
+    sub = delivery["subscription"]
+    record = state._data["entitlements"].get(sub)
+    if not record or record.get("customer_id") != customer:
+        return unavailable
+    seat = verify_entitlement_envelope(
+        record["envelope"], trust_root=config.effective_trust_root()
+    )
+    if not seat.not_before <= datetime.now(timezone.utc) < seat.not_after:
+        return unavailable
+    key = next(iter(state._data["license_keys"]))
+    if seat.subject != state.checkout_subject(customer, sub):
+        return unavailable
+    del delivery["digest"]
+    state.persist(db, customer)
+    return 200, {"license_key": key}
+
+
+def _locked_customer(db, config, customer):
     state = _PostgresState(config.state_path)
     db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (customer,))
     row = db.execute(
@@ -1082,13 +1146,17 @@ def _billing_apply_event(db, config, event):
     ).fetchone()
     if row:
         state._data = row[0]
+    return state
+
+
+def _billing_apply_event(db, config, event):
+    obj = event.get("data", {}).get("object", {})
+    customer = _customer_id(obj.get("customer"))
+    if not customer or obj.get("mode") == "payment":
+        return 200, {"received": True, "handled": False}
+    state = _locked_customer(db, config, customer)
     handled = _billing_reconcile(state, config, event)
     if handled:
-        if not row:
-            db.execute(
-                "INSERT INTO cf_billing_v1(customer,payload) VALUES (%s,'{}')",
-                (customer,),
-            )
         state.persist(db, customer)
     return 200, {"received": True, "handled": handled}
 
@@ -1132,6 +1200,8 @@ def _billing_handle_request(env, path, config):
     data = json.loads(raw)
     if not isinstance(data, dict):
         return 400, {"error": "invalid_payload"}
+    if path == "/claim" and env.get("HTTP_ORIGIN") != config.issuer:
+        return 403, {"error": "invalid_origin"}
     if path == "/stripe-webhook" and data.get("livemode") is not True:
         return 400, {"error": "wrong_mode"}
     import psycopg
@@ -1146,6 +1216,8 @@ def _billing_handle_request(env, path, config):
     ) as db:
         if path == "/activate":
             return _billing_activate(db, config, data)
+        if path == "/claim":
+            return _billing_claim(db, config, data)
         return _billing_apply_event(db, config, data)
 
 
@@ -1156,7 +1228,10 @@ def _billing_dispatch(env):
         path = "/" + route[0] if len(route) == 1 else ""
     if path == "/health" and env["REQUEST_METHOD"] == "GET":
         return 200, {"status": "running", "product": "code-factory"}
-    if path not in ("/stripe-webhook", "/activate") or env["REQUEST_METHOD"] != "POST":
+    if (
+        path not in ("/stripe-webhook", "/activate", "/claim")
+        or env["REQUEST_METHOD"] != "POST"
+    ):
         return 404, {"error": "not_found"}
     if not all(
         os.getenv(k)

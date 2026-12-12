@@ -2499,6 +2499,24 @@ def test_checkout_binding_replay_price_and_deletion_tie(tmp_path):
     assert state.entitlement_for("cus_1") is None
 
 
+def test_checkout_claim_is_time_limited_and_bound_to_one_seat(tmp_path):
+    from factoryline import entitlement_http_server as billing
+
+    state = ServiceState(tmp_path / "state")
+    state.bind_checkout("cus_demo", "sub_demo", "a@example.invalid")
+    session = "cs_live_" + "fixture" * 7
+    obj = {"id": session, "customer": "cus_demo"}
+    billing._prepare_delivery(state, obj, {"created": 1}, "sub_demo")
+    d = state._data["delivery"]
+    assert session not in str(d)
+    assert d["digest"] == billing._checkout_digest(session, " A@example.invalid ")
+    assert d["digest"] != billing._checkout_digest(session, "other@example.invalid")
+    assert not billing._checkout_digest("cs_test_" + "f" * 64, "a@example.invalid")
+    del d["digest"]
+    billing._prepare_delivery(state, obj, {"created": 300}, "sub_demo")
+    assert "digest" not in state._data["delivery"]
+
+
 def _billing_request(db, data, path="/stripe-webhook", *, bad=False):
     from factoryline import entitlement_http_server as billing
     from contextlib import nullcontext
@@ -2513,6 +2531,7 @@ def _billing_request(db, data, path="/stripe-webhook", *, bad=False):
     ).hexdigest()
     env = {
         "PATH_INFO": path,
+        "HTTP_ORIGIN": "https://code-factory-entitlements.vercel.app",
         "REQUEST_METHOD": "POST",
         "wsgi.input": BytesIO(raw),
         "CONTENT_LENGTH": str(len(raw)),
@@ -2555,6 +2574,7 @@ def _billing_exercise(db):
     checkout = _billing_event(
         "checkout.session.completed",
         {
+            "id": "cs_live_" + "fixture" * 7,
             "payment_link": "plink_test",
             "subscription": "sub_test",
             "customer_email": "buyer@example.invalid",
@@ -2562,6 +2582,11 @@ def _billing_exercise(db):
             "mode": "subscription",
         },
     )
+    checkout["created"] = now
+    claim = {
+        "session": checkout["data"]["object"]["id"],
+        "email": "buyer@example.invalid",
+    }
     active = _billing_event("customer.subscription.created", obj)
     assert _billing_request(db, checkout, bad=True)[0] == 400
     assert _billing_request(db, dict(checkout, livemode=False))[0] == 400
@@ -2585,6 +2610,7 @@ def _billing_exercise(db):
 
     assert _billing_request(db, active)[1]["handled"]
     assert _billing_request(db, checkout)[1]["handled"]
+    assert _billing_request(db, claim, "/claim")[0] == 409
     assert not _billing_request(db, active)[1]["handled"]
     assert _billing_request(db, invoice("in_other", "sub_other"))[1]["handled"]
     assert (
@@ -2595,6 +2621,13 @@ def _billing_exercise(db):
     stored = db.execute("SELECT payload FROM pg_temp.cf_billing_v1").fetchone()[0]
     key = next(iter(stored["license_keys"]))
     assert len(stored["license_keys"]) == 1
+    assert (
+        _billing_request(db, {**claim, "email": "other@example.invalid"}, "/claim")[0]
+        == 409
+    )
+    assert _billing_request(db, claim, "/claim") == (200, {"license_key": key})
+    assert _billing_request(db, checkout)[1]["handled"]
+    assert _billing_request(db, claim, "/claim")[0] == 409
 
     def activate():
         return _billing_request(db, {"license_key": key}, "/activate")
@@ -2634,6 +2667,8 @@ def verify_postgres_billing():
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     from factoryline import entitlement_http_server as billing
 
+    if not __debug__:
+        raise RuntimeError("Database checks require assertions")
     db_url = os.environ["DATABASE_URL"]
     assert (urlsplit(db_url).hostname or "").endswith(".neon.tech")
     private = Ed25519PrivateKey.generate().private_bytes(
@@ -2649,6 +2684,9 @@ def verify_postgres_billing():
         prepare_threshold=None,
     ) as db:
         db.execute(billing.BILLING_TABLE)
+        db.execute(
+            "CREATE INDEX IF NOT EXISTS cf_delivery_lookup ON cf_billing_v1 ((payload->'delivery'->>'digest'))"
+        )
         db.execute(
             billing.BILLING_TABLE.replace(
                 "CREATE TABLE IF NOT EXISTS", "CREATE TEMP TABLE"
@@ -2667,5 +2705,5 @@ def verify_postgres_billing():
         ):
             _billing_exercise(db)
     print(
-        "PASS: PostgreSQL transaction, isolated synthetic signed checkout, tip isolation, out-of-order invoice, replay, activation, renewal, cancellation. Temporary table dropped."
+        "PASS: PostgreSQL transaction, isolated synthetic signed checkout, tip isolation, out-of-order invoice, replay, single-use delivery, activation, renewal, cancellation. Temporary table dropped."
     )

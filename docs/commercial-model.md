@@ -170,7 +170,7 @@ The launch branch (revision `2026-12-08-stripe-launch` in
 ## Isolated PostgreSQL service
 
 For a Vercel deployment, stage only `deploy/entitlements/{requirements.txt,vercel.json}`
-at the project root, an empty `public/` with a robots file, and the three package
+at the project root, the contents of `deploy/entitlements/public/` in `public/`, and the three package
 files `factoryline/{__init__,enterprise_receipts,entitlement_http_server}.py`.
 The WSGI entry `api/index.py` contains `from factoryline.entitlement_http_server import app as app`.
 Set production-only `DATABASE_URL`, `FULL_SUITE_LINK_ID`, `FULL_SUITE_PRICE_ID`,
@@ -189,10 +189,31 @@ python -c "import runpy; runpy.run_path('tests/test_commercial_packaging.py')['v
 ```
 
 `GET /health` reports process availability only. Incomplete configuration returns
-503 on both POST routes. Verify signed event delivery and licence redemption before
+503 on all POST routes. Verify signed event delivery and licence redemption before
 distributing the checkout link. Protect database access as licence keys and buyer
 addresses are stored there. Cancellation stops future redemption. An offline
 envelope already delivered remains valid until its signed expiry.
+
+### Collecting a hosted license
+
+Set the subscription Payment Link's after-payment redirect to
+`https://code-factory-entitlements.vercel.app/delivery.html#session={CHECKOUT_SESSION_ID}`.
+Keep the placeholder literal. The fragment stays out of HTTP access logs. Never
+share the return link. Leave the one-time tip on its own Stripe confirmation page.
+
+The buyer enters the checkout email within 30 minutes. The delivery page removes
+the session identifier from the address bar and submits it over HTTPS. The
+service stores a digest of the session and email for lookup. Possession of this
+checkout reference and the email enables collection and does not verify mailbox
+ownership. Signed checkout, paid invoice, current entitlement and exact seat
+binding are required. A successful claim consumes the digest in the customer
+transaction. Save the key immediately. A lost response, closed tab or expired
+link requires operator assistance. Never ask the buyer to pay twice or send
+a key in an issue. Verify the buyer independently before recovery.
+
+The terminal instructions use `factory commercial refresh` with a hidden key
+prompt via the shell and an explicit issuer pin. Compare the public digest
+with the issuer anchor before enabling the link, including after key rotation.
 
 ## Launch checklist (owner steps, after Stripe is connected)
 
@@ -228,7 +249,7 @@ envelope already delivered remains valid until its signed expiry.
    entitlement issued, `factory commercial activate --license-key <key>`
    imports it, and a 6th proof workflow / 3rd scan is admitted.
 8. **Deliver license keys & align subjects** for buyers (the service stores keys in
-   its state file; email / success-page delivery is the operator's step).
+   its state file for the CLI server. The hosted adapter uses the checkout return page).
    `activate` saves a local `activation.json` binding so expired entitlements
    auto-refresh best-effort (`FACTORY_COMMERCIAL_OFFLINE=1` or
    `FACTORY_COMMERCIAL_AUTO_REFRESH=0` disables network refresh) and buyers can
