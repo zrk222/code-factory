@@ -4112,6 +4112,9 @@ def test_t3_checkpoint_first_proof_binds_exact_commits_and_retires_old_generatio
     assert current_mission["feedback"]["status"] == "MISSED"
     assert current_mission["feedback"]["receipt_sha256"] == receipt["receipt_sha256"]
     assert current_mission["feedback"]["failed_stage"] == "first-proof"
+    assert "add an assertion" in current_mission["operator_summary"]
+    assert current_mission["workspace_activity"]["saved_tokens"] is None
+    assert "savings unmeasured" in current_mission["operator_summary"]
     assert main([*args, "--checkpoint-mission", "something-else"]) == 2
     assert "already have a different mission" in capsys.readouterr().out
     assert main([*args, "--checkpoint-mission", "../outside"]) == 2
@@ -4137,6 +4140,74 @@ def test_t3_checkpoint_first_proof_binds_exact_commits_and_retires_old_generatio
     proof.write_bytes(original)
     assert main([*args, "--checkpoint-status"]) == 0
     assert json.loads(capsys.readouterr().out)["status"] == "STALE"
+
+
+def test_t3_project_action_uses_installed_reader_and_no_paid_turn(
+    tmp_path, monkeypatch, capsys
+):
+    import os
+    import subprocess
+    import sysconfig
+    from types import SimpleNamespace
+    from factoryline.cli_first_lap import _open_t3_thread
+
+    args = SimpleNamespace(root=tmp_path, json=False, checkpoint_store=None)
+    monkeypatch.delenv("T3CODE_THREAD_ID", raising=False)
+    assert _open_t3_thread(args) == 2
+    assert "T3CODE_THREAD_ID" in capsys.readouterr().err
+    for key, value in {
+        "T3CODE_THREAD_ID": "current",
+        "CF_T3_URL": "http://127.0.0.1:9090",
+        "CF_T3_ENVIRONMENT_ID": "dev",
+        "CF_T3_SESSION_FILE": str(tmp_path / "private"),
+    }.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(sysconfig, "get_path", lambda key: str(tmp_path / key))
+    script = tmp_path / "data/share/code-factory/t3/t3_checkpoint_projection.mjs"
+    executable = (
+        tmp_path / "scripts" / ("factory.exe" if os.name == "nt" else "factory")
+    )
+    for file in (script, executable):
+        file.parent.mkdir(parents=True)
+        file.touch()
+    seen = []
+
+    def record(command, **options):
+        seen.append(command)
+        return SimpleNamespace(returncode=2)
+
+    monkeypatch.setattr(subprocess, "run", record)
+    assert _open_t3_thread(args) == 2
+    assert seen[0][1:4] == [str(script), "--current-thread", "--mission"]
+    assert "--notify-home" not in seen[0] and "--proof" not in seen[0]
+    assert "--summary" in seen[0] and str(executable) in seen[0]
+    args.json = True
+    assert _open_t3_thread(args) == 2
+    assert "--summary" not in seen[1]
+
+
+def test_t3_workspace_aggregates_exclude_other_thread_details(tmp_path, monkeypatch):
+    from factoryline import live_activity as live
+    from factoryline.adoption import _t3_workspace_summary
+
+    private = {"status": "finished", "exit_code": 1, "path": "private-other-thread"}
+    snapshot = {
+        "assembly": {"resolved_stages": 2},
+        "active_by_brick": {"a": private},
+        "latest_by_brick": {"b": private},
+        "resolved_commands": 1,
+        "token_savings": {"pairs": 1, "saved_tokens": "125"},
+        "token_usage": {"measured": 0, "tokens_in": None, "tokens_out": None},
+    }
+    monkeypatch.setattr(live, "live_view_snapshot", lambda root: snapshot)
+    activity = live.workspace_activity(tmp_path)
+    assert "private" not in str(activity)
+    assert activity["running_bricks"] == activity["attention_bricks"] == 1
+    summary = " ".join(_t3_workspace_summary(activity))
+    assert "commands 1" in summary and "stages 2" in summary
+    assert "125 saved tokens" in summary
+    snapshot.clear()
+    assert live.workspace_activity(tmp_path) == {}
 
 
 def test_t3_mission_summary_keeps_only_current_proof_for_the_operator():

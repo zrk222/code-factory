@@ -4494,16 +4494,34 @@ def _t3_delivery_summary(delivery: dict) -> list[str]:
     return lines
 
 
-def _t3_mission_summary(feature, commit, feedback, decision, delivery) -> str:
+def _t3_workspace_summary(activity):
+    if not activity:
+        return []
+    saved = activity["saved_tokens"]
+    savings = f"{saved} saved tokens" if saved is not None else "savings unmeasured"
+    return [
+        f"Workspace bricks · {activity['running_bricks']} running · "
+        f"{activity['attention_bricks']} need attention",
+        f"Resolved · commands {activity['resolved_commands']} · stages {activity['resolved_stages']}",
+        f"Worker budget {activity['subprocess_budget']} · {savings}",
+    ]
+
+
+def _t3_mission_summary(
+    feature, commit, feedback, decision, delivery, activity=None
+) -> str:
     """Render concise terminal readback from the same validated mission fields."""
+    action = _t3_summary_text(feedback.get("next_human_action"))
     name = _t3_summary_text(feature) or "unbound"
     status = _t3_summary_text(feedback.get("status")) or "pending"
     return "\n".join(
         [
             f"Mission {name} · checkpoint {commit[:8]}",
             f"First Proof · {status}",
+            *([f"Next: {action}"] if action else []),
             *(_t3_decision_summary(decision) if decision else []),
             *(_t3_delivery_summary(delivery) if delivery else []),
+            *_t3_workspace_summary(activity),
         ]
     )
 
@@ -4544,7 +4562,10 @@ def t3_current_mission(
     feedback = _t3_mission_feedback(
         _t3_checkpoint_read(proof_path, root, checkpoint), head
     )
+    from .live_activity import workspace_activity
+
     delivery = _t3_mission_delivery(root, head, checkpoint["candidate_commit"])
+    activity = workspace_activity(root)
     if _t3_worktree_head(root) != head:
         raise ValueError("Worktree HEAD changed while reading the mission")
     return {
@@ -4566,8 +4587,14 @@ def t3_current_mission(
         "recorded_stages": stages,
         "decision_proof": decision,
         "delivery_proof": delivery,
+        "workspace_activity": activity,
         "operator_summary": _t3_mission_summary(
-            feature, checkpoint["candidate_commit"], feedback, decision, delivery
+            feature,
+            checkpoint["candidate_commit"],
+            feedback,
+            decision,
+            delivery,
+            activity,
         ),
         "markers": [
             "MISSION_ADVISORY",

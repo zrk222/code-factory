@@ -260,6 +260,8 @@ async function notifyOnce(args, registration, record, result, line) {
   { stdio: "ignore", timeout: 15000 });
   await writeFile(claim, `sent ${record.generation}\n`, { mode: 0o600 });
 }
+export const pollDelay = (prior, unchanged, remaining) =>
+  Math.max(0, Math.min(remaining, unchanged ? Math.min(6000, prior * 2) : 1500));
 async function followCheckpoint(args, registration) {
   const seconds = Number(args.watch);
   if (!args.url || !Number.isSafeInteger(seconds) || seconds < 1 || seconds > 3600) {
@@ -268,13 +270,14 @@ async function followCheckpoint(args, registration) {
   const deadline = Date.now() + seconds * 1000;
   let previous = "";
   let completedGeneration = "";
-  let initialGeneration;
+  let initialGeneration, lastGeneration, interval = 1500;
   do {
-    let line;
+    let line, generation;
     try {
       const value = await readLocalSnapshot(args.url, args["session-file"], registration);
       const record = await resolveCheckpoint(value, registration);
       initialGeneration ??= record.generation;
+      generation = record.generation;
       const result = await proofResult(
         { ...args, status: args.status || completedGeneration === record.generation },
         registration, record,
@@ -291,8 +294,10 @@ async function followCheckpoint(args, registration) {
       line = `First Proof NO_CURRENT_PROOF · ${reason}`;
     }
     if (line !== previous) process.stdout.write(`${line}\n`);
+    interval = pollDelay(interval, generation && generation === lastGeneration && line === previous, deadline - Date.now());
+    lastGeneration = generation;
     previous = line;
-    if (Date.now() < deadline) await delay(1500);
+    if (interval) await delay(interval);
   } while (Date.now() < deadline);
 }
 async function main() {

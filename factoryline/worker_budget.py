@@ -5,6 +5,8 @@ from __future__ import annotations
 import math
 import os
 from pathlib import Path
+from threading import Lock
+from time import monotonic
 from typing import Any
 
 
@@ -39,6 +41,15 @@ def _effective_cpu_count() -> tuple[int, int, bool]:
     logical = max(1, os.cpu_count() or 1)
     effective = logical
     affinity_constrained = False
+    if os.name == "nt":
+        import ctypes as c
+
+        process, system = c.c_size_t(), c.c_size_t()
+        if c.windll.kernel32.GetProcessAffinityMask(
+            c.c_void_p(-1), c.byref(process), c.byref(system)
+        ):
+            effective = min(logical, process.value.bit_count() or logical)
+        return logical, effective, effective < logical
     if hasattr(os, "sched_getaffinity"):
         try:
             affinity = max(1, len(os.sched_getaffinity(0)))
@@ -54,23 +65,101 @@ def _effective_cpu_count() -> tuple[int, int, bool]:
     return logical, max(1, effective), affinity_constrained
 
 
+_sample_lock = Lock()
+_previous: tuple[float, int, int] | None = None
+_last_pressure: tuple[int | None, int | None] = (None, None)
+
+
+def _memory_headroom_mib() -> int | None:
+    """Available physical memory, bounded by the remaining cgroup v2 allowance."""
+    if os.name == "nt":
+        import ctypes as c
+
+        # MEMORYSTATUSEX has two DWORDs followed by seven DWORDLONGs.
+        state = (c.c_uint64 * 8)()
+        state[0] = c.sizeof(state)
+        return state[2] >> 20 if c.windll.kernel32.GlobalMemoryStatusEx(state) else None
+    limits = []
+    try:
+        for row in Path("/proc/meminfo").read_text().splitlines():
+            if row.startswith("MemAvailable:"):
+                limits.append(int(row.split()[1]) // 1024)
+                break
+    except (OSError, ValueError, IndexError):
+        pass
+    try:
+        root = Path("/sys/fs/cgroup")
+        maximum = int((root / "memory.max").read_text())
+        limits.append(
+            max(0, maximum - int((root / "memory.current").read_text())) >> 20
+        )
+    except (OSError, ValueError):
+        pass
+    return min(limits) if limits else None
+
+
+def _cpu_times() -> tuple[int, int]:
+    """Return cumulative total and idle ticks without a polling sleep."""
+    if os.name == "nt":
+        import ctypes as c
+
+        idle, kernel, user = c.c_uint64(), c.c_uint64(), c.c_uint64()
+        if not c.windll.kernel32.GetSystemTimes(
+            c.byref(idle), c.byref(kernel), c.byref(user)
+        ):
+            raise OSError("CPU counters unavailable")
+        return kernel.value + user.value, idle.value
+    with Path("/proc/stat").open() as source:
+        ticks = [int(n) for n in source.readline().split()[1:9]]
+    return sum(ticks), ticks[3]
+
+
+def _pressure() -> tuple[int | None, int | None]:
+    global _previous, _last_pressure
+    with _sample_lock:
+        now = monotonic()
+        if _previous and now - _previous[0] < 0.25:
+            return _last_pressure
+        busy = None
+        try:
+            total, idle = _cpu_times()
+            if _previous and now - _previous[0] <= 30:
+                span = total - _previous[1]
+                free = idle - _previous[2]
+                if 0 <= free <= span and span:
+                    busy = round(100 * (span - free) / span)
+        except (OSError, ValueError, IndexError):
+            total = idle = 0
+        _previous = now, total, idle
+        _last_pressure = _memory_headroom_mib(), busy
+        return _last_pressure
+
+
 def cpu_kernel_profile() -> dict[str, Any]:
     """Return bounded host CPU topology and worker-pool budgets per workload class."""
     logical, effective, constrained = _effective_cpu_count()
     override = _positive_env_int("FACTORY_WORKERS") or _positive_env_int(
         "FACTORY_CPU_QUOTA"
     )
-    active = override if override is not None else effective
+    memory, busy = _pressure()
+    active = override or effective
+    if not override and busy is not None and busy >= 85:
+        active = max(1, min(effective, math.ceil(logical * (100 - busy) / 100)))
+    # Reserve 512 MiB for the host and estimate 384 MiB per heavy child.
+    heavy = max(1, (memory - 512) // 384) if memory is not None else 16
+    io_limit = 2 if memory is not None and memory < 1024 else 32
     sub_workers = active if active <= 4 else max(4, active // 2)
     return {
         "logical_cpus": logical,
         "effective_cpus": effective,
         "affinity_constrained": constrained,
         "override": override,
+        "available_mib": memory,
+        "busy_percent": busy,
         "cpu_bound": max(1, min(16, active)),
-        "subprocess": max(1, min(16, sub_workers)),
-        "io_bound": max(2, min(32, active * 2)),
-        "process_pool": max(1, min(16, active)),
+        "subprocess": max(1, min(16, heavy, sub_workers)),
+        "io_bound": max(2, min(io_limit, active * 2)),
+        "process_pool": max(1, min(16, heavy, active)),
     }
 
 
@@ -82,12 +171,39 @@ def optimal_worker_count(
     cap: int = 32,
 ) -> int:
     """Compute bounded worker count from kernel CPU affinity and workload class."""
-    profile = cpu_kernel_profile()
-    base = int(profile.get(kind, profile["io_bound"]))
-    explicit = _positive_env_int(env_var)
-    if explicit is not None:
-        base = explicit
+    if items is not None and items <= 1:
+        return max(0, items)
+    if cap <= 1:
+        return 1
+    base = _positive_env_int(env_var)
+    if base is None:
+        profile = cpu_kernel_profile()
+        base = int(profile.get(kind, profile["io_bound"]))
     workers = max(1, min(cap, base))
     if items is not None:
         return 0 if items <= 0 else min(workers, items)
     return workers
+
+
+def ordered_work(fn, items, workers: int, *, batch_size: int = 1):
+    """Bound outstanding work and preserve input order, including exceptions."""
+    if workers <= 1:
+        yield from map(fn, items)
+        return
+    from collections import deque
+    from concurrent.futures import ThreadPoolExecutor
+    from itertools import islice
+
+    if batch_size > 1:
+        source = iter(items)
+        groups = iter(lambda: tuple(islice(source, batch_size)), ())
+        for batch in ordered_work(lambda group: list(map(fn, group)), groups, workers):
+            yield from batch
+        return
+    source = iter(items)
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="cf-work") as pool:
+        pending = deque(pool.submit(fn, item) for item in islice(source, workers * 2))
+        while pending:
+            yield pending.popleft().result()
+            for item in islice(source, 1):
+                pending.append(pool.submit(fn, item))

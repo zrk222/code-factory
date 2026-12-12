@@ -1,0 +1,130 @@
+{
+  "schema": "factory.scan-benchmark.series.v1",
+  "date": "2026-12-12",
+  "scope": "Windows development measurements before moving the measurement helpers to runtime_audit_performance. Single-worker static Python checks on generated pricing functions. Parent process only. Shared host under variable load. Three trials per size do not estimate population tails.",
+  "trials": [
+    {
+      "schema": "factory.scan-benchmark.v1",
+      "corpus_sha256": "014e30c0e163de9147aa6a781c0439039acdbdcf4a54e73259252e0d7a32e095",
+      "python_files": 8,
+      "lines": 320,
+      "host": {
+        "cpus": 16,
+        "system": "win32",
+        "python": "3.11.9"
+      },
+      "workers": 1,
+      "p95_seconds": 3.766,
+      "p99_seconds": 3.766,
+      "peak_parent_rss_bytes": 65601536,
+      "overall_state": "INCOMPLETE",
+      "static_files_audited": 8,
+      "runs_seconds": [
+        2.59,
+        2.687,
+        3.766
+      ],
+      "median_seconds": 2.687,
+      "spread": 0.4377,
+      "lines_per_second": 119,
+      "output_sha256": [
+        "68d9e66e693dfdd8e456671c244b781c6df28f379ac2e2c327aa732e728ad157"
+      ],
+      "stable_output": true,
+      "stable_timing": false
+    },
+    {
+      "schema": "factory.scan-benchmark.v1",
+      "corpus_sha256": "0113e5398454bf0014e0352bcd58177277516add4d581509f4342db5b5b843e4",
+      "python_files": 80,
+      "lines": 3200,
+      "host": {
+        "cpus": 16,
+        "system": "win32",
+        "python": "3.11.9"
+      },
+      "workers": 1,
+      "p95_seconds": 9.633,
+      "p99_seconds": 9.633,
+      "peak_parent_rss_bytes": 86351872,
+      "overall_state": "INCOMPLETE",
+      "static_files_audited": 80,
+      "runs_seconds": [
+        9.486,
+        9.536,
+        9.633
+      ],
+      "median_seconds": 9.536,
+      "spread": 0.0155,
+      "lines_per_second": 336,
+      "output_sha256": [
+        "785fb67b6eb245d06b776f023fbd707a95a73fd897a99b1b66b00ae71c00697e"
+      ],
+      "stable_output": true,
+      "stable_timing": true
+    },
+    {
+      "schema": "factory.scan-benchmark.v1",
+      "corpus_sha256": "74d5c490b491dc757cd502fcb0092b611dccea2acf1506698cdea4359e064bc2",
+      "python_files": 200,
+      "lines": 8000,
+      "host": {
+        "cpus": 16,
+        "system": "win32",
+        "python": "3.11.9"
+      },
+      "workers": 1,
+      "p95_seconds": 35.477,
+      "p99_seconds": 35.477,
+      "peak_parent_rss_bytes": 130269184,
+      "overall_state": "INCOMPLETE",
+      "static_files_audited": 200,
+      "runs_seconds": [
+        29.637,
+        32.19,
+        35.477
+      ],
+      "median_seconds": 32.19,
+      "spread": 0.1814,
+      "lines_per_second": 249,
+      "output_sha256": [
+        "c521170daa166d89992f01cc23f441b90c29e0d81496ff77c260add1b026bb3d"
+      ],
+      "stable_output": true,
+      "stable_timing": false
+    }
+  ],
+  "executor_microbenchmark": {
+    "description": "Python 3.11 tracemalloc, four threads, 10,000 abs calls, alternating order. Eager ThreadPoolExecutor.map versus ordered_work batch_size=16. Identical ordered results checked each run. Each pair is seconds and peak traced Python bytes. Excludes file I/O and does not measure overall scan speed.",
+    "runs": {
+      "eager": [
+        [
+          1.6326,
+          16620041
+        ],
+        [
+          1.4492,
+          16604241
+        ],
+        [
+          1.3276,
+          16601889
+        ]
+      ],
+      "bounded": [
+        [
+          0.1598,
+          542488
+        ],
+        [
+          0.1346,
+          541600
+        ],
+        [
+          0.1414,
+          541488
+        ]
+      ]
+    }
+  }
+}

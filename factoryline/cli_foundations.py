@@ -110,9 +110,14 @@ def project_script_inventory(
 
 def emit_version(as_json: bool) -> int:
     """Use the installed entry point's version and provenance paths."""
-    from .cli_bootstrap import main
+    if as_json:
+        from .protocol import _emit_version
 
-    return main(["--version", "--json"] if as_json else ["--version"])
+        return _emit_version(True)
+    from . import __version__
+
+    print(f"factory {__version__}")
+    return 0
 
 
 def cli_command(name: str) -> str:
@@ -1486,42 +1491,36 @@ def _doctor_probe_module(
 
 
 def _run_canary_batch(suffixes: list[str], run_one, compiler_path, *, parallel: bool):
-    from concurrent.futures import ThreadPoolExecutor
-
     if len(suffixes) > 1 and parallel:
-        from .worker_budget import optimal_worker_count
+        from .worker_budget import optimal_worker_count, ordered_work
 
         if any(s != "py" for s in suffixes):
             compiler_path()
         workers = max(1, optimal_worker_count("subprocess", items=len(suffixes), cap=8))
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            return list(pool.map(run_one, suffixes))
+        return list(ordered_work(run_one, suffixes, workers))
     return [run_one(s) for s in suffixes]
 
 
 def _run_doctor_checks(
     mods: list, check_one, *, no_cache: bool, default_hooks: bool
 ) -> tuple[list, list]:
-    from concurrent.futures import ThreadPoolExecutor
-
     use_cache = (
         not no_cache
         and default_hooks
         and not os.environ.get("PYTEST_CURRENT_TEST")
         and os.environ.get("FACTORY_DOCTOR_CACHE") != "0"
     )
-    from .worker_budget import optimal_worker_count
+    from .worker_budget import optimal_worker_count, ordered_work
 
     cache = _load_doctor_cache() if use_cache else None
     cache_out = dict(cache) if cache is not None else None
     workers = max(1, optimal_worker_count("subprocess", items=len(mods), cap=8))
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        runner = (
-            (lambda m: check_one(m, cache=cache, cache_out=cache_out))
-            if cache is not None
-            else check_one
-        )
-        results = list(pool.map(runner, mods))
+    runner = (
+        (lambda m: check_one(m, cache=cache, cache_out=cache_out))
+        if cache is not None
+        else check_one
+    )
+    results = list(ordered_work(runner, mods, workers))
     if cache_out is not None and cache_out != cache:
         _save_doctor_cache(cache_out)
     return mods, results

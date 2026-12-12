@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from hashlib import sha256
 from math import ceil
@@ -822,3 +823,93 @@ def evaluate_trace_regression(
         pass
     result["receipt_sha256"] = sha256(canonical_bytes(result)).hexdigest()
     return result
+
+
+# The timed child loads the actual console entrypoint. Keep measurement setup
+# outside the product process apart from one exit-time memory sample.
+_SCAN_PROCESS = """
+import atexit, sys
+def peak():
+    if sys.platform == "win32":
+        import ctypes as c
+        # PROCESS_MEMORY_COUNTERS starts with two DWORDs then PeakWorkingSetSize.
+        counters = (c.c_uint32 * 20)()
+        if not c.windll.psapi.GetProcessMemoryInfo(c.c_void_p(-1), c.byref(counters), c.sizeof(counters)):
+            raise c.WinError()
+        size = c.c_size_t.from_buffer(counters, 8).value
+    else:
+        import resource
+        size = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        if sys.platform != "darwin":
+            size *= 1024
+    print("CF_PEAK_BYTES", size, sys.version.split()[0], file=sys.stderr)
+atexit.register(peak)
+from factoryline.cli_bootstrap import main
+sys.exit(main(['scan','--root',sys.argv[1],'--static-only','--json']))
+"""
+
+
+def generate_scan_corpus(root: Path, count: int) -> None:
+    """Generate benign synthetic pricing modules only in a new directory."""
+    if not 1 <= count <= 2000:
+        raise ValueError("expected 1 to 2000 files")
+    root.mkdir()
+    for index in range(count):
+        source = "".join(
+            f"def amount_{j}(units: int) -> int:\n    subtotal = units * {index + j + 1}\n    return max(0, subtotal)\n\n"
+            for j in range(10)
+        )
+        (root / f"prices_{index}.py").write_bytes(source.encode())
+
+
+def _cold_scan(root: Path, workers: int) -> dict[str, Any]:
+    import os
+    import re
+    import subprocess
+    import sys
+    import time
+
+    start = time.perf_counter()
+    run = subprocess.run(
+        [sys.executable, "-c", _SCAN_PROCESS, str(root)],
+        env={**os.environ, "FACTORY_SCAN_WORKERS": str(workers)},
+        capture_output=True,
+        check=True,
+        timeout=300,
+    )
+    seconds = time.perf_counter() - start
+    peak = re.search(rb"^CF_PEAK_BYTES (\d+) ([\d.]+)\r?$", run.stderr, re.M)
+    report = json.loads(run.stdout)
+    coverage = report["static_security"]["audit_coverage"]
+    if not peak or int(peak[1]) <= 0 or coverage["complete"] is not True:
+        raise ValueError("missing peak RSS or incomplete static coverage")
+    return dict(
+        seconds=seconds,
+        digest=sha256(run.stdout).hexdigest(),
+        peak=int(peak[1]),
+        version=peak[2].decode(),
+        state=report["state"],
+        audited=coverage["files_audited"],
+    )
+
+
+def _scan_measurement() -> int:
+    """Generate synthetic input or measure isolated cold scans."""
+    import sys
+
+    if sys.argv[1:2] == ["--generate"]:
+        generate_scan_corpus(Path(sys.argv[2]), int(sys.argv[3]))
+        return 0
+    if sys.argv[1:2] == ["--measure"]:
+        _, _, root, runs, workers = sys.argv
+        if int(runs) < 1 or int(workers) < 0:
+            raise ValueError("invalid trial or worker count")
+        print(
+            json.dumps([_cold_scan(Path(root), int(workers)) for _ in range(int(runs))])
+        )
+        return 0
+    raise ValueError("expected --generate or --measure")
+
+
+if __name__ == "__main__":
+    raise SystemExit(_scan_measurement())

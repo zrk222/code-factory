@@ -18,6 +18,7 @@ import sys
 import tempfile
 import threading
 import tokenize
+from contextlib import closing
 from copy import deepcopy
 from datetime import datetime, timezone
 from math import ceil
@@ -2692,6 +2693,10 @@ def _relative_path(root: Path, raw: Any, field: str) -> tuple[Path, str]:
     return resolved, resolved.relative_to(workspace).as_posix()
 
 
+def _source_file_identity(info: os.stat_result) -> dict[str, int]:
+    return {"size": info.st_size, "mtime_ns": info.st_mtime_ns, "ino": info.st_ino}
+
+
 def _stable_file(path: Path) -> tuple[bytes, str, dict[str, int]]:
     try:
         before = path.stat()
@@ -2727,17 +2732,8 @@ def _stable_file(path: Path) -> tuple[bytes, str, dict[str, int]]:
         raise ContextEfficiencyError(
             "E_SOURCE_READ", f"cannot read source: {path}"
         ) from exc
-    identity_before = {
-        "size": int(before.st_size),
-        "mtime_ns": int(before.st_mtime_ns),
-        "ino": int(getattr(before, "st_ino", 0)),
-    }
-    identity_after = {
-        "size": int(after.st_size),
-        "mtime_ns": int(after.st_mtime_ns),
-        "ino": int(getattr(after, "st_ino", 0)),
-    }
-    if identity_before != identity_after:
+    identity_before = _source_file_identity(before)
+    if identity_before != _source_file_identity(after):
         _invalid("E_SOURCE_CHANGED", f"source changed while reading: {path}")
     raw = b"".join(chunks)
     return raw, digest.hexdigest(), identity_before
@@ -3263,7 +3259,11 @@ def _record_cache_hit(root: Path, cache_key: str) -> bool:
         cache_dir.mkdir(parents=True, exist_ok=True)
         if _unsafe_cache_path(workspace, factory_dir, cache_dir, path):
             return False
-        with _USAGE_LOCK, sqlite3.connect(path, timeout=2) as database:
+        with (
+            _USAGE_LOCK,
+            closing(sqlite3.connect(path, timeout=2)) as database,
+            database,
+        ):
             database.execute("PRAGMA max_page_count=256")
             database.execute(
                 "CREATE TABLE IF NOT EXISTS cache_usage ("
@@ -3365,7 +3365,7 @@ def _cache_hit_count(root: Path, cache_key: str) -> int | None:
         if incomplete.exists():
             return None
         uri = path.resolve().as_uri() + "?mode=ro"
-        with sqlite3.connect(uri, uri=True, timeout=2) as database:
+        with closing(sqlite3.connect(uri, uri=True, timeout=2)) as database:
             row = database.execute(
                 "SELECT hits FROM cache_usage WHERE cache_key = ?", (cache_key,)
             ).fetchone()
@@ -3484,6 +3484,50 @@ def _routing_fields(selection):
     }
 
 
+def _packet_budget(request, sources, selection):
+    selected_bytes = sum(row["selected_bytes"] for row in sources)
+    source_bytes = sum(row["source_bytes"] for row in sources)
+    truncated = sum(row["inclusion"] == "head_tail" for row in sources)
+    digest_only = sum(row["inclusion"] == "digest_only" for row in sources)
+    return {
+        "max_tokens": request["max_tokens"],
+        "max_bytes": request["max_tokens"] * 4,
+        "estimated_tokens": ceil(selected_bytes / 4),
+        "selected_bytes": selected_bytes,
+        "source_bytes": source_bytes,
+        "omitted_bytes": source_bytes - selected_bytes,
+        "decision": "TRUNCATED"
+        if truncated or digest_only or selected_bytes < source_bytes
+        else "WITHIN_BUDGET",
+        "truncated_files": truncated,
+        "digest_only_files": digest_only,
+        "token_quality": "estimated_from_utf8_bytes_not_provider_usage",
+        "progression": [
+            {
+                "stage": stage,
+                "selected_sources": sum(row["stage"] == stage for row in sources),
+                "selected_bytes": sum(
+                    row["selected_bytes"] for row in sources if row["stage"] == stage
+                ),
+                "meaning": meaning,
+            }
+            for stage, meaning in enumerate(
+                ("required", "changed", "task_relevant", "bounded_fallback")
+            )
+        ]
+        if selection is not None
+        else [],
+    }
+
+
+def _verify_packet_budget(packet, request, sources):
+    expected = _packet_budget(request, sources, packet.get("selection"))
+    matches = _canonical(packet.get("budget")) == _canonical(expected)
+    if not matches or expected["selected_bytes"] > expected["max_bytes"]:
+        _invalid("E_BUDGET", "packet budget does not match source accounting")
+    return expected
+
+
 def _assemble_packet(
     normalized: dict[str, Any],
     rows: list[dict[str, Any]],
@@ -3491,17 +3535,11 @@ def _assemble_packet(
     cache_path: Path,
     selection: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    max_bytes = normalized["max_tokens"] * 4
-    remaining = max_bytes
+    remaining = normalized["max_tokens"] * 4
     selected_rows: list[dict[str, Any]] = []
-    total_source_bytes = 0
-    selected_bytes = 0
-    truncated = 0
-    digest_only = 0
     routing = _routing_fields(selection)
     for row in rows:
         raw = row["raw"]
-        total_source_bytes += len(raw)
         excerpt, inclusion, used, omitted = _selection(
             raw,
             normalized["per_file_tokens"],
@@ -3509,9 +3547,6 @@ def _assemble_packet(
             sensitive_name=bool(_SECRET_NAME.search(row["source"]["path"])),
         )
         remaining -= used
-        selected_bytes += used
-        truncated += int(inclusion == "head_tail")
-        digest_only += int(inclusion == "digest_only")
         item: dict[str, Any] = {
             "path": row["source"]["path"],
             "role": row["source"]["role"],
@@ -3547,42 +3582,7 @@ def _assemble_packet(
         "request": normalized,
         "sources": selected_rows,
         "selection": selection,
-        "budget": {
-            "max_tokens": normalized["max_tokens"],
-            "max_bytes": max_bytes,
-            "estimated_tokens": ceil(selected_bytes / 4),
-            "selected_bytes": selected_bytes,
-            "source_bytes": total_source_bytes,
-            "omitted_bytes": max(0, total_source_bytes - selected_bytes),
-            "decision": "TRUNCATED"
-            if truncated or digest_only or selected_bytes < total_source_bytes
-            else "WITHIN_BUDGET",
-            "truncated_files": truncated,
-            "digest_only_files": digest_only,
-            "token_quality": "estimated_from_utf8_bytes_not_provider_usage",
-            "progression": [
-                {
-                    "stage": stage,
-                    "selected_sources": sum(
-                        row.get("stage") == stage for row in selected_rows
-                    ),
-                    "selected_bytes": sum(
-                        row["selected_bytes"]
-                        for row in selected_rows
-                        if row.get("stage") == stage
-                    ),
-                    "meaning": (
-                        "required",
-                        "changed",
-                        "task_relevant",
-                        "bounded_fallback",
-                    )[stage],
-                }
-                for stage in range(4)
-            ]
-            if selection is not None
-            else [],
-        },
+        "budget": _packet_budget(normalized, selected_rows, selection),
         "cache": {
             "key": cache_key,
             "hit": False,
@@ -3612,6 +3612,7 @@ def build_context_packet(
         rows, source_digests = _rows_from_selection_snapshot(
             normalized, selection, source_snapshot
         )
+    captured_identities = source_digests if source_snapshot is None else source_snapshot
     cache_key = _sha(
         {
             "module_version": MODULE_VERSION,
@@ -3624,6 +3625,7 @@ def build_context_packet(
     if cache_path.is_file():
         cached = _load_cached_packet(cache_path, normalized, rows, selection)
         if cached is not None:
+            _recheck_source_identities(workspace, captured_identities)
             telemetry_recorded = _record_cache_hit(workspace, cache_key)
             if not telemetry_recorded:
                 _mark_cache_usage_unknown(workspace)
@@ -3639,6 +3641,7 @@ def build_context_packet(
             _write_packet(result, out)
             return result
     packet = _assemble_packet(normalized, rows, cache_key, cache_path, selection)
+    _recheck_source_identities(workspace, captured_identities)
     _write_packet(packet, cache_path, out)
     return packet
 
@@ -3933,7 +3936,7 @@ def _validate_source_row_accounting(row: dict[str, Any]) -> None:
     if row.get("inclusion") not in {"full", "head_tail", "digest_only"}:
         _invalid("E_SOURCE_ROWS", "packet source inclusion is invalid")
     sizes = ("source_bytes", "selected_bytes", "omitted_bytes")
-    if any(not isinstance(row.get(field), int) for field in sizes):
+    if any(type(row.get(field)) is not int for field in sizes):
         _invalid("E_SOURCE_ROWS", "packet source byte accounting is invalid")
     if (
         row["selected_bytes"] < 0
@@ -4022,7 +4025,7 @@ def _validate_packet_snapshot(
                 "E_EXCERPT_MISMATCH",
                 f"cached excerpt does not match source: {source['path']}",
             )
-    _verify_packet_budget(packet)
+    _verify_packet_budget(packet, request, packet_sources)
 
 
 def _source_identity_rows(
@@ -4370,14 +4373,21 @@ def _verify_packet_sources(
     return rows
 
 
-def _verify_packet_budget(packet: dict[str, Any]) -> None:
-    budget = packet.get("budget")
-    if (
-        not isinstance(budget, dict)
-        or budget.get("selected_bytes", -1) > budget.get("max_bytes", -2)
-        or budget.get("token_quality") != "estimated_from_utf8_bytes_not_provider_usage"
-    ):
-        _invalid("E_BUDGET", "packet budget is invalid")
+def _recheck_source_identities(workspace: Path, rows: list[dict[str, Any]]) -> None:
+    """Check for source drift across the read batch using final path metadata."""
+    for row in rows:
+        path = workspace / row["path"]
+        try:
+            info = path.lstat()
+        except OSError as exc:
+            raise ContextEfficiencyError(
+                "E_SOURCE_DRIFT", f"source disappeared after reading: {row['path']}"
+            ) from exc
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or _source_file_identity(info) != row["identity"]
+        ):
+            _invalid("E_SOURCE_DRIFT", f"source changed after reading: {row['path']}")
 
 
 def verify_context_packet(root: Path, packet_path: Path) -> dict[str, Any]:
@@ -4396,6 +4406,13 @@ def _verified_snapshot(root: Path, packet_path: Path):
         request, packet_sources = _verify_packet_header(workspace, packet)
         source_rows = _verify_packet_sources(workspace, packet_sources)
         _validate_packet_snapshot(packet, request, source_rows, packet_sources)
+        selection = packet.get("selection")
+        _recheck_source_identities(
+            workspace,
+            selection["candidates"]
+            if selection is not None
+            else _source_identity_rows(packet_sources),
+        )
         return {
             "schema": VERIFICATION_SCHEMA,
             "state": "READY",
@@ -5060,8 +5077,12 @@ def _collect_packet_status(workspace: Path, directory: Path) -> dict[str, Any]:
             if not valid:
                 invalid += 1
                 continue
-            budget = packet.get("budget", {})
-            estimated_tokens += int(budget.get("estimated_tokens", 0))
+            request = packet["request"]
+            _validate_request_fields(request)
+            _bounded_int(request["max_tokens"], "max_tokens", MIN_TOKENS, MAX_TOKENS)
+            sources = _validate_source_rows(packet.get("sources"), request["sources"])
+            budget = _verify_packet_budget(packet, request, sources)
+            estimated_tokens += budget["estimated_tokens"]
             packet_hits = _cache_hit_count(
                 workspace, packet.get("cache", {}).get("key", "")
             )
@@ -5091,11 +5112,11 @@ def _collect_packet_status(workspace: Path, directory: Path) -> dict[str, Any]:
                     "path": path.relative_to(workspace).as_posix(),
                     "packet_sha256": packet["packet_sha256"],
                     "state": "READY",
-                    "estimated_tokens": budget.get("estimated_tokens", 0),
-                    "source_count": len(packet.get("sources", [])),
+                    "estimated_tokens": budget["estimated_tokens"],
+                    "source_count": len(sources),
                 }
             )
-        except (OSError, UnicodeError, json.JSONDecodeError, ValueError, TypeError):
+        except (OSError, ValueError, TypeError, KeyError):
             invalid += 1
     return {
         "rows": rows,

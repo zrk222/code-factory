@@ -14,13 +14,39 @@ Strict fix-hunk recall uses all registered cases. Intervals are Wilson 95%.
 
 The sink lane emitted 2,718 changed-file alerts in Q9 and 767 in the post-cutoff cohort. Both cohorts had zero unreadable reports. [The result receipt](evidence/heldout-recall-results-20261211-q9-ci.json) includes deleted-line recall, score digests, and execution details.
 
-The 98% confirmed-line precision target is unverified. Dual-verifier labels, the 60-item human audit, confirmed fix-hunk recall, and the model-arm comparison remain pending.
+The hosted run stops at static scoring and blinded packet preparation. The local model follow-up below has its own evidence and qualification limits.
 
 A separate 40-case Q9 model subsample was prepared after registration, capped
 at 300 items per lane. The Goldfish, Hunter v4 and Hunter v5 packet counts
 were reduced from 890 to 294, 449 to 117 and 523 to 143, respectively. The
 receipt binds the staged packet hashes. These are preparation counts. The
 registered static results above retain their full cohort denominators.
+
+### Full Q9 local model follow-up · 2026-12-12
+
+The local December 11 run covered the full 102 registered Q9 cases. Union lead
+recall reached **85/102 (83.3%, Wilson 95% CI 74.9–89.3%)**. Hunter consensus
+fix-hunk recall was **24/102 (23.5%, 16.4–32.6%)**, below the 80% target.
+After the caller pass, the Hunter single tier reached 38/102 (37.3%, 28.5–46.9%).
+
+The Hunter review started with 995 lines and retained 200 after the caller pass
+and 88 after consensus. The router added 12 confirmed lines, seven already in
+the Hunter set. The combined precision review covered all **93 unique lines**,
+or **0.91 per registered case**. These counts measure review workload at
+different stages. Billed cost and time savings are unknown.
+
+Model-adjudicated precision was **92/93 (98.9%, 94.2–99.8%)**. The point
+estimate cleared 98%, while the lower bound fell below it. Both labellers
+called 66 of 93 lines true positives. The adjudicator resolved 26 labels and
+shared the Opus family with one labeller. The 60-label human audit remains at
+zero and the precision target remains unverified.
+
+The run used Claude Opus and Sonnet roles with unpinned model versions. The
+router's first-stage model is undocumented, the identical-scope v4 control is
+missing, and the precision seed was chosen after registration. The original
+confirmation receipts omitted the caller verdict digest. The addendum records
+the retained digest and preserves the original evidence boundary.
+[Aggregate model addendum](evidence/heldout-recall-results-20261212-q9-model.json)
 
 ### Reproducing Q9 and registering the next run
 

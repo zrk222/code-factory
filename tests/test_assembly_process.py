@@ -871,7 +871,7 @@ def test_ci_runs_native_python_matrix_on_all_supported_host_families() -> None:
     assert len(macos_tests) == 1
     assert macos_tests[0]["run"] == (
         "python -m pytest -n 2 -q --factory-ci-shard=${{ matrix.shard }}/2 "
-        "--junitxml=pytest-results.xml --durations=20"
+        "--factory-ci-shard-seed=35 --junitxml=pytest-results.xml --durations=20"
     )
     assert jobs["native-process-parity"]["runs-on"] == runner
     assert "native-process-parity:" in workflow
@@ -1149,7 +1149,8 @@ def test_ci_shards_keep_all_profiles_and_existing_bounds(os, versions, count) ->
     shard = steps["Test shard"]
     command = shard["run"]
     assert "--factory-ci-shard=${{ matrix.shard }}/" + str(count) in command
-    assert "--factory-ci-shard-seed" not in command
+    seed = {"ubuntu": 27, "windows": 99}[os]
+    assert command.split().count(f"--factory-ci-shard-seed={seed}") == 1
     assert "--deselect" not in command and "--ignore" not in command
     assert "Preflight public Node intake" not in steps
     assert "env" not in shard or "PYTEST_ADDOPTS" not in shard.get("env", {})
@@ -1167,7 +1168,9 @@ def test_ci_shards_keep_all_profiles_and_existing_bounds(os, versions, count) ->
         )
 
 
-@pytest.mark.parametrize(("count", "seed"), [(2, ""), (4, ""), (4, "87")])
+@pytest.mark.parametrize(
+    ("count", "seed"), [(2, ""), (4, ""), (4, "87"), (2, "35"), (2, "27"), (4, "99")]
+)
 def test_ci_shards_assign_every_node_exactly_once(count, seed) -> None:
     from types import SimpleNamespace
     from conftest import pytest_collection_modifyitems
@@ -1193,7 +1196,7 @@ def test_ci_shards_assign_every_node_exactly_once(count, seed) -> None:
     assert sum(map(len, partitions)) == len(nodes)
 
 
-def test_ci_shard_seed_is_limited_to_ubuntu_primary_coverage() -> None:
+def test_ci_shard_seed_87_is_limited_to_ubuntu_primary_coverage() -> None:
     import yaml
 
     jobs = yaml.safe_load(Path(".github/workflows/ci.yml").read_text())["jobs"]

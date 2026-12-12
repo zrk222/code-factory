@@ -632,7 +632,7 @@ jobs:
         run: python -m pip install -e ".[dev,enterprise]"
       - name: Test macOS shard without runtime coverage
         run: >-
-          python -m pytest -n 2 -q --factory-ci-shard=${{ matrix.shard }}/2
+          python -m pytest -n 2 -q --factory-ci-shard=${{ matrix.shard }}/2 --factory-ci-shard-seed=35
           --junitxml=pytest-results.xml --durations=20
       - name: Upload macOS shard results
         if: always()
@@ -730,7 +730,7 @@ jobs:
           tests/test_context_efficiency.py::test_security_scan_reparses_a_tree_changed_by_an_intermediate_consumer
       - name: Test shard
         run: >-
-          python -m pytest -n 3 -q --factory-ci-shard=${{ matrix.shard }}/2
+          python -m pytest -n 3 -q --factory-ci-shard=${{ matrix.shard }}/2 --factory-ci-shard-seed=27
           --junitxml=pytest-results.xml --durations=20
       - name: Upload test results and timing evidence
         if: always()
@@ -794,7 +794,7 @@ jobs:
           tests/test_context_efficiency.py::test_security_scan_reparses_a_tree_changed_by_an_intermediate_consumer
       - name: Test shard
         run: >-
-          python -m pytest -n 3 -q --factory-ci-shard=${{ matrix.shard }}/4
+          python -m pytest -n 3 -q --factory-ci-shard=${{ matrix.shard }}/4 --factory-ci-shard-seed=99
           --junitxml=pytest-results.xml --durations=20
       - name: Upload test results and timing evidence
         if: always()
