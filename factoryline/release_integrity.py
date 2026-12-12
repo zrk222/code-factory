@@ -623,6 +623,9 @@ def _python_package_data_check(root: Path) -> dict[str, Any]:
                 sorted(baseline),
                 sorted(baseline + janitor),
                 sorted(baseline + janitor + ["studio_live.html"]),
+                sorted(
+                    baseline + janitor + ["studio_live.html", "appforge_gallery.html"]
+                ),
             )
             and sorted(package["exclude-package-data"]["factoryline"])
             == ["**/*.py[cod]", "**/__pycache__/*"]

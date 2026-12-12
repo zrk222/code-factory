@@ -1389,3 +1389,371 @@ def _legacy_next(workspace: Path, statuses: dict, artifacts: dict) -> dict:
         "inputs_missing": [],
         "human_required": False,
     }
+
+
+# ---------------------------------------------------------------------------
+# AppForge design gallery: a read-only projection for the Live viewer's
+# /appforge page (T3 Code, IDE and agent browser panes). It shows the latest
+# hash-verified design contract and storyboard, checks each screen against the
+# Prestige pattern catalogue, and lists hash-verified store screenshots. It
+# never renders, approves, or claims device, accessibility, or App Review proof.
+
+GALLERY_SCHEMA = "factory.appforge.gallery.v1"
+STORE_MEDIA_SCHEMA = "factory.appforge.store-media-receipt.v1"
+_REQUIRED_STATES = ("loading", "empty", "error", "success", "offline")
+
+# Prestige pattern catalogue. "law" entries come from Prestige's Five Laws and
+# mobile rules; "banned" entries are AppForge's prohibited patterns. Status is
+# derived only from contract facts: "pass" (contract satisfies it), "declared"
+# (contract requires it but nothing here measures it), "review" (a person must
+# look), "guarded" (prohibited by the contract; not detected in pixels).
+PRESTIGE_CATALOGUE: tuple[dict[str, str], ...] = (
+    {
+        "id": "halo-first-screen",
+        "kind": "law",
+        "law": "Law 1 · 50ms halo",
+        "title": "First screen states the mission",
+        "rule": "The first screen names who it serves and the job in one glance.",
+    },
+    {
+        "id": "one-primary-action",
+        "kind": "law",
+        "law": "Law 2 · Cognitive fluency",
+        "title": "One named primary action",
+        "rule": "Each screen has one specific primary action, not a generic 'continue'.",
+    },
+    {
+        "id": "real-states",
+        "kind": "law",
+        "law": "Law 2 · Cognitive fluency",
+        "title": "Every real state is designed",
+        "rule": "Loading, empty, error, success and offline states exist for each screen.",
+    },
+    {
+        "id": "trust-at-decision",
+        "kind": "law",
+        "law": "Law 3 · Trust signals",
+        "title": "No hidden price, risk or cancellation",
+        "rule": "Story never hides price, consequence, system state or recovery.",
+    },
+    {
+        "id": "peak-end",
+        "kind": "law",
+        "law": "Law 4 · Peak-end rule",
+        "title": "Journey ends on a calm celebration",
+        "rule": "The last screen lands on the celebration beat, never a dead end.",
+    },
+    {
+        "id": "consistency-tokens",
+        "kind": "law",
+        "law": "Law 5 · Ruthless consistency",
+        "title": "Semantic colour tokens",
+        "rule": "Colour comes from semantic tokens shared by every screen.",
+    },
+    {
+        "id": "contrast",
+        "kind": "law",
+        "law": "Mobile",
+        "title": "Contrast 4.5:1 text, 3:1 large text and controls",
+        "rule": "Text and controls meet WCAG contrast in light and dark mode.",
+    },
+    {
+        "id": "dynamic-type",
+        "kind": "law",
+        "law": "Mobile",
+        "title": "Large text and screen reader order",
+        "rule": "Layouts survive Dynamic Type; focus order matches reading order.",
+    },
+    {
+        "id": "reduce-motion",
+        "kind": "law",
+        "law": "Mobile",
+        "title": "Reduced motion honoured",
+        "rule": "Motion is bounded and has a reduced-motion alternative.",
+    },
+    {
+        "id": "gesture-alternative",
+        "kind": "law",
+        "law": "Mobile",
+        "title": "Every gesture has a visible control",
+        "rule": "No action is gesture-only.",
+    },
+    {
+        "id": "color-only-status",
+        "kind": "banned",
+        "law": "AppForge banned",
+        "title": "Colour-only status",
+        "rule": "Status is never shown by colour alone.",
+    },
+    {
+        "id": "hidden-cancel",
+        "kind": "banned",
+        "law": "AppForge banned",
+        "title": "Hidden cancel",
+        "rule": "Cancel and back are always visible.",
+    },
+    {
+        "id": "purple-blue-gradient",
+        "kind": "banned",
+        "law": "AppForge banned",
+        "title": "Default purple-blue gradient",
+        "rule": "No template gradient hero.",
+    },
+    {
+        "id": "generic-centered-hero",
+        "kind": "banned",
+        "law": "AppForge banned",
+        "title": "Generic centred hero",
+        "rule": "No stock centred headline with a generic CTA.",
+    },
+    {
+        "id": "emoji-functional-icon",
+        "kind": "banned",
+        "law": "AppForge banned",
+        "title": "Emoji as functional icon",
+        "rule": "Functional icons are real glyphs with labels.",
+    },
+    {
+        "id": "unbounded-animation",
+        "kind": "banned",
+        "law": "AppForge banned",
+        "title": "Unbounded animation",
+        "rule": "No infinite decorative motion.",
+    },
+)
+_SCREEN_CHECKS = ("halo-first-screen", "one-primary-action", "real-states", "peak-end")
+
+
+def _verified_design(workspace: Path) -> dict[str, Any] | None:
+    latest = _design_status(workspace).get("latest")
+    if not isinstance(latest, dict):
+        return None
+    artifacts = latest.get("artifacts") or {}
+    try:
+        contract_source = _local(workspace, Path(str(artifacts["contract"])))
+        if hashlib.sha256(contract_source.read_bytes()).hexdigest() != latest.get(
+            "contract_sha256"
+        ):
+            return None
+        contract, _ = _read_json(workspace, Path(str(artifacts["contract"])))
+    except (KeyError, OSError, ValueError, RevenueForgeError):
+        return None
+    return contract if contract.get("schema") == SCHEMA else None
+
+
+def _store_media_receipt(workspace: Path) -> dict[str, Any] | None:
+    for path in reversed(receipts_by_age(receipt_paths(workspace, "*.json"))[-200:]):
+        try:
+            value = read_receipt(workspace, path)
+        except (OSError, ValueError, UnicodeDecodeError):
+            continue
+        if value.get("schema") != STORE_MEDIA_SCHEMA:
+            continue
+        expected = value.pop("receipt_sha256", None)
+        if isinstance(expected, str) and compat_sha(value) == expected:
+            return value
+    return None
+
+
+def _gallery_captures(workspace: Path) -> list[dict[str, str]]:
+    receipt = _store_media_receipt(workspace)
+    if receipt is None:
+        return []
+    captures = []
+    for set_id, media in sorted((receipt.get("media_sets") or {}).items()):
+        for capture in (media or {}).get("captures") or []:
+            if isinstance(capture, dict) and isinstance(capture.get("id"), str):
+                captures.append(
+                    {
+                        "id": capture["id"],
+                        "set": str(set_id),
+                        "route": str(capture.get("route", "")),
+                        "journey": str(capture.get("journey", "")),
+                    }
+                )
+    return captures[:80]
+
+
+def _check(rule_id: str, status: str, note: str) -> dict[str, str]:
+    return {"id": rule_id, "status": status, "note": note}
+
+
+def _screen_checks(screen: dict[str, Any], index: int, total: int) -> list[dict]:
+    states = set(screen.get("required_states") or [])
+    action = str(screen.get("primary_action", ""))
+    beat = screen.get("narrative_beat")
+    checks = [
+        _check(
+            "one-primary-action",
+            "review" if action in {"", "continue"} else "pass",
+            f"Primary action: {action or 'none'}",
+        ),
+        _check(
+            "real-states",
+            "pass" if states >= set(_REQUIRED_STATES) else "review",
+            "States: " + (", ".join(sorted(states)) or "none"),
+        ),
+    ]
+    if index == 0:
+        checks.insert(
+            0,
+            _check(
+                "halo-first-screen",
+                "pass" if beat == "mission" else "review",
+                f"Opens on the {beat} beat",
+            ),
+        )
+    if index == total - 1:
+        checks.append(
+            _check(
+                "peak-end",
+                "pass" if beat == "celebration" else "review",
+                f"Ends on the {beat} beat",
+            )
+        )
+    return checks
+
+
+def _app_checks(contract: dict[str, Any]) -> list[dict[str, str]]:
+    gates = contract.get("gates") or {}
+    constraints = (contract.get("palette") or {}).get("constraints") or {}
+    prohibited = {
+        str(item).replace("_", "-")
+        for item in contract.get("prohibited_patterns") or []
+    }
+    declared = lambda flag: "declared" if flag else "review"  # noqa: E731
+    checks = [
+        _check(
+            "trust-at-decision",
+            "declared",
+            (contract.get("nanna_storytelling") or {}).get(
+                "rule", "Story rule missing"
+            ),
+        ),
+        _check(
+            "consistency-tokens",
+            declared(
+                bool((contract.get("palette") or {}).get("semantic_tokens_required"))
+            ),
+            "Semantic tokens required by the contract",
+        ),
+        _check(
+            "contrast",
+            declared(constraints.get("normal_text_contrast") == "4.5:1"),
+            "Declared "
+            + str(constraints.get("normal_text_contrast", "—"))
+            + "; not measured here",
+        ),
+        _check(
+            "dynamic-type",
+            declared(gates.get("dynamic_type_required") is True),
+            "Required by contract gates",
+        ),
+        _check(
+            "reduce-motion",
+            declared(gates.get("reduce_motion_required") is True),
+            "Required by contract gates",
+        ),
+        _check(
+            "gesture-alternative",
+            declared(gates.get("gesture_alternatives_required") is True),
+            "Required by contract gates",
+        ),
+    ]
+    for rule in PRESTIGE_CATALOGUE:
+        if rule["kind"] == "banned":
+            guarded = rule["id"] in prohibited or (
+                rule["id"] == "color-only-status"
+                and constraints.get("color_only_meaning") is False
+            )
+            checks.append(
+                _check(
+                    rule["id"],
+                    "guarded" if guarded else "review",
+                    "Prohibited by the contract; not detected in pixels"
+                    if guarded
+                    else "Not prohibited by this contract",
+                )
+            )
+    return checks
+
+
+def appforge_gallery_snapshot(root: Path) -> dict[str, Any]:
+    """Project the latest verified AppForge design for the Live /appforge page."""
+    workspace = Path(root).resolve()
+    contract = _verified_design(workspace)
+    captures = _gallery_captures(workspace)
+    screens = []
+    if contract is not None:
+        storyboard = [
+            s for s in contract.get("storyboard") or [] if isinstance(s, dict)
+        ][:30]
+        for index, screen in enumerate(storyboard):
+            screen_id = str(screen.get("screen_id", index + 1))
+            shots = [
+                c["id"]
+                for c in captures
+                if screen_id in {c["route"].strip("/"), c["journey"]}
+            ]
+            screens.append(
+                {
+                    **{
+                        key: screen.get(key)
+                        for key in (
+                            "sequence",
+                            "screen_id",
+                            "user_goal",
+                            "narrative_beat",
+                            "emotional_job",
+                            "primary_action",
+                            "system_state",
+                            "required_states",
+                        )
+                    },
+                    "captures": shots,
+                    "checks": _screen_checks(screen, index, len(storyboard)),
+                }
+            )
+    return {
+        "schema": GALLERY_SCHEMA,
+        "available": contract is not None,
+        "app": (contract or {}).get("app"),
+        "mobile_workflow": (contract or {}).get("mobile_workflow"),
+        "palette": (contract or {}).get("palette"),
+        "screens": screens,
+        "app_checks": _app_checks(contract) if contract else [],
+        "captures": captures,
+        "catalogue": list(PRESTIGE_CATALOGUE),
+        "next_action": None
+        if contract
+        else "factory appforge design --brief <brief.json> --out-dir .factory/appforge/design",
+        "authority": {
+            **AUTHORITY,
+            "design_intent_override": False,
+            "app_store_claim_publish": False,
+        },
+        "claim_boundary": "local design-contract projection; not rendered UI, device proof, accessibility certification, performance proof, or App Review approval",
+    }
+
+
+def appforge_gallery_media(root: Path, capture_id: str) -> tuple[bytes, str] | None:
+    """Return a hash-verified store screenshot named by the latest media receipt."""
+    workspace = Path(root).resolve()
+    receipt = _store_media_receipt(workspace)
+    for media in ((receipt or {}).get("media_sets") or {}).values():
+        for capture in (media or {}).get("captures") or []:
+            if not isinstance(capture, dict) or capture.get("id") != capture_id:
+                continue
+            try:
+                source = _local(workspace, Path(str(capture["path"])))
+                raw = source.read_bytes()
+            except (KeyError, OSError, ValueError, RevenueForgeError):
+                return None
+            if hashlib.sha256(raw).hexdigest() != capture.get("sha256"):
+                return None
+            if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+                return raw, "image/png"
+            if raw.startswith(b"\xff\xd8"):
+                return raw, "image/jpeg"
+            return None
+    return None
