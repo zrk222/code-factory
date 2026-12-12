@@ -148,6 +148,6 @@ Historical [repository self-audit receipt](evidence/self-audit/quality-reassessm
 [Commercial availability](docs/COMMERCIAL_PACKAGING.md) ·
 [Documentation index](docs/DOCUMENTATION_INDEX.json)
 
-If Code Factory helps you, a GitHub star helps others find it.
+Like Code Factory? [Star on GitHub](https://github.com/zrk222/code-factory) or [leave a one-time tip on Stripe](https://buy.stripe.com/4gM00d8LP0Bn2F20O95Ne00).
 
 <!-- mcp-name: io.github.zrk222/code-factory -->

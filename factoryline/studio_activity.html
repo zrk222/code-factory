@@ -52,6 +52,12 @@ li{padding:.26rem 0;font-variant-numeric:tabular-nums}
 #brief-contact{color:#06231b;background:#5ef2be}
 #brief-contact[hidden]{display:none}
 #brief-contact:hover{background:#96ffda}
+.cf-support, .cf-support span { display:flex; align-items:center; gap:8px; }
+    .cf-support { flex-wrap:wrap; column-gap:16px; font-size:.85rem; }
+    .cf-support a { display:inline-flex; align-items:center; min-height:36px; color:var(--accent, var(--active)); text-decoration:underline; text-underline-offset:3px; }
+    .cf-support a:focus-visible { outline:2px solid currentColor; outline-offset:2px; }
+    footer { margin:18px 0; color:var(--sub); }
+    footer .cf-support a { background:none; padding:0; border:0; }
 </style>
 </head>
 <body>
@@ -117,6 +123,13 @@ li{padding:.26rem 0;font-variant-numeric:tabular-nums}
     <a id="brief-contact" href="mailto:rkatz22@gmail.com?subject=Code%20Factory%20RED-TEAM%20free%20access">Request free access by email</a>
   </nav>
 </section>
+  <footer>
+      <div class="cf-support">
+        <span><svg aria-hidden="true" width="24" height="24" viewBox="0 0 480 480"><rect width="480" height="480" rx="90" fill="#0f172a"/><circle cx="240" cy="240" r="180" fill="#2563eb" stroke="#152646" stroke-width="28"/><path fill="#dbeafe" d="M135 155h210v170H135z"/><path d="m175 242 50 46 87-95" fill="none" stroke="#166534" stroke-width="32" stroke-linecap="round" stroke-linejoin="round"/></svg>Like Code Factory?</span>
+        <a id="github-star" href="https://github.com/zrk222/code-factory" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">Star on GitHub</a>
+        <a href="https://buy.stripe.com/4gM00d8LP0Bn2F20O95Ne00" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" title="Choose an amount on Stripe. Tips do not grant Pro access.">Leave a one-time tip</a>
+      </div>
+  </footer>
 </main>
 <script>
 const token = __FACTORY_STUDIO_TOKEN__;
@@ -177,12 +190,13 @@ function showBrief(brief) {
   contact.textContent = upgrade ? "Request Pro access by email" : "Request free access by email";
   contact.href = "mailto:rkatz22@gmail.com?subject=" + encodeURIComponent(
     "Code Factory RED-TEAM " + (upgrade ? "Pro" : "free") + " access request");
+  const tier = ({pro: "Pro", free: "Basic", "free-trial": "Trial"})[brief?.tier] || "Unknown tier";
   write("brief-summary", brief
-    ? "Last report · " + brief.items + (brief.items === 1 ? " item" : " items") + " · " + new Date(brief.received_at).toLocaleString()
+    ? "Last accepted report · " + tier + " · " + brief.items + (brief.items === 1 ? " item" : " items") + " · " + new Date(brief.received_at).toLocaleString()
     : "No local report yet.");
-  write("brief-offer", pro ? "Compare redacted reports after a repair." : upgrade
+  write("brief-offer", pro ? "Compare redacted reports after a repair." : brief?.tier === "free"
     ? "Basic audits stay free. Pro adds ongoing repair guidance and retests."
-    : "Free basic audit and two free deep reports per agent key.");
+    : "Free basic audit and two free deep reports per agent key. Pro adds repair guidance and retests beyond the trial.");
 }
 function render() {
   showBrief(live.redteam_brief);

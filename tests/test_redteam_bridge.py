@@ -568,3 +568,39 @@ def test_live_brief_is_minimal_and_cannot_be_replaced_by_a_pending_job(tmp_path)
     assert "private-" not in json.dumps(live_view_snapshot(tmp_path)["redteam"])
     path.write_text(json.dumps(dict(stored, items=True)))
     assert live_view_snapshot(tmp_path)["redteam"]["brief"] is None
+
+
+@pytest.mark.parametrize(
+    "payload,code,state",
+    [
+        ({"status": "RUNNING", "findings": []}, 3, "PENDING"),
+        ({"status": "FAILED", "findings": []}, 4, "FAILED"),
+        ({"status": "DONE"}, 5, "INCOMPLETE"),
+        ({"findings": ["not a row"]}, 5, "INCOMPLETE"),
+        ({"status": "done", "findings": []}, 0, "OK"),
+    ],
+)
+def test_report_exit_requires_a_structured_brief(
+    tmp_path, monkeypatch, capsys, payload, code, state
+):
+    from factoryline.live_activity import (
+        live_directory,
+        live_view_snapshot,
+        observe_bridge_report,
+    )
+
+    live_directory(tmp_path, create=True)
+    observe_bridge_report(
+        tmp_path, {"state": "OK", "result": {"tier": "free", "findings": [{}]}}
+    )
+    monkeypatch.setattr(
+        rb, "fetch_report", lambda *a, **kw: {"state": "OK", "result": payload}
+    )
+    assert (
+        factory_main(
+            ["redteam", "report", "private-job", "--workspace", str(tmp_path), "--json"]
+        )
+        == code
+    )
+    assert json.loads(capsys.readouterr().out)["state"] == state
+    assert live_view_snapshot(tmp_path)["redteam"]["brief"]["items"] == int(code != 0)

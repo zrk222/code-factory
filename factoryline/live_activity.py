@@ -698,7 +698,10 @@ def observe_bridge_report(root: Path, result: dict) -> None:
     if result.get("state") != "OK" or not isinstance(payload, dict):
         return
     findings = payload.get("findings")
-    if not isinstance(findings, list) or payload.get("status") not in (None, "DONE"):
+    if (
+        not isinstance(findings, list)
+        or str(payload.get("status", "DONE")).upper() != "DONE"
+    ):
         return
     tier = payload.get("tier")
     if isinstance(tier, str) and tier.startswith("free-trial ("):

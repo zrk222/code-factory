@@ -78,6 +78,8 @@ test identities emit
 
 **In Code Factory Live**, wrapped commands show service checks, submissions and report retrieval. The latest structured brief shows its receipt time, reported tier and item count when available. A submitted job can still be pending. Live stores no raw brief or job identifier. The offer describes the plan, not a remaining balance.
 
+For a successful transport, the report command exits 0 only for a completed, structured brief. Exit 3 means pending, 4 means the job failed or stopped and 5 means the report is incomplete. These responses leave the previous accepted brief visible with its own timestamp. A command status never grants release approval.
+
 **Did the repair change the result?** Compare a reviewed report from before the change with a second report from the repaired revision. Graph Ops keeps both hashes and the evidence behind each outcome. An imported observation cannot approve a release.
 
 The optional `factory redteam` CLI connects to a separately operated private MCP service. It requires authorized access and a key. The package includes the client only. The service controls usage. Use it only for systems you own or have permission to assess. Local First Proof and offline report comparison work without a service account.

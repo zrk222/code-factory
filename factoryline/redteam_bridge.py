@@ -702,6 +702,22 @@ def _dispatch_cli(args: Any, workspace: Path) -> tuple[dict[str, Any], int]:
     return res, _EXIT.get(res["state"], 2)
 
 
+def _report_exit(result: dict[str, Any]) -> int:
+    """Separate report readiness from transport success for the CLI and Live."""
+    data = result.get("result")
+    if not isinstance(data, dict):
+        return 5
+    status = str(data.get("status", "DONE")).upper()
+    if status in {"PENDING", "QUEUED", "RUNNING", "IN_PROGRESS"}:
+        return 3
+    if status in {"ERROR", "FAILED", "ABORTED", "CANCELLED", "CANCELED"}:
+        return 4
+    rows = data.get("findings")
+    if status != "DONE" or not isinstance(rows, list) or len(rows) > 1_000_000:
+        return 5
+    return 0 if all(isinstance(row, dict) for row in rows) else 5
+
+
 def run_cli(args: Any) -> int:
     """Execute one `factory redteam` command; returns the process exit code."""
     workspace = Path(args.workspace)
@@ -710,6 +726,10 @@ def run_cli(args: Any) -> int:
     except (ValueError, OSError) as exc:
         print(f"redteam: {exc}", file=sys.stderr)
         return 2
+    if args.redteam_cmd == "report" and code == 0:
+        code = _report_exit(result)
+        if code:
+            result["state"] = {3: "PENDING", 4: "FAILED", 5: "INCOMPLETE"}[code]
     if args.redteam_cmd == "report" and code == 0:
         from .live_activity import observe_bridge_report
 

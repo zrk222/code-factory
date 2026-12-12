@@ -290,7 +290,7 @@
     }
 
     .progress { width: min(100%, 420px); height: 10px; display: block; margin-top: 10px; accent-color: var(--accent); }
-    .progress[hidden], .star[hidden] { display: none; }
+    .progress[hidden] { display: none; }
     .star { color: var(--accent); text-underline-offset: 3px; font-weight: 600; }
     .star:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 
@@ -347,6 +347,10 @@
     .timeline .failure { color: var(--danger); font-weight: 600; }
     .timeline .resolved { color: var(--accent); font-weight: 600; }
     .copy-cmd { font-size: .8rem; padding: 4px 11px; color: var(--accent); border-color: rgba(94, 242, 190, 0.35); }
+    .cf-support, .cf-support span { display:flex; align-items:center; gap:8px; }
+    .cf-support { flex-wrap:wrap; column-gap:16px; font-size:.85rem; }
+    .cf-support a { display:inline-flex; align-items:center; min-height:36px; color:var(--accent, var(--active)); text-decoration:underline; text-underline-offset:3px; }
+    .cf-support a:focus-visible { outline:2px solid currentColor; outline-offset:2px; }
     footer { margin-top: 18px; font-size: .82rem; color: var(--muted); }
 
     /* Host-friendly chrome: sticky frosted header, texture, reconnect */
@@ -651,7 +655,11 @@
 
     <footer class="bar">
       <p>Local telemetry · adaptive 350ms active refresh · command output stays in the terminal · works in IDE and agent browser panes</p>
-      <a id="github-star" class="star" href="https://github.com/zrk222/code-factory" target="_blank" rel="noopener noreferrer" hidden>Star Code Factory on GitHub</a>
+      <div class="cf-support">
+        <span><svg aria-hidden="true" width="24" height="24" viewBox="0 0 480 480"><rect width="480" height="480" rx="90" fill="#0f172a"/><circle cx="240" cy="240" r="180" fill="#2563eb" stroke="#152646" stroke-width="28"/><path fill="#dbeafe" d="M135 155h210v170H135z"/><path d="m175 242 50 46 87-95" fill="none" stroke="#166534" stroke-width="32" stroke-linecap="round" stroke-linejoin="round"/></svg>Like Code Factory?</span>
+        <a id="github-star" href="https://github.com/zrk222/code-factory" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">Star on GitHub</a>
+        <a href="https://buy.stripe.com/4gM00d8LP0Bn2F20O95Ne00" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" title="Choose an amount on Stripe. Tips do not grant Pro access.">Leave a one-time tip</a>
+      </div>
     </footer>
   </main>
   <script>
@@ -708,7 +716,6 @@
     const assembly = document.getElementById("assembly");
     const stage = document.getElementById("assembly-stage");
     const progress = document.getElementById("assembly-progress");
-    const star = document.getElementById("github-star");
     const runningCount = document.getElementById("running-count");
     const completeCount = document.getElementById("complete-count");
     const attentionCount = document.getElementById("attention-count");
@@ -1091,6 +1098,12 @@
       panel.dataset.phase = !name ? "idle" : running || ok ? "active" : "review";
       let state = running ? "Running" : ok ? "Complete" : "Needs attention";
       if (ok && latest.action === "redteam-submit") state = "Submitted · awaiting report";
+      if (ok && latest.action === "redteam-report") state = "Request returned";
+      if (latest?.action === "redteam-report" && latest.status === "finished") {
+        if (latest.exit_code === 3) state = "Job pending";
+        if (latest.exit_code === 4) state = "Job failed";
+        if (latest.exit_code === 5) state = "Incomplete report";
+      }
       status.dataset.state = ok || running ? "active" : "idle";
       const label = name ? name + " · " + state : "No activity yet";
       if (status.textContent !== label) status.textContent = label;
@@ -1098,7 +1111,7 @@
       if (brief) {
         const tier = ({pro: "Pro", free: "Basic", "free-trial": "Trial"})[brief.tier] || "Report";
         const when = new Date(brief.received_at).toLocaleString();
-        report.textContent = "Last report · " + tier + " · " + countFormat.format(brief.items)
+        report.textContent = "Last accepted report · " + tier + " · " + countFormat.format(brief.items)
           + (brief.items === 1 ? " item" : " items") + " · " + when;
       }
       const pro = brief?.tier === "pro";
@@ -1137,7 +1150,6 @@
       if (!stageFailureHistory.hidden) {
         stageFailureHistory.textContent = " · Assembly stage failures · " + countFormat.format(live.failed_stages);
       }
-      star.hidden = !completed && !(Number(live?.completed_stages) > 0);
       const current = currentStage(live);
       isActive = Boolean(running.length || current);
       const firstWork = (current && brickOf(current.module)) || running[0]?.brick || rows[0]?.brick;

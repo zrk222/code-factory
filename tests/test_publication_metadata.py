@@ -1833,7 +1833,18 @@ def test_optional_bridge_previews_are_scoped_to_the_separate_service():
         assert "25-tool MCP security suite" in page
         assert "limit misuse" in page and "authorized reviews" in page.lower()
         assert offer in page and "Request Pro access" in page
-        assert "mailto:rkatz22@gmail.com" in page and "buy.stripe.com" not in page
+        before, _, after = page.partition("<footer")
+        footer, _, script = after.partition("</footer>")
+        assert "mailto:rkatz22@gmail.com" in before
+        assert "buy.stripe.com" not in before + script
+        assert "Like Code Factory?" in footer and "Star on GitHub" in footer
+        assert 'href="https://github.com/zrk222/code-factory"' in footer
+        assert 'href="https://buy.stripe.com/4gM00d8LP0Bn2F20O95Ne00"' in footer
+        assert footer.count('rel="noopener noreferrer"') == 2
+        assert (
+            "Leave a one-time tip" in footer
+            and "Tips do not grant Pro access" in footer
+        )
     assert "### RED-TEAM bridge" in guide
     assert f"the {len(EXPECTED_TOOLS_V2)} required" in guide
     assert "--allow-remote" in guide and "loopback" in guide
