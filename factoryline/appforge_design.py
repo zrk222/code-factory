@@ -1736,6 +1736,21 @@ def appforge_gallery_snapshot(root: Path) -> dict[str, Any]:
     }
 
 
+def _verified_gallery_image(workspace: Path, capture: dict) -> tuple[bytes, str] | None:
+    try:
+        source = _local(workspace, Path(str(capture["path"])))
+        raw = source.read_bytes()
+    except (KeyError, OSError, ValueError, RevenueForgeError):
+        return None
+    if hashlib.sha256(raw).hexdigest() != capture.get("sha256"):
+        return None
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return raw, "image/png"
+    if raw.startswith(b"\xff\xd8"):
+        return raw, "image/jpeg"
+    return None
+
+
 def appforge_gallery_media(root: Path, capture_id: str) -> tuple[bytes, str] | None:
     """Return a hash-verified store screenshot named by the latest media receipt."""
     workspace = Path(root).resolve()
@@ -1744,16 +1759,5 @@ def appforge_gallery_media(root: Path, capture_id: str) -> tuple[bytes, str] | N
         for capture in (media or {}).get("captures") or []:
             if not isinstance(capture, dict) or capture.get("id") != capture_id:
                 continue
-            try:
-                source = _local(workspace, Path(str(capture["path"])))
-                raw = source.read_bytes()
-            except (KeyError, OSError, ValueError, RevenueForgeError):
-                return None
-            if hashlib.sha256(raw).hexdigest() != capture.get("sha256"):
-                return None
-            if raw.startswith(b"\x89PNG\r\n\x1a\n"):
-                return raw, "image/png"
-            if raw.startswith(b"\xff\xd8"):
-                return raw, "image/jpeg"
-            return None
+            return _verified_gallery_image(workspace, capture)
     return None

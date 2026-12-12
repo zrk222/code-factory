@@ -4006,3 +4006,29 @@ def test_t3_actions_open_the_appforge_gallery():
     )["scripts"]
     gallery = next(a for a in actions if a["name"] == "Open AppForge designs")
     assert gallery["command"] == "factory live --root . --attach --page appforge"
+
+
+def test_appforge_gallery_media_rejects_matching_hash_for_non_image(
+    tmp_path, monkeypatch
+):
+    from factoryline import appforge_design
+    from hashlib import sha256
+
+    content = b"not an image"
+    (tmp_path / "capture.png").write_bytes(content)
+    capture = {
+        "id": "item",
+        "path": "capture.png",
+        "sha256": sha256(content).hexdigest(),
+    }
+    receipt = {"media_sets": {"demo": {"captures": [capture]}}}
+    monkeypatch.setattr(appforge_design, "_store_media_receipt", lambda root: receipt)
+    assert appforge_design.appforge_gallery_media(tmp_path, "item") is None
+    jpeg = b"\xff\xd8fixture"
+    (tmp_path / "capture.png").write_bytes(jpeg)
+    assert appforge_design.appforge_gallery_media(tmp_path, "item") is None
+    capture["sha256"] = sha256(jpeg).hexdigest()
+    assert appforge_design.appforge_gallery_media(tmp_path, "item") == (
+        jpeg,
+        "image/jpeg",
+    )
