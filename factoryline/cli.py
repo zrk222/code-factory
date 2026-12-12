@@ -342,6 +342,7 @@ def _home(
         "next": [next_command] if next_command else [],
     }
     if as_json:
+        payload["today"] = _lazy_import("cli_first_lap", "daily_view")(root)
         print(json.dumps(payload, indent=2))
     else:
         print(f"action: {daily_action['primary_action']['label']}")
