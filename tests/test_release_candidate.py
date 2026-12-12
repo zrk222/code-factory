@@ -1097,6 +1097,7 @@ def test_monthly_cap_receipt_flag_rejects_wrong_tag(
             "publish the new release 0.52.6 with all upgrades and polish included with optimized held-out recall/precision",
         ),
         ("0.52.7", "Cut 0.52.7 to ship the merged wave"),
+        ("0.52.8", "expedite 0.52.8 to get the fixed constraint published"),
     ],
 )
 def test_core_cadence_exception_is_owner_source_and_run_bound(

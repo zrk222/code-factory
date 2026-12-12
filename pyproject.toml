@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "factoryline-code-factory"
-version = "0.52.7"
+version = "0.52.8"
 description = "Local evidence for AI-built code with configured native security workers, SARIF review, signed claims and human-owned release decisions."
 authors = [
   { name = "Richard Katz" },
@@ -84,7 +84,8 @@ blade = ["tree-sitter==0.27.0; python_version >= '3.11'"]
 dev = [
   "psycopg[binary]>=3.2,<4",
   "reportlab>=4,<5",
-  "Pillow==12.3.0",
+  "Pillow==13.0.0; python_version >= '3.11'",
+  "Pillow==12.3.0; python_version < '3.11'",
   "setuptools>=77,<83",
   "hypothesis>=6.135,<7",
   "jsonschema==4.26.0",

@@ -1,7 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.52.8 (2026-12-12)
 
+- **Upgrade the signing dependency.** The core package and enterprise extra now require cryptography 51.0.1 or newer within 51.x.
+- **See which test missed a break.** First Proof can show the missed change, the test to strengthen and a suggested assertion in a pull request.
+- **Follow a fix across scans.** Finding IDs survive unrelated comments and blank lines. Incomplete scans explain the missing evidence.
+- **Track recovery in Live.** A successful retry marks a failure resolved while preserving the original count.
+
+- GitHub First Proof updates a single bot comment for same-repository changes and leaves fork results in the job summary (#678).
+- The hosted Full Suite path binds paid checkout to one named seat and a single-use licence claim (#671). Live fulfilment remains unverified.
+- The worker and entitlement builds use the 51.0.1 cryptography floor (#676).
 - Static scan IDs now survive unrelated comments and blank lines. Older location-based IDs can differ. Map `legacy_finding_id` to `finding_id` on the same revision before migrating suppressions. [Compatibility and SARIF fields](docs/OVERVIEW.md#matching-findings-across-scans) (#614).
 - Incomplete scans explain which evidence is missing and what each check would establish. Review guidance preserves the scan scope (#613).
 - Architecture health grades individual modules on size, dependency count and cycles, including function-local imports. The largest allowed import cycle is 111.

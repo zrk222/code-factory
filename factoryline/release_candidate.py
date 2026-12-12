@@ -497,6 +497,7 @@ def _require_cadence_exceptions_enabled(
         "0.52.5": ["core 0.52.5"],
         "0.52.6": ["core 0.52.6"],
         "0.52.7": ["core 0.52.7"],
+        "0.52.8": ["core 0.52.8"],
     }
     if version in owner_scopes:
         request = value.get("owner_request_record")
@@ -512,6 +513,7 @@ def _require_cadence_exceptions_enabled(
             "0.52.5": "APPROVE ALL EXCEPTIONS TO 0.52.5 RELEASES",
             "0.52.6": "publish the new release 0.52.6 with all upgrades and polish included with optimized held-out recall/precision",
             "0.52.7": "Cut 0.52.7 to ship the merged wave",
+            "0.52.8": "expedite 0.52.8 to get the fixed constraint published",
         }.get(version, "published now")
         try:
             recorded_at = datetime.fromisoformat(
@@ -545,6 +547,7 @@ def _require_cadence_exceptions_enabled(
         ("core", "0.52.5", "v0.52.5", "pypi"),
         ("core", "0.52.6", "v0.52.6", "pypi"),
         ("core", "0.52.7", "v0.52.7", "pypi"),
+        ("core", "0.52.8", "v0.52.8", "pypi"),
         ("core", "0.51.0", "v0.51.0", "pypi"),
         ("core", "0.50.1", "v0.50.1", "pypi"),
         ("core", "0.50.0", "v0.50.0", "pypi"),
@@ -622,6 +625,7 @@ def _cadence_exception_payload(
         ("core", "0.52.5", "v0.52.5", "pypi"),
         ("core", "0.52.6", "v0.52.6", "pypi"),
         ("core", "0.52.7", "v0.52.7", "pypi"),
+        ("core", "0.52.8", "v0.52.8", "pypi"),
         ("core", "0.51.0", "v0.51.0", "pypi"),
         ("core", "0.50.1", "v0.50.1", "pypi"),
         ("core", "0.50.0", "v0.50.0", "pypi"),
@@ -681,6 +685,7 @@ def _cadence_exception_payload(
         ("core", "0.52.5", "v0.52.5", "pypi"),
         ("core", "0.52.6", "v0.52.6", "pypi"),
         ("core", "0.52.7", "v0.52.7", "pypi"),
+        ("core", "0.52.8", "v0.52.8", "pypi"),
         ("core", "0.51.0", "v0.51.0", "pypi"),
         ("core", "0.50.1", "v0.50.1", "pypi"),
         ("core", "0.50.0", "v0.50.0", "pypi"),
@@ -823,6 +828,7 @@ def _cadence_admission(
                 ("core", "0.52.5", "v0.52.5"),
                 ("core", "0.52.6", "v0.52.6"),
                 ("core", "0.52.7", "v0.52.7"),
+                ("core", "0.52.8", "v0.52.8"),
                 ("core", "0.51.0", "v0.51.0"),
                 ("core", "0.50.1", "v0.50.1"),
                 ("core", "0.50.0", "v0.50.0"),
