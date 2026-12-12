@@ -2205,3 +2205,36 @@ def test_t3_mcp_install_preserves_settings_and_pins_the_worktree(tmp_path):
     with pytest.raises(McpSetupError, match="entry differs"):
         install(tmp_path)
     assert settings.read_bytes() == saved
+
+
+def test_appforge_stage_status_dispatch_is_bounded_and_read_only(tmp_path, monkeypatch):
+    from factoryline import appforge_design
+
+    calls = []
+
+    def observe(root):
+        calls.append(root)
+        return {"canary": True}
+
+    with pytest.raises(KeyError):
+        appforge_design.appforge_stage_status(tmp_path, "unregistered")
+    assert len(mcp._APPFORGE_READS) == 9
+    for name in mcp._APPFORGE_READS:
+        stage = name.removeprefix("factory.appforge_").removesuffix("_status")
+        stage = "oracle_authority" if stage == "oracle" else stage
+        monkeypatch.setitem(appforge_design._STAGES, stage, (observe, "test"))
+        assert appforge_design.appforge_stage_status(tmp_path, stage) == {
+            "canary": True
+        }
+        assert calls == [tmp_path]
+        calls.clear()
+        with pytest.raises(mcp.McpError, match="accepts no arguments"):
+            mcp._appforge_read(tmp_path, name, {"execute": True})
+        assert not calls
+        result = mcp._tool_call_dispatch_8(tmp_path, name, {})
+        assert _content({"result": result})["status"] == {"canary": True}
+        assert calls == [tmp_path]
+        calls.clear()
+    assert (
+        mcp._tool_call_dispatch_8(tmp_path, "factory.appforge_init_status", {}) is None
+    )

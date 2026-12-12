@@ -342,6 +342,7 @@ def _home(
         "next": [next_command] if next_command else [],
     }
     if as_json:
+        payload["today"] = _lazy_import("cli_first_lap", "daily_view")(root)
         print(json.dumps(payload, indent=2))
     else:
         print(f"action: {daily_action['primary_action']['label']}")
@@ -3992,7 +3993,7 @@ def _graph_lineage_mission(a) -> int:
         payload = _lazy_import("graph_forensics", "seal_mission_graph_lineage")(
             Path(a.mission), Path(a.root), a.run_id, Path(a.out), a.candidate_sha256
         )
-    except (_lazy_import("graph_forensics", "GraphForensicsError"), ValueError) as exc:
+    except (_lazy_import("graph_lineage", "GraphForensicsError"), ValueError) as exc:
         code = getattr(exc, "code", "GRAPH_LINEAGE_HISTORY_INVALID")
         return _graph_lineage_error("factory.graph-lineage.error.v1", exc, code)
     print(
@@ -4005,10 +4006,10 @@ def _graph_lineage_mission(a) -> int:
 
 def _graph_lineage_seal(a) -> int:
     try:
-        payload = _lazy_import("graph_forensics", "seal_graph_lineage")(
+        payload = _lazy_import("graph_lineage", "seal_graph_lineage")(
             a.run_id, a.graph_id, Path(a.steps), Path(a.out), a.candidate_sha256
         )
-    except _lazy_import("graph_forensics", "GraphForensicsError") as exc:
+    except _lazy_import("graph_lineage", "GraphForensicsError") as exc:
         return _graph_lineage_error("factory.graph-lineage.error.v1", exc)
     print(
         json.dumps(payload, indent=2, sort_keys=True)
@@ -4020,10 +4021,10 @@ def _graph_lineage_seal(a) -> int:
 
 def _graph_lineage_verify(a) -> int:
     try:
-        payload = _lazy_import("graph_forensics", "verify_graph_lineage")(
+        payload = _lazy_import("graph_lineage", "verify_graph_lineage")(
             Path(a.lineage), a.candidate_sha256
         )
-    except _lazy_import("graph_forensics", "GraphForensicsError") as exc:
+    except _lazy_import("graph_lineage", "GraphForensicsError") as exc:
         return _graph_lineage_error("factory.graph-lineage.error.v1", exc)
     if a.json:
         print(json.dumps(payload, indent=2, sort_keys=True))
@@ -4036,10 +4037,10 @@ def _graph_lineage_verify(a) -> int:
 
 def _graph_forensics(a) -> int:
     try:
-        payload = _lazy_import("graph_forensics", "graph_forensics")(
+        payload = _lazy_import("graph_lineage", "graph_forensics")(
             Path(a.baseline), Path(a.candidate)
         )
-    except _lazy_import("graph_forensics", "GraphForensicsError") as exc:
+    except _lazy_import("graph_lineage", "GraphForensicsError") as exc:
         return _graph_lineage_error("factory.graph-forensics.error.v1", exc)
     if a.mermaid:
         print(payload["mermaid"])

@@ -34,17 +34,40 @@ capability-specific document.
 | Responsibility | Start here |
 | --- | --- |
 | Installed package identity for receipts, telemetry, and version reporting | [protocol.py](../factoryline/protocol.py) |
-| Native source evidence and the legacy package launcher | [provenance.py](../factoryline/provenance.py) |
+| Native source evidence | [source_provenance.py](../factoryline/source_provenance.py) |
+| Build provenance and the legacy package launcher | [provenance.py](../factoryline/provenance.py) |
 | Credential flow and finding construction | [semantic_credential_sensor.py](../factoryline/semantic_credential_sensor.py) |
 | Receiver field origins, getter consumers, and method-value use | [credential_role_method_use_getter_audit.py](../factoryline/credential_role_method_use_getter_audit.py) |
 | Constructor binding and identity effects | [constructor bindings](../factoryline/credential_role_constructor_provider.py), [identity effects](../factoryline/credential_role_identity_effects.py) |
 
-Review import boundaries with function-local imports included. They can join
-modules that have no cycle at import time. On the tree based on `5053ad1c`,
-moving package identity out of source-audit consumers removes 20 modules from
-the largest connected import cycle. The tracked Python file count stays at 279.
-Use file-size budgets alongside dependency and ownership evidence when
-choosing a module boundary.
+The import-coupling regression test counts function-local imports and caps
+the largest strongly connected component at 111 modules. Native source-audit
+consumers use the source-evidence implementation directly. Generic graph lineage
+verification uses [graph_lineage.py](../factoryline/graph_lineage.py). The
+verified mission ledger exporter remains in
+[graph_forensics.py](../factoryline/graph_forensics.py), which preserves the
+existing Python entry points.
+
+### Reading the modularity grade
+
+Run `factory architecture health --strict --json` and inspect
+`metrics.modularity`. This project-specific rubric grades the worst dimension
+of each top-level FactoryLine Python module, excluding the package initializer.
+The package reports its weakest grade and a distribution. Missing modules yield
+`INCOMPLETE`. Fan-in and local import counts are diagnostic. Fan-out counts
+distinct sibling dependencies. A cycle size of one means no sibling cycle.
+
+| Inclusive limit | A | B | C | D |
+| --- | ---: | ---: | ---: | ---: |
+| Lines | 1,000 | 2,000 | 4,000 | 6,000 |
+| Cycle size | 1 | 5 | 25 | 111 |
+| Fan-out | 10 | 20 | 35 | 60 |
+
+Exceeding any D limit gives F. Review the `drivers` on the weakest modules
+first. Each row includes separate letter grades under `dimensions` for lines,
+cycle size and fan-out. The grade guides refactoring. Architecture policy separately blocks
+cycles above 111 and enforces existing file and size limits. A passing budget
+does not certify maintainability or runtime performance.
 
 ### Structural-debt controls
 

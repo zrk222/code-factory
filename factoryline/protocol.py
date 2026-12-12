@@ -481,3 +481,121 @@ def _emit_version(as_json: bool) -> int:
         else f"factory {payload['version']}"
     )
     return 0
+
+
+# Shared command vocabulary and scan export format.
+_SCRIPT_LANGUAGE_SUFFIXES = {
+    "javascript": (".js", ".jsx", ".mjs", ".cjs"),
+    "typescript": (".ts", ".tsx", ".mts", ".cts"),
+}
+
+# `factory appforge <short>` reuses the `factory revenue <long>` parser and handler.
+APPFORGE_SHORT_NAMES = {
+    "init": "appforge-init",
+    "design": "appforge-design",
+    "kit": "evidence-kit",
+    "status": "appforge-status",
+    "next": "appforge-next",
+    "advance": "appforge-advance",
+    "native-surface": "appforge-native-surface",
+    "surface-matrix": "appforge-surface-matrix",
+    "app-review": "app-review-gate",
+    "store-media": "store-media-gate",
+    "storefront-story": "appforge-storefront-story",
+    "fastlane-capture": "appforge-fastlane-capture",
+    "submission-integrity": "appforge-submission-integrity",
+    "quality-audit": "quality-audit",
+    "oracle": "appforge-oracle",
+    "device-reality-intent": "device-reality-intent",
+    "device-reality": "device-reality-gate",
+    "eas": "appforge-eas",
+    "submission-assurance": "submission-assurance",
+    "rehearse": "appforge-rehearse",
+    "mobile-evidence": "appforge-mobile-evidence",
+    "ci-export": "appforge-ci-export",
+    "dossier": "appforge-dossier",
+    "outcomes": "appforge-outcomes",
+    "device-first-proof": "appforge-device-first-proof",
+}
+
+
+def _sarif_rule(row: dict) -> str:
+    value = row.get("code") or row.get("rule_id") or "FINDING"
+    if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", value):
+        return value
+    return "FINDING"
+
+
+def _sarif_message(row: dict) -> str:
+    value = row.get("message") or row.get("summary") or row.get("remediation")
+    if not isinstance(value, str):
+        text = "Review finding evidence."
+    else:
+        # External diagnostic text is untrusted; do not export local absolute roots.
+        value = re.sub(r"(?:\\\\|[A-Za-z]:[\\/]|(?<!\w)/)[^\s]+", "[local path]", value)
+        text = (
+            "".join(c if c.isprintable() else " " for c in value)[:2048]
+            or "Review finding evidence."
+        )
+    if row.get("code") in {"QUALITY_HOLLOW_TEST", "QUALITY_UNKNOWN_TEST_ORACLE"}:
+        prefix = "This test would not notice a break: "
+        if not text.startswith(prefix):
+            text = (prefix + text)[:2048]
+    return text
+
+
+def _sarif_location(row: dict) -> list:
+    from urllib.parse import quote
+
+    path, line = row.get("path"), row.get("line")
+    if not isinstance(path, str) or not path or type(line) is not int or line <= 0:
+        return []
+    if (
+        path.startswith("/")
+        or any(c in path for c in "\\:\0")
+        or any(part in {"", ".", ".."} for part in path.split("/"))
+        or any(not c.isprintable() for c in path)
+    ):
+        return []
+    return [
+        {
+            "physicalLocation": {
+                "artifactLocation": {"uri": quote(path, safe="/")},
+                "region": {"startLine": line},
+            }
+        }
+    ]
+
+
+def _sarif_result(row: dict) -> dict:
+    severity = row.get("severity", "INFO")
+    severity = severity if isinstance(severity, str) and len(severity) <= 32 else "INFO"
+    result = {
+        "ruleId": _sarif_rule(row),
+        "level": {"CRITICAL": "error", "HIGH": "error", "MEDIUM": "warning"}.get(
+            severity.upper(), "note"
+        ),
+        "message": {"text": _sarif_message(row)},
+        "properties": {"originalSeverity": severity},
+    }
+    location = _sarif_location(row)
+    if location:
+        result["locations"] = location
+    identity = [row.get("lane_id"), row.get("finding_id")]
+    if all(isinstance(v, str) and v for v in identity):
+        raw = json.dumps(identity, ensure_ascii=True, separators=(",", ":")).encode()
+        result["partialFingerprints"] = {
+            "factoryNativeIdentity/v1": hashlib.sha256(raw).hexdigest()
+        }
+    elif isinstance(row.get("finding_id"), str) and row["finding_id"]:
+        fingerprints = {"factoryFinding/v1": row["finding_id"]}
+        legacy = row.get("legacy_finding_id")
+        if isinstance(legacy, str) and legacy:
+            fingerprints["factoryFindingLegacy/v1"] = legacy
+        result["partialFingerprints"] = fingerprints
+    else:
+        raw = json.dumps(result, sort_keys=True, ensure_ascii=True).encode()
+        result["partialFingerprints"] = {
+            "factoryFinding/v1": hashlib.sha256(raw).hexdigest()
+        }
+    return result

@@ -4004,10 +4004,10 @@ def _literal_blocked_rows(graph):
 
 
 def test_literal_consumer_owner_and_epoch_dependencies_follow_provenance(monkeypatch):
-    from factoryline import provenance, review_integrity
+    from factoryline import source_provenance, review_integrity
     from factoryline.runtime_audit_integrity import _LiteralConsumers as runtime_owner
 
-    owner = provenance._LiteralConsumers
+    owner = source_provenance._LiteralConsumers
     assert owner is runtime_owner is review_integrity._LiteralConsumers
     original = owner._walk
 
@@ -4015,7 +4015,7 @@ def test_literal_consumer_owner_and_epoch_dependencies_follow_provenance(monkeyp
         return original(self, node)
 
     monkeypatch.setattr(owner, "_walk", replacement)
-    dependencies = provenance.credential_consumer_helpers(review_integrity)
+    dependencies = source_provenance.credential_consumer_helpers(review_integrity)
     assert replacement in dependencies
     assert original not in dependencies
 
@@ -5958,7 +5958,7 @@ def test_full_repository_security_context_uses_native_integrity_owner(
     from types import SimpleNamespace
     from factoryline import (
         context_efficiency,
-        provenance,
+        source_provenance,
         review_audits,
         review_integrity,
     )
@@ -5973,14 +5973,14 @@ def test_full_repository_security_context_uses_native_integrity_owner(
     captured = {path: raw}
     bindings = [{"path": "app.py", "sha256": digest, "bytes": len(raw)}]
     owners = []
-    original = provenance.bind_credential_consumers
+    original = source_provenance.bind_credential_consumers
 
     def checked_binder(owner, *args, **kwargs):
         owners.append(owner)
         assert owner is review_integrity
         return original(owner, *args, **kwargs)
 
-    monkeypatch.setattr(provenance, "bind_credential_consumers", checked_binder)
+    monkeypatch.setattr(source_provenance, "bind_credential_consumers", checked_binder)
     monkeypatch.setattr(
         review_audits,
         "_oracle_source_inputs",
@@ -6019,7 +6019,7 @@ def test_native269_symbolic_imports_use_only_captured_inventory(
     from factoryline import (
         context_efficiency,
         import_context,
-        provenance,
+        source_provenance,
         review_audits,
     )
 
@@ -6069,7 +6069,7 @@ def test_native269_symbolic_imports_use_only_captured_inventory(
         lambda *args, **kwargs: None,
     )
     monkeypatch.setattr(
-        provenance, "bind_credential_consumers", lambda *args, **kwargs: None
+        source_provenance, "bind_credential_consumers", lambda *args, **kwargs: None
     )
 
     def live_resolution_is_forbidden(*args):
@@ -6099,17 +6099,17 @@ def test_native269_symbolic_imports_use_only_captured_inventory(
 
 
 def test_provenance_whole_class_replacement_changes_actual_callee_epoch(monkeypatch):
-    from factoryline import provenance, review_integrity
+    from factoryline import source_provenance, review_integrity
 
-    original = provenance._LiteralConsumers
-    before = provenance.credential_consumer_helpers(review_integrity)
+    original = source_provenance._LiteralConsumers
+    before = source_provenance.credential_consumer_helpers(review_integrity)
 
     class Replacement(original):
         def changed_member(self):
             return None
 
-    monkeypatch.setattr(provenance, "_LiteralConsumers", Replacement)
-    after = provenance.credential_consumer_helpers(review_integrity)
+    monkeypatch.setattr(source_provenance, "_LiteralConsumers", Replacement)
+    after = source_provenance.credential_consumer_helpers(review_integrity)
     assert before != after
     assert Replacement in after
     assert Replacement.changed_member in after

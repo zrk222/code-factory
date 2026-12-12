@@ -9,6 +9,13 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from .protocol import (
+    _sarif_rule as _sarif_rule,
+    _sarif_message as _sarif_message,
+    _sarif_location as _sarif_location,
+    _sarif_result,
+)
+
 
 def add_scan_parser(sub: Any, *, telemetry: bool = False) -> None:
     """Register the same scan options for quick and full discovery."""
@@ -1517,9 +1524,7 @@ def _print_repo_scan(
         audited_n = coverage.get("files_audited", 0)
         disc_n = coverage.get("files_discovered", 0)
         print(f"covered  : Python static checks ({audited_n}/{disc_n} files)")
-        print(
-            f"not cov. : runtime tests & configured workers (next: factory scan --root {root} --deep)"
-        )
+        _print_scan_gaps(result)
     print(
         "evidence : INCOMPLETE means missing evidence or review; a clean static scan is not runtime coverage or release approval."
     )
@@ -1620,6 +1625,41 @@ def _print_scan_findings(result: dict) -> int:
     return len(displayed)
 
 
+_EVIDENCE_PURPOSES = {
+    "candidate_inventory": "establish the source files in scope",
+    "python_ast_security": "assess Python source",
+    "native_worker_execution": "measure coverage with signed workers",
+    "runtime_coverage": "measure executed statements and branches",
+    "dependencies_and_supply_chain": "assess the declared dependencies",
+    "non_python_security": "measure coverage for other languages",
+    "pattern_and_guard_path_audit": "check required patterns and guard paths",
+    "requirement_to_test_coverage": "link requirements to non-hollow tests",
+    "documentation_integrity": "verify documentation against project evidence",
+    "workflow_integrity": "verify the declared CI workflow",
+}
+
+
+def _print_scan_gaps(result: dict) -> None:
+    """Explain missing evidence without implying that a rerun alone proves coverage."""
+    deep = result.get("deep_audit")
+    if not deep:
+        print("not cov. : Test coverage receipt needed to measure executed code.")
+        print(
+            "not cov. : Worker receipts needed to establish language-specific coverage."
+        )
+        return
+    for lane in deep.get("lanes", []):
+        if lane.get("applicability_state") == "NOT_APPLICABLE":
+            continue
+        state = lane.get("measurement_state", lane.get("state"))
+        if state not in {"NOT_MEASURED", "NOT_RUN", "INCOMPLETE", "REVIEW_REQUIRED"}:
+            continue
+        name = lane["measurement_id"]
+        purpose = _EVIDENCE_PURPOSES.get(name, "verify " + name.replace("_", " "))
+        need = "review" if state == "REVIEW_REQUIRED" else "evidence"
+        print(f"not cov. : {name} needs {need} to {purpose}.")
+
+
 def _print_scan_evidence_command(
     result: dict, root: str, max_files: int | None
 ) -> None:
@@ -1652,9 +1692,7 @@ def _print_scan_next_actions(
 ) -> None:
     if result["state"] == "INCOMPLETE":
         _print_scan_evidence_command(result, root, max_files)
-        print(
-            "next     : Resolve the reported evidence gaps. Use --strict if automation requires complete evidence."
-        )
+        print("next     : Use --strict if automation requires complete evidence.")
     for action in result.get("next_actions", []):
         if not finding_count:
             action = action.replace(
@@ -1716,88 +1754,6 @@ def _precommit_configuration() -> str:
         "        require_serial: true\n"
         "        stages: [pre-commit]\n"
     )
-
-
-def _sarif_rule(row: dict) -> str:
-    value = row.get("code") or row.get("rule_id") or "FINDING"
-    if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", value):
-        return value
-    return "FINDING"
-
-
-def _sarif_message(row: dict) -> str:
-    value = row.get("message") or row.get("summary") or row.get("remediation")
-    if not isinstance(value, str):
-        text = "Review finding evidence."
-    else:
-        # External diagnostic text is untrusted; do not export local absolute roots.
-        value = re.sub(r"(?:\\\\|[A-Za-z]:[\\/]|(?<!\w)/)[^\s]+", "[local path]", value)
-        text = (
-            "".join(c if c.isprintable() else " " for c in value)[:2048]
-            or "Review finding evidence."
-        )
-    if row.get("code") in {"QUALITY_HOLLOW_TEST", "QUALITY_UNKNOWN_TEST_ORACLE"}:
-        prefix = "This test would not notice a break: "
-        if not text.startswith(prefix):
-            text = (prefix + text)[:2048]
-    return text
-
-
-def _sarif_location(row: dict) -> list:
-    from urllib.parse import quote
-
-    path, line = row.get("path"), row.get("line")
-    if not isinstance(path, str) or not path or type(line) is not int or line <= 0:
-        return []
-    if (
-        path.startswith("/")
-        or any(c in path for c in "\\:\0")
-        or any(part in {"", ".", ".."} for part in path.split("/"))
-        or any(not c.isprintable() for c in path)
-    ):
-        return []
-    return [
-        {
-            "physicalLocation": {
-                "artifactLocation": {"uri": quote(path, safe="/")},
-                "region": {"startLine": line},
-            }
-        }
-    ]
-
-
-def _sarif_result(row: dict) -> dict:
-    severity = row.get("severity", "INFO")
-    severity = severity if isinstance(severity, str) and len(severity) <= 32 else "INFO"
-    result = {
-        "ruleId": _sarif_rule(row),
-        "level": {"CRITICAL": "error", "HIGH": "error", "MEDIUM": "warning"}.get(
-            severity.upper(), "note"
-        ),
-        "message": {"text": _sarif_message(row)},
-        "properties": {"originalSeverity": severity},
-    }
-    location = _sarif_location(row)
-    if location:
-        result["locations"] = location
-    identity = [row.get("lane_id"), row.get("finding_id")]
-    if all(isinstance(v, str) and v for v in identity):
-        raw = json.dumps(identity, ensure_ascii=True, separators=(",", ":")).encode()
-        result["partialFingerprints"] = {
-            "factoryNativeIdentity/v1": hashlib.sha256(raw).hexdigest()
-        }
-    elif isinstance(row.get("finding_id"), str) and row["finding_id"]:
-        fingerprints = {"factoryFinding/v1": row["finding_id"]}
-        legacy = row.get("legacy_finding_id")
-        if isinstance(legacy, str) and legacy:
-            fingerprints["factoryFindingLegacy/v1"] = legacy
-        result["partialFingerprints"] = fingerprints
-    else:
-        raw = json.dumps(result, sort_keys=True, ensure_ascii=True).encode()
-        result["partialFingerprints"] = {
-            "factoryFinding/v1": hashlib.sha256(raw).hexdigest()
-        }
-    return result
 
 
 def _sarif_scan_properties(result: dict, code: int) -> dict:
@@ -2067,8 +2023,6 @@ _CI_VARIABLES = (
 
 def _test_checks(root: Path) -> list[dict[str, Any]]:
     """First-proof runs on the caller's own tests, newest first."""
-    import json
-
     runs = sorted(
         (root / ".factory" / "adoption" / "first-proof").glob("*/activation.json")
     )
@@ -2127,10 +2081,287 @@ def _test_check_lines(activation: dict[str, Any], trend: str = "") -> list[str]:
     return lines
 
 
+_DAILY_BASES = ("origin/HEAD", "origin/main", "origin/master", "main", "master")
+_DAILY_SEVERITY_ORDER = ("critical", "high", "medium", "low", "review", "info")
+_DAILY_OTHER_CODE = (".js", ".jsx", ".ts", ".tsx", ".go", ".rs", ".java", ".kt")
+_DAILY_OTHER_CODE += (".rb", ".php", ".cs", ".swift", ".c", ".cc", ".cpp")
+_DAILY_SHOWN = 5
+_DAILY_SCAN_GAPS = {
+    "MISSING": "Your code has not been scanned.",
+    "UNREADABLE": "Your last scan result could not be read.",
+    "INCOMPLETE": "Your last scan did not finish.",
+    "OUT_OF_DATE": "Your last scan is out of date.",
+}
+_DAILY_AUTHORITY = {"execution": False, "approval": False, "repair": False}
+
+
+def _daily_scan_status(root: Path) -> dict[str, Any]:
+    from .mission_control_status import security_scan_status
+
+    return security_scan_status(root)
+
+
+def _daily_changes(root: Path) -> dict[str, Any]:
+    """Files changed against the first default branch git can compare with."""
+    from .adoption import AdoptionError, first_proof_changed_lines
+
+    if (root / ".git").exists():
+        for base in _DAILY_BASES:
+            try:
+                paths = sorted(first_proof_changed_lines(root, base))
+            except (AdoptionError, OSError):
+                continue
+            shown = "origin/main" if base == "origin/HEAD" else base
+            return {
+                "base": shown,
+                "compared": True,
+                "count": len(paths),
+                "paths": paths,
+            }
+    return {"base": None, "compared": False, "count": 0, "paths": []}
+
+
+def _daily_checked_at(latest: dict[str, Any]) -> float | None:
+    from datetime import datetime
+
+    try:
+        stamp = str(latest.get("observed_at", "")).replace("Z", "+00:00")
+        return datetime.fromisoformat(stamp).timestamp()
+    except ValueError:
+        return None
+
+
+def _daily_tests(root: Path, changed: list[str]) -> dict[str, Any]:
+    """Latest test check and whether changed files were edited after it."""
+    checks = _test_checks(root)
+    if not checks:
+        return {"freshness": "NOT_CHECKED", "caught": 0, "ran": 0, "missed": []}
+    latest = checks[0]
+    caught, ran = _counts(latest)
+    missed = [
+        {
+            "test": str(row.get("test")),
+            "function": str(row.get("function")),
+            "line": (row.get("mutation") or {}).get("line"),
+        }
+        for row in latest.get("tried", [])
+        if isinstance(row, dict) and row.get("outcome") == "hollow"
+    ]
+    checked = _daily_checked_at(latest)
+    mtimes = [(root / p).stat().st_mtime for p in changed if (root / p).is_file()]
+    if not mtimes:
+        freshness = "NO_CHANGES"
+    elif checked is None or max(mtimes) > checked:
+        freshness = "CHANGED_SINCE_CHECK"
+    else:
+        freshness = "CHECKED_AFTER_CHANGES"
+    return {
+        "freshness": freshness,
+        "caught": caught,
+        "ran": ran,
+        "missed": missed,
+        "observed_at": latest.get("observed_at"),
+    }
+
+
+def _daily_scan_health(status: dict[str, Any]) -> tuple[str, str]:
+    state = str(status.get("state") or "UNREADABLE")
+    if state in {"NOT_RUN", "INVALID", "UNREADABLE"}:
+        return state, "MISSING" if state == "NOT_RUN" else "UNREADABLE"
+    if status.get("incomplete"):
+        return state, "INCOMPLETE"
+    if status.get("candidate_freshness") != "CURRENT_SOURCE_HASHES_VERIFIED":
+        return state, "OUT_OF_DATE"
+    return state, "CURRENT"
+
+
+def _daily_scan(root: Path, changed: list[str]) -> dict[str, Any]:
+    """Verified scan state, severity counts and findings in changed files."""
+    try:
+        status = _daily_scan_status(root)
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError):
+        status = {"state": "UNREADABLE", "incomplete": True}
+    state, health = _daily_scan_health(status)
+    findings = [row for row in status.get("findings") or [] if isinstance(row, dict)]
+    rank = {name: i for i, name in enumerate(_DAILY_SEVERITY_ORDER)}
+    by_severity: dict[str, int] = {}
+    for row in findings:
+        level = str(row.get("severity") or "other").lower()
+        by_severity[level] = by_severity.get(level, 0) + 1
+    in_changed = sorted(
+        (row for row in findings if row.get("path") in set(changed)),
+        key=lambda row: (
+            rank.get(str(row.get("severity") or "").lower(), len(rank)),
+            str(row.get("path")),
+            row.get("line") or 0,
+        ),
+    )
+    return {
+        "state": state,
+        "health": health,
+        "finding_count": status.get("finding_count") or len(findings),
+        "by_severity": dict(sorted(by_severity.items())),
+        "in_changed": in_changed[:_DAILY_SHOWN],
+        "in_changed_count": len(in_changed),
+    }
+
+
+def _daily_gaps(changed: dict, is_git: bool, tests: dict, scan: dict) -> list[str]:
+    gaps = []
+    if not changed["compared"]:
+        gaps.append(
+            "Changes were not compared: no default branch was found."
+            if is_git
+            else "Changes were not compared: this folder is not a git repository."
+        )
+    if tests["freshness"] == "NOT_CHECKED":
+        gaps.append("Your tests have not been checked here yet.")
+    elif tests["freshness"] == "CHANGED_SINCE_CHECK":
+        gaps.append("Files changed after your last test check.")
+    if scan["health"] in _DAILY_SCAN_GAPS:
+        gaps.append(_DAILY_SCAN_GAPS[scan["health"]])
+    if changed["uncheckable"]:
+        gaps.append(
+            f"{changed['uncheckable']} changed files are in languages "
+            "First Proof cannot check yet."
+        )
+    return gaps
+
+
+def _daily_action(action_id: str, label: str, command: str | None, why: str):
+    return {"id": action_id, "label": label, "command": command, "why": why}
+
+
+def _plural(count: int, noun: str) -> str:
+    return f"{count} {noun}{'s' * (count != 1)}"
+
+
+def _daily_next(changed: dict, tests: dict, scan: dict) -> dict[str, Any]:
+    """One primary action, highest risk first."""
+    base = changed["base"]
+    if tests["missed"]:
+        miss = tests["missed"][0]
+        return _daily_action(
+            "fix_missed_break",
+            "Fix the test that missed a break",
+            f"factory first-proof --test {miss['test']}",
+            f"{miss['test']} still passes when {miss['function']}, "
+            f"line {miss['line']}, is changed.",
+        )
+    if scan["health"] == "CURRENT" and scan["in_changed_count"]:
+        return _daily_action(
+            "review_changed_findings",
+            "Review scan findings in files you changed",
+            "factory scan --root .",
+            f"{_plural(scan['in_changed_count'], 'scan finding')} in files you changed.",
+        )
+    if (
+        base
+        and changed["count"]
+        and tests["freshness"] in {"NOT_CHECKED", "CHANGED_SINCE_CHECK"}
+    ):
+        return _daily_action(
+            "check_changed_tests",
+            "Check the tests for what you changed",
+            f"factory first-proof --since {base}",
+            f"{_plural(changed['count'], 'changed file')} since {base} "
+            "not covered by a test check.",
+        )
+    if scan["health"] != "CURRENT":
+        why = _DAILY_SCAN_GAPS[scan["health"]]
+        return _daily_action(
+            "scan_code", "Review my code", "factory scan --root .", why
+        )
+    if tests["freshness"] == "NOT_CHECKED":
+        return _daily_action(
+            "check_my_tests",
+            "Check my tests",
+            "factory first-proof --mine",
+            "Your tests have not been checked here yet.",
+        )
+    return _daily_action(
+        "nothing_needed",
+        "Nothing needs action now",
+        None,
+        "Your last test check and scan cover your current files.",
+    )
+
+
+def daily_view(root: Path) -> dict[str, Any]:
+    """Read-only daily view: what changed, what is wrong, and one next action."""
+    root = Path(root).resolve()
+    changed = _daily_changes(root)
+    changed["uncheckable"] = sum(
+        path.endswith(_DAILY_OTHER_CODE) for path in changed["paths"]
+    )
+    tests = _daily_tests(root, changed["paths"])
+    scan = _daily_scan(root, changed["paths"])
+    return {
+        "schema": "factory.daily-view.v1",
+        "root": str(root),
+        "changed": changed,
+        "tests": tests,
+        "scan": scan,
+        "gaps": _daily_gaps(changed, (root / ".git").exists(), tests, scan),
+        "next": _daily_next(changed, tests, scan),
+        "execution": "NOT_RUN",
+        "authority": dict(_DAILY_AUTHORITY),
+    }
+
+
+def _daily_screen_lines(view: dict[str, Any]) -> list[str]:
+    changed, scan = view["changed"], view["scan"]
+    lines = []
+    if changed["compared"]:
+        lines.append(
+            f"Changed    {_plural(changed['count'], 'file')} since {changed['base']}"
+        )
+        lines.extend(f"{'':11}{path}" for path in changed["paths"][:_DAILY_SHOWN])
+        if changed["count"] > _DAILY_SHOWN:
+            lines.append(f"{'':11}and {changed['count'] - _DAILY_SHOWN} more")
+    if scan["health"] == "CURRENT":
+        text = f"{_plural(scan['finding_count'], 'finding')} in your last scan"
+        if scan["in_changed_count"]:
+            text += f", {scan['in_changed_count']} in files you changed"
+        lines.append(f"Code scan  {text}")
+        for row in scan["in_changed"]:
+            where = f"{row.get('path')}:{row.get('line') or '?'}"
+            level = str(row.get("severity") or "finding").upper()
+            lines.append(f"{'':11}{level:<9}{where}  {row.get('message', '')}")
+    gaps = [
+        g for g in view["gaps"] if g != "Your tests have not been checked here yet."
+    ]
+    for index, gap in enumerate(gaps):
+        lines.append(("Gaps       " if index == 0 else " " * 11) + gap)
+    return lines
+
+
+def _print_daily_next(view: dict[str, Any], first: tuple[str, str]) -> None:
+    action = view["next"]
+    print()
+    print(_paint("Next", "bold"))
+    print(f"  {action['label']}")
+    if action["command"]:
+        print("  " + _paint(action["command"], "cyan"))
+    print(_paint(f"  {action['why']}", "dim"))
+    base = view["changed"]["base"] or "origin/main"
+    print()
+    print(_paint("More", "bold"))
+    for label, command in (
+        first,
+        ("Every PR", f"factory first-proof --since {base}"),
+        ("Review my code", "factory scan --root ."),
+        ("Full status", "factory home"),
+    ):
+        if command != action["command"]:
+            print(f"  {label:<18} " + _paint(command, "cyan"))
+
+
 def _returning_screen(root: Path) -> int:
     """Plain-language status for someone who has used Code Factory here before."""
     checks = _test_checks(root)
     activation = checks[0] if checks else None
+    view = daily_view(root)
     print(_paint(f"Code Factory: {root.name}", "bold"))
     print()
     if activation is None:
@@ -2145,15 +2376,11 @@ def _returning_screen(root: Path) -> int:
             "Re-check a fix" if hollow else "Check more tests",
             "factory first-proof --mine",
         )
-    print()
-    print(_paint("Next", "bold"))
-    for label, command in (
-        first,
-        ("Every PR", "factory first-proof --since origin/main"),
-        ("Review my code", "factory scan --root ."),
-        ("Full status", "factory home"),
-    ):
-        print(f"  {label:<18} " + _paint(command, "cyan"))
+    screen = _daily_screen_lines(view)
+    if screen:
+        print()
+        print("\n".join(screen))
+    _print_daily_next(view, first)
     _print_install_hint()
     return 0
 

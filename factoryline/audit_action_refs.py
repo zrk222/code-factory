@@ -1675,7 +1675,7 @@ def _captured_credential_operand_proof(index, path, node):
         captured_hash_fixture_proof,
         captured_password_validation_proof,
     )
-    from .provenance import (
+    from .source_provenance import (
         captured_oauth_placeholder_proof,
         captured_oauth_service_locator_proof,
     )
@@ -3020,7 +3020,6 @@ def ast_dump_digest(node):
 def scan_workers(jobs):
     """Forked workers on Linux for four or more files; FACTORY_SCAN_WORKERS overrides the count."""
     import os
-    import threading
 
     if jobs < 4 or os.name != "posix" or os.uname().sysname != "Linux":
         return 1

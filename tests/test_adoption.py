@@ -3426,6 +3426,169 @@ def test_returning_user_sees_the_last_test_check_in_plain_words(tmp_path, capsys
         assert jargon not in out
 
 
+def _feature_branch_repo(tmp_path):
+    root = _since_repo(tmp_path)
+    _git(root, "branch", "-M", "main")
+    _git(root, "switch", "-qc", "feature")
+    pricing = root / "shop" / "pricing.py"
+    pricing.write_text(
+        pricing.read_text(encoding="utf-8").replace("> 100", ">= 100"), encoding="utf-8"
+    )
+    _git(root, "commit", "-qam", "change discount")
+    return root
+
+
+def _clean_scan(findings=()):
+    return {
+        "state": "FINDINGS" if findings else "CLEAN",
+        "candidate_freshness": "CURRENT_SOURCE_HASHES_VERIFIED",
+        "incomplete": False,
+        "finding_count": len(findings),
+        "findings": list(findings),
+    }
+
+
+def test_daily_view_checks_changed_code_before_anything_else(tmp_path, monkeypatch):
+    from factoryline import cli_first_lap
+
+    monkeypatch.setattr(cli_first_lap, "_daily_scan_status", lambda root: _clean_scan())
+    root = _feature_branch_repo(tmp_path)
+    view = cli_first_lap.daily_view(root)
+    assert view["schema"] == "factory.daily-view.v1"
+    assert view["changed"] == {
+        "base": "main",
+        "compared": True,
+        "count": 1,
+        "paths": ["shop/pricing.py"],
+        "uncheckable": 0,
+    }
+    assert view["tests"]["freshness"] == "NOT_CHECKED"
+    assert view["next"]["id"] == "check_changed_tests"
+    assert view["next"]["command"] == "factory first-proof --since main"
+    assert "1 changed file" in view["next"]["why"]
+    assert view["authority"] == {"execution": False, "approval": False, "repair": False}
+
+
+def test_daily_view_puts_a_test_that_missed_a_break_first(tmp_path, monkeypatch):
+    from factoryline import cli_first_lap
+
+    monkeypatch.setattr(cli_first_lap, "_daily_scan_status", lambda root: _clean_scan())
+    root = _first_proof_repo(tmp_path / "repo", FIRST_PROOF_HOLLOW)
+    run_first_proof_on_repo(root, python=sys.executable)
+    view = cli_first_lap.daily_view(root)
+    assert view["changed"]["compared"] is False
+    assert view["tests"]["caught"] == 0 and view["tests"]["ran"] == 1
+    assert view["next"]["id"] == "fix_missed_break"
+    assert view["next"]["command"].startswith(
+        "factory first-proof --test tests/test_pricing.py::"
+    )
+    assert (
+        "Changes were not compared: this folder is not a git repository."
+        in view["gaps"]
+    )
+
+
+def test_daily_view_flags_edits_made_after_the_last_test_check(tmp_path, monkeypatch):
+    import os
+    import time
+
+    from factoryline import cli_first_lap
+
+    monkeypatch.setattr(cli_first_lap, "_daily_scan_status", lambda root: _clean_scan())
+    root = _first_proof_repo(tmp_path / "repo", FIRST_PROOF_STRONG)
+    _git(root, "init", "-q")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "base")
+    _git(root, "branch", "-M", "main")
+    run_first_proof_on_repo(root, python=sys.executable)
+    assert cli_first_lap.daily_view(root)["next"]["id"] == "nothing_needed"
+    pricing = root / "shop" / "pricing.py"
+    pricing.write_text(pricing.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+    later = time.time() + 3600
+    os.utime(pricing, (later, later))
+    view = cli_first_lap.daily_view(root)
+    assert view["changed"]["paths"] == ["shop/pricing.py"]
+    assert view["tests"]["freshness"] == "CHANGED_SINCE_CHECK"
+    assert view["next"]["id"] == "check_changed_tests"
+    assert "Files changed after your last test check." in view["gaps"]
+
+
+def test_daily_view_ranks_scan_findings_in_changed_files(tmp_path, monkeypatch):
+    from factoryline import cli_first_lap
+
+    findings = [
+        {"path": "other.py", "line": 2, "severity": "HIGH", "message": "elsewhere"},
+        {"path": "shop/pricing.py", "line": 6, "severity": "MEDIUM", "message": "m"},
+        {"path": "shop/pricing.py", "line": 2, "severity": "critical", "message": "c"},
+    ]
+    monkeypatch.setattr(
+        cli_first_lap, "_daily_scan_status", lambda root: _clean_scan(findings)
+    )
+    view = cli_first_lap.daily_view(_feature_branch_repo(tmp_path))
+    assert view["scan"]["by_severity"] == {"critical": 1, "high": 1, "medium": 1}
+    assert [row["line"] for row in view["scan"]["in_changed"]] == [2, 6]
+    assert view["next"]["id"] == "review_changed_findings"
+    assert view["next"]["command"] == "factory scan --root ."
+    assert "2 scan findings" in view["next"]["why"]
+
+
+def test_daily_view_keeps_missing_and_stale_scans_visible(tmp_path, monkeypatch):
+    from factoryline import cli_first_lap
+
+    root = _first_proof_repo(tmp_path / "repo", FIRST_PROOF_STRONG)
+    run_first_proof_on_repo(root, python=sys.executable)
+    for status, gap in (
+        ({"state": "NOT_RUN", "incomplete": False}, "Your code has not been scanned."),
+        (
+            {**_clean_scan(), "candidate_freshness": "SOURCE_CHANGED"},
+            "Your last scan is out of date.",
+        ),
+        ({**_clean_scan(), "incomplete": True}, "Your last scan did not finish."),
+    ):
+        monkeypatch.setattr(
+            cli_first_lap, "_daily_scan_status", lambda root, status=status: status
+        )
+        view = cli_first_lap.daily_view(root)
+        assert gap in view["gaps"]
+        assert view["next"]["id"] == "scan_code"
+
+    def unreadable(root):
+        raise ValueError("broken receipt")
+
+    monkeypatch.setattr(cli_first_lap, "_daily_scan_status", unreadable)
+    view = cli_first_lap.daily_view(root)
+    assert view["scan"]["state"] == "UNREADABLE"
+    assert view["next"]["id"] == "scan_code"
+
+
+def test_returning_screen_shows_the_daily_view_without_jargon(
+    tmp_path, capsys, monkeypatch
+):
+    from factoryline import cli_first_lap
+
+    monkeypatch.setattr(cli_first_lap, "_daily_scan_status", lambda root: _clean_scan())
+    root = _feature_branch_repo(tmp_path)
+    (root / ".factory").mkdir()
+    assert _entry(root) == 0
+    out = capsys.readouterr().out
+    assert "Changed    1 file since main" in out
+    assert "shop/pricing.py" in out
+    assert "Check the tests for what you changed" in out
+    assert "factory first-proof --since main" in out
+    for jargon in ("bricks", "NOT_CHECKED", "CHANGED_SINCE_CHECK", "--json", "None"):
+        assert jargon not in out
+
+
+def test_home_json_includes_the_daily_view(tmp_path, monkeypatch, capsys):
+    from factoryline import cli_first_lap
+
+    monkeypatch.setattr(cli_first_lap, "_daily_scan_status", lambda root: _clean_scan())
+    root = _feature_branch_repo(tmp_path)
+    main(["home", "--root", str(root), "--json"])
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["today"]["next"]["id"] == "check_changed_tests"
+
+
 def test_entry_without_tests_shows_the_sample(tmp_path, capsys):
     root = tmp_path / "empty"
     root.mkdir()
@@ -4235,6 +4398,92 @@ def test_t3_mission_summary_keeps_only_current_proof_for_the_operator():
     assert "Shadow review recorded" not in stale
     assert "Receipt .factory/mobile-evidence.json" not in stale
     assert "Next: factory appforge next --root ." in stale
+
+
+def test_issue_614_repository_identity_and_legacy_mapping(tmp_path):
+    from factoryline.protocol import _sarif_result
+
+    source = "def example():\n    password = 'fixture-only-placeholder-613'\n"
+    files = {
+        "first.py": source + source.split("\n", 1)[1],
+        "second.py": source,
+        "test_app.py": "def test_result():\n    assert True\n",
+    }
+
+    def scan(prefix):
+        for path, content in files.items():
+            (tmp_path / path).write_text(prefix + content, encoding="utf-8")
+        result = run_repo_scan(tmp_path, deep=False)
+        rows = result["static_security"]["findings"]
+        assert {r["path"] for r in rows} == set(files)
+        assert len(rows) >= 4
+        mapping = {}
+        for row in rows:
+            fps = _sarif_result(row)["partialFingerprints"]
+            assert fps["factoryFinding/v1"] == row["finding_id"]
+            assert fps["factoryFindingLegacy/v1"] == row["legacy_finding_id"]
+            mapping[row["finding_id"]] = (
+                row["path"],
+                row["code"],
+                row["line"],
+                row["legacy_finding_id"],
+            )
+        assert len(mapping) == len(rows)
+        return result["scan_sha256"], mapping
+
+    original, before = scan("")
+    for prefix in ("# unrelated\n# comment\n", "\n\n"):
+        receipt, after = scan(prefix)
+        assert receipt != original and before.keys() == after.keys()
+        for key, (path, rule, line, legacy) in before.items():
+            assert after[key][:3] == (path, rule, line + 2)
+            assert after[key][3] != legacy
+
+
+def test_scan_prints_every_blocking_location(tmp_path, capsys):
+    for name in ("first.py", "second.py", "third.py"):
+        (tmp_path / name).write_text(
+            "password = 'fixture-only-placeholder-613'\n", encoding="utf-8"
+        )
+    assert main(["scan", "--static-only", str(tmp_path)]) == 2
+    output = capsys.readouterr().out
+    assert "BLOCKED: 3 HIGH or CRITICAL" in output
+    assert "results  : 3" in output
+    for name in ("first.py", "second.py", "third.py"):
+        assert output.count(f"SECURITY_HARDCODED_SECRET {name}:1:") == 1
+    assert "fixture-only-placeholder-613" not in output
+
+
+def test_scan_reports_only_missing_applicable_evidence(capsys):
+    from factoryline.cli_first_lap import _print_scan_gaps
+
+    lanes = [
+        {"measurement_id": name, "measurement_state": state}
+        for name, state in (
+            ("native_worker_execution", "MEASURED"),
+            ("runtime_coverage", "NOT_MEASURED"),
+            ("dependencies_and_supply_chain", "REVIEW_REQUIRED"),
+            ("unconfigured", "NOT_APPLICABLE"),
+        )
+    ]
+    lanes.append(
+        {
+            "measurement_id": "other",
+            "measurement_state": "NOT_MEASURED",
+            "applicability_state": "NOT_APPLICABLE",
+        }
+    )
+    _print_scan_gaps({"deep_audit": {"lanes": lanes}})
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 2
+    assert (
+        "runtime_coverage needs evidence to measure executed statements and branches"
+        in lines[0]
+    )
+    assert (
+        "dependencies_and_supply_chain needs review to assess the declared dependencies"
+        in lines[1]
+    )
 
 
 def test_issue_614_finding_ids_survive_comments_blanks_and_moves(tmp_path):

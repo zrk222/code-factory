@@ -1849,7 +1849,7 @@ def _sync_checkout(root):
 
 def _sync_scan(root):
     from .adoption import run_repo_scan
-    from .cli_first_lap import _sarif_result
+    from .protocol import _sarif_result
     from .review_audits import _security_source_files
 
     result = run_repo_scan(root, deep=False)

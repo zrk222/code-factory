@@ -1050,6 +1050,7 @@ def _budget_regressions(
         ("cli_lines", "max_cli_lines"),
         ("cli_command_declarations", "max_cli_command_declarations"),
         ("core_modules", "max_core_modules"),
+        ("largest_import_cycle", "max_import_cycle"),
         ("production_script_lines", "max_production_script_lines"),
         ("largest_production_script_lines", "max_production_script_module_lines"),
         ("evidence_tree_bytes", "max_evidence_tree_bytes"),
@@ -1296,7 +1297,12 @@ def evaluate_architecture_health(
         root, policy, tracked_paths=tracked_paths, finding=_finding
     )
     metrics["file_size_guard"] = file_size_report
-    metrics["import_coupling"] = measure_import_coupling(root / "factoryline")
+    modularity: dict[str, Any] = {}
+    metrics["import_coupling"] = measure_import_coupling(
+        root / "factoryline", report=modularity
+    )
+    metrics["largest_import_cycle"] = metrics["import_coupling"]["largest_import_cycle"]
+    metrics["modularity"] = modularity
     oversized = find_oversized_tracked_files(root, tracked_paths)
     metrics["oversized_tracked_files"] = oversized
     regressions = _budget_regressions(metrics, budgets)
