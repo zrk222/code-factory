@@ -9,6 +9,13 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from .protocol import (
+    _sarif_rule as _sarif_rule,
+    _sarif_message as _sarif_message,
+    _sarif_location as _sarif_location,
+    _sarif_result,
+)
+
 
 def add_scan_parser(sub: Any, *, telemetry: bool = False) -> None:
     """Register the same scan options for quick and full discovery."""
@@ -1716,88 +1723,6 @@ def _precommit_configuration() -> str:
         "        require_serial: true\n"
         "        stages: [pre-commit]\n"
     )
-
-
-def _sarif_rule(row: dict) -> str:
-    value = row.get("code") or row.get("rule_id") or "FINDING"
-    if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", value):
-        return value
-    return "FINDING"
-
-
-def _sarif_message(row: dict) -> str:
-    value = row.get("message") or row.get("summary") or row.get("remediation")
-    if not isinstance(value, str):
-        text = "Review finding evidence."
-    else:
-        # External diagnostic text is untrusted; do not export local absolute roots.
-        value = re.sub(r"(?:\\\\|[A-Za-z]:[\\/]|(?<!\w)/)[^\s]+", "[local path]", value)
-        text = (
-            "".join(c if c.isprintable() else " " for c in value)[:2048]
-            or "Review finding evidence."
-        )
-    if row.get("code") in {"QUALITY_HOLLOW_TEST", "QUALITY_UNKNOWN_TEST_ORACLE"}:
-        prefix = "This test would not notice a break: "
-        if not text.startswith(prefix):
-            text = (prefix + text)[:2048]
-    return text
-
-
-def _sarif_location(row: dict) -> list:
-    from urllib.parse import quote
-
-    path, line = row.get("path"), row.get("line")
-    if not isinstance(path, str) or not path or type(line) is not int or line <= 0:
-        return []
-    if (
-        path.startswith("/")
-        or any(c in path for c in "\\:\0")
-        or any(part in {"", ".", ".."} for part in path.split("/"))
-        or any(not c.isprintable() for c in path)
-    ):
-        return []
-    return [
-        {
-            "physicalLocation": {
-                "artifactLocation": {"uri": quote(path, safe="/")},
-                "region": {"startLine": line},
-            }
-        }
-    ]
-
-
-def _sarif_result(row: dict) -> dict:
-    severity = row.get("severity", "INFO")
-    severity = severity if isinstance(severity, str) and len(severity) <= 32 else "INFO"
-    result = {
-        "ruleId": _sarif_rule(row),
-        "level": {"CRITICAL": "error", "HIGH": "error", "MEDIUM": "warning"}.get(
-            severity.upper(), "note"
-        ),
-        "message": {"text": _sarif_message(row)},
-        "properties": {"originalSeverity": severity},
-    }
-    location = _sarif_location(row)
-    if location:
-        result["locations"] = location
-    identity = [row.get("lane_id"), row.get("finding_id")]
-    if all(isinstance(v, str) and v for v in identity):
-        raw = json.dumps(identity, ensure_ascii=True, separators=(",", ":")).encode()
-        result["partialFingerprints"] = {
-            "factoryNativeIdentity/v1": hashlib.sha256(raw).hexdigest()
-        }
-    elif isinstance(row.get("finding_id"), str) and row["finding_id"]:
-        fingerprints = {"factoryFinding/v1": row["finding_id"]}
-        legacy = row.get("legacy_finding_id")
-        if isinstance(legacy, str) and legacy:
-            fingerprints["factoryFindingLegacy/v1"] = legacy
-        result["partialFingerprints"] = fingerprints
-    else:
-        raw = json.dumps(result, sort_keys=True, ensure_ascii=True).encode()
-        result["partialFingerprints"] = {
-            "factoryFinding/v1": hashlib.sha256(raw).hexdigest()
-        }
-    return result
 
 
 def _sarif_scan_properties(result: dict, code: int) -> dict:

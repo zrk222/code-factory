@@ -762,7 +762,6 @@ def test_shadow_comparison_exposes_differences_without_authority():
 def test_incremental_plan_batches_duplicate_proof_names_without_persistence(
     tmp_path, monkeypatch
 ):
-    import factoryline.incremental_scheduler as scheduler
     import factoryline.proof_reuse as proof_reuse
 
     source = tmp_path / "src" / "app.py"
@@ -802,7 +801,7 @@ def test_incremental_plan_batches_duplicate_proof_names_without_persistence(
         ],
         dependency_closure={f"gate-{index}": ["src/app.py"] for index in range(2)},
     )
-    original_evaluate = scheduler.evaluate_proofs
+    original_evaluate = proof_reuse.evaluate_proofs
     calls = []
 
     def count_batch(*args, **kwargs):
@@ -817,7 +816,7 @@ def test_incremental_plan_batches_duplicate_proof_names_without_persistence(
         writes += 1
         return original_atomic(*args, **kwargs)
 
-    monkeypatch.setattr(scheduler, "evaluate_proofs", count_batch)
+    monkeypatch.setattr(proof_reuse, "evaluate_proofs", count_batch)
     monkeypatch.setattr(proof_reuse, "_atomic_json", count_atomic)
     monkeypatch.setattr(
         "tempfile.TemporaryDirectory",

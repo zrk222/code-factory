@@ -10,12 +10,9 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .failure_guidance import explain_failure
+from .protocol import _SCRIPT_LANGUAGE_SUFFIXES
 
-_SCRIPT_LANGUAGE_SUFFIXES = {
-    "javascript": (".js", ".jsx", ".mjs", ".cjs"),
-    "typescript": (".ts", ".tsx", ".mts", ".cts"),
-}
+from .failure_guidance import explain_failure
 
 
 def _script_alias_suffix(entry, root: Path) -> str:

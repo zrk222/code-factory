@@ -217,7 +217,7 @@ def read_daily_action(root: Path, schedule: str | None = None) -> dict[str, Any]
 
 def daily_schedule_plan(root: Path, supplied_path: str | Path) -> dict[str, Any]:
     """Load an explicitly selected, workspace-contained manifest and plan only."""
-    from .incremental_scheduler import plan_incremental, validate_schedule_manifest
+    from .proof_reuse import plan_incremental, validate_schedule_manifest
 
     try:
         workspace = Path(root).resolve()

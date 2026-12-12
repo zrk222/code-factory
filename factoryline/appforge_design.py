@@ -10,6 +10,7 @@ from os.path import lexists
 from collections.abc import Callable, Iterator
 
 from . import canonical_sha, compat_sha
+from .protocol import APPFORGE_SHORT_NAMES
 from .revenueforge import AUTHORITY, RevenueForgeError
 from .revenue_evidence import _atomic_json, _local, _read_json, _seal
 from .app_review_gate import app_review_gate_projection
@@ -119,7 +120,6 @@ _STAGE_ALIASES = {
 
 def _command_argv(command: str) -> list[str]:
     """The one documented spelling: `factory appforge <short>` (`factory revenue <long>` still works)."""
-    from .cli_revenue import APPFORGE_SHORT_NAMES
 
     short = {long: name for name, long in APPFORGE_SHORT_NAMES.items()}.get(command)
     return ["factory", "appforge", short] if short else ["factory", "revenue", command]
