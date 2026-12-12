@@ -1849,7 +1849,9 @@ def test_optional_bridge_previews_are_scoped_to_the_separate_service():
         assert offer in page and "Request Pro access" in page
         before, _, after = page.partition("<footer")
         footer, _, script = after.partition("</footer>")
-        assert "mailto:rkatz22@gmail.com" in before
+        assert "mailto:rick@sudhi.app" in before
+        assert "mailto:rick@sudhi.app" in script
+        assert "rkatz22@gmail.com" not in page
         assert "buy.stripe.com" not in before + script
         assert "Like Code Factory?" in footer and "Star on GitHub" in footer
         assert 'href="https://github.com/zrk222/code-factory"' in footer
@@ -1859,6 +1861,9 @@ def test_optional_bridge_previews_are_scoped_to_the_separate_service():
             "Leave a one-time tip" in footer
             and "Tips do not grant Pro access" in footer
         )
+    for doc in ("README.md", "docs/OVERVIEW.md", "deploy/huggingface/README.md"):
+        assert "mailto:rick@sudhi.app" in (ROOT / doc).read_text(encoding="utf8")
+    assert guide.count("mailto:rick@sudhi.app") == 2
     assert "### RED-TEAM bridge" in guide
     assert f"the {len(EXPECTED_TOOLS_V2)} required" in guide
     assert "--allow-remote" in guide and "loopback" in guide

@@ -117,6 +117,7 @@ jobs:
               packages = ["pytest==9.0.2", "code-factory-2-forge==0.10.9"]
               selected = {gate["name"] for gate in gates}
               companion_for_gate = {
+                  "module-ownership": "code-factory-3-compile",
                   "native-first-proof-runtime-and-hsf": "code-factory-3-compile",
                   "mobile-agent-assurance": "code-factory-3-compile",
                   "ci-evidence-continuity": "code-factory-3-compile",

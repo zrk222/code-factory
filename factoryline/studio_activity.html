@@ -120,7 +120,7 @@ li{padding:.26rem 0;font-variant-numeric:tabular-nums}
   <p>This powerful suite stays private to limit misuse. Authorized reviews only.</p>
   <nav class="nav" aria-label="Private service access">
     <a href="/graph-ops">Compare evidence</a>
-    <a id="brief-contact" href="mailto:rkatz22@gmail.com?subject=Code%20Factory%20RED-TEAM%20free%20access">Request free access by email</a>
+    <a id="brief-contact" href="mailto:rick@sudhi.app?subject=Code%20Factory%20RED-TEAM%20free%20access">Request free access by email</a>
   </nav>
 </section>
   <footer>
@@ -188,7 +188,7 @@ function showBrief(brief) {
   const contact = document.getElementById("brief-contact");
   contact.hidden = pro;
   contact.textContent = upgrade ? "Request Pro access by email" : "Request free access by email";
-  contact.href = "mailto:rkatz22@gmail.com?subject=" + encodeURIComponent(
+  contact.href = "mailto:rick@sudhi.app?subject=" + encodeURIComponent(
     "Code Factory RED-TEAM " + (upgrade ? "Pro" : "free") + " access request");
   const tier = ({pro: "Pro", free: "Basic", "free-trial": "Trial"})[brief?.tier] || "Unknown tier";
   write("brief-summary", brief

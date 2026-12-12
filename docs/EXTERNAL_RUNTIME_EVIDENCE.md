@@ -74,7 +74,7 @@ test identities emit
 
 **Free basic audit and two free deep reports per agent key.** Basic keeps flagging items that need attention. Deep reports include repair guidance. Pro keeps that guidance available after the trial and adds retests.
 
-[Request free access](mailto:rkatz22@gmail.com?subject=Code%20Factory%20RED-TEAM%20free%20access%20request) · [Request Pro access](mailto:rkatz22@gmail.com?subject=Code%20Factory%20RED-TEAM%20Pro%20access%20request). Both links open an email draft. If your editor blocks email links, contact the package maintainer at `rkatz22@gmail.com`. Never send keys, targets or reports.
+[Request free access](mailto:rick@sudhi.app?subject=Code%20Factory%20RED-TEAM%20free%20access%20request) · [Request Pro access](mailto:rick@sudhi.app?subject=Code%20Factory%20RED-TEAM%20Pro%20access%20request). Both links open an email draft. If your editor blocks email links, contact the package maintainer at `rick@sudhi.app`. Never send keys, targets or reports.
 
 **In Code Factory Live**, wrapped commands show service checks, submissions and report retrieval. The latest structured brief shows its receipt time, reported tier and item count when available. A submitted job can still be pending. Live stores no raw brief or job identifier. The offer describes the plan, not a remaining balance.
 
