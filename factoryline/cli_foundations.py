@@ -907,18 +907,20 @@ def add_parser(sub: Any) -> None:
     efficiency_pack.add_argument(
         "--manifest", required=True, help="JSON request manifest"
     )
-    efficiency_pack.add_argument("--root", default=".")
-    efficiency_pack.add_argument("--out")
-    efficiency_pack.add_argument("--json", action="store_true")
     efficiency_select = efficiency_sub.add_parser(
         "select", help="rank explicit task candidates and build progressive context"
     )
     efficiency_select.add_argument(
         "--manifest", required=True, help="bounded candidate-selection JSON manifest"
     )
-    efficiency_select.add_argument("--root", default=".")
-    efficiency_select.add_argument("--out")
-    efficiency_select.add_argument("--json", action="store_true")
+    for parser in (efficiency_pack, efficiency_select):
+        parser.add_argument("--root", default=".")
+        parser.add_argument("--out", help="save the full verifiable packet")
+        output = parser.add_mutually_exclusive_group()
+        output.add_argument("--json", action="store_true")
+        output.add_argument(
+            "--brief", action="store_true", help="emit lean context JSON for a model"
+        )
     efficiency_record = efficiency_sub.add_parser(
         "record", help="evaluate and store operator-supplied paired observations"
     )
@@ -1322,7 +1324,7 @@ def _run_efficiency(args: Any) -> int:
 def _render_efficiency(result: dict[str, Any], code: int, args: Any) -> None:
     if code == 0 and args.efficiency_cmd in {"pack", "select"}:
         _render_packet(result, args)
-    elif getattr(args, "json", False):
+    elif getattr(args, "json", False) or getattr(args, "brief", False):
         print(json.dumps(result, indent=2, sort_keys=True))
     elif code == 0:
         print(result.get("marker", result.get("state", "CONTEXT_EFFICIENCY_OK")))
@@ -1333,11 +1335,31 @@ def _render_efficiency(result: dict[str, Any], code: int, args: Any) -> None:
         print(json.dumps(result, indent=2, sort_keys=True), file=sys.stderr)
 
 
+def _context_brief(packet):
+    """Keep evidence on disk and send each selected excerpt just once."""
+    request, budget = packet["request"], packet["budget"]
+    fields = ("path", "role", "why_selected", "inclusion", "omitted_bytes", "excerpt")
+    return {
+        "schema": "factory.context-brief.v1",
+        "mission_id": request["mission_id"],
+        "contract_digest": request["contract_digest"],
+        "cache_path": packet["cache"]["path"],
+        "candidate_count": (packet.get("selection") or {}).get(
+            "candidate_count", len(packet["sources"])
+        ),
+        "decision": budget["decision"],
+        "sources": [
+            {key: row[key] for key in fields if key in row} for row in packet["sources"]
+        ],
+        "authority": packet["authority"],
+    }
+
+
 def _render_packet(packet, args):
     from .context_efficiency import _packet_bytes
 
-    if args.json:
-        raw = _packet_bytes(packet)
+    if args.json or args.brief:
+        raw = _packet_bytes(_context_brief(packet) if args.brief else packet)
         if hasattr(sys.stdout, "buffer"):
             sys.stdout.buffer.write(raw)
         else:

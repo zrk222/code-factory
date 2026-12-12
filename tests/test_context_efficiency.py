@@ -1609,6 +1609,17 @@ def test_cli_packet_roundtrip_and_cached_hint(tmp_path, capsys, cmd):
             verify_context_packet(tmp_path, out)["packet_sha256"]
             == packet["packet_sha256"]
         )
+    assert main([*args, "--out", str(out), "--brief"]) == 0
+    brief_raw = capsys.readouterr().out.encode("utf8")
+    brief = json.loads(brief_raw)
+    assert brief["schema"] == "factory.context-brief.v1"
+    assert len(brief_raw) < len(raw)
+    assert brief["cache_path"] == packet["cache"]["path"]
+    assert brief["sources"][0]["excerpt"] == packet["sources"][0]["excerpt"]
+    assert brief["sources"][0]["inclusion"] == "full"
+    assert not any(brief["authority"].values())
+    assert "identity" not in brief["sources"][0] and "selection" not in brief
+    assert verify_context_packet(tmp_path, out)["valid"]
     cache = tmp_path / packet["cache"]["path"]
     assert main(args) == 0
     text = capsys.readouterr().out

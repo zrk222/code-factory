@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 import hashlib
 import json
+from math import isfinite
 from pathlib import Path
 import re
 from typing import Any
@@ -15,6 +16,7 @@ from . import CodedError
 
 
 PAIR_SCHEMA = "factory.savings-pair.v1"
+PROVIDER_USAGE_SCHEMA = "factory.provider-usage.v1"
 PUBLIC_SCHEMA = "factory.savings-report.public.v1"
 # No public percentage rests on fewer exact pairs than this. Totals stay visible:
 # they are receipted sums, while a rate over a handful of pairs is not evidence.
@@ -47,7 +49,7 @@ def register_savings_cli(commands) -> None:
         usage.add_argument(
             f"--{side}-usage-json",
             type=Path,
-            help="exact run usage or Assembly receipt",
+            help="exact run usage, Assembly receipt, or provider usage export",
         )
         record.add_argument(f"--{side}-cost-usd", type=float)
     record.add_argument("--equivalent-outcome", action="store_true")
@@ -87,7 +89,78 @@ def _optional_cost(value: Any, label: str) -> float | None:
         raise SavingsError(
             "COST_INVALID", f"{label}.cost_usd must be non-negative or null"
         )
-    return float(value) if value is not None else None
+    if value is None:
+        return None
+    try:
+        cost = float(value)
+    except OverflowError:
+        cost = float("inf")
+    if not isfinite(cost):
+        raise SavingsError("COST_INVALID", f"{label}.cost_usd must be finite")
+    return cost
+
+
+def _usage_count(usage: dict, key: str, *, optional: bool = False) -> int:
+    count = usage.get(key)
+    if count is None and optional:
+        return 0
+    if type(count) is not int or count < 0:
+        raise ValueError(f"usage.{key} must be a non-negative integer")
+    return count
+
+
+def _check_total(usage: dict, expected: int, *, required: bool = False) -> None:
+    if (required or "total_tokens" in usage) and _usage_count(
+        usage, "total_tokens"
+    ) != expected:
+        raise ValueError("usage.total_tokens must equal the input and output token sum")
+
+
+def _check_subset(usage: dict, details_key: str, count_key: str, limit: int) -> None:
+    details = usage.get(details_key)
+    if details is None:
+        return
+    if not isinstance(details, dict):
+        raise ValueError(f"usage.{details_key} must be an object")
+    if _usage_count(details, count_key, optional=True) > limit:
+        raise ValueError(f"usage.{details_key}.{count_key} exceeds its token total")
+
+
+def _openai_usage_counts(usage: dict) -> tuple[int, int]:
+    chat = "prompt_tokens" in usage or "completion_tokens" in usage
+    if chat and ("input_tokens" in usage or "output_tokens" in usage):
+        raise ValueError("usage mixes OpenAI Responses and Chat Completions counts")
+    input_key, output_key = ("prompt", "completion") if chat else ("input", "output")
+    tokens_in = _usage_count(usage, f"{input_key}_tokens")
+    tokens_out = _usage_count(usage, f"{output_key}_tokens")
+    _check_subset(usage, f"{input_key}_tokens_details", "cached_tokens", tokens_in)
+    _check_subset(usage, f"{output_key}_tokens_details", "reasoning_tokens", tokens_out)
+    return tokens_in, tokens_out
+
+
+def _provider_usage(value: dict) -> dict:
+    usage = value.get("usage")
+    if not isinstance(usage, dict):
+        raise ValueError("provider usage must be an object")
+    provider = value.get("provider")
+    if provider == "openai":
+        tokens_in, tokens_out = _openai_usage_counts(usage)
+    elif provider == "anthropic":
+        tokens_in = _usage_count(usage, "input_tokens") + sum(
+            _usage_count(usage, key, optional=True)
+            for key in ("cache_creation_input_tokens", "cache_read_input_tokens")
+        )
+        tokens_out = _usage_count(usage, "output_tokens")
+    else:
+        raise ValueError("provider usage must identify OpenAI or Anthropic")
+    _check_total(usage, tokens_in + tokens_out, required=provider == "openai")
+    return {
+        "quality": value.get("quality"),
+        "model_calls": value.get("model_calls"),
+        "tokens_in": tokens_in,
+        "tokens_out": tokens_out,
+        "cost_usd": value.get("cost_usd"),
+    }
 
 
 def _read_usage(source: Path) -> dict[str, Any]:
@@ -98,11 +171,15 @@ def _read_usage(source: Path) -> dict[str, Any]:
         if len(raw) > MAX_USAGE_BYTES:
             raise ValueError("usage file exceeds 1 MiB")
         value = json.loads(raw.decode("utf-8-sig"))
-        if isinstance(value, dict) and value.get("schema") == RUN_SCHEMA:
-            value = value.get("usage")
+        if isinstance(value, dict):
+            if value.get("schema") == RUN_SCHEMA:
+                value = value.get("usage")
+            elif value.get("schema") == PROVIDER_USAGE_SCHEMA:
+                value = _provider_usage(value)
         if value is None:
             raise ValueError("exact usage is missing")
         usage = _normalize_usage(value)
+        _check_total(usage, usage["tokens_in"] + usage["tokens_out"])
     except (OSError, ValueError) as exc:
         raise SavingsError("USAGE_INVALID", str(exc)) from exc
     return {key: usage[key] for key in ("model_calls", "tokens_in", "tokens_out")} | {

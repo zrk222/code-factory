@@ -319,6 +319,11 @@ OPERATION_LIMIT = 128
 STALE_RETENTION_SECONDS = 86400
 OPERATIONS = {
     "assemble",
+    "architecture",
+    "efficiency",
+    "guard",
+    "help",
+    "version",
     "continue",
     "scan",
     "deep-audit",
@@ -521,6 +526,27 @@ def _activity_labels(record: object, fields: tuple[str, ...]) -> dict:
     }
 
 
+def _stage_outcomes(current: dict) -> dict:
+    """Recover only failed attempts followed by success in the same assembly."""
+    stages = [
+        _activity_labels(row, ("module", "stage", "status", "finished_at", "wall_ms"))
+        for row in current.get("recent_stages", [])[-12:]
+    ]
+    passed = set()
+    for stage in reversed(stages):
+        key = stage.get("module"), stage.get("stage")
+        if not all(key):
+            continue
+        if stage.get("status") == "ok":
+            passed.add(key)
+        elif stage.get("status") == "failed":
+            stage["resolved"] = key in passed
+    return {
+        "recent_stages": stages,
+        "resolved_stages": sum(row.get("resolved", False) for row in stages),
+    }
+
+
 def _assembly_view(root: Path) -> dict | None:
     try:
         _local_directory(root / ACTIVITY_RELATIVE_PATH.parent)
@@ -547,12 +573,7 @@ def _assembly_view(root: Path) -> dict | None:
                 current.get("current_stage"), ("module", "stage", "started_at")
             )
             or None,
-            "recent_stages": [
-                _activity_labels(
-                    row, ("module", "stage", "status", "finished_at", "wall_ms")
-                )
-                for row in current.get("recent_stages", [])[-12:]
-            ],
+            **_stage_outcomes(current),
             "recent_handoffs": [
                 _activity_labels(
                     row,
@@ -601,6 +622,41 @@ def _live_token_savings(root: Path, refresh_window: int) -> dict[str, Any]:
     }
 
 
+@lru_cache(maxsize=16)
+def _live_run_usage(root: Path, refresh_window: int) -> dict[str, Any]:
+    """Aggregate bounded Assembly receipts independently of comparison pairs."""
+    from .run_metrics import RUN_SCHEMA, _normalize_usage
+    from .savings import _check_total
+
+    try:
+        runs = _local_directory(_local_directory(root / ".factory") / "runs")
+        paths = nlargest(OPERATION_LIMIT, runs.glob("*.json"))
+    except (OSError, ValueError):
+        paths = []
+    recorded = measured = incoming = outgoing = 0
+    for path in paths:
+        row = live_record(path)
+        if row.get("schema") != RUN_SCHEMA or row.get("run_id") != path.stem:
+            continue
+        try:
+            recorded += 1
+            usage = _normalize_usage(row.get("usage"))
+            if usage["quality"] != "exact":
+                continue
+            _check_total(usage, usage["tokens_in"] + usage["tokens_out"])
+        except ValueError:
+            continue
+        incoming += usage["tokens_in"]
+        outgoing += usage["tokens_out"]
+        measured += 1
+    return {
+        "runs": recorded,
+        "measured": measured,
+        "tokens_in": str(incoming) if measured else None,
+        "tokens_out": str(outgoing) if measured else None,
+    }
+
+
 def live_view_snapshot(root: Path) -> dict[str, Any]:
     """Project bounded state. Command arguments, logs, and source stay local."""
     try:
@@ -612,6 +668,9 @@ def live_view_snapshot(root: Path) -> dict[str, Any]:
         row for path in paths if (row := _operation_view(path, now)) is not None
     ]
     operations.sort(key=lambda row: row["status"] != "running")
+    activity = _command_activity(operations)
+    window = int(time.monotonic()) // 5
+    workspace = root.resolve()
     return {
         "operations": operations[:24],
         "issue_history": [
@@ -619,15 +678,15 @@ def live_view_snapshot(root: Path) -> dict[str, Any]:
             for row in operations
             if row["status"] != "running" and _needs_review(row)
         ][:24],
-        **_command_activity(operations),
+        **activity,
+        "resolved_commands": sum(row.get("resolved", False) for row in operations),
         "failed_commands": sum(
             row["status"] == "finished" and row["exit_code"] not in (None, 0)
             for row in operations
         ),
         "assembly": _assembly_view(root),
-        "token_savings": _live_token_savings(
-            root.resolve(), int(time.monotonic()) // 5
-        ),
+        "token_savings": _live_token_savings(workspace, window),
+        "token_usage": _live_run_usage(workspace, window),
     }
 
 
@@ -635,18 +694,24 @@ def _command_activity(operations: list[dict]) -> dict[str, dict]:
     """Keep the latest result per command type even after the timeline scrolls."""
     latest_by_brick: dict[str, dict] = {}
     active_by_brick: dict[str, dict] = {}
-    seen: set[tuple[str, str]] = set()
-    for row in operations:
+    successes: dict[tuple[str, str], datetime] = {}
+    for row in operations:  # Newest starts first, including concurrent retries.
         brick, action = row["brick"], row["action"]
         if row["status"] == "running":
             active_by_brick.setdefault(brick, row)
             continue
-        identity = (brick, action)
-        if identity in seen:
+        identity = brick, action
+        if not _needs_review(row):
+            started = _parse_time(row["started_at"])
+            if started:
+                successes.setdefault(identity, started)
+            latest_by_brick.setdefault(brick, row)
             continue
-        seen.add(identity)
+        retry = successes.get(identity)
+        ended = _parse_time(row["heartbeat_at"])
+        row["resolved"] = bool(retry and ended and retry >= ended)
         previous = latest_by_brick.setdefault(brick, row)
-        if not _needs_review(previous) and _needs_review(row):
+        if not row["resolved"] and not _needs_review(previous):
             latest_by_brick[brick] = row
     return {"latest_by_brick": latest_by_brick, "active_by_brick": active_by_brick}
 

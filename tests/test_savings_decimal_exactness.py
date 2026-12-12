@@ -12,7 +12,7 @@ import tempfile
 import pathlib
 
 import pytest
-from factoryline.savings import record_savings_pair
+from factoryline.savings import SavingsError, record_savings_pair
 
 
 def _rec(baseline_cost, factory_cost, **kw):
@@ -53,3 +53,10 @@ def test_negative_savings_preserved_exactly():
     s = _rec(0.04, 0.10)
     assert s["cost_saved_usd"] == -0.06
     assert repr(s["cost_saved_usd"]) == "-0.06"
+
+
+@pytest.mark.parametrize("cost", [float("nan"), float("inf"), 10**400])
+def test_cost_must_be_finite(cost):
+    with pytest.raises(SavingsError, match="cost_usd must be finite") as problem:
+        _rec(0.10, cost)
+    assert problem.value.code == "COST_INVALID"

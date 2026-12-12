@@ -1024,6 +1024,17 @@ def _attach_activity(root: Path, directory: Path) -> str:
     raise OSError("The local activity viewer could not be reached")
 
 
+def _live_action(arguments: list[str]) -> str:
+    """Help and version probes never count as successful retries."""
+    from .live_activity import OPERATIONS
+
+    if "--help" in arguments or "-h" in arguments:
+        return "help"
+    if "--version" in arguments:
+        return "version"
+    return next((arg for arg in arguments if arg in OPERATIONS), "command")
+
+
 def _run_live_operation(
     root: Path, directory: Path | None, command: list[str], host: str
 ) -> int:
@@ -1031,13 +1042,13 @@ def _run_live_operation(
     import shutil
     import subprocess
     import sys
-    from .live_activity import OPERATIONS, LiveOperation
+    from .live_activity import LiveOperation
 
     brick, *arguments = command
     if brick == "factory" and arguments[:1] == ["appforge"]:
         brick, arguments = "appforge", arguments[1:]
     program = "factory" if brick == "appforge" else brick
-    action = next((arg for arg in arguments if arg in OPERATIONS), "command")
+    action = _live_action(arguments)
     executable = Path(sys.executable).with_name(
         program + (".exe" if os.name == "nt" else "")
     )
