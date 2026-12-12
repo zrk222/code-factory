@@ -2223,7 +2223,9 @@ def test_appforge_stage_status_dispatch_is_bounded_and_read_only(tmp_path, monke
         stage = name.removeprefix("factory.appforge_").removesuffix("_status")
         stage = "oracle_authority" if stage == "oracle" else stage
         monkeypatch.setitem(appforge_design._STAGES, stage, (observe, "test"))
-        assert appforge_design.appforge_stage_status(tmp_path, stage) == {"canary": True}
+        assert appforge_design.appforge_stage_status(tmp_path, stage) == {
+            "canary": True
+        }
         assert calls == [tmp_path]
         calls.clear()
         with pytest.raises(mcp.McpError, match="accepts no arguments"):
