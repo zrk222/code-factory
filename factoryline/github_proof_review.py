@@ -815,7 +815,9 @@ def render_first_proof_comment(
         return "\n".join(
             header
             + [
-                "## 🧪 First Proof · nothing to check in this PR",
+                "## 🧪 First Proof · project proof skipped"
+                if skipped_reason
+                else "## 🧪 First Proof · nothing to check in this PR",
                 "",
                 skipped_reason
                 or "No test calls a Python function this PR changed"

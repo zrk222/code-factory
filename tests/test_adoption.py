@@ -3748,8 +3748,11 @@ def test_since_without_a_tested_change_passes_and_says_so(
     from factoryline.cli import main
 
     assert main(["first-proof", "--since", "HEAD~1"]) == 0
-    assert "No test calls a function changed since HEAD~1" in capsys.readouterr().out
-    assert "nothing to check" in summary.read_text(encoding="utf-8")
+    assert (
+        "No eligible pytest test covers a function changed since HEAD~1"
+        in capsys.readouterr().out
+    )
+    assert "No eligible pytest test" in summary.read_text(encoding="utf-8")
     assert main(["first-proof", "--since", "no-such-ref"]) == 2
     assert "E_FIRST_PROOF_BASE_UNAVAILABLE" in capsys.readouterr().out
 
@@ -4748,3 +4751,119 @@ def test_first_proof_suggests_a_value_assertion_for_a_type_only_test(tmp_path):
         "-    assert isinstance(discount(150), bool)\n"
         "+    assert discount(150) == <expected>"
     )
+
+
+def test_polyglot_inventory_never_executes_and_mine_does_not_claim_sample(
+    tmp_path, capsys, monkeypatch
+):
+    import os
+    from factoryline.cli import main
+
+    for filename in (
+        "price.test.ts",
+        "PriceTest.kt",
+        "CartTests.swift",
+        "tax_test.go",
+        "tests.rs",
+        "BillTest.php",
+        "cart_spec.rb",
+        "CartTest.java",
+    ):
+        (tmp_path / filename).touch()
+    (tmp_path / "node_modules").mkdir()
+    (tmp_path / "node_modules" / "ignored.test.ts").touch()
+    (tmp_path / "mutant.json").write_text("not a reviewed manifest", encoding="utf8")
+    walk = os.walk
+    calls = []
+
+    def counted(*args, **kwargs):
+        calls.append(1)
+        return walk(*args, **kwargs)
+
+    monkeypatch.setattr(os, "walk", counted)
+    base = ["first-proof", "--root", str(tmp_path)]
+    assert main([*base, "--discover", "--json"]) == 0
+    packet = json.loads(capsys.readouterr().out)
+    assert packet["executed"] is False
+    assert {r["language"] for r in packet["routes"]} == {
+        "JavaScript/TypeScript",
+        "Go",
+        "Java",
+        "PHP",
+        "Ruby",
+        "Kotlin",
+        "Swift",
+        "Rust",
+    }
+    assert all(
+        r["file_hints"] == 1 and r["status"] == "MANIFEST_REQUIRED"
+        for r in packet["routes"]
+    )
+    calls.clear()
+    assert main([*base, "--mine"]) == 2
+    text = capsys.readouterr().out
+    assert "--native-manifest" in text and "--typescript-manifest" in text
+    assert "built-in sample" not in text and len(calls) == 1
+    assert main([*base, "--mine", "--json"]) == 2
+    assert json.loads(capsys.readouterr().err)["routes"] == packet["routes"]
+    assert (
+        main([*base, "--discover", "--native-manifest", "mutant.json", "--json"]) == 2
+    )
+    assert json.loads(capsys.readouterr().err)["code"] == "E_FIRST_PROOF_SELECTION"
+    # The CLI records its lifecycle even on a rejected invocation.
+    assert all(
+        path.is_relative_to(tmp_path / ".factory" / "ops" / "lifecycle")
+        for path in (tmp_path / ".factory").rglob("*")
+        if path.is_file()
+    )
+
+
+def test_first_proof_filters_scope_before_candidate_limit_and_reports_truncation(
+    tmp_path, monkeypatch, capsys
+):
+    from factoryline import adoption
+    from factoryline.cli import main
+
+    monkeypatch.setattr(adoption, "FIRST_PROOF_MAX_CANDIDATES", 1)
+    for name in ("apple", "zebra"):
+        (tmp_path / f"{name}.py").write_text(
+            "def price(total):\n    return total >= 75\n", encoding="utf8"
+        )
+        (tmp_path / f"test_{name}.py").write_text(
+            f"from {name} import price\ndef test_price():\n    assert price(75)\n",
+            encoding="utf8",
+        )
+    changed = {"zebra.py": {2}}
+    [found] = adoption._first_proof_candidates_for_lines(tmp_path, changed)
+    assert found["nodeid"] == "test_zebra.py::test_price"
+    monkeypatch.setattr(adoption, "FIRST_PROOF_MAX_TEST_FILES", 1)
+    candidates, survey = adoption._proof_selection(
+        tmp_path, test="test_zebra.py::test_price"
+    )
+    assert candidates == [
+        dict((k, v) for k, v in found.items() if k != "changed_lines")
+    ]
+    assert survey["omitted_python_files"] == 0
+    monkeypatch.setattr(adoption, "first_proof_changed_lines", lambda *args: changed)
+    comment = tmp_path / "comment.md"
+    assert (
+        main(
+            [
+                "first-proof",
+                "--root",
+                str(tmp_path),
+                "--since",
+                "HEAD",
+                "--json",
+                "--comment-out",
+                str(comment),
+            ]
+        )
+        == 2
+    )
+    error = json.loads(capsys.readouterr().err)
+    assert (
+        error["code"] == "E_FIRST_PROOF_INCOMPLETE"
+        and error["discovery"]["omitted_python_files"] == 1
+    )
+    assert "nothing to check" not in comment.read_text(encoding="utf8")

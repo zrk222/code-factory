@@ -2820,16 +2820,46 @@ def first_proof_apply_site(
     return before, after, "".join(lines[:start]) + body + "".join(lines[end:])
 
 
-def _first_proof_test_files(root: Path) -> list[Path]:
-    found: list[Path] = []
-    for current, dirs, files in os.walk(root):
-        dirs[:] = sorted(d for d in dirs if d not in FIRST_PROOF_SKIP_DIRS)
-        for name in sorted(files):
+def _first_proof_inventory(root: Path, test=None):
+    """Count test-name hints and retain only bounded Python inputs for this invocation."""
+    files, counts, errors = [], Counter(), Counter()
+    selected = test.split("::", 1)[0] if test else None
+    total = 0
+    for folder, dirs, names in os.walk(
+        root, onerror=lambda _: errors.update(["unreadable"])
+    ):
+        dirs[:] = sorted(
+            d
+            for d in dirs
+            if d not in FIRST_PROOF_SKIP_DIRS and d not in {"target", ".build"}
+        )
+        for name in sorted(names):
             if name.endswith(".py") and (
                 name.startswith("test_") or name.endswith("_test.py")
             ):
-                found.append(Path(current) / name)
-    return found[:FIRST_PROOF_MAX_TEST_FILES]
+                path = Path(folder) / name
+                if selected and path.relative_to(root).as_posix() != selected:
+                    continue
+                total += 1
+                if len(files) < FIRST_PROOF_MAX_TEST_FILES:
+                    files.append(path)
+            elif name.endswith(_PROOF_HINT_SUFFIXES):
+                _count_proof_hint(counts, folder, name)
+    return files, {
+        "python_test_files": len(files),
+        "omitted_python_files": total - len(files),
+        "unreadable_directories": errors["unreadable"],
+        "other_language_test_files": dict(sorted(counts.items())),
+    }
+
+
+def _count_proof_hint(counts, folder, name):
+    for language, suffixes in FIRST_PROOF_OTHER_TEST_PATTERNS.items():
+        if name.endswith(suffixes):
+            counts[language] += 1
+            return
+    if name.endswith(".rs") and (name == "tests.rs" or Path(folder).name == "tests"):
+        counts["Rust"] += 1
 
 
 def _first_proof_bases(root: Path, test_path: Path) -> list[Path]:
@@ -2929,6 +2959,9 @@ def _first_proof_tests(tree: Any) -> list[tuple[str, Any]]:
 def _first_proof_parse(path: Path, cache: dict[Path, Any]) -> Any:
     if path not in cache:
         try:
+            if path.is_symlink():
+                cache[path] = None
+                return None
             text = path.read_text(encoding="utf-8")
             cache[path] = (text, ast.parse(text))
         except (OSError, SyntaxError, UnicodeDecodeError, ValueError):
@@ -2955,7 +2988,11 @@ def _first_proof_function(module: Path, func_name: str, cache: dict[Path, Any]) 
 
 
 def _first_proof_test_candidates(
-    root: Path, test_path: Path, cache: dict[Path, Any], seen: set[tuple[Path, str]]
+    root: Path,
+    test_path: Path,
+    cache: dict[Path, Any],
+    seen: set[tuple[Path, str]],
+    wanted=None,
 ) -> list[dict[str, Any]]:
     parsed = _first_proof_parse(test_path, cache)
     if parsed is None:
@@ -2964,6 +3001,8 @@ def _first_proof_test_candidates(
     rel = test_path.relative_to(root).as_posix()
     out = []
     for test_name, test in _first_proof_tests(parsed[1]):
+        if wanted and not _first_proof_matches(f"{rel}::{test_name}", wanted):
+            continue
         for module, func_name, base in _first_proof_calls(test, names):
             if (module, func_name) in seen or module.resolve() == test_path.resolve():
                 continue
@@ -3023,16 +3062,23 @@ def _first_proof_rank(candidate: dict[str, Any]) -> tuple[int, int]:
 
 
 def find_first_proof_candidates(root: Path) -> list[dict[str, Any]]:
-    """List (test, function under test) pairs in deterministic order."""
-    root = Path(root).resolve()
-    out: list[dict[str, Any]] = []
-    seen: set[tuple[Path, str]] = set()
-    cache: dict[Path, Any] = {}
-    for test_path in _first_proof_test_files(root):
-        out.extend(_first_proof_test_candidates(root, test_path, cache, seen))
+    """List bounded pytest candidates, ranked after selecting the requested scope."""
+    return _proof_selection(Path(root).resolve())[0]
+
+
+def _proof_selection(root, changed=None, test=None):
+    files, survey = _first_proof_inventory(root, test)
+    cache, seen, out = {}, set(), []
+    for path in files:
+        candidates = _first_proof_test_candidates(root, path, cache, seen, test)
+        if changed is not None:
+            candidates = _changed_candidates(root, candidates, changed, cache)
+        out.extend(candidates)
         if len(out) >= FIRST_PROOF_MAX_CANDIDATES:
             break
-    return sorted(out[:FIRST_PROOF_MAX_CANDIDATES], key=_first_proof_rank)
+    if not out:
+        _survey_reasons(root, files, survey, cache)
+    return sorted(out[:FIRST_PROOF_MAX_CANDIDATES], key=_first_proof_rank), survey
 
 
 FIRST_PROOF_OTHER_TEST_PATTERNS = {
@@ -3045,12 +3091,23 @@ FIRST_PROOF_OTHER_TEST_PATTERNS = {
         ".spec.tsx",
         ".test.jsx",
         ".test.mjs",
+        ".spec.mjs",
+        ".spec.jsx",
+        ".test.cjs",
+        ".spec.cjs",
     ),
     "Go": ("_test.go",),
     "Java": ("Test.java", "Tests.java"),
     "Ruby": ("_spec.rb", "_test.rb"),
     "PHP": ("Test.php",),
+    "Kotlin": ("Test.kt", "Tests.kt"),
+    "Swift": ("Tests.swift", "Test.swift"),
 }
+
+
+_PROOF_HINT_SUFFIXES = tuple(
+    suffix for group in FIRST_PROOF_OTHER_TEST_PATTERNS.values() for suffix in group
+) + (".rs",)
 
 
 def _first_proof_matches(nodeid: str, wanted: str) -> bool:
@@ -3064,20 +3121,25 @@ def _first_proof_matches(nodeid: str, wanted: str) -> bool:
 
 
 def first_proof_survey(root: Path) -> dict[str, Any]:
-    """Why no test qualified: counts of tests seen and the reason each was skipped."""
+    """Report bounded Python discovery and non-executing test filename hints."""
     root = Path(root).resolve()
-    cache: dict[Path, Any] = {}
-    files = _first_proof_test_files(root)
-    reasons = [
-        r for path in files for r in _first_proof_skip_reasons(root, path, cache)
-    ]
-    return {
-        "python_test_files": len(files),
-        "python_tests": len(reasons),
-        "no_repo_function_call": reasons.count("no_repo_function_call"),
-        "function_not_breakable": reasons.count("function_not_breakable"),
-        "other_language_test_files": _first_proof_other_tests(root),
-    }
+    files, survey = _first_proof_inventory(root)
+    _survey_reasons(root, files, survey, {})
+    return survey
+
+
+def _survey_reasons(root, files, survey, cache):
+    reasons = Counter(
+        reason
+        for path in files
+        for reason in _first_proof_skip_reasons(root, path, cache)
+    )
+    survey.update(
+        python_tests=sum(reasons.values()),
+        no_repo_function_call=reasons["no_repo_function_call"],
+        function_not_breakable=reasons["function_not_breakable"],
+        unreadable_python_files=sum(cache.get(path) is None for path in files),
+    )
 
 
 def _first_proof_skip_reasons(
@@ -3102,14 +3164,7 @@ def _first_proof_skip_reason(calls: list, cache: dict[Path, Any]) -> str:
 
 
 def _first_proof_other_tests(root: Path) -> dict[str, int]:
-    counts: dict[str, int] = {}
-    for _current, dirs, files in os.walk(root):
-        dirs[:] = [d for d in dirs if d not in FIRST_PROOF_SKIP_DIRS]
-        for name in files:
-            for language, suffixes in FIRST_PROOF_OTHER_TEST_PATTERNS.items():
-                if name.endswith(suffixes):
-                    counts[language] = counts.get(language, 0) + 1
-    return counts
+    return _first_proof_inventory(root)[1]["other_language_test_files"]
 
 
 def first_proof_changed_lines(root: Path, since: str) -> dict[str, set[int]]:
@@ -3172,9 +3227,12 @@ def first_proof_candidates_since(root: Path, since: str) -> list[dict[str, Any]]
 def _first_proof_candidates_for_lines(
     root: Path, changed: dict[str, set[int]]
 ) -> list[dict[str, Any]]:
-    cache: dict[Path, Any] = {}
+    return _proof_selection(root, changed)[0]
+
+
+def _changed_candidates(root, candidates, changed, cache):
     out = []
-    for candidate in find_first_proof_candidates(root):
+    for candidate in candidates:
         touched = changed.get(candidate["module_file"], set())
         func = _first_proof_function(
             root / candidate["module_file"], candidate["function"], cache
@@ -3573,16 +3631,44 @@ def _first_proof_search(
     return tried, chosen
 
 
-def _select_first_proof_candidates(
-    workspace: Path,
-    since: str | None,
-    changed_lines: dict[str, set[int]] | None,
-) -> list[dict[str, Any]]:
-    if changed_lines is not None:
-        return _first_proof_candidates_for_lines(workspace, changed_lines)
-    if since:
-        return first_proof_candidates_since(workspace, since)
-    return find_first_proof_candidates(workspace)
+def _select_first_proof_candidates(workspace, since, changed_lines, test):
+    if changed_lines is None and since:
+        changed_lines = first_proof_changed_lines(workspace, since)
+    candidates, survey = _proof_selection(workspace, changed_lines, test)
+    if candidates:
+        return candidates, survey
+    exc = _discovery_error(survey, test, since, changed_lines)
+    exc.discovery = survey
+    raise exc
+
+
+def _discovery_error(survey, test, since, changed_lines):
+    if any(
+        survey[key]
+        for key in (
+            "omitted_python_files",
+            "unreadable_directories",
+            "unreadable_python_files",
+        )
+    ):
+        return AdoptionError(
+            "E_FIRST_PROOF_INCOMPLETE",
+            "Test discovery was incomplete. Narrow --root or select a readable pytest file with --test.",
+        )
+    if test:
+        return AdoptionError(
+            "E_FIRST_PROOF_TEST_NOT_FOUND",
+            f"{test} is not a pytest test here that calls a function defined in this repository",
+        )
+    if since or changed_lines is not None:
+        return AdoptionError(
+            "E_FIRST_PROOF_NO_CHANGED_CANDIDATE",
+            "No eligible pytest test matched the changed lines.",
+        )
+    return AdoptionError(
+        "E_FIRST_PROOF_NO_CANDIDATE",
+        "no pytest test calls a function defined in this repository",
+    )
 
 
 def run_first_proof_on_repo(
@@ -3600,23 +3686,9 @@ def run_first_proof_on_repo(
     With ``since``, only tests of functions that the change since that ref touched.
     """
     workspace = Path(root).resolve()
-    candidates = _select_first_proof_candidates(workspace, since, changed_lines)
-    if test:
-        candidates = [c for c in candidates if _first_proof_matches(c["nodeid"], test)]
-        if not candidates:
-            raise AdoptionError(
-                "E_FIRST_PROOF_TEST_NOT_FOUND",
-                f"{test} is not a pytest test here that calls a function defined in this repository",
-            )
-    if not candidates:
-        raise AdoptionError(
-            "E_FIRST_PROOF_NO_CHANGED_CANDIDATE"
-            if since or changed_lines is not None
-            else "E_FIRST_PROOF_NO_CANDIDATE",
-            f"no test calls a function changed since {since}"
-            if since
-            else "no pytest test calls a function defined in this repository",
-        )
+    candidates, discovery = _select_first_proof_candidates(
+        workspace, since, changed_lines, test
+    )
     instant = _utc(observed_at)
     run_id = instant.strftime("first-proof-%Y%m%dT%H%M%SZ")
     destination = _workspace_path(
@@ -3638,9 +3710,10 @@ def run_first_proof_on_repo(
     )
     if chosen is None:
         raise _first_proof_not_runnable(tried, setup["python"])
-    return _first_proof_finish(
+    result = _first_proof_finish(
         workspace, destination, chosen, tried, setup["python"], instant
     )
+    return {**result, "discovery": discovery}
 
 
 def _first_proof_search_with_retry(

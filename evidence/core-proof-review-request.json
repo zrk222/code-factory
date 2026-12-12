@@ -2,6 +2,39 @@
   "schema": "factory.proof-request.v1",
   "gates": [
     {
+      "name": "polyglot-proof-discovery",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "--junitxml=.factory/github-proof-review/polyglot-proof-discovery.xml",
+        "tests/test_adoption.py::test_polyglot_inventory_never_executes_and_mine_does_not_claim_sample",
+        "tests/test_adoption.py::test_first_proof_filters_scope_before_candidate_limit_and_reports_truncation",
+        "tests/test_adoption.py::test_the_fallback_says_why_no_test_qualified",
+        "tests/test_adoption.py::test_since_without_a_tested_change_passes_and_says_so",
+        "tests/test_adoption.py::test_candidate_pairs_test_with_repo_function",
+        "tests/test_adoption.py::test_cli_mine_json_error_exits_2",
+        "tests/test_adoption.py::test_first_proof_comment_says_nothing_to_check_when_no_test_covers_the_change",
+        "tests/test_github_proof_review.py::test_first_proof_comment_has_a_clear_nothing_to_check_state"
+      ],
+      "inputs": [
+        "CHANGELOG.md",
+        "README.md",
+        "evidence/core-proof-review-request.json",
+        "factoryline/adoption.py",
+        "factoryline/cli_first_lap.py",
+        "factoryline/github_proof_review.py",
+        "tests/test_adoption.py",
+        "tests/test_github_proof_review.py"
+      ],
+      "outputs": [
+        ".factory/github-proof-review/polyglot-proof-discovery.xml"
+      ],
+      "read_only": true,
+      "safe_to_skip": false
+    },
+    {
       "name": "assembly-brick-gates",
       "command": [
         "python",
