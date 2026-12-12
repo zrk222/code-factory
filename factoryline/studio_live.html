@@ -332,10 +332,117 @@
     .timeline .resolved { color: var(--accent); font-weight: 600; }
     .copy-cmd { font-size: .8rem; padding: 4px 11px; color: var(--accent); border-color: rgba(94, 242, 190, 0.35); }
     footer { margin-top: 18px; font-size: .82rem; color: var(--muted); }
+
+    /* Host-friendly chrome: sticky frosted header, texture, reconnect */
+    body::before {
+      content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 0;
+      background-image: radial-gradient(rgba(255, 255, 255, 0.035) 1px, transparent 1px);
+      background-size: 3px 3px;
+    }
+    main { position: relative; z-index: 1; }
+    header.bar {
+      position: sticky; top: 0; z-index: 5; margin: 0 calc(-1 * clamp(16px, 3.2vw, 36px));
+      padding: 8px clamp(16px, 3.2vw, 36px); border-bottom: 1px solid transparent;
+      transition: background-color 200ms ease, border-color 200ms ease, box-shadow 200ms ease;
+    }
+    header.bar[data-stuck="true"] {
+      background: color-mix(in srgb, var(--bg) 78%, transparent);
+      -webkit-backdrop-filter: blur(14px) saturate(1.3); backdrop-filter: blur(14px) saturate(1.3);
+      border-bottom-color: var(--border); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+    }
+    #reconnect[hidden], #copy-fallback[hidden] { display: none; }
+    #reconnect { color: var(--warm); border-color: rgba(255, 203, 107, 0.45); }
+    #copy-fallback { width: 100%; margin-top: 8px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
+    .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+    /* Empty token card collapses to one muted line */
+    .stat-tokens[data-empty="true"] { flex-direction: row; flex-wrap: wrap; align-items: baseline; column-gap: 12px; padding-block: 10px; }
+    .stat-tokens[data-empty="true"] .stat-value { font-size: .95rem; font-weight: 600; color: var(--muted); margin: 0; }
+    .stat-tokens[data-empty="true"] .stat-badge, .stat-tokens[data-empty="true"] #token-pairs { display: none; }
+    .stat-tokens[data-empty="true"] .stat-label { flex: none; }
+
+    /* Motion polish (all disabled under reduced motion below) */
+    @property --ring { syntax: "<number>"; inherits: false; initial-value: 0; }
+    .brick::after {
+      content: ""; position: absolute; inset: -1px; border-radius: inherit; padding: 2px; pointer-events: none;
+      background: conic-gradient(from -90deg, var(--brick-tint) calc(var(--ring) * 360deg), transparent 0);
+      -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+      -webkit-mask-composite: xor; mask-composite: exclude;
+      opacity: 0; transition: opacity 300ms ease, --ring 600ms cubic-bezier(.16, 1, .3, 1);
+    }
+    .brick[data-ring="true"]::after { opacity: 1; }
+    .stat-value.bump { animation: bump 700ms cubic-bezier(.16, 1, .3, 1); }
+    @keyframes bump { 0% { transform: translateY(3px); filter: brightness(1.6); } 100% { transform: none; filter: none; } }
+    .brick.done-flash { animation: done-flash 1100ms ease-out; }
+    @keyframes done-flash { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--brick-tint) 70%, transparent); } 100% { box-shadow: 0 0 0 14px transparent; } }
+    .brick.receive { animation: receive 900ms ease-out; }
+    @keyframes receive { 30% { transform: translateY(-3px); border-color: var(--brick-tint); box-shadow: 0 0 24px color-mix(in srgb, var(--brick-tint) 45%, transparent); } }
+    .timeline li.enter { animation: enter 420ms cubic-bezier(.16, 1, .3, 1) both; }
+    @keyframes enter { from { opacity: 0; transform: translateX(-8px); } }
+    .progress::-webkit-progress-value { background: linear-gradient(90deg, var(--accent), var(--cyan)); border-radius: 99px; }
+    .progress::-webkit-progress-bar { background: var(--surface); border-radius: 99px; }
+    @media (prefers-reduced-motion: reduce) {
+      .stat-value.bump, .brick.done-flash, .brick.receive, .timeline li.enter { animation: none !important; }
+      .brick::after, header.bar { transition: none; }
+    }
+
+    /* Narrow IDE side panels */
+    @media (max-width: 520px) {
+      .subtitle, .pipeline-header .live-flow-tag { display: none; }
+      .brand-mark { width: 32px; height: 32px; }
+      .summary { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin-top: 12px; }
+      .summary .stat-card { padding: 9px 8px 8px; border-radius: 12px; }
+      .summary .stat-sub:not(#token-usage), .summary .stat-badge { display: none; }
+      .summary .stat-label { font-size: .62rem; letter-spacing: .04em; }
+      .summary .stat-value { font-size: 1.3rem; line-height: 1.25; }
+      .summary .stat-tokens { grid-column: 1 / -1; }
+      .pipeline-wrap { padding: 10px; }
+      .lane { grid-template-columns: 1fr; gap: 6px; }
+      .brick { display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; align-items: center; column-gap: 10px; padding: 7px 10px; }
+      .brick .glyph { grid-row: 1 / 3; height: 32px; margin: 0; }
+      .brick-head { grid-column: 2; margin: 0; }
+      .brick-description { grid-column: 2; grid-row: 2; font-size: .74rem; }
+      .brick-state { grid-column: 3; grid-row: 1 / 3; margin: 0; }
+      .kbd { display: none; }
+      .panel { padding: 12px; }
+    }
+
+    /* Light theme: follows the host or ?theme=light */
+    :root[data-theme="light"] {
+      color-scheme: light;
+      --bg: #f3f6f9; --surface: #ffffff; --panel: #ffffff; --panel-2: #edf2f6;
+      --border: rgba(24, 44, 64, 0.14); --border-strong: rgba(24, 44, 64, 0.3);
+      --text: #0c1620; --muted: #4c6072; --accent: #08936a; --cyan: #0a77a3;
+      --warm: #9a5b00; --violet: #6a48cc; --danger: #c22a4a;
+    }
+    [data-theme="light"] body {
+      background: radial-gradient(960px 480px at 10% -6%, rgba(8, 147, 106, 0.08), transparent 58%),
+        radial-gradient(840px 440px at 90% -10%, rgba(10, 119, 163, 0.08), transparent 58%), var(--bg);
+    }
+    [data-theme="light"] body::before { background-image: radial-gradient(rgba(12, 22, 32, 0.035) 1px, transparent 1px); }
+    [data-theme="light"] h1 { background-image: linear-gradient(120deg, #0c1620 35%, #08936a 80%, #0a77a3 100%); }
+    [data-theme="light"] .stat-card, [data-theme="light"] .pipeline-wrap, [data-theme="light"] .panel {
+      background: linear-gradient(180deg, #ffffff, #f8fafc); box-shadow: 0 6px 18px rgba(24, 44, 64, 0.08);
+    }
+    [data-theme="light"] .stat-card.stat-attention[data-alert="true"] { background: linear-gradient(160deg, #fde9ed, #ffffff); }
+    [data-theme="light"] .pill, [data-theme="light"] .handoff-banner, [data-theme="light"] .handoff,
+    [data-theme="light"] .kbd, [data-theme="light"] .brick-state, [data-theme="light"] .stat-badge,
+    [data-theme="light"] .handoff-node { background: rgba(12, 22, 32, 0.04); border-color: var(--border); }
+    [data-theme="light"] .handoff-banner[data-active="true"] { background: linear-gradient(90deg, #e3f5ee, #e4f1f8); }
+    [data-theme="light"] .chip[aria-pressed="true"] { background: #e3f5ee; }
+    [data-theme="light"] .brick { --status-surface: #f4f7fa; box-shadow: 0 3px 10px rgba(24, 44, 64, 0.08); }
+    [data-theme="light"] .brick[data-state="running"], [data-theme="light"] .brick[data-state="complete"] {
+      --status-ink: #087a57; --status-edge: rgba(8, 147, 106, 0.5); --status-surface: #e4f6ef;
+    }
+    [data-theme="light"] .brick[data-state="error"] { --status-ink: #b4223f; --status-edge: rgba(194, 42, 74, 0.5); --status-surface: #fbe8ec; }
+    [data-theme="light"] .pill[data-state="active"] { background: #e3f5ee; }
+    [data-theme="light"] header.bar[data-stuck="true"] { box-shadow: 0 8px 20px rgba(24, 44, 64, 0.08); }
   </style>
 </head>
 <body>
   <main>
+    <div id="top-sentinel" aria-hidden="true"></div>
+    <p id="announcer" class="sr-only" aria-live="polite"></p>
     <header class="bar">
       <div class="brand">
         <div class="brand-mark" aria-hidden="true">
@@ -348,6 +455,7 @@
       </div>
       <div class="controls">
         <span id="connection" class="pill" role="status">Connecting</span>
+        <button id="reconnect" type="button" hidden>Reconnect</button>
         <button id="pause" type="button">Pause updates</button>
       </div>
     </header>
@@ -373,7 +481,7 @@
         <strong id="resolved-count" class="stat-value" role="status" aria-atomic="true">—</strong>
         <span class="stat-sub">Earlier failures cleared by retries</span>
       </article>
-      <article id="token-savings" class="stat-card stat-tokens token-savings">
+      <article id="token-savings" class="stat-card stat-tokens token-savings" data-empty="true">
         <div class="stat-label"><span>Token savings</span><span class="stat-badge">Usage</span></div>
         <strong class="stat-value" id="tokens-saved">Not measured</strong>
         <span class="stat-sub" id="token-pairs">Waiting for a measured pair</span>
@@ -476,6 +584,7 @@
           <h2 id="brick-detail-title"></h2>
           <button id="copy-brick-cmd" type="button" class="copy-cmd">Copy command</button>
         </div>
+        <input id="copy-fallback" class="search" type="text" readonly aria-label="Command to copy" hidden>
         <ul id="brick-work" class="timeline"></ul>
       </section>
       <section id="handoffs" class="panel" hidden aria-labelledby="handoffs-title">
@@ -510,13 +619,54 @@
     </section>
 
     <footer class="bar">
-      <p>Local telemetry · adaptive 350ms active refresh · command output stays in the terminal</p>
+      <p>Local telemetry · adaptive 350ms active refresh · command output stays in the terminal · works in IDE and agent browser panes</p>
       <a id="github-star" class="star" href="https://github.com/zrk222/code-factory" target="_blank" rel="noopener noreferrer" hidden>Star Code Factory on GitHub</a>
     </footer>
   </main>
   <script>
     "use strict";
     const token = __FACTORY_TOKEN__;
+    const themeQuery = matchMedia("(prefers-color-scheme: light)");
+    const requestedTheme = new URLSearchParams(location.search).get("theme");
+    function applyTheme() {
+      const theme = requestedTheme === "light" || requestedTheme === "dark" ? requestedTheme : themeQuery.matches ? "light" : "dark";
+      document.documentElement.dataset.theme = theme;
+    }
+    applyTheme();
+    themeQuery.addEventListener?.("change", applyTheme);
+    const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+    const announcer = document.getElementById("announcer");
+    const announce = text => { if (announcer.textContent !== text) announcer.textContent = text; };
+    const headerBar = document.querySelector("header.bar");
+    if ("IntersectionObserver" in window) {
+      new IntersectionObserver(([entry]) => { headerBar.dataset.stuck = String(!entry.isIntersecting); })
+        .observe(document.getElementById("top-sentinel"));
+    }
+    function setCount(element, value, label = String(value)) {
+      if (element.textContent === label) return;
+      const from = Number(String(element.textContent).replace(/[^0-9-]/g, ""));
+      element.classList.remove("bump");
+      if (reducedMotion.matches || !Number.isFinite(from) || element.textContent === "—" || Math.abs(value - from) > 500) {
+        element.textContent = label;
+      } else {
+        const start = performance.now();
+        const step = now => {
+          const t = Math.min(1, (now - start) / 450);
+          element.textContent = t < 1 ? countFormat.format(Math.round(from + (value - from) * (1 - (1 - t) ** 3))) : label;
+          if (t < 1) requestAnimationFrame(step);
+        };
+        requestAnimationFrame(step);
+        void element.offsetWidth;
+        element.classList.add("bump");
+      }
+    }
+    function flash(element, name) {
+      if (reducedMotion.matches) return;
+      element.classList.remove(name);
+      void element.offsetWidth;
+      element.classList.add(name);
+      element.addEventListener("animationend", () => element.classList.remove(name), {once: true});
+    }
     const cards = Array.from(document.querySelectorAll("[data-brick]"));
     const links = Array.from(document.querySelectorAll("[data-link]"));
     const names = Object.fromEntries(cards.map(card => [card.dataset.brick, card.querySelector(".brick-title").textContent]));
@@ -549,7 +699,8 @@
     const handoffBannerChain = document.getElementById("handoff-banner-chain");
     const countFormat = new Intl.NumberFormat();
     const elapsed = ms => Number.isFinite(ms) ? (ms >= 1000 ? (ms / 1000).toFixed(2) + " s" : Math.round(ms) + " ms") : "—";
-    const host = { codex: "Codex", claude: "Claude Code", junie: "Junie", terminal: "Terminal" };
+    const host = { codex: "Codex", claude: "Claude Code", junie: "Junie", jetbrains: "JetBrains",
+      muse: "Muse", opencode: "OpenCode", vscode: "VS Code", terminal: "Terminal" };
     const stageBrick = { spec: "specline", specline: "specline", forge: "forge", forgeline: "forge",
       hsf: "hsf", "harness-factory": "hsf", prestige: "prestige", "prestige-design": "prestige",
       appforge: "appforge", factory: "factory", factoryline: "factory" };
@@ -562,6 +713,7 @@
     let searchQuery = "";
     let isActive = false;
     let shownHandoffs = new Set();
+    let paintedOperations = null;
 
     function selectBrick(brick) {
       selected = brick;
@@ -582,7 +734,14 @@
           copyCmdBtn.textContent = "Copied!";
           setTimeout(() => { if (selected) copyCmdBtn.textContent = "Copy: " + commands[selected]; }, 1200);
         } catch {
-          copyCmdBtn.textContent = cmd;
+          const fallback = document.getElementById("copy-fallback");
+          fallback.value = cmd;
+          fallback.hidden = false;
+          fallback.focus();
+          fallback.select();
+          let copied = false;
+          try { copied = document.execCommand("copy"); } catch { copied = false; }
+          copyCmdBtn.textContent = copied ? "Copied!" : "Press Ctrl+C to copy";
         }
       });
     }
@@ -603,8 +762,12 @@
         return;
       }
       if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (/^(INPUT|TEXTAREA|SELECT)$/.test(event.target?.tagName) || event.target?.isContentEditable) return;
       if (event.key === "/") { event.preventDefault(); searchInput.focus(); return; }
-      if (event.key === " ") { event.preventDefault(); pause.click(); return; }
+      if (event.key === " ") {
+        if (/^(BUTTON|A)$/.test(event.target?.tagName)) return;
+        event.preventDefault(); pause.click(); return;
+      }
       const idx = Number(event.key) - 1;
       if (idx >= 0 && idx < cards.length) {
         selectBrick(cards[idx].dataset.brick);
@@ -758,7 +921,10 @@
         const path = document.createElementNS(arrow.namespaceURI, "path");
         arrow.setAttribute("aria-hidden", "true");
         arrow.setAttribute("viewBox", "0 0 32 14");
-        arrow.setAttribute("class", !shownHandoffs.has(transfer.started_at) && Date.now() - Date.parse(transfer.started_at) < 4000 ? "handoff-arrow arrived" : "handoff-arrow");
+        const fresh = !shownHandoffs.has(transfer.started_at) && Date.now() - Date.parse(transfer.started_at) < 4000;
+        arrow.setAttribute("class", fresh ? "handoff-arrow arrived" : "handoff-arrow");
+        const target = cards.find(card => card.dataset.brick === brickOf(transfer.to_module));
+        if (fresh && target) flash(target, "receive");
         path.setAttribute("d", "M1 7h28m-6-5 6 5-6 5");
         arrow.append(path);
         row.append(from, arrow, to);
@@ -783,6 +949,7 @@
         ? countFormat.format(savings.pairs) + " of " + countFormat.format(savings.recorded_pairs) + " pairs measured"
         : "Waiting for a measured pair";
       tokenTotals.hidden = !measured;
+      tokenSavings.dataset.empty = String(!measured && !exact && !(savings?.recorded_pairs > 0));
       if (measured) {
         const withFactory = countFormat.format(BigInt(savings.with_factory_tokens));
         const withoutFactory = countFormat.format(BigInt(savings.without_factory_tokens));
@@ -811,9 +978,15 @@
         empty.textContent = rows.length ? "No commands match the current filter." : "Waiting for the first local command.";
       }
       const list = document.createDocumentFragment();
+      const seen = new Set();
       for (const row of filtered) {
-        list.append(commandLine((names[row.brick] || row.brick) + " · " + row.action, row));
+        const item = commandLine((names[row.brick] || row.brick) + " · " + row.action, row);
+        const key = row.id || row.started_at || ((row.brick || "") + row.action);
+        seen.add(key);
+        if (paintedOperations && !paintedOperations.has(key)) item.classList.add("enter");
+        list.append(item);
       }
+      paintedOperations = seen;
       operations.replaceChildren(list);
     }
     function paintBricks(latestCommands, activeCommands, live, current) {
@@ -836,6 +1009,11 @@
         const needsAttention = ["failed", "interrupted", "stale"].includes(result);
         const state = working ? "running" : result === "ok" ? "complete" : needsAttention ? "error" : "idle";
         if (needsAttention) attention++;
+        if (card.dataset.state === "running" && state === "complete") {
+          flash(card, "done-flash");
+          announce(names[brick] + " finished");
+        }
+        if (card.dataset.state !== "running" && state === "running") announce(names[brick] + " started");
         card.dataset.state = state;
         card.dataset.running = String(working);
         const label = card.querySelector(".brick-state");
@@ -846,7 +1024,8 @@
       }
       const label = `${attention} ${attention === 1 ? "brick needs" : "bricks need"} attention`;
       if (attentionCount.textContent !== String(attention)) {
-        attentionCount.textContent = attention;
+        if (attention > Number(attentionCount.textContent || 0)) announce(label);
+        setCount(attentionCount, attention);
         attentionCount.setAttribute("aria-label", label);
       }
       attentionCard.dataset.alert = String(attention > 0);
@@ -868,13 +1047,13 @@
       lastPaint = [rows, live, data.issue_history || rows];
       const running = Object.values(data.active_by_brick);
       const completed = rows.filter(row => row.status === "finished" && row.exit_code === 0).length;
-      runningCount.textContent = running.length;
-      completeCount.textContent = completed;
+      setCount(runningCount, running.length);
+      setCount(completeCount, completed, countFormat.format(completed));
       const resolved = (data.resolved_commands ?? 0) + (live?.resolved_stages ?? 0);
       const resolvedLabel = countFormat.format(resolved);
       if (resolvedCount.textContent !== resolvedLabel) {
         resolvedCount.setAttribute("aria-label", resolvedLabel + (resolved === 1 ? " issue resolved" : " issues resolved"));
-        resolvedCount.textContent = resolvedLabel;
+        setCount(resolvedCount, resolved, resolvedLabel);
       }
       failureHistory.textContent = "Historical command failures · " + countFormat.format(data.failed_commands);
       stageFailureHistory.hidden = !live?.failed_stages;
@@ -899,11 +1078,25 @@
           progress.max = live.planned_stages;
           progress.value = done;
         }
+        const ringBrick = current && brickOf(current.module);
+        for (const card of cards) {
+          const ringed = Boolean(ringBrick === card.dataset.brick && live.planned_stages > 0);
+          card.dataset.ring = String(ringed);
+          if (ringed) card.style.setProperty("--ring", String(Math.min(1, done / live.planned_stages)));
+        }
       }
       paintDetail(rows, live);
       paintHandoffs(live, rows);
       paintOperations(rows);
     }
+    let failures = 0;
+    const reconnect = document.getElementById("reconnect");
+    reconnect.addEventListener("click", () => {
+      failures = 0;
+      clearTimeout(timer);
+      signal("idle", "Connecting");
+      poll();
+    });
     async function poll() {
       if (inFlight || paused || document.hidden) return;
       inFlight = true;
@@ -912,15 +1105,20 @@
         if (!response.ok) throw new Error("Activity unavailable");
         const data = await response.json();
         if (!paused) paint(data);
+        failures = 0;
+        reconnect.hidden = true;
       } catch {
         if (!paused) {
           isActive = false;
-          signal("offline", "Viewer offline · run attach again");
+          failures++;
+          signal("offline", failures > 3 ? "Viewer offline · run factory live --attach" : "Reconnecting…");
+          reconnect.hidden = false;
           for (const card of cards) card.dataset.running = "false";
         }
       } finally {
         inFlight = false;
-        if (!paused && !document.hidden) timer = setTimeout(poll, isActive ? 350 : 1800);
+        const retry = failures ? Math.min(15000, 1800 * 2 ** (failures - 1)) : isActive ? 350 : 1800;
+        if (!paused && !document.hidden) timer = setTimeout(poll, retry);
       }
     }
     setInterval(() => {

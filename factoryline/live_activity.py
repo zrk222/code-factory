@@ -313,7 +313,16 @@ def request_stop(root: Path) -> dict[str, Any]:
 
 
 BRICKS = ("factory", "specline", "forge", "hsf", "prestige", "appforge")
-HOSTS = ("codex", "claude", "junie", "terminal")
+HOSTS = (
+    "codex",
+    "claude",
+    "junie",
+    "jetbrains",
+    "muse",
+    "opencode",
+    "vscode",
+    "terminal",
+)
 OPERATION_SCHEMA = "factory.live-operation.v1"
 OPERATION_LIMIT = 128
 STALE_RETENTION_SECONDS = 86400

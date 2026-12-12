@@ -3783,3 +3783,65 @@ def test_studio_dashboard_surfaces_prestige_and_appforge_depth(tmp_path):
     assert "Prestige design quality" in page
     assert "AppForge iOS delivery readiness" in page
     assert "renderBrickDepth(payload.prestige,payload.appforge)" in page
+
+
+def test_live_viewer_can_be_embedded_by_ide_panes_but_studio_cannot(tmp_path):
+    import http.client
+    from threading import Thread
+    from http.server import ThreadingHTTPServer
+    from factoryline.live_activity import HOSTS
+    from factoryline.studio import ACTIVITY_FRAME_ANCESTORS, _ActivityHandler
+
+    assert {"jetbrains", "muse", "opencode", "vscode"} <= set(HOSTS)
+    assert "*" not in ACTIVITY_FRAME_ANCESTORS.split()
+    assert "https:" not in ACTIVITY_FRAME_ANCESTORS
+    handler = type(
+        "EmbedActivity",
+        (_ActivityHandler,),
+        {"studio_root": tmp_path, "studio_token": "local-proof"},
+    )
+    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        connection = http.client.HTTPConnection(
+            "127.0.0.1", server.server_port, timeout=2
+        )
+        try:
+            connection.request("GET", "/activity?theme=light")
+            response = connection.getresponse()
+            assert response.status == 200
+            body = response.read().decode()
+            policy = response.getheader("Content-Security-Policy")
+            assert f"frame-ancestors {ACTIVITY_FRAME_ANCESTORS}" in policy
+            assert "vscode-webview:" in policy
+            assert response.getheader("X-Frame-Options") is None
+            assert 'id="reconnect"' in body
+            assert 'id="copy-fallback"' in body
+            assert 'aria-live="polite"' in body
+            assert ':root[data-theme="light"]' in body
+            assert "@media (max-width: 520px)" in body
+            assert 'data-empty="true"' in body
+            assert 'opencode: "OpenCode"' in body
+            connection.request("POST", "/api/activity/stop")
+            response = connection.getresponse()
+            assert response.status == 405
+            response.read()
+        finally:
+            connection.close()
+            server.shutdown()
+            thread.join(timeout=2)
+
+    server, token = create_server(tmp_path)
+    thread = Thread(target=server.serve_forever)
+    thread.start()
+    connection = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=2)
+    try:
+        connection.request("GET", "/")
+        response = connection.getresponse()
+        response.read()
+        assert "frame-ancestors 'none'" in response.getheader("Content-Security-Policy")
+        assert response.getheader("X-Frame-Options") == "DENY"
+    finally:
+        connection.close()
+        server.shutdown()
+        thread.join(timeout=2)
