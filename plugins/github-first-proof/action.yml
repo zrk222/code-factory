@@ -118,5 +118,5 @@ runs:
       if: inputs.fail-on-miss == 'true' && steps.proof.outputs.verdict == 'MISSED'
       shell: bash
       run: |
-        echo "::error::First Proof: ${{ steps.proof.outputs.caught }} of ${{ steps.proof.outputs.total }} deliberate breaks were caught. See the PR comment for the test to strengthen."
+        echo "::error::First Proof missed a deliberate break. See the job summary for the test to strengthen."
         exit 1

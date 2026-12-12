@@ -4719,7 +4719,7 @@ def test_first_proof_github_action_is_pasteable_and_privacy_safe():
     assert not any("uses" in step for step in steps)
     script = "\n".join(step.get("run", "") for step in steps)
     assert "--comment-out" in script and "<!-- factoryline-first-proof -->" in script
-    assert "${{ github" not in script
+    assert "${{" not in script
     post = next(step for step in steps if "GH_TOKEN" in step.get("env", {}))
     assert "head.repo.full_name == github.repository" in post["if"]
     assert "github-actions[bot]" in post["run"]
