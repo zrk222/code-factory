@@ -681,60 +681,6 @@ def _copy_prd_approval(source: Path, target: Path) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
-def _prd_oracle_rules(draft: dict) -> dict:
-    def rule(identifier, statement):
-        return {
-            "id": identifier,
-            "statement": statement,
-            "origin": "human_confirmed",
-            "effect": "blocking",
-            "source_id": "prd-intent-draft",
-            "critical": True,
-        }
-
-    rows = draft["assertions"]
-    return {
-        "requirements": [
-            rule(name, item["statement"])
-            for name, item in draft["requirements"].items()
-        ],
-        "forbidden_behaviors": [
-            rule(item["id"], item["counterexample_reason"]) for item in rows
-        ],
-        "gates": [
-            {
-                **rule(item["id"], item["metric"]),
-                "comparison": "equals",
-                "value": json.dumps(item["expected"]),
-            }
-            for item in rows
-        ],
-        "negative_cases": [
-            rule(
-                item["id"],
-                f"{item['metric']} = {json.dumps(item['counterexample'], ensure_ascii=False)}",
-            )
-            for item in rows
-        ],
-        "invariants": [
-            rule(item["id"], f"Preserve the sealed assertion digest {item['sha256']}.")
-            for item in rows
-        ],
-        "tests": [
-            {**rule(item["id"], item["test"]), "path": item["test"].split("::", 1)[0]}
-            for item in rows
-        ],
-        "exceptions": [
-            {
-                **rule("waiver-boundary", "Signed waivers resolve intent review only."),
-                "source_id": "human-intent-approval",
-                "effect": "advisory",
-                "critical": False,
-            }
-        ],
-    }
-
-
 def _prd_oracle_sources(workspace, draft, draft_path, approval_path, approval_hashes):
     from .signed_receipts import bundle_path_for
 
@@ -775,6 +721,8 @@ def _prd_oracle_sources(workspace, draft, draft_path, approval_path, approval_ha
 def _prd_oracle_input(
     workspace, draft, draft_path, approval_path, approval_hashes, approval
 ):
+    from .prd_grill import prd_oracle_rules
+
     directory = (
         Path(".factory/prd-intents") / draft["draft_sha256"] / approval_hashes[0]
     )
@@ -813,7 +761,7 @@ def _prd_oracle_input(
         "sources": _prd_oracle_sources(
             workspace, draft, draft_path, approval_path, approval_hashes
         ),
-        **_prd_oracle_rules(draft),
+        **prd_oracle_rules(draft),
     }
 
 

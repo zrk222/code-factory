@@ -1656,7 +1656,7 @@ def native_execution_helpers():
 
 
 def credential_validation_helpers():
-    """Collect callable validators from the credential-related analysis modules while excluding imported callables."""
+    """Track validator definitions and the live effect aliases used by the sensor."""
     from . import (
         credential_endpoint_admission,
         credential_role_constructor_provider as credential_role_scope_bindings,
@@ -1664,6 +1664,7 @@ def credential_validation_helpers():
     from . import (
         finite_capture,
         semantic_credential_sensor,
+        security_effect_audit,
         primitive_observation_binding,
     )
 
@@ -1671,10 +1672,19 @@ def credential_validation_helpers():
         credential_role_scope_bindings,
         finite_capture,
         primitive_observation_binding,
+        security_effect_audit,
         *semantic_credential_sensor.validation_modules(),
     )
     return (
         *credential_endpoint_admission.validation_helpers(),
+        *(
+            getattr(semantic_credential_sensor, name)
+            for name, value in vars(security_effect_audit).items()
+            if callable(value)
+            and getattr(value, "__module__", None) == security_effect_audit.__name__
+            and hasattr(semantic_credential_sensor, name)
+            and getattr(semantic_credential_sensor, name) is not value
+        ),
         *(
             value
             for module in modules

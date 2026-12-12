@@ -1410,3 +1410,23 @@ def test_local_empty_class_helper_changes_invalidate_cached_observations(
     else:
         monkeypatch.setattr(original, "__code__", replacement.__code__)
     assert scanner._oracle_context_cache_key(tmp_path, [], {}) != before
+
+
+@pytest.mark.parametrize(
+    "name", ["_inert_method_body", "_closed_method_signature", "fixture_registration"]
+)
+def test_mock_helper_owner_rebinding_invalidates_oracle_cache(
+    tmp_path, monkeypatch, name
+):
+    from factoryline import fixture_scope_value_audit as owner
+    from factoryline import mock_fixture_provenance as facade
+    from factoryline import review_audits as scanner
+
+    original = getattr(facade, name)
+    assert getattr(owner, name) is original
+    before = scanner._oracle_context_cache_key(tmp_path, [], {})
+    with monkeypatch.context() as changes:
+        changes.setattr(owner, name, lambda *args: None)
+        assert getattr(facade, name) is original
+        assert scanner._oracle_context_cache_key(tmp_path, [], {}) != before
+    assert scanner._oracle_context_cache_key(tmp_path, [], {}) == before

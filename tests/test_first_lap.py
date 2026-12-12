@@ -1242,6 +1242,7 @@ def test_prd_intent_compiles_named_test_and_negative_case(tmp_path, capsys):
         pytest.skip("SpecLine companion is not installed")
     from argparse import ArgumentParser
     from factoryline.cli_domain import add_prd_intent_parsers
+    from factoryline.prd_grill import prd_oracle_rules
 
     parser = ArgumentParser()
     add_prd_intent_parsers(parser.add_subparsers(dest="prd_cmd", required=True))
@@ -1290,6 +1291,12 @@ def test_prd_intent_compiles_named_test_and_negative_case(tmp_path, capsys):
         "first_proof_evidence": None,
     }
     assert result["model_leads"][0]["status"] == "lead"
+    rules = prd_oracle_rules(result)
+    assert rules["requirements"][0]["id"] == row["requirement_id"]
+    assert rules["gates"][0]["value"] == "0"
+    assert rules["negative_cases"][0]["statement"] == "shipping_cents = 500"
+    assert rules["tests"][0]["path"] == "tests/test_checkout.py"
+    assert rules["exceptions"][0]["effect"] == "advisory"
     assert result["assertions"][0]["counterexample"] != row["expected"]
     assert (tmp_path / result["spec_path"]).is_file()
 

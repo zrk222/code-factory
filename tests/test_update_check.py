@@ -340,3 +340,92 @@ def test_update_manifest_rejects_wrong_channel_or_invalid_version() -> None:
 
     with pytest.raises(UpdateNotifierError, match="semantic version"):
         check_update_manifest("latest", _update_manifest())
+
+
+def test_update_command_uses_local_manifest_and_refuses_missing_file(tmp_path, capsys):
+    from factoryline.cli import main
+
+    path = tmp_path / "manifest.json"
+    args = [
+        "update",
+        "--manifest",
+        str(path),
+        "--installed-version",
+        "0.46.7",
+        "--json",
+    ]
+    assert main(args) == 1
+    assert json.loads(capsys.readouterr().out)["marker"] == "UPDATE_CHECK_REFUSED"
+    path.write_text(json.dumps(_update_manifest()), encoding="utf8")
+    assert main(args) == 0
+    assert json.loads(capsys.readouterr().out)["marker"] == "UPDATE_AVAILABLE"
+
+
+def test_update_fast_path_and_mcp_validate_once_with_identical_output(
+    tmp_path, monkeypatch, capsys
+):
+    from unittest.mock import Mock
+    from factoryline import cli, mcp, update_notifier as notices
+
+    path = tmp_path / "releases.json"
+    manifest = _update_manifest()
+    manifest["releases"].reverse()
+    path.write_text(json.dumps(manifest), encoding="utf8")
+    args = ["update", "--manifest", str(path), "--installed-version", "0.46.7"]
+    assert vars(cli.group_parser("update").parse_args(args)) == vars(
+        cli._build_parser().parse_args(args)
+    )
+    monkeypatch.setattr(
+        cli, "_build_parser", lambda *a, **kw: pytest.fail("full parser used")
+    )
+    validate = Mock(wraps=notices.validate_manifest)
+    monkeypatch.setattr(notices, "validate_manifest", validate)
+    assert cli.main([*args, "--json"]) == 0
+    notice = json.loads(capsys.readouterr().out)
+    assert notice["latest_version"] == "0.46.9"
+    assert validate.call_count == 1
+    reply = mcp._update_status(
+        tmp_path, {"manifest_path": path.name, "installed_version": "0.46.7"}
+    )
+    assert reply["notice"] == notice
+    assert validate.call_count == 2
+    manifest["releases"][0]["version"] = "invalid"
+    path.write_text(json.dumps(manifest), encoding="utf8")
+    with pytest.raises(UpdateNotifierError):
+        notices.read_manifest(path)
+    assert cli.main([*args, "--json"]) == 1
+    assert json.loads(capsys.readouterr().out)["marker"] == "UPDATE_CHECK_REFUSED"
+
+
+def test_update_interactive_guidance_preserves_pipe_marker(
+    tmp_path, monkeypatch, capsys
+):
+    import sys
+    from factoryline.update_notifier import run
+    from factoryline.cli import group_parser
+
+    path = tmp_path / "releases.json"
+    args = group_parser("update").parse_args(
+        ["update", "--manifest", str(path), "--installed-version", "0.46.7"]
+    )
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    assert run(args) == 1
+    assert "--manifest" in capsys.readouterr().out
+    path.write_text(json.dumps(_update_manifest()), encoding="utf8")
+    assert run(args) == 0
+    output = capsys.readouterr().out
+    assert "0.46.7" in output and "0.46.9" in output
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: False)
+    assert run(args) == 0
+    assert capsys.readouterr().out == "UPDATE_AVAILABLE\n"
+
+
+def test_check_manifest_file_rejects_duplicates_even_below_latest_version(tmp_path):
+    from factoryline.update_notifier import check_manifest_file
+
+    manifest = _update_manifest()
+    manifest["releases"].append(manifest["releases"][-1])
+    path = tmp_path / "releases.json"
+    path.write_text(json.dumps(manifest), encoding="utf8")
+    with pytest.raises(UpdateNotifierError, match="unique"):
+        check_manifest_file("0.46.7", path)

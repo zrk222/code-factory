@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- Janitor `guard` now finds the default key created by `factory ops janitor keygen`. The staged pre-commit hook can use it without `--signing-key` (#660).
+- Rust First Proof explains when the Git snapshot lacks a root `Cargo.lock` and how to add it (#660).
+- Moved the entitlement HTTP server out of the enterprise CLI, escaped line breaks in Stripe event logs, and passed configured MSVC library paths to SwiftPM on Windows (#660).
+- Signed-receipt CI downloads artifacts by run attempt. The full macOS suite runs in two parallel shards (#660, #661).
+- AppForge's `android-instrumentation` runner checks the installed build, run ID and named test result against device evidence. Added the `appforge-device-proof` workflow (#663).
+- Assembly now directs users to `factory appforge next --root .` for a missing mobile stage and shows that step before shipping (#663).
+- Muse can count successful authenticated REST audit reads when enabled and return signed `factory.muse.read.v1` receipts. Check them with `factory muse status` or declare `muse:scope` for Assembly verification (#662, #663).
+- Prepared FactoryLine 1.5.0 for VS Code and JetBrains (#659).
+- Isolated database evidence from package startup. Architecture checks reuse unchanged module summaries within a process and recheck import cycles after every edit (#664).
+- Improved the local update check. The terminal shows both versions and a recovery hint for missing manifests. CLI and MCP validate the same manifest once per request.
+
 ## 0.52.7 (2026-12-11)
 
 - Ship a signed offline application bundle with FactoryLine, SpecLine, ForgeLine, HSF, Prestige and AppForge for CPython 3.11.
