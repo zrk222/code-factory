@@ -2807,8 +2807,6 @@ sys.exit(code if seen["loaded"] or code != 0 else 86)
 
 
 def _first_proof_flip_ops() -> dict[type, type]:
-    import ast
-
     pairs = [
         (ast.Gt, ast.LtE),
         (ast.Lt, ast.GtE),
@@ -2824,8 +2822,6 @@ def _first_proof_flip_ops() -> dict[type, type]:
 
 def _first_proof_site_kind(node: Any, flips: dict[type, type]) -> int | None:
     """0 = comparison, 1 = and/or, 2 = non-None return; None when not mutable."""
-    import ast
-
     if isinstance(node, ast.Compare) and type(node.ops[0]) in flips:
         return 0
     if isinstance(node, ast.BoolOp):
@@ -2838,8 +2834,6 @@ def _first_proof_site_kind(node: Any, flips: dict[type, type]) -> int | None:
 
 def first_proof_mutation_sites(func: Any) -> list[dict[str, Any]]:
     """Mutable sites in one function: walk index, kind and absolute line number."""
-    import ast
-
     flips = _first_proof_flip_ops()
     sites = []
     for index, node in enumerate(ast.walk(func)):
@@ -2854,8 +2848,6 @@ def first_proof_apply_site(
     source: str, func: Any, site: dict[str, Any]
 ) -> tuple[str, str, str]:
     """Return (original, broken, new module source) for one mutation site."""
-    import ast
-
     clone = copy.deepcopy(func)
     node = list(ast.walk(clone))[site["index"]]
     before = ast.unparse(node)
@@ -2919,8 +2911,6 @@ def _first_proof_imports(
     tree: Any, root: Path, test_path: Path
 ) -> dict[str, tuple[Path, str, Path]]:
     """Map names a test can call to (module file, function, import root)."""
-    import ast
-
     bases = _first_proof_bases(root, test_path)
     names: dict[str, tuple[Path, str, Path]] = {}
     for node in tree.body:
@@ -2940,8 +2930,6 @@ def _first_proof_imports(
 def _first_proof_calls(
     test: Any, names: dict[str, tuple[Path, str, Path]]
 ) -> list[tuple[Path, str, Path]]:
-    import ast
-
     calls: list[tuple[Path, str, Path]] = []
     for node in ast.walk(test):
         func = node.func if isinstance(node, ast.Call) else None
@@ -2956,8 +2944,6 @@ def _first_proof_calls(
 
 def _first_proof_asserts(test: Any) -> bool:
     """A bare assert, or a unittest-style self.assert*/pytest.raises call."""
-    import ast
-
     for node in ast.walk(test):
         if isinstance(node, ast.Assert):
             return True
@@ -2970,8 +2956,6 @@ def _first_proof_asserts(test: Any) -> bool:
 
 
 def _first_proof_is_test_class(node: Any) -> bool:
-    import ast
-
     if not isinstance(node, ast.ClassDef):
         return False
     bases = {ast.unparse(base).rsplit(".", 1)[-1] for base in node.bases}
@@ -2979,8 +2963,6 @@ def _first_proof_is_test_class(node: Any) -> bool:
 
 
 def _first_proof_tests(tree: Any) -> list[tuple[str, Any]]:
-    import ast
-
     tests: list[tuple[str, Any]] = []
     for node in tree.body:
         if isinstance(node, ast.FunctionDef) and node.name.startswith("test"):
@@ -2995,8 +2977,6 @@ def _first_proof_tests(tree: Any) -> list[tuple[str, Any]]:
 
 
 def _first_proof_parse(path: Path, cache: dict[Path, Any]) -> Any:
-    import ast
-
     if path not in cache:
         try:
             text = path.read_text(encoding="utf-8")
@@ -3008,8 +2988,6 @@ def _first_proof_parse(path: Path, cache: dict[Path, Any]) -> Any:
 
 def _first_proof_function(module: Path, func_name: str, cache: dict[Path, Any]) -> Any:
     """The top-level function, if small enough to explain and has a mutable site."""
-    import ast
-
     parsed = _first_proof_parse(module, cache)
     tree = parsed[1] if parsed else None
     func = next(

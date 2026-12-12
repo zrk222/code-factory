@@ -4658,8 +4658,6 @@ def bind_fixed_program_workspace(
     audit, root, contexts, snapshots, files, source_bytes=None, imports=None
 ):
     """Bind the workspace builtin profile and source digest into each context, adding credential consumers only for complete snapshots."""
-    import json
-
     from .runtime_audit_integrity import workspace_builtin_profile
 
     profile = workspace_builtin_profile(snapshots, files)

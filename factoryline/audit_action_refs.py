@@ -3020,7 +3020,6 @@ def ast_dump_digest(node):
 def scan_workers(jobs):
     """Forked workers on Linux for four or more files; FACTORY_SCAN_WORKERS overrides the count."""
     import os
-    import threading
 
     if jobs < 4 or os.name != "posix" or os.uname().sysname != "Linux":
         return 1

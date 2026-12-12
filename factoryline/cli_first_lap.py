@@ -1992,8 +1992,6 @@ _CI_VARIABLES = (
 
 def _test_checks(root: Path) -> list[dict[str, Any]]:
     """First-proof runs on the caller's own tests, newest first."""
-    import json
-
     runs = sorted(
         (root / ".factory" / "adoption" / "first-proof").glob("*/activation.json")
     )
