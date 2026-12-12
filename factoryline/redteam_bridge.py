@@ -710,5 +710,12 @@ def run_cli(args: Any) -> int:
     except (ValueError, OSError) as exc:
         print(f"redteam: {exc}", file=sys.stderr)
         return 2
+    if args.redteam_cmd == "report" and code == 0:
+        from .live_activity import observe_bridge_report
+
+        try:
+            observe_bridge_report(workspace, result)
+        except (OSError, ValueError):
+            pass  # An absent or read-only Live workspace must not block delivery.
     print(json.dumps(result, indent=2) if args.json else _render(result))
     return code

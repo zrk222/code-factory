@@ -83,6 +83,12 @@ SpecLine and Prestige skills ship under `share/code-factory/skills` and live in
 the skill folders to your provider's configured skill directory if needed,
 then restart the session to find them through T3's skill picker.
 
+### RED-TEAM · 25-tool MCP security suite
+
+Use the optional [RED-TEAM bridge](https://github.com/zrk222/code-factory/blob/main/docs/EXTERNAL_RUNTIME_EVIDENCE.md#red-team-bridge) in the separate CLI to retrieve a brief and compare redacted reports in Graph Ops. Keep the service key out of prompts.
+
+**Free basic audit and two free deep reports per agent key.** This powerful suite stays private to limit misuse. Authorized reviews only. [See access options](https://github.com/zrk222/code-factory/blob/main/docs/EXTERNAL_RUNTIME_EVIDENCE.md#red-team-bridge).
+
 ## Use the packaged lead hunter
 
 For an authorized review with existing capture and score artifacts, ask your

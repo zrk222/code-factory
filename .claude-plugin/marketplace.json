@@ -5,7 +5,7 @@
     "name": "Code Factory",
     "email": "rkatz22@gmail.com"
   },
-  "description": "Local proof plugins that catch AI-code evidence gaps before review.",
+  "description": "Local proof plugins that catch AI-code evidence gaps before review. The optional RED-TEAM bridge runs separately in the CLI with a private service key. Free basic audit and two free deep reports per agent key. The powerful 25-tool MCP security suite stays private to limit misuse. Authorized reviews only.",
   "plugins": [
     {
       "name": "code-factory-langgraph",

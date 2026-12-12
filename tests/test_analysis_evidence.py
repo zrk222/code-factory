@@ -1039,6 +1039,7 @@ def _write_bundle(
     root: Path,
     run_id: str,
     *,
+    provider: str = "testsprite",
     test_id: str = "checkout-approval",
     artifact_name: str = "runtime.txt",
     verdict: str = "failed",
@@ -1048,7 +1049,7 @@ def _write_bundle(
     artifact.write_text(f"{run_id}:{verdict}\n", encoding="utf-8")
     bundle = {
         "schema": "factory.external-runtime-bundle.v1",
-        "provider": "testsprite",
+        "provider": provider,
         "project_id": "approval-tracker",
         "test_id": test_id,
         "run_id": run_id,
@@ -1106,11 +1107,17 @@ def test_tampered_artifact_fails_closed_without_receipt(tmp_path: Path):
     assert not (tmp_path / ".factory" / "external-evidence").exists()
 
 
-def test_diff_reports_deterministic_deltas_and_rejects_cross_test(tmp_path: Path):
-    left_bundle = _write_bundle(tmp_path, "run-left", artifact_name="left.txt")
+@pytest.mark.parametrize("provider", ["testsprite", "red-team"])
+def test_diff_reports_deterministic_deltas_and_rejects_cross_test(
+    tmp_path: Path, provider
+):
+    left_bundle = _write_bundle(
+        tmp_path, "run-left", provider=provider, artifact_name="left.txt"
+    )
     right_bundle = _write_bundle(
         tmp_path,
         "run-right",
+        provider=provider,
         artifact_name="right.txt",
         verdict="passed",
         failure_kind="none",
@@ -1118,13 +1125,13 @@ def test_diff_reports_deterministic_deltas_and_rejects_cross_test(tmp_path: Path
     left = import_external_runtime_bundle(
         tmp_path,
         left_bundle,
-        "testsprite",
+        provider,
         tmp_path / ".factory" / "external-evidence" / "left.json",
     )
     right = import_external_runtime_bundle(
         tmp_path,
         right_bundle,
-        "testsprite",
+        provider,
         tmp_path / ".factory" / "external-evidence" / "right.json",
     )
 
@@ -1139,12 +1146,16 @@ def test_diff_reports_deterministic_deltas_and_rejects_cross_test(tmp_path: Path
     assert all(value is False for value in diff["authority"].values())
 
     other_bundle = _write_bundle(
-        tmp_path, "run-other", test_id="different-test", artifact_name="other.txt"
+        tmp_path,
+        "run-other",
+        provider=provider,
+        test_id="different-test",
+        artifact_name="other.txt",
     )
     other = import_external_runtime_bundle(
         tmp_path,
         other_bundle,
-        "testsprite",
+        provider,
         tmp_path / ".factory" / "external-evidence" / "other.json",
     )
     incomparable = diff_external_runtime_receipts(

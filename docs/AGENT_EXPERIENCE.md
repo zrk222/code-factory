@@ -61,6 +61,12 @@ This candidate guidance is not evidence of installation, registry publication
 or a replacement of immutable public `0.48.1` packages. Required CI and versioned
 distribution gates remain separate.
 
+### RED-TEAM · 25-tool MCP security suite
+
+Use the optional [RED-TEAM bridge](https://github.com/zrk222/code-factory/blob/main/docs/EXTERNAL_RUNTIME_EVIDENCE.md#red-team-bridge) in the separate CLI to retrieve a brief and compare redacted reports in Graph Ops. Keep the service key out of prompts.
+
+**Free basic audit and two free deep reports per agent key.** This powerful suite stays private to limit misuse. Authorized reviews only. [See access options](https://github.com/zrk222/code-factory/blob/main/docs/EXTERNAL_RUNTIME_EVIDENCE.md#red-team-bridge).
+
 ## Connect your own Linear workspace
 
 The source candidate uses a public Code Factory OAuth application, so every CF

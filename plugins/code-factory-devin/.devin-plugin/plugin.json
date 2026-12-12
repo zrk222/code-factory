@@ -2,7 +2,7 @@
   "name": "code-factory-evidence",
   "displayName": "Code Factory Evidence",
   "version": "1.3.6",
-  "description": "Inspect signed claims and polyglot audit evidence while keeping release decisions human-owned",
+  "description": "Inspect signed claims and polyglot evidence in Devin. You decide when to ship. Optional RED-TEAM bridge via CLI. Private 25-tool MCP security suite to limit misuse. Authorized reviews only. Free basic audit and two free deep reports per agent key.",
   "shortDescription": "Read-only proof for AI-written code",
   "setup": {
     "notice": "Eight read-only tools inspect existing local evidence; they cannot run audits, approve, merge or release. Polyglot evidence requires separately configured native workers.",

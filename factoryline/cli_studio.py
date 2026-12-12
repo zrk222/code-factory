@@ -1007,13 +1007,19 @@ def _attach_activity(root: Path, directory: Path) -> str:
 
 def _live_action(arguments: list[str]) -> str:
     """Help and version probes never count as successful retries."""
-    from .live_activity import OPERATIONS
+    from .live_activity import BRIDGE_ACTIONS, OPERATIONS
 
     if "--help" in arguments or "-h" in arguments:
         return "help"
     if "--version" in arguments:
         return "version"
-    return next((arg for arg in arguments if arg in OPERATIONS), "command")
+    if arguments[:1] == ["redteam"]:
+        action = "-".join(arguments[:2])
+        return action if action in BRIDGE_ACTIONS else "command"
+    return next(
+        (arg for arg in arguments if arg in OPERATIONS and arg not in BRIDGE_ACTIONS),
+        "command",
+    )
 
 
 def _run_live_operation(

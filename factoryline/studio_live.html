@@ -301,6 +301,22 @@
       box-shadow: 0 6px 20px rgba(0, 0, 0, 0.24);
     }
     .panel-full { margin-top: 14px; }
+    .brief { border-left: 3px solid var(--cyan); }
+    .brief[data-phase="active"] { border-left-color: var(--accent); }
+    .brief[data-phase="review"] { border-left-color: var(--danger); }
+    .brief h2 { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    .brief a { color: var(--cyan); min-height: 44px; display: inline-flex; align-items: center; }
+    .brief a.primary { background: var(--accent); color: #072522; font-weight: 750;
+      border-radius: 10px; text-decoration: none; padding: 10px 16px; }
+    [data-theme="light"] .brief a.primary { background: #046746; color: #fff; }
+    [data-theme="light"] .brief a:not(.primary) { color: #075d83; }
+    .brief .details { line-height: 1.6; max-width: 74ch; }
+    .brief[data-phase="review"] .pill { color: var(--danger); }
+    .brief[data-phase="review"] .pill::before { background: var(--danger); }
+    .brief a.primary:hover { text-decoration: underline; }
+    .brief .actions { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; }
+    .brief .report { font-weight: 650; margin-top: 8px; }
+    .brief [hidden] { display: none; }
     .panel[hidden] { display: none; }
     .panel-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
     .filters { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
@@ -598,6 +614,20 @@
       <h2>Assembly stage</h2>
       <p id="assembly-stage" class="details"></p>
       <progress id="assembly-progress" class="progress" aria-label="Assembly stages closed" hidden></progress>
+    </section>
+
+    <section class="panel panel-full brief" id="bridge" aria-labelledby="bridge-title">
+      <div class="panel-head">
+        <h2 id="bridge-title">RED-TEAM · 25-tool MCP security suite <span id="bridge-status" class="pill" role="status">No activity yet</span></h2>
+        <div class="actions">
+          <a href="https://github.com/zrk222/code-factory/blob/main/docs/EXTERNAL_RUNTIME_EVIDENCE.md#red-team-bridge" target="_blank" rel="noopener noreferrer">How it works</a>
+          <a class="primary" id="bridge-request" href="mailto:rkatz22@gmail.com?subject=Code%20Factory%20RED-TEAM%20access">Request free access</a>
+        </div>
+      </div>
+      <p id="bridge-report" class="report" hidden></p>
+      <p class="details" id="bridge-offer">Free basic audit and two free deep reports per agent key. Pro adds repair guidance and retests beyond the trial.</p>
+      <p class="details">This powerful suite stays private to limit misuse. Authorized reviews only.</p>
+      <p class="details" id="bridge-privacy">Opens an email to rkatz22@gmail.com. No project data is attached.</p>
     </section>
 
     <section class="panel panel-full" aria-labelledby="operations-title">
@@ -1042,7 +1072,53 @@
       }
       return [...stages.values()];
     }
+    let lastBridge = "";
+    function paintBridge({ latest, brief } = {}) {
+      const signature = JSON.stringify([latest?.action, latest?.status, latest?.exit_code, brief]);
+      if (lastBridge === signature) return;
+      lastBridge = signature;
+      const panel = document.getElementById("bridge");
+      const status = document.getElementById("bridge-status");
+      const report = document.getElementById("bridge-report");
+      const request = document.getElementById("bridge-request");
+      const name = ({
+        "redteam-doctor": "Service check", "redteam-wire": "Setup", "redteam-status": "Configuration",
+        "redteam-submit": "Job submission", "redteam-report": "Report retrieval",
+        "redteam-jobs": "Job list", "redteam-call": "Service request", "redteam-drop-zone": "Report location"
+      })[latest?.action];
+      const running = latest?.status === "running";
+      const ok = latest?.status === "finished" && latest.exit_code === 0;
+      panel.dataset.phase = !name ? "idle" : running || ok ? "active" : "review";
+      let state = running ? "Running" : ok ? "Complete" : "Needs attention";
+      if (ok && latest.action === "redteam-submit") state = "Submitted · awaiting report";
+      status.dataset.state = ok || running ? "active" : "idle";
+      const label = name ? name + " · " + state : "No activity yet";
+      if (status.textContent !== label) status.textContent = label;
+      report.hidden = !brief;
+      if (brief) {
+        const tier = ({pro: "Pro", free: "Basic", "free-trial": "Trial"})[brief.tier] || "Report";
+        const when = new Date(brief.received_at).toLocaleString();
+        report.textContent = "Last report · " + tier + " · " + countFormat.format(brief.items)
+          + (brief.items === 1 ? " item" : " items") + " · " + when;
+      }
+      const pro = brief?.tier === "pro";
+      const upgrade = brief?.tier === "free" || brief?.tier === "free-trial";
+      request.hidden = pro;
+      request.textContent = upgrade ? "Request Pro access" : "Request free access";
+      request.href = "mailto:rkatz22@gmail.com?subject=" + encodeURIComponent(
+        "Code Factory RED-TEAM " + (upgrade ? "Pro" : "free") + " access request");
+      document.getElementById("bridge-offer").textContent = pro
+        ? "Review your brief in the terminal. Compare redacted reports in Graph Ops after a repair."
+        : brief?.tier === "free"
+          ? "Basic audits stay free. Get repair guidance and retests with Pro."
+          : "Free basic audit and two free deep reports per agent key. Pro adds repair guidance and retests beyond the trial.";
+      document.getElementById("bridge-privacy").textContent = pro
+        ? "Local summary only · No report contents, targets or keys."
+        : "Opens an email to rkatz22@gmail.com. No project data is attached.";
+    }
+
     function paint(data) {
+      paintBridge(data.redteam);
       const {operations: rows, assembly: live, token_savings: savings} = data;
       paintTokenSavings(savings, data.token_usage);
       lastPaint = [rows, live, data.issue_history || rows];

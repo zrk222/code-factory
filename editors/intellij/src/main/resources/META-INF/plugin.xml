@@ -9,6 +9,8 @@
 <p>FactoryLine 1.5.0 pairs with Code Factory 0.52.7. Install the CLI from PyPI or the <a href="https://github.com/zrk222/code-factory/releases/tag/v0.52.7">signed offline app bundle</a>. Inspect findings and source-bound evidence beside the diff.</p>
 <p><a href="https://github.com/zrk222/code-factory/blob/main/docs/RECALL_PRECISION.md">Review coverage and benchmark evidence</a> for the separately installed CLI.</p>
 <p>Preview the updated Junie manifest before opting in to project-local guidance, MCP configuration and a read-only proof reviewer.</p>
+<h4>RED-TEAM · 25-tool MCP security suite</h4>
+<p>The optional <a href="https://github.com/zrk222/code-factory/blob/main/docs/EXTERNAL_RUNTIME_EVIDENCE.md#red-team-bridge">RED-TEAM bridge</a> in the separate CLI retrieves authorized review briefs from a private MCP service. Bring your own service key. Free basic audit and two free deep reports per agent key. This powerful suite stays private to limit misuse. Authorized reviews only. Compare reviewed reports in Graph Ops before and after a repair.</p>
 <h4>Start in your repository</h4>
 <p>Run <code>factory guide</code>, then <code>factory scan --root .</code>. Use Graph Ops to inspect evidence and choose the next action.</p>
 <p>FactoryLine is free. Optional paid features are not active in this Marketplace build. Use <strong>Tools | FactoryLine | Run First Proof</strong> for a local setup demonstration, not a repository assessment. The plugin does not upload project source or receipts.</p>

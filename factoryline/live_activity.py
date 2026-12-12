@@ -228,7 +228,9 @@ def activity_snapshot(
 ) -> dict[str, Any]:
     """Return one safe, current local activity projection for Studio surfaces."""
     path = Path(root).resolve() / ACTIVITY_RELATIVE_PATH
+    brief = _bridge_report(root)
     unavailable = {
+        "redteam_brief": brief,
         "schema": ACTIVITY_SCHEMA,
         "status": "idle",
         "available": False,
@@ -242,7 +244,7 @@ def activity_snapshot(
         return unavailable
     if not isinstance(value, dict) or value.get("schema") != ACTIVITY_SCHEMA:
         return unavailable
-    return _project_activity(value, stale_after_seconds)
+    return {**_project_activity(value, stale_after_seconds), "redteam_brief": brief}
 
 
 def _project_activity(value: dict, stale_after_seconds: float) -> dict[str, Any]:
@@ -326,7 +328,21 @@ HOSTS = (
 OPERATION_SCHEMA = "factory.live-operation.v1"
 OPERATION_LIMIT = 128
 STALE_RETENTION_SECONDS = 86400
+BRIDGE_ACTIONS = frozenset(
+    f"redteam-{name}"
+    for name in (
+        "wire",
+        "status",
+        "doctor",
+        "submit",
+        "jobs",
+        "report",
+        "call",
+        "drop-zone",
+    )
+)
 OPERATIONS = {
+    *BRIDGE_ACTIONS,
     "assemble",
     "architecture",
     "efficiency",
@@ -666,6 +682,50 @@ def _live_run_usage(root: Path, refresh_window: int) -> dict[str, Any]:
     }
 
 
+def _brief_fields(data: dict) -> dict:
+    """Project counts and a display tier only, including on untrusted disk reads."""
+    tier = data.get("tier")
+    count = data.get("items")
+    return {
+        "tier": tier if tier in ("free", "free-trial", "pro") else None,
+        "items": count if type(count) is int and 0 <= count <= 1_000_000 else None,
+    }
+
+
+def observe_bridge_report(root: Path, result: dict) -> None:
+    """Store only the latest returned brief in an existing Live workspace."""
+    payload = result.get("result")
+    if result.get("state") != "OK" or not isinstance(payload, dict):
+        return
+    findings = payload.get("findings")
+    if not isinstance(findings, list) or payload.get("status") not in (None, "DONE"):
+        return
+    tier = payload.get("tier")
+    if isinstance(tier, str) and tier.startswith("free-trial ("):
+        tier = "free-trial"
+    fields = _brief_fields({"tier": tier, "items": len(findings)})
+    write_live_record(
+        live_directory(root) / "bridge-report.json",
+        {"schema": "factory.live-brief.v1", "received_at": _now(), **fields},
+    )
+
+
+def _bridge_report(root: Path) -> dict | None:
+    try:
+        row = live_record(live_directory(root) / "bridge-report.json")
+    except (OSError, ValueError):
+        return None
+    when = _live_timestamp(row.get("received_at"))
+    fields = _brief_fields(row)
+    if (
+        row.get("schema") != "factory.live-brief.v1"
+        or not when
+        or fields["items"] is None
+    ):
+        return None
+    return {"received_at": when, **fields}
+
+
 def live_view_snapshot(root: Path) -> dict[str, Any]:
     """Project bounded state. Command arguments, logs, and source stay local."""
     try:
@@ -682,6 +742,17 @@ def live_view_snapshot(root: Path) -> dict[str, Any]:
     workspace = root.resolve()
     return {
         "operations": operations[:24],
+        "redteam": {
+            "latest": next(
+                (
+                    row
+                    for row in operations
+                    if row["action"] in BRIDGE_ACTIONS and row["brick"] == "factory"
+                ),
+                None,
+            ),
+            "brief": _bridge_report(workspace),
+        },
         "issue_history": [
             row
             for row in operations

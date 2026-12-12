@@ -1816,3 +1816,57 @@ def test_q9_offline_aggregate_is_derived_from_committed_receipts() -> None:
     assert aggregate["capped_subsample"]["hunter_v5_matches_full_packet"] is True
     assert aggregate["gaps"]["billed_cost"] is None
     assert aggregate["verdict"]["status"] == "unverified"
+
+
+def test_optional_bridge_previews_are_scoped_to_the_separate_service():
+    from xml.etree import ElementTree
+    from factoryline.redteam_bridge import EXPECTED_TOOLS_V2, FREE_FULL_PASSES
+
+    guide = (ROOT / "docs/EXTERNAL_RUNTIME_EVIDENCE.md").read_text(encoding="utf-8")
+    assert FREE_FULL_PASSES == 2
+    offer = "Free basic audit and two free deep reports per agent key."
+    assert "25-tool MCP security suite" in guide
+    assert "limit misuse" in guide and "authorized reviews" in guide
+    assert offer in guide
+    for name in ("studio_live.html", "studio_activity.html"):
+        page = (ROOT / "factoryline" / name).read_text(encoding="utf8")
+        assert "25-tool MCP security suite" in page
+        assert "limit misuse" in page and "authorized reviews" in page.lower()
+        assert offer in page and "Request Pro access" in page
+        assert "mailto:rkatz22@gmail.com" in page and "buy.stripe.com" not in page
+    assert "### RED-TEAM bridge" in guide
+    assert f"the {len(EXPECTED_TOOLS_V2)} required" in guide
+    assert "--allow-remote" in guide and "loopback" in guide
+    for path in (
+        "README.md",
+        "docs/OVERVIEW.md",
+        "docs/AGENT_EXPERIENCE.md",
+        "docs/T3_CODE.md",
+        "editors/vscode/README.md",
+        "editors/intellij/README.md",
+        "deploy/huggingface/README.md",
+        "deploy/huggingface/index.html",
+        "plugins/code-factory-langgraph/README.md",
+        "plugins/code-factory-opencode/README.md",
+        "plugins/code-factory-session-recorder/README.md",
+        "plugins/code-factory-deepseek-harness/README.md",
+        "editors/intellij/src/main/resources/META-INF/plugin.xml",
+        "plugins/code-factory-devin/.devin-plugin/plugin.json",
+        "plugins/muse-code-factory-audit/.muse-plugin/plugin.json",
+        ".zenodo.json",
+        ".claude-plugin/marketplace.json",
+    ):
+        text = (ROOT / path).read_text(encoding="utf-8")
+        if path.endswith(".json"):
+            text = json.loads(text)["description"]
+        else:
+            if path.endswith(".xml"):
+                text = ElementTree.fromstring(text).findtext("description")
+            assert "EXTERNAL_RUNTIME_EVIDENCE.md#red-team-bridge" in text, path
+        assert "RED-TEAM bridge" in text, path
+        assert "optional" in text.lower() and "private" in text.lower(), path
+        assert "25-tool MCP security suite" in text, path
+        assert offer in text, path
+        assert (
+            "limit misuse" in text.lower() and "authorized reviews" in text.lower()
+        ), path
