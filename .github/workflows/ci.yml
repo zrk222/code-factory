@@ -397,7 +397,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python -m pip install 'cryptography>=42,<50'
+          python -m pip install 'cryptography>=51.0.1,<52'
           key_dir="$(mktemp -d "$RUNNER_TEMP/janitor-key.XXXXXX")"
           trap 'rm -rf -- "$key_dir"' EXIT
           python -c 'import sys; from pathlib import Path; from factoryline.enterprise_receipts import generate_key_material; generate_key_material(out_dir=Path(sys.argv[1]), keyid="janitor-ci", identity="forge-ci", issuer="github-actions")' "$key_dir"

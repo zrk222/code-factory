@@ -58,7 +58,7 @@ classifiers = [
   "Topic :: Software Development :: Quality Assurance",
 ]
 dependencies = [
-  "cryptography>=42,<50",
+  "cryptography>=51.0.1,<52",
   "httpx>=0.28,<1",
   "PyYAML>=6,<7",
   "sqlglot==30.23.0",
@@ -104,7 +104,7 @@ compat = [
 ]
 pdf = ["reportlab>=4,<5"]
 sigstore = ["sigstore>=4.4,<5"]
-enterprise = ["cryptography>=42,<50"]
+enterprise = ["cryptography>=51.0.1,<52"]
 hosted = [
   "gunicorn>=23,<24; platform_system != 'Windows'",
   "psycopg[binary]>=3.2,<4",
