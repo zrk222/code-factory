@@ -668,7 +668,9 @@
         "tests/test_assembly_process.py::test_ci_runs_native_python_matrix_on_all_supported_host_families",
         "tests/test_assembly_process.py::test_ci_shards_keep_all_profiles_and_existing_bounds",
         "tests/test_assembly_process.py::test_ci_shard_seed_87_is_limited_to_ubuntu_primary_coverage",
-        "tests/test_assembly_process.py::test_ci_preserves_all_protected_status_identities"
+        "tests/test_assembly_process.py::test_ci_preserves_all_protected_status_identities",
+        "tests/test_audit_rule_search.py::test_search_inventory_matches_the_six_lane_source_count",
+        "tests/test_audit_rule_search.py::test_search_inventory_includes_process_rejection_conditions"
       ],
       "inputs": [
         ".github/workflows/ci.yml",
@@ -681,6 +683,7 @@
         "docs/evidence/scan-benchmark-20261212.json",
         "evidence/core-proof-review-request.json",
         "factoryline/adoption.py",
+        "factoryline/audit_rule_search.py",
         "factoryline/cli_bootstrap.py",
         "factoryline/cli_enterprise.py",
         "factoryline/cli_first_lap.py",
@@ -703,6 +706,7 @@
         "t3.json",
         "tests/test_adoption.py",
         "tests/test_assembly_process.py",
+        "tests/test_audit_rule_search.py",
         "tests/test_benchmark_lab.py",
         "tests/test_change_review.py",
         "tests/test_cli_bootstrap.py",

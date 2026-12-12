@@ -17,25 +17,26 @@ LANE_MODULES = {
 }
 
 
-def _source_crosscut_modules() -> tuple[str, ...]:
+def _source_inventory_policy() -> dict:
+    """Read the same literal policy as search without importing the package."""
     tree = ast.parse(
         (ROOT / "factoryline" / "audit_rule_search.py").read_text(encoding="utf-8")
     )
-    declaration = next(
-        node
+    names = {"_CROSSCUTTING_MODULES", "_NON_REJECTION_MARKERS", "_REJECTION_PREFIXES"}
+    return {
+        target.id: ast.literal_eval(node.value)
         for node in tree.body
         if isinstance(node, ast.Assign)
-        and any(
-            isinstance(target, ast.Name) and target.id == "_CROSSCUTTING_MODULES"
-            for target in node.targets
-        )
-    )
-    return tuple(ast.literal_eval(declaration.value))
+        for target in node.targets
+        if isinstance(target, ast.Name) and target.id in names
+    }
 
 
-CROSSCUT_MODULES = _source_crosscut_modules()
+_POLICY = _source_inventory_policy()
+CROSSCUT_MODULES = tuple(_POLICY["_CROSSCUTTING_MODULES"])
 NON_CONDITION_MODULES: set[str] = set()
-REJECTION_PREFIXES = ("E_", "RUNTIME_", "CROSS_", "HOLLOW_", "INCOMPLETE_")
+REJECTION_PREFIXES = _POLICY["_REJECTION_PREFIXES"]
+NON_REJECTION_MARKERS = _POLICY["_NON_REJECTION_MARKERS"]
 LANE_LABELS = {
     "stateful workflows": "Stateful workflows and business invariants",
     "tenant isolation": "Authorization and tenant isolation",
@@ -43,21 +44,6 @@ LANE_LABELS = {
     "consumer compatibility": "API and consumer compatibility",
     "migration integrity": "Database migration and data integrity",
     "performance and resources": "Performance, memory and resource regression",
-}
-NON_REJECTION_MARKERS = {
-    "ABSTAIN",
-    "FACTORY_SCAN_WORKERS",  # Cold-scan configuration, never a rejection code.
-    "BOUND_LOCAL_EVIDENCE",
-    "REGRESSION_GATES",
-    "PASS",
-    "FAIL",
-    "INCOMPLETE",
-    "STATEFUL_INVARIANTS_HELD",
-    "TENANT_MATRIX_HELD",
-    "RECOVERY_INVARIANTS_HELD",
-    "CONSUMER_CONTRACTS_HELD",
-    "MIGRATION_REHEARSAL_HELD",
-    "PERFORMANCE_AND_RESOURCES_HELD",
 }
 
 
