@@ -27,6 +27,11 @@
       "icon": "test"
     },
     {
+      "name": "Open AppForge designs",
+      "command": "factory live --root . --attach --page appforge",
+      "icon": "play"
+    },
+    {
       "name": "Open Code Factory activity",
       "command": "factory studio --activity --no-browser --root .",
       "icon": "play",

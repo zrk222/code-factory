@@ -2921,6 +2921,8 @@ class _StudioHandler(BaseHTTPRequestHandler):
     studio_token = ""
     activity_entrypoint = False
     status_payload: dict[str, Any] = {}
+    frame_ancestors = "'none'"
+    image_sources = "'self'"
 
     def _headers(self, status: int, content_type: str, content_length: int = 0) -> None:
         self.send_response(status)
@@ -2929,10 +2931,12 @@ class _StudioHandler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header(
             "Content-Security-Policy",
-            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'",
+            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; "
+            f"img-src {self.image_sources}; frame-ancestors {self.frame_ancestors}",
         )
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("X-Frame-Options", "DENY")
+        if self.frame_ancestors == "'none'":
+            self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
         if self.close_connection:
             self.send_header("Connection", "close")
@@ -3212,12 +3216,52 @@ class _StudioHandler(BaseHTTPRequestHandler):
         return
 
 
+def _appforge_gallery_html(token: str) -> str:
+    asset = (
+        Path(__file__).with_name("appforge_gallery.html").read_text(encoding="utf-8")
+    )
+    return asset.replace("__FACTORY_TOKEN__", json.dumps(token))
+
+
+_MEDIA_ID = re.compile(r"[A-Za-z0-9._-]{1,120}")
+
+
 def _activity_html(token: str) -> str:
     asset = Path(__file__).with_name("studio_live.html").read_text(encoding="utf-8")
     return asset.replace("__FACTORY_TOKEN__", json.dumps(token))
 
 
+# The activity viewer is read-only (POST is refused), so IDE and agent panes
+# may embed it. Only loopback pages and local webview schemes qualify; Studio,
+# which accepts writes, keeps frame-ancestors 'none'.
+ACTIVITY_FRAME_ANCESTORS = (
+    "'self' http://127.0.0.1:* http://localhost:* "
+    "vscode-webview: vscode-file: tauri: http://tauri.localhost"
+)
+
+
 class _ActivityHandler(_StudioHandler):
+    frame_ancestors = ACTIVITY_FRAME_ANCESTORS
+    image_sources = "'self' blob:"
+
+    def _serve_appforge_media(self, capture_id: str) -> None:
+        from .appforge_design import appforge_gallery_media
+
+        if not self._has_valid_token():
+            self._error(403, "TOKEN_REQUIRED", "valid Studio session token required")
+            return
+        found = (
+            appforge_gallery_media(self.studio_root, capture_id)
+            if _MEDIA_ID.fullmatch(capture_id)
+            else None
+        )
+        if found is None:
+            self._error(404, "NOT_FOUND", "No verified screenshot with that id")
+            return
+        body, content_type = found
+        self._headers(200, content_type, len(body))
+        self.wfile.write(body)
+
     def do_GET(self) -> None:
         from .live_activity import activity_identity
 
@@ -3228,10 +3272,18 @@ class _ActivityHandler(_StudioHandler):
         self.server.last_view = monotonic()
         if self.path == "/api/live/health":
             self._json(200, activity_identity(self.studio_root))
-        elif self.path in {"/", "/activity"}:
+        elif self.path.partition("?")[0] in {"/", "/activity"}:
             self._serve_html(_activity_html)
         elif self.path == "/api/live":
             self._serve_token_json(live_view_snapshot)
+        elif self.path.partition("?")[0] == "/appforge":
+            self._serve_html(_appforge_gallery_html)
+        elif self.path == "/api/appforge/gallery":
+            from .appforge_design import appforge_gallery_snapshot
+
+            self._serve_token_json(appforge_gallery_snapshot)
+        elif self.path.startswith("/api/appforge/media/"):
+            self._serve_appforge_media(self.path.removeprefix("/api/appforge/media/"))
         elif self.path == "/favicon.ico":
             self._serve_favicon()
         else:

@@ -7,6 +7,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from .protocol import APPFORGE_SHORT_NAMES
+
 COMMAND_GROUP = "revenue"
 OWNER = "revenue-appforge-maintainers"
 
@@ -438,34 +440,6 @@ _STAGE_INPUT_DEFAULTS = {
         "appforge-fastlane-capture",
         "--storefront-story",
     ): ".factory/appforge/storefront-story.json",
-}
-# `factory appforge <short>` reuses the `factory revenue <long>` parser and handler.
-APPFORGE_SHORT_NAMES = {
-    "init": "appforge-init",
-    "design": "appforge-design",
-    "kit": "evidence-kit",
-    "status": "appforge-status",
-    "next": "appforge-next",
-    "advance": "appforge-advance",
-    "native-surface": "appforge-native-surface",
-    "surface-matrix": "appforge-surface-matrix",
-    "app-review": "app-review-gate",
-    "store-media": "store-media-gate",
-    "storefront-story": "appforge-storefront-story",
-    "fastlane-capture": "appforge-fastlane-capture",
-    "submission-integrity": "appforge-submission-integrity",
-    "quality-audit": "quality-audit",
-    "oracle": "appforge-oracle",
-    "device-reality-intent": "device-reality-intent",
-    "device-reality": "device-reality-gate",
-    "eas": "appforge-eas",
-    "submission-assurance": "submission-assurance",
-    "rehearse": "appforge-rehearse",
-    "mobile-evidence": "appforge-mobile-evidence",
-    "ci-export": "appforge-ci-export",
-    "dossier": "appforge-dossier",
-    "outcomes": "appforge-outcomes",
-    "device-first-proof": "appforge-device-first-proof",
 }
 _APPFORGE_COMMANDS = frozenset(APPFORGE_SHORT_NAMES.values())
 

@@ -75,7 +75,7 @@ from .finite_capture import (
     finite_literal_eval_input_witness,  # noqa: F401
     finite_template_program_hashes,
 )
-from .provenance import _LiteralConsumers as _LiteralConsumers
+from .source_provenance import _LiteralConsumers as _LiteralConsumers
 from . import node_span as _source_span
 from . import node_span as _source_eval_span
 

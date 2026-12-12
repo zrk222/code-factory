@@ -95,3 +95,19 @@ fit. Your team controls approvals, merges and releases.
 ![SpecLine: requirements and checks. ForgeLine: scoped changes and tests. FactoryLine: evidence and human review.](assets/overview-workflow.svg)
 
 [Start here](START_HERE.md)
+
+### Matching findings across scans
+
+For static scan findings, save the old and new IDs together on the **same
+source revision**. In JSON the mapping is `legacy_finding_id` → `finding_id`.
+In SARIF use `partialFingerprints.factoryFindingLegacy/v1` →
+`partialFingerprints.factoryFinding/v1`. Migrate suppressions only on a unique
+match. If the old revision is unavailable or a match is ambiguous, review it
+manually. Historical receipts remain unchanged.
+
+The current ID binds the rule, file path, enclosing symbol, normalized span
+and occurrence number among identical matches. Comment-only edits and blank
+lines above a match preserve that ID. A file rename, symbol change or edit to
+the flagged code can change it. Adding an identical occurrence can renumber
+later duplicates. Source changes still change the scan receipt. Native workers
+retain their own identities under `factoryNativeIdentity/v1`.

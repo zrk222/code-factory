@@ -3783,3 +3783,252 @@ def test_studio_dashboard_surfaces_prestige_and_appforge_depth(tmp_path):
     assert "Prestige design quality" in page
     assert "AppForge iOS delivery readiness" in page
     assert "renderBrickDepth(payload.prestige,payload.appforge)" in page
+
+
+def test_live_viewer_can_be_embedded_by_ide_panes_but_studio_cannot(tmp_path):
+    import http.client
+    from threading import Thread
+    from http.server import ThreadingHTTPServer
+    from factoryline.live_activity import HOSTS
+    from factoryline.studio import ACTIVITY_FRAME_ANCESTORS, _ActivityHandler
+
+    assert {"jetbrains", "muse", "opencode", "vscode"} <= set(HOSTS)
+    assert "*" not in ACTIVITY_FRAME_ANCESTORS.split()
+    assert "https:" not in ACTIVITY_FRAME_ANCESTORS
+    handler = type(
+        "EmbedActivity",
+        (_ActivityHandler,),
+        {"studio_root": tmp_path, "studio_token": "local-proof"},
+    )
+    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        connection = http.client.HTTPConnection(
+            "127.0.0.1", server.server_port, timeout=2
+        )
+        try:
+            connection.request("GET", "/activity?theme=light")
+            response = connection.getresponse()
+            assert response.status == 200
+            body = response.read().decode()
+            policy = response.getheader("Content-Security-Policy")
+            assert f"frame-ancestors {ACTIVITY_FRAME_ANCESTORS}" in policy
+            assert "vscode-webview:" in policy
+            assert response.getheader("X-Frame-Options") is None
+            assert 'id="reconnect"' in body
+            assert 'id="copy-fallback"' in body
+            assert 'aria-live="polite"' in body
+            assert ':root[data-theme="light"]' in body
+            assert "@media (max-width: 520px)" in body
+            assert 'data-empty="true"' in body
+            assert 'opencode: "OpenCode"' in body
+            connection.request("POST", "/api/activity/stop")
+            response = connection.getresponse()
+            assert response.status == 405
+            response.read()
+        finally:
+            connection.close()
+            server.shutdown()
+            thread.join(timeout=2)
+
+    server, token = create_server(tmp_path)
+    thread = Thread(target=server.serve_forever)
+    thread.start()
+    connection = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=2)
+    try:
+        connection.request("GET", "/")
+        response = connection.getresponse()
+        response.read()
+        assert "frame-ancestors 'none'" in response.getheader("Content-Security-Policy")
+        assert response.getheader("X-Frame-Options") == "DENY"
+    finally:
+        connection.close()
+        server.shutdown()
+        thread.join(timeout=2)
+
+
+def _appforge_gallery_workspace(tmp_path):
+    import shutil
+    import struct
+    import zlib
+    from factoryline import compat_sha
+    from factoryline.appforge_design import compile_appforge_design
+
+    brief = tmp_path / "brief.json"
+    shutil.copy2(
+        Path(__file__).resolve().parents[1]
+        / "examples"
+        / "revenueforge"
+        / "appforge-design-brief.json",
+        brief,
+    )
+    compile_appforge_design(tmp_path, brief, Path(".factory/appforge/design"))
+
+    def chunk(kind, data):
+        body = kind + data
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
+
+    png = (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(b"\x00\x10\x20\x30"))
+        + chunk(b"IEND", b"")
+    )
+    image = tmp_path / ".factory" / "appforge" / "media" / "overview.png"
+    image.parent.mkdir(parents=True)
+    image.write_bytes(png)
+    core = {
+        "schema": "factory.appforge.store-media-receipt.v1",
+        "ok": True,
+        "media_sets": {
+            "iphone-6.9": {
+                "count": 1,
+                "captures": [
+                    {
+                        "id": "overview-1",
+                        "route": "/overview",
+                        "journey": "overview",
+                        "path": ".factory/appforge/media/overview.png",
+                        "sha256": hashlib.sha256(png).hexdigest(),
+                    }
+                ],
+            }
+        },
+    }
+    core["receipt_sha256"] = compat_sha(core)
+    (tmp_path / ".factory" / "appforge" / "media" / "store-media.json").write_text(
+        json.dumps(core), encoding="utf-8"
+    )
+    return image, png
+
+
+def test_appforge_gallery_projects_screens_catalogue_and_verified_media(tmp_path):
+    from factoryline.appforge_design import (
+        PRESTIGE_CATALOGUE,
+        appforge_gallery_media,
+        appforge_gallery_snapshot,
+    )
+
+    empty = appforge_gallery_snapshot(tmp_path)
+    assert empty["available"] is False
+    assert empty["next_action"].startswith("factory appforge design")
+
+    image, png = _appforge_gallery_workspace(tmp_path)
+    gallery = appforge_gallery_snapshot(tmp_path)
+    assert gallery["schema"] == "factory.appforge.gallery.v1"
+    assert gallery["available"] is True
+    assert gallery["app"]["name"] == "Signal Ledger"
+    assert [s["screen_id"] for s in gallery["screens"]] == [
+        "overview",
+        "decision",
+        "confirmation",
+    ]
+    first, last = gallery["screens"][0], gallery["screens"][-1]
+    assert first["captures"] == ["overview-1"]
+    assert {c["id"]: c["status"] for c in first["checks"]} == {
+        "halo-first-screen": "pass",
+        "one-primary-action": "pass",
+        "real-states": "pass",
+    }
+    # Three screens end on the agency beat, so peak-end needs a person to review.
+    assert {c["id"]: c["status"] for c in last["checks"]}["peak-end"] == "review"
+    app_checks = {c["id"]: c["status"] for c in gallery["app_checks"]}
+    assert app_checks["hidden-cancel"] == "guarded"
+    assert app_checks["color-only-status"] == "guarded"
+    assert app_checks["contrast"] == "declared"
+    assert gallery["catalogue"] == list(PRESTIGE_CATALOGUE)
+    assert all(value is False for value in gallery["authority"].values())
+
+    assert appforge_gallery_media(tmp_path, "overview-1") == (png, "image/png")
+    assert appforge_gallery_media(tmp_path, "missing") is None
+    image.write_bytes(png + b"tampered")
+    assert appforge_gallery_media(tmp_path, "overview-1") is None
+    assert appforge_gallery_snapshot(tmp_path)["screens"][0]["captures"] == [
+        "overview-1"
+    ]
+
+
+def test_appforge_gallery_routes_are_token_gated_and_embeddable(tmp_path):
+    import http.client
+    from threading import Thread
+    from http.server import ThreadingHTTPServer
+    from factoryline.studio import ACTIVITY_FRAME_ANCESTORS, _ActivityHandler
+
+    _, png = _appforge_gallery_workspace(tmp_path)
+    handler = type(
+        "GalleryActivity",
+        (_ActivityHandler,),
+        {"studio_root": tmp_path, "studio_token": "local-proof"},
+    )
+    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        connection = http.client.HTTPConnection(
+            "127.0.0.1", server.server_port, timeout=2
+        )
+        auth = {"X-Factory-Studio-Token": "local-proof"}
+        try:
+            connection.request("GET", "/appforge?theme=light")
+            response = connection.getresponse()
+            body = response.read().decode()
+            assert response.status == 200
+            assert "Prestige pattern catalogue" in body
+            assert '"local-proof"' in body
+            policy = response.getheader("Content-Security-Policy")
+            assert "img-src 'self' blob:" in policy
+            assert f"frame-ancestors {ACTIVITY_FRAME_ANCESTORS}" in policy
+            for path in ("/api/appforge/gallery", "/api/appforge/media/overview-1"):
+                connection.request("GET", path)
+                response = connection.getresponse()
+                response.read()
+                assert response.status == 403
+            connection.request("GET", "/api/appforge/gallery", headers=auth)
+            response = connection.getresponse()
+            assert json.loads(response.read())["screens"][0]["screen_id"] == "overview"
+            connection.request("GET", "/api/appforge/media/overview-1", headers=auth)
+            response = connection.getresponse()
+            assert response.getheader("Content-Type") == "image/png"
+            assert response.read() == png
+            for bad in ("../etc", "missing", "a%2Fb"):
+                connection.request("GET", "/api/appforge/media/" + bad, headers=auth)
+                response = connection.getresponse()
+                response.read()
+                assert response.status == 404
+        finally:
+            connection.close()
+            server.shutdown()
+            thread.join(timeout=2)
+
+
+def test_t3_actions_open_the_appforge_gallery():
+    actions = json.loads(
+        (Path(__file__).resolve().parents[1] / "t3.json").read_text(encoding="utf-8")
+    )["scripts"]
+    gallery = next(a for a in actions if a["name"] == "Open AppForge designs")
+    assert gallery["command"] == "factory live --root . --attach --page appforge"
+
+
+def test_appforge_gallery_media_rejects_matching_hash_for_non_image(
+    tmp_path, monkeypatch
+):
+    from factoryline import appforge_design
+    from hashlib import sha256
+
+    content = b"not an image"
+    (tmp_path / "capture.png").write_bytes(content)
+    capture = {
+        "id": "item",
+        "path": "capture.png",
+        "sha256": sha256(content).hexdigest(),
+    }
+    receipt = {"media_sets": {"demo": {"captures": [capture]}}}
+    monkeypatch.setattr(appforge_design, "_store_media_receipt", lambda root: receipt)
+    assert appforge_design.appforge_gallery_media(tmp_path, "item") is None
+    jpeg = b"\xff\xd8fixture"
+    (tmp_path / "capture.png").write_bytes(jpeg)
+    assert appforge_design.appforge_gallery_media(tmp_path, "item") is None
+    capture["sha256"] = sha256(jpeg).hexdigest()
+    assert appforge_design.appforge_gallery_media(tmp_path, "item") == (
+        jpeg,
+        "image/jpeg",
+    )

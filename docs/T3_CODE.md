@@ -22,6 +22,25 @@ For a T3 or Claude Code turn, use `factory continue FEATURE --root . --summary-j
 Read `status` and `next_action` before continuing. At `waiting_for_human`, surface
 the requested decision and pause. Inspect native receipts in Graph Ops for detail.
 
+## See AppForge mobile designs in T3
+
+Run **Open AppForge designs**. It starts or reuses the read-only Live viewer
+and prints its `/appforge` URL; open it in the thread Browser pane. The page
+shows the latest hash-verified AppForge design contract as a storyboard of
+phone frames. Switch each frame between ready, loading, empty, error, success
+and offline states. Verified store screenshots replace the mock-up for the
+screen whose route or journey matches.
+
+Each screen is checked against the Prestige pattern catalogue: the Five Laws,
+mobile rules and AppForge's banned patterns. **Pass** means the contract
+satisfies the rule, **Declared** means the contract requires it but nothing
+here measures it, **Guarded** means the contract prohibits the pattern, and
+**Review** needs a person. The page cannot render the app, prove device
+behaviour, certify accessibility or approve App Review.
+
+Compile a design first with
+`factory appforge design --brief brief.json --out-dir .factory/appforge/design`.
+
 ## Open the current mission in T3
 
 Set these host environment variables once for the installed wheel and Node.

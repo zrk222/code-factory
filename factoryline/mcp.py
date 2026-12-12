@@ -52,16 +52,7 @@ from .workspace_advisor import inspect_workspace
 from .ide_playbook import ide_playbook
 from .revenueforge import RevenueForgeError, revenueforge_projection
 from .revenue_evidence import query_evidence_memory
-from .appforge_design import appforge_design_projection
-from .appforge_oracle import appforge_oracle_projection
-from .appforge_device_reality import device_reality_projection
-from .appforge_release_rehearsal import release_rehearsal_projection
-from .appforge_native_surface import native_surface_projection
-from .appforge_native_surface import surface_matrix_projection
-from .appforge_storefront_story import storefront_story_projection
-from .appforge_fastlane_capture import fastlane_capture_projection
-from .appforge_submission_integrity import submission_integrity_projection
-from .appforge_mobile_evidence import mobile_evidence_projection
+from .appforge_design import appforge_design_projection, appforge_stage_status
 from .release_contract import release_readiness_projection
 from .release_decision import release_decision_card
 from .oracle_firewall import oracle_firewall_projection
@@ -2116,6 +2107,77 @@ def _revenue_memory(root: Path, arguments: object) -> dict[str, object]:
     }
 
 
+# Only these registered read-only projections are available over MCP.
+_APPFORGE_READS = {
+    "factory.appforge_oracle_status": (
+        "oracle_authority",
+        "MCP_APPFORGE_ORACLE_READ_ONLY",
+        "Read candidate-bound AppForge authority receipts and surface missing policy or human-source controls without asserting App Review readiness.",
+        "Read-only local authority metadata; no Apple request, credential access, TestFlight action, App Review submission, or approval claim ran.",
+    ),
+    "factory.appforge_device_reality_status": (
+        "device_reality",
+        "MCP_APPFORGE_DEVICE_REALITY_READ_ONLY",
+        "Read hash-verified sealed device-intent and supervised-capture receipts without starting a device harness or changing a candidate.",
+        "Read-only local evidence status; no Phone Harness execution, device control, credential access, App Store write, submission, or approval ran.",
+    ),
+    "factory.appforge_release_rehearsal_status": (
+        "release_rehearsal",
+        "MCP_APPFORGE_RELEASE_REHEARSAL_READ_ONLY",
+        "Read hash-verified candidate-bound AppForge release rehearsals without invoking Fastlane, ASC CLI, credentials, Apple, upload, or submission.",
+        "Read-only local rehearsal metadata; not archive, export, upload, processing, tester delivery, beta review, App Review, or approval evidence.",
+    ),
+    "factory.appforge_native_surface_status": (
+        "native_surface",
+        "MCP_APPFORGE_NATIVE_SURFACE_READ_ONLY",
+        "Read hash-verified source-bound adaptive Apple-surface preflight receipts without building, running, rendering, downloading assets, contacting Apple, uploading media, or submitting a release.",
+        "Read-only local static preflight metadata; not runtime layout, VoiceOver, screenshot authenticity, device compatibility, TestFlight, App Review, or approval evidence.",
+    ),
+    "factory.appforge_surface_matrix_status": (
+        "surface_matrix",
+        "MCP_APPFORGE_SURFACE_MATRIX_READ_ONLY",
+        "Read hash-verified iPhone/iPad and accessibility configuration plans without running a simulator, controlling a device, or changing a candidate.",
+        "Read-only local test-plan metadata; not device execution, runtime layout, screenshot capture, TestFlight, App Review, or Apple approval evidence.",
+    ),
+    "factory.appforge_mobile_evidence_status": (
+        "mobile_evidence",
+        "MCP_APPFORGE_MOBILE_EVIDENCE_READ_ONLY",
+        "Read hash-verified candidate-bound iOS/Android mobile-evidence receipts without starting Xcode, XCTest, Gradle, ADB, Fastlane, a device cloud, telemetry vendor, App Store Connect, or Play Console.",
+        "Read-only local evidence status; supplied tool reports are not independently authenticated runtime or provider facts, and no submission or approval action ran.",
+    ),
+    "factory.appforge_storefront_story_status": (
+        "storefront_story",
+        "MCP_APPFORGE_STOREFRONT_STORY_READ_ONLY",
+        "Read hash-verified screenshot-story coverage and local claim-reference receipts without generating images, uploading Store media, or contacting Apple.",
+        "Read-only local storyboard and claim-reference metadata; not image semantic verification, external claim substantiation, Store state, App Review, or approval evidence.",
+    ),
+    "factory.appforge_fastlane_capture_status": (
+        "fastlane_capture",
+        "MCP_APPFORGE_FASTLANE_CAPTURE_READ_ONLY",
+        "Read hash-verified, capture-only Fastlane Snapshot contracts without running Fastlane, Xcode, a simulator, a device, or any Apple action.",
+        "Read-only local capture-plan metadata; not Fastlane execution, a simulator/device run, raw or framed screenshots, Store media, TestFlight, App Review, or Apple approval evidence.",
+    ),
+    "factory.appforge_submission_integrity_status": (
+        "submission_integrity",
+        "MCP_APPFORGE_SUBMISSION_INTEGRITY_READ_ONLY",
+        "Read hash-verified AppForge requirement coverage and deterministic repair instructions without creating captures, controlling a device, contacting Apple, or submitting a release.",
+        "Read-only local requirement integrity; not a screenshot, signed build, physical-device run, TestFlight, App Review, or Apple approval result.",
+    ),
+}
+
+
+def _appforge_read(root: Path, name: str, arguments: object) -> dict[str, object]:
+    if arguments != {}:
+        raise McpError(f"{name} accepts no arguments")
+    stage, marker, summary, scope = _APPFORGE_READS[name]
+    return {
+        "marker": marker,
+        "action_summary": summary,
+        "status": appforge_stage_status(root, stage),
+        "scope": scope,
+    }
+
+
 def _appforge_status(root: Path, arguments: object) -> dict[str, object]:
     if arguments != {}:
         raise McpError("factory.appforge_status accepts no arguments")
@@ -2785,76 +2847,6 @@ def _codex_metadata_audit(root: Path, arguments: object) -> dict[str, object]:
     }
 
 
-def _appforge_oracle_status(root: Path, arguments: object) -> dict[str, object]:
-    if arguments != {}:
-        raise McpError("factory.appforge_oracle_status accepts no arguments")
-    return {
-        "marker": "MCP_APPFORGE_ORACLE_READ_ONLY",
-        "action_summary": "Read candidate-bound AppForge authority receipts and surface missing policy or human-source controls without asserting App Review readiness.",
-        "status": appforge_oracle_projection(root),
-        "scope": "Read-only local authority metadata; no Apple request, credential access, TestFlight action, App Review submission, or approval claim ran.",
-    }
-
-
-def _appforge_device_reality_status(root: Path, arguments: object) -> dict[str, object]:
-    if arguments != {}:
-        raise McpError("factory.appforge_device_reality_status accepts no arguments")
-    return {
-        "marker": "MCP_APPFORGE_DEVICE_REALITY_READ_ONLY",
-        "action_summary": "Read hash-verified sealed device-intent and supervised-capture receipts without starting a device harness or changing a candidate.",
-        "status": device_reality_projection(root),
-        "scope": "Read-only local evidence status; no Phone Harness execution, device control, credential access, App Store write, submission, or approval ran.",
-    }
-
-
-def _appforge_release_rehearsal_status(
-    root: Path, arguments: object
-) -> dict[str, object]:
-    if arguments != {}:
-        raise McpError("factory.appforge_release_rehearsal_status accepts no arguments")
-    return {
-        "marker": "MCP_APPFORGE_RELEASE_REHEARSAL_READ_ONLY",
-        "action_summary": "Read hash-verified candidate-bound AppForge release rehearsals without invoking Fastlane, ASC CLI, credentials, Apple, upload, or submission.",
-        "status": release_rehearsal_projection(root),
-        "scope": "Read-only local rehearsal metadata; not archive, export, upload, processing, tester delivery, beta review, App Review, or approval evidence.",
-    }
-
-
-def _appforge_native_surface_status(root: Path, arguments: object) -> dict[str, object]:
-    if arguments != {}:
-        raise McpError("factory.appforge_native_surface_status accepts no arguments")
-    return {
-        "marker": "MCP_APPFORGE_NATIVE_SURFACE_READ_ONLY",
-        "action_summary": "Read hash-verified source-bound adaptive Apple-surface preflight receipts without building, running, rendering, downloading assets, contacting Apple, uploading media, or submitting a release.",
-        "status": native_surface_projection(root),
-        "scope": "Read-only local static preflight metadata; not runtime layout, VoiceOver, screenshot authenticity, device compatibility, TestFlight, App Review, or approval evidence.",
-    }
-
-
-def _appforge_surface_matrix_status(root: Path, arguments: object) -> dict[str, object]:
-    if arguments != {}:
-        raise McpError("factory.appforge_surface_matrix_status accepts no arguments")
-    return {
-        "marker": "MCP_APPFORGE_SURFACE_MATRIX_READ_ONLY",
-        "action_summary": "Read hash-verified iPhone/iPad and accessibility configuration plans without running a simulator, controlling a device, or changing a candidate.",
-        "status": surface_matrix_projection(root),
-        "scope": "Read-only local test-plan metadata; not device execution, runtime layout, screenshot capture, TestFlight, App Review, or Apple approval evidence.",
-    }
-
-
-def _appforge_mobile_evidence_status(
-    root: Path, arguments: object
-) -> dict[str, object]:
-    if arguments != {}:
-        raise McpError("factory.appforge_mobile_evidence_status accepts no arguments")
-    return {
-        "marker": "MCP_APPFORGE_MOBILE_EVIDENCE_READ_ONLY",
-        "action_summary": "Read hash-verified candidate-bound iOS/Android mobile-evidence receipts without starting Xcode, XCTest, Gradle, ADB, Fastlane, a device cloud, telemetry vendor, App Store Connect, or Play Console.",
-        "status": mobile_evidence_projection(root),
-        "scope": "Read-only local evidence status; supplied tool reports are not independently authenticated runtime or provider facts, and no submission or approval action ran.",
-    }
-
-
 def _release_readiness_status(root: Path, arguments: object) -> dict[str, object]:
     if arguments != {}:
         raise McpError("factory.release_readiness accepts no arguments")
@@ -2909,47 +2901,6 @@ def _release_decision_status(root: Path, arguments: object) -> dict[str, object]
         "card": card,
         "mcp2": release_gate_input_required(card),
         "scope": "Read-only local classification; provider state remains unobserved and no publication, approval, deployment, signing, credential, connector, or repair action ran.",
-    }
-
-
-def _appforge_storefront_story_status(
-    root: Path, arguments: object
-) -> dict[str, object]:
-    if arguments != {}:
-        raise McpError("factory.appforge_storefront_story_status accepts no arguments")
-    return {
-        "marker": "MCP_APPFORGE_STOREFRONT_STORY_READ_ONLY",
-        "action_summary": "Read hash-verified screenshot-story coverage and local claim-reference receipts without generating images, uploading Store media, or contacting Apple.",
-        "status": storefront_story_projection(root),
-        "scope": "Read-only local storyboard and claim-reference metadata; not image semantic verification, external claim substantiation, Store state, App Review, or approval evidence.",
-    }
-
-
-def _appforge_fastlane_capture_status(
-    root: Path, arguments: object
-) -> dict[str, object]:
-    if arguments != {}:
-        raise McpError("factory.appforge_fastlane_capture_status accepts no arguments")
-    return {
-        "marker": "MCP_APPFORGE_FASTLANE_CAPTURE_READ_ONLY",
-        "action_summary": "Read hash-verified, capture-only Fastlane Snapshot contracts without running Fastlane, Xcode, a simulator, a device, or any Apple action.",
-        "status": fastlane_capture_projection(root),
-        "scope": "Read-only local capture-plan metadata; not Fastlane execution, a simulator/device run, raw or framed screenshots, Store media, TestFlight, App Review, or Apple approval evidence.",
-    }
-
-
-def _appforge_submission_integrity_status(
-    root: Path, arguments: object
-) -> dict[str, object]:
-    if arguments != {}:
-        raise McpError(
-            "factory.appforge_submission_integrity_status accepts no arguments"
-        )
-    return {
-        "marker": "MCP_APPFORGE_SUBMISSION_INTEGRITY_READ_ONLY",
-        "action_summary": "Read hash-verified AppForge requirement coverage and deterministic repair instructions without creating captures, controlling a device, contacting Apple, or submitting a release.",
-        "status": submission_integrity_projection(root),
-        "scope": "Read-only local requirement integrity; not a screenshot, signed build, physical-device run, TestFlight, App Review, or Apple approval result.",
     }
 
 
@@ -3577,18 +3528,8 @@ def _tool_call_dispatch_8(
         return _content(_proof_worklog_status(root, arguments))
     if name == "factory.codex_metadata_audit":
         return _content(_codex_metadata_audit(root, arguments))
-    if name == "factory.appforge_oracle_status":
-        return _content(_appforge_oracle_status(root, arguments))
-    if name == "factory.appforge_device_reality_status":
-        return _content(_appforge_device_reality_status(root, arguments))
-    if name == "factory.appforge_release_rehearsal_status":
-        return _content(_appforge_release_rehearsal_status(root, arguments))
-    if name == "factory.appforge_native_surface_status":
-        return _content(_appforge_native_surface_status(root, arguments))
-    if name == "factory.appforge_surface_matrix_status":
-        return _content(_appforge_surface_matrix_status(root, arguments))
-    if name == "factory.appforge_mobile_evidence_status":
-        return _content(_appforge_mobile_evidence_status(root, arguments))
+    if name in _APPFORGE_READS:
+        return _content(_appforge_read(root, name, arguments))
     return None
 
 
@@ -3617,12 +3558,6 @@ def _tool_call_dispatch_9a1(
         return _content(_release_readiness_status(root, arguments))
     if name == "factory.release_decision":
         return _content(_release_decision_status(root, arguments))
-    if name == "factory.appforge_storefront_story_status":
-        return _content(_appforge_storefront_story_status(root, arguments))
-    if name == "factory.appforge_fastlane_capture_status":
-        return _content(_appforge_fastlane_capture_status(root, arguments))
-    if name == "factory.appforge_submission_integrity_status":
-        return _content(_appforge_submission_integrity_status(root, arguments))
     return None
 
 

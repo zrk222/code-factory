@@ -12,7 +12,7 @@ import tempfile
 from time import monotonic
 from typing import Any
 
-from .graph_forensics import (
+from .graph_lineage import (
     GraphForensicsError,
     graph_forensics,
     seal_graph_lineage,

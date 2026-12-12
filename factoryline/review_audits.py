@@ -1315,14 +1315,14 @@ def _url_quoting_charset(value: str) -> bool:
 
 def _credential_role_witness(node, target, aliases):
     """Describe a symbolic declaration; it is not a non-credential exemption."""
-    from .provenance import credential_role_witness
+    from .source_provenance import credential_role_witness
 
     return credential_role_witness(sys.modules[__name__], node, target, aliases)
 
 
 def _literal_credential_candidate(node, target):
     """Share detection eligibility without constructing or classifying a finding."""
-    from .provenance import literal_credential_candidate
+    from .source_provenance import literal_credential_candidate
 
     return literal_credential_candidate(sys.modules[__name__], node, target)
 
@@ -3792,7 +3792,6 @@ def _project_oracle_context(
                 from .credential_role_constructor_provider import (
                     consume_cached_security_snapshots,
                 )
-                import sys
 
                 consume_cached_security_snapshots(
                     sys.modules[__name__],
@@ -3806,7 +3805,6 @@ def _project_oracle_context(
                 )
             return contexts, bindings, edges, source_bytes
     from .credential_role_constructor_provider import security_source_snapshots
-    import sys
 
     snapshots, snapshot_fingerprints = security_source_snapshots(
         sys.modules[__name__], root, files, source_bytes, source_bindings
@@ -5652,8 +5650,6 @@ def _seal_security_scan(
     producer_source_model=None,
     _verified_runtime_rows=None,
 ) -> dict[str, Any]:
-    import sys
-
     from .audit_action_refs import seal_security_scan
 
     return seal_security_scan(
@@ -5744,8 +5740,6 @@ def _validate_cache_enabled(value: bool) -> bool:
 
 
 def _tenant_scope_read(call: str, bindings: dict) -> dict:
-    import sys
-
     from .runtime_audit_integrity import tenant_scope_read
 
     return tenant_scope_read(sys.modules[__name__], call, bindings)

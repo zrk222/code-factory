@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from .graph_forensics import verify_graph_lineage
+from .graph_lineage import verify_graph_lineage
 from . import compat_sha as _sha
 from . import CodedError
 

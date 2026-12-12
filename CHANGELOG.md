@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Static scan IDs now survive unrelated comments and blank lines. Older location-based IDs can differ. Map `legacy_finding_id` to `finding_id` on the same revision before migrating suppressions. [Compatibility and SARIF fields](docs/OVERVIEW.md#matching-findings-across-scans) (#614).
+- Incomplete scans explain which evidence is missing and what each check would establish. Review guidance preserves the scan scope (#613).
+- Architecture health grades individual modules on size, dependency count and cycles, including function-local imports. The largest allowed import cycle is 111.
+
 - T3 can open the current mission directly from a linked thread. Readback includes recovery counts and measured savings. Idle watchers poll less often.
 
 - Worker pools now account for CPU pressure, affinity and available memory. The scheduler queues at most two tasks per worker and runs serial work inline.

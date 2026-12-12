@@ -178,7 +178,7 @@ packages = ["factoryline", "factoryline.builtin_packs", "factoryline.security_se
 include-package-data = false
 
 [tool.setuptools.package-data]
-factoryline = ["builtin_packs/**/*.json", "builtin_packs/**/*.yaml", "data/*.json", "data/janitor/specs/janitor-rotation.yml", "data/janitor/goldens/janitor_rotation/cases.jsonl", "hosted_console.html", "graph_ops.html", "studio_audit.js", "studio_janitor.html", "studio_activity.html", "studio_live.html"]
+factoryline = ["builtin_packs/**/*.json", "builtin_packs/**/*.yaml", "data/*.json", "data/janitor/specs/janitor-rotation.yml", "data/janitor/goldens/janitor_rotation/cases.jsonl", "hosted_console.html", "graph_ops.html", "studio_audit.js", "studio_janitor.html", "studio_activity.html", "studio_live.html", "appforge_gallery.html"]
 
 [tool.setuptools.exclude-package-data]
 factoryline = ["**/__pycache__/*", "**/*.py[cod]"]

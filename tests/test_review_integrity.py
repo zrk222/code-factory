@@ -84,7 +84,7 @@ def test_credential_operand_dispatch_limits_proof_scope(
 
     from factoryline import (
         fixture_scope_value_audit,
-        provenance,
+        source_provenance,
         pytest_collection_audit,
     )
     from factoryline.audit_action_refs import _captured_credential_operand_proof
@@ -93,8 +93,8 @@ def test_credential_operand_dispatch_limits_proof_scope(
     for module, slot, role in (
         (fixture_scope_value_audit, "captured_password_validation_proof", "password"),
         (fixture_scope_value_audit, "captured_hash_fixture_proof", "hash"),
-        (provenance, "captured_oauth_placeholder_proof", "placeholder"),
-        (provenance, "captured_oauth_service_locator_proof", "locator"),
+        (source_provenance, "captured_oauth_placeholder_proof", "placeholder"),
+        (source_provenance, "captured_oauth_service_locator_proof", "locator"),
         (pytest_collection_audit, "captured_http_fixture_token_proof", "http"),
     ):
         monkeypatch.setattr(
@@ -7645,7 +7645,7 @@ def test_shared_workspace_binder_and_public_consumer_inventory_reject_stale_rows
     tmp_path,
 ):
     from factoryline import review_integrity as integrity
-    from factoryline import provenance
+    from factoryline import source_provenance
 
     path = tmp_path / "source.py"
     raw = b"value = 1\n"
@@ -7667,7 +7667,7 @@ def test_shared_workspace_binder_and_public_consumer_inventory_reject_stale_rows
     assert profile["namespace_mutation_risk"] is False
     contexts[path]["credential_consumers"] = {"stale": {"eligible": True}}
     contexts[path]["finite_template_inputs"] = {"stale": {"eligible": True}}
-    provenance.bind_public_symbolic_consumers(
+    source_provenance.bind_public_symbolic_consumers(
         tmp_path, snapshots, {path: {}}, contexts, {path: raw}, {}, integrity
     )
     assert contexts[path]["credential_consumers"] == {}
@@ -7678,7 +7678,7 @@ def test_native_helper_catalogs_bind_live_predicate_code_and_catalog_schema(
     monkeypatch,
 ):
     from factoryline import review_integrity as integrity
-    from factoryline import provenance
+    from factoryline import source_provenance
     from factoryline import credential_role_constructor_provider as provider
     from factoryline import credential_endpoint_admission as admission
 
@@ -7686,10 +7686,10 @@ def test_native_helper_catalogs_bind_live_predicate_code_and_catalog_schema(
         "factory.security-oracle-context-cache.v8:" + admission.catalog_content_digest()
     )
     assert integrity.credential_context_cache_schema() == expected
-    direct = provenance.credential_consumer_helpers(integrity)
+    direct = source_provenance.credential_consumer_helpers(integrity)
     assert direct == integrity.credential_consumer_helpers()
-    assert provenance.public_symbolic_binding in direct
-    assert provenance.bind_public_symbolic_consumers in direct
+    assert source_provenance.public_symbolic_binding in direct
+    assert source_provenance.bind_public_symbolic_consumers in direct
     workspace = integrity.fixed_program_workspace_helpers()
     from factoryline import pytest_collection_audit as collection
 
@@ -7706,22 +7706,22 @@ def test_native_helper_catalogs_bind_live_predicate_code_and_catalog_schema(
     )
     assert all(any(value is policy for value in workspace) for policy in policies)
     before = provider._helper_snapshot(integrity.credential_consumer_helpers)
-    original = provenance.public_symbolic_binding
+    original = source_provenance.public_symbolic_binding
 
     def rejected(*args):
         return False
 
     with monkeypatch.context() as patch:
-        patch.setattr(provenance, "public_symbolic_binding", rejected)
+        patch.setattr(source_provenance, "public_symbolic_binding", rejected)
         assert (
             provider._helper_snapshot(integrity.credential_consumer_helpers) != before
         )
     assert provider._helper_snapshot(integrity.credential_consumer_helpers) == before
-    assert provenance.public_symbolic_binding is original
+    assert source_provenance.public_symbolic_binding is original
 
 
 def test_public_symbolic_boundary_preserves_unproved_primitive_and_rejects_unbound_facts():
-    from factoryline import provenance
+    from factoryline import source_provenance
     from factoryline import review_integrity as integrity
 
     node = ast.parse("PASSWORD = 'demo'\n").body[0]
@@ -7736,11 +7736,13 @@ def test_public_symbolic_boundary_preserves_unproved_primitive_and_rejects_unbou
     ]
     before = json.loads(json.dumps(findings))
     assert (
-        provenance.public_symbolic_findings("source.py", node, findings, integrity)
+        source_provenance.public_symbolic_findings(
+            "source.py", node, findings, integrity
+        )
         is findings
     )
     assert findings == before
-    assert not provenance.public_symbolic_binding(findings[0], {}, {})
+    assert not source_provenance.public_symbolic_binding(findings[0], {}, {})
 
 
 def test_precision257_security_scan_report_and_seal_keep_integrity_fields():

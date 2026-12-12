@@ -1,0 +1,293 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AppForge designs · Code Factory</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #070b10; --surface: #0f1620; --panel: #131c27; --panel-2: #192433;
+      --border: rgba(140, 178, 200, 0.18); --border-strong: rgba(140, 178, 200, 0.34);
+      --text: #f3f8fc; --muted: #93a9bd; --accent: #5ef2be; --cyan: #56ccf2;
+      --warm: #ffcb6b; --violet: #b692ff; --danger: #ff7b93;
+      --device: #05080c; --screen: #101823;
+      font: 15px/1.55 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    :root[data-theme="light"] {
+      color-scheme: light;
+      --bg: #f3f6f9; --surface: #ffffff; --panel: #ffffff; --panel-2: #edf2f6;
+      --border: rgba(24, 44, 64, 0.14); --border-strong: rgba(24, 44, 64, 0.3);
+      --text: #0c1620; --muted: #4c6072; --accent: #047454; --cyan: #0a77a3;
+      --warm: #9a5b00; --violet: #6a48cc; --danger: #c22a4a;
+      --device: #1b232c; --screen: #fbfcfd;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; color: var(--text); min-height: 100vh;
+      background:
+        radial-gradient(900px 460px at 8% -8%, color-mix(in srgb, var(--violet) 14%, transparent), transparent 60%),
+        radial-gradient(820px 420px at 92% -10%, color-mix(in srgb, var(--cyan) 12%, transparent), transparent 60%),
+        var(--bg);
+    }
+    main { width: min(100%, 1240px); margin: auto; padding: clamp(14px, 3vw, 34px); }
+    h1, h2, h3, p { margin: 0; }
+    h1 { font-size: clamp(1.5rem, 3.2vw, 2.2rem); letter-spacing: -.035em; line-height: 1.5; }
+    h2 { font-size: 1rem; letter-spacing: -.01em; }
+    a { color: var(--accent); text-underline-offset: 3px; }
+    button {
+      font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--border);
+      border-radius: 10px; padding: 5px 12px; min-height: 36px; cursor: pointer;
+      transition: background-color 150ms ease, border-color 150ms ease;
+    }
+    button:hover { background: var(--panel-2); border-color: var(--border-strong); }
+    button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--panel)); }
+    .bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+    .eyebrow { color: var(--violet); font-size: .74rem; font-weight: 800; letter-spacing: .09em; text-transform: uppercase; }
+    .muted { color: var(--muted); }
+    .brief { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+    .tag {
+      display: inline-flex; gap: 6px; align-items: baseline; padding: 3px 10px; border-radius: 99px;
+      background: color-mix(in srgb, var(--text) 5%, transparent); border: 1px solid var(--border); font-size: .82rem;
+    }
+    .tag b { color: var(--muted); font-weight: 600; }
+    .toolbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 18px 0 10px; }
+    .toolbar .label { font-size: .8rem; color: var(--muted); margin-right: 4px; }
+    .panel {
+      background: linear-gradient(180deg, color-mix(in srgb, var(--panel) 94%, transparent), var(--surface));
+      border: 1px solid var(--border); border-radius: 16px; padding: 16px 18px;
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.2);
+    }
+    .layout { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr) 320px; align-items: start; }
+    @media (max-width: 980px) { .layout { grid-template-columns: 1fr; } }
+
+    /* Storyboard rail of device frames */
+    .rail { display: grid; gap: 18px; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
+    .screen-card { display: flex; flex-direction: column; gap: 10px; animation: rise 520ms cubic-bezier(.16, 1, .3, 1) both; animation-delay: calc(var(--i) * 70ms); }
+    @keyframes rise { from { opacity: 0; transform: translateY(10px); } }
+    .device {
+      position: relative; aspect-ratio: 9 / 19.5; border-radius: 34px; padding: 9px;
+      background: linear-gradient(160deg, color-mix(in srgb, var(--device) 80%, #3a4a5a), var(--device));
+      box-shadow: 0 18px 38px rgba(0, 0, 0, 0.35), inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+      transition: transform 260ms cubic-bezier(.16, 1, .3, 1), box-shadow 260ms ease;
+    }
+    .screen-card:hover .device, .screen-card:focus-within .device { transform: translateY(-4px) rotate(-.6deg); box-shadow: 0 26px 46px rgba(0, 0, 0, 0.4), inset 0 0 0 1px rgba(255, 255, 255, 0.1); }
+    .screen {
+      position: relative; height: 100%; border-radius: 26px; overflow: hidden; background: var(--screen);
+      display: flex; flex-direction: column; padding: 30px 14px 14px; gap: 10px;
+    }
+    .screen::before { content: ""; position: absolute; top: 9px; left: 50%; width: 34%; height: 15px; transform: translateX(-50%); border-radius: 99px; background: var(--device); z-index: 3; }
+    .screen img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: 1; }
+    .beat { align-self: flex-start; font-size: .64rem; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; padding: 2px 8px; border-radius: 99px; color: var(--beat); background: color-mix(in srgb, var(--beat) 14%, transparent); }
+    .mock-title { font-size: 1.02rem; font-weight: 750; letter-spacing: -.02em; text-transform: capitalize; }
+    .mock-goal { font-size: .78rem; color: var(--muted); }
+    .mock-body { flex: 1; display: grid; gap: 7px; align-content: start; }
+    .bone { height: 11px; border-radius: 6px; background: color-mix(in srgb, var(--text) 9%, transparent); }
+    .bone.short { width: 62%; } .bone.card { height: 54px; border-radius: 12px; }
+    [data-state="loading"] .bone { background: linear-gradient(90deg, color-mix(in srgb, var(--text) 7%, transparent), color-mix(in srgb, var(--text) 16%, transparent), color-mix(in srgb, var(--text) 7%, transparent)); background-size: 200% 100%; animation: shimmer 1.3s linear infinite; }
+    @keyframes shimmer { to { background-position: -200% 0; } }
+    .state-note { display: flex; gap: 8px; align-items: center; font-size: .76rem; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--border); }
+    .state-note::before { content: attr(data-icon); font-weight: 800; }
+    [data-state="error"] .state-note { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 45%, transparent); }
+    [data-state="offline"] .state-note { color: var(--warm); border-color: color-mix(in srgb, var(--warm) 45%, transparent); }
+    [data-state="success"] .state-note { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+    .mock-action { border-radius: 14px; padding: 10px; text-align: center; font-size: .8rem; font-weight: 700; color: var(--screen); background: var(--accent); }
+    [data-state="loading"] .mock-action { opacity: .5; }
+    .shot-badge { position: absolute; right: 10px; bottom: 10px; z-index: 2; font-size: .64rem; font-weight: 700; padding: 2px 7px; border-radius: 99px; color: #fff; background: rgba(0, 0, 0, 0.55); }
+    .meta { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+    .meta strong { text-transform: capitalize; }
+    .checks { display: flex; flex-wrap: wrap; gap: 5px; list-style: none; margin: 0; padding: 0; }
+    .check { font-size: .7rem; font-weight: 650; padding: 2px 8px; border-radius: 99px; border: 1px solid var(--border); }
+    .check::before { margin-right: 4px; }
+    .check[data-status="pass"] { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+    .check[data-status="pass"]::before { content: "✓"; }
+    .check[data-status="review"] { color: var(--warm); border-color: color-mix(in srgb, var(--warm) 45%, transparent); }
+    .check[data-status="review"]::before { content: "!"; }
+    .check[data-status="declared"], .check[data-status="guarded"] { color: var(--cyan); border-color: color-mix(in srgb, var(--cyan) 40%, transparent); }
+    .check[data-status="declared"]::before { content: "◇"; }
+    .check[data-status="guarded"]::before { content: "⛨"; }
+
+    /* Catalogue sidebar */
+    .catalogue { position: sticky; top: 14px; display: grid; gap: 10px; }
+    .score { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 10px; }
+    .score div { text-align: center; padding: 8px 4px; border-radius: 10px; border: 1px solid var(--border); font-size: .68rem; color: var(--muted); }
+    .score b { display: block; font-size: 1.25rem; color: var(--text); font-variant-numeric: tabular-nums; }
+    .rules { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 6px; max-height: 60vh; overflow: auto; }
+    .rules li { padding: 8px 10px; border-radius: 10px; border: 1px solid var(--border); font-size: .8rem; }
+    .rules li[data-status="review"] { border-color: color-mix(in srgb, var(--warm) 45%, transparent); }
+    .rules .law { font-size: .66rem; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; color: var(--violet); }
+    .rules .note { color: var(--muted); font-size: .74rem; }
+    .palette { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
+    .swatch { font-size: .68rem; padding: 2px 7px; border-radius: 6px; border: 1px dashed var(--border-strong); color: var(--muted); }
+    .empty { text-align: center; padding: 48px 20px; }
+    .empty code { display: inline-block; margin-top: 12px; padding: 8px 12px; border-radius: 10px; background: var(--surface); border: 1px solid var(--border); font-size: .82rem; }
+    footer { margin-top: 18px; font-size: .78rem; color: var(--muted); }
+    @media (prefers-reduced-motion: reduce) {
+      .screen-card, [data-state="loading"] .bone { animation: none !important; }
+      .device { transition: none; }
+      .screen-card:hover .device, .screen-card:focus-within .device { transform: none; }
+    }
+    @media (max-width: 520px) {
+      .rail { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+      .device { border-radius: 24px; padding: 6px; }
+      .screen { border-radius: 19px; padding: 24px 9px 9px; }
+      .mock-goal, .checks { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header class="bar">
+      <div>
+        <p class="eyebrow">AppForge · mobile design</p>
+        <h1 id="app-name">AppForge designs</h1>
+        <div id="brief" class="brief"></div>
+      </div>
+      <nav class="bar" aria-label="Viewer pages">
+        <span id="status" class="muted" role="status">Loading…</span>
+        <a href="/activity">Live activity</a>
+      </nav>
+    </header>
+
+    <div id="content"></div>
+
+    <footer>Read-only. Checks come from the design contract and the Prestige pattern catalogue; "declared" means the contract requires it but nothing here measures it. Not device, accessibility or App Review proof.</footer>
+  </main>
+  <script>
+    "use strict";
+    const token = __FACTORY_TOKEN__;
+    const params = new URLSearchParams(location.search);
+    const themeQuery = matchMedia("(prefers-color-scheme: light)");
+    const applyTheme = () => {
+      const asked = params.get("theme");
+      document.documentElement.dataset.theme = asked === "light" || asked === "dark" ? asked : themeQuery.matches ? "light" : "dark";
+    };
+    applyTheme();
+    themeQuery.addEventListener?.("change", applyTheme);
+    const STATES = ["ready", "loading", "empty", "error", "success", "offline"];
+    const STATE_COPY = { ready: ["", ""], loading: ["…", "Loading your data"], empty: ["○", "Nothing here yet — start with the primary action"],
+      error: ["!", "Something failed — retry keeps your work"], success: ["✓", "Done — here is what changed"], offline: ["⌁", "Offline — changes will sync later"] };
+    const BEAT_COLOR = { mission: "var(--cyan)", tension: "var(--warm)", guidance: "var(--violet)", agency: "var(--accent)", transformation: "var(--cyan)", celebration: "var(--accent)" };
+    const content = document.getElementById("content");
+    const status = document.getElementById("status");
+    const media = new Map();
+    let state = STATES.includes(params.get("state")) ? params.get("state") : "ready";
+    let last = null, lastKey = "", catalogue = [];
+    const el = (tag, props = {}, ...children) => {
+      const node = document.createElement(tag);
+      for (const [key, value] of Object.entries(props)) {
+        if (key === "text") node.textContent = value;
+        else if (key === "dataset") Object.assign(node.dataset, value);
+        else if (key === "style") node.style.cssText = value;
+        else node.setAttribute(key, value);
+      }
+      node.append(...children.filter(Boolean));
+      return node;
+    };
+    const human = value => String(value ?? "").replace(/[_-]+/g, " ");
+    const ruleTitle = id => catalogue.find(rule => rule.id === id)?.title || human(id);
+    function screenshot(id) {
+      if (!media.has(id)) {
+        media.set(id, fetch("/api/appforge/media/" + encodeURIComponent(id), {headers: {"X-Factory-Studio-Token": token}})
+          .then(r => r.ok ? r.blob() : null).then(b => b && URL.createObjectURL(b)).catch(() => null));
+      }
+      return media.get(id);
+    }
+    function device(screen, index) {
+      const scr = el("div", {class: "screen", dataset: {state}, role: "img", "aria-label": human(screen.screen_id) + " screen, " + state + " state"});
+      const [icon, note] = STATE_COPY[state];
+      scr.append(
+        el("span", {class: "beat", style: "--beat:" + (BEAT_COLOR[screen.narrative_beat] || "var(--muted)"), text: human(screen.narrative_beat)}),
+        el("p", {class: "mock-title", text: human(screen.screen_id)}),
+        el("p", {class: "mock-goal", text: screen.user_goal || ""}),
+        el("div", {class: "mock-body"},
+          state === "empty" ? null : el("div", {class: "bone card"}),
+          el("div", {class: "bone"}), el("div", {class: "bone short"}),
+          note ? el("div", {class: "state-note", dataset: {icon}, text: note}) : null),
+        el("div", {class: "mock-action", text: state === "error" ? "Retry" : human(screen.primary_action)}));
+      const shot = screen.captures?.[0];
+      if (shot && state === "ready") {
+        screenshot(shot).then(url => {
+          if (url) scr.append(el("img", {src: url, alt: human(screen.screen_id) + " store screenshot"}), el("span", {class: "shot-badge", text: "Store capture"}));
+        });
+      }
+      const checks = el("ul", {class: "checks", "aria-label": "Catalogue checks"},
+        ...screen.checks.map(c => el("li", {class: "check", dataset: {status: c.status}, title: c.note, text: ruleTitle(c.id)})));
+      return el("article", {class: "screen-card", style: "--i:" + index},
+        el("div", {class: "device"}, scr),
+        el("div", {class: "meta"}, el("strong", {text: screen.sequence + ". " + human(screen.screen_id)}), el("span", {class: "muted", text: human(screen.emotional_job)})),
+        checks);
+    }
+    function sidebar(data) {
+      const all = [...data.app_checks, ...data.screens.flatMap(s => s.checks)];
+      const count = key => all.filter(c => c.status === key).length;
+      const byRule = new Map();
+      for (const c of all) {
+        if (!byRule.has(c.id) || c.status === "review") byRule.set(c.id, c);
+      }
+      const tokens = data.palette?.semantic_tokens_required || [];
+      return el("aside", {class: "catalogue"},
+        el("section", {class: "panel", "aria-labelledby": "cat-title"},
+          el("h2", {id: "cat-title", text: "Prestige pattern catalogue"}),
+          el("div", {class: "score"}, ...[["pass", "Pass"], ["review", "Review"], ["declared", "Declared"], ["guarded", "Guarded"]]
+            .map(([k, label]) => el("div", {}, el("b", {text: String(count(k))}), label))),
+          el("ul", {class: "rules"}, ...data.catalogue.map(rule => {
+            const check = byRule.get(rule.id);
+            return el("li", {dataset: {status: check?.status || "none"}},
+              el("div", {class: "law", text: rule.law}),
+              el("div", {}, el("span", {class: "check", dataset: {status: check?.status || "none"}, text: check?.status || "not checked"}), " " + rule.title),
+              el("div", {class: "note", text: check?.note || rule.rule}));
+          }))),
+        tokens.length ? el("section", {class: "panel", "aria-label": "Semantic colour tokens"},
+          el("h2", {text: "Semantic tokens"}),
+          el("div", {class: "palette"}, ...tokens.map(t => el("span", {class: "swatch", text: t})))) : null);
+    }
+    function render(data) {
+      catalogue = data.catalogue;
+      if (!data.available) {
+        document.getElementById("app-name").textContent = "No AppForge design yet";
+        content.replaceChildren(el("section", {class: "panel empty"},
+          el("h2", {text: "Compile a design brief to see its screens here"}),
+          el("p", {class: "muted", text: "The gallery reads the latest hash-verified design receipt in this workspace."}),
+          el("code", {text: data.next_action})));
+        return;
+      }
+      const app = data.app || {};
+      const target = data.mobile_workflow ? human(data.mobile_workflow.platform) + " · " + human(data.mobile_workflow.framework) : "iOS";
+      document.getElementById("app-name").textContent = app.name || "AppForge design";
+      document.getElementById("brief").replaceChildren(
+        ...[["For", app.audience], ["Job", app.primary_job], ["Feel", app.desired_emotion], ["Targets", target],
+          ["Screens", String(data.screens.length)], ["Store captures", String(data.captures.length)]]
+          .filter(([, v]) => v).map(([k, v]) => el("span", {class: "tag"}, el("b", {text: k}), v)));
+      const toolbar = el("div", {class: "toolbar", role: "group", "aria-label": "Preview state"},
+        el("span", {class: "label", text: "Preview state"}),
+        ...STATES.map(s => {
+          const b = el("button", {type: "button", "aria-pressed": String(s === state), text: s[0].toUpperCase() + s.slice(1)});
+          b.addEventListener("click", () => { state = s; render(last); });
+          return b;
+        }));
+      content.replaceChildren(toolbar, el("div", {class: "layout"},
+        el("section", {class: "rail", "aria-label": "Storyboard"}, ...data.screens.map(device)),
+        sidebar(data)));
+    }
+    let timer;
+    async function load() {
+      clearTimeout(timer);
+      try {
+        const response = await fetch("/api/appforge/gallery", {headers: {"X-Factory-Studio-Token": token}, signal: AbortSignal.timeout(5000)});
+        if (!response.ok) throw new Error("unavailable");
+        const data = await response.json();
+        const key = JSON.stringify(data);
+        status.textContent = data.available ? "Up to date" : "Waiting for a design";
+        if (key !== lastKey) { lastKey = key; last = data; render(data); }
+      } catch {
+        status.textContent = "Viewer offline · run factory live --attach";
+      }
+      if (!document.hidden) timer = setTimeout(load, 5000);
+    }
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
+    load();
+  </script>
+</body>
+</html>

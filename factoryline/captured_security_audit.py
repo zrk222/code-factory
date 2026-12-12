@@ -5930,7 +5930,7 @@ def argument_role_proof_helpers():
     )
     from .intent_quality import bound_sink_argument
     from .pickle_model_audit import captured_local_serialization_proof
-    from .provenance import (
+    from .source_provenance import (
         credential_role_witness,
         oauth_placeholder_proof_helpers,
         oauth_service_locator_proof_helpers,

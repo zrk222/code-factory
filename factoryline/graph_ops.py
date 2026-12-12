@@ -20,13 +20,13 @@ from .product_missions import (
 )
 from .proof import verify_trace
 from .proof_reuse import verify_proof_receipt
-from .graph_forensics import deep_audit_chain_label, graph_forensics
-from .graph_forensics import (
+from .graph_lineage import deep_audit_chain_label, graph_forensics
+from .graph_lineage import (
     absent_proof_artifact,
     forge_workflow_nodes,
     verify_graph_lineage,
 )
-from .graph_forensics import unmatched_impact_paths
+from .graph_lineage import unmatched_impact_paths
 from .proofsearch import verify_proofsearch_evaluation
 from .evidence_frontier import verify_evidence_frontier
 from .reality_check import RealityCheckError, validate_reality_check_receipt

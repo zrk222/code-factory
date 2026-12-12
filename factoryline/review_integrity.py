@@ -47,7 +47,7 @@ from .runtime_audit_integrity import (
 from pathlib import Path
 from typing import Any
 from .runtime_audit_common import RuntimeAuditError
-from .provenance import NativeOraclePayload as NativeOraclePayload
+from .source_provenance import NativeOraclePayload as NativeOraclePayload
 from . import _source_binding_helpers as _package_source_binding_helpers
 
 from .primitive_observation_binding import (
@@ -2545,7 +2545,7 @@ def security_assignment_findings(relative, node, aliases):
         aliases,
         audit._literal_assignment_diagnostics(relative, node, aliases),
     )
-    from .provenance import public_symbolic_findings
+    from .source_provenance import public_symbolic_findings
 
     literal_findings = public_symbolic_findings(
         relative, node, literal_findings, sys.modules[__name__]
@@ -4896,7 +4896,7 @@ def bind_credential_consumers(
     root, snapshots, imports, contexts, source_bytes, *, inventory
 ):
     """Bind credential-consumer evidence through the shared provenance analyzer using this module as its audit context."""
-    from .provenance import bind_credential_consumers as bind
+    from .source_provenance import bind_credential_consumers as bind
 
     return bind(
         sys.modules[__name__],
@@ -4911,7 +4911,7 @@ def bind_credential_consumers(
 
 def credential_consumer_helpers():
     """Expose the source-binding and evidence helpers required by credential-consumer analysis."""
-    from .provenance import credential_consumer_helpers as helpers
+    from .source_provenance import credential_consumer_helpers as helpers
 
     return helpers(sys.modules[__name__])
 
