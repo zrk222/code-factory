@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Live separates measured Assembly usage from paired token savings. Savings imports accept OpenAI and Anthropic usage records and reject contradictory totals.
+- `factory efficiency pack` and `select` now support `--brief` for compact agent input. `--out` still saves the full verifiable packet.
+- Code Factory Live now shows resolved failures in green when the same action or Assembly stage succeeds on retry. Historical failure counts stay visible.
 - Hunter now verifies the static reports produced by the recall harness, separates baseline and sink evidence, and recomputes credit when a line loses one matching family. Q9 stays pinned to its recorded commit.
 - Hunter confirmation v2 binds each review stage to its own packets and answers. Missing answers stop confirmation. Every registered case stays in the denominator.
 - Janitor checks the classification ledger once per captured tree. Advisory exceptions now expire on changes to the file or classifier evidence. Review and rebind older exceptions before using them again.

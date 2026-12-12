@@ -22,6 +22,19 @@ provider, alter intent, approve a gate, or publish a release. Four UTF-8 bytes
 per token is used only to estimate a budget; it is not a provider usage or
 savings measurement.
 
+## Send less context to the model
+
+Use `factory efficiency select --manifest request.json --brief --out packet.json`
+to send the selected excerpts once and keep the full evidence on disk.
+`pack` supports the same output. The brief preserves roles, order, truncation
+and digest-only markers. The full packet retains file hashes, routing traces
+and candidate lists. Verify the full packet with `factory efficiency verify
+packet.json`. The brief is read-only and cannot stand in for that evidence.
+
+Use `--json` when a consumer expects the full packet. Smaller serialized
+output reduces the bytes supplied to an agent. Only measured, equivalent
+runs can establish provider token savings.
+
 ## CLI
 
 ```powershell

@@ -63,15 +63,49 @@ Factory run may also supply its existing Assembly receipt with exact usage.
 factory savings record example --baseline-elapsed-ms 2000 --factory-elapsed-ms 1500 --baseline-usage-json baseline.json --factory-usage-json factory.json --equivalent-outcome --evidence acceptance.txt
 ```
 
+For provider exports, wrap the usage object as follows.
+
+```json
+{
+  "schema": "factory.provider-usage.v1",
+  "quality": "exact",
+  "provider": "openai",
+  "model_calls": 1,
+  "usage": {
+    "input_tokens": 350,
+    "input_tokens_details": {"cached_tokens": 200},
+    "output_tokens": 150,
+    "total_tokens": 500
+  }
+}
+```
+
+The example counts 500 tokens. Cached tokens are already part of the OpenAI
+input total. Chat Completions can use `prompt_tokens` and `completion_tokens`.
+For `anthropic`, supply `input_tokens` and `output_tokens` plus any
+`cache_read_input_tokens` and `cache_creation_input_tokens`. Those cache
+counts add to the input. Inconsistent totals are rejected. Keep private
+exports out of version control.
+
 Live shows both token totals, the signed difference and how many recorded
 pairs have exact totals and equivalent-outcome evidence. **Not measured**
 means no pair qualifies. The command retains numeric usage and the source
 digest. Provider output and prompts stay outside the receipt.
+The percentage uses the without-CF count as its denominator and is omitted
+when that count is zero. Exact Assembly input and output totals are separate
+from comparisons. Live samples up to 128 local run files and shows how many
+identified receipts have exact usage. Missing measurements stay unknown.
 
-**Need attention** describes current brick status. When a failed action
-finishes successfully on retry, its brick returns to green if its other
-checks are clear. Earlier failures stay in recent command history and its
-count. Assembly stage failures have their own count for the current run.
+**Need attention** counts bricks with an open issue. **Resolved** counts
+earlier unsuccessful attempts followed by a successful retry of the same
+action on that brick, or the same stage in the current Assembly. Three
+failed attempts followed by a successful retry show as three resolved.
+Unrelated actions and retries still in progress leave the issue open.
+
+Open **Past issues** for command history. Resolved rows turn green while
+the original exit codes and failure totals stay in local telemetry. Counts
+reflect retained activity, including the latest 12 Assembly stages. A
+successful command is a process result, not approval to ship.
 
 Factory Studio exposes the same continuation function on its loopback-only,
 session-token-protected Assembly tab. Studio still has no authority to publish,

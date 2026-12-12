@@ -80,7 +80,19 @@
     /* Highlighted KPI Stats Grid */
     .summary {
       display: grid; gap: 12px; margin-top: 20px;
-      grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+    }
+    @media (max-width: 1080px) {
+      .summary { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+      .summary .stat-tokens { grid-column: 1 / -1; }
+    }
+    @media (max-width: 800px) {
+      .summary { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+      .summary .stat-card { padding: 12px; }
+      .summary .stat-badge { display: none; }
+    }
+    @media (max-width: 340px) {
+      .summary { grid-template-columns: 1fr; }
     }
     .stat-card {
       position: relative; overflow: hidden;
@@ -97,6 +109,7 @@
     }
     .stat-card.stat-running { --stat-accent: var(--accent); }
     .stat-card.stat-complete { --stat-accent: var(--cyan); }
+    .stat-card.stat-resolved { --stat-accent: var(--accent); }
     .stat-card.stat-attention { --stat-accent: var(--warm); }
     .stat-card.stat-attention[data-alert="false"] { --stat-accent: var(--accent); }
     .stat-card.stat-attention[data-alert="true"] {
@@ -104,6 +117,9 @@
       border-color: rgba(255, 123, 147, 0.42);
       background: linear-gradient(160deg, rgba(48, 22, 31, 0.85), rgba(18, 18, 28, 0.96));
     }
+    .stat-card.stat-tokens { overflow-wrap: anywhere; }
+    .stat-card.stat-tokens .stat-value { font-size: 1.35rem; }
+    .token-readout { color: var(--text); font-size: .8rem; font-variant-numeric: tabular-nums; }
     .stat-card.stat-tokens { --stat-accent: var(--violet); }
     .stat-label {
       font-size: .76rem; font-weight: 700; letter-spacing: .07em; text-transform: uppercase;
@@ -121,6 +137,7 @@
     }
     .stat-running .stat-value { color: var(--accent); }
     .stat-complete .stat-value { color: var(--cyan); }
+    .stat-resolved .stat-value { color: var(--stat-accent); }
     .stat-attention .stat-value { color: var(--stat-accent); }
     .token-savings[data-state="saved"] .stat-value { color: var(--accent); }
     .token-savings[data-state="more"] .stat-value { color: var(--warm); }
@@ -220,7 +237,7 @@
       outline: 2px solid var(--brick-tint); outline-offset: 2px;
       box-shadow: 0 0 0 4px rgba(94, 242, 190, 0.1), 0 8px 20px rgba(0, 0, 0, 0.35);
     }
-    .brick[data-state="idle"] { --status-ink: var(--brick-tint); }
+    .brick[data-state="idle"] .brick-state { color: var(--warm); }
     .brick[data-state="running"], .brick[data-state="complete"] {
       --status-ink: #6ef5c3; --status-edge: rgba(94, 242, 190, 0.55); --status-surface: #12332a;
     }
@@ -312,6 +329,7 @@
     .timeline li:last-child { border-bottom: 0; padding-bottom: 0; }
     .timeline span { color: var(--muted); font-variant-numeric: tabular-nums; font-size: .86rem; }
     .timeline .failure { color: var(--danger); font-weight: 600; }
+    .timeline .resolved { color: var(--accent); font-weight: 600; }
     .copy-cmd { font-size: .8rem; padding: 4px 11px; color: var(--accent); border-color: rgba(94, 242, 190, 0.35); }
     footer { margin-top: 18px; font-size: .82rem; color: var(--muted); }
   </style>
@@ -325,7 +343,7 @@
         </div>
         <div>
           <h1>Code Factory Live</h1>
-          <p class="subtitle">Real-time 5-brick pipeline, live brick-to-brick handoffs, and highlighted proof stats</p>
+          <p class="subtitle">Follow work, handoffs and retries across six bricks.</p>
         </div>
       </div>
       <div class="controls">
@@ -336,32 +354,37 @@
 
     <section id="summary" class="summary" aria-label="Local activity statistics">
       <article class="stat-card stat-running">
-        <div class="stat-label"><span>Running now</span><span class="stat-badge">Active</span></div>
+        <div class="stat-label"><span>Running now</span><span class="stat-badge">Live</span></div>
         <strong id="running-count" class="stat-value running-count">—</strong>
         <span class="stat-sub">Bricks executing right now</span>
       </article>
       <article class="stat-card stat-complete">
-        <div class="stat-label"><span>Completed</span><span class="stat-badge">Verified</span></div>
+        <div class="stat-label"><span>Completed</span><span class="stat-badge">Exit 0</span></div>
         <strong id="complete-count" class="stat-value">—</strong>
-        <span class="stat-sub">Commands finished exit 0</span>
+        <span class="stat-sub">Recent successful commands</span>
       </article>
       <article id="attention-card" class="stat-card stat-attention">
         <div class="stat-label"><span>Need attention</span><span id="attention-badge" class="stat-badge"></span></div>
         <strong id="attention-count" class="stat-value open-count" role="status">—</strong>
-        <span id="failure-history" class="stat-sub">Recent command failures · —</span>
-        <span id="stage-failure-history" class="stat-sub" hidden></span>
+        <span class="stat-sub" id="attention-summary">Checking for open issues</span>
+      </article>
+      <article class="stat-card stat-resolved">
+        <div class="stat-label"><span>Resolved</span><span class="stat-badge" aria-hidden="true">✓</span></div>
+        <strong id="resolved-count" class="stat-value" role="status" aria-atomic="true">—</strong>
+        <span class="stat-sub">Earlier failures cleared by retries</span>
       </article>
       <article id="token-savings" class="stat-card stat-tokens token-savings">
         <div class="stat-label"><span>Token savings</span><span class="stat-badge">Usage</span></div>
         <strong class="stat-value" id="tokens-saved">Not measured</strong>
         <span class="stat-sub" id="token-pairs">Waiting for a measured pair</span>
         <span class="stat-sub" id="token-totals" hidden></span>
+        <span class="token-readout" id="token-usage">Assembly usage unknown</span>
       </article>
     </section>
 
     <section class="pipeline-wrap" aria-label="Code Factory and its bricks">
       <div class="pipeline-header">
-        <h2>5-Brick Assembly Pipeline</h2>
+        <h2>Assembly pipeline</h2>
         <span class="live-flow-tag">Keys <span class="kbd">1</span>–<span class="kbd">6</span> inspect · <span class="kbd">Space</span> pause · <span class="kbd">/</span> filter</span>
       </div>
       <div id="live-handoff-banner" class="handoff-banner" data-active="false" role="status">
@@ -478,6 +501,10 @@
           <input id="op-search" class="search" type="search" placeholder="Filter commands (/)" aria-label="Filter commands">
         </div>
       </div>
+      <div class="details">
+        <span id="failure-history">Historical command failures · —</span>
+        <span id="stage-failure-history" hidden></span>
+      </div>
       <p id="empty" class="details">Waiting for the first local command.</p>
       <ul id="operations" class="timeline"></ul>
     </section>
@@ -505,7 +532,9 @@
     const completeCount = document.getElementById("complete-count");
     const attentionCount = document.getElementById("attention-count");
     const attentionCard = document.getElementById("attention-card");
+    const attentionSummary = document.getElementById("attention-summary");
     const attentionBadge = document.getElementById("attention-badge");
+    const resolvedCount = document.getElementById("resolved-count");
     const failureHistory = document.getElementById("failure-history");
     const stageFailureHistory = document.getElementById("stage-failure-history");
     const tokenSavings = document.getElementById("token-savings");
@@ -606,17 +635,22 @@
     const currentStage = live => live?.status === "active" ? live.current_stage : null;
     const brickOf = module => stageBrick[String(module).toLowerCase()];
     const stageSummary = exit => ({ ok: "Complete", failed: "Failed", skipped: "Skipped", "would-run": "Previewed" })[exit] || exit;
-    const outcome = row => row.status === "finished" ? row.exit_code === 0 ? "Complete" : "Exit " + row.exit_code
+    const outcome = row => row.resolved ? "Resolved"
+      : row.status === "finished" ? row.exit_code === 0 ? "Complete" : "Exit " + row.exit_code
       : row.status === "stale" ? "No recent heartbeat" : row.status === "interrupted" ? "Interrupted" : "Running";
-    function line(name, summary, failure = false) {
+    function line(name, summary, tone = "") {
       const item = document.createElement("li");
       const label = document.createElement("strong");
       const text = document.createElement("span");
       label.textContent = name;
       text.textContent = summary;
-      if (failure) text.className = "failure";
+      if (tone) text.className = tone;
       item.append(label, text);
       return item;
+    }
+    function commandLine(name, row) {
+      const tone = row.resolved ? "resolved" : row.status === "finished" && row.exit_code !== 0 ? "failure" : "";
+      return line(name, (host[row.host] || "Local") + " · " + outcome(row) + " · " + elapsed(row.elapsed_ms), tone);
     }
     function makeConduitSvg() {
       const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -643,12 +677,13 @@
         entries.push(line(current.stage, "Assembly · Running · " + elapsed(Date.now() - Date.parse(current.started_at))));
       }
       for (const stg of (live?.recent_stages || []).slice().reverse()) {
-        if (brickOf(stg.module) === selected)
-          entries.push(line(stg.stage, "Assembly · " + stageSummary(stg.status) + " · " + elapsed(stg.wall_ms), stg.status === "failed"));
+        if (brickOf(stg.module) !== selected) continue;
+        const outcome = stg.resolved ? "Resolved" : stageSummary(stg.status);
+        const tone = stg.resolved ? "resolved" : stg.status === "failed" ? "failure" : "";
+        entries.push(line(stg.stage, "Assembly · " + outcome + " · " + elapsed(stg.wall_ms), tone));
       }
       for (const row of rows.filter(row => row.brick === selected)) {
-        entries.push(line(row.action, (host[row.host] || "Local") + " · " + outcome(row) + " · " + elapsed(row.elapsed_ms),
-          row.status === "finished" && row.exit_code !== 0));
+        entries.push(commandLine(row.action, row));
       }
       if (!entries.length) entries.push(line("Idle", "Waiting for work in this workspace"));
       document.getElementById("brick-detail-title").textContent = names[selected] + " activity";
@@ -731,12 +766,19 @@
       }));
       shownHandoffs = new Set(transfers.map(transfer => transfer.started_at));
     }
-    function paintTokenSavings(savings) {
+    const tokenUsage = document.getElementById("token-usage");
+    function paintTokenSavings(savings, usage) {
+      const exact = usage?.measured > 0;
+      tokenUsage.textContent = exact
+        ? "Assembly · " + countFormat.format(BigInt(usage.tokens_in)) + " in / " + countFormat.format(BigInt(usage.tokens_out))
+          + " out · " + usage.measured + "/" + usage.runs + " runs"
+        : "Assembly usage unknown";
       const measured = savings?.pairs > 0 && /^-?\d+$/.test(savings.saved_tokens);
       const total = measured ? BigInt(savings.saved_tokens) : 0n;
-      const change = countFormat.format(total < 0n ? -total : total);
+      const changeMagnitude = total < 0n ? -total : total;
+      const change = countFormat.format(changeMagnitude);
       tokenSavings.dataset.state = total > 0n ? "saved" : total < 0n ? "more" : "";
-      tokenValue.textContent = measured ? change + (total < 0n ? " more" : " saved") : "Not measured";
+      tokenValue.textContent = !measured ? "Not measured" : total === 0n ? "No change" : change + (total < 0n ? " more" : " saved");
       tokenPairs.textContent = savings?.recorded_pairs > 0
         ? countFormat.format(savings.pairs) + " of " + countFormat.format(savings.recorded_pairs) + " pairs measured"
         : "Waiting for a measured pair";
@@ -744,7 +786,11 @@
       if (measured) {
         const withFactory = countFormat.format(BigInt(savings.with_factory_tokens));
         const withoutFactory = countFormat.format(BigInt(savings.without_factory_tokens));
-        tokenTotals.textContent = "With CF " + withFactory + " · Without CF " + withoutFactory + " tokens";
+        const baseline = BigInt(savings.without_factory_tokens);
+        const tenths = baseline ? (changeMagnitude * 1000n + baseline / 2n) / baseline : 0n;
+        const direction = total < 0n ? " more" : " less";
+        const percent = baseline && total ? " · " + (tenths / 10n) + "." + (tenths % 10n) + "%" + direction : "";
+        tokenTotals.textContent = "With CF " + withFactory + " · Without CF " + withoutFactory + percent;
       }
     }
     function matchesFilter(row) {
@@ -766,9 +812,7 @@
       }
       const list = document.createDocumentFragment();
       for (const row of filtered) {
-        list.append(line((names[row.brick] || row.brick) + " · " + row.action,
-          (host[row.host] || "Local") + " · " + outcome(row) + " · " + elapsed(row.elapsed_ms),
-          row.status === "finished" && row.exit_code !== 0));
+        list.append(commandLine((names[row.brick] || row.brick) + " · " + row.action, row));
       }
       operations.replaceChildren(list);
     }
@@ -807,6 +851,7 @@
       }
       attentionCard.dataset.alert = String(attention > 0);
       attentionBadge.textContent = attention ? "Review" : "Clear";
+      attentionSummary.textContent = attention ? "Bricks with open issues" : "No open issues";
     }
     function latestAssemblyStages(live) {
       const stages = new Map();
@@ -819,16 +864,22 @@
     }
     function paint(data) {
       const {operations: rows, assembly: live, token_savings: savings} = data;
-      paintTokenSavings(savings);
-      lastPaint = [rows, live, data.issue_history];
+      paintTokenSavings(savings, data.token_usage);
+      lastPaint = [rows, live, data.issue_history || rows];
       const running = Object.values(data.active_by_brick);
       const completed = rows.filter(row => row.status === "finished" && row.exit_code === 0).length;
       runningCount.textContent = running.length;
       completeCount.textContent = completed;
-      failureHistory.textContent = "Recent command failures · " + countFormat.format(data.failed_commands);
+      const resolved = (data.resolved_commands ?? 0) + (live?.resolved_stages ?? 0);
+      const resolvedLabel = countFormat.format(resolved);
+      if (resolvedCount.textContent !== resolvedLabel) {
+        resolvedCount.setAttribute("aria-label", resolvedLabel + (resolved === 1 ? " issue resolved" : " issues resolved"));
+        resolvedCount.textContent = resolvedLabel;
+      }
+      failureHistory.textContent = "Historical command failures · " + countFormat.format(data.failed_commands);
       stageFailureHistory.hidden = !live?.failed_stages;
       if (!stageFailureHistory.hidden) {
-        stageFailureHistory.textContent = "Latest assembly stage failures · " + countFormat.format(live.failed_stages);
+        stageFailureHistory.textContent = " · Assembly stage failures · " + countFormat.format(live.failed_stages);
       }
       star.hidden = !completed && !(Number(live?.completed_stages) > 0);
       const current = currentStage(live);

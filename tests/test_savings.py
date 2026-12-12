@@ -5,6 +5,7 @@ import json
 import pytest
 
 from factoryline.savings import (
+    PROVIDER_USAGE_SCHEMA,
     SavingsError,
     export_public_savings_report,
     public_savings_report,
@@ -328,3 +329,129 @@ def test_savings_cli_compares_exact_usage_files_and_keeps_their_digests(
     baseline.write_text(json.dumps({**usage, "quality": "estimated"}), encoding="utf-8")
     assert main([*args, "--replace"]) == 2
     assert json.loads(capsys.readouterr().err)["code"] == "USAGE_INVALID"
+
+    baseline.write_text(json.dumps({**usage, "total_tokens": 499}), encoding="utf-8")
+    assert main([*args, "--replace"]) == 2
+    assert json.loads(capsys.readouterr().err)["code"] == "USAGE_INVALID"
+    assert main(["savings", "report", "--root", str(tmp_path), "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["tokens"]["saved_total"] == 260
+
+
+@pytest.mark.parametrize(
+    ("provider", "usage"),
+    [
+        (
+            "openai",
+            {
+                "input_tokens": 350,
+                "output_tokens": 150,
+                "total_tokens": 500,
+                "input_tokens_details": {"cached_tokens": 200},
+                "output_tokens_details": {"reasoning_tokens": 50},
+            },
+        ),
+        (
+            "openai",
+            {
+                "prompt_tokens": 350,
+                "completion_tokens": 150,
+                "total_tokens": 500,
+                "prompt_tokens_details": {"cached_tokens": 200},
+            },
+        ),
+        (
+            "anthropic",
+            {
+                "input_tokens": 100,
+                "output_tokens": 150,
+                "cache_read_input_tokens": 200,
+                "cache_creation_input_tokens": 50,
+            },
+        ),
+    ],
+)
+def test_savings_counts_provider_usage_once(tmp_path, provider, usage):
+    source = tmp_path / "usage.json"
+    source.write_text(
+        json.dumps(
+            {
+                "schema": PROVIDER_USAGE_SCHEMA,
+                "quality": "exact",
+                "provider": provider,
+                "model_calls": 2,
+                "usage": {**usage, "prompt": "private prompt"},
+                "api_key": "private credential",
+                "cost_usd": 0.24,
+            }
+        ),
+        encoding="utf-8",
+    )
+    evidence = tmp_path / "compare.txt"
+    evidence.write_text("Equivalent fixture output", encoding="utf-8")
+    pair = record_savings_pair(
+        tmp_path,
+        "provider",
+        {"elapsed_ms": 100, "tokens": 500},
+        {"elapsed_ms": 80},
+        equivalent_outcome=True,
+        evidence=evidence,
+        factory_usage=source,
+    )
+    assert pair["factory"]["tokens"] == 500
+    assert pair["factory"]["usage"]["tokens_in"] == 350
+    assert pair["factory"]["usage"]["tokens_out"] == 150
+    assert pair["factory"]["usage"]["model_calls"] == 2
+    assert pair["factory"]["cost_usd"] == 0.24
+    assert pair["savings"]["tokens_saved"] == 0
+    encoded = json.dumps(pair)
+    assert "private prompt" not in encoded and "private credential" not in encoded
+    assert '"api_key"' not in encoded and '"prompt"' not in encoded
+
+
+@pytest.mark.parametrize(
+    ("provider", "changes", "message"),
+    [
+        ("openai", {"total_tokens": 499}, "must equal"),
+        ("openai", {"total_tokens": None}, "total_tokens must be"),
+        ("openai", {"output_tokens": True}, "output_tokens must be"),
+        ("openai", {"prompt_tokens": 350}, "mixes OpenAI"),
+        ("openai", {"input_tokens_details": {"cached_tokens": 351}}, "exceeds"),
+        ("openai", {"output_tokens_details": []}, "must be an object"),
+        (
+            "anthropic",
+            {"cache_read_input_tokens": -1},
+            "cache_read_input_tokens must be",
+        ),
+        ("anthropic", {"cache_read_input_tokens": 20}, "must equal"),
+        ("unknown", {}, "must identify"),
+    ],
+)
+def test_savings_rejects_invalid_provider_usage(tmp_path, provider, changes, message):
+    source = tmp_path / "usage.json"
+    source.write_text(
+        json.dumps(
+            {
+                "schema": PROVIDER_USAGE_SCHEMA,
+                "quality": "exact",
+                "provider": provider,
+                "model_calls": 1,
+                "usage": {
+                    "input_tokens": 350,
+                    "output_tokens": 150,
+                    "total_tokens": 500,
+                    **changes,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(SavingsError, match=message) as problem:
+        record_savings_pair(
+            tmp_path,
+            "provider",
+            {"elapsed_ms": 100},
+            {"elapsed_ms": 80},
+            factory_usage=source,
+        )
+    assert problem.value.code == "USAGE_INVALID"
+    assert not (tmp_path / ".factory" / "savings" / "provider.json").exists()

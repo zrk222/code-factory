@@ -248,6 +248,7 @@ def test_runtime_plan_pin_refuses_dispatch_before_execution(tmp_path, monkeypatc
 
 def _proof_agent_fixture(tmp_path, *, fail_target=False):
     import subprocess
+    import sys
     from factoryline.product_missions import bind_mission_candidate, decide_mission
     from test_product_missions import _pipeline
 
@@ -262,6 +263,10 @@ def _proof_agent_fixture(tmp_path, *, fail_target=False):
     workspace = tmp_path / "candidate"
     workspace.mkdir()
     path, trust, pin, plan = _runtime_rehearsal_plan(workspace)
+    # Allow cold interpreter startup on shared Windows runners in this signed fixture.
+    if sys.platform == "win32":
+        for lane in plan["lanes"]:
+            lane["timeout_seconds"] = 15
     if fail_target:
         plan["lanes"][0]["target_argv"] = list(plan["lanes"][0]["known_bad_argv"])
         plan["lanes"][0]["target_argv"][-2] = "approved-target-failure"

@@ -3453,11 +3453,117 @@ def test_live_retry_clears_current_failure_but_retains_failure_history(tmp_path)
     assert all(row["exit_code"] != 1 for row in pending["operations"])
     assert [row["exit_code"] for row in pending["issue_history"]] == [1]
     assert pending["failed_commands"] == 1
+    assert pending["resolved_commands"] == 0
     retry.record(status="finished", exit_code=0)
     recovered = live_view_snapshot(tmp_path)
     assert recovered["latest_by_brick"]["forge"]["exit_code"] == 0
     assert "forge" not in recovered["active_by_brick"]
     assert recovered["failed_commands"] == 1
+    assert recovered["resolved_commands"] == 1
+    assert recovered["issue_history"][0]["resolved"] is True
+    assert "resolved" not in json.loads(failed.path.read_bytes())
+
+
+def test_live_repairs_track_three_issues_without_hiding_a_regression(tmp_path):
+    from factoryline.cli_studio import _live_action
+    from factoryline.live_activity import (
+        LiveOperation,
+        live_directory,
+        live_view_snapshot,
+    )
+
+    directory = live_directory(tmp_path, create=True)
+
+    def finish(brick, action, code):
+        LiveOperation(directory, brick, action, "codex").record(
+            status="finished", exit_code=code
+        )
+
+    bricks = ("forge", "factory", "specline")
+    for brick in bricks:
+        finish(brick, "verify", 1)
+    finish("forge", _live_action(["verify", "--help"]), 0)
+    finish("factory", "scan", 0)
+    assert live_view_snapshot(tmp_path)["resolved_commands"] == 0
+    for number, brick in enumerate(bricks, 1):
+        finish(brick, "verify", 0)
+        state = live_view_snapshot(tmp_path)
+        assert state["resolved_commands"] == number
+        assert state["failed_commands"] == 3
+        assert state["latest_by_brick"][brick]["exit_code"] == 0
+    finish("forge", "verify", 2)
+    state = live_view_snapshot(tmp_path)
+    assert state["resolved_commands"] == 3 and state["failed_commands"] == 4
+    assert [row["resolved"] for row in state["issue_history"]] == [
+        False,
+        True,
+        True,
+        True,
+    ]
+    assert state["latest_by_brick"]["forge"]["exit_code"] == 2
+
+
+def test_live_parallel_success_cannot_clear_a_later_failure(tmp_path):
+    from factoryline.live_activity import (
+        LiveOperation,
+        live_directory,
+        live_view_snapshot,
+    )
+
+    directory = live_directory(tmp_path, create=True)
+    first = LiveOperation(directory, "forge", "qa", "codex")
+    parallel = LiveOperation(directory, "forge", "qa", "codex")
+    parallel.record(status="finished", exit_code=0)
+    first.record(status="finished", exit_code=1)
+    state = live_view_snapshot(tmp_path)
+    assert state["resolved_commands"] == 0
+    assert state["latest_by_brick"]["forge"]["exit_code"] == 1
+
+
+def test_live_stage_repairs_require_the_same_module_and_stage(tmp_path):
+    from factoryline.live_activity import LiveActivity, live_view_snapshot
+
+    live = LiveActivity(tmp_path, "retry", "checkout", 6)
+    live.start()
+    live.stage_finished("hsf", "compile", "failed")
+    live.stage_finished("hsf", "compile", "skipped")
+    live.stage_finished("other", "compile", "ok")
+    live.stage_finished("hsf", "verify", "ok")
+    assert live_view_snapshot(tmp_path)["assembly"]["resolved_stages"] == 0
+    live.stage_finished("hsf", "compile", "ok")
+    live.stage_finished("hsf", "compile", "failed")
+    state = live_view_snapshot(tmp_path)["assembly"]
+    assert state["resolved_stages"] == 1 and state["failed_stages"] == 2
+    assert state["recent_stages"][0]["resolved"] is True
+    assert state["recent_stages"][-1]["resolved"] is False
+
+
+def test_live_exact_run_usage_is_separate_from_paired_savings(tmp_path):
+    from factoryline.live_activity import _live_run_usage, live_view_snapshot
+    from factoryline.run_metrics import write_run_receipt
+
+    huge = 2**60 + 7
+    usage = {"quality": "exact", "model_calls": 1, "tokens_in": huge, "tokens_out": 0}
+    row = write_run_receipt(
+        tmp_path, {"run_id": "one", "usage": usage, "feature": "private"}
+    )
+    write_run_receipt(tmp_path, {"run_id": "two"})
+    row.with_name("copy.json").write_bytes(row.read_bytes())
+    bad = json.loads(row.read_bytes())
+    bad["usage"]["total_tokens"] = 99
+    bad["run_id"] = "bad"
+    row.with_name("bad.json").write_text(json.dumps(bad), encoding="utf8")
+    result = live_view_snapshot(tmp_path)
+    assert result["token_usage"] == {
+        "measured": 1,
+        "runs": 3,
+        "tokens_in": str(huge),
+        "tokens_out": "0",
+    }
+    assert result["token_savings"]["saved_tokens"] is None
+    assert "private" not in json.dumps(result)
+    row.unlink()
+    assert _live_run_usage(tmp_path, -1)["tokens_in"] is None
 
 
 def test_live_token_savings_ignores_unknown_pairs_and_refreshes(tmp_path):
@@ -3541,6 +3647,7 @@ def test_live_pane_runs_current_svg_states_and_denies_studio_post(tmp_path):
             assert set(re.findall(r'data-brick="([a-z]+)"', body)) == set(BRICKS)
             assert body.count('<svg class="glyph"') == len(BRICKS)
             assert "prefers-reduced-motion" in body
+            assert 'id="resolved-count"' in body
             assert 'id="tokens-saved">Not measured' in body
             connection.request("GET", "/api/live/health")
             health = connection.getresponse()
