@@ -19,6 +19,7 @@ import tokenize  # noqa: F401
 from collections import Counter
 from pathlib import Path, PureWindowsPath
 from urllib.parse import unquote
+from . import read_bounded
 from . import windows_reserved_segment as _windows_reserved
 from .repository_checkpoint_audit import (
     _full_repository_checkpoint_identity as _full_repository_checkpoint_identity,
@@ -98,7 +99,7 @@ def bound_bytes(root: Path, binding: dict) -> bytes:
     path = local_file(root, binding["path"])
     with path.open("rb") as stream:
         before = path.stat()
-        raw = stream.read(LIMIT + 1)
+        raw = read_bounded(stream, LIMIT)
         after = path.stat()
     if len(raw) > LIMIT:
         raise RuntimeAuditError("E_REPORT_SIZE", "evidence exceeds byte budget")
@@ -284,7 +285,7 @@ def _source_bytes(root: Path, name: str) -> tuple[bytes, int]:
     source = local_file(root, name)
     with source.open("rb") as stream:
         before = os.fstat(stream.fileno())
-        raw = stream.read(SOURCE_LIMIT + 1)
+        raw = read_bounded(stream, SOURCE_LIMIT)
         after = os.fstat(stream.fileno())
     current = local_file(root, name).stat()
 
@@ -590,7 +591,7 @@ def read_run_json(directory: Path, name: str) -> dict:
     """Read bounded local run evidence and verify its integrity digest."""
     source = local_file(directory, name)
     with source.open("rb") as stream:
-        raw = stream.read(LIMIT + 1)
+        raw = read_bounded(stream, LIMIT)
     value = strict_json(raw)
     expected = value.pop("sha256", None)
     if expected != digest(value):
@@ -658,7 +659,7 @@ def _full_repository_scanner_file_identity(package: Path, source: Path) -> dict:
     try:
         with source.open("rb") as stream:
             before = os.fstat(stream.fileno())
-            raw = stream.read(LIMIT + 1)
+            raw = read_bounded(stream, LIMIT)
             after = os.fstat(stream.fileno())
         current = source.stat()
     except OSError as exc:
@@ -780,7 +781,7 @@ def _full_repository_configuration_binding(root: Path, name: str) -> dict:
         }
     with path.open("rb") as stream:
         before = os.fstat(stream.fileno())
-        raw = stream.read(LIMIT + 1)
+        raw = read_bounded(stream, LIMIT)
         after = os.fstat(stream.fileno())
     current = local_file(root, name).stat()
     if not (

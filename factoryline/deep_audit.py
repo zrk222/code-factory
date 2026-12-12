@@ -25,7 +25,7 @@ import uuid
 from datetime import datetime, timezone
 
 from .deep_audit_contract import _gap_repair, verify_deep_audit_plan
-from .deep_audit_io import LIMIT, digest, local_file, strict_json
+from .deep_audit_io import LIMIT, digest, local_file, read_bounded, strict_json
 from .deep_audit_sarif import normalize_sarif
 from .runtime_audit_common import RuntimeAuditError, canonical_bytes, sha256_bytes
 
@@ -4618,7 +4618,7 @@ def _publish_content_addressed_file(
         except FileExistsError:
             checked = local_file(root, path.relative_to(root).as_posix())
             with checked.open("rb") as stream:
-                if stream.read(LIMIT + 1) != raw:
+                if read_bounded(stream, LIMIT) != raw:
                     raise RuntimeAuditError("E_RECEIPT_COLLISION", collision_message)
     finally:
         temporary.unlink(missing_ok=True)
@@ -4696,7 +4696,7 @@ def _history(root: Path) -> list:
 def _read_receipt(root: Path, path: Path) -> tuple:
     path = local_file(root, path.relative_to(root).as_posix())
     with path.open("rb") as stream:
-        raw = stream.read(LIMIT + 1)
+        raw = read_bounded(stream, LIMIT)
     if len(raw) > LIMIT:
         raise ValueError("receipt exceeds inspection budget")
     receipt = strict_json(raw)

@@ -7048,3 +7048,32 @@ def test_codeql_csharp_compiler_messages_preserve_semantic_rows(mutation):
     else:
         with pytest.raises(RuntimeAuditError, match="E_CODEQL_REPLAY"):
             _codeql_replay_query_digest(record, record, left, right, {"sources": {}})
+
+
+@pytest.mark.parametrize("reported", [None, 0, 3])
+def test_read_bounded_matches_plain_bounded_read(tmp_path, monkeypatch, reported):
+    """Same bytes as read(limit + 1), also when the file outgrew its fstat size."""
+    import io
+    import os
+    import factoryline.deep_audit_io as module
+
+    limit = 16
+    for size in (0, 5, limit, limit + 9):
+        path = tmp_path / f"f{size}"
+        path.write_bytes(bytes(range(65, 65 + size)))
+        with path.open("rb") as stream:
+            expected = stream.read(limit + 1)
+        if reported is not None:
+            real = os.fstat
+
+            def shrunk(fd, real=real):
+                info = real(fd)
+                fields = list(info)
+                fields[6] = min(info.st_size, reported)
+                return os.stat_result(fields)
+
+            monkeypatch.setattr(module.os, "fstat", shrunk)
+        with path.open("rb") as stream:
+            assert module.read_bounded(stream, limit) == expected
+        monkeypatch.undo()
+    assert module.read_bounded(io.BytesIO(b"x" * 40), limit) == b"x" * (limit + 1)

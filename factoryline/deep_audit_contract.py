@@ -27,6 +27,7 @@ from .deep_audit_io import (
     local_file,
     _osv_suppression_bytes,
     bound_bytes,
+    read_bounded,
     digest,
     relative_path,
     strict_json,
@@ -223,7 +224,7 @@ def _canaries(value: object, rules: list, analyzer_ids: set) -> list:
 
 def _read(path: Path) -> bytes:
     with Path(path).open("rb") as stream:
-        raw = stream.read(LIMIT + 1)
+        raw = read_bounded(stream, LIMIT)
     strict_json(raw)
     return raw
 

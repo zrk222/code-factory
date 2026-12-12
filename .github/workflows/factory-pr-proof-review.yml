@@ -123,11 +123,13 @@ jobs:
                   "prd-intent-contract": "code-factory-1-spec",
               }
               selected_companions = {companion_for_gate[name] for name in selected if name in companion_for_gate}
-              if selected_companions:
-                  companions = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
+              if selected_companions or "evidence-boundaries" in selected:
+                  extras = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["project"]["optional-dependencies"]
+                  if "evidence-boundaries" in selected:
+                      packages.append(next(pin for pin in extras["dev"] if pin.startswith("hypothesis>")))
                   pins = {
                       requirement.partition("==")[0]: requirement
-                      for requirement in companions["project"]["optional-dependencies"]["factory"]
+                      for requirement in extras["factory"]
                       if "==" in requirement
                   }
                   packages.extend(pins[name] for name in sorted(selected_companions))
