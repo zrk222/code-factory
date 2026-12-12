@@ -1737,3 +1737,32 @@ def test_cpu_kernel_profile_and_optimal_worker_count(monkeypatch):
     assert (
         optimal_worker_count("io_bound", env_var="FACTORY_SCAN_WORKERS", cap=16) == 12
     )
+
+
+def test_lightweight_worker_and_pr_import_boundaries():
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys, factoryline; "
+            "assert 'factoryline.database_context_audit' not in sys.modules; "
+            "assert not hasattr(factoryline, '_db_python_server_field_contexts'); "
+            "import factoryline.pr_assurance; "
+            "assert 'factoryline.integrations' not in sys.modules; "
+            "from factoryline import integrations, pr_assurance; "
+            "assert integrations.principal_from_verified_oidc is pr_assurance.principal_from_verified_oidc",
+        ],
+        check=True,
+        cwd=Path(__file__).resolve().parents[1],
+    )
+
+
+def test_telemetry_inventory_remains_a_read_only_cli_route(tmp_path, capsys):
+    from factoryline.cli import main
+    from factoryline.telemetry import telemetry_inventory
+
+    expected = telemetry_inventory(tmp_path)
+    assert main(["telemetry", "inventory", "--root", str(tmp_path), "--json"]) == 0
+    observed = json.loads(capsys.readouterr().out)
+    assert observed["schema"] == expected["schema"] == "factory.telemetry-inventory.v1"
+    assert observed["runs"] == expected["runs"]

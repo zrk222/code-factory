@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
@@ -389,27 +390,48 @@ def _tarjan_largest_scc(graph: dict[str, set[str]]) -> int:
     return largest
 
 
-def _module_imports_and_locals(path: Path, pkg: str) -> tuple[set[str], int]:
-    import ast
+def _package_imports(node: ast.Import | ast.ImportFrom, pkg: str) -> set[str]:
+    """Resolve static imports to immediate siblings of a top-level module."""
+    prefix = pkg + "."
+    if isinstance(node, ast.Import):
+        return {
+            alias.name[len(prefix) :].partition(".")[0]
+            for alias in node.names
+            if alias.name.startswith(prefix)
+        }
+    module = node.module or ""
+    if node.level == 1:
+        if module:
+            return {module.partition(".")[0]}
+    elif node.level == 0 and module.startswith(prefix):
+        return {module[len(prefix) :].partition(".")[0]}
+    elif node.level or module != pkg:
+        return set()
+    return {alias.name for alias in node.names}
 
+
+def _module_imports_and_locals(path: Path, pkg: str) -> tuple[set[str], int]:
     try:
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-    except (OSError, SyntaxError, UnicodeDecodeError):
-        return set(), 0
+        tree = ast.parse(path.read_text(encoding="utf-8-sig"), filename=str(path))
+    except SyntaxError as exc:
+        raise ValueError(f"Cannot measure imports in {path.name}: {exc.msg}") from exc
     edges: set[str] = set()
     local_count = 0
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            local_count += sum(
-                1
-                for sub in ast.walk(node)
-                if isinstance(sub, (ast.Import, ast.ImportFrom))
-            )
-        if isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
-            if node.module.startswith(f"{pkg}."):
-                edges.add(node.module.split(".")[1])
-        elif isinstance(node, ast.ImportFrom) and node.level >= 1 and node.module:
-            edges.add(node.module.split(".")[0])
+    pending = [(tree.body, False)]
+    while pending:
+        statements, local = pending.pop()
+        for node in statements:
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                edges.update(_package_imports(node, pkg))
+                local_count += int(local)
+                continue
+            # Only suites contain import statements. Avoid rewalking expressions
+            # and counting an inner function's imports again for each ancestor.
+            nested = local or isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            for field in ("body", "orelse", "finalbody", "handlers", "cases"):
+                suite = getattr(node, field, None)
+                if suite:
+                    pending.append((suite, nested))
     return edges, local_count
 
 

@@ -172,3 +172,17 @@ def test_database_cache_identity_tracks_transitive_source_binder(monkeypatch, na
     before = _db_code_identity(inspect, hashlib.sha256)
     monkeypatch.setattr(factoryline, name, test_index_columns_must_exist_and_be_simple)
     assert _db_code_identity(inspect, hashlib.sha256) != before
+
+
+@pytest.mark.parametrize(
+    "name", ["_db_index_name", "_db_python_server_field_contexts", "_bind_source_call"]
+)
+def test_database_leaf_rebinding_invalidates_identity(monkeypatch, name):
+    from factoryline import database_context_audit
+    from factoryline.intent_quality import _db_code_identity
+
+    before = _db_code_identity(inspect, hashlib.sha256)
+    with monkeypatch.context() as patch:
+        patch.setattr(database_context_audit, name, graph)
+        assert _db_code_identity(inspect, hashlib.sha256) != before
+    assert _db_code_identity(inspect, hashlib.sha256) == before

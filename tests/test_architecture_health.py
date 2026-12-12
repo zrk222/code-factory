@@ -1524,3 +1524,45 @@ def test_import_coupling_oversized_guard_changelog_and_precommit_hooks(tmp_path)
     cl_res = verify_changelog_prs_in_commit(root, "0.52.6", "HEAD")
     assert cl_res["version"] == "0.52.6"
     assert cl_res["referenced_prs"]
+
+
+def test_coupling_counts_nested_import_statements_once_and_detects_alias_edges(
+    tmp_path,
+):
+    package = tmp_path / "pkg"
+    package.mkdir()
+    (package / "a.py").write_text(
+        "async def outer():\n"
+        "    def inner():\n"
+        "        try:\n"
+        "            import pkg.b.child as child, os\n"
+        "        except ImportError:\n"
+        "            from . import b as fallback\n"
+        "        finally:\n"
+        "            import unrelated\n"
+        "    match 0:\n"
+        "        case 0: from pkg import b\n"
+    )
+    (package / "b.py").write_text("from pkg import c as sibling\n")
+    (package / "c.py").write_text("from . import a\n")
+    assert architecture_guard.measure_import_coupling(package) == {
+        "module_count": 3,
+        "largest_import_cycle": 3,
+        "function_local_imports": 4,
+    }
+    (package / "a.py").write_text("import pkg.b.child as child\n")
+    assert (
+        architecture_guard.measure_import_coupling(package)["largest_import_cycle"] == 3
+    )
+    (package / "a.py").write_text("from ..b import unrelated\nimport pkg2.b\n")
+    assert (
+        architecture_guard.measure_import_coupling(package)["largest_import_cycle"] == 1
+    )
+
+
+def test_coupling_refuses_unparseable_input(tmp_path):
+    import pytest
+
+    (tmp_path / "broken.py").write_text("def broken(:\n")
+    with pytest.raises(ValueError, match="broken.py"):
+        architecture_guard.measure_import_coupling(tmp_path)

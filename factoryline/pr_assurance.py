@@ -30,8 +30,8 @@ from .control_plane import (
     Principal,
     authorize,
     canonical_json,
+    principal_from_verified_oidc,
 )
-from .integrations import principal_from_verified_oidc
 
 
 PR_ASSURANCE_SCHEMA = "factory.pr-assurance.v1"

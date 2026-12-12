@@ -45,6 +45,56 @@ class Principal:
             )
 
 
+def _required_claim(value: Any, name: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ControlPlaneError(
+            "E_IDENTITY_CLAIM", f"verified claim {name} is required"
+        )
+    return value.strip()
+
+
+def roles_from_groups(
+    groups: Iterable[str], role_map: dict[str, str]
+) -> tuple[str, ...]:
+    """Map verified directory groups to a sorted, deduplicated role tuple."""
+    roles = {
+        role_map[group]
+        for group in groups
+        if group in role_map and role_map[group].strip()
+    }
+    if not roles:
+        raise ControlPlaneError(
+            "E_NO_ROLE", "verified identity has no mapped factory role"
+        )
+    return tuple(sorted(roles))
+
+
+def principal_from_verified_oidc(
+    claims: dict[str, Any],
+    *,
+    expected_issuer: str,
+    role_map: dict[str, str],
+) -> Principal:
+    """Build a tenant principal from already verified OIDC claims, failing closed."""
+    if claims.get("signature_verified") is not True:
+        raise ControlPlaneError(
+            "E_UNVERIFIED_IDENTITY", "OIDC claims must be verified before authorization"
+        )
+    issuer = _required_claim(claims.get("iss"), "iss")
+    if issuer != expected_issuer:
+        raise ControlPlaneError("E_IDENTITY_ISSUER", "OIDC issuer is not trusted")
+    tenant_id = _required_claim(claims.get("tenant_id"), "tenant_id")
+    subject = _required_claim(claims.get("sub"), "sub")
+    groups = claims.get("groups", [])
+    if not isinstance(groups, list) or not all(
+        isinstance(group, str) for group in groups
+    ):
+        raise ControlPlaneError("E_IDENTITY_CLAIM", "groups must be a list of strings")
+    return Principal(
+        subject=subject, tenant_id=tenant_id, roles=roles_from_groups(groups, role_map)
+    )
+
+
 ROLE_ACTIONS: dict[str, frozenset[str]] = {
     "viewer": frozenset({"evidence.read", "evidence.list", "audit.verify"}),
     "operator": frozenset(
