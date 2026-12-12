@@ -4400,6 +4400,92 @@ def test_t3_mission_summary_keeps_only_current_proof_for_the_operator():
     assert "Next: factory appforge next --root ." in stale
 
 
+def test_issue_614_repository_identity_and_legacy_mapping(tmp_path):
+    from factoryline.protocol import _sarif_result
+
+    source = "def example():\n    password = 'fixture-only-placeholder-613'\n"
+    files = {
+        "first.py": source + source.split("\n", 1)[1],
+        "second.py": source,
+        "test_app.py": "def test_result():\n    assert True\n",
+    }
+
+    def scan(prefix):
+        for path, content in files.items():
+            (tmp_path / path).write_text(prefix + content, encoding="utf-8")
+        result = run_repo_scan(tmp_path, deep=False)
+        rows = result["static_security"]["findings"]
+        assert {r["path"] for r in rows} == set(files)
+        assert len(rows) >= 4
+        mapping = {}
+        for row in rows:
+            fps = _sarif_result(row)["partialFingerprints"]
+            assert fps["factoryFinding/v1"] == row["finding_id"]
+            assert fps["factoryFindingLegacy/v1"] == row["legacy_finding_id"]
+            mapping[row["finding_id"]] = (
+                row["path"],
+                row["code"],
+                row["line"],
+                row["legacy_finding_id"],
+            )
+        assert len(mapping) == len(rows)
+        return result["scan_sha256"], mapping
+
+    original, before = scan("")
+    for prefix in ("# unrelated\n# comment\n", "\n\n"):
+        receipt, after = scan(prefix)
+        assert receipt != original and before.keys() == after.keys()
+        for key, (path, rule, line, legacy) in before.items():
+            assert after[key][:3] == (path, rule, line + 2)
+            assert after[key][3] != legacy
+
+
+def test_scan_prints_every_blocking_location(tmp_path, capsys):
+    for name in ("first.py", "second.py", "third.py"):
+        (tmp_path / name).write_text(
+            "password = 'fixture-only-placeholder-613'\n", encoding="utf-8"
+        )
+    assert main(["scan", "--static-only", str(tmp_path)]) == 2
+    output = capsys.readouterr().out
+    assert "BLOCKED: 3 HIGH or CRITICAL" in output
+    assert "results  : 3" in output
+    for name in ("first.py", "second.py", "third.py"):
+        assert output.count(f"SECURITY_HARDCODED_SECRET {name}:1:") == 1
+    assert "fixture-only-placeholder-613" not in output
+
+
+def test_scan_reports_only_missing_applicable_evidence(capsys):
+    from factoryline.cli_first_lap import _print_scan_gaps
+
+    lanes = [
+        {"measurement_id": name, "measurement_state": state}
+        for name, state in (
+            ("native_worker_execution", "MEASURED"),
+            ("runtime_coverage", "NOT_MEASURED"),
+            ("dependencies_and_supply_chain", "REVIEW_REQUIRED"),
+            ("unconfigured", "NOT_APPLICABLE"),
+        )
+    ]
+    lanes.append(
+        {
+            "measurement_id": "other",
+            "measurement_state": "NOT_MEASURED",
+            "applicability_state": "NOT_APPLICABLE",
+        }
+    )
+    _print_scan_gaps({"deep_audit": {"lanes": lanes}})
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 2
+    assert (
+        "runtime_coverage needs evidence to measure executed statements and branches"
+        in lines[0]
+    )
+    assert (
+        "dependencies_and_supply_chain needs review to assess the declared dependencies"
+        in lines[1]
+    )
+
+
 def test_issue_614_finding_ids_survive_comments_blanks_and_moves(tmp_path):
     from factoryline.cli_first_lap import _sarif_result
 

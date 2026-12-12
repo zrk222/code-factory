@@ -597,15 +597,15 @@ def _python_package_data_check(root: Path) -> dict[str, Any]:
     except ModuleNotFoundError:  # Python 3.10
         import tomli as tomllib
 
-    baseline = [
+    required = [
         "builtin_packs/**/*.json",
         "builtin_packs/**/*.yaml",
         "data/*.json",
         "hosted_console.html",
         "graph_ops.html",
         "studio_audit.js",
-    ]
-    janitor = [
+        "studio_live.html",
+        "appforge_gallery.html",
         "data/janitor/specs/janitor-rotation.yml",
         "data/janitor/goldens/janitor_rotation/cases.jsonl",
         "studio_janitor.html",
@@ -618,15 +618,7 @@ def _python_package_data_check(root: Path) -> dict[str, Any]:
         data = sorted(package["package-data"]["factoryline"])
         passed = (
             package["include-package-data"] is False
-            and data
-            in (
-                sorted(baseline),
-                sorted(baseline + janitor),
-                sorted(baseline + janitor + ["studio_live.html"]),
-                sorted(
-                    baseline + janitor + ["studio_live.html", "appforge_gallery.html"]
-                ),
-            )
+            and data == sorted(required)
             and sorted(package["exclude-package-data"]["factoryline"])
             == ["**/*.py[cod]", "**/__pycache__/*"]
         )

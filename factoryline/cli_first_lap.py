@@ -1524,9 +1524,7 @@ def _print_repo_scan(
         audited_n = coverage.get("files_audited", 0)
         disc_n = coverage.get("files_discovered", 0)
         print(f"covered  : Python static checks ({audited_n}/{disc_n} files)")
-        print(
-            f"not cov. : runtime tests & configured workers (next: factory scan --root {root} --deep)"
-        )
+        _print_scan_gaps(result)
     print(
         "evidence : INCOMPLETE means missing evidence or review; a clean static scan is not runtime coverage or release approval."
     )
@@ -1627,6 +1625,41 @@ def _print_scan_findings(result: dict) -> int:
     return len(displayed)
 
 
+_EVIDENCE_PURPOSES = {
+    "candidate_inventory": "establish the source files in scope",
+    "python_ast_security": "assess Python source",
+    "native_worker_execution": "measure coverage with signed workers",
+    "runtime_coverage": "measure executed statements and branches",
+    "dependencies_and_supply_chain": "assess the declared dependencies",
+    "non_python_security": "measure coverage for other languages",
+    "pattern_and_guard_path_audit": "check required patterns and guard paths",
+    "requirement_to_test_coverage": "link requirements to non-hollow tests",
+    "documentation_integrity": "verify documentation against project evidence",
+    "workflow_integrity": "verify the declared CI workflow",
+}
+
+
+def _print_scan_gaps(result: dict) -> None:
+    """Explain missing evidence without implying that a rerun alone proves coverage."""
+    deep = result.get("deep_audit")
+    if not deep:
+        print("not cov. : Test coverage receipt needed to measure executed code.")
+        print(
+            "not cov. : Worker receipts needed to establish language-specific coverage."
+        )
+        return
+    for lane in deep.get("lanes", []):
+        if lane.get("applicability_state") == "NOT_APPLICABLE":
+            continue
+        state = lane.get("measurement_state", lane.get("state"))
+        if state not in {"NOT_MEASURED", "NOT_RUN", "INCOMPLETE", "REVIEW_REQUIRED"}:
+            continue
+        name = lane["measurement_id"]
+        purpose = _EVIDENCE_PURPOSES.get(name, "verify " + name.replace("_", " "))
+        need = "review" if state == "REVIEW_REQUIRED" else "evidence"
+        print(f"not cov. : {name} needs {need} to {purpose}.")
+
+
 def _print_scan_evidence_command(
     result: dict, root: str, max_files: int | None
 ) -> None:
@@ -1659,9 +1692,7 @@ def _print_scan_next_actions(
 ) -> None:
     if result["state"] == "INCOMPLETE":
         _print_scan_evidence_command(result, root, max_files)
-        print(
-            "next     : Resolve the reported evidence gaps. Use --strict if automation requires complete evidence."
-        )
+        print("next     : Use --strict if automation requires complete evidence.")
     for action in result.get("next_actions", []):
         if not finding_count:
             action = action.replace(

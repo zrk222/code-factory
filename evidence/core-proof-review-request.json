@@ -893,6 +893,45 @@
       ],
       "read_only": true,
       "safe_to_skip": false
+    },
+    {
+      "name": "daily-scan-and-gallery",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "--junitxml=.factory/github-proof-review/daily-scan-and-gallery.xml",
+        "tests/test_adoption.py::test_issue_614_repository_identity_and_legacy_mapping",
+        "tests/test_adoption.py::test_issue_614_finding_ids_survive_comments_blanks_and_moves",
+        "tests/test_adoption.py::test_scan_prints_every_blocking_location",
+        "tests/test_adoption.py::test_scan_reports_only_missing_applicable_evidence",
+        "tests/test_adoption.py::test_daily_scan_human_output_explains_findings_and_exit",
+        "tests/test_adoption.py::test_daily_scan_help_and_invalid_budget",
+        "tests/test_adoption.py::test_daily_view_checks_changed_code_before_anything_else",
+        "tests/test_adoption.py::test_returning_screen_shows_the_daily_view_without_jargon",
+        "tests/test_adoption.py::test_home_json_includes_the_daily_view",
+        "tests/test_studio.py::test_live_viewer_can_be_embedded_by_ide_panes_but_studio_cannot"
+      ],
+      "inputs": [
+        "CHANGELOG.md",
+        "docs/OVERVIEW.md",
+        "docs/T3_CODE.md",
+        "factoryline/adoption.py",
+        "factoryline/cli.py",
+        "factoryline/cli_first_lap.py",
+        "factoryline/live_activity.py",
+        "factoryline/protocol.py",
+        "factoryline/studio.py",
+        "factoryline/studio_live.html",
+        "tests/test_adoption.py",
+        "tests/test_studio.py"
+      ],
+      "outputs": [
+        ".factory/github-proof-review/daily-scan-and-gallery.xml"
+      ],
+      "read_only": true,
+      "safe_to_skip": false
     }
   ]
 }
