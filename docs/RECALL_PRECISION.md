@@ -48,6 +48,24 @@ confirmation receipts omitted the caller verdict digest. The addendum records
 the retained digest and preserves the original evidence boundary.
 [Aggregate model addendum](evidence/heldout-recall-results-20261212-q9-model.json)
 
+### Q9 offline aggregate · 2026-12-12
+
+A derived [offline aggregate](evidence/q9-offline-aggregate-20261212.json)
+recomputes every rate and Wilson 95% interval from the three committed
+receipts, which it binds by digest. It ran no scans or models and is not part
+of the registered result. Registered denominators stay primary. Scored-case
+rates (95, 27 and 50) are recorded as a sensitivity view. Model-arm
+scored-case rates are illustrative only, because the receipts do not show
+that the model arms dropped the same cases.
+
+The 40-case capped subsample feeds no registered metric. Hunter v5 answered
+all 523 items. Sink coverage's 2,718 changed-file alerts became 93 unique
+review lines, about 29 times fewer. Counting only lines that both labellers
+called true positives gives a lower bound of 66/93 (71.0%, 61.1–79.2%). This
+bound comes from the same labels and is not an independent precision estimate.
+All 26 adjudicated labels were ruled true positives. Cost, the v4 control, the
+model-arm chance controls and the human audit remain missing.
+
 ### Reproducing Q9 and registering the next run
 
 Both Q9 workflow jobs use the original [source commit](https://github.com/zrk222/code-factory/commit/a68440f5f53d7d58ff96132d3775fe2eef23937e).

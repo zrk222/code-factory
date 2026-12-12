@@ -1724,3 +1724,81 @@ def test_q9_hosted_receipt_preserves_qualification_boundary() -> None:
         assert 0 < lane["subsample_items"] <= sample["per_lane_item_cap"]
         assert lane["subsample_items"] < lane["full_items"]
         assert re.fullmatch(r"[0-9a-f]{64}", lane["subsample_sha256"])
+
+
+def _wilson_entries(node: object) -> list[dict]:
+    if isinstance(node, dict):
+        found = [node] if {"hits", "of", "rate", "wilson95"} <= node.keys() else []
+        return found + [e for value in node.values() for e in _wilson_entries(value)]
+    if isinstance(node, list):
+        return [e for value in node for e in _wilson_entries(value)]
+    return []
+
+
+def test_q9_offline_aggregate_is_derived_from_committed_receipts() -> None:
+    import hashlib
+    import math
+
+    evidence = Path("docs/evidence")
+    aggregate = json.loads(
+        (evidence / "q9-offline-aggregate-20261212.json").read_bytes()
+    )
+    for name, digest in aggregate["inputs_sha256"].items():
+        assert hashlib.sha256((evidence / name).read_bytes()).hexdigest() == digest
+    hosted = json.loads(
+        (evidence / "heldout-recall-results-20261211-q9-ci.json").read_bytes()
+    )
+    model = json.loads(
+        (evidence / "heldout-recall-results-20261212-q9-model.json").read_bytes()
+    )
+
+    entries = _wilson_entries(aggregate)
+    assert len(entries) > 40
+    z = 1.959963984540054
+    for entry in entries:
+        total = entry["of"]
+        observed = entry["hits"] / total
+        centre = observed + z**2 / (2 * total)
+        margin = z * math.sqrt(
+            observed * (1 - observed) / total + z**2 / (4 * total**2)
+        )
+        divisor = 1 + z**2 / total
+        assert entry["rate"] == round(observed, 4)
+        assert entry["wilson95"] == [
+            round((centre - margin) / divisor, 4),
+            round((centre + margin) / divisor, 4),
+        ]
+
+    q9 = hosted["cohorts"]["q9"]
+    for name, cohort in (
+        ("q9", q9),
+        ("postcutoff", hosted["cohorts"]["postcutoff"]),
+        ("repository_disjoint", q9["repository_disjoint"]),
+    ):
+        rows = aggregate["static"][name]
+        assert {row["registered"]["of"] for row in rows.values()} == {
+            cohort["registered"]
+        }
+        assert {row["scored"]["of"] for row in rows.values()} == {cohort["scored"]}
+        for key, row in rows.items():
+            metric, arm = key.split(".")
+            assert row["registered"]["hits"] == cohort[metric][arm]["hits"]
+
+    for lane, row in aggregate["model_recall"].items():
+        assert row["registered"]["hits"] == model["recall"][lane]["hits"]
+        assert row["registered"]["of"] == model["recall"][lane]["of"]
+    assert aggregate["denominators"]["model_scored_denominator_valid"] is False
+
+    precision = aggregate["precision"]
+    assert precision["independent_estimate"] is None
+    assert precision["human_audit_completed"] == 0
+    assert precision["original_adjudication"]["hits"] == (
+        model["precision"]["combined_adjudicated"]["hits"]
+    )
+    assert precision["labeller_agreement_lower_bound"]["hits"] == (
+        model["precision"]["both_labellers_tp"]
+    )
+    assert aggregate["capped_subsample"]["used_by_registered_metrics"] is False
+    assert aggregate["capped_subsample"]["hunter_v5_matches_full_packet"] is True
+    assert aggregate["gaps"]["billed_cost"] is None
+    assert aggregate["verdict"]["status"] == "unverified"
