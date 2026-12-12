@@ -1617,6 +1617,79 @@ source run.sh
     assert ("verify" in result.stdout.splitlines()) == (failure in {"none", "verify"})
 
 
+def test_q9_model_addendum_preserves_workload_and_qualification() -> None:
+    import hashlib
+    import math
+
+    evidence = Path("docs/evidence")
+    addendum = json.loads(
+        (evidence / "heldout-recall-results-20261212-q9-model.json").read_bytes()
+    )
+    hosted_name = "heldout-recall-results-20261211-q9-ci.json"
+    hosted_bytes = (evidence / hosted_name).read_bytes()
+    assert addendum["sha256"][hosted_name] == hashlib.sha256(hosted_bytes).hexdigest()
+    assert all(
+        re.fullmatch(r"[0-9a-f]{64}", digest) for digest in addendum["sha256"].values()
+    )
+    registered = json.loads(hosted_bytes)["cohorts"]["q9"]["registered"]
+    assert addendum["registered"] == registered
+
+    workload = addendum["workload"]
+    first, caller, falsifier = (
+        workload[stage] for stage in ("first_pass", "caller_pass", "falsifier")
+    )
+    assert sum(first.values()) == workload["hunter_review_lines"] == 995
+    assert sum(caller.values()) == first["unclear"]
+    assert (
+        first["tp"] + caller["tp"]
+        == workload["single_tier_lines"]
+        == sum(falsifier.values())
+        == 200
+    )
+    assert falsifier["tp"] == workload["hunter_consensus_lines"] == 88
+    unique = workload["hunter_consensus_lines"] + workload["router_confirmed_lines"]
+    unique -= workload["hunter_router_overlap_lines"]
+    assert unique == workload["combined_unique_lines"] == 93
+    assert workload["combined_unique_lines_per_registered_case"] == round(
+        unique / registered, 4
+    )
+
+    recall = addendum["recall"]
+    precision = addendum["precision"]
+    adjudicated = precision["combined_adjudicated"]
+    assert recall["union_leads"]["hits"] == 85
+    assert recall["hunter_consensus"]["hits"] == 24
+    assert adjudicated["hits"] == 92
+    assert adjudicated["of"] == precision["labels_drawn"] == unique
+    assert all(result["of"] == registered for result in recall.values())
+    for result in [*recall.values(), adjudicated]:
+        total = result["of"]
+        observed = result["hits"] / total
+        z = 1.959963984540054
+        center = observed + z**2 / (2 * total)
+        margin = z * math.sqrt(
+            observed * (1 - observed) / total + z**2 / (4 * total**2)
+        )
+        divisor = 1 + z**2 / total
+        assert result["rate"] == round(observed, 4)
+        assert result["wilson95"] == [
+            round((center - margin) / divisor, 4),
+            round((center + margin) / divisor, 4),
+        ]
+
+    qualification = addendum["qualification"]
+    assert recall["hunter_consensus"]["rate"] < qualification["recall_target"]
+    assert (
+        adjudicated["wilson95"][0]
+        < qualification["precision_target"]
+        < adjudicated["rate"]
+    )
+    assert precision["human_audit_completed"] == 0
+    assert precision["human_audit_required"] == 60
+    assert qualification["status"] == "unverified"
+    assert qualification["billed_cost"] is qualification["time_savings"] is None
+
+
 def test_q9_hosted_receipt_preserves_qualification_boundary() -> None:
     import hashlib
 

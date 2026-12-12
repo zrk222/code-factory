@@ -14,7 +14,6 @@ from pathlib import Path
 import time
 import uuid
 from collections import OrderedDict
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import lru_cache, wraps
@@ -507,23 +506,22 @@ def _read_lifecycle_inventory(
         # membership, not filesystem-mtime ordering, for this aggregate.
         validate_file_metadata=False,
     )
-    from .worker_budget import optimal_worker_count
+    from .worker_budget import optimal_worker_count, ordered_work
 
     scan_bounded = len(paths) >= 10_000
     workers = optimal_worker_count(
         "io_bound", items=len(paths), cap=max(16, _LIFECYCLE_READ_WORKERS)
     )
-    if workers:
-        with ThreadPoolExecutor(
-            max_workers=workers, thread_name_prefix="cf-lifecycle"
-        ) as pool:
-            verified_rows = pool.map(_read_lifecycle_receipt, paths)
-            for value, reason in verified_rows:
-                if reason is not None:
-                    invalid += 1
-                    invalid_reasons[reason] = invalid_reasons.get(reason, 0) + 1
-                elif value is not None:
-                    rows.append(value)
+    # Amortize executor overhead on large inventories without queueing all paths.
+    batch_size = min(16, max(1, len(paths) // max(1, workers * 4)))
+    for value, reason in ordered_work(
+        _read_lifecycle_receipt, paths, workers, batch_size=batch_size
+    ):
+        if reason is not None:
+            invalid += 1
+            invalid_reasons[reason] = invalid_reasons.get(reason, 0) + 1
+        elif value is not None:
+            rows.append(value)
     return rows, invalid, invalid_reasons, scan_bounded
 
 

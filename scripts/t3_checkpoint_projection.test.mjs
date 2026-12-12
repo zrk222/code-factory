@@ -8,7 +8,15 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { resolveCheckpoint } from "./t3_checkpoint_projection.mjs";
+import { pollDelay, resolveCheckpoint } from "./t3_checkpoint_projection.mjs";
+
+test("unchanged checkpoints back off, reset on changes and respect the watch deadline", () => {
+  assert.equal(pollDelay(1500, true, 9000), 3000);
+  assert.equal(pollDelay(6000, true, 9000), 6000);
+  assert.equal(pollDelay(6000, false, 9000), 1500);
+  assert.equal(pollDelay(6000, true, 200), 200);
+  assert.equal(pollDelay(6000, false, -1), 0);
+});
 
 test("watcher help requires no session or worktree", () => {
   const watcher = fileURLToPath(new URL("./t3_checkpoint_projection.mjs", import.meta.url));

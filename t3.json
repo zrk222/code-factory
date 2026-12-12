@@ -2,6 +2,11 @@
   "$schema": "https://t3.codes/schema/t3.json",
   "scripts": [
     {
+      "name": "Open current mission",
+      "command": "factory first-proof --root . --current-mission",
+      "icon": "play"
+    },
+    {
       "name": "First Proof on this branch",
       "command": "factory first-proof --root . --since origin/main",
       "icon": "test"

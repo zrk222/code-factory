@@ -720,6 +720,32 @@ def _needs_review(row: dict) -> bool:
     return row["status"] != "finished" or row["exit_code"] != 0
 
 
+def workspace_activity(root: Path) -> dict:
+    """Advisory aggregates only. No workspace events become thread evidence."""
+    from .worker_budget import cpu_kernel_profile
+
+    try:
+        view = live_view_snapshot(root)
+        assembly = view["assembly"] or {}
+        savings, usage = view["token_savings"], view["token_usage"]
+        return {
+            "running_bricks": len(view["active_by_brick"]),
+            "attention_bricks": sum(
+                _needs_review(row) for row in view["latest_by_brick"].values()
+            ),
+            "resolved_commands": view["resolved_commands"],
+            "resolved_stages": assembly.get("resolved_stages", 0),
+            "subprocess_budget": cpu_kernel_profile()["subprocess"],
+            "measured_runs": usage["measured"],
+            "tokens_in": usage["tokens_in"],
+            "tokens_out": usage["tokens_out"],
+            "pairs": savings["pairs"],
+            "saved_tokens": savings["saved_tokens"],
+        }
+    except (OSError, ValueError, TypeError, KeyError):
+        return {}
+
+
 def activity_identity(root: Path) -> dict:
     """Identify a local viewer by workspace hash without exposing its path."""
     import hashlib

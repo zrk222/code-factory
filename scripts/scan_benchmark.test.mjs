@@ -28,3 +28,13 @@ test('summary requires identical output and reports the spread', () => {
   assert.equal(drift.stable_output, false);
   assert.equal(drift.stable_timing, false);
 });
+
+test('cold samples retain upper tails and resource spikes', () => {
+  const samples = Array.from({length: 100}, (_, i) => ({seconds: i + 1, peak: 500 - i, digest:'same'}));
+  const row = summarize({lines: 100}, 1, samples, {});
+  assert.equal(row.median_seconds, 50.5);
+  assert.equal(row.p95_seconds, 95);
+  assert.equal(row.p99_seconds, 99);
+  assert.equal(row.peak_parent_rss_bytes, 500);
+  assert.throws(() => summarize({}, 1, [], {}), /invalid timings/);
+});

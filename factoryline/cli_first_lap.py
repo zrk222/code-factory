@@ -339,11 +339,86 @@ def _first_proof_preflight(args: Any) -> int | None:
     return _run_first_proof_on_repo(args) if wants_repo else None
 
 
+def _open_t3_thread(args: Any) -> int:
+    """Open the installed read-only watcher from the current T3 project action."""
+    import os
+    import subprocess
+    import sysconfig
+
+    required = (
+        "T3CODE_THREAD_ID",
+        "CF_T3_ENVIRONMENT_ID",
+        "CF_T3_URL",
+        "CF_T3_SESSION_FILE",
+    )
+    missing = [key for key in required if not os.environ.get(key)]
+    if missing:
+        print("Open a T3 terminal and configure " + ", ".join(missing), file=sys.stderr)
+        return 2
+    script = (
+        Path(sysconfig.get_path("data"))
+        / "share/code-factory/t3/t3_checkpoint_projection.mjs"
+    )
+    factory = Path(sysconfig.get_path("scripts")) / (
+        "factory.exe" if os.name == "nt" else "factory"
+    )
+    if not script.is_file() or not factory.is_file():
+        print(
+            "Install the Code Factory wheel on the T3 host to open missions.",
+            file=sys.stderr,
+        )
+        return 2
+    command = [
+        "node",
+        str(script),
+        "--current-thread",
+        "--mission",
+        "--environment-id",
+        os.environ["CF_T3_ENVIRONMENT_ID"],
+        "--url",
+        os.environ["CF_T3_URL"],
+        "--session-file",
+        os.environ["CF_T3_SESSION_FILE"],
+        "--worktree",
+        str(Path(args.root).resolve()),
+        "--factory",
+        str(factory),
+    ]
+    if not args.json:
+        command.append("--summary")
+    if args.checkpoint_store:
+        command.extend(["--checkpoint-store", str(args.checkpoint_store)])
+    try:
+        return subprocess.run(command, timeout=60, check=False).returncode
+    except (OSError, subprocess.TimeoutExpired):
+        print(
+            "Check Node and the local T3 connection. No mission was verified.",
+            file=sys.stderr,
+        )
+        return 2
+
+
 def _first_proof_checkpoint(args: Any) -> int:
     from .adoption import AdoptionError, t3_checkpoint_first_proof, t3_current_mission
     from .e2e_proof import E2EProofError
 
     path = args.t3_checkpoint
+    if (
+        args.current_mission
+        and not path
+        and not any(
+            (
+                args.since,
+                args.test,
+                args.mine,
+                args.out_dir,
+                args.python,
+                args.checkpoint_status,
+                args.require_strict_spec,
+            )
+        )
+    ):
+        return _open_t3_thread(args)
     if not path or args.since or args.test or args.mine or args.out_dir:
         print(
             "Use --t3-checkpoint without --since, --test, --mine or --out-dir.",
@@ -1183,7 +1258,7 @@ def _admit_scan(args: Any) -> Any:
     import os
 
     from . import __version__
-    from .cli_bootstrap import resolve_commercial_subject
+    from .enterprise_receipts import resolve_commercial_subject
     from .enterprise_enforcement import admit_scan
     from .enterprise_enforcement import CommercialAdmissionError
 

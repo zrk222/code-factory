@@ -10,8 +10,7 @@ project. Run `factory doctor --strict` there to check the active installation.
    this branch** runs tests of Python functions changed since `origin/main`, including uncommitted edits. **Scan staged
    changes** checks captured Git index blobs offline. **Janitor guard** reports
    credential leads and signed hygiene evidence for that same index. Before the
-   first Janitor run, use `factory ops janitor keygen` and set
-   `FACTORY_JANITOR_SIGNING_KEY` on your T3 host to the local private key path.
+   first Janitor run, use `factory ops janitor keygen` on your T3 host. The guard discovers the default key.
 3. Run **Open Code Factory activity** in the same thread. Open its running
    server in the thread Browser pane. Use the exact loopback URL printed by the
    terminal if port discovery has yet to list it.
@@ -22,6 +21,26 @@ project. Run `factory doctor --strict` there to check the active installation.
 For a T3 or Claude Code turn, use `factory continue FEATURE --root . --summary-json`.
 Read `status` and `next_action` before continuing. At `waiting_for_human`, surface
 the requested decision and pause. Inspect native receipts in Graph Ops for detail.
+
+## Open the current mission in T3
+
+Set these host environment variables once for the installed wheel and Node.
+Keep the private session file outside the project.
+
+- CF_T3_ENVIRONMENT_ID holds your T3 environment ID.
+- CF_T3_URL holds its loopback origin, for example http://127.0.0.1:3773.
+- CF_T3_SESSION_FILE holds the absolute path to local session storage.
+
+Run **Open current mission** in the linked worktree. T3 supplies T3CODE_THREAD_ID.
+The action reads the checkpoint, proof status and next step. The workspace lines
+show recent command activity across threads, resolved retries, a local worker
+budget and token savings only for measured pairs. Activity cannot prove a checkpoint.
+Use factory first-proof --current-mission --json for structured readback.
+No test, agent turn or notification is launched by this read.
+
+The optional watcher polls at 1.5 seconds after changes. Identical checkpoint
+and proof summaries slow polling to 3 and then 6 seconds. Each poll revalidates
+the checkpoint. A running proof may finish after the requested watch duration.
 
 ## Shared MCP tools
 

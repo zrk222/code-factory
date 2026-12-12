@@ -1349,6 +1349,32 @@ def commercial_mode(env: dict[str, str] | None = None) -> str:
     return mode if mode in MODES else "off"
 
 
+def effective_commercial_mode(
+    *,
+    policy: Policy | None = None,
+    now: datetime | None = None,
+    env: dict[str, str] | None = None,
+) -> str:
+    """Resolve the commercial mode for this run.
+
+    An explicitly set ``FACTORY_COMMERCIAL_MODE`` wins (normalized; an
+    unknown value falls back to ``off``, matching ``commercial_mode``).
+    Otherwise the mode follows the bundled policy: ``enforce`` once the
+    policy is active and the launch date has passed, ``off`` before that.
+    """
+    selected = os.environ if env is None else env
+    if (selected.get(MODE_ENV) or "").strip():
+        return commercial_mode(selected)
+    if policy is None:
+        policy = load_configured_policy()
+    moment = now if now is not None else datetime.now(timezone.utc)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    if policy.activation and moment.date() >= policy.prelaunch_free_until:
+        return "enforce"
+    return "off"
+
+
 def load_configured_policy(env: dict[str, str] | None = None) -> Policy:
     """Load an explicit policy override or the bundled launch policy."""
     selected_env = os.environ if env is None else env
@@ -1782,8 +1808,6 @@ def admit_scan(
     ``UPGRADE_REQUIRED`` / ``ENTITLEMENT_INVALID``; the refusal message is
     worded for scans. Callers refuse the start before any analysis runs.
     """
-    from .cli_bootstrap import effective_commercial_mode
-
     from uuid import uuid4
 
     if staged:

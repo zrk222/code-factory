@@ -27,6 +27,10 @@ from .prd_grill import (
     PRODUCT_GRAPH_SCHEMA as PRODUCT_GRAPH_SCHEMA,
     UX_STATES as UX_STATES,
     ProductMissionError as ProductMissionError,
+    _bind_slice_dependencies,
+    _requirement_groups,
+    _validate_slice_coverage,
+    _value_slice,
     _extract_requirements as _extract_requirements,
     _slug,
     analyze_product_text as analyze_product_text,
@@ -298,88 +302,6 @@ def verify_product_graph(graph_path: Path) -> dict[str, Any]:
     }
 
 
-_THEMES = (
-    ("access", ("auth", "login", "permission", "role", "account")),
-    ("onboarding", ("onboard", "signup", "setup", "first run")),
-    ("trust", ("security", "privacy", "consent", "encrypt", "audit")),
-    ("integration", ("webhook", "api", "connector", "import", "export", "sync")),
-    ("insight", ("analytics", "report", "dashboard", "metric", "insight")),
-    ("workflow", ("create", "update", "approve", "review", "schedule", "notify")),
-)
-
-
-def _theme(requirement: dict[str, Any]) -> str:
-    text = requirement["statement"].lower()
-    for name, words in _THEMES:
-        if any(word in text for word in words):
-            return name
-    return "core"
-
-
-def _slice_gates(requirements: list[dict[str, Any]]) -> list[str]:
-    text = " ".join(item["statement"] for item in requirements).lower()
-    gates = ["unit", "requirement-mutation", "receipt-trace"]
-    if any(item["user_facing"] for item in requirements):
-        gates.extend(["accessibility", "responsive-visual"])
-    if any(
-        word in text for word in ("auth", "permission", "security", "privacy", "secret")
-    ):
-        gates.append("security")
-    if any(
-        word in text for word in ("api", "webhook", "connector", "external", "sync")
-    ):
-        gates.append("integration")
-    return gates
-
-
-def _slice_risk(requirements: list[dict[str, Any]]) -> str:
-    gates = _slice_gates(requirements)
-    if "security" in gates or "integration" in gates:
-        return "high"
-    if "accessibility" in gates or len(requirements) > 3:
-        return "medium"
-    return "low"
-
-
-def _slice_score(
-    requirements: list[dict[str, Any]], graph: dict[str, Any]
-) -> dict[str, int]:
-    """Score a slice with fixed, inspectable factors; higher priority ships first."""
-    owned_ids = {item["id"] for item in requirements}
-    dependent_count = sum(
-        bool(owned_ids.intersection(item["depends_on_requirements"]))
-        for item in graph["requirements"]
-        if item["id"] not in owned_ids
-    )
-    risk = {"low": 1, "medium": 3, "high": 5}[_slice_risk(requirements)]
-    gates = _slice_gates(requirements)
-    factors = {
-        "user_value": min(
-            5,
-            1
-            + sum(item["user_facing"] for item in requirements)
-            + bool(graph.get("outcomes")),
-        ),
-        "uncertainty_retired": min(
-            5, 1 + len(graph.get("unknowns", [])) + len(graph.get("assumptions", []))
-        ),
-        "dependency_unlock": min(5, dependent_count),
-        "security_change_risk": risk,
-        "implementation_review_cost": min(
-            5, len(requirements) + max(0, len(gates) - 3) // 2
-        ),
-    }
-    priority = (
-        50
-        + 8 * factors["user_value"]
-        + 5 * factors["uncertainty_retired"]
-        + 4 * factors["dependency_unlock"]
-        - 6 * factors["security_change_risk"]
-        - 5 * factors["implementation_review_cost"]
-    )
-    return {**factors, "priority": max(0, min(100, priority))}
-
-
 def _slices_mermaid(plan: dict[str, Any]) -> str:
     lines = ["flowchart LR", '    G["Product Graph"] --> Q["Value slice queue"]']
     indexes = {item["id"]: number for number, item in enumerate(plan["slices"], 1)}
@@ -390,92 +312,6 @@ def _slices_mermaid(plan: dict[str, Any]) -> str:
             if dependency in indexes:
                 lines.append(f"    S{indexes[dependency]} --> S{number}")
     return "\n".join(lines) + "\n"
-
-
-def _requirement_groups(
-    requirements: list[dict[str, Any]], maximum: int
-) -> list[tuple[str, list[dict[str, Any]]]]:
-    groups: list[tuple[str, list[dict[str, Any]]]] = []
-    for requirement in requirements:
-        name = _theme(requirement)
-        if not groups or groups[-1][0] != name or len(groups[-1][1]) >= maximum:
-            groups.append((name, []))
-        groups[-1][1].append(requirement)
-    return groups
-
-
-def _value_slice(
-    name: str, requirements: list[dict[str, Any]], graph: dict[str, Any]
-) -> dict[str, Any]:
-    digest = _sha_bytes(_canonical([item["id"] for item in requirements]))[:8]
-    return {
-        "id": f"slice-{name}-{digest}",
-        "theme": name,
-        "requirement_ids": [item["id"] for item in requirements],
-        "user_outcome": f"Deliver verified behavior for {requirements[0]['id']}: {requirements[0]['statement']}",
-        "risk": _slice_risk(requirements),
-        "score": _slice_score(requirements, graph),
-        "gates": _slice_gates(requirements),
-        "vertical_contract": {
-            "ui": "implement declared UX states"
-            if any(item["user_facing"] for item in requirements)
-            else "not_applicable",
-            "behavior": "implement every bound requirement",
-            "api_data": "preserve declared data ownership and trust boundaries",
-            "tests": ["unit", "acceptance", "requirement-mutation"],
-            "observability": ["slice_started", "slice_completed", "slice_failed"],
-            "rollback": "revert the slice commit and invalidate receipts derived from it",
-        },
-        "experience_contract": {
-            "required_states": [
-                state
-                for state, status in graph["ux_states"].items()
-                if status != "not_applicable"
-            ],
-            "missing_states": [
-                state
-                for state, status in graph["ux_states"].items()
-                if status == "missing"
-            ],
-        },
-        "acceptance_refs": [item["id"] for item in graph["acceptance"]],
-        "depends_on": [],
-    }
-
-
-def _bind_slice_dependencies(
-    slices: list[dict[str, Any]], requirements: list[dict[str, Any]]
-) -> None:
-    owners = {
-        requirement_id: item["id"]
-        for item in slices
-        for requirement_id in item["requirement_ids"]
-    }
-    requirements_by_id = {item["id"]: item for item in requirements}
-    for item in slices:
-        dependencies = {
-            owners[dependency]
-            for requirement_id in item["requirement_ids"]
-            for dependency in requirements_by_id[requirement_id][
-                "depends_on_requirements"
-            ]
-            if dependency in owners and owners[dependency] != item["id"]
-        }
-        item["depends_on"] = sorted(dependencies)
-
-
-def _validate_slice_coverage(
-    slices: list[dict[str, Any]], requirements: list[dict[str, Any]]
-) -> tuple[list[str], list[str]]:
-    assigned = [
-        requirement for item in slices for requirement in item["requirement_ids"]
-    ]
-    expected = [item["id"] for item in requirements]
-    if len(assigned) != len(set(assigned)) or sorted(assigned) != sorted(expected):
-        raise ProductMissionError(
-            "SLICE_COVERAGE_INVALID", "every requirement must be assigned exactly once"
-        )
-    return assigned, expected
 
 
 def plan_value_slices(

@@ -7,7 +7,6 @@ from __future__ import annotations
 
 from collections import defaultdict, deque
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 import hashlib
 import json
@@ -763,13 +762,12 @@ def _pre_pr_gate_rows(
         if len(wave) == 1:
             completed = [run(wave[0])]
         else:
-            from .worker_budget import optimal_worker_count
+            from .worker_budget import optimal_worker_count, ordered_work
 
             workers = max(
                 1, optimal_worker_count("subprocess", items=len(wave), cap=16)
             )
-            with ThreadPoolExecutor(max_workers=workers) as executor:
-                completed = list(executor.map(run, wave))
+            completed = list(ordered_work(run, wave, workers))
         rows.update((row["id"], row) for row in completed)
         if budget is not None:
             evidence = _pre_pr_wave_evidence(

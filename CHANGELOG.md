@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- T3 can open the current mission directly from a linked thread. Readback includes recovery counts and measured savings. Idle watchers poll less often.
+
+- Worker pools now account for CPU pressure, affinity and available memory. The scheduler queues at most two tasks per worker and runs serial work inline.
+- Context verification rejects altered token budgets and checks for file changes across the read batch. Cache telemetry closes its database handles promptly.
+- The [Q9 model follow-up](docs/RECALL_PRECISION.md) reports lead recall, consensus recall and review volume separately. Precision is model-adjudicated and remains uncalibrated.
+- Cold-scan benchmarks now measure parent peak memory and check complete Python coverage and repeatability.
 - Release and retrospective attestation share one pinned Sigstore client and signed production Rekor v2 configuration. A preflight checks signing support before the release build.
 - Live separates measured Assembly usage from paired token savings. Savings imports accept OpenAI and Anthropic usage records and reject contradictory totals.
 - `factory efficiency pack` and `select` now support `--brief` for compact agent input. `--out` still saves the full verifiable packet.
@@ -30,7 +36,7 @@
 - **Run all six bricks offline.** The signed CPython 3.11 bundle includes FactoryLine, SpecLine, ForgeLine, HSF, Prestige and AppForge (#655).
 - **Prove mobile changes.** Run First Proof on Kotlin, Rust and Swift, check Android surfaces and verify signed HSF decisions on the CI return path (#642, #644, #645, #647).
 - **Track a fix from intent to recheck.** Seal testable requirements and link proof receipts to Linear, GitHub Issues or Jira. Changed intent invalidates downstream evidence (#648, #651).
-- **Check the evidence.** Q9 publishes static results separately from pending model results. The registered workflow pins scanner inputs for Q9 and the post-cutoff cohort (#650, #654).
+- **Check the evidence.** The Q9 workflow pins scanner inputs and publishes static results separately from the local model follow-up (#650, #654).
 - Added LangGraph checkpoint and resume assurance and mobile design, device and submission evidence.
 - Improved CPU worker scaling, import boundaries, and CLI startup. Consolidated macOS CI, ran quality work alongside recall replay, and added a single-watcher PR babysitting command from #653, shipped through #649.
 - Added GitHub review ownership for release, commercial, and intent gates.

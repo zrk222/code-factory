@@ -1,5 +1,32 @@
 # Assembly efficiency: shared observations, unchanged gates
 
+## Local performance evidence, December 12
+
+[Raw Windows trials](evidence/scan-benchmark-20261212.json) cover synthetic
+Python corpora of 8, 80 and 200 files. The median cold times were 2.687,
+9.536 and 32.19 seconds on a busy host. All outputs repeated byte for byte.
+The 8 and 200 file trials had unstable timing. Each group has only three
+samples, so the reported p95 and p99 describe sample maxima. Static coverage
+included every generated file. The overall result remains INCOMPLETE because
+the run requests only static checks.
+
+To reproduce, use an unused directory and repeat with 80 and 200 files.
+
+```sh
+node scripts/scan_benchmark.mjs prices8 result8.json --generate 8 --runs 3 --workers 1
+```
+
+Automatic pools read CPU affinity, memory headroom and, when two recent
+samples are available, CPU pressure. They do not sleep to collect samples.
+An explicit worker setting overrides automatic CPU pressure adjustment.
+Large receipt inventories group up to 16 reads per task and keep at most
+two tasks queued per worker. Dependency waves retain individual tasks.
+
+A four-thread scheduling microbenchmark reduced median traced Python peak
+allocations from 16,604,241 to 541,600 bytes. It compared identical ordered
+results for 10,000 trivial calls. The timing excludes I/O and file validation.
+Use the cold trials to evaluate scan time separately.
+
 ## Delivered slice
 
 Graph Ops previously loaded four evidence projections and loaded them again

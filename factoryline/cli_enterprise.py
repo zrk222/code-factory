@@ -500,7 +500,7 @@ def _print_commercial(payload: Any, as_json: bool) -> None:
 
 
 def _commercial_plan_payload(args: Any, policy_mod: Any, commercial_mode: Any) -> dict:
-    from .cli_bootstrap import effective_commercial_mode
+    from .enterprise_enforcement import effective_commercial_mode
 
     policy = (
         policy_mod.load_policy(args.policy)
@@ -535,7 +535,7 @@ def _commercial_plan_payload(args: Any, policy_mod: Any, commercial_mode: Any) -
 def _commercial_entitlements_payload(
     args: Any, now: datetime, product: str, load_entitlements: Any
 ) -> dict:
-    from .cli_bootstrap import resolve_commercial_subject_info
+    from .enterprise_receipts import resolve_commercial_subject_info
     from .enterprise_receipts import entitlement_lifecycle, load_activation_binding
 
     rows = []
@@ -678,7 +678,7 @@ def refresh_entitlement_from_service(
     timeout: float = 10.0,
 ) -> dict[str, Any]:
     """Redeem the saved or supplied license key to import any renewed entitlement."""
-    from .cli_bootstrap import resolve_commercial_subject_info
+    from .enterprise_receipts import resolve_commercial_subject_info
 
     resolved_url, resolved_key = _resolve_refresh_credentials(
         service_url, license_key, home
@@ -724,7 +724,7 @@ def _print_activation_service_error(service_url: str, exc: Exception) -> None:
 
 def _commercial_activate(args: Any) -> int:
     """Redeem a license key against the entitlement service and import it."""
-    from .cli_bootstrap import resolve_commercial_subject_info
+    from .enterprise_receipts import resolve_commercial_subject_info
 
     service_url = (
         args.service_url
@@ -790,11 +790,9 @@ def _commercial_refresh(args: Any) -> int:
 
 
 def _commercial_doctor_payload(now: datetime) -> dict[str, Any]:
-    from .cli_bootstrap import (
-        effective_commercial_mode,
-        resolve_commercial_subject_info,
-    )
+    from .enterprise_enforcement import effective_commercial_mode
     from .enterprise_receipts import (
+        resolve_commercial_subject_info,
         entitlement_lifecycle,
         load_activation_binding,
         load_entitlements,

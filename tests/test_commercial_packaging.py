@@ -2359,7 +2359,7 @@ def test_commercial_subject_alignment_respects_explicit_owner(tmp_path, monkeypa
     subject = "Alice Cooper <ALICE@example.invalid>"
     entitlement = _commercial_lifecycle_fixture(subject=subject)
     monkeypatch.setattr(
-        cli_bootstrap, "_git_user_email", lambda: "wrong@example.invalid"
+        enterprise_receipts, "_git_user_email", lambda: "wrong@example.invalid"
     )
     monkeypatch.setattr(
         enterprise_receipts, "load_entitlements", lambda home: [entitlement]

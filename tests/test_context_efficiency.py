@@ -296,6 +296,80 @@ def test_resealed_forged_excerpt_is_blocked_and_not_reused(tmp_path):
     assert rebuilt["sources"][0]["excerpt"] == "approved source"
 
 
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("selected_bytes", 0),
+        ("estimated_tokens", 999999),
+        ("estimated_tokens", True),
+        ("decision", "TRUNCATED"),
+    ],
+)
+def test_resealed_packet_budget_is_blocked_and_not_reused(
+    tmp_path, monkeypatch, field, value
+):
+    from factoryline.context_efficiency import _packet_digest
+
+    (tmp_path / "README.md").write_bytes(b"safe")
+    packet = build_context_packet(tmp_path, _request())
+    path = tmp_path / packet["cache"]["path"]
+    budget = packet["budget"].copy()
+    packet["budget"][field] = value
+    packet["packet_sha256"] = _packet_digest(packet)
+    path.write_text(json.dumps(packet), encoding="utf-8")
+
+    def unexpected_source_read(path):
+        pytest.fail(f"Status unexpectedly read source: {path}")
+
+    with monkeypatch.context() as context:
+        context.setattr(_context_refactor, "_stable_file", unexpected_source_read)
+        status = context_efficiency_status(tmp_path)
+        assert status["state"] == "BLOCKED"
+        assert status["invalid_count"] == 1
+        assert status["estimated_tokens"] == 0
+
+    verified = verify_context_packet(tmp_path, path)
+    assert verified["state"] == "BLOCKED"
+    assert verified["code"] == "E_BUDGET"
+    rebuilt = build_context_packet(tmp_path, _request())
+    assert rebuilt["cache"]["hit"] is False
+    assert rebuilt["budget"] == budget
+
+
+@pytest.mark.parametrize("operation", ["build", "verify", "reuse"])
+def test_packet_detects_change_to_earlier_source_during_batch(
+    tmp_path, monkeypatch, operation
+):
+    first = tmp_path / "first.md"
+    second = tmp_path / "second.md"
+    first.write_bytes(b"first")
+    second.write_bytes(b"second")
+    request = _request(paths=(first.name, second.name))
+    if operation != "build":
+        packet = build_context_packet(tmp_path, request)
+        path = tmp_path / packet["cache"]["path"]
+
+    stable_file = _context_refactor._stable_file
+
+    def change_first_during_second_read(source):
+        if source == second:
+            first.write_bytes(b"first changed")
+        return stable_file(source)
+
+    monkeypatch.setattr(
+        _context_refactor, "_stable_file", change_first_during_second_read
+    )
+    if operation == "verify":
+        result = verify_context_packet(tmp_path, path)
+        assert result["state"] == "BLOCKED"
+        assert result["code"] == "E_SOURCE_DRIFT"
+    else:
+        out = tmp_path / "packet.json"
+        with pytest.raises(ContextEfficiencyError, match="E_SOURCE_DRIFT"):
+            build_context_packet(tmp_path, request, out)
+        assert not out.exists()
+
+
 def test_python_ast_input_limit_is_explicit(tmp_path):
     from factoryline.context_efficiency import MAX_AST_SOURCE_BYTES
 
@@ -529,6 +603,29 @@ def test_cache_hit_counter_is_separate_and_bounded(tmp_path):
     with sqlite3.connect(tmp_path / ".factory/context-efficiency/usage.sqlite3") as db:
         count = db.execute("SELECT COUNT(*) FROM cache_usage").fetchone()[0]
     assert count == MAX_USAGE_ROWS
+
+
+def test_cache_hit_closes_sqlite_connections(tmp_path, monkeypatch):
+    import sqlite3
+
+    connect = sqlite3.connect
+    connections = []
+
+    def capture_connect(*args, **kwargs):
+        connection = connect(*args, **kwargs)
+        connections.append(connection)
+        return connection
+
+    monkeypatch.setattr(sqlite3, "connect", capture_connect)
+    (tmp_path / "README.md").write_bytes(b"stable")
+    build_context_packet(tmp_path, _request())
+    hit = build_context_packet(tmp_path, _request())
+
+    assert hit["cache"]["usage_count"] == 1
+    assert len(connections) == 2
+    for connection in connections:
+        with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+            connection.execute("SELECT 1")
 
 
 def test_cache_usage_symlink_is_ignored(tmp_path):

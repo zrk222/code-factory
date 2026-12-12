@@ -102,41 +102,16 @@ def _run_command(values: list[str]) -> int:
         return cli_main(values)
 
 
-_MODES = frozenset({"off", "shadow", "enforce"})
-
-
 def effective_commercial_mode(
     *,
     policy: Any | None = None,
     now: datetime | None = None,
     env: dict[str, str] | None = None,
 ) -> str:
-    """Resolve the commercial mode for this run.
+    """Compatibility entry point for the enterprise policy resolver."""
+    from .enterprise_enforcement import effective_commercial_mode as resolve
 
-    An explicitly set ``FACTORY_COMMERCIAL_MODE`` wins (normalized; an
-    unknown value falls back to ``off``, matching ``commercial_mode``).
-    Otherwise the mode follows the bundled policy: ``enforce`` once the
-    policy is active and the launch date has passed, ``off`` before that.
-    """
-    import os
-
-    selected = os.environ if env is None else env
-    raw = selected.get("FACTORY_COMMERCIAL_MODE")
-    if raw is not None and raw.strip():
-        mode = raw.strip().lower()
-        return mode if mode in _MODES else "off"
-    if policy is None:
-        from .enterprise_enforcement import load_configured_policy
-
-        policy = load_configured_policy()
-    from datetime import datetime, timezone
-
-    moment = now if now is not None else datetime.now(timezone.utc)
-    if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=timezone.utc)
-    if policy.activation and moment.date() >= policy.prelaunch_free_until:
-        return "enforce"
-    return "off"
+    return resolve(policy=policy, now=now, env=env)
 
 
 def apply_launch_default_mode() -> str:
@@ -155,88 +130,20 @@ def apply_launch_default_mode() -> str:
     return os.environ.get("FACTORY_COMMERCIAL_MODE", "off")
 
 
-def _git_user_email() -> str:
-    import subprocess
-
-    try:
-        proc = subprocess.run(
-            ["git", "config", "user.email"],
-            capture_output=True,
-            text=True,
-            timeout=2,
-        )
-        email = (proc.stdout or "").strip()
-        return email if proc.returncode == 0 and email else ""
-    except Exception:
-        return ""
-
-
 def resolve_commercial_subject(*, env: dict[str, str] | None = None) -> str:
-    """Resolve the human seat subject for local metering.
+    """Keep the original seat lookup available without loading the CLI."""
+    from .enterprise_receipts import resolve_commercial_subject as resolve
 
-    Order: ``FACTORY_COMMERCIAL_SUBJECT`` (explicit), the local git user
-    email (best effort, usually the checkout email), the operating-system
-    login name. Never empty: the login name is the last resort.
-    """
-    import getpass
-    import os
-
-    selected = os.environ if env is None else env
-    explicit = (selected.get("FACTORY_COMMERCIAL_SUBJECT") or "").strip()
-    if explicit:
-        return explicit
-    email = _git_user_email()
-    if email:
-        return email
-    return getpass.getuser()
+    return resolve(env=env)
 
 
 def resolve_commercial_subject_info(
-    *,
-    env: dict[str, str] | None = None,
-    home: str | Path | None = None,
+    *, env: dict[str, str] | None = None, home: str | Path | None = None
 ) -> dict[str, Any]:
-    """Resolve the seat subject with its provenance and entitlement alignment."""
-    import getpass
-    import os
+    """Keep the original diagnostic entry point for integrations."""
+    from .enterprise_receipts import resolve_commercial_subject_info as resolve
 
-    from .enterprise_receipts import load_entitlements, subject_matches
-
-    selected = os.environ if env is None else env
-    explicit = (selected.get("FACTORY_COMMERCIAL_SUBJECT") or "").strip()
-    git_email = _git_user_email()
-    if explicit:
-        subject, source = explicit, "env"
-    elif git_email:
-        subject, source = git_email, "git"
-    else:
-        subject, source = getpass.getuser(), "os_login"
-    entitlement_subjects = list(
-        dict.fromkeys(e.subject for e in load_entitlements(home))
-    )
-    aligned = not entitlement_subjects or any(
-        subject_matches(subject, item) for item in entitlement_subjects
-    )
-    info: dict[str, Any] = {
-        "subject": subject,
-        "source": source,
-        "git_email": git_email or None,
-        "entitlement_subjects": entitlement_subjects,
-        "aligned": aligned,
-        "warning": None,
-        "remediation": None,
-    }
-    if not aligned:
-        target = entitlement_subjects[0]
-        info["warning"] = (
-            f"Resolved seat subject '{subject}' ({source}) does not match "
-            f"imported entitlement subject '{target}'."
-        )
-        info["remediation"] = (
-            f'Set FACTORY_COMMERCIAL_SUBJECT="{target}" or configure '
-            f'`git config --global user.email "{target}"`.'
-        )
-    return info
+    return resolve(env=env, home=home)
 
 
 def cpu_kernel_profile() -> dict[str, Any]:

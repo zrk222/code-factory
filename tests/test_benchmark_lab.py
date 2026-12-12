@@ -39,6 +39,35 @@ _gain = runpy.run_path(
 )
 
 
+def test_generated_scan_corpus_and_incomplete_measurement(tmp_path, monkeypatch):
+    from factoryline import runtime_audit_performance as lab
+
+    root = tmp_path / "corpus"
+    lab.generate_scan_corpus(root, 3)
+    assert len(list(root.glob("*.py"))) == 3
+    with pytest.raises(FileExistsError):
+        lab.generate_scan_corpus(root, 3)
+    with pytest.raises(ValueError):
+        lab.generate_scan_corpus(root, 0)
+    report = {
+        "state": "INCOMPLETE",
+        "static_security": {"audit_coverage": {"complete": False, "files_audited": 3}},
+    }
+
+    def sample(*args, **kwargs):
+        assert kwargs["env"]["FACTORY_SCAN_WORKERS"] == "1"
+        return subprocess.CompletedProcess(
+            [], 0, json.dumps(report).encode(), b"CF_PEAK_BYTES 2048 3.11.9\n"
+        )
+
+    monkeypatch.setattr(subprocess, "run", sample)
+    with pytest.raises(ValueError, match="incomplete"):
+        lab._cold_scan(root, 1)
+    report["static_security"]["audit_coverage"]["complete"] = True
+    run = lab._cold_scan(root, 1)
+    assert run["peak"] == 2048 and run["audited"] == 3 and run["state"] == "INCOMPLETE"
+
+
 def _precision_pair():
     cases = [
         {"id": key, "source_sha256": _digest(key), "label": label}

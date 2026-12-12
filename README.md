@@ -122,7 +122,7 @@ establish complete coverage. The default command can return 0 with
 - **Run all six bricks offline.** The signed CPython 3.11 bundle includes FactoryLine, SpecLine, ForgeLine, HSF, Prestige and AppForge (#655).
 - **Prove mobile changes.** Run First Proof on Kotlin, Rust and Swift, check Android surfaces and verify signed HSF decisions on the CI return path (#642, #644, #645, #647).
 - **Track a fix from intent to recheck.** Seal testable requirements and link proof receipts to Linear, GitHub Issues or Jira. Changed intent invalidates downstream evidence (#648, #651).
-- **Check the evidence.** Q9 publishes static results separately from pending model results. The registered workflow pins scanner inputs for Q9 and the post-cutoff cohort (#650, #654).
+- **Check the evidence.** The Q9 workflow pins scanner inputs and publishes static results separately from the local model follow-up (#650, #654).
 - [Changelog](CHANGELOG.md) · [Release notes](https://github.com/zrk222/code-factory/releases/tag/v0.52.7)
 
 ## Reference

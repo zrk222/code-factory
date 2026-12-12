@@ -1743,6 +1743,51 @@ def test_cpu_kernel_profile_and_optimal_worker_count(monkeypatch):
     )
 
 
+def test_adaptive_pool_preserves_order_with_bounded_submission(monkeypatch):
+    from factoryline import worker_budget as budget
+
+    monkeypatch.delenv("FACTORY_CPU_QUOTA", raising=False)
+    monkeypatch.delenv("FACTORY_WORKERS", raising=False)
+    monkeypatch.setattr(budget, "_effective_cpu_count", lambda: (16, 8, True))
+    monkeypatch.setattr(budget, "_pressure", lambda: (8192, 96))
+    assert budget.optimal_worker_count("process_pool") == 1
+    monkeypatch.setattr(budget, "_pressure", lambda: (800, 10))
+    assert budget.optimal_worker_count("subprocess") == 1
+    assert budget.optimal_worker_count("io_bound") == 2
+    monkeypatch.setattr(budget, "_pressure", lambda: (8192, 20))
+    assert budget.optimal_worker_count("process_pool") == 8
+    assert budget.optimal_worker_count("subprocess") == 4
+    source = iter(range(100))
+    seen = []
+
+    def items():
+        for item in source:
+            seen.append(item)
+            yield item
+
+    rows = budget.ordered_work(str, items(), 3)
+    assert next(rows) == "0"
+    assert len(seen) == 6
+    assert list(rows) == list(map(str, range(1, 100)))
+    assert list(budget.ordered_work(str, [1, 2], 1)) == ["1", "2"]
+    assert list(budget.ordered_work(str, range(101), 3, batch_size=16)) == list(
+        map(str, range(101))
+    )
+
+
+def test_pressure_sampling_never_sleeps_or_uses_stale_counters(monkeypatch):
+    from factoryline import worker_budget as budget
+
+    now = iter((0, 0.1, 1, 3, 40))
+    ticks = iter(((100, 30), (200, 35), (300, 115), (500, 135)))
+    monkeypatch.setattr(budget, "_previous", None)
+    monkeypatch.setattr(budget, "_last_pressure", (None, None))
+    monkeypatch.setattr(budget, "monotonic", lambda: next(now))
+    monkeypatch.setattr(budget, "_cpu_times", lambda: next(ticks))
+    monkeypatch.setattr(budget, "_memory_headroom_mib", lambda: 2048)
+    assert [budget._pressure()[1] for _ in range(5)] == [None, None, 95, 20, None]
+
+
 def test_lightweight_worker_and_pr_import_boundaries():
     subprocess.run(
         [
