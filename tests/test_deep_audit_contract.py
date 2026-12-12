@@ -1517,7 +1517,6 @@ def test_coordinator_public_cli_rejects_buffered_input_without_closing(
 
 def test_coordinator_public_cli_signed_child_owned_stop(tmp_path):
     import subprocess
-    import time
     import sys
 
     if sys.platform not in {"win32", "linux"}:
@@ -1537,16 +1536,16 @@ def test_coordinator_public_cli_signed_child_owned_stop(tmp_path):
     try:
         child.stdin.write((json.dumps(request) + "\n").encode())
         child.stdin.flush()
-        deadline = time.monotonic() + 45
-        while child.poll() is None and time.monotonic() < deadline:
+
+        def fresh_handshake(_rows):
             for path in (root / ".factory/deep-runs/requests").glob("*/handshake.json"):
                 try:
-                    handshake = json.loads(path.read_bytes())
+                    return json.loads(path.read_bytes())
                 except (OSError, ValueError):
                     continue
-            if handshake:
-                break
-            time.sleep(0.02)
+            return None
+
+        handshake = _coordinator_wait_in_lease(root, child, fresh_handshake)
         assert handshake, "public CLI did not observe a fresh signed child handshake"
         assert handshake["worker_identity"]["pid"] != child.pid
         assert handshake["request_id"] == request["request_id"]
@@ -1686,24 +1685,26 @@ def _coordinator_lease_expiry(rows):
 
 # Bounds interpreter start and imports only, before the coordinator holds a
 # lease; never the coordinator behaviour a test asserts.
-_COORDINATOR_STARTUP_SECONDS = 60
+_COORDINATOR_STARTUP_SECONDS = 30
+# Failure-detection bound only: every wait is event-driven, so a passing test
+# never spends it.
+_COORDINATOR_FIXTURE_LEASE_SECONDS = 90
 
 
-def _coordinator_cli_wait_terminal(root, request, child):
-    """Wait while the coordinator holds a live lease; fail once it lapses.
+def _coordinator_wait_in_lease(root, child, observe):
+    """Poll observe(rows) while the coordinator child holds a live lease.
 
-    The coordinator renews its lease while a request runs and must settle the
-    request within that lease plus its cleanup bound. A fixed wall-clock budget
-    instead also counted host load (package hashing and git inventories, several
-    times per request), so it failed on a slow host while the coordinator was
-    still inside its own lease.
+    Return its first non-None value, or None once the child exits or its lease
+    has lapsed by more than the cleanup bound. The coordinator renews its lease
+    while a request runs and must reach each step within it. A fixed wall-clock
+    budget instead also counted host load (package hashing and git inventories,
+    several times per request), so it failed on a slow host while the
+    coordinator was still inside its own lease.
     """
     import time
-    from factoryline.agentic_control import CoordinatorRequestStore
     from factoryline.assembly_process import CLEANUP_TIMEOUT_SECONDS
 
     started = time.monotonic()
-    key = request["session_nonce"] + ":" + request["request_id"]
     while child.poll() is None:
         rows = _coordinator_metadata_rows(root)
         expiry = _coordinator_lease_expiry(rows)
@@ -1713,17 +1714,31 @@ def _coordinator_cli_wait_terminal(root, request, child):
             else expiry + 2 * CLEANUP_TIMEOUT_SECONDS
         )
         if time.monotonic() >= bound:
-            break
-        try:
-            row = json.loads(rows[key][0])
-            if row["state"] not in {"ADMITTED", "RUNNING"}:
-                return CoordinatorRequestStore(root).read(
-                    request["session_nonce"], request["request_id"]
-                )
-        except (KeyError, IndexError, TypeError, ValueError):
-            pass
+            return None
+        value = observe(rows)
+        if value is not None:
+            return value
         time.sleep(0.05)
-    pytest.fail("CLI did not settle the request within its own lease")
+    return None
+
+
+def _coordinator_cli_wait_terminal(root, request, child):
+    from factoryline.agentic_control import CoordinatorRequestStore
+
+    key = request["session_nonce"] + ":" + request["request_id"]
+
+    def settled(rows):
+        try:
+            state = json.loads(rows[key][0])["state"]
+        except (KeyError, IndexError, TypeError, ValueError):
+            return None
+        return True if state not in {"ADMITTED", "RUNNING"} else None
+
+    if not _coordinator_wait_in_lease(root, child, settled):
+        pytest.fail("CLI did not settle the request within its own lease")
+    return CoordinatorRequestStore(root).read(
+        request["session_nonce"], request["request_id"]
+    )
 
 
 def _coordinator_cli_assert_unsupported(result, root):
@@ -2284,7 +2299,7 @@ def test_coordinator_native_open_stdin_expires_and_releases_lease(tmp_path, part
         while expiry is None and child.poll() is None:
             assert time.monotonic() < startup, "coordinator acquired no lease"
             expiry = _coordinator_lease_expiry(_coordinator_metadata_rows(tmp_path))
-            time.sleep(0.02)
+            time.sleep(0.05)
         # A child that already exited released its lease before it was seen.
         settle = time.monotonic() if expiry is None else expiry
         child.wait(
@@ -2928,12 +2943,14 @@ def _coordinator_signed_fixture(tmp_path):
     )
     owner = module._coordinator_owner(root, request["session_nonce"])
     store = CoordinatorRequestStore(root)
-    lease = store.acquire(owner, 45, time.monotonic())
+    # Admission runs inside this lease unrenewed: about 11 s idle on Windows
+    # (package hash plus git inventory). 45 s left only 4x for host load.
+    lease = store.acquire(owner, _COORDINATOR_FIXTURE_LEASE_SECONDS, time.monotonic())
     context = dict(
         store=store,
         owner=owner,
         root=root,
-        ttl=45,
+        ttl=_COORDINATOR_FIXTURE_LEASE_SECONDS,
         expires_at=lease["expires_monotonic"],
         stop=False,
         job=None,
@@ -2952,6 +2969,7 @@ def test_coordinator_native_signed_child_handshake_and_cleanup(
     from factoryline.deep_audit import deep_run_status
     from factoryline.deep_audit_io import inventory_candidate
     from factoryline.agentic_control import AgenticControlError
+    from factoryline.assembly_process import CLEANUP_TIMEOUT_SECONDS
 
     if sys.platform not in {"win32", "linux"}:
         if os.environ.get("FACTORY_REQUIRE_NATIVE_SIGNED_LIFECYCLE") == "1":
@@ -2968,8 +2986,9 @@ def test_coordinator_native_signed_child_handshake_and_cleanup(
         other = dict(request, request_id="c" * 32)
         with pytest.raises(AgenticControlError, match="retained request"):
             module.dispatch_deep_audit_request(root, other, owner, context)
-        deadline = time.monotonic() + 50
-        while job["thread"].is_alive() and time.monotonic() < deadline:
+        # Bounded by the lease asserted below, not by a fixed budget: the job's
+        # package hashing and git inventories scale with host load.
+        while job["thread"].is_alive():
             # Direct dispatch must service the same active lease as the server.
             # Renewal deliberately cannot revive an already expired owner.
             assert time.monotonic() < context["expires_at"]
@@ -2996,7 +3015,7 @@ def test_coordinator_native_signed_child_handshake_and_cleanup(
                 assert result["cleanup_confirmed"] is True
                 break
             time.sleep(0.01)
-        job["thread"].join(timeout=55)
+        job["thread"].join(timeout=2 * CLEANUP_TIMEOUT_SECONDS)
         assert not job["thread"].is_alive()
         assert observed_handshakes, "fresh child never produced its sealed handshake"
         handshake = observed_handshakes[0]
