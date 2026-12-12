@@ -40,6 +40,7 @@ from factoryline.protocol import (
     RECEIPT_SCHEMA,
     compatibility,
 )
+from factoryline import app_builder as gl
 
 
 def test_runtime_version_matches_the_release():
@@ -2643,3 +2644,260 @@ def test_doctor_probes_run_in_parallel_and_keep_module_order(monkeypatch, worker
     mods, checks = cli._doctor_checks()
     assert [name for name, _ in checks] == ["specline", "forgeline", "hsf", "prestige"]
     assert mods == modules
+
+
+# --- GitHub first-run launch and report card ---
+
+
+IDEA = "a booking app for my yoga studio"
+APP = "booking-app-my-yoga-studio"
+
+
+def test_plan_is_a_dry_run_listing_every_github_step(tmp_path):
+    plan = gl.plan_launch(IDEA, base_dir=tmp_path)
+    assert plan["schema"] == gl.LAUNCH_SCHEMA
+    assert plan["app"] == APP
+    assert plan["visibility"] == "private"
+    assert plan["stack"] == "react-fastapi-sqlite"
+    commands = [" ".join(step["command"]) for step in plan["steps"]]
+    assert any(
+        c.startswith(f"gh repo create {APP} --private --source") for c in commands
+    )
+    assert any(c.startswith("gh pr create") and gl.LABEL in c for c in commands)
+    assert plan["steps"][-1]["command"][:3] == ["gh", "pr", "checks"]
+
+
+def test_public_launch_is_opt_in_and_name_override(tmp_path):
+    plan = gl.plan_launch(IDEA, base_dir=tmp_path, name="studio", public=True)
+    assert plan["app"] == "studio" and plan["visibility"] == "public"
+    assert any("--public" in step["command"] for step in plan["steps"])
+
+
+def test_render_plan_tells_the_user_nothing_ran_yet(tmp_path):
+    text = gl.render_plan(gl.plan_launch(IDEA, base_dir=tmp_path))
+    assert "nothing runs until you add --yes" in text
+    assert "gh repo create" in text
+
+
+def test_first_run_files_add_ci_a_direct_unit_test_and_ignores():
+    files = gl.first_run_files(APP, factory_spec="factoryline-code-factory==9.9.9")
+    workflow = files[".github/workflows/factory-first-run.yml"]
+    assert "factoryline-code-factory==9.9.9" in workflow
+    assert "factory github report-card" in workflow
+    assert "pull-requests: write" in workflow
+    assert "--junitxml" in workflow and "first-proof" in workflow
+    unit = files["tests/test_first_run.py"]
+    assert "from backend.main import healthz" in unit and APP in unit
+    assert ".factory/" in files[".gitignore"]
+
+
+class FakeRunner:
+    def __init__(self, fail_on=None, auth_ok=True):
+        self.calls = []
+        self.fail_on = fail_on
+        self.auth_ok = auth_ok
+
+    def __call__(self, argv, *, cwd=None, stdin=None):
+        self.calls.append(argv)
+        joined = " ".join(argv)
+        if argv[:3] == ["gh", "auth", "status"]:
+            return (
+                (0, "", "Logged in to github.com account octo")
+                if self.auth_ok
+                else (1, "", "not logged in")
+            )
+        if self.fail_on and joined.startswith(self.fail_on):
+            return 1, "", "name already exists on this account"
+        if argv[:3] == ["gh", "pr", "create"]:
+            return 0, "https://github.com/octo/booking-app-my-yoga-studio/pull/1\n", ""
+        return 0, "", ""
+
+
+def _fake_scaffold(prompt, *, out_dir, name, stack, purpose):
+    root = Path(out_dir)
+    (root / "backend").mkdir(parents=True)
+    (root / "README.md").write_text("# app\n", encoding="utf-8")
+    (root / "backend" / "main.py").write_text(
+        "def healthz():\n    return {}\n", encoding="utf-8"
+    )
+    return {
+        "app": name,
+        "out_dir": str(root),
+        "files": ["README.md", "backend/main.py"],
+    }
+
+
+def test_execute_opens_the_first_pr_from_a_readme_only_base(tmp_path):
+    runner = FakeRunner()
+    plan = gl.plan_launch(IDEA, base_dir=tmp_path)
+    result = gl.execute_launch(plan, runner, scaffold=_fake_scaffold)
+    assert result["status"] == "opened"
+    assert result["pr_url"].endswith("/pull/1")
+    root = tmp_path / APP
+    assert (root / ".github/workflows/factory-first-run.yml").is_file()
+    joined = [" ".join(c) for c in runner.calls]
+    base_add = joined.index("git add README.md")
+    assert (
+        joined.index("git add -A") > base_add
+    )  # app lands on the PR branch, not on main
+    assert joined[-1].startswith("gh pr create")
+
+
+def test_execute_stops_before_anything_when_gh_is_not_signed_in(tmp_path):
+    runner = FakeRunner(auth_ok=False)
+    result = gl.execute_launch(
+        gl.plan_launch(IDEA, base_dir=tmp_path), runner, scaffold=_fake_scaffold
+    )
+    assert result["status"] == "blocked"
+    assert result["fix"] == "gh auth login"
+    assert not (tmp_path / APP).exists()
+
+
+def test_execute_reports_the_failed_step_with_a_plain_fix(tmp_path):
+    runner = FakeRunner(fail_on="gh repo create")
+    result = gl.execute_launch(
+        gl.plan_launch(IDEA, base_dir=tmp_path), runner, scaffold=_fake_scaffold
+    )
+    assert result["status"] == "blocked"
+    assert result["failed_step"] == "repo"
+    assert "--name" in result["fix"]
+    assert not any(c[:3] == ["gh", "pr", "create"] for c in runner.calls)
+
+
+def test_execute_refuses_to_overwrite_an_existing_folder(tmp_path):
+    (tmp_path / APP).mkdir()
+    result = gl.execute_launch(
+        gl.plan_launch(IDEA, base_dir=tmp_path), FakeRunner(), scaffold=_fake_scaffold
+    )
+    assert result["status"] == "blocked" and result["failed_step"] == "folder"
+
+
+# --- report card ---------------------------------------------------------
+
+JUNIT = """<?xml version="1.0"?><testsuites><testsuite name="pytest" tests="2" failures="0" errors="0" skipped="0" time="0.5"></testsuite></testsuites>"""
+CAUGHT = {
+    "activation": {
+        "schema": "factory.first-proof.v1",
+        "marker": "TEST_CAUGHT_BREAK",
+        "demo": False,
+        "subject": {
+            "function": "backend/main.py:healthz",
+            "test": "tests/test_first_run.py::test_healthz_reports_ok",
+            "mutation": {
+                "line": 9,
+                "original": "return {'ok': True}",
+                "broken": "return None",
+            },
+        },
+    }
+}
+
+
+def _app(tmp_path):
+    root = tmp_path / "app"
+    (root / "frontend/src").mkdir(parents=True)
+    (root / "backend").mkdir()
+    (root / "app_blueprint.json").write_text(
+        json.dumps(
+            {
+                "app": {
+                    "name": APP,
+                    "purpose": "saas",
+                    "stack": {
+                        "key": "react-fastapi-sqlite",
+                        "frontend": "React + Vite",
+                        "backend": "FastAPI",
+                        "database": "SQLite",
+                    },
+                    "roles": ["user", "admin"],
+                    "workflows": ["create_record", "review_record"],
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    (root / "backend/main.py").write_text(
+        '@app.get("/healthz")\ndef healthz():\n    return {}\n', encoding="utf-8"
+    )
+    (root / "frontend/src/App.tsx").write_text(
+        "export default function App() { return null }\n", encoding="utf-8"
+    )
+    (root / "junit.xml").write_text(JUNIT, encoding="utf-8")
+    (root / "fp.json").write_text(json.dumps(CAUGHT), encoding="utf-8")
+    return root
+
+
+def test_report_card_celebrates_only_what_was_verified(tmp_path):
+    root = _app(tmp_path)
+    facts = gl.collect_report_facts(
+        root, junit=root / "junit.xml", first_proof=root / "fp.json", duration_s=161
+    )
+    assert facts["tests"] == {"passed": 2, "failed": 0, "skipped": 0, "total": 2}
+    assert facts["apis"] == ["/healthz"]
+    body = gl.render_report_card(facts)
+    assert body.startswith(gl.MARKER)
+    assert "Your app is on GitHub and its checks pass" in body
+    assert "```mermaid" in body and "FastAPI" in body
+    assert "return None" in body  # explains the break test in plain words
+    assert "2 min 41 s" in body
+
+
+def test_report_card_never_claims_green_when_tests_fail_or_lanes_did_not_run(tmp_path):
+    root = _app(tmp_path)
+    (root / "junit.xml").write_text(
+        JUNIT.replace('failures="0"', 'failures="1"'), encoding="utf-8"
+    )
+    body = gl.render_report_card(
+        gl.collect_report_facts(root, junit=root / "junit.xml", first_proof=None)
+    )
+    assert "checks pass" not in body
+    assert "1 test failing" in body
+    assert "not checked" in body
+
+
+def test_report_card_treats_an_empty_test_run_as_not_checked_and_shows_skips(tmp_path):
+    root = _app(tmp_path)
+    (root / "junit.xml").write_text(
+        JUNIT.replace('tests="2"', 'tests="0"'), encoding="utf-8"
+    )
+    body = gl.render_report_card(
+        gl.collect_report_facts(root, junit=root / "junit.xml")
+    )
+    assert "pass 0/0" not in body and "checks pass" not in body
+    (root / "junit.xml").write_text(
+        JUNIT.replace('tests="2"', 'tests="3"').replace('skipped="0"', 'skipped="1"'),
+        encoding="utf-8",
+    )
+    body = gl.render_report_card(
+        gl.collect_report_facts(root, junit=root / "junit.xml")
+    )
+    assert "pass 2/2 (1 skipped)" in body
+
+
+def test_execute_reports_a_scaffold_failure_instead_of_crashing(tmp_path):
+    def broken(*a, **kw):
+        raise OSError("disk full")
+
+    result = gl.execute_launch(
+        gl.plan_launch(IDEA, base_dir=tmp_path), FakeRunner(), scaffold=broken
+    )
+    assert result["status"] == "blocked" and result["failed_step"] == "scaffold"
+
+
+def test_launch_receipt_and_report_when_auth_is_missing(tmp_path, monkeypatch):
+    from importlib import metadata
+
+    monkeypatch.setattr(metadata, "version", lambda name: "0.52.8")
+    assert gl.default_factory_spec() == "factoryline-code-factory==0.52.8"
+    plan = gl.plan_launch(IDEA, base_dir=tmp_path)
+    result = gl.execute_launch(plan, FakeRunner(auth_ok=False))
+    assert "auth" in gl.render_result(result) and not list(tmp_path.iterdir())
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append((argv, kwargs.get("stdin")))
+        return 0, "[]", ""
+
+    assert gl.publish_report_card(gl.MARKER, run, repo="test/one", pr=17) == "created"
+    assert calls[-1][0][-1] == "repos/test/one/issues/17/comments"
+    assert json.loads(calls[-1][1]) == {"body": gl.MARKER}

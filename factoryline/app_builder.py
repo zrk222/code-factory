@@ -8,6 +8,9 @@ can harden through the existing factory gates.
 
 from __future__ import annotations
 
+import xml.etree.ElementTree as ElementTree
+from typing import Callable
+
 import json
 import os
 import re
@@ -25,6 +28,7 @@ from typing import Iterable
 from . import canonical_ascii_json_compat_bytes as _studio_json
 
 from .assembly_process import run_cli_detailed
+from .redteam_bridge import Runner, md_cell, upsert_sticky_comment
 from .product_missions import (
     ProductMissionError,
     execute_mission_repair,
@@ -1426,3 +1430,580 @@ def write_output_map(
         "file_count": len(paths),
         "files": paths,
     }
+
+
+# --- GitHub first-run launch and report card -------------------------------
+
+
+LAUNCH_SCHEMA = "factory.github-launch.v1"
+MARKER = "<!-- factory-first-run -->"
+LABEL = "factory-first-run"
+BRANCH = "first-app"
+DEFAULT_STACK = "react-fastapi-sqlite"
+WORKFLOW_PATH = ".github/workflows/factory-first-run.yml"
+_CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+_SETUP_PYTHON = "actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0"
+_UPLOAD = "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9"
+_ROUTE_RE = re.compile(r"@app\.(?:get|post|put|patch|delete)\(\s*[\"']([^\"']+)[\"']")
+
+FIXES = {
+    "auth": "gh auth login",
+    "folder": "Pick another --name, or move the existing folder away.",
+    "scaffold": "The app could not be written. Check free disk space and folder permissions, then run again.",
+    "git-init": "Install git 2.28 or newer, then run the launch again.",
+    "base-commit": 'Set your git name and email: git config --global user.name "Your Name" and user.email you@example.com',
+    "repo": "A repo with that name may already exist. Run again with --name <new-name>.",
+    "push": "Check your network and that gh can push: gh auth status",
+    "label": "Check that you can manage labels on the new repo, then run gh label create factory-first-run.",
+    "pr": "Open the PR yourself: gh pr create --head first-app --fill",
+}
+
+
+def _step(
+    step_id: str,
+    stage: int,
+    title: str,
+    command: list[str],
+    *,
+    internal: bool = False,
+    run: bool = True,
+) -> dict:
+    return {
+        "id": step_id,
+        "stage": stage,
+        "title": title,
+        "command": command,
+        "internal": internal,
+        "run": run,
+    }
+
+
+def plan_launch(
+    idea: str,
+    *,
+    base_dir: Path,
+    name: str | None = None,
+    stack: str = DEFAULT_STACK,
+    public: bool = False,
+) -> dict:
+    """Return the dry-run plan for turning ``idea`` into a repo with a first PR.
+
+    Repositories are private unless ``public`` is set.
+    """
+
+    app = _extract_name(idea, name)
+    root = Path(base_dir) / app
+    visibility = "public" if public else "private"
+    body = "Starter app from Code Factory. The Factory first run check posts a report card here."
+    steps = [
+        _step("auth", 0, "Check GitHub sign-in", ["gh", "auth", "status"]),
+        _step(
+            "scaffold",
+            1,
+            "Build the app",
+            [
+                "factory",
+                "app",
+                "from-prompt",
+                idea,
+                "--stack",
+                stack,
+                "--out",
+                str(root),
+            ],
+            internal=True,
+        ),
+        _step(
+            "files",
+            2,
+            "Add proof CI",
+            ["write", WORKFLOW_PATH, "tests/test_first_run.py", ".gitignore"],
+            internal=True,
+        ),
+        _step("git-init", 3, "Create the repo", ["git", "init", "-b", "main"]),
+        _step("base-add", 3, "Create the repo", ["git", "add", "README.md"]),
+        _step(
+            "base-commit", 3, "Create the repo", ["git", "commit", "-m", f"Start {app}"]
+        ),
+        _step(
+            "repo",
+            3,
+            "Create the repo",
+            ["gh", "repo", "create", app, f"--{visibility}", "--source", ".", "--push"],
+        ),
+        _step("branch", 4, "Open the first PR", ["git", "checkout", "-b", BRANCH]),
+        _step("add", 4, "Open the first PR", ["git", "add", "-A"]),
+        _step(
+            "commit",
+            4,
+            "Open the first PR",
+            ["git", "commit", "-m", f"Add {app} starter with proof CI"],
+        ),
+        _step("push", 4, "Open the first PR", ["git", "push", "-u", "origin", BRANCH]),
+        _step(
+            "label",
+            4,
+            "Open the first PR",
+            [
+                "gh",
+                "label",
+                "create",
+                LABEL,
+                "--color",
+                "2ea043",
+                "--description",
+                "Code Factory first run",
+                "--force",
+            ],
+        ),
+        _step(
+            "pr",
+            4,
+            "Open the first PR",
+            [
+                "gh",
+                "pr",
+                "create",
+                "--base",
+                "main",
+                "--head",
+                BRANCH,
+                "--title",
+                f"Add {app} starter",
+                "--body",
+                body,
+                "--label",
+                LABEL,
+            ],
+        ),
+        _step(
+            "watch",
+            5,
+            "Watch it go green",
+            ["gh", "pr", "checks", "--watch"],
+            run=False,
+        ),
+    ]
+    return {
+        "schema": LAUNCH_SCHEMA,
+        "idea": idea,
+        "app": app,
+        "root": str(root),
+        "stack": stack,
+        "visibility": visibility,
+        "steps": steps,
+    }
+
+
+def render_plan(plan: dict) -> str:
+    """Render the dry-run plan for the terminal."""
+    lines = [
+        f"Launch plan for {plan['app']} ({plan['visibility']} repo, {plan['stack']})",
+        "nothing runs until you add --yes",
+        "",
+    ]
+    shown: set[int] = set()
+    for step in plan["steps"]:
+        if step["stage"] == 0:
+            continue
+        if step["stage"] not in shown:
+            shown.add(step["stage"])
+            lines.append(f"  {step['stage']}  {step['title']}")
+        lines.append(f"       {' '.join(_quote(part) for part in step['command'])}")
+    lines += ["", "Then open the PR in your browser: gh pr view --web"]
+    return "\n".join(lines) + "\n"
+
+
+def _quote(part: str) -> str:
+    return f'"{part}"' if " " in part else part
+
+
+def first_run_files(app: str, *, factory_spec: str) -> dict[str, str]:
+    """Files the launch adds to the generated app: CI, one direct unit test, ignores."""
+    workflow = (
+        _WORKFLOW_TEMPLATE.replace("@@CHECKOUT@@", _CHECKOUT)
+        .replace("@@SETUP_PYTHON@@", _SETUP_PYTHON)
+        .replace("@@UPLOAD@@", _UPLOAD)
+        .replace("@@FACTORY_SPEC@@", factory_spec)
+    )
+    unit = (
+        '"""First-run check added by factory launch.\n\n'
+        "It calls the API handler directly, so the break test can prove this test\n"
+        'notices when the handler is broken."""\n'
+        "from backend.main import healthz\n\n\n"
+        "def test_healthz_reports_ok():\n"
+        "    body = healthz()\n"
+        '    assert body["ok"] is True\n'
+        f'    assert body["app"] == {json.dumps(app)}\n'
+    )
+    return {
+        WORKFLOW_PATH: workflow,
+        "tests/test_first_run.py": unit,
+        ".gitignore": ".factory/\n__pycache__/\nnode_modules/\n.venv/\n",
+    }
+
+
+def default_factory_spec() -> str:
+    """Pin the generated CI to the Code Factory version that wrote it."""
+    try:
+        from importlib.metadata import version
+
+        return f"factoryline-code-factory=={version('factoryline-code-factory')}"
+    except Exception:  # noqa: BLE001 - metadata is absent in a source checkout
+        return "factoryline-code-factory"
+
+
+def _blocked(plan: dict, step_id: str, detail: str = "") -> dict:
+    return {
+        "schema": LAUNCH_SCHEMA,
+        "status": "blocked",
+        "app": plan["app"],
+        "failed_step": step_id,
+        "fix": FIXES.get(step_id, "See the message above and run the launch again."),
+        "detail": detail.strip()[:500],
+    }
+
+
+def execute_launch(
+    plan: dict,
+    run: Runner,
+    *,
+    scaffold: Callable | None = None,
+    factory_spec: str | None = None,
+) -> dict:
+    """Run the plan; stop at the first failed step with a plain fix."""
+    root = Path(plan["root"])
+    code, _, err = run(["gh", "auth", "status"])
+    if code != 0:
+        return _blocked(plan, "auth", err)
+    if root.exists():
+        return _blocked(plan, "folder", f"{root} already exists")
+    if scaffold is None:
+        scaffold = app_from_prompt
+    try:
+        scaffold(
+            plan["idea"],
+            out_dir=root,
+            name=plan["app"],
+            stack=plan["stack"],
+            purpose="auto",
+        )
+        for rel, content in first_run_files(
+            plan["app"], factory_spec=factory_spec or default_factory_spec()
+        ).items():
+            target = root / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8", newline="\n")
+    except (OSError, ValueError) as exc:
+        return _blocked(plan, "scaffold", str(exc))
+    return _open_first_pr(plan, root, run)
+
+
+def _open_first_pr(plan: dict, root: Path, run: Runner) -> dict:
+    pr_url = ""
+    for step in plan["steps"]:
+        if step["internal"] or not step["run"] or step["id"] == "auth":
+            continue
+        code, out, err = run(step["command"], cwd=str(root))
+        if code != 0:
+            return _blocked(plan, step["id"], err or out)
+        if step["id"] == "pr":
+            pr_url = out.strip().splitlines()[-1] if out.strip() else ""
+    return {
+        "schema": LAUNCH_SCHEMA,
+        "status": "opened",
+        "app": plan["app"],
+        "root": str(root),
+        "pr_url": pr_url,
+        "next": ["gh pr checks --watch", "gh pr view --web"],
+    }
+
+
+def render_result(result: dict) -> str:
+    """Render the execute result for the terminal."""
+    if result["status"] != "opened":
+        return f"Stopped at step '{result['failed_step']}'.\n{result['detail']}\nFix: {result['fix']}\n"
+    return (
+        f"Your first PR is open: {result['pr_url']}\n"
+        f"Watch the checks:  cd {result['root']} && gh pr checks --watch\n"
+        "Then open it:      gh pr view --web\n"
+    )
+
+
+# --- report card ---------------------------------------------------------
+
+
+def _load_json(path: Path | None):
+    if not path:
+        return None
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _junit_counts(path: Path | None) -> dict | None:
+    if not path or not Path(path).is_file():
+        return None
+    try:
+        tree = ElementTree.parse(path)
+    except ElementTree.ParseError:
+        return None
+    suites = (
+        [tree.getroot()]
+        if tree.getroot().tag == "testsuite"
+        else tree.getroot().findall("testsuite")
+    )
+    total = failed = skipped = 0
+    for suite in suites:
+        total += int(suite.get("tests", 0))
+        failed += int(suite.get("failures", 0)) + int(suite.get("errors", 0))
+        skipped += int(suite.get("skipped", 0))
+    return {
+        "passed": total - failed - skipped,
+        "failed": failed,
+        "skipped": skipped,
+        "total": total,
+    }
+
+
+def collect_report_facts(
+    root: Path,
+    *,
+    junit: Path | None = None,
+    first_proof: Path | None = None,
+    duration_s: int | None = None,
+    run_url: str | None = None,
+) -> dict:
+    """Gather what was built and what was verified; nothing unobserved is assumed."""
+    from .redteam_bridge import lane_sabotage
+    from .security_sensors.core import RULES, scan_tree
+
+    root = Path(root)
+    blueprint = (_load_json(root / "app_blueprint.json") or {}).get("app", {})
+    main = root / "backend" / "main.py"
+    apis = _ROUTE_RE.findall(main.read_text(encoding="utf-8")) if main.is_file() else []
+    src = root / "frontend" / "src"
+    screens = (
+        sorted(p.name for p in src.glob("*.tsx") if p.name != "main.tsx")
+        if src.is_dir()
+        else []
+    )
+    sensors = scan_tree(root)
+    return {
+        "app": blueprint.get("name") or root.name,
+        "stack": blueprint.get("stack") or {},
+        "workflows": blueprint.get("workflows") or [],
+        "apis": apis,
+        "screens": screens,
+        "tests": _junit_counts(junit),
+        "sabotage": lane_sabotage(_load_json(first_proof)),
+        "sensors": {
+            "files": sensors["files_scanned"],
+            "findings": sensors["finding_count"],
+            "rules": sum(len(rules) for rules in RULES.values()),
+        },
+        "duration_s": duration_s,
+        "run_url": run_url,
+    }
+
+
+def _duration(seconds: int | None) -> str:
+    if seconds is None:
+        return "—"
+    minutes, rest = divmod(int(seconds), 60)
+    return f"{minutes} min {rest} s" if minutes else f"{rest} s"
+
+
+def _checks(facts: dict) -> list[tuple[str, str, str, str]]:
+    """(name, icon, result, plain words) per verification lane."""
+    tests = facts["tests"]
+    if tests is None or tests["total"] - tests.get("skipped", 0) <= 0:
+        test_row = ("Tests", "⚪", "not checked", "No test ran.")
+    elif tests["failed"]:
+        test_row = (
+            "Tests",
+            "🔴",
+            f"{tests['failed']} failing",
+            f"{tests['passed']} of {tests['total']} tests pass.",
+        )
+    else:
+        ran = tests["total"] - tests.get("skipped", 0)
+        skipped = f" ({tests['skipped']} skipped)" if tests.get("skipped") else ""
+        test_row = (
+            "Tests",
+            "🟢",
+            f"pass {tests['passed']}/{ran}{skipped}",
+            f"{ran} test(s) ran against your API.",
+        )
+    lane = facts["sabotage"]
+    icon = {"pass": "🟢", "fail": "🔴", "skip": "⚪"}[lane["verdict"]]
+    sabotage_row = ("Break test", icon, lane["label"], lane["detail"])
+    sensors = facts["sensors"]
+    if not sensors["files"]:
+        sensor_row = (
+            "Security sensors",
+            "⚪",
+            "not checked",
+            "No TS/JS, PHP, Ruby or Go files to scan.",
+        )
+    elif sensors["findings"]:
+        sensor_row = (
+            "Security sensors",
+            "🔴",
+            f"{sensors['findings']} finding(s)",
+            "Run python -m factoryline.security_sensors . to see them.",
+        )
+    else:
+        sensor_row = (
+            "Security sensors",
+            "🟢",
+            "clean",
+            f"{sensors['rules']} known risky patterns, none found in {sensors['files']} file(s).",
+        )
+    return [test_row, sabotage_row, sensor_row]
+
+
+def _report_mermaid(facts: dict) -> list[str]:
+    stack = facts["stack"]
+
+    def label(key: str, fallback: str) -> str:
+        return re.sub(r"[^A-Za-z0-9 +./-]", "", str(stack.get(key) or fallback))
+
+    route = re.sub(r"[^A-Za-z0-9/_-]", "", facts["apis"][0]) if facts["apis"] else "API"
+    return [
+        "```mermaid",
+        "flowchart LR",
+        '  user(["Your users"]) --> fe["' + label("frontend", "Frontend") + '"]',
+        f'  fe -->|{route}| api["' + label("backend", "Backend") + '"]',
+        '  api --> db[("' + label("database", "Database") + '")]',
+        "```",
+    ]
+
+
+def render_report_card(facts: dict) -> str:
+    """Render the first-run report card as GitHub markdown."""
+    checks = _checks(facts)
+    tests = facts["tests"]
+    if checks[0][1] == "🟢":
+        headline = "## 🎉 Your app is on GitHub and its checks pass"
+    elif tests and tests["failed"]:
+        headline = f"## 🛠️ Your app is on GitHub — {tests['failed']} test{'s' if tests['failed'] != 1 else ''} failing"
+    else:
+        headline = "## Your app is on GitHub — the tests did not run"
+    stepper = " → ".join(
+        [
+            "✅ Idea",
+            "✅ Code",
+            *(f"{icon} {name} {result}" for name, icon, result, _ in checks),
+        ]
+    )
+    passed = sum(1 for _, icon, _, _ in checks if icon == "🟢")
+    built = f"{len(facts['screens'])} screen(s), {len(facts['apis'])} API(s)"
+    lines = [
+        MARKER,
+        headline,
+        "",
+        stepper,
+        "",
+        "| Built | Verified | Checked in |",
+        "|---|---|---|",
+        f"| {built} | {passed} of {len(checks)} checks | {_duration(facts['duration_s'])} |",
+        "",
+        "**How your app fits together**",
+        "",
+        *_report_mermaid(facts),
+        "",
+        "| What we checked | Result | In plain words |",
+        "|---|---|---|",
+    ]
+    lines += [
+        f"| {name} | {icon} {md_cell(result)} | {detail} |"
+        for name, icon, result, detail in checks
+    ]
+    lines += [
+        "",
+        "**Next**",
+        "",
+        "1. Merge this PR when you are happy with it: `gh pr merge --squash`",
+        "2. Run it on your computer: `pip install -r backend/requirements.txt && uvicorn backend.main:app --reload`",
+        "3. Change `backend/main.py`, push, and this card updates itself.",
+    ]
+    if facts.get("run_url"):
+        lines += [
+            "",
+            f"<sub>[Full run and evidence]({facts['run_url']}) · {md_cell(facts['app'])} · Code Factory first run</sub>",
+        ]
+    return "\n".join(lines) + "\n"
+
+
+def publish_report_card(body: str, run: Runner, *, repo: str, pr: int) -> str:
+    """Create or update the sticky report-card comment."""
+    return upsert_sticky_comment(run, repo, pr, MARKER, body)
+
+
+_WORKFLOW_TEMPLATE = """name: Factory first run
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: factory-first-run-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  first-run:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Start the clock
+        run: echo "JOB_STARTED=$(date +%s)" >> "$GITHUB_ENV"
+      - uses: @@CHECKOUT@@
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: @@SETUP_PYTHON@@
+        with:
+          python-version: "3.12"
+      - name: Install the app and Code Factory
+        run: python -m pip install -r backend/requirements.txt "@@FACTORY_SPEC@@"
+      - name: Run the tests
+        id: tests
+        continue-on-error: true
+        run: python -m pytest -q --junitxml="$RUNNER_TEMP/junit.xml"
+      - name: Break test (First Proof)
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: timeout 600 factory first-proof --root . --since "$BASE_SHA" --json > "$RUNNER_TEMP/first-proof.json" || true
+      - name: Post the report card
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          factory github report-card --root . \\
+            --junit "$RUNNER_TEMP/junit.xml" --first-proof "$RUNNER_TEMP/first-proof.json" \\
+            --duration-s "$(( $(date +%s) - JOB_STARTED ))" --run-url "$RUN_URL" \\
+            --repo "$REPO" --pr "$PR" --publish --out "$RUNNER_TEMP/report-card.md"
+      - name: Keep the evidence
+        if: always()
+        uses: @@UPLOAD@@
+        with:
+          name: first-run-report
+          path: |
+            ${{ runner.temp }}/report-card.md
+            ${{ runner.temp }}/junit.xml
+            ${{ runner.temp }}/first-proof.json
+          if-no-files-found: ignore
+      - name: Fail when a test failed
+        if: steps.tests.outcome == 'failure'
+        run: exit 1
+"""

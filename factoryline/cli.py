@@ -1621,6 +1621,10 @@ def _build_parser(
 
     add_app_parser(sub)
 
+    from .cli_foundations import add_launch_parser
+
+    add_launch_parser(sub)
+
     from .cli_pack import add_parser as add_pack_parser
 
     add_pack_parser(sub)
@@ -2345,6 +2349,7 @@ _DIRECT_ROUTES.update(
     {
         "commercial": ("cli_enterprise", "run_commercial"),
         "redteam": ("redteam_bridge", "run_cli"),
+        "launch": ("cli_app", "run_launch"),
         "appforge": ("cli_revenue", "run"),
         "evidence-audit": ("cli_quality", "run_evidence"),
         "quality-harness": ("cli_quality", "run_quality"),
@@ -4669,6 +4674,8 @@ def group_parser(command: str) -> argparse.ArgumentParser:
     register = _PARSER_ONLY.get(module)
     if command == "telemetry":
         register = add_telemetry_parser
+    elif command == "launch":
+        from .cli_foundations import add_launch_parser as register
     elif register is None:
         symbol = "add_commercial_parser" if command == "commercial" else "add_parser"
         register = getattr(import_module("." + module, __package__), symbol)
