@@ -26,6 +26,8 @@ from statistics import median
 from typing import Any, NoReturn
 from .import_context import (
     application_configuration_names,
+    context_call_evidence,
+    order_context_candidates as _order_selection_rows,
     application_profile_configuration,
 )
 
@@ -2566,6 +2568,7 @@ MAX_CACHE_FILES = 100
 MAX_USAGE_ROWS = MAX_CACHE_FILES * 10
 _USAGE_LOCK = threading.Lock()
 MAX_PACKET_BYTES = 1_000_000
+_ROUTING = "UNVERIFIED_HEURISTIC_required_changed_import_calls_task_terms_v3"
 MAX_CANDIDATES = 64
 MAX_SELECTED_SOURCES = 64
 MAX_EXPERIMENT_SAMPLES = 100
@@ -2905,6 +2908,7 @@ def _score_candidate(
         pattern.search(raw) for pattern in _SECRET_BYTES
     ):
         source_text = ""
+    route = {}
     path_terms = set(re.findall(r"[a-z0-9]+", path.lower()))
     role_terms = set(re.findall(r"[a-z0-9]+", role.lower()))
     content_terms = set(re.findall(r"[a-z0-9]+", source_text.lower()))
@@ -2927,7 +2931,8 @@ def _score_candidate(
         "matched_terms": matched_terms,
         "why_selected": "",
         "raw": raw,
-        "structure": _structural_evidence(path, raw),
+        "structure": _structural_evidence(path, raw, route, path in changed),
+        "route": route,
     }
 
 
@@ -2999,7 +3004,9 @@ def _empty_structure(status):
     }
 
 
-def _structural_evidence(path: str, raw: bytes) -> dict[str, Any]:
+def _structural_evidence(
+    path: str, raw: bytes, route=None, changed=False
+) -> dict[str, Any]:
     if path.lower().endswith(".sql"):
         return _database_structural_evidence(path, raw)
     if path.endswith(".py") and len(raw) > MAX_AST_SOURCE_BYTES:
@@ -3016,6 +3023,8 @@ def _structural_evidence(path: str, raw: bytes) -> dict[str, Any]:
         visitor.visit(tree)
     except (SyntaxError, UnicodeError, RecursionError, ContextEfficiencyError):
         return _empty_structure("PARSE_LIMIT_OR_ERROR")
+    if route is not None:
+        route["symbols"] = context_call_evidence(path, tree, changed)
     return {
         "status": "SYNTACTIC_ONLY",
         "node_count": visitor.visited,
@@ -3077,47 +3086,14 @@ def _required_role_paths(
     return {available[role] for role in required_roles}
 
 
-def _changed_call_targets(rows, changed):
-    """Use only unambiguous candidate names as a syntactic hint, never as proof."""
-    calls, owners = set(), {}
-    for row in rows:
-        structure = row["structure"]
-        if row["path"] in changed:
-            calls.update(structure["calls"])
-        for item in structure["definitions"]:
-            name = item["name"]
-            owners[name] = None if name in owners else row["path"]
-    return {owners[name] for name in calls if owners.get(name)}
-
-
-def _order_selection_rows(rows, changed, required) -> None:
-    targets = _changed_call_targets(rows, changed)
-    for row in rows:
-        path, score = row["path"], row["score"]
-        row["required"] = path in required
-        if row["required"]:
-            stage, priority, reason = 0, 100, "required_evidence"
-        elif path in changed:
-            stage, priority, reason = 1, 80 + min(score, 19), "changed_path"
-        elif score:
-            stage, priority, reason = (
-                2,
-                50 + min(score, 29),
-                "task_terms:" + ",".join(row["matched_terms"]),
-            )
-        else:
-            stage, priority, reason = 3, 0, "bounded_fallback"
-        if stage >= 2 and path in targets:
-            reason = "changed_call_name:" + reason
-        row.update(stage=stage, priority=priority, why_selected=reason)
-    rows.sort(
-        key=lambda row: (
-            row["stage"],
-            -row["score"],
-            row["stage"] >= 2 and row["path"] not in targets,
-            row["path"],
-        )
-    )
+def _selected_row(row):
+    result = _context_project_fields(row, "path score stage required why_selected")
+    if "trace" in row:
+        result["trace"] = {
+            **row["trace"],
+            "sha256": _sha(["factory.context-call.v1", row["trace"]]),
+        }
+    return result
 
 
 def _selection_outputs(
@@ -3156,10 +3132,7 @@ def _selection_outputs(
             }
             for row in rows
         ],
-        "selected": [
-            {**_context_project_fields(row, "path score stage required why_selected")}
-            for row in selected
-        ],
+        "selected": [_selected_row(row) for row in selected],
         "omitted": [
             {
                 **_context_project_fields(row, "path role sha256 score"),
@@ -3173,7 +3146,7 @@ def _selection_outputs(
         "missing_evidence_roles": sorted(
             set(required_roles) - {row["role"].lower() for row in selected}
         ),
-        "ranking": "UNVERIFIED_HEURISTIC_task_terms_role_and_changed_call_ties_v2",
+        "ranking": _ROUTING,
     }
     return request, selection
 
@@ -4090,7 +4063,7 @@ def _validate_packet_cache(
 
 
 def _verify_selection_evidence(
-    workspace: Path, selection: Any, packet_sources: list[dict[str, Any]]
+    workspace: Path, selection: Any, packet_sources: list[dict[str, Any]], changed
 ) -> None:
     if selection is None:
         return
@@ -4112,10 +4085,31 @@ def _verify_selection_evidence(
             "E_SELECTION_FIELDS", "selection metadata has missing or unknown fields"
         )
     candidates, selected, omitted = _selection_rows(selection)
-    candidate_paths = _verify_candidates(workspace, candidates)
+    live = _verify_candidates(workspace, candidates, changed)
     _verify_selection_partition(
-        selection, candidates, selected, omitted, packet_sources, candidate_paths
+        selection, candidates, selected, omitted, packet_sources, set(live)
     )
+    _verify_routing(selection, list(live.values()), changed)
+
+
+def _verify_routing(selection, rows, changed):
+    selected = selection["selected"]
+    if selection["ranking"] != _ROUTING:
+        if selection["ranking"] not in (
+            "UNVERIFIED_HEURISTIC_task_terms_role_and_changed_call_ties_v2",
+            "UNVERIFIED_HEURISTIC_task_terms_path_and_declared_role_v1",
+        ) or any(
+            "trace" in r or r["why_selected"] == "changed_import_call" for r in selected
+        ):
+            _invalid("E_SELECTION_FIELDS", "unexpected import trace in legacy packet")
+        return
+    _order_selection_rows(rows, changed, set(selection["required_paths"]))
+    if _canonical([_selected_row(r) for r in rows[: len(selected)]]) != _canonical(
+        selected
+    ):
+        _invalid(
+            "E_SELECTION_DRIFT", "context routing or call trace differs from source"
+        )
 
 
 def _selection_rows(
@@ -4137,8 +4131,8 @@ def _selection_rows(
     return candidates, selected, omitted
 
 
-def _verify_candidates(workspace: Path, candidates: list[Any]) -> set[str]:
-    candidate_paths: set[str] = set()
+def _verify_candidates(workspace, candidates, changed):
+    live = {}
     for row in candidates:
         if not isinstance(row, dict) or set(row) != {
             "path",
@@ -4155,23 +4149,24 @@ def _verify_candidates(workspace: Path, candidates: list[Any]) -> set[str]:
             workspace, row["path"], "selection.candidates.path"
         )
         if (
-            relative in candidate_paths
+            relative in live
             or _digest(row["sha256"], "selection.candidates.sha256") != row["sha256"]
         ):
             _invalid("E_SELECTION_FIELDS", "candidate evidence identity is invalid")
-        candidate_paths.add(relative)
         _validate_structure(row["structure"])
         if not isinstance(row["related_paths"], list) or len(row["related_paths"]) > 16:
             _invalid("E_SELECTION_FIELDS", "related candidate list is malformed")
         raw, digest, identity = _stable_file(path)
-        structural = _structural_evidence(relative, raw)
+        route = {}
+        structural = _structural_evidence(relative, raw, route, relative in changed)
+        live[relative] = dict(row, route=route)
         if (
             digest != row["sha256"]
             or identity != row["identity"]
             or structural != row["structure"]
         ):
             _invalid("E_SELECTION_DRIFT", f"candidate changed: {relative}")
-    return candidate_paths
+    return live
 
 
 def _verify_selection_partition(
@@ -4336,7 +4331,9 @@ def _verify_packet_header(
                 "E_REQUIRED_EVIDENCE",
                 "required context evidence is missing or truncated",
             )
-        _verify_selection_evidence(workspace, selection, packet_sources)
+        _verify_selection_evidence(
+            workspace, selection, packet_sources, request["changed_paths"]
+        )
     source_identities = _source_identity_rows(packet_sources)
     _validate_packet_cache(packet, request, source_identities)
     return request, packet_sources
@@ -5704,8 +5701,10 @@ def _informed_sink_finish(result, native, max_output_bytes):
     return result
 
 
-def _informed_actionability_artifacts(context, candidate_commit, candidate):
+def _informed_actionability_artifacts(context, candidate_commit, candidate, location):
     """Materialize deduplicated source excerpts and the native sink ledger."""
+    from .audit_rule_search import _actionability_source_refs, _sink_trace_sha256
+
     artifacts, seen = [], set()
     for excerpt in context["excerpts"]:
         identity = tuple(excerpt[key] for key in ("path", "start_line", "end_line"))
@@ -5728,6 +5727,10 @@ def _informed_actionability_artifacts(context, candidate_commit, candidate):
                 },
             }
         )
+    slots = _actionability_source_refs(context, artifacts, location)
+    context["retrieval"]["trace_sha256"] = _sink_trace_sha256(
+        context, candidate, location, artifacts, slots
+    )
     ledger = json.dumps(
         {key: value for key, value in context.items() if key != "excerpts"},
         sort_keys=True,
@@ -5743,27 +5746,27 @@ def _informed_actionability_artifacts(context, candidate_commit, candidate):
             "candidate_sha256": candidate["sha256"],
         }
     )
-    return artifacts
+    return artifacts, slots
 
 
 def _informed_actionability_item(
     finding,
     requirement,
     candidate,
-    artifacts,
     context,
     candidate_commit,
     digest,
     classification_error,
 ):
     """Build the bounded review envelope and enforce evidence and size limits."""
-    from .audit_rule_search import _actionability_source_refs
-
     location = {
         "path": candidate["path"],
         "start_line": finding["line"],
         "end_line": finding.get("end_line", finding["line"]),
     }
+    artifacts, slots = _informed_actionability_artifacts(
+        context, candidate_commit, candidate, location
+    )
     item = {
         "id": "sink-"
         + digest(
@@ -5788,7 +5791,7 @@ def _informed_actionability_item(
                 "artifacts": artifacts,
                 "dependencies": context["dependency_sources"],
                 "actionability": {
-                    **_actionability_source_refs(context, artifacts, location),
+                    **slots,
                     "unknowns": [
                         "Native source capture does not establish complete callers, authority or opaque object effects."
                     ],
@@ -5877,12 +5880,10 @@ def build_informed_actionability_case(
         "path": finding["path"],
         "sha256": source_index.inventory[source_index.root / finding["path"]],
     }
-    artifacts = _informed_actionability_artifacts(context, candidate_commit, candidate)
     return _informed_actionability_item(
         finding,
         requirement,
         candidate,
-        artifacts,
         context,
         candidate_commit,
         _digest,

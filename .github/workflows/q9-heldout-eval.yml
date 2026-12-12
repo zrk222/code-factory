@@ -26,11 +26,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: a68440f5f53d7d58ff96132d3775fe2eef23937e
+          persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "22"
       - name: Verify Q9 registration locks, manifest digests, and harness unit tests
         run: |
+          echo "9e751adc6bda1d9e6035313786eb3c851eca77497ddaab3f8bd323813ace797c  docs/evidence/fresh-test-plan-q9.json" | sha256sum -c -
           node --test scripts/lead_hunter.test.mjs scripts/hunt_sources.test.mjs scripts/lead_router.test.mjs scripts/sink_coverage.test.mjs
           node --input-type=module -e "
             import { readFileSync } from 'node:fs';
@@ -47,6 +51,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: a68440f5f53d7d58ff96132d3775fe2eef23937e
+          persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "22"

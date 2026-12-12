@@ -56,7 +56,7 @@ def _parser_action_schema(parser):
             else action.choices
         )
         result.append(row)
-    return parser.format_help(), result
+    return parser.format_help(), parser._defaults, result
 
 
 def test_add_app_parser_preserves_scaffold_arguments_and_legacy_alias():
@@ -757,6 +757,10 @@ def test_native_first_proof_manifest_routes_to_the_reviewed_runner(
         ["scan", "--max-files", "nope"],
         ["scan", "--wor", "workers.json"],
         ["scan", "--oracle-trust", "x"],
+        ["telemetry", "inventory", "--help"],
+        ["commercial", "bogus"],
+        ["efficiency", "status", "--unknown-option"],
+        ["issues", "--help"],
         ["first-lap", "bogus"],
         ["first-lap", "status", "--help"],
     ],
@@ -1793,3 +1797,49 @@ def test_efficiency_select_fast_parser_matches_full_cli():
     assert vars(cli.group_parser("efficiency").parse_args(argv)) == vars(
         cli._build_parser().parse_args(argv)
     )
+
+
+def test_scoped_help_does_not_boot_agents_workers_or_connectors():
+    code = """
+import sys
+from factoryline import cli
+def reject_full(*args, **kwargs):
+    raise AssertionError("unexpected full parser")
+cli._build_parser = reject_full
+for name in ("mcp", "issues", "github", "deep-audit", "app", "oracle", "mission-control", "commercial", "lifecycle"):
+    try:
+        cli._dispatch([name, "--help"])
+    except SystemExit as exc:
+        assert exc.code == 0
+    else:
+        raise AssertionError(name)
+assert not {"factoryline.integrations", "factoryline.cli_integrations", "factoryline.cli_deep_audit",
+            "factoryline.app_builder", "factoryline.cli_app", "factoryline.independent_execution"} & sys.modules.keys()
+"""
+    subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=Path(__file__).resolve().parents[1],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        timeout=20,
+    )
+
+
+def test_all_scoped_command_schemas_match_full_registry():
+    from factoryline import cli
+
+    parser = cli._build_parser()
+    full = _parser_subcommands(parser)
+    for argv in (
+        ["mcp", "status"],
+        ["architecture", "health", "--strict"],
+        ["telemetry", "inventory"],
+        ["appforge", "next"],
+    ):
+        _, args = cli._parse_command(argv)
+        assert vars(args) == vars(parser.parse_args(argv))
+    for name in sorted(cli.FAST_GROUP_MODULES):
+        group = _parser_subcommands(cli.group_parser(name))
+        assert _parser_action_schema(group[name]) == _parser_action_schema(
+            full[name]
+        ), name

@@ -1019,7 +1019,40 @@ def _janitor_capture_blobs(
         yield name, raw
 
 
-def _janitor_classify(stage: Path, leads: list[dict]) -> tuple[list[dict], str, dict]:
+def _janitor_credential_index(report, sources):
+    """Verify the native ledger once per captured tree, never per historical blob."""
+    from .primitive_observation_binding import _native_finding_digest, _tier_sha256
+
+    tiers = report.get("finding_tier_report", {})
+    rows = tiers.get("ledger")
+    if (
+        report.get("selected_defect_policy") != "source-role-v3"
+        or report.get("finding_conservation", {}).get("state") != "PASS"
+        or not isinstance(rows, list)
+        or tiers.get("ledger_sha256") != _tier_sha256(rows)
+    ):
+        return None
+    indexed = {}
+    for row in rows:
+        raw = row["raw_finding"]
+        if raw.get("code") != "SECURITY_HARDCODED_SECRET":
+            continue
+        path = raw["path"]
+        identity = row["source_identity"]
+        if (
+            path not in sources
+            or identity["source_sha256"] != sources[path]
+            or identity["identity_sha256"]
+            != _native_finding_digest(path, sources[path], raw)
+        ):
+            return None
+        indexed.setdefault((path, raw["line"]), []).append(row)
+    return indexed
+
+
+def _janitor_classify(
+    stage: Path, leads: list[dict], sources: dict
+) -> tuple[list[dict], str, dict]:
     from .review_audits import security_scan
 
     matches = {
@@ -1032,12 +1065,20 @@ def _janitor_classify(stage: Path, leads: list[dict]) -> tuple[list[dict], str, 
     )
     if not report.get("audit_coverage", {}).get("complete"):
         return [], "INCOMPLETE", {}
-    return _janitor_admitted(report, matches), "CLASSIFIED", report
+    try:
+        indexed = _janitor_credential_index(report, sources)
+    except (KeyError, TypeError, AttributeError):
+        indexed = None
+    if indexed is None:
+        return [], "INCOMPLETE", {}
+    return _janitor_admitted(indexed, matches), "CLASSIFIED", indexed
 
 
-def _janitor_admitted(report: dict, matches: dict) -> list[dict]:
+def _janitor_admitted(indexed: dict, matches: dict) -> list[dict]:
+    from itertools import chain
+
     findings = []
-    for entry in report.get("finding_tier_report", {}).get("ledger", []):
+    for entry in chain.from_iterable(indexed.values()):
         raw = entry.get("raw_finding", {})
         lead = matches.get((raw.get("path"), raw.get("line")))
         if (
@@ -1054,6 +1095,7 @@ def _janitor_admitted(report: dict, matches: dict) -> list[dict]:
                 "path": lead["path"],
                 "line": lead["line"],
                 "lead_snippet_hash": lead["snippet_hash"],
+                "finding_sha256": entry["source_identity"]["identity_sha256"],
                 "classifier": "source-role-v3",
             }
         )
@@ -1163,16 +1205,15 @@ def _janitor_review_basis(entries: list[dict]) -> tuple[str, str]:
 
 
 def _janitor_lead_reviews(
-    leads: list[dict], findings: list[dict], report: dict, allowlist: dict | None
+    leads: list[dict],
+    findings: list[dict],
+    indexed: dict,
+    allowlist: dict | None,
+    sources: dict,
 ) -> list[dict]:
     from . import canonical_sha
 
     supported = {(row["path"], row["line"]) for row in findings}
-    indexed: dict[tuple, list[dict]] = {}
-    for entry in report.get("finding_tier_report", {}).get("ledger", []):
-        raw = entry.get("raw_finding", {})
-        if raw.get("code") == "SECURITY_HARDCODED_SECRET":
-            indexed.setdefault((raw.get("path"), raw.get("line")), []).append(entry)
     reviews = []
     expired = allowlist is not None and _janitor_time(
         allowlist["expires"]
@@ -1181,8 +1222,13 @@ def _janitor_lead_reviews(
         identity = {
             field: lead[field] for field in ("path", "line", "kind", "snippet_hash")
         }
-        fingerprint = canonical_sha(identity)
+        identity["source_sha256"] = sources[lead["path"]]
         location = lead["path"], lead["line"]
+        identity["classifier_evidence_sha256"] = sorted(
+            entry["source_identity"]["identity_sha256"]
+            for entry in indexed.get(location, [])
+        )
+        fingerprint = canonical_sha(["factory.janitor.review.v2", identity])
         if location in supported:
             disposition, basis = (
                 "SUPPORTED_FINDING",
@@ -1648,10 +1694,12 @@ def _janitor_history_role_snapshot(
                 with target.open("xb") as stream:
                     stream.write(raw)
                 bindings[name] = (identities[name], sha256_hex(raw))
-            _, _, report = _janitor_classify(stage, leads)
+            _, state, report = _janitor_classify(
+                stage, leads, {name: pair[1] for name, pair in bindings.items()}
+            )
     except (OSError, ValueError, TimeoutExpired):
         return "SNAPSHOT_UNAVAILABLE", {}, {}
-    status = "CAPTURED" if report else "CLASSIFIER_INCOMPLETE"
+    status = "CAPTURED" if state == "CLASSIFIED" else "CLASSIFIER_INCOMPLETE"
     return status, report, bindings
 
 
@@ -1687,7 +1735,9 @@ def _janitor_history_role_reviews(
             "source_role_commit": commit,
             "source_role_status": status,
         }
-        for review in _janitor_lead_reviews(leads, [], report, None)
+        for review in _janitor_lead_reviews(
+            leads, [], report, None, {packet["path"]: packet["sha256"]}
+        )
     ]
 
 
@@ -1923,14 +1973,15 @@ def _janitor_guard(
         stage = Path(folder).resolve()
         packets, excluded = _janitor_capture(root, stage, selection)
         leads = _janitor_core_guard(stage)
-        findings, classification, report = _janitor_classify(stage, leads)
+        sources = {row["path"]: row["sha256"] for row in packets}
+        findings, classification, report = _janitor_classify(stage, leads, sources)
     if head != _janitor_head(root) or selection != _janitor_selected(
         root, staged=staged, base=base
     ):
         raise ValueError("Janitor source changed during guard capture")
     incomplete = bool(excluded) or classification == "INCOMPLETE"
     reviews = _janitor_lead_reviews(
-        leads, findings, report, None if incomplete else allowlist
+        leads, findings, report, None if incomplete else allowlist, sources
     )
     pending = [
         row for row in reviews if row.get("allowlist_status") != "SUPPRESSED_ADVISORY"
@@ -3437,9 +3488,13 @@ def _janitor_ci_message(body: dict) -> str:
     if body["state"] == "INCOMPLETE":
         return "CI needs a complete credential check"
     if body["leads"]:
-        return (
-            "CI passed with advisory leads. The gate requires supported source evidence"
+        reasons = sorted({row["basis"] for row in body.get("lead_reviews", [])})
+        reason = (
+            reasons[0].rstrip(".")
+            if len(reasons) == 1
+            else "Review the signed lead details"
         )
+        return f"CI passed with advisory leads. {reason}. The gate requires supported source evidence"
     return "CI passed"
 
 

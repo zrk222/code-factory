@@ -559,13 +559,17 @@ def __getattr__(name: str):
     raise AttributeError(name)
 
 
-def _build_parser(
-    *, common_only: bool = False, first_lap_only: bool = False
-) -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(
+def _root_parser() -> argparse.ArgumentParser:
+    return argparse.ArgumentParser(
         prog="factory",
         description="Review code and collect evidence for changes.",
     )
+
+
+def _build_parser(
+    *, common_only: bool = False, first_lap_only: bool = False
+) -> argparse.ArgumentParser:
+    p = _root_parser()
     sub = p.add_subparsers(dest="cmd")
 
     s = sub.add_parser("home", help="show local code audit state and next action")
@@ -2294,6 +2298,8 @@ _DIRECT_ROUTES = {
     command: (module, "run")
     for module, commands in (
         ("cli_ops", "ops"),
+        ("cli_blueprint", "blueprint"),
+        ("update_notifier", "update"),
         ("cli_foundations", "architecture external journey efficiency telemetry"),
         ("cli_grill", "grill"),
         ("cli_verifier", "verifier"),
@@ -2400,12 +2406,6 @@ def _dispatch_route_group_01(a, capture_command, p):
         return _home() if code is None else code
     if a.cmd == "version":
         return _emit_version(a.json)
-    if a.cmd == "blueprint":
-        return __import__("factoryline.cli_blueprint", fromlist=["run"]).run(a)
-    if a.cmd == "update":
-        from .update_notifier import run as run_update
-
-        return run_update(a)
     if a.cmd == "home":
         return _home(Path(a.root), a.json, a.schedule)
     if a.cmd == "doctor":
@@ -4644,28 +4644,53 @@ def _dispatch_route_group_41(a, capture_command, p):
 
 # X-SPD-1: groups whose module registers only its own top-level commands can be parsed without building the
 # full parser (about 130 ms cold). Unknown arguments fall back to the full parser, as the common fast path does.
+# Derive parser ownership from dispatch. Scan uses the common parser and the
+# bridge retains full registration. Agent has its own result renderer.
 FAST_GROUP_MODULES = {
-    "revenue": "cli_revenue",
-    "appforge": "cli_revenue",
-    "saas": "cli_saas",
-    "release": "cli_release",
-    "pack": "cli_pack",
-    "verifier": "cli_verifier",
-    "ops": "cli_ops",
-    "studio": "cli_studio",
-    "update": "update_notifier",
-    "efficiency": "cli_foundations",
+    command: module
+    for command, (module, _) in _DIRECT_ROUTES.items()
+    if command not in {"scan", "redteam"}
+} | {"agent": "cli_agent"}
+
+# These modules delegate registration to foundations. Keep their runtime
+# dependencies unloaded on help and argument errors.
+_PARSER_ONLY = {
+    "cli_app": add_app_parser,
+    "cli_deep_audit": add_deep_audit_parser,
+    "cli_integrations": add_integrations_parser,
+    "cli_github": add_github_parser,
 }
 
 
 def group_parser(command: str) -> argparse.ArgumentParser:
-    """A parser holding only one command group, with the same prog and description as the full parser."""
-    p = argparse.ArgumentParser(
-        prog="factory", description="Review code and collect evidence for changes."
-    )
-    sub = p.add_subparsers(dest="cmd")
-    import_module("." + FAST_GROUP_MODULES[command], __package__).add_parser(sub)
-    return p
+    """Build a fresh parser without loading unrelated command implementations."""
+    module = FAST_GROUP_MODULES[command]
+    register = _PARSER_ONLY.get(module)
+    if command == "telemetry":
+        register = add_telemetry_parser
+    elif register is None:
+        symbol = "add_commercial_parser" if command == "commercial" else "add_parser"
+        register = getattr(import_module("." + module, __package__), symbol)
+    parser = _root_parser()
+    register(parser.add_subparsers(dest="cmd"))
+    return parser
+
+
+def _parse_command(argv):
+    """Defer global help, unknown commands and leftover arguments to the full CLI."""
+    command = argv[0] if argv else None
+    if command in {"home", "doctor", "plan", "scan", "assemble"}:
+        parser = _build_parser(common_only=True)
+    elif command in FAST_GROUP_MODULES:
+        parser = group_parser(command)
+    else:
+        parser = _build_parser()
+        return parser, parser.parse_args(argv)
+    args, unknown = parser.parse_known_args(argv)
+    if unknown:
+        parser = _build_parser()
+        args = parser.parse_args(argv)
+    return parser, args
 
 
 def _dispatch(argv=None) -> int:
@@ -4684,30 +4709,7 @@ def _dispatch(argv=None) -> int:
             capture_command = capture_command[1:]
         argv = argv[:capture_index]
     with _measure_phase("cli_parse"):
-        if argv and argv[0] in {
-            "home",
-            "doctor",
-            "plan",
-            "scan",
-            "assemble",
-            "first-lap",
-            "first-proof",
-        }:
-            first_lap = argv[0] in {"first-lap", "first-proof"}
-            p = _build_parser(common_only=not first_lap, first_lap_only=first_lap)
-            a, unknown = p.parse_known_args(argv)
-            if unknown:
-                p = _build_parser()
-                a = p.parse_args(argv)
-        elif argv and argv[0] in FAST_GROUP_MODULES:
-            p = group_parser(argv[0])
-            a, unknown = p.parse_known_args(argv)
-            if unknown:
-                p = _build_parser()
-                a = p.parse_args(argv)
-        else:
-            p = _build_parser()
-            a = p.parse_args(argv)
+        p, a = _parse_command(argv)
 
     with _measure_phase("cli_dispatch"):
         result = _dispatch_routes(a, capture_command, p)
