@@ -19,7 +19,8 @@
         "tests/test_redteam_bridge.py::test_live_brief_is_minimal_and_cannot_be_replaced_by_a_pending_job",
         "tests/test_studio.py::test_live_pane_runs_current_svg_states_and_denies_studio_post",
         "tests/test_studio.py::test_activity_view_requests_the_workspace_token",
-        "tests/test_publication_metadata.py::test_readme_highlights_match_latest_released_changelog"
+        "tests/test_publication_metadata.py::test_readme_highlights_match_latest_released_changelog",
+        "tests/test_mcp.py::test_devin_setup_and_native_plugin_are_copy_only_and_workspace_explicit"
       ],
       "inputs": [
         ".claude-plugin/marketplace.json",
@@ -50,6 +51,7 @@
         "plugins/muse-code-factory-audit/.muse-plugin/plugin.json",
         "tests/test_analysis_evidence.py",
         "tests/test_graph_ops.py",
+        "tests/test_mcp.py",
         "tests/test_publication_metadata.py",
         "tests/test_redteam_bridge.py",
         "tests/test_studio.py"

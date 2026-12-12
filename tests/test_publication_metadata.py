@@ -1858,7 +1858,12 @@ def test_optional_bridge_previews_are_scoped_to_the_separate_service():
     ):
         text = (ROOT / path).read_text(encoding="utf-8")
         if path.endswith(".json"):
-            text = json.loads(text)["description"]
+            manifest = json.loads(text)
+            text = manifest["description"]
+            if ".devin-plugin" in path:
+                assert 60 <= len(text) <= 130
+                assert "25-tool MCP security suite" in text
+                text += " " + manifest["setup"]["notice"]
         else:
             if path.endswith(".xml"):
                 text = ElementTree.fromstring(text).findtext("description")
