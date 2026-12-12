@@ -106,10 +106,14 @@
         "tests/test_proof_reuse.py::test_unmatched_impact_paths_preserves_only_paths_without_input_edges",
         "tests/test_github_proof_review.py::test_core_proof_review_binds_brick_and_auditability_contracts",
         "tests/test_security_sensors_pack.py::test_text_output_lines",
-        "tests/test_security_sensors_rules.py::test_findings_deduped_and_sorted_errors_first"
+        "tests/test_security_sensors_rules.py::test_findings_deduped_and_sorted_errors_first",
+        "tests/test_github_proof_review.py::test_cryptography_runtime_pins_cover_ci_and_entitlements"
       ],
       "inputs": [
+        ".github/workflows/ci.yml",
         ".github/workflows/factory-pr-proof-review.yml",
+        ".github/workflows/security-sensors.yml",
+        "deploy/entitlements/requirements.txt",
         "docs/GITHUB_PROOF_REVIEW.md",
         "evidence/core-proof-review-request.json",
         "factoryline/attribution.py",
@@ -128,6 +132,7 @@
         "factoryline/review_integrity.py",
         "factoryline/signed_receipts.py",
         "plans/auditability-hardening.md",
+        "pyproject.toml",
         "smoke/auditability-hardening.json",
         "specs/auditability-hardening.md",
         "specs/auditability-hardening.ssat.yaml",

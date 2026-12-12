@@ -127,6 +127,55 @@ def test_core_proof_review_binds_brick_and_auditability_contracts():
         assert source_paths.isdisjoint(auditability["absent_inputs"])
 
 
+def test_cryptography_runtime_pins_cover_ci_and_entitlements():
+    import shlex
+
+    import yaml
+
+    if sys.version_info >= (3, 11):
+        import tomllib
+    else:
+        import tomli as tomllib
+
+    supported = "cryptography>=51.0.1,<52"
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))[
+        "project"
+    ]
+    for dependencies in (
+        project["dependencies"],
+        project["optional-dependencies"]["enterprise"],
+    ):
+        assert [item for item in dependencies if item.startswith("cryptography")] == [
+            supported
+        ]
+
+    requirements = (
+        (ROOT / "deploy/entitlements/requirements.txt")
+        .read_text(encoding="utf-8")
+        .splitlines()
+    )
+    assert [item for item in requirements if item.startswith("cryptography")] == [
+        "cryptography==51.0.1"
+    ]
+
+    for filename, job in (
+        ("ci.yml", "candidate-quality-work"),
+        ("security-sensors.yml", "test"),
+    ):
+        workflow = yaml.load(
+            (ROOT / ".github/workflows" / filename).read_bytes(), Loader=yaml.BaseLoader
+        )
+        pins = [
+            token
+            for step in workflow["jobs"][job]["steps"]
+            for line in step.get("run", "").splitlines()
+            if line.lstrip().startswith("python -m pip install ")
+            for token in shlex.split(line)
+            if token.startswith("cryptography")
+        ]
+        assert pins == [supported], filename
+
+
 def workflow_cli_observation(endpoint):
     if endpoint == "user":
         return {"login": "operator"}
