@@ -53,8 +53,19 @@ sole matching definition can take the last slot. Ambiguous names give no boost.
 Remaining ties use path order. Inspect `selection.selected[].why_selected` for
 `changed_call_name`. This hint never adds undeclared files or raises the budget.
 
-Python sources add bounded
-AST summaries (definitions and line ranges, imports, calls, identifiers, and
+Successful `pack` and `select` runs use compact UTF-8 JSON with one trailing
+line feed for saved packets and `--json` output. The text summary shows the
+selected count, candidate count and a command to verify the cached original.
+Use `--out` to save the current response including its cache-hit metadata.
+Verification still accepts earlier indented JSON within the size limit.
+
+Both the cache and an explicit output
+file have the same 1,000,000-byte limit as the verifier. This includes metadata
+for omitted candidates. If a packet exceeds that limit, split the candidate
+list or reduce its size. Each file is replaced only after writing succeeds.
+A later output failure can leave the cache and its usage counter updated.
+
+Python sources add bounded AST summaries (definitions and line ranges, imports, calls, identifiers, and
 shared-identifier references to other candidates). These are syntactic evidence
 only, not a resolved call graph or runtime proof. The selection score and
 rationale are heuristic metadata and are explicitly marked unverified. AST

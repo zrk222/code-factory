@@ -15,6 +15,7 @@ import re
 import sqlite3
 import stat
 import sys
+import tempfile
 import threading
 import tokenize
 from copy import deepcopy
@@ -2564,6 +2565,7 @@ MAX_CHANGED_PATHS = 128
 MAX_CACHE_FILES = 100
 MAX_USAGE_ROWS = MAX_CACHE_FILES * 10
 _USAGE_LOCK = threading.Lock()
+MAX_PACKET_BYTES = 1_000_000
 MAX_CANDIDATES = 64
 MAX_SELECTED_SOURCES = 64
 MAX_EXPERIMENT_SAMPLES = 100
@@ -2690,7 +2692,11 @@ def _relative_path(root: Path, raw: Any, field: str) -> tuple[Path, str]:
 def _stable_file(path: Path) -> tuple[bytes, str, dict[str, int]]:
     try:
         before = path.stat()
-        if not path.is_file() or path.is_symlink() or before.st_size > MAX_SOURCE_BYTES:
+        if (
+            not stat.S_ISREG(before.st_mode)
+            or path.is_symlink()
+            or before.st_size > MAX_SOURCE_BYTES
+        ):
             _invalid(
                 "E_SOURCE_BOUNDARY",
                 f"source is missing, a symlink, or exceeds {MAX_SOURCE_BYTES} bytes",
@@ -2925,7 +2931,7 @@ def _score_candidate(
     }
 
 
-class _EvidenceVisitor(ast.NodeVisitor):
+class _EvidenceVisitor:
     def __init__(self) -> None:
         self.visited = 0
         self.identifiers: set[str] = set()
@@ -2947,12 +2953,30 @@ class _EvidenceVisitor(ast.NodeVisitor):
             )
         target.add(value)
 
-    def generic_visit(self, node: ast.AST) -> None:
-        """Collect bounded identifiers while traversing syntax without execution."""
+    def visit(self, node: ast.AST) -> None:
+        """Collect syntax in one bounded walk, counting import statements as leaves."""
         self._count_node()
         if isinstance(node, ast.Name):
             self._add_bounded(self.identifiers, node.id)
-        super().generic_visit(node)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            self._definition(
+                node, "class" if isinstance(node, ast.ClassDef) else "function"
+            )
+        elif isinstance(node, ast.Call):
+            name = getattr(node.func, "id", None) or getattr(node.func, "attr", "")
+            if name:
+                self._add_bounded(self.calls, name)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            self._imports(node)
+            return
+        for child in ast.iter_child_nodes(node):
+            self.visit(child)
+
+    def _imports(self, node):
+        if isinstance(node, ast.ImportFrom):
+            self._add_bounded(self.imports, "." * node.level + (node.module or ""))
+        for item in node.names:
+            self._add_bounded(self.imports, item.name)
 
     def _definition(self, node, kind):
         self.definitions.append(
@@ -2963,43 +2987,6 @@ class _EvidenceVisitor(ast.NodeVisitor):
                 "end": node.end_lineno or node.lineno,
             }
         )
-        self.generic_visit(node)
-
-    def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        """Record function ranges once, including async functions."""
-        self._definition(node, "function")
-
-    visit_AsyncFunctionDef = visit_FunctionDef
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        """Record class ranges using the same bounded traversal."""
-        self._definition(node, "class")
-
-    def visit_Import(self, node: ast.Import) -> None:
-        """Collect bounded direct module imports from this syntax node."""
-        self._count_node()
-        for item in node.names:
-            self._add_bounded(self.imports, item.name)
-
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        """Collect bounded relative or absolute imports from this syntax node."""
-        self._count_node()
-        self._add_bounded(self.imports, "." * node.level + (node.module or ""))
-        for item in node.names:
-            self._add_bounded(self.imports, item.name)
-
-    def visit_Call(self, node: ast.Call) -> None:
-        """Collect bounded syntactic call names without resolving their targets."""
-        name = (
-            node.func.id
-            if isinstance(node.func, ast.Name)
-            else node.func.attr
-            if isinstance(node.func, ast.Attribute)
-            else ""
-        )
-        if name:
-            self._add_bounded(self.calls, name)
-        self.generic_visit(node)
 
 
 def _empty_structure(status):
@@ -3425,7 +3412,7 @@ def _cache_hit_count(root: Path, cache_key: str) -> int | None:
         return None
 
 
-def _read_bounded(path: Path, limit: int = 1_000_000) -> bytes:
+def _read_bounded(path: Path, limit: int = MAX_PACKET_BYTES) -> bytes:
     with path.open("rb") as stream:
         raw = stream.read(limit + 1)
     if len(raw) > limit:
@@ -3483,12 +3470,45 @@ def _load_cached_packet(
         return None
 
 
-def _write_packet(path: Path, packet: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps(packet, ensure_ascii=False, sort_keys=True, indent=2) + "\n",
-        encoding="utf-8",
-    )
+def _packet_bytes(packet):
+    raw = _canonical(packet) + b"\n"
+    if len(raw) > MAX_PACKET_BYTES:
+        _invalid(
+            "E_INPUT_BOUNDARY",
+            f"packet exceeds {MAX_PACKET_BYTES} bytes, reduce candidates or split the request",
+        )
+    return raw
+
+
+def _write_packet(packet, *paths):
+    raw = _packet_bytes(packet)
+    for path in paths:
+        if path is None:
+            continue
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+        temporary = Path(stream.name)
+        try:
+            with stream:
+                stream.write(raw)
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def _routing_fields(selection):
+    if selection is None:
+        return {}
+    structures = {r["path"]: r["structure"] for r in selection["candidates"]}
+    return {
+        r["path"]: dict(
+            stage=r["stage"],
+            why_selected=r["why_selected"],
+            structural_evidence=structures[r["path"]],
+        )
+        for r in selection["selected"]
+    }
 
 
 def _assemble_packet(
@@ -3505,6 +3525,7 @@ def _assemble_packet(
     selected_bytes = 0
     truncated = 0
     digest_only = 0
+    routing = _routing_fields(selection)
     for row in rows:
         raw = row["raw"]
         total_source_bytes += len(raw)
@@ -3530,19 +3551,7 @@ def _assemble_packet(
             "identity": row["identity"],
         }
         if selection is not None:
-            selected_metadata = next(
-                selected
-                for selected in selection["selected"]
-                if selected["path"] == row["source"]["path"]
-            )
-            item["stage"] = selected_metadata["stage"]
-            item["why_selected"] = selected_metadata["why_selected"]
-            candidate_metadata = next(
-                candidate
-                for candidate in selection["candidates"]
-                if candidate["path"] == row["source"]["path"]
-            )
-            item["structural_evidence"] = candidate_metadata["structure"]
+            item.update(routing[item["path"]])
         if excerpt is not None:
             item["excerpt"] = excerpt
         selected_rows.append(item)
@@ -3645,7 +3654,7 @@ def build_context_packet(
             telemetry_recorded = _record_cache_hit(workspace, cache_key)
             if not telemetry_recorded:
                 _mark_cache_usage_unknown(workspace)
-            result = deepcopy(cached)
+            result = cached  # Freshly decoded for this request, never shared.
             result["cache"] = {
                 **result.get("cache", {}),
                 "hit": True,
@@ -3654,13 +3663,10 @@ def build_context_packet(
                 else None,
             }
             result["packet_sha256"] = _packet_digest(result)
-            if out is not None:
-                _write_packet(Path(out), result)
+            _write_packet(result, out)
             return result
     packet = _assemble_packet(normalized, rows, cache_key, cache_path, selection)
-    _write_packet(cache_path, packet)
-    if out is not None:
-        _write_packet(Path(out), packet)
+    _write_packet(packet, cache_path, out)
     return packet
 
 
@@ -3686,28 +3692,14 @@ def _rows_from_selection_snapshot(
     if selection is None:
         _invalid("E_SELECTION_FIELDS", "selection is required")
     candidates_by_path = {row["path"]: row for row in candidates}
-    rows = []
-    digests = []
+    rows, digests = [], []
     for source in request["sources"]:
         candidate = candidates_by_path.get(source["path"])
         if candidate is None or candidate["role"] != source["role"]:
             _invalid("E_SELECTION_FIELDS", "selected source is not in snapshot")
-        raw = candidate["raw"]
-        rows.append(
-            {
-                "source": source,
-                "raw": raw,
-                "sha256": candidate["sha256"],
-                "identity": candidate["identity"],
-            }
-        )
-        digests.append(
-            {
-                "path": source["path"],
-                "sha256": candidate["sha256"],
-                "identity": candidate["identity"],
-            }
-        )
+        bound = _context_project_fields(candidate, "sha256 identity")
+        rows.append({"source": source, "raw": candidate["raw"], **bound})
+        digests.append({"path": source["path"], **bound})
     return rows, digests
 
 
@@ -4006,6 +3998,13 @@ def _validate_source_rows(
     return packet_sources
 
 
+def _route_matches(item, expected):
+    return all(
+        item.get(k) == expected.get(k) and (k in item) == (k in expected)
+        for k in ("stage", "why_selected", "structural_evidence")
+    )
+
+
 def _validate_packet_snapshot(
     packet: dict[str, Any],
     request: dict[str, Any],
@@ -4014,21 +4013,22 @@ def _validate_packet_snapshot(
 ) -> None:
     if packet.get("request") != request:
         _invalid("E_REQUEST_MISMATCH", "packet request is not normalized")
-    expected_sources = []
     by_path = {row["source"]["path"]: row for row in rows}
-    for source in request["sources"]:
-        row = by_path[source["path"]]
-        expected_sources.append(
-            {
-                "path": source["path"],
-                "sha256": row["sha256"],
-                "identity": row["identity"],
-            }
-        )
+    expected_sources = [
+        {"path": path, "sha256": row["sha256"], "identity": row["identity"]}
+        for path, row in by_path.items()
+    ]
     if _source_identity_rows(packet_sources) != expected_sources:
         _invalid("E_SOURCE_ROWS", "cached source identity does not match snapshot")
+    if _canonical(packet.get("authority")) != _canonical(
+        _context_read_only_authority()
+    ):
+        _invalid("E_PACKET_AUTHORITY", "context packets must be read-only")
+    routing = _routing_fields(packet.get("selection"))
     remaining = request["max_tokens"] * 4
     for source, item in zip(request["sources"], packet_sources):
+        if not _route_matches(item, routing.get(source["path"], {})):
+            _invalid("E_SELECTION_FIELDS", "source routing differs from selection")
         raw = by_path[source["path"]]["raw"]
         excerpt, inclusion, selected, omitted = _selection(
             raw,
@@ -4079,7 +4079,11 @@ def _validate_packet_cache(
             "selection": packet.get("selection"),
         }
     )
-    if not isinstance(cache, dict) or cache.get("key") != expected_key:
+    if (
+        not isinstance(cache, dict)
+        or cache.get("key") != expected_key
+        or cache.get("path") != f".factory/context-efficiency/{expected_key}.json"
+    ):
         _invalid(
             "E_CACHE_KEY", "cache key does not match request and source identities"
         )
@@ -4381,24 +4385,20 @@ def _verify_packet_budget(packet: dict[str, Any]) -> None:
 
 def verify_context_packet(root: Path, packet_path: Path) -> dict[str, Any]:
     """Verify packet identity and every selected source without executing it."""
+    return _verified_snapshot(root, packet_path)[0]
+
+
+def _verified_snapshot(root: Path, packet_path: Path):
+    """Keep shard consumers on the exact object that passed verification."""
     workspace = _validated_root(root)
-    path = (
-        Path(packet_path)
-        if Path(packet_path).is_absolute()
-        else workspace / packet_path
-    )
+    path = workspace / packet_path
     try:
         packet = json.loads(_read_bounded(path).decode("utf-8"))
         if not isinstance(packet, dict):
             _invalid("E_SCHEMA", "packet must be an object")
         request, packet_sources = _verify_packet_header(workspace, packet)
         source_rows = _verify_packet_sources(workspace, packet_sources)
-        _validate_packet_snapshot(
-            packet,
-            request,
-            source_rows,
-            packet_sources,
-        )
+        _validate_packet_snapshot(packet, request, source_rows, packet_sources)
         return {
             "schema": VERIFICATION_SCHEMA,
             "state": "READY",
@@ -4407,7 +4407,7 @@ def verify_context_packet(root: Path, packet_path: Path) -> dict[str, Any]:
             "source_count": len(source_rows),
             "cache_key": packet["cache"]["key"],
             "claim_boundary": "Packet and source digests match; this is read-only evidence and estimated token accounting, not an approval or usage receipt.",
-        }
+        }, packet
     except (
         ContextEfficiencyError,
         OSError,
@@ -4423,7 +4423,7 @@ def verify_context_packet(root: Path, packet_path: Path) -> dict[str, Any]:
             "code": getattr(exc, "code", "E_PACKET_READ"),
             "message": getattr(exc, "message", str(exc)),
             "claim_boundary": "Verification failed closed; no execution or approval authority is granted.",
-        }
+        }, None
 
 
 def _shard_digest(value: dict[str, Any], field: str) -> str:
@@ -4652,13 +4652,12 @@ def _normalize_shard_retention(
 def _candidate_source_state(
     workspace: Path, artifact: dict[str, Any], packet_path: Path
 ) -> str:
-    verified = verify_context_packet(workspace, packet_path)
-    if not verified.get("valid") or verified.get("packet_sha256") != artifact.get(
+    verified, packet = _verified_snapshot(workspace, packet_path)
+    if packet is None or verified.get("packet_sha256") != artifact.get(
         "packet", {}
     ).get("packet_sha256"):
         return "STALE"
     try:
-        packet = json.loads(_read_bounded(packet_path).decode("utf-8"))
         sources = _shard_source_rows(workspace, packet)
         locators = [
             item
@@ -4801,10 +4800,9 @@ def build_context_shard_candidate(
         else str(packet_path),
         "packet_path",
     )
-    verified = verify_context_packet(workspace, packet_path_value)
-    if not verified.get("valid"):
+    verified, packet = _verified_snapshot(workspace, packet_path_value)
+    if packet is None:
         _invalid("E_SHARD_PACKET", "source packet failed verification")
-    packet = json.loads(_read_bounded(packet_path_value).decode("utf-8"))
     sources = _shard_source_rows(workspace, packet)
     normalized_claims = _normalize_shard_claims(workspace, claims, sources)
     retained = _normalize_shard_retention(workspace, retained_records, sources)

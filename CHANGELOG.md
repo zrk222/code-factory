@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Context packets now use the same size limit for saving and verifying. The CLI shows how to verify the cached original, and context shards use the exact packet they verified.
 - `factory efficiency select` reuses required files for matching roles and uses calls in changed Python files to break relevance ties within the existing context budget.
 - Janitor `guard` now finds the default key created by `factory ops janitor keygen`. The staged pre-commit hook can use it without `--signing-key` (#660).
 - Rust First Proof explains when the Git snapshot lacks a root `Cargo.lock` and how to add it (#660).
