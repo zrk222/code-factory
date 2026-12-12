@@ -219,18 +219,18 @@ def test_python_wheel_data_is_explicit_and_does_not_depend_on_package_discovery(
         "studio_janitor.html",
         "studio_activity.html",
         "studio_live.html",
+        "appforge_gallery.html",
     }.issubset(options["package-data"]["factoryline"])
 
 
 def test_release_integrity_rejects_unlisted_studio_asset(tmp_path: Path) -> None:
     project = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    project = project.replace(', "studio_audit.js"', "")
-    (tmp_path / "pyproject.toml").write_text(project, encoding="utf-8")
-
-    result = _python_package_data_check(tmp_path)
-
-    assert result["id"] == "PYTHON_PACKAGE_DATA_EXPLICIT"
-    assert result["passed"] is False
+    for asset in ("studio_audit.js", "studio_live.html", "appforge_gallery.html"):
+        missing = project.replace(f', "{asset}"', "")
+        (tmp_path / "pyproject.toml").write_text(missing, encoding="utf-8")
+        result = _python_package_data_check(tmp_path)
+        assert result["id"] == "PYTHON_PACKAGE_DATA_EXPLICIT"
+        assert result["passed"] is False
 
 
 def test_public_ctas_are_outcome_led_and_preserve_proof_boundaries():
