@@ -28,6 +28,7 @@ from .cli_foundations import (
     add_deep_audit_parser,
     add_github_parser,
     add_integrations_parser,
+    add_telemetry_parser,
     cli_command as _cli_command,
     emit_version as _emit_version,
     project_script_inventory as _project_typescript_inventory,
@@ -1626,8 +1627,6 @@ def _build_parser(
     __import__("factoryline.cli_blueprint", fromlist=["add_parser"]).add_parser(sub)
     __import__("factoryline.cli_update", fromlist=["add_parser"]).add_parser(sub)
 
-    from .cli_telemetry import add_parser as add_telemetry_parser
-
     add_telemetry_parser(sub)
 
     from .cli_ops import add_parser as add_ops_parser
@@ -2293,10 +2292,9 @@ _DIRECT_ROUTES = {
     command: (module, "run")
     for module, commands in (
         ("cli_ops", "ops"),
-        ("cli_foundations", "architecture external journey efficiency"),
+        ("cli_foundations", "architecture external journey efficiency telemetry"),
         ("cli_grill", "grill"),
         ("cli_verifier", "verifier"),
-        ("cli_telemetry", "telemetry"),
         ("cli_targets", "targets create mvp"),
         ("cli_runtime_proof", "admission e2e reality"),
         ("cli_authority", "proof-continuity oracle semantic-authority"),
@@ -4774,8 +4772,6 @@ def _interactive_update_check_allowed(
     argv, *, stdin=None, stderr=None, environ=None
 ) -> bool:
     """Keep network checks out of automation, machine output, and server modes."""
-    import os
-
     from .ops_telemetry import _scan_machine_option
 
     values = list(argv)

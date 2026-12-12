@@ -1524,3 +1524,105 @@ def test_import_coupling_oversized_guard_changelog_and_precommit_hooks(tmp_path)
     cl_res = verify_changelog_prs_in_commit(root, "0.52.6", "HEAD")
     assert cl_res["version"] == "0.52.6"
     assert cl_res["referenced_prs"]
+
+
+def test_coupling_counts_nested_import_statements_once_and_detects_alias_edges(
+    tmp_path,
+):
+    package = tmp_path / "pkg"
+    package.mkdir()
+    (package / "a.py").write_text(
+        "async def outer():\n"
+        "    def inner():\n"
+        "        try:\n"
+        "            import pkg.b.child as child, os\n"
+        "        except ImportError:\n"
+        "            from . import b as fallback\n"
+        "        finally:\n"
+        "            import unrelated\n"
+        "    match 0:\n"
+        "        case 0: from pkg import b\n"
+    )
+    (package / "b.py").write_text("from pkg import c as sibling\n")
+    (package / "c.py").write_text("from . import a\n")
+    assert architecture_guard.measure_import_coupling(package) == {
+        "module_count": 3,
+        "largest_import_cycle": 3,
+        "function_local_imports": 4,
+    }
+    (package / "a.py").write_text("import pkg.b.child as child\n")
+    assert (
+        architecture_guard.measure_import_coupling(package)["largest_import_cycle"] == 3
+    )
+    (package / "a.py").write_text("from ..b import unrelated\nimport pkg2.b\n")
+    assert (
+        architecture_guard.measure_import_coupling(package)["largest_import_cycle"] == 1
+    )
+
+
+def test_coupling_refuses_unparseable_input(tmp_path):
+    import pytest
+
+    (tmp_path / "broken.py").write_text("def broken(:\n")
+    with pytest.raises(ValueError, match="broken.py"):
+        architecture_guard.measure_import_coupling(tmp_path)
+
+
+def test_import_cache_tracks_exact_content_and_live_membership(tmp_path, monkeypatch):
+    import os
+    from collections import OrderedDict
+    from unittest.mock import Mock
+
+    import pytest
+
+    guard = architecture_guard
+    parse = Mock(wraps=guard._parse_module_imports)
+    monkeypatch.setattr(guard, "_parse_module_imports", parse)
+    monkeypatch.setattr(guard, "_IMPORT_CACHE", OrderedDict())
+    root = tmp_path / "demo"
+    root.mkdir()
+    a = root / "a.py"
+    b = root / "b.py"
+    a.write_bytes(b"import demo.b\n")
+    b.write_bytes(b"from . import a\n")
+    stamp = a.stat()
+    expected = guard.measure_import_coupling(root)
+    assert expected["largest_import_cycle"] == 2
+    assert guard.measure_import_coupling(root) == expected
+    assert parse.call_count == 2
+
+    a.write_bytes(b"import demo.c\n")
+    os.utime(a, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    assert guard.measure_import_coupling(root)["largest_import_cycle"] == 1
+    b.rename(root / "c.py")
+    assert guard.measure_import_coupling(root) == expected
+    assert parse.call_count == 3
+    renamed = root.rename(tmp_path / "other")
+    assert guard.measure_import_coupling(renamed)["largest_import_cycle"] == 1
+    assert parse.call_count == 5
+
+    broken = renamed / "a.py"
+    for source, error in [(b"import (", ValueError), (b"\xff", UnicodeDecodeError)]:
+        broken.write_bytes(source)
+        with pytest.raises(error):
+            guard.measure_import_coupling(renamed)
+    broken.write_bytes(b"import other.c\n")
+    assert guard.measure_import_coupling(renamed) == expected
+
+
+def test_import_cache_is_bounded_under_parallel_reads(tmp_path, monkeypatch):
+    from collections import OrderedDict
+    from concurrent.futures import ThreadPoolExecutor
+
+    guard = architecture_guard
+    monkeypatch.setattr(guard, "_IMPORT_CACHE_LIMIT", 2)
+    monkeypatch.setattr(guard, "_IMPORT_CACHE", OrderedDict())
+    paths = [tmp_path / f"m{i}.py" for i in range(8)]
+    for path in paths:
+        path.write_text(f"def f(): from . import {path.stem}\n")
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(
+            pool.map(lambda p: guard._module_imports_and_locals(p, "demo"), paths * 4)
+        )
+    assert results == [(frozenset({p.stem}), 1) for p in paths] * 4
+    assert len(guard._IMPORT_CACHE) == 2

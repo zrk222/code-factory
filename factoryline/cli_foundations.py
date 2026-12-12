@@ -1331,8 +1331,32 @@ def _render_efficiency(result: dict[str, Any], code: int, args: Any) -> None:
         print(json.dumps(result, indent=2, sort_keys=True), file=sys.stderr)
 
 
+def add_telemetry_parser(sub: Any) -> None:
+    """Register the read-only telemetry inventory command."""
+    telemetry = sub.add_parser(
+        "telemetry", help="reconcile local receipts, runs, traces, and meter ledgers"
+    )
+    telemetry_sub = telemetry.add_subparsers(dest="telemetry_cmd", required=True)
+    inventory = telemetry_sub.add_parser(
+        "inventory", help="emit a privacy-safe reconciled inventory"
+    )
+    inventory.add_argument("--root", default=".")
+    inventory.add_argument("--json", action="store_true")
+
+
+def _run_telemetry(a: Any) -> int:
+    """Emit the local inventory without execution, mutation, or publication authority."""
+    from .telemetry import telemetry_inventory
+
+    payload = telemetry_inventory(Path(a.root))
+    print(json.dumps(payload, indent=2, sort_keys=True))
+    return 0
+
+
 def run(args: Any) -> int:
     """Dispatch one foundational command after parser selection."""
+    if args.cmd == "telemetry":
+        return _run_telemetry(args)
     if args.cmd == "architecture":
         return _run_architecture(args)
     if args.cmd == "external":
