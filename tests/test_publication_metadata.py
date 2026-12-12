@@ -556,6 +556,20 @@ def test_offline_app_is_bound_to_the_validated_release_wheel():
         if step.get("name") == "Build and smoke the offline six-brick application"
     )
     assert gate["if"] == "${{ inputs.release_tag == 'v0.52.8' }}"
+    jobs = workflow["jobs"]
+    assert jobs["guard"]["needs"] == ["intel_dependency"]
+    intel = jobs["intel_dependency"]
+    assert intel["permissions"] == {}
+    assert "macos-15-intel" in intel["runs-on"]
+    build = intel["steps"][1]["run"]
+    assert build.index("shasum -a 256 -c -") < build.index("tar -xzf")
+    assert "cryptography-51.0.1.tar.gz#sha256=" in build
+    assert "key.public_key().verify(" in build
+    assert validate[validate.index(gate) - 1]["with"]["artifact-ids"] == (
+        "${{ needs.guard.outputs.intel_artifact }}"
+    )
+    assert 'git show "$GITHUB_SHA:scripts/build_factory_app.sh"' in gate["run"]
+    assert "cryptography-51.0.1-*-macosx_11_0_x86_64.whl" in gate["run"]
     assert "scripts/build_factory_app.sh dist/*.whl" in gate["run"]
     assert "factory doctor --strict --json" in gate["run"]
 
