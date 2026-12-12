@@ -17,6 +17,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable
 
+from . import contract as stage_contract
 from .contract import (
     LAYOUT as LAYOUT,
     MODULES,
@@ -28,12 +29,13 @@ from .contract import (
     _AssemblyStage,
     _forge_receipt_lines,
     _latest_forge_ship,
-    _validated_forge_acceptance,
+    _validated_forge_acceptance as _validated_forge_acceptance,
     _ssat_contract,
     decision_source as decision_source,
     _source_binding,
     _stage_source_inputs,
     _forge_stages_proven as _forge_stages_proven,
+    _prior_passing_receipt as _prior_passing_receipt,
     forge_stage_skippable as forge_stage_skippable,
 )
 from .contract import rollup_receipts as rollup_receipts
@@ -274,7 +276,9 @@ def _forge_intent_trace(
     intent_hash, obligations, timestamp = _forge_trace_fields(
         forge_receipt, forge_result
     )
-    if forge_result["intent_traceable"] and not _validated_forge_acceptance(
+    if forge_result[
+        "intent_traceable"
+    ] and not stage_contract._validated_forge_acceptance(
         root, feature, forge_result.get("intent_evidence"), intent_hash
     ):
         return None

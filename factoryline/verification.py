@@ -17,12 +17,12 @@ from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from .attribution import rollup_attributions
+from . import contract as stage_contract
 from .contract import (
     Receipt,
     rollup_receipts,
     _forge_receipt_lines,
     _latest_forge_ship,
-    _validated_forge_acceptance,
     forge_stage_skippable,
     decision_source,
     _stage_source_inputs,
@@ -342,7 +342,7 @@ def _current_ship_intent(workspace: Path, feature: str, outputs: dict) -> bool:
         and receipt.get("shipped") is True
         and receipt.get("intent_hash") == intent_hash
         and isinstance(intent_hash, str)
-        and _validated_forge_acceptance(
+        and stage_contract._validated_forge_acceptance(
             workspace, feature, outputs.get("intent_evidence"), intent_hash
         )
     )

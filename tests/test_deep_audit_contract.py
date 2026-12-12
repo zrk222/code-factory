@@ -6186,7 +6186,12 @@ def test_local_manifest_loader_receives_resolved_candidate_root(tmp_path, monkey
 def test_operator_tool_manifest_rejects_incomplete_or_changed_tree(
     tmp_path, monkeypatch, failure
 ):
-    from factoryline import deep_audit_attestation as attestation
+    from factoryline import (
+        deep_audit_attestation as attestation,
+        deep_audit_contract as contract,
+    )
+
+    assert attestation.verify_local_tool_manifest is contract.verify_local_tool_manifest
 
     lane, root = _local_tool_bundle(tmp_path)
     if failure == "walk":
@@ -6196,9 +6201,9 @@ def test_operator_tool_manifest_rejects_incomplete_or_changed_tree(
             onerror(PermissionError("inaccessible subtree"))
             return iter(())
 
-        monkeypatch.setattr(attestation._deep_audit_io.os, "walk", unreadable)
+        monkeypatch.setattr(contract._deep_audit_io.os, "walk", unreadable)
     else:
-        original = attestation._local_tool_file
+        original = contract._local_tool_file
 
         def change_earlier(bundle, row):
             result = original(bundle, row)
@@ -6207,7 +6212,7 @@ def test_operator_tool_manifest_rejects_incomplete_or_changed_tree(
                 (bundle / target).write_bytes(b"changed after prior verification")
             return result
 
-        monkeypatch.setattr(attestation, "_local_tool_file", change_earlier)
+        monkeypatch.setattr(contract, "_local_tool_file", change_earlier)
     with pytest.raises(
         RuntimeAuditError, match="tool inventory unreadable|tool bundle changed"
     ):

@@ -688,7 +688,7 @@ def test_default_assembly_binds_whole_run_with_optional_scopes_absent(
 
     monkeypatch.setattr("factoryline.assembly.run_cli_detailed", detailed)
     monkeypatch.setattr(
-        "factoryline.assembly._validated_forge_acceptance", lambda *_: True
+        "factoryline.contract._validated_forge_acceptance", lambda *_: True
     )
     report = assemble(tmp_path, feature)
     if pause:
@@ -1727,7 +1727,7 @@ def _bound_ship_fixture(root, feature, monkeypatch):
         "source_sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
     }
     monkeypatch.setattr(
-        "factoryline.assembly._validated_forge_acceptance",
+        "factoryline.contract._validated_forge_acceptance",
         lambda _, __, evidence, seal: evidence == envelope
         and seal == digest
         and hashlib.sha256(source.read_bytes()).hexdigest()

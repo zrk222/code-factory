@@ -16,7 +16,6 @@ import re
 import stat
 import tempfile
 import time
-import copy
 
 from .lifecycle_ledger import lifecycle_projection
 from .operations_control import operations_control_projection
@@ -30,6 +29,12 @@ from .supply_chain import supply_chain_status
 from .context_efficiency import context_efficiency_status
 from .intake_parameters import intake_parameters_status
 from .audit_action_refs import _security_scan_report_candidate_payload
+from .runtime_audit_contract import (
+    _bind_security_scan_collection_observation,
+    _capture_security_scan_collection,
+    _security_scan_hash,
+    security_scan_pytest_collection_snapshot as security_scan_pytest_collection_snapshot,
+)
 from .runtime_audit_common import (
     _stable_read_identity,
     canonical_bytes,
@@ -368,17 +373,6 @@ def _fingerprint(value: Any) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
-def _security_scan_hash(value: Any, *, ensure_ascii: bool) -> str:
-    encoded = json.dumps(
-        value,
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=ensure_ascii,
-        allow_nan=False,
-    ).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()
-
-
 def _security_scan_add_binding(
     rows: dict[str, dict[str, Any]], row: Any, role: str
 ) -> None:
@@ -457,27 +451,6 @@ def _security_scan_report_error(report: Any) -> str | None:
     return None
 
 
-def security_scan_pytest_collection_snapshot(
-    root: Path, *, security_only: bool = False
-) -> dict[str, Any]:
-    """Capture effective pytest collection settings without executing project code."""
-    from .review_audits import _pytest_collection_config
-
-    patterns, identity = _pytest_collection_config(
-        Path(root).resolve(), allow_unknown=security_only
-    )
-    return {**identity, "patterns": sorted(patterns)}
-
-
-def _capture_security_scan_collection(root, security_only):
-    try:
-        return security_scan_pytest_collection_snapshot(
-            root, security_only=security_only
-        )
-    except Exception:
-        return None
-
-
 def prepare_security_scan_receipt_report(
     root: Path,
     report: dict[str, Any],
@@ -536,128 +509,6 @@ def prepare_security_scan_receipt_report(
         report, before_collection, after
     )
     return review_audits._seal_security_scan(prepared)
-
-
-def _bind_security_scan_collection_observation(
-    report,
-    before,
-    after,
-    *,
-    scan_identity=None,
-    final=None,
-    final_checked=False,
-    strict_transaction=False,
-):
-    """Bind collection observations into a report before its independent seal."""
-    prepared = copy.deepcopy(report)
-    oracle = prepared.get("oracle_context")
-    if not isinstance(oracle, dict):
-        raise ValueError("security scan oracle context is malformed")
-    if scan_identity is None:
-        scan_identity = oracle.get("static_pytest_collection")
-    scan_matches = not strict_transaction or (
-        isinstance(scan_identity, dict)
-        and isinstance(before, dict)
-        and {key: value for key, value in before.items() if key != "patterns"}
-        == scan_identity
-    )
-    previous = oracle.get("pytest_collection")
-    prior_state = previous.get("capture_state") if isinstance(previous, dict) else None
-    prior_drift = prior_state == "changed_during_scan"
-    diverged = (
-        prior_drift
-        or isinstance(before, dict)
-        and isinstance(after, dict)
-        and before != after
-        or strict_transaction
-        and isinstance(before, dict)
-        and isinstance(scan_identity, dict)
-        and not scan_matches
-        or final_checked
-        and isinstance(final, dict)
-        and isinstance(after, dict)
-        and final != after
-    )
-    stable = (
-        isinstance(before, dict)
-        and isinstance(after, dict)
-        and before == after
-        and scan_matches
-        and (not strict_transaction or isinstance(scan_identity, dict))
-        and (not final_checked or isinstance(final, dict) and final == after)
-        and not prior_drift
-    )
-    capture_state = (
-        "stable_pre_post"
-        if stable
-        else "changed_during_scan"
-        if diverged
-        else "collection_unresolved"
-    )
-    collection = {
-        **(after if isinstance(after, dict) else {}),
-        "capture_state": capture_state,
-        "capture_observations": {
-            "before": before,
-            **({"scan": scan_identity} if strict_transaction else {}),
-            "post_scan": after,
-        },
-    }
-    if final_checked:
-        collection["capture_observations"]["final"] = final
-    oracle["pytest_collection"] = collection
-    configs = oracle.get("configuration_sources")
-    if not isinstance(configs, list):
-        raise ValueError("security scan configuration manifest is malformed")
-    observed = (after, final) if final_checked else (after,)
-    for item in observed:
-        if (
-            isinstance(item, dict)
-            and isinstance(item.get("path"), str)
-            and isinstance(item.get("sha256"), str)
-            and type(item.get("bytes")) is int
-        ):
-            row = {
-                "path": item["path"],
-                "sha256": item.get("sha256"),
-                "bytes": item.get("bytes"),
-            }
-            existing_index = next(
-                (
-                    index
-                    for index, existing in enumerate(configs)
-                    if isinstance(existing, dict)
-                    and existing.get("path") == row["path"]
-                ),
-                None,
-            )
-            if existing_index is None:
-                configs.append(row)
-            else:
-                configs[existing_index] = row
-            configs.sort(key=lambda item: item.get("path", ""))
-    if not stable:
-        coverage = prepared.get("audit_coverage")
-        source_limit_blocked = (
-            oracle.get("mode") == "not_assessed_source_limit"
-            or isinstance(coverage, dict)
-            and coverage.get("measurement_state") == "blocked"
-        )
-        if prepared.get("state") != "BLOCKED" or not source_limit_blocked:
-            prepared["state"] = "INCOMPLETE"
-        reason = (
-            "Pytest collection configuration changed during the scan; rerun before relying on coverage."
-            if diverged
-            else "Pytest collection configuration could not be verified; rerun before relying on coverage."
-        )
-        prepared["action_summary"] = (
-            str(prepared.get("action_summary", "")) + " " + reason
-        ).strip()
-    prepared["source_manifest_sha256"] = _security_scan_hash(
-        {"sources": prepared.get("sources", []), "oracle_context": oracle},
-        ensure_ascii=False,
-    )
-    return prepared
 
 
 def _security_scan_receipt_directory(root: Path, *, create: bool) -> Path:

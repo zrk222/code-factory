@@ -50,6 +50,7 @@ def run_workspace_git(root: Path, *arguments: str, **options: Any) -> bytes:
 
 
 def is_workspace_link(path: Path) -> bool:
+    """Detect symbolic links and Windows reparse points before traversal."""
     stat = path.lstat()
     return path.is_symlink() or bool(getattr(stat, "st_file_attributes", 0) & 0x400)
 

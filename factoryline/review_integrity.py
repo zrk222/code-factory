@@ -47,6 +47,11 @@ from .runtime_audit_integrity import (
 from pathlib import Path
 from typing import Any
 from .runtime_audit_common import RuntimeAuditError
+from .release_route_integrity import (
+    verify_intent_diff as verify_intent_diff,
+    verify_policy_pack as verify_policy_pack,
+    verify_receipt_freshness as verify_receipt_freshness,
+)
 from .source_provenance import NativeOraclePayload as NativeOraclePayload
 from . import _source_binding_helpers as _package_source_binding_helpers
 
@@ -1872,31 +1877,6 @@ def _awaited_virtual_bindings(invoke, bindings, invalid, methods, aliases, effec
         if name not in invalid and method in methods and effective(node.value, aliases):
             resolved.add(method)
     return resolved
-
-
-def verify_intent_diff(
-    root: Path, contract_path: Path, diff_path: Path, out: Path
-) -> dict[str, Any]:
-    """Validate intent diff against approved contract and write receipt."""
-    from .change_review import verify_intent_diff as verify
-
-    return verify(root, contract_path, diff_path, out)
-
-
-def verify_receipt_freshness(
-    root: Path, manifest_path: Path, out: Path
-) -> dict[str, Any]:
-    """Check receipt age and manifest context; write result."""
-    from .change_review import verify_receipt_freshness as verify
-
-    return verify(root, manifest_path, out)
-
-
-def verify_policy_pack(root: Path, pack_path: Path, out: Path) -> dict[str, Any]:
-    """Verify the versioned human-owned pack and write receipt."""
-    from .change_review import verify_policy_pack as verify
-
-    return verify(root, pack_path, out)
 
 
 _IMPLEMENTATION_PLACEHOLDERS = {

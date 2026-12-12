@@ -26,7 +26,7 @@ import tempfile
 from typing import Any
 
 from .intake_grill import verify_intake_confirmation
-from .product_missions import MISSION_MAXIMA
+from .prd_grill import MISSION_MAXIMA
 from . import utc_now as _now
 from . import PrefixedCodedError
 
