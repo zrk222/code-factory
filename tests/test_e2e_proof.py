@@ -17,6 +17,112 @@ from factoryline.e2e_proof import (
 )
 
 
+def test_native_proof_uses_repository_and_metrics_owners():
+    from factoryline import adoption, cli_ops, e2e_proof, repo_coordination, run_metrics
+    from factoryline.architecture_guard import _module_imports_and_locals
+
+    dependencies, _ = _module_imports_and_locals(
+        Path(e2e_proof.__file__), "factoryline"
+    )
+    assert {"repo_coordination", "run_metrics"} <= dependencies
+    assert dependencies.isdisjoint({"adoption", "cli_ops"})
+    assert adoption.AdoptionError is run_metrics.AdoptionError
+    assert adoption.record_adoption_event is run_metrics.record_adoption_event
+    assert cli_ops._janitor_git is repo_coordination.run_workspace_git
+    assert cli_ops._janitor_inside is repo_coordination.workspace_path_without_links
+
+
+def test_native_repo_boundary_does_not_follow_links(tmp_path):
+    import subprocess
+
+    from factoryline.repo_coordination import (
+        is_workspace_link,
+        workspace_path_without_links,
+    )
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    regular = workspace / "document.txt"
+    regular.write_text("document", encoding="utf-8")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / regular.name).write_text("outside", encoding="utf-8")
+    alias = workspace / "alias"
+    if sys.platform == "win32":
+        subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(alias), str(outside)],
+            check=True,
+            capture_output=True,
+        )
+    else:
+        alias.symlink_to(outside, target_is_directory=True)
+
+    try:
+        assert not is_workspace_link(regular)
+        assert is_workspace_link(alias)
+        assert workspace_path_without_links(workspace, regular) == regular
+        with pytest.raises(ValueError, match="symbolic links or junctions"):
+            workspace_path_without_links(workspace, alias / regular.name)
+    finally:
+        if sys.platform == "win32":
+            alias.rmdir()
+        else:
+            alias.unlink()
+
+
+def test_native_git_environment_ignores_active_git_overrides(tmp_path, monkeypatch):
+    import os
+
+    from factoryline.repo_coordination import (
+        git_environment_without_overrides,
+        run_workspace_git,
+    )
+
+    workspace = tmp_path / "workspace"
+    alternate = tmp_path / "alternate"
+    for root in (workspace, alternate):
+        root.mkdir()
+        run_workspace_git(
+            root, "init", "--template=", env=git_environment_without_overrides()
+        )
+
+    monkeypatch.setenv("GIT_DIR", str(alternate / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(alternate))
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "factory.test-setting")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "from-override")
+    monkeypatch.setenv("FACTORY_NATIVE_SETTING", "safe-value")
+
+    def git_dir(env):
+        observed = run_workspace_git(
+            workspace, "rev-parse", "--absolute-git-dir", env=env
+        )
+        return Path(os.fsdecode(observed.strip())).resolve()
+
+    assert git_dir(os.environ) == (alternate / ".git").resolve()
+    assert (
+        run_workspace_git(
+            workspace, "config", "--get", "factory.test-setting", env=os.environ
+        ).strip()
+        == b"from-override"
+    )
+
+    isolated = git_environment_without_overrides()
+    assert isolated["PATH"] == os.environ["PATH"]
+    assert isolated["FACTORY_NATIVE_SETTING"] == "safe-value"
+    assert not any(key.upper().startswith("GIT_") for key in isolated)
+    assert git_dir(isolated) == (workspace / ".git").resolve()
+    with pytest.raises(ValueError, match="Git operation failed: config"):
+        run_workspace_git(
+            workspace,
+            "config",
+            "--local",
+            "--get",
+            "factory.test-setting",
+            env=isolated,
+        )
+
+
 def _manifest(
     root: Path,
     *,

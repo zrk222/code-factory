@@ -3,8 +3,13 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import ast
 import base64
+import sys
+from types import MappingProxyType
+import copy
 import hashlib
+import json
 import os
 import re
 import stat
@@ -591,3 +596,402 @@ def verify_runtime_audit_plan(
         "intake_parameters": intake_binding,
         "authority": "none",
     }
+
+
+def _security_scan_hash(value: Any, *, ensure_ascii: bool) -> str:
+    encoded = json.dumps(
+        value,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=ensure_ascii,
+        allow_nan=False,
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def security_scan_pytest_collection_snapshot(
+    root: Path, *, security_only: bool = False
+) -> dict[str, Any]:
+    """Capture effective pytest collection settings without executing project code."""
+    from .pytest_collection_audit import _pytest_collection_config
+
+    patterns, identity = _pytest_collection_config(
+        Path(root).resolve(), allow_unknown=security_only
+    )
+    return {**identity, "patterns": sorted(patterns)}
+
+
+def _capture_security_scan_collection(root, security_only):
+    try:
+        return security_scan_pytest_collection_snapshot(
+            root, security_only=security_only
+        )
+    except Exception:
+        return None
+
+
+def _bind_security_scan_collection_observation(
+    report,
+    before,
+    after,
+    *,
+    scan_identity=None,
+    final=None,
+    final_checked=False,
+    strict_transaction=False,
+):
+    """Bind collection observations into a report before its independent seal."""
+    prepared = copy.deepcopy(report)
+    oracle = prepared.get("oracle_context")
+    if not isinstance(oracle, dict):
+        raise ValueError("security scan oracle context is malformed")
+    if scan_identity is None:
+        scan_identity = oracle.get("static_pytest_collection")
+    scan_matches = not strict_transaction or (
+        isinstance(scan_identity, dict)
+        and isinstance(before, dict)
+        and {key: value for key, value in before.items() if key != "patterns"}
+        == scan_identity
+    )
+    previous = oracle.get("pytest_collection")
+    prior_state = previous.get("capture_state") if isinstance(previous, dict) else None
+    prior_drift = prior_state == "changed_during_scan"
+    diverged = (
+        prior_drift
+        or isinstance(before, dict)
+        and isinstance(after, dict)
+        and before != after
+        or strict_transaction
+        and isinstance(before, dict)
+        and isinstance(scan_identity, dict)
+        and not scan_matches
+        or final_checked
+        and isinstance(final, dict)
+        and isinstance(after, dict)
+        and final != after
+    )
+    stable = (
+        isinstance(before, dict)
+        and isinstance(after, dict)
+        and before == after
+        and scan_matches
+        and (not strict_transaction or isinstance(scan_identity, dict))
+        and (not final_checked or isinstance(final, dict) and final == after)
+        and not prior_drift
+    )
+    capture_state = (
+        "stable_pre_post"
+        if stable
+        else "changed_during_scan"
+        if diverged
+        else "collection_unresolved"
+    )
+    collection = {
+        **(after if isinstance(after, dict) else {}),
+        "capture_state": capture_state,
+        "capture_observations": {
+            "before": before,
+            **({"scan": scan_identity} if strict_transaction else {}),
+            "post_scan": after,
+        },
+    }
+    if final_checked:
+        collection["capture_observations"]["final"] = final
+    oracle["pytest_collection"] = collection
+    configs = oracle.get("configuration_sources")
+    if not isinstance(configs, list):
+        raise ValueError("security scan configuration manifest is malformed")
+    observed = (after, final) if final_checked else (after,)
+    for item in observed:
+        if (
+            isinstance(item, dict)
+            and isinstance(item.get("path"), str)
+            and isinstance(item.get("sha256"), str)
+            and type(item.get("bytes")) is int
+        ):
+            row = {
+                "path": item["path"],
+                "sha256": item.get("sha256"),
+                "bytes": item.get("bytes"),
+            }
+            existing_index = next(
+                (
+                    index
+                    for index, existing in enumerate(configs)
+                    if isinstance(existing, dict)
+                    and existing.get("path") == row["path"]
+                ),
+                None,
+            )
+            if existing_index is None:
+                configs.append(row)
+            else:
+                configs[existing_index] = row
+            configs.sort(key=lambda item: item.get("path", ""))
+    if not stable:
+        coverage = prepared.get("audit_coverage")
+        source_limit_blocked = (
+            oracle.get("mode") == "not_assessed_source_limit"
+            or isinstance(coverage, dict)
+            and coverage.get("measurement_state") == "blocked"
+        )
+        if prepared.get("state") != "BLOCKED" or not source_limit_blocked:
+            prepared["state"] = "INCOMPLETE"
+        reason = (
+            "Pytest collection configuration changed during the scan; rerun before relying on coverage."
+            if diverged
+            else "Pytest collection configuration could not be verified; rerun before relying on coverage."
+        )
+        prepared["action_summary"] = (
+            str(prepared.get("action_summary", "")) + " " + reason
+        ).strip()
+    prepared["source_manifest_sha256"] = _security_scan_hash(
+        {"sources": prepared.get("sources", []), "oracle_context": oracle},
+        ensure_ascii=False,
+    )
+    return prepared
+
+
+def _challenge_path(root, nodeid):
+    root = Path(root)
+    if _typecheck_path_chain_linked(root):
+        raise ValueError("Project root contains a linked path")
+    root = root.resolve()
+    if not isinstance(nodeid, str):
+        raise ValueError("An exact pytest node ID is required")
+    name = nodeid.split("::", 1)[0]
+    if (
+        "::" not in nodeid
+        or nodeid.startswith("-")
+        or "\x00" in nodeid
+        or Path(name).is_absolute()
+    ):
+        raise ValueError("An exact pytest node ID is required")
+    path = root / name
+    linked = _typecheck_path_chain_linked(path)
+    if linked or not path.resolve().is_relative_to(root):
+        raise ValueError("Test source must remain inside the project")
+    if path.stat().st_size > 4 * 1024 * 1024:
+        raise ValueError("Test source exceeds the 4 MiB probe limit")
+    return root, path.resolve()
+
+
+def _challenge_inputs(root, nodeid, line):
+    root, path = _challenge_path(root, nodeid)
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    assertions = [
+        n for n in ast.walk(tree) if isinstance(n, ast.Assert) and n.lineno == line
+    ]
+    ambiguous = _shared_assertion_line(tree, line)
+    if type(line) is not int or len(assertions) != 1 or ambiguous:
+        raise ValueError("The requested line must contain exactly one Python assert")
+    scopes = _assertion_scopes(tree, assertions[0])
+    return (
+        root,
+        path,
+        _assertion_qualname(scopes),
+        _assertion_firstlineno(scopes),
+    )
+
+
+def _assertion_firstlineno(scopes):
+    function = next(
+        (
+            node
+            for node in scopes
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        ),
+        None,
+    )
+    if function is None:
+        return 1
+    return min(
+        [function.lineno, *(decorator.lineno for decorator in function.decorator_list)]
+    )
+
+
+def _shared_assertion_line(tree, line):
+    return any(
+        isinstance(n, ast.stmt)
+        and not isinstance(
+            n, (ast.Assert, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+        )
+        and n.lineno == line
+        for n in ast.walk(tree)
+    )
+
+
+def _assertion_scopes(tree, assertion):
+    parents = {
+        child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)
+    }
+    scopes, node = [], assertion
+    while node in parents:
+        node = parents[node]
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            scopes.append(node)
+    return scopes
+
+
+def _assertion_qualname(scopes):
+    parts, previous = [], None
+    for node in reversed(scopes):
+        if parts and isinstance(previous, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            parts.append("<locals>")
+        parts.append(node.name)
+        previous = node
+    return ".".join(parts) or "<module>"
+
+
+def _challenge_source_binding(root):
+    rows = [list(row) for row in _challenge_source_inventory(root).items()]
+    return hashlib.sha256(json.dumps(rows, separators=(",", ":")).encode()).hexdigest()
+
+
+def _challenge_source_inventory(root):
+    """Return bounded path/hash pairs for the audited Python source inventory."""
+    from .review_audits import _security_source_files
+
+    files = _security_source_files(root)
+    if len(files) > 4096 or any(
+        _typecheck_path_chain_linked(path) or not path.resolve().is_relative_to(root)
+        for path in files
+    ):
+        raise ValueError("Source binding exceeds limits or contains links")
+    if sum(path.stat().st_size for path in files) > 128 * 1024 * 1024:
+        raise ValueError("Source binding exceeds the 128 MiB probe limit")
+    rows = {}
+    consumed = 0
+    for path in sorted(files):
+        digest, size = _challenge_source_digest(path, 128 * 1024 * 1024 - consumed)
+        consumed += size
+        rows[path.relative_to(root).as_posix()] = digest
+    return rows
+
+
+def _challenge_source_digest(path, byte_limit):
+    if byte_limit < 0:
+        raise ValueError("Source binding exceeds its byte budget")
+    if _typecheck_path_chain_linked(path):
+        raise ValueError("Source binding path contains a linked ancestor")
+    digest = hashlib.sha256()
+    consumed = 0
+    with path.open("rb") as stream:
+        while True:
+            chunk = stream.read(min(1024 * 1024, byte_limit - consumed + 1))
+            if not chunk:
+                break
+            consumed += len(chunk)
+            if consumed > byte_limit:
+                raise ValueError("Source binding exceeds its byte budget")
+            digest.update(chunk)
+    return digest.hexdigest(), consumed
+
+
+_CHALLENGE_RUNTIME_ROLES = MappingProxyType(
+    {
+        "HOME": "runtime_home",
+        "USERPROFILE": "runtime_home",
+        "TMP": "runtime_temp",
+        "TEMP": "runtime_temp",
+        "TMPDIR": "runtime_temp",
+    }
+)
+
+
+def _challenge_runtime_mapping(paths):
+    """Record only role names and hashes for runner-owned temporary paths."""
+    roles = _CHALLENGE_RUNTIME_ROLES
+    if paths is None:
+        return None
+    return [
+        {
+            "name": name,
+            "role": roles[name],
+            "path_sha256": hashlib.sha256(paths[name].encode("utf-8")).hexdigest(),
+        }
+        for name in sorted(roles)
+    ]
+
+
+def _challenge_runtime_context(
+    root, environment=None, normalized_paths=None, *, worker_file=None
+):
+    """Fingerprint effective collection, interpreter and environment without values."""
+    import pytest
+    from .pytest_collection_audit import _pytest_collection_config
+
+    patterns, config = _pytest_collection_config(Path(root).resolve())
+    environment = os.environ if environment is None else environment
+    env_digest = _challenge_environment_digest(environment, normalized_paths)
+    worker = (
+        Path(worker_file)
+        if worker_file is not None
+        else Path(__file__).with_name("pytest_readiness.py")
+    )
+    identity = {
+        "collection": {**config, "patterns": sorted(patterns)},
+        "python": {
+            "implementation": sys.implementation.name,
+            "version": sys.version,
+            "cache_tag": sys.implementation.cache_tag,
+            "executable_path_sha256": hashlib.sha256(
+                str(Path(sys.executable).resolve()).encode("utf-8")
+            ).hexdigest(),
+        },
+        "pytest_version": pytest.__version__,
+        "tool_sha256": hashlib.sha256(worker.read_bytes()).hexdigest(),
+        "binding_tool_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+        "environment_sha256": env_digest,
+    }
+    encoded = json.dumps(
+        identity, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    ).encode("utf-8")
+    if len(encoded) > 1024 * 1024:
+        raise ValueError("Probe runtime context exceeds its size limit")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _challenge_environment_digest(environment, normalized_paths):
+    roles = _CHALLENGE_RUNTIME_ROLES
+    if normalized_paths is not None:
+        if set(normalized_paths) != set(roles):
+            raise ValueError("Runtime path mapping is incomplete")
+        if any(
+            key not in environment or environment[key] != normalized_paths[key]
+            for key in roles
+        ):
+            raise ValueError("Runtime path mapping does not match the child")
+    values = []
+    for key, value in sorted(environment.items()):
+        if key == "PYTEST_CURRENT_TEST":
+            continue
+        if normalized_paths is not None and key in normalized_paths:
+            value = f"<factory:{roles[key]}>"
+        values.append((key, hashlib.sha256(value.encode("utf-8")).hexdigest()))
+    return hashlib.sha256(
+        json.dumps(values, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
+def _typecheck_path_chain_linked(path):
+    current = Path(path).absolute()
+    for _ in range(64):
+        try:
+            info = current.lstat()
+        except FileNotFoundError:
+            pass
+        except OSError as error:
+            raise ValueError("Path ancestry could not be validated") from error
+        else:
+            if (
+                stat.S_ISLNK(info.st_mode)
+                or getattr(info, "st_file_attributes", 0)
+                & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            ):
+                return True
+        parent = current.parent
+        if parent == current:
+            return False
+        current = parent
+    raise ValueError("Path ancestry exceeds the validation limit")

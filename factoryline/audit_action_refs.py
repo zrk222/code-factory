@@ -19,6 +19,10 @@ from pathlib import Path
 from .runtime_audit_common import canonical_bytes
 
 from .audit_taxonomy import _canonical
+from .runtime_audit_contract import (
+    _bind_security_scan_collection_observation,
+    _capture_security_scan_collection,
+)
 
 
 _ACTION_CONTRACT_EXPORTS = frozenset(
@@ -2389,10 +2393,6 @@ def security_scan_report(
     ).hexdigest()
     core["action_summary"] = audit._security_scan_action_summary(state)
     if collection_observation is not None and not defer_collection_binding:
-        from .mission_control_status import (
-            _bind_security_scan_collection_observation,
-        )
-
         core = _bind_security_scan_collection_observation(
             core,
             collection_observation.get("before"),
@@ -2518,8 +2518,6 @@ def _prepare_security_scan_transaction(
     effective_security_only = audit._SECURITY_ONLY_SCAN.get() is True
     receipt_before = None
     if bind_collection_receipt:
-        from .mission_control_status import _capture_security_scan_collection
-
         receipt_before = _capture_security_scan_collection(
             workspace, effective_security_only
         )
@@ -2569,11 +2567,6 @@ def _prepare_security_scan_transaction(
             tenant_read_configuration,
         )
         if bind_collection_receipt:
-            from .mission_control_status import (
-                _bind_security_scan_collection_observation,
-                _capture_security_scan_collection,
-            )
-
             after = _capture_security_scan_collection(
                 workspace, effective_security_only
             )
@@ -2717,8 +2710,6 @@ def security_scan(
         ) = _collect_security_scan_inputs(audit, transaction, runtime_requested)
         receipt_observation = None
         if bind_collection_receipt:
-            from .mission_control_status import _capture_security_scan_collection
-
             receipt_after = _capture_security_scan_collection(
                 workspace, effective_security_only
             )
@@ -2789,11 +2780,6 @@ def _finish_security_scan_collection_receipt(
 ):
     if not enabled:
         return report
-    from .mission_control_status import (
-        _bind_security_scan_collection_observation,
-        _capture_security_scan_collection,
-    )
-
     final = _capture_security_scan_collection(workspace, security_only)
     current = report.get("oracle_context", {}).get("pytest_collection", {})
     if (

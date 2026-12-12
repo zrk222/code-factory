@@ -88,8 +88,8 @@ on:
         required: false
         default: false
         type: boolean
-      core_0527_cadence_exception:
-        description: Owner-approved one-time GitHub and PyPI cadence exception for v0.52.7
+      core_0528_cadence_exception:
+        description: Owner-approved one-time GitHub and PyPI cadence exception for v0.52.8
         required: false
         default: false
         type: boolean
@@ -155,7 +155,11 @@ jobs:
           }
           candidate_commit="$(git rev-parse --verify "refs/tags/${RELEASE_TAG}^{commit}")"
           if [[ "$RELEASE_TAG" == "v0.52.7" && ( "$CORE_ONLY" != "true" || -z "$APPROVED_SOURCE_SHA" ) ]]; then
-            echo "v0.52.7 publication requires core-only mode and the exact approved source SHA." >&2
+            echo "v0.52.7 requires its approved SHA and core-only publication." >&2
+            exit 1
+          fi
+          if [[ "$RELEASE_TAG" == "v0.52.8" && ( "$CORE_ONLY" != "true" || -z "$APPROVED_SOURCE_SHA" ) ]]; then
+            echo "v0.52.8 publication requires core-only mode and the exact approved source SHA." >&2
             exit 1
           fi
           if [[ -n "$APPROVED_SOURCE_SHA" ]]; then
@@ -299,7 +303,7 @@ jobs:
           CORE_0523_EXCEPTION: ${{ inputs.core_0523_cadence_exception }}
           CORE_0525_EXCEPTION: ${{ inputs.core_0525_cadence_exception }}
           CORE_0526_EXCEPTION: ${{ inputs.core_0526_cadence_exception }}
-          CORE_0527_EXCEPTION: ${{ inputs.core_0527_cadence_exception }}
+          CORE_0528_EXCEPTION: ${{ inputs.core_0528_cadence_exception }}
         run: |
           set -euo pipefail
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$RUNNER_TEMP/release-history.json"
@@ -322,10 +326,10 @@ jobs:
           release_exception = os.environ.get("CORE_0500_EXCEPTION") == "true"
           patch_exception = os.environ.get("CORE_0501_EXCEPTION") == "true"
           candidate_exception = os.environ.get("CORE_0510_EXCEPTION") == "true"
-          if os.environ.get("CORE_0527_EXCEPTION") == "true":
-              if (os.environ.get("RELEASE_TAG"), os.environ.get("GITHUB_ACTOR"), os.environ.get("CORE_ONLY")) != ("v0.52.7", "zrk222", "true"):
-                  raise SystemExit("v0.52.7 cadence exception requires owner dispatch in core-only mode")
-              print("Owner-authorized v0.52.7 core cadence exception admitted")
+          if os.environ.get("CORE_0528_EXCEPTION") == "true":
+              if (os.environ.get("RELEASE_TAG"), os.environ.get("GITHUB_ACTOR"), os.environ.get("CORE_ONLY")) != ("v0.52.8", "zrk222", "true"):
+                  raise SystemExit("v0.52.8 cadence exception requires owner dispatch in core-only mode")
+              print("Owner-authorized v0.52.8 core cadence exception admitted")
               raise SystemExit(0)
           if os.environ.get("CORE_0526_EXCEPTION") == "true":
               if (os.environ.get("RELEASE_TAG"), os.environ.get("GITHUB_ACTOR"), os.environ.get("CORE_ONLY")) != ("v0.52.6", "zrk222", "true"):
@@ -446,25 +450,25 @@ jobs:
           fi
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
-        if: ${{ inputs.release_tag == 'v0.52.7' }}
+        if: ${{ inputs.release_tag == 'v0.52.8' }}
         with:
           python-version: "3.11"
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
-        if: ${{ inputs.release_tag == 'v0.52.7' }}
+        if: ${{ inputs.release_tag == 'v0.52.8' }}
         with:
           node-version: "22"
 
       - name: Install the pinned TypeScript parser for the app smoke
-        if: ${{ inputs.release_tag == 'v0.52.7' }}
+        if: ${{ inputs.release_tag == 'v0.52.8' }}
         run: npm install --ignore-scripts --no-audit --no-fund --no-save --no-package-lock --prefix "$RUNNER_TEMP/factory-app-parser" typescript@5.9.3
 
       - name: Build and smoke the offline six-brick application
-        if: ${{ inputs.release_tag == 'v0.52.7' }}
+        if: ${{ inputs.release_tag == 'v0.52.8' }}
         run: |
           set -euo pipefail
-          bash scripts/build_factory_app.sh dist/*.whl dist/code-factory-app-v0.52.7.zip
-          python -m zipfile -e dist/code-factory-app-v0.52.7.zip "$RUNNER_TEMP/app-smoke"
+          bash scripts/build_factory_app.sh dist/*.whl dist/code-factory-app-v0.52.8.zip
+          python -m zipfile -e dist/code-factory-app-v0.52.8.zip "$RUNNER_TEMP/app-smoke"
           python "$RUNNER_TEMP/app-smoke/factory-app/install.py" "$RUNNER_TEMP/factory-app-env"
           export PATH="$RUNNER_TEMP/factory-app-env/bin:$PATH"
           export NODE_PATH="$RUNNER_TEMP/factory-app-parser/node_modules"
@@ -574,11 +578,11 @@ jobs:
           github-token: ${{ github.token }}
 
       - name: Separate the validated application archive from PyPI distributions
-        if: ${{ inputs.release_tag == 'v0.52.7' }}
+        if: ${{ inputs.release_tag == 'v0.52.8' }}
         run: |
           set -euo pipefail
           mkdir -p release-bundle/app
-          mv -- release-bundle/python/code-factory-app-v0.52.7.zip release-bundle/app/
+          mv -- release-bundle/python/code-factory-app-v0.52.8.zip release-bundle/app/
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         if: ${{ !inputs.core_only }}
@@ -726,7 +730,7 @@ jobs:
           CORE_0523_EXCEPTION: ${{ inputs.core_0523_cadence_exception }}
           CORE_0525_EXCEPTION: ${{ inputs.core_0525_cadence_exception }}
           CORE_0526_EXCEPTION: ${{ inputs.core_0526_cadence_exception }}
-          CORE_0527_EXCEPTION: ${{ inputs.core_0527_cadence_exception }}
+          CORE_0528_EXCEPTION: ${{ inputs.core_0528_cadence_exception }}
           VERIFIED_REUSE_RUN_ID: ${{ needs.guard.outputs.verified_reuse_run_id }}
         run: |
           set -euo pipefail
@@ -739,7 +743,7 @@ jobs:
             exit 1
           }
           exception_args=()
-          if [[ "$CORE_0481_EXCEPTION" == "true" || "$CORE_0482_EXCEPTION" == "true" || "$CORE_0495_EXCEPTION" == "true" || "$CORE_0496_EXCEPTION" == "true" || "$CORE_0500_EXCEPTION" == "true" || "$CORE_0501_EXCEPTION" == "true" || "$CORE_0510_EXCEPTION" == "true" || "$CORE_0520_EXCEPTION" == "true" || "$CORE_0521_EXCEPTION" == "true" || "$CORE_0522_EXCEPTION" == "true" || "$CORE_0523_EXCEPTION" == "true" || "$CORE_0525_EXCEPTION" == "true" || "$CORE_0526_EXCEPTION" == "true" || "$CORE_0527_EXCEPTION" == "true" ]]; then
+          if [[ "$CORE_0481_EXCEPTION" == "true" || "$CORE_0482_EXCEPTION" == "true" || "$CORE_0495_EXCEPTION" == "true" || "$CORE_0496_EXCEPTION" == "true" || "$CORE_0500_EXCEPTION" == "true" || "$CORE_0501_EXCEPTION" == "true" || "$CORE_0510_EXCEPTION" == "true" || "$CORE_0520_EXCEPTION" == "true" || "$CORE_0521_EXCEPTION" == "true" || "$CORE_0522_EXCEPTION" == "true" || "$CORE_0523_EXCEPTION" == "true" || "$CORE_0525_EXCEPTION" == "true" || "$CORE_0526_EXCEPTION" == "true" || "$CORE_0528_EXCEPTION" == "true" ]]; then
             python - <<'PY'
           import json, os, subprocess
           from datetime import datetime, timedelta, timezone
@@ -751,7 +755,7 @@ jobs:
           patch = os.environ.get("CORE_0501_EXCEPTION") == "true"
           candidate = os.environ.get("CORE_0510_EXCEPTION") == "true"
           core_requests = {
-              "0.52.7": ("CORE_0527_EXCEPTION", "Cut 0.52.7 to ship the merged wave"),
+              "0.52.8": ("CORE_0528_EXCEPTION", "expedite 0.52.8 to get the fixed constraint published"),
               "0.52.6": ("CORE_0526_EXCEPTION", "publish the new release 0.52.6 with all upgrades and polish included with optimized held-out recall/precision"),
               "0.52.5": ("CORE_0525_EXCEPTION", "APPROVE ALL EXCEPTIONS TO 0.52.5 RELEASES"),
               "0.52.2": ("CORE_0522_EXCEPTION", "Approve the 0.52.2 exception"),
@@ -807,8 +811,8 @@ jobs:
           name = "core-" + version.replace(".", "")
           Path(f".factory/{name}-cadence-exception.json").write_text(json.dumps(value))
           PY
-            if [[ "$CORE_0527_EXCEPTION" == "true" ]]; then
-              exception_args=(--cadence-exception .factory/core-0527-cadence-exception.json)
+            if [[ "$CORE_0528_EXCEPTION" == "true" ]]; then
+              exception_args=(--cadence-exception .factory/core-0528-cadence-exception.json)
             elif [[ "$CORE_0526_EXCEPTION" == "true" ]]; then
               exception_args=(--cadence-exception .factory/core-0526-cadence-exception.json)
             elif [[ "$CORE_0525_EXCEPTION" == "true" ]]; then
@@ -855,13 +859,13 @@ jobs:
             python -m factoryline.cli release preflight "${preflight_args[@]}"
           fi
 
-      - name: Retain the v0.52.7 cadence exception and bound preflight
-        if: ${{ inputs.core_0527_cadence_exception }}
+      - name: Retain the v0.52.8 cadence exception and bound preflight
+        if: ${{ inputs.core_0528_cadence_exception }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: core-0527-cadence-proof-${{ github.run_id }}-${{ github.run_attempt }}
+          name: core-0528-cadence-proof-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
-            .factory/core-0527-cadence-exception.json
+            .factory/core-0528-cadence-exception.json
             release-bundle/release-preflight.json
           include-hidden-files: true
           if-no-files-found: error
@@ -886,8 +890,8 @@ jobs:
         run: |
           set -euo pipefail
           app_assets=()
-          if [[ "$RELEASE_TAG" == "v0.52.7" ]]; then
-            app_assets=(release-bundle/app/code-factory-app-v0.52.7.zip)
+          if [[ "$RELEASE_TAG" == "v0.52.8" ]]; then
+            app_assets=(release-bundle/app/code-factory-app-v0.52.8.zip)
             python - "${app_assets[0]}" release-bundle/python/*.whl <<'PY'
           from pathlib import Path
           import sys
@@ -910,10 +914,10 @@ jobs:
             release-bundle/python/*.tar.gz
 
       - name: Attest the complete application bundle
-        if: ${{ inputs.release_tag == 'v0.52.7' }}
+        if: ${{ inputs.release_tag == 'v0.52.8' }}
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: release-bundle/app/code-factory-app-v0.52.7.zip
+          subject-path: release-bundle/app/code-factory-app-v0.52.8.zip
 
       - name: Attach distributions to GitHub release
         env:
@@ -933,8 +937,8 @@ jobs:
             editor_assets=(release-bundle/editors/*)
           fi
           app_assets=()
-          if [[ "$RELEASE_TAG" == "v0.52.7" ]]; then
-            app_assets=(release-bundle/app/code-factory-app-v0.52.7.zip)
+          if [[ "$RELEASE_TAG" == "v0.52.8" ]]; then
+            app_assets=(release-bundle/app/code-factory-app-v0.52.8.zip)
           fi
           gh release upload "$RELEASE_TAG" release-bundle/python/* "${editor_assets[@]}" "${app_assets[@]}" release-bundle/release-preflight.json release-bundle/attestations/*.sigstore.json docs/assets/factoryline-logo-480.png docs/assets/marketplace/factoryline-0.44-live-dashboard.png docs/assets/marketplace/factoryline-jetbrains-0.44-all-controls.jpg docs/assets/marketplace/factoryline-jetbrains-0.44-in-action.jpg docs/assets/marketplace/factoryline-60-day-personal-case-study.png docs/assets/marketplace/code-factory-60-day-personal-case-study.png docs/assets/marketplace/factory-studio-mvp-1280x800.png docs/assets/marketplace/graph-ops-studio-1280x800.png docs/assets/marketplace/graph-ops-proofsearch.png docs/assets/marketplace/graph-ops-proofsearch-controls.png docs/assets/marketplace/graph-ops-evidence-frontier.png docs/assets/*.svg docs/assets/verify-policy.gif --clobber
 
@@ -961,7 +965,7 @@ jobs:
   publish_mcp_registry:
     name: publish Official MCP Registry metadata
     needs: [guard, publish]
-    if: ${{ inputs.approved_source_sha == '' && (!inputs.core_only || (inputs.release_tag != 'v0.52.0' && inputs.release_tag != 'v0.52.1' && inputs.release_tag != 'v0.52.2' && inputs.release_tag != 'v0.52.5' && inputs.release_tag != 'v0.52.6' && inputs.release_tag != 'v0.52.7')) }}
+    if: ${{ inputs.approved_source_sha == '' && (!inputs.core_only || (inputs.release_tag != 'v0.52.0' && inputs.release_tag != 'v0.52.1' && inputs.release_tag != 'v0.52.2' && inputs.release_tag != 'v0.52.5' && inputs.release_tag != 'v0.52.6' && inputs.release_tag != 'v0.52.7' && inputs.release_tag != 'v0.52.8')) }}
     runs-on: ubuntu-latest
     permissions:
       contents: read

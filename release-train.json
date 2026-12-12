@@ -264,6 +264,13 @@
         "candidate_tag": "v0.52.7",
         "environment": "pypi",
         "owner_request": "Cut 0.52.7 to ship the merged wave"
+      },
+      {
+        "version": "0.52.8",
+        "channel": "core",
+        "candidate_tag": "v0.52.8",
+        "environment": "pypi",
+        "owner_request": "expedite 0.52.8 to get the fixed constraint published"
       }
     ]
   },

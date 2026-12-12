@@ -1380,7 +1380,7 @@ def test_collection_transaction_cli_rejects_aba_configuration(
 def test_collection_transaction_cli_final_guard_fails_closed(
     tmp_path, monkeypatch, capsys, failure
 ):
-    from factoryline import review_audits as audit, mission_control_status as status
+    from factoryline import review_audits as audit, runtime_audit_contract as contract
     from factoryline.cli import main
 
     config = tmp_path / "pytest.ini"
@@ -1399,7 +1399,7 @@ def test_collection_transaction_cli_final_guard_fails_closed(
 
         monkeypatch.setattr(audit, "_seal_security_scan", mutate_after_seal)
     else:
-        snapshot = status.security_scan_pytest_collection_snapshot
+        snapshot = contract.security_scan_pytest_collection_snapshot
         captures = []
 
         def fail_final(*args, **kwargs):
@@ -1409,7 +1409,7 @@ def test_collection_transaction_cli_final_guard_fails_closed(
             return snapshot(*args, **kwargs)
 
         monkeypatch.setattr(
-            status, "security_scan_pytest_collection_snapshot", fail_final
+            contract, "security_scan_pytest_collection_snapshot", fail_final
         )
     code = main(
         [

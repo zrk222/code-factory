@@ -31,6 +31,12 @@ from .journey_proof import (
     _reject_e2e_proof as _reject,
     validate_e2e_proof_receipt as validate_e2e_proof_receipt,
 )
+from .repo_coordination import (
+    git_environment_without_overrides,
+    run_workspace_git,
+    workspace_path_without_links,
+)
+from .run_metrics import record_adoption_event
 
 
 E2E_PROOF_MANIFEST_SCHEMA = "factory.e2e_proof_manifest.v1"
@@ -423,10 +429,9 @@ _NATIVE_FLIP_RE = re.compile(r"===|!==|<=|>=|!=|==|&&|\|\||<|>|\btrue\b|\bfalse\
 
 def read_native_manifest(root: Path, manifest_path: Path) -> tuple[bytes, dict]:
     """Validate a reviewed production mutation and a single named test."""
-    from .cli_ops import _janitor_inside
     from .runtime_audit_process import bounded_file_sha256
 
-    path = _janitor_inside(root, manifest_path)
+    path = workspace_path_without_links(root, manifest_path)
     if not path.is_file():
         raise ValueError("manifest must be a regular file")
     _, raw = bounded_file_sha256(path, 64_000, include_bytes=True)
@@ -467,8 +472,6 @@ def _validate_native_tool(manifest):
 
 
 def _validate_native_paths(root, manifest):
-    from .cli_ops import _janitor_inside
-
     language = manifest["language"]
     for key in ("test_path", "source_path"):
         relative = manifest[key]
@@ -479,7 +482,7 @@ def _validate_native_paths(root, manifest):
             or Path(relative).suffix != _NATIVE_SUFFIX[language]
         ):
             raise ValueError("invalid relative native source or test path")
-        if not _janitor_inside(root, Path(relative)).is_file():
+        if not workspace_path_without_links(root, Path(relative)).is_file():
             raise ValueError("selected test and source must be regular files")
 
 
@@ -509,15 +512,12 @@ def _validate_native_flip(manifest):
 
 
 def _native_snapshot_paths(root, paths):
-    from .adoption import _t3_git_environment
-    from .cli_ops import _janitor_git
-
     if paths is None:
-        env = _t3_git_environment()
-        if _janitor_git(root, "rev-parse", "--show-prefix", env=env).strip():
+        env = git_environment_without_overrides()
+        if run_workspace_git(root, "rev-parse", "--show-prefix", env=env).strip():
             raise ValueError("run native first-proof from the Git project root")
         paths = (
-            _janitor_git(root, "ls-files", "--cached", "-z", env=env)
+            run_workspace_git(root, "ls-files", "--cached", "-z", env=env)
             .decode()
             .split("\0")[:-1]
         )
@@ -527,8 +527,6 @@ def _native_snapshot_paths(root, paths):
 
 
 def _native_entry_path(root, name):
-    from .cli_ops import _janitor_inside
-
     relative = Path(name)
     if (
         relative.is_absolute()
@@ -537,7 +535,7 @@ def _native_entry_path(root, name):
         or ".git" in relative.parts
     ):
         raise ValueError("invalid native snapshot path")
-    path = _janitor_inside(root, relative)
+    path = workspace_path_without_links(root, relative)
     if not path.is_file():
         raise ValueError("snapshot entry must be a regular file")
     return path
@@ -1736,8 +1734,6 @@ def run_native_first_proof(
 ) -> dict:
     """Execute baseline, reviewed mutant and clean recheck in separate disposable trees."""
     from . import compat_sha
-    from .adoption import record_adoption_event
-    from .cli_ops import _janitor_inside
     from .contract import write_atomic_json
     from .runtime_audit_process import bounded_file_sha256
 
@@ -1747,8 +1743,8 @@ def run_native_first_proof(
     hashes = {
         name: bounded_file_sha256(root / name, 4_000_000) for name in (source, test)
     }
-    manifest_file = _janitor_inside(root, manifest_path)
-    destination = _janitor_inside(
+    manifest_file = workspace_path_without_links(root, manifest_path)
+    destination = workspace_path_without_links(
         root, out_dir or Path(".factory/first-proof"), missing=True
     )
     snapshot_sha256 = None
@@ -1761,7 +1757,10 @@ def run_native_first_proof(
         if snapshot_sha256 != native_snapshot_sha256(root, snapshot_paths):
             raise ValueError("captured project inputs changed during proof")
         if bounded_file_sha256(manifest_file, 64_000) != _sha_bytes(raw) or any(
-            bounded_file_sha256(_janitor_inside(root, Path(name)), 4_000_000) != digest
+            bounded_file_sha256(
+                workspace_path_without_links(root, Path(name)), 4_000_000
+            )
+            != digest
             for name, digest in hashes.items()
         ):
             raise ValueError("manifest, source or test changed during proof")

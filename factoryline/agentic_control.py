@@ -3565,13 +3565,13 @@ class CoordinatorRequestStore:
         return transaction()
 
     def _raw(self):
-        from .deep_audit_io import LIMIT, local_file
+        from .deep_audit_io import LIMIT, local_file, read_bounded
 
         if not self.path.exists() and not self.path.is_symlink():
             return None
         self._regular(self.path, directory=False)
         with local_file(self.path.parent, self.path.name).open("rb") as stream:
-            raw = stream.read(LIMIT + 1)
+            raw = read_bounded(stream, LIMIT)
         if len(raw) > LIMIT:
             raise AgenticControlError("E_COORDINATOR_INTEGRITY", "metadata too large")
         return raw

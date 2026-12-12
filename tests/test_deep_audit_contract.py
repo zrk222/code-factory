@@ -175,7 +175,6 @@ def test_keyless_review_job_isolates_model_and_propagates_failure(
     tmp_path, family, status
 ):
     import os
-    import shutil
     import subprocess
 
     import yaml
@@ -195,11 +194,9 @@ def test_keyless_review_job_isolates_model_and_propagates_failure(
     server.parent.mkdir()
     server.write_text("#!/bin/sh\nexec sleep 30\n", encoding="ascii", newline="\n")
     server.chmod(0o755)
-    bash = (
-        Path(shutil.which("git")).resolve().parents[1] / "bin/bash.exe"
-        if os.name == "nt"
-        else "bash"
-    )
+    bash = _keyless_review_bash()
+    if bash is None:
+        pytest.skip("NOT_RUN: the keyless reviewer step needs a POSIX bash")
     harness = r"""python() {
   cat >/dev/null
   if [[ -z ${REVIEW_FAMILY:-} ]]; then touch assembled; return; fi
@@ -218,7 +215,6 @@ fi
 exit "$status"
 """
     output = tmp_path / "step.log"
-    # Git Bash descendants can keep Windows pipe handles open after the wrapper exits.
     with output.open("wb") as stream:
         result = subprocess.run(
             [bash, "-c", run_step],
@@ -237,6 +233,20 @@ exit "$status"
         assert part.read_text().strip() == family
     else:
         assert not part.exists()
+
+
+def _keyless_review_bash():
+    """Return a POSIX bash that runs the workflow step, or None.
+
+    The step runs on Ubuntu runners. Git Bash cannot stand in for it: a kill
+    sent while the background model is still inside exec is lost, so the exit
+    trap's wait blocks for the model's whole lifetime and the test times out.
+    PATH on Windows may also hold the WSL launcher, which cannot run it either.
+    """
+    import os
+    import shutil
+
+    return None if os.name == "nt" else shutil.which("bash")
 
 
 def _keyless_review_fixture():
@@ -1507,7 +1517,6 @@ def test_coordinator_public_cli_rejects_buffered_input_without_closing(
 
 def test_coordinator_public_cli_signed_child_owned_stop(tmp_path):
     import subprocess
-    import time
     import sys
 
     if sys.platform not in {"win32", "linux"}:
@@ -1527,16 +1536,16 @@ def test_coordinator_public_cli_signed_child_owned_stop(tmp_path):
     try:
         child.stdin.write((json.dumps(request) + "\n").encode())
         child.stdin.flush()
-        deadline = time.monotonic() + 45
-        while child.poll() is None and time.monotonic() < deadline:
+
+        def fresh_handshake(_rows):
             for path in (root / ".factory/deep-runs/requests").glob("*/handshake.json"):
                 try:
-                    handshake = json.loads(path.read_bytes())
+                    return json.loads(path.read_bytes())
                 except (OSError, ValueError):
                     continue
-            if handshake:
-                break
-            time.sleep(0.02)
+            return None
+
+        handshake = _coordinator_wait_in_lease(root, child, fresh_handshake)
         assert handshake, "public CLI did not observe a fresh signed child handshake"
         assert handshake["worker_identity"]["pid"] != child.pid
         assert handshake["request_id"] == request["request_id"]
@@ -1577,7 +1586,6 @@ def _coordinator_transport_path(tmp_path):
 
 def test_coordinator_public_cli_terminal_replay_and_restart(tmp_path):
     import subprocess
-    import time
     import os
     import sys
     from factoryline.agentic_control import CoordinatorRequestStore
@@ -1599,9 +1607,7 @@ def test_coordinator_public_cli_terminal_replay_and_restart(tmp_path):
     try:
         child.stdin.write((json.dumps(request) + "\n").encode())
         child.stdin.flush()
-        terminal = _coordinator_cli_wait_terminal(
-            root, request, child, time.monotonic() + 100
-        )
+        terminal = _coordinator_cli_wait_terminal(root, request, child)
         assert terminal["run_id"] and terminal["cleanup_confirmed"] is True
         assert terminal["state"] == "INCOMPLETE"
         status = deep_run_status(root, terminal["run_id"])
@@ -1661,29 +1667,78 @@ def test_coordinator_public_cli_terminal_replay_and_restart(tmp_path):
             child.communicate(timeout=10)
 
 
-def _coordinator_cli_wait_terminal(root, request, child, deadline):
+def _coordinator_metadata_rows(root):
+    """Read one atomic metadata snapshot without taking the coordinator's lock."""
+    path = root / ".factory/deep-runs/requests/coordinator-metadata.json"
+    try:
+        return json.loads(path.read_bytes())["rows"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+
+
+def _coordinator_lease_expiry(rows):
+    try:
+        return json.loads(rows["lease"][0])["expires_monotonic"]
+    except (KeyError, IndexError, TypeError, ValueError):
+        return None
+
+
+# Bounds interpreter start and imports only, before the coordinator holds a
+# lease; never the coordinator behaviour a test asserts.
+_COORDINATOR_STARTUP_SECONDS = 30
+# Failure-detection bound only: every wait is event-driven, so a passing test
+# never spends it.
+_COORDINATOR_FIXTURE_LEASE_SECONDS = 90
+
+
+def _coordinator_wait_in_lease(root, child, observe):
+    """Poll observe(rows) while the coordinator child holds a live lease.
+
+    Return its first non-None value, or None once the child exits or its lease
+    has lapsed by more than the cleanup bound. The coordinator renews its lease
+    while a request runs and must reach each step within it. A fixed wall-clock
+    budget instead also counted host load (package hashing and git inventories,
+    several times per request), so it failed on a slow host while the
+    coordinator was still inside its own lease.
+    """
     import time
+    from factoryline.assembly_process import CLEANUP_TIMEOUT_SECONDS
+
+    started = time.monotonic()
+    while child.poll() is None:
+        rows = _coordinator_metadata_rows(root)
+        expiry = _coordinator_lease_expiry(rows)
+        bound = (
+            started + _COORDINATOR_STARTUP_SECONDS
+            if expiry is None
+            else expiry + 2 * CLEANUP_TIMEOUT_SECONDS
+        )
+        if time.monotonic() >= bound:
+            return None
+        value = observe(rows)
+        if value is not None:
+            return value
+        time.sleep(0.05)
+    return None
+
+
+def _coordinator_cli_wait_terminal(root, request, child):
     from factoryline.agentic_control import CoordinatorRequestStore
 
-    while child.poll() is None and time.monotonic() < deadline:
+    key = request["session_nonce"] + ":" + request["request_id"]
+
+    def settled(rows):
         try:
-            # Observe atomic snapshots without repeatedly competing for the
-            # production coordinator's exclusive metadata lock during launch.
-            metadata = json.loads(
-                (
-                    root / ".factory/deep-runs/requests/coordinator-metadata.json"
-                ).read_bytes()
-            )
-            key = request["session_nonce"] + ":" + request["request_id"]
-            row = json.loads(metadata["rows"][key][0])
-            if row["state"] not in {"ADMITTED", "RUNNING"}:
-                return CoordinatorRequestStore(root).read(
-                    request["session_nonce"], request["request_id"]
-                )
-        except (OSError, ValueError, KeyError):
-            pass
-        time.sleep(0.05)
-    pytest.fail("CLI did not retain bounded terminal request history")
+            state = json.loads(rows[key][0])["state"]
+        except (KeyError, IndexError, TypeError, ValueError):
+            return None
+        return True if state not in {"ADMITTED", "RUNNING"} else None
+
+    if not _coordinator_wait_in_lease(root, child, settled):
+        pytest.fail("CLI did not settle the request within its own lease")
+    return CoordinatorRequestStore(root).read(
+        request["session_nonce"], request["request_id"]
+    )
 
 
 def _coordinator_cli_assert_unsupported(result, root):
@@ -2209,6 +2264,7 @@ def test_coordinator_native_open_stdin_expires_and_releases_lease(tmp_path, part
     import time
     import factoryline.cli_deep_audit as module
     from factoryline.agentic_control import CoordinatorRequestStore
+    from factoryline.assembly_process import CLEANUP_TIMEOUT_SECONDS
 
     if sys.platform not in {"win32", "linux"}:
         pytest.skip("native pipe polling unsupported")
@@ -2224,7 +2280,6 @@ def test_coordinator_native_open_stdin_expires_and_releases_lease(tmp_path, part
         "sys.addaudithook(no_child);"
         "sys.exit(main(['deep-audit','coordinator','--root',sys.argv[1],'--lease-seconds','2','--session-nonce','a'*32]))"
     )
-    started = time.monotonic()
     child = subprocess.Popen(
         [sys.executable, "-I", "-c", bootstrap, str(tmp_path.resolve())],
         stdin=subprocess.PIPE,
@@ -2237,7 +2292,19 @@ def test_coordinator_native_open_stdin_expires_and_releases_lease(tmp_path, part
             child.stdin.write(partial)
             child.stdin.flush()
         assert not child.stdin.closed
-        child.wait(timeout=15)
+        # Time expiry from the lease the child acquired, not from launch:
+        # interpreter start and imports scale with host load, the lease does not.
+        startup = time.monotonic() + _COORDINATOR_STARTUP_SECONDS
+        expiry = None
+        while expiry is None and child.poll() is None:
+            assert time.monotonic() < startup, "coordinator acquired no lease"
+            expiry = _coordinator_lease_expiry(_coordinator_metadata_rows(tmp_path))
+            time.sleep(0.05)
+        # A child that already exited released its lease before it was seen.
+        settle = time.monotonic() if expiry is None else expiry
+        child.wait(
+            timeout=max(0.0, settle + CLEANUP_TIMEOUT_SECONDS - time.monotonic())
+        )
         assert not child.stdin.closed, "the writer must remain open through expiry"
         output = child.stdout.read().decode("utf-8")
         error = child.stderr.read().decode("utf-8")
@@ -2249,7 +2316,7 @@ def test_coordinator_native_open_stdin_expires_and_releases_lease(tmp_path, part
         assert rows[0]["code"] == "E_COORDINATOR_LEASE_EXPIRED"
         assert rows[0]["authority"] == "none"
         assert rows[0]["release_approval"] is False
-        assert time.monotonic() - started < 15
+        assert time.monotonic() - settle < CLEANUP_TIMEOUT_SECONDS
         store = CoordinatorRequestStore(tmp_path)
         with store._connect() as records:
             assert records == {}, "idle expiry must release ownership without admission"
@@ -2876,12 +2943,14 @@ def _coordinator_signed_fixture(tmp_path):
     )
     owner = module._coordinator_owner(root, request["session_nonce"])
     store = CoordinatorRequestStore(root)
-    lease = store.acquire(owner, 45, time.monotonic())
+    # Admission runs inside this lease unrenewed: about 11 s idle on Windows
+    # (package hash plus git inventory). 45 s left only 4x for host load.
+    lease = store.acquire(owner, _COORDINATOR_FIXTURE_LEASE_SECONDS, time.monotonic())
     context = dict(
         store=store,
         owner=owner,
         root=root,
-        ttl=45,
+        ttl=_COORDINATOR_FIXTURE_LEASE_SECONDS,
         expires_at=lease["expires_monotonic"],
         stop=False,
         job=None,
@@ -2900,6 +2969,7 @@ def test_coordinator_native_signed_child_handshake_and_cleanup(
     from factoryline.deep_audit import deep_run_status
     from factoryline.deep_audit_io import inventory_candidate
     from factoryline.agentic_control import AgenticControlError
+    from factoryline.assembly_process import CLEANUP_TIMEOUT_SECONDS
 
     if sys.platform not in {"win32", "linux"}:
         if os.environ.get("FACTORY_REQUIRE_NATIVE_SIGNED_LIFECYCLE") == "1":
@@ -2916,8 +2986,9 @@ def test_coordinator_native_signed_child_handshake_and_cleanup(
         other = dict(request, request_id="c" * 32)
         with pytest.raises(AgenticControlError, match="retained request"):
             module.dispatch_deep_audit_request(root, other, owner, context)
-        deadline = time.monotonic() + 50
-        while job["thread"].is_alive() and time.monotonic() < deadline:
+        # Bounded by the lease asserted below, not by a fixed budget: the job's
+        # package hashing and git inventories scale with host load.
+        while job["thread"].is_alive():
             # Direct dispatch must service the same active lease as the server.
             # Renewal deliberately cannot revive an already expired owner.
             assert time.monotonic() < context["expires_at"]
@@ -2944,7 +3015,7 @@ def test_coordinator_native_signed_child_handshake_and_cleanup(
                 assert result["cleanup_confirmed"] is True
                 break
             time.sleep(0.01)
-        job["thread"].join(timeout=55)
+        job["thread"].join(timeout=2 * CLEANUP_TIMEOUT_SECONDS)
         assert not job["thread"].is_alive()
         assert observed_handshakes, "fresh child never produced its sealed handshake"
         handshake = observed_handshakes[0]
@@ -3070,8 +3141,9 @@ def test_coordinator_runtime_identity_binds_loaded_telemetry(monkeypatch):
 def test_coordinator_native_private_worker_rejects_before_lanes(tmp_path, fault):
     """Real private worker only: the test, not a dispatcher, supplies the ACK."""
     import sys
+    import time
     import factoryline.cli_deep_audit as module
-    from factoryline.assembly_process import run_cli_detailed
+    from factoryline.assembly_process import CLEANUP_TIMEOUT_SECONDS, run_cli_detailed
     from factoryline.deep_audit import deep_run_status
     from factoryline.deep_audit_io import digest, read_run_json, run_directory
 
@@ -3080,11 +3152,15 @@ def test_coordinator_native_private_worker_rejects_before_lanes(tmp_path, fault)
     root, request, owner, context, _ = _coordinator_signed_fixture(tmp_path)
     directory = module._coordinator_control_directory(root)
     snapshot = module._coordinator_preflight(root, request["payload"])
+    # Like _coordinator_execute_job, renew right before launch: the fixture's
+    # lease started before this preflight, whose package hashing scales with
+    # host load, and the worker must not inherit only what that left over.
+    lease = context["store"].acquire(owner, context["ttl"], time.monotonic())
     config = dict(
         request=request,
         request_sha256=digest(request),
         snapshot=snapshot,
-        expires_at=context["expires_at"],
+        expires_at=lease["expires_monotonic"],
     )
     observed, handshakes = [], []
 
@@ -3108,7 +3184,9 @@ def test_coordinator_native_private_worker_rejects_before_lanes(tmp_path, fault)
             sys.executable,
             module._coordinator_worker_args(root, directory, config),
             root,
-            timeout=40,
+            # Production bound: the worker's lease plus cleanup, not a shorter
+            # fixed budget that expires while the worker is still in its lease.
+            timeout=config["expires_at"] - time.monotonic() + CLEANUP_TIMEOUT_SECONDS,
             started_observer=observed.append,
             heartbeat=heartbeat,
         )
@@ -6186,7 +6264,12 @@ def test_local_manifest_loader_receives_resolved_candidate_root(tmp_path, monkey
 def test_operator_tool_manifest_rejects_incomplete_or_changed_tree(
     tmp_path, monkeypatch, failure
 ):
-    from factoryline import deep_audit_attestation as attestation
+    from factoryline import (
+        deep_audit_attestation as attestation,
+        deep_audit_contract as contract,
+    )
+
+    assert attestation.verify_local_tool_manifest is contract.verify_local_tool_manifest
 
     lane, root = _local_tool_bundle(tmp_path)
     if failure == "walk":
@@ -6196,9 +6279,9 @@ def test_operator_tool_manifest_rejects_incomplete_or_changed_tree(
             onerror(PermissionError("inaccessible subtree"))
             return iter(())
 
-        monkeypatch.setattr(attestation._deep_audit_io.os, "walk", unreadable)
+        monkeypatch.setattr(contract._deep_audit_io.os, "walk", unreadable)
     else:
-        original = attestation._local_tool_file
+        original = contract._local_tool_file
 
         def change_earlier(bundle, row):
             result = original(bundle, row)
@@ -6207,7 +6290,7 @@ def test_operator_tool_manifest_rejects_incomplete_or_changed_tree(
                 (bundle / target).write_bytes(b"changed after prior verification")
             return result
 
-        monkeypatch.setattr(attestation, "_local_tool_file", change_earlier)
+        monkeypatch.setattr(contract, "_local_tool_file", change_earlier)
     with pytest.raises(
         RuntimeAuditError, match="tool inventory unreadable|tool bundle changed"
     ):
@@ -6965,3 +7048,32 @@ def test_codeql_csharp_compiler_messages_preserve_semantic_rows(mutation):
     else:
         with pytest.raises(RuntimeAuditError, match="E_CODEQL_REPLAY"):
             _codeql_replay_query_digest(record, record, left, right, {"sources": {}})
+
+
+@pytest.mark.parametrize("reported", [None, 0, 3])
+def test_read_bounded_matches_plain_bounded_read(tmp_path, monkeypatch, reported):
+    """Same bytes as read(limit + 1), also when the file outgrew its fstat size."""
+    import io
+    import os
+    import factoryline.deep_audit_io as module
+
+    limit = 16
+    for size in (0, 5, limit, limit + 9):
+        path = tmp_path / f"f{size}"
+        path.write_bytes(bytes(range(65, 65 + size)))
+        with path.open("rb") as stream:
+            expected = stream.read(limit + 1)
+        if reported is not None:
+            real = os.fstat
+
+            def shrunk(fd, real=real):
+                info = real(fd)
+                fields = list(info)
+                fields[6] = min(info.st_size, reported)
+                return os.stat_result(fields)
+
+            monkeypatch.setattr(module.os, "fstat", shrunk)
+        with path.open("rb") as stream:
+            assert module.read_bounded(stream, limit) == expected
+        monkeypatch.undo()
+    assert module.read_bounded(io.BytesIO(b"x" * 40), limit) == b"x" * (limit + 1)

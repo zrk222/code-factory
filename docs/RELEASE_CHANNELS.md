@@ -23,7 +23,7 @@ not turn a source merge into release approval.
 | Channel | Artifact or surface | Release path | Success evidence |
 | --- | --- | --- | --- |
 | GitHub | Source tag, wheel, sdist, media and any editor packages included in the selected release mode | Dispatch `publish.yml` with an existing draft tag; its protected publisher attaches the verified bundle and publishes the release after PyPI | Public release URL and green workflow |
-| PyPI | `factoryline-code-factory==0.52.7` | Trusted Publishing from `publish.yml` | PyPI project version and attestation |
+| PyPI | `factoryline-code-factory==0.52.8` | Trusted Publishing from `publish.yml` | PyPI project version and attestation |
 | Official MCP Registry | `io.github.zrk222/code-factory` local stdio descriptor | Post-PyPI GitHub OIDC job in `publish.yml` | Public registry entry and green registry job |
 | Hugging Face | Static Code Factory Space | Manually dispatch the `huggingface` environment workflow | Green Space workflow and public Space |
 | Zenodo | Versioned source archive under concept DOI | GitHub release integration | Public version record; concept DOI remains stable |
@@ -35,12 +35,12 @@ not turn a source merge into release approval.
 
 ### Install all six bricks offline
 
-Download `code-factory-app-v0.52.7.zip` and its Sigstore bundle from the
-[GitHub release](https://github.com/zrk222/code-factory/releases/tag/v0.52.7).
+Download `code-factory-app-v0.52.8.zip` and its Sigstore bundle from the
+[GitHub release](https://github.com/zrk222/code-factory/releases/tag/v0.52.8).
 Verify the archive before unpacking it.
 
 ```text
-python -m sigstore verify identity --bundle code-factory-app-v0.52.7.zip.sigstore.json --cert-identity https://github.com/zrk222/code-factory/.github/workflows/publish.yml@refs/heads/main --cert-oidc-issuer https://token.actions.githubusercontent.com code-factory-app-v0.52.7.zip
+python -m sigstore verify identity --bundle code-factory-app-v0.52.8.zip.sigstore.json --cert-identity https://github.com/zrk222/code-factory/.github/workflows/publish.yml@refs/heads/main --cert-oidc-issuer https://token.actions.githubusercontent.com code-factory-app-v0.52.8.zip
 ```
 
 Unpack the archive and use CPython 3.11 to run
@@ -50,6 +50,12 @@ index. The wheels target Windows x64, Linux x64 with glibc 2.28 or later, and ma
 later on Intel and Apple silicon. Run `factory doctor --strict` with the new
 environment on your PATH. Signed native workers retain their workspace trust
 and authorization requirements.
+
+### Core 0.52.8
+
+The core wheel and enterprise extra require cryptography 51.0.1 or later in the 51.x series.
+Upgrade existing installations with `python -m pip install --upgrade factoryline-code-factory==0.52.8`.
+The editor builds keep their independent version numbers.
 
 ### Core 0.52.7 and editor 1.5.0
 

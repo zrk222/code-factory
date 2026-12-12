@@ -23,6 +23,7 @@ from .loop_passport import (
 from .failure_guidance import explain_failure
 from .prd_grill import (
     MAX_PRD_BYTES,
+    MISSION_MAXIMA as MISSION_MAXIMA,
     MAX_REQUIREMENTS as MAX_REQUIREMENTS,
     PRODUCT_GRAPH_SCHEMA as PRODUCT_GRAPH_SCHEMA,
     UX_STATES as UX_STATES,
@@ -64,12 +65,6 @@ MAX_DAILY_RECEIPT_BYTES = 1_000_000
 EXECUTORS = frozenset({"manual", "codex", "copilot", "claude", "custom"})
 EVIDENCE_CLASSES = frozenset({"measured", "observed", "modeled", "unknown"})
 MISSION_DECISIONS = frozenset({"approved_execution", "deferred", "rejected"})
-MISSION_MAXIMA = {
-    "max_iterations": 5,
-    "max_wall_seconds": 3600,
-    "max_tokens": 100000,
-    "max_cost_usd": 25.0,
-}
 
 
 def _sha_path(path: Path) -> str:

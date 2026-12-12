@@ -536,10 +536,10 @@ def test_automatic_core_publication_keeps_existing_release_gates():
     assert binding < publisher.index("Enforce cadence using actual GitHub publication")
     assert "environment: pypi" in publisher
     assert "inputs.approved_source_sha == '' && (!inputs.core_only" in publisher
-    require_sha = '"$RELEASE_TAG" == "v0.52.7" && ( "$CORE_ONLY" != "true" || -z'
+    require_sha = '"$RELEASE_TAG" == "v0.52.8" && ( "$CORE_ONLY" != "true" || -z'
     assert publisher.index(require_sha) < binding
     registry = publisher.split("  publish_mcp_registry:", 1)[1]
-    assert "inputs.release_tag != 'v0.52.7'" in registry.split("runs-on:", 1)[0]
+    assert "inputs.release_tag != 'v0.52.8'" in registry.split("runs-on:", 1)[0]
 
 
 def test_offline_app_is_bound_to_the_validated_release_wheel():
@@ -555,7 +555,7 @@ def test_offline_app_is_bound_to_the_validated_release_wheel():
         for step in validate
         if step.get("name") == "Build and smoke the offline six-brick application"
     )
-    assert gate["if"] == "${{ inputs.release_tag == 'v0.52.7' }}"
+    assert gate["if"] == "${{ inputs.release_tag == 'v0.52.8' }}"
     assert "scripts/build_factory_app.sh dist/*.whl" in gate["run"]
     assert "factory doctor --strict --json" in gate["run"]
 
@@ -570,7 +570,7 @@ def test_offline_app_is_bound_to_the_validated_release_wheel():
     assert 'NODE_PATH="$RUNNER_TEMP/factory-app-parser/node_modules"' in gate["run"]
     assert "factory appforge --help" in gate["run"]
 
-    assert "dist/code-factory-app-v0.52.7.zip" in gate["run"]
+    assert "dist/code-factory-app-v0.52.8.zip" in gate["run"]
     split = next(
         step
         for step in publish
@@ -578,8 +578,8 @@ def test_offline_app_is_bound_to_the_validated_release_wheel():
         == "Separate the validated application archive from PyPI distributions"
     )
     assert split["if"] == gate["if"]
-    assert "mv -- release-bundle/python/code-factory-app-v0.52.7.zip" in split["run"]
-    asset = "release-bundle/app/code-factory-app-v0.52.7.zip"
+    assert "mv -- release-bundle/python/code-factory-app-v0.52.8.zip" in split["run"]
+    asset = "release-bundle/app/code-factory-app-v0.52.8.zip"
     sign = next(
         step for step in publish if step.get("name", "").startswith("Sign and verify")
     )
@@ -892,6 +892,13 @@ def test_hosted_release_and_editor_versions_are_declared():
         encoding="utf-8"
     )
 
+    for dependencies in (
+        project["dependencies"],
+        project["optional-dependencies"]["enterprise"],
+    ):
+        assert [d for d in dependencies if d.startswith("cryptography")] == [
+            "cryptography>=51.0.1,<52"
+        ]
     assert project["version"] == __version__
     assert f"factoryline-code-factory=={project['version']}" in release_channels
     assert vscode["version"] == "1.5.0"
@@ -1276,7 +1283,10 @@ def test_zenodo_metadata_and_visual_evidence_are_publicly_archivable():
     assert "plan-to-proof-review" in metadata["keywords"]
     assert "design-review" in metadata["keywords"]
     assert "langgraph-assurance" in metadata["keywords"]
-    assert "editor adapters target 1.4.0" in metadata["description"]
+    editor = json.loads(
+        (ROOT / "editors" / "vscode" / "package.json").read_text(encoding="utf-8")
+    )
+    assert f"editor adapters target {editor['version']}" in metadata["description"]
     assert "541 annotated synthetic findings" in metadata["description"]
     assert "116 of 161" not in metadata["description"]
     assert "gauntlet" in metadata["keywords"]

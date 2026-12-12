@@ -983,17 +983,13 @@ def _finish_result(
         reader.join(timeout=2)
     streams_closed = not any(reader.is_alive() for reader in readers)
     output = b"".join(outputs).decode("utf-8", errors="replace")
-    if not streams_closed:
-        cleanup_confirmed = False
+    cleanup_confirmed = cleanup_confirmed and streams_closed
     if not cleanup_confirmed:
         output = "factory process cleanup could not be confirmed\n" + output
     if reason:
         output = f"factory {reason}\n" + output
     return {
-        "ok": not reason
-        and cleanup_confirmed
-        and streams_closed
-        and child.returncode == 0,
+        "ok": not reason and cleanup_confirmed and child.returncode == 0,
         "output": output,
         "stdout": bytes(outputs[0]),
         "stderr": bytes(outputs[1]),
@@ -1002,11 +998,3 @@ def _finish_result(
         "reason": reason or None,
         "exit_code": child.returncode,
     }
-
-
-def _finish(
-    child, unit: _CleanupUnit, readers, outputs, reason: str
-) -> tuple[bool, str]:
-    """Compatibility wrapper for callers that use the historical tuple shape."""
-    result = _finish_result(child, unit, readers, outputs, reason)
-    return bool(result["ok"]), str(result["output"])

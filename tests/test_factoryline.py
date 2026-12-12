@@ -1855,6 +1855,62 @@ def test_risk_diff_maps_spec_changes_to_validator_mutation():
     assert stages[:2] == ["specline:strict", "specline:verify-validators"]
 
 
+def test_proof_path_precedence_and_independent_reasons():
+    paths = [
+        r".\specs\x.ssat.yaml",
+        "registry/x.md",
+        "smoke/probe.txt",
+        "registry_store/x",
+        "slices/x",
+        ".github/demo.yml",
+        "readme.md",
+        "f.ssat.yaml",
+    ]
+    report = risk_for_paths(iter(paths))
+    assert [p["invalidates"][0]["stage"] for p in report["paths"]] == [
+        "strict",
+        "compile",
+        "verify-tests",
+        "compile",
+        "smoke",
+        "strict",
+        "evidence",
+        "architect",
+    ]
+    assert report["paths"][5]["path"] == ".github/demo.yml"
+    stages = {(r["module"], r["stage"]): r["reasons"] for r in report["rerun_stages"]}
+    assert stages["hsf", "compile"] == ["compiled artifact changed"]
+    assert stages["forgeline", "smoke"] == [
+        "implementation behavior changed",
+        "runtime evidence may be stale",
+        "runtime smoke evidence changed",
+        "unknown change may affect behavior",
+    ]
+    assert risk_for_paths([]) == {"paths": [], "rerun_stages": []}
+
+
+def test_proof_hashes_large_artifacts_without_whole_file_reads(tmp_path, monkeypatch):
+    from factoryline import proof
+    import hashlib
+
+    artifact = tmp_path / "evidence.bin"
+    content = b"test" * 600_001
+    artifact.write_bytes(content)
+
+    def reject_read(self):
+        raise AssertionError("artifact was loaded into memory")
+
+    monkeypatch.setattr(type(artifact), "read_bytes", reject_read)
+    node = {
+        "artifacts": [
+            {"path": "evidence.bin", "sha256": hashlib.sha256(content).hexdigest()}
+        ]
+    }
+    assert proof._verify_artifact_paths(tmp_path, node) == []
+    artifact.write_bytes(content[:-1])
+    assert proof._verify_artifact_paths(tmp_path, node)
+
+
 def test_public_evidence_is_human_readable_and_public_safe(tmp_path):
     trace = _write_proof_fixture(tmp_path)
     evidence = public_evidence(tmp_path, "f")

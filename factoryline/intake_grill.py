@@ -20,7 +20,7 @@ import re
 import tempfile
 from typing import Any
 
-from .product_missions import ProductMissionError, analyze_product_text
+from .prd_grill import ProductMissionError, analyze_product_text
 from .intent_quality import IntentQualityError, require_clear
 from . import utc_iso as _now
 from . import canonical_json_bytes as _canonical  # noqa: F401 - module encoder contract

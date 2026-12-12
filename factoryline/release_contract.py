@@ -284,7 +284,7 @@ def _janitor_evidence(workspace: Path, evidence: Any, candidate: dict | None):
     from subprocess import TimeoutExpired
 
     from . import CodedRuntimeError
-    from .cli_ops import verify_janitor_release_guard
+    from .signed_receipts import verify_janitor_release_guard
     from .enterprise_receipts import EnterpriseReceiptError
 
     if not _janitor_evidence_reference(evidence):

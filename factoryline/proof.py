@@ -24,6 +24,7 @@ from .meter import summarize
 from .protocol import (
     CHALLENGE_SCHEMA,
     DEFAULT_CHAIN,
+    invalidated_stages,
     PASSPORT_SCHEMA,
     assembly_stage_order as _stage_order,
 )
@@ -32,10 +33,6 @@ from . import file_sha256 as _sha256
 from . import sha256_hex as _sha256_bytes
 
 TRACE_SCHEMA = "factoryline.proof_trace.v1"
-
-
-def _sha256_file(path: Path) -> str:
-    return _sha256_bytes(Path(path).read_bytes())
 
 
 def _rel(path: Path, root: Path) -> str:
@@ -82,7 +79,7 @@ def _artifact_hashes(root: Path, receipt: Receipt) -> list[dict]:
                     {
                         "kind": kind,
                         "path": _rel(path, root),
-                        "sha256": _sha256_file(path),
+                        "sha256": _sha256(path),
                     }
                 )
     return sorted(artifacts, key=lambda item: (item["kind"], item["path"]))
@@ -145,7 +142,7 @@ def build_trace(root: Path, feature: str, *, out: Path | None = None) -> dict:
         receipt = row["receipt"]
         path = row["path"]
         artifacts = _artifact_hashes(root, receipt)
-        receipt_hash = _sha256_file(path)
+        receipt_hash = _sha256(path)
         node_core = {
             "module": receipt.module,
             "stage": receipt.stage,
@@ -233,7 +230,7 @@ def _verify_artifact_paths(root: Path, node: dict) -> list[str]:
         path = _resolved_trace_path(root, artifact["path"])
         if not path.exists():
             errors.append(f"missing artifact: {artifact['path']}")
-        elif _sha256_file(path) != artifact.get("sha256"):
+        elif _sha256(path) != artifact.get("sha256"):
             errors.append(f"artifact hash mismatch: {artifact['path']}")
     return errors
 
@@ -242,7 +239,7 @@ def _verify_receipt_path(root: Path, node: dict) -> tuple[bool, list[str]]:
     path = _resolved_trace_path(root, node["receipt_path"])
     if not path.exists():
         return False, [f"missing receipt: {node['receipt_path']}"]
-    if _sha256_file(path) != node.get("receipt_sha256"):
+    if _sha256(path) != node.get("receipt_sha256"):
         return True, [f"receipt hash mismatch: {node['receipt_path']}"]
     return True, []
 
@@ -340,89 +337,7 @@ def risk_for_paths(paths: Iterable[str]) -> dict:
         # Preserve dotfiles and hidden directories in the evidence presented
         # to users; `.github/...` is not the same path as `github/...`.
         path = raw.replace("\\", "/").removeprefix("./")
-        stages: list[tuple[str, str, str]] = []
-        if path.startswith(("specs/", "plans/", "handoff/")):
-            stages.extend(
-                [
-                    ("specline", "strict", "spec contract changed"),
-                    (
-                        "specline",
-                        "verify-validators",
-                        "spec validator coverage changed",
-                    ),
-                    ("specline", "gate", "sealed spec evidence changed"),
-                    ("forgeline", "architect", "architecture may need regeneration"),
-                    ("forgeline", "review", "architecture review may be stale"),
-                    ("forgeline", "arch-gate", "architecture gate may be stale"),
-                    (
-                        "forgeline",
-                        "verify-tests",
-                        "test instrument must match new spec",
-                    ),
-                    ("forgeline", "smoke", "runtime evidence may be stale"),
-                ]
-            )
-        elif path.endswith(".ssat.yaml") or "ssat" in path:
-            stages.extend(
-                [
-                    ("forgeline", "architect", "SSAT scaffold changed"),
-                    ("forgeline", "review", "SSAT review may be stale"),
-                    ("forgeline", "arch-gate", "SSAT gate may be stale"),
-                    (
-                        "forgeline",
-                        "verify-tests",
-                        "stub identity and hollow-test proof changed",
-                    ),
-                    ("forgeline", "smoke", "runtime evidence may be stale"),
-                ]
-            )
-        elif path.startswith("smoke/"):
-            stages.extend(
-                [
-                    ("forgeline", "verify-tests", "smoke instrument changed"),
-                    ("forgeline", "smoke", "runtime smoke evidence changed"),
-                ]
-            )
-        elif path.startswith("slices/"):
-            stages.extend(
-                [
-                    ("forgeline", "smoke", "implementation behavior changed"),
-                    (
-                        "forgeline",
-                        "ship",
-                        "shipping receipt must reflect new implementation",
-                    ),
-                ]
-            )
-        elif path.startswith(("registry/", "registry_store/")):
-            stages.extend(
-                [
-                    ("hsf", "compile", "compiled artifact changed"),
-                ]
-            )
-        elif path.endswith((".md", ".rst", ".txt")):
-            stages.extend(
-                [
-                    ("factoryline", "evidence", "public evidence/docs changed"),
-                ]
-            )
-        else:
-            stages.extend(
-                [
-                    (
-                        "specline",
-                        "strict",
-                        "unknown change; safest minimal entry is input contract",
-                    ),
-                    (
-                        "specline",
-                        "verify-validators",
-                        "unknown change may affect validator coverage",
-                    ),
-                    ("forgeline", "smoke", "unknown change may affect behavior"),
-                ]
-            )
-
+        stages = invalidated_stages(path)
         for module, stage, reason in stages:
             stage_reasons.setdefault((module, stage), set()).add(reason)
         path_entries.append(

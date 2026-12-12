@@ -1674,3 +1674,26 @@ def test_modularity_grades_cycle_boundaries_and_incomplete_package(tmp_path):
             policy["budgets"],
         )
         assert bool(reasons) == (size > 111)
+
+
+def test_read_only_evidence_does_not_import_its_executors():
+    """Catch reverse edges even when they move inside a function."""
+    from factoryline.architecture_guard import _parse_module_imports
+
+    root = Path(__file__).resolve().parents[1] / "factoryline"
+    excluded = {
+        "analysis_evidence": {"audit_trace", "graph_ops"},
+        "review_integrity": {"change_review", "graph_ops"},
+        "audit_action_refs": {"mission_control_status"},
+        "runtime_audit_runner": {"pytest_readiness"},
+        "deep_audit_contract": {"deep_audit_attestation", "deep_audit"},
+        "intake_parameters": {"product_missions"},
+        "intake_grill": {"product_missions"},
+        "verification": {"assembly"},
+        "release_contract": {"cli_ops"},
+        "e2e_proof": {"cli_ops", "adoption"},
+    }
+    for name, forbidden in excluded.items():
+        path = root / f"{name}.py"
+        edges, _ = _parse_module_imports(path.read_bytes(), path, "factoryline")
+        assert edges and not edges.intersection(forbidden), (name, edges & forbidden)

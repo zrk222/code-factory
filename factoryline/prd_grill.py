@@ -19,6 +19,14 @@ from . import file_sha256, sha256_hex as _sha
 
 
 PRODUCT_GRAPH_SCHEMA = "factory.product_graph.v1"
+MISSION_MAXIMA = {
+    "max_iterations": 5,
+    "max_wall_seconds": 3600,
+    "max_tokens": 100000,
+    "max_cost_usd": 25.0,
+}
+
+
 MAX_PRD_BYTES = 65536
 MAX_REQUIREMENTS = 500
 UX_STATES = (

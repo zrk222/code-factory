@@ -51,7 +51,14 @@ from .runtime_attestation import (
     _oracle_test,
     capture_supervised_attestation,
 )
-from .runtime_audit_contract import _hash_regular_file_bounded, _relative_file
+from .runtime_audit_contract import (
+    _challenge_inputs,
+    _challenge_runtime_context,
+    _challenge_source_binding,
+    _challenge_source_inventory,
+    _hash_regular_file_bounded,
+    _relative_file,
+)
 
 
 _MUTATION_COPY_IGNORES = {
@@ -231,8 +238,6 @@ def _validate_mutation_request(
 
 
 def _bind_mutation_test(root, selector, line):
-    from .pytest_readiness import _challenge_inputs
-
     _, test_path, qualname, firstlineno = _challenge_inputs(root, selector, line)
     selected = ".".join(selector.split("::")[1:])
     if qualname != selected and not qualname.startswith(selected + ".<locals>"):
@@ -304,11 +309,6 @@ def _bind_mutation_source(root, test_path, path, symbol, before_text, after_text
 
 
 def _mutation_context(root, test_path, target, source):
-    from .pytest_readiness import (
-        _challenge_runtime_context,
-        _challenge_source_binding,
-        _challenge_source_inventory,
-    )
     from .pytest_collection_audit import _pytest_collection_config
 
     manifest = _challenge_source_inventory(root)
@@ -408,10 +408,6 @@ def _copy_mutation_candidate(root, temp_root, prepared):
         )
     copied_test = trial_root / prepared["test_path"].relative_to(root)
     copied_target = trial_root / prepared["target"].relative_to(root)
-    from .pytest_readiness import (
-        _challenge_runtime_context,
-        _challenge_source_inventory,
-    )
 
     if (
         hashlib.sha256(copied_test.read_bytes()).hexdigest() != prepared["test_hash"]
@@ -499,8 +495,6 @@ def _run_mutation_trials(
         "runtime_context_normalized_before"
     ) == mutation.get("data", {}).get("runtime_context_normalized_before")
     same_catalog = same_mutation_case_catalogs(baseline, mutation)
-    from .pytest_readiness import _challenge_runtime_context, _challenge_source_binding
-
     stable = (
         _challenge_source_binding(root) == prepared["source_manifest_hash"]
         and _challenge_runtime_context(root) == prepared["config_hash"]
@@ -513,11 +507,6 @@ def _run_mutation_trials(
 
 
 def _require_mutation_copy_state(trial_root, prepared):
-    from .pytest_readiness import (
-        _challenge_runtime_context,
-        _challenge_source_inventory,
-    )
-
     if (
         not tree_has_no_links_or_reparse_points(trial_root, _MUTATION_COPY_IGNORES)
         or not regular_target_within(
@@ -532,8 +521,6 @@ def _require_mutation_copy_state(trial_root, prepared):
 
 
 def _mutation_sources_unchanged(root, prepared):
-    from .pytest_readiness import _challenge_runtime_context, _challenge_source_binding
-
     try:
         return (
             _challenge_source_binding(root) == prepared["source_manifest_hash"]

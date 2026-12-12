@@ -1,4 +1,4 @@
-__version__ = "0.52.7"
+__version__ = "0.52.8"
 
 import ast
 import hashlib
@@ -57,6 +57,27 @@ def compat_sha(value: object) -> str:
 def ascii_compat_sha(value: object) -> str:
     """Hex SHA-256 of legacy-compatible ASCII canonical JSON."""
     return sha256_hex(canonical_ascii_json_compat_bytes(value))
+
+
+def read_bounded(stream, limit: int) -> bytes:
+    """Read up to limit + 1 bytes, sizing the initial allocation to a regular file.
+
+    Retain the overflow byte even when the file grows after fstat. Callers
+    still check the size, identity and digest before using the result.
+    """
+    import os
+    import stat
+
+    try:
+        info = os.fstat(stream.fileno())
+    except (OSError, ValueError, AttributeError):
+        return stream.read(limit + 1)
+    if not stat.S_ISREG(info.st_mode):
+        return stream.read(limit + 1)
+    raw = stream.read(min(info.st_size, limit) + 1)
+    if len(raw) > info.st_size and len(raw) <= limit:
+        raw += stream.read(limit + 1 - len(raw))
+    return raw
 
 
 def file_sha256(path) -> str:

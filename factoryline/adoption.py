@@ -13,7 +13,7 @@ from __future__ import annotations
 import ast
 import copy
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import datetime
 from hashlib import sha256
 from html import escape
 import io
@@ -30,30 +30,28 @@ from .e2e_proof import (
     verify_e2e_proof,
     write_e2e_proof_artifacts,
 )
+from .repo_coordination import (
+    git_environment_without_overrides as _t3_git_environment,
+    run_workspace_git as _janitor_git,
+)
+from .run_metrics import (
+    ADOPTION_EVENT_SCHEMA as ADOPTION_EVENT_SCHEMA,
+    MILESTONES as MILESTONES,
+    AdoptionError as AdoptionError,
+    _SHA256,
+    _iso,
+    _utc,
+    record_adoption_event as record_adoption_event,
+)
 from .runtime_audit_common import MAX_SECURITY_SOURCE_FILES
 from .protocol import _SCRIPT_LANGUAGE_SUFFIXES
 from . import canonical_json_compat_bytes as _canonical  # noqa: F401 - module encoder contract
 from . import compat_sha as _sha
-from . import CodedError
 
 
 FIRST_PROOF_SCHEMA = "factory.first-proof.v1"
 PROOF_CARD_SCHEMA = "factory.proof-card.v1"
-ADOPTION_EVENT_SCHEMA = "factory.adoption-event.v1"
 ADOPTION_STATUS_SCHEMA = "factory.adoption-status.v1"
-MILESTONES = frozenset(
-    {
-        "first_proof_completed",
-        "proof_receipt_saved",
-        "proof_card_saved",
-        "seven_day_return",
-    }
-)
-_SHA256 = re.compile(r"^[a-f0-9]{64}$")
-
-
-class AdoptionError(CodedError):
-    """Malformed or tampered adoption evidence."""
 
 
 def _project_native_worker_execution(result: dict[str, Any]) -> None:
@@ -112,17 +110,6 @@ def _scan_identity_projection(result: dict[str, Any]) -> dict[str, Any]:
                 if isinstance(finding, dict):
                     finding.pop("run_id", None)
     return identity
-
-
-def _utc(value: datetime | None = None) -> datetime:
-    instant = value or datetime.now(timezone.utc)
-    if instant.tzinfo is None:
-        instant = instant.replace(tzinfo=timezone.utc)
-    return instant.astimezone(timezone.utc)
-
-
-def _iso(value: datetime | None = None) -> str:
-    return _utc(value).isoformat().replace("+00:00", "Z")
 
 
 _INVENTORY_IGNORED_DIRS = frozenset(
@@ -959,43 +946,6 @@ def _completion_card_candidate_is_current(
         and verification.get("daily_verification", {}).get("candidate_sha256")
         == applied.get("candidate_sha256")
     )
-
-
-def record_adoption_event(
-    root: Path,
-    milestone: str,
-    *,
-    evidence_sha256: str | None = None,
-    observed_at: datetime | None = None,
-) -> dict[str, Any]:
-    """Append one allowlisted, identity-free local activation milestone."""
-    if milestone not in MILESTONES:
-        raise AdoptionError(
-            "E_ADOPTION_MILESTONE",
-            f"milestone must be one of {', '.join(sorted(MILESTONES))}",
-        )
-    if evidence_sha256 is not None and not _SHA256.fullmatch(evidence_sha256):
-        raise AdoptionError(
-            "E_ADOPTION_EVIDENCE", "evidence_sha256 must be a lowercase SHA-256 digest"
-        )
-    core = {
-        "schema": ADOPTION_EVENT_SCHEMA,
-        "milestone": milestone,
-        "observed_at": _iso(observed_at),
-        "evidence_sha256": evidence_sha256,
-        "privacy": "local aggregate milestone only; no project, path, prompt, log, command, user, or provider identity",
-    }
-    event = {**core, "event_sha256": _sha(core)}
-    stamp = core["observed_at"].replace(":", "").replace("-", "")
-    path = (
-        Path(root).resolve()
-        / ".factory"
-        / "adoption"
-        / "events"
-        / f"{stamp}-{milestone}-{event['event_sha256'][:12]}.json"
-    )
-    _atomic_json(path, event)
-    return {"event": event, "path": str(path)}
 
 
 def _load_events(root: Path) -> list[dict[str, Any]]:
@@ -3818,7 +3768,7 @@ def _t3_checkpoint_identity(root: Path, path: Path) -> dict[str, str]:
 def _t3_checkpoint_sources(
     root: Path, checkpoint: dict, dest: Path
 ) -> tuple[dict, list[dict]]:
-    from .cli_ops import _janitor_blob, _janitor_capture, _janitor_git
+    from .cli_ops import _janitor_blob, _janitor_capture
 
     env = _t3_git_environment()
     base, candidate = checkpoint["base_commit"], checkpoint["candidate_commit"]
@@ -3847,17 +3797,7 @@ def _t3_checkpoint_sources(
     return _first_proof_parse_diff(diff.decode("utf-8")), packets
 
 
-def _t3_git_environment() -> dict[str, str]:
-    return {
-        key: value
-        for key, value in os.environ.items()
-        if not key.upper().startswith("GIT_")
-    }
-
-
 def _t3_git_normalizes_eol(root: Path, names: list[str], env: dict[str, str]) -> bool:
-    from .cli_ops import _janitor_git
-
     if not names:
         return True
     raw = _janitor_git(
@@ -3893,7 +3833,7 @@ def _t3_git_normalizes_eol(root: Path, names: list[str], env: dict[str, str]) ->
 
 
 def _t3_checkpoint_fresh(root: Path, packets: list[dict]) -> bool:
-    from .cli_ops import _janitor_git, _janitor_inside
+    from .repo_coordination import workspace_path_without_links as _janitor_inside
 
     env = _t3_git_environment()
     names = {item["path"] for item in packets}
@@ -4027,8 +3967,6 @@ def _validate_t3_checkpoint_proof(data: dict) -> None:
 
 
 def _t3_worktree_head(root: Path) -> str:
-    from .cli_ops import _janitor_git
-
     return (
         _janitor_git(
             root, "rev-parse", "--verify", "HEAD^{commit}", env=_t3_git_environment()
@@ -4143,8 +4081,6 @@ _T3_MISSION_RECEIPT_LIMIT = 128
 
 
 def _t3_mission_scope(root: Path, checkpoint: dict) -> dict:
-    from .cli_ops import _janitor_git
-
     env = _t3_git_environment()
     workspace = _janitor_git(root, "rev-parse", "--show-toplevel", env=env)
     if Path(workspace.decode("utf-8").strip()).resolve(strict=True) != root:

@@ -582,3 +582,54 @@ def receipt_payload(obj: Any, actor: str = "janitor") -> dict[str, Any]:
         "payload_bytes": len(canonical),
         "signable_input": canonical,
     }
+
+
+def _janitor_scope_binding(selection: list, *, staged: bool, base: str | None) -> dict:
+    from . import canonical_sha
+
+    def excluded(path: Path) -> bool:
+        return bool(
+            _SKIP_PARTS.intersection(path.parts[:-1])
+            or _RULESET_NAMES.search(path.name)
+        )
+
+    return {
+        "scope": "index" if staged else "diff" if base else "tree",
+        "base": base,
+        "selection_sha256": canonical_sha(selection),
+        "policy_excluded_paths": [
+            name for name, _ in selection if excluded(Path(name))
+        ],
+        "classifier_policy": "source-role-v3",
+    }
+
+
+def _janitor_release_findings(body: dict) -> bool:
+    findings = body["findings"]
+    if not isinstance(findings, list) or body["blocked"] is not bool(findings):
+        raise ValueError("Janitor release finding state is inconsistent")
+    leads = {
+        (item["path"], item["line"], item["snippet_hash"])
+        for item in body["leads"]
+        if item["tracked_in_git"] is True
+    }
+    if any(
+        (item["classification"], item["code"], item["classifier"])
+        != ("real_secret", "SECURITY_HARDCODED_SECRET", "source-role-v3")
+        or (item["path"], item["line"], item["lead_snippet_hash"]) not in leads
+        for item in findings
+    ):
+        raise ValueError("Janitor release finding lacks a classified source lead")
+    return bool(findings)
+
+
+def _janitor_complete_guard(body: dict, selection: list) -> bool:
+    return (
+        body.get("state") == "OBSERVED"
+        and body.get("excluded_paths") == []
+        and body.get("classification") in {"CLASSIFIED", "NO_LEADS", "ADVISORY"}
+        and [item["path"] for item in body["inputs"]] == [name for name, _ in selection]
+        and all(
+            re.fullmatch(r"[0-9a-f]{64}", item["sha256"]) for item in body["inputs"]
+        )
+    )

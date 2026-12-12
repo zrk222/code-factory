@@ -17,7 +17,28 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable
 
-from .contract import LAYOUT, MODULES, Meter, ensure_layout, Receipt
+from . import contract as stage_contract
+from .contract import (
+    LAYOUT as LAYOUT,
+    MODULES,
+    Meter,
+    ensure_layout,
+    Receipt,
+    MAX_RECEIPT_BYTES,
+    MAX_RECEIPT_FILES,
+    _AssemblyStage,
+    _forge_receipt_lines,
+    _latest_forge_ship,
+    _validated_forge_acceptance as _validated_forge_acceptance,
+    _ssat_contract,
+    decision_source as decision_source,
+    _source_binding,
+    _stage_source_inputs,
+    _forge_stages_proven as _forge_stages_proven,
+    _prior_passing_receipt as _prior_passing_receipt,
+    forge_stage_skippable as forge_stage_skippable,
+)
+from .contract import rollup_receipts as rollup_receipts
 from .protocol import (
     ASSEMBLY_STAGES as ASSEMBLY_STAGES,
     ASSEMBLY_STAGE_KEYS as ASSEMBLY_STAGE_KEYS,
@@ -122,39 +143,6 @@ def _stage_output_evidence(output: str, *, ship: bool):
         if not ship and attribution is not None and meter is not None:
             break
     return attribution, meter, ship_result
-
-
-def _forge_receipt_lines(root: Path, feature: str) -> list[str] | None:
-    """Read a bounded Forge receipt log strictly beneath the requested root."""
-    try:
-        root_path = Path(root).resolve()
-        receipt_path = (root_path / ".forge" / feature / "receipts.jsonl").resolve()
-        receipt_path.relative_to(root_path)
-    except (OSError, ValueError):
-        return None
-    try:
-        if receipt_path.stat().st_size > 1_048_576:
-            return None
-        return receipt_path.read_text(encoding="utf-8").splitlines()
-    except (OSError, UnicodeDecodeError):
-        return None
-
-
-def _latest_forge_ship(
-    lines: list[str], *, phase: str = "ship"
-) -> tuple[dict, str] | None:
-    """Find the last named phase, refusing the whole log if malformed."""
-    latest: tuple[dict, str] | None = None
-    for line in lines:
-        if not line.strip():
-            continue
-        try:
-            value = json.loads(line)
-        except json.JSONDecodeError:
-            return None
-        if isinstance(value, dict) and value.get("phase") == phase:
-            latest = (value, line)
-    return latest
 
 
 def _forge_mutation_evidence(
@@ -288,7 +276,9 @@ def _forge_intent_trace(
     intent_hash, obligations, timestamp = _forge_trace_fields(
         forge_receipt, forge_result
     )
-    if forge_result["intent_traceable"] and not _validated_forge_acceptance(
+    if forge_result[
+        "intent_traceable"
+    ] and not stage_contract._validated_forge_acceptance(
         root, feature, forge_result.get("intent_evidence"), intent_hash
     ):
         return None
@@ -315,59 +305,6 @@ def _forge_intent_trace(
     }
 
 
-def _validated_forge_acceptance(root, feature, envelope, intent_hash) -> bool:
-    if not isinstance(envelope, dict) or envelope.get("sealed_hash") != intent_hash:
-        return False
-    try:
-        from specline.acceptance import validate_acceptance_envelope
-
-        result = validate_acceptance_envelope(root, feature, envelope)
-        return result["state"] == "PASS" and result["sealed_hash"] == intent_hash
-    except (
-        ImportError,
-        SystemExit,
-        ValueError,
-        OSError,
-        KeyError,
-        TypeError,
-        RuntimeError,
-    ):
-        return False
-
-
-def _ssat_contract(root: Path, feature: str) -> Path:
-    """Resolve the supported SSAT locations without adopting a near match."""
-    for path in (
-        root / "specs" / f"{feature}.ssat.yaml",
-        root / f"{feature}.ssat.yaml",
-        root / f"{feature}.adoption.ssat.yaml",
-    ):
-        if path.is_file():
-            return path
-    return root / "specs" / f"{feature}.ssat.yaml"
-
-
-_DECISION_ROW = re.compile(r"^\|\s*\d+\s*\|[^|\n]+\|[^|\n]+\|\s*$", re.M)
-
-
-def decision_source(root: Path, feature: str) -> str | None:
-    """Where the feature's decision logic lives: a legacy HSF spec, or a SpecLine decision table, or nowhere."""
-    if (root / "specs" / f"{feature}.yaml").is_file():
-        return "hsf_spec"
-    try:
-        text = (root / "specs" / f"{feature}.md").read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return None
-    section = (
-        text.split("## Decision logic", 1)[1] if "## Decision logic" in text else ""
-    )
-    return (
-        "decision_table" if _DECISION_ROW.search(section.split("\n## ", 1)[0]) else None
-    )
-
-
-MAX_RECEIPT_BYTES = 1_048_576
-MAX_RECEIPT_FILES = 1_000
 _RELEASE_CHECKPOINT_SCHEMA = "factory.assembly-release-checkpoint.v1"
 _RELEASE_CHECKPOINT_STAGE = "continuation-release-checkpoint"
 
@@ -1028,19 +965,6 @@ def _assembly_cdte_gate(
     return True
 
 
-@dataclass(frozen=True)
-class _AssemblyStage:
-    module: str
-    cli: str
-    args: list[str]
-    name: str
-    stage_id: str
-    required: bool
-    present: bool
-    release_policy_path: Path | None = None
-    release_policy_digest: str | None = None
-
-
 def _plan_assembly_stage(
     root: Path,
     feature: str,
@@ -1289,73 +1213,6 @@ def _forge_architect_state(root: Path, feature: str) -> str | None:
         return json.loads(state_path.read_text(encoding="utf-8")).get("state")
     except (OSError, ValueError):
         return None
-
-
-# How many leading ForgeLine assembly stages a Forge state already proves. verify-tests, smoke and ship
-# are idempotent in ForgeLine and always run; only the non-repeatable stages are skipped.
-_FORGE_SKIPPABLE = ("architect", "review", "arch-gate")
-_FORGE_STATE_PROVES = {
-    "scaffolded": 1,
-    "filled": 1,
-    "reviewed": 2,
-    "arch_gated": 3,
-    "tests_verified": 3,
-    "smoked": 3,
-    "shipped": 3,
-}
-_FORGE_FAILED_GATE_PROVES = {"fill": 1, "review": 1, "arch_gate": 2}
-
-
-def _forge_stages_proven(root: Path, feature: str) -> tuple[str | None, int]:
-    """Forge state and the count of skippable stages it proves (a blocked run proves those before its failure)."""
-    try:
-        run = json.loads(
-            (root / ".forge" / feature / "state.json").read_text(encoding="utf-8")
-        )
-        state = run.get("state")
-        if state == "blocked":
-            gate = (run.get("history") or [{}])[-1].get("failed_gate")
-            return state, _FORGE_FAILED_GATE_PROVES.get(gate, 3 if gate else 0)
-        return state, _FORGE_STATE_PROVES.get(state, 0)
-    except (OSError, ValueError, AttributeError, TypeError):
-        return None, 0
-
-
-def _prior_passing_receipt(
-    root: Path, feature: str, module: str, stage: str
-) -> str | None:
-    """The newest passing FactoryLine receipt for one stage, as a workspace-relative path."""
-    directory = root / LAYOUT["receipts"]
-    newest: tuple[str, str] | None = None
-    for path in directory.glob(f"{module}-{feature}-{stage}-*.json"):
-        try:
-            receipt = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if (
-            receipt.get("ok") is True
-            and receipt.get("stage") == stage
-            and receipt.get("feature") == feature
-        ):
-            key = (str(receipt.get("ts", "")), path.relative_to(root).as_posix())
-            newest = max(newest or key, key)
-    return newest[1] if newest else None
-
-
-def forge_stage_skippable(
-    root: Path, feature: str, stage: _AssemblyStage
-) -> tuple[bool, str | None, str | None]:
-    """Whether the Forge run is already past this stage: (skip, forge state, prior passing receipt).
-
-    A release-contract-required stage is skippable only when a prior passing receipt for it exists. Skipped
-    stages are left out of the run's declared sequence, so whole-run evidence still needs a complete run."""
-    if stage.module != "forgeline" or stage.name not in _FORGE_SKIPPABLE:
-        return False, None, None
-    state, proven = _forge_stages_proven(root, feature)
-    if _FORGE_SKIPPABLE.index(stage.name) >= proven:
-        return False, state, None
-    prior = _prior_passing_receipt(root, feature, stage.module, stage.name)
-    return not (stage.required and prior is None), state, prior
 
 
 def _assembly_forge_satisfied(
@@ -1713,72 +1570,6 @@ def _assembly_stage_outputs(
             if intent_trace["intent_traceable"]:
                 outputs["intent_evidence"] = ship_result.get("intent_evidence")
     return outputs
-
-
-def _source_binding(root: Path, value: str | Path) -> dict[str, str]:
-    """Hash one contained assembly input using the filesystem bytes."""
-    from . import file_sha256
-
-    path = root / Path(value)
-    resolved = path.resolve(strict=True)
-    relative = resolved.relative_to(root).as_posix()
-    if resolved != path or not path.is_file() or path.is_symlink():
-        raise ValueError(f"assembly input is not a regular file: {relative}")
-    return {"path": relative, "sha256": file_sha256(path)}
-
-
-def _decision_inputs(root, feature, exported):
-    from .cli_studio import _workflow_id
-
-    handoff = decision_source(root, feature) == "decision_table"
-    if handoff and not exported:
-        raise ValueError("HSF handoff did not provide the decision path")
-    decision = exported["decision"] if handoff else f"specs/{feature}.yaml"
-    identity = _source_binding(root, decision)
-    if (
-        handoff
-        and identity["path"]
-        != f"handoff/{feature}_decisions-{identity['sha256'][:16]}.yaml"
-    ):
-        raise ValueError(
-            "HSF handoff does not match the feature and the exported bytes"
-        )
-    workflow = _workflow_id((root / decision).read_text(encoding="utf-8"))
-    if not workflow:
-        raise ValueError("HSF decision spec requires a workflow ID")
-    paths = {"decision": decision, "goldens": f"goldens/{workflow}/cases.jsonl"}
-    if handoff:
-        paths["spec"] = f"specs/{feature}.md"
-    return paths
-
-
-def _stage_source_inputs(root, feature, stage_id, exported=None):
-    """Record files consumed by gates that must survive recheck and continuation."""
-    paths = {}
-    if stage_id.startswith("prestige:"):
-        paths = {
-            "ui": f"smoke/{feature}.ui",
-            "intake": f".factory/prestige-intake/{feature}.json",
-        }
-        if stage_id == "prestige:score" and (root / "DESIGN.md").exists():
-            paths["tokens"] = "DESIGN.md"
-    elif stage_id == "hsf:compile":
-        paths = _decision_inputs(root, feature, exported)
-    elif stage_id == "hsf:harness-check":
-        paths = {"harness": "harness/harness.yaml"}
-    elif stage_id == "forgeline:architect":
-        paths = {"ssat": _ssat_contract(root, feature)}
-    elif stage_id in {
-        "specline:strict",
-        "specline:verify-validators",
-        "specline:gate-spec",
-        "specline:tasks",
-        "specline:gate-plan",
-    }:
-        paths = {"spec": f"specs/{feature}.md"}
-        if stage_id in {"specline:tasks", "specline:gate-plan"}:
-            paths["plan"] = f"plans/{feature}.md"
-    return {key: _source_binding(root, path) for key, path in paths.items()}
 
 
 def _stage_sources_current(root, sources):
@@ -2741,101 +2532,6 @@ def assemble_cli(
             "code": "RELEASE_CONTRACT_INPUT_INVALID",
             "message": str(exc),
         }
-
-
-def _read_rollup_receipt(path: Path, feature: str) -> tuple[Receipt, bytes, int]:
-    before = path.stat()
-    if before.st_size > MAX_RECEIPT_BYTES:
-        raise ValueError(f"receipt exceeds {MAX_RECEIPT_BYTES} bytes")
-    raw = path.read_bytes()
-    payload = json.loads(raw.decode("utf-8-sig"))
-    after = path.stat()
-    if (before.st_mtime_ns, before.st_size) != (after.st_mtime_ns, after.st_size):
-        raise ValueError("receipt changed while being read")
-    receipt = Receipt.from_dict(payload)
-    if receipt.feature != feature:
-        raise ValueError("receipt feature does not match requested feature")
-    return receipt, raw, after.st_mtime_ns
-
-
-def rollup_receipts(root: Path, feature: str) -> dict:
-    """Load exact-feature receipts with deterministic supersession.
-
-    A malformed or concurrently rewritten receipt is retained as invalid input
-    to the decision instead of silently disappearing.  ``ts`` is producer data,
-    so filesystem nanoseconds and a stable path tiebreaker define local
-    supersession; neither establishes producer authenticity.
-    """
-    receipt_dir = Path(root) / "receipts"
-    latest: dict[tuple[str, str], tuple[tuple[int, str], dict]] = {}
-    invalid: list[dict[str, str]] = []
-    paths = sorted(receipt_dir.glob(f"*-{feature}-*.json"), key=lambda item: item.name)
-    truncated = len(paths) > MAX_RECEIPT_FILES
-    if truncated:
-        # We may still show a bounded diagnostic, but a readiness decision must
-        # remain blocked because the complete evidence set was not observed.
-        invalid.append(
-            {
-                "path": "receipts/",
-                "reason": f"receipt scan exceeded {MAX_RECEIPT_FILES} files",
-            }
-        )
-        paths = paths[-MAX_RECEIPT_FILES:]
-    for path in paths:
-        try:
-            receipt, raw, mtime_ns = _read_rollup_receipt(path, feature)
-        except (ValueError, TypeError, OSError) as exc:
-            invalid.append({"path": path.name, "reason": str(exc)[:240]})
-            continue
-        # Receipt producers historically used both ``verify_tests`` and
-        # ``verify-tests``.  Treat them as one gate before supersession so a
-        # stale spelling cannot hide the current result.
-        stage = receipt.stage.replace("_", "-")
-        key = (receipt.module, stage)
-        rank = (mtime_ns, path.name)
-        row = {
-            "module": receipt.module,
-            "stage": stage,
-            "status": "ok" if receipt.ok else "failed",
-            "attribution": receipt.attribution,
-            "inputs": receipt.inputs,
-            "outputs": receipt.outputs,
-            "receipt_path": path.name,
-            "receipt_mtime_ns": mtime_ns,
-            "run_id": receipt.run_id,
-            "producer_version": receipt.producer_version,
-            "receipt_sha256": hashlib.sha256(raw).hexdigest(),
-        }
-        if key not in latest or rank > latest[key][0]:
-            latest[key] = (rank, row)
-    stages = [
-        item[1]
-        for item in sorted(
-            latest.values(),
-            key=lambda item: (item[1]["receipt_mtime_ns"], item[1]["receipt_path"]),
-        )
-    ]
-    historical = []
-    current = []
-    for row in stages:
-        destination = (
-            historical
-            if (row["module"], row["stage"]) == ("hsf", "harness-heal")
-            else current
-        )
-        destination.append(row)
-    return rollup_attributions(current) | {
-        "historical_stages": historical,
-        "receipt_snapshot": {
-            "schema": "factory.receipt-snapshot.v1",
-            "feature": feature,
-            "valid_count": len(stages),
-            "invalid_count": len(invalid),
-            "invalid": invalid,
-            "truncated": truncated,
-            "claim_boundary": "Local stable-read snapshot only; receipt hashes and timestamps do not authenticate a producer or external execution.",
-        },
-    }
 
 
 def _cdte_gate(root: Path, feature: str) -> dict[str, Any] | None:

@@ -6,9 +6,12 @@ from collections import Counter
 from datetime import datetime, timezone
 import json
 import os
+import re
 from pathlib import Path
 import tempfile
 from typing import Any
+
+from . import CodedError, compat_sha
 
 
 RUN_SCHEMA = "factory.assembly-run.v1"
@@ -40,6 +43,70 @@ def _atomic_json(path: Path, payload: dict[str, Any]) -> None:
         except OSError:
             pass
         raise
+
+
+ADOPTION_EVENT_SCHEMA = "factory.adoption-event.v1"
+MILESTONES = frozenset(
+    {
+        "first_proof_completed",
+        "proof_receipt_saved",
+        "proof_card_saved",
+        "seven_day_return",
+    }
+)
+_SHA256 = re.compile(r"^[a-f0-9]{64}$")
+
+
+class AdoptionError(CodedError):
+    """Malformed or tampered adoption evidence."""
+
+
+def _utc(value: datetime | None = None) -> datetime:
+    instant = value or datetime.now(timezone.utc)
+    if instant.tzinfo is None:
+        instant = instant.replace(tzinfo=timezone.utc)
+    return instant.astimezone(timezone.utc)
+
+
+def _iso(value: datetime | None = None) -> str:
+    return _utc(value).isoformat().replace("+00:00", "Z")
+
+
+def record_adoption_event(
+    root: Path,
+    milestone: str,
+    *,
+    evidence_sha256: str | None = None,
+    observed_at: datetime | None = None,
+) -> dict[str, Any]:
+    """Append one allowlisted, identity-free local activation milestone."""
+    if milestone not in MILESTONES:
+        raise AdoptionError(
+            "E_ADOPTION_MILESTONE",
+            f"milestone must be one of {', '.join(sorted(MILESTONES))}",
+        )
+    if evidence_sha256 is not None and not _SHA256.fullmatch(evidence_sha256):
+        raise AdoptionError(
+            "E_ADOPTION_EVIDENCE", "evidence_sha256 must be a lowercase SHA-256 digest"
+        )
+    core = {
+        "schema": ADOPTION_EVENT_SCHEMA,
+        "milestone": milestone,
+        "observed_at": _iso(observed_at),
+        "evidence_sha256": evidence_sha256,
+        "privacy": "local aggregate milestone only; no project, path, prompt, log, command, user, or provider identity",
+    }
+    event = {**core, "event_sha256": compat_sha(core)}
+    stamp = core["observed_at"].replace(":", "").replace("-", "")
+    path = (
+        Path(root).resolve()
+        / ".factory"
+        / "adoption"
+        / "events"
+        / f"{stamp}-{milestone}-{event['event_sha256'][:12]}.json"
+    )
+    _atomic_json(path, event)
+    return {"event": event, "path": str(path)}
 
 
 def load_run_receipts(root: Path) -> list[dict[str, Any]]:

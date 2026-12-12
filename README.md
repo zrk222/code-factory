@@ -117,13 +117,13 @@ establish complete coverage. The default command can return 0 with
 
 ## What changed
 
-**Code Factory 0.52.7**
+**Code Factory 0.52.8**
 
-- **Run all six bricks offline.** The signed CPython 3.11 bundle includes FactoryLine, SpecLine, ForgeLine, HSF, Prestige and AppForge (#655).
-- **Prove mobile changes.** Run First Proof on Kotlin, Rust and Swift, check Android surfaces and verify signed HSF decisions on the CI return path (#642, #644, #645, #647).
-- **Track a fix from intent to recheck.** Seal testable requirements and link proof receipts to Linear, GitHub Issues or Jira. Changed intent invalidates downstream evidence (#648, #651).
-- **Check the evidence.** The Q9 workflow pins scanner inputs and publishes static results separately from the local model follow-up (#650, #654).
-- [Changelog](CHANGELOG.md) · [Release notes](https://github.com/zrk222/code-factory/releases/tag/v0.52.7)
+- **Upgrade the signing dependency.** The core package and enterprise extra now require cryptography 51.0.1 or newer within 51.x.
+- **See which test missed a break.** First Proof can show the missed change, the test to strengthen and a suggested assertion in a pull request.
+- **Follow a fix across scans.** Finding IDs survive unrelated comments and blank lines. Incomplete scans explain the missing evidence.
+- **Track recovery in Live.** A successful retry marks a failure resolved while preserving the original count.
+- [Changelog](CHANGELOG.md) · [Release notes](https://github.com/zrk222/code-factory/releases/tag/v0.52.8)
 
 ## Reference
 
