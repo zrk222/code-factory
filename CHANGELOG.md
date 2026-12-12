@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Release and retrospective attestation share one pinned Sigstore client and signed production Rekor v2 configuration. A preflight checks signing support before the release build.
 - Live separates measured Assembly usage from paired token savings. Savings imports accept OpenAI and Anthropic usage records and reject contradictory totals.
 - `factory efficiency pack` and `select` now support `--brief` for compact agent input. `--out` still saves the full verifiable packet.
 - Code Factory Live now shows resolved failures in green when the same action or Assembly stage succeeds on retry. Historical failure counts stay visible.
@@ -26,12 +27,11 @@
 
 ## 0.52.7 (2026-12-11)
 
-- Ship a signed offline application bundle with FactoryLine, SpecLine, ForgeLine, HSF, Prestige and AppForge for CPython 3.11.
-
-- Added Android native-surface checks, Kotlin First Proof, and mobile evidence for design, devices, and submission.
-- Added LangGraph checkpoint and resume assurance, and expanded AppForge return verification with signed HSF decision evidence.
-- Connected proof-backed tracking to Linear, GitHub Issues, and Jira. Sealed falsifiable PRD intent and invalidated downstream evidence when intent changes.
-- Added the preregistered Q9 and post-cutoff evaluation workflow with pinned scanner inputs.
+- **Run all six bricks offline.** The signed CPython 3.11 bundle includes FactoryLine, SpecLine, ForgeLine, HSF, Prestige and AppForge (#655).
+- **Prove mobile changes.** Run First Proof on Kotlin, Rust and Swift, check Android surfaces and verify signed HSF decisions on the CI return path (#642, #644, #645, #647).
+- **Track a fix from intent to recheck.** Seal testable requirements and link proof receipts to Linear, GitHub Issues or Jira. Changed intent invalidates downstream evidence (#648, #651).
+- **Check the evidence.** Q9 publishes static results separately from pending model results. The registered workflow pins scanner inputs for Q9 and the post-cutoff cohort (#650, #654).
+- Added LangGraph checkpoint and resume assurance and mobile design, device and submission evidence.
 - Improved CPU worker scaling, import boundaries, and CLI startup. Consolidated macOS CI, ran quality work alongside recall replay, and added a single-watcher PR babysitting command from #653, shipped through #649.
 - Added GitHub review ownership for release, commercial, and intent gates.
 

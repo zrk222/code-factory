@@ -585,14 +585,11 @@ def test_offline_app_is_bound_to_the_validated_release_wheel():
     assert asset in sign["run"]
     assert "!= wheel.read_bytes()" in sign["run"]
 
-    assert 'read_embedded("root.json", repository)' in sign["run"]
-    assert "signing_config_rekor_v2.v0.2.json" in sign["run"]
-    assert 'trust_args=(--trust-config "$trust_config")' in sign["run"]
-    assert 'sigstore "${trust_args[@]}" sign' in sign["run"]
-    assert "rekor_args=(--rekor-version 2)" in sign["run"]
-    assert 'sign --bundle "$bundle" "${rekor_args[@]}"' in sign["run"]
-    assert '--cert-identity "$CERT_IDENTITY"' in sign["run"]
-    assert '--cert-oidc-issuer "$CERT_OIDC_ISSUER"' in sign["run"]
+    assert "--sign release-bundle/attestations" in sign["run"]
+    assert sign["run"].index("!= wheel.read_bytes()") < sign["run"].index("--sign ")
+    preflight = next(step for step in validate if "--preflight" in step.get("run", ""))
+    assert validate.index(preflight) < validate.index(gate)
+    assert 'git show "$GITHUB_SHA:scripts/sign_release.sh"' in preflight["run"]
     assert any(step.get("with", {}).get("subject-path") == asset for step in publish)
     publisher = next(
         step
@@ -602,7 +599,7 @@ def test_offline_app_is_bound_to_the_validated_release_wheel():
     assert publisher["with"]["packages-dir"] == "release-bundle/python/"
 
 
-def test_tag_dispatch_script_with_git_and_stubbed_actions_api(tmp_path):
+def _workflow_bash():
     bash = shutil.which("bash")
     if os.name == "nt":
         git_bash = (
@@ -613,6 +610,11 @@ def test_tag_dispatch_script_with_git_and_stubbed_actions_api(tmp_path):
     if bash is None or shutil.which("git") is None:
         pytest.skip("Git and Bash are required for offline workflow execution")
 
+    return bash
+
+
+def test_tag_dispatch_script_with_git_and_stubbed_actions_api(tmp_path):
+    bash = _workflow_bash()
     source, checkout = tmp_path / "source", tmp_path / "checkout"
     source.mkdir()
 
@@ -1509,30 +1511,110 @@ def test_security_configuration_size_guard_is_pinned_without_raising_prior_limit
     assert not file_size_guard_is_pinned(guard)
 
 
-def test_readme_changelog_freshness_and_sigstore_release_attestation():
+def test_readme_highlights_match_latest_released_changelog():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
-    publish = (ROOT / ".github/workflows/publish.yml").read_text(encoding="utf-8")
-    attest = (ROOT / ".github/workflows/attest-release.yml").read_text(encoding="utf-8")
+    version = re.search(r"^## (\d+\.\d+\.\d+) \(", changelog, re.M)
+    assert version and version[1] == __version__
+    release = changelog[version.end() :].split("\n## ", 1)[0]
+    highlights = readme.split("## What changed\n", 1)[1].split("\n## ", 1)[0]
+    assert highlights.strip().startswith(f"**Code Factory {__version__}**")
+    assert f"/releases/tag/v{__version__})" in highlights
+    bullets = [line for line in release.splitlines() if line.startswith("- **")]
+    assert bullets
+    assert highlights.split("- [Changelog]")[0].strip().splitlines()[2:] == bullets
 
-    for pr_ref in ("#627", "#631", "#632", "#636"):
-        assert pr_ref in readme, f"README.md missing {pr_ref}"
-        assert pr_ref in changelog, f"CHANGELOG.md missing {pr_ref}"
 
-    for workflow_name, workflow in (
-        ("publish.yml", publish),
-        ("attest-release.yml", attest),
-    ):
-        assert '".[sigstore]"' in workflow, workflow_name
-        sign_command = (
-            'python -m sigstore "${trust_args[@]}" sign --bundle'
-            if workflow_name == "publish.yml"
-            else "python -m sigstore sign --bundle"
+def test_both_release_paths_require_the_same_production_signer():
+    import yaml
+
+    for name in ("publish", "attest-release"):
+        workflow = (ROOT / f".github/workflows/{name}.yml").read_text(encoding="utf-8")
+        job = yaml.safe_load(workflow)["jobs"][
+            "publish" if name == "publish" else "attest"
+        ]
+        assert job["permissions"]["attestations"] == "write"
+        steps = job["steps"]
+        sign = next(
+            step for step in steps if step.get("name", "").startswith("Sign and verify")
         )
-        assert sign_command in workflow, workflow_name
-        assert "python -m sigstore verify identity" in workflow, workflow_name
-        assert "attestations: write" in workflow, workflow_name
-        assert ".sigstore.json" in workflow, workflow_name
+        assert 'git show "$GITHUB_SHA:scripts/sign_release.sh"' in sign["run"]
+        assert 'bash "$RUNNER_TEMP/sign_release.sh" --sign ' in sign["run"]
+        assert sign["env"]["CERT_IDENTITY"].endswith(f"/{name}.yml@refs/heads/main")
+        assert (
+            sign["env"]["CERT_OIDC_ISSUER"]
+            == "https://token.actions.githubusercontent.com"
+        )
+        provenance = next(
+            step for step in steps if step.get("uses", "").startswith("actions/attest@")
+        )
+        assert steps.index(sign) < steps.index(provenance)
+        assert "continue-on-error" not in sign
+
+    script = (ROOT / "scripts/sign_release.sh").read_text(encoding="utf-8")
+    assert 'read_embedded("root.json", repository)' in script
+    assert "updater.download_target(info)" in script
+    assert "signing_config_rekor_v2.v0.2.json" in script
+    assert script.count('sigstore --trust-config "$trust_config"') == 2
+    assert "--rekor-version 2" in script
+    assert (
+        '--cert-identity "$CERT_IDENTITY" --cert-oidc-issuer "$CERT_OIDC_ISSUER"'
+        in script
+    )
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "none",
+        "trust",
+        "sign",
+        "verify",
+        "missing",
+        "stale",
+        "ref",
+        "empty",
+        "preflight",
+    ],
+)
+def test_signing_failures_stop_before_success(tmp_path, failure):
+    # Replace only the temporary interpreter. Exercise the real shell orchestration offline.
+    bash = _workflow_bash()
+    script = (ROOT / "scripts/sign_release.sh").read_text(encoding="utf-8")
+    (tmp_path / "run.sh").write_bytes(script.encode())
+    (tmp_path / "wheel").write_bytes(b"dist")
+    (tmp_path / "signer").write_bytes(b"""#!/usr/bin/env bash
+case "$*" in
+  *"pip install"*) exit 0 ;;
+  *" sign "*) echo sign; [[ "$FAIL" != sign ]] || exit 1; [[ "$FAIL" == empty ]] || echo signed > "$8" ;;
+  *" verify identity "*) echo verify; [[ "$FAIL" != verify ]] ;;
+  *) echo trust; [[ "$FAIL" != trust ]] ;;
+esac
+""")
+    command = """
+python() { mkdir -p "$4/bin"; cp signer "$4/bin/python"; chmod +x "$4/bin/python"; }
+export RUNNER_TEMP="$PWD" CERT_IDENTITY=id CERT_OIDC_ISSUER=issuer GITHUB_REF=refs/heads/main
+[[ "$FAIL" != ref ]] || GITHUB_REF=refs/heads/branch
+if [[ "$FAIL" == stale ]]; then mkdir out; echo bad > out/wheel.sigstore.json; fi
+set -- --sign out wheel
+if [[ "$FAIL" == preflight ]]; then set -- --preflight; fi
+if [[ "$FAIL" == missing ]]; then set -- "$@" missing; fi
+source run.sh
+"""
+    result = subprocess.run(
+        [bash, "-c", command],
+        cwd=tmp_path,
+        env={**os.environ, "FAIL": failure},
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert (result.returncode == 0) == (failure in {"none", "preflight"}), result.stderr
+    assert ("SIGSTORE_VERIFIED=" in result.stdout) == (failure == "none")
+    assert ("sign" in result.stdout.splitlines()) == (
+        failure in {"none", "sign", "verify", "empty"}
+    )
+    assert ("verify" in result.stdout.splitlines()) == (failure in {"none", "verify"})
 
 
 def test_q9_hosted_receipt_preserves_qualification_boundary() -> None:

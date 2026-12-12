@@ -119,25 +119,10 @@ establish complete coverage. The default command can return 0 with
 
 **Code Factory 0.52.7**
 
-- **Held-out recall & precision optimization (`hunter.v5`, #639):** hybrid
-  static-anchor seeding, overlapping monolith chunking (>180 lines), expanded
-  Q9 source scope (C/C++, Go, Java, Kotlin, C#, Swift, Rust, Perl, Elixir,
-  Scala, Lua, Shell), 1-hop cross-file caller packets, deterministic family
-  normalization, and high-precision confirmation (`confirm.md`).
-- **Full RED-TEAM MCP CLI & auth diagnostics (#640, #631):** `factory redteam`
-  now supports `wire`, `status`, `doctor`, `call`, `submit`, `jobs`, `report`,
-  and `drop-zone`, with explicit `UNAUTHORIZED` HTTP 401/403 remediation and
-  Graph Ops proof-link bindings (#629).
-- **Polyglot First Proof, updated `[factory]` pins & Sigstore attestations
-  (#637, #632, #638):** hardened 5-language First Proof performance & accuracy,
-  updated brick pins (`0.6.1`/`0.10.10`/`0.6.1`/`0.9.1`), Sigstore OIDC
-  `.sigstore.json` bundles and GitHub Build Provenance on release artifacts,
-  plus `nesbot/carbon` 3.15.2 security patch in the Blade test runtime.
-- **Faster scanning, doctor probes, testing, live Studio UX & hardening
-  (#636, #615, #627, #628):** content-keyed protocol catalog caching, parallel
-  `factory doctor` probes, live brick-to-brick Studio handoffs and KPI cards,
-  clearer blocked/incomplete scan explanations, entitlement hardening, and
-  complete fail-closed offline audit-surface coverage.
+- **Run all six bricks offline.** The signed CPython 3.11 bundle includes FactoryLine, SpecLine, ForgeLine, HSF, Prestige and AppForge (#655).
+- **Prove mobile changes.** Run First Proof on Kotlin, Rust and Swift, check Android surfaces and verify signed HSF decisions on the CI return path (#642, #644, #645, #647).
+- **Track a fix from intent to recheck.** Seal testable requirements and link proof receipts to Linear, GitHub Issues or Jira. Changed intent invalidates downstream evidence (#648, #651).
+- **Check the evidence.** Q9 publishes static results separately from pending model results. The registered workflow pins scanner inputs for Q9 and the post-cutoff cohort (#650, #654).
 - [Changelog](CHANGELOG.md) · [Release notes](https://github.com/zrk222/code-factory/releases/tag/v0.52.7)
 
 ## Reference

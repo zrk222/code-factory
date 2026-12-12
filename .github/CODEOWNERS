@@ -17,6 +17,7 @@
 /factoryline/__init__.py @zrk222
 /factoryline/signed_receipts.py @zrk222
 /scripts/prepare_release_contract.py @zrk222
+/scripts/sign_release.sh @zrk222
 /scripts/verify_release_preflight.py @zrk222
 /docs/COMMERCIAL_PACKAGING.json @zrk222
 /docs/COMMERCIAL_PACKAGING.md @zrk222
