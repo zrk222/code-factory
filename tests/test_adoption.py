@@ -4661,9 +4661,7 @@ def test_attach_stable_finding_ids_uses_coordinates_only_to_order_identical_span
     assert [early["finding_id"], late["finding_id"]] == expected
 
 
-def test_first_proof_writes_a_story_comment_for_the_pull_request(
-    tmp_path, monkeypatch
-):
+def test_first_proof_writes_a_story_comment_for_the_pull_request(tmp_path, monkeypatch):
     root = _since_repo(tmp_path)
     pricing = root / "shop" / "pricing.py"
     pricing.write_text(
@@ -4698,7 +4696,9 @@ def test_first_proof_comment_says_nothing_to_check_when_no_test_covers_the_chang
     comment = tmp_path / "comment.md"
     from factoryline.cli import main
 
-    assert main(["first-proof", "--since", "HEAD~1", "--comment-out", str(comment)]) == 0
+    assert (
+        main(["first-proof", "--since", "HEAD~1", "--comment-out", str(comment)]) == 0
+    )
     assert "nothing to check in this PR" in comment.read_text(encoding="utf-8")
 
 
@@ -4707,7 +4707,9 @@ def test_first_proof_github_action_is_pasteable_and_privacy_safe():
 
     repo = Path(__file__).resolve().parents[1]
     action = yaml.safe_load(
-        (repo / "plugins" / "github-first-proof" / "action.yml").read_text(encoding="utf-8")
+        (repo / "plugins" / "github-first-proof" / "action.yml").read_text(
+            encoding="utf-8"
+        )
     )
     assert action["runs"]["using"] == "composite"
     assert {"base", "comment", "share", "fail-on-miss"} <= set(action["inputs"])
