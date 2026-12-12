@@ -235,3 +235,90 @@ def test_router_enforces_execution_capability_privacy_latency_and_output_rails(
             "low",
             output_contract="jsonl",
         )
+
+
+def test_router_verifies_one_snapshot_and_respects_remaining_budget(
+    tmp_path, monkeypatch
+):
+    from factoryline import provider_router as router
+    from factoryline.mission_graph import apply_mission_event
+    from test_continuity import _approve, _receipt
+    from unittest.mock import Mock
+
+    mission = _pipeline(tmp_path, max_cost_usd=10.0, max_tokens=10000)
+    path = Path(mission["path"])
+    apply_mission_event(
+        path,
+        tmp_path,
+        "approve",
+        "mission-owner",
+        "owner",
+        "approve",
+        _approve(tmp_path, mission),
+    )
+    usage = _receipt(
+        tmp_path,
+        "usage.json",
+        "factory.mission.usage.v1",
+        mission["id"],
+        evidence_class="measured",
+        tokens=9400,
+        cost_usd=9.75,
+        wall_seconds=1,
+    )
+    apply_mission_event(
+        path, tmp_path, "usage_recorded", "worker", "worker", "usage", usage
+    )
+    policy = create_provider_policy(
+        tmp_path,
+        "platform-owner",
+        _providers(),
+        ["cli", "studio", "vscode", "jetbrains"],
+        20.0,
+    )
+    monkeypatch.setenv("PROVIDER_A_KEY", "fixture")
+    args = Path(policy["path"]), path, tmp_path, "cli", "high"
+    read = Mock(wraps=router._load)
+    snapshot = Mock(wraps=router.mission_graph_status)
+    monkeypatch.setattr(router, "_load", read)
+    monkeypatch.setattr(router, "mission_graph_status", snapshot)
+    route = route_provider(*args, projected_tokens=600, projected_cost_usd=0.25)
+    assert route["effective_max_cost_usd"] == 0.25
+    assert route["provider_calls"] == 0
+    assert read.call_count == snapshot.call_count == 1
+    for request in (
+        {"projected_tokens": 601},
+        {"projected_cost_usd": 0.26},
+        {"projected_tokens": True},
+        {"projected_tokens": 0.5},
+        {"latency_budget_ms": 1.5},
+    ):
+        with pytest.raises(ProviderRouterError, match="PROVIDER_ROUTE_RAILS_ENFORCED"):
+            route_provider(*args, **request)
+    args[0].write_text('{"rails": []}', encoding="utf8")
+    with pytest.raises(ProviderRouterError, match="PROVIDER_POLICY_INVALID"):
+        route_provider(*args)
+
+
+def test_late_route_protects_risk_retries_and_quality_floor():
+    from factoryline.mission_graph import _recommend_from_snapshot
+
+    status = {
+        "mission_id": "x",
+        "attempts": 1,
+        "milestone_progress": {"failed": 0, "passed": 4, "total": 5},
+        "usage": {"tokens": None, "cost_usd": None, "wall_seconds": None},
+        "budgets": {"max_tokens": 1000, "max_cost_usd": 2, "max_wall_seconds": 60},
+    }
+
+    def tier(risk, floor="economy"):
+        return _recommend_from_snapshot(status, risk, floor, False)["tier"]
+
+    assert tier("high") == "frontier"
+    assert tier("medium") == "economy"
+    assert tier("medium", "balanced") == "balanced"
+    status["attempts"] = 2
+    assert tier("low") == "frontier"
+    status["attempts"] = 1
+    status["milestone_progress"]["failed"] = 1
+    assert tier("medium") == "frontier"

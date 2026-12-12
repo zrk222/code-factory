@@ -2,6 +2,9 @@
 
 ## 0.52.8 (2026-12-12)
 
+- Provider routing now checks remaining mission budgets, preserves the strongest tier for high-risk work and retries, and uses one verified mission snapshot per decision.
+- Proof verification streams artifact hashes. Assembly and verification now share stage contracts, and the Janitor release check runs independently of CLI setup.
+
 - **Upgrade the signing dependency.** The core package and enterprise extra now require cryptography 51.0.1 or newer within 51.x.
 - **See which test missed a break.** First Proof can show the missed change, the test to strengthen and a suggested assertion in a pull request.
 - **Follow a fix across scans.** Finding IDs survive unrelated comments and blank lines. Incomplete scans explain the missing evidence.

@@ -13,7 +13,12 @@ import re
 import tempfile
 
 from .failure_guidance import explain_failure
-from .mission_graph import QUALITY_TIERS, mission_graph_status, recommend_mission_route
+from .mission_graph import (
+    QUALITY_TIERS,
+    mission_graph_status,
+    _recommend_from_snapshot,
+    _validate_route_request,
+)
 from . import sha256_hex as _sha_bytes
 
 
@@ -428,9 +433,18 @@ def create_provider_policy(
 
 def verify_provider_policy(policy_path: Path) -> dict:
     """Verify the canonical policy hash and every provider, model, IDE, and rail."""
+    return _policy_snapshot(policy_path)[0]
+
+
+def _policy_snapshot(policy_path: Path) -> tuple[dict, dict]:
+    """Return the verification and the exact bytes decoded for that verification."""
     errors: list[str] = []
     try:
         policy = _load(Path(policy_path))
+        if not isinstance(policy.get("rails"), dict):
+            raise ProviderRouterError(
+                "PROVIDER_POLICY_INVALID", "rails must be an object"
+            )
         if policy.get("schema") != POLICY_SCHEMA:
             raise ProviderRouterError(
                 "PROVIDER_POLICY_INVALID", f"expected schema {POLICY_SCHEMA}"
@@ -470,17 +484,16 @@ def verify_provider_policy(policy_path: Path) -> dict:
         result["failure"] = explain_failure(
             "PROVIDER_POLICY_INVALID", "; ".join(errors), errors=errors
         )
-    return result
+    return result, policy
 
 
 def provider_doctor(policy_path: Path) -> dict:
     """Report credential-reference presence without reading or returning key values."""
-    verification = verify_provider_policy(policy_path)
+    verification, policy = _policy_snapshot(policy_path)
     if not verification["valid"]:
         raise ProviderRouterError(
             "PROVIDER_POLICY_INVALID", "; ".join(verification["errors"])
         )
-    policy = _load(Path(policy_path))
     providers = [
         {
             "id": item["id"],
@@ -505,11 +518,7 @@ def provider_doctor(policy_path: Path) -> dict:
 
 def _model_cost(model: dict[str, Any]) -> float:
     values = [model["input_cost_per_million"], model["output_cost_per_million"]]
-    return (
-        sum(value for value in values if value is not None)
-        if any(value is not None for value in values)
-        else math.inf
-    )
+    return sum(values) if all(value is not None for value in values) else math.inf
 
 
 def _privacy_satisfies(candidate: str, required: str) -> bool:
@@ -522,7 +531,7 @@ def _privacy_satisfies(candidate: str, required: str) -> bool:
 
 def _validate_projected_tokens(projected_tokens: int) -> None:
     if (
-        isinstance(projected_tokens, bool)
+        type(projected_tokens) is not int
         or projected_tokens < 0
         or projected_tokens > MAX_CONTEXT_TOKENS
     ):
@@ -534,7 +543,7 @@ def _validate_projected_tokens(projected_tokens: int) -> None:
 
 def _validate_latency_budget(latency_budget_ms: int) -> None:
     if (
-        isinstance(latency_budget_ms, bool)
+        type(latency_budget_ms) is not int
         or latency_budget_ms < 1
         or latency_budget_ms > MAX_LATENCY_MS
     ):
@@ -682,15 +691,15 @@ def _select_candidate(
             "PROVIDER_ROUTE_RAILS_ENFORCED",
             "no credential-ready route satisfies the IDE, provider, model, tier, and policy rails",
         )
-    candidates.sort(
+    selected = min(
+        candidates,
         key=lambda item: (
             item["listed_cost_index"],
             QUALITY_TIERS.index(item["tier"]),
             item["provider"],
             item["model"],
-        )
+        ),
     )
-    selected = candidates[0]
     cached = next(
         (
             item
@@ -707,12 +716,12 @@ def _select_candidate(
 
 
 def _verified_route_policy(policy_path: Path) -> dict[str, Any]:
-    verification = verify_provider_policy(policy_path)
+    verification, policy = _policy_snapshot(policy_path)
     if not verification["valid"]:
         raise ProviderRouterError(
             "PROVIDER_POLICY_INVALID", "; ".join(verification["errors"])
         )
-    return _load(Path(policy_path))
+    return policy
 
 
 def _validate_route_ide(policy: dict[str, Any], ide: str) -> None:
@@ -727,19 +736,28 @@ def _mission_route_context(
     mission_path: Path,
     root: Path,
     risk: str,
-    cache_provider: str | None,
-    cache_model: str | None,
+    projected_tokens: int,
 ) -> tuple[dict[str, Any], float, dict[str, Any]]:
+    _validate_route_request(risk, policy["rails"]["quality_floor"])
     status = mission_graph_status(mission_path, root)
-    effective_ceiling = min(
-        policy["rails"]["max_cost_usd"], status["budgets"]["max_cost_usd"]
-    )
-    recommendation = recommend_mission_route(
-        mission_path,
-        root,
+    usage = status["usage"]
+    limits = status["budgets"]
+    available = limits["max_tokens"] - (usage["tokens"] or 0)
+    remaining = limits["max_cost_usd"] - (usage["cost_usd"] or 0)
+    if (
+        status["state"] == "budget_exhausted"
+        or remaining <= 0
+        or projected_tokens > available
+    ):
+        raise ProviderRouterError(
+            "PROVIDER_ROUTE_RAILS_ENFORCED", "insufficient remaining mission budget"
+        )
+    effective_ceiling = min(policy["rails"]["max_cost_usd"], remaining)
+    recommendation = _recommend_from_snapshot(
+        status,
         risk,
         policy["rails"]["quality_floor"],
-        cache_continuity=bool(cache_provider and cache_model),
+        cache_continuity=False,
     )
     return status, effective_ceiling, recommendation
 
@@ -817,7 +835,7 @@ def _route_reasons(
         reasons.append(
             "eligible current route preserved prompt-cache continuity without a higher listed cost"
         )
-    return reasons
+    return reasons + recommendation["reasons"]
 
 
 def _route_result(
@@ -891,13 +909,13 @@ def route_provider(
     """Select one policy-eligible provider/model without making a provider call."""
     policy = _verified_route_policy(policy_path)
     _validate_route_ide(policy, ide)
+    _validate_projected_tokens(projected_tokens)
     status, effective_ceiling, recommendation = _mission_route_context(
         policy,
         mission_path,
         root,
         risk,
-        cache_provider,
-        cache_model,
+        projected_tokens,
     )
     _validate_projected_cost(projected_cost_usd)
     selected, cache_preserved = _select_policy_candidate(

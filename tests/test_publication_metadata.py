@@ -1283,7 +1283,10 @@ def test_zenodo_metadata_and_visual_evidence_are_publicly_archivable():
     assert "plan-to-proof-review" in metadata["keywords"]
     assert "design-review" in metadata["keywords"]
     assert "langgraph-assurance" in metadata["keywords"]
-    assert "editor adapters target 1.4.0" in metadata["description"]
+    editor = json.loads(
+        (ROOT / "editors" / "vscode" / "package.json").read_text(encoding="utf-8")
+    )
+    assert f"editor adapters target {editor['version']}" in metadata["description"]
     assert "541 annotated synthetic findings" in metadata["description"]
     assert "116 of 161" not in metadata["description"]
     assert "gauntlet" in metadata["keywords"]

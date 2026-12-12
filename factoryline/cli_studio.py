@@ -14,6 +14,7 @@ from .studio_evidence import (
     _oracle_files,
     _oracle_object,
     _oracle_pins,
+    _workflow_id,
 )
 
 
@@ -189,26 +190,6 @@ def _decision_evidence_source(root: Path, path: Path) -> Path:
             f"HSF evidence change requires exactly one current table: {path}"
         )
     return matches[0]
-
-
-def _workflow_id(text: str) -> str | None:
-    import re
-    import yaml
-
-    try:
-        data = yaml.safe_load(text)
-    except yaml.YAMLError as exc:
-        if "workflow_spec" in text:
-            raise ValueError("malformed HSF workflow YAML") from exc
-        return None
-    if not isinstance(data, dict) or "workflow_spec" not in data:
-        return None
-    value = data["workflow_spec"]
-    if not isinstance(value, str) or not re.fullmatch(
-        "[A-Za-z0-9][A-Za-z0-9_-]{0,79}", value
-    ):
-        raise ValueError("invalid HSF workflow ID")
-    return value
 
 
 def _decision_challenge_record(challenge, compiler, source, goldens, artifact):

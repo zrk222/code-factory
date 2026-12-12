@@ -1446,14 +1446,14 @@ def _route_reasons(
     risk: str,
     floor: str,
     failures: int,
-    progress: float,
+    economize: bool,
     remaining: float | None,
     cache_continuity: bool,
 ) -> list[str]:
     reasons = [f"declared risk={risk}", f"quality floor={floor}"]
     if failures:
         reasons.append("failed milestone requires stronger reasoning")
-    if progress >= 0.8 and not failures:
+    if economize:
         reasons.append(
             "completion is near; lower-cost tier is permitted above the quality floor"
         )
@@ -1466,14 +1466,7 @@ def _route_reasons(
     return reasons
 
 
-def recommend_mission_route(
-    mission_path: Path,
-    root: Path,
-    risk: str,
-    quality_floor: str = "balanced",
-    cache_continuity: bool = True,
-) -> dict:
-    """Recommend an abstract model tier from verified state and budget facts."""
+def _validate_route_request(risk: str, quality_floor: str) -> None:
     if risk not in {"low", "medium", "high"}:
         raise MissionGraphError(
             "MISSION_GRAPH_ROUTE_INVALID", "risk must be low, medium, or high"
@@ -1483,23 +1476,46 @@ def recommend_mission_route(
             "MISSION_GRAPH_ROUTE_INVALID",
             "quality_floor must be economy, balanced, or frontier",
         )
-    status = mission_graph_status(mission_path, root)
+
+
+def recommend_mission_route(
+    mission_path: Path,
+    root: Path,
+    risk: str,
+    quality_floor: str = "balanced",
+    cache_continuity: bool = True,
+) -> dict:
+    """Recommend an abstract model tier from verified state and budget facts."""
+    _validate_route_request(risk, quality_floor)
+    return _recommend_from_snapshot(
+        mission_graph_status(mission_path, root), risk, quality_floor, cache_continuity
+    )
+
+
+def _recommend_from_snapshot(
+    status: dict, risk: str, quality_floor: str, cache_continuity: bool
+) -> dict:
+    """Use one verified snapshot for quality, recovery and spend decisions."""
     floor = QUALITY_TIERS.index(quality_floor)
     tier = max(floor, {"low": 0, "medium": 1, "high": 2}[risk])
     failures = status["milestone_progress"]["failed"]
-    if failures or status["attempts"] >= 2:
-        tier = max(tier, 2)
+    recovery = failures > 0 or status["attempts"] >= 2
+    if recovery:
+        tier = 2
     progress = (
         status["milestone_progress"]["passed"] / status["milestone_progress"]["total"]
         if status["milestone_progress"]["total"]
         else 0.0
     )
-    if progress >= 0.8 and not failures:
-        tier = max(floor, tier - 1)
+    economize = progress >= 0.8 and not recovery and risk != "high" and tier > floor
+    if economize:
+        tier -= 1
     remaining_ratio = _remaining_budget_ratio(status)
     reasons = _route_reasons(
-        risk, quality_floor, failures, progress, remaining_ratio, cache_continuity
+        risk, quality_floor, failures, economize, remaining_ratio, cache_continuity
     )
+    if recovery and not failures:
+        reasons.append("repeat attempts require the strongest tier")
     return {
         "schema": "factory.mission.route-recommendation.v1",
         "mission_id": status["mission_id"],

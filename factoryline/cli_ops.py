@@ -8,6 +8,31 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+from .repo_coordination import (
+    _janitor_head as _janitor_head,
+    _janitor_selected as _janitor_selected,
+    _janitor_changed as _janitor_changed,
+    _janitor_blob as _janitor_blob,
+    is_workspace_link as _janitor_link,
+    run_workspace_git as _janitor_git,
+    workspace_path_without_links as _janitor_inside,
+)
+
+from .signed_receipts import (
+    _janitor_public as _janitor_public,
+    _janitor_trust as _janitor_trust,
+    _janitor_verify as _janitor_verify,
+    _janitor_release_worktree_clean as _janitor_release_worktree_clean,
+    _janitor_release_receipt as _janitor_release_receipt,
+    verify_janitor_release_guard as verify_janitor_release_guard,
+)
+from .the_janitor_core import (
+    SCHEMA_BASE as _JANITOR,
+    _janitor_scope_binding as _janitor_scope_binding,
+    _janitor_release_findings as _janitor_release_findings,
+    _janitor_complete_guard as _janitor_complete_guard,
+)
+
 COMMAND_GROUP = "ops"
 OWNER = "operations-controls-maintainers"
 
@@ -393,7 +418,6 @@ def run(args: Any) -> int:
     return _exit_code(args.ops_cmd, result)
 
 
-_JANITOR = "factory.janitor"
 _JANITOR_LIMIT = 4096
 _JANITOR_FILE_BYTES = 2_000_000
 
@@ -522,49 +546,6 @@ def janitor_command(argv: list[str]) -> int:
     return _run_janitor(args)
 
 
-def _janitor_git(root: Path, *arguments: str, **options: Any) -> bytes:
-    import subprocess
-
-    result = subprocess.run(
-        ["git", "--no-replace-objects", "-C", str(root), *arguments],
-        capture_output=True,
-        timeout=30,
-        **options,
-    )
-    if result.returncode:
-        raise ValueError(f"Janitor Git operation failed: {arguments[0]}")
-    return result.stdout
-
-
-def _janitor_head(root: Path) -> str | None:
-    try:
-        return _janitor_git(root, "rev-parse", "--verify", "HEAD").decode().strip()
-    except ValueError:
-        return None
-
-
-def _janitor_link(path: Path) -> bool:
-    stat = path.lstat()
-    return path.is_symlink() or bool(getattr(stat, "st_file_attributes", 0) & 0x400)
-
-
-def _janitor_inside(root: Path, path: Path, *, missing: bool = False) -> Path:
-    current = path if path.is_absolute() else root / path
-    relative = current.relative_to(root)
-    if ".." in relative.parts:
-        raise ValueError("Janitor path escapes its workspace")
-    cursor = root
-    for part in relative.parts:
-        cursor = cursor / part
-        try:
-            if _janitor_link(cursor):
-                raise ValueError("Janitor cannot follow symbolic links or junctions")
-        except FileNotFoundError:
-            if not missing:
-                raise
-    return current
-
-
 def _janitor_key_directory() -> Path:
     return Path.home() / ".factoryline" / "janitor"
 
@@ -614,20 +595,6 @@ def _janitor_keygen(args: Any) -> int:
     return 0
 
 
-def _janitor_public(key: Any) -> bytes:
-    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
-
-    return key.public_bytes(Encoding.Raw, PublicFormat.Raw)
-
-
-def _janitor_trust(path: Path | None) -> Any:
-    from .enterprise_receipts import _load_public_key
-
-    if path is None:
-        raise ValueError("An independently pinned Ed25519 public key is required")
-    return _load_public_key(path.read_text(encoding="ascii").strip())
-
-
 def _janitor_seal(body: dict, key: Any) -> dict:
     from . import sha256_hex
     from .enterprise_receipts import _b64e
@@ -647,42 +614,6 @@ def _janitor_seal(body: dict, key: Any) -> dict:
             "sig": _b64e(signature),
         },
     }
-
-
-def _janitor_verify(envelope: dict, key: Any, kind: str) -> dict:
-    from cryptography.exceptions import InvalidSignature
-
-    from . import sha256_hex
-    from .enterprise_receipts import _b64d, _b64e
-    from .the_janitor_core import receipt_payload
-
-    body = envelope["body"]
-    receipt = envelope["receipt"]
-    signature = envelope["signature"]
-    public = _janitor_public(key)
-    expected = receipt_payload(body, actor=body["actor"])
-    schema = f"{_JANITOR}.{kind}.v1"
-    if (
-        envelope["schema"] != schema
-        or body["schema"] != schema
-        or receipt["schema"] != expected["schema"]
-        or receipt["actor"] != expected["actor"]
-        or receipt["signable_input"] != expected["signable_input"]
-        or receipt["payload_digest"] != expected["payload_digest"]
-        or receipt["payload_bytes"] != expected["payload_bytes"]
-        or signature["algorithm"] != "ed25519"
-        or signature["keyid"] != sha256_hex(public)
-        or signature["public_key"] != _b64e(public)
-    ):
-        raise ValueError("Janitor receipt binding differs from the trusted input")
-    try:
-        key.verify(
-            _b64d(signature["sig"], "signature"),
-            expected["signable_input"].encode("utf-8"),
-        )
-    except InvalidSignature:
-        raise ValueError("Janitor signature verification failed") from None
-    return body
 
 
 def _janitor_body(kind: str, **fields: Any) -> dict:
@@ -892,29 +823,6 @@ def _janitor_lineage(root: Path, path: str) -> dict:
     }
 
 
-def _janitor_selected(
-    root: Path, *, staged: bool, base: str | None
-) -> list[tuple[str, str]]:
-    head = _janitor_head(root)
-    if head is None and not staged:
-        raise ValueError("Janitor guard needs a commit, or --staged")
-    if staged:
-        inventory = _janitor_git(root, "ls-files", "--stage", "-z")
-        selected = _janitor_git(
-            root, "diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z"
-        )
-    else:
-        inventory = _janitor_git(root, "ls-tree", "-r", "-z", head)
-        selected = _janitor_changed(root, base, head) if base else None
-    names = set(selected.split(b"\0")) if selected is not None else None
-    entries = (_janitor_blob(item, staged) for item in inventory.split(b"\0") if item)
-    return sorted(
-        item
-        for item in entries
-        if item and (names is None or item[0].encode("utf-8") in names)
-    )
-
-
 def _janitor_commit(root: Path, revision: str) -> str:
     return (
         _janitor_git(
@@ -923,20 +831,6 @@ def _janitor_commit(root: Path, revision: str) -> str:
         .decode()
         .strip()
     )
-
-
-def _janitor_changed(root: Path, base: str, head: str) -> bytes:
-    return _janitor_git(
-        root, "diff", "--name-only", "--diff-filter=ACMR", "-z", base, head, "--"
-    )
-
-
-def _janitor_blob(entry: bytes, staged: bool) -> tuple[str, str] | None:
-    prefix, path = entry.split(b"\t", 1)
-    fields = prefix.decode("ascii").split()
-    if fields[0] not in {"100644", "100755"} or (staged and fields[2] != "0"):
-        return None
-    return path.decode("utf-8"), fields[1 if staged else 2]
 
 
 def _janitor_sandbox_git() -> dict:
@@ -1827,132 +1721,6 @@ def _janitor_history_scan(root: Path, snapshot: bytes) -> dict:
     }
 
 
-def _janitor_scope_binding(selection: list, *, staged: bool, base: str | None) -> dict:
-    from . import canonical_sha
-    from .the_janitor_core import _RULESET_NAMES, _SKIP_PARTS
-
-    def excluded(path: Path) -> bool:
-        return bool(
-            _SKIP_PARTS.intersection(path.parts[:-1])
-            or _RULESET_NAMES.search(path.name)
-        )
-
-    return {
-        "scope": "index" if staged else "diff" if base else "tree",
-        "base": base,
-        "selection_sha256": canonical_sha(selection),
-        "policy_excluded_paths": [
-            name for name, _ in selection if excluded(Path(name))
-        ],
-        "classifier_policy": "source-role-v3",
-    }
-
-
-def _janitor_release_worktree_clean(root: Path) -> bool:
-    if _janitor_git(root, "status", "--porcelain", "-z", "--untracked-files=no"):
-        return False
-    entries = _janitor_git(root, "ls-files", "-v", "-z").split(b"\0")
-    return not any(entry[:1].islower() or entry.startswith(b"S ") for entry in entries)
-
-
-def _janitor_release_receipt(
-    root: Path, path: Path, expected_sha256: str
-) -> tuple[dict, str]:
-    import os
-
-    from . import CodedRuntimeError, sha256_hex
-    from .enterprise_receipts import _json_loads
-
-    configured = os.getenv("FACTORY_JANITOR_PUBLIC_KEY")
-    public_key = _janitor_trust(Path(configured) if configured else None)
-    if sha256_hex(_janitor_public(public_key)) != os.getenv(
-        "FACTORY_JANITOR_PUBLIC_KEY_SHA256"
-    ):
-        raise ValueError(
-            "Janitor release evidence requires the operator-pinned public key digest"
-        )
-    with _janitor_inside(root, path).open("rb") as handle:
-        raw = handle.read(32_000_001)
-    if len(raw) > 32_000_000:
-        raise ValueError("Janitor release evidence exceeds its size limit")
-    digest = sha256_hex(raw)
-    if digest != expected_sha256:
-        raise CodedRuntimeError(
-            "JANITOR_RELEASE_RECEIPT_CHANGED",
-            "Restore the approved Janitor receipt or review and reseal the release contract.",
-        )
-    return _janitor_verify(_json_loads(raw), public_key, "guard"), digest
-
-
-def verify_janitor_release_guard(
-    root: Path, path: Path, commit: str, expected_sha256: str
-) -> dict:
-    """Verify a signed observation of the release candidate's committed tree."""
-    from . import CodedRuntimeError
-
-    body, digest = _janitor_release_receipt(root, path, expected_sha256)
-    if (body.get("root"), body.get("head"), _janitor_head(root)) != (
-        str(root),
-        commit,
-        commit,
-    ):
-        raise ValueError(
-            "Janitor release evidence does not match the checkout and candidate"
-        )
-    if not _janitor_release_worktree_clean(root):
-        raise CodedRuntimeError(
-            "JANITOR_RELEASE_WORKTREE_CHANGED",
-            "Use a clean, fully checked-out candidate with no hidden Git index entries.",
-        )
-    if body.get("source") != "committed" or body.get("scope") != "tree":
-        raise ValueError(
-            "Janitor release evidence requires a committed tree observation"
-        )
-    selection = _janitor_selected(root, staged=False, base=None)
-    binding = _janitor_scope_binding(selection, staged=False, base=None)
-    if any(body.get(field) != value for field, value in binding.items()):
-        raise ValueError("Janitor release evidence selection or policy has changed")
-    complete = _janitor_complete_guard(body, selection)
-    return {
-        "complete": complete,
-        "blocked": _janitor_release_findings(body),
-        "receipt_sha256": digest,
-    }
-
-
-def _janitor_release_findings(body: dict) -> bool:
-    findings = body["findings"]
-    if not isinstance(findings, list) or body["blocked"] is not bool(findings):
-        raise ValueError("Janitor release finding state is inconsistent")
-    leads = {
-        (item["path"], item["line"], item["snippet_hash"])
-        for item in body["leads"]
-        if item["tracked_in_git"] is True
-    }
-    if any(
-        (item["classification"], item["code"], item["classifier"])
-        != ("real_secret", "SECURITY_HARDCODED_SECRET", "source-role-v3")
-        or (item["path"], item["line"], item["lead_snippet_hash"]) not in leads
-        for item in findings
-    ):
-        raise ValueError("Janitor release finding lacks a classified source lead")
-    return bool(findings)
-
-
-def _janitor_complete_guard(body: dict, selection: list) -> bool:
-    import re
-
-    return (
-        body.get("state") == "OBSERVED"
-        and body.get("excluded_paths") == []
-        and body.get("classification") in {"CLASSIFIED", "NO_LEADS", "ADVISORY"}
-        and [item["path"] for item in body["inputs"]] == [name for name, _ in selection]
-        and all(
-            re.fullmatch(r"[0-9a-f]{64}", item["sha256"]) for item in body["inputs"]
-        )
-    )
-
-
 def _janitor_guard(
     root: Path,
     *,
@@ -2571,7 +2339,7 @@ def _janitor_hsf_compile(
     executable: str, directory: Path, spec: Path, cases: Path, key_path: Path
 ) -> dict:
     from . import file_sha256
-    from .cli_studio import _decision_proof
+    from .studio_evidence import _decision_proof
 
     options = [
         "compile",

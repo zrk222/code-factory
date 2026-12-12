@@ -233,6 +233,10 @@ def _pre_pr_dependencies_current(
 def _pre_pr_dispatch_check(
     before_dispatch: Callable[[str], bool] | None,
 ) -> Callable[[str], str | None]:
+    if before_dispatch is not None and not callable(before_dispatch):
+        raise SchedulerError(
+            "E_PRE_PR_DISPATCH", "the trusted dispatch check must be callable"
+        )
     lock = Lock()
 
     def check(gate_id: str) -> str | None:
@@ -331,7 +335,7 @@ def _pre_pr_gate_rows(
     schedule: dict,
     *,
     budget: dict | None = None,
-    before_dispatch: Callable[[str], bool] | None = None,
+    dispatch_check: Callable[[str], str | None],
 ) -> tuple[list[dict], list[dict]]:
     checks = {row["id"]: row for row in live["checks"]}
     rows: dict[str, dict] = {}
@@ -347,7 +351,7 @@ def _pre_pr_gate_rows(
         schedule=schedule,
         rows=rows,
         recheck_dependencies=budget is not None,
-        dispatch_check=_pre_pr_dispatch_check(before_dispatch),
+        dispatch_check=dispatch_check,
     )
     position = 0
     while position < len(items):
@@ -650,7 +654,7 @@ def run_pre_pr(
     _pre_pr_output_ownership(live)
     schedule = _pre_pr_observed_schedule(schedule, live)
     budget = _pre_pr_execution_budget(execution_budget, schedule)
-    _pre_pr_validate_dispatch_hook(before_dispatch)
+    dispatch_check = _pre_pr_dispatch_check(before_dispatch)
     source = _source_digest(root)[0]
     oracle = _pre_pr_oracle(root, manifest["oracle"], live["contract_sha256"])
     plan = plan_incremental(root, schedule)
@@ -666,7 +670,7 @@ def run_pre_pr(
         source,
         schedule,
         budget=budget,
-        before_dispatch=before_dispatch,
+        dispatch_check=dispatch_check,
     )
     wall_ns = monotonic_ns() - started
     verification = verify_feature(root, manifest["feature"], strict_release=True)
@@ -951,14 +955,6 @@ def _pre_pr_executable_observation(check: dict) -> dict | None:
         return {"path": str(path), "identity": identity, "sha256": digest}
     except (OSError, ValueError, ProofReuseError):
         return None
-
-
-def _pre_pr_validate_dispatch_hook(before_dispatch: object) -> None:
-    """Require a callable hook before any scheduled gate can be admitted."""
-    if before_dispatch is not None and not callable(before_dispatch):
-        raise SchedulerError(
-            "E_PRE_PR_DISPATCH", "the trusted dispatch check must be callable"
-        )
 
 
 def _pre_pr_observed_schedule(schedule: dict, live: dict) -> dict:

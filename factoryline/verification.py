@@ -16,8 +16,18 @@ import stat
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
-from .assembly import rollup_receipts
-from .contract import Receipt
+from .attribution import rollup_attributions
+from .contract import (
+    Receipt,
+    rollup_receipts,
+    _forge_receipt_lines,
+    _latest_forge_ship,
+    _validated_forge_acceptance,
+    forge_stage_skippable,
+    decision_source,
+    _stage_source_inputs,
+    write_atomic_json,
+)
 from .protocol import ASSEMBLY_STAGE_KEYS, BASE_REQUIRED_MODULES, CONDITIONAL_STAGE_KEYS
 
 
@@ -319,11 +329,6 @@ def _next_verify_action(
 
 def _current_ship_intent(workspace: Path, feature: str, outputs: dict) -> bool:
     """Replay the same native intent and SpecLine evidence checked at ship."""
-    from .assembly import (
-        _forge_receipt_lines,
-        _latest_forge_ship,
-        _validated_forge_acceptance,
-    )
 
     trace = outputs.get("intent_trace") or {}
     latest = _latest_forge_ship(_forge_receipt_lines(workspace, feature) or [])
@@ -344,8 +349,6 @@ def _current_ship_intent(workspace: Path, feature: str, outputs: dict) -> bool:
 
 
 def _stage_source_blockers(workspace, feature, rows, *, strict=False):
-    from .assembly import _stage_source_inputs
-
     blockers = []
     required = {
         "hsf:compile": {"decision", "goldens"},
@@ -432,8 +435,6 @@ def _verify_selected_run(
     sequence = verify_sequence(workspace, feature, run_id, stage_ids)
     if not sequence["ok"]:
         return sequence, sequence["blockers"]
-
-    from .assembly import rollup_attributions
 
     rows = rollup_attributions(sequence["stages"])["stages"]
     by_module = _stages_by_module(rows)
@@ -715,8 +716,6 @@ def _assembly_pause_path(root, feature):
 
 
 def _save_assembly_pause(root, feature, report, *, active=False):
-    from .contract import write_atomic_json
-
     path = _assembly_pause_path(root, feature)
     hold = (
         active
@@ -1057,7 +1056,6 @@ def _assembly_scope_requirements(root, feature):
 
 def _conditional_inputs_present(root, feature, stage) -> bool | None:
     """Whether an input-gated stage has its input; None for stages that are not input-gated."""
-    from .assembly import decision_source
 
     checks = {
         ("specline", "evidence"): lambda: (
@@ -1072,8 +1070,6 @@ def _conditional_inputs_present(root, feature, stage) -> bool | None:
 
 
 def _stage_applies(root, feature, stage) -> bool:
-    from .assembly import forge_stage_skippable
-
     if stage.stage_id == "prestige:states":
         return stage.required
     if forge_stage_skippable(root, feature, stage)[0]:

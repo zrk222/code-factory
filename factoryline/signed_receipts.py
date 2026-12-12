@@ -32,6 +32,19 @@ import sys
 from typing import Sequence
 
 from .enterprise_receipts import _json_loads
+from .repo_coordination import (
+    _janitor_head,
+    _janitor_selected,
+    run_workspace_git,
+    workspace_path_without_links,
+)
+from .the_janitor_core import (
+    SCHEMA_BASE as JANITOR_SCHEMA_BASE,
+    _janitor_complete_guard,
+    _janitor_release_findings,
+    _janitor_scope_binding,
+    receipt_payload,
+)
 from . import PrefixedCodedRuntimeError
 
 RESULT_SCHEMA = "factory.sigstore.result.v1"
@@ -850,3 +863,121 @@ def verify_receipt_mutations(root: Path, out: Path | None = None) -> dict[str, A
     }
     _write(output, receipt)
     return {**receipt, "path": str(output.resolve())}
+
+
+def _janitor_public(key: Any) -> bytes:
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+    return key.public_bytes(Encoding.Raw, PublicFormat.Raw)
+
+
+def _janitor_trust(path: Path | None) -> Any:
+    from .enterprise_receipts import _load_public_key
+
+    if path is None:
+        raise ValueError("An independently pinned Ed25519 public key is required")
+    return _load_public_key(path.read_text(encoding="ascii").strip())
+
+
+def _janitor_verify(envelope: dict, key: Any, kind: str) -> dict:
+    from cryptography.exceptions import InvalidSignature
+
+    from . import sha256_hex
+    from .enterprise_receipts import _b64d, _b64e
+
+    body = envelope["body"]
+    receipt = envelope["receipt"]
+    signature = envelope["signature"]
+    public = _janitor_public(key)
+    expected = receipt_payload(body, actor=body["actor"])
+    schema = f"{JANITOR_SCHEMA_BASE}.{kind}.v1"
+    if (
+        envelope["schema"] != schema
+        or body["schema"] != schema
+        or receipt["schema"] != expected["schema"]
+        or receipt["actor"] != expected["actor"]
+        or receipt["signable_input"] != expected["signable_input"]
+        or receipt["payload_digest"] != expected["payload_digest"]
+        or receipt["payload_bytes"] != expected["payload_bytes"]
+        or signature["algorithm"] != "ed25519"
+        or signature["keyid"] != sha256_hex(public)
+        or signature["public_key"] != _b64e(public)
+    ):
+        raise ValueError("Janitor receipt binding differs from the trusted input")
+    try:
+        key.verify(
+            _b64d(signature["sig"], "signature"),
+            expected["signable_input"].encode("utf-8"),
+        )
+    except InvalidSignature:
+        raise ValueError("Janitor signature verification failed") from None
+    return body
+
+
+def _janitor_release_worktree_clean(root: Path) -> bool:
+    if run_workspace_git(root, "status", "--porcelain", "-z", "--untracked-files=no"):
+        return False
+    entries = run_workspace_git(root, "ls-files", "-v", "-z").split(b"\0")
+    return not any(entry[:1].islower() or entry.startswith(b"S ") for entry in entries)
+
+
+def _janitor_release_receipt(
+    root: Path, path: Path, expected_sha256: str
+) -> tuple[dict, str]:
+    from . import CodedRuntimeError, sha256_hex
+
+    configured = os.getenv("FACTORY_JANITOR_PUBLIC_KEY")
+    public_key = _janitor_trust(Path(configured) if configured else None)
+    if sha256_hex(_janitor_public(public_key)) != os.getenv(
+        "FACTORY_JANITOR_PUBLIC_KEY_SHA256"
+    ):
+        raise ValueError(
+            "Janitor release evidence requires the operator-pinned public key digest"
+        )
+    with workspace_path_without_links(root, path).open("rb") as handle:
+        raw = handle.read(32_000_001)
+    if len(raw) > 32_000_000:
+        raise ValueError("Janitor release evidence exceeds its size limit")
+    digest = sha256_hex(raw)
+    if digest != expected_sha256:
+        raise CodedRuntimeError(
+            "JANITOR_RELEASE_RECEIPT_CHANGED",
+            "Restore the approved Janitor receipt or review and reseal the release contract.",
+        )
+    return _janitor_verify(_json_loads(raw), public_key, "guard"), digest
+
+
+def verify_janitor_release_guard(
+    root: Path, path: Path, commit: str, expected_sha256: str
+) -> dict:
+    """Verify a signed observation of the release candidate's committed tree."""
+    from . import CodedRuntimeError
+
+    body, digest = _janitor_release_receipt(root, path, expected_sha256)
+    if (body.get("root"), body.get("head"), _janitor_head(root)) != (
+        str(root),
+        commit,
+        commit,
+    ):
+        raise ValueError(
+            "Janitor release evidence does not match the checkout and candidate"
+        )
+    if not _janitor_release_worktree_clean(root):
+        raise CodedRuntimeError(
+            "JANITOR_RELEASE_WORKTREE_CHANGED",
+            "Use a clean, fully checked-out candidate with no hidden Git index entries.",
+        )
+    if body.get("source") != "committed" or body.get("scope") != "tree":
+        raise ValueError(
+            "Janitor release evidence requires a committed tree observation"
+        )
+    selection = _janitor_selected(root, staged=False, base=None)
+    binding = _janitor_scope_binding(selection, staged=False, base=None)
+    if any(body.get(field) != value for field, value in binding.items()):
+        raise ValueError("Janitor release evidence selection or policy has changed")
+    complete = _janitor_complete_guard(body, selection)
+    return {
+        "complete": complete,
+        "blocked": _janitor_release_findings(body),
+        "receipt_sha256": digest,
+    }

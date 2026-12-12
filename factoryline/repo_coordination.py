@@ -1,9 +1,10 @@
-"""Read-only, pinned-head coordination plans for several local repositories."""
+"""Local repository boundaries and read-only, pinned-head coordination plans."""
 
 from __future__ import annotations
 
 
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -33,6 +34,53 @@ AUTHORITY = {
 
 class RepoCoordinationError(CodedError):
     pass
+
+
+def run_workspace_git(root: Path, *arguments: str, **options: Any) -> bytes:
+    """Run a bounded Git command without replacement objects."""
+    result = subprocess.run(
+        ["git", "--no-replace-objects", "-C", str(root), *arguments],
+        capture_output=True,
+        timeout=30,
+        **options,
+    )
+    if result.returncode:
+        raise ValueError(f"Janitor Git operation failed: {arguments[0]}")
+    return result.stdout
+
+
+def is_workspace_link(path: Path) -> bool:
+    stat = path.lstat()
+    return path.is_symlink() or bool(getattr(stat, "st_file_attributes", 0) & 0x400)
+
+
+def workspace_path_without_links(
+    root: Path, path: Path, *, missing: bool = False
+) -> Path:
+    """Check workspace containment without following links or junctions."""
+    current = path if path.is_absolute() else root / path
+    relative = current.relative_to(root)
+    if ".." in relative.parts:
+        raise ValueError("Janitor path escapes its workspace")
+    cursor = root
+    for part in relative.parts:
+        cursor = cursor / part
+        try:
+            if is_workspace_link(cursor):
+                raise ValueError("Janitor cannot follow symbolic links or junctions")
+        except FileNotFoundError:
+            if not missing:
+                raise
+    return current
+
+
+def git_environment_without_overrides() -> dict[str, str]:
+    """Copy the process environment without Git overrides."""
+    return {
+        key: value
+        for key, value in os.environ.items()
+        if not key.upper().startswith("GIT_")
+    }
 
 
 def _path(value: object, label: str) -> str:
@@ -328,3 +376,47 @@ def repo_coordination_template() -> dict[str, Any]:
             ],
         },
     }
+
+
+def _janitor_head(root: Path) -> str | None:
+    try:
+        return run_workspace_git(root, "rev-parse", "--verify", "HEAD").decode().strip()
+    except ValueError:
+        return None
+
+
+def _janitor_selected(
+    root: Path, *, staged: bool, base: str | None
+) -> list[tuple[str, str]]:
+    head = _janitor_head(root)
+    if head is None and not staged:
+        raise ValueError("Janitor guard needs a commit, or --staged")
+    if staged:
+        inventory = run_workspace_git(root, "ls-files", "--stage", "-z")
+        selected = run_workspace_git(
+            root, "diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z"
+        )
+    else:
+        inventory = run_workspace_git(root, "ls-tree", "-r", "-z", head)
+        selected = _janitor_changed(root, base, head) if base else None
+    names = set(selected.split(b"\0")) if selected is not None else None
+    entries = (_janitor_blob(item, staged) for item in inventory.split(b"\0") if item)
+    return sorted(
+        item
+        for item in entries
+        if item and (names is None or item[0].encode("utf-8") in names)
+    )
+
+
+def _janitor_changed(root: Path, base: str, head: str) -> bytes:
+    return run_workspace_git(
+        root, "diff", "--name-only", "--diff-filter=ACMR", "-z", base, head, "--"
+    )
+
+
+def _janitor_blob(entry: bytes, staged: bool) -> tuple[str, str] | None:
+    prefix, path = entry.split(b"\t", 1)
+    fields = prefix.decode("ascii").split()
+    if fields[0] not in {"100644", "100755"} or (staged and fields[2] != "0"):
+        return None
+    return path.decode("utf-8"), fields[1 if staged else 2]
