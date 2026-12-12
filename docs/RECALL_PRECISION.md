@@ -9,7 +9,7 @@ Strict fix-hunk recall uses all registered cases. Intervals are Wilson 95%.
 | Cohort | Scored / registered | Baseline | Sink coverage | Static union |
 | --- | --- | --- | --- | --- |
 | Q9 | 95/102 | 10/102 (9.8%, 5.4–17.1%) | 57/102 (55.9%, 46.2–65.1%) | 57/102 (55.9%, 46.2–65.1%) |
-| Q9 repository-disjoint | 50/53 | 5/53 (9.4%, 4.1–20.2%) | 28/53 (52.8%, 39.7–65.6%) | 28/53 (52.8%, 39.7–65.6%) |
+| Q9 repository-disjoint | 50/53 | 5/53 (9.4%, 4.1–20.3%) | 28/53 (52.8%, 39.7–65.6%) | 28/53 (52.8%, 39.7–65.6%) |
 | Post-cutoff | 27/29 | 3/29 (10.3%, 3.6–26.4%) | 15/29 (51.7%, 34.4–68.6%) | 17/29 (58.6%, 40.7–74.5%) |
 
 The sink lane emitted 2,718 changed-file alerts in Q9 and 767 in the post-cutoff cohort. Both cohorts had zero unreadable reports. [The result receipt](evidence/heldout-recall-results-20261211-q9-ci.json) includes deleted-line recall, score digests, and execution details.
