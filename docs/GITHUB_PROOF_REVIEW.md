@@ -205,3 +205,100 @@ contact anyone on a user's behalf.
 
 For the local source facts, see [Diff-to-Proof Review](DIFF_TO_PROOF_REVIEW.md).
 For larger independent evidence checks, see [Verifier Plane](VERIFIER_PLANE.md).
+
+## GitHub first run and red-team scoreboard
+
+Two GitHub-native views. Both use only the GitHub CLI (`gh`), the built-in
+Actions token, PR comments, check runs, job summaries and artifacts. They need
+no other service and no extra secret.
+
+### New to building apps: `factory launch`
+
+```text
+factory launch "a booking app for my yoga studio"         # dry run: shows every step
+factory launch "a booking app for my yoga studio" --yes   # does it
+```
+
+`--yes` does the following, stopping at the first failed step with a plain fix:
+
+1. Builds the app (`factory app from-prompt`, React + FastAPI + SQLite by default).
+2. Adds `.github/workflows/factory-first-run.yml`, one direct unit test
+   (`tests/test_first_run.py`) and a `.gitignore`.
+3. Creates a **private** GitHub repo (`--public` to opt in) with a README-only
+   `main`, so the whole app shows up in the first PR.
+4. Pushes the app to `first-app` and opens a PR labelled `factory-first-run`.
+
+On that PR the workflow runs the tests, runs a break test (First Proof changes
+one line of a handler and checks that a test fails) and runs the security
+sensors. It then posts one report card as a sticky comment and as the job
+summary. The card shows what was built, a diagram of the app, and each check
+in plain words. A check that did not run says "not checked". The card says
+"checks pass" only when the tests passed.
+
+Run `gh pr checks --watch` to follow it and `gh pr view --web` to open it.
+
+### High-output developers: the red-team scoreboard
+
+`.github/workflows/factory-redteam.yml` runs four adversarial lanes on every
+same-repository PR:
+
+| Lane | What it tries |
+|---|---|
+| Sabotage | `factory first-proof --since <fork point>` breaks one changed line; a test must fail |
+| Security sensors | 24 risky-pattern rules (PHP, TS/JS, Ruby, Go) over changed files only |
+| Scope boundary | `factory change scope-check` repository boundaries |
+| RED-TEAM MCP | Security-Check MCP jobs (`job_submit` → `job_report` over MCP `tools/call`) against your running app |
+
+The RED-TEAM MCP lane calls the private Security-Check MCP server through
+`factory redteam` wiring (`factory redteam wire`). It only probes loopback or
+private addresses, so it runs where your app and the server run:
+
+```text
+factory github redteam run --base origin/main --head HEAD --repo OWNER/REPO --pr N \
+  --mcp-target http://127.0.0.1:8000 --mcp-tool header_strike --mcp-tool injection_lint --publish
+```
+
+`--mcp-save report.json` keeps the combined brief, and `--mcp-report report.json`
+reuses it. Hosted runners have no RED-TEAM server or key, so in CI this lane
+shows "not checked" unless a saved report is passed in.
+
+Results appear three ways:
+
+- **One sticky comment** with a pass/fail headline, a lane table and a
+  *Findings → fix* table. Each finding links to the exact line at the PR head
+  and gives a one-line fix and a jump command (`gh pr checkout N && code -g file:line`).
+  On the next push, findings that disappeared are shown struck through as
+  fixed in that commit.
+- **One check run per lane** (`Red team / sabotage`, `Red team / security sensors`,
+  `Red team / scope`, `Red team / red-team mcp`). Sensor findings are inline annotations on the Files
+  changed tab.
+- **The job summary** and a `redteam-scoreboard` artifact with the raw evidence.
+
+The scoreboard is advisory: lanes with problems conclude `neutral`. To block
+merges instead, set the repository variable `FACTORY_REDTEAM_BLOCKING=true`.
+Failed lanes then conclude `failure`.
+
+A lane that should have run but did not (for example First Proof found no test
+to break) concludes `neutral` and reads "not checked"; it never shows as passed.
+To fail those too, set `FACTORY_REDTEAM_STRICT=true`. Lanes that do not apply,
+such as sensors on a change with no PHP, TS/JS, Ruby or Go files, stay `skipped`.
+Findings count as fixed only when the lane that found them ran again.
+
+Every morning, run:
+
+```text
+factory github redteam today
+```
+
+It lists your open PRs, puts the ones that need a fix first, and prints the
+top finding with the command that opens it.
+
+### Limits
+
+- The sensors are single-line patterns with unmeasured precision. Treat
+  findings as leads, not verdicts.
+- The break test checks one changed line against one test. It shows
+  "not checked" when no test calls a changed function directly.
+- The generated first-run workflow installs the Code Factory version that
+  created it from PyPI. Until a release includes `factory github report-card`,
+  pin a newer version in that workflow.

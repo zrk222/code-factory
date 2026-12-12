@@ -1888,3 +1888,164 @@ def test_all_scoped_command_schemas_match_full_registry():
         assert _parser_action_schema(group[name]) == _parser_action_schema(
             full[name]
         ), name
+
+
+# --- factory launch / github redteam / github report-card ---
+
+
+from factoryline.cli import main  # noqa: E402
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _git(root: Path, *args: str, stdin: str | None = None) -> str:
+    return subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True, input=stdin).stdout.strip()
+
+
+def _commit(repo: Path, message: str) -> str:
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@e", "commit", "-qm", message)
+    return _git(repo, "rev-parse", "HEAD")
+
+
+def test_launch_without_yes_is_a_dry_run_that_creates_nothing(tmp_path, capsys):
+    code = main(["launch", "a booking app for my yoga studio", "--out", str(tmp_path)])
+    assert code == 0
+    out = capsys.readouterr().out
+    assert "nothing runs until you add --yes" in out
+    assert "gh repo create booking-app-my-yoga-studio --private" in out
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_launch_json_plan_honours_public_opt_in(tmp_path, capsys):
+    assert main(["launch", "a habit tracker", "--out", str(tmp_path), "--public", "--json"]) == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert plan["visibility"] == "public" and plan["schema"] == "factory.github-launch.v1"
+
+
+def test_redteam_run_scores_a_local_diff_without_github(tmp_path, capsys):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    (repo / "README.md").write_text("x\n", encoding="utf-8")
+    base = _commit(repo, "base")
+    (repo / "merge.ts").write_text("export const m = (a, b) => deepMerge(a, b)\n", encoding="utf-8")
+    head = _commit(repo, "head")
+    scope = tmp_path / "scope.json"
+    scope.write_text(json.dumps({"schema": "factory.repository_scope_review.v1", "state": "clear"}), encoding="utf-8")
+    out_md = tmp_path / "board.md"
+    code = main(["github", "redteam", "run", "--root", str(repo), "--base", base, "--head", head,
+                 "--repo", "octo/shop", "--pr", "5", "--scope", str(scope), "--out", str(out_md), "--json"])
+    assert code == 0  # advisory by default
+    state = json.loads(capsys.readouterr().out)
+    assert [lane["verdict"] for lane in state["lanes"]] == ["skip", "fail", "pass", "skip"]
+    assert state["findings"][0]["uri"] == "merge.ts"
+    assert "merge.ts:1" in out_md.read_text(encoding="utf-8")
+
+
+def test_redteam_run_blocking_exits_nonzero_on_a_failed_lane(tmp_path, capsys):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    (repo / "README.md").write_text("x\n", encoding="utf-8")
+    base = _commit(repo, "base")
+    (repo / "a.ts").write_text("eval(x)\n", encoding="utf-8")
+    head = _commit(repo, "head")
+    code = main(["github", "redteam", "run", "--root", str(repo), "--base", base, "--head", head,
+                 "--repo", "octo/shop", "--pr", "5", "--blocking"])
+    assert code == 1
+    assert "to fix" in capsys.readouterr().out
+
+
+def test_report_card_command_writes_markdown(tmp_path, capsys):
+    app = tmp_path / "app"
+    (app / "backend").mkdir(parents=True)
+    (app / "backend" / "main.py").write_text('@app.get("/healthz")\ndef healthz():\n    return {}\n', encoding="utf-8")
+    junit = tmp_path / "junit.xml"
+    junit.write_text('<testsuite tests="1" failures="0" errors="0" skipped="0"/>', encoding="utf-8")
+    out_md = tmp_path / "card.md"
+    code = main(["github", "report-card", "--root", str(app), "--junit", str(junit), "--out", str(out_md)])
+    assert code == 0
+    assert "its checks pass" in out_md.read_text(encoding="utf-8")
+    assert "its checks pass" in capsys.readouterr().out
+
+
+def test_help_for_new_commands_keeps_implementations_unloaded():
+    code = (
+        "import sys; from factoryline.cli import _build_parser; _build_parser().format_help(); "
+        "assert not {'factoryline.app_builder', 'factoryline.github_proof_review', 'factoryline.security_sensors.core'} & sys.modules.keys()"
+    )
+    result = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+
+
+def test_redteam_run_calls_the_red_team_mcp_through_the_bridge(tmp_path, capsys, monkeypatch):
+    from factoryline import redteam_bridge as rb
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    (repo / "README.md").write_text("x\n", encoding="utf-8")
+    base = _commit(repo, "base")
+    (repo / "README.md").write_text("y\n", encoding="utf-8")
+    head = _commit(repo, "head")
+    calls = []
+
+    def fake_submit(workspace, tool, arguments=None, **kw):
+        calls.append(("job_submit", tool, arguments))
+        return {"state": "OK", "result": {"job_id": f"job-{tool}"}}
+
+    def fake_report(workspace, job_id, **kw):
+        calls.append(("job_report", job_id, kw.get("wait")))
+        return {"state": "OK", "result": {"status": "DONE", "findings": [
+            {"severity": "MEDIUM", "title": f"finding from {job_id}", "fix": "do x"}]}}
+
+    monkeypatch.setattr(rb, "submit_job", fake_submit)
+    monkeypatch.setattr(rb, "fetch_report", fake_report)
+    out = tmp_path / "mcp.json"
+    code = main(["github", "redteam", "run", "--root", str(repo), "--base", base, "--head", head,
+                 "--repo", "octo/shop", "--pr", "5", "--mcp-target", "http://127.0.0.1:8000",
+                 "--mcp-tool", "header_strike", "--mcp-tool", "injection_lint", "--mcp-save", str(out), "--json"])
+    assert code == 0
+    state = json.loads(capsys.readouterr().out)
+    assert calls == [("job_submit", "header_strike", {"target": "http://127.0.0.1:8000"}),
+                     ("job_report", "job-header_strike", True),
+                     ("job_submit", "injection_lint", {"target": "http://127.0.0.1:8000"}),
+                     ("job_report", "job-injection_lint", True)]
+    mcp_lane = state["lanes"][-1]
+    assert (mcp_lane["id"], mcp_lane["label"]) == ("mcp", "2 findings")
+    assert json.loads(out.read_text(encoding="utf-8"))["result"]["findings"]  # reusable via --mcp-report
+
+
+def test_redteam_run_without_mcp_reports_the_lane_as_not_checked(tmp_path, capsys):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    (repo / "README.md").write_text("x\n", encoding="utf-8")
+    base = _commit(repo, "base")
+    (repo / "README.md").write_text("y\n", encoding="utf-8")
+    head = _commit(repo, "head")
+    assert main(["github", "redteam", "run", "--root", str(repo), "--base", base, "--head", head,
+                 "--repo", "octo/shop", "--pr", "5", "--json"]) == 0
+    lane = json.loads(capsys.readouterr().out)["lanes"][-1]
+    assert (lane["id"], lane["verdict"]) == ("mcp", "skip")
+
+
+def test_redteam_run_ignores_base_branch_changes_after_the_branch_point(tmp_path, capsys):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    (repo / "README.md").write_text("x\n", encoding="utf-8")
+    fork = _commit(repo, "base")
+    _git(repo, "checkout", "-q", "-b", "feature")
+    (repo / "README.md").write_text("y\n", encoding="utf-8")
+    head = _commit(repo, "feature")
+    _git(repo, "checkout", "-q", "main")
+    (repo / "other.ts").write_text("eval(x)\n", encoding="utf-8")
+    main_tip = _commit(repo, "main moved on")
+    assert fork != main_tip
+    assert main(["github", "redteam", "run", "--root", str(repo), "--base", main_tip, "--head", head,
+                 "--repo", "octo/shop", "--pr", "5", "--json"]) == 0
+    state = json.loads(capsys.readouterr().out)
+    assert state["findings"] == []

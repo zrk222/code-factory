@@ -549,6 +549,8 @@ def _success_exit_code(a, payload: dict) -> int:
 
 def run(a) -> int:
     """Run bounded GitHub reads/local intake or compile advisory proof."""
+    if a.github_cmd in {"redteam", "report-card"}:
+        return run_redteam_or_card(a)
     if a.github_cmd == "babysit":
         return _run_babysit(a)
     if a.github_cmd in {"workflow-sync", "workflow-history"}:
@@ -624,3 +626,152 @@ def _run_workflow_sync(a) -> int:
         print("next action: " + "; ".join(payload["next_actions"]))
         print("GitHub read; local workflow state persisted; no agent dispatch or merge")
     return 0
+
+
+# --- factory github redteam / report-card ----------------------------------
+
+
+def run_redteam_or_card(a) -> int:
+    """Dispatch the new ``factory github`` subcommands."""
+    from .redteam_bridge import GitHubCommandError
+
+    try:
+        if a.github_cmd == "report-card":
+            return _report_card(a)
+        if a.redteam_cmd == "today":
+            from .redteam_bridge import run_command
+            from .redteam_bridge import load_today
+
+            _emit(load_today(run_command))
+            return 0
+        return _redteam_run(a)
+    except GitHubCommandError as exc:
+        print(f"GitHub CLI failed: {exc}", file=sys.stderr)
+        return 2
+    except OSError as exc:
+        print(f"Could not read or write a file: {exc}", file=sys.stderr)
+        return 2
+
+
+def _load(path: Path | None):
+    if not path:
+        return None
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _changed_files(root: Path, base: str, head: str) -> list[str]:
+    from .redteam_bridge import GitHubCommandError, run_command
+
+    code, out, err = run_command(
+        # Three dots: only what the PR changed since it branched, not later base-branch commits.
+        ["git", "diff", "--name-only", "--diff-filter=ACMR", f"{base}...{head}"], cwd=str(root)
+    )
+    if code != 0:
+        raise GitHubCommandError(err.strip() or "git diff failed")
+    return [line.strip() for line in out.splitlines() if line.strip()]
+
+
+def _mcp_jobs(root: Path, target: str, tools: list[str], wait_s: float) -> dict:
+    """Run each tool as a RED-TEAM MCP worker job (job_submit, then job_report)."""
+    from . import redteam_bridge as bridge
+
+    findings: list = []
+    for tool in tools:
+        submitted = bridge.submit_job(root, tool, {"target": target})
+        if submitted.get("state") != "OK":
+            return {**submitted, "target": target}
+        result = submitted.get("result") if isinstance(submitted.get("result"), dict) else {}
+        job_id = result.get("job_id") or result.get("id")
+        if not job_id:
+            return {"state": "TOOL_ERROR", "detail": f"{tool}: job_submit returned no job id", "target": target}
+        report = bridge.fetch_report(root, str(job_id), wait=True, max_wait=wait_s)
+        brief = report.get("result") if isinstance(report.get("result"), dict) else {}
+        status = str(brief.get("status") or "DONE").upper()
+        if report.get("state") != "OK" or status != "DONE" or not isinstance(brief.get("findings"), list):
+            return {**report, "target": target}
+        findings.extend(brief["findings"])
+    return {"state": "OK", "tool": "job_report", "target": target,
+            "result": {"status": "DONE", "target": target, "tools": tools, "findings": findings}}
+
+
+def _mcp_report(a, root: Path):
+    """Load a saved RED-TEAM MCP report, or call the MCP now when a target is given."""
+    if a.mcp_report:
+        return _load(a.mcp_report)
+    if not a.mcp_target:
+        return None
+    report = _mcp_jobs(root, a.mcp_target, a.mcp_tool or ["header_strike"], a.mcp_wait_s)
+    if a.mcp_save:
+        Path(a.mcp_save).write_text(json.dumps(report, indent=2), encoding="utf-8")
+    return report
+
+
+def _redteam_run(a) -> int:
+    from .redteam_bridge import append_step_summary, list_comments, run_command
+    from .redteam_bridge import (
+        SENSOR_EXTENSIONS,
+        build_scoreboard,
+        exit_code,
+        lane_sabotage,
+        lane_mcp,
+        lane_scope,
+        lane_sensors,
+        previous_state,
+        publish,
+        render_scoreboard,
+    )
+    from .security_sensors.core import scan_tree
+
+    root = Path(a.root).resolve()
+    changed = _changed_files(root, a.base, a.head)
+    targets = [root / p for p in changed if Path(p).suffix.lower() in SENSOR_EXTENSIONS and (root / p).is_file()]
+    sensor_lane, findings = lane_sensors(scan_tree(root, files=targets), changed)
+    mcp_lane, mcp_findings = lane_mcp(_mcp_report(a, root))
+    lanes = [lane_sabotage(_load(a.first_proof)), sensor_lane, lane_scope(_load(a.scope)), mcp_lane]
+    findings = findings + mcp_findings
+    comments = list_comments(run_command, a.repo, a.pr) if a.publish else None
+    previous = previous_state(a.repo, a.pr, run_command, comments=comments) if a.publish else None
+    state = build_scoreboard(lanes, findings, repo=a.repo, head_sha=a.head, pr=a.pr,
+                             previous=previous, blocking=a.blocking, strict=a.strict)
+    body = render_scoreboard(state)
+    if a.out:
+        Path(a.out).write_text(body, encoding="utf-8")
+    append_step_summary(body)
+    if a.publish:
+        publish(state, run_command, comments=comments)
+    _show(state, a.json, body)
+    return exit_code(state)
+
+
+def _report_card(a) -> int:
+    from .app_builder import collect_report_facts, publish_report_card, render_report_card
+    from .redteam_bridge import append_step_summary, run_command
+
+    facts = collect_report_facts(Path(a.root), junit=a.junit, first_proof=a.first_proof,
+                                 duration_s=a.duration_s, run_url=a.run_url)
+    body = render_report_card(facts)
+    if a.out:
+        Path(a.out).write_text(body, encoding="utf-8")
+    append_step_summary(body)
+    if a.publish:
+        if not (a.repo and a.pr):
+            print("--publish needs --repo and --pr", file=sys.stderr)
+            return 2
+        publish_report_card(body, run_command, repo=a.repo, pr=a.pr)
+    _emit(body)
+    return 0
+
+
+def _emit(text: str) -> None:
+    from .cli_app import _emit as emit
+
+    emit(text)
+
+
+def _show(payload, as_json: bool, text: str) -> None:
+    from .cli_app import _show as show
+
+    show(payload, as_json, text)

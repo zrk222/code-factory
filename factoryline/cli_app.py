@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sys
+
 import json
 from pathlib import Path
 
@@ -40,3 +42,34 @@ def run(a) -> int:
         for command in result["next_commands"]:
             print(f"  {command}")
     return 0
+
+
+# --- factory launch --------------------------------------------------------
+
+
+def _emit(text: str) -> None:
+    """Print text that may hold emoji, even on a legacy Windows console code page."""
+    try:
+        sys.stdout.write(text)
+    except UnicodeEncodeError:
+        sys.stdout.flush()
+        sys.stdout.buffer.write(text.encode("utf-8"))
+    sys.stdout.flush()
+
+
+def _show(payload, as_json: bool, text: str) -> None:
+    _emit(json.dumps(payload, indent=2) + "\n" if as_json else text)
+
+
+def run_launch(a) -> int:
+    """Dispatch ``factory launch``."""
+    from .app_builder import execute_launch, plan_launch, render_plan, render_result
+    from .redteam_bridge import run_command
+
+    plan = plan_launch(a.idea, base_dir=Path(a.out).resolve(), name=a.name, stack=a.stack, public=a.public)
+    if not a.yes:
+        _show(plan, a.json, render_plan(plan))
+        return 0
+    result = execute_launch(plan, run_command)
+    _show(result, a.json, render_result(result))
+    return 0 if result["status"] == "opened" else 1

@@ -522,6 +522,7 @@ def add_github_parser(sub: Any) -> None:
         help="exit non-zero after writing when baseline or high drift needs human action",
     )
     github_assurance.add_argument("--json", action="store_true")
+    add_github_wow_subparsers(github_sub)
 
 
 def add_deep_audit_parser(sub: Any) -> None:
@@ -1549,3 +1550,57 @@ def _add_assemble_subparser(sub: Any) -> None:
         "--release-contract",
         help="explicit release contract path to carry into stage receipts",
     )
+
+
+# --- factory launch / github redteam / github report-card parsers ----------
+
+
+_LAUNCH_STACKS = ("nextjs-fastapi-postgres", "react-fastapi-postgres", "react-fastapi-sqlite")
+
+
+def add_launch_parser(sub: Any) -> None:
+    """Register ``factory launch``."""
+    launch = sub.add_parser("launch", help="turn an app idea into a GitHub repo with a green first PR")
+    launch.add_argument("idea", help="plain-English app idea, in quotes")
+    launch.add_argument("--name", help="repository and folder name (default: from the idea)")
+    launch.add_argument("--stack", default="react-fastapi-sqlite", choices=_LAUNCH_STACKS)
+    launch.add_argument("--out", default=".", help="folder to create the app in (default: here)")
+    launch.add_argument("--public", action="store_true", help="create a public repo (default: private)")
+    launch.add_argument("--yes", action="store_true", help="run the plan; without it nothing is created")
+    launch.add_argument("--json", action="store_true")
+
+
+def add_github_wow_subparsers(github_sub: Any) -> None:
+    """Register ``factory github redteam`` and ``factory github report-card``."""
+    redteam = github_sub.add_parser("redteam", help="red-team scoreboard for pull requests")
+    redteam_sub = redteam.add_subparsers(dest="redteam_cmd", required=True)
+    run = redteam_sub.add_parser("run", help="score one PR diff; optionally post the comment and check runs")
+    run.add_argument("--root", default=".")
+    run.add_argument("--base", required=True, help="base commit SHA")
+    run.add_argument("--head", required=True, help="head commit SHA")
+    run.add_argument("--repo", required=True, help="owner/repository")
+    run.add_argument("--pr", type=int, required=True)
+    run.add_argument("--first-proof", type=Path, help="factory first-proof --json output")
+    run.add_argument("--scope", type=Path, help="factory change scope-check --json output")
+    run.add_argument("--blocking", action="store_true", help="exit 1 when a lane fails")
+    run.add_argument("--strict", action="store_true", help="exit 1 when a lane that applies did not run")
+    run.add_argument("--publish", action="store_true", help="post the sticky comment and check runs with gh")
+    run.add_argument("--out", type=Path, help="also write the comment markdown here")
+    run.add_argument("--json", action="store_true")
+    run.add_argument("--mcp-target", help="loopback/private URL of the running app for the RED-TEAM MCP lane")
+    run.add_argument("--mcp-tool", action="append", help="RED-TEAM MCP tool to run (repeatable; default header_strike)")
+    run.add_argument("--mcp-report", type=Path, help="saved RED-TEAM MCP report JSON (from --mcp-save)")
+    run.add_argument("--mcp-save", type=Path, help="write the combined RED-TEAM MCP report here")
+    run.add_argument("--mcp-wait-s", type=float, default=120.0, help="max seconds to wait for each MCP job")
+    redteam_sub.add_parser("today", help="your open PRs ranked by red-team result (uses gh)")
+
+    card = github_sub.add_parser("report-card", help="first-run report card for a launched app")
+    card.add_argument("--root", default=".")
+    card.add_argument("--junit", type=Path)
+    card.add_argument("--first-proof", type=Path)
+    card.add_argument("--duration-s", type=int)
+    card.add_argument("--run-url")
+    card.add_argument("--repo", help="owner/repository (with --publish)")
+    card.add_argument("--pr", type=int, help="pull request number (with --publish)")
+    card.add_argument("--publish", action="store_true")
+    card.add_argument("--out", type=Path)

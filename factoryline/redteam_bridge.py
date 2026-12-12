@@ -20,6 +20,13 @@ never probes in-process, respects signed engagement scope.
 
 from __future__ import annotations
 
+import base64
+import binascii
+import re
+import subprocess
+from typing import Callable
+from urllib.parse import quote
+
 import ipaddress
 import json
 import os
@@ -826,3 +833,613 @@ def run_cli(args: Any) -> int:
             pass  # An absent or read-only Live workspace must not block delivery.
     print(json.dumps(result, indent=2) if args.json else _render(result))
     return code
+
+
+# --- GitHub publishing (gh CLI seam) ---------------------------------------
+
+
+Runner = Callable[..., "tuple[int, str, str]"]
+BOT_LOGIN = "github-actions[bot]"
+SUBPROCESS_TIMEOUT_S = 120
+
+
+class GitHubCommandError(RuntimeError):
+    """A gh or git command failed; the message is safe to show the user."""
+
+
+def run_command(argv: list[str], *, cwd: str | None = None, stdin: str | None = None) -> tuple[int, str, str]:
+    """Run one local command without a shell and return its exit code and text output."""
+    try:
+        done = subprocess.run(
+            argv,
+            cwd=cwd,
+            input=stdin,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=SUBPROCESS_TIMEOUT_S,
+            check=False,
+        )
+    except FileNotFoundError:
+        return 127, "", f"{argv[0]} is not installed"
+    except subprocess.TimeoutExpired:
+        return 124, "", f"{argv[0]} timed out after {SUBPROCESS_TIMEOUT_S} s"
+    return done.returncode, done.stdout, done.stderr
+
+
+def gh_json(run: Runner, args: list[str], *, payload: dict | None = None):
+    """Call ``gh`` and decode its JSON output; raise with gh's own message on failure."""
+    stdin = json.dumps(payload) if payload is not None else None
+    code, out, err = run(["gh", *args], stdin=stdin)
+    if code != 0:
+        raise GitHubCommandError(err.strip() or f"gh {' '.join(args[:2])} failed")
+    text = out.strip()
+    try:
+        return json.loads(text) if text else None
+    except ValueError as exc:
+        raise GitHubCommandError(f"gh {' '.join(args[:2])} returned non-JSON output") from exc
+
+
+def list_comments(run: Runner, repo: str, pr: int) -> list[dict]:
+    """Return the PR's issue comments (paginated by gh)."""
+    data = gh_json(run, ["api", "--paginate", f"repos/{repo}/issues/{pr}/comments"])
+    return data if isinstance(data, list) else []
+
+
+def find_sticky(comments: list[dict], marker: str) -> dict | None:
+    """Return the bot's comment that starts with ``marker``; ignore anyone else's."""
+    for comment in comments:
+        login = (comment.get("user") or {}).get("login")
+        body = comment.get("body") or ""
+        if login == BOT_LOGIN and body.startswith(marker):
+            return comment
+    return None
+
+
+def upsert_sticky_comment(
+    run: Runner, repo: str, pr: int, marker: str, body: str, *, comments: list[dict] | None = None
+) -> str:
+    """Create or update the single bot comment identified by ``marker``."""
+    existing = find_sticky(comments if comments is not None else list_comments(run, repo, pr), marker)
+    if existing is None:
+        gh_json(run, ["api", "--input", "-", f"repos/{repo}/issues/{pr}/comments"], payload={"body": body})
+        return "created"
+    if existing.get("body") == body:
+        return "unchanged"
+    gh_json(
+        run,
+        ["api", "-X", "PATCH", "--input", "-", f"repos/{repo}/issues/comments/{existing['id']}"],
+        payload={"body": body},
+    )
+    return "updated"
+
+
+def create_check_run(run: Runner, repo: str, payload: dict) -> None:
+    """Create one completed check run on the PR head commit."""
+    gh_json(run, ["api", "--input", "-", f"repos/{repo}/check-runs"], payload=payload)
+
+
+def append_step_summary(markdown: str, path: str | None = None) -> bool:
+    """Append markdown to the Actions job summary when running in Actions."""
+    target = path or os.environ.get("GITHUB_STEP_SUMMARY")
+    if not target:
+        return False
+    with Path(target).open("a", encoding="utf-8") as handle:
+        handle.write(markdown.rstrip() + "\n")
+    return True
+
+
+_CELL_ENTITIES = {"&": "&amp;", "<": "&lt;", ">": "&gt;", "[": "&#91;", "]": "&#93;", "@": "&#64;", "`": "'"}
+
+
+def md_cell(value: object) -> str:
+    """Make untrusted text inert in a one-line markdown table cell.
+
+    No HTML, comments, links, images or @-mentions can be opened from it.
+    """
+    text = str(value).replace("\r", " ").replace("\n", " ")
+    text = "".join(_CELL_ENTITIES.get(ch, ch) for ch in text)
+    return text.replace("|", "\\|")
+
+
+def md_code(value: object) -> str:
+    """Make untrusted text safe inside a single-backtick code span in a table cell."""
+    text = str(value).replace("\r", " ").replace("\n", " ").replace("`", "'")
+    return text.replace("<!--", "<!- -").replace("|", "\\|")
+
+
+# --- Red-team PR scoreboard ------------------------------------------------
+
+
+SCOREBOARD_SCHEMA = "factory.github-redteam.v1"
+MARKER = "<!-- factory-redteam -->"
+_STATE_RE = re.compile(r"^<!-- factory-redteam-state:([A-Za-z0-9+/=]+) -->$", re.MULTILINE)
+MAX_FINDINGS = 50
+CHECK_PREFIX = "Red team / "
+SENSOR_EXTENSIONS = frozenset({".php", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".rb", ".erb", ".go"})
+SEVERITY = {"error": "high", "warning": "medium", "note": "low"}
+_LEVEL_RANK = {"error": 0, "warning": 1, "note": 2}
+LANE_ORDER = ("sabotage", "security sensors", "scope", "red-team mcp")
+SEVERITY_ICON = {"high": "🔴", "medium": "🟠", "low": "🟡"}
+VERDICT_ICON = {"pass": "🟢", "fail": "🔴", "skip": "⚪"}
+LANE_ICON = {"sabotage": "🧨", "sensors": "🛡️", "scope": "🧭", "mcp": "🎯"}
+MCP_LEVEL = {"CRITICAL": "error", "HIGH": "error", "MEDIUM": "warning", "LOW": "note", "INFO": "note"}
+_SAFE_PATH = re.compile(r"^[A-Za-z0-9._/+-]+$")
+ANNOTATION_LEVEL = {"error": "failure", "warning": "warning", "note": "notice"}
+
+# One-line fixes keyed by CWE; every security_sensors rule maps to one of these.
+FIX_HINTS = {
+    "15": "Never call extract() on request data; read the fields you need explicitly.",
+    "78": "Pass arguments as a list with no shell, or allow-list the values first.",
+    "79": "Render as text, or escape/sanitize before inserting HTML.",
+    "89": "Use parameterized queries or the ORM's bound parameters.",
+    "95": "Remove eval/Function; parse data with JSON.parse or a lookup table.",
+    "98": "Include only files from a fixed allow-list, never a request value.",
+    "295": "Keep TLS verification on; trust a CA bundle instead of disabling it.",
+    "327": "Hash passwords with bcrypt, scrypt or Argon2, never md5/sha1.",
+    "347": "Pin the accepted JWT algorithms and never allow 'none'.",
+    "400": "Set ReadHeaderTimeout (and ReadTimeout) on the http.Server.",
+    "502": "Use a safe loader (YAML.safe_load, json) instead of object deserialization.",
+    "1321": "Skip __proto__, constructor and prototype keys while merging.",
+    "1333": "Bound or simplify the nested quantifier, or cap the input length.",
+}
+
+
+def _lane(lane_id: str, check: str, title: str, verdict: str, label: str, detail: str, *, applicable: bool = True) -> dict:
+    return {"id": lane_id, "check": check, "title": title, "verdict": verdict, "label": label, "detail": detail,
+            "applicable": applicable}
+
+
+def _rule_count() -> int:
+    from .security_sensors.core import RULES
+
+    return sum(len(rules) for rules in RULES.values())
+
+
+def _not_checked(lane_id: str, check: str, title: str, why: str) -> dict:
+    return _lane(lane_id, check, title, "skip", "not checked", why)
+
+
+# --- lanes ---------------------------------------------------------------
+
+
+def lane_sabotage(payload: object) -> dict:
+    """Map ``factory first-proof --json`` output to a lane; demos never count."""
+    args = ("sabotage", "sabotage", "Sabotage")
+    if not isinstance(payload, dict):
+        return _not_checked(*args, "First Proof did not produce a result.")
+    if payload.get("schema") == "factory.first-proof.skipped.v1":
+        return _not_checked(*args, md_cell(payload.get("message") or "No changed function had a test to break."))
+    act = payload.get("activation")
+    if not isinstance(act, dict) or act.get("schema") != "factory.first-proof.v1" or act.get("demo") is not False:
+        return _not_checked(*args, "No real First Proof result for this change.")
+    subject = act.get("subject") if isinstance(act.get("subject"), dict) else {}
+    mutation = subject.get("mutation") if isinstance(subject.get("mutation"), dict) else {}
+    what = (
+        f"Changed `{md_code(mutation.get('original', '?'))}` to `{md_code(mutation.get('broken', '?'))}` "
+        f"in {md_cell(subject.get('function', 'a changed function'))}"
+    )
+    test = md_cell(subject.get("test", "its test"))
+    if act.get("marker") == "TEST_CAUGHT_BREAK":
+        return _lane(*args, "pass", "caught", f"{what}; {test} failed, as it should.")
+    if act.get("marker") == "HOLLOW_TEST_DETECTED":
+        return _lane(*args, "fail", "missed", f"{what}; {test} still passed, so it would miss this bug.")
+    return _not_checked(*args, "First Proof finished without a verdict.")
+
+
+def lane_sensors(report: object, changed: list[str]) -> tuple[dict, list[dict]]:
+    """Keep sensor findings in changed files only and map them to a lane."""
+    args = ("sensors", "security sensors", "Security sensors")
+    relevant = [path for path in changed if Path(path).suffix.lower() in SENSOR_EXTENSIONS]
+    if not isinstance(report, dict) or not isinstance(report.get("findings"), list):
+        return _not_checked(*args, "The security sensors did not run."), []
+    if not relevant:
+        return _lane(*args, "skip", "no sensor languages changed", "Sensors cover PHP, TS/JS, Ruby and Go.",
+                     applicable=False), []
+    scanned = report.get("files_scanned")
+    if isinstance(scanned, int) and scanned < len(relevant):
+        return _not_checked(*args, f"Only {scanned} of {len(relevant)} changed file(s) could be scanned."), []
+    wanted = set(changed)
+    findings = [f for f in report["findings"] if isinstance(f, dict) and f.get("uri") in wanted]
+    detail = f"{_rule_count()} risky-pattern rules over {len(relevant)} changed file(s)."
+    if not findings:
+        return _lane(*args, "pass", "clean", detail), []
+    label = f"{len(findings)} finding" + ("s" if len(findings) != 1 else "")
+    return _lane(*args, "fail", label, detail), findings
+
+
+def lane_scope(payload: object) -> dict:
+    """Map ``factory change scope-check --json`` output to a lane."""
+    args = ("scope", "scope", "Scope boundary")
+    if not isinstance(payload, dict) or payload.get("schema") != "factory.repository_scope_review.v1":
+        return _not_checked(*args, "The scope check did not run.")
+    if payload.get("state") == "clear":
+        return _lane(*args, "pass", "pass", "Every changed path is inside the allowed product boundary.")
+    blocked = ", ".join(md_cell(p) for p in (payload.get("blocked_paths") or [])[:5]) or "see the job log"
+    return _lane(*args, "fail", "blocked", f"Outside the allowed boundary: {blocked}.")
+
+
+def _mcp_finding(row: dict, target: str) -> dict:
+    severity = str(row.get("severity") or "MEDIUM").upper()
+    fix = row.get("fix") or row.get("attention") or "No fix returned; see the job report."
+    return {
+        "rule_id": str(row.get("title") or "RED-TEAM finding"),
+        "level": MCP_LEVEL.get(severity, "warning"),
+        "cwe": "",
+        "message": str(row.get("exposure_effect") or row.get("title") or ""),
+        "uri": target,
+        "line": None,
+        "snippet": "",
+        "fix": str(fix),
+        "reproduce": str(row.get("reproduce") or ""),
+        "source": "mcp",
+    }
+
+
+def lane_mcp(report: object) -> tuple[dict, list[dict]]:
+    """Map a RED-TEAM MCP ``job_report`` result (via redteam_bridge) to a lane."""
+    args = ("mcp", "red-team mcp", "RED-TEAM MCP")
+    if not isinstance(report, dict):
+        return _not_checked(*args, "The RED-TEAM MCP did not run. Run it against your app: `factory github redteam run --mcp-target http://127.0.0.1:PORT`."), []
+    state = str(report.get("state") or "")
+    if state == "NOT_WIRED":
+        return _not_checked(*args, "The RED-TEAM MCP is not wired here: run factory redteam wire."), []
+    if state != "OK":
+        detail = md_cell(report.get("detail") or "")
+        return _not_checked(*args, f"RED-TEAM MCP {state or 'error'}. {detail}".strip()), []
+    result = report.get("result") if isinstance(report.get("result"), dict) else {}
+    status = str(result.get("status") or "").upper()
+    if status != "DONE":
+        return _not_checked(*args, f"The RED-TEAM MCP job did not finish (status: {md_cell(status or 'missing')})."), []
+    rows = result.get("findings")
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        return _not_checked(*args, "The RED-TEAM MCP brief was incomplete."), []
+    target = str(result.get("target") or report.get("target") or "the running app")
+    findings = [_mcp_finding(row, target) for row in rows]
+    detail = f"Probed {md_cell(target)} through the Security-Check MCP."
+    if not findings:
+        return _lane(*args, "pass", "clean", detail), []
+    label = f"{len(findings)} finding" + ("s" if len(findings) != 1 else "")
+    return _lane(*args, "fail", label, detail), findings
+
+
+# --- scoreboard ----------------------------------------------------------
+
+
+def _compact(finding: dict) -> dict:
+    keys = ("rule_id", "level", "cwe", "message", "uri", "line", "snippet")
+    compact = {k: finding.get(k) for k in keys}
+    if finding.get("source") == "mcp":
+        compact.update(source="mcp", fix=finding.get("fix"), reproduce=finding.get("reproduce"))
+    return compact
+
+
+def _key(finding: dict) -> tuple:
+    return (finding.get("uri"), finding.get("rule_id"), str(finding.get("snippet", "")).strip())
+
+
+def build_scoreboard(
+    lanes: list[dict],
+    findings: list[dict],
+    *,
+    repo: str,
+    head_sha: str,
+    pr: int,
+    previous: dict | None = None,
+    blocking: bool = False,
+    strict: bool = False,
+) -> dict:
+    """Combine lanes and findings into the state that every view renders.
+
+    A previous finding counts as fixed only when its lane ran again this time.
+    """
+    ranked = sorted(findings, key=lambda f: _LEVEL_RANK.get(str(f.get("level")), 1))
+    current = [_compact(f) for f in ranked[:MAX_FINDINGS]]
+    keys = {_key(f) for f in current}
+    earlier = (previous or {}).get("findings") or []
+    ran = {lane["id"] for lane in lanes if lane["verdict"] in {"pass", "fail"}}
+    fixed = [
+        {**f, "fixed_in": head_sha}
+        for f in earlier
+        if isinstance(f, dict) and _key(f) not in keys
+        and ("mcp" if f.get("source") == "mcp" else "sensors") in ran
+    ]
+    verdicts = {lane["verdict"] for lane in lanes}
+    status = "attention" if "fail" in verdicts else "partial" if "skip" in verdicts else "clear"
+    return {
+        "schema": SCOREBOARD_SCHEMA,
+        "repo": repo,
+        "pr": int(pr),
+        "head_sha": head_sha,
+        "mode": "blocking" if blocking else "advisory",
+        "strict": bool(strict),
+        "status": status,
+        "lanes": lanes,
+        "findings": current,
+        "more_findings": max(0, len(findings) - MAX_FINDINGS),
+        "fixed": fixed[:MAX_FINDINGS],
+    }
+
+
+def fix_hint(finding: dict) -> str:
+    """Return a one-line fix, or a CWE reference for rules without one."""
+    if finding.get("fix"):
+        return md_cell(finding["fix"])
+    cwe = str(finding.get("cwe") or "")
+    hint = FIX_HINTS.get(cwe)
+    if hint:
+        return hint
+    if cwe.isdigit():
+        return f"See [CWE-{cwe}](https://cwe.mitre.org/data/definitions/{cwe}.html) for the fix pattern."
+    return "Review the flagged line."
+
+
+def _to_fix(state: dict) -> int:
+    failed_other = sum(1 for lane in state["lanes"] if lane["verdict"] == "fail" and lane["id"] not in {"sensors", "mcp"})
+    return len(state["findings"]) + state.get("more_findings", 0) + failed_other
+
+
+def _headline(state: dict) -> str:
+    fixed = len(state["fixed"])
+    tail = f" · {fixed} fixed since last push" if fixed else ""
+    if state["status"] == "clear":
+        return f"## 🛡️ Red team: All lanes pass{tail}"
+    if state["status"] == "partial":
+        return f"## 🛡️ Red team: no failures, some lanes not checked{tail}"
+    return f"## 🛡️ Red team: {_to_fix(state)} to fix{tail}"
+
+
+def _lane_table(state: dict) -> list[str]:
+    rows = ["| Lane | Verdict | What it tried |", "|---|---|---|"]
+    for lane in state["lanes"]:
+        icon = LANE_ICON.get(lane["id"], "")
+        verdict = f"{VERDICT_ICON[lane['verdict']]} {md_cell(lane['label'])}"
+        rows.append(f"| {icon} {md_cell(lane['title'])} | {verdict} | {lane['detail']} |")
+    return rows
+
+
+def _mcp_problem(finding: dict) -> str:
+    title, message = md_cell(finding.get("rule_id")), md_cell(finding.get("message"))
+    return title if not message or message == title else f"{title}: {message}"
+
+
+def _finding_rows(state: dict) -> list[str]:
+    repo, sha, pr = state["repo"], state["head_sha"], state["pr"]
+    rows = ["| Severity | Where | Problem | Fix |", "|---|---|---|---|"]
+    for f in state["findings"]:
+        sev = SEVERITY.get(str(f.get("level")), "medium")
+        if f.get("source") == "mcp":
+            repro = f"<br>`{md_code(f['reproduce'])}`" if f.get("reproduce") else ""
+            rows.append(
+                f"| {SEVERITY_ICON[sev]} {sev} | {md_cell(f.get('uri'))} | "
+                f"{_mcp_problem(f)} | {fix_hint(f)}{repro} |"
+            )
+            continue
+        uri, line = str(f.get("uri")), int(f.get("line") or 1)
+        link = f"https://github.com/{repo}/blob/{sha}/{quote(uri)}#L{line}"
+        jump = f"<br>`{jump_command(pr, uri, line)}`" if _SAFE_PATH.match(uri) else ""
+        rows.append(
+            f"| {SEVERITY_ICON[sev]} {sev} | [{md_cell(uri)}:{line}]({link}) | "
+            f"{md_cell(f.get('message'))} (`{md_code(f.get('rule_id'))}`) | {fix_hint(f)}{jump} |"
+        )
+    for f in state["fixed"]:
+        where = f"~~{md_cell(f.get('uri'))}" + (f":{int(f['line'])}~~" if f.get("line") else "~~")
+        rows.append(f"| ✅ fixed | {where} | {md_cell(f.get('message'))} | fixed in `{str(f['fixed_in'])[:7]}` |")
+    return rows
+
+
+def jump_command(pr: int, uri: str, line: int) -> str:
+    """Shell command that checks out the PR and opens the file at the line."""
+    return f"gh pr checkout {int(pr)} && code -g {uri}:{int(line)}"
+
+
+def encode_state(state: dict) -> str:
+    """Embed the state in an HTML comment so the next push can diff against it."""
+    raw = json.dumps(state, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return f"<!-- factory-redteam-state:{base64.b64encode(raw).decode('ascii')} -->"
+
+
+def parse_state(body: str) -> dict | None:
+    """Read the state embedded by ``render_scoreboard``; ``None`` if absent or damaged."""
+    if not isinstance(body, str) or not body.startswith(MARKER):
+        return None
+    matches = _STATE_RE.findall(body)
+    if not matches:
+        return None
+    try:
+        state = json.loads(base64.b64decode(matches[-1], validate=True))
+    except (binascii.Error, ValueError):
+        return None
+    return state if isinstance(state, dict) and state.get("schema") == SCOREBOARD_SCHEMA else None
+
+
+def render_scoreboard(state: dict) -> str:
+    """Render the sticky PR comment (also used as the job summary)."""
+    lines = [MARKER, _headline(state), ""]
+    if state.get("strict"):
+        lines.append("> Strict: a lane that should have run but did not fails the check.")
+    if state["mode"] == "advisory":
+        lines.append("> Advisory: this does not block merging. Set the repo variable `FACTORY_REDTEAM_BLOCKING=true` to block.")
+    else:
+        lines.append("> Blocking: a failed lane fails the check.")
+    lines += ["", *_lane_table(state)]
+    if state["findings"] or state["fixed"]:
+        lines += ["", "### Findings → fix", "", *_finding_rows(state)]
+    if state.get("more_findings"):
+        lines.append(f"\n…and {state['more_findings']} more in the security sensors check run.")
+    lines += [
+        "",
+        f"<sub>Head `{state['head_sha'][:7]}` · each lane is also a check run with inline annotations · Code Factory red team</sub>",
+        encode_state(state),
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def _unchecked(lane: dict) -> bool:
+    return lane["verdict"] == "skip" and lane.get("applicable", True)
+
+
+def exit_code(state: dict) -> int:
+    """Non-zero in blocking mode with a failed lane, or in strict mode with an unchecked lane."""
+    failed = any(lane["verdict"] == "fail" for lane in state["lanes"])
+    unchecked = any(_unchecked(lane) for lane in state["lanes"])
+    return 1 if (state["mode"] == "blocking" and failed) or (state.get("strict") and unchecked) else 0
+
+
+# --- check runs ----------------------------------------------------------
+
+
+def _conclusion(lane: dict, blocking: bool, strict: bool) -> str:
+    """Map a lane to a check-run conclusion; "skipped" only when the lane does not apply."""
+    if lane["verdict"] == "pass":
+        return "success"
+    if lane["verdict"] == "skip":
+        if not lane.get("applicable", True):
+            return "skipped"
+        return "failure" if strict else "neutral"
+    return "failure" if blocking else "neutral"
+
+
+def _annotations(findings: list[dict]) -> list[dict]:
+    notes = []
+    for f in findings[:MAX_FINDINGS]:
+        line = int(f.get("line") or 1)
+        notes.append({
+            "path": str(f.get("uri")),
+            "start_line": line,
+            "end_line": line,
+            "annotation_level": ANNOTATION_LEVEL.get(str(f.get("level")), "warning"),
+            "title": str(f.get("rule_id")),
+            "message": f"{f.get('message')}. Fix: {fix_hint(f)}",
+        })
+    return notes
+
+
+def check_runs(state: dict) -> list[dict]:
+    """One completed check run per lane; findings become inline annotations."""
+    blocking = state["mode"] == "blocking"
+    runs = []
+    for lane in state["lanes"]:
+        output = {"title": f"{lane['title']}: {lane['label']}", "summary": lane["detail"]}
+        file_findings = [f for f in state["findings"] if f.get("source") != "mcp"]
+        if lane["id"] == "sensors" and file_findings:
+            output["annotations"] = _annotations(file_findings)
+        if lane["id"] == "mcp":
+            listed = [f"- {f['rule_id']}: {fix_hint(f)}" for f in state["findings"] if f.get("source") == "mcp"]
+            output["summary"] = "\n".join([lane["detail"], *listed])
+        runs.append({
+            "name": CHECK_PREFIX + lane["check"],
+            "head_sha": state["head_sha"],
+            "status": "completed",
+            "conclusion": _conclusion(lane, blocking, bool(state.get("strict"))),
+            "output": output,
+        })
+    return runs
+
+
+# --- GitHub I/O ----------------------------------------------------------
+
+
+def previous_state(repo: str, pr: int, run: Runner, *, comments: list[dict] | None = None) -> dict | None:
+    """Read the last scoreboard state from the bot's sticky comment."""
+    sticky = find_sticky(comments if comments is not None else list_comments(run, repo, pr), MARKER)
+    return parse_state(sticky["body"]) if sticky else None
+
+
+def publish(state: dict, run: Runner, *, comments: list[dict] | None = None) -> dict:
+    """Post the sticky comment and the per-lane check runs."""
+    runs = check_runs(state)
+    for payload in runs:  # check runs first: a failure here leaves no half-true comment
+        create_check_run(run, state["repo"], payload)
+    action = upsert_sticky_comment(run, state["repo"], state["pr"], MARKER, render_scoreboard(state), comments=comments)
+    return {"comment": action, "check_runs": len(runs)}
+
+
+# --- today board ---------------------------------------------------------
+
+_STATE_ORDER = {"fix": 0, "unchecked": 1, "waiting": 2, "ready": 3}
+_MARK = {"SUCCESS": "✓", "NEUTRAL": "✗", "FAILURE": "✗", "SKIPPED": "–", "UNCHECKED": "?"}
+_BOARD_MARK = {"pass": "SUCCESS", "fail": "FAILURE"}
+
+
+def _board_lanes(board: dict) -> dict:
+    """Lane conclusions from a scoreboard state, which tells unchecked from failed."""
+    lanes = {}
+    for lane in board.get("lanes") or []:
+        if lane.get("verdict") == "skip":
+            lanes[lane["check"]] = "UNCHECKED" if lane.get("applicable", True) else "SKIPPED"
+        else:
+            lanes[lane["check"]] = _BOARD_MARK.get(lane.get("verdict"), "UNCHECKED")
+    return lanes
+
+
+def today_rows(prs: list[dict], boards: dict | None = None) -> list[dict]:
+    """Classify open PRs by their red-team results; PRs to fix come first.
+
+    ``boards`` maps PR numbers to scoreboard states. Check runs alone cannot tell
+    an advisory failure from an unchecked lane (both are neutral).
+    """
+    rows = []
+    for pr in prs:
+        lanes = {}
+        pending = False
+        for item in pr.get("statusCheckRollup") or []:
+            name = str(item.get("name") or "")
+            if not name.startswith(CHECK_PREFIX):
+                continue
+            lanes[name[len(CHECK_PREFIX):]] = str(item.get("conclusion") or "")
+            pending = pending or item.get("status") != "COMPLETED"
+        board = (boards or {}).get(pr.get("number"))
+        if board and not pending:
+            lanes = _board_lanes(board)
+        if any(c in {"NEUTRAL", "FAILURE"} for c in lanes.values()):
+            state = "fix"
+        elif "UNCHECKED" in lanes.values():
+            state = "unchecked"
+        elif not lanes or pending:
+            state = "waiting"
+        else:
+            state = "ready"
+        rows.append({"number": pr.get("number"), "title": str(pr.get("title") or ""), "url": pr.get("url"),
+                     "lanes": lanes, "state": state})
+    return sorted(rows, key=lambda r: (_STATE_ORDER[r["state"]], -int(r["number"] or 0)))
+
+
+def render_today(rows: list[dict], *, login: str, top: dict | None = None, top_pr: int | None = None) -> str:
+    """Render the terminal board shown by ``factory github redteam today``."""
+    if not rows:
+        return f"Red team today · {login}\n\nNo open pull requests by you. Nothing to red-team today.\n"
+    lines = [f"Red team today · {login} · {len(rows)} open PR(s)", ""]
+    tags = {"fix": "← fix first", "unchecked": "some lanes not checked", "waiting": "checks not finished", "ready": "ready"}
+    for i, row in enumerate(rows):
+        ordered = sorted(row["lanes"].items(), key=lambda kv: LANE_ORDER.index(kv[0]) if kv[0] in LANE_ORDER else len(LANE_ORDER))
+        cells = "  ".join(f"{lane} {_MARK.get(c, '?')}" for lane, c in ordered) or "no red-team checks yet"
+        tag = tags[row["state"]] if (row["state"] != "fix" or i == 0) else "needs a fix"
+        lines.append(f"  #{row['number']:<5} {row['title'][:34]:<34} {cells}   {tag}")
+    if top and top_pr:
+        lines += ["", f"Top finding: {top.get('rule_id')} at {top.get('uri')}:{top.get('line')} · {fix_hint(top)}",
+                  f"Next: {jump_command(top_pr, str(top.get('uri')), int(top.get('line') or 1))}"
+                  if _SAFE_PATH.match(str(top.get("uri"))) and top.get("line") else f"Next: gh pr checkout {top_pr}"]
+    return "\n".join(lines) + "\n"
+
+
+def load_today(run: Runner) -> str:
+    """Fetch the signed-in user's open PRs with gh and render the board."""
+    login = (gh_json(run, ["api", "user"]) or {}).get("login", "you")
+    repo = (gh_json(run, ["repo", "view", "--json", "nameWithOwner"]) or {}).get("nameWithOwner")
+    prs = gh_json(run, ["pr", "list", "--author", "@me", "--state", "open", "--limit", "30",
+                        "--json", "number,title,url,statusCheckRollup"]) or []
+    boards = {}
+    if repo:
+        for pr in prs:
+            if any(item.get("conclusion") == "NEUTRAL" for item in pr.get("statusCheckRollup") or []):
+                board = previous_state(repo, pr["number"], run)
+                if board:
+                    boards[pr["number"]] = board
+    rows = today_rows(prs, boards)
+    top = top_pr = None
+    if rows and rows[0]["state"] == "fix":
+        state = boards.get(rows[0]["number"])
+        if state and state.get("findings"):
+            top, top_pr = state["findings"][0], rows[0]["number"]
+    return render_today(rows, login=login, top=top, top_pr=top_pr)
