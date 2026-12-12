@@ -1508,7 +1508,7 @@ def test_import_coupling_oversized_guard_changelog_and_precommit_hooks(tmp_path)
 
     coupling = measure_import_coupling(root / "factoryline")
     assert coupling["module_count"] > 100
-    assert coupling["function_local_imports"] >= 0
+    assert coupling["function_local_imports"] > 0
     assert 1 <= coupling["largest_import_cycle"] <= 111
 
     big = tmp_path / "scratch.json"
@@ -1626,3 +1626,51 @@ def test_import_cache_is_bounded_under_parallel_reads(tmp_path, monkeypatch):
         )
     assert results == [(frozenset({p.stem}), 1) for p in paths] * 4
     assert len(guard._IMPORT_CACHE) == 2
+
+
+def test_legacy_native_provenance_names_remain_discoverable():
+    from factoryline import provenance, source_provenance
+
+    exported = {name for name in vars(source_provenance) if not name.startswith("_")}
+    assert exported <= set(dir(provenance))
+    assert exported <= set(provenance.__all__)
+    assert provenance.NativeOraclePayload is source_provenance.NativeOraclePayload
+
+
+def test_modularity_grades_cycle_boundaries_and_incomplete_package(tmp_path):
+    report = {}
+    architecture_guard.measure_import_coupling(tmp_path, report=report)
+    assert report["grade"] == "INCOMPLETE"
+    (tmp_path / "a.py").write_text("def run():\n    from . import b\n")
+    (tmp_path / "b.py").write_text("from . import a")
+    (tmp_path / "c.py").write_text("#\n" * 2001)
+    architecture_guard.measure_import_coupling(tmp_path, report=report)
+    rows = report["modules"]
+    assert rows["a"]["grade"] == rows["b"]["grade"] == "B"
+    assert rows["a"]["cycle_size"] == 2 and rows["a"]["local_imports"] == 1
+    assert rows["b"]["fan_in"] == rows["a"]["fan_out"] == 1
+    assert rows["c"]["drivers"] == ["lines"]
+    assert report["grade"] == "C" and report["counts"]["C"] == 1
+    policy = json.loads(
+        (Path(__file__).resolve().parents[1] / "architecture-policy.json").read_bytes()
+    )
+    assert policy["budgets"]["max_import_cycle"] == 111
+    for name, bounds in report["limits"].items():
+        for grade, bound in bounds.items():
+            sample = dict(lines=1, cycle_size=1, fan_out=0)
+            sample[name] = bound
+            assert architecture_guard._dimension_grades(sample)[name] == grade
+            sample[name] += 1
+            assert architecture_guard._dimension_grades(sample)[name] > grade
+    for size, grade in [(1, "A"), (5, "B"), (25, "C"), (111, "D"), (112, "F")]:
+        assert (
+            architecture_guard._dimension_grades(
+                dict(lines=1, cycle_size=size, fan_out=0)
+            )["cycle_size"]
+            == grade
+        )
+        reasons = architecture_health._budget_regressions(
+            {"largest_import_cycle": size, "markdown_python_ratio": 0},
+            policy["budgets"],
+        )
+        assert bool(reasons) == (size > 111)

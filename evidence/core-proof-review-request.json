@@ -194,12 +194,16 @@
         "tests/test_runtime_audit_integrity.py::test_full_repository_security_context_uses_native_integrity_owner",
         "tests/test_runtime_audit_integrity.py::test_native269_symbolic_imports_use_only_captured_inventory",
         "tests/test_runtime_audit_integrity.py::test_provenance_whole_class_replacement_changes_actual_callee_epoch",
-        "tests/test_semantic_credential_sensor.py::test_oauth_placeholders_require_complete_captured_setup"
+        "tests/test_semantic_credential_sensor.py::test_oauth_placeholders_require_complete_captured_setup",
+        "tests/test_architecture_health.py::test_legacy_native_provenance_names_remain_discoverable",
+        "tests/test_architecture_health.py::test_modularity_grades_cycle_boundaries_and_incomplete_package"
       ],
       "inputs": [
+        "architecture-policy.json",
         "docs/ARCHITECTURE.md",
         "evidence/core-proof-review-request.json",
         "factoryline/architecture_guard.py",
+        "factoryline/architecture_health.py",
         "factoryline/audit_action_refs.py",
         "factoryline/candidate_lineage.py",
         "factoryline/captured_security_audit.py",
@@ -256,7 +260,10 @@
         "tests/test_adoption.py::test_scan_sarif_shared_selection_preserves_static_multiplicity",
         "tests/test_adoption.py::test_scan_sarif_unicode_uri_and_private_payload_omission",
         "tests/test_appforge_design.py::test_stage_inputs_default_to_the_producers_outputs",
-        "tests/test_integrations.py::test_proof_issue_sync_open_retry_and_verify_close"
+        "tests/test_integrations.py::test_proof_issue_sync_open_retry_and_verify_close",
+        "tests/test_import_context_profiles.py::test_indexed_schedule_matches_segment_comparison_and_refuses_partial_batches",
+        "tests/test_mcp.py::test_mcp_revenue_appforge_saas_and_memory_tools_are_read_only",
+        "tests/test_mcp.py::test_appforge_stage_status_dispatch_is_bounded_and_read_only"
       ],
       "inputs": [
         "factoryline/adoption.py",
@@ -266,6 +273,7 @@
         "factoryline/cli_revenue.py",
         "factoryline/incremental_scheduler.py",
         "factoryline/integrations.py",
+        "factoryline/mcp.py",
         "factoryline/mission_control_status.py",
         "factoryline/proof_reuse.py",
         "factoryline/protocol.py",
@@ -273,7 +281,8 @@
         "tests/test_appforge_design.py",
         "tests/test_graph_ops.py",
         "tests/test_import_context_profiles.py",
-        "tests/test_integrations.py"
+        "tests/test_integrations.py",
+        "tests/test_mcp.py"
       ],
       "outputs": [
         ".factory/github-proof-review/shared-proof-planning.xml"

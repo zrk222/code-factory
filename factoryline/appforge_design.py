@@ -161,6 +161,12 @@ _STAGES: dict[str, tuple[Callable[..., dict[str, Any]], str]] = {
 }
 
 
+def appforge_stage_status(root: Path, stage: str) -> dict[str, Any]:
+    """Read a single registered projection without running repair or inventory work."""
+    project, _ = _STAGES[stage]
+    return project(root)
+
+
 def appforge_design_projection(
     root: Path, *, stage: str | None = None, inventory: tuple[Path, ...] | None = None
 ) -> dict[str, Any]:

@@ -2647,3 +2647,26 @@ def test_installer_prerequisite_requires_provider_import_before_its_use(tmp_path
         "system(install_command)", imported + "system(install_command)"
     )
     assert _installer_prerequisite_result(tmp_path, source, b"[project]\n") is None
+
+
+def test_indexed_schedule_matches_segment_comparison_and_refuses_partial_batches(
+    tmp_path, monkeypatch
+):
+    from factoryline import proof_reuse as reuse
+
+    paths = ["Src", "src/a", "SRC/a/b", "src-alt", "other/b", "ß/c", "SS/c/d"]
+    for change in paths:
+        index = reuse._changed_path_index([change])
+        for dep in paths:
+            assert reuse._overlaps_change(index, dep) == paths_intersect(change, dep)
+
+    manifest = _manifest(changed_paths=["docs/note"])
+    for gate in manifest["gates"]:
+        gate["proof"] = {"name": "missing-inputs"}
+    blocked, dependent = plan_incremental(tmp_path, manifest)["items"]
+    assert blocked["disposition"] == dependent["disposition"] == "BLOCK"
+    assert blocked["reason"] == "gate is not explicitly read-only"
+    assert dependent["reason"] == "SCHEDULER_DEPENDENCY_BLOCKED"
+    monkeypatch.setattr(reuse, "evaluate_proofs", lambda *a, **kw: {"items": []})
+    with pytest.raises(ValueError):
+        plan_incremental(tmp_path, manifest)

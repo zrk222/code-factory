@@ -1330,112 +1330,79 @@ def _topological(gates: list[dict[str, Any]]) -> list[str]:
     return order
 
 
-def _route_schedule_gate(
-    root: Path,
-    manifest: dict[str, Any],
-    gate: dict[str, Any],
-    *,
-    evaluated_proof: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    gate_id = gate["id"]
-    closure = manifest["dependency_closure"].get(gate_id)
-    if not closure:
-        return {
-            "id": gate_id,
-            "depends_on": gate["depends_on"],
-            "dependency_paths": [],
-            "disposition": "RUN",
-            "reason": "PROOF_RELEVANCE_FAIL_CLOSED",
-            "proof": None,
-        }
-    if gate["side_effects"]:
-        return {
-            "id": gate_id,
-            "depends_on": gate["depends_on"],
-            "dependency_paths": closure,
-            "disposition": "BLOCK",
-            "reason": "PROOF_SIDE_EFFECT_REUSE_REFUSED",
-            "proof": None,
-        }
-    changed = manifest["changed_paths"]
+def _changed_path_index(paths: list[str]) -> dict:
+    """Index validated paths by folded segments. Empty keys mark whole subtrees."""
+    tree: dict = {}
+    for path in paths:
+        node = tree
+        for part in path.casefold().split("/"):
+            node = node.setdefault(part, {})
+        node[""] = True
+    return tree
 
-    if any(
-        paths_intersect(changed_path, dependency_path)
-        for changed_path in changed
-        for dependency_path in closure
-    ):
-        return {
-            "id": gate_id,
-            "depends_on": gate["depends_on"],
-            "dependency_paths": closure,
-            "disposition": "RUN",
-            "reason": "DEPENDENCY_CLOSURE_CHANGED",
-            "proof": None,
-        }
+
+def _overlaps_change(tree: dict, path: str) -> bool:
+    """A terminal ancestor or a surviving prefix means the dependency changed."""
+    for part in path.casefold().split("/"):
+        if "" in tree:
+            return True
+        if part not in tree:
+            return False
+        tree = tree[part]
+    return bool(tree)
+
+
+def _schedule_reason(gate, closure, changes, assurance):
+    if not closure:
+        return "PROOF_RELEVANCE_FAIL_CLOSED"
+    if gate["side_effects"]:
+        return "PROOF_SIDE_EFFECT_REUSE_REFUSED"
+    if any(_overlaps_change(changes, path) for path in closure):
+        return "DEPENDENCY_CLOSURE_CHANGED"
     proof = gate.get("proof")
     if not proof:
-        return {
+        return "PROOF_EXECUTION_REQUIRED"
+    if proof.get("assurance_level") not in (None, assurance):
+        return "PROOF_ASSURANCE_MISMATCH"
+    return None
+
+
+def _schedule_items(root, contract, order, by_id):
+    changes = _changed_path_index(contract["changed_paths"])
+    items = {}
+    pending = []
+    for gate_id in order:
+        gate = by_id[gate_id]
+        closure = contract["dependency_closure"].get(gate_id, [])
+        reason = _schedule_reason(gate, closure, changes, contract["assurance_level"])
+        if reason is None:
+            pending.append(gate_id)
+        items[gate_id] = {
             "id": gate_id,
             "depends_on": gate["depends_on"],
             "dependency_paths": closure,
-            "disposition": "RUN",
-            "reason": "PROOF_EXECUTION_REQUIRED",
+            "disposition": "BLOCK"
+            if reason == "PROOF_SIDE_EFFECT_REUSE_REFUSED"
+            else "RUN",
+            "reason": reason,
             "proof": None,
         }
-    if proof.get("assurance_level") not in (None, manifest["assurance_level"]):
-        return {
-            "id": gate_id,
-            "depends_on": gate["depends_on"],
-            "dependency_paths": closure,
-            "disposition": "RUN",
-            "reason": "PROOF_ASSURANCE_MISMATCH",
-            "proof": None,
-        }
-    if evaluated_proof is None:
-        try:
-            planned = evaluate_proofs(
-                root,
-                {"schema": "factory.proof-request.v1", "gates": [proof]},
-                changed_paths=manifest["changed_paths"],
+    if pending:
+        batch = evaluate_proofs(
+            root,
+            {"schema": REQUEST_SCHEMA, "gates": [by_id[k]["proof"] for k in pending]},
+            changed_paths=contract["changed_paths"],
+        )
+        for gate_id, row in zip(pending, batch["items"], strict=True):
+            items[gate_id].update(
+                disposition=row["disposition"],
+                reason=row["reason"],
+                proof={
+                    "proof_key": row.get("proof_key"),
+                    "receipt_sha256": row.get("receipt_sha256"),
+                },
             )
-            evaluated_proof = planned["items"][0]
-        except Exception as exc:
-            return {
-                "id": gate_id,
-                "depends_on": gate["depends_on"],
-                "dependency_paths": closure,
-                "disposition": "RUN",
-                "reason": getattr(exc, "code", "PROOF_EXECUTION_REQUIRED"),
-                "proof": None,
-            }
-    return {
-        "id": gate_id,
-        "depends_on": gate["depends_on"],
-        "dependency_paths": closure,
-        "disposition": evaluated_proof["disposition"],
-        "reason": evaluated_proof["reason"],
-        "proof": {
-            "proof_key": evaluated_proof.get("proof_key"),
-            "receipt_sha256": evaluated_proof.get("receipt_sha256"),
-        },
-    }
-
-
-def _proof_is_batch_eligible(manifest: dict[str, Any], gate: dict[str, Any]) -> bool:
-    gate_id = gate["id"]
-    closure = manifest["dependency_closure"].get(gate_id)
-    if not closure or gate["side_effects"]:
-        return False
-    if any(
-        paths_intersect(changed_path, dependency_path)
-        for changed_path in manifest["changed_paths"]
-        for dependency_path in closure
-    ):
-        return False
-    proof = gate.get("proof")
-    return bool(
-        proof and proof.get("assurance_level") in (None, manifest["assurance_level"])
-    )
+    return items
 
 
 def plan_incremental(
@@ -1446,30 +1413,9 @@ def plan_incremental(
     root = Path(root).resolve()
     order = _topological(contract["gates"])
     by_id = {gate["id"]: gate for gate in contract["gates"]}
-    eligible_ids = [
-        gate_id
-        for gate_id in order
-        if _proof_is_batch_eligible(contract, by_id[gate_id])
-    ]
-    proof_results: dict[str, dict[str, Any]] = {}
-    if eligible_ids:
-        batch = evaluate_proofs(
-            root,
-            {
-                "schema": "factory.proof-request.v1",
-                "gates": [by_id[gate_id]["proof"] for gate_id in eligible_ids],
-            },
-            changed_paths=contract["changed_paths"],
-        )
-        proof_results = dict(zip(eligible_ids, batch["items"], strict=True))
-    items = {}
+    items = _schedule_items(root, contract, order, by_id)
     for gate_id in order:
-        item = _route_schedule_gate(
-            root,
-            contract,
-            by_id[gate_id],
-            evaluated_proof=proof_results.get(gate_id),
-        )
+        item = items[gate_id]
         dependency_items = [items[dep] for dep in by_id[gate_id]["depends_on"]]
         if any(dep["disposition"] == "BLOCK" for dep in dependency_items):
             item.update(
@@ -1482,7 +1428,6 @@ def plan_incremental(
             item.update(
                 disposition="RUN", reason="SCHEDULER_DEPENDENCY_RUN", proof=None
             )
-        items[gate_id] = item
     rows = [items[gate_id] for gate_id in order]
     counts = {
         name: sum(row["disposition"] == name for row in rows)

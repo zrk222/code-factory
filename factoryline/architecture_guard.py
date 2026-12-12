@@ -355,7 +355,9 @@ def find_oversized_tracked_files(
     return sorted(oversized, key=lambda row: row["bytes"], reverse=True)
 
 
-def _tarjan_largest_scc(graph: dict[str, set[str]]) -> int:
+def _tarjan_largest_scc(
+    graph: dict[str, set[str]], sizes: dict[str, int] | None = None
+) -> int:
     index = 0
     indices: dict[str, int] = {}
     lowlink: dict[str, int] = {}
@@ -377,14 +379,16 @@ def _tarjan_largest_scc(graph: dict[str, set[str]]) -> int:
             elif nxt in on_stack:
                 lowlink[node] = min(lowlink[node], indices[nxt])
         if lowlink[node] == indices[node]:
-            size = 0
+            group = []
             while True:
                 w = stack.pop()
                 on_stack.remove(w)
-                size += 1
+                group.append(w)
                 if w == node:
                     break
-            largest = max(largest, size)
+            if sizes is not None:
+                sizes.update(dict.fromkeys(group, len(group)))
+            largest = max(largest, len(group))
 
     for v in sorted(graph):
         if v not in indices:
@@ -420,8 +424,11 @@ _IMPORT_CACHE: OrderedDict[tuple[str, bytes], tuple[frozenset[str], int]] = (
 _IMPORT_LOCK = Lock()
 
 
-def _module_imports_and_locals(path: Path, pkg: str) -> tuple[frozenset[str], int]:
-    source = path.read_bytes()
+def _module_imports_and_locals(
+    path: Path, pkg: str, source: bytes | None = None
+) -> tuple[frozenset[str], int]:
+    if source is None:
+        source = path.read_bytes()
     key = (pkg, hashlib.sha256(source).digest())
     with _IMPORT_LOCK:
         if key in _IMPORT_CACHE:
@@ -464,18 +471,73 @@ def _parse_module_imports(
     return frozenset(edges), local_count
 
 
-def measure_import_coupling(package_root: Path) -> dict[str, int]:
+# Inclusive upper bounds. The weakest dimension sets the module grade.
+_MODULARITY_LIMITS = {
+    "lines": (1000, 2000, 4000, 6000),
+    "cycle_size": (1, 5, 25, 111),
+    "fan_out": (10, 20, 35, 60),
+}
+
+
+def _dimension_grades(row):
+    return {
+        key: "ABCDF"[sum(row[key] > limit for limit in limits)]
+        for key, limits in _MODULARITY_LIMITS.items()
+    }
+
+
+def _score_modules(rows, graph, sizes):
+    inbound = dict.fromkeys(rows, 0)
+    for targets in graph.values():
+        for name in targets:
+            inbound[name] += 1
+    counts = dict.fromkeys("ABCDF", 0)
+    for name, row in rows.items():
+        row.update(
+            cycle_size=sizes[name], fan_in=inbound[name], fan_out=len(graph[name])
+        )
+        row["dimensions"] = _dimension_grades(row)
+        row["grade"] = max(row["dimensions"].values())
+        counts[row["grade"]] += 1
+        row["drivers"] = [k for k, grade in row["dimensions"].items() if grade != "A"]
+    return {
+        "schema": "factory.modularity.v1",
+        "scope": "Top-level Python siblings excluding __init__, including function-local imports",
+        "grade": max((row["grade"] for row in rows.values()), default="INCOMPLETE"),
+        "counts": counts,
+        "limits": {
+            key: dict(zip("ABCD", bounds, strict=True))
+            for key, bounds in _MODULARITY_LIMITS.items()
+        },
+        "modules": rows,
+    }
+
+
+def measure_import_coupling(
+    package_root: Path, *, report: dict | None = None
+) -> dict[str, int]:
     """Measure intra-package cycle size and function-local import count."""
     root = Path(package_root).resolve()
     modules = {p.stem: p for p in sorted(root.glob("*.py")) if p.stem != "__init__"}
     graph: dict[str, set[str]] = {}
     local_imports = 0
+    rows = {}
+    sizes: dict[str, int] = {}
     for name, path in modules.items():
-        edges, locals_n = _module_imports_and_locals(path, root.name)
+        raw = path.read_bytes()
+        edges, locals_n = _module_imports_and_locals(path, root.name, raw)
+        if report is not None:
+            rows[name] = {
+                "lines": raw.count(b"\n") + int(bool(raw) and not raw.endswith(b"\n")),
+                "local_imports": locals_n,
+            }
         graph[name] = {e for e in edges if e in modules and e != name}
         local_imports += locals_n
+    largest = _tarjan_largest_scc(graph, sizes if report is not None else None)
+    if report is not None:
+        report.update(_score_modules(rows, graph, sizes))
     return {
         "module_count": len(modules),
-        "largest_import_cycle": _tarjan_largest_scc(graph),
+        "largest_import_cycle": largest,
         "function_local_imports": local_imports,
     }

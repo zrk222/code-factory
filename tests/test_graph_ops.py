@@ -35,6 +35,9 @@ def test_graph_ops_opens_forge_workflow_nodes_and_detects_missing_native_evidenc
 ):
     from factoryline.contract import Receipt
     from factoryline.graph_lineage import forge_workflow_nodes
+    from factoryline import graph_forensics
+
+    assert graph_forensics.forge_workflow_nodes is forge_workflow_nodes
 
     native = tmp_path / ".forge" / "example" / "receipts.jsonl"
     native.parent.mkdir(parents=True)
@@ -150,6 +153,7 @@ def test_daily_schedule_plan_is_bounded_read_only_and_candidate_bound(
     manifest_path = tmp_path / "schedule.json"
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
     calls = []
+    assert incremental_scheduler.plan_incremental is proof_reuse.plan_incremental
     actual = proof_reuse.plan_incremental
 
     def record(root, value, *, out=None):

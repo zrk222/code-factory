@@ -22,4 +22,12 @@ def main(argv=None) -> int:
 def __getattr__(name: str):
     from . import source_provenance
 
+    if name == "__all__":
+        return [key for key in __dir__() if not key.startswith("_")]
     return getattr(source_provenance, name)
+
+
+def __dir__():
+    from . import source_provenance
+
+    return sorted(set(globals()).union(vars(source_provenance)))
