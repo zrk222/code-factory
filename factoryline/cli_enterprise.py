@@ -518,6 +518,10 @@ def _commercial_plan_payload(args: Any, policy_mod: Any, commercial_mode: Any) -
         "price": {
             "currency": policy.currency,
             "seat_monthly": policy.seat_monthly_price,
+            "seat_annual": policy.seat_annual_price,
+            "monthly_promotion_through": (
+                policy.promotion_end.isoformat() if policy.promotion_end else None
+            ),
             "effective_from": policy.price_effective_from.isoformat(),
         },
         "allowances": {

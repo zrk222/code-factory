@@ -21,6 +21,8 @@
         "tests/test_studio.py::test_activity_view_requests_the_workspace_token",
         "tests/test_publication_metadata.py::test_readme_highlights_match_latest_released_changelog",
         "tests/test_mcp.py::test_devin_setup_and_native_plugin_are_copy_only_and_workspace_explicit",
+        "tests/test_redteam_bridge.py::test_target_scope_precedes_transport",
+        "tests/test_redteam_bridge.py::test_explicit_local_scope",
         "tests/test_redteam_bridge.py::test_report_exit_requires_a_structured_brief"
       ],
       "inputs": [
@@ -1223,6 +1225,11 @@
         "pytest",
         "-q",
         "--junitxml=.factory/github-proof-review/paid-seat-delivery.xml",
+        "tests/test_commercial_packaging.py::test_launch_policy_document_is_valid_and_priced",
+        "tests/test_commercial_packaging.py::test_hosted_billing_binds_paid_seat_to_term",
+        "tests/test_commercial_packaging.py::test_hosted_billing_rejects_crossed_links_and_prices",
+        "tests/test_commercial_packaging.py::test_annual_config_fails_closed",
+        "tests/test_commercial_packaging.py::test_annual_update_blocks_stale_issue",
         "tests/test_commercial_packaging.py::test_checkout_binding_replay_price_and_deletion_tie",
         "tests/test_commercial_packaging.py::test_checkout_claim_is_time_limited_and_bound_to_one_seat",
         "tests/test_commercial_packaging.py::test_local_state_migrates_once_and_rejects_tampering",
@@ -1231,6 +1238,7 @@
         "tests/test_commercial_packaging.py::test_license_key_activation_round_trip"
       ],
       "inputs": [
+        "commercial-policy.v1.json",
         "deploy/entitlements/public/delivery.html",
         "deploy/entitlements/public/delivery.js",
         "deploy/entitlements/requirements.txt",

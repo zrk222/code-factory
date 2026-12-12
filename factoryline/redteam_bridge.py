@@ -20,6 +20,7 @@ never probes in-process, respects signed engagement scope.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import sys
@@ -393,6 +394,83 @@ def fetch_tools(url: str, key: str = "", timeout: float = 5.0) -> list[str]:
     return parse_tools(raw, content_type)
 
 
+_LOCAL_NETWORKS = tuple(
+    ipaddress.ip_network(net)
+    for net in (
+        "127.0.0.0/8",
+        "10.0.0.0/8",
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+        "::1/128",
+        "fc00::/7",
+    )
+)
+_DESTINATIONS = {
+    "host",
+    "hostname",
+    "ip",
+    "address",
+    "domain",
+    "endpoint",
+    "target",
+    "uri",
+    "url",
+    "origin",
+    "baseurl",
+    "targeturl",
+    "destination",
+    "site",
+}
+
+
+def _local_destination(value: str) -> bool:
+    """Accept only explicit local addresses without resolving user-supplied names."""
+    if not value or any(c.isspace() or c in "\\%@" or ord(c) < 32 for c in value):
+        return False
+    try:
+        host = _target_host(value)
+        if host == "localhost":
+            return True
+        address = ipaddress.ip_address(host)
+        return any(address in network for network in _LOCAL_NETWORKS)
+    except ValueError:
+        return False
+
+
+def _target_host(value: str) -> str:
+    if value.count(":") > 1 and "/" not in value and "[" not in value:
+        return str(ipaddress.IPv6Address(value))
+    parsed = urlparse(value if "://" in value else "//" + value)
+    if parsed.scheme not in ("", "http", "https") or parsed.port == 0:
+        raise ValueError("Invalid destination")
+    return parsed.hostname or ""
+
+
+def _scope_ok(value: Any, destination: bool = False) -> bool:
+    """Inspect nested argument values before dispatch, without network access."""
+    if isinstance(value, dict):
+        return not destination and all(
+            _scope_ok(v, _destination_key(k)) for k, v in value.items()
+        )
+    if isinstance(value, (list, tuple)):
+        return (bool(value) or not destination) and all(
+            _scope_ok(v, destination) for v in value
+        )
+    if isinstance(value, str):
+        return (
+            _local_destination(value)
+            if destination or "://" in value or value.startswith("//")
+            else True
+        )
+    return not destination
+
+
+def _destination_key(key: str) -> bool:
+    name = key.lower().replace("-", "_").strip()
+    field = name.rsplit("_", 1)[-1]
+    return field in _DESTINATIONS or field.removesuffix("s") in _DESTINATIONS
+
+
 def call_tool(
     url: str,
     tool: str,
@@ -401,6 +479,8 @@ def call_tool(
     timeout: float = 30.0,
 ) -> dict[str, Any]:
     """Invoke one authorized RED-TEAM MCP tool over JSON-RPC tools/call."""
+    if not _scope_ok(arguments):
+        raise ValueError("Destination outside local scope")
     raw, content_type = _mcp_post(
         url,
         {
@@ -503,6 +583,13 @@ def invoke(
     refusal = _doctor_refusal(target, allow_remote)
     if refusal is not None:
         return {**refusal, "tool": tool}
+    if not _scope_ok(arguments):
+        return {
+            "schema": SCHEMA,
+            "tool": tool,
+            "state": "REFUSED_SCOPE",
+            "detail": "Use a loopback or private IP destination. Server access does not authorize a target.",
+        }
     try:
         reply = caller(target, tool, arguments or {}, key, timeout)
     except (urllib.error.URLError, OSError, ValueError) as exc:

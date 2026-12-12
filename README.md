@@ -103,11 +103,15 @@ correct within that subset. See the [Q8 receipt](docs/evidence/heldout-recall-re
 and [recall and precision methods](docs/RECALL_PRECISION.md) for the individual
 lanes, denominators and limits.
 
+## Full Suite seats
+
+Basic stays free with five workflows and two scans each month. From January 2, 2027, Full Suite includes **100 workflows and 100 scans per named seat each month**. The US$12.95 monthly promotion runs through April 30, 2027. The rate may change afterward. Pay **US$139.95 annually** to lock in 12 months, US$15.45 less than twelve payments at the promotional price. Applicable taxes are extra. [Plan details](https://github.com/zrk222/code-factory/blob/main/docs/commercial-model.md).
+
 ### RED-TEAM · 25-tool MCP security suite
 
 The optional [RED-TEAM bridge](https://github.com/zrk222/code-factory/blob/main/docs/EXTERNAL_RUNTIME_EVIDENCE.md#red-team-bridge) checks whether the private service lists all 25 tools. Track a job in Code Factory Live, retrieve its brief and compare redacted reports in Graph Ops. Local proof works without a service key.
 
-**Free basic audit and two free deep reports per agent key.** This powerful suite stays private to limit misuse. Authorized reviews only. [Request free access](mailto:rkatz22@gmail.com?subject=Code%20Factory%20RED-TEAM%20free%20access%20request).
+**Free basic audit and two free deep reports per agent key.** RED-TEAM Pro is separate from Full Suite. This powerful suite stays private to limit misuse. Authorized reviews only. [Request free access](mailto:rkatz22@gmail.com?subject=Code%20Factory%20RED-TEAM%20free%20access%20request).
 
 ## Built-in quick checks
 

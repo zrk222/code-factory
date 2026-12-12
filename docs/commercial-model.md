@@ -1,10 +1,9 @@
 # Code Factory commercial model: decision record
 
-November 21, 2026 (approved model) and December 8, 2026 (Stripe launch
-decision). Status: **merged in `main`** (`v0.52.5+`); Stripe Checkout and the
-hosted entitlement deployment remain **unconnected** pending owner setup.
-Monetization starts **January 2, 2027** via Stripe. Nothing is charged before
-that date: the bundled policy returns `PRELAUNCH_FREE` until January 2, 2027.
+December 12, 2026. Stripe has monthly and annual prices. The hosted
+licence service is deployed. A live purchase and redemption remain unverified.
+Keep checkout links private until both delivery paths pass. Code Factory is
+free through January 1, 2027 (`PRELAUNCH_FREE`).
 
 ## Published Python package licenses
 
@@ -25,7 +24,7 @@ when the SPDX field supplies the declaration. [Metadata standard](https://peps.p
 `factoryline-code-factory[factory]` installation requires Python 3.11
 or newer. The core-only installation supports Python 3.10 or newer.
 The [November 21 commercial policy](../commercial-policy.v1.json) is now
-superseded by the launch policy (revision `2026-12-08-stripe-launch`).
+superseded by the launch policy (revision `2026-12-12-annual-seat`).
 
 ## Approved model
 
@@ -38,8 +37,12 @@ but keep basic free with 2 full security scans inc."):
 - **Basic (free):** 5 complete proof workflows **plus 2 full security
   scans** per person per calendar month (UTC).
 - **Full suite (paid):** 100 proof workflows **and 100 full security
-  scans** per named human seat per month at **US$12.95** per seat,
-  starting **January 2, 2027**. Everything before that date is free.
+  scans** per named seat each month from **January 2, 2027**.
+  The **US$12.95 monthly** promotion runs through April 30, 2027. The rate
+  may change afterward. **US$139.95 annually** locks in 12 months at payment,
+  US$15.45 less than twelve payments at the promotional rate. Applicable
+  taxes are extra. Annual billing keeps the monthly allowance and reset.
+  [Manage your subscription](https://billing.stripe.com/p/login/4gM00d8LP0Bn2F20O95Ne00).
 - **Counting units, precisely.** A `workflow` is one Proof Agent run
   (`execute_proof_agent`) that reaches a terminal result. A `scan` is one
   `factory scan` invocation that executes analysis (deep or `--static-only`,
@@ -62,18 +65,17 @@ but keep basic free with 2 full security scans inc."):
   is a hard stop with an upgrade path, never a bill.
 - Personal users keep the recurring free allowance and can upgrade
   for heavier use; the paid seat is available to individuals and businesses.
-- **Payment is Stripe.** No Stripe product, price, or checkout link exists
-  yet — creating them is the owner's step on Stripe's page once Stripe is
-  connected (see the launch checklist below). The Polar founding seats
+- **Payment is Stripe.** The two billing intervals share one Stripe product.
+  The Polar founding seats
   ($99 one-time, live since November 28, 2026) are a separate offer and are
   unaffected by this launch.
 
 The allowance counts are approved starting policy, not usage-tested economics.
-Promotion duration and any price lock are unspecified.
+A future monthly increase requires a separate pricing decision. No increase is scheduled.
 
 ## What was built
 
-The launch branch (revision `2026-12-08-stripe-launch` in
+The launch branch (revision `2026-12-12-annual-seat` in
 `commercial-policy.v1.json`; `activation: true`,
 `prelaunch_free_until: 2027-01-02`):
 
@@ -100,8 +102,8 @@ The launch branch (revision `2026-12-08-stripe-launch` in
   additions `activate` (redeem a license key and save renewal binding),
   `refresh` (re-fetch renewed period entitlements on demand or via
   best-effort auto-refresh), and `serve` (run the entitlement service). `plan`
-  reports scans, the payment provider (`stripe`), the checkout URL (null until
-  the owner creates the Stripe payment link), and the effective mode. `usage`
+  reports scans, the payment provider (`stripe`), the checkout URL (null unless
+  explicitly configured), and the effective mode. `usage`
   shows per-unit usage (workflows and scans). `doctor` inspects resolved seat
   subject alignment (`FACTORY_COMMERCIAL_SUBJECT` vs git email vs checkout),
   trust-root pinning, and renewal readiness.
@@ -127,8 +129,7 @@ The launch branch (revision `2026-12-08-stripe-launch` in
   entitlement for the matching active subscription and allowed price,
   revokes the stored entitlement on `customer.subscription.deleted`, and
   serves `POST /activate` for license-key redemption. No Stripe API calls
-  server-side and no Stripe secret key on the service. **The service is
-  built, not deployed** — deployment is an owner step (see below).
+  server-side and no Stripe secret key on the service. **The local CLI server is self-hosted** — deployment is an owner step (see below).
 
 ## Honest boundaries
 
@@ -175,6 +176,10 @@ files `factoryline/{__init__,enterprise_receipts,entitlement_http_server}.py`.
 The WSGI entry `api/index.py` contains `from factoryline.entitlement_http_server import app as app`.
 Set production-only `DATABASE_URL`, `FULL_SUITE_LINK_ID`, `FULL_SUITE_PRICE_ID`,
 `STRIPE_WEBHOOK_SECRET` and `ISSUER_PEM_B64` (base64 of a private Ed25519 PKCS8 PEM).
+For annual billing also set `FULL_SUITE_ANNUAL_LINK_ID` and
+`FULL_SUITE_ANNUAL_PRICE_ID` together. Each link must match its own price.
+Use the same delivery redirect for both. The annual price must recur each
+year at USD 13,995 cents. Automatic tax is off on both links.
 Keep signing material out of version control. Pin the public issuer key separately.
 The adapter targets one named seat, issuer `https://code-factory-entitlements.vercel.app`
 and versions 0.52.7 through 0.53.0. Review these before deploying under a different host.
@@ -215,12 +220,11 @@ The terminal instructions use `factory commercial refresh` with a hidden key
 prompt via the shell and an explicit issuer pin. Compare the public digest
 with the issuer anchor before enabling the link, including after key rotation.
 
-## Launch checklist (owner steps, after Stripe is connected)
+## Deployment and launch checks
 
-1. **Connect Stripe** on Stripe's page (the unblocker for everything below).
-2. **Create the product** "Code Factory — Full Suite" and a recurring
-   **$12.95/month price**. Copy the price ID.
-3. **Create a payment link** for that price. Keep the link ID (`plink_…`).
+1. Verify the dedicated Code Factory Stripe account.
+2. Confirm the existing Full Suite product has both recurring USD prices.
+3. Check each fixed-quantity payment link against its price and redirect.
    The checkout email names the seat. Tips and free-form metadata cannot authorize it.
 4. **Deploy the entitlement service** with `factory commercial serve`
    on a host with a public HTTPS URL. Generate the issuer key material
@@ -242,12 +246,11 @@ with the issuer anchor before enabling the link, including after key rotation.
    and `customer.subscription.deleted`. The hosted PostgreSQL adapter also
    requires `invoice.paid` for the subscription’s latest invoice. Copy the
    endpoint's signing secret into `STRIPE_WEBHOOK_SECRET`.
-6. **Set the checkout URL** in `factory commercial plan` (the
-   `checkout_url` field is null until the payment link exists) and in any
-   upgrade message shown to users.
-7. **Test end to end** with a real $12.95 checkout: license key minted,
-   entitlement issued, `factory commercial activate --license-key <key>`
-   imports it, and a 6th proof workflow / 3rd scan is admitted.
+6. Verify the charge, issuance, renewal and cancellation in test mode for
+   **each** interval. With separate owner approval, confirm live delivery
+   through activation and admission beyond Basic allowances.
+7. Only then distribute verified links and QR codes. Set `FACTORY_CHECKOUT_URL`
+   to the verified checkout or plan selector for `factory commercial plan`.
 8. **Deliver license keys & align subjects** for buyers (the service stores keys in
    its encrypted state file for the CLI server. The hosted adapter uses the checkout return page).
    Existing local JSON state migrates on first load. Restrict the state directory to

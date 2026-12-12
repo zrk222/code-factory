@@ -11,10 +11,11 @@ import hmac
 import json
 import logging
 import os
+import re
 import secrets
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -99,6 +100,7 @@ class ServiceConfig:
     port: int = 8765
     stripe_price_ids: frozenset[str] = frozenset()
     stripe_payment_link: str = ""
+    hosted_prices: dict[str, str] = field(default_factory=dict)
 
     @classmethod
     def from_env(cls) -> "ServiceConfig":
@@ -952,6 +954,20 @@ class _PostgresState(ServiceState):
 
 def _billing_config_for(folder):
     """Install the deployment's signing key only for this request."""
+    monthly = os.environ["FULL_SUITE_LINK_ID"]
+    prices = {monthly: os.environ["FULL_SUITE_PRICE_ID"]}
+    annual = os.getenv("FULL_SUITE_ANNUAL_LINK_ID")
+    price = os.getenv("FULL_SUITE_ANNUAL_PRICE_ID")
+    if annual is not None or price is not None:
+        if not annual or not price or annual in prices or price in prices.values():
+            raise RuntimeError("Invalid annual billing configuration")
+        prices[annual] = price
+    if any(
+        not re.fullmatch(r"plink_[a-zA-Z0-9]+", link)
+        or not re.fullmatch(r"price_[a-zA-Z0-9]+", price_id)
+        for link, price_id in prices.items()
+    ):
+        raise RuntimeError("Invalid billing identifiers")
     path = Path(folder) / "issuer.pem"
     path.write_bytes(base64.b64decode(os.environ["ISSUER_PEM_B64"], validate=True))
     return ServiceConfig(
@@ -963,8 +979,9 @@ def _billing_config_for(folder):
         covered_max="0.53.0",
         state_path=Path(folder) / "unused",
         webhook_secret=os.environ["STRIPE_WEBHOOK_SECRET"],
-        stripe_payment_link=os.environ["FULL_SUITE_LINK_ID"],
-        stripe_price_ids=frozenset([os.environ["FULL_SUITE_PRICE_ID"]]),
+        stripe_payment_link=monthly,
+        stripe_price_ids=frozenset(prices.values()),
+        hosted_prices=prices,
     )
 
 
@@ -985,61 +1002,127 @@ def _billing_reconcile(state, config, event):
             return False
         invoices = state._data.setdefault("paid_invoices", {})
         invoices[invoice] = sub
-    elif kind in {"customer.subscription.created", "customer.subscription.updated"}:
+    elif kind in {
+        "customer.subscription.created",
+        "customer.subscription.updated",
+        "customer.subscription.deleted",
+    }:
         sub = _customer_id(obj.get("id"))
-        if not sub or not isinstance(event.get("created"), int):
+        if not sub or type(event.get("created")) is not int:
             return False
-        if obj.get("status") in {"canceled", "unpaid", "paused", "incomplete_expired"}:
-            return _billing_reconcile(
-                state, config, {**event, "type": "customer.subscription.deleted"}
-            )
+        if kind == "customer.subscription.deleted" or obj.get("status") in {
+            "canceled",
+            "unpaid",
+            "paused",
+            "incomplete_expired",
+        }:
+            pending = state._data.get("pending", {})
+            if event["created"] < pending.get(sub, {}).get("created", -1):
+                return False
+            if not _handle_subscription_deleted(event, obj, state).get("applied"):
+                return False
+            pending.pop(sub, None)
+            return True
         return _billing_stage_subscription(state, config, event, sub)
     else:
-        result = handle_stripe_event(event, config=config, state=state)
-        if not result["handled"]:
+        sub = _billing_bind_checkout(state, config, event)
+        if not sub:
             return False
-        if kind == "customer.subscription.deleted":
-            state._data.get("pending", {}).pop(obj["id"], None)
-            return True
-        sub = _customer_id(obj.get("subscription"))
-        _prepare_delivery(state, obj, event, sub)
     _billing_issue_if_ready(state, config, sub)
     return True
 
 
+def _billing_bind_checkout(state, config, event):
+    obj = event["data"]["object"]
+    link = _customer_id(obj.get("payment_link"))
+    sub = _customer_id(obj.get("subscription"))
+    if not sub or link not in config.hosted_prices:
+        return None
+    # Checkouts recorded before annual billing were exclusively monthly.
+    links = state._data.setdefault("checkout_links", {})
+    if sub in state._data.get("checkout_bindings", {}) and link != links.get(
+        sub, config.stripe_payment_link
+    ):
+        return None
+    result = handle_stripe_event(
+        event, config=replace(config, stripe_payment_link=link), state=state
+    )
+    if not result["handled"]:
+        return None
+    links[sub] = link
+    _prepare_delivery(state, obj, event, sub)
+    return sub
+
+
 def _billing_stage_subscription(state, config, event, sub):
     obj = event["data"]["object"]
-    item, error = _matched_subscription_item(obj, config.stripe_price_ids)
-    if (
-        error
-        or obj.get("status") not in ISSUABLE_SUBSCRIPTION_STATUSES
-        or item.get("quantity") != 1
-    ):
-        return False
-    period = _subscription_period(obj, item)
-    invoice = _customer_id(obj.get("latest_invoice"))
-    if not period or not invoice:
-        return False
     pending = state._data.setdefault("pending", {})
     watermark = state._data.get("subscription_state", {}).get(sub, {})
     if watermark.get("deleted") or event["created"] <= max(
         watermark.get("last_event_created", -1), pending.get(sub, {}).get("created", -1)
     ):
         return False
+    item, error = _matched_subscription_item(obj, config.stripe_price_ids)
+    price = _stripe_price_id(item) if item else None
+    period = _subscription_period(obj, item) if item else None
+    invoice = _customer_id(obj.get("latest_invoice"))
+    if (
+        error
+        or obj.get("status") not in ISSUABLE_SUBSCRIPTION_STATUSES
+        or type(item.get("quantity")) is not int
+        or item["quantity"] != 1
+        or not period
+        or not invoice
+        or (
+            price != config.hosted_prices[config.stripe_payment_link]
+            and not _annual_seat_price(item.get("price"))
+        )
+    ):
+        # A later ineligible update supersedes any unpaid snapshot.
+        if (
+            error == "unrecognized_price"
+            and sub not in pending
+            and not watermark
+            and sub not in state._data.get("checkout_bindings", {})
+        ):
+            return False
+        pending[sub] = {"created": event["created"]}
+        return True
     pending[sub] = {
         "created": event["created"],
         "invoice": invoice,
         "customer": _customer_id(obj["customer"]),
         "period": period,
-        "price": next(iter(config.stripe_price_ids)),
+        "price": price,
     }
     _billing_issue_if_ready(state, config, sub)
     return True
 
 
+def _annual_seat_price(price):
+    if not isinstance(price, dict):
+        return False
+    recurring = price.get("recurring") or {}
+    return (
+        isinstance(recurring, dict)
+        and price.get("currency") == "usd"
+        and price.get("unit_amount") == 13995
+        and recurring.get("interval") == "year"
+        and type(recurring.get("interval_count")) is int
+        and recurring.get("interval_count") == 1
+    )
+
+
 def _billing_issue_if_ready(state, config, sub):
     entry = state._data.get("pending", {}).get(sub)
-    if not entry or not state.checkout_subject(entry["customer"], sub):
+    link = state._data.get("checkout_links", {}).get(sub, config.stripe_payment_link)
+    if (
+        not entry
+        or not entry.get("price")
+        or entry["price"] != config.hosted_prices.get(link)
+    ):
+        return
+    if not state.checkout_subject(entry["customer"], sub):
         return
     if state._data.get("paid_invoices", {}).get(entry["invoice"]) != sub:
         return

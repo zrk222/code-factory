@@ -182,7 +182,9 @@ def test_add_commercial_parser_and_run_commercial_plan_usage_json(
     assert plan["mode"] == "off"
     assert plan["effective_mode"] == "off"  # explicit FACTORY_COMMERCIAL_MODE wins
     assert plan["payment_provider"] == "stripe"
-    assert plan["checkout_url"] is None  # no Stripe payment link created yet
+    assert plan["checkout_url"] is None  # no checkout advertised by default
+    assert plan["price"]["monthly_promotion_through"] == "2027-04-30"
+    assert plan["price"]["seat_annual"] == 139.95
     assert plan["allowances"]["free_monthly_workflows"] == 5
     assert plan["allowances"]["free_monthly_scans"] == 2
     assert plan["allowances"]["paid_monthly_scans"] == 100
@@ -1410,11 +1412,14 @@ def _scan_env(monkeypatch, tmp_path, **allowance_overrides):
 def test_launch_policy_document_is_valid_and_priced():
     raw = json.loads((ROOT / "commercial-policy.v1.json").read_text(encoding="utf-8"))
     policy = cp.parse_policy(raw)
-    assert policy.revision == "2026-12-08-stripe-launch"
+    assert policy.revision == "2026-12-12-annual-seat"
     assert policy.activation is True
     assert policy.prelaunch_free_until.isoformat() == "2027-01-02"
     assert policy.seat_monthly_price == pytest.approx(12.95)
     assert raw["pricing"]["payment_provider"] == "stripe"
+    assert policy == cp.default_policy()
+    assert policy.seat_annual_price == 139.95
+    assert policy.promotion_end.isoformat() == "2027-04-30"
     assert policy.free_monthly_workflows == 5
     assert policy.paid_monthly_workflows == 100
     assert policy.free_monthly_scans == 2
@@ -2523,6 +2528,170 @@ def test_checkout_claim_is_time_limited_and_bound_to_one_seat(tmp_path):
     del d["digest"]
     billing._prepare_delivery(state, obj, {"created": 300}, "sub_demo")
     assert "digest" not in state._data["delivery"]
+
+
+@pytest.fixture
+def hosted_billing(tmp_path, monkeypatch):
+    import base64
+    from factoryline import entitlement_http_server as billing
+
+    local, _ = _service_config(tmp_path)
+    monkeypatch.setenv(
+        "ISSUER_PEM_B64", base64.b64encode(local.signing_key_path.read_bytes()).decode()
+    )
+    monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", "whsec_synthetic")
+    monkeypatch.setenv("FULL_SUITE_LINK_ID", "plink_month")
+    monkeypatch.setenv("FULL_SUITE_PRICE_ID", "price_month")
+    monkeypatch.setenv("FULL_SUITE_ANNUAL_LINK_ID", "plink_year")
+    monkeypatch.setenv("FULL_SUITE_ANNUAL_PRICE_ID", "price_year")
+    config = billing._billing_config_for(tmp_path)
+    state = billing._PostgresState(config.state_path)
+
+    def apply(event):
+        return billing._billing_reconcile(state, config, event)
+
+    return state, config, apply
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("LINK", None),
+        ("PRICE", None),
+        ("LINK", ""),
+        ("PRICE", "  "),
+        ("LINK", "plink_month"),
+        ("PRICE", "price_month"),
+        ("LINK", "price_year"),
+        ("PRICE", "plink_year"),
+    ],
+)
+def test_annual_config_fails_closed(hosted_billing, monkeypatch, key, value):
+    from factoryline import entitlement_http_server as billing
+
+    name = f"FULL_SUITE_ANNUAL_{key}_ID"
+    if value is None:
+        monkeypatch.delenv(name)
+    else:
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("DATABASE_URL", "unused")
+    statuses = []
+    billing.app(
+        {"PATH_INFO": "/stripe-webhook", "REQUEST_METHOD": "POST"},
+        lambda status, headers: statuses.append(status),
+    )
+    assert statuses == ["503 Service Unavailable"]
+
+
+def _seat_events(term="year"):
+    checkout = dict(_checkout_event(), created=1)
+    checkout["data"]["object"]["payment_link"] = f"plink_{term}"
+    active = dict(_subscription_event(), created=2)
+    obj = active["data"]["object"]
+    obj["latest_invoice"] = "in_1"
+    item = obj["items"]["data"][0]
+    item.update(quantity=1, price={"id": f"price_{term}"})
+    if term == "year":
+        item["price"].update(
+            currency="usd",
+            unit_amount=13995,
+            recurring={"interval": "year", "interval_count": 1},
+        )
+        item["current_period_end"] = item["current_period_start"] + 365 * 86400
+    paid = _billing_event(
+        "invoice.paid",
+        {
+            "customer": "cus_1",
+            "subscription": "sub_1",
+            "id": "in_1",
+            "status": "paid",
+            "amount_paid": 13995 if term == "year" else 1295,
+        },
+    )
+    return checkout, active, paid
+
+
+@pytest.mark.parametrize("term", ["year", "month"])
+@pytest.mark.parametrize("order", [(0, 1, 2), (1, 2, 0), (2, 0, 1)])
+def test_hosted_billing_binds_paid_seat_to_term(hosted_billing, term, order):
+    from factoryline.enterprise_receipts import verify_entitlement_envelope
+
+    state, config, apply = hosted_billing
+    events = _seat_events(term)
+    for index in order:
+        assert state.entitlement_for("cus_1") is None
+        assert apply(events[index])
+    seat = verify_entitlement_envelope(
+        state.entitlement_for("cus_1"), trust_root=config.effective_trust_root()
+    )
+    assert seat.seats == 1 and seat.subject == "rick@example.com"
+    assert seat.not_after - seat.not_before == timedelta(
+        days=365 if term == "year" else 30
+    )
+    assert not apply(events[1])
+    assert apply(dict(events[1], type="customer.subscription.deleted"))
+    assert not apply(dict(events[1], created=3))
+    assert state.entitlement_for("cus_1") is None
+
+
+def test_hosted_billing_legacy_monthly_checkout(hosted_billing, monkeypatch, tmp_path):
+    from factoryline import entitlement_http_server as billing
+
+    state, _, apply = hosted_billing
+    checkout, active, paid = _seat_events("month")
+    monkeypatch.delenv("FULL_SUITE_ANNUAL_LINK_ID")
+    monkeypatch.delenv("FULL_SUITE_ANNUAL_PRICE_ID")
+    monthly = billing._billing_config_for(tmp_path)
+    assert not billing._billing_reconcile(state, monthly, _seat_events()[0])
+    assert billing._billing_reconcile(state, monthly, checkout)
+    del state._data["checkout_links"]
+    assert not apply(_seat_events()[0])
+    assert apply(active) and apply(paid)
+    assert state.entitlement_for("cus_1")
+
+
+@pytest.mark.parametrize("term,other", [("year", "month"), ("month", "year")])
+def test_hosted_billing_rejects_crossed_links_and_prices(hosted_billing, term, other):
+    state, _, apply = hosted_billing
+    checkout, _, paid = _seat_events(term)
+    conflicting, active, _ = _seat_events(other)
+    assert apply(active) and apply(paid) and apply(checkout)
+    assert not apply(conflicting)
+    assert state.entitlement_for("cus_1") is None
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        {"unit_amount": 1295},
+        {"currency": "cad"},
+        {"recurring": {"interval": "month", "interval_count": 1}},
+    ],
+)
+def test_annual_update_blocks_stale_issue(hosted_billing, invalid):
+    state, _, apply = hosted_billing
+    checkout, active, paid = _seat_events()
+    assert apply(checkout) and apply(active)
+    assert not apply(dict(active, type="customer.subscription.deleted", created=1))
+    updated = dict(_seat_events()[1], created=3)
+    updated["data"]["object"]["items"]["data"][0]["price"].update(invalid)
+    assert apply(updated)
+    assert not apply(active)
+    assert apply(paid)
+    assert state.entitlement_for("cus_1") is None
+    assert apply(dict(active, created=4))
+    assert state.entitlement_for("cus_1")
+
+
+def test_hosted_billing_newer_unrelated_price_prevents_stale_issue(hosted_billing):
+    state, _, apply = hosted_billing
+    checkout, active, paid = _seat_events()
+    updated = dict(_seat_events()[1], created=3)
+    updated["data"]["object"]["items"]["data"][0]["price"]["id"] = "price_other"
+    assert apply(checkout) and apply(updated)
+    assert not apply(active)
+    assert apply(paid)
+    assert state.entitlement_for("cus_1") is None
 
 
 def _billing_request(db, data, path="/stripe-webhook", *, bad=False):
