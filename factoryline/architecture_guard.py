@@ -5,7 +5,9 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+from collections import OrderedDict
 from pathlib import Path, PurePosixPath
+from threading import Lock
 from typing import Any
 
 try:
@@ -410,9 +412,36 @@ def _package_imports(node: ast.Import | ast.ImportFrom, pkg: str) -> set[str]:
     return {alias.name for alias in node.names}
 
 
-def _module_imports_and_locals(path: Path, pkg: str) -> tuple[set[str], int]:
+# Keep summaries only. File membership and the cycle graph are always rebuilt.
+_IMPORT_CACHE_LIMIT = 512
+_IMPORT_CACHE: OrderedDict[tuple[str, bytes], tuple[frozenset[str], int]] = (
+    OrderedDict()
+)
+_IMPORT_LOCK = Lock()
+
+
+def _module_imports_and_locals(path: Path, pkg: str) -> tuple[frozenset[str], int]:
+    source = path.read_bytes()
+    key = (pkg, hashlib.sha256(source).digest())
+    with _IMPORT_LOCK:
+        if key in _IMPORT_CACHE:
+            _IMPORT_CACHE.move_to_end(key)
+            return _IMPORT_CACHE[key]
+    # Parse exactly the bytes hashed, outside the lock so independent checks
+    # can progress. Never cache a read, decode or parse failure.
+    result = _parse_module_imports(source, path, pkg)
+    with _IMPORT_LOCK:
+        _IMPORT_CACHE[key] = result
+        if len(_IMPORT_CACHE) > _IMPORT_CACHE_LIMIT:
+            _IMPORT_CACHE.popitem(last=False)
+    return result
+
+
+def _parse_module_imports(
+    source: bytes, path: Path, pkg: str
+) -> tuple[frozenset[str], int]:
     try:
-        tree = ast.parse(path.read_text(encoding="utf-8-sig"), filename=str(path))
+        tree = ast.parse(source.decode("utf-8-sig"), filename=str(path))
     except SyntaxError as exc:
         raise ValueError(f"Cannot measure imports in {path.name}: {exc.msg}") from exc
     edges: set[str] = set()
@@ -432,7 +461,7 @@ def _module_imports_and_locals(path: Path, pkg: str) -> tuple[set[str], int]:
                 suite = getattr(node, field, None)
                 if suite:
                     pending.append((suite, nested))
-    return edges, local_count
+    return frozenset(edges), local_count
 
 
 def measure_import_coupling(package_root: Path) -> dict[str, int]:

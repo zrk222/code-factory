@@ -1566,3 +1566,63 @@ def test_coupling_refuses_unparseable_input(tmp_path):
     (tmp_path / "broken.py").write_text("def broken(:\n")
     with pytest.raises(ValueError, match="broken.py"):
         architecture_guard.measure_import_coupling(tmp_path)
+
+
+def test_import_cache_tracks_exact_content_and_live_membership(tmp_path, monkeypatch):
+    import os
+    from collections import OrderedDict
+    from unittest.mock import Mock
+
+    import pytest
+
+    guard = architecture_guard
+    parse = Mock(wraps=guard._parse_module_imports)
+    monkeypatch.setattr(guard, "_parse_module_imports", parse)
+    monkeypatch.setattr(guard, "_IMPORT_CACHE", OrderedDict())
+    root = tmp_path / "demo"
+    root.mkdir()
+    a = root / "a.py"
+    b = root / "b.py"
+    a.write_bytes(b"import demo.b\n")
+    b.write_bytes(b"from . import a\n")
+    stamp = a.stat()
+    expected = guard.measure_import_coupling(root)
+    assert expected["largest_import_cycle"] == 2
+    assert guard.measure_import_coupling(root) == expected
+    assert parse.call_count == 2
+
+    a.write_bytes(b"import demo.c\n")
+    os.utime(a, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    assert guard.measure_import_coupling(root)["largest_import_cycle"] == 1
+    b.rename(root / "c.py")
+    assert guard.measure_import_coupling(root) == expected
+    assert parse.call_count == 3
+    renamed = root.rename(tmp_path / "other")
+    assert guard.measure_import_coupling(renamed)["largest_import_cycle"] == 1
+    assert parse.call_count == 5
+
+    broken = renamed / "a.py"
+    for source, error in [(b"import (", ValueError), (b"\xff", UnicodeDecodeError)]:
+        broken.write_bytes(source)
+        with pytest.raises(error):
+            guard.measure_import_coupling(renamed)
+    broken.write_bytes(b"import other.c\n")
+    assert guard.measure_import_coupling(renamed) == expected
+
+
+def test_import_cache_is_bounded_under_parallel_reads(tmp_path, monkeypatch):
+    from collections import OrderedDict
+    from concurrent.futures import ThreadPoolExecutor
+
+    guard = architecture_guard
+    monkeypatch.setattr(guard, "_IMPORT_CACHE_LIMIT", 2)
+    monkeypatch.setattr(guard, "_IMPORT_CACHE", OrderedDict())
+    paths = [tmp_path / f"m{i}.py" for i in range(8)]
+    for path in paths:
+        path.write_text(f"def f(): from . import {path.stem}\n")
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(
+            pool.map(lambda p: guard._module_imports_and_locals(p, "demo"), paths * 4)
+        )
+    assert results == [(frozenset({p.stem}), 1) for p in paths] * 4
+    assert len(guard._IMPORT_CACHE) == 2
