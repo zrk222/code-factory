@@ -24,6 +24,9 @@ export function createEvidenceValidators({ requireValue, object, sha, TrialError
   return { EVIDENCE_PROFILES, validateEvidenceReviewCases: validateEvidenceReviewCases.bind(null, dependencies), validateTestOracleCases: validateTestOracleCases.bind(null, dependencies), verifySourceBindings: verifySourceBindings.bind(null, dependencies), validateNoRawSecrets: validateNoRawSecrets.bind(null, dependencies), validateActionabilityState: validateActionabilityState.bind(null, dependencies) };
 }
 
+const validSpan = row => Number.isInteger(row.start_line) && row.start_line > 0
+  && Number.isInteger(row.end_line) && row.end_line >= row.start_line;
+
 function validateBoundArtifact(dependencies, artifact, candidate) {
   const { requireValue, object, sha } = dependencies;
   requireValue(object(artifact) && typeof artifact.kind === 'string'
@@ -37,8 +40,7 @@ function validateBoundArtifact(dependencies, artifact, candidate) {
     requireValue(object(bound) && Object.keys(bound).every(key =>
       ['path', 'sha256', 'start_line', 'end_line'].includes(key))
       && SAFE_RELPATH.test(bound.path) && HASH.test(bound.sha256)
-      && Number.isInteger(bound.start_line) && bound.start_line > 0
-      && Number.isInteger(bound.end_line) && bound.end_line >= bound.start_line,
+      && validSpan(bound),
     'invalid_source_binding');
   } else requireValue(artifact.source_binding === undefined, 'invalid_source_binding');
 }
@@ -98,28 +100,26 @@ async function verifySourceBindings(dependencies, item, root) {
   }
 }
 
-function validateNoRawSecrets(dependencies, value, key = '') {
+function validateNoRawSecrets(dependencies, value, checkKeys = true) {
   const { requireValue, object } = dependencies;
-  if (typeof value === 'string') {
-    requireValue(!SECRET_VALUE.test(value), 'raw_secret_forbidden');
-    requireValue(!SECRET_KEY.test(key), 'raw_secret_field_forbidden');
-  } else if (Array.isArray(value)) {
-    for (const item of value) validateNoRawSecrets(dependencies, item, key);
-  } else if (object(value)) {
-    for (const [childKey, child] of Object.entries(value)) {
-      requireValue(!SECRET_KEY.test(childKey), 'raw_secret_field_forbidden');
-      validateNoRawSecrets(dependencies, child, childKey);
+  if (typeof value === 'string') requireValue(!SECRET_VALUE.test(value), 'raw_secret_forbidden');
+  else if (Array.isArray(value) || object(value)) {
+    for (const [key, child] of Object.entries(value)) {
+      if (checkKeys) requireValue(!SECRET_KEY.test(key), 'raw_secret_field_forbidden');
+      validateNoRawSecrets(dependencies, child, checkKeys);
     }
   }
 }
 
-function sourceSpanBound(dependencies, ref, artifacts) {
-  const matches = artifacts.filter(artifact => artifact.path === ref.path && artifact.sha256 === ref.sha256);
+function sourceSpanBound(dependencies, ref, artifacts, slot = false) {
+  // Operation references still require a unique artifact by path and content.
+  const matches = artifacts.filter(artifact => artifact.path === ref.path && artifact.sha256 === ref.sha256
+    && (!slot || artifact.kind !== 'source_excerpt' || (artifact.source_binding.path === ref.path
+      && artifact.source_binding.start_line <= ref.start_line && artifact.source_binding.end_line >= ref.end_line)));
   const lines = matches.length === 1 ? matches[0].content.replace(/\r?\n$/, '').split(/\r?\n/) : [];
   const first = matches[0]?.kind === 'source_excerpt' ? matches[0].source_binding.start_line : 1;
   return matches.length === 1 && ['source', 'source_excerpt'].includes(matches[0].kind)
-    && Number.isInteger(ref.start_line) && Number.isInteger(ref.end_line)
-    && ref.start_line >= first && ref.end_line >= ref.start_line
+    && validSpan(ref) && ref.start_line >= first
     && ref.end_line < first + lines.length
     && lines.slice(ref.start_line - first, ref.end_line - first + 1).join('\n').trim().length > 0;
 }
@@ -155,7 +155,7 @@ function validateActionabilityState(dependencies, state) {
     && evidence.dependencies.length <= 64 && evidence.dependencies.every(dependency => object(dependency)
       && Object.keys(dependency).length === 2 && SAFE_RELPATH.test(dependency.path) && HASH.test(dependency.sha256))),
   'invalid_source_dependencies');
-  validateOutboundStrings(dependencies, state);
+  validateNoRawSecrets(dependencies, state, false);
   validateOperationReference(dependencies, state);
   validateRetrievalTransport(dependencies, state);
   if (context === undefined) return; // Missing semantics remain a review question.
@@ -173,9 +173,36 @@ function validateActionabilityState(dependencies, state) {
     for (const ref of value.artifacts) requireValue(object(ref)
       && Object.keys(ref).every(key => ['path', 'sha256', 'start_line', 'end_line'].includes(key))
       && evidence.artifacts.some(artifact => artifact.path === ref.path && artifact.sha256 === ref.sha256)
-      && ((ref.start_line === undefined && ref.end_line === undefined) || sourceSpanBound(dependencies, ref, evidence.artifacts)),
+      && ((ref.start_line === undefined && ref.end_line === undefined) || sourceSpanBound(dependencies, ref, evidence.artifacts, true)),
     'invalid_actionability_reference');
   }
+}
+
+// Match the ordered UTF-8 projection from audit_rule_search._sink_trace_sha256.
+function validateSinkTrace({ requireValue, sha, object }, { candidate, evidence }, ledger, artifact) {
+  const { actionability, location } = evidence;
+  const record = ledger.retrieval;
+  const sources = evidence.artifacts.slice(0, -1);
+  const span = row => [row.path, row.sha256, row.start_line, row.end_line];
+  const slots = Object.keys(ACTIONABILITY_SLOTS).sort();
+  requireValue(evidence.artifacts.at(-1) === artifact && object(actionability)
+    && slots.every(name => Array.isArray(actionability[name]?.artifacts) && actionability[name].artifacts.every(object))
+    && Array.isArray(ledger.dependency_sources) && ledger.dependency_sources.length === evidence.dependencies?.length
+    && ledger.dependency_sources.every((row, i) => row?.path === evidence.dependencies[i].path
+      && row.sha256 === evidence.dependencies[i].sha256)
+    && Array.isArray(evidence.dependencies) && sources.length > 0
+    && sources.every(row => row.kind === 'source_excerpt' && row.source_binding.path === row.path
+      && evidence.dependencies.some(dep => dep.path === row.path && dep.sha256 === row.source_binding.sha256)),
+  'invalid_sink_trace');
+  const trace = [
+    'factory.sink-trace.v1', candidate.commit, candidate.path, candidate.sha256,
+    location.start_line, location.end_line, ledger.status,
+    record.finding_sha256, record.source_manifest_sha256, record.query_sha256,
+    evidence.dependencies.map(row => [row.path, row.sha256]),
+    sources.map(row => [...span(row.source_binding), row.sha256]),
+    slots.map(name => [name, actionability[name].status, actionability[name].artifacts.map(span)]),
+  ];
+  requireValue(sha(encode(trace)) === record.trace_sha256, 'invalid_sink_trace');
 }
 
 function validateRetrievalTransport({ requireValue, object, sha }, state) {
@@ -189,7 +216,7 @@ function validateRetrievalTransport({ requireValue, object, sha }, state) {
       && (ledger.status !== 'CAPTURED' || ledger.truncation.length === 0),
     'invalid_retrieval_checkpoint');
     const record = ledger?.retrieval;
-    requireValue(object(record) && record.schema === 'factory.retrieval-transport.v1'
+    requireValue(object(record) && ['factory.retrieval-transport.v1', 'factory.retrieval-transport.v2'].includes(record.schema)
       && ['NOT_RUN', 'DELIVERED_UNVALIDATED'].includes(record.status)
       && record.authority === 'none' && record.classification_effect === 'NONE'
       && record.consumption === 'UNASSESSED' && record.validated_trace_edges === 0
@@ -199,11 +226,13 @@ function validateRetrievalTransport({ requireValue, object, sha }, state) {
       && Array.isArray(record.hint_manifest) && record.hint_manifest.length <= 8
       && record.delivered_hints === record.hint_manifest.length,
     'invalid_retrieval_transport');
+    if (record.schema === 'factory.retrieval-transport.v2') {
+      validateSinkTrace({ requireValue, sha, object }, state, ledger, artifact);
+    } else requireValue(record.trace_sha256 === undefined, 'invalid_sink_trace');
     requireValue(record.status !== 'NOT_RUN' || record.delivered_hints === 0, 'invalid_retrieval_not_run');
     for (const hint of record.hint_manifest) requireValue(object(hint)
       && SAFE_RELPATH.test(hint.path) && HASH.test(hint.sha256) && HASH.test(hint.content_sha256)
-      && Number.isInteger(hint.start_line) && Number.isInteger(hint.end_line)
-      && hint.start_line > 0 && hint.end_line >= hint.start_line
+      && validSpan(hint)
       && state.evidence.dependencies?.some(row => row.path === hint.path && row.sha256 === hint.sha256)
       && state.evidence.artifacts.some(row => row.kind === 'source_excerpt'
         && row.path === hint.path && row.sha256 === hint.content_sha256
@@ -211,13 +240,6 @@ function validateRetrievalTransport({ requireValue, object, sha }, state) {
         && row.source_binding?.start_line === hint.start_line && row.source_binding?.end_line === hint.end_line),
     'retrieval_hint_not_delivered');
   }
-}
-
-function validateOutboundStrings(dependencies, value) {
-  const { requireValue, object } = dependencies;
-  if (typeof value === 'string') requireValue(!SECRET_VALUE.test(value), 'raw_secret_forbidden');
-  else if (Array.isArray(value)) value.forEach(item => validateOutboundStrings(dependencies, item));
-  else if (object(value)) Object.values(value).forEach(item => validateOutboundStrings(dependencies, item));
 }
 
 function validateEvidenceReviewCases(dependencies, cases, profile) {
@@ -232,31 +254,26 @@ function validateEvidenceReviewCases(dependencies, cases, profile) {
       && HASH.test(candidate.sha256) && Array.isArray(evidence.artifacts)
       && evidence.artifacts.length > 0 && evidence.artifacts.length <= 32,
     'invalid_review_candidate_binding');
-    for (const artifact of evidence.artifacts) validateBoundArtifact(dependencies, artifact, candidate);
-    const kinds = new Set(evidence.artifacts.map((artifact) => artifact.kind));
-    const location = evidence.location;
-    const validLocation = location => object(location) && typeof location.path === 'string'
-      && SAFE_RELPATH.test(location.path) && Number.isInteger(location.start_line) && location.start_line > 0
-      && Number.isInteger(location.end_line) && location.end_line >= location.start_line;
+    const { artifacts, location } = evidence;
+    for (const artifact of artifacts) validateBoundArtifact(dependencies, artifact, candidate);
+    const matches = (...kinds) => artifacts.some(row => kinds.includes(row.kind)
+      && row.path === candidate.path && row.sha256.toLowerCase() === candidate.sha256.toLowerCase());
+    const located = object(location) && location.path === candidate.path && validSpan(location);
+    const parse = (row, error) => {
+      try { return JSON.parse(row?.content ?? 'null'); } catch { throw new TrialError(error); }
+    };
     if (profile === 'static' || profile === 'security_actionability') {
-      requireValue(evidence.artifacts.some((artifact) => artifact.path === candidate.path
-        && ((artifact.kind === 'source' && artifact.sha256.toLowerCase() === candidate.sha256.toLowerCase())
-          || (profile === 'security_actionability' && artifact.kind === 'source_excerpt'
-            && artifact.source_binding.sha256.toLowerCase() === candidate.sha256.toLowerCase())))
-        && validLocation(location) && location.path === candidate.path,
-      'missing_static_source');
+      const captured = profile === 'security_actionability' && artifacts.some(row => row.kind === 'source_excerpt'
+        && row.path === candidate.path && row.source_binding.sha256.toLowerCase() === candidate.sha256.toLowerCase());
+      requireValue(located && (matches('source') || captured), 'missing_static_source');
       if (profile === 'security_actionability') validateActionabilityState(dependencies, state);
     } else if (profile === 'secrets') {
       requireValue(['secret_pattern_detected', 'credential_exposure_metadata', 'redacted_secret_finding']
         .includes(state.requirement), 'invalid_secret_criterion');
-      requireValue(evidence.artifacts.length === 1 && evidence.artifacts[0].kind === 'redacted_report'
-        && evidence.artifacts[0].path === candidate.path && evidence.artifacts[0].sha256.toLowerCase() === candidate.sha256.toLowerCase(),
-      'invalid_redacted_report');
+      requireValue(artifacts.length === 1 && matches('redacted_report'), 'invalid_redacted_report');
       requireValue(Object.keys(state).every((key) => ['requirement', 'candidate', 'evidence'].includes(key))
         && Object.keys(evidence).every((key) => key === 'artifacts'), 'raw_secret_field_forbidden');
-      let report;
-      try { report = JSON.parse(evidence.artifacts[0].content); }
-      catch { throw new TrialError('invalid_redacted_report'); }
+      const report = parse(artifacts[0], 'invalid_redacted_report');
       requireValue(object(report) && report.schema === 'factory.jev-redacted-secret-report.v1'
         && Array.isArray(report.features) && report.features.length > 0 && report.features.length <= 256
         && Object.keys(report).every((key) => ['schema', 'features'].includes(key)), 'invalid_redacted_report');
@@ -271,28 +288,19 @@ function validateEvidenceReviewCases(dependencies, cases, profile) {
       }
       validateNoRawSecrets(dependencies, state);
     } else if (profile === 'configuration') {
-      requireValue(evidence.artifacts.some((artifact) => ['configuration_source', 'configuration_report'].includes(artifact.kind)
-        && artifact.path === candidate.path && artifact.sha256.toLowerCase() === candidate.sha256.toLowerCase())
-        && validLocation(location) && location.path === candidate.path,
-      'missing_configuration_evidence');
+      requireValue(located && matches('configuration_source', 'configuration_report'), 'missing_configuration_evidence');
     } else if (profile === 'dependencies') {
       const packages = evidence.packages;
-      const manifest = evidence.artifacts.find((artifact) => artifact.kind === 'package_manifest');
-      let declaredPackages;
-      try { declaredPackages = JSON.parse(manifest?.content ?? 'null'); }
-      catch { throw new TrialError('invalid_dependency_manifest'); }
+      const declaredPackages = parse(artifacts.find(row => row.kind === 'package_manifest'), 'invalid_dependency_manifest');
+      const advisories = artifacts.filter(row => row.kind === 'advisory');
       requireValue(Array.isArray(packages) && packages.length > 0 && packages.length <= 256
         && packages.every((pkg) => object(pkg) && typeof pkg.ecosystem === 'string' && /^[\w.-]{1,64}$/.test(pkg.ecosystem)
           && typeof pkg.name === 'string' && /^[\w.@/+:-]{1,256}$/.test(pkg.name)
           && typeof pkg.version === 'string' && /^[\w.+-]{1,128}$/.test(pkg.version))
-        && encode(declaredPackages) === encode(packages)
-        && evidence.artifacts.some((artifact) => artifact.kind === 'package_manifest'
-          && artifact.path === candidate.path && artifact.sha256.toLowerCase() === candidate.sha256.toLowerCase())
-        && kinds.has('advisory'), 'missing_dependency_advisory_evidence');
-      for (const advisory of evidence.artifacts.filter((artifact) => artifact.kind === 'advisory')) {
-        let record;
-        try { record = JSON.parse(advisory.content); }
-        catch { throw new TrialError('invalid_advisory_evidence'); }
+        && encode(declaredPackages) === encode(packages) && matches('package_manifest')
+        && advisories.length > 0, 'missing_dependency_advisory_evidence');
+      for (const advisory of advisories) {
+        const record = parse(advisory, 'invalid_advisory_evidence');
         requireValue(object(record) && typeof (record.advisory_id ?? record.id) === 'string'
           && (record.advisory_id ?? record.id).trim().length > 0
           && Object.keys(record).every((key) => ['advisory_id', 'id', 'source', 'details'].includes(key)),
@@ -300,18 +308,14 @@ function validateEvidenceReviewCases(dependencies, cases, profile) {
       }
     } else {
       const execution = evidence.execution;
-      const trace = evidence.artifacts.find((artifact) => artifact.kind === 'trace');
-      let traceRecord;
-      try { traceRecord = JSON.parse(trace?.content ?? 'null'); }
-      catch { throw new TrialError('invalid_execution_trace'); }
+      const traceRecord = parse(artifacts.find(row => row.kind === 'trace'), 'invalid_execution_trace');
       requireValue(object(execution) && typeof execution.command === 'string' && execution.command.trim().length > 0
         && Buffer.byteLength(execution.command) <= 8192 && typeof execution.engine === 'string'
         && /^[\w .@/+:-]{1,128}$/.test(execution.engine)
         && ((Number.isInteger(execution.exit_code) && execution.exit_code >= -1 && execution.exit_code <= 255)
           || execution.timed_out === true)
         && (execution.timed_out === undefined || typeof execution.timed_out === 'boolean')
-        && kinds.has('trace') && evidence.artifacts.some((artifact) => artifact.kind === 'source'
-          && artifact.path === candidate.path && artifact.sha256.toLowerCase() === candidate.sha256.toLowerCase())
+        && matches('source')
         && object(traceRecord) && traceRecord.schema === 'factory.jev-execution-trace.v1'
         && traceRecord.command === execution.command && traceRecord.engine === execution.engine
         && traceRecord.exit_code === execution.exit_code && traceRecord.timed_out === execution.timed_out

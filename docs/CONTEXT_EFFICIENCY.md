@@ -46,12 +46,30 @@ existing seven-reader Mission Control performance baseline.
 
 `select` accepts a bounded list of explicit candidates with declared evidence
 roles. Required paths come first and also satisfy their declared roles. Changed
-files follow, then optional files ranked by task terms. On a tie between optional
-files, a call in a changed Python file favors a name defined exactly once in the
-candidate summaries. For example, if the changed file calls `compute_fee`, its
-sole matching definition can take the last slot. Ambiguous names give no boost.
-Remaining ties use path order. Inspect `selection.selected[].why_selected` for
-`changed_call_name`. This hint never adds undeclared files or raises the budget.
+files follow. For optional files, CF first looks for an explicit Python
+`from` import, a direct call to that name or alias after the import, and a
+unique matching definition in a declared module. A matching path gets
+`why_selected: changed_import_call`. Its `trace` records the caller and target
+hashes, import, call and definition lines, and a SHA-256 fingerprint. Verification
+rebuilds the trace from the current sources. The fingerprint binds those bytes
+and locations. It cannot establish that the call ran.
+
+Other files are ranked by task terms. An unbound call name can break a tie
+when a single declared module defines it. Ambiguous imports, detected shadowing
+and attribute calls receive no direct-import boost. Remaining ties use path order.
+No routing hint opens an undeclared file or increases the context budget.
+
+### Secondary review
+
+The native scanner uses its own captured source index. A context selection
+does not limit scan coverage or grant a finding. For secondary review,
+the Python producer binds the candidate revision, location, finding, query,
+source inventory, dependency hashes, source excerpts and five review slots
+in a `factory.retrieval-transport.v2` trace. Local JavaScript intake checks
+the fingerprint before review. An identical line elsewhere in the file
+cannot replace the original reference. Older v1 records remain readable
+without a trace claim. The digest detects drift, not who produced the packet.
+A retrieval hint never resolves an unknown or counts as a verified trace edge.
 
 Successful `pack` and `select` runs use compact UTF-8 JSON with one trailing
 line feed for saved packets and `--json` output. The text summary shows the

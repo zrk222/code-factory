@@ -700,6 +700,207 @@ def import_source_choices(
     return choices
 
 
+def _context_shadow(node):
+    if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+        return node.id
+    if isinstance(node, ast.arg):
+        return node.arg
+    if isinstance(
+        node,
+        (
+            ast.FunctionDef,
+            ast.AsyncFunctionDef,
+            ast.ClassDef,
+            ast.ExceptHandler,
+            ast.MatchAs,
+            ast.MatchStar,
+        ),
+    ):
+        return node.name
+    if isinstance(node, ast.MatchMapping):
+        return node.rest
+    return None
+
+
+def _context_statement_lists(node):
+    for _, children in ast.iter_fields(node):
+        if (
+            isinstance(children, list)
+            and children
+            and isinstance(children[0], ast.stmt)
+        ):
+            yield children
+
+
+def _context_bindings(tree):
+    """Match calls only inside the lexical suite following their import."""
+    bindings, calls = defaultdict(set), defaultdict(set)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            calls[node.func.id].add(node.lineno)
+        elif isinstance(node, ast.Import):
+            for item in node.names:
+                bindings[item.asname or item.name.split(".")[0]].add(None)
+        elif shadow := _context_shadow(node):
+            bindings[shadow].add(None)
+        for body in _context_statement_lists(node):
+            _context_from_bindings(body, bindings)
+    return bindings, calls
+
+
+def _context_from_bindings(body, bindings):
+    for statement in body:
+        if isinstance(statement, ast.ImportFrom):
+            for alias in statement.names:
+                bindings[alias.asname or alias.name].add(
+                    (statement, alias.name, body[-1].end_lineno)
+                )
+
+
+def _module_bindings(nodes):
+    """Walk conditional bindings without entering nested lexical scopes."""
+    pending = list(nodes)
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            for alias in node.names:
+                yield alias.asname or alias.name.split(".")[0]
+        elif name := _context_shadow(node):
+            yield name
+        if not isinstance(
+            node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+        ):
+            pending.extend(ast.iter_child_nodes(node))
+
+
+def _context_exports(tree):
+    """Exclude duplicate definitions and module-level replacement bindings."""
+    result, rest = {}, []
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            result[node.name] = None if node.name in result else node.lineno
+        else:
+            rest.append(node)
+    blocked = set(_module_bindings(rest))
+    if "*" in blocked:
+        return {}
+    return {name: line for name, line in result.items() if line and name not in blocked}
+
+
+def context_call_evidence(path, tree, changed):
+    """Keep routing hints private to this bounded selection snapshot."""
+    exports = _context_exports(tree)
+    if not changed:
+        return exports, [], set()
+    bindings, calls = _context_bindings(tree)
+    if "*" in bindings:
+        return exports, [], set()
+    direct = []
+    for local in sorted(calls.keys() & bindings.keys()):
+        match = _context_module_call(Path(path), bindings[local], calls[local])
+        if match:
+            direct.append(match)
+    return exports, direct, calls.keys() - bindings.keys()
+
+
+def _context_module_call(path, bindings, lines):
+    if (
+        None in bindings
+        or len({(node.level, node.module, name) for node, name, _ in bindings}) != 1
+    ):
+        return None
+    for node, name, end in sorted(bindings, key=lambda b: b[0].lineno):
+        if not node.module or node.level >= len(path.parts):
+            continue
+        line = min((n for n in lines if node.end_lineno < n <= end), default=None)
+        if line:
+            choices = import_source_choices(Path("."), path, node, node.module, None)
+            return (
+                name,
+                {candidate.as_posix() for candidate, _ in choices},
+                node.lineno,
+                line,
+            )
+    return None
+
+
+def _context_call_targets(rows, changed):
+    declared = {row["path"]: row for row in rows}
+    direct, calls, owners = {}, set(), {}
+    for path in sorted(declared):
+        row = declared[path]
+        if not row["route"]:
+            continue
+        exports, references, names = row["route"]["symbols"]
+        for name in exports:
+            owners[name] = None if name in owners else path
+        if path in changed:
+            calls.update(names)
+            for target, trace in _declared_call_targets(declared, row, references):
+                direct.setdefault(target, trace)
+    return direct, {owners[name] for name in calls if owners.get(name)}
+
+
+def _declared_call_targets(declared, caller, references):
+    for name, choices, imported, called in references:
+        matches = choices & declared.keys()
+        if len(matches) != 1:
+            continue
+        target = declared[matches.pop()]
+        if not target["route"]:
+            continue
+        line = target["route"]["symbols"][0].get(name)
+        if line:
+            yield (
+                target["path"],
+                {
+                    "caller": caller["path"],
+                    "caller_sha256": caller["sha256"],
+                    "import_line": imported,
+                    "call_line": called,
+                    "target": target["path"],
+                    "target_sha256": target["sha256"],
+                    "definition_line": line,
+                },
+            )
+
+
+def order_context_candidates(rows, changed, required) -> None:
+    """Keep required and changed sources ahead of advisory import and lexical matches."""
+    direct, targets = _context_call_targets(rows, changed)
+    for row in rows:
+        path, score = row["path"], row["score"]
+        row["required"] = path in required
+        if row["required"]:
+            stage, priority, reason = 0, 100, "required_evidence"
+        elif path in changed:
+            stage, priority, reason = 1, 80 + min(score, 19), "changed_path"
+        elif path in direct:
+            stage, priority, reason = 2, 79, "changed_import_call"
+        elif score:
+            stage, priority, reason = (
+                2,
+                50 + min(score, 28),
+                "task_terms:" + ",".join(row["matched_terms"]),
+            )
+        else:
+            stage, priority, reason = 3, 0, "bounded_fallback"
+        row.pop("trace", None)
+        if reason == "changed_import_call":
+            row["trace"] = direct[path]
+        elif stage >= 2 and path in targets:
+            reason = "changed_call_name:" + reason
+        row.update(stage=stage, priority=priority, why_selected=reason)
+    rows.sort(
+        key=lambda row: (
+            -row["priority"],
+            -row["score"],
+            not row["why_selected"].startswith("changed_call_name"),
+            row["path"],
+        )
+    )
+
+
 def import_source_bases(root, path, node, *, captured_inventory=None):
     """Share legacy bases and, for captured sources, their exact package root."""
     if isinstance(node, ast.ImportFrom) and node.level:

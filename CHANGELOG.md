@@ -2,9 +2,10 @@
 
 ## Unreleased
 
+- Local secondary review now preserves exact sink references when the same text appears elsewhere. The reviewer checks source spans, dependency hashes and evidence roles before accepting new packets.
 - Most CLI commands now build only their own argument parser. Global help and unknown options still use the full registry.
 - Context packets now use the same size limit for saving and verifying. The CLI shows how to verify the cached original, and context shards use the exact packet they verified.
-- `factory efficiency select` reuses required files for matching roles and uses calls in changed Python files to break relevance ties within the existing context budget.
+- `factory efficiency select` reuses required files for matching roles and prioritizes directly imported calls from changed Python files. A verifiable fingerprint links both files and the import, call and definition lines.
 - Janitor `guard` now finds the default key created by `factory ops janitor keygen`. The staged pre-commit hook can use it without `--signing-key` (#660).
 - Rust First Proof explains when the Git snapshot lacks a root `Cargo.lock` and how to add it (#660).
 - Moved the entitlement HTTP server out of the enterprise CLI, escaped line breaks in Stripe event logs, and passed configured MSVC library paths to SwiftPM on Windows (#660).

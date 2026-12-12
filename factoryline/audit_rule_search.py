@@ -120,14 +120,10 @@ def _native_observation_delivery(payload, finding):
 
 def _actionability_source_refs(context, artifacts, location):
     """Index relevant source for the judge while preserving unresolved semantics."""
-    from collections import Counter
-
-    excerpts = artifacts[:-1]
-    identities = Counter((row["path"], row["sha256"]) for row in excerpts)
-    roles = {
-        (row["path"], row["start_line"], row["end_line"]): row["kind"]
-        for row in reversed(context["excerpts"])
-    }
+    roles = {}
+    for row in context["excerpts"]:
+        key = (row["path"], row["start_line"], row["end_line"])
+        roles.setdefault(key, set()).add(row["kind"])
     slots = {
         name: {"status": "unknown", "artifacts": []}
         for name in (
@@ -138,13 +134,10 @@ def _actionability_source_refs(context, artifacts, location):
             "counterevidence",
         )
     }
-    for artifact in excerpts:
+    for artifact in artifacts:
         bounds = artifact["source_binding"]
         path, first, last = (bounds[key] for key in ("path", "start_line", "end_line"))
-        if (
-            identities[(path, artifact["sha256"])] != 1
-            or not artifact["content"].strip()
-        ):
+        if not artifact["content"].strip():
             continue
         span = (first, last)
         ref = {
@@ -153,19 +146,116 @@ def _actionability_source_refs(context, artifacts, location):
             "start_line": first,
             "end_line": last,
         }
-        kind = roles[(path, *span)]
+        kinds = roles[(path, *span)]
         if (
-            kind != "retrieval_hint"
+            kinds & {"sink", "declaration", "caller", "body", "helper", "signature"}
             and path == location["path"]
             and first <= location["start_line"] <= location["end_line"] <= last
         ):
             slots["sink_behavior"]["artifacts"].append(ref)
-        if kind == "caller":
+        if "caller" in kinds:
             slots["callers"]["artifacts"].append(ref)
-        if kind in {"body", "helper", "caller"}:
+        if kinds & {"body", "helper", "caller"}:
             slots["input_origin"]["artifacts"].append(ref)
             slots["counterevidence"]["artifacts"].append(ref)
     return slots
+
+
+def _sink_trace_sha256(context, candidate, location, artifacts, slots):
+    """Portable ordered projection shared with scripts/jev_evidence.mjs."""
+    record = context["retrieval"]
+
+    def span(row):
+        return [row[key] for key in ("path", "sha256", "start_line", "end_line")]
+
+    trace = [
+        "factory.sink-trace.v1",
+        candidate["commit"],
+        candidate["path"],
+        candidate["sha256"],
+        location["start_line"],
+        location["end_line"],
+        context["status"],
+        record["finding_sha256"],
+        record["source_manifest_sha256"],
+        record["query_sha256"],
+        [[row["path"], row["sha256"]] for row in context["dependency_sources"]],
+        [[*span(row["source_binding"]), row["sha256"]] for row in artifacts],
+        [
+            [name, slot["status"], [span(ref) for ref in slot["artifacts"]]]
+            for name, slot in sorted(slots.items())
+        ],
+    ]
+    return sha256(
+        json.dumps(trace, separators=(",", ":"), ensure_ascii=False).encode()
+    ).hexdigest()
+
+
+def _enrich_review(context, index, requirement, retriever, error):
+    """Keep native roles and checkpoints outside the retriever's mutable input."""
+    extra = dict(
+        excerpts=[],
+        edges=[],
+        unknowns=[],
+        truncation=[],
+        dependency_sources=[row.copy() for row in context["dependency_sources"]],
+    )
+    retriever.enrich(extra, index, requirement)
+    _check_retrieved_sources(extra, index, error)
+    if any(
+        row["kind"] not in {"retrieval_hint", "retrieved_helper"}
+        for row in extra["excerpts"]
+    ):
+        raise error("SINK_RETRIEVAL_ROLE_INVALID")
+    if (
+        extra["dependency_sources"][: len(context["dependency_sources"])]
+        != context["dependency_sources"]
+    ):
+        raise error("SINK_SOURCE_STALE")
+    for name in ("excerpts", "edges", "unknowns", "truncation"):
+        context[name].extend(extra[name])
+    if context["truncation"]:
+        context["status"] = "INCOMPLETE"
+    context["dependency_sources"] = extra["dependency_sources"]
+    context["retrieval"] = extra["retrieval"]
+
+
+def _check_retrieved_sources(context, index, error):
+    """Rebind all projected excerpts after enrichment, before deduplication."""
+    if len(context["dependency_sources"]) > 64 or len(context["excerpts"]) > 32:
+        raise error("SINK_BUDGET_EXHAUSTED")
+    sources = {}
+    for row in context["dependency_sources"]:
+        path = index.root / row["path"]
+        if (
+            row["path"] in sources
+            or index.inventory.get(path) != row["sha256"]
+            or index.relative(path) != row["path"]
+            or not index.validate(path)
+        ):
+            raise error("SINK_SOURCE_STALE")
+        sources[row["path"]] = row["sha256"]
+    lines = {}
+    for row in context["excerpts"]:
+        name = row["path"]
+        if name not in sources or sources[name] != row["sha256"]:
+            raise error("SINK_SOURCE_STALE")
+        if name not in lines:
+            lines[name] = (
+                index.source_bytes[index.root / name].decode().splitlines(keepends=True)
+            )
+        _check_excerpt(row, lines[name], error)
+
+
+def _check_excerpt(row, lines, error):
+    start, end = row["start_line"], row["end_line"]
+    if (
+        type(start) is not int
+        or type(end) is not int
+        or not 1 <= start <= end <= len(lines)
+        or row["content"] != "".join(lines[start - 1 : end])
+    ):
+        raise error("SINK_EXCERPT_MISMATCH")
 
 
 def build_retrieval_context(finding, index, requirement, retriever):
@@ -198,7 +288,7 @@ def build_retrieval_context(finding, index, requirement, retriever):
         if transport is not None:
             context["producer_precondition_transport"] = transport
     if retriever is not None:
-        retriever.enrich(context, index, requirement)
+        _enrich_review(context, index, requirement, retriever, JevClassificationError)
     else:
         context["retrieval"] = {
             "status": "NOT_RUN",
@@ -208,7 +298,8 @@ def build_retrieval_context(finding, index, requirement, retriever):
     hints = [row for row in context["excerpts"] if row["kind"] == "retrieval_hint"]
     context["retrieval"].update(
         {
-            "schema": "factory.retrieval-transport.v1",
+            "authority": "none",
+            "schema": "factory.retrieval-transport.v2",
             "finding_sha256": _digest(finding),
             "query_sha256": sha256(requirement.encode("utf-8")).hexdigest(),
             "source_manifest_sha256": _digest(
@@ -288,7 +379,6 @@ def _unresolved_declaration_context(
 def _declaration_transport_budget(context, finding, index, requirement):
     """Use the existing final projector to fit combined optional source context."""
     from .context_efficiency import (
-        _informed_actionability_artifacts,
         _informed_actionability_item,
     )
     from .jev_classifier import JevClassificationError, _digest
@@ -306,7 +396,6 @@ def _declaration_transport_budget(context, finding, index, requirement):
                 finding,
                 requirement,
                 candidate,
-                _informed_actionability_artifacts(context, revision, candidate),
                 context,
                 revision,
                 _digest,
@@ -1316,7 +1405,9 @@ class HybridSourceRetriever:
                 if identity not in visited:
                     visited.add(identity)
                     context["excerpts"].append(
-                        _informed_excerpt(index, target[0], target[1], "helper")
+                        _informed_excerpt(
+                            index, target[0], target[1], "retrieved_helper"
+                        )
                     )
             if remaining < 0:
                 break

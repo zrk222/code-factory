@@ -1070,6 +1070,184 @@ def test_security_producer_nested_call_spans_reach_context_and_public_intake(
     assert result.returncode == 0, result.stderr
 
 
+def test_native_rule_inventory_reaches_secondary_intake(tmp_path, node_trial_session):
+    """Parse an inert fixture through each registered native premise family."""
+    from factoryline.primitive_observation_binding import (
+        _MISSING_PREMISES,
+        _regenerate_source_model,
+    )
+    from factoryline.jev_classifier import build_informed_actionability_case
+    from factoryline.review_audits import security_scan
+
+    raw = b"""import logging, os, pickle, sqlite3, subprocess
+from flask import request
+def request_log():
+    logging.error(request.args['message'])
+def request_eval():
+    eval(request.get_data(as_text=True))
+def unknown(value, command, query, payload):
+    eval(value)
+    os.system(command)
+    subprocess.run(command, shell=True)
+    connection = sqlite3.connect(':memory:')
+    connection.execute("SELECT * FROM t WHERE name='" + query + "'")
+    pickle.loads(payload)
+import requests, yaml
+def fetch(url):
+    requests.get(url, verify=False)
+def parse(payload):
+    yaml.load(payload)
+requests.get('https://host.test', auth=('user', 'placeholder'))
+PASSWORD = 'example-demo-1234-only'
+"""
+    (tmp_path / "app.py").write_bytes(raw)
+    digest = sha256(raw).hexdigest()
+    model = _regenerate_source_model({"app.py": raw}, {"app.py": digest})
+    report = security_scan(
+        tmp_path,
+        cache_enabled=False,
+        security_only=True,
+        defect_policy="source-role-v3",
+    )
+    ledger = report["finding_tier_report"]["ledger"]
+    findings = [row["raw_finding"] for row in ledger]
+    assert {row["code"] for row in findings} == set(_MISSING_PREMISES)
+    assert len(findings) == len(report["findings"]) == 11
+    items, traces = [], set()
+    for finding in findings:
+        case = build_informed_actionability_case(
+            dict(finding, source_sha256=digest),
+            model,
+            candidate_commit="a" * 40,
+            requirement="Review the referenced fixture location.",
+        )
+        evidence = case["state"]["evidence"]
+        assert evidence["location"]["start_line"] == finding["line"]
+        assert evidence["actionability"]["sink_behavior"]["artifacts"]
+        record = json.loads(evidence["artifacts"][-1]["content"])["retrieval"]
+        assert record["classification_effect"] == "NONE"
+        assert record["trace_sha256"] not in traces
+        traces.add(record["trace_sha256"])
+        items.append(case)
+    cases = tmp_path / "cases.json"
+    cases.write_text(json.dumps(items), encoding="utf8")
+    framework = (
+        Path(__file__).resolve().parents[1] / "factoryline/data/judge_framework.json"
+    )
+    result = node_trial_session.run(
+        [str(cases), str(framework), "security_actionability", None, str(tmp_path)]
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_retrieval_repeated_text_retains_exact_sink_through_node(
+    tmp_path, node_trial_session
+):
+    from factoryline.audit_rule_search import HybridSourceRetriever
+    from factoryline.jev_classifier import build_informed_actionability_case
+
+    call = "pickle.loads(b'')\r\n"
+    index, finding = _informed_fixture(
+        tmp_path,
+        {
+            "sink.py": "import pickle\r\n" + call + "# filler\r\n" * 14 + call,
+            "helper.py": "# context\n",
+        },
+    )
+    for path, raw in index.source_bytes.items():
+        path.write_bytes(raw)
+    kwargs = dict(candidate_commit="b" * 40, requirement="deserialize caf\u00e9")
+    before = build_informed_actionability_case(finding, index, **kwargs)
+    retriever = HybridSourceRetriever(index, _hybrid_encoder, model_id="fixture")
+    item = build_informed_actionability_case(
+        finding, index, retriever=retriever, **kwargs
+    )
+    evidence = item["state"]["evidence"]
+    slots = evidence["actionability"]
+    assert slots == before["state"]["evidence"]["actionability"]
+    assert [ref["start_line"] for ref in slots["sink_behavior"]["artifacts"]] == [2]
+    assert [
+        row["source_binding"]["start_line"]
+        for row in evidence["artifacts"]
+        if row["content"] == call
+    ] == [2, 17]
+    native = evidence["artifacts"][-1]
+    record = json.loads(native["content"])["retrieval"]
+    assert record["schema"] == "factory.retrieval-transport.v2"
+    assert (
+        record["validated_trace_edges"] == 0
+        and record["classification_effect"] == "NONE"
+    )
+    assert len(record["trace_sha256"]) == 64
+    cases = tmp_path / "cases.json"
+    framework = (
+        Path(__file__).resolve().parents[1] / "factoryline/data/judge_framework.json"
+    )
+
+    def intake():
+        cases.write_text(json.dumps([item]), encoding="utf-8")
+        return node_trial_session.run(
+            [str(cases), str(framework), "security_actionability", None, str(tmp_path)]
+        )
+
+    result = intake()
+    assert result.returncode == 0, result.stderr
+    ref = slots["sink_behavior"]["artifacts"][0]
+    ref.update(start_line=17, end_line=17)
+    assert "invalid_sink_trace" in intake().stderr
+    ref.update(start_line=2, end_line=2)
+    ledger = json.loads(native["content"])
+    evidence["artifacts"].append(evidence["artifacts"][0])
+    assert "invalid_sink_trace" in intake().stderr
+    evidence["artifacts"].pop()
+    ledger["dependency_sources"][0]["sha256"] = "c" * 64
+    native["content"] = json.dumps(ledger)
+    native["sha256"] = sha256(native["content"].encode()).hexdigest()
+    assert "invalid_sink_trace" in intake().stderr
+    ledger["dependency_sources"] = evidence["dependencies"]
+    del ledger["retrieval"]["trace_sha256"]
+    native["content"] = json.dumps(ledger)
+    native["sha256"] = sha256(native["content"].encode()).hexdigest()
+    assert "invalid_sink_trace" in intake().stderr
+
+
+@pytest.mark.parametrize(
+    "mutation", ["sha256", "content", "end_line", "dependency", "role"]
+)
+def test_retrieval_revalidates_excerpts_before_projection(tmp_path, mutation):
+    from factoryline.audit_rule_search import HybridSourceRetriever
+    from factoryline.jev_classifier import build_informed_actionability_case
+
+    index, finding = _informed_fixture(
+        tmp_path, {"sink.py": "import pickle\nx = pickle.loads(b'')\n"}
+    )
+
+    class ChangedHint(HybridSourceRetriever):
+        def enrich(self, context, source_index, query):
+            assert not context["excerpts"]  # The retriever cannot modify native rows.
+            super().enrich(context, source_index, query)
+            if mutation == "role":
+                context["excerpts"][-1]["kind"] = "caller"
+            elif mutation == "dependency":
+                context["dependency_sources"].clear()
+            else:
+                context["excerpts"][-1][mutation] = (
+                    900 if mutation == "end_line" else "stale"
+                )
+
+    with pytest.raises(
+        JevClassificationError,
+        match="SINK_SOURCE_STALE|SINK_EXCERPT_MISMATCH|SINK_RETRIEVAL_ROLE_INVALID",
+    ):
+        build_informed_actionability_case(
+            finding,
+            index,
+            candidate_commit="a" * 40,
+            requirement="deserialize",
+            retriever=ChangedHint(index, _hybrid_encoder, model_id="fixture"),
+        )
+
+
 def test_retrieval_transport_not_configured_is_explicit_and_does_not_clear_unknowns(
     tmp_path,
 ):
@@ -3387,8 +3565,14 @@ def test_contextual_evidence_public_source_intake_to_pending_review(
         review_evidence,
     )
 
+    from factoryline.audit_rule_search import HybridSourceRetriever
+
     index, finding = _informed_fixture(
-        tmp_path, {"sink.py": "import pickle\nx = pickle.loads(b'')\n"}
+        tmp_path,
+        {
+            "sink.py": "import pickle\nx = pickle.loads(b'')\n",
+            "config.py": "# Demonstration configuration.\n",
+        },
     )
     for path, data in index.source_bytes.items():
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -3397,30 +3581,19 @@ def test_contextual_evidence_public_source_intake_to_pending_review(
         finding,
         index,
         candidate_commit="a" * 40,
+        retriever=HybridSourceRetriever(index, _hybrid_encoder, model_id="fixture"),
         requirement="Synthetic source review contract",
     )
     actionability = case["state"]["evidence"]["actionability"]
     assert actionability["sink_behavior"]["status"] == "unknown"
     assert actionability["sink_behavior"]["artifacts"][0]["path"] == "sink.py"
     assert actionability["trust_boundary"]["artifacts"] == []
-    data = "Demonstration configuration.\n"
-    (tmp_path / "README.md").write_bytes(data.encode())
     candidate = case["state"]["candidate"]
-    context = dict(
-        kind="source_excerpt",
-        path="README.md",
-        content=data,
-        sha256=sha256(data.encode()).hexdigest(),
-        candidate_commit=candidate["commit"],
-        candidate_sha256=candidate["sha256"],
-        source_binding=dict(
-            path="README.md",
-            sha256=sha256(data.encode()).hexdigest(),
-            start_line=1,
-            end_line=1,
-        ),
+    context = next(
+        row
+        for row in case["state"]["evidence"]["artifacts"]
+        if row["path"] == "config.py"
     )
-    case["state"]["evidence"]["artifacts"].append(context)
     cases = tmp_path / "cases.json"
     cases.write_text(json.dumps([case]), encoding="utf-8")
     repo = Path(__file__).resolve().parents[1]
@@ -3493,7 +3666,7 @@ def test_contextual_evidence_public_source_intake_to_pending_review(
         for row in normalized["verification_batch"]
     )
     assert json.dumps(packet, sort_keys=True) == original
-    assert (tmp_path / "README.md").read_text(encoding="utf-8") == data
+    assert (tmp_path / "config.py").read_bytes() == context["content"].encode()
 
 
 def _digest(value: object) -> str:

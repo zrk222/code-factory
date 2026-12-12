@@ -1660,6 +1660,129 @@ def test_shard_consumes_only_verified_packet_snapshot(tmp_path, monkeypatch):
     assert reads == [packet]
 
 
+def _import_manifest(tmp_path, caller, target="def fee(x): return x", **extra):
+    files = {
+        "pkg/use.py": caller,
+        "pkg/price.py": target,
+        "notes.py": "# checkout",
+        **extra,
+    }
+    for name, text in files.items():
+        path = tmp_path / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(text, encoding="utf8")
+    return _selection_manifest(
+        task="checkout",
+        changed_paths=["pkg/use.py"],
+        required_paths=[],
+        required_evidence_roles=[],
+        candidates=[{"path": p, "role": "implementation"} for p in files],
+    )
+
+
+def test_selection_trace_survives_order_but_not_source_or_resealed_line_change(
+    tmp_path,
+):
+    engine = _context_refactor
+    manifest = _import_manifest(tmp_path, "from .price import fee as cost\ncost(5)")
+    packet = build_selected_context_packet(tmp_path, manifest)
+    target = packet["selection"]["selected"][1]
+    trace = target["trace"]
+    assert target["why_selected"] == "changed_import_call"
+    assert (trace["caller"], trace["target"]) == ("pkg/use.py", "pkg/price.py")
+    assert (trace["import_line"], trace["call_line"], trace["definition_line"]) == (
+        1,
+        2,
+        1,
+    )
+    path = tmp_path / packet["cache"]["path"]
+    assert verify_context_packet(tmp_path, path)["valid"]
+    manifest["candidates"].reverse()
+    assert (
+        build_selected_context_packet(tmp_path, manifest)["selection"]["selected"][1]
+        == target
+    )
+    before = trace["sha256"]
+    trace["call_line"] = 1
+    trace.pop("sha256")
+    trace["sha256"] = engine._sha(["factory.context-call.v1", trace])
+    packet["packet_sha256"] = engine._packet_digest(packet)
+    path.write_bytes(engine._packet_bytes(packet))
+    assert verify_context_packet(tmp_path, path)["code"] == "E_SELECTION_DRIFT"
+    (tmp_path / "pkg/price.py").write_text("def fee(x): return x+1", encoding="utf8")
+    updated = build_selected_context_packet(tmp_path, manifest)
+    assert updated["selection"]["selected"][1]["trace"]["sha256"] != before
+
+
+@pytest.mark.parametrize(
+    "caller",
+    [
+        "from .price import fee\nfee = print\nfee(5)",
+        "from .price import fee\ndef f(fee): return fee(5)",
+        "from .price import fee\nfrom .other import fee\nfee(5)",
+        "from .price import fee\nfrom .other import *\nfee(5)",
+        "from .price import fee\ncart.fee(5)",
+        "from .price import fee\nif False: pass",
+        "if test:\n    from .price import fee\nelse:\n    fee(5)",
+        "fee(5)\nfrom .price import fee",
+        "from .other import fee\nfee(5)",
+        "from ..price import fee\nfee(5)",
+        "from .price import fee\nfee(",
+    ],
+)
+def test_selection_discards_ambiguous_or_unbound_calls(tmp_path, caller):
+    manifest = _import_manifest(tmp_path, caller)
+    selected = build_selected_context_packet(tmp_path, manifest)["selection"][
+        "selected"
+    ]
+    assert selected[1]["path"] == "notes.py" and "trace" not in selected[1]
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "def fee(x): return x\nif test:\n    fee = print",
+        "def fee(x): return x\nfrom .other import *",
+        "def fee(x): return x\nfor fee in names: pass",
+        "def fee(x): return x\nfee = print",
+        "def fee(x): return x\ndef fee(x): return 2",
+        "class Cart:\n    def fee(self): return 1",
+        "def other(x): return x",
+        pytest.param("def fee(x): return x\n" + "#" * 65536, id="parse-limit"),
+    ],
+)
+def test_selection_requires_a_unique_top_level_definition(tmp_path, target):
+    manifest = _import_manifest(tmp_path, "from .price import fee\nfee(5)", target)
+    assert (
+        build_selected_context_packet(tmp_path, manifest)["selection"]["selected"][1][
+            "path"
+        ]
+        == "notes.py"
+    )
+
+
+def test_selection_import_priority_stays_below_required_and_rejects_two_modules(
+    tmp_path,
+):
+    manifest = _import_manifest(
+        tmp_path,
+        "from .price import fee\nfee(5)",
+        **{"pkg/price/__init__.py": "def fee(x): return 1"},
+    )
+    assert (
+        build_selected_context_packet(tmp_path, manifest)["selection"]["selected"][1][
+            "path"
+        ]
+        == "notes.py"
+    )
+    manifest["candidates"].pop()
+    manifest["required_paths"] = ["notes.py"]
+    selected = build_selected_context_packet(tmp_path, manifest)["selection"][
+        "selected"
+    ]
+    assert [r["path"] for r in selected] == ["notes.py", "pkg/use.py"]
+
+
 def test_selection_rejects_missing_or_truncated_required_evidence(tmp_path):
     (tmp_path / "README.md").write_text("guide", encoding="utf-8")
     (tmp_path / "factoryline").mkdir()
