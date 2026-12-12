@@ -1,0 +1,39 @@
+name: First Proof demo
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - factoryline/github_proof_review.py
+      - factoryline/cli_first_lap.py
+      - examples/first-proof-demo/**
+      - plugins/github-first-proof/**
+      - .github/workflows/first-proof-demo.yml
+permissions:
+  contents: read
+concurrency:
+  group: first-proof-demo-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  demo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.12"
+      - name: Install First Proof
+        run: python -m pip install . 'pytest>=8'
+      - name: Build the demo repository
+        run: bash examples/first-proof-demo/setup.sh "$RUNNER_TEMP/fp-demo"
+      - name: Run First Proof and show the PR comment it would post
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/fp-demo"
+          factory first-proof --root . --since HEAD~1 --json \
+            --comment-out "$RUNNER_TEMP/comment.md" > "$RUNNER_TEMP/result.json"
+          cat "$RUNNER_TEMP/comment.md" >> "$GITHUB_STEP_SUMMARY"
+          grep -q '1 of 2 deliberate breaks slipped past your tests' "$RUNNER_TEMP/comment.md"
+          grep -q 'Share on X' "$RUNNER_TEMP/comment.md"

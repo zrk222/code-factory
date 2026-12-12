@@ -120,6 +120,16 @@ def add_parser(sub: Any) -> None:
     first_proof.add_argument("--out-dir", help="workspace-contained output directory")
     first_proof.add_argument("--json", action="store_true")
     first_proof.add_argument(
+        "--comment-out",
+        type=Path,
+        help="also write a pull-request comment (Markdown) to this file",
+    )
+    first_proof.add_argument(
+        "--no-share",
+        action="store_true",
+        help="leave the one-click share buttons out of --comment-out",
+    )
+    first_proof.add_argument(
         "--t3-checkpoint",
         type=Path,
         help="ready checkpoint export from the T3 projection reader",
@@ -713,7 +723,30 @@ def _suggest_assertion_diff(
                     "hint": f"Capture and assert the return value of `{call}` (catches `{orig}` -> `{broken}`).",
                     "diff": f"-{indent}{call}\n+{indent}assert {call} == <expected>",
                 }
+        weak = _type_only_assertion(source, stmt, fn_name)
+        if weak:
+            return {
+                "file": file_part,
+                "hint": f"Assert the value of `{weak}`, not only its type (catches `{orig}` -> `{broken}`).",
+                "diff": f"-{lines[stmt.lineno - 1]}\n+{indent}assert {weak} == <expected>",
+            }
     return None
+
+
+def _type_only_assertion(source: str, stmt: Any, fn_name: str) -> str | None:
+    """Return the call inside ``assert isinstance(call, T)`` when it calls fn_name."""
+    import ast
+
+    test = stmt.test if isinstance(stmt, ast.Assert) else None
+    if not (
+        isinstance(test, ast.Call)
+        and getattr(test.func, "id", None) == "isinstance"
+        and test.args
+        and isinstance(test.args[0], ast.Call)
+    ):
+        return None
+    call = ast.get_source_segment(source, test.args[0])
+    return call if call and fn_name in call else None
 
 
 def _run_first_proof(args: Any) -> int:
@@ -851,7 +884,39 @@ def _run_first_proof_on_repo(args: Any) -> int | None:
     else:
         _print_repo_result(result)
     _write_step_summary(_step_summary_lines(result["activation"], since))
+    _write_first_proof_comment(args, result, since)
     return 0
+
+
+def _write_first_proof_comment(
+    args: Any,
+    result: dict[str, Any] | None,
+    since: str | None,
+    skipped_reason: str | None = None,
+) -> None:
+    """Write the story-style pull-request comment when --comment-out is given."""
+    target = getattr(args, "comment_out", None)
+    if not target:
+        return
+    from .github_proof_review import render_first_proof_comment
+
+    activation = (result or {}).get("activation") or {}
+    subject = activation.get("subject") or {}
+    suggestion = (
+        _suggest_assertion_diff(Path(args.root).resolve(), subject)
+        if activation.get("marker") == "HOLLOW_TEST_DETECTED"
+        else None
+    )
+    body = render_first_proof_comment(
+        result,
+        since=since,
+        suggestion=suggestion,
+        share=not getattr(args, "no_share", False),
+        skipped_reason=skipped_reason,
+    )
+    target = Path(target)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(body, encoding="utf-8", newline="\n")
 
 
 def _first_proof_repo_error(args: Any, exc: Exception) -> int | None:
@@ -887,6 +952,7 @@ def _first_proof_nothing_changed(args: Any, since: str | None) -> int:
         else message
     )
     _write_step_summary(["### Test check on this change", "", message])
+    _write_first_proof_comment(args, None, since)
     return 0
 
 

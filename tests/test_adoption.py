@@ -3997,6 +3997,8 @@ def test_require_strict_t3_spec_rejects_missing_and_stale_gates(tmp_path):
     from factoryline.adoption import _require_strict_t3_spec
 
     gates = pytest.importorskip("specline.gates")
+    if not hasattr(gates, "spec_gate_current"):
+        pytest.skip("installed SpecLine predates spec_gate_current; upgrade SpecLine")
     source = (
         Path(__file__).resolve().parents[1]
         / "examples"
@@ -4147,9 +4149,15 @@ def test_t3_checkpoint_first_proof_binds_exact_commits_and_retires_old_generatio
 ):
     import subprocess
 
+    from factoryline import worker_budget
     from factoryline.adoption import t3_checkpoint_first_proof, t3_current_mission
     from factoryline.cli import main
 
+    # The mission's advisory worker budget follows live CPU load and free memory.
+    # This test compares two mission snapshots for equality, so pin one host
+    # reading; otherwise a busy machine changes the budget between the reads.
+    host = worker_budget.cpu_kernel_profile()
+    monkeypatch.setattr(worker_budget, "cpu_kernel_profile", lambda: dict(host))
     root = _first_proof_repo(tmp_path / "repo", FIRST_PROOF_HOLLOW)
     proof = root / "shop/pricing.py"
     original = proof.read_bytes()
@@ -4651,3 +4659,86 @@ def test_attach_stable_finding_ids_uses_coordinates_only_to_order_identical_span
     assert len(set(expected)) == 2 and native["finding_id"] == "retained"
     attach_stable_finding_ids([early, late, native], file_contents=data)
     assert [early["finding_id"], late["finding_id"]] == expected
+
+
+def test_first_proof_writes_a_story_comment_for_the_pull_request(
+    tmp_path, monkeypatch
+):
+    root = _since_repo(tmp_path)
+    pricing = root / "shop" / "pricing.py"
+    pricing.write_text(
+        pricing.read_text(encoding="utf-8").replace("> 100", ">= 100"), encoding="utf-8"
+    )
+    _git(root, "commit", "-qam", "change discount")
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    monkeypatch.chdir(root)
+    comment = tmp_path / "out" / "comment.md"
+    from factoryline.cli import main
+
+    argv = ["first-proof", "--since", "HEAD~1", "--python", sys.executable]
+    assert main([*argv, "--json", "--comment-out", str(comment)]) == 0
+    body = comment.read_text(encoding="utf-8")
+    assert body.startswith("<!-- factoryline-first-proof -->")
+    assert "1 of 1 deliberate break slipped past your tests" in body
+    assert "`discount`" in body and "`test_discount`" in body
+    assert "Share on LinkedIn" in body
+
+    assert main([*argv, "--comment-out", str(comment), "--no-share"]) == 0
+    assert "Share on" not in comment.read_text(encoding="utf-8")
+
+
+def test_first_proof_comment_says_nothing_to_check_when_no_test_covers_the_change(
+    tmp_path, monkeypatch
+):
+    root = _since_repo(tmp_path)
+    (root / "README.md").write_text("docs\n", encoding="utf-8")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "docs")
+    monkeypatch.chdir(root)
+    comment = tmp_path / "comment.md"
+    from factoryline.cli import main
+
+    assert main(["first-proof", "--since", "HEAD~1", "--comment-out", str(comment)]) == 0
+    assert "nothing to check in this PR" in comment.read_text(encoding="utf-8")
+
+
+def test_first_proof_github_action_is_pasteable_and_privacy_safe():
+    import yaml
+
+    repo = Path(__file__).resolve().parents[1]
+    action = yaml.safe_load(
+        (repo / "plugins" / "github-first-proof" / "action.yml").read_text(encoding="utf-8")
+    )
+    assert action["runs"]["using"] == "composite"
+    assert {"base", "comment", "share", "fail-on-miss"} <= set(action["inputs"])
+    assert action["inputs"]["fail-on-miss"]["default"] == "false"
+    assert set(action["outputs"]) == {"verdict", "caught", "total", "comment-file"}
+    steps = action["runs"]["steps"]
+    assert not any("uses" in step for step in steps)
+    script = "\n".join(step.get("run", "") for step in steps)
+    assert "--comment-out" in script and "<!-- factoryline-first-proof -->" in script
+    assert "${{ github" not in script
+    doc = (repo / "docs" / "FIRST_USE.md").read_text(encoding="utf-8")
+    assert "zrk222/code-factory/plugins/github-first-proof@" in doc
+
+
+def test_first_proof_suggests_a_value_assertion_for_a_type_only_test(tmp_path):
+    from factoryline.cli_first_lap import _suggest_assertion_diff
+
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_pricing.py").write_text(
+        "def test_discount():\n    assert isinstance(discount(150), bool)\n",
+        encoding="utf-8",
+    )
+    subject = {
+        "test": "tests/test_pricing.py::test_discount",
+        "function": "shop/pricing.py:discount",
+        "mutation": {"original": "a >= 1", "broken": "a < 1"},
+    }
+
+    suggestion = _suggest_assertion_diff(tmp_path, subject)
+
+    assert suggestion["diff"] == (
+        "-    assert isinstance(discount(150), bool)\n"
+        "+    assert discount(150) == <expected>"
+    )

@@ -2082,3 +2082,119 @@ def test_babysit_pr_rejects_invalid_target(babysit_processes, capsys):
     assert result["status"] == "INVALID_INPUT"
     assert result["repository"] is None
     assert calls == []
+
+
+def _first_proof_result(*outcomes: str) -> dict:
+    rows = [
+        {
+            "function": f"shop/pricing.py:rule_{index}",
+            "mutation": {
+                "line": index + 2,
+                "original": "total >= 40",
+                "broken": "total < 40",
+            },
+            "outcome": outcome,
+            "receipt_sha256": "a" * 64,
+            "test": f"tests/test_pricing.py::test_rule_{index}",
+            "test_has_assertion": True,
+        }
+        for index, outcome in enumerate(outcomes)
+    ]
+    return {
+        "activation": {
+            "schema": "factory.first-proof.v1",
+            "tried": rows,
+            "scope_limits": ["One deterministic change per function."],
+        }
+    }
+
+
+def test_first_proof_comment_tells_the_missed_break_story_first():
+    from factoryline.github_proof_review import render_first_proof_comment
+
+    body = render_first_proof_comment(
+        _first_proof_result("caught", "hollow"),
+        since="main",
+        suggestion={"file": "tests/test_pricing.py", "diff": "-x\n+y"},
+    )
+
+    assert body.startswith("<!-- factoryline-first-proof -->\n")
+    assert "1 of 2 deliberate breaks slipped past your tests" in body
+    table = body.split("| | Function")[1]
+    assert table.index("rule_1") < table.index("rule_0")  # missed row first
+    assert "### ❌ What slipped through" in body
+    assert "```diff\n- total >= 40\n+ total < 40\n```" in body
+    assert "**Suggested fix** in `tests/test_pricing.py`" in body
+    assert "factory first-proof --since main" in body
+    assert body.index("<details>") > body.index("Share on X")
+
+
+def test_first_proof_comment_celebrates_when_every_break_is_caught():
+    from factoryline.github_proof_review import render_first_proof_comment
+
+    body = render_first_proof_comment(_first_proof_result("caught", "caught"))
+
+    assert "your tests caught every deliberate break (2/2)" in body
+    assert "What slipped through" not in body
+    assert "test%20strength-100%25-2ea44f" in body
+
+
+def test_first_proof_comment_has_a_clear_nothing_to_check_state():
+    from factoryline.github_proof_review import render_first_proof_comment
+
+    body = render_first_proof_comment(None, since="origin/main")
+
+    assert "nothing to check in this PR" in body
+    assert "Share on" not in body
+
+
+def test_first_proof_share_links_carry_only_counts_never_repository_details():
+    from urllib.parse import unquote
+
+    from factoryline.github_proof_review import (
+        first_proof_share_links,
+        render_first_proof_comment,
+    )
+
+    links = first_proof_share_links(1, 2)
+    assert set(links) == {"text", "x", "linkedin", "bluesky", "reddit"}
+    assert links["x"].startswith("https://x.com/intent/post?")
+    assert links["linkedin"].startswith(
+        "https://www.linkedin.com/sharing/share-offsite/"
+    )
+    assert links["bluesky"].startswith("https://bsky.app/intent/compose?")
+    assert links["reddit"].startswith("https://www.reddit.com/submit?")
+    body = render_first_proof_comment(_first_proof_result("caught", "hollow"))
+    share_line = next(line for line in body.splitlines() if "Share on X" in line)
+    decoded = unquote(share_line)
+    for private in ("shop/pricing", "rule_", "test_pricing", "total >= 40"):
+        assert private not in decoded
+    assert "caught 1 of 2" in decoded
+    assert "Share on" not in render_first_proof_comment(
+        _first_proof_result("hollow"), share=False
+    )
+
+
+def test_first_proof_comment_escapes_backticks_and_pipes_from_repository_text():
+    from factoryline.github_proof_review import render_first_proof_comment
+
+    result = _first_proof_result("hollow")
+    result["activation"]["tried"][0]["mutation"]["original"] = "a | `b`"
+    body = render_first_proof_comment(result)
+
+    assert "`` a\u00a0\\|\u00a0`b` ``" in body  # table cells keep code on one line
+
+
+def test_proof_review_comment_leads_with_plain_language_and_folds_hashes(
+    tmp_path: Path,
+) -> None:
+    _stale_proof_workspace(tmp_path)
+    review = review_change(tmp_path, changed=["docs/guide.md", "factoryline/tool.py"])
+    payload = render_github_proof_review(review, HEAD_SHA)
+    comment = payload["github_comment"]
+
+    assert comment.splitlines()[1].startswith("## 🔎 Proof Review · ")
+    assert "Advisory only: nothing was approved, merged or changed." in comment
+    details = comment.index("<details>")
+    assert comment.index("Diff-to-Proof Review SHA-256") > details
+    assert comment.index("```mermaid") > details

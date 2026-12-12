@@ -129,3 +129,148 @@ high severity conflicts engage the fail-closed boundary and pause the line at
 reviewer's own baseline and escalates: surface, second approver, fail closed.
 Blocking is refused until blind-spot re-review outcomes correct the proxy.
 Public exports carry distributions only, never per-reviewer rows.
+
+## First Proof on GitHub
+
+**In two minutes:** First Proof breaks the code your pull request changed, on purpose,
+and re-runs the test that covers it. If the test still passes, it was never really
+checking that behaviour. The result appears as one friendly comment on the PR.
+
+![First Proof catching a hollow test](assets/first-proof-live-demo.gif)
+
+### Who it is for
+
+| You are… | What First Proof gives you |
+|---|---|
+| **New to testing** | A plain answer to "do my tests actually work?", with the exact line to fix. No mutation-testing theory needed. |
+| **Shipping with AI agents** (Claude Code, Codex, Cursor, Copilot) | Proof that the tests your agent wrote really guard the code it changed, before you merge. Agents often write tests that pass no matter what. |
+| **A professional team** | A red-team check on every pull request: each changed function is broken on purpose, and the PR shows which tests noticed. Advisory by default, a gate when you want one. |
+| **Maintainers and reviewers** | One comment instead of reading every test by hand. Hollow tests are named, with a suggested fix. |
+
+### Why it matters
+
+Passing tests feel safe, but a test that passes even when the code is wrong is
+worse than no test: it gives confidence it has not earned. Coverage tells you a
+line *ran*; First Proof tells you whether a test would *notice* if that line broke.
+
+### What you get
+
+- **Red-team-tested changes.** Every Python function your PR touches is attacked
+  with a real, deterministic break, and its test has to catch it.
+- **Less time reviewing.** The comment points at the one test to strengthen and
+  the line it missed, with a suggested fix, so nobody hunts through test files.
+- **Fewer agent round-trips and tokens.** It checks only what changed and hands
+  your coding agent one precise instruction ("assert the value of
+  `discount(150)`"), instead of a vague "add more tests" loop.
+- **Higher-quality software you can show.** Receipts for every check, and a
+  result you can share in one click.
+- **Zero setup friction.** One workflow step, no account, no token, no labels.
+  Your files are never modified.
+
+### What is inside Code Factory
+
+First Proof is the front door to Code Factory, a set of bricks that each prove one
+part of shipping software and hand evidence to the next.
+
+| Brick | What it proves | Why it matters |
+|---|---|---|
+| **FactoryLine** (core, includes First Proof) | Your tests can fail when the code breaks; a security scan; a plain list of what was and was not checked | Turns "tests pass" into "tests guard behaviour" |
+| **SpecLine** | A strict, reviewable spec of what must be true before code is written | The agent builds the right thing, not just something |
+| **ForgeLine** | Code built and tested against that spec, with the diff checked against the approved plan | Catches scope drift and unapproved changes |
+| **HSF** (Harness Software Factory) | Business rules compiled into decision tables that give the same answer every run | Removes model guesswork from rules that must not vary |
+| **Prestige** | Design findings ranked for reviewers, from readiness to visual proof | UI quality is checked, not eyeballed |
+| **AppForge** (inside the core) | App and mobile delivery evidence: design contracts, store media, device proof | Mobile releases carry the same proof as code |
+
+**The combination is the point.** Most tools check one thing: coverage tools see
+which lines ran, linters see style, AI reviewers give opinions. Code Factory links
+intent (SpecLine) → build (ForgeLine) → rules (HSF) → design (Prestige) → delivery
+(AppForge), and FactoryLine binds every step to hash-checked receipts. First Proof
+red-teams the result by breaking the code on purpose. A change that is invalidated
+upstream (a spec edit, say) invalidates the evidence downstream, so a stale "pass"
+cannot sneak through.
+
+**Why that combination:** AI agents write code fast, but speed without proof just
+moves the bugs to review and production. Each brick removes one kind of unearned
+confidence, so newcomers get guard rails and professionals get evidence they can
+audit.
+
+### Add it to a repository
+
+Create `.github/workflows/first-proof.yml`:
+
+```yaml
+name: First Proof
+on: pull_request
+permissions:
+  contents: read
+  pull-requests: write
+jobs:
+  first-proof:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e . || pip install -r requirements.txt || true
+      - uses: zrk222/code-factory/plugins/github-first-proof@main
+```
+
+No repository variable, label or token setup is needed. Pin `@main` to a release tag
+or commit SHA once you have tried it.
+
+| Input | Default | What it does |
+|---|---|---|
+| `base` | PR base commit | What to compare the PR with. |
+| `working-directory` | `.` | Where your tests run. |
+| `comment` | `true` | Post one sticky comment, updated on every push. |
+| `share` | `true` | Show one-click share buttons in the comment. |
+| `fail-on-miss` | `false` | Fail the job when a break slips through. |
+
+Outputs: `verdict` (`CAUGHT`, `MISSED` or `SKIPPED`), `caught`, `total` and
+`comment-file`.
+
+### Reading the comment
+
+- **🛡️ your tests caught every deliberate break**: each test that covers your
+  change failed when its code was broken. That is what you want.
+- **🧪 N of M deliberate breaks slipped past your tests**: the table shows which
+  function, which line, what was changed (for example `>=` became `<`) and which
+  test still passed. Below it is the smallest fix First Proof can suggest.
+- **nothing to check in this PR**: no pytest test calls a Python function this PR
+  changed, so there was nothing to break.
+
+Receipts and scope limits sit in the collapsed **How this works** section.
+
+### Share your result
+
+The comment ends with **Share on X, LinkedIn, Bluesky and Reddit** buttons. One
+click opens the network's own compose window, so nothing is posted until you
+press Post there. The prepared text holds only the counts, for example
+"my tests caught 2 of 3", and a link to Code Factory. It never includes your
+repository name, file names, code or identity. Turn the buttons off with
+`share: "false"`.
+
+### Try it without your own code
+
+```sh
+examples/first-proof-demo/setup.sh /tmp/fp-demo
+factory first-proof --root /tmp/fp-demo --since HEAD~1 --comment-out comment.md
+```
+
+The demo changes two pricing rules. One test checks its boundary and catches the
+break; the other only checks the result's type and misses it. The
+**First Proof demo** workflow in this repository runs the same thing and shows the
+comment in its job summary.
+
+### What it does not claim
+
+- It checks one deterministic change per changed function, against one test.
+  It is not a full mutation-testing score or a coverage figure.
+- Tests run in temporary copies; your files are not modified.
+- Network access is not blocked; tests use your runner's environment.
+- On pull requests from forks GitHub gives a read-only token, so the result goes
+  to the job summary instead of a comment.
+- Python and pytest only today.

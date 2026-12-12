@@ -1,0 +1,123 @@
+name: Code Factory First Proof
+description: Break the code your PR changed on purpose and show which tests notice, in one friendly PR comment.
+author: Code Factory
+branding:
+  icon: check-circle
+  color: green
+inputs:
+  base:
+    description: Git ref or SHA to compare with. Defaults to the pull request base commit.
+    required: false
+    default: ""
+  working-directory:
+    description: Repository root to check (where your tests run).
+    required: false
+    default: .
+  comment:
+    description: Post or update one sticky PR comment with the result (needs pull-requests write).
+    required: false
+    default: "true"
+  share:
+    description: Include one-click share buttons. Share text holds only the counts, never code or repository names.
+    required: false
+    default: "true"
+  fail-on-miss:
+    description: Fail the job when a deliberate break slips past your tests.
+    required: false
+    default: "false"
+  github-token:
+    description: Token used to post the comment.
+    required: false
+    default: ${{ github.token }}
+outputs:
+  verdict:
+    description: CAUGHT, MISSED or SKIPPED.
+    value: ${{ steps.proof.outputs.verdict }}
+  caught:
+    description: Number of deliberate breaks your tests caught.
+    value: ${{ steps.proof.outputs.caught }}
+  total:
+    description: Number of deliberate breaks tried.
+    value: ${{ steps.proof.outputs.total }}
+  comment-file:
+    description: Path to the rendered Markdown comment.
+    value: ${{ steps.proof.outputs.comment_file }}
+runs:
+  using: composite
+  steps:
+    - name: Install Code Factory First Proof
+      shell: bash
+      run: python -m pip install --quiet "$GITHUB_ACTION_PATH/../.." "pytest>=8"
+    - id: proof
+      name: Break your changed code on purpose
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        FP_BASE: ${{ inputs.base || github.event.pull_request.base.sha || 'origin/HEAD' }}
+        FP_SHARE: ${{ inputs.share }}
+      run: |
+        set -uo pipefail
+        out="$RUNNER_TEMP/first-proof"
+        mkdir -p "$out"
+        share_flag=""
+        [[ "$FP_SHARE" == "true" ]] || share_flag="--no-share"
+        git fetch --quiet --no-tags origin "$FP_BASE" 2>/dev/null || true
+        factory first-proof --root . --since "$FP_BASE" --json \
+          --comment-out "$out/comment.md" $share_flag > "$out/result.json" 2> "$out/error.json"
+        status=$?
+        python - "$out" "$status" <<'PY'
+        import json, os, sys
+        from pathlib import Path
+
+        out, status = Path(sys.argv[1]), int(sys.argv[2])
+        verdict, caught, total = "SKIPPED", 0, 0
+        try:
+            result = json.loads((out / "result.json").read_text(encoding="utf-8") or "{}")
+        except json.JSONDecodeError:
+            result = {}
+        tried = (result.get("activation") or {}).get("tried") or []
+        if tried:
+            total = len(tried)
+            caught = sum(1 for row in tried if row.get("outcome") == "caught")
+            verdict = "CAUGHT" if caught == total else "MISSED"
+        comment = out / "comment.md"
+        if not comment.exists():
+            reason = "First Proof could not run on this PR."
+            try:
+                reason += " " + json.loads((out / "error.json").read_text(encoding="utf-8")).get("message", "")
+            except (OSError, json.JSONDecodeError, AttributeError):
+                pass
+            from factoryline.github_proof_review import render_first_proof_comment
+            comment.write_text(render_first_proof_comment(None, skipped_reason=reason.strip()), encoding="utf-8")
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as handle:
+            handle.write(f"verdict={verdict}\ncaught={caught}\ntotal={total}\ncomment_file={comment}\n")
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as handle:
+            handle.write(comment.read_text(encoding="utf-8") + "\n")
+        PY
+    - name: Post the result on the pull request
+      if: inputs.comment == 'true' && github.event.pull_request.number
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        PR: ${{ github.event.pull_request.number }}
+        REPO: ${{ github.repository }}
+        BODY_FILE: ${{ steps.proof.outputs.comment_file }}
+      run: |
+        set -uo pipefail
+        marker='<!-- factoryline-first-proof -->'
+        existing=$(gh api "repos/$REPO/issues/$PR/comments" --paginate \
+          --jq ".[] | select(.body | startswith(\"$marker\")) | .id" 2>/dev/null | tail -n 1)
+        payload=$(python -c 'import json,sys; print(json.dumps({"body": open(sys.argv[1], encoding="utf-8").read()}))' "$BODY_FILE")
+        if [[ -n "$existing" ]]; then
+          echo "$payload" | gh api -X PATCH "repos/$REPO/issues/comments/$existing" --input - >/dev/null \
+            || echo "::warning::Could not update the First Proof comment; the result is in the job summary."
+        else
+          echo "$payload" | gh api -X POST "repos/$REPO/issues/$PR/comments" --input - >/dev/null \
+            || echo "::warning::Could not post the First Proof comment (fork PRs get a read-only token); the result is in the job summary."
+        fi
+    - name: Fail when a break slipped through
+      if: inputs.fail-on-miss == 'true' && steps.proof.outputs.verdict == 'MISSED'
+      shell: bash
+      run: |
+        echo "::error::First Proof: ${{ steps.proof.outputs.caught }} of ${{ steps.proof.outputs.total }} deliberate breaks were caught. See the PR comment for the test to strengthen."
+        exit 1
