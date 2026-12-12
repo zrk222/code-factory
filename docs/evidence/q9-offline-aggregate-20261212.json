@@ -3,10 +3,11 @@
   "date": "2026-12-12",
   "status": "derived; not part of the registered Q9 result",
   "scope": "Offline arithmetic over three committed receipts. No scans, advisory sources, fix diffs, model reruns or external tools were used. Later changes (#665-#669) are not reflected.",
+  "inputs_sha256_normalization": "LF line endings",
   "inputs_sha256": {
     "fresh-test-plan-q9.json": "9e751adc6bda1d9e6035313786eb3c851eca77497ddaab3f8bd323813ace797c",
     "heldout-recall-results-20261211-q9-ci.json": "951c1a74071795c8a52117a78102afe757c96797ffb49c52794290e2854b6d94",
-    "heldout-recall-results-20261212-q9-model.json": "94a4e04b94e4b6708958dad2f68fc1b5d07b036264c08a08f81f27e2e8b9b32a"
+    "heldout-recall-results-20261212-q9-model.json": "9f475342a99ccc70d682e00bd6ba4277f8aba24fe591ed0c7b5fd60652ec3805"
   },
   "frozen_design": "hybrid anchors, monolith chunking, widened source scope, one-hop callers and callees, dual-verifier consensus",
   "denominators": {

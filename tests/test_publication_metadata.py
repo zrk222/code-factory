@@ -1743,8 +1743,10 @@ def test_q9_offline_aggregate_is_derived_from_committed_receipts() -> None:
     aggregate = json.loads(
         (evidence / "q9-offline-aggregate-20261212.json").read_bytes()
     )
+    assert aggregate["inputs_sha256_normalization"] == "LF line endings"
     for name, digest in aggregate["inputs_sha256"].items():
-        assert hashlib.sha256((evidence / name).read_bytes()).hexdigest() == digest
+        data = (evidence / name).read_bytes().replace(b"\r\n", b"\n")
+        assert hashlib.sha256(data).hexdigest() == digest
     hosted = json.loads(
         (evidence / "heldout-recall-results-20261211-q9-ci.json").read_bytes()
     )
