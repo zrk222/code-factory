@@ -458,7 +458,7 @@ def test_redteam_cli_call_submit_jobs_report_and_drop_zone_end_to_end(tmp_path, 
                     "--workspace",
                     ws,
                     "--args",
-                    '{"target":"x"}',
+                    '{"target":"127.0.0.1"}',
                     "--json",
                 ]
             )
@@ -468,7 +468,7 @@ def test_redteam_cli_call_submit_jobs_report_and_drop_zone_end_to_end(tmp_path, 
         assert sub_out["result"]["job_id"] == "job-42"
 
         direct_sub = rb.submit_job(
-            tmp_path, "recon_surface", {"target": "x"}, key_hint="k1"
+            tmp_path, "recon_surface", {"target": "127.0.0.1"}, key_hint="k1"
         )
         assert (
             direct_sub["state"] == "OK" and direct_sub["result"]["job_id"] == "job-42"
@@ -604,3 +604,47 @@ def test_report_exit_requires_a_structured_brief(
     )
     assert json.loads(capsys.readouterr().out)["state"] == state
     assert live_view_snapshot(tmp_path)["redteam"]["brief"]["items"] == int(code != 0)
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"target": "https://example.com"},
+        {"targets": ["127.0.0.1", "203.0.113.1"]},
+        {"args": {"base_url": "http://127.0.0.1@example.org/"}},
+        {"target": "http://[::1]:99999"},
+        {"target": None},
+        {"address": "169.254.169.254"},
+        {"host": "private.invalid"},
+        {"nested": [{"url": "https://[::ffff:192.0.2.1]"}]},
+        {"target": "https://example.com/private?token=hidden"},
+        {"args": {"hosts": []}},
+        {"value": "https://example.com/"},
+    ],
+)
+def test_target_scope_precedes_transport(tmp_path, monkeypatch, arguments):
+    def forbidden(*args, **kwargs):
+        pytest.fail("a refused target reached the transport")
+
+    ws = _wired(tmp_path, rb.DEFAULT_URL)
+    monkeypatch.setattr(rb, "_mcp_post", forbidden)
+    for entry in (rb.invoke, rb.submit_job):
+        result = entry(ws, "fixture", arguments, allow_remote=True, caller=forbidden)
+        assert result["state"] == "REFUSED_SCOPE"
+        assert "hidden" not in json.dumps(result)
+    with pytest.raises(ValueError, match="local scope"):
+        rb.call_tool(rb.DEFAULT_URL, "fixture", arguments)
+
+
+def test_explicit_local_scope():
+    for value in (
+        "https://localhost:8000",
+        "::1",
+        "[::1]:4000",
+        "10.0.0.1",
+        "172.31.255.254",
+        "192.168.1.2",
+        "fd00::1",
+    ):
+        assert rb._scope_ok({"target": value})
+    assert not rb._scope_ok({"target": "172.32.0.1"})

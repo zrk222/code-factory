@@ -1028,6 +1028,8 @@ class Policy:
     repair_rerun_window_days: int
     free_monthly_scans: int = 2
     paid_monthly_scans: int = 100
+    seat_annual_price: float | None = None
+    promotion_end: date | None = None
 
     def monthly_limit(self, paid: bool) -> int:
         """Return the configured monthly limit for the selected tier."""
@@ -1069,6 +1071,12 @@ def parse_policy(value: Any) -> Policy:
         "E_POLICY_FIELD",
         "pricing.seat_monthly must be a non-negative number",
     )
+    annual = pricing.get("seat_annual")
+    _commercial_require(
+        annual is None or (type(annual) in (int, float) and 0 < annual < float("inf")),
+        "E_POLICY_FIELD",
+        "pricing.seat_annual must be a positive finite price",
+    )
     allowances = value.get("allowances")
     _commercial_require(
         isinstance(allowances, dict), "E_POLICY_FIELD", "allowances block is required"
@@ -1081,6 +1089,12 @@ def parse_policy(value: Any) -> Policy:
         ),
         currency=pricing["currency"].upper(),
         seat_monthly_price=float(price),
+        seat_annual_price=float(annual) if annual is not None else None,
+        promotion_end=(
+            _parse_date(pricing["promotion_end"], "pricing.promotion_end")
+            if pricing.get("promotion_end") is not None
+            else None
+        ),
         price_effective_from=_parse_date(
             pricing.get("effective_from"), "pricing.effective_from"
         ),
@@ -1120,15 +1134,16 @@ def load_policy(path: str | Path) -> Policy:
 
 DEFAULT_POLICY: dict[str, Any] = {
     "schema": COMMERCIAL_POLICY_SCHEMA,
-    "revision": "2026-12-08-stripe-launch",
+    "revision": "2026-12-12-annual-seat",
     "activation": True,
     "prelaunch_free_until": "2027-01-02",
     "pricing": {
         "currency": "USD",
         "seat_monthly": 12.95,
+        "seat_annual": 139.95,
         "effective_from": "2027-01-02",
         "payment_provider": "stripe",
-        "promotion_end": None,
+        "promotion_end": "2027-04-30",
     },
     "allowances": {
         "free_monthly_workflows": 5,

@@ -92,6 +92,36 @@ The optional `factory redteam` CLI connects to a separately operated private MCP
 | Understand a refusal | Non-loopback requests require explicit `--allow-remote` consent before the client sends a key. Check the destination first. `UNAUTHORIZED` means the service rejected the key. Reconfigure with `wire` and check status again. |
 | Verify a repair | Redact and review both exports before the separate offline import below. Compare the same project and check on distinct revisions. |
 
+#### Check the integration offline
+
+First Proof uses mutation testing. It needs no RED-TEAM account. Full Suite
+seats and RED-TEAM Pro are separate. Only the private service can verify
+engagement scope, pass balances and access to paid reports.
+
+| Command under "factory redteam" | Purpose |
+| --- | --- |
+| wire | Save the service binding locally. Keep the key out of source control and shell history. |
+| status | Check the binding without printing the key. |
+| doctor | Check availability and tool names. A match says nothing about detection accuracy. |
+| call / submit | Synchronous request or queued job. The client refuses out-of-scope target fields before sending. |
+| jobs / report | Inspect status or retrieve a completed brief. A pending or failed job provides no final report. |
+
+The client accepts localhost, loopback, private IPv4 and unique-local IPv6
+literals in recognized destination fields. The server connection setting
+does not widen target scope. This is a mistake guard. The server must still
+validate the signed engagement and enforce scope for every operation.
+
+From a checkout with test dependencies, run the local reference fixture
+without a private service or live key.
+
+    python -m pytest -q tests/test_redteam_bridge.py
+
+The fixture binds a temporary loopback server and returns synthetic results.
+It covers refusal before transport, pending jobs, completion and report
+parsing. It measures neither detection quality nor the hosted paywall.
+A security effectiveness result would need independently labelled cases,
+false-positive counts and explicit coverage. Those measurements are pending.
+
 **Verification scope.** The bridge [transport tests](../tests/test_redteam_bridge.py) exercise real HTTP on loopback with simulated responses. The local stub review covered setup, the tool list, submission, polling, remote refusal and rejected credentials. It did not exercise `jobs` or `drop-zone` against the private service. No live server validation or independent security rating follows from these tests.
 
 ### Import a defensive RED-TEAM report

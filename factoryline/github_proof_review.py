@@ -885,7 +885,7 @@ def _trial_details(activation, tried):
         "If the test still passes, it never checked that behaviour.",
         "",
         "**Built for** first-time testers through professional teams shipping with AI agents: "
-        "a red-team check on every PR that names the one test to strengthen, so you spend "
+        "a mutation test on every PR that names the one test to strengthen, so you spend "
         "less review time and fewer agent round-trips getting tests that really guard your code.",
         "",
         *limits,

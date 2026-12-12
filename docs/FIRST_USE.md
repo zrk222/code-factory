@@ -144,7 +144,7 @@ checking that behaviour. The result appears as one friendly comment on the PR.
 |---|---|
 | **New to testing** | A plain answer to "do my tests actually work?", with the exact line to fix. No mutation-testing theory needed. |
 | **Shipping with AI agents** (Claude Code, Codex, Cursor, Copilot) | Proof that the tests your agent wrote really guard the code it changed, before you merge. Agents often write tests that pass no matter what. |
-| **A professional team** | A red-team check on every pull request: each changed function is broken on purpose, and the PR shows which tests noticed. Advisory by default, a gate when you want one. |
+| **A professional team** | First Proof introduces a deliberate change and reports whether the tests caught it on the pull request. Advisory by default, a gate when you want one. |
 | **Maintainers and reviewers** | One comment instead of reading every test by hand. Hollow tests are named, with a suggested fix. |
 
 ### Why it matters
@@ -155,8 +155,8 @@ line *ran*; First Proof tells you whether a test would *notice* if that line bro
 
 ### What you get
 
-- **Red-team-tested changes.** Every Python function your PR touches is attacked
-  with a real, deterministic break, and its test has to catch it.
+- **Mutation-tested changes.** First Proof changes eligible functions on a copy
+  and checks whether the tests fail. It runs independently of the optional RED-TEAM service.
 - **Less time reviewing.** The comment points at the one test to strengthen and
   the line it missed, with a suggested fix, so nobody hunts through test files.
 - **Fewer agent round-trips and tokens.** It checks only what changed and hands
@@ -185,7 +185,7 @@ part of shipping software and hand evidence to the next.
 which lines ran, linters see style, AI reviewers give opinions. Code Factory links
 intent (SpecLine) → build (ForgeLine) → rules (HSF) → design (Prestige) → delivery
 (AppForge), and FactoryLine binds every step to hash-checked receipts. First Proof
-red-teams the result by breaking the code on purpose. A change that is invalidated
+checks whether tests catch a deliberately introduced fault. A change that is invalidated
 upstream (a spec edit, say) invalidates the evidence downstream, so a stale "pass"
 cannot sneak through.
 

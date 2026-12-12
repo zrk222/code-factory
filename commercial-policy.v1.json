@@ -1,14 +1,15 @@
 {
   "schema": "factory.commercial.policy.v1",
-  "revision": "2026-12-08-stripe-launch",
+  "revision": "2026-12-12-annual-seat",
   "activation": true,
   "prelaunch_free_until": "2027-01-02",
   "pricing": {
     "currency": "USD",
     "seat_monthly": 12.95,
+    "seat_annual": 139.95,
     "effective_from": "2027-01-02",
     "payment_provider": "stripe",
-    "promotion_end": null
+    "promotion_end": "2027-04-30"
   },
   "allowances": {
     "free_monthly_workflows": 5,
@@ -30,7 +31,7 @@
   ],
   "overage": "none_hard_stop",
   "notes": [
-    "Launch decision 2026-12-08: monetization starts 2027-01-02 via Stripe; full suite USD 12.95 per seat per month.",
+    "Launch decision 2026-12-08: monetization starts 2027-01-02 via Stripe; Full Suite USD 12.95 per seat per month through April 30, 2027. Monthly pricing may change afterward. USD 139.95 paid annually locks the price for the prepaid year.",
     "Basic stays free: 5 proof workflows plus 2 full security scans per person per UTC calendar month.",
     "Paid seat: 100 proof workflows and 100 full security scans per seat per month.",
     "Paid access is a signed DSSE Ed25519 entitlement issued by the entitlement service from a Stripe subscription; the free tier is a local ledger and is soft enforcement (factory commercial reset --yes clears it).",
