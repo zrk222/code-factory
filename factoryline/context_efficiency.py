@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import ast
 from collections.abc import Mapping
+from itertools import combinations
 import hashlib
 import io
 import json
@@ -2814,8 +2815,7 @@ def _select_context_request(
     if not required.issubset({row["path"] for row in rows}):
         _invalid("E_REQUIRED_EVIDENCE", "required path is absent from candidates")
     rows.sort(key=lambda row: (-row["score"], row["path"]))
-    role_required = _required_role_paths(rows, required_roles)
-    required.update(role_required)
+    required.update(_required_role_paths(rows, required_roles))
     _order_selection_rows(rows, changed, required)
     selected = rows[:max_sources]
     if any(row["required"] for row in rows[len(selected) :]):
@@ -2954,31 +2954,26 @@ class _EvidenceVisitor(ast.NodeVisitor):
             self._add_bounded(self.identifiers, node.id)
         super().generic_visit(node)
 
-    def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        """Record function definition ranges and visit their bounded syntax tree."""
+    def _definition(self, node, kind):
         self.definitions.append(
             {
                 "name": node.name,
-                "kind": "function",
+                "kind": kind,
                 "start": node.lineno,
                 "end": node.end_lineno or node.lineno,
             }
         )
         self.generic_visit(node)
+
+    def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        """Record function ranges once, including async functions."""
+        self._definition(node, "function")
 
     visit_AsyncFunctionDef = visit_FunctionDef
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        """Record class definition ranges and visit their bounded syntax tree."""
-        self.definitions.append(
-            {
-                "name": node.name,
-                "kind": "class",
-                "start": node.lineno,
-                "end": node.end_lineno or node.lineno,
-            }
-        )
-        self.generic_visit(node)
+        """Record class ranges using the same bounded traversal."""
+        self._definition(node, "class")
 
     def visit_Import(self, node: ast.Import) -> None:
         """Collect bounded direct module imports from this syntax node."""
@@ -3007,36 +3002,33 @@ class _EvidenceVisitor(ast.NodeVisitor):
         self.generic_visit(node)
 
 
+def _empty_structure(status):
+    return {
+        "status": status,
+        "definitions": [],
+        "imports": [],
+        "calls": [],
+        "identifiers": [],
+    }
+
+
 def _structural_evidence(path: str, raw: bytes) -> dict[str, Any]:
     if path.lower().endswith(".sql"):
         return _database_structural_evidence(path, raw)
+    if path.endswith(".py") and len(raw) > MAX_AST_SOURCE_BYTES:
+        return _empty_structure("PARSE_LIMIT")
     if (
         not path.endswith(".py")
         or _SECRET_NAME.search(path)
         or any(pattern.search(raw) for pattern in _SECRET_BYTES)
-        or len(raw) > MAX_AST_SOURCE_BYTES
     ):
-        return {
-            "status": "PARSE_LIMIT"
-            if path.endswith(".py") and len(raw) > MAX_AST_SOURCE_BYTES
-            else "NOT_PARSED",
-            "definitions": [],
-            "imports": [],
-            "calls": [],
-            "identifiers": [],
-        }
+        return _empty_structure("NOT_PARSED")
     try:
         tree = ast.parse(raw.decode("utf-8"), filename=path)
         visitor = _EvidenceVisitor()
         visitor.visit(tree)
     except (SyntaxError, UnicodeError, RecursionError, ContextEfficiencyError):
-        return {
-            "status": "PARSE_LIMIT_OR_ERROR",
-            "definitions": [],
-            "imports": [],
-            "calls": [],
-            "identifiers": [],
-        }
+        return _empty_structure("PARSE_LIMIT_OR_ERROR")
     return {
         "status": "SYNTACTIC_ONLY",
         "node_count": visitor.visited,
@@ -3061,13 +3053,7 @@ def _database_identifier_hints(path: str, raw: bytes) -> set[str]:
 
 
 def _database_structural_evidence(path: str, raw: bytes) -> dict[str, Any]:
-    empty = {
-        "status": "NOT_PARSED",
-        "definitions": [],
-        "imports": [],
-        "calls": [],
-        "identifiers": [],
-    }
+    empty = _empty_structure("NOT_PARSED")
     if (
         _SECRET_NAME.search(path)
         or any(pattern.search(raw) for pattern in _SECRET_BYTES)
@@ -3089,52 +3075,62 @@ def _database_structural_evidence(path: str, raw: bytes) -> dict[str, Any]:
 def _required_role_paths(
     rows: list[dict[str, Any]], required_roles: list[str]
 ) -> set[str]:
-    available = {row["role"].lower() for row in rows}
-    missing = sorted(set(required_roles) - available)
+    # Reuse a mandatory source before spending another slot on the same role.
+    available = {}
+    for row in rows:
+        role = row["role"].lower()
+        if role not in available or row["required"]:
+            available[role] = row["path"]
+    missing = sorted(set(required_roles) - available.keys())
     if missing:
         _invalid(
             "E_REQUIRED_EVIDENCE",
             "missing candidate evidence roles: " + ", ".join(missing),
         )
-    return {
-        next(row["path"] for row in rows if row["role"].lower() == role)
-        for role in required_roles
-    }
+    return {available[role] for role in required_roles}
 
 
-def _order_selection_rows(
-    rows: list[dict[str, Any]], changed: list[str], required: set[str]
-) -> None:
+def _changed_call_targets(rows, changed):
+    """Use only unambiguous candidate names as a syntactic hint, never as proof."""
+    calls, owners = set(), {}
     for row in rows:
-        row["required"] = row["path"] in required
-        row["stage"] = (
-            0
-            if row["required"]
-            else 1
-            if row["path"] in changed
-            else 2
-            if row["score"]
-            else 3
+        structure = row["structure"]
+        if row["path"] in changed:
+            calls.update(structure["calls"])
+        for item in structure["definitions"]:
+            name = item["name"]
+            owners[name] = None if name in owners else row["path"]
+    return {owners[name] for name in calls if owners.get(name)}
+
+
+def _order_selection_rows(rows, changed, required) -> None:
+    targets = _changed_call_targets(rows, changed)
+    for row in rows:
+        path, score = row["path"], row["score"]
+        row["required"] = path in required
+        if row["required"]:
+            stage, priority, reason = 0, 100, "required_evidence"
+        elif path in changed:
+            stage, priority, reason = 1, 80 + min(score, 19), "changed_path"
+        elif score:
+            stage, priority, reason = (
+                2,
+                50 + min(score, 29),
+                "task_terms:" + ",".join(row["matched_terms"]),
+            )
+        else:
+            stage, priority, reason = 3, 0, "bounded_fallback"
+        if stage >= 2 and path in targets:
+            reason = "changed_call_name:" + reason
+        row.update(stage=stage, priority=priority, why_selected=reason)
+    rows.sort(
+        key=lambda row: (
+            row["stage"],
+            -row["score"],
+            row["stage"] >= 2 and row["path"] not in targets,
+            row["path"],
         )
-        row["priority"] = (
-            100
-            if row["stage"] == 0
-            else 80 + min(row["score"], 19)
-            if row["stage"] == 1
-            else 50 + min(row["score"], 29)
-            if row["stage"] == 2
-            else 0
-        )
-        row["why_selected"] = (
-            "required_evidence"
-            if row["required"]
-            else "changed_path"
-            if row["path"] in changed
-            else "task_terms:" + ",".join(row["matched_terms"])
-            if row["matched_terms"]
-            else "bounded_fallback"
-        )
-    rows.sort(key=lambda row: (row["stage"], -row["score"], row["path"]))
+    )
 
 
 def _selection_outputs(
@@ -3147,6 +3143,7 @@ def _selection_outputs(
     required: set[str],
     required_roles: list[str],
 ) -> tuple[dict[str, Any], dict[str, Any]]:
+    links = _candidate_links(rows)
     request = {
         "schema": REQUEST_SCHEMA,
         "mission_id": manifest["mission_id"],
@@ -3168,7 +3165,7 @@ def _selection_outputs(
                 **_context_project_fields(
                     row, "path role sha256 identity score matched_terms structure"
                 ),
-                "related_paths": _related_candidate_paths(row, rows),
+                "related_paths": links[row["path"]],
             }
             for row in rows
         ],
@@ -3189,27 +3186,23 @@ def _selection_outputs(
         "missing_evidence_roles": sorted(
             set(required_roles) - {row["role"].lower() for row in selected}
         ),
-        "ranking": "UNVERIFIED_HEURISTIC_task_terms_path_and_declared_role_v1",
+        "ranking": "UNVERIFIED_HEURISTIC_task_terms_role_and_changed_call_ties_v2",
     }
     return request, selection
 
 
-def _related_candidate_paths(
-    candidate: dict[str, Any], rows: list[dict[str, Any]]
-) -> list[str]:
-    names = set(candidate["structure"].get("identifiers", []))
-    if not names:
-        return []
-    related = []
-    for row in rows:
-        if row["path"] == candidate["path"]:
-            continue
-        overlap = names & set(row["structure"].get("identifiers", []))
-        if overlap:
-            related.append((len(overlap), row["path"]))
-    return [
-        path for _, path in sorted(related, key=lambda item: (-item[0], item[1]))[:16]
-    ]
+def _candidate_links(rows):
+    """Index once per snapshot and count each unordered pair only once."""
+    names = {r["path"]: set(r["structure"]["identifiers"]) for r in rows}
+    links = {path: [] for path in names}
+    for left, right in combinations((p for p in names if names[p]), 2):
+        count = len(names[left] & names[right])
+        if count:
+            links[left].append((-count, right))
+            links[right].append((-count, left))
+    return {
+        path: [p for _, p in sorted(matches)[:16]] for path, matches in links.items()
+    }
 
 
 def _validate_request(root: Path, request: Any) -> dict[str, Any]:
@@ -4210,9 +4203,9 @@ def _verify_selection_partition(
                 "E_SELECTION_FIELDS",
                 "omitted source is not bound to candidate evidence",
             )
-    candidate_rows = list(candidate_by_path.values())
+    links = _candidate_links(candidates)
     for row in candidates:
-        if row["related_paths"] != _related_candidate_paths(row, candidate_rows):
+        if row["related_paths"] != links[row["path"]]:
             _invalid("E_SELECTION_FIELDS", "related candidate references do not match")
     _verify_required_selection(selection, packet_sources, selected_paths)
 

@@ -3566,6 +3566,11 @@ def _oracle_context_cache_key(
         vars(mock_fixture_provenance).get(getattr(helper, "__name__", ""))
         for helper in mock_fixture_provenance.CACHE_HELPERS
     )
+    # The facade and each defining module can be rebound independently.
+    helpers += tuple(
+        helper.__globals__.get(helper.__name__)
+        for helper in mock_fixture_provenance.MOCK_VALUE_HELPERS
+    )
     helpers += async_runner_fixture_helpers() + protocol_call_helpers()
     helpers += (integrity.source_binding_helpers, *integrity.source_binding_helpers())
     helpers += integrity.fixed_program_workspace_helpers()
@@ -3578,15 +3583,16 @@ def _oracle_context_cache_key(
             "_structural_oracle_context",
         )
     )
-    from . import credential_endpoint_admission
+    from . import credential_endpoint_admission, security_effect_audit
     from .credential_role_identity_effects import security_value_helper_epoch
 
     helpers += security_value_helper_epoch() + argument_role_proof_helpers()
 
     identity = {
         "credential_bindings": [
-            (name, id(value), id(getattr(value, "__code__", None)))
-            for name, value in sorted(vars(credential_endpoint_admission).items())
+            (owner.__name__, name, id(value), id(getattr(value, "__code__", None)))
+            for owner in (credential_endpoint_admission, security_effect_audit)
+            for name, value in sorted(vars(owner).items())
         ],
         "schema": integrity.credential_context_cache_schema(),
         "root": root.as_posix() if captured else root.resolve().as_posix(),

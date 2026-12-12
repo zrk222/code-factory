@@ -1342,3 +1342,59 @@ def verified_prd_intent(root: Path, path: Path) -> dict:
             "INTENT_SOURCE_STALE", "recompile and reapprove intent after a change"
         )
     return draft
+
+
+def prd_oracle_rules(draft: dict) -> dict:
+    """Project the reviewed assertions into contract rules without signing or sealing."""
+
+    def rule(identifier, statement):
+        return {
+            "id": identifier,
+            "statement": statement,
+            "origin": "human_confirmed",
+            "effect": "blocking",
+            "source_id": "prd-intent-draft",
+            "critical": True,
+        }
+
+    rows = draft["assertions"]
+    return {
+        "requirements": [
+            rule(name, item["statement"])
+            for name, item in draft["requirements"].items()
+        ],
+        "forbidden_behaviors": [
+            rule(item["id"], item["counterexample_reason"]) for item in rows
+        ],
+        "gates": [
+            {
+                **rule(item["id"], item["metric"]),
+                "comparison": "equals",
+                "value": json.dumps(item["expected"]),
+            }
+            for item in rows
+        ],
+        "negative_cases": [
+            rule(
+                item["id"],
+                f"{item['metric']} = {json.dumps(item['counterexample'], ensure_ascii=False)}",
+            )
+            for item in rows
+        ],
+        "invariants": [
+            rule(item["id"], f"Preserve the sealed assertion digest {item['sha256']}.")
+            for item in rows
+        ],
+        "tests": [
+            {**rule(item["id"], item["test"]), "path": item["test"].split("::", 1)[0]}
+            for item in rows
+        ],
+        "exceptions": [
+            {
+                **rule("waiver-boundary", "Signed waivers resolve intent review only."),
+                "source_id": "human-intent-approval",
+                "effect": "advisory",
+                "critical": False,
+            }
+        ],
+    }

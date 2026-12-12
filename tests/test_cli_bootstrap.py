@@ -1766,3 +1766,30 @@ def test_telemetry_inventory_remains_a_read_only_cli_route(tmp_path, capsys):
     observed = json.loads(capsys.readouterr().out)
     assert observed["schema"] == expected["schema"] == "factory.telemetry-inventory.v1"
     assert observed["runs"] == expected["runs"]
+
+
+def test_telemetry_parser_requires_explicit_inventory_and_defaults_to_local(capsys):
+    from factoryline.cli_foundations import add_telemetry_parser
+
+    parser = argparse.ArgumentParser()
+    add_telemetry_parser(parser.add_subparsers(dest="cmd"))
+    with pytest.raises(SystemExit) as missing:
+        parser.parse_args(["telemetry"])
+    assert missing.value.code == 2
+    assert "telemetry_cmd" in capsys.readouterr().err
+    args = parser.parse_args(["telemetry", "inventory"])
+    assert (args.cmd, args.telemetry_cmd, args.root, args.json) == (
+        "telemetry",
+        "inventory",
+        ".",
+        False,
+    )
+
+
+def test_efficiency_select_fast_parser_matches_full_cli():
+    from factoryline import cli
+
+    argv = ["efficiency", "select", "--manifest", "list.json", "--json"]
+    assert vars(cli.group_parser("efficiency").parse_args(argv)) == vars(
+        cli._build_parser().parse_args(argv)
+    )

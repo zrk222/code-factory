@@ -8,141 +8,15 @@ from importlib import resources
 import json
 import re
 import threading
-from types import MappingProxyType
 from pathlib import Path
 from urllib.parse import urlsplit
 
-HTTP_CLIENT_METHODS = frozenset(
-    {"get", "post", "put", "patch", "delete", "head", "options", "request"}
+from .security_effect_audit import (
+    _provider_path_conflicts,
+    HTTP_CLIENT_METHODS as HTTP_CLIENT_METHODS,
+    SECURITY_EFFECT_CONTRACTS as SECURITY_EFFECT_CONTRACTS,
+    SECURITY_EFFECT_WITNESS_SCHEMA as SECURITY_EFFECT_WITNESS_SCHEMA,
 )
-
-SECURITY_EFFECT_WITNESS_SCHEMA = "factory.security.effect-witness.v1"
-SECURITY_EFFECT_CONTRACTS = MappingProxyType(
-    {
-        "SECURITY_PATH_TRAVERSAL": MappingProxyType(
-            {
-                "source_role": "untrusted_request_filename",
-                "consumer_role": "flask_file_storage_save",
-                "effect_kind": "path_escape",
-                "effect_facts": MappingProxyType(
-                    {
-                        "provider_id": "werkzeug.FileStorage.save",
-                        "path_composition": ("os.path.join", "raw_string_concat"),
-                        "destination_relation": "escape_capable",
-                        "normalized_counterexample_relation": "outside_intended_base",
-                        "normalization_profile": "python_os_path",
-                        "intended_base_span": None,
-                    }
-                ),
-                "effect_variants": MappingProxyType(
-                    {
-                        "direct_filename": MappingProxyType(
-                            {
-                                "effect_kind": "unbounded_upload_target",
-                                "effect_facts": MappingProxyType(
-                                    {
-                                        "provider_id": "werkzeug.FileStorage.save",
-                                        "path_composition": "direct_filename",
-                                        "destination_relation": "attacker_selected_path",
-                                        "normalized_counterexample_relation": "absolute_or_parent_relative_path",
-                                        "normalization_profile": "python_os_path",
-                                        "intended_base_span": None,
-                                    }
-                                ),
-                            }
-                        )
-                    }
-                ),
-            }
-        ),
-        "SECURITY_TLS_VERIFY_DISABLED": MappingProxyType(
-            {
-                "source_role": "tls_verification_configuration",
-                "consumer_role": "known_tls_client_request",
-                "effect_kind": "tls_peer_authentication_bypass",
-                "effect_facts": MappingProxyType(
-                    {
-                        "provider_id": (
-                            "httpx.AsyncClient",
-                            "httpx.Client",
-                            "httpx.stream",
-                            "urllib.request.urlopen",
-                            *(
-                                f"{module}.{method}"
-                                for module in ("httpx", "requests")
-                                for method in sorted(HTTP_CLIENT_METHODS)
-                            ),
-                        ),
-                        "verification_setting": ("literal_false", "unverified_context"),
-                        "transport_relation": ("static_https", "https_capable"),
-                        "https_operation_span": None,
-                    }
-                ),
-            }
-        ),
-        "SECURITY_LOG_INJECTION": MappingProxyType(
-            {
-                "source_role": "newline_capable_untrusted_text",
-                "consumer_role": "line_delimited_log",
-                "effect_kind": "log_record_boundary_injection",
-                "effect_facts": MappingProxyType(
-                    {
-                        "provider_id": tuple(
-                            f"logging.{level}"
-                            for level in (
-                                "debug",
-                                "info",
-                                "warning",
-                                "error",
-                                "critical",
-                                "exception",
-                                "log",
-                            )
-                        ),
-                        "newline_capability": "CR_LF",
-                        "neutralization": "none",
-                        "consumer_format": "%(message)s",
-                        "consumer_config_path": None,
-                        "consumer_config_sha256": None,
-                        "consumer_config_span": None,
-                        "consumer_handler_id": (
-                            "logging.FileHandler",
-                            "logging.StreamHandler",
-                            "logging.handlers.RotatingFileHandler",
-                            "logging.handlers.TimedRotatingFileHandler",
-                            "logging.handlers.WatchedFileHandler",
-                        ),
-                        "consumer_handler_span": None,
-                        "consumer_handler_key": None,
-                        "consumer_logger_id": None,
-                        "consumer_call_level": (
-                            "debug",
-                            "info",
-                            "warning",
-                            "error",
-                            "critical",
-                        ),
-                        "consumer_effective_level": (
-                            "NOTSET",
-                            "DEBUG",
-                            "INFO",
-                            "WARNING",
-                            "ERROR",
-                            "CRITICAL",
-                        ),
-                        "consumer_formatter_id": "logging.Formatter",
-                        "consumer_formatter_span": None,
-                        "consumer_formatter_key": None,
-                        "activation_path": None,
-                        "activation_sha256": None,
-                        "activation_span": None,
-                    }
-                ),
-            }
-        ),
-    }
-)
-
 
 _WORKSPACES = OrderedDict()
 _LOCK = threading.RLock()
@@ -2613,7 +2487,6 @@ def _django_selected_consumers_closed(
     from .semantic_credential_sensor import (
         _signing_provider_clear,
         _signing_resolve_module,
-        _provider_path_conflicts,
     )
     from .finite_capture import _provider_paths, _provider_alias_bindings
     from .credential_role_identity_effects import identity_value
@@ -2943,7 +2816,6 @@ class _OperativeCredentialOrigin:
         """Reject reflective writes and namespace escapes affecting the selected provider."""
         from . import review_audits as audit
         from .finite_capture import _provider_alias_bindings, _provider_paths
-        from .semantic_credential_sensor import _provider_path_conflicts
 
         bindings = _provider_alias_bindings(nodes)
         for node in nodes:

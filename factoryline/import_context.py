@@ -6,6 +6,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 import ast
+from .security_effect_audit import _provider_path_conflicts
 import hashlib
 import re
 from copy import deepcopy
@@ -1555,7 +1556,6 @@ def _captured_package_unary_literal(node):
 def _captured_child_module_identity_stable(source_index, child):
     """Reject captured child modules that replace their own import identity."""
     from . import finite_capture, review_audits
-    from .semantic_credential_sensor import _provider_path_conflicts
 
     tree = source_index.snapshots[child]
     nodes = tuple(ast.walk(tree))
@@ -1670,7 +1670,6 @@ def import_resolution_helpers():
         finite_provider_mutation_index,
     )
     from .review_audits import _resolved_ast_name, _security_aliases
-    from .semantic_credential_sensor import _provider_path_conflicts
 
     return (
         *(
@@ -1824,7 +1823,6 @@ def _finite_loop_reflection_reads(
     loop, parents, aliases, roots, domain, index, path, evidence
 ):
     from .review_audits import _resolved_ast_name
-    from .semantic_credential_sensor import _provider_path_conflicts
 
     key, fields, declaration = domain
     reads = set()

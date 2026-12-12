@@ -88,7 +88,7 @@ from .agentic_control import (
     project_task_board,
 )
 from .blueprint import blueprint_projection
-from .update_notifier import UpdateNotifierError, check_for_update, read_manifest
+from .update_notifier import UpdateNotifierError, check_manifest_file
 from .lifecycle_ledger import lifecycle_projection
 from .repair_loop import repair_loop_projection
 from .mission_control_status import mission_control_status
@@ -2560,9 +2560,9 @@ def _update_status(root: Path, arguments: object) -> dict[str, object]:
     try:
         from . import __version__
 
-        notice = check_for_update(
+        notice = check_manifest_file(
             str(arguments.get("installed_version", __version__)),
-            read_manifest(manifest_path),
+            manifest_path,
             channel=str(arguments.get("channel", "stable")),
         )
     except (UpdateNotifierError, OSError, ValueError) as exc:

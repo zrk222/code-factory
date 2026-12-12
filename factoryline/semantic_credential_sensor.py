@@ -15,19 +15,33 @@ import json
 from pathlib import Path
 from typing import Any
 import re
-from urllib.parse import urlsplit
-from .credential_endpoint_admission import (
+from . import (
+    security_configuration as _configuration,
+    security_effect_audit as _effects,
+)
+from .security_effect_audit import (
     HTTP_CLIENT_METHODS as _HTTP_CALLS,
+    SECURITY_EFFECT_CONTRACTS as SECURITY_EFFECT_CONTRACTS,
+    SECURITY_EFFECT_WITNESS_SCHEMA as SECURITY_EFFECT_WITNESS_SCHEMA,
+    _basic_auth_password as _basic_auth_password,
+    _url_password as _url_password,
+    _authorization_header_value as _authorization_header_value,
+    _provider_path_conflicts as _provider_path_conflicts,
+    _yaml_consumer_call as _yaml_consumer_call,
+    _yaml_consumer_slot_present as _yaml_consumer_slot_present,
+    _yaml_consumer_module as _yaml_consumer_module,
+    _yaml_consumer_binding as _yaml_consumer_binding,
+    yaml_load_call_signature as yaml_load_call_signature,
+    _yaml_load_signature_shape as _yaml_load_signature_shape,
+)
+from .credential_endpoint_admission import (
     _flask_session_authority_witness as _flask_session_authority_witness,
     _flask_route_bound_to_app as _flask_route_bound_to_app,
     _flask_route_authority as _flask_route_authority,
     _flask_guard_authority as _flask_guard_authority,
-    SECURITY_EFFECT_CONTRACTS as SECURITY_EFFECT_CONTRACTS,
-    SECURITY_EFFECT_WITNESS_SCHEMA as SECURITY_EFFECT_WITNESS_SCHEMA,
 )
 from . import node_span as _finite_source_span
 
-_AUTH_CALLS = frozenset({"requests.auth.HTTPBasicAuth", "httpx.BasicAuth"})
 _AUTH_HEADER = re.compile(r"(?i)^\s*(?:bearer|basic)\s+(.+?)\s*$")
 _AUTH_TEMPLATE = re.compile(r"(?:^\$\{[^}]+\}$|^<[^>]+>$|^your[-_]$|\{[^{}]+\})", re.I)
 
@@ -84,44 +98,23 @@ def _literal_credential(node, *, auth_slot=False):
 
 
 def _canonical_http_call(node, aliases):
-    from .security_configuration import _canonical
-
-    name = _canonical(node, aliases)
-    supported = {
-        f"{module}.{method}"
-        for module in ("requests", "httpx")
-        for method in _HTTP_CALLS
-    }
-    if name in supported:
+    name = _configuration._canonical(node, aliases)
+    if name in _effects._HTTP_PROVIDERS:
         return name
     if (
         isinstance(node.func, ast.Attribute)
         and isinstance(node.func.value, ast.Call)
-        and _canonical(node.func.value, aliases) in {"httpx.Client", "requests.Session"}
+        and _configuration._canonical(node.func.value, aliases)
+        in {"httpx.Client", "requests.Session"}
         and node.func.attr in _HTTP_CALLS
     ):
-        return f"{_canonical(node.func.value, aliases)}.{node.func.attr}"
+        return f"{_configuration._canonical(node.func.value, aliases)}.{node.func.attr}"
     return ""
 
 
-def _basic_auth_password(call, raw):
-    if raw not in _AUTH_CALLS:
-        return None
-    if len(call.args) == 2 and not call.keywords:
-        return call.args[1]
-    if call.args or sorted(item.arg for item in call.keywords) != [
-        "password",
-        "username",
-    ]:
-        return None
-    return next(item.value for item in call.keywords if item.arg == "password")
-
-
 def _http_auth_password(call, name, raw, aliases):
-    from .security_configuration import _keyword
-
     if name:
-        auth = _keyword(call, "auth")
+        auth = _configuration._keyword(call, "auth")
         if isinstance(auth, (ast.Tuple, ast.List)) and len(auth.elts) == 2:
             # Basic-auth tuples are (username, password); usernames are not secrets.
             return auth.elts[1]
@@ -139,9 +132,7 @@ def _url_userinfo_credential(call, name):
 
 
 def _authorization_credential(call, name):
-    from .security_configuration import _keyword
-
-    headers = _keyword(call, "headers")
+    headers = _configuration._keyword(call, "headers")
     if not name or not isinstance(headers, ast.Dict):
         return None
     value = _authorization_header_value(headers)
@@ -154,12 +145,10 @@ def _authorization_credential(call, name):
 
 
 def _auth_literal_nodes(call, aliases):
-    from .security_configuration import _canonical, _expanded
-
-    if _expanded(call):
+    if _configuration._expanded(call):
         return []
     name = _canonical_http_call(call, aliases)
-    raw = _canonical(call, aliases)
+    raw = _configuration._canonical(call, aliases)
     values = []
     password = _http_auth_password(call, name, raw, aliases)
     if password is not None:
@@ -175,42 +164,11 @@ def _auth_literal_nodes(call, aliases):
 
 
 def _http_url_argument(call, canonical):
-    from .security_configuration import _keyword
-
     position = 1 if canonical.endswith(".request") else 0
     keywords = [item.value for item in call.keywords if item.arg == "url"]
     if len(keywords) > 1 or (keywords and len(call.args) > position):
         return None
-    return keywords[0] if keywords else _keyword(call, "url", position)
-
-
-def _url_password(node):
-    if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
-        return ""
-    try:
-        parsed = urlsplit(node.value)
-        if parsed.scheme not in {"http", "https"} or not parsed.username:
-            return ""
-        return parsed.password or ""
-    except (ValueError, UnicodeError):
-        return ""
-
-
-def _authorization_header_value(headers):
-    exact_keys = {}
-    for key, value in zip(headers.keys, headers.values):
-        if (
-            key is None
-            or not isinstance(key, ast.Constant)
-            or not isinstance(key.value, str)
-        ):
-            return None
-        exact_keys[key.value] = value
-    selected = None
-    for key, value in exact_keys.items():
-        if key.casefold() == "authorization":
-            selected = value
-    return selected
+    return keywords[0] if keywords else _configuration._keyword(call, "url", position)
 
 
 def _provider_identity_uncertain(
@@ -257,22 +215,12 @@ def _provider_identity_uncertain(
     )
 
 
-def _provider_path_conflicts(path, attribute, selected):
-    effective = path if attribute == "*" else path + "." + attribute
-    return (
-        effective == selected
-        or effective.startswith(selected + ".")
-        or selected.startswith(effective + ".")
-    )
-
-
 def yaml_loader_argument_consumer(node, aliases, parents):
     """Identify exact, modeled YAML consumer value slots for provider indexing."""
-    from .security_configuration import _canonical, _expanded
     from .review_integrity import bind_security_call_scopes
 
     call, child = _yaml_consumer_call(node, parents)
-    if call is None or _expanded(call):
+    if call is None or _configuration._expanded(call):
         return None
     if not _yaml_consumer_slot_present(call, child):
         return None
@@ -281,94 +229,12 @@ def yaml_loader_argument_consumer(node, aliases, parents):
         return None
     if not hasattr(module, "_security_scope_kind"):
         bind_security_call_scopes(module)
-    return _yaml_consumer_binding(call, child, aliases, _canonical)
-
-
-def _yaml_consumer_call(node, parents):
-    child = node
-    parent = parents.get(id(child))
-    while parent is not None and not isinstance(parent, ast.Call):
-        if isinstance(parent, ast.keyword):
-            child = parent.value
-            parent = parents.get(id(parent))
-            continue
-        child = parent
-        parent = parents.get(id(parent))
-    call = parent
-    return (call, child) if isinstance(call, ast.Call) else (None, child)
-
-
-def _yaml_consumer_slot_present(call, child):
-    return any(
-        item.arg in {"Loader", "Dumper"} and item.value is child
-        for item in call.keywords
-    ) or any(index < len(call.args) and call.args[index] is child for index in (1, 2))
-
-
-def _yaml_consumer_module(call, parents):
-    module = call
-    while id(module) in parents:
-        module = parents[id(module)]
-    return module if isinstance(module, ast.Module) else None
-
-
-def _yaml_consumer_binding(call, child, aliases, canonicalize):
-    canonical = canonicalize(call, aliases)
-    if canonical in {"yaml.load", "yaml.load_all"} and not yaml_load_call_signature(
-        call
-    ):
-        return None
-    parameter = _YAML_TYPED_CONSUMER_SLOTS.get(canonical)
-    if parameter is None or len({item.arg for item in call.keywords}) != len(
-        call.keywords
-    ):
-        return None
-    if any(item.arg is None for item in call.keywords):
-        return None
-    keyword = next((item for item in call.keywords if item.arg == parameter[0]), None)
-    if keyword is not None:
-        if len(call.args) > parameter[1] or keyword.value is not child:
-            return None
-    elif len(call.args) <= parameter[1] or call.args[parameter[1]] is not child:
-        return None
-    return canonical
-
-
-def yaml_load_call_signature(call):
-    """Validate the modeled PyYAML load/load_all call binding without guessing defaults."""
-    return isinstance(call, ast.Call) and _yaml_load_signature_shape(call)
-
-
-def _yaml_load_signature_shape(call):
-    if any(isinstance(argument, ast.Starred) for argument in call.args):
-        return False
-    names = [keyword.arg for keyword in call.keywords]
-    return (
-        all(name is not None for name in names)
-        and len(names) == len(set(names))
-        and all(name in {"stream", "Loader"} for name in names)
-        and len(call.args) <= 2
-        and not (call.args and "stream" in names)
-        and not (len(call.args) > 1 and "Loader" in names)
-        and bool(call.args or "stream" in names)
-    )
-
-
-_YAML_TYPED_CONSUMER_SLOTS = {
-    "yaml.load": ("Loader", 1),
-    "yaml.load_all": ("Loader", 1),
-    "yaml.compose": ("Loader", 1),
-    "yaml.compose_all": ("Loader", 1),
-    "yaml.parse": ("Loader", 1),
-    "yaml.scan": ("Loader", 1),
-    "yaml.dump": ("Dumper", 2),
-    "yaml.dump_all": ("Dumper", 2),
-}
+    return _yaml_consumer_binding(call, child, aliases, _configuration._canonical)
 
 
 def yaml_loader_provider_uncertain(module, aliases, selected):
     """Check typed YAML value uses and every modeled consumer against mutations."""
-    roots = {selected, *_YAML_TYPED_CONSUMER_SLOTS}
+    roots = {selected, *_effects._YAML_TYPED_CONSUMER_SLOTS}
 
     def argument_escapes(node, local_aliases, parents):
         consumer = yaml_loader_argument_consumer(node, local_aliases, parents)
@@ -411,7 +277,6 @@ def credential_findings(tree, aliases, relative="<source>", *, nodes=None):
 
     from .finite_capture import finite_provider_mutation_index
     from .review_audits import _resolved_ast_name
-    from .security_configuration import _canonical
 
     parents = {
         id(child): node for node in nodes for child in ast.iter_child_nodes(node)
@@ -422,7 +287,8 @@ def credential_findings(tree, aliases, relative="<source>", *, nodes=None):
     findings = []
     for call, consumer_role, slot in candidates:
         provider = (
-            _canonical_http_call(call, aliases) or _canonical(call, aliases)
+            _canonical_http_call(call, aliases)
+            or _configuration._canonical(call, aliases)
         ).split(".", 1)[0]
         if _provider_identity_uncertain(
             tree,
@@ -460,9 +326,8 @@ def configuration_and_credential_findings(
     tree, aliases, relative="<source>", *, nodes=None
 ):
     """Combine configuration and credential sensors with one scope-binding pass."""
-    from .security_configuration import configuration_findings
 
-    findings = configuration_findings(tree, aliases, relative)
+    findings = _configuration.configuration_findings(tree, aliases, relative)
     findings.extend(credential_findings(tree, aliases, relative, nodes=nodes))
     from .provenance import consumed_http_literals, positional_credential_findings
 
@@ -4812,21 +4677,20 @@ def django_request_parameter(
 
 def legacy_tls_verification_risk(call, node, aliases=None):
     """Recognize client use of ssl.wrap_socket with omitted or CERT_NONE checks."""
-    from .security_configuration import _canonical, _expanded, _keyword, _literal_bool
 
     aliases = aliases or {}
     if (
         call != "ssl.wrap_socket"
-        or _expanded(node)
-        or _canonical(node, aliases) != call
+        or _configuration._expanded(node)
+        or _configuration._canonical(node, aliases) != call
     ):
         return False
-    server = _keyword(node, "server_side", 3)
-    if _literal_bool(server) is True or (
-        server is not None and _literal_bool(server) is None
+    server = _configuration._keyword(node, "server_side", 3)
+    if _configuration._literal_bool(server) is True or (
+        server is not None and _configuration._literal_bool(server) is None
     ):
         return False
-    verification = _keyword(node, "cert_reqs", 4)
+    verification = _configuration._keyword(node, "cert_reqs", 4)
     if verification is None:
         return True
     from .review_integrity import _security_scope_request_aliases

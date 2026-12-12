@@ -1625,7 +1625,9 @@ def _build_parser(
     add_agent_parser(sub)
 
     __import__("factoryline.cli_blueprint", fromlist=["add_parser"]).add_parser(sub)
-    __import__("factoryline.cli_update", fromlist=["add_parser"]).add_parser(sub)
+    from .update_notifier import add_parser as add_update_parser
+
+    add_update_parser(sub)
 
     add_telemetry_parser(sub)
 
@@ -2401,7 +2403,9 @@ def _dispatch_route_group_01(a, capture_command, p):
     if a.cmd == "blueprint":
         return __import__("factoryline.cli_blueprint", fromlist=["run"]).run(a)
     if a.cmd == "update":
-        return __import__("factoryline.cli_update", fromlist=["run"]).run(a)
+        from .update_notifier import run as run_update
+
+        return run_update(a)
     if a.cmd == "home":
         return _home(Path(a.root), a.json, a.schedule)
     if a.cmd == "doctor":
@@ -4649,6 +4653,8 @@ FAST_GROUP_MODULES = {
     "verifier": "cli_verifier",
     "ops": "cli_ops",
     "studio": "cli_studio",
+    "update": "update_notifier",
+    "efficiency": "cli_foundations",
 }
 
 
