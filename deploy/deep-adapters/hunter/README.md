@@ -10,6 +10,26 @@ A model reads each old-side file that a case's fix changed (no tests, no files t
 
 Every evaluation reports, beside the registered hunk rule, the deleted-line rule (a lead on a line the fix deleted) and a chance control: the hits expected if each arm's family-matching leads were placed at random over the same files. Dense lanes score well on the hunk rule partly by chance; the above-chance count and the deleted-line rule show how much is detection.
 
+## Review handoff
+
+Use one fresh directory per arm and keep the original files unchanged. For
+`evaluate`, use `--workdir` for sink captures and `--baseline-workdir` for
+baseline captures. Omit the latter only if both sets live under the same root.
+Retain each score's `captures.old.sarif.path` and `sha256`. A missing or
+altered report with recorded alerts makes the run incomplete.
+
+1. Run `verify-packets` once. Keep its output as `--packets` throughout.
+   Return one verdict per ID in `--elephant`. `confirm` lists unclear lines.
+2. If caller review is needed, run `caller-packets` on that confirmation.
+   Supply its output as `--caller-packets` and the new verdicts as
+   `--second-elephant` to both `falsify-packets` and the final `confirm`.
+3. Give a separate reviewer the `falsify-packets` output. Pass that file as
+   `--falsify-packets` and its answers as `--falsifier` to `confirm`.
+   Only agreement on TP earns dual confirmation. Never copy first-pass IDs.
+4. Keep the v2 confirmation and its input files together for `precision-packets`.
+   Preserve the score and source index across stages. Use the registered commit
+   for v1 receipts. A new run on previously reviewed cases is development evidence.
+
 ## Development record (spent cohorts only)
 
 - Q8 (120 advisories, v3 then v4 on the same items): hunter fix-hunk hits 78 → 86, union 81 → 88; above chance 39.3 → 43.0 (hunk rule), 47.9 → 49.3 (deleted-line rule). v4's family-mapping note was written from Q8's misses, so this is in-sample.

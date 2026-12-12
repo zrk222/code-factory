@@ -393,17 +393,20 @@ def test_janitor_only_admits_supported_source_role_finding():
         "path": lead["path"],
         "line": lead["line"],
     }
-    decision = {"raw_finding": raw, "tier": "SUPPORTED_DEFECT"}
-    report = {
-        "finding_tier_report": {
-            "ledger": [
-                {**decision, "tier": "NEEDS_CONTEXT"},
-                decision,
-                {**decision, "source_role_review": {"state": "unknown"}},
-            ]
-        }
+    decision = {
+        "raw_finding": raw,
+        "tier": "SUPPORTED_DEFECT",
+        "source_identity": {"identity_sha256": "b" * 64},
     }
-    result = _janitor_admitted(report, {("service.py", 13): lead})
+    location = ("service.py", 13)
+    index = {
+        location: [
+            {**decision, "tier": "NEEDS_CONTEXT"},
+            decision,
+            {**decision, "source_role_review": {"state": "unknown"}},
+        ]
+    }
+    result = _janitor_admitted(index, {location: lead})
     assert len(result) == 1 and result[0]["classification"] == "real_secret"
 
 
@@ -481,6 +484,12 @@ def test_janitor_signed_allowlist_suppresses_only_a_current_exact_advisory_lead(
         observed("SUPPRESSED_ADVISORY")["allowlist_receipt_id"]
         == approval["receipt_id"]
     )
+    fixture.write_text(f'value = "{specimen}"\n# changed context\n', encoding="utf-8")
+    _janitor._run_git(repo, "add", "fixture.py")
+    changed = observed(None)
+    assert changed["snippet_hash"] == review["snippet_hash"]
+    assert changed["source_sha256"] != review["source_sha256"]
+    assert changed["fingerprint"] != review["fingerprint"]
     fixture.write_text(f'\nvalue = "{specimen}"\n', encoding="utf-8")
     _janitor._run_git(repo, "add", "fixture.py")
     assert observed(None)["fingerprint"] != review["fingerprint"]
@@ -490,26 +499,30 @@ def test_janitor_signed_allowlist_suppresses_only_a_current_exact_advisory_lead(
     cli_ops._janitor_store(repo, expired, cli_ops._janitor_key(reviewer), receipt)
     assert observed("EXPIRED")["fingerprint"] == review["fingerprint"]
     cli_ops._janitor_store(repo, approval, cli_ops._janitor_key(reviewer), receipt)
-    report = {
-        "audit_coverage": {"complete": True},
-        "finding_tier_report": {
-            "ledger": [
-                {
-                    "tier": "SUPPORTED_DEFECT",
-                    "raw_finding": {
-                        "path": "fixture.py",
-                        "line": 1,
-                        "code": "SECURITY_HARDCODED_SECRET",
-                        "message": specimen,
-                    },
-                }
-            ]
-        },
-    }
-    monkeypatch.setattr(
-        "factoryline.review_audits.security_scan", lambda *a, **kw: report
-    )
+    from factoryline.primitive_observation_binding import _tier_sha256
+    from factoryline.review_audits import security_scan
+
+    stale_source = False
+
+    def classified_snapshot(*args, **kw):
+        report = security_scan(*args, **kw)
+        tiers = report["finding_tier_report"]
+        row = next(
+            e for e in tiers["ledger"] if e["raw_finding"]["path"] == "fixture.py"
+        )
+        row["tier"] = "SUPPORTED_DEFECT"
+        if stale_source:
+            row["source_identity"]["source_sha256"] = "a" * 64
+        tiers["ledger_sha256"] = _tier_sha256(tiers["ledger"])
+        return report
+
+    monkeypatch.setattr("factoryline.review_audits.security_scan", classified_snapshot)
     assert observed(None, code=1)["disposition"] == "SUPPORTED_FINDING"
+    stale_source = True
+    assert main(allowed_guard) == 2
+    stale = json.loads(capsys.readouterr().out)["body"]
+    assert stale["state"] == "INCOMPLETE" and not stale["findings"]
+    assert "allowlist_status" not in stale["lead_reviews"][0]
 
 
 def test_janitor_sweep_refuses_drift_and_keeps_tracked_and_build_assets(
@@ -906,6 +919,15 @@ def test_janitor_ci_blocks_native_bound_secret_and_leaves_leads_unchanged(
     raw = capsys.readouterr().out
     assert specimen not in raw
     data = json.loads(raw)["body"]
+    finding = next(row for row in data["findings"] if row["path"] == "config.py")
+    review = next(row for row in data["lead_reviews"] if row["path"] == "config.py")
+    assert finding["finding_sha256"] in review["classifier_evidence_sha256"]
+    from factoryline.cli_ops import _janitor_git
+
+    assert (
+        review["source_sha256"]
+        == sha256(_janitor_git(repo, "show", ":config.py")).hexdigest()
+    )
     assert exit_code == 1, data
     assert any(
         row["path"] == "config.py" and row["classification"] == "real_secret"

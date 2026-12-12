@@ -336,6 +336,9 @@ full signed receipt. Redirected output is JSON. Saved receipts are under
   using its fingerprint, the reviewer, the reason, and an expiry. Pass the
   receipt and `--allowlist-public-key` to guard. An allowlisted lead is still
   recorded in the receipt, and the supported-finding gate still applies.
+  The v2 fingerprint covers the entire captured file and the classifier evidence
+  at that line. After either changes, inspect the lead again and bind a new
+  exception if justified. Earlier fingerprints cannot suppress a v2 review.
 - **Preview cleanup** with `factory ops janitor sweep <workspace-subdirectory>`.
   Add `--janitor-sweep-scope <subdirectory>` to `factory ops checks` to attach the
   signed manifest before readiness is evaluated. Execution requires --execute,

@@ -22,6 +22,20 @@ were reduced from 890 to 294, 449 to 117 and 523 to 143, respectively. The
 receipt binds the staged packet hashes. These are preparation counts. The
 registered static results above retain their full cohort denominators.
 
+### Reproducing Q9 and registering the next run
+
+Both Q9 workflow jobs use the original [source commit](https://github.com/zrk222/code-factory/commit/a68440f5f53d7d58ff96132d3775fe2eef23937e).
+Keep **verify only** selected to check the registration, all 24 candidate files
+and both manifests without opening cohort sources. The historical workflow and
+its outputs cannot establish a result for later Hunter changes.
+
+For a new study, freeze the updated runner and both rulesets before opening the
+cohort. Follow the [review handoff](../deploy/deep-adapters/hunter/README.md#review-handoff).
+Record the provider, model and reviewer for each role. Distinct packet IDs
+prevent accidental reuse of answers, but cannot establish reviewer independence.
+Report missing cases and human labels explicitly. Withhold novelty and chance
+comparisons for an incomplete evaluation until the retained inputs reconcile.
+
 ## Current exposed development replay
 
 The registered 161-case replay recovered **137 strict fix-hunk matches**, including

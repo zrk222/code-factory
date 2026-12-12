@@ -958,6 +958,10 @@ def test_wheel_resources_are_specific_and_generated_bytecode_is_excluded():
         "scripts/sink_coverage_cli.mjs",
         "scripts/sink_coverage.mjs",
     }
+    assert set(data_files["share/code-factory/deploy/deep-adapters/rules"]) == {
+        "deploy/deep-adapters/rules/semgrep-pattern-limited.yml",
+        "deploy/deep-adapters/rules/semgrep-sink-coverage.yml",
+    }
     shipped = {Path(path).name for path in observer_files}
     for path in observer_files:
         imports = re.findall(

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Hunter now verifies the static reports produced by the recall harness, separates baseline and sink evidence, and recomputes credit when a line loses one matching family. Q9 stays pinned to its recorded commit.
+- Hunter confirmation v2 binds each review stage to its own packets and answers. Missing answers stop confirmation. Every registered case stays in the denominator.
+- Janitor checks the classification ledger once per captured tree. Advisory exceptions now expire on changes to the file or classifier evidence. Review and rebind older exceptions before using them again.
+
 - Local secondary review now preserves exact sink references when the same text appears elsewhere. The reviewer checks source spans, dependency hashes and evidence roles before accepting new packets.
 - Most CLI commands now build only their own argument parser. Global help and unknown options still use the full registry.
 - Context packets now use the same size limit for saving and verifying. The CLI shows how to verify the cached original, and context shards use the exact packet they verified.

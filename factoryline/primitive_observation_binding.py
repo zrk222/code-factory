@@ -5018,6 +5018,21 @@ def _finding_source_binding(finding, bindings, source_bytes):
     return path, source_hash, captured, bound_source
 
 
+def _native_finding_digest(path, source_hash, finding):
+    """Bind the raw diagnostic and location to one captured revision."""
+    return _tier_sha256(
+        {
+            "path": path,
+            "source_sha256": source_hash,
+            "code": finding.get("code"),
+            "line": finding.get("line"),
+            "column": finding.get("column"),
+            "original_severity": finding.get("severity"),
+            "raw_finding": finding,
+        }
+    )
+
+
 def _finding_tier_ledger_row(
     index,
     raw,
@@ -5069,17 +5084,7 @@ def _finding_tier_ledger_row(
     tier, evidence, evidence_details = entry_reach_tier(
         finding, source_bytes, decided, get_source_index=get_source_index
     )
-    identity = _tier_sha256(
-        {
-            "path": path,
-            "source_sha256": source_hash,
-            "code": finding.get("code"),
-            "line": finding.get("line"),
-            "column": finding.get("column"),
-            "original_severity": finding.get("severity"),
-            "raw_finding": finding,
-        }
-    )
+    identity = _native_finding_digest(path, source_hash, finding)
     row = {
         "index": index,
         "tier": tier,
