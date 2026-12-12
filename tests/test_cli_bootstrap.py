@@ -2206,3 +2206,31 @@ def test_redteam_run_ignores_base_branch_changes_after_the_branch_point(
     )
     state = json.loads(capsys.readouterr().out)
     assert state["findings"] == []
+
+
+def test_github_commands_default_to_preview_and_report_errors(
+    tmp_path, capsys, monkeypatch
+):
+    from factoryline import cli_app, cli_foundations, cli_github, redteam_bridge
+
+    parser = argparse.ArgumentParser()
+    commands = parser.add_subparsers()
+    cli_foundations.add_launch_parser(commands)
+    cli_foundations.add_github_wow_subparsers(
+        commands.add_parser("github").add_subparsers(dest="github_cmd")
+    )
+    args = parser.parse_args(["launch", "tea shop", "--out", str(tmp_path), "--json"])
+    assert not args.yes and not args.public
+    assert cli_app.run_launch(args) == 0
+    assert json.loads(capsys.readouterr().out)["visibility"] == "private"
+    assert not list(tmp_path.iterdir())
+    monkeypatch.setattr(
+        redteam_bridge, "run_command", lambda *a, **k: (1, "", "sign in required")
+    )
+    assert (
+        cli_github.run_redteam_or_card(
+            parser.parse_args(["github", "redteam", "today"])
+        )
+        == 2
+    )
+    assert "sign in required" in capsys.readouterr().err

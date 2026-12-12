@@ -1060,6 +1060,19 @@ def _not_checked(lane_id: str, check: str, title: str, why: str) -> dict:
 # --- lanes ---------------------------------------------------------------
 
 
+def _proof_description(act: dict) -> tuple[str, str]:
+    subject = act.get("subject") if isinstance(act.get("subject"), dict) else {}
+    mutation = (
+        subject.get("mutation") if isinstance(subject.get("mutation"), dict) else {}
+    )
+    what = (
+        f"Changed `{md_code(mutation.get('original', '?'))}` to `{md_code(mutation.get('broken', '?'))}` "
+        f"in {md_cell(subject.get('function', 'a changed function'))}"
+    )
+    test = md_cell(subject.get("test", "its test"))
+    return what, test
+
+
 def lane_sabotage(payload: object) -> dict:
     """Map ``factory first-proof --json`` output to a lane; demos never count."""
     args = ("sabotage", "sabotage", "Sabotage")
@@ -1079,15 +1092,7 @@ def lane_sabotage(payload: object) -> dict:
         or act.get("demo") is not False
     ):
         return _not_checked(*args, "No real First Proof result for this change.")
-    subject = act.get("subject") if isinstance(act.get("subject"), dict) else {}
-    mutation = (
-        subject.get("mutation") if isinstance(subject.get("mutation"), dict) else {}
-    )
-    what = (
-        f"Changed `{md_code(mutation.get('original', '?'))}` to `{md_code(mutation.get('broken', '?'))}` "
-        f"in {md_cell(subject.get('function', 'a changed function'))}"
-    )
-    test = md_cell(subject.get("test", "its test"))
+    what, test = _proof_description(act)
     if act.get("marker") == "TEST_CAUGHT_BREAK":
         return _lane(*args, "pass", "caught", f"{what}; {test} failed, as it should.")
     if act.get("marker") == "HOLLOW_TEST_DETECTED":
@@ -1176,25 +1181,29 @@ def _mcp_finding(row: dict, target: str) -> dict:
     }
 
 
+def _brief_unavailable(report: object) -> str:
+    if not isinstance(report, dict):
+        return "The RED-TEAM MCP did not run. No brief was supplied."
+    state = report.get("state")
+    if state == "OK":
+        return ""
+    if state == "NOT_WIRED":
+        return "The RED-TEAM MCP is not wired here: run factory redteam wire."
+    detail = md_cell(report.get("detail") or "")
+    return f"RED-TEAM MCP {md_cell(state or 'error')}. {detail}".strip()
+
+
 def lane_mcp(report: object) -> tuple[dict, list[dict]]:
     """Map a RED-TEAM MCP ``job_report`` result (via redteam_bridge) to a lane."""
     args = ("mcp", "red-team mcp", "RED-TEAM MCP")
-    if not isinstance(report, dict):
+    reason = _brief_unavailable(report)
+    if reason:
+        return _not_checked(*args, reason), []
+    result = report.get("result")
+    if not isinstance(result, dict):
         return _not_checked(
-            *args,
-            "The RED-TEAM MCP did not run. Run it against your app: `factory github redteam run --mcp-target http://127.0.0.1:PORT`.",
+            *args, "The RED-TEAM MCP job did not finish (status: missing)."
         ), []
-    state = str(report.get("state") or "")
-    if state == "NOT_WIRED":
-        return _not_checked(
-            *args, "The RED-TEAM MCP is not wired here: run factory redteam wire."
-        ), []
-    if state != "OK":
-        detail = md_cell(report.get("detail") or "")
-        return _not_checked(
-            *args, f"RED-TEAM MCP {state or 'error'}. {detail}".strip()
-        ), []
-    result = report.get("result") if isinstance(report.get("result"), dict) else {}
     status = str(result.get("status") or "").upper()
     if status != "DONE":
         return _not_checked(
@@ -1204,7 +1213,13 @@ def lane_mcp(report: object) -> tuple[dict, list[dict]]:
     rows = result.get("findings")
     if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
         return _not_checked(*args, "The RED-TEAM MCP brief was incomplete."), []
-    target = str(result.get("target") or report.get("target") or "the running app")
+    return _brief_summary(args, result.get("target") or report.get("target"), rows)
+
+
+def _brief_summary(
+    args: tuple[str, str, str], target: object, rows: list[dict]
+) -> tuple[dict, list[dict]]:
+    target = str(target or "the running app")
     findings = [_mcp_finding(row, target) for row in rows]
     detail = f"Probed {md_cell(target)} through the Security-Check MCP."
     if not findings:
@@ -1553,6 +1568,27 @@ def _board_lanes(board: dict) -> dict:
     return lanes
 
 
+def _pr_checks(pr: dict) -> tuple[dict, bool]:
+    lanes = {}
+    pending = False
+    for item in pr.get("statusCheckRollup") or []:
+        name = str(item.get("name") or "")
+        if name.startswith(CHECK_PREFIX):
+            lanes[name[len(CHECK_PREFIX) :]] = str(item.get("conclusion") or "")
+            pending = pending or item.get("status") != "COMPLETED"
+    return lanes, pending
+
+
+def _pr_state(lanes: dict, pending: bool) -> str:
+    if {"NEUTRAL", "FAILURE"}.intersection(lanes.values()):
+        return "fix"
+    if not lanes or pending:
+        return "waiting"
+    if any(c not in {"SUCCESS", "SKIPPED"} for c in lanes.values()):
+        return "unchecked"
+    return "ready"
+
+
 def today_rows(prs: list[dict], boards: dict | None = None) -> list[dict]:
     """Classify open PRs by their red-team results; PRs to fix come first.
 
@@ -1561,25 +1597,11 @@ def today_rows(prs: list[dict], boards: dict | None = None) -> list[dict]:
     """
     rows = []
     for pr in prs:
-        lanes = {}
-        pending = False
-        for item in pr.get("statusCheckRollup") or []:
-            name = str(item.get("name") or "")
-            if not name.startswith(CHECK_PREFIX):
-                continue
-            lanes[name[len(CHECK_PREFIX) :]] = str(item.get("conclusion") or "")
-            pending = pending or item.get("status") != "COMPLETED"
+        lanes, pending = _pr_checks(pr)
         board = (boards or {}).get(pr.get("number"))
         if board and not pending:
             lanes = _board_lanes(board)
-        if any(c in {"NEUTRAL", "FAILURE"} for c in lanes.values()):
-            state = "fix"
-        elif "UNCHECKED" in lanes.values():
-            state = "unchecked"
-        elif not lanes or pending:
-            state = "waiting"
-        else:
-            state = "ready"
+        state = _pr_state(lanes, pending)
         rows.append(
             {
                 "number": pr.get("number"),
@@ -1591,6 +1613,15 @@ def today_rows(prs: list[dict], boards: dict | None = None) -> list[dict]:
         )
     return sorted(
         rows, key=lambda r: (_STATE_ORDER[r["state"]], -int(r["number"] or 0))
+    )
+
+
+def _lane_cells(lanes: dict) -> str:
+    order = {lane: i for i, lane in enumerate(LANE_ORDER)}
+    names = sorted(lanes, key=lambda name: order.get(name, len(order)))
+    return (
+        "  ".join(f"{name} {_MARK.get(lanes[name], '?')}" for name in names)
+        or "no red-team checks yet"
     )
 
 
@@ -1608,16 +1639,7 @@ def render_today(
         "ready": "ready",
     }
     for i, row in enumerate(rows):
-        ordered = sorted(
-            row["lanes"].items(),
-            key=lambda kv: LANE_ORDER.index(kv[0])
-            if kv[0] in LANE_ORDER
-            else len(LANE_ORDER),
-        )
-        cells = (
-            "  ".join(f"{lane} {_MARK.get(c, '?')}" for lane, c in ordered)
-            or "no red-team checks yet"
-        )
+        cells = _lane_cells(row["lanes"])
         tag = tags[row["state"]] if (row["state"] != "fix" or i == 0) else "needs a fix"
         lines.append(f"  #{row['number']:<5} {row['title'][:34]:<34} {cells}   {tag}")
     if top and top_pr:
@@ -1629,6 +1651,17 @@ def render_today(
             else f"Next: gh pr checkout {top_pr}",
         ]
     return "\n".join(lines) + "\n"
+
+
+def _load_boards(run: Runner, repo: str, prs: list[dict]) -> dict:
+    boards = {}
+    for pr in prs:
+        lanes, pending = _pr_checks(pr)
+        if not pending and {"NEUTRAL", "FAILURE"}.intersection(lanes.values()):
+            board = previous_state(repo, pr["number"], run)
+            if board:
+                boards[pr["number"]] = board
+    return boards
 
 
 def load_today(run: Runner) -> str:
@@ -1655,16 +1688,7 @@ def load_today(run: Runner) -> str:
         )
         or []
     )
-    boards = {}
-    if repo:
-        for pr in prs:
-            if any(
-                item.get("conclusion") == "NEUTRAL"
-                for item in pr.get("statusCheckRollup") or []
-            ):
-                board = previous_state(repo, pr["number"], run)
-                if board:
-                    boards[pr["number"]] = board
+    boards = _load_boards(run, repo, prs) if repo else {}
     rows = today_rows(prs, boards)
     top = top_pr = None
     if rows and rows[0]["state"] == "fix":

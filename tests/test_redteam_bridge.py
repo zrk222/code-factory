@@ -1211,3 +1211,56 @@ def test_hostile_file_names_get_no_jump_command_and_cannot_break_links():
     assert "code -g" not in body
     assert "](http://evil)" not in body
     assert "@octo" not in body
+
+
+def test_report_only_updates_own_comment_and_preserves_summary(tmp_path):
+    comment = {"id": 5, "body": rt.MARKER, "user": {"login": rt.BOT_LOGIN}}
+    gh = FakeGh([dict(comment, user={"login": "somebody"}), comment])
+    comments = rt.list_comments(gh, REPO, 12)
+    assert rt.find_sticky(comments, rt.MARKER) == comment
+    assert (
+        rt.upsert_sticky_comment(gh, REPO, 12, rt.MARKER, rt.MARKER, comments=comments)
+        == "unchanged"
+    )
+    assert len(gh.calls) == 1
+    rt.create_check_run(gh, REPO, {"name": "Proof"})
+    assert gh.calls[-1][0][-1] == f"repos/{REPO}/check-runs"
+    assert json.loads(gh.calls[-1][1]) == {"name": "Proof"}
+    with pytest.raises(rt.GitHubCommandError, match="non-JSON"):
+        rt.gh_json(lambda *a, **kw: (0, "oops", ""), ["api", "user"])
+    summary = tmp_path / "summary.md"
+    summary.write_text("Tests\n", encoding="utf8")
+    assert rt.append_step_summary("Proof", str(summary))
+    assert summary.read_text(encoding="utf8") == "Tests\nProof\n"
+
+
+def test_incomplete_checks_and_untrusted_display_values():
+    assert rt.lane_sabotage({"activation": {"demo": True}})["verdict"] == "skip"
+    lane, items = rt.lane_mcp(
+        {"state": "OK", "result": {"status": "DONE", "findings": [None]}}
+    )
+    assert lane["verdict"] == "skip" and items == []
+    assert rt.md_cell("[x]@a\n|") == r"&#91;x&#93;&#64;a \|"
+    assert rt.md_code("x" + chr(96) + "\ny") == "x' y"
+    assert rt.fix_hint({"fix": "<fix>"}) == "&lt;fix&gt;"
+    assert (
+        rt.jump_command(42, "src/file.py", 5)
+        == "gh pr checkout 42 && code -g src/file.py:5"
+    )
+    state = _board([])
+    assert rt.parse_state(rt.MARKER + "\n" + rt.encode_state(state)) == state
+
+
+def test_load_today_ignores_unrelated_checks_and_cancelled_is_not_ready():
+    pr = _pr(19, "Demo", {"scope": "CANCELLED"})
+    pr["statusCheckRollup"].append({"name": "other", "conclusion": "NEUTRAL"})
+    rows = rt.today_rows([pr])
+    assert rows[0]["state"] == "unchecked"
+    responses = iter([{"login": "me"}, {"nameWithOwner": REPO}, [pr]])
+
+    def run(argv, **kw):
+        return 0, json.dumps(next(responses)), ""
+
+    actual = rt.load_today(run)
+    assert actual == rt.render_today(rows, login="me")
+    assert "not checked" in actual

@@ -2882,3 +2882,22 @@ def test_execute_reports_a_scaffold_failure_instead_of_crashing(tmp_path):
         gl.plan_launch(IDEA, base_dir=tmp_path), FakeRunner(), scaffold=broken
     )
     assert result["status"] == "blocked" and result["failed_step"] == "scaffold"
+
+
+def test_launch_receipt_and_report_when_auth_is_missing(tmp_path, monkeypatch):
+    from importlib import metadata
+
+    monkeypatch.setattr(metadata, "version", lambda name: "0.52.8")
+    assert gl.default_factory_spec() == "factoryline-code-factory==0.52.8"
+    plan = gl.plan_launch(IDEA, base_dir=tmp_path)
+    result = gl.execute_launch(plan, FakeRunner(auth_ok=False))
+    assert "auth" in gl.render_result(result) and not list(tmp_path.iterdir())
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append((argv, kwargs.get("stdin")))
+        return 0, "[]", ""
+
+    assert gl.publish_report_card(gl.MARKER, run, repo="test/one", pr=17) == "created"
+    assert calls[-1][0][-1] == "repos/test/one/issues/17/comments"
+    assert json.loads(calls[-1][1]) == {"body": gl.MARKER}

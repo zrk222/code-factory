@@ -1696,6 +1696,10 @@ def execute_launch(
             target.write_text(content, encoding="utf-8", newline="\n")
     except (OSError, ValueError) as exc:
         return _blocked(plan, "scaffold", str(exc))
+    return _open_first_pr(plan, root, run)
+
+
+def _open_first_pr(plan: dict, root: Path, run: Runner) -> dict:
     pr_url = ""
     for step in plan["steps"]:
         if step["internal"] or not step["run"] or step["id"] == "auth":
