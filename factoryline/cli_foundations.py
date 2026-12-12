@@ -1320,7 +1320,9 @@ def _run_efficiency(args: Any) -> int:
 
 
 def _render_efficiency(result: dict[str, Any], code: int, args: Any) -> None:
-    if getattr(args, "json", False):
+    if code == 0 and args.efficiency_cmd in {"pack", "select"}:
+        _render_packet(result, args)
+    elif getattr(args, "json", False):
         print(json.dumps(result, indent=2, sort_keys=True))
     elif code == 0:
         print(result.get("marker", result.get("state", "CONTEXT_EFFICIENCY_OK")))
@@ -1329,6 +1331,27 @@ def _render_efficiency(result: dict[str, Any], code: int, args: Any) -> None:
         )
     else:
         print(json.dumps(result, indent=2, sort_keys=True), file=sys.stderr)
+
+
+def _render_packet(packet, args):
+    from .context_efficiency import _packet_bytes
+
+    if args.json:
+        raw = _packet_bytes(packet)
+        if hasattr(sys.stdout, "buffer"):
+            sys.stdout.buffer.write(raw)
+        else:
+            sys.stdout.write(raw.decode("utf-8"))
+        return
+    selected = len(packet["sources"])
+    total = (packet.get("selection") or {}).get("candidate_count", selected)
+    print(
+        f"CONTEXT_EFFICIENCY_OK  {selected}/{total} sources selected, {packet['budget']['decision']}"
+    )
+    print("Read-only context. No execution or approval authority.")
+    print(
+        f'Verify cached original from the workspace root with factory efficiency verify "{packet["cache"]["path"]}"'
+    )
 
 
 def add_telemetry_parser(sub: Any) -> None:

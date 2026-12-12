@@ -1514,6 +1514,152 @@ def test_selection_routes_unique_changed_calls_and_rechecks_omissions(tmp_path):
     assert [r["path"] for r in required] == ["z.py"]
 
 
+def test_dense_selection_round_trips_under_reader_limit(tmp_path):
+    files = [f"f{i}.py" for i in range(64)]
+    for i, name in enumerate(files):
+        (tmp_path / name).write_text(
+            "".join(
+                f"def bill_{i}_{j}(price): return apply_{j}(price) + 1\n"
+                for j in range(80)
+            ),
+            encoding="utf-8",
+        )
+    manifest = _selection_manifest(
+        changed_paths=files[:2],
+        required_paths=[],
+        required_evidence_roles=[],
+        candidates=[{"path": p, "role": "implementation"} for p in files],
+        max_sources=8,
+    )
+    out = tmp_path / "handoff.json"
+    packet = build_selected_context_packet(tmp_path, manifest, out)
+    assert len(json.dumps(packet, indent=2)) > 1_000_000
+    assert out.read_bytes() == (tmp_path / packet["cache"]["path"]).read_bytes()
+    assert verify_context_packet(tmp_path, out)["valid"]
+    assert build_selected_context_packet(tmp_path, manifest)["cache"]["hit"]
+
+
+def test_packet_publication_preserves_prior_output_on_failure(tmp_path, monkeypatch):
+    from factoryline.context_efficiency import _write_packet
+
+    out = tmp_path / "output.json"
+    out.write_bytes(b"{}")
+    with pytest.raises(ContextEfficiencyError, match="reduce candidates"):
+        _write_packet({"payload": "é" * 500_000}, out)
+    assert out.read_bytes() == b"{}"
+
+    def fail_replace(*args):
+        raise OSError("busy")
+
+    monkeypatch.setattr(Path, "replace", fail_replace)
+    with pytest.raises(OSError, match="busy"):
+        _write_packet({"payload": "new"}, out)
+    assert out.read_bytes() == b"{}"
+    assert list(tmp_path.iterdir()) == [out]
+
+
+@pytest.mark.parametrize(
+    "field", ["stage", "why_selected", "structural_evidence", "authority"]
+)
+def test_selection_rechecks_packet_routing_and_authority(tmp_path, field):
+    from factoryline.context_efficiency import _packet_digest
+
+    (tmp_path / "one.py").write_text("print(1)", encoding="utf8")
+    manifest = _selection_manifest(
+        changed_paths=["one.py"],
+        required_paths=[],
+        required_evidence_roles=[],
+        candidates=[{"path": "one.py", "role": "implementation"}],
+    )
+    packet = build_selected_context_packet(tmp_path, manifest)
+    path = tmp_path / packet["cache"]["path"]
+    if field == "authority":
+        packet[field]["execution"] = True
+    else:
+        del packet["sources"][0][field]
+    packet["packet_sha256"] = _packet_digest(packet)
+    path.write_text(json.dumps(packet), encoding="utf8")
+    assert not verify_context_packet(tmp_path, path)["valid"]
+    assert not build_selected_context_packet(tmp_path, manifest)["cache"]["hit"]
+    assert verify_context_packet(tmp_path, path)["valid"]
+
+
+@pytest.mark.parametrize("cmd", ["pack", "select"])
+def test_cli_packet_roundtrip_and_cached_hint(tmp_path, capsys, cmd):
+    (tmp_path / "README.md").write_text('Café "delivery"\n', encoding="utf8")
+    manifest = tmp_path / "my manifest.json"
+    request = _request()
+    if cmd == "select":
+        request = _selection_manifest(
+            changed_paths=["README.md"],
+            required_paths=[],
+            candidates=[{"path": "README.md", "role": "guide"}],
+            required_evidence_roles=[],
+        )
+    manifest.write_text(json.dumps(request), encoding="utf8")
+    args = ["efficiency", cmd, "--root", str(tmp_path), "--manifest", str(manifest)]
+    out = tmp_path / "my packet.json"
+    for hit in (False, True):
+        assert main([*args, "--out", str(out), "--json"]) == 0
+        raw = capsys.readouterr().out.encode("utf8")
+        packet = json.loads(raw)
+        assert raw == out.read_bytes() == _context_refactor._packet_bytes(packet)
+        assert packet["cache"]["hit"] is hit
+        assert (
+            verify_context_packet(tmp_path, out)["packet_sha256"]
+            == packet["packet_sha256"]
+        )
+    cache = tmp_path / packet["cache"]["path"]
+    assert main(args) == 0
+    text = capsys.readouterr().out
+    assert (
+        "1/1 sources" in text
+        and packet["cache"]["path"] in text
+        and "delivery" not in text
+    )
+    cache.write_text(
+        json.dumps(json.loads(cache.read_bytes()), indent=2), encoding="utf8"
+    )
+    assert verify_context_packet(tmp_path, cache)["valid"]
+
+
+def test_packet_boundary_counts_lf_and_served_hit_metadata(tmp_path, monkeypatch):
+    engine = _context_refactor
+    (tmp_path / "README.md").write_text("hello", encoding="utf8")
+    cold = build_context_packet(tmp_path, _request())
+    path = tmp_path / cold["cache"]["path"]
+    original = path.read_bytes()
+    monkeypatch.setattr(engine, "MAX_PACKET_BYTES", len(original))
+    assert engine._packet_bytes(cold) == original
+    with pytest.raises(ContextEfficiencyError, match="E_INPUT_BOUNDARY"):
+        build_context_packet(tmp_path, _request())
+    monkeypatch.setattr(engine, "MAX_PACKET_BYTES", len(original) - 1)
+    with pytest.raises(ContextEfficiencyError, match="E_INPUT_BOUNDARY"):
+        engine._packet_bytes(cold)
+    assert path.read_bytes() == original
+
+
+def test_shard_consumes_only_verified_packet_snapshot(tmp_path, monkeypatch):
+    read = _context_refactor._read_bounded
+    reads = []
+
+    def once(path, *args, **kwargs):
+        if path.parent.name == "context-efficiency" and path.suffix == ".json":
+            reads.append(path)
+            if len(reads) > 1:
+                return b"{}"
+        return read(path, *args, **kwargs)
+
+    monkeypatch.setattr(_context_refactor, "_read_bounded", once)
+    _, packet, _, candidate = _shard_fixture(tmp_path)
+    assert reads == [packet]
+    reads.clear()
+    assert validate_context_shard_candidate(
+        tmp_path, candidate, now=datetime(2026, 10, 13, tzinfo=timezone.utc)
+    )["valid"]
+    assert reads == [packet]
+
+
 def test_selection_rejects_missing_or_truncated_required_evidence(tmp_path):
     (tmp_path / "README.md").write_text("guide", encoding="utf-8")
     (tmp_path / "factoryline").mkdir()
