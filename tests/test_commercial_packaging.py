@@ -1738,6 +1738,12 @@ def test_unknown_stripe_event_keeps_external_event_name_out_of_logs(caplog):
     assert event_type not in caplog.text
 
 
+def test_service_exports_paid_statuses_through_cli():
+    from factoryline.cli_enterprise import ISSUABLE_SUBSCRIPTION_STATUSES
+
+    assert ISSUABLE_SUBSCRIPTION_STATUSES == {"active"}
+
+
 def test_stripe_signature_verification():
     secret = "whsec-test"
     payload = b'{"id": "evt_1", "type": "checkout.session.completed"}'

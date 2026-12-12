@@ -27,6 +27,7 @@ service_logger = logging.getLogger("factoryline.commercial.entitlements")
 
 SIGNATURE_TOLERANCE_SECONDS = 300
 MAX_BODY_BYTES = 1_048_576
+ISSUABLE_SUBSCRIPTION_STATUSES = frozenset({"active"})
 
 
 # ---------------------------------------------------------------------------
@@ -621,7 +622,7 @@ def _subscription_issue_context(
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
     """Validate an issuable subscription before signing any entitlement."""
     status = (obj.get("status") or "").lower()
-    if status != "active":
+    if status not in ISSUABLE_SUBSCRIPTION_STATUSES:
         service_logger.info(
             "subscription %s is not issuable; no entitlement issued",
             _log_value(obj.get("id")),
@@ -1012,7 +1013,11 @@ def _billing_reconcile(state, config, event):
 def _billing_stage_subscription(state, config, event, sub):
     obj = event["data"]["object"]
     item, error = _matched_subscription_item(obj, config.stripe_price_ids)
-    if error or obj.get("status") != "active" or item.get("quantity") != 1:
+    if (
+        error
+        or obj.get("status") not in ISSUABLE_SUBSCRIPTION_STATUSES
+        or item.get("quantity") != 1
+    ):
         return False
     period = _subscription_period(obj, item)
     invoice = _customer_id(obj.get("latest_invoice"))
