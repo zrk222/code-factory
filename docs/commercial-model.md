@@ -190,8 +190,8 @@ python -c "import runpy; runpy.run_path('tests/test_commercial_packaging.py')['v
 
 `GET /health` reports process availability only. Incomplete configuration returns
 503 on all POST routes. Verify signed event delivery and licence redemption before
-distributing the checkout link. Protect database access as licence keys and buyer
-addresses are stored there. Cancellation stops future redemption. An offline
+distributing the checkout link. Protect database access. It holds buyer addresses, signed entitlements and
+licence key hashes. A new claim for the same customer replaces the previous key. Cancellation stops future redemption. An offline
 envelope already delivered remains valid until its signed expiry.
 
 ### Collecting a hosted license
@@ -220,7 +220,7 @@ with the issuer anchor before enabling the link, including after key rotation.
 1. **Connect Stripe** on Stripe's page (the unblocker for everything below).
 2. **Create the product** "Code Factory â€” Full Suite" and a recurring
    **$12.95/month price**. Copy the price ID.
-3. **Create a payment link** for that price. Keep the link ID (`plink_…`).
+3. **Create a payment link** for that price. Keep the link ID (`plink_â€¦`).
    The checkout email names the seat. Tips and free-form metadata cannot authorize it.
 4. **Deploy the entitlement service** with `factory commercial serve`
    on a host with a public HTTPS URL. Generate the issuer key material
@@ -240,7 +240,7 @@ with the issuer anchor before enabling the link, including after key rotation.
    subscribed to `checkout.session.completed`, `checkout.session.async_payment_succeeded`,
    `customer.subscription.created`, `customer.subscription.updated`,
    and `customer.subscription.deleted`. The hosted PostgreSQL adapter also
-   requires `invoice.paid` for the subscription’s latest invoice. Copy the
+   requires `invoice.paid` for the subscriptionâ€™s latest invoice. Copy the
    endpoint's signing secret into `STRIPE_WEBHOOK_SECRET`.
 6. **Set the checkout URL** in `factory commercial plan` (the
    `checkout_url` field is null until the payment link exists) and in any
@@ -249,7 +249,10 @@ with the issuer anchor before enabling the link, including after key rotation.
    entitlement issued, `factory commercial activate --license-key <key>`
    imports it, and a 6th proof workflow / 3rd scan is admitted.
 8. **Deliver license keys & align subjects** for buyers (the service stores keys in
-   its state file for the CLI server. The hosted adapter uses the checkout return page).
+   its encrypted state file for the CLI server. The hosted adapter uses the checkout return page).
+   Existing local JSON state migrates on first load. Restrict the state directory to
+   the service account, including on Windows. Back up the adjacent `.key` file
+   separately and restore it with the state. Losing the key prevents recovery.
    `activate` saves a local `activation.json` binding so expired entitlements
    auto-refresh best-effort (`FACTORY_COMMERCIAL_OFFLINE=1` or
    `FACTORY_COMMERCIAL_AUTO_REFRESH=0` disables network refresh) and buyers can

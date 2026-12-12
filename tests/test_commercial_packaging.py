@@ -1956,8 +1956,11 @@ def test_license_key_activation_round_trip(monkeypatch, tmp_path):
     state.load()
     handle_stripe_event(_checkout_event(), config=config, state=state)
     handle_stripe_event(_subscription_event(), config=config, state=state)
-    stored = json.loads(config.state_path.read_text(encoding="utf-8"))
-    license_key = next(iter(stored["license_keys"]))
+    license_key = state.mint_license_key(
+        customer_id="cus_1", subject="rick@example.com"
+    )
+    raw = config.state_path.read_bytes()
+    assert license_key.encode() not in raw and b"rick@example.com" not in raw
     config.port = 0
     server = EntitlementHTTPServer(config)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -2489,7 +2492,12 @@ def test_checkout_binding_replay_price_and_deletion_tie(tmp_path):
     wrong = _subscription_event()
     wrong["data"]["object"]["items"]["data"][0]["price"]["id"] = "price_unrelated"
     assert apply(wrong)["reason"] == "unrecognized_price"
-    assert not json.loads(cfg.state_path.read_bytes())["license_keys"]
+    reloaded = ServiceState(cfg.state_path)
+    reloaded.load()
+    assert not reloaded._data["license_keys"]
+    assert reloaded.checkout_subject("cus_1", "sub_1") == "rick@example.com"
+    assert reloaded.checkout_subject("cus_other", "sub_1") is None
+    assert reloaded.checkout_subject("cus_1", "sub_other") is None
     event = dict(_subscription_event(), created=42)
     assert apply(event)["handled"]
     assert state.subject_for("cus_1") == "rick@example.com"
@@ -2619,13 +2627,20 @@ def _billing_exercise(db):
     assert _billing_request(db, invoice("in_1"))[1]["handled"]
     assert _billing_request(db, invoice("in_1"))[1]["handled"]
     stored = db.execute("SELECT payload FROM pg_temp.cf_billing_v1").fetchone()[0]
-    key = next(iter(stored["license_keys"]))
-    assert len(stored["license_keys"]) == 1
+    assert not stored["license_keys"] and "token_hash" not in stored
     assert (
         _billing_request(db, {**claim, "email": "other@example.invalid"}, "/claim")[0]
         == 409
     )
-    assert _billing_request(db, claim, "/claim") == (200, {"license_key": key})
+    code, delivered = _billing_request(db, claim, "/claim")
+    assert code == 200
+    key = delivered["license_key"]
+    digest, stored = db.execute(
+        "SELECT key_hash,payload FROM pg_temp.cf_billing_v1"
+    ).fetchone()
+    assert digest == hashlib.sha256(key.encode()).hexdigest()
+    assert key not in json.dumps(stored)
+    assert _billing_request(db, {"license_key": digest}, "/activate")[0] == 404
     assert _billing_request(db, checkout)[1]["handled"]
     assert _billing_request(db, claim, "/claim")[0] == 409
 
@@ -2707,3 +2722,62 @@ def verify_postgres_billing():
     print(
         "PASS: PostgreSQL transaction, isolated synthetic signed checkout, tip isolation, out-of-order invoice, replay, single-use delivery, activation, renewal, cancellation. Temporary table dropped."
     )
+
+
+def test_local_state_migrates_once_and_rejects_tampering(tmp_path):
+    from cryptography.fernet import InvalidToken
+
+    path = tmp_path / "legacy.json"
+    path.write_text(json.dumps({"subjects": {"person": "seat@example.org"}}))
+    state = ServiceState(path)
+    state.load()
+    assert state.subject_for("person") == "seat@example.org"
+    assert b"seat@example.org" not in path.read_bytes()
+    ServiceState(path).load()
+    path.write_bytes(b"{}")
+    with pytest.raises(InvalidToken):
+        ServiceState(path).load()
+
+
+def test_checkout_logs_exclude_buyer_and_provider_ids(tmp_path, caplog):
+    config, _ = _service_config(tmp_path)
+    state = ServiceState(config.state_path)
+    event = _subscription_event()
+    with caplog.at_level("INFO", logger="factoryline.commercial.entitlements"):
+        for row in (
+            event,
+            _checkout_event(),
+            event,
+            dict(event, type="customer.subscription.deleted"),
+        ):
+            handle_stripe_event(row, config=config, state=state)
+    assert "Entitlement issued" in caplog.text
+    assert all(
+        value not in caplog.text for value in ("cus_1", "sub_1", "rick@example.com")
+    )
+
+
+def test_hosted_licence_delivery_contract():
+    import re
+
+    root = ROOT / "deploy" / "entitlements"
+    routes = json.loads((root / "vercel.json").read_bytes())["routes"]
+    for path in ("/activate", "/stripe-webhook", "/claim", "/health"):
+        assert re.fullmatch(routes[0]["src"], path)
+    for path in ("/delivery.html", "/delivery.js"):
+        assert re.fullmatch(routes[1]["src"], path)
+    headers = routes[1]["headers"]
+    assert headers["Referrer-Policy"] == "no-referrer"
+    assert headers["Cache-Control"] == "no-store"
+    assert "connect-src 'self'" in headers["Content-Security-Policy"]
+    assert "psycopg[binary]" in (root / "requirements.txt").read_text()
+    script = (root / "public/delivery.js").read_text(encoding="utf-8")
+    html = (root / "public/delivery.html").read_text(encoding="utf-8")
+    assert all(
+        f'id="{name}"' in html for name in re.findall(r'el\("([^"]+)"\)', script)
+    )
+    assert script.index("history.replaceState") < script.index('fetch("/claim"')
+    assert "localStorage" not in script and "sessionStorage" not in script
+    assert "/delivery.html#session={CHECKOUT_SESSION_ID}" in (
+        ROOT / "docs/commercial-model.md"
+    ).read_text(encoding="utf-8")

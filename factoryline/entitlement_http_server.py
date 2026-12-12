@@ -202,7 +202,7 @@ class ServiceConfig:
 
 
 class ServiceState:
-    """Atomic JSON store: license keys and entitlements by Stripe customer."""
+    """Encrypted local store for license keys and entitlements by customer."""
 
     def __init__(self, path: Path) -> None:
         self.path = Path(path)
@@ -217,19 +217,39 @@ class ServiceState:
         """Load stored records and initialize the tables used by the service."""
         with self._lock:
             if self.path.exists():
-                self._data = json.loads(self.path.read_text(encoding="utf-8"))
+                raw = self.path.read_bytes()
+                if raw.lstrip().startswith(b"{") and not self._key_path.exists():
+                    self._data = json.loads(raw)  # Existing CLI installation.
+                    self._save_locked()
+                else:
+                    self._data = json.loads(self._cipher().decrypt(raw))
             self._data.setdefault("license_keys", {})
             self._data.setdefault("entitlements", {})
             self._data.setdefault("subjects", {})
             self._data.setdefault("subscription_state", {})
 
+    @property
+    def _key_path(self) -> Path:
+        return self.path.with_name(self.path.name + ".key")
+
+    def _cipher(self, *, create=False):
+        from cryptography.fernet import Fernet
+
+        if create and not self._key_path.exists():
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+            with os.fdopen(os.open(self._key_path, flags, 0o600), "wb") as handle:
+                handle.write(Fernet.generate_key())
+        return Fernet(self._key_path.read_bytes())
+
     def _save_locked(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(self.path.suffix + ".tmp")
-        tmp.write_text(
-            json.dumps(self._data, indent=2, sort_keys=True), encoding="utf-8"
-        )
-        os.replace(tmp, self.path)
+        ciphertext = self._cipher(create=True).encrypt(json.dumps(self._data).encode())
+        with tempfile.NamedTemporaryFile(dir=self.path.parent, delete=False) as tmp:
+            tmp.write(ciphertext)
+        try:
+            os.replace(tmp.name, self.path)
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
 
     def mint_license_key(self, *, customer_id: str, subject: str) -> str:
         """Mint (or update and return the existing) license key for a customer."""
@@ -550,11 +570,6 @@ def _customer_id(value: Any) -> str | None:
     return None
 
 
-def _log_value(value: Any) -> str:
-    """Escape line breaks before untrusted event values reach text logs."""
-    return str(value).replace("\r", "\\r").replace("\n", "\\n")
-
-
 def _stripe_price_id(item: dict[str, Any]) -> str | None:
     """Return the price identifier from a current or legacy Stripe item."""
     for key in ("price", "plan"):
@@ -623,18 +638,11 @@ def _subscription_issue_context(
     """Validate an issuable subscription before signing any entitlement."""
     status = (obj.get("status") or "").lower()
     if status not in ISSUABLE_SUBSCRIPTION_STATUSES:
-        service_logger.info(
-            "subscription %s is not issuable; no entitlement issued",
-            _log_value(obj.get("id")),
-        )
+        service_logger.info("Subscription status does not permit issuance")
         return None, {"handled": False, "reason": "status_not_issuable"}
     item, item_error = _matched_subscription_item(obj, config.stripe_price_ids)
     if item_error:
-        service_logger.info(
-            "subscription %s was not issued an entitlement (%s)",
-            _log_value(obj.get("id")),
-            item_error,
-        )
+        service_logger.info("Subscription price check failed")
         return None, {"handled": False, "reason": item_error}
     customer_id = _customer_id(obj.get("customer"))
     subscription = _customer_id(obj.get("id"))
@@ -642,23 +650,15 @@ def _subscription_issue_context(
         return None, {"handled": False, "reason": "missing_subscription"}
     subject = state.checkout_subject(customer_id, subscription) if customer_id else None
     if not customer_id or not subject:
-        service_logger.warning(
-            "subscription %s has no known subject; retrying",
-            _log_value(obj.get("id")),
-        )
+        service_logger.warning("No checkout for this subscription. Retry delivery")
         return None, {"handled": False, "reason": "missing_subject", "retryable": True}
     period = _subscription_period(obj, item)
     seats = _subscription_seats(item)
     if period is None:
-        service_logger.warning(
-            "subscription %s lacks a billing period; ignored", _log_value(obj.get("id"))
-        )
+        service_logger.warning("Missing billing period")
         return None, {"handled": False, "reason": "missing_period"}
     if seats is None:
-        service_logger.warning(
-            "subscription %s has no valid quantity on its allowlisted item",
-            _log_value(obj.get("id")),
-        )
+        service_logger.warning("Invalid subscription quantity")
         return None, {"handled": False, "reason": "invalid_quantity"}
     return {
         "customer_id": customer_id,
@@ -743,20 +743,9 @@ def _handle_subscription_changed(
         envelope=envelope,
     )
     if not applied.get("applied"):
-        service_logger.info(
-            "subscription %s %s event not applied (%s)",
-            _log_value(subscription_id),
-            _log_value(event_type),
-            applied.get("reason"),
-        )
+        service_logger.info("Subscription event not applied")
         return {"handled": False, "reason": applied.get("reason")}
-    service_logger.info(
-        "entitlement issued for customer %s (%d seat(s), %s..%s)",
-        _log_value(customer_id),
-        entitlement["seats"],
-        entitlement["not_before"],
-        entitlement["not_after"],
-    )
+    service_logger.info("Entitlement issued")
     return {"handled": True, "entitlement_id": entitlement["entitlement_id"]}
 
 
@@ -775,12 +764,7 @@ def _handle_subscription_deleted(
         customer_id=customer_id,
         kind="deleted",
     )
-    service_logger.info(
-        "subscription %s deleted for %s; outcome=%s",
-        _log_value(subscription_id),
-        _log_value(customer_id),
-        outcome,
-    )
+    service_logger.info("Subscription deletion processed")
     return {"handled": True, **outcome}
 
 
@@ -946,8 +930,19 @@ class _PostgresState(ServiceState):
     def persist(self, db, customer):
         from psycopg.types.json import Jsonb
 
-        key = next(iter(self._data["license_keys"]), None)
-        digest = hashlib.sha256(key.encode()).hexdigest() if key else None
+        # Hosted seats mint the bearer token at redemption. Keep only its hash.
+        keys = self._data["license_keys"]
+        if keys:
+            old_key, record = next(iter(keys.items()))
+            if "hosted_seat" not in self._data:
+                self._data["hosted_seat"] = record
+                # Preserve previously delivered keys when upgrading legacy rows.
+                if self._data.pop("legacy_key", False):
+                    self._data["token_hash"] = hashlib.sha256(
+                        old_key.encode()
+                    ).hexdigest()
+            keys.clear()
+        digest = self._data.get("token_hash")
         db.execute(
             "INSERT INTO cf_billing_v1 (key_hash,payload,customer) VALUES (%s,%s,%s) "
             "ON CONFLICT (customer) DO UPDATE SET key_hash=EXCLUDED.key_hash,payload=EXCLUDED.payload",
@@ -1130,10 +1125,12 @@ def _billing_claim(db, config, payload):
     )
     if not seat.not_before <= datetime.now(timezone.utc) < seat.not_after:
         return unavailable
-    key = next(iter(state._data["license_keys"]))
     if seat.subject != state.checkout_subject(customer, sub):
         return unavailable
     del delivery["digest"]
+    key = secrets.token_urlsafe(32)
+    state._data["token_hash"] = hashlib.sha256(key.encode()).hexdigest()
+    state._data.pop("legacy_key", None)
     state.persist(db, customer)
     return 200, {"license_key": key}
 
@@ -1146,6 +1143,8 @@ def _locked_customer(db, config, customer):
     ).fetchone()
     if row:
         state._data = row[0]
+        if state._data["license_keys"]:
+            state._data["legacy_key"] = True
     return state
 
 
@@ -1173,7 +1172,7 @@ def _billing_activate(db, config, payload):
         return 404, {"error": "unknown_license_key"}
     state = _PostgresState(config.state_path)
     state._data = row[0]
-    record = state.customer_for_license_key(key)
+    record = state._data.get("hosted_seat") or state.customer_for_license_key(key)
     if not record:
         return 404, {"error": "unknown_license_key"}
     envelope = state.entitlement_for(record["customer_id"])
