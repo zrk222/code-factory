@@ -403,7 +403,9 @@ def test_savings_counts_provider_usage_once(tmp_path, provider, usage):
     assert pair["factory"]["usage"]["model_calls"] == 2
     assert pair["factory"]["cost_usd"] == 0.24
     assert pair["savings"]["tokens_saved"] == 0
-    assert "private" not in json.dumps(pair)
+    encoded = json.dumps(pair)
+    assert "private prompt" not in encoded and "private credential" not in encoded
+    assert '"api_key"' not in encoded and '"prompt"' not in encoded
 
 
 @pytest.mark.parametrize(
