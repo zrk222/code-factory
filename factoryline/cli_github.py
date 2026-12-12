@@ -667,7 +667,8 @@ def _changed_files(root: Path, base: str, head: str) -> list[str]:
 
     code, out, err = run_command(
         # Three dots: only what the PR changed since it branched, not later base-branch commits.
-        ["git", "diff", "--name-only", "--diff-filter=ACMR", f"{base}...{head}"], cwd=str(root)
+        ["git", "diff", "--name-only", "--diff-filter=ACMR", f"{base}...{head}"],
+        cwd=str(root),
     )
     if code != 0:
         raise GitHubCommandError(err.strip() or "git diff failed")
@@ -683,18 +684,37 @@ def _mcp_jobs(root: Path, target: str, tools: list[str], wait_s: float) -> dict:
         submitted = bridge.submit_job(root, tool, {"target": target})
         if submitted.get("state") != "OK":
             return {**submitted, "target": target}
-        result = submitted.get("result") if isinstance(submitted.get("result"), dict) else {}
+        result = (
+            submitted.get("result") if isinstance(submitted.get("result"), dict) else {}
+        )
         job_id = result.get("job_id") or result.get("id")
         if not job_id:
-            return {"state": "TOOL_ERROR", "detail": f"{tool}: job_submit returned no job id", "target": target}
+            return {
+                "state": "TOOL_ERROR",
+                "detail": f"{tool}: job_submit returned no job id",
+                "target": target,
+            }
         report = bridge.fetch_report(root, str(job_id), wait=True, max_wait=wait_s)
         brief = report.get("result") if isinstance(report.get("result"), dict) else {}
         status = str(brief.get("status") or "DONE").upper()
-        if report.get("state") != "OK" or status != "DONE" or not isinstance(brief.get("findings"), list):
+        if (
+            report.get("state") != "OK"
+            or status != "DONE"
+            or not isinstance(brief.get("findings"), list)
+        ):
             return {**report, "target": target}
         findings.extend(brief["findings"])
-    return {"state": "OK", "tool": "job_report", "target": target,
-            "result": {"status": "DONE", "target": target, "tools": tools, "findings": findings}}
+    return {
+        "state": "OK",
+        "tool": "job_report",
+        "target": target,
+        "result": {
+            "status": "DONE",
+            "target": target,
+            "tools": tools,
+            "findings": findings,
+        },
+    }
 
 
 def _mcp_report(a, root: Path):
@@ -703,7 +723,9 @@ def _mcp_report(a, root: Path):
         return _load(a.mcp_report)
     if not a.mcp_target:
         return None
-    report = _mcp_jobs(root, a.mcp_target, a.mcp_tool or ["header_strike"], a.mcp_wait_s)
+    report = _mcp_jobs(
+        root, a.mcp_target, a.mcp_tool or ["header_strike"], a.mcp_wait_s
+    )
     if a.mcp_save:
         Path(a.mcp_save).write_text(json.dumps(report, indent=2), encoding="utf-8")
     return report
@@ -727,15 +749,36 @@ def _redteam_run(a) -> int:
 
     root = Path(a.root).resolve()
     changed = _changed_files(root, a.base, a.head)
-    targets = [root / p for p in changed if Path(p).suffix.lower() in SENSOR_EXTENSIONS and (root / p).is_file()]
+    targets = [
+        root / p
+        for p in changed
+        if Path(p).suffix.lower() in SENSOR_EXTENSIONS and (root / p).is_file()
+    ]
     sensor_lane, findings = lane_sensors(scan_tree(root, files=targets), changed)
     mcp_lane, mcp_findings = lane_mcp(_mcp_report(a, root))
-    lanes = [lane_sabotage(_load(a.first_proof)), sensor_lane, lane_scope(_load(a.scope)), mcp_lane]
+    lanes = [
+        lane_sabotage(_load(a.first_proof)),
+        sensor_lane,
+        lane_scope(_load(a.scope)),
+        mcp_lane,
+    ]
     findings = findings + mcp_findings
     comments = list_comments(run_command, a.repo, a.pr) if a.publish else None
-    previous = previous_state(a.repo, a.pr, run_command, comments=comments) if a.publish else None
-    state = build_scoreboard(lanes, findings, repo=a.repo, head_sha=a.head, pr=a.pr,
-                             previous=previous, blocking=a.blocking, strict=a.strict)
+    previous = (
+        previous_state(a.repo, a.pr, run_command, comments=comments)
+        if a.publish
+        else None
+    )
+    state = build_scoreboard(
+        lanes,
+        findings,
+        repo=a.repo,
+        head_sha=a.head,
+        pr=a.pr,
+        previous=previous,
+        blocking=a.blocking,
+        strict=a.strict,
+    )
     body = render_scoreboard(state)
     if a.out:
         Path(a.out).write_text(body, encoding="utf-8")
@@ -747,11 +790,20 @@ def _redteam_run(a) -> int:
 
 
 def _report_card(a) -> int:
-    from .app_builder import collect_report_facts, publish_report_card, render_report_card
+    from .app_builder import (
+        collect_report_facts,
+        publish_report_card,
+        render_report_card,
+    )
     from .redteam_bridge import append_step_summary, run_command
 
-    facts = collect_report_facts(Path(a.root), junit=a.junit, first_proof=a.first_proof,
-                                 duration_s=a.duration_s, run_url=a.run_url)
+    facts = collect_report_facts(
+        Path(a.root),
+        junit=a.junit,
+        first_proof=a.first_proof,
+        duration_s=a.duration_s,
+        run_url=a.run_url,
+    )
     body = render_report_card(facts)
     if a.out:
         Path(a.out).write_text(body, encoding="utf-8")

@@ -66,7 +66,13 @@ def run_launch(a) -> int:
     from .app_builder import execute_launch, plan_launch, render_plan, render_result
     from .redteam_bridge import run_command
 
-    plan = plan_launch(a.idea, base_dir=Path(a.out).resolve(), name=a.name, stack=a.stack, public=a.public)
+    plan = plan_launch(
+        a.idea,
+        base_dir=Path(a.out).resolve(),
+        name=a.name,
+        stack=a.stack,
+        public=a.public,
+    )
     if not a.yes:
         _show(plan, a.json, render_plan(plan))
         return 0

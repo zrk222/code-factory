@@ -1459,8 +1459,23 @@ FIXES = {
 }
 
 
-def _step(step_id: str, stage: int, title: str, command: list[str], *, internal: bool = False, run: bool = True) -> dict:
-    return {"id": step_id, "stage": stage, "title": title, "command": command, "internal": internal, "run": run}
+def _step(
+    step_id: str,
+    stage: int,
+    title: str,
+    command: list[str],
+    *,
+    internal: bool = False,
+    run: bool = True,
+) -> dict:
+    return {
+        "id": step_id,
+        "stage": stage,
+        "title": title,
+        "command": command,
+        "internal": internal,
+        "run": run,
+    }
 
 
 def plan_launch(
@@ -1482,26 +1497,111 @@ def plan_launch(
     body = "Starter app from Code Factory. The Factory first run check posts a report card here."
     steps = [
         _step("auth", 0, "Check GitHub sign-in", ["gh", "auth", "status"]),
-        _step("scaffold", 1, "Build the app", ["factory", "app", "from-prompt", idea, "--stack", stack, "--out", str(root)], internal=True),
-        _step("files", 2, "Add proof CI", ["write", WORKFLOW_PATH, "tests/test_first_run.py", ".gitignore"], internal=True),
+        _step(
+            "scaffold",
+            1,
+            "Build the app",
+            [
+                "factory",
+                "app",
+                "from-prompt",
+                idea,
+                "--stack",
+                stack,
+                "--out",
+                str(root),
+            ],
+            internal=True,
+        ),
+        _step(
+            "files",
+            2,
+            "Add proof CI",
+            ["write", WORKFLOW_PATH, "tests/test_first_run.py", ".gitignore"],
+            internal=True,
+        ),
         _step("git-init", 3, "Create the repo", ["git", "init", "-b", "main"]),
         _step("base-add", 3, "Create the repo", ["git", "add", "README.md"]),
-        _step("base-commit", 3, "Create the repo", ["git", "commit", "-m", f"Start {app}"]),
-        _step("repo", 3, "Create the repo", ["gh", "repo", "create", app, f"--{visibility}", "--source", ".", "--push"]),
+        _step(
+            "base-commit", 3, "Create the repo", ["git", "commit", "-m", f"Start {app}"]
+        ),
+        _step(
+            "repo",
+            3,
+            "Create the repo",
+            ["gh", "repo", "create", app, f"--{visibility}", "--source", ".", "--push"],
+        ),
         _step("branch", 4, "Open the first PR", ["git", "checkout", "-b", BRANCH]),
         _step("add", 4, "Open the first PR", ["git", "add", "-A"]),
-        _step("commit", 4, "Open the first PR", ["git", "commit", "-m", f"Add {app} starter with proof CI"]),
+        _step(
+            "commit",
+            4,
+            "Open the first PR",
+            ["git", "commit", "-m", f"Add {app} starter with proof CI"],
+        ),
         _step("push", 4, "Open the first PR", ["git", "push", "-u", "origin", BRANCH]),
-        _step("label", 4, "Open the first PR", ["gh", "label", "create", LABEL, "--color", "2ea043", "--description", "Code Factory first run", "--force"]),
-        _step("pr", 4, "Open the first PR", ["gh", "pr", "create", "--base", "main", "--head", BRANCH, "--title", f"Add {app} starter", "--body", body, "--label", LABEL]),
-        _step("watch", 5, "Watch it go green", ["gh", "pr", "checks", "--watch"], run=False),
+        _step(
+            "label",
+            4,
+            "Open the first PR",
+            [
+                "gh",
+                "label",
+                "create",
+                LABEL,
+                "--color",
+                "2ea043",
+                "--description",
+                "Code Factory first run",
+                "--force",
+            ],
+        ),
+        _step(
+            "pr",
+            4,
+            "Open the first PR",
+            [
+                "gh",
+                "pr",
+                "create",
+                "--base",
+                "main",
+                "--head",
+                BRANCH,
+                "--title",
+                f"Add {app} starter",
+                "--body",
+                body,
+                "--label",
+                LABEL,
+            ],
+        ),
+        _step(
+            "watch",
+            5,
+            "Watch it go green",
+            ["gh", "pr", "checks", "--watch"],
+            run=False,
+        ),
     ]
-    return {"schema": LAUNCH_SCHEMA, "idea": idea, "app": app, "root": str(root), "stack": stack, "visibility": visibility, "steps": steps}
+    return {
+        "schema": LAUNCH_SCHEMA,
+        "idea": idea,
+        "app": app,
+        "root": str(root),
+        "stack": stack,
+        "visibility": visibility,
+        "steps": steps,
+    }
 
 
 def render_plan(plan: dict) -> str:
     """Render the dry-run plan for the terminal."""
-    lines = [f"Launch plan for {plan['app']} ({plan['visibility']} repo, {plan['stack']})", "nothing runs until you add --yes", ""]
+    lines = [
+        f"Launch plan for {plan['app']} ({plan['visibility']} repo, {plan['stack']})",
+        "nothing runs until you add --yes",
+        "",
+    ]
     shown: set[int] = set()
     for step in plan["steps"]:
         if step["stage"] == 0:
@@ -1536,7 +1636,11 @@ def first_run_files(app: str, *, factory_spec: str) -> dict[str, str]:
         '    assert body["ok"] is True\n'
         f'    assert body["app"] == {json.dumps(app)}\n'
     )
-    return {WORKFLOW_PATH: workflow, "tests/test_first_run.py": unit, ".gitignore": ".factory/\n__pycache__/\nnode_modules/\n.venv/\n"}
+    return {
+        WORKFLOW_PATH: workflow,
+        "tests/test_first_run.py": unit,
+        ".gitignore": ".factory/\n__pycache__/\nnode_modules/\n.venv/\n",
+    }
 
 
 def default_factory_spec() -> str:
@@ -1550,8 +1654,14 @@ def default_factory_spec() -> str:
 
 
 def _blocked(plan: dict, step_id: str, detail: str = "") -> dict:
-    return {"schema": LAUNCH_SCHEMA, "status": "blocked", "app": plan["app"], "failed_step": step_id,
-            "fix": FIXES.get(step_id, "See the message above and run the launch again."), "detail": detail.strip()[:500]}
+    return {
+        "schema": LAUNCH_SCHEMA,
+        "status": "blocked",
+        "app": plan["app"],
+        "failed_step": step_id,
+        "fix": FIXES.get(step_id, "See the message above and run the launch again."),
+        "detail": detail.strip()[:500],
+    }
 
 
 def execute_launch(
@@ -1571,8 +1681,16 @@ def execute_launch(
     if scaffold is None:
         scaffold = app_from_prompt
     try:
-        scaffold(plan["idea"], out_dir=root, name=plan["app"], stack=plan["stack"], purpose="auto")
-        for rel, content in first_run_files(plan["app"], factory_spec=factory_spec or default_factory_spec()).items():
+        scaffold(
+            plan["idea"],
+            out_dir=root,
+            name=plan["app"],
+            stack=plan["stack"],
+            purpose="auto",
+        )
+        for rel, content in first_run_files(
+            plan["app"], factory_spec=factory_spec or default_factory_spec()
+        ).items():
             target = root / rel
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(content, encoding="utf-8", newline="\n")
@@ -1587,17 +1705,25 @@ def execute_launch(
             return _blocked(plan, step["id"], err or out)
         if step["id"] == "pr":
             pr_url = out.strip().splitlines()[-1] if out.strip() else ""
-    return {"schema": LAUNCH_SCHEMA, "status": "opened", "app": plan["app"], "root": str(root), "pr_url": pr_url,
-            "next": ["gh pr checks --watch", "gh pr view --web"]}
+    return {
+        "schema": LAUNCH_SCHEMA,
+        "status": "opened",
+        "app": plan["app"],
+        "root": str(root),
+        "pr_url": pr_url,
+        "next": ["gh pr checks --watch", "gh pr view --web"],
+    }
 
 
 def render_result(result: dict) -> str:
     """Render the execute result for the terminal."""
     if result["status"] != "opened":
         return f"Stopped at step '{result['failed_step']}'.\n{result['detail']}\nFix: {result['fix']}\n"
-    return (f"Your first PR is open: {result['pr_url']}\n"
-            f"Watch the checks:  cd {result['root']} && gh pr checks --watch\n"
-            "Then open it:      gh pr view --web\n")
+    return (
+        f"Your first PR is open: {result['pr_url']}\n"
+        f"Watch the checks:  cd {result['root']} && gh pr checks --watch\n"
+        "Then open it:      gh pr view --web\n"
+    )
 
 
 # --- report card ---------------------------------------------------------
@@ -1619,13 +1745,22 @@ def _junit_counts(path: Path | None) -> dict | None:
         tree = ElementTree.parse(path)
     except ElementTree.ParseError:
         return None
-    suites = [tree.getroot()] if tree.getroot().tag == "testsuite" else tree.getroot().findall("testsuite")
+    suites = (
+        [tree.getroot()]
+        if tree.getroot().tag == "testsuite"
+        else tree.getroot().findall("testsuite")
+    )
     total = failed = skipped = 0
     for suite in suites:
         total += int(suite.get("tests", 0))
         failed += int(suite.get("failures", 0)) + int(suite.get("errors", 0))
         skipped += int(suite.get("skipped", 0))
-    return {"passed": total - failed - skipped, "failed": failed, "skipped": skipped, "total": total}
+    return {
+        "passed": total - failed - skipped,
+        "failed": failed,
+        "skipped": skipped,
+        "total": total,
+    }
 
 
 def collect_report_facts(
@@ -1645,7 +1780,11 @@ def collect_report_facts(
     main = root / "backend" / "main.py"
     apis = _ROUTE_RE.findall(main.read_text(encoding="utf-8")) if main.is_file() else []
     src = root / "frontend" / "src"
-    screens = sorted(p.name for p in src.glob("*.tsx") if p.name != "main.tsx") if src.is_dir() else []
+    screens = (
+        sorted(p.name for p in src.glob("*.tsx") if p.name != "main.tsx")
+        if src.is_dir()
+        else []
+    )
     sensors = scan_tree(root)
     return {
         "app": blueprint.get("name") or root.name,
@@ -1655,8 +1794,11 @@ def collect_report_facts(
         "screens": screens,
         "tests": _junit_counts(junit),
         "sabotage": lane_sabotage(_load_json(first_proof)),
-        "sensors": {"files": sensors["files_scanned"], "findings": sensors["finding_count"],
-                    "rules": sum(len(rules) for rules in RULES.values())},
+        "sensors": {
+            "files": sensors["files_scanned"],
+            "findings": sensors["finding_count"],
+            "rules": sum(len(rules) for rules in RULES.values()),
+        },
         "duration_s": duration_s,
         "run_url": run_url,
     }
@@ -1675,22 +1817,46 @@ def _checks(facts: dict) -> list[tuple[str, str, str, str]]:
     if tests is None or tests["total"] - tests.get("skipped", 0) <= 0:
         test_row = ("Tests", "⚪", "not checked", "No test ran.")
     elif tests["failed"]:
-        test_row = ("Tests", "🔴", f"{tests['failed']} failing", f"{tests['passed']} of {tests['total']} tests pass.")
+        test_row = (
+            "Tests",
+            "🔴",
+            f"{tests['failed']} failing",
+            f"{tests['passed']} of {tests['total']} tests pass.",
+        )
     else:
         ran = tests["total"] - tests.get("skipped", 0)
         skipped = f" ({tests['skipped']} skipped)" if tests.get("skipped") else ""
-        test_row = ("Tests", "🟢", f"pass {tests['passed']}/{ran}{skipped}", f"{ran} test(s) ran against your API.")
+        test_row = (
+            "Tests",
+            "🟢",
+            f"pass {tests['passed']}/{ran}{skipped}",
+            f"{ran} test(s) ran against your API.",
+        )
     lane = facts["sabotage"]
     icon = {"pass": "🟢", "fail": "🔴", "skip": "⚪"}[lane["verdict"]]
     sabotage_row = ("Break test", icon, lane["label"], lane["detail"])
     sensors = facts["sensors"]
     if not sensors["files"]:
-        sensor_row = ("Security sensors", "⚪", "not checked", "No TS/JS, PHP, Ruby or Go files to scan.")
+        sensor_row = (
+            "Security sensors",
+            "⚪",
+            "not checked",
+            "No TS/JS, PHP, Ruby or Go files to scan.",
+        )
     elif sensors["findings"]:
-        sensor_row = ("Security sensors", "🔴", f"{sensors['findings']} finding(s)", "Run python -m factoryline.security_sensors . to see them.")
+        sensor_row = (
+            "Security sensors",
+            "🔴",
+            f"{sensors['findings']} finding(s)",
+            "Run python -m factoryline.security_sensors . to see them.",
+        )
     else:
-        sensor_row = ("Security sensors", "🟢", "clean",
-                      f"{sensors['rules']} known risky patterns, none found in {sensors['files']} file(s).")
+        sensor_row = (
+            "Security sensors",
+            "🟢",
+            "clean",
+            f"{sensors['rules']} known risky patterns, none found in {sensors['files']} file(s).",
+        )
     return [test_row, sabotage_row, sensor_row]
 
 
@@ -1701,8 +1867,14 @@ def _report_mermaid(facts: dict) -> list[str]:
         return re.sub(r"[^A-Za-z0-9 +./-]", "", str(stack.get(key) or fallback))
 
     route = re.sub(r"[^A-Za-z0-9/_-]", "", facts["apis"][0]) if facts["apis"] else "API"
-    return ["```mermaid", "flowchart LR", '  user(["Your users"]) --> fe["' + label("frontend", "Frontend") + '"]',
-            f'  fe -->|{route}| api["' + label("backend", "Backend") + '"]', '  api --> db[("' + label("database", "Database") + '")]', "```"]
+    return [
+        "```mermaid",
+        "flowchart LR",
+        '  user(["Your users"]) --> fe["' + label("frontend", "Frontend") + '"]',
+        f'  fe -->|{route}| api["' + label("backend", "Backend") + '"]',
+        '  api --> db[("' + label("database", "Database") + '")]',
+        "```",
+    ]
 
 
 def render_report_card(facts: dict) -> str:
@@ -1715,21 +1887,49 @@ def render_report_card(facts: dict) -> str:
         headline = f"## 🛠️ Your app is on GitHub — {tests['failed']} test{'s' if tests['failed'] != 1 else ''} failing"
     else:
         headline = "## Your app is on GitHub — the tests did not run"
-    stepper = " → ".join(["✅ Idea", "✅ Code", *(f"{icon} {name} {result}" for name, icon, result, _ in checks)])
+    stepper = " → ".join(
+        [
+            "✅ Idea",
+            "✅ Code",
+            *(f"{icon} {name} {result}" for name, icon, result, _ in checks),
+        ]
+    )
     passed = sum(1 for _, icon, _, _ in checks if icon == "🟢")
     built = f"{len(facts['screens'])} screen(s), {len(facts['apis'])} API(s)"
-    lines = [MARKER, headline, "", stepper, "",
-             "| Built | Verified | Checked in |", "|---|---|---|",
-             f"| {built} | {passed} of {len(checks)} checks | {_duration(facts['duration_s'])} |", "",
-             "**How your app fits together**", "", *_report_mermaid(facts), "",
-             "| What we checked | Result | In plain words |", "|---|---|---|"]
-    lines += [f"| {name} | {icon} {md_cell(result)} | {detail} |" for name, icon, result, detail in checks]
-    lines += ["", "**Next**", "",
-              "1. Merge this PR when you are happy with it: `gh pr merge --squash`",
-              "2. Run it on your computer: `pip install -r backend/requirements.txt && uvicorn backend.main:app --reload`",
-              "3. Change `backend/main.py`, push, and this card updates itself."]
+    lines = [
+        MARKER,
+        headline,
+        "",
+        stepper,
+        "",
+        "| Built | Verified | Checked in |",
+        "|---|---|---|",
+        f"| {built} | {passed} of {len(checks)} checks | {_duration(facts['duration_s'])} |",
+        "",
+        "**How your app fits together**",
+        "",
+        *_report_mermaid(facts),
+        "",
+        "| What we checked | Result | In plain words |",
+        "|---|---|---|",
+    ]
+    lines += [
+        f"| {name} | {icon} {md_cell(result)} | {detail} |"
+        for name, icon, result, detail in checks
+    ]
+    lines += [
+        "",
+        "**Next**",
+        "",
+        "1. Merge this PR when you are happy with it: `gh pr merge --squash`",
+        "2. Run it on your computer: `pip install -r backend/requirements.txt && uvicorn backend.main:app --reload`",
+        "3. Change `backend/main.py`, push, and this card updates itself.",
+    ]
     if facts.get("run_url"):
-        lines += ["", f"<sub>[Full run and evidence]({facts['run_url']}) · {md_cell(facts['app'])} · Code Factory first run</sub>"]
+        lines += [
+            "",
+            f"<sub>[Full run and evidence]({facts['run_url']}) · {md_cell(facts['app'])} · Code Factory first run</sub>",
+        ]
     return "\n".join(lines) + "\n"
 
 
