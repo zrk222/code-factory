@@ -625,13 +625,13 @@
         <h2 id="bridge-title">RED-TEAM · 25-tool MCP security suite <span id="bridge-status" class="pill" role="status">No activity yet</span></h2>
         <div class="actions">
           <a href="https://github.com/zrk222/code-factory/blob/main/docs/EXTERNAL_RUNTIME_EVIDENCE.md#red-team-bridge" target="_blank" rel="noopener noreferrer">How it works</a>
-          <a class="primary" id="bridge-request" href="mailto:rkatz22@gmail.com?subject=Code%20Factory%20RED-TEAM%20access">Request free access</a>
+          <a class="primary" id="bridge-request" href="mailto:rick@sudhi.app?subject=Code%20Factory%20RED-TEAM%20access">Request free access</a>
         </div>
       </div>
       <p id="bridge-report" class="report" hidden></p>
       <p class="details" id="bridge-offer">Free basic audit and two free deep reports per agent key. Pro adds repair guidance and retests beyond the trial.</p>
       <p class="details">This powerful suite stays private to limit misuse. Authorized reviews only.</p>
-      <p class="details" id="bridge-privacy">Opens an email to rkatz22@gmail.com. No project data is attached.</p>
+      <p class="details" id="bridge-privacy">Opens an email to rick@sudhi.app. No project data is attached.</p>
     </section>
 
     <section class="panel panel-full" aria-labelledby="operations-title">
@@ -1118,7 +1118,7 @@
       const upgrade = brief?.tier === "free" || brief?.tier === "free-trial";
       request.hidden = pro;
       request.textContent = upgrade ? "Request Pro access" : "Request free access";
-      request.href = "mailto:rkatz22@gmail.com?subject=" + encodeURIComponent(
+      request.href = "mailto:rick@sudhi.app?subject=" + encodeURIComponent(
         "Code Factory RED-TEAM " + (upgrade ? "Pro" : "free") + " access request");
       document.getElementById("bridge-offer").textContent = pro
         ? "Review your brief in the terminal. Compare redacted reports in Graph Ops after a repair."
@@ -1127,7 +1127,7 @@
           : "Free basic audit and two free deep reports per agent key. Pro adds repair guidance and retests beyond the trial.";
       document.getElementById("bridge-privacy").textContent = pro
         ? "Local summary only · No report contents, targets or keys."
-        : "Opens an email to rkatz22@gmail.com. No project data is attached.";
+        : "Opens an email to rick@sudhi.app. No project data is attached.";
     }
 
     function paint(data) {

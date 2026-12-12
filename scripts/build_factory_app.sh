@@ -10,10 +10,13 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
-wheel, output = (Path(arg).resolve() for arg in sys.argv[1:])
+wheel, output, intel = (Path(arg).resolve() for arg in sys.argv[1:])
 name, version, _ = wheel.name.split("-", 2)
 if name != "factoryline_code_factory" or not wheel.is_file():
     raise SystemExit("Expected the validated Code Factory wheel.")
+
+if not intel.is_file() or intel.is_symlink():
+    raise SystemExit("Expected the verified Intel dependency.")
 
 installer = r'''
 """Install the Code Factory app and all six bricks into a new environment."""
@@ -69,12 +72,15 @@ with TemporaryDirectory(prefix="factory-app-") as work:
     wheels.mkdir(parents=True)
     for target in targets:
         platforms = [arg for platform in target for arg in ("--platform", platform)]
+        extra = [str(intel)] if target == ("macosx_11_0_x86_64",) else []
         subprocess.run([
             sys.executable, "-m", "pip", "--isolated", "--disable-pip-version-check",
             "download", "--index-url", "https://pypi.org/simple",
             "--only-binary=:all:", "--implementation", "cp", "--python-version", "3.11",
-            "--abi", "cp311", *platforms, "--dest", str(wheels), f"{wheel}[factory]",
+            "--abi", "cp311", *platforms, "--dest", str(wheels), f"{wheel}[factory]", *extra,
         ], check=True)
+    if (wheels / intel.name).read_bytes() != intel.read_bytes():
+        raise SystemExit("Intel dependency mismatch.")
     wheel_files = sorted(wheels.glob("*.whl"))
     (app / "SHA256SUMS").write_text("".join(
         f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n"

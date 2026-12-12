@@ -111,7 +111,7 @@ Basic stays free with five workflows and two scans each month. From January 2, 2
 
 The optional [RED-TEAM bridge](https://github.com/zrk222/code-factory/blob/main/docs/EXTERNAL_RUNTIME_EVIDENCE.md#red-team-bridge) checks whether the private service lists all 25 tools. Track a job in Code Factory Live, retrieve its brief and compare redacted reports in Graph Ops. Local proof works without a service key.
 
-**Free basic audit and two free deep reports per agent key.** RED-TEAM Pro is separate from Full Suite. This powerful suite stays private to limit misuse. Authorized reviews only. [Request free access](mailto:rkatz22@gmail.com?subject=Code%20Factory%20RED-TEAM%20free%20access%20request).
+**Free basic audit and two free deep reports per agent key.** RED-TEAM Pro is separate from Full Suite. This powerful suite stays private to limit misuse. Authorized reviews only. [Request free access](mailto:rick@sudhi.app?subject=Code%20Factory%20RED-TEAM%20free%20access%20request).
 
 ## Built-in quick checks
 

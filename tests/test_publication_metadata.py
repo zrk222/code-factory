@@ -556,6 +556,20 @@ def test_offline_app_is_bound_to_the_validated_release_wheel():
         if step.get("name") == "Build and smoke the offline six-brick application"
     )
     assert gate["if"] == "${{ inputs.release_tag == 'v0.52.8' }}"
+    jobs = workflow["jobs"]
+    assert jobs["guard"]["needs"] == ["intel_dependency"]
+    intel = jobs["intel_dependency"]
+    assert intel["permissions"] == {}
+    assert "macos-15-intel" in intel["runs-on"]
+    build = intel["steps"][1]["run"]
+    assert build.index("shasum -a 256 -c -") < build.index("tar -xzf")
+    assert "cryptography-51.0.1.tar.gz#sha256=" in build
+    assert "key.public_key().verify(" in build
+    assert validate[validate.index(gate) - 1]["with"]["artifact-ids"] == (
+        "${{ needs.guard.outputs.intel_artifact }}"
+    )
+    assert 'git show "$GITHUB_SHA:scripts/build_factory_app.sh"' in gate["run"]
+    assert "cryptography-51.0.1-*-macosx_11_0_x86_64.whl" in gate["run"]
     assert "scripts/build_factory_app.sh dist/*.whl" in gate["run"]
     assert "factory doctor --strict --json" in gate["run"]
 
@@ -1835,7 +1849,9 @@ def test_optional_bridge_previews_are_scoped_to_the_separate_service():
         assert offer in page and "Request Pro access" in page
         before, _, after = page.partition("<footer")
         footer, _, script = after.partition("</footer>")
-        assert "mailto:rkatz22@gmail.com" in before
+        assert "mailto:rick@sudhi.app" in before
+        assert "mailto:rick@sudhi.app" in script
+        assert "rkatz22@gmail.com" not in page
         assert "buy.stripe.com" not in before + script
         assert "Like Code Factory?" in footer and "Star on GitHub" in footer
         assert 'href="https://github.com/zrk222/code-factory"' in footer
@@ -1845,6 +1861,9 @@ def test_optional_bridge_previews_are_scoped_to_the_separate_service():
             "Leave a one-time tip" in footer
             and "Tips do not grant Pro access" in footer
         )
+    for doc in ("README.md", "docs/OVERVIEW.md", "deploy/huggingface/README.md"):
+        assert "mailto:rick@sudhi.app" in (ROOT / doc).read_text(encoding="utf8")
+    assert guide.count("mailto:rick@sudhi.app") == 2
     assert "### RED-TEAM bridge" in guide
     assert f"the {len(EXPECTED_TOOLS_V2)} required" in guide
     assert "--allow-remote" in guide and "loopback" in guide
