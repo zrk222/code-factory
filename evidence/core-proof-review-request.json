@@ -318,11 +318,14 @@
         "tests/test_integrations.py::test_proof_issue_sync_open_retry_and_verify_close",
         "tests/test_import_context_profiles.py::test_indexed_schedule_matches_segment_comparison_and_refuses_partial_batches",
         "tests/test_mcp.py::test_mcp_revenue_appforge_saas_and_memory_tools_are_read_only",
-        "tests/test_mcp.py::test_appforge_stage_status_dispatch_is_bounded_and_read_only"
+        "tests/test_mcp.py::test_appforge_stage_status_dispatch_is_bounded_and_read_only",
+        "tests/test_factoryline.py::test_doctor_probes_run_in_parallel_and_keep_module_order",
+        "tests/test_deep_audit_contract.py::test_coordinator_native_restart_reconciles_expired_lease"
       ],
       "inputs": [
         "factoryline/adoption.py",
         "factoryline/appforge_design.py",
+        "factoryline/assembly_process.py",
         "factoryline/cli_first_lap.py",
         "factoryline/cli_foundations.py",
         "factoryline/cli_revenue.py",
@@ -332,8 +335,11 @@
         "factoryline/mission_control_status.py",
         "factoryline/proof_reuse.py",
         "factoryline/protocol.py",
+        "factoryline/worker_budget.py",
         "tests/test_adoption.py",
         "tests/test_appforge_design.py",
+        "tests/test_deep_audit_contract.py",
+        "tests/test_factoryline.py",
         "tests/test_graph_ops.py",
         "tests/test_import_context_profiles.py",
         "tests/test_integrations.py",

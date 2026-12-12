@@ -2288,6 +2288,10 @@ def test_coordinator_native_restart_reconciles_expired_lease(
 sys.path.insert(0,sys.argv[1])
 from factoryline.cli_deep_audit import _coordinator_owner,serve_deep_audit_coordinator
 from factoryline.agentic_control import AgenticControlError,CoordinatorRequestStore
+# A fast child must stay alive until the parent records the real creation ID.
+ready=os.path.join(sys.argv[2],"observed-"+str(os.getpid()))
+while not os.path.exists(ready): time.sleep(0.01)
+os.unlink(ready)
 root,phase,mode=sys.argv[2:5]; nonce="a"*32; request_id="e"*32; request_sha="f"*64
 owner=_coordinator_owner(root,nonce); store=CoordinatorRequestStore(root)
 if mode in {"write","crash_write"}:
@@ -2312,6 +2316,7 @@ else:
 
     def started(row):
         observed.append(dict(row))
+        (tmp_path / f"observed-{row['pid']}").touch(exist_ok=False)
 
     def launch(mode):
         return run_cli_detailed(

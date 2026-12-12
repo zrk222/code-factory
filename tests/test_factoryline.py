@@ -2559,7 +2559,8 @@ def test_wait_briefly_returns_when_the_child_exits():
     assert time.monotonic() - started < 4
 
 
-def test_doctor_probes_run_in_parallel_and_keep_module_order(monkeypatch):
+@pytest.mark.parametrize("workers", [1, 2])
+def test_doctor_probes_run_in_parallel_and_keep_module_order(monkeypatch, workers):
     import threading
     from types import SimpleNamespace
 
@@ -2570,9 +2571,15 @@ def test_doctor_probes_run_in_parallel_and_keep_module_order(monkeypatch):
         for name in ("specline", "forgeline", "hsf", "prestige")
     ]
     monkeypatch.setattr(cli, "_lazy_import", lambda module, symbol: (lambda: modules))
-    overlap = threading.Barrier(2, timeout=5)
+    # Resource pressure can legitimately reduce a CI host to one worker.
+    monkeypatch.setattr(
+        "factoryline.worker_budget.optimal_worker_count", lambda *a, **kw: workers
+    )
+    overlap = threading.Barrier(workers, timeout=5)
+    caller = threading.get_ident()
 
     def probe(module):
+        assert (threading.get_ident() == caller) == (workers == 1)
         overlap.wait()
         return module.name, {}
 
