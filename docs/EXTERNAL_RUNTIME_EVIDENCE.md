@@ -68,6 +68,32 @@ code-version, environment, and artifact deltas. Different provider, project, or
 test identities emit
 `EXTERNAL_DIFF_INCOMPARABLE` and exit non-zero.
 
+### RED-TEAM bridge
+
+**RED-TEAM is a powerful 25-tool MCP security suite for authorized reviews.** To limit misuse, the suite stays private. Code Factory ships the bridge. Review a job, read its brief and verify what changed after a repair.
+
+**Free basic audit and two free deep reports per agent key.** Basic keeps flagging items that need attention. Deep reports include repair guidance. Pro keeps that guidance available after the trial and adds retests.
+
+[Request free access](mailto:rkatz22@gmail.com?subject=Code%20Factory%20RED-TEAM%20free%20access%20request) · [Request Pro access](mailto:rkatz22@gmail.com?subject=Code%20Factory%20RED-TEAM%20Pro%20access%20request). Both links open an email draft. If your editor blocks email links, contact the package maintainer at `rkatz22@gmail.com`. Never send keys, targets or reports.
+
+**In Code Factory Live**, wrapped commands show service checks, submissions and report retrieval. The latest structured brief shows its receipt time, reported tier and item count when available. A submitted job can still be pending. Live stores no raw brief or job identifier. The offer describes the plan, not a remaining balance.
+
+For a successful transport, the report command exits 0 only for a completed, structured brief. Exit 3 means pending, 4 means the job failed or stopped and 5 means the report is incomplete. These responses leave the previous accepted brief visible with its own timestamp. A command status never grants release approval.
+
+**Did the repair change the result?** Compare a reviewed report from before the change with a second report from the repaired revision. Graph Ops keeps both hashes and the evidence behind each outcome. An imported observation cannot approve a release.
+
+The optional `factory redteam` CLI connects to a separately operated private MCP service. It requires authorized access and a key. The package includes the client only. The service controls usage. Use it only for systems you own or have permission to assess. Local First Proof and offline report comparison work without a service account.
+
+| What you need | What the bridge provides |
+| --- | --- |
+| Check setup | `wire` stores the workspace configuration in `.factory/mcp.json` and requests mode `0600`. Keep this file private and out of Git. Check permissions on your host, especially Windows ACLs. `status` shows whether a key is configured without displaying it. |
+| Check compatibility | `doctor` compares the advertised tools with the 25 required by the v2 contract and lists gaps. A complete list establishes availability only. |
+| Follow an authorized review | `submit` returns a job ID. `jobs` lists work, `report --wait` waits for the brief and `drop-zone` identifies the report location. A finished job still needs review. |
+| Understand a refusal | Non-loopback requests require explicit `--allow-remote` consent before the client sends a key. Check the destination first. `UNAUTHORIZED` means the service rejected the key. Reconfigure with `wire` and check status again. |
+| Verify a repair | Redact and review both exports before the separate offline import below. Compare the same project and check on distinct revisions. |
+
+**Verification scope.** The bridge [transport tests](../tests/test_redteam_bridge.py) exercise real HTTP on loopback with simulated responses. The local stub review covered setup, the tool list, submission, polling, remote refusal and rejected credentials. It did not exercise `jobs` or `drop-zone` against the private service. No live server validation or independent security rating follows from these tests.
+
 ### Import a defensive RED-TEAM report
 
 Export an independently reviewed report from a test of a system you own.

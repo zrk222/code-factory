@@ -14,14 +14,14 @@ header{justify-content:space-between}
 h1{font-size:clamp(1.6rem,3.6vw,2.35rem);margin:0;letter-spacing:-.04em;background:linear-gradient(120deg,#fff 32%,#9ff8da 80%,#8be0ff 100%);-webkit-background-clip:text;background-clip:text;color:transparent}
 h2{font-size:1.05rem;margin:0 0 .35rem;letter-spacing:-.02em}
 p{margin:.35rem 0;color:var(--sub)}
-a{color:var(--active);text-underline-offset:.2em;font-weight:600;text-decoration:none;padding:6px 12px;border:1px solid rgba(94,242,190,.3);border-radius:10px;background:rgba(19,28,39,.85);transition:background-color .15s,border-color .15s}
+a{display:inline-flex;align-items:center;min-height:44px;color:var(--active);text-underline-offset:.2em;font-weight:600;text-decoration:none;padding:6px 12px;border:1px solid rgba(94,242,190,.3);border-radius:10px;background:rgba(19,28,39,.85);transition:background-color .15s,border-color .15s}
 a:hover{background:rgba(22,60,49,.65);border-color:var(--active)}
 a:focus-visible,button:focus-visible{outline:2px solid var(--active);outline-offset:3px}
 .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,13.5rem),1fr));gap:.8rem;margin:1.2rem 0}
 .kpi{position:relative;overflow:hidden;padding:.95rem 1.1rem;border:1px solid var(--edge);border-radius:.95rem;background:linear-gradient(160deg,rgba(25,37,52,.92),rgba(14,21,30,.96));box-shadow:0 8px 22px rgba(0,0,0,.26)}
 .kpi::before{content:"";position:absolute;inset:0 0 auto 0;height:3px;background:var(--kpi-c,var(--active));box-shadow:0 0 12px var(--kpi-c,var(--active))}
 .kpi-label{font-size:.74rem;font-weight:700;letter-spacing:.07em;text-transform:uppercase;color:var(--sub)}
-.kpi-val{display:block;font-size:clamp(1.45rem,2.4vw,1.95rem);font-weight:800;line-height:1.15;margin-top:.2rem;font-variant-numeric:tabular-nums;color:var(--kpi-c,var(--text))}
+.kpi-val{display:block;font-size:clamp(1.45rem,2.4vw,1.95rem);font-weight:800;line-height:1.5;margin-top:.2rem;font-variant-numeric:tabular-nums;color:var(--kpi-c,var(--text))}
 .kpi-sub{display:block;font-size:.78rem;color:var(--sub);margin-top:.15rem}
 .summary,.details{margin-block:1rem;padding:1.05rem 1.25rem;border:1px solid var(--edge);border-radius:.95rem;background:linear-gradient(180deg,rgba(19,28,39,.92),rgba(13,20,29,.96));box-shadow:0 6px 20px rgba(0,0,0,.24)}
 .handoff-box{margin-top:.8rem;padding:.7rem .95rem;border-radius:.8rem;background:rgba(8,13,20,.78);border:1px solid rgba(94,242,190,.28)}
@@ -48,6 +48,16 @@ strong,li,p{overflow-wrap:anywhere}
 [hidden]{display:none}
 ul{margin:.6rem 0 0;padding-left:1.2rem}
 li{padding:.26rem 0;font-variant-numeric:tabular-nums}
+#brief-offer{max-width:65ch;line-height:1.6}
+#brief-contact{color:#06231b;background:#5ef2be}
+#brief-contact[hidden]{display:none}
+#brief-contact:hover{background:#96ffda}
+.cf-support, .cf-support span { display:flex; align-items:center; gap:8px; }
+    .cf-support { flex-wrap:wrap; column-gap:16px; font-size:.85rem; }
+    .cf-support a { display:inline-flex; align-items:center; min-height:36px; color:var(--accent, var(--active)); text-decoration:underline; text-underline-offset:3px; }
+    .cf-support a:focus-visible { outline:2px solid currentColor; outline-offset:2px; }
+    footer { margin:18px 0; color:var(--sub); }
+    footer .cf-support a { background:none; padding:0; border:0; }
 </style>
 </head>
 <body>
@@ -55,7 +65,7 @@ li{padding:.26rem 0;font-variant-numeric:tabular-nums}
 <header>
   <div>
     <h1>Code Factory activity</h1>
-    <p style="margin:.2rem 0 0;font-size:.88rem">Live 5-brick pipeline telemetry &amp; brick-to-brick handoffs · press <span class="kbd">1</span>–<span class="kbd">6</span></p>
+    <p style="margin:.2rem 0 0;font-size:.88rem">Live six-brick pipeline telemetry &amp; brick-to-brick handoffs · press <span class="kbd">1</span>–<span class="kbd">6</span></p>
   </div>
   <nav class="nav" aria-label="Studio views">
     <a href="/graph-ops">Open evidence</a>
@@ -103,6 +113,23 @@ li{padding:.26rem 0;font-variant-numeric:tabular-nums}
   <ul id="stages"></ul>
   <p id="no-stage">No activity observed for this brick in the current run.</p>
 </section>
+<section class="summary" aria-labelledby="brief-title">
+  <h2 id="brief-title">RED-TEAM · 25-tool MCP security suite</h2>
+  <p id="brief-summary" role="status"></p>
+  <p id="brief-offer">Free basic audit and two free deep reports per agent key.</p>
+  <p>This powerful suite stays private to limit misuse. Authorized reviews only.</p>
+  <nav class="nav" aria-label="Private service access">
+    <a href="/graph-ops">Compare evidence</a>
+    <a id="brief-contact" href="mailto:rkatz22@gmail.com?subject=Code%20Factory%20RED-TEAM%20free%20access">Request free access by email</a>
+  </nav>
+</section>
+  <footer>
+      <div class="cf-support">
+        <span><svg aria-hidden="true" width="24" height="24" viewBox="0 0 480 480"><rect width="480" height="480" rx="90" fill="#0f172a"/><circle cx="240" cy="240" r="180" fill="#2563eb" stroke="#152646" stroke-width="28"/><path fill="#dbeafe" d="M135 155h210v170H135z"/><path d="m175 242 50 46 87-95" fill="none" stroke="#166534" stroke-width="32" stroke-linecap="round" stroke-linejoin="round"/></svg>Like Code Factory?</span>
+        <a id="github-star" href="https://github.com/zrk222/code-factory" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">Star on GitHub</a>
+        <a href="https://buy.stripe.com/4gM00d8LP0Bn2F20O95Ne00" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" title="Choose an amount on Stripe. Tips do not grant Pro access.">Leave a one-time tip</a>
+      </div>
+  </footer>
 </main>
 <script>
 const token = __FACTORY_STUDIO_TOKEN__;
@@ -155,7 +182,24 @@ document.addEventListener("keydown", (event) => {
     render();
   }
 });
+function showBrief(brief) {
+  const pro = brief?.tier === "pro";
+  const upgrade = brief?.tier === "free" || brief?.tier === "free-trial";
+  const contact = document.getElementById("brief-contact");
+  contact.hidden = pro;
+  contact.textContent = upgrade ? "Request Pro access by email" : "Request free access by email";
+  contact.href = "mailto:rkatz22@gmail.com?subject=" + encodeURIComponent(
+    "Code Factory RED-TEAM " + (upgrade ? "Pro" : "free") + " access request");
+  const tier = ({pro: "Pro", free: "Basic", "free-trial": "Trial"})[brief?.tier] || "Unknown tier";
+  write("brief-summary", brief
+    ? "Last accepted report · " + tier + " · " + brief.items + (brief.items === 1 ? " item" : " items") + " · " + new Date(brief.received_at).toLocaleString()
+    : "No local report yet.");
+  write("brief-offer", pro ? "Compare redacted reports after a repair." : brief?.tier === "free"
+    ? "Basic audits stay free. Pro adds ongoing repair guidance and retests."
+    : "Free basic audit and two free deep reports per agent key. Pro adds repair guidance and retests beyond the trial.");
+}
 function render() {
+  showBrief(live.redteam_brief);
   const current = live.status === "active" ? live.current_stage : null;
   const recent = Array.isArray(live.recent_stages) ? live.recent_stages.slice(-12) : [];
   const handoffsList = Array.isArray(live.recent_handoffs) ? live.recent_handoffs : [];

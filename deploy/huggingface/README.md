@@ -65,6 +65,12 @@ factory first-proof --root .
 
 First Proof uses a generated sandbox to check the demonstration, not your repository. Define your own scope, policy and checks before relying on a repository audit.
 
+### RED-TEAM · 25-tool MCP security suite
+
+The optional [RED-TEAM bridge](https://github.com/zrk222/code-factory/blob/main/docs/EXTERNAL_RUNTIME_EVIDENCE.md#red-team-bridge) checks whether the private service lists all 25 tools. Track a job in Code Factory Live, retrieve its brief and compare redacted reports in Graph Ops. Local proof works without a service key.
+
+**Free basic audit and two free deep reports per agent key.** This powerful suite stays private to limit misuse. Authorized reviews only. [Request free access](mailto:rkatz22@gmail.com?subject=Code%20Factory%20RED-TEAM%20free%20access%20request).
+
 ## Versions and limits
 
 Core 0.50.1 addresses Stripe credential and MD5 detection. Core 0.50.0 has a versioned Zenodo archive.

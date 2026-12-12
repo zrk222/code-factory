@@ -58,3 +58,9 @@ a repair, then obtain separate specialty AI review. Reuse evidence only when
 its complete candidate and execution bindings match; an inventory or stale
 receipt is never a pass. Missing runtime, mutation or language coverage stays
 incomplete. Avoid launching every heavyweight worker for each edit.
+
+### RED-TEAM · 25-tool MCP security suite
+
+Use the optional [RED-TEAM bridge](https://github.com/zrk222/code-factory/blob/main/docs/EXTERNAL_RUNTIME_EVIDENCE.md#red-team-bridge) in the separate CLI to retrieve a brief and compare redacted reports in Graph Ops. Keep the service key out of prompts.
+
+**Free basic audit and two free deep reports per agent key.** This powerful suite stays private to limit misuse. Authorized reviews only. [See access options](https://github.com/zrk222/code-factory/blob/main/docs/EXTERNAL_RUNTIME_EVIDENCE.md#red-team-bridge).

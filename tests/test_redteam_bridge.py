@@ -423,7 +423,10 @@ def test_redteam_cli_call_submit_jobs_report_and_drop_zone_end_to_end(tmp_path, 
 
     server, url = _serve_rpc(rpc)
     try:
+        from factoryline.live_activity import live_directory, live_view_snapshot
+
         ws = str(_wired(tmp_path, url))
+        live_directory(tmp_path, create=True)
 
         assert (
             factory_main(
@@ -496,6 +499,9 @@ def test_redteam_cli_call_submit_jobs_report_and_drop_zone_end_to_end(tmp_path, 
             == 0
         )
         assert json.loads(capsys.readouterr().out)["result"]["job_id"] == "job-42"
+        brief = live_view_snapshot(tmp_path)["redteam"]["brief"]
+        assert brief["tier"] == "pro" and brief["items"] == 0
+        assert set(brief) == {"received_at", "tier", "items"}
     finally:
         server.shutdown()
 
@@ -519,3 +525,82 @@ def test_invoke_refuses_remote_without_flag_and_rejects_bad_args(tmp_path, capsy
         == 2
     )
     assert "JSON object" in capsys.readouterr().err
+
+
+def test_live_brief_is_minimal_and_cannot_be_replaced_by_a_pending_job(tmp_path):
+    from factoryline.cli_studio import _live_action
+    from factoryline.live_activity import (
+        LiveOperation,
+        live_directory,
+        live_view_snapshot,
+        observe_bridge_report,
+    )
+
+    directory = live_directory(tmp_path, create=True)
+    action = _live_action(["redteam", "report", "private-job", "--wait"])
+    assert action == "redteam-report"
+    assert _live_action(["redteam", "doctor", "--help"]) == "help"
+    assert _live_action(["redteam", "private-job"]) == "command"
+    op = LiveOperation(directory, "factory", action, "terminal")
+    assert live_view_snapshot(tmp_path)["redteam"]["latest"]["status"] == "running"
+    payload = {
+        "job_id": "private-job",
+        "findings": [{"key": "private-value"}],
+        "tier": "free-trial (1 full passes left)",
+    }
+    observe_bridge_report(tmp_path, {"state": "OK", "result": payload})
+    op.record(status="finished", exit_code=0)
+    path = directory / "bridge-report.json"
+    assert "private-" not in path.read_text(encoding="utf8")
+    from factoryline.live_activity import activity_snapshot
+
+    observed = live_view_snapshot(tmp_path)["redteam"]["brief"]
+    assert activity_snapshot(tmp_path)["redteam_brief"] == observed
+    assert observed["tier"] == "free-trial" and observed["items"] == 1
+    for state, status in (("TOOL_ERROR", "DONE"), ("OK", "RUNNING"), ("OK", "FAILED")):
+        observe_bridge_report(
+            tmp_path,
+            {"state": state, "result": dict(payload, status=status, findings=[])},
+        )
+        assert live_view_snapshot(tmp_path)["redteam"]["brief"] == observed
+    stored = json.loads(path.read_bytes())
+    path.write_text(json.dumps(dict(stored, tier="private-tier", raw="private-body")))
+    assert "private-" not in json.dumps(live_view_snapshot(tmp_path)["redteam"])
+    path.write_text(json.dumps(dict(stored, items=True)))
+    assert live_view_snapshot(tmp_path)["redteam"]["brief"] is None
+
+
+@pytest.mark.parametrize(
+    "payload,code,state",
+    [
+        ({"status": "RUNNING", "findings": []}, 3, "PENDING"),
+        ({"status": "FAILED", "findings": []}, 4, "FAILED"),
+        ({"status": "DONE"}, 5, "INCOMPLETE"),
+        ({"findings": ["not a row"]}, 5, "INCOMPLETE"),
+        ({"status": "done", "findings": []}, 0, "OK"),
+    ],
+)
+def test_report_exit_requires_a_structured_brief(
+    tmp_path, monkeypatch, capsys, payload, code, state
+):
+    from factoryline.live_activity import (
+        live_directory,
+        live_view_snapshot,
+        observe_bridge_report,
+    )
+
+    live_directory(tmp_path, create=True)
+    observe_bridge_report(
+        tmp_path, {"state": "OK", "result": {"tier": "free", "findings": [{}]}}
+    )
+    monkeypatch.setattr(
+        rb, "fetch_report", lambda *a, **kw: {"state": "OK", "result": payload}
+    )
+    assert (
+        factory_main(
+            ["redteam", "report", "private-job", "--workspace", str(tmp_path), "--json"]
+        )
+        == code
+    )
+    assert json.loads(capsys.readouterr().out)["state"] == state
+    assert live_view_snapshot(tmp_path)["redteam"]["brief"]["items"] == int(code != 0)

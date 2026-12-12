@@ -290,7 +290,7 @@
     }
 
     .progress { width: min(100%, 420px); height: 10px; display: block; margin-top: 10px; accent-color: var(--accent); }
-    .progress[hidden], .star[hidden] { display: none; }
+    .progress[hidden] { display: none; }
     .star { color: var(--accent); text-underline-offset: 3px; font-weight: 600; }
     .star:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 
@@ -301,6 +301,22 @@
       box-shadow: 0 6px 20px rgba(0, 0, 0, 0.24);
     }
     .panel-full { margin-top: 14px; }
+    .brief { border-left: 3px solid var(--cyan); }
+    .brief[data-phase="active"] { border-left-color: var(--accent); }
+    .brief[data-phase="review"] { border-left-color: var(--danger); }
+    .brief h2 { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    .brief a { color: var(--cyan); min-height: 44px; display: inline-flex; align-items: center; }
+    .brief a.primary { background: var(--accent); color: #072522; font-weight: 750;
+      border-radius: 10px; text-decoration: none; padding: 10px 16px; }
+    [data-theme="light"] .brief a.primary { background: #046746; color: #fff; }
+    [data-theme="light"] .brief a:not(.primary) { color: #075d83; }
+    .brief .details { line-height: 1.6; max-width: 74ch; }
+    .brief[data-phase="review"] .pill { color: var(--danger); }
+    .brief[data-phase="review"] .pill::before { background: var(--danger); }
+    .brief a.primary:hover { text-decoration: underline; }
+    .brief .actions { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; }
+    .brief .report { font-weight: 650; margin-top: 8px; }
+    .brief [hidden] { display: none; }
     .panel[hidden] { display: none; }
     .panel-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
     .filters { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
@@ -331,6 +347,10 @@
     .timeline .failure { color: var(--danger); font-weight: 600; }
     .timeline .resolved { color: var(--accent); font-weight: 600; }
     .copy-cmd { font-size: .8rem; padding: 4px 11px; color: var(--accent); border-color: rgba(94, 242, 190, 0.35); }
+    .cf-support, .cf-support span { display:flex; align-items:center; gap:8px; }
+    .cf-support { flex-wrap:wrap; column-gap:16px; font-size:.85rem; }
+    .cf-support a { display:inline-flex; align-items:center; min-height:36px; color:var(--accent, var(--active)); text-decoration:underline; text-underline-offset:3px; }
+    .cf-support a:focus-visible { outline:2px solid currentColor; outline-offset:2px; }
     footer { margin-top: 18px; font-size: .82rem; color: var(--muted); }
 
     /* Host-friendly chrome: sticky frosted header, texture, reconnect */
@@ -600,6 +620,20 @@
       <progress id="assembly-progress" class="progress" aria-label="Assembly stages closed" hidden></progress>
     </section>
 
+    <section class="panel panel-full brief" id="bridge" aria-labelledby="bridge-title">
+      <div class="panel-head">
+        <h2 id="bridge-title">RED-TEAM · 25-tool MCP security suite <span id="bridge-status" class="pill" role="status">No activity yet</span></h2>
+        <div class="actions">
+          <a href="https://github.com/zrk222/code-factory/blob/main/docs/EXTERNAL_RUNTIME_EVIDENCE.md#red-team-bridge" target="_blank" rel="noopener noreferrer">How it works</a>
+          <a class="primary" id="bridge-request" href="mailto:rkatz22@gmail.com?subject=Code%20Factory%20RED-TEAM%20access">Request free access</a>
+        </div>
+      </div>
+      <p id="bridge-report" class="report" hidden></p>
+      <p class="details" id="bridge-offer">Free basic audit and two free deep reports per agent key. Pro adds repair guidance and retests beyond the trial.</p>
+      <p class="details">This powerful suite stays private to limit misuse. Authorized reviews only.</p>
+      <p class="details" id="bridge-privacy">Opens an email to rkatz22@gmail.com. No project data is attached.</p>
+    </section>
+
     <section class="panel panel-full" aria-labelledby="operations-title">
       <div class="panel-head">
         <h2 id="operations-title">Recent commands</h2>
@@ -621,7 +655,11 @@
 
     <footer class="bar">
       <p>Local telemetry · adaptive 350ms active refresh · command output stays in the terminal · works in IDE and agent browser panes</p>
-      <a id="github-star" class="star" href="https://github.com/zrk222/code-factory" target="_blank" rel="noopener noreferrer" hidden>Star Code Factory on GitHub</a>
+      <div class="cf-support">
+        <span><svg aria-hidden="true" width="24" height="24" viewBox="0 0 480 480"><rect width="480" height="480" rx="90" fill="#0f172a"/><circle cx="240" cy="240" r="180" fill="#2563eb" stroke="#152646" stroke-width="28"/><path fill="#dbeafe" d="M135 155h210v170H135z"/><path d="m175 242 50 46 87-95" fill="none" stroke="#166534" stroke-width="32" stroke-linecap="round" stroke-linejoin="round"/></svg>Like Code Factory?</span>
+        <a id="github-star" href="https://github.com/zrk222/code-factory" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">Star on GitHub</a>
+        <a href="https://buy.stripe.com/4gM00d8LP0Bn2F20O95Ne00" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" title="Choose an amount on Stripe. Tips do not grant Pro access.">Leave a one-time tip</a>
+      </div>
     </footer>
   </main>
   <script>
@@ -678,7 +716,6 @@
     const assembly = document.getElementById("assembly");
     const stage = document.getElementById("assembly-stage");
     const progress = document.getElementById("assembly-progress");
-    const star = document.getElementById("github-star");
     const runningCount = document.getElementById("running-count");
     const completeCount = document.getElementById("complete-count");
     const attentionCount = document.getElementById("attention-count");
@@ -1042,7 +1079,59 @@
       }
       return [...stages.values()];
     }
+    let lastBridge = "";
+    function paintBridge({ latest, brief } = {}) {
+      const signature = JSON.stringify([latest?.action, latest?.status, latest?.exit_code, brief]);
+      if (lastBridge === signature) return;
+      lastBridge = signature;
+      const panel = document.getElementById("bridge");
+      const status = document.getElementById("bridge-status");
+      const report = document.getElementById("bridge-report");
+      const request = document.getElementById("bridge-request");
+      const name = ({
+        "redteam-doctor": "Service check", "redteam-wire": "Setup", "redteam-status": "Configuration",
+        "redteam-submit": "Job submission", "redteam-report": "Report retrieval",
+        "redteam-jobs": "Job list", "redteam-call": "Service request", "redteam-drop-zone": "Report location"
+      })[latest?.action];
+      const running = latest?.status === "running";
+      const ok = latest?.status === "finished" && latest.exit_code === 0;
+      panel.dataset.phase = !name ? "idle" : running || ok ? "active" : "review";
+      let state = running ? "Running" : ok ? "Complete" : "Needs attention";
+      if (ok && latest.action === "redteam-submit") state = "Submitted · awaiting report";
+      if (ok && latest.action === "redteam-report") state = "Request returned";
+      if (latest?.action === "redteam-report" && latest.status === "finished") {
+        if (latest.exit_code === 3) state = "Job pending";
+        if (latest.exit_code === 4) state = "Job failed";
+        if (latest.exit_code === 5) state = "Incomplete report";
+      }
+      status.dataset.state = ok || running ? "active" : "idle";
+      const label = name ? name + " · " + state : "No activity yet";
+      if (status.textContent !== label) status.textContent = label;
+      report.hidden = !brief;
+      if (brief) {
+        const tier = ({pro: "Pro", free: "Basic", "free-trial": "Trial"})[brief.tier] || "Report";
+        const when = new Date(brief.received_at).toLocaleString();
+        report.textContent = "Last accepted report · " + tier + " · " + countFormat.format(brief.items)
+          + (brief.items === 1 ? " item" : " items") + " · " + when;
+      }
+      const pro = brief?.tier === "pro";
+      const upgrade = brief?.tier === "free" || brief?.tier === "free-trial";
+      request.hidden = pro;
+      request.textContent = upgrade ? "Request Pro access" : "Request free access";
+      request.href = "mailto:rkatz22@gmail.com?subject=" + encodeURIComponent(
+        "Code Factory RED-TEAM " + (upgrade ? "Pro" : "free") + " access request");
+      document.getElementById("bridge-offer").textContent = pro
+        ? "Review your brief in the terminal. Compare redacted reports in Graph Ops after a repair."
+        : brief?.tier === "free"
+          ? "Basic audits stay free. Get repair guidance and retests with Pro."
+          : "Free basic audit and two free deep reports per agent key. Pro adds repair guidance and retests beyond the trial.";
+      document.getElementById("bridge-privacy").textContent = pro
+        ? "Local summary only · No report contents, targets or keys."
+        : "Opens an email to rkatz22@gmail.com. No project data is attached.";
+    }
+
     function paint(data) {
+      paintBridge(data.redteam);
       const {operations: rows, assembly: live, token_savings: savings} = data;
       paintTokenSavings(savings, data.token_usage);
       lastPaint = [rows, live, data.issue_history || rows];
@@ -1061,7 +1150,6 @@
       if (!stageFailureHistory.hidden) {
         stageFailureHistory.textContent = " · Assembly stage failures · " + countFormat.format(live.failed_stages);
       }
-      star.hidden = !completed && !(Number(live?.completed_stages) > 0);
       const current = currentStage(live);
       isActive = Boolean(running.length || current);
       const firstWork = (current && brickOf(current.module)) || running[0]?.brick || rows[0]?.brick;

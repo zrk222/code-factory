@@ -2,6 +2,7 @@
 
 ## 0.52.8 (2026-12-12)
 
+- Code Factory Live now shows job progress for the private RED-TEAM 25-tool MCP security suite and the latest report count and tier. Studio shares the summary. Access requests open email without attaching private project data.
 - First Proof now discovers test files across languages in one walk. Use `factory first-proof --discover` to see prerequisites. Automatic pytest selection checks the requested scope before ranking, reports truncated searches and directs other projects to reviewed manifests.
 
 - Provider routing now checks remaining mission budgets, preserves the strongest tier for high-risk work and retries, and uses one verified mission snapshot per decision.

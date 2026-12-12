@@ -1816,3 +1816,73 @@ def test_q9_offline_aggregate_is_derived_from_committed_receipts() -> None:
     assert aggregate["capped_subsample"]["hunter_v5_matches_full_packet"] is True
     assert aggregate["gaps"]["billed_cost"] is None
     assert aggregate["verdict"]["status"] == "unverified"
+
+
+def test_optional_bridge_previews_are_scoped_to_the_separate_service():
+    from xml.etree import ElementTree
+    from factoryline.redteam_bridge import EXPECTED_TOOLS_V2, FREE_FULL_PASSES
+
+    guide = (ROOT / "docs/EXTERNAL_RUNTIME_EVIDENCE.md").read_text(encoding="utf-8")
+    assert FREE_FULL_PASSES == 2
+    offer = "Free basic audit and two free deep reports per agent key."
+    assert "25-tool MCP security suite" in guide
+    assert "limit misuse" in guide and "authorized reviews" in guide
+    assert offer in guide
+    for name in ("studio_live.html", "studio_activity.html"):
+        page = (ROOT / "factoryline" / name).read_text(encoding="utf8")
+        assert "25-tool MCP security suite" in page
+        assert "limit misuse" in page and "authorized reviews" in page.lower()
+        assert offer in page and "Request Pro access" in page
+        before, _, after = page.partition("<footer")
+        footer, _, script = after.partition("</footer>")
+        assert "mailto:rkatz22@gmail.com" in before
+        assert "buy.stripe.com" not in before + script
+        assert "Like Code Factory?" in footer and "Star on GitHub" in footer
+        assert 'href="https://github.com/zrk222/code-factory"' in footer
+        assert 'href="https://buy.stripe.com/4gM00d8LP0Bn2F20O95Ne00"' in footer
+        assert footer.count('rel="noopener noreferrer"') == 2
+        assert (
+            "Leave a one-time tip" in footer
+            and "Tips do not grant Pro access" in footer
+        )
+    assert "### RED-TEAM bridge" in guide
+    assert f"the {len(EXPECTED_TOOLS_V2)} required" in guide
+    assert "--allow-remote" in guide and "loopback" in guide
+    for path in (
+        "README.md",
+        "docs/OVERVIEW.md",
+        "docs/AGENT_EXPERIENCE.md",
+        "docs/T3_CODE.md",
+        "editors/vscode/README.md",
+        "editors/intellij/README.md",
+        "deploy/huggingface/README.md",
+        "deploy/huggingface/index.html",
+        "plugins/code-factory-langgraph/README.md",
+        "plugins/code-factory-opencode/README.md",
+        "plugins/code-factory-session-recorder/README.md",
+        "plugins/code-factory-deepseek-harness/README.md",
+        "editors/intellij/src/main/resources/META-INF/plugin.xml",
+        "plugins/code-factory-devin/.devin-plugin/plugin.json",
+        "plugins/muse-code-factory-audit/.muse-plugin/plugin.json",
+        ".zenodo.json",
+        ".claude-plugin/marketplace.json",
+    ):
+        text = (ROOT / path).read_text(encoding="utf-8")
+        if path.endswith(".json"):
+            manifest = json.loads(text)
+            text = manifest["description"]
+            if ".devin-plugin" in path:
+                assert 60 <= len(text) <= 130
+                assert "25-tool MCP security suite" in text
+                text += " " + manifest["setup"]["notice"]
+        else:
+            if path.endswith(".xml"):
+                text = ElementTree.fromstring(text).findtext("description")
+            assert "EXTERNAL_RUNTIME_EVIDENCE.md#red-team-bridge" in text, path
+        assert "RED-TEAM bridge" in text, path
+        assert "optional" in text.lower() and "private" in text.lower(), path
+        assert "25-tool MCP security suite" in text, path
+        assert offer in text, path
+        assert (
+            "limit misuse" in text.lower() and "authorized reviews" in text.lower()
+        ), path
