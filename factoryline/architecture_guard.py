@@ -355,6 +355,16 @@ def find_oversized_tracked_files(
     return sorted(oversized, key=lambda row: row["bytes"], reverse=True)
 
 
+def _pop_component(stack: list[str], on_stack: set[str], root: str) -> list[str]:
+    group = []
+    while True:
+        member = stack.pop()
+        on_stack.remove(member)
+        group.append(member)
+        if member == root:
+            return group
+
+
 def _tarjan_largest_scc(
     graph: dict[str, set[str]], sizes: dict[str, int] | None = None
 ) -> int:
@@ -379,13 +389,7 @@ def _tarjan_largest_scc(
             elif nxt in on_stack:
                 lowlink[node] = min(lowlink[node], indices[nxt])
         if lowlink[node] == indices[node]:
-            group = []
-            while True:
-                w = stack.pop()
-                on_stack.remove(w)
-                group.append(w)
-                if w == node:
-                    break
+            group = _pop_component(stack, on_stack, node)
             if sizes is not None:
                 sizes.update(dict.fromkeys(group, len(group)))
             largest = max(largest, len(group))
