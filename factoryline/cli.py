@@ -4654,6 +4654,7 @@ FAST_GROUP_MODULES = {
     "ops": "cli_ops",
     "studio": "cli_studio",
     "update": "update_notifier",
+    "efficiency": "cli_foundations",
 }
 
 

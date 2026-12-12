@@ -45,10 +45,15 @@ sealed request; `MISSING` is not a release failure. The feature preserves the
 existing seven-reader Mission Control performance baseline.
 
 `select` accepts a bounded list of explicit candidates with declared evidence
-roles. It ranks candidates against task terms and changed paths, records hashes
-and omission reasons, and can require paths or roles. The score and rationale
-are unverified heuristics; source verification establishes integrity, not that
-the ranking is optimal. Python sources add bounded
+roles. Required paths come first and also satisfy their declared roles. Changed
+files follow, then optional files ranked by task terms. On a tie between optional
+files, a call in a changed Python file favors a name defined exactly once in the
+candidate summaries. For example, if the changed file calls `compute_fee`, its
+sole matching definition can take the last slot. Ambiguous names give no boost.
+Remaining ties use path order. Inspect `selection.selected[].why_selected` for
+`changed_call_name`. This hint never adds undeclared files or raises the budget.
+
+Python sources add bounded
 AST summaries (definitions and line ranges, imports, calls, identifiers, and
 shared-identifier references to other candidates). These are syntactic evidence
 only, not a resolved call graph or runtime proof. The selection score and

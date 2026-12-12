@@ -1475,6 +1475,45 @@ def test_selection_is_explicit_ranked_progressive_and_reusable(tmp_path):
     assert "excerpt" not in status
 
 
+def test_selection_routes_unique_changed_calls_and_rechecks_omissions(tmp_path):
+    files = {
+        "change.py": "compute_fee(1)",
+        "a.py": "pass",
+        "z.py": "def compute_fee(x): return x",
+    }
+    for path, text in files.items():
+        (tmp_path / path).write_text(text, encoding="utf-8")
+    manifest = _selection_manifest(
+        task="checkout",
+        changed_paths=["change.py"],
+        required_paths=[],
+        candidates=[{"path": p, "role": "implementation"} for p in files],
+        required_evidence_roles=[],
+    )
+    packet = build_selected_context_packet(tmp_path, manifest)
+    changed, target = packet["selection"]["selected"]
+    assert changed["path"] == "change.py" and target["path"] == "z.py"
+    assert target["why_selected"].startswith("changed_call_name")
+    cached = tmp_path / packet["cache"]["path"]
+    assert verify_context_packet(tmp_path, cached)["valid"]
+    (tmp_path / "a.py").write_text(files["z.py"], encoding="utf-8")
+    assert verify_context_packet(tmp_path, cached)["code"] == "E_SELECTION_DRIFT"
+    manifest["candidates"].reverse()
+    fallback = build_selected_context_packet(tmp_path, manifest)["selection"][
+        "selected"
+    ][1]
+    assert fallback["path"] == "a.py" and fallback["why_selected"] == "bounded_fallback"
+    manifest.update(
+        required_paths=["z.py"],
+        required_evidence_roles=["implementation"],
+        max_sources=1,
+    )
+    required = build_selected_context_packet(tmp_path, manifest)["selection"][
+        "selected"
+    ]
+    assert [r["path"] for r in required] == ["z.py"]
+
+
 def test_selection_rejects_missing_or_truncated_required_evidence(tmp_path):
     (tmp_path / "README.md").write_text("guide", encoding="utf-8")
     (tmp_path / "factoryline").mkdir()

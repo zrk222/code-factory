@@ -1784,3 +1784,12 @@ def test_telemetry_parser_requires_explicit_inventory_and_defaults_to_local(caps
         ".",
         False,
     )
+
+
+def test_efficiency_select_fast_parser_matches_full_cli():
+    from factoryline import cli
+
+    argv = ["efficiency", "select", "--manifest", "list.json", "--json"]
+    assert vars(cli.group_parser("efficiency").parse_args(argv)) == vars(
+        cli._build_parser().parse_args(argv)
+    )
