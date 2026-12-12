@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from .deep_audit import _read_receipt
-from .deep_audit_io import local_file
+from .deep_audit_io import local_file, read_bounded
 from .deep_audit_io import (
     digest,
     strict_json,
@@ -51,7 +51,7 @@ def _execution_bytes(path: Path) -> bytes:
     path = Path(path)
     source = local_file(path.parent, path.name)
     with source.open("rb") as stream:
-        raw = stream.read(LIMIT + 1)
+        raw = read_bounded(stream, LIMIT)
     if len(raw) > LIMIT:
         raise RuntimeAuditError(
             "E_REVIEW_SIZE", "review document exceeds the byte bound"

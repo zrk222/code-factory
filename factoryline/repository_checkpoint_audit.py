@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import os
+import stat
+
 
 def _full_repository_checkpoint_identity(
     value,
@@ -358,3 +361,25 @@ def _trusted_core_ledger_counts(ledger):
         "INCOMPLETE" if unresolved else "ASSESSED_WITHIN_DECLARED_SCOPE"
     )
     return supported, unresolved, expected_completeness
+
+
+# Lives here only because deep_audit_io is at its frozen size ceiling; import
+# it from deep_audit_io, which re-exports it.
+def read_bounded(stream, limit: int) -> bytes:
+    """Return exactly what ``stream.read(limit + 1)`` returns, without its cost.
+
+    ``read(n)`` allocates ``n`` bytes up front: about 9 ms per call at the 10 MB
+    ``LIMIT`` on Windows, for any file size. Size the read to a regular file's
+    current length instead; if the file grew meanwhile, keep reading to the
+    same bound, so callers' length and stat checks see the bytes they always did.
+    """
+    try:
+        info = os.fstat(stream.fileno())
+    except (OSError, ValueError, AttributeError):
+        return stream.read(limit + 1)
+    if not stat.S_ISREG(info.st_mode):
+        return stream.read(limit + 1)
+    raw = stream.read(min(info.st_size, limit) + 1)
+    if len(raw) > info.st_size and len(raw) <= limit:
+        raw += stream.read(limit + 1 - len(raw))
+    return raw
