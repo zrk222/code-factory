@@ -1,0 +1,27 @@
+{
+  "regions": [
+    "iad1"
+  ],
+  "functions": {
+    "api/index.py": {
+      "maxDuration": 15
+    }
+  },
+  "outputDirectory": "public",
+  "routes": [
+    {
+      "src": "/(health|stripe-webhook|activate|claim)$",
+      "dest": "/api/index?route=$1"
+    },
+    {
+      "src": "/(delivery\\.html|delivery\\.js)$",
+      "headers": {
+        "Cache-Control": "no-store",
+        "Referrer-Policy": "no-referrer",
+        "Content-Security-Policy": "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'",
+        "X-Content-Type-Options": "nosniff"
+      },
+      "continue": true
+    }
+  ]
+}

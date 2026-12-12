@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex,nofollow">
+<title>Get your Full Suite key · Code Factory</title>
+<script src="delivery.js" defer></script>
+<style>
+:root{--accent:#006553;--ink:#142733}
+*{box-sizing:border-box}
+body{margin:0;background:#0c1c27;color:#ecf5fa;font:17px system-ui,sans-serif;line-height:1.65}
+main{max-width:600px;margin:auto;padding:clamp(24px,7vh,90px) 18px}
+header,footer{display:flex;align-items:center;gap:12px}
+header{font-size:21px;font-weight:720;letter-spacing:-.6px;margin-bottom:32px}
+header span{margin-left:auto;font:600 16px monospace;letter-spacing:1.1px;color:#83efd2}
+article{background:#fff;color:var(--ink);border-radius:20px;padding:48px;box-shadow:0 22px 55px #0003}
+h1{font-size:clamp(32px,6vw,44px);line-height:1.5;letter-spacing:-1.5px;margin:0}
+p{max-width:55ch;color:#445969;margin:16px 0 24px}
+label{font-weight:650;display:block;font-size:16px}
+input,button,summary{min-height:48px}
+input,button{width:100%;padding:14px;border-radius:10px;font:inherit}
+input{background:white;color:inherit;border:1px solid #788995;margin:7px 0 16px}
+button{transition:background-color .15s ease;background:var(--accent);border:none;color:white;font-weight:700;cursor:pointer}
+button:hover{background:#004f41}
+button:disabled{cursor:wait}
+:focus-visible{outline:3px solid #1581c1;outline-offset:3px}
+code{font:16px/1.6 monospace;overflow-wrap:anywhere;display:block;background:#eff5f6;padding:14px;border-radius:8px;white-space:pre-wrap}
+a{display:inline-block;color:#006553;font-weight:650;min-height:48px;padding-top:14px}
+#message{margin:16px 0 0;color:#7d3204;font-size:16px}
+footer{color:#bad0dc;font-size:16px;margin:22px 4px}
+details{margin-top:20px;font-size:16px}
+summary{cursor:pointer;font-weight:600;padding:10px 0}
+footer svg{flex:none}
+input:user-invalid{border:2px solid #973310}
+@media (max-width:600px){
+article{padding:26px 22px}header{font-size:18px;margin-bottom:20px}header span{font-size:1rem;letter-spacing:0}
+main{padding:24px 14px}footer{align-items:flex-start}
+}
+@media (prefers-reduced-motion:reduce){button{transition:none}}
+</style>
+</head>
+<body>
+<main>
+<header><svg width="34" height="36" viewBox="0 0 34 36" aria-hidden="true"><path d="M1 9 17 1 33 9 17 17Z" fill="#88f2d3"/><path d="M1 12 15 19V35L1 28Z" fill="#3fbaa4"/><path d="M19 19 33 12V19L25 23V25L33 21V28L19 35Z" fill="#ecf5fa"/></svg>Code Factory<span>FULL SUITE</span></header>
+<article>
+<h1 id="title" tabindex="-1">Get your license key</h1>
+<form id="claim" method="post" autocomplete="off">
+<p>Enter the email you used at checkout. Once payment is verified, you can view your key once.</p>
+<label for="email">Checkout email</label>
+<input type="email" id="email" autocomplete="email" required maxlength="320" placeholder="you@company.com">
+<button type="submit" id="get">Get my key →</button>
+</form>
+<noscript>Enable JavaScript to collect your key after checkout.</noscript>
+<section id="result" hidden>
+<p>Save this key in a password manager before leaving. You’ll need it to activate your seat.</p>
+<label for="key">Your license key</label>
+<input id="key" readonly autocomplete="off" spellcheck="false">
+<button type="button" id="copy">Copy license key</button>
+<p>Use Code Factory 0.52.7 or later. Run the command in your terminal and paste the key at the hidden prompt.</p>
+<details><summary>PowerShell</summary><code id="win"></code></details>
+<details><summary>macOS or Linux</summary><code id="unix"></code></details>
+</section>
+<div id="message" role="status" aria-live="polite"></div>
+<a href="https://github.com/zrk222/code-factory/blob/main/docs/commercial-model.md" target="_blank" rel="noopener noreferrer">License and activation help ↗</a>
+</article>
+<footer><svg width="18" height="20" viewBox="0 0 18 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="2" y="9" width="14" height="10" rx="2"/><path d="M5 9V6a4 4 0 0 1 8 0v3"/></svg>Secure checkout by Stripe. Never share your key.</footer>
+</main>
+</body></html>

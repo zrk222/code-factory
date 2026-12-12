@@ -122,9 +122,9 @@ The launch branch (revision `2026-12-08-stripe-launch` in
   scan-worded refusal messages.
 - `factoryline/cli_enterprise.py` — the hosted Stripe webhook ->
   entitlement service (stdlib HTTP server; no `stripe` package needed).
-  Verifies the Stripe webhook signature, mints a license key on
-  `checkout.session.completed`, issues a one-billing-period signed
-  entitlement on `customer.subscription.created/updated` (active/trialing),
+  Verifies the Stripe webhook signature, binds the named buyer on paid
+  subscription checkout and issues a license key and a one-period signed
+  entitlement for the matching active subscription and allowed price,
   revokes the stored entitlement on `customer.subscription.deleted`, and
   serves `POST /activate` for license-key redemption. No Stripe API calls
   server-side and no Stripe secret key on the service. **The service is
@@ -167,14 +167,61 @@ The launch branch (revision `2026-12-08-stripe-launch` in
   product (RED-TEAM MCP, 2 free full passes, Pro paywall) with its own
   undecided price. It is not part of this launch and is not folded in.
 
+## Isolated PostgreSQL service
+
+For a Vercel deployment, stage only `deploy/entitlements/{requirements.txt,vercel.json}`
+at the project root, the contents of `deploy/entitlements/public/` in `public/`, and the three package
+files `factoryline/{__init__,enterprise_receipts,entitlement_http_server}.py`.
+The WSGI entry `api/index.py` contains `from factoryline.entitlement_http_server import app as app`.
+Set production-only `DATABASE_URL`, `FULL_SUITE_LINK_ID`, `FULL_SUITE_PRICE_ID`,
+`STRIPE_WEBHOOK_SECRET` and `ISSUER_PEM_B64` (base64 of a private Ed25519 PKCS8 PEM).
+Keep signing material out of version control. Pin the public issuer key separately.
+The adapter targets one named seat, issuer `https://code-factory-entitlements.vercel.app`
+and versions 0.52.7 through 0.53.0. Review these before deploying under a different host.
+
+Initialize the dedicated Neon database with `DATABASE_URL` set only for this process.
+Run the following command from the repository root with the deployment and test
+dependencies installed. It creates the persistent table if absent and tests with
+temporary rows and a disposable signer. Never run with assertions disabled.
+
+```sh
+python -c "import runpy; runpy.run_path('tests/test_commercial_packaging.py')['verify_postgres_billing']()"
+```
+
+`GET /health` reports process availability only. Incomplete configuration returns
+503 on all POST routes. Verify signed event delivery and licence redemption before
+distributing the checkout link. Protect database access. It holds buyer addresses, signed entitlements and
+licence key hashes. A new claim for the same customer replaces the previous key. Cancellation stops future redemption. An offline
+envelope already delivered remains valid until its signed expiry.
+
+### Collecting a hosted license
+
+Set the subscription Payment Link's after-payment redirect to
+`https://code-factory-entitlements.vercel.app/delivery.html#session={CHECKOUT_SESSION_ID}`.
+Keep the placeholder literal. The fragment stays out of HTTP access logs. Never
+share the return link. Leave the one-time tip on its own Stripe confirmation page.
+
+The buyer enters the checkout email within 30 minutes. The delivery page removes
+the session identifier from the address bar and submits it over HTTPS. The
+service stores a digest of the session and email for lookup. Possession of this
+checkout reference and the email enables collection and does not verify mailbox
+ownership. Signed checkout, paid invoice, current entitlement and exact seat
+binding are required. A successful claim consumes the digest in the customer
+transaction. Save the key immediately. A lost response, closed tab or expired
+link requires operator assistance. Never ask the buyer to pay twice or send
+a key in an issue. Verify the buyer independently before recovery.
+
+The terminal instructions use `factory commercial refresh` with a hidden key
+prompt via the shell and an explicit issuer pin. Compare the public digest
+with the issuer anchor before enabling the link, including after key rotation.
+
 ## Launch checklist (owner steps, after Stripe is connected)
 
 1. **Connect Stripe** on Stripe's page (the unblocker for everything below).
 2. **Create the product** "Code Factory — Full Suite" and a recurring
    **$12.95/month price**. Copy the price ID.
-3. **Create a payment link** for that price. Set the payment link metadata
-   `seat_subject` to the buyer's email where possible (the service also
-   falls back to the checkout customer email).
+3. **Create a payment link** for that price. Keep the link ID (`plink_…`).
+   The checkout email names the seat. Tips and free-form metadata cannot authorize it.
 4. **Deploy the entitlement service** with `factory commercial serve`
    on a host with a public HTTPS URL. Generate the issuer key material
    (Ed25519) and set: `FACTORY_ENTITLEMENT_SIGNING_KEY_PATH`,
@@ -182,16 +229,18 @@ The launch branch (revision `2026-12-08-stripe-launch` in
    `FACTORY_ENTITLEMENT_ISSUER`, `FACTORY_ENTITLEMENT_COVERED_MIN`,
    `FACTORY_ENTITLEMENT_COVERED_MAX` (must cover the launch release
    version), `FACTORY_ENTITLEMENT_STRIPE_PRICE_IDS` (comma-separated IDs of
-   the exact Code Factory recurring prices), `STRIPE_WEBHOOK_SECRET`, and the
+   the exact Code Factory recurring prices), `FACTORY_ENTITLEMENT_STRIPE_PAYMENT_LINK`
+   (the exact subscription link ID), `STRIPE_WEBHOOK_SECRET`, and the
    state path. The service rejects subscriptions whose items do not match this
    allowlist. Buyers should activate against the deployed HTTPS service URL,
    not the local-only default: pass `--service-url <production HTTPS URL>` or
    set `FACTORY_ENTITLEMENT_SERVICE_URL`.
    Keep the signing private key off every client machine.
 5. **Add the Stripe webhook endpoint** `POST <service>/stripe-webhook`,
-   subscribed to `checkout.session.completed`,
+   subscribed to `checkout.session.completed`, `checkout.session.async_payment_succeeded`,
    `customer.subscription.created`, `customer.subscription.updated`,
-   `customer.subscription.deleted`, and `invoice.payment_failed`. Copy the
+   and `customer.subscription.deleted`. The hosted PostgreSQL adapter also
+   requires `invoice.paid` for the subscription’s latest invoice. Copy the
    endpoint's signing secret into `STRIPE_WEBHOOK_SECRET`.
 6. **Set the checkout URL** in `factory commercial plan` (the
    `checkout_url` field is null until the payment link exists) and in any
@@ -200,7 +249,10 @@ The launch branch (revision `2026-12-08-stripe-launch` in
    entitlement issued, `factory commercial activate --license-key <key>`
    imports it, and a 6th proof workflow / 3rd scan is admitted.
 8. **Deliver license keys & align subjects** for buyers (the service stores keys in
-   its state file; email / success-page delivery is the operator's step).
+   its encrypted state file for the CLI server. The hosted adapter uses the checkout return page).
+   Existing local JSON state migrates on first load. Restrict the state directory to
+   the service account, including on Windows. Back up the adjacent `.key` file
+   separately and restore it with the state. Losing the key prevents recovery.
    `activate` saves a local `activation.json` binding so expired entitlements
    auto-refresh best-effort (`FACTORY_COMMERCIAL_OFFLINE=1` or
    `FACTORY_COMMERCIAL_AUTO_REFRESH=0` disables network refresh) and buyers can

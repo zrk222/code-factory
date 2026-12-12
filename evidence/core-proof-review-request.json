@@ -724,6 +724,38 @@
       ],
       "read_only": true,
       "safe_to_skip": false
+    },
+    {
+      "name": "paid-seat-delivery",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "--junitxml=.factory/github-proof-review/paid-seat-delivery.xml",
+        "tests/test_commercial_packaging.py::test_checkout_binding_replay_price_and_deletion_tie",
+        "tests/test_commercial_packaging.py::test_checkout_claim_is_time_limited_and_bound_to_one_seat",
+        "tests/test_commercial_packaging.py::test_local_state_migrates_once_and_rejects_tampering",
+        "tests/test_commercial_packaging.py::test_checkout_logs_exclude_buyer_and_provider_ids",
+        "tests/test_commercial_packaging.py::test_hosted_licence_delivery_contract",
+        "tests/test_commercial_packaging.py::test_license_key_activation_round_trip"
+      ],
+      "inputs": [
+        "deploy/entitlements/public/delivery.html",
+        "deploy/entitlements/public/delivery.js",
+        "deploy/entitlements/requirements.txt",
+        "deploy/entitlements/vercel.json",
+        "docs/commercial-model.md",
+        "evidence/core-proof-review-request.json",
+        "factoryline/enterprise_receipts.py",
+        "factoryline/entitlement_http_server.py",
+        "tests/test_commercial_packaging.py"
+      ],
+      "outputs": [
+        ".factory/github-proof-review/paid-seat-delivery.xml"
+      ],
+      "read_only": true,
+      "safe_to_skip": false
     }
   ]
 }

@@ -1738,6 +1738,12 @@ def test_unknown_stripe_event_keeps_external_event_name_out_of_logs(caplog):
     assert event_type not in caplog.text
 
 
+def test_service_exports_paid_statuses_through_cli():
+    from factoryline.cli_enterprise import ISSUABLE_SUBSCRIPTION_STATUSES
+
+    assert ISSUABLE_SUBSCRIPTION_STATUSES == {"active"}
+
+
 def test_stripe_signature_verification():
     secret = "whsec-test"
     payload = b'{"id": "evt_1", "type": "checkout.session.completed"}'
@@ -1794,6 +1800,7 @@ def _service_config(tmp_path):
         state_path=tmp_path / "service-state.json",
         webhook_secret="whsec-test",
         stripe_price_ids=frozenset({"price_cf_launch"}),
+        stripe_payment_link="plink_full",
     ), material
 
 
@@ -1803,6 +1810,10 @@ def _checkout_event(customer="cus_1", subject="rick@example.com"):
         "data": {
             "object": {
                 "customer": customer,
+                "mode": "subscription",
+                "payment_status": "paid",
+                "payment_link": "plink_full",
+                "subscription": "sub_1",
                 "metadata": {"seat_subject": subject},
                 "customer_details": {"email": subject},
             }
@@ -1839,8 +1850,8 @@ def test_stripe_events_issue_and_revoke_entitlements(tmp_path):
     state.load()
     outcome = handle_stripe_event(_checkout_event(), config=config, state=state)
     assert outcome["handled"] is True
-    assert outcome["license_key_issued"] is True
-    assert state.subject_for("cus_1") == "rick@example.com"
+    assert outcome["checkout_bound"] is True
+    assert state.subject_for("cus_1") is None
     outcome = handle_stripe_event(_subscription_event(), config=config, state=state)
     assert outcome["handled"] is True
     envelope = state.entitlement_for("cus_1")
@@ -1945,8 +1956,11 @@ def test_license_key_activation_round_trip(monkeypatch, tmp_path):
     state.load()
     handle_stripe_event(_checkout_event(), config=config, state=state)
     handle_stripe_event(_subscription_event(), config=config, state=state)
-    stored = json.loads(config.state_path.read_text(encoding="utf-8"))
-    license_key = next(iter(stored["license_keys"]))
+    license_key = state.mint_license_key(
+        customer_id="cus_1", subject="rick@example.com"
+    )
+    raw = config.state_path.read_bytes()
+    assert license_key.encode() not in raw and b"rick@example.com" not in raw
     config.port = 0
     server = EntitlementHTTPServer(config)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -2117,6 +2131,7 @@ def test_activation_saves_binding_and_refresh_updates_expired_entitlement(
         host="127.0.0.1",
         port=0,
         stripe_price_ids=frozenset({"price_monthly"}),
+        stripe_payment_link="plink_full",
     )
     server = EntitlementHTTPServer(cfg)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -2130,6 +2145,10 @@ def test_activation_saves_binding_and_refresh_updates_expired_entitlement(
                     "object": {
                         "customer": "cus_refresh_1",
                         "customer_email": "buyer@example.com",
+                        "mode": "subscription",
+                        "payment_status": "paid",
+                        "payment_link": "plink_full",
+                        "subscription": "sub_refresh_1",
                     }
                 },
             },
@@ -2423,3 +2442,342 @@ def test_mismatched_entitlement_for_ignores_expired_wrong_product_and_covered_se
         mismatched_entitlement_for([expired, unrelated, covered, applicable], **args)
         == applicable
     )
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"mode": "payment", "payment_link": "plink_tip"},
+        {"mode": "payment"},
+        {"payment_status": "unpaid"},
+        {"payment_link": "plink_tip"},
+        {"payment_link": None},
+        {"subscription": None},
+    ],
+)
+def test_unrelated_or_unpaid_checkout_never_binds_or_reassigns(tmp_path, changes):
+    cfg, _ = _service_config(tmp_path)
+    state = ServiceState(cfg.state_path)
+    state.load()
+    event = _checkout_event(subject="stranger@example.org")
+    event["data"]["object"].update(changes)
+    assert not handle_stripe_event(event, config=cfg, state=state)["handled"]
+    assert not cfg.state_path.exists()
+    handle_stripe_event(_checkout_event(), config=cfg, state=state)
+    handle_stripe_event(_subscription_event(), config=cfg, state=state)
+    original = cfg.state_path.read_bytes()
+    assert not handle_stripe_event(event, config=cfg, state=state)["handled"]
+    assert original == cfg.state_path.read_bytes()
+
+
+def test_checkout_binding_replay_price_and_deletion_tie(tmp_path):
+    cfg, _ = _service_config(tmp_path)
+    state = ServiceState(cfg.state_path)
+    state.load()
+
+    def apply(event):
+        return handle_stripe_event(event, config=cfg, state=state)
+
+    checkout = _checkout_event()
+    checkout["data"]["object"]["metadata"]["seat_subject"] = "other@example.org"
+    assert (
+        apply(checkout) == apply(checkout) == {"handled": True, "checkout_bound": True}
+    )
+    assert (
+        apply(_checkout_event(subject="other@example.org"))["reason"]
+        == "conflicting_checkout"
+    )
+    assert apply(_subscription_event(sub_id="sub_wrong"))["retryable"]
+    assert apply(_subscription_event(customer="cus_wrong"))["retryable"]
+    wrong = _subscription_event()
+    wrong["data"]["object"]["items"]["data"][0]["price"]["id"] = "price_unrelated"
+    assert apply(wrong)["reason"] == "unrecognized_price"
+    reloaded = ServiceState(cfg.state_path)
+    reloaded.load()
+    assert not reloaded._data["license_keys"]
+    assert reloaded.checkout_subject("cus_1", "sub_1") == "rick@example.com"
+    assert reloaded.checkout_subject("cus_other", "sub_1") is None
+    assert reloaded.checkout_subject("cus_1", "sub_other") is None
+    event = dict(_subscription_event(), created=42)
+    assert apply(event)["handled"]
+    assert state.subject_for("cus_1") == "rick@example.com"
+    assert not apply(event)["handled"]
+    assert apply(dict(event, type="customer.subscription.deleted"))["revoked"]
+    assert not apply(event)["handled"]
+    assert state.entitlement_for("cus_1") is None
+
+
+def test_checkout_claim_is_time_limited_and_bound_to_one_seat(tmp_path):
+    from factoryline import entitlement_http_server as billing
+
+    state = ServiceState(tmp_path / "state")
+    state.bind_checkout("cus_demo", "sub_demo", "a@example.invalid")
+    session = "cs_live_" + "fixture" * 7
+    obj = {"id": session, "customer": "cus_demo"}
+    billing._prepare_delivery(state, obj, {"created": 1}, "sub_demo")
+    d = state._data["delivery"]
+    assert session not in str(d)
+    assert d["digest"] == billing._checkout_digest(session, " A@example.invalid ")
+    assert d["digest"] != billing._checkout_digest(session, "other@example.invalid")
+    assert not billing._checkout_digest("cs_test_" + "f" * 64, "a@example.invalid")
+    del d["digest"]
+    billing._prepare_delivery(state, obj, {"created": 300}, "sub_demo")
+    assert "digest" not in state._data["delivery"]
+
+
+def _billing_request(db, data, path="/stripe-webhook", *, bad=False):
+    from factoryline import entitlement_http_server as billing
+    from contextlib import nullcontext
+    from unittest.mock import patch
+    import psycopg
+    from io import BytesIO
+
+    raw = json.dumps(data).encode()
+    ts = str(int(time.time()))
+    signature = hmac.new(
+        b"whsec_smoke", ts.encode() + b"." + raw, hashlib.sha256
+    ).hexdigest()
+    env = {
+        "PATH_INFO": path,
+        "HTTP_ORIGIN": "https://code-factory-entitlements.vercel.app",
+        "REQUEST_METHOD": "POST",
+        "wsgi.input": BytesIO(raw),
+        "CONTENT_LENGTH": str(len(raw)),
+        "HTTP_STRIPE_SIGNATURE": f"t={ts},v1={signature if not bad else 'bad'}",
+    }
+    results = []
+    with patch.object(psycopg, "connect", return_value=nullcontext(db)):
+        body = billing.app(env, lambda status, headers: results.append(int(status[:3])))
+    return results[0], json.loads(body[0])
+
+
+def _billing_event(kind, values, ts=1):
+    return {
+        "livemode": True,
+        "type": kind,
+        "created": ts,
+        "data": {"object": {"customer": "cus_test", **values}},
+    }
+
+
+def _billing_exercise(db):
+    from factoryline.enterprise_receipts import verify_entitlement_envelope
+
+    now = int(time.time())
+    obj = {
+        "id": "sub_test",
+        "status": "active",
+        "latest_invoice": "in_1",
+        "items": {
+            "data": [
+                {
+                    "price": {"id": "price_test"},
+                    "quantity": 1,
+                    "current_period_start": now - 30,
+                    "current_period_end": now + 86400,
+                }
+            ]
+        },
+    }
+    checkout = _billing_event(
+        "checkout.session.completed",
+        {
+            "id": "cs_live_" + "fixture" * 7,
+            "payment_link": "plink_test",
+            "subscription": "sub_test",
+            "customer_email": "buyer@example.invalid",
+            "payment_status": "paid",
+            "mode": "subscription",
+        },
+    )
+    checkout["created"] = now
+    claim = {
+        "session": checkout["data"]["object"]["id"],
+        "email": "buyer@example.invalid",
+    }
+    active = _billing_event("customer.subscription.created", obj)
+    assert _billing_request(db, checkout, bad=True)[0] == 400
+    assert _billing_request(db, dict(checkout, livemode=False))[0] == 400
+    assert (
+        _billing_request(
+            db, _billing_event("checkout.session.completed", {"mode": "payment"})
+        )[1]["handled"]
+        is False
+    )
+
+    def invoice(name, sub="sub_test"):
+        return _billing_event(
+            "invoice.paid",
+            {
+                "status": "paid",
+                "amount_paid": 1295,
+                "id": name,
+                "parent": {"subscription_details": {"subscription": sub}},
+            },
+        )
+
+    assert _billing_request(db, active)[1]["handled"]
+    assert _billing_request(db, checkout)[1]["handled"]
+    assert _billing_request(db, claim, "/claim")[0] == 409
+    assert not _billing_request(db, active)[1]["handled"]
+    assert _billing_request(db, invoice("in_other", "sub_other"))[1]["handled"]
+    assert (
+        db.execute("SELECT key_hash FROM pg_temp.cf_billing_v1").fetchone()[0] is None
+    )
+    assert _billing_request(db, invoice("in_1"))[1]["handled"]
+    assert _billing_request(db, invoice("in_1"))[1]["handled"]
+    stored = db.execute("SELECT payload FROM pg_temp.cf_billing_v1").fetchone()[0]
+    assert not stored["license_keys"] and "token_hash" not in stored
+    assert (
+        _billing_request(db, {**claim, "email": "other@example.invalid"}, "/claim")[0]
+        == 409
+    )
+    code, delivered = _billing_request(db, claim, "/claim")
+    assert code == 200
+    key = delivered["license_key"]
+    digest, stored = db.execute(
+        "SELECT key_hash,payload FROM pg_temp.cf_billing_v1"
+    ).fetchone()
+    assert digest == hashlib.sha256(key.encode()).hexdigest()
+    assert key not in json.dumps(stored)
+    assert _billing_request(db, {"license_key": digest}, "/activate")[0] == 404
+    assert _billing_request(db, checkout)[1]["handled"]
+    assert _billing_request(db, claim, "/claim")[0] == 409
+
+    def activate():
+        return _billing_request(db, {"license_key": key}, "/activate")
+
+    status, body = activate()
+    assert status == 200 and key not in json.dumps(body)
+    verified = verify_entitlement_envelope(
+        body["envelope"], trust_root=body["trust_root"]
+    )
+    assert verified.subject == "buyer@example.invalid"
+    obj["items"]["data"][0].update(
+        current_period_start=now, current_period_end=now + 172800
+    )
+    obj["latest_invoice"] = "in_2"
+    assert _billing_request(
+        db, _billing_event("customer.subscription.updated", obj, 2)
+    )[1]["handled"]
+    assert activate()[1]["envelope"] == body["envelope"]
+    assert _billing_request(db, invoice("in_2"))[1]["handled"]
+    assert activate()[1]["envelope"] != body["envelope"]
+    assert _billing_request(
+        db, _billing_event("customer.subscription.deleted", obj, 3)
+    )[1]["handled"]
+    assert not _billing_request(db, active)[1]["handled"]
+    assert activate()[0] == 409
+
+
+def verify_postgres_billing():
+    """Require a dedicated database. Never write test rows to the persistent table."""
+    import psycopg
+    from urllib.parse import urlsplit
+    import os
+    import certifi
+    import base64
+    from unittest.mock import patch
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from factoryline import entitlement_http_server as billing
+
+    if not __debug__:
+        raise RuntimeError("Database checks require assertions")
+    db_url = os.environ["DATABASE_URL"]
+    assert (urlsplit(db_url).hostname or "").endswith(".neon.tech")
+    private = Ed25519PrivateKey.generate().private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    )
+    with psycopg.connect(
+        db_url,
+        connect_timeout=8,
+        sslmode="verify-full",
+        sslrootcert=certifi.where(),
+        prepare_threshold=None,
+    ) as db:
+        db.execute(billing.BILLING_TABLE)
+        db.execute(
+            "CREATE INDEX IF NOT EXISTS cf_delivery_lookup ON cf_billing_v1 ((payload->'delivery'->>'digest'))"
+        )
+        db.execute(
+            billing.BILLING_TABLE.replace(
+                "CREATE TABLE IF NOT EXISTS", "CREATE TEMP TABLE"
+            )
+            + " ON COMMIT DROP"
+        )
+        assert db.execute(
+            "SELECT to_regclass('cf_billing_v1')=to_regclass('pg_temp.cf_billing_v1')"
+        ).fetchone()[0]
+        with patch.dict(
+            os.environ,
+            ISSUER_PEM_B64=base64.b64encode(private).decode(),
+            FULL_SUITE_LINK_ID="plink_test",
+            FULL_SUITE_PRICE_ID="price_test",
+            STRIPE_WEBHOOK_SECRET="whsec_smoke",
+        ):
+            _billing_exercise(db)
+    print(
+        "PASS: PostgreSQL transaction, isolated synthetic signed checkout, tip isolation, out-of-order invoice, replay, single-use delivery, activation, renewal, cancellation. Temporary table dropped."
+    )
+
+
+def test_local_state_migrates_once_and_rejects_tampering(tmp_path):
+    from cryptography.fernet import InvalidToken
+
+    path = tmp_path / "legacy.json"
+    path.write_text(json.dumps({"subjects": {"person": "seat@example.org"}}))
+    state = ServiceState(path)
+    state.load()
+    assert state.subject_for("person") == "seat@example.org"
+    assert b"seat@example.org" not in path.read_bytes()
+    ServiceState(path).load()
+    path.write_bytes(b"{}")
+    with pytest.raises(InvalidToken):
+        ServiceState(path).load()
+
+
+def test_checkout_logs_exclude_buyer_and_provider_ids(tmp_path, caplog):
+    config, _ = _service_config(tmp_path)
+    state = ServiceState(config.state_path)
+    event = _subscription_event()
+    with caplog.at_level("INFO", logger="factoryline.commercial.entitlements"):
+        for row in (
+            event,
+            _checkout_event(),
+            event,
+            dict(event, type="customer.subscription.deleted"),
+        ):
+            handle_stripe_event(row, config=config, state=state)
+    assert "Entitlement issued" in caplog.text
+    assert all(
+        value not in caplog.text for value in ("cus_1", "sub_1", "rick@example.com")
+    )
+
+
+def test_hosted_licence_delivery_contract():
+    import re
+
+    root = ROOT / "deploy" / "entitlements"
+    routes = json.loads((root / "vercel.json").read_bytes())["routes"]
+    for path in ("/activate", "/stripe-webhook", "/claim", "/health"):
+        assert re.fullmatch(routes[0]["src"], path)
+    for path in ("/delivery.html", "/delivery.js"):
+        assert re.fullmatch(routes[1]["src"], path)
+    headers = routes[1]["headers"]
+    assert headers["Referrer-Policy"] == "no-referrer"
+    assert headers["Cache-Control"] == "no-store"
+    assert "connect-src 'self'" in headers["Content-Security-Policy"]
+    assert "psycopg[binary]" in (root / "requirements.txt").read_text()
+    script = (root / "public/delivery.js").read_text(encoding="utf-8")
+    html = (root / "public/delivery.html").read_text(encoding="utf-8")
+    assert all(
+        f'id="{name}"' in html for name in re.findall(r'el\("([^"]+)"\)', script)
+    )
+    assert script.index("history.replaceState") < script.index('fetch("/claim"')
+    assert "localStorage" not in script and "sessionStorage" not in script
+    assert "/delivery.html#session={CHECKOUT_SESSION_ID}" in (
+        ROOT / "docs/commercial-model.md"
+    ).read_text(encoding="utf-8")
