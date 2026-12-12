@@ -761,6 +761,42 @@ def _first_proof_missed(
     return lines
 
 
+def _partition_trials(activation):
+    caught, missed = [], []
+    for row in activation.get("tried") or []:
+        if isinstance(row, dict):
+            (caught if row.get("outcome") == "caught" else missed).append(row)
+    return caught, missed
+
+
+def _retry_base(since):
+    # Keep the ref in a copyable shell command a single argument.
+    return (
+        since
+        if since and re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_./~^-]*", since)
+        else "origin/main"
+    )
+
+
+def _trial_heading(caught: int, total: int) -> list[str]:
+    missed = total - caught
+    strength, color = _strength(caught, total)
+    if missed:
+        title = (
+            f"## 🧪 First Proof · {missed} of {total} deliberate "
+            f"{'break' if total == 1 else 'breaks'} slipped past your tests"
+        )
+    else:
+        title = f"## 🛡️ First Proof · your tests caught every deliberate break ({caught}/{total})"
+    return [
+        title,
+        "",
+        f"![Test strength]({_badge('test strength', strength, color)}) "
+        f"![Caught]({_badge('caught', f'{caught} of {total}', '2ea44f' if not missed else '57606a')})",
+        "",
+    ]
+
+
 def render_first_proof_comment(
     result: dict[str, Any] | None,
     *,
@@ -773,7 +809,8 @@ def render_first_proof_comment(
     header = [FIRST_PROOF_COMMENT_MARKER]
     scope = f" (compared with {_inline(since)})" if since else ""
     activation = (result or {}).get("activation") or {}
-    tried = [row for row in activation.get("tried") or [] if isinstance(row, dict)]
+    successes, missed = _partition_trials(activation)
+    tried = missed + successes
     if skipped_reason or not tried:
         return "\n".join(
             header
@@ -789,47 +826,33 @@ def render_first_proof_comment(
                 "",
             ]
         )
-    total = len(tried)
-    caught = sum(1 for row in tried if row.get("outcome") == "caught")
-    missed = [row for row in tried if row.get("outcome") != "caught"]
-    strength, color = _strength(caught, total)
-    if missed:
-        title = (
-            f"## 🧪 First Proof · {len(missed)} of {total} deliberate "
-            f"{'break' if total == 1 else 'breaks'} slipped past your tests"
-        )
-    else:
-        title = f"## 🛡️ First Proof · your tests caught every deliberate break ({caught}/{total})"
-    lines = header + [
-        title,
-        "",
-        f"![Test strength]({_badge('test strength', strength, color)}) "
-        f"![Caught]({_badge('caught', f'{caught} of {total}', '2ea44f' if not missed else '57606a')})",
-        "",
-        f"> First Proof changed one line in each function this PR touched{scope}, then re-ran the test "
-        "that covers it. **A good test fails when the code breaks.** Your files were not changed.",
-        "",
-        "| | Function | What we broke | Test | Result |",
-        "|---|---|---|---|---|",
-        *[
-            _first_proof_row(row)
-            for row in missed + [r for r in tried if r not in missed]
-        ],
-        "",
-    ]
+    total, caught = len(tried), len(successes)
+    lines = (
+        header
+        + _trial_heading(caught, total)
+        + [
+            f"> First Proof tried a deliberate break in each listed function{scope}, then re-ran the test "
+            "that covers it. **A good test fails when the code breaks.** Your files were not changed.",
+            "",
+            "| | Function | What we broke | Test | Result |",
+            "|---|---|---|---|---|",
+            *map(_first_proof_row, tried),
+            "",
+        ]
+    )
     if missed:
         lines += _first_proof_missed(missed[0], suggestion)
         lines += [
             "**Next:** strengthen the test, then re-check this branch:",
             "",
             "```sh",
-            f"factory first-proof --since {since or 'origin/main'}",
+            f"factory first-proof --since {_retry_base(since)}",
             "```",
             "",
         ]
     else:
         lines += [
-            "Every test that covers your change noticed when its code broke. "
+            "The tests listed above caught the breaks we tried. "
             "That is what a test that guards behaviour looks like.",
             "",
         ]
@@ -843,12 +866,16 @@ def render_first_proof_comment(
             f"[![Share on Reddit]({_badge('share on', 'Reddit', 'FF4500', 'reddit')})]({links['reddit']})",
             "",
         ]
-    limits = [f"- {limit}" for limit in activation.get("scope_limits") or []]
+    return "\n".join(lines + _trial_details(activation, tried))
+
+
+def _trial_details(activation, tried):
+    limits = [f"- {_inline(limit)}" for limit in activation.get("scope_limits") or []]
     receipts = [
         f"- {_inline(row.get('function', ''))}: receipt `{str(row.get('receipt_sha256', ''))[:16]}…`"
         for row in tried
     ]
-    lines += [
+    return [
         "<details><summary>How this works · proof details</summary>",
         "",
         "First Proof makes one small, deterministic change to a line your test executes "
@@ -871,4 +898,3 @@ def render_first_proof_comment(
         "</details>",
         "",
     ]
-    return "\n".join(lines)

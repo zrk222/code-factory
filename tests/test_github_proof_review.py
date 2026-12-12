@@ -2180,6 +2180,9 @@ def test_first_proof_comment_escapes_backticks_and_pipes_from_repository_text():
 
     result = _first_proof_result("hollow")
     result["activation"]["tried"][0]["mutation"]["original"] = "a | `b`"
+    unsafe = render_first_proof_comment(result, since="main; echo injected")
+    assert "factory first-proof --since main;" not in unsafe
+    assert "factory first-proof --since origin/main" in unsafe
     body = render_first_proof_comment(result)
 
     assert "`` a\u00a0\\|\u00a0`b` ``" in body  # table cells keep code on one line

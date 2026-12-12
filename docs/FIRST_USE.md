@@ -211,14 +211,15 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -e . || pip install -r requirements.txt || true
+      # Install your project test dependencies here if needed.
       - uses: zrk222/code-factory/plugins/github-first-proof@main
 ```
 
-No repository variable, label or token setup is needed. Pin `@main` to a release tag
+Run project tests only on runners you trust. Forks get a job summary only. Keep the workflow on the pull_request event. Pin `@main` to a release tag
 or commit SHA once you have tried it.
 
 | Input | Default | What it does |

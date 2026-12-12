@@ -57,15 +57,15 @@ runs:
         FP_SHARE: ${{ inputs.share }}
       run: |
         set -uo pipefail
-        out="$RUNNER_TEMP/first-proof"
-        mkdir -p "$out"
+        out=$(mktemp -d "$RUNNER_TEMP/first-proof.XXXXXXXX") || exit 1
         share_flag=""
         [[ "$FP_SHARE" == "true" ]] || share_flag="--no-share"
-        git fetch --quiet --no-tags origin "$FP_BASE" 2>/dev/null || true
+        git rev-parse --verify --quiet --end-of-options "$FP_BASE^{commit}" >/dev/null ||\
+          git fetch --quiet --no-tags -- origin "$FP_BASE" 2>/dev/null || true
         factory first-proof --root . --since "$FP_BASE" --json \
           --comment-out "$out/comment.md" $share_flag > "$out/result.json" 2> "$out/error.json"
         status=$?
-        python - "$out" "$status" <<'PY'
+        python -I - "$out" "$status" <<'PY'
         import json, os, sys
         from pathlib import Path
 
@@ -83,10 +83,6 @@ runs:
         comment = out / "comment.md"
         if not comment.exists():
             reason = "First Proof could not run on this PR."
-            try:
-                reason += " " + json.loads((out / "error.json").read_text(encoding="utf-8")).get("message", "")
-            except (OSError, json.JSONDecodeError, AttributeError):
-                pass
             from factoryline.github_proof_review import render_first_proof_comment
             comment.write_text(render_first_proof_comment(None, skipped_reason=reason.strip()), encoding="utf-8")
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as handle:
@@ -94,8 +90,11 @@ runs:
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as handle:
             handle.write(comment.read_text(encoding="utf-8") + "\n")
         PY
+        result_status=$?
+        [[ "$result_status" == 0 ]] || exit "$result_status"
+        [[ "$status" == 0 ]] || exit "$status"
     - name: Post the result on the pull request
-      if: inputs.comment == 'true' && github.event.pull_request.number
+      if: inputs.comment == 'true' && github.event.pull_request.number && github.event.pull_request.head.repo.full_name == github.repository
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.github-token }}
@@ -106,8 +105,8 @@ runs:
         set -uo pipefail
         marker='<!-- factoryline-first-proof -->'
         existing=$(gh api "repos/$REPO/issues/$PR/comments" --paginate \
-          --jq ".[] | select(.body | startswith(\"$marker\")) | .id" 2>/dev/null | tail -n 1)
-        payload=$(python -c 'import json,sys; print(json.dumps({"body": open(sys.argv[1], encoding="utf-8").read()}))' "$BODY_FILE")
+          --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$marker\"))) | .id" 2>/dev/null | tail -n 1)
+        payload=$(python -I -c 'import json,sys; print(json.dumps({"body": open(sys.argv[1], encoding="utf-8").read()}))' "$BODY_FILE")
         if [[ -n "$existing" ]]; then
           echo "$payload" | gh api -X PATCH "repos/$REPO/issues/comments/$existing" --input - >/dev/null \
             || echo "::warning::Could not update the First Proof comment; the result is in the job summary."
