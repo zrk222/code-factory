@@ -1,0 +1,603 @@
+{
+  "schema": "factory.q9-offline-aggregate.v1",
+  "date": "2026-12-12",
+  "status": "derived; not part of the registered Q9 result",
+  "scope": "Offline arithmetic over three committed receipts. No scans, advisory sources, fix diffs, model reruns or external tools were used. Later changes (#665-#669) are not reflected.",
+  "inputs_sha256_normalization": "LF line endings",
+  "inputs_sha256": {
+    "fresh-test-plan-q9.json": "9e751adc6bda1d9e6035313786eb3c851eca77497ddaab3f8bd323813ace797c",
+    "heldout-recall-results-20261211-q9-ci.json": "951c1a74071795c8a52117a78102afe757c96797ffb49c52794290e2854b6d94",
+    "heldout-recall-results-20261212-q9-model.json": "9f475342a99ccc70d682e00bd6ba4277f8aba24fe591ed0c7b5fd60652ec3805"
+  },
+  "frozen_design": "hybrid anchors, monolith chunking, widened source scope, one-hop callers and callees, dual-verifier consensus",
+  "denominators": {
+    "rule": "Registered denominators are primary. Static unknown outcomes count as misses.",
+    "q9": {
+      "registered": 102,
+      "scored": 95,
+      "sink_unknown": 7
+    },
+    "postcutoff": {
+      "registered": 29,
+      "scored": 27,
+      "sink_unknown": 2
+    },
+    "repository_disjoint": {
+      "registered": 53,
+      "scored": 50,
+      "unknown_breakdown": null
+    },
+    "model_scored_denominator_valid": false,
+    "model_note": "The receipts do not show that model-arm unscored cases match the static unknowns. Model scored-denominator rates are illustrative only."
+  },
+  "static": {
+    "q9": {
+      "strict_fix_hunk_recall.baseline": {
+        "registered": {
+          "hits": 10,
+          "of": 102,
+          "rate": 0.098,
+          "wilson95": [
+            0.0541,
+            0.1711
+          ]
+        },
+        "scored": {
+          "hits": 10,
+          "of": 95,
+          "rate": 0.1053,
+          "wilson95": [
+            0.0582,
+            0.183
+          ]
+        }
+      },
+      "strict_fix_hunk_recall.sink_coverage": {
+        "registered": {
+          "hits": 57,
+          "of": 102,
+          "rate": 0.5588,
+          "wilson95": [
+            0.4621,
+            0.6513
+          ]
+        },
+        "scored": {
+          "hits": 57,
+          "of": 95,
+          "rate": 0.6,
+          "wilson95": [
+            0.4995,
+            0.6928
+          ]
+        }
+      },
+      "strict_fix_hunk_recall.static_union": {
+        "registered": {
+          "hits": 57,
+          "of": 102,
+          "rate": 0.5588,
+          "wilson95": [
+            0.4621,
+            0.6513
+          ]
+        },
+        "scored": {
+          "hits": 57,
+          "of": 95,
+          "rate": 0.6,
+          "wilson95": [
+            0.4995,
+            0.6928
+          ]
+        }
+      },
+      "deleted_line_recall.baseline": {
+        "registered": {
+          "hits": 8,
+          "of": 102,
+          "rate": 0.0784,
+          "wilson95": [
+            0.0403,
+            0.1472
+          ]
+        },
+        "scored": {
+          "hits": 8,
+          "of": 95,
+          "rate": 0.0842,
+          "wilson95": [
+            0.0433,
+            0.1575
+          ]
+        }
+      },
+      "deleted_line_recall.sink_coverage": {
+        "registered": {
+          "hits": 42,
+          "of": 102,
+          "rate": 0.4118,
+          "wilson95": [
+            0.3212,
+            0.5088
+          ]
+        },
+        "scored": {
+          "hits": 42,
+          "of": 95,
+          "rate": 0.4421,
+          "wilson95": [
+            0.3464,
+            0.5423
+          ]
+        }
+      },
+      "deleted_line_recall.static_union": {
+        "registered": {
+          "hits": 42,
+          "of": 102,
+          "rate": 0.4118,
+          "wilson95": [
+            0.3212,
+            0.5088
+          ]
+        },
+        "scored": {
+          "hits": 42,
+          "of": 95,
+          "rate": 0.4421,
+          "wilson95": [
+            0.3464,
+            0.5423
+          ]
+        }
+      }
+    },
+    "postcutoff": {
+      "strict_fix_hunk_recall.baseline": {
+        "registered": {
+          "hits": 3,
+          "of": 29,
+          "rate": 0.1034,
+          "wilson95": [
+            0.0358,
+            0.2639
+          ]
+        },
+        "scored": {
+          "hits": 3,
+          "of": 27,
+          "rate": 0.1111,
+          "wilson95": [
+            0.0385,
+            0.2806
+          ]
+        }
+      },
+      "strict_fix_hunk_recall.sink_coverage": {
+        "registered": {
+          "hits": 15,
+          "of": 29,
+          "rate": 0.5172,
+          "wilson95": [
+            0.3443,
+            0.6861
+          ]
+        },
+        "scored": {
+          "hits": 15,
+          "of": 27,
+          "rate": 0.5556,
+          "wilson95": [
+            0.3731,
+            0.7241
+          ]
+        }
+      },
+      "strict_fix_hunk_recall.static_union": {
+        "registered": {
+          "hits": 17,
+          "of": 29,
+          "rate": 0.5862,
+          "wilson95": [
+            0.4074,
+            0.7449
+          ]
+        },
+        "scored": {
+          "hits": 17,
+          "of": 27,
+          "rate": 0.6296,
+          "wilson95": [
+            0.4423,
+            0.7847
+          ]
+        }
+      },
+      "deleted_line_recall.baseline": {
+        "registered": {
+          "hits": 3,
+          "of": 29,
+          "rate": 0.1034,
+          "wilson95": [
+            0.0358,
+            0.2639
+          ]
+        },
+        "scored": {
+          "hits": 3,
+          "of": 27,
+          "rate": 0.1111,
+          "wilson95": [
+            0.0385,
+            0.2806
+          ]
+        }
+      },
+      "deleted_line_recall.sink_coverage": {
+        "registered": {
+          "hits": 12,
+          "of": 29,
+          "rate": 0.4138,
+          "wilson95": [
+            0.2551,
+            0.5926
+          ]
+        },
+        "scored": {
+          "hits": 12,
+          "of": 27,
+          "rate": 0.4444,
+          "wilson95": [
+            0.2759,
+            0.6269
+          ]
+        }
+      },
+      "deleted_line_recall.static_union": {
+        "registered": {
+          "hits": 14,
+          "of": 29,
+          "rate": 0.4828,
+          "wilson95": [
+            0.3139,
+            0.6557
+          ]
+        },
+        "scored": {
+          "hits": 14,
+          "of": 27,
+          "rate": 0.5185,
+          "wilson95": [
+            0.3399,
+            0.6926
+          ]
+        }
+      }
+    },
+    "repository_disjoint": {
+      "strict_fix_hunk_recall.baseline": {
+        "registered": {
+          "hits": 5,
+          "of": 53,
+          "rate": 0.0943,
+          "wilson95": [
+            0.041,
+            0.2025
+          ]
+        },
+        "scored": {
+          "hits": 5,
+          "of": 50,
+          "rate": 0.1,
+          "wilson95": [
+            0.0435,
+            0.2136
+          ]
+        }
+      },
+      "strict_fix_hunk_recall.sink_coverage": {
+        "registered": {
+          "hits": 28,
+          "of": 53,
+          "rate": 0.5283,
+          "wilson95": [
+            0.3966,
+            0.6562
+          ]
+        },
+        "scored": {
+          "hits": 28,
+          "of": 50,
+          "rate": 0.56,
+          "wilson95": [
+            0.4231,
+            0.6884
+          ]
+        }
+      },
+      "strict_fix_hunk_recall.static_union": {
+        "registered": {
+          "hits": 28,
+          "of": 53,
+          "rate": 0.5283,
+          "wilson95": [
+            0.3966,
+            0.6562
+          ]
+        },
+        "scored": {
+          "hits": 28,
+          "of": 50,
+          "rate": 0.56,
+          "wilson95": [
+            0.4231,
+            0.6884
+          ]
+        }
+      },
+      "deleted_line_recall.baseline": {
+        "registered": {
+          "hits": 4,
+          "of": 53,
+          "rate": 0.0755,
+          "wilson95": [
+            0.0297,
+            0.1786
+          ]
+        },
+        "scored": {
+          "hits": 4,
+          "of": 50,
+          "rate": 0.08,
+          "wilson95": [
+            0.0315,
+            0.1884
+          ]
+        }
+      },
+      "deleted_line_recall.sink_coverage": {
+        "registered": {
+          "hits": 19,
+          "of": 53,
+          "rate": 0.3585,
+          "wilson95": [
+            0.243,
+            0.4931
+          ]
+        },
+        "scored": {
+          "hits": 19,
+          "of": 50,
+          "rate": 0.38,
+          "wilson95": [
+            0.2586,
+            0.5185
+          ]
+        }
+      },
+      "deleted_line_recall.static_union": {
+        "registered": {
+          "hits": 19,
+          "of": 53,
+          "rate": 0.3585,
+          "wilson95": [
+            0.243,
+            0.4931
+          ]
+        },
+        "scored": {
+          "hits": 19,
+          "of": 50,
+          "rate": 0.38,
+          "wilson95": [
+            0.2586,
+            0.5185
+          ]
+        }
+      }
+    }
+  },
+  "model_recall": {
+    "union_leads": {
+      "registered": {
+        "hits": 85,
+        "of": 102,
+        "rate": 0.8333,
+        "wilson95": [
+          0.7492,
+          0.8933
+        ]
+      },
+      "scored_illustrative": {
+        "hits": 85,
+        "of": 95,
+        "rate": 0.8947,
+        "wilson95": [
+          0.817,
+          0.9418
+        ]
+      }
+    },
+    "hunter_first_pass": {
+      "registered": {
+        "hits": 36,
+        "of": 102,
+        "rate": 0.3529,
+        "wilson95": [
+          0.2671,
+          0.4495
+        ]
+      },
+      "scored_illustrative": {
+        "hits": 36,
+        "of": 95,
+        "rate": 0.3789,
+        "wilson95": [
+          0.2879,
+          0.4794
+        ]
+      }
+    },
+    "hunter_after_caller_pass": {
+      "registered": {
+        "hits": 38,
+        "of": 102,
+        "rate": 0.3725,
+        "wilson95": [
+          0.2849,
+          0.4694
+        ]
+      },
+      "scored_illustrative": {
+        "hits": 38,
+        "of": 95,
+        "rate": 0.4,
+        "wilson95": [
+          0.3072,
+          0.5005
+        ]
+      }
+    },
+    "hunter_consensus": {
+      "registered": {
+        "hits": 24,
+        "of": 102,
+        "rate": 0.2353,
+        "wilson95": [
+          0.1635,
+          0.3263
+        ]
+      },
+      "scored_illustrative": {
+        "hits": 24,
+        "of": 95,
+        "rate": 0.2526,
+        "wilson95": [
+          0.176,
+          0.3484
+        ]
+      }
+    },
+    "router_confirmed": {
+      "registered": {
+        "hits": 4,
+        "of": 102,
+        "rate": 0.0392,
+        "wilson95": [
+          0.0154,
+          0.0965
+        ]
+      },
+      "scored_illustrative": {
+        "hits": 4,
+        "of": 95,
+        "rate": 0.0421,
+        "wilson95": [
+          0.0165,
+          0.1033
+        ]
+      }
+    }
+  },
+  "model_cohorts_missing": [
+    "postcutoff",
+    "repository_disjoint"
+  ],
+  "capped_subsample": {
+    "cases": 40,
+    "per_lane_item_cap": 300,
+    "used_by_registered_metrics": false,
+    "hunter_v5_model_items": 523,
+    "hunter_v5_full_items": 523,
+    "hunter_v5_matches_full_packet": true,
+    "router_goldfish_items_used": null
+  },
+  "alert_compression": {
+    "sink_changed_file_alerts": 2718,
+    "sink_alerts_per_registered_case": 26.6471,
+    "hunter_review_lines": 995,
+    "combined_unique_lines": 93,
+    "sink_alerts_to_unique_lines": 29.23,
+    "review_lines_to_unique_lines": 10.7,
+    "first_pass_tp_yield": {
+      "hits": 172,
+      "of": 995,
+      "rate": 0.1729,
+      "wilson95": [
+        0.1506,
+        0.1976
+      ]
+    },
+    "caller_pass_tp_yield": {
+      "hits": 28,
+      "of": 261,
+      "rate": 0.1073,
+      "wilson95": [
+        0.0753,
+        0.1507
+      ]
+    },
+    "falsifier_tp_of_single_tier": {
+      "hits": 88,
+      "of": 200,
+      "rate": 0.44,
+      "wilson95": [
+        0.373,
+        0.5093
+      ]
+    },
+    "falsifier_tp_of_decided": {
+      "hits": 88,
+      "of": 100,
+      "rate": 0.88,
+      "wilson95": [
+        0.8019,
+        0.93
+      ]
+    }
+  },
+  "precision": {
+    "original_adjudication": {
+      "hits": 92,
+      "of": 93,
+      "rate": 0.9892,
+      "wilson95": [
+        0.9416,
+        0.9981
+      ]
+    },
+    "labeller_agreement_lower_bound": {
+      "hits": 66,
+      "of": 93,
+      "rate": 0.7097,
+      "wilson95": [
+        0.6106,
+        0.7921
+      ],
+      "kind": "derived bound from the same labels; not an independent estimate"
+    },
+    "adjudicated_labels_ruled_tp": 26,
+    "labels_adjudicated": 26,
+    "independent_estimate": null,
+    "human_audit_completed": 0,
+    "human_audit_required": 60
+  },
+  "gaps": {
+    "identical_scope_v4_control": "missing",
+    "model_arm_chance_controls": "pending",
+    "v4_v5_comparison": "pending",
+    "model_versions_pinned": false,
+    "router_goldfish_model": null,
+    "precision_seed_registered": false,
+    "signed_worker": false,
+    "retained_run_evidence_in_repository": false,
+    "billed_cost": null,
+    "time_savings": null
+  },
+  "verdict": {
+    "status": "unverified",
+    "recall": "Union lead point estimate clears 0.80; its Wilson lower bound does not. Consensus recall misses.",
+    "precision": "Adjudicated point estimate clears 0.98; its Wilson lower bound does not. Human calibration pending."
+  }
+}
