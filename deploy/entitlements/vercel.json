@@ -1,0 +1,17 @@
+{
+  "regions": [
+    "iad1"
+  ],
+  "functions": {
+    "api/index.py": {
+      "maxDuration": 15
+    }
+  },
+  "outputDirectory": "public",
+  "routes": [
+    {
+      "src": "/(health|stripe-webhook|activate)$",
+      "dest": "/api/index?route=$1"
+    }
+  ]
+}

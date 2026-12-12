@@ -3,6 +3,9 @@ entrypoint import-closure budget stays small."""
 
 from __future__ import annotations
 
+import base64
+import tempfile
+from urllib.parse import parse_qs
 import hashlib
 import hmac
 import json
@@ -24,7 +27,6 @@ service_logger = logging.getLogger("factoryline.commercial.entitlements")
 
 SIGNATURE_TOLERANCE_SECONDS = 300
 MAX_BODY_BYTES = 1_048_576
-ISSUABLE_SUBSCRIPTION_STATUSES = frozenset({"active", "trialing"})
 
 
 # ---------------------------------------------------------------------------
@@ -95,6 +97,7 @@ class ServiceConfig:
     host: str = "127.0.0.1"
     port: int = 8765
     stripe_price_ids: frozenset[str] = frozenset()
+    stripe_payment_link: str = ""
 
     @classmethod
     def from_env(cls) -> "ServiceConfig":
@@ -109,6 +112,7 @@ class ServiceConfig:
             "FACTORY_ENTITLEMENT_COVERED_MIN",
             "FACTORY_ENTITLEMENT_COVERED_MAX",
             "FACTORY_ENTITLEMENT_STRIPE_PRICE_IDS",
+            "FACTORY_ENTITLEMENT_STRIPE_PAYMENT_LINK",
             "STRIPE_WEBHOOK_SECRET",
         ):
             value = os.environ.get(name, "").strip()
@@ -153,6 +157,7 @@ class ServiceConfig:
             host=os.environ.get("FACTORY_ENTITLEMENT_HOST", "127.0.0.1"),
             port=int(os.environ.get("FACTORY_ENTITLEMENT_PORT", "8765")),
             stripe_price_ids=stripe_price_ids,
+            stripe_payment_link=values["FACTORY_ENTITLEMENT_STRIPE_PAYMENT_LINK"],
         )
 
     def effective_trust_root(self) -> dict[str, Any]:
@@ -268,6 +273,36 @@ class ServiceState:
                 raise
             return key
 
+    def bind_checkout(self, customer: str, subscription: str, subject: str) -> bool:
+        """Bind a named seat once. A duplicate must agree with its original checkout."""
+        with self._lock:
+            bindings = self._data.setdefault("checkout_bindings", {})
+            prior = bindings.get(subscription)
+            if prior:
+                return prior == [customer, subject]
+            if self._data["subjects"].get(customer, subject) != subject:
+                return False
+            if any(
+                c == customer and email != subject for c, email in bindings.values()
+            ):
+                return False
+            self._data["checkout_bindings"] = {
+                **bindings,
+                subscription: [customer, subject],
+            }
+            try:
+                self._save_locked()
+            except BaseException:
+                self._data["checkout_bindings"] = bindings
+                raise
+            return True
+
+    def checkout_subject(self, customer: str, subscription: str) -> str | None:
+        """Only match the customer and subscription from the same paid checkout."""
+        with self._lock:
+            row = self._data.get("checkout_bindings", {}).get(subscription)
+            return row[1] if row and row[0] == customer else None
+
     def record_subject(self, *, customer_id: str, subject: str) -> None:
         """Persist the named seat subject associated with a Stripe customer."""
         with self._lock:
@@ -381,7 +416,10 @@ class ServiceState:
         if active and row.get("deleted"):
             if created is None or created <= int(row.get("deleted_created") or 0):
                 return {"applied": False, "reason": "deletion_wins"}
-        if created is not None and created <= watermark:
+        if created is not None and (
+            created < watermark
+            or (created == watermark and (active or row.get("deleted")))
+        ):
             return {"applied": False, "reason": "stale_event"}
         if active and envelope is None:
             return {"applied": False, "reason": "missing_envelope"}
@@ -400,6 +438,14 @@ class ServiceState:
         row["last_event_created"] = created if created is not None else watermark
         row["deleted"] = False
         row["customer_id"] = customer_id
+        binding = self._data.get("checkout_bindings", {}).get(subscription_id)
+        if binding and customer_id not in self._data["subjects"]:
+            self._data["subjects"][customer_id] = binding[1]
+            self._data["license_keys"][secrets.token_urlsafe(32)] = {
+                "customer_id": customer_id,
+                "subject": binding[1],
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            }
         self._data["entitlements"][subscription_id] = {
             "customer_id": customer_id,
             "envelope": envelope,
@@ -445,6 +491,8 @@ class ServiceState:
             row, watermark = self._subscription_event_row_locked(
                 subscription_id, customer_id
             )
+            if row.get("customer_id") != customer_id:
+                return {"applied": False, "reason": "customer_mismatch"}
             rejection = self._subscription_event_rejection(
                 row,
                 created=created,
@@ -573,7 +621,7 @@ def _subscription_issue_context(
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
     """Validate an issuable subscription before signing any entitlement."""
     status = (obj.get("status") or "").lower()
-    if status not in ISSUABLE_SUBSCRIPTION_STATUSES:
+    if status != "active":
         service_logger.info(
             "subscription %s is not issuable; no entitlement issued",
             _log_value(obj.get("id")),
@@ -587,18 +635,11 @@ def _subscription_issue_context(
             item_error,
         )
         return None, {"handled": False, "reason": item_error}
-    from .enterprise_receipts import normalize_commercial_subject
-
     customer_id = _customer_id(obj.get("customer"))
-    subject = state.subject_for(customer_id) if customer_id else None
-    if customer_id and not subject:
-        sub_meta = obj.get("metadata") or {}
-        sub_subject = normalize_commercial_subject(
-            str(sub_meta.get("seat_subject") or "")
-        )
-        if sub_subject:
-            state.record_subject(customer_id=customer_id, subject=sub_subject)
-            subject = sub_subject
+    subscription = _customer_id(obj.get("id"))
+    if not subscription:
+        return None, {"handled": False, "reason": "missing_subscription"}
+    subject = state.checkout_subject(customer_id, subscription) if customer_id else None
     if not customer_id or not subject:
         service_logger.warning(
             "subscription %s has no known subject; retrying",
@@ -629,29 +670,33 @@ def _subscription_issue_context(
 
 
 def _handle_checkout_completed(
-    obj: dict[str, Any], state: ServiceState
+    obj: dict[str, Any], config: ServiceConfig, state: ServiceState
 ) -> dict[str, Any]:
     from .enterprise_receipts import normalize_commercial_subject
 
+    if obj.get("mode") != "subscription" or obj.get("payment_status") != "paid":
+        return {"handled": False, "reason": "not_paid_subscription"}
+    if (
+        not config.stripe_payment_link
+        or _customer_id(obj.get("payment_link")) != config.stripe_payment_link
+    ):
+        return {"handled": False, "reason": "unrecognized_payment_link"}
+    subscription = _customer_id(obj.get("subscription"))
+    if not subscription:
+        return {"handled": False, "reason": "missing_subscription"}
     customer_id = _customer_id(obj.get("customer"))
-    metadata = obj.get("metadata") or {}
     details = obj.get("customer_details") or {}
     subject = normalize_commercial_subject(
-        str(
-            metadata.get("seat_subject")
-            or details.get("email")
-            or obj.get("customer_email")
-            or ""
-        )
+        str(details.get("email") or obj.get("customer_email") or "")
     )
     if not customer_id or not subject:
         service_logger.warning(
             "checkout.session.completed without customer/subject; ignored"
         )
         return {"handled": False, "reason": "missing_customer_or_subject"}
-    state.mint_license_key(customer_id=customer_id, subject=subject)
-    service_logger.info("license key minted for customer %s", _log_value(customer_id))
-    return {"handled": True, "license_key_issued": True}
+    if not state.bind_checkout(customer_id, subscription, subject):
+        return {"handled": False, "reason": "conflicting_checkout"}
+    return {"handled": True, "checkout_bound": True}
 
 
 def _handle_subscription_changed(
@@ -745,8 +790,11 @@ def handle_stripe_event(
     event_type = event.get("type") or ""
     payload = event.get("data") or {}
     obj = payload.get("object") or {}
-    if event_type == "checkout.session.completed":
-        return _handle_checkout_completed(obj, state)
+    if event_type in {
+        "checkout.session.completed",
+        "checkout.session.async_payment_succeeded",
+    }:
+        return _handle_checkout_completed(obj, config, state)
     if event_type in {"customer.subscription.created", "customer.subscription.updated"}:
         return _handle_subscription_changed(event, event_type, obj, config, state)
     if event_type == "customer.subscription.deleted":
@@ -766,7 +814,7 @@ class _Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length", "0"))
         except (TypeError, ValueError):
             return None, b""
-        if length <= 0 or length > 2_000_000:
+        if length <= 0 or length > MAX_BODY_BYTES:
             return None, b""
         raw = self.rfile.read(length)
         try:
@@ -800,7 +848,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _handle_webhook(self) -> None:
         event, raw = self._read_json()
-        if event is None:
+        if not isinstance(event, dict):
             self._send_json(400, {"error": "invalid_json"})
             return
         signature = self.headers.get("Stripe-Signature") or ""
@@ -880,3 +928,263 @@ def run_service(config: ServiceConfig) -> None:
         pass
     finally:
         server.server_close()
+
+
+# Hosted WSGI adapter. Optional database dependencies load only on POST.
+BILLING_TABLE = """CREATE TABLE IF NOT EXISTS cf_billing_v1 (
+    customer text PRIMARY KEY, key_hash text UNIQUE, payload jsonb NOT NULL
+)"""
+
+
+class _PostgresState(ServiceState):
+    """Only a database transaction may persist changes to this request's state."""
+
+    def _save_locked(self):
+        pass  # Flush exactly once at the end of the transaction.
+
+    def persist(self, db, customer):
+        from psycopg.types.json import Jsonb
+
+        key = next(iter(self._data["license_keys"]), None)
+        digest = hashlib.sha256(key.encode()).hexdigest() if key else None
+        db.execute(
+            "UPDATE cf_billing_v1 SET key_hash=%s, payload=%s WHERE customer=%s",
+            (digest, Jsonb(self._data), customer),
+        )
+
+
+def _billing_config_for(folder):
+    """Install the deployment's signing key only for this request."""
+    path = Path(folder) / "issuer.pem"
+    path.write_bytes(base64.b64decode(os.environ["ISSUER_PEM_B64"], validate=True))
+    return ServiceConfig(
+        signing_key_path=path,
+        keyid="cf-billing-v1",
+        identity="code-factory-entitlements",
+        issuer="https://code-factory-entitlements.vercel.app",
+        covered_min="0.52.7",
+        covered_max="0.53.0",
+        state_path=Path(folder) / "unused",
+        webhook_secret=os.environ["STRIPE_WEBHOOK_SECRET"],
+        stripe_payment_link=os.environ["FULL_SUITE_LINK_ID"],
+        stripe_price_ids=frozenset([os.environ["FULL_SUITE_PRICE_ID"]]),
+    )
+
+
+def _billing_reconcile(state, config, event):
+    """Join three independently delivered Stripe events inside the customer lock."""
+    kind = event["type"]
+    obj = event["data"]["object"]
+    if kind == "invoice.paid":
+        details = (obj.get("parent") or {}).get("subscription_details") or {}
+        sub = _customer_id(details.get("subscription") or obj.get("subscription"))
+        invoice = _customer_id(obj.get("id"))
+        if not (
+            sub
+            and invoice
+            and obj.get("status") == "paid"
+            and obj.get("amount_paid", 0) > 0
+        ):
+            return False
+        invoices = state._data.setdefault("paid_invoices", {})
+        invoices[invoice] = sub
+    elif kind in {"customer.subscription.created", "customer.subscription.updated"}:
+        sub = _customer_id(obj.get("id"))
+        if not sub or not isinstance(event.get("created"), int):
+            return False
+        if obj.get("status") in {"canceled", "unpaid", "paused", "incomplete_expired"}:
+            return _billing_reconcile(
+                state, config, {**event, "type": "customer.subscription.deleted"}
+            )
+        return _billing_stage_subscription(state, config, event, sub)
+    else:
+        result = handle_stripe_event(event, config=config, state=state)
+        if not result["handled"]:
+            return False
+        if kind == "customer.subscription.deleted":
+            state._data.get("pending", {}).pop(obj["id"], None)
+            return True
+        sub = _customer_id(obj.get("subscription"))
+    _billing_issue_if_ready(state, config, sub)
+    return True
+
+
+def _billing_stage_subscription(state, config, event, sub):
+    obj = event["data"]["object"]
+    item, error = _matched_subscription_item(obj, config.stripe_price_ids)
+    if error or obj.get("status") != "active" or item.get("quantity") != 1:
+        return False
+    period = _subscription_period(obj, item)
+    invoice = _customer_id(obj.get("latest_invoice"))
+    if not period or not invoice:
+        return False
+    pending = state._data.setdefault("pending", {})
+    watermark = state._data.get("subscription_state", {}).get(sub, {})
+    if watermark.get("deleted") or event["created"] <= max(
+        watermark.get("last_event_created", -1), pending.get(sub, {}).get("created", -1)
+    ):
+        return False
+    pending[sub] = {
+        "created": event["created"],
+        "invoice": invoice,
+        "customer": _customer_id(obj["customer"]),
+        "period": period,
+        "price": next(iter(config.stripe_price_ids)),
+    }
+    _billing_issue_if_ready(state, config, sub)
+    return True
+
+
+def _billing_issue_if_ready(state, config, sub):
+    entry = state._data.get("pending", {}).get(sub)
+    if not entry or not state.checkout_subject(entry["customer"], sub):
+        return
+    if state._data.get("paid_invoices", {}).get(entry["invoice"]) != sub:
+        return
+    start, end = entry["period"]
+    item = {
+        "quantity": 1,
+        "price": entry["price"],
+        "current_period_start": start,
+        "current_period_end": end,
+    }
+    obj = {
+        "customer": entry["customer"],
+        "id": sub,
+        "status": "active",
+        "items": {"data": [item]},
+    }
+    event = {
+        "type": "customer.subscription.updated",
+        "created": entry["created"],
+        "data": {"object": obj},
+    }
+    result = handle_stripe_event(event, config=config, state=state)
+    if not result["handled"]:
+        raise RuntimeError("Entitlement reconciliation failed")
+    del state._data["pending"][sub]
+
+
+def _billing_apply_event(db, config, event):
+    obj = event.get("data", {}).get("object", {})
+    customer = _customer_id(obj.get("customer"))
+    if not customer or obj.get("mode") == "payment":
+        return 200, {"received": True, "handled": False}
+    state = _PostgresState(config.state_path)
+    db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (customer,))
+    row = db.execute(
+        "SELECT payload FROM cf_billing_v1 WHERE customer=%s", (customer,)
+    ).fetchone()
+    if row:
+        state._data = row[0]
+    handled = _billing_reconcile(state, config, event)
+    if handled:
+        if not row:
+            db.execute(
+                "INSERT INTO cf_billing_v1(customer,payload) VALUES (%s,'{}')",
+                (customer,),
+            )
+        state.persist(db, customer)
+    return 200, {"received": True, "handled": handled}
+
+
+def _billing_activate(db, config, payload):
+    key = payload.get("license_key")
+    if not isinstance(key, str) or not 20 <= len(key) <= 128:
+        return 400, {"error": "license_key_required"}
+    row = db.execute(
+        "SELECT payload FROM cf_billing_v1 WHERE key_hash=%s",
+        (hashlib.sha256(key.encode()).hexdigest(),),
+    ).fetchone()
+    if not row:
+        return 404, {"error": "unknown_license_key"}
+    state = _PostgresState(config.state_path)
+    state._data = row[0]
+    record = state.customer_for_license_key(key)
+    if not record:
+        return 404, {"error": "unknown_license_key"}
+    envelope = state.entitlement_for(record["customer_id"])
+    if not envelope:
+        return 409, {"error": "no_active_entitlement"}
+    return 200, {
+        "envelope": envelope,
+        "subject": record["subject"],
+        "trust_root": config.effective_trust_root(),
+    }
+
+
+def _billing_handle_request(env, path, config):
+    length = int(env.get("CONTENT_LENGTH") or 0)
+    if not 0 < length <= MAX_BODY_BYTES:
+        return 400, {"error": "invalid_length"}
+    raw = env["wsgi.input"].read(length)
+    if path == "/stripe-webhook" and not verify_stripe_signature(
+        payload=raw,
+        signature_header=env.get("HTTP_STRIPE_SIGNATURE", ""),
+        secret=config.webhook_secret,
+    ):
+        return 400, {"error": "invalid_signature"}
+    data = json.loads(raw)
+    if not isinstance(data, dict):
+        return 400, {"error": "invalid_payload"}
+    if path == "/stripe-webhook" and data.get("livemode") is not True:
+        return 400, {"error": "wrong_mode"}
+    import psycopg
+    import certifi
+
+    with psycopg.connect(
+        os.environ["DATABASE_URL"],
+        connect_timeout=5,
+        sslmode="verify-full",
+        sslrootcert=certifi.where(),
+        prepare_threshold=None,
+    ) as db:
+        if path == "/activate":
+            return _billing_activate(db, config, data)
+        return _billing_apply_event(db, config, data)
+
+
+def _billing_dispatch(env):
+    path = env.get("PATH_INFO", "").rstrip("/")
+    if path in ("/api/index", "/api", ""):
+        route = parse_qs(env.get("QUERY_STRING", "")).get("route", [])
+        path = "/" + route[0] if len(route) == 1 else ""
+    if path == "/health" and env["REQUEST_METHOD"] == "GET":
+        return 200, {"status": "running", "product": "code-factory"}
+    if path not in ("/stripe-webhook", "/activate") or env["REQUEST_METHOD"] != "POST":
+        return 404, {"error": "not_found"}
+    if not all(
+        os.getenv(k)
+        for k in (
+            "DATABASE_URL",
+            "ISSUER_PEM_B64",
+            "STRIPE_WEBHOOK_SECRET",
+            "FULL_SUITE_LINK_ID",
+            "FULL_SUITE_PRICE_ID",
+        )
+    ):
+        return 503, {"error": "not_ready"}
+    with tempfile.TemporaryDirectory() as folder:
+        return _billing_handle_request(env, path, _billing_config_for(folder))
+
+
+def app(environ, start_response):
+    """WSGI entry point. Never log request bodies, tokens, exceptions or secrets."""
+    from http import HTTPStatus
+
+    try:
+        status, payload = _billing_dispatch(environ)
+    except (ValueError, UnicodeError, TypeError, AttributeError):
+        status, payload = 400, {"error": "invalid_request"}
+    except Exception:
+        status, payload = 503, {"error": "service_unavailable"}
+    body = json.dumps(payload).encode()
+    start_response(
+        f"{status} {HTTPStatus(status).phrase}",
+        [
+            ("Cache-Control", "no-store"),
+            ("Content-Type", "application/json"),
+            ("Content-Length", str(len(body))),
+        ],
+    )
+    return [body]
