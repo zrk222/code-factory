@@ -1794,11 +1794,13 @@ def test_q9_offline_aggregate_is_derived_from_committed_receipts() -> None:
     precision = aggregate["precision"]
     assert precision["independent_estimate"] is None
     assert precision["human_audit_completed"] == 0
-    assert precision["original_adjudication"]["hits"] == (
-        model["precision"]["combined_adjudicated"]["hits"]
+    assert (
+        precision["original_adjudication"]["hits"]
+        == model["precision"]["combined_adjudicated"]["hits"]
     )
-    assert precision["labeller_agreement_lower_bound"]["hits"] == (
-        model["precision"]["both_labellers_tp"]
+    assert (
+        precision["labeller_agreement_lower_bound"]["hits"]
+        == model["precision"]["both_labellers_tp"]
     )
     assert aggregate["capped_subsample"]["used_by_registered_metrics"] is False
     assert aggregate["capped_subsample"]["hunter_v5_matches_full_packet"] is True
