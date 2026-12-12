@@ -120,6 +120,11 @@ def add_parser(sub: Any) -> None:
     first_proof.add_argument("--out-dir", help="workspace-contained output directory")
     first_proof.add_argument("--json", action="store_true")
     first_proof.add_argument(
+        "--discover",
+        action="store_true",
+        help="list test file hints and proof routes without running project code",
+    )
+    first_proof.add_argument(
         "--comment-out",
         type=Path,
         help="also write a pull-request comment (Markdown) to this file",
@@ -535,10 +540,9 @@ def _first_proof_typescript(args: Any) -> int:
             "require_strict_spec",
         )
     ):
-        print(
-            "--typescript-manifest is a separate First Proof selection", file=sys.stderr
+        return _proof_usage_error(
+            args, "--typescript-manifest is a separate First Proof selection"
         )
-        return 2
     try:
         result = run_first_proof_typescript(
             Path(args.root),
@@ -546,19 +550,17 @@ def _first_proof_typescript(args: Any) -> int:
             out_dir=Path(args.out_dir) if args.out_dir else None,
         )
     except ImportError:
-        print(
+        return _proof_usage_error(
+            args,
             "JavaScript and TypeScript proof needs the Code Factory [factory] extra.",
-            file=sys.stderr,
         )
-        return 2
     except (AdoptionError, KeyError, OSError, TypeError, ValueError) as exc:
         message = (
             str(exc)
             if isinstance(exc, AdoptionError)
             else "Check the workspace and reviewed mutant manifest."
         )
-        print(message, file=sys.stderr)
-        return 2
+        return _proof_usage_error(args, message)
     if args.json:
         print(json.dumps(result, indent=2, sort_keys=True))
     else:
@@ -587,8 +589,9 @@ def _first_proof_native(args: Any) -> int:
             "require_strict_spec",
         )
     ):
-        print("--native-manifest is a separate First Proof selection", file=sys.stderr)
-        return 2
+        return _proof_usage_error(
+            args, "--native-manifest is a separate First Proof selection"
+        )
     try:
         result = run_native_first_proof(
             Path(args.root),
@@ -596,8 +599,7 @@ def _first_proof_native(args: Any) -> int:
             out_dir=Path(args.out_dir) if args.out_dir else None,
         )
     except (E2EProofError, OSError, TypeError, ValueError) as exc:
-        print(f"Native First Proof BLOCKED · {exc}", file=sys.stderr)
-        return 2
+        return _proof_usage_error(args, f"Native First Proof BLOCKED · {exc}")
     if args.json:
         print(json.dumps(result, indent=2, sort_keys=True))
     else:
@@ -749,29 +751,144 @@ def _type_only_assertion(source: str, stmt: Any, fn_name: str) -> str | None:
     return call if call and fn_name in call else None
 
 
+_PROOF_TOOLS = {
+    "JavaScript/TypeScript": ("node", "Node 22 and the factory extra"),
+    "Go": ("go", "Go test"),
+    "Java": ("mvn", "Maven Surefire"),
+    "Kotlin": ("mvn", "Maven Surefire"),
+    "PHP": ("php", "PHPUnit"),
+    "Ruby": ("ruby", "Minitest"),
+    "Rust": ("cargo", "Cargo with a tracked Cargo.lock"),
+    "Swift": ("swift", "SwiftPM XCTest"),
+}
+
+
+def _proof_routes(survey):
+    import shutil
+
+    counts = survey.get("other_language_test_files", {})
+    for language, count in counts.items():
+        tool, requirement = _PROOF_TOOLS[language]
+        js = tool == "node"
+        yield {
+            "language": language,
+            "file_hints": count,
+            "status": "MANIFEST_REQUIRED",
+            "command": "factory first-proof --"
+            + ("typescript" if js else "native")
+            + "-manifest PATH",
+            "requires": requirement
+            if js
+            else f"Trusted Git snapshot and {requirement}",
+            "tool": tool,
+            "on_path": bool(shutil.which(tool)),
+        }
+
+
+def _show_proof_routes(survey):
+    for key, label in (
+        ("omitted_python_files", "pytest files outside the search limit"),
+        ("unreadable_directories", "unreadable directories"),
+        ("unreadable_python_files", "unreadable Python test files"),
+    ):
+        if survey.get(key):
+            print(f"  {survey[key]} {label}")
+    if survey.get("other_language_test_files"):
+        print(
+            "Other test files detected by name. Review a trusted manifest before running:"
+        )
+        for route in _proof_routes(survey):
+            missing = "" if route["on_path"] else f", {route['tool']} missing from PATH"
+            print(
+                f"  {route['language']} ({route['file_hints']})  {route['command']}  [{route['requires']}{missing}]"
+            )
+
+
+def _discover_proof(args):
+    from .adoption import first_proof_survey
+
+    if any(
+        getattr(args, flag, None)
+        for flag in (
+            "mine",
+            "since",
+            "test",
+            "print_hooks",
+            "python",
+            "native_manifest",
+            "typescript_manifest",
+            "t3_checkpoint",
+            "checkpoint_status",
+            "checkpoint_store",
+            "current_mission",
+            "checkpoint_mission",
+            "require_strict_spec",
+            "comment_out",
+            "out_dir",
+        )
+    ):
+        return _proof_usage_error(
+            args, "Use --discover with --root and optional --json only."
+        )
+    root = Path(args.root).resolve()
+    if not root.is_dir():
+        return _proof_usage_error(
+            args, "Choose an existing project folder with --root."
+        )
+    survey = first_proof_survey(root)
+    packet = {
+        "schema": "factory.first-proof.discovery.v1",
+        "executed": False,
+        "discovery": survey,
+        "routes": list(_proof_routes(survey)),
+    }
+    if args.json:
+        print(json.dumps(packet, sort_keys=True))
+    else:
+        print(
+            f"Python test files inspected: {survey['python_test_files']}. No tests ran."
+        )
+        if survey["python_test_files"]:
+            print("  Python  factory first-proof --mine")
+        _show_proof_routes(survey)
+    return 0
+
+
+def _proof_usage_error(args, message):
+    error = {
+        "schema": "factory.first-proof.error.v1",
+        "code": "E_FIRST_PROOF_SELECTION",
+        "message": message,
+    }
+    print(json.dumps(error) if args.json else message, file=sys.stderr)
+    return 2
+
+
+def _print_proof_hooks(args):
+    payload = _agent_hooks_payload()
+    if args.json:
+        print(json.dumps(payload, indent=2))
+    else:
+        print("Post-edit agent hooks (runs `factory first-proof --since HEAD`):")
+        print(
+            f"  Claude Code (.claude/settings.json): {json.dumps(payload['claude_code']['config'])}"
+        )
+        print(
+            f"  Cursor      (.cursor/hooks.json)   : {json.dumps(payload['cursor']['config'])}"
+        )
+        print(f"  Codex       (post-edit)            : {payload['codex']['command']}")
+        print(f"  T3 Code     (t3.json)              : {payload['t3_code']['command']}")
+        print(
+            "  pre-commit  (.pre-commit-hooks.yaml): code-factory-scan, code-factory-janitor, code-factory-first-proof"
+        )
+    return 0
+
+
 def _run_first_proof(args: Any) -> int:
+    if getattr(args, "discover", False):
+        return _discover_proof(args)
     if getattr(args, "print_hooks", False):
-        payload = _agent_hooks_payload()
-        if args.json:
-            print(json.dumps(payload, indent=2))
-        else:
-            print("Post-edit agent hooks (runs `factory first-proof --since HEAD`):")
-            print(
-                f"  Claude Code (.claude/settings.json): {json.dumps(payload['claude_code']['config'])}"
-            )
-            print(
-                f"  Cursor      (.cursor/hooks.json)   : {json.dumps(payload['cursor']['config'])}"
-            )
-            print(
-                f"  Codex       (post-edit)            : {payload['codex']['command']}"
-            )
-            print(
-                f"  T3 Code     (t3.json)              : {payload['t3_code']['command']}"
-            )
-            print(
-                "  pre-commit  (.pre-commit-hooks.yaml): code-factory-scan, code-factory-janitor, code-factory-first-proof"
-            )
-        return 0
+        return _print_proof_hooks(args)
     if getattr(args, "native_manifest", None) and not getattr(
         args, "t3_checkpoint", None
     ):
@@ -852,18 +969,16 @@ def _run_first_proof_on_repo(args: Any) -> int | None:
     """Run the proof on the caller's tests; None means fall back to the sample."""
     from .adoption import AdoptionError
     from .e2e_proof import E2EProofError
-    from .adoption import find_first_proof_candidates, run_first_proof_on_repo
+    from .adoption import run_first_proof_on_repo
 
     since = getattr(args, "since", None)
-    if not args.json and (
-        since or find_first_proof_candidates(Path(args.root).resolve())
-    ):
+    if not args.json:
         note = (
             "" if getattr(args, "from_entry", False) else " Your files are not changed."
         )
         print(
             _paint(
-                "Running your tests on your code and on a deliberately broken copy."
+                "Looking for a pytest test to run against a deliberately broken copy."
                 + note,
                 "dim",
             ),
@@ -883,6 +998,7 @@ def _run_first_proof_on_repo(args: Any) -> int | None:
         print(json.dumps(result, indent=2, sort_keys=True))
     else:
         _print_repo_result(result)
+        _show_proof_routes(result.get("discovery", {}))
     _write_step_summary(_step_summary_lines(result["activation"], since))
     _write_first_proof_comment(args, result, since)
     return 0
@@ -923,20 +1039,30 @@ def _first_proof_repo_error(args: Any, exc: Exception) -> int | None:
     """Report a run that could not finish; None falls back to the sample."""
     code = getattr(exc, "code", "E_FIRST_PROOF_FAILED")
     since = getattr(args, "since", None)
+    survey = getattr(exc, "discovery", {})
+    if code == "E_FIRST_PROOF_INCOMPLETE":
+        _write_first_proof_comment(args, None, since, skipped_reason=str(exc))
     if code == "E_FIRST_PROOF_NO_CHANGED_CANDIDATE":
-        return _first_proof_nothing_changed(args, since)
+        return _first_proof_nothing_changed(args, since, survey)
     if args.json:
         error = {
             "schema": "factory.first-proof.error.v1",
             "code": code,
             "message": str(exc),
         }
+        if survey:
+            error.update(discovery=survey, routes=list(_proof_routes(survey)))
         print(json.dumps(error, indent=2, sort_keys=True), file=sys.stderr)
         return 2
     print(f"Could not run a proof on your tests ({code}): {exc}")
-    if since or getattr(args, "test", None):
+    _show_proof_routes(survey)
+    if since or getattr(args, "test", None) or code == "E_FIRST_PROOF_INCOMPLETE":
         return 2
-    _print_no_candidate_reason(args, code)
+    if survey.get("other_language_test_files"):
+        return 2
+    if code == "E_FIRST_PROOF_NO_CANDIDATE":
+        for line in _no_candidate_lines(Path(args.root).resolve(), survey):
+            print(line)
     print(
         "Showing the built-in sample instead, so you can see what a hollow test looks like."
     )
@@ -944,29 +1070,39 @@ def _first_proof_repo_error(args: Any, exc: Exception) -> int | None:
     return None
 
 
-def _first_proof_nothing_changed(args: Any, since: str | None) -> int:
-    message = f"No test calls a function changed since {since}; nothing to check."
+def _first_proof_nothing_changed(args: Any, since: str | None, survey) -> int:
+    message = f"No eligible pytest test covers a function changed since {since}."
+    if survey.get("other_language_test_files"):
+        message += " Other languages were not tested. Run factory first-proof --discover to see the available routes."
+    if not args.json:
+        _show_proof_routes(survey)
     print(
-        json.dumps({"schema": "factory.first-proof.skipped.v1", "message": message})
+        json.dumps(
+            {
+                "schema": "factory.first-proof.skipped.v1",
+                "message": message,
+                "discovery": survey,
+                "routes": list(_proof_routes(survey)),
+            }
+        )
         if args.json
         else message
     )
     _write_step_summary(["### Test check on this change", "", message])
-    _write_first_proof_comment(args, None, since)
+    _write_first_proof_comment(
+        args,
+        None,
+        since,
+        skipped_reason=message if survey.get("other_language_test_files") else None,
+    )
     return 0
 
 
-def _print_no_candidate_reason(args: Any, code: str) -> None:
-    if code == "E_FIRST_PROOF_NO_CANDIDATE":
-        for line in _no_candidate_lines(Path(args.root).resolve()):
-            print(line)
-
-
-def _no_candidate_lines(root: Path) -> list[str]:
-    """Which tests were seen, why none qualified, and what would qualify."""
+def _no_candidate_lines(root: Path, survey=None) -> list[str]:
+    """Explain automatic pytest discovery separately from manifest-based proofs."""
     from .adoption import first_proof_survey
 
-    survey = first_proof_survey(root)
+    survey = survey or first_proof_survey(root)
     lines = [
         f"Looked at {survey['python_tests']} pytest tests in {survey['python_test_files']} Python test files."
     ]
@@ -981,7 +1117,7 @@ def _no_candidate_lines(root: Path) -> list[str]:
         )
     for language, count in sorted(survey["other_language_test_files"].items()):
         lines.append(
-            f"  {count} {language} test files: first-proof checks Python (pytest) tests only today."
+            f"  {count} {language} test files: first-proof checks Python automatically. Use a reviewed manifest for this language."
         )
     lines.append(
         "A test qualifies when it calls a function defined in this repository, for example"
@@ -2469,6 +2605,25 @@ def _entry_test_summary(candidates: list[dict[str, Any]]) -> str:
     return f"Found {tests} in {where} that {verb} your own functions."
 
 
+def _entry_no_candidate(args, survey):
+    """Keep the sample distinct from missing or incomplete project evidence."""
+    if (
+        survey["other_language_test_files"]
+        or survey["omitted_python_files"]
+        or survey["unreadable_directories"]
+        or survey["unreadable_python_files"]
+    ):
+        print("No project tests ran. Use factory first-proof for the built-in sample.")
+        return 0
+    print("No pytest test here calls a function defined in this folder.")
+    print(
+        "Here is the built-in example instead. To review your code: factory scan --root ."
+    )
+    print()
+    args.mine = False
+    return _run_first_proof(args)
+
+
 def run_entry(
     root: Path,
     *,
@@ -2481,7 +2636,7 @@ def run_entry(
     import argparse
     import os
 
-    from .adoption import find_first_proof_candidates
+    from .adoption import _proof_selection
 
     root = Path(root).resolve()
     if not _entry_allowed(
@@ -2494,7 +2649,8 @@ def run_entry(
         return _returning_screen(root)
     print(_paint("Code Factory checks whether your tests catch real breaks.", "bold"))
     print()
-    candidates = find_first_proof_candidates(root)
+    candidates, survey = _proof_selection(root)
+    _show_proof_routes(survey)
     args = argparse.Namespace(
         root=str(root),
         out_dir=None,
@@ -2504,13 +2660,7 @@ def run_entry(
         from_entry=True,
     )
     if not candidates:
-        print("No pytest test here calls a function defined in this folder.")
-        print(
-            "Here is the built-in example instead. To review your code: factory scan --root ."
-        )
-        print()
-        args.mine = False
-        return _run_first_proof(args)
+        return _entry_no_candidate(args, survey)
     print(_entry_test_summary(candidates))
     try:
         answer = ask(

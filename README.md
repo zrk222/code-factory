@@ -38,6 +38,10 @@ it, and FactoryLine verifies the evidence. [Run the five-brick example](docs/OVE
 By default, Code Factory keeps your source and release decisions local.
 Opt-in model review sends selected code context to the configured provider.
 
+**Working in multiple languages?** Run `factory first-proof --discover` to see
+test file hints, local tools and the next command for each language. Discovery
+never runs project tests. Review each manifest before executing its commands.
+
 Run a reviewed JavaScript or TypeScript proof with the [JavaScript example](examples/first-proof-js)
 or the [TypeScript example](examples/first-proof-ts). Node 22 and the factory extra
 run the test against one declared change in a temporary copy.

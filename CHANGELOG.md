@@ -2,6 +2,8 @@
 
 ## 0.52.8 (2026-12-12)
 
+- First Proof now discovers test files across languages in one walk. Use `factory first-proof --discover` to see prerequisites. Automatic pytest selection checks the requested scope before ranking, reports truncated searches and directs other projects to reviewed manifests.
+
 - Provider routing now checks remaining mission budgets, preserves the strongest tier for high-risk work and retries, and uses one verified mission snapshot per decision.
 - Proof verification streams artifact hashes. Assembly and verification now share stage contracts, and the Janitor release check runs independently of CLI setup.
 - Decoupled receipt, intent and runtime checks from their callers. The largest circular dependency group fell from 99 modules to 47, counting function-local imports.
