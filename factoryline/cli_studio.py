@@ -1113,6 +1113,12 @@ def _live_options(values: list[str]):
     parser.add_argument("--root", type=Path, default=Path.cwd())
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--host", choices=HOSTS, default="terminal")
+    parser.add_argument(
+        "--page",
+        choices=("activity", "appforge"),
+        default="activity",
+        help="viewer page to print: Live activity or AppForge designs",
+    )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
         "--attach", action="store_true", help="start or reuse the local viewer"
@@ -1141,6 +1147,8 @@ def _live_target(root: Path, directory: Path, options, command: list[str]) -> in
                 raise
             print(f"Factory Live: {error}", file=sys.stderr)
         else:
+            if options.page == "appforge":
+                url = url.rsplit("/", 1)[0] + "/appforge"
             print(url, file=sys.stderr if command else sys.stdout, flush=True)
         return (
             _run_live_operation(root, directory, command, options.host)
