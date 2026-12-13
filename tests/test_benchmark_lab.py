@@ -3622,30 +3622,31 @@ def test_confirmation_accounting_rejects_inconsistent_pinned_data(tmp_path, faul
     row = json.loads(target.read_bytes())
     if fault == "manifest":
         manifest.write_text(manifest.read_text().replace("missing", "extra"))
-    elif fault == "scope":
-        row["scope"] = "other"
-    elif fault == "packet":
-        row["inputs"]["packets"] = "0" * 64
-    elif fault == "duplicate":
-        row["lines"] *= 2
-    elif fault == "case":
-        row["lines"][0]["case"] = "outside"
     elif fault == "declaration":
         data["provenance"] = {
             "second_pass_bound_in_original_confirmation_receipts": "yes"
         }
     elif fault == "aggregate":
         data["recall"]["hunter_consensus"]["hits"] = 2
-    elif fault == "membership":
-        row["lines"][0]["line"] = 5
-    elif fault == "flag":
-        row["lines"][0]["fix_hunk"] = 1
-    elif fault == "denominator":
-        row["registered"] = 3
-    elif fault == "consensus":
-        row["disputed"] = 0
+    elif fault == "duplicate":
+        row["lines"] *= 2
+    elif fault in {"case", "membership", "flag"}:
+        field, value = {
+            "case": ("case", "outside"),
+            "membership": ("line", 5),
+            "flag": ("fix_hunk", 1),
+        }[fault]
+        row["lines"][0][field] = value
+    elif fault == "packet":
+        row["inputs"]["packets"] = "0" * 64
     else:
-        row["population"] = 1
+        field, value = {
+            "scope": ("scope", "other"),
+            "denominator": ("registered", 3),
+            "consensus": ("disputed", 0),
+            "precision": ("population", 1),
+        }[fault]
+        row[field] = value
     payload = json.dumps(row).encode()
     target.write_bytes(payload)
     data["sha256"][target.name] = hashlib.sha256(payload).hexdigest()
