@@ -521,6 +521,137 @@ _MOBILE_SPEC = {
 }
 
 
+_EXPO_APP = """import React, { useState } from 'react';
+import { registerRootComponent } from 'expo';
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { expo } from './app.json';
+
+function Focus() {
+  const [note, edit] = useState('');
+  const [done, complete] = useState(false);
+  const ready = note.trim().length > 0;
+  return (
+    <ScrollView contentContainerStyle={s.page} keyboardShouldPersistTaps="handled">
+      <Text style={s.brand}>{expo.name}</Text>
+      <Text accessibilityRole="header" style={s.title}>One thing for today</Text>
+      <View style={s.card}>
+        <Text style={s.label}>Your focus</Text>
+        <TextInput style={s.input} accessibilityLabel="Your focus" multiline maxLength={240}
+          placeholder="What matters most?" placeholderTextColor="#50646a"
+          value={note} onChangeText={text => { edit(text); complete(false); }} />
+        <Pressable accessibilityRole="button" accessibilityState={{ disabled: !ready }}
+          disabled={!ready} onPress={() => complete(!done)}
+          style={({pressed}) => [s.button, { backgroundColor: ready ? '#00624d' : '#52636a', opacity: pressed ? 0.8 : 1 }]}>
+          <Text style={s.cta}>{done ? 'Reopen task' : 'Mark complete'}</Text>
+        </Pressable>
+        <Text accessibilityLiveRegion="polite" style={s.hint}>
+          {done ? 'Done for today.' : 'This draft lasts until you close the app.'}
+        </Text>
+      </View>
+    </ScrollView>
+  );
+}
+const s = StyleSheet.create({
+  page: { flexGrow: 1, backgroundColor: '#10292e', padding: 24, paddingTop: 78 },
+  brand: { color: '#83f1cd', fontSize: 16, fontWeight: '700' },
+  title: { color: '#fff', fontSize: 38, fontWeight: '800', marginVertical: 24 },
+  card: { backgroundColor: '#f8fbf9', padding: 20, borderRadius: 22, gap: 16 },
+  label: { fontSize: 17, color: '#10292e', fontWeight: '700' },
+  input: { color: '#10292e', borderColor: '#627977', borderWidth: 1, borderRadius: 12,
+    padding: 12, fontSize: 18, minHeight: 110, textAlignVertical: 'top' },
+  button: { padding: 16, borderRadius: 12, alignItems: 'center' },
+  cta: { color: '#fff', fontWeight: '700', fontSize: 17 },
+  hint: { color: '#405559', fontSize: 14 },
+});
+registerRootComponent(Focus);
+"""
+
+
+def _expo_manifest(data: dict, name: str) -> dict:
+    candidate = data["candidate"]
+    identifier = candidate["bundle_identifier"]
+    build = candidate["build_number"]
+    if not re.fullmatch(
+        r"[a-zA-Z][a-zA-Z0-9]*(?:[.][a-zA-Z][a-zA-Z0-9]*)+", identifier
+    ):
+        raise ValueError("Choose an iOS and Android compatible bundle identifier")
+    if not re.fullmatch(r"[1-9][0-9]{0,9}", build) or int(build) > 2100000000:
+        raise ValueError("Use a positive Android-compatible integer build number")
+    if not re.fullmatch(r"[0-9]+(?:[.][0-9]+){0,2}", candidate["version"]):
+        raise ValueError("Use a numeric mobile version such as 1.0.0")
+    workflow = _mobile_workflow(None, None, data.get("mobile_workflow"))
+    if workflow and workflow["mobile_workflow"]["framework"] != "expo":
+        raise ValueError("Use appforge init --framework expo for an Expo project")
+    platform = workflow.get("mobile_workflow", {}).get("platform", "both")
+    return {
+        "expo": {
+            "name": name,
+            "slug": identifier.lower().replace(".", "-"),
+            "version": candidate["version"],
+            "platforms": ["ios", "android"] if platform == "both" else [platform],
+            "android": {"package": identifier, "versionCode": int(build)},
+            "ios": {"bundleIdentifier": identifier, "buildNumber": build},
+        }
+    }
+
+
+def create_expo_starter(root: Path, candidate_path: Path, out_dir: Path) -> dict:
+    """Generate source only. Dependency install, signing and store access stay external."""
+    data, source, digest = _candidate_snapshot(root, candidate_path)
+    init = appforge_init_projection(
+        root, inventory=(source.with_name("appforge-init-receipt.json"),)
+    )["latest"]
+    if (
+        not init
+        or init["candidate"] != data["candidate"]
+        or init.get("mobile_workflow") != data.get("mobile_workflow")
+    ):
+        raise ValueError(
+            "Run appforge init and use its matching release-candidate.json"
+        )
+    if not re.fullmatch("[0-9a-f]{40}", data["candidate"]["source_commit"]):
+        raise ValueError("Invalid source commit")
+    mission = init.get("mission")
+    if not isinstance(mission, dict) or not isinstance(mission.get("app_name"), str):
+        raise ValueError("Missing AppForge mission name")
+    manifest = _expo_manifest(data, _text(mission["app_name"], "app_name"))
+    folder = _local(root, out_dir, must_exist=False)
+    folder.mkdir(parents=True, exist_ok=False)
+    _atomic_json(folder / "app.json", manifest)
+    _atomic_json(
+        folder / "package.json",
+        {
+            "name": "appforge-starter",
+            "version": "1.0.0",
+            "private": True,
+            "main": "index.js",
+            "scripts": {"start": "expo start", "export": "expo export"},
+            "dependencies": {
+                "expo": "58.1.3",
+                "react": "19.3.0",
+                "react-native": "0.88.2",
+            },
+        },
+    )
+    (folder / "index.js").write_text(_EXPO_APP, encoding="utf-8", newline="\n")
+    result = {
+        "schema": "factory.appforge.expo-starter.v1",
+        "marker": "APPFORGE_EXPO_SOURCE_WRITTEN",
+        "candidate_sha256": digest,
+        "init_receipt_sha256": init["receipt_sha256"],
+        "files": {
+            f: hashlib.sha256((folder / f).read_bytes()).hexdigest()
+            for f in ("index.js", "app.json", "package.json")
+        },
+        "project_path": folder.relative_to(root).as_posix(),
+        "receipt_path": (folder / "starter-receipt.json").relative_to(root).as_posix(),
+        "next_action": "In the output directory run npm install, then npm start. Device and release checks remain open.",
+        "authority": {**AUTHORITY, "native_build": False, "store_submission": False},
+    }
+    _atomic_json(folder / "starter-receipt.json", result)
+    return result
+
+
 def _write_mobile_kit(
     root: Path,
     destination: Path,

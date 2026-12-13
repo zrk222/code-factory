@@ -550,6 +550,7 @@ _SCRIPT_LANGUAGE_SUFFIXES = {
 # `factory appforge <short>` reuses the `factory revenue <long>` parser and handler.
 APPFORGE_SHORT_NAMES = {
     "init": "appforge-init",
+    "build": "appforge-build",
     "design": "appforge-design",
     "kit": "evidence-kit",
     "status": "appforge-status",

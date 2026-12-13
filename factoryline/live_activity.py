@@ -407,6 +407,7 @@ BRIDGE_ACTIONS = frozenset(
 OPERATIONS = {
     *BRIDGE_ACTIONS,
     "assemble",
+    "build",
     "architecture",
     "efficiency",
     "guard",
@@ -978,6 +979,11 @@ def live_view_snapshot(root: Path) -> dict[str, Any]:
         row for path in paths if (row := _operation_view(path, now)) is not None
     ]
     operations.sort(key=lambda row: row["status"] != "running")
+    # Split the reporting lane for display only. It is never a launchable binary.
+    for row in operations:
+        if row["brick"] == "factory" and row["action"] in BRIDGE_ACTIONS:
+            row["brick"] = "redteam"
+            row.pop("current_file", None)
     activity = _command_activity(operations)
     window = int(time.monotonic()) // 5
     workspace = root.resolve()
@@ -986,12 +992,7 @@ def live_view_snapshot(root: Path) -> dict[str, Any]:
         "operations": operations[:24],
         "redteam": {
             "latest": next(
-                (
-                    row
-                    for row in operations
-                    if row["action"] in BRIDGE_ACTIONS and row["brick"] == "factory"
-                ),
-                None,
+                (row for row in operations if row["brick"] == "redteam"), None
             ),
             "brief": _bridge_report(workspace),
         },

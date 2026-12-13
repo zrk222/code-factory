@@ -365,7 +365,11 @@ def _muse_evidence(
         return None, {
             "ok": False,
             "marker": "MUSE_SCOPE_INCOMPLETE",
-            "reason": "Complete the declared Muse audit reads.",
+            "reason": (
+                "Supply signed reads that match the approved Muse expected output."
+                if result["schema"] == "factory.muse.proof.v1"
+                else "Complete the declared Muse audit reads."
+            ),
             "coverage": result,
         }
     return _sha(result), None

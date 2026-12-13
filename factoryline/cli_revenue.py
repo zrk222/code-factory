@@ -160,6 +160,17 @@ def add_parser(sub: Any) -> None:
         "--framework", choices=("native", "flutter", "kmp", "expo")
     )
     revenue_evidence_kit.add_argument("--json", action="store_true")
+    mobile_build = revenue_sub.add_parser(
+        "appforge-build",
+        help="build a local Android debug APK or generate an Expo starter",
+    )
+    mobile_build.add_argument("--root", default=".")
+    mobile_build.add_argument("--candidate", required=True)
+    mobile_build.add_argument(
+        "--out-dir", required=True, help="new workspace directory"
+    )
+    mobile_build.add_argument("--target", required=True, choices=("android", "expo"))
+    mobile_build.add_argument("--json", action="store_true")
     revenue_appforge_init = revenue_sub.add_parser(
         "appforge-init",
         help="capture a user-supplied AppForge mission and exact candidate before design or evidence collection",
@@ -495,7 +506,7 @@ def _default_stage_inputs(revenue_sub: Any) -> None:
 def _add_appforge_group(sub: Any, revenue_sub: Any) -> None:
     appforge = sub.add_parser(
         "appforge",
-        help="AppForge iOS delivery stages (same commands as factory revenue appforge-*)",
+        help="Build and verify mobile apps with AppForge",
     )
     group = appforge.add_subparsers(required=True, dest="appforge_cmd")
     helps = {action.dest: action.help for action in revenue_sub._choices_actions}
@@ -870,6 +881,18 @@ def _command_evidence_kit(args: Any, root: Path) -> dict:
     return payload
 
 
+def _command_appforge_build(args: Any, root: Path) -> dict:
+    from .appforge_evidence_kit import create_expo_starter, _local
+
+    candidate = _local(root, Path(args.candidate))
+    destination = _local(root, Path(args.out_dir), must_exist=False)
+    if args.target == "expo":
+        return create_expo_starter(root, candidate, destination)
+    from .appforge_native_surface import build_android_app
+
+    return build_android_app(root, candidate, destination)
+
+
 def _command_appforge_init(args: Any, root: Path) -> dict:
     from .appforge_evidence_kit import initialize_appforge
 
@@ -1068,12 +1091,23 @@ _COMMANDS = {
     "appforge-outcomes": _command_appforge_outcomes,
     "appforge-device-first-proof": _command_appforge_device_first_proof,
     "evidence-kit": _command_evidence_kit,
+    "appforge-build": _command_appforge_build,
     "appforge-init": _command_appforge_init,
     "appforge-status": _command_appforge_status,
     "appforge-next": _command_appforge_next,
     "appforge-advance": _command_appforge_advance,
     "appforge-design": _command_appforge_design,
 }
+
+
+def _render_mobile_build(payload: dict) -> None:
+    print(payload["marker"])
+    print(f"Output      {payload.get('apk_path') or payload['project_path']}")
+    print(f"Receipt     {payload['receipt_path']}")
+    print(
+        payload.get("next_action")
+        or "Test this debug APK on a dedicated device before collecting release evidence."
+    )
 
 
 def _render_text_command(command: str, payload: dict, root: Path | None = None) -> None:
@@ -1206,6 +1240,8 @@ def run(args: Any) -> int:
         return 2
     if args.json:
         print(json.dumps(payload, indent=2, sort_keys=True))
+    elif args.revenue_cmd == "appforge-build":
+        _render_mobile_build(payload)
     else:
         _render_text_command(args.revenue_cmd, payload, root)
     return 0 if payload.get("ok", True) else 1

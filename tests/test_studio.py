@@ -3651,6 +3651,38 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
                     f"src/{brick}.py"
                 )
 
+            reporting = page.locator('[data-brick="redteam"]')
+            job = {
+                "brick": "redteam",
+                "action": "redteam-report",
+                "status": "running",
+                "host": "codex",
+                "elapsed_ms": 250,
+            }
+            snapshot["active_by_brick"]["redteam"] = job
+            snapshot["operations"] = [job]
+            snapshot["redteam"]["latest"] = job
+            page.evaluate("clearTimeout(timer); poll()")
+            expect(reporting).to_have_attribute("data-running", "true")
+            expect(reporting).not_to_have_css("transform", "none")
+            expect(reporting).to_contain_text("Report retrieval")
+            expect(page.locator("#running-count")).to_have_text("7")
+            page.keyboard.press("7")
+            expect(reporting).to_have_attribute("aria-pressed", "true")
+            expect(page.locator("#brick-work")).to_contain_text("Report retrieval")
+            expect(page.locator("#brick-work")).to_contain_text("Codex")
+            page.set_viewport_size({"width": 360, "height": 820})
+            assert reporting.evaluate("el => el.scrollWidth <= el.clientWidth")
+            page.set_viewport_size({"width": 1280, "height": 900})
+            snapshot["latest_by_brick"]["redteam"] = snapshot["active_by_brick"].pop(
+                "redteam"
+            )
+            for code, expected in [(4, "error"), (0, "complete")]:
+                job.update(status="finished", exit_code=code)
+                page.evaluate("clearTimeout(timer); poll()")
+                expect(reporting).to_have_attribute("data-state", expected)
+                expect(reporting).to_have_css("transform", "none")
+                expect(reporting).to_contain_text("Security reports")
             page.keyboard.press("2")
             expect(cards[1]).to_have_attribute("aria-pressed", "true")
             cards[0].focus()
@@ -3950,6 +3982,30 @@ def test_live_token_savings_ignores_unknown_pairs_and_refreshes(tmp_path):
     }
 
 
+def test_live_reporting_is_independent_and_display_only(tmp_path):
+    from factoryline.live_activity import (
+        BRICKS,
+        BRIDGE_ACTIONS,
+        LiveOperation,
+        live_directory,
+        live_view_snapshot,
+    )
+
+    assert "redteam" not in BRICKS
+    directory = live_directory(tmp_path, create=True)
+    LiveOperation(directory, "factory", "scan", "codex")
+    for action in sorted(BRIDGE_ACTIONS):
+        op = LiveOperation(directory, "factory", action, "codex")
+        snap = live_view_snapshot(tmp_path)
+        active = snap["active_by_brick"]
+        assert active["factory"]["action"] == "scan"
+        assert active["redteam"] == snap["redteam"]["latest"]
+        assert active["redteam"]["action"] == action
+        assert "current_file" not in active["redteam"]
+        op.record(status="finished", exit_code=0)
+    assert set(live_view_snapshot(tmp_path)["active_by_brick"]) == {"factory"}
+
+
 def test_live_pane_runs_current_svg_states_and_denies_studio_post(tmp_path):
     import http.client
     import re
@@ -3990,8 +4046,11 @@ def test_live_pane_runs_current_svg_states_and_denies_studio_post(tmp_path):
         try:
             connection.request("GET", "/activity")
             body = connection.getresponse().read().decode()
-            assert set(re.findall(r'data-brick="([a-z]+)"', body)) == set(BRICKS)
-            assert body.count('<svg class="glyph"') == len(BRICKS)
+            assert set(re.findall(r'data-brick="([a-z]+)"', body)) == {
+                *BRICKS,
+                "redteam",
+            }
+            assert body.count('<svg class="glyph"') == len(BRICKS) + 1
             assert "prefers-reduced-motion" in body
             assert 'id="resolved-count"' in body
             assert 'id="tokens-saved">Not measured' in body

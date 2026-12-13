@@ -15,11 +15,18 @@ from .contract import write_atomic_json
 from datetime import datetime
 from pathlib import Path
 import hashlib
+import json
+import os
 import re
+import shutil
+import subprocess
+import tempfile
 from typing import Any
+from xml.sax.saxutils import escape
+from zipfile import ZIP_DEFLATED, ZipFile
 from xml.etree import ElementTree
 
-from .appforge_evidence_kit import _read_candidate
+from .appforge_evidence_kit import _candidate_snapshot, _read_candidate
 from .revenueforge import _artifact_local, _artifact_json
 from .revenueforge import AUTHORITY, RevenueForgeError
 from . import canonical_json_compat_bytes as _canonical  # noqa: F401 - module encoder contract
@@ -59,6 +66,507 @@ ADAPTIVE_APIS = (
     "GeometryReader",
 )
 FORBIDDEN_SCREEN_GEOMETRY = ("UIScreen.main.bounds", "UIApplication.shared.windows")
+
+_ANDROID_DEBUG_ACTIVITY = r"""package __PACKAGE__;
+
+import android.app.Activity;
+import android.content.SharedPreferences;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Bundle;
+import android.text.InputFilter;
+import android.view.View;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import android.widget.*;
+
+public final class FocusActivity extends Activity {
+    private static final int PAPER = 0xfff2f4ef, INK = 0xff18312a, GREEN = 0xff226045;
+
+    @Override public void onCreate(Bundle state) {
+        super.onCreate(state);
+        SharedPreferences prefs = getSharedPreferences("focus", MODE_PRIVATE);
+        getWindow().setDecorFitsSystemWindows(false);
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setBackgroundColor(PAPER);
+        scroll.setOnApplyWindowInsetsListener((view, insets) -> {
+            android.graphics.Insets bars = insets.getInsets(
+                WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout() |
+                WindowInsets.Type.ime());
+            view.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+            return insets;
+        });
+        LinearLayout layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        layout.setPadding(dp(26), dp(34), dp(26), dp(32));
+        scroll.addView(layout);
+        setContentView(scroll);
+        scroll.post(() -> {
+            WindowInsetsController controller = scroll.getWindowInsetsController();
+            int lightBars = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+            if (controller != null) controller.setSystemBarsAppearance(lightBars, lightBars);
+        });
+
+        label(layout, getApplicationInfo().loadLabel(getPackageManager()).toString(), 16, true);
+        label(layout, "Make time for\none thing.", 38, true);
+        label(layout, "Choose one task. Save it here and mark it done when it is finished.", 17, false);
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(18), dp(14), dp(18), dp(16));
+        GradientDrawable surface = new GradientDrawable();
+        surface.setColor(Color.WHITE);
+        surface.setCornerRadius(dp(22));
+        card.setBackground(surface);
+        layout.addView(card);
+        TextView prompt = label(card, "My focus", 19, true);
+        EditText input = new EditText(this);
+        input.setId(View.generateViewId());
+        prompt.setLabelFor(input.getId());
+        input.setHint("e.g. Plan tomorrow");
+        input.setTextColor(INK);
+        input.setTextSize(18);
+        input.setSingleLine(true);
+        input.setFilters(new InputFilter[] { new InputFilter.LengthFilter(160) });
+        input.setText(prefs.getString("task", ""));
+        card.addView(input);
+        Button save = new Button(this);
+        save.setText("Save focus");
+        save.setTextColor(Color.WHITE);
+        save.setBackgroundTintList(android.content.res.ColorStateList.valueOf(GREEN));
+        card.addView(save);
+        CheckBox done = new CheckBox(this);
+        done.setText("Mark as done");
+        done.setTextColor(INK);
+        done.setMinHeight(dp(48));
+        done.setChecked(prefs.getBoolean("done", false));
+        done.setEnabled(!prefs.getString("task", "").isEmpty());
+        card.addView(done);
+        TextView status = label(card, done.isChecked() ? "Focus complete" : "", 16, false);
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        done.setOnCheckedChangeListener((button, checked) -> {
+            prefs.edit().putBoolean("done", checked).apply();
+            status.setText(checked ? "Focus complete" : "Focus saved");
+        });
+        save.setOnClickListener(view -> {
+            String task = input.getText().toString().trim();
+            if (task.isEmpty()) {
+                input.setError("Enter a task to save");
+                return;
+            }
+            if (!task.equals(prefs.getString("task", ""))) done.setChecked(false);
+            prefs.edit().putString("task", task).apply();
+            done.setEnabled(true);
+            status.setText(done.isChecked() ? "Focus complete" : "Focus saved");
+        });
+        scroll.setFocusableInTouchMode(true);
+        scroll.requestFocus();
+    }
+
+    private TextView label(LinearLayout layout, String text, int size, boolean bold) {
+        TextView label = new TextView(this);
+        label.setText(text);
+        label.setTextColor(INK);
+        label.setTextSize(size);
+        label.setPadding(0, 0, 0, dp(12));
+        if (bold) label.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        layout.addView(label);
+        return label;
+    }
+
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+}
+"""
+
+_SDK_API = "35"
+_SDK_TOOLS = "35.0.0"
+_MIN_ANDROID_API = "30"
+
+
+def _android_build_error(message: str) -> RevenueForgeError:
+    return RevenueForgeError("APPFORGE_ANDROID_BUILD_FAILED", message)
+
+
+def _android_command(stage: str, *args: str | Path) -> str:
+    try:
+        result = subprocess.run(
+            [str(arg) for arg in args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=120,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise _android_build_error(
+            f"{stage} could not complete: {type(exc).__name__}"
+        ) from exc
+    if result.returncode:
+        detail = (result.stderr or result.stdout).strip()[-2000:]
+        raise _android_build_error(f"{stage} exited {result.returncode}: {detail}")
+    return result.stdout
+
+
+def _android_toolchain() -> dict[str, Path]:
+    sdk_home = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT")
+    if not sdk_home:
+        raise _android_build_error("Set ANDROID_HOME to a local Android SDK.")
+    sdk = Path(sdk_home).resolve()
+    tools = sdk / "build-tools" / _SDK_TOOLS
+    suffix = ".exe" if os.name == "nt" else ""
+    result = {
+        "android": sdk / "platforms" / f"android-{_SDK_API}" / "android.jar",
+        "aapt": tools / f"aapt{suffix}",
+        "aapt2": tools / f"aapt2{suffix}",
+        "zipalign": tools / f"zipalign{suffix}",
+        "d8": tools / "lib" / "d8.jar",
+        "apksigner": tools / "lib" / "apksigner.jar",
+    }
+    java_home = os.environ.get("JAVA_HOME")
+    for tool in ("java", "javac", "keytool"):
+        executable = f"{tool}{suffix}"
+        found = (
+            Path(java_home) / "bin" / executable
+            if java_home
+            else shutil.which(executable)
+        )
+        if not found:
+            raise _android_build_error(f"Set JAVA_HOME to a local JDK with {tool}.")
+        result[tool] = Path(found).resolve()
+    missing = [str(path) for path in result.values() if not path.is_file()]
+    if missing:
+        raise _android_build_error(
+            f"Local Android toolchain files missing: {', '.join(missing)}"
+        )
+    return result
+
+
+def _android_debug_sources(
+    stage: Path, package: str, version: str, build: str, app_name: str
+) -> tuple[Path, Path, Path]:
+    manifest = stage / "AndroidManifest.xml"
+    manifest.write_text(
+        f'<manifest xmlns:android="http://schemas.android.com/apk/res/android" '
+        f'package="{package}" android:versionCode="{build}" android:versionName="{version}">\n'
+        '  <application android:label="@string/app_name" android:allowBackup="false" '
+        'android:debuggable="true" android:theme="@android:style/Theme.Material.Light.NoActionBar">\n'
+        '    <activity android:name=".FocusActivity" android:exported="true" '
+        'android:windowSoftInputMode="adjustResize">\n'
+        '      <intent-filter><action android:name="android.intent.action.MAIN"/>'
+        '<category android:name="android.intent.category.LAUNCHER"/></intent-filter>\n'
+        "    </activity>\n  </application>\n</manifest>\n",
+        encoding="utf-8",
+    )
+    strings = stage / "res" / "values" / "strings.xml"
+    strings.parent.mkdir(parents=True)
+    label = app_name.replace("\\", "\\\\").replace('"', '\\"')
+    label = " ".join(label.split())
+    strings.write_text(
+        f'<resources><string name="app_name">"{escape(label)}"</string></resources>\n',
+        encoding="utf-8",
+    )
+    activity = stage / "FocusActivity.java"
+    activity.write_text(
+        _ANDROID_DEBUG_ACTIVITY.replace("__PACKAGE__", package), encoding="utf-8"
+    )
+    return manifest, strings, activity
+
+
+def _android_compile(
+    stage: Path, tools: dict[str, Path], sources: tuple[Path, Path, Path]
+) -> Path:
+    manifest, _, activity = sources
+    compiled, unsigned, aligned, signed = (
+        stage / name
+        for name in ("res.zip", "unsigned.apk", "aligned.apk", "app-debug.apk")
+    )
+    classes = stage / "classes"
+    classes.mkdir()
+    _android_command(
+        "Compile Android resources",
+        tools["aapt2"],
+        "compile",
+        "--dir",
+        stage / "res",
+        "-o",
+        compiled,
+    )
+    _android_command(
+        "Link Android resources",
+        tools["aapt2"],
+        "link",
+        "-I",
+        tools["android"],
+        "--manifest",
+        manifest,
+        "--min-sdk-version",
+        _MIN_ANDROID_API,
+        "--target-sdk-version",
+        _SDK_API,
+        "-o",
+        unsigned,
+        compiled,
+    )
+    _android_command(
+        "Compile Java activity",
+        tools["javac"],
+        "--release",
+        "8",
+        "-encoding",
+        "UTF-8",
+        "-classpath",
+        tools["android"],
+        "-d",
+        classes,
+        activity,
+    )
+    _android_command(
+        "Compile Dalvik bytecode",
+        tools["java"],
+        "-cp",
+        tools["d8"],
+        "com.android.tools.r8.D8",
+        "--lib",
+        tools["android"],
+        "--min-api",
+        _MIN_ANDROID_API,
+        "--output",
+        stage,
+        *sorted(classes.rglob("*.class")),
+    )
+    with ZipFile(unsigned, "a", compression=ZIP_DEFLATED) as apk:
+        apk.write(stage / "classes.dex", "classes.dex")
+    _android_command("Align Android APK", tools["zipalign"], "4", unsigned, aligned)
+    keystore = stage / "debug.p12"
+    # This disposable Android Debug key stays in the build scratch directory.
+    _android_command(
+        "Generate debug signing key",
+        tools["keytool"],
+        "-genkeypair",
+        "-keystore",
+        keystore,
+        "-storetype",
+        "PKCS12",
+        "-storepass",
+        "android",
+        "-keypass",
+        "android",
+        "-alias",
+        "androiddebugkey",
+        "-dname",
+        "CN=Android Debug,O=Android,C=US",
+        "-keyalg",
+        "RSA",
+        "-keysize",
+        "2048",
+        "-validity",
+        "365",
+        "-noprompt",
+    )
+    _android_command(
+        "Sign debug Android APK",
+        tools["java"],
+        "-jar",
+        tools["apksigner"],
+        "sign",
+        "--ks",
+        keystore,
+        "--ks-pass",
+        "pass:android",
+        "--out",
+        signed,
+        aligned,
+    )
+    return signed
+
+
+def _android_apk_readback(
+    apk: Path, tools: dict[str, Path], package: str, version: str, build: str
+) -> dict[str, Any]:
+    _android_command("Verify Android APK alignment", tools["zipalign"], "-c", "4", apk)
+    _android_command(
+        "Verify debug APK signature",
+        tools["java"],
+        "-jar",
+        tools["apksigner"],
+        "verify",
+        apk,
+    )
+    badging = _android_command(
+        "Read Android APK metadata", tools["aapt"], "dump", "badging", apk
+    )
+    required = (
+        f"package: name='{package}' versionCode='{build}' versionName='{version}' ",
+        f"launchable-activity: name='{package}.FocusActivity' ",
+    )
+    if (
+        not all(
+            any(line.startswith(value) for line in badging.splitlines())
+            for value in required
+        )
+        or "application-debuggable" not in badging.splitlines()
+        or any(line.startswith("uses-permission") for line in badging.splitlines())
+    ):
+        raise _android_build_error(
+            "APK metadata did not match the offline debug candidate."
+        )
+    with ZipFile(apk) as archive:
+        if archive.testzip() or not {
+            "AndroidManifest.xml",
+            "classes.dex",
+            "resources.arsc",
+        }.issubset(archive.namelist()):
+            raise _android_build_error(
+                "APK payload failed package integrity verification."
+            )
+    return {
+        "signature": "debug_verified",
+        "alignment": "verified",
+        "application_id": package,
+        "version_name": version,
+        "version_code": int(build),
+        "launch_activity": f"{package}.FocusActivity",
+        "permissions": [],
+        "min_android_api": int(_MIN_ANDROID_API),
+        "target_android_api": int(_SDK_API),
+        "build_tools": _SDK_TOOLS,
+    }
+
+
+def _android_candidate_metadata(value: dict[str, Any]) -> tuple[str, str, str]:
+    candidate = value["candidate"]
+    workflow = value.get("mobile_workflow", {"platform": "both", "framework": "native"})
+    if (
+        not isinstance(workflow, dict)
+        or workflow.get("platform") not in ("android", "both")
+        or workflow.get("framework") != "native"
+    ):
+        raise _android_build_error("Candidate must select the native Android workflow.")
+    package, version, build = (
+        candidate[key] for key in ("bundle_identifier", "version", "build_number")
+    )
+    if (
+        not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+", package)
+        or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.+_-]{0,63}", version)
+        or not re.fullmatch(r"[1-9][0-9]{0,9}", build)
+        or int(build) > 2_100_000_000
+    ):
+        raise _android_build_error(
+            "Candidate needs a valid Android package, version and version code."
+        )
+    if not re.fullmatch(r"[0-9a-fA-F]{40}", candidate["source_commit"]):
+        raise _android_build_error("Candidate needs a 40-character source commit SHA.")
+    return package, version, build
+
+
+def _android_name_and_brief(
+    workspace: Path, candidate_file: Path
+) -> tuple[str, dict[str, str] | None]:
+    brief = candidate_file.with_name("appforge-design-brief.json")
+    if not (brief.exists() or brief.is_symlink()):
+        return "Daily Focus", None
+    brief = _artifact_local(workspace, brief, "APPFORGE_ANDROID_BUILD")
+    with brief.open("rb") as source:
+        brief_bytes = source.read(MAX_BYTES + 1)
+    try:
+        if len(brief_bytes) > MAX_BYTES:
+            raise ValueError("Overlong design brief")
+        content = json.loads(brief_bytes)
+        if not isinstance(content, dict) or not isinstance(
+            content.get("app_name"), str
+        ):
+            raise ValueError("Missing app name")
+        app_name = content["app_name"].strip()
+        if (
+            not app_name
+            or len(app_name) > 80
+            or any(ord(char) < 32 or 0xD800 <= ord(char) <= 0xDFFF for char in app_name)
+        ):
+            raise ValueError("Invalid app name")
+    except (UnicodeError, ValueError) as exc:
+        raise _android_build_error(
+            "Design brief needs a valid app name of up to 80 characters."
+        ) from exc
+    return app_name, {
+        "path": brief.relative_to(workspace).as_posix(),
+        "sha256": hashlib.sha256(brief_bytes).hexdigest(),
+    }
+
+
+def build_android_app(
+    root: Path, candidate_path: Path, out_dir: Path
+) -> dict[str, Any]:
+    """Build and verify a local, offline Android debug APK from an AppForge candidate."""
+    workspace = root.resolve()
+    value, candidate_file, candidate_digest = _candidate_snapshot(
+        workspace, candidate_path
+    )
+    candidate = value["candidate"]
+    package, version, build = _android_candidate_metadata(value)
+    destination = _artifact_local(workspace, out_dir, "APPFORGE_ANDROID_BUILD", False)
+    if destination.exists() or out_dir.is_symlink():
+        raise _android_build_error("Choose a new Android build output directory.")
+    inputs = {
+        "candidate": {
+            "path": candidate_file.relative_to(workspace).as_posix(),
+            "sha256": candidate_digest,
+        }
+    }
+    app_name, brief = _android_name_and_brief(workspace, candidate_file)
+    if brief is not None:
+        inputs["design_brief"] = brief
+
+    tools = _android_toolchain()
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(
+        prefix=".android-build-", dir=destination.parent
+    ) as scratch:
+        stage = Path(scratch)
+        sources = _android_debug_sources(stage, package, version, build, app_name)
+        apk = _android_compile(stage, tools, sources)
+        verification = _android_apk_readback(apk, tools, package, version, build)
+        local_output = destination.relative_to(workspace)
+        receipt = {
+            "schema": "factory.appforge.android-build-receipt.v1",
+            "marker": "APPFORGE_ANDROID_DEBUG_APK_VERIFIED",
+            "candidate": candidate,
+            "app_name": app_name,
+            "inputs": inputs,
+            "sources": [
+                {
+                    "path": (local_output / path.relative_to(stage)).as_posix(),
+                    "sha256": _file_sha(path),
+                }
+                for path in sources
+            ],
+            "apk_path": (local_output / apk.name).as_posix(),
+            "apk_sha256": _file_sha(apk),
+            "receipt_path": (local_output / "android-build-receipt.json").as_posix(),
+            "verification": verification,
+            "authority": {
+                **AUTHORITY,
+                "device_access": False,
+                "store_submission": False,
+            },
+        }
+        try:
+            destination.mkdir(exist_ok=False)
+        except FileExistsError as exc:
+            raise _android_build_error(
+                "Choose a new Android build output directory."
+            ) from exc
+        for path in (*sources, apk):
+            target = destination / path.relative_to(stage)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with target.open("xb") as output, path.open("rb") as source:
+                shutil.copyfileobj(source, output)
+        write_atomic_json(destination / "android-build-receipt.json", receipt)
+    return receipt
 
 
 def _text(value: object, field: str, *, limit: int = 500) -> str:

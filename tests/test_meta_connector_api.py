@@ -704,6 +704,110 @@ def _muse_scope_fixture(root, monkeypatch):
     )
 
 
+def _muse_proof_scope(root, legacy_scope):
+    from factoryline import canonical_sha
+    from factoryline.meta_connector_api import (
+        EXPECTED_OUTPUT_SCHEMA,
+        PROOF_SCOPE_SCHEMA,
+    )
+
+    scope = json.loads((root / legacy_scope["path"]).read_bytes())
+    expected = {
+        "schema": EXPECTED_OUTPUT_SCHEMA,
+        "required": [
+            {
+                **scope["required"][0],
+                "payload_sha256": canonical_sha(
+                    {"items": [], "offset": 0, "limit": 20}
+                ),
+            }
+        ],
+    }
+    scope["expected"] = _muse_json(root, "expected.json", expected)
+    scope["schema"] = PROOF_SCOPE_SCHEMA
+    return _muse_json(root, "proof-scope.json", scope)
+
+
+def test_muse_prove_rejects_missing_mismatched_and_conflicting_output(
+    tmp_path, monkeypatch
+):
+    from factoryline import canonical_sha
+    from factoryline.meta_connector_api import (
+        audit_read_target,
+        seal_muse_read,
+        verify_muse_scope,
+    )
+
+    legacy = _muse_scope_fixture(tmp_path, monkeypatch)
+    scope = _muse_proof_scope(tmp_path, legacy)
+    app = _app(tmp_path)
+    _, _, headers = _call(app, "GET", "/v1/audits", muse_scope=scope["sha256"])
+    matching = json.loads(headers["X-Factory-Muse-Receipt"])
+    differing = seal_muse_read(
+        audit_read_target("/v1/audits"),
+        ["team", "one"],
+        scope["sha256"],
+        {"items": ["private-data"], "offset": 0, "limit": 20},
+        datetime.now(timezone.utc),
+    )
+    for receipts, covered, mismatched, conflicting in (
+        ([matching, matching], 1, 0, 0),
+        ([], 0, 0, 0),
+        ([differing], 0, 1, 0),
+        ([matching, differing], 0, 1, 1),
+        ([{**matching, "signatures": [None]}], 0, 0, 0),
+    ):
+        bundle = _muse_json(tmp_path, "receipts.json", receipts)
+        proof = verify_muse_scope(tmp_path, scope, bundle, require_expected=True)
+        assert proof["state"] == ("COMPLETE" if covered else "INCOMPLETE")
+        assert (proof["covered"], proof["mismatched"], proof["conflicting"]) == (
+            covered,
+            mismatched,
+            conflicting,
+        )
+        assert proof["schema"] == "factory.muse.proof.v1"
+        assert proof["scope_sha256"] == scope["sha256"]
+        assert proof["evidence_sha256"] == bundle["sha256"]
+        assert (
+            proof["expected_sha256"]
+            == json.loads((tmp_path / scope["path"]).read_bytes())["expected"]["sha256"]
+        )
+        assert "private-data" not in json.dumps(proof)
+        proof_sha256 = proof.pop("proof_sha256")
+        assert proof_sha256 == canonical_sha(proof)
+
+    with pytest.raises(ValueError, match="requires a proof scope"):
+        verify_muse_scope(tmp_path, legacy, bundle, require_expected=True)
+
+    (tmp_path / "expected.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(ValueError, match="input digest or size"):
+        verify_muse_scope(tmp_path, scope, bundle, require_expected=True)
+
+
+@pytest.mark.parametrize("mutation", ["missing", "duplicate", "different-target"])
+def test_muse_prove_rejects_incomplete_expected_manifests(
+    tmp_path, monkeypatch, mutation
+):
+    from factoryline.meta_connector_api import verify_muse_scope
+
+    legacy = _muse_scope_fixture(tmp_path, monkeypatch)
+    scope_ref = _muse_proof_scope(tmp_path, legacy)
+    scope = json.loads((tmp_path / scope_ref["path"]).read_bytes())
+    expected = json.loads((tmp_path / "expected.json").read_bytes())
+    if mutation == "missing":
+        expected["required"] = []
+    elif mutation == "duplicate":
+        expected["required"] *= 2
+        scope["required"].append({**scope["required"][0], "page_sha256": "b" * 64})
+    else:
+        expected["required"][0]["page_sha256"] = "b" * 64
+    scope["expected"] = _muse_json(tmp_path, "expected.json", expected)
+    scope_ref = _muse_json(tmp_path, "proof-scope.json", scope)
+    bundle = _muse_json(tmp_path, "receipts.json", [])
+    with pytest.raises(ValueError, match="cover the declared reads"):
+        verify_muse_scope(tmp_path, scope_ref, bundle, require_expected=True)
+
+
 def test_muse_signed_read_bound_to_scope_account_payload_and_expiry(
     tmp_path, monkeypatch
 ):
@@ -792,8 +896,9 @@ def test_muse_signer_rejects_non_read_and_unbound_targets(
         )
 
 
+@pytest.mark.parametrize("muse_cmd", ["status", "prove"])
 def test_muse_release_gate_rejects_cross_account_and_missing_reads(
-    tmp_path, monkeypatch, capsys
+    tmp_path, monkeypatch, capsys, muse_cmd
 ):
     from unittest.mock import Mock
 
@@ -804,6 +909,8 @@ def test_muse_release_gate_rejects_cross_account_and_missing_reads(
     from test_continuation import _release_contract_fixture
 
     scope = _muse_scope_fixture(tmp_path, monkeypatch)
+    if muse_cmd == "prove":
+        scope = _muse_proof_scope(tmp_path, scope)
     stage = "muse:scope"
     contract, policy = _release_contract_fixture(tmp_path, "audit", [stage])
     core = {key: value for key, value in policy.items() if key != "policy_digest"}
@@ -822,7 +929,7 @@ def test_muse_release_gate_rejects_cross_account_and_missing_reads(
         exit_code = main(
             [
                 "muse",
-                "status",
+                muse_cmd,
                 "--root",
                 str(tmp_path),
                 "--scope",
