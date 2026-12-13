@@ -662,6 +662,32 @@ def _load(path: Path | None):
         return None
 
 
+def _commit_sha(root: Path, ref: str) -> str:
+    """Resolve ``HEAD``, a branch or a short SHA: the Checks API needs a full SHA."""
+    from .redteam_bridge import GitHubCommandError, run_command
+
+    code, out, err = run_command(
+        ["git", "rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}"],
+        cwd=str(root),
+    )
+    if code != 0:
+        raise GitHubCommandError(err.strip() or f"unknown git ref: {ref}")
+    return out.strip()
+
+
+def _github_step(a, action):
+    """Run one GitHub call; in advisory mode a failure warns instead of failing."""
+    from .redteam_bridge import GitHubCommandError
+
+    try:
+        return action()
+    except GitHubCommandError as exc:
+        if a.blocking:
+            raise
+        print(f"GitHub CLI failed (advisory, job not failed): {exc}", file=sys.stderr)
+        return None
+
+
 def _changed_files(root: Path, base: str, head: str) -> list[str]:
     from .redteam_bridge import GitHubCommandError, run_command
 
@@ -748,7 +774,8 @@ def _redteam_run(a) -> int:
     from .security_sensors.core import scan_tree
 
     root = Path(a.root).resolve()
-    changed = _changed_files(root, a.base, a.head)
+    head = _commit_sha(root, a.head)
+    changed = _changed_files(root, _commit_sha(root, a.base), head)
     targets = [
         root / p
         for p in changed
@@ -765,17 +792,21 @@ def _redteam_run(a) -> int:
         mcp_lane,
     ]
     findings = findings + mcp_findings
-    comments = list_comments(run_command, a.repo, a.pr) if a.publish else None
+    comments = (
+        _github_step(a, lambda: list_comments(run_command, a.repo, a.pr))
+        if a.publish
+        else None
+    )
     previous = (
         previous_state(a.repo, a.pr, run_command, comments=comments)
-        if a.publish
+        if comments is not None
         else None
     )
     state = build_scoreboard(
         lanes,
         findings,
         repo=a.repo,
-        head_sha=a.head,
+        head_sha=head,
         pr=a.pr,
         previous=previous,
         blocking=a.blocking,
@@ -786,7 +817,7 @@ def _redteam_run(a) -> int:
         Path(a.out).write_text(body, encoding="utf-8")
     append_step_summary(body)
     if a.publish:
-        publish(state, run_command, comments=comments)
+        _github_step(a, lambda: publish(state, run_command, comments=comments))
     _show(state, a.json, body)
     return exit_code(state)
 

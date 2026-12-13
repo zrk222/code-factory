@@ -1439,8 +1439,31 @@ def parse_state(body: str) -> dict | None:
     )
 
 
+# GitHub rejects comments over 65,536 characters; keep headroom for the marker.
+COMMENT_LIMIT = 60_000
+
+
 def render_scoreboard(state: dict) -> str:
-    """Render the sticky PR comment (also used as the job summary)."""
+    """Render the sticky PR comment (also used as the job summary).
+
+    Over the comment limit, drop the fixed rows first, then halve the shown
+    findings (counted in ``more_findings``), so the comment always posts.
+    """
+    body = _render_board(state)
+    trimmed = dict(state)
+    while len(body) > COMMENT_LIMIT and (trimmed["fixed"] or trimmed["findings"]):
+        if trimmed["fixed"]:
+            trimmed["fixed"] = []
+        else:
+            keep = len(trimmed["findings"]) // 2
+            dropped = len(trimmed["findings"]) - keep
+            trimmed["more_findings"] = trimmed.get("more_findings", 0) + dropped
+            trimmed["findings"] = trimmed["findings"][:keep]
+        body = _render_board(trimmed)
+    return body
+
+
+def _render_board(state: dict) -> str:
     lines = [MARKER, _headline(state), ""]
     if state.get("strict"):
         lines.append(
@@ -1457,7 +1480,9 @@ def render_scoreboard(state: dict) -> str:
         lines += ["", "### Findings → fix", "", *_finding_rows(state)]
     if state.get("more_findings"):
         lines.append(
-            f"\n…and {state['more_findings']} more in the security sensors check run."
+            # Annotations carry only the shown findings, so do not point there.
+            f"\n…and {state['more_findings']} more not shown here; "
+            "run `factory scan --root .` to list them all."
         )
     lines += [
         "",

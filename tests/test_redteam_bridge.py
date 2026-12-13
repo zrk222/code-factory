@@ -973,6 +973,28 @@ def test_finding_still_present_beyond_the_display_cap_is_not_marked_fixed():
     assert state["fixed"] == []
 
 
+def test_scoreboard_comment_stays_under_the_github_comment_limit():
+    long = "x" * 400
+
+    def noisy(prefix, count):
+        return [
+            {
+                **_finding(uri=f"{prefix}{i}.ts", level="note"),
+                "snippet": long,
+                "message": long,
+            }
+            for i in range(count)
+        ]
+
+    previous = _board(noisy("old", rt.MAX_FINDINGS))
+    state = _board(noisy("new", rt.MAX_FINDINGS + 20), previous=previous)
+    body = rt.render_scoreboard(state)
+    assert len(body) <= rt.COMMENT_LIMIT < 65536
+    assert body.startswith(rt.MARKER)
+    # The stored state still parses, so the next push can compute "fixed".
+    assert rt.parse_state(body)["head_sha"] == HEAD
+
+
 def test_today_uses_the_scoreboard_to_tell_unchecked_from_findings():
     prs = [
         _pr(

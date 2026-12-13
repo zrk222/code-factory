@@ -2205,6 +2205,66 @@ def test_redteam_run_without_mcp_reports_the_lane_as_not_checked(tmp_path, capsy
     assert lane["applicable"] is False
 
 
+def _redteam_repo(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    (repo / "README.md").write_text("x\n", encoding="utf-8")
+    base = _commit(repo, "base")
+    (repo / "README.md").write_text("y\n", encoding="utf-8")
+    head = _commit(repo, "head")
+    return repo, base, head
+
+
+def _redteam_argv(repo, base, head, *extra):
+    return [
+        "github",
+        "redteam",
+        "run",
+        "--root",
+        str(repo),
+        "--base",
+        base,
+        "--head",
+        head,
+        "--repo",
+        "octo/shop",
+        "--pr",
+        "5",
+        "--json",
+        *extra,
+    ]
+
+
+def test_redteam_run_resolves_symbolic_refs_to_commit_shas(tmp_path, capsys):
+    # The Checks API and the finding links need a SHA; `--head HEAD` is documented.
+    repo, base, head = _redteam_repo(tmp_path)
+    assert main(_redteam_argv(repo, "HEAD~1", "HEAD")) == 0
+    assert json.loads(capsys.readouterr().out)["head_sha"] == head
+
+
+def test_advisory_redteam_run_survives_a_github_publish_failure(
+    tmp_path, capsys, monkeypatch
+):
+    from factoryline import redteam_bridge
+
+    real = redteam_bridge.run_command
+
+    def no_github(argv, **kwargs):
+        if argv[0] == "gh":
+            return 1, "", "HTTP 403: Resource not accessible by integration"
+        return real(argv, **kwargs)
+
+    monkeypatch.setattr(redteam_bridge, "run_command", no_github)
+    repo, base, head = _redteam_repo(tmp_path)
+    assert main(_redteam_argv(repo, base, head, "--publish")) == 0
+    captured = capsys.readouterr()
+    assert json.loads(captured.out)["head_sha"] == head
+    assert "403" in captured.err
+    # Blocking mode still reports a publish failure as an error.
+    assert main(_redteam_argv(repo, base, head, "--publish", "--blocking")) == 2
+
+
 def test_redteam_run_ignores_base_branch_changes_after_the_branch_point(
     tmp_path, capsys
 ):
