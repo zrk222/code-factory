@@ -15,13 +15,15 @@ import hashlib
 import json
 import re
 
-from .proofsearch import _write, verify_proofsearch_evaluation
+import tempfile
+from . import read_bounded
 from . import canonical_json_compat_bytes as _canonical  # noqa: F401 - module encoder contract
 from . import compat_sha as _digest
 from . import CodedError
 
 
 REQUEST_SCHEMA = "factory.evidence-frontier-request.v1"
+EVALUATION_SCHEMA = "factory.proofsearch-evaluation.v1"
 FRONTIER_SCHEMA = "factory.evidence-frontier.v1"
 MAX_SOURCE_BYTES = 2_097_152
 MAX_EXPERIMENTS = 64
@@ -50,26 +52,154 @@ class EvidenceFrontierError(CodedError):
     """Closed, user-correctable Evidence Frontier contract failure."""
 
 
-def _load(path: Path) -> dict[str, Any]:
-    source = Path(path)
+class ProofSearchError(CodedError):
+    """A closed, user-correctable ProofSearch contract failure."""
+
+
+def _read(source: Path, error, prefix: str, field: str = "") -> bytes:
+    if source.is_file():
+        with source.open("rb") as handle:
+            data = read_bounded(handle, MAX_SOURCE_BYTES)
+        if len(data) <= MAX_SOURCE_BYTES:
+            return data
+    if field:
+        raise error(f"{prefix}_EVIDENCE_UNREADABLE", f"{field} is missing or too large")
+    raise error(
+        f"{prefix}_SOURCE_UNREADABLE", "source is missing or exceeds 2097152 bytes"
+    )
+
+
+def _document(source: Path | bytes, error, prefix: str) -> dict[str, Any]:
     try:
-        if not source.is_file() or source.stat().st_size > MAX_SOURCE_BYTES:
-            raise EvidenceFrontierError(
-                "EVIDENCE_FRONTIER_SOURCE_UNREADABLE",
-                "source is missing or exceeds 2097152 bytes",
-            )
-        value = json.loads(source.read_text(encoding="utf-8"))
-    except EvidenceFrontierError:
-        raise
+        data = (
+            source if isinstance(source, bytes) else _read(Path(source), error, prefix)
+        )
+        value = json.loads(data.decode("utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise EvidenceFrontierError(
-            "EVIDENCE_FRONTIER_SOURCE_UNREADABLE", "source must be readable JSON"
+        raise error(
+            f"{prefix}_SOURCE_UNREADABLE", "source must be readable JSON"
         ) from exc
     if not isinstance(value, dict):
-        raise EvidenceFrontierError(
-            "EVIDENCE_FRONTIER_SOURCE_INVALID", "source root must be one object"
-        )
+        raise error(f"{prefix}_SOURCE_INVALID", "source root must be one object")
     return value
+
+
+def _load(path: Path) -> dict[str, Any]:
+    return _document(Path(path), EvidenceFrontierError, "EVIDENCE_FRONTIER")
+
+
+def _load_search(path: Path) -> dict[str, Any]:
+    return _document(Path(path), ProofSearchError, "PROOFSEARCH")
+
+
+def _parse_search(data: bytes) -> dict[str, Any]:
+    return _document(data, ProofSearchError, "PROOFSEARCH")
+
+
+def _bound_bytes(root, relative, expected, field, error, prefix) -> bytes:
+    path = (root / relative).resolve()
+    if not path.is_relative_to(root):
+        raise error(f"{prefix}_PATH_INVALID", f"{field} escapes the workspace")
+    data = _read(path, error, prefix, field)
+    if hashlib.sha256(data).hexdigest() != expected:
+        raise error(
+            f"{prefix}_EVIDENCE_HASH_MISMATCH", f"{field} SHA-256 does not match"
+        )
+    return data
+
+
+def _proof_bytes(root: Path, relative: str, expected: str, field: str) -> bytes:
+    return _bound_bytes(
+        root, relative, expected, field, ProofSearchError, "PROOFSEARCH"
+    )
+
+
+def _frontier_bytes(root: Path, relative: str, expected: str, field: str) -> bytes:
+    return _bound_bytes(
+        root, relative, expected, field, EvidenceFrontierError, "EVIDENCE_FRONTIER"
+    )
+
+
+def _write(payload: dict[str, Any], out: Path) -> None:
+    destination = Path(out)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            "w",
+            encoding="utf-8",
+            dir=destination.parent,
+            prefix=f".{destination.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            json.dump(payload, handle, ensure_ascii=False, sort_keys=True, indent=2)
+            handle.write("\n")
+            temporary = Path(handle.name)
+        temporary.replace(destination)
+    finally:
+        if temporary is not None and temporary.exists():
+            temporary.unlink()
+
+
+def verify_proofsearch_evaluation(root: Path, evaluation_path: Path) -> dict[str, Any]:
+    """Verify a sealed evaluation and every referenced local evidence hash."""
+    return _verify_evaluation(Path(root).resolve(), _load_search(evaluation_path))
+
+
+def _verify_evaluation(workspace: Path, value: dict[str, Any]) -> dict[str, Any]:
+    errors: list[str] = []
+    if value.get("schema") != EVALUATION_SCHEMA:
+        errors.append(f"schema must be {EVALUATION_SCHEMA}")
+    if value.get("authority") != _AUTHORITY or value.get("apply") is not False:
+        errors.append("authority boundary is invalid")
+    for candidate in value.get("candidates", []):
+        try:
+            _proof_bytes(
+                workspace,
+                candidate["patch"]["path"],
+                candidate["patch"]["sha256"],
+                "candidate.patch",
+            )
+            for proof in candidate["proofs"]:
+                _proof_bytes(
+                    workspace,
+                    proof["receipt"]["path"],
+                    proof["receipt"]["sha256"],
+                    "candidate.proof.receipt",
+                )
+        except (KeyError, TypeError, ProofSearchError) as exc:
+            errors.append(str(exc))
+    core = {
+        key: value.get(key)
+        for key in (
+            "schema",
+            "plan_sha256",
+            "winner",
+            "candidates",
+            "savings",
+            "decision",
+            "apply",
+            "authority",
+        )
+    }
+    calculated = _digest(core)
+    if value.get("evaluation_sha256") != calculated:
+        errors.append("evaluation_sha256 does not match canonical evaluation content")
+    marker = (
+        "PROOFSEARCH_EVALUATION_VERIFIED"
+        if not errors
+        else "PROOFSEARCH_EVALUATION_INVALID"
+    )
+    return {
+        "schema": "factory.proofsearch-verification.v1",
+        "valid": not errors,
+        "errors": sorted(set(errors)),
+        "evaluation_sha256": calculated,
+        "winner": value.get("winner"),
+        "marker": marker,
+        "markers": [marker, "PROOFSEARCH_AUTHORITY_RETAINED"],
+    }
 
 
 def _text(value: object, field: str, maximum: int = 320) -> str:
@@ -118,26 +248,6 @@ def _sha(value: object, field: str) -> str:
     return value
 
 
-def _path_sha(root: Path, relative: str, expected: str, field: str) -> Path:
-    path = (root / relative).resolve()
-    try:
-        path.relative_to(root)
-    except ValueError as exc:
-        raise EvidenceFrontierError(
-            "EVIDENCE_FRONTIER_PATH_INVALID", f"{field} escapes the workspace"
-        ) from exc
-    if not path.is_file() or path.stat().st_size > MAX_SOURCE_BYTES:
-        raise EvidenceFrontierError(
-            "EVIDENCE_FRONTIER_EVIDENCE_UNREADABLE", f"{field} is missing or too large"
-        )
-    if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
-        raise EvidenceFrontierError(
-            "EVIDENCE_FRONTIER_EVIDENCE_HASH_MISMATCH",
-            f"{field} SHA-256 does not match",
-        )
-    return path
-
-
 def _evaluation(
     root: Path, raw: object
 ) -> tuple[dict[str, Any], dict[str, str], list[str]]:
@@ -148,14 +258,14 @@ def _evaluation(
         )
     path = _relative(raw.get("path"), "evaluation.path")
     digest = _sha(raw.get("sha256"), "evaluation.sha256")
-    source = _path_sha(root, path, digest, "evaluation")
-    verification = verify_proofsearch_evaluation(root, source)
+    # Hash, verify and rank the same snapshot even if the file is replaced.
+    value = _parse_search(_frontier_bytes(root, path, digest, "evaluation"))
+    verification = _verify_evaluation(root, value)
     if verification.get("valid") is not True:
         raise EvidenceFrontierError(
             "EVIDENCE_FRONTIER_EVALUATION_INVALID",
             "evaluation must be a current verified ProofSearch receipt",
         )
-    value = _load(source)
     candidates = value.get("candidates")
     if not isinstance(candidates, list):
         raise EvidenceFrontierError(
@@ -190,7 +300,7 @@ def _measurement(root: Path, raw: object, experiment_id: str) -> dict[str, Any] 
         )
     path = _relative(receipt.get("path"), f"{experiment_id}.measurement.receipt.path")
     digest = _sha(receipt.get("sha256"), f"{experiment_id}.measurement.receipt.sha256")
-    _path_sha(root, path, digest, f"{experiment_id}.measurement.receipt")
+    _frontier_bytes(root, path, digest, f"{experiment_id}.measurement.receipt")
     return {
         "elapsed_ms": _integer(
             raw.get("elapsed_ms"),

@@ -323,11 +323,16 @@ def _public_pair(
 ) -> tuple[list, list, list]:
     observed, hashes, sources = [], [], []
     for label, source in (("buggy", case["source"]), ("fixed", case["fixed_source"])):
-        path = root / f"test_{index}_{label}.py"
-        path.write_text(source, encoding="utf-8")
-        digest = hashlib.sha256(source.encode("utf-8")).hexdigest()
+        # Each observation gets exactly its own bytes. Reusing a growing root
+        # rescans previous cases and leaks the opposite side into the result.
+        workspace = root / f"{index}_{label}"
+        workspace.mkdir()
+        path = workspace / f"test_{index}_{label}.py"
+        payload = source.encode("utf-8")
+        path.write_bytes(payload)
+        digest = hashlib.sha256(payload).hexdigest()
         hashes.append(digest)
-        result = scanner(root)
+        result = scanner(workspace)
         observed.append(
             sorted({f["code"] for f in result["findings"] if f["path"] == path.name})
         )

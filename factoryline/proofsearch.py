@@ -10,89 +10,31 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
-import hashlib
-import json
 import math
 import re
-import tempfile
 
 from .graph_lineage import GraphForensicsError, graph_forensics
 from . import canonical_json_compat_bytes as _canonical  # noqa: F401 - module encoder contract
 from . import compat_sha as _digest
-from . import CodedError
+from .evidence_frontier import (
+    ProofSearchError as ProofSearchError,
+    EVALUATION_SCHEMA as EVALUATION_SCHEMA,
+    MAX_SOURCE_BYTES as MAX_SOURCE_BYTES,
+    _AUTHORITY,
+    _write,
+    _load_search as _load,
+    _proof_bytes,
+    _parse_search,
+    verify_proofsearch_evaluation as verify_proofsearch_evaluation,
+)
 
 
 PLAN_SCHEMA = "factory.proofsearch-plan.v1"
 REQUEST_SCHEMA = "factory.proofsearch-request.v1"
-EVALUATION_SCHEMA = "factory.proofsearch-evaluation.v1"
-MAX_SOURCE_BYTES = 2_097_152
 MAX_CANDIDATES = 12
 MAX_PROOFS = 64
 MAX_PATHS = 256
 _SHA = re.compile(r"^[0-9a-f]{64}$")
-_AUTHORITY = {
-    "code_generation": False,
-    "command_execution": False,
-    "workspace_mutation": False,
-    "test_mutation": False,
-    "checkpoint_mutation": False,
-    "approval": False,
-    "merge": False,
-    "publication": False,
-    "deployment": False,
-    "signing": False,
-    "messaging": False,
-    "credential": False,
-    "connector": False,
-}
-
-
-class ProofSearchError(CodedError):
-    """A closed, user-correctable ProofSearch contract failure."""
-
-
-def _load(path: Path) -> dict[str, Any]:
-    source = Path(path)
-    try:
-        if not source.is_file() or source.stat().st_size > MAX_SOURCE_BYTES:
-            raise ProofSearchError(
-                "PROOFSEARCH_SOURCE_UNREADABLE",
-                "source is missing or exceeds 2097152 bytes",
-            )
-        value = json.loads(source.read_text(encoding="utf-8"))
-    except ProofSearchError:
-        raise
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise ProofSearchError(
-            "PROOFSEARCH_SOURCE_UNREADABLE", "source must be readable JSON"
-        ) from exc
-    if not isinstance(value, dict):
-        raise ProofSearchError(
-            "PROOFSEARCH_SOURCE_INVALID", "source root must be one object"
-        )
-    return value
-
-
-def _write(payload: dict[str, Any], out: Path) -> None:
-    destination = Path(out)
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    temporary: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            "w",
-            encoding="utf-8",
-            dir=destination.parent,
-            prefix=f".{destination.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as handle:
-            json.dump(payload, handle, ensure_ascii=False, sort_keys=True, indent=2)
-            handle.write("\n")
-            temporary = Path(handle.name)
-        temporary.replace(destination)
-    finally:
-        if temporary is not None and temporary.exists():
-            temporary.unlink()
 
 
 def _text(value: object, field: str, maximum: int = 320) -> str:
@@ -155,25 +97,6 @@ def _sha(value: object, field: str) -> str:
             "PROOFSEARCH_SOURCE_INVALID", f"{field} must be a lowercase SHA-256 digest"
         )
     return value
-
-
-def _path_sha(root: Path, relative: str, expected: str, field: str) -> None:
-    path = (root / relative).resolve()
-    try:
-        path.relative_to(root)
-    except ValueError as exc:
-        raise ProofSearchError(
-            "PROOFSEARCH_PATH_INVALID", f"{field} escapes the workspace"
-        ) from exc
-    if not path.is_file() or path.stat().st_size > MAX_SOURCE_BYTES:
-        raise ProofSearchError(
-            "PROOFSEARCH_EVIDENCE_UNREADABLE", f"{field} is missing or too large"
-        )
-    actual = hashlib.sha256(path.read_bytes()).hexdigest()
-    if actual != expected:
-        raise ProofSearchError(
-            "PROOFSEARCH_EVIDENCE_HASH_MISMATCH", f"{field} SHA-256 does not match"
-        )
 
 
 def create_proofsearch_plan(
@@ -270,8 +193,9 @@ def _proof(root: Path, raw: object, offset: int) -> dict[str, Any]:
         )
     path = _relative(receipt.get("path"), f"proofs[{offset}].receipt.path")
     digest = _sha(receipt.get("sha256"), f"proofs[{offset}].receipt.sha256")
-    _path_sha(root, path, digest, f"proofs[{offset}].receipt")
-    receipt_value = _load(root / path)
+    receipt_value = _parse_search(
+        _proof_bytes(root, path, digest, f"proofs[{offset}].receipt")
+    )
     observed = _receipt_outcome(receipt_value)
     status = raw.get("status")
     if status not in {"passed", "failed"}:
@@ -337,7 +261,7 @@ def _candidate_patch(
         )
     patch_path = _relative(patch.get("path"), f"{candidate_id}.patch.path")
     patch_sha = _sha(patch.get("sha256"), f"{candidate_id}.patch.sha256")
-    _path_sha(root, patch_path, patch_sha, f"{candidate_id}.patch")
+    _proof_bytes(root, patch_path, patch_sha, f"{candidate_id}.patch")
     return {"path": patch_path, "sha256": patch_sha}
 
 
@@ -588,8 +512,9 @@ def evaluate_proofsearch(root: Path, request_path: Path, out: Path) -> dict[str,
         raise ProofSearchError("PROOFSEARCH_REQUEST_INVALID", "plan must be an object")
     plan_path = _relative(plan_ref.get("path"), "plan.path")
     plan_sha = _sha(plan_ref.get("sha256"), "plan.sha256")
-    _path_sha(workspace, plan_path, plan_sha, "plan")
-    plan = _verify_plan(_load(workspace / plan_path))
+    plan = _verify_plan(
+        _parse_search(_proof_bytes(workspace, plan_path, plan_sha, "plan"))
+    )
     raw_candidates = request.get("candidates")
     if (
         not isinstance(raw_candidates, list)
@@ -624,61 +549,3 @@ def evaluate_proofsearch(root: Path, request_path: Path, out: Path) -> dict[str,
     }
     _write(payload, out)
     return {**payload, "path": str(Path(out))}
-
-
-def verify_proofsearch_evaluation(root: Path, evaluation_path: Path) -> dict[str, Any]:
-    """Verify a sealed evaluation and every referenced local evidence hash."""
-    workspace = Path(root).resolve()
-    value = _load(evaluation_path)
-    errors: list[str] = []
-    if value.get("schema") != EVALUATION_SCHEMA:
-        errors.append(f"schema must be {EVALUATION_SCHEMA}")
-    if value.get("authority") != _AUTHORITY or value.get("apply") is not False:
-        errors.append("authority boundary is invalid")
-    for candidate in value.get("candidates", []):
-        try:
-            _path_sha(
-                workspace,
-                candidate["patch"]["path"],
-                candidate["patch"]["sha256"],
-                "candidate.patch",
-            )
-            for proof in candidate["proofs"]:
-                _path_sha(
-                    workspace,
-                    proof["receipt"]["path"],
-                    proof["receipt"]["sha256"],
-                    "candidate.proof.receipt",
-                )
-        except (KeyError, TypeError, ProofSearchError) as exc:
-            errors.append(str(exc))
-    core = {
-        key: value.get(key)
-        for key in (
-            "schema",
-            "plan_sha256",
-            "winner",
-            "candidates",
-            "savings",
-            "decision",
-            "apply",
-            "authority",
-        )
-    }
-    calculated = _digest(core)
-    if value.get("evaluation_sha256") != calculated:
-        errors.append("evaluation_sha256 does not match canonical evaluation content")
-    marker = (
-        "PROOFSEARCH_EVALUATION_VERIFIED"
-        if not errors
-        else "PROOFSEARCH_EVALUATION_INVALID"
-    )
-    return {
-        "schema": "factory.proofsearch-verification.v1",
-        "valid": not errors,
-        "errors": sorted(set(errors)),
-        "evaluation_sha256": calculated,
-        "winner": value.get("winner"),
-        "marker": marker,
-        "markers": [marker, "PROOFSEARCH_AUTHORITY_RETAINED"],
-    }

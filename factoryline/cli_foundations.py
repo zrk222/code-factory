@@ -640,7 +640,16 @@ def add_deep_audit_parser(sub: Any) -> None:
         "benchmark", help="evaluate supplied defect benchmark or recall observations"
     )
     benchmark.add_argument("manifest")
-    benchmark.add_argument("--observations", required=True)
+    benchmark.add_argument(
+        "--observations",
+        required=True,
+        help="Observation file or trusted Q9 model record",
+    )
+    benchmark.add_argument(
+        "--confirmation-dir",
+        metavar="DIR",
+        help="Reconcile retained Q9 scores offline, including overlap and missing cases",
+    )
     benchmark.add_argument("--out")
     benchmark.add_argument("--json", action="store_true")
     schedule = senior_sub.add_parser(

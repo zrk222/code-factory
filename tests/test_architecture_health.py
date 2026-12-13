@@ -1506,7 +1506,10 @@ def test_import_coupling_oversized_guard_changelog_and_precommit_hooks(tmp_path)
         "code-factory-first-proof",
     }
 
-    coupling = measure_import_coupling(root / "factoryline")
+    report = {}
+    coupling = measure_import_coupling(root / "factoryline", report=report)
+    # A regression from D to F must not look like an improvement.
+    assert report["counts"]["D"] + report["counts"]["F"] <= 60
     assert coupling["module_count"] > 100
     assert coupling["function_local_imports"] > 0
     assert 1 <= coupling["largest_import_cycle"] <= 111

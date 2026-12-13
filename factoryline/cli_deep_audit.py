@@ -1946,6 +1946,17 @@ def _senior_benchmark(args: Any) -> tuple[dict[str, Any], int]:
     from .benchmark_lab import evaluate_benchmark, load_benchmark_json
     from .senior_assurance import RECALL_SCHEMA, evaluate_source_bound_recall
 
+    if getattr(args, "confirmation_dir", None) is not None:
+        from .run_metrics import confirmation_accounting
+
+        result = confirmation_accounting(
+            Path(args.manifest),
+            Path(args.observations),
+            Path(args.confirmation_dir),
+            out=_optional_output(args),
+        )
+        return result, 0
+
     manifest = load_benchmark_json(Path(args.manifest))
     observations = load_benchmark_json(Path(args.observations))
     recall = manifest.get("schema") == RECALL_SCHEMA

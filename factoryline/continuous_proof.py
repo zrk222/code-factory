@@ -21,6 +21,7 @@ from typing import Any
 from . import canonical_sha as _sha
 from . import file_sha256 as _file_sha
 from . import CodedError
+from .agent_contract import session_evidence, inside_session_scope
 
 
 CONTINUOUS_PROOF_SCHEMA = "factory.continuous-proof.v1"
@@ -210,13 +211,10 @@ def _session_evidence(workspace: Path, session_path: Path | None) -> dict[str, A
             "passed": None,
             "failure_classes": [],
         }
-    from .session_recorder import verify_session_receipt
-
     path, relative = _workspace_file(
         workspace, session_path, "observed-session receipt"
     )
-    verification = verify_session_receipt(workspace, path)
-    value = _load_json(path, "CONTINUOUS_PROOF_SESSION_INVALID")
+    verification, value, digest = session_evidence(workspace, path)
     failures = value.get("failure_classes")
     if not isinstance(failures, list) or not all(
         isinstance(item, str) for item in failures
@@ -233,7 +231,7 @@ def _session_evidence(workspace: Path, session_path: Path | None) -> dict[str, A
         else "invalid_or_stale",
         "binding": {
             "path": relative,
-            "sha256": _file_sha(path),
+            "sha256": digest,
             "session_sha256": value.get("session_sha256"),
         },
         "passed": verification.get("passed") if verification.get("ok") else None,
@@ -389,12 +387,10 @@ def _session_matches_candidate(workspace, session, paths):
         or not isinstance(inputs.get("scopes"), list)
     ):
         return False
-    from .session_recorder import _inside_scope
-
     if not all(isinstance(scope, str) for scope in inputs["scopes"]):
         return False
     return all(
-        _inside_scope(path, inputs["scopes"]) for path in paths
+        inside_session_scope(path, inputs["scopes"]) for path in paths
     ) and _repair_paths_match(workspace, paths, after)
 
 

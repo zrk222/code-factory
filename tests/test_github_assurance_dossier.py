@@ -175,6 +175,15 @@ def test_graph_ops_projects_valid_assurance_dossier_and_recommends_human_drift_r
         dossier, tmp_path / ".factory" / "github-assurance"
     )
 
+    from factoryline.graph_lineage import (
+        render_assurance_dossier,
+        validate_assurance_dossier,
+    )
+
+    assert render_assurance_dossier(dossier) == dossier["dossier_markdown"]
+    assert validate_assurance_dossier(dossier) == dossier
+    with pytest.raises(GitHubAssuranceDossierError):
+        validate_assurance_dossier({**dossier, "dossier_markdown": "unverified"})
     graph = graph_ops_snapshot(tmp_path)
     assert graph["facts"]["assurance_dossier_count"] == 1
     assert graph["facts"]["assurance_unresolved_high_count"] == 1

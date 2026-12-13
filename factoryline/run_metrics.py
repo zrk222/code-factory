@@ -1,4 +1,4 @@
-"""Privacy-safe run receipts and aggregates for Assembly continuation."""
+"""Privacy-safe run metrics for Assembly, benchmark and confirmation receipts."""
 
 from __future__ import annotations
 
@@ -9,7 +9,15 @@ import re
 from pathlib import Path
 from typing import Any
 
-from . import CodedError, PrefixedCodedError, compat_sha
+from . import (
+    CodedError,
+    PrefixedCodedError,
+    compat_sha,
+    canonical_sha,
+    is_sha256_hex,
+    read_bounded,
+    sha256_hex,
+)
 from .telemetry import RUN_SCHEMA as RUN_SCHEMA, _atomic_json as _atomic_json
 
 
@@ -263,3 +271,386 @@ def export_public_metrics(root: Path, output: Path) -> Path:
     destination = Path(output).resolve()
     public_metrics_snapshot(root, destination)
     return destination
+
+
+# Post-score diagnostics use only pinned aggregate files. No source or reviewer prompts.
+def _require(ok, field):
+    if not ok:
+        raise BenchmarkError(
+            "E_CONFIRMATION_EVIDENCE", f"Missing or inconsistent {field}"
+        )
+
+
+def _count(value):
+    _require(type(value) is int and value >= 0, "non-negative count")
+    return value
+
+
+def _rate(hits, total):
+    _require(_count(hits) <= _count(total), "denominator")
+    return {
+        "hits": hits,
+        "of": total,
+        "rate": hits / total if total else None,
+        "wilson95": _wilson(hits, total),
+    }
+
+
+def _read_record(path, pin=None):
+    limit = 16 * 1024 * 1024
+    with path.open("rb") as handle:
+        raw = read_bounded(handle, limit)
+    _require(len(raw) <= limit, "artifact size")
+    digest = sha256_hex(raw)
+    if pin is not None:
+        _require(pin == digest, "artifact digest")
+    obj = json.loads(raw)
+    _require(isinstance(obj, dict), "artifact object")
+    return obj, digest
+
+
+def _identity(value):
+    _require(
+        isinstance(value, str) and 0 < len(value) <= 4096 and value.strip() == value,
+        "identity",
+    )
+    return value
+
+
+def _case_ids(rows, field):
+    ids = {_identity(row[field]) for row in rows}
+    _require(len(ids) == len(rows), "unique case identities")
+    return ids
+
+
+def _line_index(lines, eligible):
+    index = {}
+    for row in lines:
+        case, path, line = row["case"], row["path"], _count(row["line"])
+        _require(
+            case in eligible and line and type(row["fix_hunk"]) is bool, "line identity"
+        )
+        key = (case, _identity(path), line)
+        _require(key not in index, "unique line within stage")
+        index[key] = row["fix_hunk"]
+    return index
+
+
+def _matches(index):
+    return {key[0] for key, matched in index.items() if matched}
+
+
+def _stage(index, total):
+    return {
+        "lines": len(index),
+        "reviewed": len({key[0] for key in index}),
+        "recall": _rate(len(_matches(index)), total),
+    }
+
+
+def _confirmed(stage, eligible, consensus):
+    _require(
+        stage["schema"] == "factory.lead-hunter-confirmed.v1"
+        and stage["consensus"] is consensus,
+        "confirmation stage",
+    )
+    index = _line_index(stage["lines"], eligible)
+    _require(
+        len(index) == _count(stage["confirmed"])
+        and sum(index.values()) == _count(stage["fix_hunk_lines"]),
+        "confirmation lines",
+    )
+    _require(
+        sorted(_matches(index)) == sorted(stage["advisories_with_confirmed_fix_hunk"]),
+        "confirmed cases",
+    )
+    return index
+
+
+def _router_lines(router, ids):
+    _require(router["schema"] == "factory.lead-router-evaluation.v2", "router")
+    _require(_case_ids(router["cases"], "case") <= ids, "router cases")
+    _require(
+        all(
+            line.get("case", item["case"]) == item["case"]
+            for item in router["cases"]
+            for line in item["confirmed"]
+        ),
+        "router line parent",
+    )
+    lines = (
+        dict(line, case=row["case"])
+        for row in router["cases"]
+        for line in row["confirmed"]
+    )
+    index = _line_index(lines, ids)
+    facts = router["confirmed"]
+    _require(
+        len(index) == _count(facts["lines"])
+        and sum(index.values()) == _count(facts["fix_hunk_lines"])
+        and len(_matches(index))
+        == _count(facts["advisories_with_confirmed_fix_hunk"]["hits"]),
+        "router totals",
+    )
+    return index
+
+
+def _bind_stages(manifest, hunter, router, stages):
+    ids = _case_ids(manifest["cases"], "ghsa")
+    digest = canonical_sha(manifest["cases"])
+    _require(ids and digest == manifest["cases_sha256"], "manifest digest")
+    _require(hunter["schema"] == "factory.lead-hunter-evaluation.v1", "hunter")
+    _require(
+        all(r["manifest_cases_sha256"] == digest for r in (hunter, router)), "cohort"
+    )
+    rows = [hunter, router, *stages]
+    _require(all(_count(r["registered"]) == len(ids) for r in rows), "denominator")
+    for field, group in (
+        ("score", rows),
+        ("items", [hunter, *stages]),
+        ("findings", [hunter, *stages]),
+        ("packets", stages),
+    ):
+        values = {r["inputs"][field] for r in group}
+        _require(len(values) == 1 and is_sha256_hex(values.pop()), field)
+    eligible = _case_ids(hunter["cases"], "case")
+    _require(eligible <= ids, "hunter cases")
+    return ids, eligible
+
+
+def _precision(data, population):
+    _require(data["schema"] == "factory.lead-precision-result.v1", "precision")
+    facts = data["confirmed"]
+    drawn, unclear = _count(data["drawn"]), _count(facts["unclear"])
+    _require(
+        drawn <= _count(data["population"]) == population
+        and _count(facts["of"]) == drawn,
+        "precision population",
+    )
+    _require(_count(facts["hits"]) + unclear <= drawn, "label totals")
+    return {
+        **_rate(facts["hits"], drawn),
+        "population": population,
+        "unclear": unclear,
+        "unlabelled": population - drawn,
+    }
+
+
+def _lead_reach(hunter, total):
+    reached = set()
+    for lane, summary in (
+        ("baseline", "baseline"),
+        ("sink", "sink_coverage"),
+        ("hunter", "hunter"),
+    ):
+        matched = set()
+        for row in hunter["cases"]:
+            hit = row[lane]["hit"]
+            _require(type(hit) is bool, "lead flag")
+            if hit:
+                matched.add(row["case"])
+        _check_counts(hunter[summary], len(matched), total, summary)
+        reached.update(matched)
+    _check_counts(hunter["union"], len(reached), total, "lead union")
+    return reached
+
+
+def _check_counts(source, hits, total, field):
+    _require(_count(source["hits"]) == hits and _count(source["of"]) == total, field)
+
+
+def _case_flow(ids, eligible, routed, reached, caller, final):
+    """Assign one outcome per case. Partial lane coverage is orthogonal to outcome."""
+    observed = eligible | routed
+    _require(
+        caller <= reached and final & eligible <= reached,
+        "confirmation without a recorded lead",
+    )
+    buckets = {
+        "confirmed": final,
+        "caller_match_not_retained": caller - final,
+        "lead_without_confirmed_match": reached - caller - final,
+        "no_recorded_lead_match": eligible - reached - final,
+        "router_only_row_without_confirmation": routed - eligible - final,
+        "no_evaluation_row": ids - observed,
+    }
+    _require(
+        set().union(*buckets.values()) == ids
+        and sum(map(len, buckets.values())) == len(ids),
+        "case partition",
+    )
+    return {key: len(value) for key, value in buckets.items()}
+
+
+def _confirmation_counts(manifest, hunter, router, stages, precision):
+    ids, eligible = _bind_stages(manifest, hunter, router, stages)
+    total = len(ids)
+    final = stages[-1]
+    for stage in stages:
+        _require(
+            stage["hunter"] == hunter["hunter_version"]
+            and stage["scope"] == hunter["scope"]
+            and _count(stage["verified"]) == final["verified"],
+            "scope",
+        )
+    a, b, c = [_confirmed(row, eligible, i == 2) for i, row in enumerate(stages)]
+    _require(a.items() <= b.items() and c.items() <= b.items(), "stage membership")
+    rejected, disputed = _count(final["falsifier_rejected"]), _count(final["disputed"])
+    _require(
+        is_sha256_hex(final["inputs"]["falsifier"])
+        and rejected + disputed + len(c) == len(b) <= final["verified"],
+        "consensus totals",
+    )
+    r = _router_lines(router, ids)
+    # An overlap counts once. Either lane can supply a recorded match.
+    combined = {**c, **r}
+    for key in c.keys() & r.keys():
+        combined[key] = c[key] or r[key]
+    reached = _lead_reach(hunter, total)
+    routed = {row["case"] for row in router["cases"]}
+    caller_hits, final_hits, router_hits = _matches(b), _matches(c), _matches(r)
+    outcomes = _case_flow(
+        ids, eligible, routed, reached, caller_hits, final_hits | router_hits
+    )
+    return {
+        "schema": "factory.confirmation-accounting.v1",
+        "leads": {"recall": _rate(len(reached), total)},
+        "outcomes": outcomes,
+        "partial_lane_rows": len(eligible ^ routed),
+        "caller_recovered_by_router": len((caller_hits - final_hits) & router_hits),
+        "authority": "none",
+        "qualification": "unverified",
+        "manifest_cases_sha256": manifest["cases_sha256"],
+        "first": _stage(a, total),
+        "caller": _stage(b, total),
+        "consensus": _stage(c, total),
+        "router": _stage(r, total),
+        "caller_added": len(caller_hits - _matches(a)),
+        "consensus_lost": len(caller_hits - final_hits),
+        "rejected": rejected,
+        "disputed": disputed,
+        "shared_cases": len(final_hits & router_hits),
+        "router_only": len(router_hits - final_hits),
+        "shared_lines": len(c) + len(r) - len(combined),
+        "union": {
+            **_stage(combined, total),
+            "reported_model_precision": _precision(precision, len(combined)),
+        },
+        "notice": "Post hoc aggregate only. Matching counts cannot establish label identity or human calibration.",
+    }
+
+
+def _check_summary(record, result):
+    """Reject aggregate drift even when each separate artifact is well-formed."""
+    reports = record["recall"]
+    for key, stage in (
+        ("union_leads", "leads"),
+        ("hunter_first_pass", "first"),
+        ("hunter_after_caller_pass", "caller"),
+        ("hunter_consensus", "consensus"),
+        ("router_confirmed", "router"),
+    ):
+        expected = result[stage]["recall"]
+        _check_counts(reports[key], expected["hits"], expected["of"], key)
+    labels = record["precision"]
+    actual = result["union"]["reported_model_precision"]
+    _check_counts(
+        labels["combined_adjudicated"],
+        actual["hits"],
+        actual["of"],
+        "reported precision",
+    )
+    result["reviewer_agreement"] = (
+        None  # Joint positives alone cannot establish agreement.
+    )
+    both = _count(labels["both_labellers_tp"])
+    _require(both <= actual["of"], "dual label count")
+    result["both_labellers_tp_share"] = _rate(both, actual["of"])
+    result["human_review"] = {
+        key: _count(labels[key])
+        for key in ("human_audit_completed", "human_audit_required")
+    }
+
+
+def _reconcile_scores(manifest_path: Path, record_path: Path, root: Path) -> dict:
+    """Reconcile pinned Q9 summaries offline without loading sources or reviewer prompts."""
+    manifest, manifest_sha = _read_record(manifest_path)
+    record, digest = _read_record(record_path)
+    _require(
+        record["schema"] == "factory.q9-local-model-evidence.v1"
+        and _count(record["registered"]) == len(manifest["cases"]),
+        "registration",
+    )
+
+    def load(name):
+        path = root / name
+        pin = record["sha256"][path.name]
+        _require(
+            is_sha256_hex(pin) and path.resolve().is_relative_to(root.resolve()),
+            "artifact binding",
+        )
+        return _read_record(path, pin)[0]
+
+    hunter = load("q9-hunter-v5-evaluation.json")
+    router = load("q9-router-evaluation.json")
+    stages = [
+        load(f"q9-confirm/hunter-confirmed-{name}.json")
+        for name in ("p1", "single", "consensus")
+    ]
+    precision = load("q9-confirm/confirmed-precision-consensus.json")
+    result = _confirmation_counts(manifest, hunter, router, stages, precision)
+    _check_summary(record, result)
+    result["record_sha256"] = digest
+    result["manifest_sha256"] = manifest_sha
+    result["label_identity_verified"] = False
+    declared = record.get("provenance", {}).get(
+        "second_pass_bound_in_original_confirmation_receipts"
+    )
+    _require(declared is None or type(declared) is bool, "caller binding declaration")
+    result["caller_binding_declared"] = declared
+    result["caller_binding_verified"] = False
+    return result
+
+
+def confirmation_accounting(
+    manifest_path: Path, record_path: Path, root: Path, *, out: Path | None = None
+) -> dict:
+    """Bind post-score diagnostics to their inputs without granting release approval."""
+    try:
+        result = _reconcile_scores(manifest_path, record_path, root)
+    except BenchmarkError:
+        raise
+    except (
+        ValueError,
+        TypeError,
+        KeyError,
+        AttributeError,
+        OSError,
+        RecursionError,
+    ) as exc:
+        raise BenchmarkError(
+            "E_CONFIRMATION_INPUT",
+            "Check the manifest, model record and retained files.",
+        ) from exc
+    counts = result["outcomes"]
+    result.update(
+        decision="MEASURED",
+        release_approval=False,
+        agent_actions=[],
+        action_summary=(
+            f"{counts['confirmed']} of {result['union']['recall']['of']} cases confirmed. "
+            f"{counts['no_evaluation_row']} lack evaluation rows. "
+            "Check the caller binding and independent labels before citing precision."
+        ),
+    )
+    result["receipt_sha256"] = canonical_sha(result)
+    if out is not None:
+        from .contract import AtomicOutputExistsError, write_atomic_json
+
+        try:
+            write_atomic_json(out, result, durable=True, exclusive=True)
+        except AtomicOutputExistsError as exc:
+            raise BenchmarkError(
+                "E_CONFIRMATION_OUTPUT", "Choose a new receipt path."
+            ) from exc
+    return result

@@ -877,3 +877,49 @@ def test_validator_restore_does_not_erase_observed_scope_escape(tmp_path, monkey
     assert result["scope_escapes"] == ["outside.py"]
     assert result["candidate_drifted"] is True
     assert result["failures"]
+
+
+def test_session_projection_binds_one_read_and_rechecks_bound_files(
+    tmp_path, monkeypatch
+):
+    from factoryline import agent_contract, session_recorder, continuous_proof
+
+    _ready_workspace(tmp_path)
+    path = _session(tmp_path, passed=True)
+    expected = _file_sha(path)
+    document, absolute, relative = agent_contract.load_session_input(
+        tmp_path, path, "session"
+    )
+    assert (absolute, relative) == agent_contract.session_relative(
+        tmp_path, path, "session"
+    )
+    assert agent_contract.inside_session_scope("src/main.py", ["src"])
+    assert not agent_contract.inside_session_scope("src2/main.py", ["src"])
+    verified, projected, digest = agent_contract.session_evidence(tmp_path, path)
+    assert verified["ok"] and projected == document and digest == expected
+    read = Path.read_bytes
+    reads = 0
+
+    def change_after_read(source):
+        nonlocal reads
+        raw = read(source)
+        if source == path.resolve():
+            reads += 1
+            source.write_bytes(b"{}")
+        return raw
+
+    monkeypatch.setattr(Path, "read_bytes", change_after_read)
+    result = continuous_proof._session_evidence(tmp_path.resolve(), path)
+    assert reads == 1
+    assert result["state"] == "verified_passed"
+    assert result["binding"]["sha256"] == expected
+    assert (
+        session_recorder.verify_session_receipt is agent_contract.verify_session_receipt
+    )
+    assert not session_recorder.verify_session_receipt(tmp_path, path)["ok"]
+    _session(tmp_path, passed=True)
+    path.with_name("result.json").write_bytes(b"{}")
+    assert (
+        session_recorder.verify_session_receipt(tmp_path, path)["marker"]
+        == "OBSERVED_SESSION_STALE"
+    )

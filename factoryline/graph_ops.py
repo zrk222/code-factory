@@ -22,13 +22,14 @@ from .proof import verify_trace
 from .proof_reuse import verify_proof_receipt
 from .graph_lineage import deep_audit_chain_label, graph_forensics
 from .graph_lineage import (
+    GitHubAssuranceDossierError,
+    validate_assurance_dossier,
     absent_proof_artifact,
     forge_workflow_nodes,
     verify_graph_lineage,
 )
 from .graph_lineage import unmatched_impact_paths
-from .proofsearch import verify_proofsearch_evaluation
-from .evidence_frontier import verify_evidence_frontier
+from .evidence_frontier import verify_evidence_frontier, verify_proofsearch_evaluation
 from .reality_check import RealityCheckError, validate_reality_check_receipt
 from .graph_authorization import GraphAuthorizationError, validate_graph_authorization
 from .continuity import CONTINUITY_DB_RELATIVE_PATH, continuity_projection
@@ -1271,12 +1272,6 @@ def _append_github_assurance_dossiers(
     state: dict[str, Any], root: Path
 ) -> dict[str, int]:
     """Project local merge-evidence dossiers without treating them as GitHub policy truth."""
-    # Deferred to avoid the existing change-review -> Graph Ops import cycle.
-    from .github_assurance_dossier import (
-        GitHubAssuranceDossierError,
-        validate_assurance_dossier,
-    )
-
     facts = {"count": 0, "review_required_count": 0, "unresolved_high_count": 0}
     directory = root / ".factory" / "github-assurance"
     for path in sorted(directory.glob("*.dossier.json")):
