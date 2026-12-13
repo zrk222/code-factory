@@ -1961,6 +1961,69 @@ def test_q9_offline_aggregate_is_derived_from_committed_receipts() -> None:
     assert aggregate["verdict"]["status"] == "unverified"
 
 
+def test_q9_chance_control_is_bound_to_registered_lead_counts() -> None:
+    evidence = Path("docs/evidence")
+    chance = json.loads((evidence / "q9-chance-control-20261213.json").read_bytes())
+    model = json.loads(
+        (evidence / "heldout-recall-results-20261212-q9-model.json").read_bytes()
+    )
+    hosted = json.loads(
+        (evidence / "heldout-recall-results-20261211-q9-ci.json").read_bytes()
+    )
+    manifest = json.loads(
+        (evidence / "heldout-recall-manifest-20261210-q9.json").read_bytes()
+    )
+
+    source = chance["source"]
+    assert source["sha256"] == model["sha256"][source["file"]]
+    assert source["manifest_cases_sha256"] == manifest["cases_sha256"]
+    assert source["registered"] == model["registered"] == len(manifest["cases"])
+    assert source["in_repository"] is False
+    assert (
+        source["evaluation_rows"] + source["rows_without_evaluation"]
+        == source["registered"]
+    )
+    assert chance["authority"] == "none"
+    assert chance["qualification"] == "unverified"
+
+    arms = chance["arms"]
+    assert arms["union"]["hunk"]["hits"] == model["recall"]["union_leads"]["hits"]
+    static = hosted["cohorts"]["q9"]
+    for arm in ("baseline", "sink_coverage"):
+        hunk_hits = static["strict_fix_hunk_recall"][arm]["hits"]
+        deleted_hits = static["deleted_line_recall"][arm]["hits"]
+        assert arms[arm]["hunk"]["hits"] == hunk_hits
+        assert arms[arm]["deleted_line"]["hits"] == deleted_hits
+
+    doc = Path("docs/RECALL_PRECISION.md").read_text(encoding="utf-8")
+    assert "(evidence/q9-chance-control-20261213.json)" in doc
+    labels = {
+        "baseline": "Baseline",
+        "sink_coverage": "Sink coverage",
+        "hunter": "Hunter leads",
+        "union": "Union leads",
+    }
+    for arm, rules in arms.items():
+        for rule in ("hunk", "deleted_line"):
+            row = rules[rule]
+            total, hits, expected = row["of"], row["hits"], row["chance_expected"]
+            assert total == source["registered"]
+            assert 0 <= expected <= hits <= total
+            assert row["above_chance"] == round(hits - expected, 1)
+            corrected = (hits - expected) / (total - expected)
+            assert abs(row["chance_corrected_rate"] - corrected) < 0.002
+            low, high = row["chance_corrected_bootstrap95"]
+            assert low <= row["chance_corrected_rate"] <= high
+            assert 0 < row["p_one_sided"] < 0.001
+        if arm in labels:
+            hunk, deleted = rules["hunk"], rules["deleted_line"]
+            assert (
+                f"| {labels[arm]} | {hunk['hits']}/{total} | "
+                f"{hunk['chance_expected']} | {deleted['hits']}/{total} | "
+                f"{deleted['chance_expected']} |"
+            ) in doc
+
+
 def test_sponsorship_uses_only_the_one_time_tip():
     import yaml
 
