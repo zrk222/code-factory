@@ -1,13 +1,13 @@
 name: FactoryLine Proof Review
 
+run-name: "CF advisory PR #${{ github.event.pull_request.number }}"
 on:
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review]
 
 permissions:
   contents: read
-  pull-requests: write
-  checks: write
+  pull-requests: read
 
 concurrency:
   group: factoryline-proof-review-${{ github.event.pull_request.number }}
@@ -246,61 +246,10 @@ jobs:
             printf '{"state":"UNAVAILABLE_ADVISORY","exit_code":%s,"scope":"optional advisory only; main proof review remains authoritative","authority":{"execution":false,"approval":false,"merge":false,"publication":false,"deployment":false,"signing":false,"policy_change":false}}\n' "$code" > "$report"
             echo "Optional review convergence did not produce a receipt (exit $code); preserving the failure detail in its artifact without changing the main proof check." >&2
           fi
-      - name: Publish advisory Check and stable walkthrough comment
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
-        with:
-          script: |
-            const fs = require('fs');
-            const report = JSON.parse(fs.readFileSync('github-proof-review.json', 'utf8'));
-            const owner = context.repo.owner;
-            const repo = context.repo.repo;
-            const issue_number = context.issue.number;
-            const marker = '<!-- factoryline-proof-review -->';
-            const checkTextLimit = 65535;
-            const truncateCheckText = (value) => {
-              if (typeof value !== 'string' || Buffer.byteLength(value, 'utf8') <= checkTextLimit) return value;
-              const notice = '\n\n[Display truncated to the GitHub Checks API limit. Download the factoryline-github-proof-review artifact for the complete signed report.]';
-              const budget = checkTextLimit - Buffer.byteLength(notice, 'utf8');
-              let low = 0;
-              let high = value.length;
-              while (low < high) {
-                const midpoint = Math.ceil((low + high) / 2);
-                if (Buffer.byteLength(value.slice(0, midpoint), 'utf8') <= budget) low = midpoint;
-                else high = midpoint - 1;
-              }
-              return `${value.slice(0, low)}${notice}`;
-            };
-            const comments = await github.paginate(github.rest.issues.listComments, {
-              owner, repo, issue_number, per_page: 100,
-            });
-            const existing = comments.find((comment) => comment.user.type === 'Bot' && comment.body.includes(marker));
-            if (existing) {
-              await github.rest.issues.updateComment({
-                owner, repo, comment_id: existing.id, body: report.github_comment,
-              });
-            } else {
-              await github.rest.issues.createComment({
-                owner, repo, issue_number, body: report.github_comment,
-              });
-            }
-            const checkOutput = {
-              ...report.check.output,
-              summary: truncateCheckText(report.check.output?.summary),
-              text: truncateCheckText(report.check.output?.text),
-            };
-            await github.rest.checks.create({
-              owner,
-              repo,
-              name: report.check.name,
-              head_sha: report.check.head_sha,
-              status: report.check.status,
-              conclusion: report.check.conclusion,
-              external_id: report.payload_sha256,
-              output: checkOutput,
-            });
       - name: Add the exact walkthrough to the job summary
         shell: bash
         run: |
+          cp github-proof-review.json "$RUNNER_TEMP/advisory.json"
           python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
           import json
           print(json.load(open("github-proof-review.json", encoding="utf-8"))["github_comment"])
@@ -313,3 +262,11 @@ jobs:
             repository-scope-review.json
             .factory/github-proof-review/
           if-no-files-found: error
+      - name: Hand data to the default-branch advisory publisher
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cf-advisory-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/advisory.json
+          if-no-files-found: error
+          retention-days: 3

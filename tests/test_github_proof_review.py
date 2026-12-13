@@ -631,6 +631,14 @@ def test_opt_in_workflow_is_advisory_scoped_and_never_uses_a_privileged_pr_trigg
     assert "pull_request:" in workflow
     assert "pull_request_target" not in workflow
     assert "contents: read" in workflow
+    assert ": write" not in workflow
+    _assert_no_merge_or_approval(workflow)
+    assert "cf-advisory-" in workflow
+    workflow = (ROOT / ".github/workflows/advisory-publish.yml").read_text(
+        encoding="utf-8"
+    )
+    assert "workflow_run:" in workflow and "pull_request_target" not in workflow
+    assert "actions/checkout" not in workflow and "run: |" not in workflow
     assert "pull-requests: write" in workflow
     assert "checks: write" in workflow
     assert "contents: write" not in workflow
@@ -638,7 +646,14 @@ def test_opt_in_workflow_is_advisory_scoped_and_never_uses_a_privileged_pr_trigg
     assert "github.rest.issues.createComment" in workflow
     assert "github.rest.checks.create" in workflow
     assert "<!-- factoryline-proof-review -->" in workflow
-    _assert_no_merge_or_approval(workflow)
+    import yaml
+
+    steps = yaml.safe_load(workflow)["jobs"]["publish"]["steps"]
+    assert all(
+        "run" not in step and len(step["uses"].split("@")[1]) == 40 for step in steps
+    )
+    for step in steps:
+        _assert_no_merge_or_approval(step["with"].get("script", ""))
 
 
 def test_coderabbit_positioning_is_complementary_and_never_claims_vendor_access() -> (
@@ -2245,3 +2260,65 @@ def test_proof_review_comment_leads_with_plain_language_and_folds_hashes(
     details = comment.index("<details>")
     assert comment.index("Diff-to-Proof Review SHA-256") > details
     assert comment.index("```mermaid") > details
+
+
+def test_advisory_publisher_rechecks_identity_and_limits_writes(tmp_path):
+    import shutil
+    import yaml
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node required for Actions script checks")
+    workflow = yaml.safe_load(
+        (ROOT / ".github/workflows/advisory-publish.yml").read_bytes()
+    )
+    first, _, last = workflow["jobs"]["publish"]["steps"]
+    program = tmp_path / "publisher.cjs"
+    program.write_text(
+        """const assert = require('node:assert/strict'), fs = require('node:fs');
+const AsyncFunction = Object.getPrototypeOf(async function(){}).constructor;
+const compile = src => new AsyncFunction('context','github','core','require',src);
+const [bind,post] = JSON.parse(fs.readFileSync('scripts.json')).map(compile);
+const sha = 'a'.repeat(40), repo = {id:7,default_branch:'main'};
+const run = {id:12,run_attempt:2,workflow_id:17,event:'pull_request',head_sha:sha,head_branch:'demo',
+  repository:repo,head_repository:repo,display_title:'CF advisory PR #9',name:'FactoryLine Proof Review',
+  path:'.github/workflows/factory-pr-proof-review.yml',status:'completed'};
+const context = {payload:{repository:repo,workflow_run:run},repo:{owner:'test',repo:'app'}};
+const pr = {state:'open',head:{sha,repo,ref:'demo'},base:{repo,ref:'main'}};
+const artifact = {workflow_run:{id:12,head_sha:sha},id:71,name:'cf-advisory-2',size_in_bytes:100};
+const writes = [], outputs = {};
+const record = async item => writes.push(item);
+const github = {paginate:async()=>[],rest:{pulls:{get:async()=>({data:pr})},
+  actions:{getWorkflow:async()=>({data:{id:17}}),getWorkflowRun:async()=>({data:run}),
+    listWorkflowRunArtifacts:async()=>({data:{total_count:1,artifacts:[artifact]}})},
+  issues:{createComment:record,updateComment:record},checks:{create:record}}};
+const execute = f => f(context,github,{setOutput:(k,v)=>outputs[k]=v},require);
+process.env.RUNNER_TEMP='.'; process.env.PR_NUMBER='9'; process.env.GITHUB_SERVER_URL='https://github.com';
+fs.mkdirSync('cf-input');
+const save = data => fs.writeFileSync('cf-input/advisory.json',JSON.stringify(data));
+(async()=>{
+  run.head_repository={id:8}; await execute(bind); assert.deepEqual(outputs,{});
+  run.head_repository=repo; artifact.workflow_run.id=11; await assert.rejects(execute(bind));
+  artifact.workflow_run.id=12; await execute(bind); assert.deepEqual(outputs,{artifact:'71',pr:'9'});
+  save({head_sha:'other'}); await assert.rejects(execute(post)); assert.equal(writes.length,0);
+  save({head_sha:sha,findings:[],changed_paths:['file'],unproven_claims:[],payload_sha256:'1'.repeat(64),
+        github_comment:'@everyone',check:{name:'forged'}});
+  pr.head.sha='new'; await execute(post);assert.equal(writes.length,0);
+  pr.head.sha=sha; await execute(post); assert.equal(writes.length,2);
+  assert.equal(writes[0].head_sha,sha);assert.equal(writes[0].conclusion,'neutral');
+  assert.doesNotMatch(JSON.stringify(writes),/@everyone|forged/);
+  run.name='Red team scoreboard';run.path='.github/workflows/factory-redteam.yml';
+  const board={head_sha:sha,schema:'factory.github-redteam.v1',repo:'test/app',pr:9,fixed:[],findings:[],
+    lanes:['sabotage','security sensors','scope','red-team mcp'].map(check=>({check,verdict:'pass'}))};
+  board.lanes[1].verdict='fail'; process.env.BLOCKING='true';save(board);
+  await execute(bind);await execute(post); assert.equal(writes.length,7);
+  assert.equal(writes[3].conclusion,'failure');assert.match(writes[6].body,/factory-redteam-state:/);
+  board.lanes[0].check='arbitrary';save(board);await assert.rejects(execute(post));assert.equal(writes.length,7);
+})().catch(error=>{console.error(error);process.exitCode=1;});
+""",
+        encoding="utf-8",
+    )
+    (tmp_path / "scripts.json").write_text(
+        json.dumps([s["with"]["script"] for s in (first, last)]), encoding="utf-8"
+    )
+    subprocess.run([node, str(program)], cwd=tmp_path, check=True, timeout=30)

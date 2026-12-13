@@ -174,11 +174,23 @@ pull request it:
 3. creates or updates one marker comment; and
 4. creates one neutral GitHub Check tied to the same head SHA.
 
-The workflow uses only `contents: read`, `pull-requests: write`, and
-`checks: write`. It ignores fork pull requests rather than exposing a
-write-capable token to untrusted fork code. It does not use `pull_request_target`,
-write source, run a repair, approve, merge, close, label, assign, publish,
-deploy, access a provider credential, or invoke a model.
+### Publish from a trusted workflow
+
+The proof review and scoreboard run PR code with read-only permissions.
+Each keeps its detailed walkthrough in the job summary and hands a JSON
+artifact to [the publisher](../.github/workflows/advisory-publish.yml).
+Only this default-branch workflow has comment and check write access. It
+never checks out PR files or runs artifact code. It limits comments to
+counts, fixed lane names, verdicts, and a link to the full run. The scoreboard
+keeps encoded comparison data for the next push. Treat these as PR-produced
+advisories. A matching revision proves which code ran, not that its claims
+are correct.
+
+The publisher checks the originating workflow, repository, run attempt,
+artifact and current PR head. Stale, foreign and mismatched inputs cannot
+select another destination. A missing comment is not a passing check.
+If publication fails, inspect the original summary and rerun the evaluation.
+Disable the publisher to stop writes without disabling read-only evaluation.
 
 The Check is deliberately `neutral`: its facts help a human and the repository's
 existing policy decide what happens next. It is not an assertion that the diff

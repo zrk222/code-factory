@@ -179,6 +179,17 @@ workflow builds and checks fresh Python distributions and excludes editor
 validation and editor assets. Microsoft and JetBrains website uploads keep
 their own package and provider checks.
 
+Core releases from v0.52.8 onward require a fresh core-only build and
+`approved_source_sha` equal to the draft tag's commit on protected main.
+The workflow builds and smokes `code-factory-app-<tag>.zip` with the same
+wheel it sends to PyPI and the validated Intel Mac dependency. It signs,
+attests and uploads the ZIP to GitHub alongside the distributions.
+
+Use `cadence_exception_tag` only for an existing one-time approval that
+matches `release_tag`. The publisher checks the owner and any required
+core-only mode, then retains the source- and run-bound preflight receipt.
+Leave the input blank for ordinary releases.
+
 The owner approved an expedited, core-only exception for v0.50.1. It is bound
 to the candidate tag, owner dispatch, protected PyPI environment, source SHA,
 workflow run attempt and expiring receipt. VS Code and JetBrains 1.3.7 use

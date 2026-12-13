@@ -1,13 +1,13 @@
 name: Red team scoreboard
 
+run-name: "CF advisory PR #${{ github.event.pull_request.number }}"
 on:
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review]
 
 permissions:
   contents: read
-  pull-requests: write
-  checks: write
+  pull-requests: read
 
 concurrency:
   group: factory-redteam-${{ github.event.pull_request.number }}
@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   scoreboard:
-    # Same-repository PRs only: the scoreboard posts a comment and check runs.
+    # Read previous outcomes only. A default-branch workflow publishes the next report.
     if: github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -51,8 +51,9 @@ jobs:
           fi
           python -m factoryline.cli change scope-check --root . --base "$FORK_POINT" \
             "${policy_args[@]}" --json > "$RUNNER_TEMP/scope.json" || true
-      - name: Score, comment and post one check run per lane
+      - name: Score lanes and retain the previous comparison
         env:
+          FACTORY_READ_SCOREBOARD: "1"
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
@@ -63,7 +64,7 @@ jobs:
           factory github redteam run --root . --base "$FORK_POINT" --head "$HEAD_SHA" \
             --repo "$REPO" --pr "$PR" \
             --first-proof "$RUNNER_TEMP/first-proof.json" --scope "$RUNNER_TEMP/scope.json" \
-            --out "$RUNNER_TEMP/redteam.md" --publish $BLOCKING $STRICT
+            --out "$RUNNER_TEMP/redteam.md" --json $BLOCKING $STRICT > "$RUNNER_TEMP/advisory.json"
       - name: Keep the evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -74,3 +75,11 @@ jobs:
             ${{ runner.temp }}/first-proof.json
             ${{ runner.temp }}/scope.json
           if-no-files-found: ignore
+      - name: Hand data to the default-branch advisory publisher
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cf-advisory-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/advisory.json
+          if-no-files-found: error
+          retention-days: 3

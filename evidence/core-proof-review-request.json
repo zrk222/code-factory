@@ -310,9 +310,13 @@
         "tests/test_redteam_bridge.py::test_redteam_workflow_is_pinned_least_privilege_and_skips_forks",
         "tests/test_redteam_bridge.py::test_generated_first_run_workflow_is_valid_and_pinned",
         "tests/test_redteam_bridge.py::test_untrusted_text_cannot_break_the_comment_markup",
-        "tests/test_redteam_bridge.py::test_publish_updates_the_existing_bot_comment_and_reads_its_state"
+        "tests/test_redteam_bridge.py::test_publish_updates_the_existing_bot_comment_and_reads_its_state",
+        "tests/test_github_proof_review.py::test_advisory_publisher_rechecks_identity_and_limits_writes",
+        "tests/test_github_proof_review.py::test_opt_in_workflow_is_advisory_scoped_and_never_uses_a_privileged_pr_trigger"
       ],
       "inputs": [
+        ".github/workflows/advisory-publish.yml",
+        ".github/workflows/factory-pr-proof-review.yml",
         ".github/workflows/factory-redteam.yml",
         "docs/GITHUB_PROOF_REVIEW.md",
         "evidence/core-proof-review-request.json",
@@ -324,6 +328,7 @@
         "factoryline/redteam_bridge.py",
         "tests/test_cli_bootstrap.py",
         "tests/test_factoryline.py",
+        "tests/test_github_proof_review.py",
         "tests/test_redteam_bridge.py"
       ],
       "outputs": [
@@ -1064,6 +1069,7 @@
         "docs/RELEASE_CHANNELS.md",
         "docs/evidence/fresh-test-plan-q9.json",
         "docs/evidence/heldout-recall-results-20261211-q9-ci.json",
+        "docs/evidence/q9-independent-accounting-20261213.json",
         "editors/intellij/README.md",
         "editors/intellij/build.gradle.kts",
         "editors/vscode/CHANGELOG.md",
@@ -1084,12 +1090,14 @@
         "scripts/huggingface_space_metadata.py",
         "scripts/prepare_release_contract.py",
         "scripts/sign_release.sh",
+        "tests/test_appforge_release_rehearsal.py",
         "tests/test_huggingface_surface.py",
         "tests/test_intake_admission.py",
         "tests/test_langchain_plugin.py",
         "tests/test_mcp_registry_distribution.py",
         "tests/test_publication_metadata.py",
         "tests/test_release_candidate.py",
+        "tests/test_release_integrity.py",
         "tests/test_supply_chain.py"
       ],
       "outputs": [

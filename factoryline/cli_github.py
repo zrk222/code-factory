@@ -758,6 +758,8 @@ def _mcp_report(a, root: Path):
 
 
 def _redteam_run(a) -> int:
+    import os
+
     from .redteam_bridge import append_step_summary, list_comments, run_command
     from .redteam_bridge import (
         SENSOR_EXTENSIONS,
@@ -794,7 +796,7 @@ def _redteam_run(a) -> int:
     findings = findings + mcp_findings
     comments = (
         _github_step(a, lambda: list_comments(run_command, a.repo, a.pr))
-        if a.publish
+        if a.publish or os.environ.get("FACTORY_READ_SCOREBOARD") == "1"
         else None
     )
     previous = (

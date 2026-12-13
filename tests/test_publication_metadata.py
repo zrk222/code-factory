@@ -417,9 +417,9 @@ def test_publish_workflow_uses_trusted_publishing_without_stored_credentials():
         in workflow
     )
     assert ".[dev,enterprise,hosted]" in workflow
-    assert "name: release-python-${{ inputs.release_tag }}" in workflow
-    assert "name: release-vscode-${{ inputs.release_tag }}" in workflow
-    assert "name: release-intellij-${{ inputs.release_tag }}" in workflow
+    assert "name: release-python-${{ needs.guard.outputs.release_tag }}" in workflow
+    assert "name: release-vscode-${{ needs.guard.outputs.release_tag }}" in workflow
+    assert "name: release-intellij-${{ needs.guard.outputs.release_tag }}" in workflow
     assert (
         'gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false'
         in workflow
@@ -535,11 +535,11 @@ def test_automatic_core_publication_keeps_existing_release_gates():
     assert binding < publisher.index("Require attested clean-runner evidence")
     assert binding < publisher.index("Enforce cadence using actual GitHub publication")
     assert "environment: pypi" in publisher
-    assert "inputs.approved_source_sha == '' && (!inputs.core_only" in publisher
-    require_sha = '"$RELEASE_TAG" == "v0.52.8" && ( "$CORE_ONLY" != "true" || -z'
+    require_sha = '"$CORE_ONLY" != "true" || -z "$APPROVED_SOURCE_SHA"'
     assert publisher.index(require_sha) < binding
     registry = publisher.split("  publish_mcp_registry:", 1)[1]
-    assert "inputs.release_tag != 'v0.52.8'" in registry.split("runs-on:", 1)[0]
+    assert "inputs.approved_source_sha == ''" in registry.split("runs-on:", 1)[0]
+    assert "needs.guard.outputs.app_archive == ''" in registry.split("runs-on:", 1)[0]
 
 
 def test_offline_app_is_bound_to_the_validated_release_wheel():
@@ -555,10 +555,14 @@ def test_offline_app_is_bound_to_the_validated_release_wheel():
         for step in validate
         if step.get("name") == "Build and smoke the offline six-brick application"
     )
-    assert gate["if"] == "${{ inputs.release_tag == 'v0.52.8' }}"
+    assert gate["if"] == "${{ needs.guard.outputs.app_archive != '' }}"
     jobs = workflow["jobs"]
-    assert jobs["guard"]["needs"] == ["intel_dependency"]
     intel = jobs["intel_dependency"]
+    assert intel["needs"] == ["guard"]
+    assert intel["if"] == gate["if"]
+    assert jobs["validate_python"]["needs"] == ["guard", "intel_dependency"]
+    assert "needs.intel_dependency.result == 'success'" in jobs["validate_python"]["if"]
+    assert "needs.intel_dependency.result == 'skipped'" in jobs["validate_python"]["if"]
     assert intel["permissions"] == {}
     assert "macos-15-intel" in intel["runs-on"]
     build = intel["steps"][1]["run"]
@@ -566,12 +570,20 @@ def test_offline_app_is_bound_to_the_validated_release_wheel():
     assert "cryptography-51.0.1.tar.gz#sha256=" in build
     assert "key.public_key().verify(" in build
     assert validate[validate.index(gate) - 1]["with"]["artifact-ids"] == (
-        "${{ needs.guard.outputs.intel_artifact }}"
+        "${{ needs.intel_dependency.outputs.artifact }}"
     )
     assert 'git show "$GITHUB_SHA:scripts/build_factory_app.sh"' in gate["run"]
     assert "cryptography-51.0.1-*-macosx_11_0_x86_64.whl" in gate["run"]
     assert "scripts/build_factory_app.sh dist/*.whl" in gate["run"]
     assert "factory doctor --strict --json" in gate["run"]
+    assert (
+        jobs["validate_python"]["outputs"]["app_sha256"]
+        == "${{ steps.app.outputs.sha256 }}"
+    )
+    assert 'sha256sum -- "dist/$APP_ARCHIVE"' in gate["run"]
+    assert gate["run"].index("factory appforge --help") < gate["run"].index(
+        "sha256sum -- "
+    )
 
     parser_setup = next(
         step
@@ -584,7 +596,7 @@ def test_offline_app_is_bound_to_the_validated_release_wheel():
     assert 'NODE_PATH="$RUNNER_TEMP/factory-app-parser/node_modules"' in gate["run"]
     assert "factory appforge --help" in gate["run"]
 
-    assert "dist/code-factory-app-v0.52.8.zip" in gate["run"]
+    assert '"dist/$APP_ARCHIVE"' in gate["run"]
     split = next(
         step
         for step in publish
@@ -592,26 +604,54 @@ def test_offline_app_is_bound_to_the_validated_release_wheel():
         == "Separate the validated application archive from PyPI distributions"
     )
     assert split["if"] == gate["if"]
-    assert "mv -- release-bundle/python/code-factory-app-v0.52.8.zip" in split["run"]
-    asset = "release-bundle/app/code-factory-app-v0.52.8.zip"
+    assert 'mv -- "release-bundle/python/$APP_ARCHIVE"' in split["run"]
+    asset = "release-bundle/app/$APP_ARCHIVE"
     sign = next(
         step for step in publish if step.get("name", "").startswith("Sign and verify")
     )
     assert asset in sign["run"]
     assert "!= wheel.read_bytes()" in sign["run"]
+    assert (
+        sign["env"]["APP_SHA256"] == "${{ needs.validate_python.outputs.app_sha256 }}"
+    )
+    assert sign["run"].index("sha256sum --check --status") < sign["run"].index(
+        "!= wheel.read_bytes()"
+    )
 
     assert "--sign release-bundle/attestations" in sign["run"]
     assert sign["run"].index("!= wheel.read_bytes()") < sign["run"].index("--sign ")
     preflight = next(step for step in validate if "--preflight" in step.get("run", ""))
     assert validate.index(preflight) < validate.index(gate)
     assert 'git show "$GITHUB_SHA:scripts/sign_release.sh"' in preflight["run"]
-    assert any(step.get("with", {}).get("subject-path") == asset for step in publish)
+    assert any(
+        step.get("with", {}).get("subject-path")
+        == "release-bundle/app/${{ needs.guard.outputs.app_archive }}"
+        for step in publish
+    )
+    attach = next(
+        step
+        for step in publish
+        if step.get("name") == "Attach distributions to GitHub release"
+    )
+    assert asset in attach["run"]
+    assert ' "${app_assets[@]}" ' in attach["run"]
     publisher = next(
         step
         for step in publish
         if step.get("name") == "Publish package distributions to PyPI"
     )
     assert publisher["with"]["packages-dir"] == "release-bundle/python/"
+    recheck = publish[publish.index(publisher) - 1]
+    assert recheck["name"] == "Recheck the exact draft tag before PyPI publication"
+    assert '== "$EXPECTED_COMMIT"' in recheck["run"]
+    assert "--json isDraft" in recheck["run"]
+    contract = next(
+        step
+        for step in publish
+        if step.get("name")
+        == "Retain the prepared release contract as a review artifact"
+    )
+    assert contract["with"]["include-hidden-files"] is True
 
 
 def _workflow_bash():
@@ -626,6 +666,81 @@ def _workflow_bash():
         pytest.skip("Git and Bash are required for offline workflow execution")
 
     return bash
+
+
+@pytest.mark.parametrize(
+    ("tag", "core_only", "sha_match", "reuse", "accepted", "bundled"),
+    [
+        ("v0.52.6", "true", None, "", True, False),
+        ("v0.52.7", "true", None, "", False, False),
+        ("v0.52.7", "true", True, "", True, False),
+        ("v0.52.8", "true", True, "", True, True),
+        ("v0.52.9", "true", True, "", True, True),
+        ("v0.52.10", "true", True, "", True, True),
+        ("v1.0.0", "true", True, "", True, True),
+        ("v0.52.9", "true", None, "", False, False),
+        ("v0.52.9", "true", False, "", False, False),
+        ("v0.52.9", "true", True, "123", False, False),
+        ("v0.52.9", "false", True, "", False, False),
+        ("v0.052.9", "true", True, "", False, False),
+    ],
+)
+def test_publication_guard_derives_archive_from_validated_source(
+    tmp_path, tag, core_only, sha_match, reuse, accepted, bundled
+):
+    import yaml
+
+    workflow = yaml.safe_load(
+        (ROOT / ".github/workflows/publish.yml").read_text(encoding="utf-8")
+    )
+    guard = next(
+        step
+        for step in workflow["jobs"]["guard"]["steps"]
+        if step.get("id") == "candidate"
+    )
+    commit = "a" * 40
+    output = tmp_path / "guard-output"
+    stub = """
+gh() { echo true; }
+git() {
+  case "$1" in
+    rev-parse) printf '%s\\n' "$GITHUB_SHA" ;;
+    merge-base) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+"""
+    result = subprocess.run(
+        [_workflow_bash(), "-c", stub + guard["run"]],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "GITHUB_REPOSITORY": "zrk222/code-factory",
+            "GITHUB_REF": "refs/heads/main",
+            "GITHUB_SHA": commit,
+            "GITHUB_OUTPUT": output.name,
+            "RELEASE_TAG": tag,
+            "CORE_ONLY": core_only,
+            "APPROVED_SOURCE_SHA": ""
+            if sha_match is None
+            else commit
+            if sha_match
+            else "b" * 40,
+            "VALIDATED_RUN_ID": reuse,
+        },
+        text=True,
+        capture_output=True,
+    )
+    assert (result.returncode == 0) is accepted, result.stderr
+    if accepted:
+        archive = f"code-factory-app-{tag}.zip" if bundled else ""
+        assert output.read_text(encoding="utf-8").splitlines() == [
+            f"commit={commit}",
+            f"tag={tag}",
+            f"app_archive={archive}",
+        ]
+    else:
+        assert not output.exists()
 
 
 def test_tag_dispatch_script_with_git_and_stubbed_actions_api(tmp_path):

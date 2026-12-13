@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Live shows raised bricks only while they are working. Idle, completed and disconnected bricks return to a flat view.
+- Run PR evaluations with read-only access. Publish advisory summaries from a separate default-branch workflow.
+- Derive the offline bundle name from the approved release tag and use one exact-tag field for existing cadence exceptions.
+
 - Live adds per-client views, an opt-in JetBrains launcher, a connection indicator and a local token comparison with a receipt command. Counts without outcome evidence remain previews.
 
 - Use `factory live --app NAME --attach` for separate app tabs in one workspace. T3 thread IDs select distinct views automatically when provided.
