@@ -755,7 +755,9 @@ def _redteam_run(a) -> int:
         if Path(p).suffix.lower() in SENSOR_EXTENSIONS and (root / p).is_file()
     ]
     sensor_lane, findings = lane_sensors(scan_tree(root, files=targets), changed)
-    mcp_lane, mcp_findings = lane_mcp(_mcp_report(a, root))
+    mcp_lane, mcp_findings = lane_mcp(
+        _mcp_report(a, root), configured=bool(a.mcp_report or a.mcp_target)
+    )
     lanes = [
         lane_sabotage(_load(a.first_proof)),
         sensor_lane,

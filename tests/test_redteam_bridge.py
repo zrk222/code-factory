@@ -926,6 +926,53 @@ def test_strict_mode_fails_lanes_that_should_have_run_but_not_ones_that_do_not_a
     assert rt.exit_code(relaxed) == 0
 
 
+def test_scope_lane_names_blocked_paths_from_real_scope_check_output():
+    blocked = rt.lane_scope(
+        {
+            **SCOPE_BLOCKED,
+            "blocked_paths": [{"path": "apps/x.py", "matched_segment": "apps"}],
+        }
+    )
+    assert "apps/x.py" in blocked["detail"]
+    assert "matched_segment" not in blocked["detail"]
+
+
+def test_unconfigured_mcp_lane_does_not_apply_so_strict_ci_can_pass():
+    lane, findings = rt.lane_mcp(None, configured=False)
+    assert (lane["verdict"], lane["applicable"], findings) == ("skip", False, [])
+    lanes = [
+        rt.lane_sabotage(CAUGHT),
+        rt.lane_sensors(_sensors(), ["docs/x.md"])[0],
+        rt.lane_scope(SCOPE_CLEAR),
+        lane,
+    ]
+    state = rt.build_scoreboard(lanes, [], repo=REPO, head_sha=HEAD, pr=1, strict=True)
+    assert state["status"] == "clear"
+    assert rt.exit_code(state) == 0
+    assert "All lanes pass" in rt.render_scoreboard(state)
+    # A configured MCP that produced nothing still counts as unchecked.
+    assert rt.lane_mcp(None)[0]["applicable"] is True
+
+
+def test_finding_still_present_beyond_the_display_cap_is_not_marked_fixed():
+    old = [_finding(uri=f"f{i}.ts", level="note") for i in range(rt.MAX_FINDINGS)]
+    new = [_finding(uri="new.ts", level="error"), *old]
+
+    def board(findings, previous=None):
+        report = {**_sensors(*findings), "files_scanned": len(findings)}
+        lane = rt.lane_sensors(report, [f["uri"] for f in findings])[0]
+        assert lane["verdict"] == "fail"
+        return rt.build_scoreboard(
+            [lane], findings, repo=REPO, head_sha=NEXT, pr=812, previous=previous
+        )
+
+    previous = board(old)
+    assert len(previous["findings"]) == rt.MAX_FINDINGS
+    state = board(new, previous=previous)
+    assert state["more_findings"] == 1
+    assert state["fixed"] == []
+
+
 def test_today_uses_the_scoreboard_to_tell_unchecked_from_findings():
     prs = [
         _pr(
@@ -955,8 +1002,25 @@ class FakeGh:
             and argv[-1].endswith("/comments")
             and "--paginate" in argv
         ):
-            return 0, json.dumps(self.comments), ""
+            # Like gh: --slurp wraps the pages in one outer array.
+            pages = [self.comments]
+            return 0, json.dumps(pages if "--slurp" in argv else self.comments), ""
         return 0, json.dumps({"id": 99, "html_url": "https://example.test/c"}), ""
+
+
+def test_list_comments_reads_every_page_of_a_long_thread():
+    first = [{"id": i, "body": "x"} for i in range(100)]
+    second = [{"id": 100, "body": rt.MARKER, "user": {"login": rt.BOT_LOGIN}}]
+
+    def gh(argv, *, cwd=None, stdin=None):
+        if "--slurp" in argv:
+            return 0, json.dumps([first, second]), ""
+        # Without --slurp gh prints each page as its own JSON array.
+        return 0, json.dumps(first) + json.dumps(second), ""
+
+    comments = rt.list_comments(gh, REPO, 12)
+    assert len(comments) == 101
+    assert rt.find_sticky(comments, rt.MARKER) == second[0]
 
 
 def test_publish_creates_one_sticky_comment_and_check_runs():

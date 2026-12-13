@@ -2184,6 +2184,8 @@ def test_redteam_run_without_mcp_reports_the_lane_as_not_checked(tmp_path, capsy
     )
     lane = json.loads(capsys.readouterr().out)["lanes"][-1]
     assert (lane["id"], lane["verdict"]) == ("mcp", "skip")
+    # Not configured (hosted CI): the lane does not apply, so --strict passes.
+    assert lane["applicable"] is False
 
 
 def test_redteam_run_ignores_base_branch_changes_after_the_branch_point(
