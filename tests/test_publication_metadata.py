@@ -538,8 +538,9 @@ def test_automatic_core_publication_keeps_existing_release_gates():
     require_sha = '"$CORE_ONLY" != "true" || -z "$APPROVED_SOURCE_SHA"'
     assert publisher.index(require_sha) < binding
     registry = publisher.split("  publish_mcp_registry:", 1)[1]
-    assert "inputs.approved_source_sha == ''" in registry.split("runs-on:", 1)[0]
-    assert "needs.guard.outputs.app_archive == ''" in registry.split("runs-on:", 1)[0]
+    assert "uses: ./.github/workflows/mcp-registry.yml" in registry
+    assert "candidate_sha: ${{ needs.guard.outputs.candidate_commit }}" in registry
+    assert "needs: [guard, publish]" in registry and "if:" not in registry
 
 
 def test_offline_app_is_bound_to_the_validated_release_wheel():
@@ -2021,6 +2022,21 @@ def test_q9_chance_control_is_bound_to_registered_lead_counts() -> None:
                 f"{hunk['chance_expected']} | {deleted['hits']}/{total} | "
                 f"{deleted['chance_expected']} |"
             ) in doc
+
+
+def test_sponsorship_uses_only_the_one_time_tip():
+    import yaml
+
+    tip = "https://buy.stripe.com/4gM00d8LP0Bn2F20O95Ne00"
+    funding = yaml.safe_load((ROOT / ".github/FUNDING.yml").read_text(encoding="utf-8"))
+    extension = json.loads(
+        (ROOT / "editors/vscode/package.json").read_text(encoding="utf-8")
+    )
+    assert funding == {"custom": [tip]}
+    assert extension["sponsor"] == {"url": tip}
+    assert f"[leave a one-time tip on Stripe]({tip})" in (ROOT / "README.md").read_text(
+        encoding="utf-8"
+    )
 
 
 def test_optional_bridge_previews_are_scoped_to_the_separate_service():
