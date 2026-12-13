@@ -538,8 +538,9 @@ def test_automatic_core_publication_keeps_existing_release_gates():
     require_sha = '"$CORE_ONLY" != "true" || -z "$APPROVED_SOURCE_SHA"'
     assert publisher.index(require_sha) < binding
     registry = publisher.split("  publish_mcp_registry:", 1)[1]
-    assert "inputs.approved_source_sha == ''" in registry.split("runs-on:", 1)[0]
-    assert "needs.guard.outputs.app_archive == ''" in registry.split("runs-on:", 1)[0]
+    assert "uses: ./.github/workflows/mcp-registry.yml" in registry
+    assert "candidate_sha: ${{ needs.guard.outputs.candidate_commit }}" in registry
+    assert "needs: [guard, publish]" in registry and "if:" not in registry
 
 
 def test_offline_app_is_bound_to_the_validated_release_wheel():

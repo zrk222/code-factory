@@ -2,7 +2,7 @@
 
 Code Factory is published to the Official MCP Registry as
 `io.github.zrk222/code-factory`. The current source descriptor binds
-`factoryline-code-factory==0.52.10` candidate and starts the existing
+`factoryline-code-factory==0.52.10` and starts the existing
 local stdio adapter through `uvx`:
 
 **Use it to give an AI coding client read-only facts about declared intent,
@@ -13,25 +13,12 @@ write or release authority.**
 uvx --from factoryline-code-factory==0.52.10 factory mcp serve
 ```
 
-The active registry entry and PyPI package were verified as `0.48.1` on
-October 10, 2026. The registry reports this version as its latest active entry.
-[Inspect the public registry metadata](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.zrk222%2Fcode-factory/versions/latest)
-and [the published PyPI package](https://pypi.org/project/factoryline-code-factory/0.48.1/).
-Later source commits are separate from these immutable published artifacts.
-
-The current source descriptor also prepares publisher-provided discovery
-metadata for the existing stdio tools: deep-audit status, runtime assurance,
-rule search, audit taxonomy and agent context. It preserves the exact package
-pin and read-only boundary. This prepared descriptor is not evidence that the
-public registry entry changed. Registry metadata must be published as a new
-unique version through the release workflow; it must describe its actual
-published package, not a newer local candidate.
+Compare the [active public registry entry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.zrk222%2Fcode-factory/versions/latest)
+with the [released package on PyPI](https://pypi.org/project/factoryline-code-factory/).
+The registry workflow verifies the version and exact stdio launch arguments after publication.
 
 Current source also adds deep-audit and runtime-assurance projections to the
 loaded Graph Ops page's WebMCP tools. See [the browser contract](MCP_WEBMCP.md).
-Those browser additions require an updated local installation; they are not
-claimed for the existing public `0.48.1` installation.
-
 The server needs a workspace root. Configure that explicit path in a client
 that supports local stdio MCP, or use the existing configuration renderer:
 
@@ -197,7 +184,14 @@ supported by current evidence.
 
 ## Release boundary
 
-Registry metadata is published from the GitHub release workflow only after the
+After a successful release, including a core-only release, the publisher calls
+`mcp-registry.yml` on protected main. To recover a missed listing, run
+**Official MCP Registry** from main with the latest stable release tag and
+its full commit SHA. This only updates discovery metadata. It verifies the
+tag, main ancestry and the published wheel digest across GitHub and PyPI.
+An already matching active listing skips upload.
+
+The workflow publishes only after the
 same PyPI version is live and its long description contains this exact ownership
 marker:
 
