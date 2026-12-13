@@ -4795,6 +4795,80 @@ def test_first_proof_github_action_is_pasteable_and_privacy_safe():
     assert "zrk222/code-factory/plugins/github-first-proof@" in doc
 
 
+def _first_proof_action_step():
+    import yaml
+
+    repo = Path(__file__).resolve().parents[1]
+    action = yaml.safe_load(
+        (repo / "plugins" / "github-first-proof" / "action.yml").read_text(
+            encoding="utf-8"
+        )
+    )
+    return next(s for s in action["runs"]["steps"] if s.get("id") == "proof")
+
+
+@pytest.mark.parametrize(
+    ("outcomes", "expected"),
+    [
+        (["function_not_exercised", "caught"], "verdict=CAUGHT\ncaught=1\ntotal=1"),
+        (["caught", "hollow"], "verdict=MISSED\ncaught=1\ntotal=2"),
+        (
+            ["test_failed_on_your_code", "timed_out"],
+            "verdict=SKIPPED\ncaught=0\ntotal=0",
+        ),
+    ],
+)
+def test_first_proof_action_counts_only_real_breaks(tmp_path, outcomes, expected):
+    import os
+    import subprocess
+    import textwrap
+
+    run = _first_proof_action_step()["run"]
+    script = textwrap.dedent(run.split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0])
+    out = tmp_path / "out"
+    out.mkdir()
+    tried = [{"outcome": outcome} for outcome in outcomes]
+    (out / "result.json").write_text(
+        json.dumps({"activation": {"tried": tried}}), encoding="utf-8"
+    )
+    (out / "comment.md").write_text("comment", encoding="utf-8")
+    output, summary = tmp_path / "output", tmp_path / "summary"
+    env = {
+        **os.environ,
+        "GITHUB_OUTPUT": str(output),
+        "GITHUB_STEP_SUMMARY": str(summary),
+    }
+    subprocess.run(
+        [sys.executable, "-I", "-", str(out), "0"],
+        input=script,
+        text=True,
+        check=True,
+        env=env,
+    )
+    assert output.read_text(encoding="utf-8").startswith(expected + "\n")
+
+
+def test_first_proof_action_is_advisory_when_the_proof_cannot_run():
+    import yaml
+
+    step = _first_proof_action_step()
+    assert step["env"]["FP_FAIL_ON_MISS"] == "${{ inputs.fail-on-miss }}"
+    # A run that could not start only fails the job when the user opted in;
+    # otherwise the fallback comment is still posted.
+    assert '[[ "$FP_FAIL_ON_MISS" == "true" ]] && exit "$status"' in step["run"]
+    # GitHub runs `shell: bash` with -e; without set +e a non-zero First
+    # Proof exit aborts the step before status=$? and the fallback comment.
+    assert step["run"].lstrip().startswith("set +e")
+    steps = yaml.safe_load(
+        (
+            Path(__file__).resolve().parents[1]
+            / "plugins/github-first-proof/action.yml"
+        ).read_text(encoding="utf-8")
+    )["runs"]["steps"]
+    post = next(s for s in steps if "GH_TOKEN" in s.get("env", {}))
+    assert post["run"].lstrip().startswith("set +e")
+
+
 def test_first_proof_suggests_a_value_assertion_for_a_type_only_test(tmp_path):
     from factoryline.cli_first_lap import _suggest_assertion_diff
 

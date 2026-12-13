@@ -55,8 +55,9 @@ runs:
       env:
         FP_BASE: ${{ inputs.base || github.event.pull_request.base.sha || 'origin/HEAD' }}
         FP_SHARE: ${{ inputs.share }}
+        FP_FAIL_ON_MISS: ${{ inputs.fail-on-miss }}
       run: |
-        set -uo pipefail
+        set +e -uo pipefail  # GitHub's bash runs with -e; collect exit codes here
         out=$(mktemp -d "$RUNNER_TEMP/first-proof.XXXXXXXX") || exit 1
         share_flag=""
         [[ "$FP_SHARE" == "true" ]] || share_flag="--no-share"
@@ -76,9 +77,12 @@ runs:
         except json.JSONDecodeError:
             result = {}
         tried = (result.get("activation") or {}).get("tried") or []
-        if tried:
-            total = len(tried)
-            caught = sum(1 for row in tried if row.get("outcome") == "caught")
+        # Only rows where a break ran count; skips such as an unexercised
+        # function or a failing baseline are not misses.
+        breaks = [row.get("outcome") for row in tried if row.get("outcome") in {"caught", "hollow"}]
+        if breaks:
+            total = len(breaks)
+            caught = breaks.count("caught")
             verdict = "CAUGHT" if caught == total else "MISSED"
         comment = out / "comment.md"
         if not comment.exists():
@@ -92,7 +96,11 @@ runs:
         PY
         result_status=$?
         [[ "$result_status" == 0 ]] || exit "$result_status"
-        [[ "$status" == 0 ]] || exit "$status"
+        if [[ "$status" != 0 ]]; then
+          # Advisory unless fail-on-miss: still post the "could not run" comment.
+          [[ "$FP_FAIL_ON_MISS" == "true" ]] && exit "$status"
+          echo "::warning::First Proof could not run (exit $status); see the job summary."
+        fi
     - name: Post the result on the pull request
       if: inputs.comment == 'true' && github.event.pull_request.number && github.event.pull_request.head.repo.full_name == github.repository
       shell: bash
@@ -102,7 +110,7 @@ runs:
         REPO: ${{ github.repository }}
         BODY_FILE: ${{ steps.proof.outputs.comment_file }}
       run: |
-        set -uo pipefail
+        set +e -uo pipefail  # a failed lookup must reach the warning fallbacks
         marker='<!-- factoryline-first-proof -->'
         existing=$(gh api "repos/$REPO/issues/$PR/comments" --paginate \
           --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$marker\"))) | .id" 2>/dev/null | tail -n 1)
