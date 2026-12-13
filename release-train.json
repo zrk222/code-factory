@@ -34,6 +34,30 @@
     "effective_at": "2026-09-21T15:01:54Z",
     "one_time_exceptions": [
       {
+        "version": "1.5.1",
+        "channel": "vscode",
+        "candidate_tag": "vscode-v1.5.1",
+        "environment": "vscode-marketplace",
+        "owner_request": "Publish 1.5.1 now with a one-time editor cadence exception",
+        "monthly_cap": false
+      },
+      {
+        "version": "1.5.1",
+        "channel": "vscode",
+        "candidate_tag": "vscode-v1.5.1",
+        "environment": "openvsx",
+        "owner_request": "Publish 1.5.1 now with a one-time editor cadence exception",
+        "monthly_cap": false
+      },
+      {
+        "version": "1.5.1",
+        "channel": "jetbrains",
+        "candidate_tag": "jetbrains-v1.5.1",
+        "environment": "jetbrains-marketplace",
+        "owner_request": "Publish 1.5.1 now with a one-time editor cadence exception",
+        "monthly_cap": false
+      },
+      {
         "version": "0.48.1",
         "channel": "core",
         "candidate_tag": "v0.48.1",

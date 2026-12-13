@@ -1035,7 +1035,7 @@ def test_hosted_release_and_editor_versions_are_declared():
         ]
     assert project["version"] == __version__
     assert f"factoryline-code-factory=={project['version']}" in release_channels
-    assert vscode["version"] == "1.5.0"
+    assert vscode["version"] == "1.5.1"
     assert "hosted" in project["optional-dependencies"]
     assert re.fullmatch(r"\d+\.\d+\.\d+", vscode["version"])
     assert vscode_lock["version"] == vscode["version"]
@@ -1959,6 +1959,21 @@ def test_q9_offline_aggregate_is_derived_from_committed_receipts() -> None:
     assert aggregate["capped_subsample"]["hunter_v5_matches_full_packet"] is True
     assert aggregate["gaps"]["billed_cost"] is None
     assert aggregate["verdict"]["status"] == "unverified"
+
+
+def test_sponsorship_uses_only_the_one_time_tip():
+    import yaml
+
+    tip = "https://buy.stripe.com/4gM00d8LP0Bn2F20O95Ne00"
+    funding = yaml.safe_load((ROOT / ".github/FUNDING.yml").read_text(encoding="utf-8"))
+    extension = json.loads(
+        (ROOT / "editors/vscode/package.json").read_text(encoding="utf-8")
+    )
+    assert funding == {"custom": [tip]}
+    assert extension["sponsor"] == {"url": tip}
+    assert f"[leave a one-time tip on Stripe]({tip})" in (ROOT / "README.md").read_text(
+        encoding="utf-8"
+    )
 
 
 def test_optional_bridge_previews_are_scoped_to_the_separate_service():
