@@ -271,6 +271,13 @@
         "candidate_tag": "v0.52.8",
         "environment": "pypi",
         "owner_request": "expedite 0.52.8 to get the fixed constraint published"
+      },
+      {
+        "version": "0.52.9",
+        "channel": "core",
+        "candidate_tag": "v0.52.9",
+        "environment": "pypi",
+        "owner_request": "Publish Code Factory 0.52.9 with a one-time cadence exception"
       }
     ]
   },

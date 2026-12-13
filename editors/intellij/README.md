@@ -45,8 +45,8 @@ workspace against subsequent edits. See the [JetBrains VFS persistence guidance]
 
 ## Install
 
-FactoryLine 1.5.0 pairs with Code Factory 0.52.8. Install the local CLI from
-PyPI or the [signed offline app bundle](https://github.com/zrk222/code-factory/releases/tag/v0.52.8),
+FactoryLine 1.5.0 pairs with Code Factory 0.52.9. Install the local CLI from
+PyPI or the [signed offline app bundle](https://github.com/zrk222/code-factory/releases/tag/v0.52.9),
 then configure the workers your project needs.
 
 In the Junie panel, preview the updated project manifest before installing it.

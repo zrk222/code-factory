@@ -1570,7 +1570,7 @@ def _run_scan(args: Any) -> int:
         print(_precommit_configuration(), end="")
         return 0
     args.root = scan_workspace_arg(args)
-    # Commercial metering (launch 2027-01-02): one full security scan counts
+    # Commercial metering (launch 2027-01-15): one full security scan counts
     # against the Basic allowance (2/month) or the paid seat (100/month).
     # A completed scan counts even when findings block it; a tool error
     # releases the reservation and never counts.

@@ -249,7 +249,7 @@ jobs:
           active = sorted(stamp for stamp in published if stamp >= effective)
           recent = [stamp for stamp in active if stamp > now - timedelta(days=30)]
           exception = os.environ["CADENCE_EXCEPTION_TAG"]
-          # Only versions previously admitted by this publisher are eligible.
+          # Only exact versions explicitly approved for this publisher are eligible.
           historical_modes = {
               "v0.48.1": "cooldown",
               "v0.48.2": "cadence",
@@ -264,6 +264,7 @@ jobs:
               "v0.52.5": "core-only",
               "v0.52.6": "core-only",
               "v0.52.8": "core-only",
+              "v0.52.9": "core-only",
           }
           mode = historical_modes.get(exception)
           if exception:
@@ -722,6 +723,7 @@ jobs:
               "0.52.5": "APPROVE ALL EXCEPTIONS TO 0.52.5 RELEASES",
               "0.52.6": "publish the new release 0.52.6 with all upgrades and polish included with optimized held-out recall/precision",
               "0.52.8": "expedite 0.52.8 to get the fixed constraint published",
+              "0.52.9": "Publish Code Factory 0.52.9 with a one-time cadence exception",
           }
           if version in core_requests and os.environ["CORE_ONLY"] != "true":
               raise SystemExit("The approved cadence exception requires core-only mode")

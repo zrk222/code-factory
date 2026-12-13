@@ -529,7 +529,11 @@ def _commercial_plan_payload(args: Any, policy_mod: Any, commercial_mode: Any) -
             "repair_reruns_per_workflow": policy.repair_reruns_per_workflow,
             "repair_rerun_window_days": policy.repair_rerun_window_days,
         },
-        "note": "reading plans and results is always free; nothing is charged before 2027-01-02, and over allowance is a hard stop with an upgrade path, never a bill",
+        "note": (
+            "reading plans and results is always free; "
+            f"nothing is charged before {policy.price_effective_from.isoformat()} UTC, "
+            "and over allowance is a hard stop with an upgrade path, never a bill"
+        ),
     }
 
 

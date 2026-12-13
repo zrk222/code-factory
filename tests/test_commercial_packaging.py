@@ -233,6 +233,9 @@ def test_add_commercial_parser_and_run_commercial_plan_usage_json(
     assert plan["payment_provider"] == "stripe"
     assert plan["checkout_url"] is None  # no checkout advertised by default
     assert plan["price"]["monthly_promotion_through"] == "2027-04-30"
+    assert plan["prelaunch_free_until"] == "2027-01-15"
+    assert plan["price"]["effective_from"] == "2027-01-15"
+    assert "2027-01-15 UTC" in plan["note"]
     assert plan["price"]["seat_annual"] == 139.95
     assert plan["allowances"]["free_monthly_workflows"] == 5
     assert plan["allowances"]["free_monthly_scans"] == 2
@@ -476,7 +479,7 @@ def test_repo_policy_document_is_launch_policy_and_valid():
     raw = json.loads((ROOT / "commercial-policy.v1.json").read_text(encoding="utf-8"))
     policy = cp.parse_policy(raw)
     assert policy.activation is True
-    assert policy.prelaunch_free_until.isoformat() == "2027-01-02"
+    assert policy.prelaunch_free_until.isoformat() == "2027-01-15"
     assert policy.seat_monthly_price == pytest.approx(12.95)
     assert policy.currency == "USD"
     assert policy.free_monthly_workflows == 5
@@ -485,6 +488,37 @@ def test_repo_policy_document_is_launch_policy_and_valid():
     assert policy.paid_monthly_scans == 100
     assert policy.repair_reruns_per_workflow == 2
     assert policy.repair_rerun_window_days == 7
+
+
+@pytest.mark.parametrize(
+    ("utc_instant", "local_instant", "mode", "outcome"),
+    [
+        (
+            "2027-01-14T23:59:59.999999Z",
+            "2027-01-15T00:59:59.999999+01:00",
+            "off",
+            cp.PRELAUNCH_FREE,
+        ),
+        (
+            "2027-01-15T00:00:00Z",
+            "2027-01-14T19:00:00-05:00",
+            "enforce",
+            cp.UPGRADE_REQUIRED,
+        ),
+    ],
+)
+def test_bundled_core_launch_uses_the_utc_cutover(
+    monkeypatch, utc_instant, local_instant, mode, outcome
+):
+    monkeypatch.delenv("FACTORY_COMMERCIAL_POLICY", raising=False)
+    policy = cp.default_policy()
+    for instant in (utc_instant, local_instant):
+        now = datetime.fromisoformat(instant.replace("Z", "+00:00"))
+        assert effective_commercial_mode(now=now, env={}) == mode
+        assert cp.effective_commercial_mode(policy=policy, now=now, env={}) == mode
+        decision = cp.decide(policy, now=now, used=999, entitlement_valid=False)
+        assert decision.outcome == outcome
+        assert decision.counts_against_allowance is False
 
 
 def test_default_policy_is_free_before_2027_even_when_activated():
@@ -1541,7 +1575,7 @@ def test_launch_policy_document_is_valid_and_priced():
     policy = cp.parse_policy(raw)
     assert policy.revision == "2026-12-12-annual-seat"
     assert policy.activation is True
-    assert policy.prelaunch_free_until.isoformat() == "2027-01-02"
+    assert policy.prelaunch_free_until.isoformat() == "2027-01-15"
     assert policy.seat_monthly_price == pytest.approx(12.95)
     assert raw["pricing"]["payment_provider"] == "stripe"
     assert policy == cp.default_policy()

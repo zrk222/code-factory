@@ -105,13 +105,13 @@ lanes, denominators and limits.
 
 ## Full Suite seats
 
-Basic stays free with five workflows and two scans each month. From January 2, 2027, Full Suite includes **100 workflows and 100 scans per named seat each month**. The US$12.95 monthly promotion runs through April 30, 2027. The rate may change afterward. Pay **US$139.95 annually** to lock in 12 months, US$15.45 less than twelve payments at the promotional price. Applicable taxes are extra. [Plan details](https://github.com/zrk222/code-factory/blob/main/docs/commercial-model.md).
+**Code Factory core is free through January 14, 2027.** From January 15 UTC, Basic includes five workflows and two scans each month. Full Suite includes **100 workflows and 100 scans per named seat each month**. The US$12.95 monthly promotion runs through April 30, 2027. The rate may change afterward. Pay **US$139.95 annually** to lock in 12 months, US$15.45 less than twelve payments at the promotional price. Applicable taxes are extra. [Plan details](https://github.com/zrk222/code-factory/blob/main/docs/commercial-model.md).
 
 ### RED-TEAM · 25-tool MCP security suite
 
 The optional [RED-TEAM bridge](https://github.com/zrk222/code-factory/blob/main/docs/EXTERNAL_RUNTIME_EVIDENCE.md#red-team-bridge) checks whether the private service lists all 25 tools. Track a job in Code Factory Live, retrieve its brief and compare redacted reports in Graph Ops. Local proof works without a service key.
 
-**Free basic audit and two free deep reports per agent key.** RED-TEAM Pro is separate from Full Suite. This powerful suite stays private to limit misuse. Authorized reviews only. [Request free access](mailto:rick@sudhi.app?subject=Code%20Factory%20RED-TEAM%20free%20access%20request).
+**Free basic audit and two free deep reports per agent key.** RED-TEAM Pro is a separate paid service available now. A Full Suite seat does not include Pro. This powerful suite stays private to limit misuse. Authorized reviews only. [Request free access](mailto:rick@sudhi.app?subject=Code%20Factory%20RED-TEAM%20free%20access%20request).
 
 ## Built-in quick checks
 
@@ -131,13 +131,12 @@ establish complete coverage. The default command can return 0 with
 
 ## What changed
 
-**Code Factory 0.52.8**
+**Code Factory 0.52.9**
 
-- **Upgrade the signing dependency.** The core package and enterprise extra now require cryptography 51.0.1 or newer within 51.x.
-- **See which test missed a break.** First Proof can show the missed change, the test to strengthen and a suggested assertion in a pull request.
-- **Follow a fix across scans.** Finding IDs survive unrelated comments and blank lines. Incomplete scans explain the missing evidence.
-- **Track recovery in Live.** A successful retry marks a failure resolved while preserving the original count.
-- [Changelog](CHANGELOG.md) · [Release notes](https://github.com/zrk222/code-factory/releases/tag/v0.52.8)
+- **See the file under test.** Live lifts the working brick, shows its current filename and keeps separate app tabs in one workspace.
+- **Compare token usage.** Preview the difference between two runs, then record a comparison with evidence of the same outcome.
+- **Trace a release.** The offline bundle follows the approved tag. Pull request evaluations use read-only permissions and a separate workflow publishes advisory summaries.
+- [Changelog](CHANGELOG.md) · [Release notes](https://github.com/zrk222/code-factory/releases/tag/v0.52.9)
 
 ## Reference
 
