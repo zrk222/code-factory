@@ -144,6 +144,16 @@ def test_over_cap_is_reported_not_dropped():
     assert [c["status"] for c in report["checked"]] == ["CLEAN", "UNKNOWN", "UNKNOWN"]
 
 
+def test_discover_skips_build_dirs_only_below_the_scanned_root(tmp_path):
+    # Nix-style and CI checkouts often live under /build/...; only skip
+    # vendored or build folders inside the project, not above it.
+    root = tmp_path / "build" / "app"
+    (root / "dist").mkdir(parents=True)
+    (root / "requirements.txt").write_text("ok==1.0\n")
+    (root / "dist" / "requirements.txt").write_text("ok==1.0\n")
+    assert lb.discover_manifests(root) == [root / "requirements.txt"]
+
+
 def test_discover_and_cli_exit_codes(tmp_path, monkeypatch, capsys):
     (tmp_path / "requirements.txt").write_text("bad==1.0\n")
     (tmp_path / "node_modules").mkdir()
