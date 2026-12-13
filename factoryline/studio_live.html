@@ -256,6 +256,12 @@
       padding: 2px 5px; background: rgba(7, 11, 16, 0.72);
     }
     .brick-description { color: var(--muted); font-size: .78rem; overflow-wrap: anywhere; flex: 1; }
+    #workflow-label { color: var(--accent); overflow-wrap: anywhere; font-size: .8em; }
+    .brick-description[data-file] {
+      display: block; min-width: 0; max-width: 100%; overflow: hidden;
+      text-overflow: ellipsis; white-space: nowrap; color: var(--status-ink);
+      font: 600 .78rem/1.5 ui-monospace, SFMono-Regular, Consolas, monospace;
+    }
     .brick-state {
       display: inline-flex; align-items: center; gap: 5px; align-self: flex-start;
       margin-top: 8px; padding: 2px 8px; border-radius: 99px;
@@ -457,6 +463,30 @@
     [data-theme="light"] .brick[data-state="error"] { --status-ink: #b4223f; --status-edge: rgba(194, 42, 74, 0.5); --status-surface: #fbe8ec; }
     [data-theme="light"] .pill[data-state="active"] { background: #e3f5ee; }
     [data-theme="light"] header.bar[data-stuck="true"] { box-shadow: 0 8px 20px rgba(24, 44, 64, 0.08); }
+    #connection {
+      --top: #ffe3a0; --base: #edaa3b; --edge: #935715; --ink: #412304;
+      color: var(--ink); background: linear-gradient(180deg,var(--top),var(--base));
+      font-weight: 750; line-height: 1.5; border: 1px solid var(--edge);
+      box-shadow: inset 0 2px 1px #ffffffa6, inset 0 -2px 2px #00000012,
+                  0 3px 0 var(--edge), 0 6px 12px #0003;
+    }
+    #connection[data-state="active"] {
+      --top: #9bffcf; --base: #38d98d; --edge: #146645; --ink: #062f20;
+    }
+    #connection[data-state="offline"] {
+      --top: #ffafb1; --base: #ff6c78; --edge: #962639; --ink: #410815;
+    }
+    #connection::before { background: var(--ink); box-shadow: 0 1px 0 #fff7; }
+    #token-lab { margin-top: 12px; color: var(--text); }
+    #token-lab summary { cursor: pointer; color: var(--accent); font-weight: 650; padding: 8px 0; }
+    #token-lab p { color: var(--muted); font-size: .88rem; margin-block: 8px; }
+    .pair-inputs { display:grid; grid-template-columns: repeat(auto-fit, minmax(min(156px,100%),1fr)); gap: 12px; }
+    .pair-inputs label { font-size: .82rem; display: grid; gap: 4px; }
+    .pair-inputs input { min-width: 0; width: 100%; }
+    #pair-result { display: block; margin-block: 14px; font-weight: 700; }
+    #pair-cli { display: block; white-space: pre-wrap; overflow-wrap:anywhere; margin: 10px 0; }
+    #token-lab [hidden] { display: none; }
+    #token-lab :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
   </style>
 </head>
 <body>
@@ -469,12 +499,12 @@
           <svg viewBox="0 0 24 24"><path d="M12 2 20 6.5v11L12 22 4 17.5v-11L12 2Z M4 6.5 12 11l8-4.5 M12 11v11"/></svg>
         </div>
         <div>
-          <h1>Code Factory Live</h1>
+          <h1>Code Factory Live<span id="workflow-label"></span></h1>
           <p class="subtitle">Follow work, handoffs and retries across six bricks.</p>
         </div>
       </div>
       <div class="controls">
-        <span id="connection" class="pill" role="status">Connecting</span>
+        <span id="connection" class="pill" data-state="idle" role="status">Connecting</span>
         <a class="star" href="/appforge">AppForge designs</a>
         <button id="reconnect" type="button" hidden>Reconnect</button>
         <button id="pause" type="button">Pause updates</button>
@@ -510,6 +540,26 @@
         <span class="token-readout" id="token-usage">Assembly usage unknown</span>
       </article>
     </section>
+
+    <details id="token-lab" class="panel">
+      <summary>Compare token usage</summary>
+      <p>Compare the same task with and without Code Factory. Counts stay in this tab. A preview never changes your measured savings.</p>
+      <div class="pair-inputs">
+        <label>Without CF · tokens<input class="search" id="base-count" inputmode="numeric" maxlength="18" autocomplete="off"></label>
+        <label>With CF · tokens<input class="search" id="cf-count" inputmode="numeric" maxlength="18" autocomplete="off"></label>
+        <label>Without CF · milliseconds<input class="search" id="base-ms" inputmode="numeric" maxlength="12" autocomplete="off"></label>
+        <label>With CF · milliseconds<input class="search" id="cf-ms" inputmode="numeric" maxlength="12" autocomplete="off"></label>
+      </div>
+      <output id="pair-result" aria-live="polite">Enter token counts for a preview.</output>
+      <label><input type="checkbox" id="pair-match"> Both runs achieved the same outcome. I saved the comparison in <code>comparison.txt</code>.</label>
+      <p id="pair-tip">Add both durations and confirm the evidence to prepare a receipt command.</p>
+      <code id="pair-cli" hidden></code>
+      <button type="button" id="copy-pair" hidden>Copy receipt command</button>
+      <details>
+        <summary>Use provider receipts instead</summary>
+        <p>Save exact Assembly receipts or Code Factory provider usage exports as baseline.json and factory.json in the workspace. Enter the measured durations and confirm the outcome above. Leave both token fields blank to import usage from the files.</p>
+      </details>
+    </details>
 
     <section class="pipeline-wrap" aria-label="Code Factory and its bricks">
       <div class="pipeline-header">
@@ -971,6 +1021,48 @@
       shownHandoffs = new Set(transfers.map(transfer => transfer.started_at));
     }
     const tokenUsage = document.getElementById("token-usage");
+    function tokenDifference(baseline, withCF) {
+      const delta = baseline - withCF;
+      if (!delta) return "No change";
+      const absolute = delta < 0n ? -delta : delta;
+      const amount = countFormat.format(absolute) + (delta < 0n ? " more" : " saved");
+      if (!baseline) return amount;
+      const tenths = (absolute * 1000n + baseline / 2n) / baseline;
+      return amount + " · " + (tenths / 10n) + "." + (tenths % 10n) + "% " + (delta < 0n ? "more" : "less");
+    }
+    const pairLab = document.getElementById("token-lab");
+    const pairOutput = document.getElementById("pair-result");
+    const pairCLI = document.getElementById("pair-cli");
+    const pairCopy = document.getElementById("copy-pair");
+    function updatePair() {
+      const [base, cf, elapsed, duration] = [...pairLab.querySelectorAll("input[inputmode]")].map(el => el.value.trim());
+      const counts = [base, cf].every(v => /^\d{1,18}$/.test(v));
+      const files = !base && !cf;
+      const times = [elapsed, duration].every(v => /^[1-9]\d{0,11}$/.test(v));
+      const ready = times && (counts || files) && document.getElementById("pair-match").checked;
+      pairOutput.textContent = counts ? "Preview · " + tokenDifference(BigInt(base), BigInt(cf))
+        : !files ? "Use whole, nonnegative token counts for both runs."
+        : times ? "Import counts from baseline.json and factory.json." : "Enter both token counts for a preview.";
+      pairCLI.hidden = pairCopy.hidden = !ready;
+      pairCopy.textContent = "Copy receipt command";
+      document.getElementById("pair-tip").textContent = ready ? "Run this in the workspace. Live refreshes after the receipt is saved."
+        : "Add both durations and confirm the evidence to prepare a receipt command.";
+      const sources = files ? "--baseline-usage-json baseline.json --factory-usage-json factory.json"
+        : "--baseline-tokens " + base + " --factory-tokens " + cf;
+      pairCLI.textContent = ready ? "factory savings record pair-" + Date.now() + " --baseline-elapsed-ms " + elapsed
+        + " --factory-elapsed-ms " + duration + " " + sources + " --equivalent-outcome --evidence comparison.txt" : "";
+    }
+    pairLab.addEventListener("input", updatePair);
+    pairCopy.addEventListener("click", async () => {
+      if (!pairCLI.textContent) return;
+      try {
+        await navigator.clipboard.writeText(pairCLI.textContent);
+        pairCopy.textContent = "Copied";
+      } catch {
+        window.getSelection().selectAllChildren(pairCLI);
+        pairCopy.textContent = "Copy selected command";
+      }
+    });
     function paintTokenSavings(savings, usage) {
       const exact = usage?.measured > 0;
       tokenUsage.textContent = exact
@@ -979,23 +1071,19 @@
         : "Assembly usage unknown";
       const measured = savings?.pairs > 0 && /^-?\d+$/.test(savings.saved_tokens);
       const total = measured ? BigInt(savings.saved_tokens) : 0n;
-      const changeMagnitude = total < 0n ? -total : total;
-      const change = countFormat.format(changeMagnitude);
+      const used = exact ? BigInt(usage.tokens_in) + BigInt(usage.tokens_out) : 0n;
       tokenSavings.dataset.state = total > 0n ? "saved" : total < 0n ? "more" : "";
-      tokenValue.textContent = !measured ? "Not measured" : total === 0n ? "No change" : change + (total < 0n ? " more" : " saved");
+      tokenValue.textContent = measured ? tokenDifference(BigInt(savings.without_factory_tokens), BigInt(savings.with_factory_tokens))
+        : exact ? countFormat.format(used) + " used" : "Not measured";
       tokenPairs.textContent = savings?.recorded_pairs > 0
         ? countFormat.format(savings.pairs) + " of " + countFormat.format(savings.recorded_pairs) + " pairs measured"
-        : "Waiting for a measured pair";
+        : "Compare the same task to measure savings";
       tokenTotals.hidden = !measured;
       tokenSavings.dataset.empty = String(!measured && !exact && !(savings?.recorded_pairs > 0));
       if (measured) {
         const withFactory = countFormat.format(BigInt(savings.with_factory_tokens));
         const withoutFactory = countFormat.format(BigInt(savings.without_factory_tokens));
-        const baseline = BigInt(savings.without_factory_tokens);
-        const tenths = baseline ? (changeMagnitude * 1000n + baseline / 2n) / baseline : 0n;
-        const direction = total < 0n ? " more" : " less";
-        const percent = baseline && total ? " · " + (tenths / 10n) + "." + (tenths % 10n) + "%" + direction : "";
-        tokenTotals.textContent = "With CF " + withFactory + " · Without CF " + withoutFactory + percent;
+        tokenTotals.textContent = "With CF " + withFactory + " · Without CF " + withoutFactory;
       }
     }
     function matchesFilter(row) {
@@ -1027,6 +1115,19 @@
       paintedOperations = seen;
       operations.replaceChildren(list);
     }
+    function paintFile(card, file) {
+      const label = card.querySelector(".brick-description");
+      if (!label) return;
+      if (file && typeof file === "string") {
+        if (!label.hasAttribute("data-file")) label.dataset.file = label.textContent;
+        if (label.textContent !== file) label.textContent = file;
+        label.title = file;
+      } else if (label.hasAttribute("data-file")) {
+        label.textContent = label.dataset.file;
+        label.removeAttribute("data-file");
+        label.removeAttribute("title");
+      }
+    }
     function paintBricks(latestCommands, activeCommands, live, current) {
       const activeBrick = current && brickOf(current.module);
       const nativeStages = latestAssemblyStages(live);
@@ -1054,6 +1155,7 @@
         if (card.dataset.state !== "running" && state === "running") announce(names[brick] + " started");
         card.dataset.state = state;
         card.dataset.running = String(working);
+        paintFile(card, active?.current_file);
         const label = card.querySelector(".brick-state");
         label.textContent = active ? "Running · " + active.action + " · " + elapsed(active.elapsed_ms)
           : brick === activeBrick ? "Running · " + current.stage
@@ -1130,7 +1232,16 @@
         : "Opens an email to rick@sudhi.app. No project data is attached.";
     }
 
+    function paintWorkflow(label) {
+      const suffix = label ? " · " + label : "";
+      const heading = document.getElementById("workflow-label");
+      if (heading.textContent === suffix) return;
+      heading.textContent = suffix;
+      document.title = label ? label + " · Code Factory Live" : "Code Factory Live";
+      tokenSavings.querySelector(".stat-label span").textContent = label ? "Workspace token savings" : "Token savings";
+    }
     function paint(data) {
+      paintWorkflow(data.workflow_label);
       paintBridge(data.redteam);
       const {operations: rows, assembly: live, token_savings: savings} = data;
       paintTokenSavings(savings, data.token_usage);
@@ -1154,7 +1265,7 @@
       isActive = Boolean(running.length || current);
       const firstWork = (current && brickOf(current.module)) || running[0]?.brick || rows[0]?.brick;
       if (!selected && firstWork) selectBrick(firstWork);
-      signal(isActive ? "active" : "idle", isActive ? "Live · fast refresh" : "Connected");
+      signal(isActive ? "active" : "idle", isActive ? "Connected" : "Idle");
       paintBricks(data.latest_by_brick, data.active_by_brick, live, current);
       assembly.hidden = !live?.available;
       if (!assembly.hidden) {
@@ -1200,9 +1311,9 @@
         if (!paused) {
           isActive = false;
           failures++;
-          signal("offline", failures > 3 ? "Viewer offline · run factory live --attach" : "Reconnecting…");
+          signal("offline", "Disconnected");
           reconnect.hidden = false;
-          for (const card of cards) card.dataset.running = "false";
+          for (const card of cards) { card.dataset.running = "false"; paintFile(card); }
         }
       } finally {
         inFlight = false;

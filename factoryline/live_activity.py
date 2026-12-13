@@ -10,7 +10,12 @@ into zero.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
+from hashlib import sha256
 from datetime import datetime, timezone
+import os
+import re
 from functools import lru_cache
 from heapq import nlargest
 import json
@@ -36,6 +41,64 @@ def _parse_time(value: object) -> datetime | None:
     return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
 
 
+_APP = ContextVar("factory_live_app", default=None)
+
+
+def live_app() -> str:
+    """Return a short, user-selected label, never a workspace path."""
+    name = _APP.get() or os.environ.get("FACTORY_LIVE_APP", "")
+    if name and not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,39}", name):
+        raise ValueError(
+            "Use 1–40 letters, digits, underscores or hyphens for the app name"
+        )
+    return name
+
+
+@contextmanager
+def app_scope(name):
+    """Keep CLI selection local to this invocation."""
+    token = _APP.set(name)
+    try:
+        yield
+    finally:
+        _APP.reset(token)
+
+
+_DIRECT = ContextVar("live_direct", default=None)
+
+
+def client_app(host: str) -> str:
+    """Use only host-supplied identifiers, projecting an opaque short label."""
+    if live_app() or os.environ.get("T3CODE_THREAD_ID"):
+        return live_app()
+    ids = {
+        "claude": os.environ.get("CLAUDE_CODE_SESSION_ID"),
+        "codex": os.environ.get("CODEX_THREAD_ID"),
+    }
+    if host == "terminal":
+        host = next((name for name, value in ids.items() if value), host)
+    if value := ids.get(host):
+        return host + "-" + sha256(value.encode()).hexdigest()[:12]
+    return host if host in {"muse", "jetbrains", "claude", "junie", "codex"} else ""
+
+
+def _scope() -> tuple[str, str]:
+    app = live_app()
+    thread = os.environ.get("T3CODE_THREAD_ID", "")
+    if not (thread or app):
+        return "", ""
+    identity = sha256(json.dumps([app, thread]).encode()).hexdigest()
+    label = " · ".join(filter(None, (app, "T3 " + identity[:8] if thread else "")))
+    return "-" + identity[:24], label
+
+
+def _assembly_path(root: Path) -> Path:
+    suffix, _ = _scope()
+    return root / (
+        f".factory/live-activity{suffix}.json" if suffix else ACTIVITY_RELATIVE_PATH
+    )
+
+
 class LiveActivity:
     """Write one local assembly's activity state atomically.
 
@@ -46,7 +109,7 @@ class LiveActivity:
 
     def __init__(self, root: Path, run_id: str, feature: str, planned_stages: int):
         self.root = Path(root).resolve()
-        self.path = self.root / ACTIVITY_RELATIVE_PATH
+        self.path = _assembly_path(self.root)
         self.run_id = run_id
         self.feature = feature
         self.planned_stages = planned_stages
@@ -227,7 +290,7 @@ def activity_snapshot(
     root: Path, *, stale_after_seconds: float = STALE_AFTER_SECONDS
 ) -> dict[str, Any]:
     """Return one safe, current local activity projection for Studio surfaces."""
-    path = Path(root).resolve() / ACTIVITY_RELATIVE_PATH
+    path = _assembly_path(Path(root).resolve())
     brief = _bridge_report(root)
     unavailable = {
         "redteam_brief": brief,
@@ -276,7 +339,7 @@ def request_stop(root: Path) -> dict[str, Any]:
     It is intentionally not a process-kill API and cannot target arbitrary
     programs.
     """
-    path = Path(root).resolve() / ACTIVITY_RELATIVE_PATH
+    path = _assembly_path(Path(root).resolve())
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -397,7 +460,7 @@ def _local_directory(path: Path, *, create: bool = False) -> Path:
 def live_directory(root: Path, *, create: bool = False) -> Path:
     """Keep ephemeral state in its workspace, including on Windows junctions."""
     state = _local_directory(root.resolve(strict=True) / ".factory", create=create)
-    return _local_directory(state / "live", create=create)
+    return _local_directory(state / ("live" + _scope()[0]), create=create)
 
 
 def live_record(path: Path) -> dict[str, Any]:
@@ -432,10 +495,132 @@ def _operation_paths(directory: Path) -> list[Path]:
     return nlargest(OPERATION_LIMIT * 2, directory.glob("operation-*.json"))
 
 
+def _display_file(value: object) -> str | None:
+    """Project plain basenames only, never directory names, control text or key files."""
+    if not isinstance(value, str) or not 1 <= len(value) <= 255:
+        return None
+    if (
+        not value.isprintable()
+        or value.startswith(".")
+        or any(c in value for c in "/\\:")
+    ):
+        return None
+    if value.lower().endswith((".key", ".pem", ".p12", ".env", ".pfx")):
+        return None
+    return value
+
+
+def _sample_files(record: Path, active: dict) -> None:
+    """Coalesce fast file switches without writes on the scan's critical path."""
+    target = record.with_suffix(".current")
+    previous, refresh, retries = None, 0.0, 0
+    while True:
+        time.sleep(0.15)
+        current = next(reversed(active.copy().values()), None)
+        if current == previous and time.monotonic() < refresh:
+            continue
+        try:
+            _local_directory(record.parent.parent)
+            _local_directory(record.parent)
+            state = live_record(record)
+            if not state:
+                raise OSError("Live record temporarily unavailable")
+            if state.get("status") != "running":
+                return
+            if current:
+                write_live_record(target, {"name": current, "at": _now()})
+            elif previous:
+                target.unlink(missing_ok=True)
+            previous, refresh, retries = current, time.monotonic() + 1, 0
+        except OSError:
+            # Windows readers can briefly deny replacement. Resample instead
+            # of publishing a queued name after the active file has changed.
+            retries += 1
+            if retries >= 8:
+                return
+        except ValueError:
+            return
+
+
+@lru_cache(maxsize=1)
+def _file_channel(operation: str, pid: int) -> dict | None:
+    """Each wrapped process, including forked workers, owns its sampling thread."""
+    from threading import Thread
+
+    if not re.fullmatch(r"operation-[0-9]{20}-[0-9a-f]{32}\.json", operation):
+        return None
+    try:
+        record = live_directory(Path.cwd()) / operation
+        if live_record(record).get("status") != "running":
+            return None
+        active = {}
+        Thread(target=_sample_files, args=(record, active), daemon=True).start()
+        return active
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+@contextmanager
+def processing_file(path):
+    """Report a file only during its actual work, independently of proof state."""
+    operation = _DIRECT.get() or os.environ.get("FACTORY_LIVE_OPERATION")
+    if not operation:
+        yield
+        return
+    active = _file_channel(operation, os.getpid())
+    key = object()
+    if active is not None:
+        active[key] = _display_file(Path(path).name)
+    try:
+        yield
+    finally:
+        if active is not None:
+            active.pop(key, None)
+
+
+def _current_file(path, row, status, now):
+    if status != "running":
+        return None
+    item = live_record(path.with_suffix(".current"))
+    stamp = _parse_time(item.get("at"))
+    if stamp and 0 <= (now - stamp).total_seconds() < 2:
+        return _display_file(item.get("name"))
+    return _display_file(row.get("input_file"))
+
+
+def live_input_file(root, brick, args):
+    """Recognize only explicit, single-file companion inputs in the workspace."""
+    if brick not in {"specline", "forge", "hsf", "prestige", "appforge"}:
+        return None
+    if len(args) < 2 or args[0] not in {
+        "strict",
+        "compile",
+        "audit",
+        "critique",
+        "verify-tokens",
+        "render-audit",
+        "challenge",
+        "verify",
+    }:
+        return None
+    name = args[1]
+    if name.startswith("-") or name.startswith(("\\", "//")) or ":" in name:
+        return None
+    try:
+        path = (root / name).resolve(strict=True)
+        if path.is_relative_to(root.resolve()) and path.is_file():
+            return _display_file(path.name)
+    except (ValueError, OSError, RuntimeError):
+        pass
+    return None
+
+
 class LiveOperation:
     """Measure an actual local subprocess without retaining arguments or output."""
 
-    def __init__(self, directory: Path, brick: str, action: str, host: str):
+    def __init__(
+        self, directory: Path, brick: str, action: str, host: str, *, input_file=None
+    ):
         import uuid
 
         path = f"operation-{time.time_ns():020d}-{uuid.uuid4().hex}.json"
@@ -449,6 +634,8 @@ class LiveOperation:
             "status": "running",
             "started_at": _now(),
         }
+        if name := _display_file(input_file):
+            self.state["input_file"] = name
         self.record()
         for old in _operation_paths(directory)[OPERATION_LIMIT:]:
             previous = live_record(old)
@@ -461,6 +648,7 @@ class LiveOperation:
             )
             if expired or previous.get("status") in {"finished", "interrupted"}:
                 old.unlink(missing_ok=True)
+                old.with_suffix(".current").unlink(missing_ok=True)
 
     def record(self, *, status: str = "running", exit_code: int | None = None) -> None:
         """Refresh the heartbeat or record the final subprocess status."""
@@ -470,7 +658,55 @@ class LiveOperation:
             elapsed_ms=round((time.monotonic() - self.started) * 1000),
             exit_code=exit_code,
         )
+        if status != "running":
+            self.state.pop("input_file", None)
         write_live_record(self.path, self.state)
+        if status != "running":
+            self.path.with_suffix(".current").unlink(missing_ok=True)
+
+
+def _refresh_direct(operation, done):
+    while not done.wait(1):
+        try:
+            operation.record()
+        except OSError:
+            return
+
+
+def observe_client(host, brick, action, run):
+    """Track a local adapter only after attachment. Never dispatch twice."""
+    from threading import Event, Thread
+
+    try:
+        directory = live_directory(Path.cwd())
+        if not live_record(directory / "viewer.json").get("port"):
+            directory = None
+    except (OSError, ValueError):
+        directory = None
+    if directory is None:
+        return run()
+    try:
+        operation = LiveOperation(directory, brick, action, host)
+        done = Event()
+        worker = Thread(target=_refresh_direct, args=(operation, done), daemon=True)
+        worker.start()
+    except (OSError, RuntimeError):
+        return run()
+    token = _DIRECT.set(operation.path.name)
+    result = None
+    try:
+        result = run()
+        return result
+    finally:
+        _DIRECT.reset(token)
+        done.set()
+        worker.join()
+        try:
+            operation.record(
+                status="interrupted" if result is None else "finished", exit_code=result
+            )
+        except OSError:
+            pass
 
 
 def _legacy_handoffs(activity: dict) -> list[dict]:
@@ -519,7 +755,9 @@ def _operation_view(path: Path, now: datetime) -> dict | None:
     ):
         status = "stale"
     elapsed, exit_code = row.get("elapsed_ms"), row.get("exit_code")
+    filename = _current_file(path, row, status, now)
     return {
+        **({"current_file": filename} if filename else {}),
         "brick": row["brick"],
         "action": action
         if isinstance(action, str) and action in OPERATIONS
@@ -575,7 +813,7 @@ def _stage_outcomes(current: dict) -> dict:
 def _assembly_view(root: Path) -> dict | None:
     try:
         _local_directory(root / ACTIVITY_RELATIVE_PATH.parent)
-        state = live_record(root / ACTIVITY_RELATIVE_PATH)
+        state = live_record(_assembly_path(root))
         if state.get("schema") != ACTIVITY_SCHEMA:
             return None
         current = _project_activity(state, STALE_AFTER_SECONDS)
@@ -744,6 +982,7 @@ def live_view_snapshot(root: Path) -> dict[str, Any]:
     window = int(time.monotonic()) // 5
     workspace = root.resolve()
     return {
+        "workflow_label": _scope()[1],
         "operations": operations[:24],
         "redteam": {
             "latest": next(
@@ -831,7 +1070,5 @@ def workspace_activity(root: Path) -> dict:
 
 def activity_identity(root: Path) -> dict:
     """Identify a local viewer by workspace hash without exposing its path."""
-    import hashlib
-
-    identity = hashlib.sha256(str(root.resolve()).encode("utf-8")).hexdigest()
+    identity = sha256((str(root.resolve()) + _scope()[0]).encode("utf-8")).hexdigest()
     return {"schema": "factory.live-view.v1", "workspace_sha256": identity}

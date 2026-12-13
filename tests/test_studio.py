@@ -3378,6 +3378,251 @@ def test_t3_mission_decision_shares_active_proof_only_at_its_checkpoint(tmp_path
     )
 
 
+def test_live_file_tracks_only_work_in_progress(tmp_path, monkeypatch):
+    import time
+    from factoryline import live_activity as live
+    from factoryline.cli_studio import _live_env
+
+    monkeypatch.chdir(tmp_path)
+    directory = live.live_directory(tmp_path, create=True)
+    first = live.LiveOperation(directory, "factory", "scan", "codex")
+    other = live.LiveOperation(
+        directory, "prestige", "audit", "terminal", input_file="ui.html"
+    )
+    monkeypatch.setenv(
+        "FACTORY_LIVE_OPERATION", _live_env(first)["FACTORY_LIVE_OPERATION"]
+    )
+    assert "FACTORY_LIVE_OPERATION" not in _live_env(None)
+
+    def see(name):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            active = live.live_view_snapshot(tmp_path)["active_by_brick"]
+            assert active["prestige"]["current_file"] == "ui.html"
+            if active["factory"].get("current_file") == name:
+                return
+            time.sleep(0.03)
+        pytest.fail(f"did not see active file {name}")
+
+    publish = live.write_live_record
+    denied = []
+
+    def contend(path, payload):
+        if path.suffix == ".current" and payload["name"] == "orders.py" and not denied:
+            denied.append(True)
+            raise PermissionError("concurrent reader")
+        publish(path, payload)
+
+    monkeypatch.setattr(live, "write_live_record", contend)
+    with live.processing_file(tmp_path / "private" / "Résumé.py"):
+        see("Résumé.py")
+        assert "private" not in first.path.with_suffix(".current").read_text()
+        with live.processing_file("orders.py"):
+            see("orders.py")
+            assert denied
+        see("Résumé.py")
+    see(None)
+    first.record(status="finished", exit_code=1)
+    other.record(status="interrupted")
+    assert "ui.html" not in other.path.read_text()
+    assert all(
+        "current_file" not in row
+        for row in live.live_view_snapshot(tmp_path)["operations"]
+    )
+
+
+def test_live_app_and_t3_tabs_isolate_same_workspace(tmp_path, monkeypatch):
+    from factoryline import live_activity as live
+    from factoryline.cli_studio import _live_env, run_live
+
+    monkeypatch.setenv("FACTORY_LIVE_APP", "terminal")
+    assert live.live_app() == "terminal"
+    with live.app_scope("api"):
+        assert live.live_app() == "api"
+    assert live.live_app() == "terminal"
+
+    def start(app, thread, name):
+        monkeypatch.setenv("T3CODE_THREAD_ID", thread)
+        with live.app_scope(app):
+            folder = live.live_directory(tmp_path, create=True)
+            op = live.LiveOperation(folder, "factory", "scan", "codex", input_file=name)
+            assembly = live.LiveActivity(tmp_path, app, name, 2)
+            assembly.start()
+            assembly.stage_started("specline", "strict")
+            assembly.stage_finished("specline", "strict", "ok")
+            assembly.stage_started("hsf", "compile")
+            assert _live_env(op)["FACTORY_LIVE_APP"] == app
+            return op, assembly, live.activity_identity(tmp_path)["workspace_sha256"]
+
+    tabs = [
+        ("store", "private-thread-1", "orders.py"),
+        ("billing", "private-thread-1", "totals.py"),
+        ("store", "private-thread-2", "catalog.py"),
+    ]
+    sessions = [start(*tab) for tab in tabs]
+    assert len({identity for _, _, identity in sessions}) == 3
+    sessions[1][0].record(status="finished", exit_code=1)
+    for i, (app, thread, name) in enumerate(tabs):
+        monkeypatch.setenv("T3CODE_THREAD_ID", thread)
+        with live.app_scope(app):
+            snap = live.live_view_snapshot(tmp_path)
+            assert snap["workflow_label"].startswith(app + " · T3 ")
+            assert thread not in json.dumps(snap)
+            assert len(snap["operations"]) == 1
+            assert snap["assembly"]["feature"] == name
+            assert len(snap["assembly"]["recent_handoffs"]) == 1
+            assert snap["failed_commands"] == int(i == 1)
+            assert snap["operations"][0].get("current_file") == (
+                None if i == 1 else name
+            )
+            if i == 0:
+                live.request_stop(tmp_path)
+    assert [a.cancel_requested() for _, a, _ in sessions] == [True, False, False]
+    assert run_live(["--root", str(tmp_path), "--app", "../private", "--attach"]) == 2
+
+
+@pytest.mark.parametrize("host", ["codex", "claude", "jetbrains", "muse"])
+def test_live_local_client_is_opt_in_and_preserves_results(tmp_path, monkeypatch, host):
+    from factoryline import cli_bootstrap, live_activity as live
+
+    monkeypatch.chdir(tmp_path)
+    for name in ("T3CODE_THREAD_ID", "FACTORY_LIVE_APP", "FACTORY_LIVE_OPERATION"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("CODEX_THREAD_ID", "private-1")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "private-2")
+    monkeypatch.setenv("FACTORY_LIVE_HOST", host)
+    app = live.client_app(host)
+    assert app.startswith(host) and "private" not in app
+    calls = []
+
+    def work(args):
+        calls.append(args)
+        if len(calls) == 2:
+            row = live.live_view_snapshot(tmp_path)["active_by_brick"]["factory"]
+            assert row["host"] == host and row["action"] == "scan"
+        return 7
+
+    monkeypatch.setattr(cli_bootstrap, "_run_command", work)
+    assert cli_bootstrap.main(["scan"]) == 7
+    assert not (tmp_path / ".factory").exists()
+    with live.app_scope(app):
+        directory = live.live_directory(tmp_path, create=True)
+        live.write_live_record(directory / "viewer.json", {"port": 4567})
+    assert cli_bootstrap.main(["scan"]) == 7
+    assert len(calls) == 2
+    with live.app_scope(app):
+        snapshot = live.live_view_snapshot(tmp_path)
+        assert snapshot["operations"][0]["exit_code"] == 7
+        assert "private" not in json.dumps(snapshot)
+    assert not live.live_view_snapshot(tmp_path)["operations"]
+
+
+def test_observe_client_interruption_is_recorded_once(tmp_path, monkeypatch):
+    from factoryline import live_activity as live
+
+    monkeypatch.chdir(tmp_path)
+    directory = live.live_directory(tmp_path, create=True)
+    live.write_live_record(directory / "viewer.json", {"port": 4567})
+    calls = []
+
+    def cancel():
+        calls.append("attempt")
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        live.observe_client("jetbrains", "factory", "verify", cancel)
+    assert calls == ["attempt"]
+    assert live.live_view_snapshot(tmp_path)["operations"][0]["status"] == "interrupted"
+    assert live._DIRECT.get() is None
+
+
+def test_live_token_preview_command_and_connection_states(tmp_path):
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Token preview requires Node")
+    html = (Path(__file__).parents[1] / "factoryline/studio_live.html").read_text(
+        encoding="utf8"
+    )
+    assert '#connection[data-state="offline"]' in html
+    assert 'signal("offline", "Disconnected")' in html
+    assert 'isActive ? "Connected" : "Idle"' in html
+    script = tmp_path / "preview.cjs"
+    script.write_text(
+        """
+const assert = require('node:assert/strict');
+const countFormat = new Intl.NumberFormat("en-US");
+const nodes = {};
+const document = {getElementById(id) {return nodes[id] ??= {addEventListener(){}};}};
+"""
+        + html[
+            html.index("    function tokenDifference") : html.index(
+                "    function paintTokenSavings"
+            )
+        ]
+        + """
+const set = (...inputs) => { pairLab.querySelectorAll = () => inputs.map(value => ({value})); updatePair(); };
+set('4800','1200','100','50');
+assert.equal(pairOutput.textContent, 'Preview · 3,600 saved · 75.0% less');
+assert.equal(pairCLI.textContent, '');
+nodes['pair-match'].checked = true;
+set('0','5','100','50');
+assert.equal(pairOutput.textContent,'Preview · 5 more');
+assert.match(pairCLI.textContent,/--baseline-tokens 0 --factory-tokens 5/);
+set('', '', '1500', '800');
+assert.match(pairCLI.textContent,/--baseline-usage-json baseline.json --factory-usage-json factory.json/);
+set('1;exit','7','120','41');
+assert.equal(pairCLI.textContent,'');
+assert.equal(pairCopy.hidden,true);
+set('11','11','0','0');
+assert.equal(pairOutput.textContent,'Preview · No change');
+assert.equal(pairCLI.textContent,'');
+""",
+        encoding="utf8",
+    )
+    subprocess.run([node, str(script)], check=True, timeout=30)
+
+
+def test_live_file_limits_and_stale_history(tmp_path):
+    from factoryline import live_activity as live
+
+    target = tmp_path / "demo.html"
+    target.write_text("<main></main>")
+    assert (
+        live.live_input_file(tmp_path, "prestige", ["audit", target.name])
+        == target.name
+    )
+    assert live.live_input_file(tmp_path, "factory", ["command", target.name]) is None
+    assert live.live_input_file(tmp_path, "forge", ["verify", "--key"]) is None
+    for name in (
+        ".env",
+        "private.pem",
+        "a/b",
+        r"a\b",
+        "bad\ntext",
+        "a" * 256,
+        "x\u202ey",
+        42,
+    ):
+        assert live._display_file(name) is None
+    op = live.LiveOperation(
+        live.live_directory(tmp_path, create=True), "hsf", "compile", "codex"
+    )
+    live.write_live_record(
+        op.path.with_suffix(".current"),
+        {"name": "stale.py", "at": "2000-01-01T00:00:00+00:00"},
+    )
+    assert "current_file" not in live.live_view_snapshot(tmp_path)["operations"][0]
+    live.write_live_record(
+        op.path.with_suffix(".current"), {"name": "secret/hidden.py", "at": live._now()}
+    )
+    assert "current_file" not in live.live_view_snapshot(tmp_path)["operations"][0]
+    op.record(status="finished", exit_code=0)
+    assert not op.path.with_suffix(".current").exists()
+
+
 def test_live_activity_projects_concurrent_bricks_and_assembly(tmp_path):
     from factoryline.live_activity import (
         LiveActivity,
@@ -4004,6 +4249,7 @@ def test_t3_actions_open_the_appforge_gallery():
     actions = json.loads(
         (Path(__file__).resolve().parents[1] / "t3.json").read_text(encoding="utf-8")
     )["scripts"]
+    assert all(a["command"].startswith("factory live --root . ") for a in actions)
     gallery = next(a for a in actions if a["name"] == "Open AppForge designs")
     assert gallery["command"] == "factory live --root . --attach --page appforge"
 

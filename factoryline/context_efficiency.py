@@ -895,6 +895,7 @@ def _scan_security_source(
     """Scan one bounded source, consuming only an internal producer-owned AST."""
     from . import review_audits as audit
     from .review_integrity import local_security_snapshot_batch
+    from .live_activity import processing_file
 
     relative = path.relative_to(workspace).as_posix()
     binding = None
@@ -975,7 +976,10 @@ def _scan_security_source(
             relative, tree, data, oracle_context
         )
     )
-    with local_security_snapshot_batch(audit, tree, oracle_context):
+    with (
+        processing_file(path),
+        local_security_snapshot_batch(audit, tree, oracle_context),
+    ):
         findings += audit._security_scan_tree(
             workspace,
             path,
@@ -5722,117 +5726,6 @@ def _informed_sink_finish(result, native, max_output_bytes):
     return result
 
 
-def _informed_actionability_artifacts(context, candidate_commit, candidate, location):
-    """Materialize deduplicated source excerpts and the native sink ledger."""
-    from .audit_rule_search import _actionability_source_refs, _sink_trace_sha256
-
-    artifacts, seen = [], set()
-    for excerpt in context["excerpts"]:
-        identity = tuple(excerpt[key] for key in ("path", "start_line", "end_line"))
-        if identity in seen:
-            continue
-        seen.add(identity)
-        artifacts.append(
-            {
-                "kind": "source_excerpt",
-                "path": excerpt["path"],
-                "content": excerpt["content"],
-                "sha256": hashlib.sha256(
-                    excerpt["content"].encode("utf-8")
-                ).hexdigest(),
-                "candidate_commit": candidate_commit,
-                "candidate_sha256": candidate["sha256"],
-                "source_binding": {
-                    key: excerpt[key]
-                    for key in ("path", "sha256", "start_line", "end_line")
-                },
-            }
-        )
-    slots = _actionability_source_refs(context, artifacts, location)
-    context["retrieval"]["trace_sha256"] = _sink_trace_sha256(
-        context, candidate, location, artifacts, slots
-    )
-    ledger = json.dumps(
-        {key: value for key, value in context.items() if key != "excerpts"},
-        sort_keys=True,
-        separators=(",", ":"),
-    )
-    artifacts.append(
-        {
-            "kind": "native_sink_evidence",
-            "path": "evidence/native-sink.json",
-            "content": ledger,
-            "sha256": hashlib.sha256(ledger.encode("utf-8")).hexdigest(),
-            "candidate_commit": candidate_commit,
-            "candidate_sha256": candidate["sha256"],
-        }
-    )
-    return artifacts, slots
-
-
-def _informed_actionability_item(
-    finding,
-    requirement,
-    candidate,
-    context,
-    candidate_commit,
-    digest,
-    classification_error,
-):
-    """Build the bounded review envelope and enforce evidence and size limits."""
-    location = {
-        "path": candidate["path"],
-        "start_line": finding["line"],
-        "end_line": finding.get("end_line", finding["line"]),
-    }
-    artifacts, slots = _informed_actionability_artifacts(
-        context, candidate_commit, candidate, location
-    )
-    item = {
-        "id": "sink-"
-        + digest(
-            {
-                "candidate": candidate,
-                "rule": finding.get("code"),
-                "span": [
-                    finding.get(key)
-                    for key in ("line", "column", "end_line", "end_column")
-                ],
-                "criterion_sha256": hashlib.sha256(
-                    requirement.encode("utf-8")
-                ).hexdigest(),
-            }
-        )[:24],
-        "category": "security_actionability",
-        "state": {
-            "requirement": requirement,
-            "candidate": candidate,
-            "evidence": {
-                "location": location,
-                "artifacts": artifacts,
-                "dependencies": context["dependency_sources"],
-                "actionability": {
-                    **slots,
-                    "unknowns": [
-                        "Native source capture does not establish complete callers, authority or opaque object effects."
-                    ],
-                },
-            },
-        },
-    }
-    if not any(
-        row["kind"] == "source_excerpt" and row["path"] == candidate["path"]
-        for row in artifacts
-    ):
-        raise classification_error("SINK_LOCATION_UNRESOLVED")
-    if (
-        len(json.dumps(item, ensure_ascii=False).encode("utf-8")) > 64_000
-        or len(artifacts) > 32
-    ):
-        raise classification_error("SINK_BUDGET_EXHAUSTED")
-    return item
-
-
 def build_informed_sink_context(
     finding, source_index, *, max_sources=64, max_states=512, max_output_bytes=64000
 ):
@@ -5872,41 +5765,3 @@ def build_informed_sink_context(
             "SINK_SOURCE_STALE", "dependency_changed_after_capture"
         )
     return _informed_sink_finish(result, native, max_output_bytes)
-
-
-def build_informed_actionability_case(
-    finding: Mapping[str, Any],
-    source_index: Any,
-    *,
-    candidate_commit: str,
-    requirement: str,
-    retriever=None,
-) -> dict[str, Any]:
-    """Project captured evidence without granting authority or admission."""
-    from .jev_classifier import JevClassificationError, _digest
-    from .audit_rule_search import build_retrieval_context
-
-    if (
-        not isinstance(candidate_commit, str)
-        or len(candidate_commit) != 40
-        or any(c not in "0123456789abcdef" for c in candidate_commit)
-        or not isinstance(requirement, str)
-        or not requirement.strip()
-        or len(requirement.encode("utf-8")) > 8192
-    ):
-        raise JevClassificationError("invalid informed review criterion or revision")
-    context = build_retrieval_context(finding, source_index, requirement, retriever)
-    candidate = {
-        "commit": candidate_commit,
-        "path": finding["path"],
-        "sha256": source_index.inventory[source_index.root / finding["path"]],
-    }
-    return _informed_actionability_item(
-        finding,
-        requirement,
-        candidate,
-        context,
-        candidate_commit,
-        _digest,
-        JevClassificationError,
-    )

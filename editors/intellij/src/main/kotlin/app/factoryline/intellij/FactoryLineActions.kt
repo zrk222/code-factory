@@ -710,6 +710,26 @@ object FactoryLineController {
         })
     }
 
+    fun openLive(project: Project) {
+        if (!FactoryLineExecutionConfirmation.confirm(project, "Open Code Factory Live")) return
+        ProgressManager.getInstance().run(object : Task.Backgroundable(project, "Code Factory Live", true) {
+            private lateinit var result: CommandResult
+            override fun run(indicator: com.intellij.openapi.progress.ProgressIndicator) {
+                result = FactoryLineRunner.live(project)
+            }
+
+            override fun onSuccess() {
+                if (project.isDisposed) return
+                val link = StudioUrl.activity(result.output)
+                if (!result.timedOut && result.exitCode == 0 && link != null) {
+                    BrowserUtil.browse(link)
+                } else {
+                    FactoryLinePanels.show(project, result)
+                }
+            }
+        })
+    }
+
     fun openSavings(project: Project) {
         if (!FactoryLineExecutionConfirmation.confirm(project, "Open Paired Savings Report")) return
         runBackground(project, "Open Paired Savings Report") { FactoryLineRunner.savings(project) }

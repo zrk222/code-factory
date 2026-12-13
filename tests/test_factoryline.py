@@ -2429,6 +2429,9 @@ def test_coded_error_bases_keep_folded_exception_contracts(
 
 def test_companion_minimums_have_one_source():
     import re
+    import shlex
+
+    import yaml
 
     try:
         import tomllib
@@ -2457,6 +2460,22 @@ def test_companion_minimums_have_one_source():
     assert {
         brick["id"]: brick["minimum"] for brick in topology["bricks"]
     } == MINIMUM_VERSIONS
+
+    workflow = yaml.safe_load(
+        (root / ".github/workflows/factory-proof.yml").read_bytes()
+    )
+    commands = [
+        step.get("run", "")
+        for job in workflow["jobs"].values()
+        for step in job.get("steps", [])
+    ]
+    installs = [cmd for cmd in commands if "factoryline-code-factory>=" in cmd]
+    assert len(installs) == 1
+    args = shlex.split(installs[0])
+    for package, name in packages.items():
+        assert [arg for arg in args if arg.startswith(package + ">=")] == [
+            f"{package}>={MINIMUM_VERSIONS[name]}"
+        ]
 
 
 def test_published_vocabulary_covers_factoryline():

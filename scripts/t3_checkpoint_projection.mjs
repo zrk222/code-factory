@@ -194,9 +194,10 @@ async function proofResult(args, registration, record) {
     for (const key of ["python", "typescript-manifest", "native-manifest"]) {
       if (args[key] !== undefined) command.push(`--${key}`, args[key]);
     }
+    if (!args.factory) command.unshift("live", "--root", registration.worktree, "--", "factory");
     const output = execFileSync(args.factory ?? "factory", command, {
-      encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 180000,
-      maxBuffer: 8 * 1024 * 1024,
+      env: { ...process.env, T3CODE_THREAD_ID: registration.threadId },
+      encoding: "utf8", timeout: 180000, maxBuffer: 8 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"],
     });
     const receipt = JSON.parse(output);
     if (args.url) {

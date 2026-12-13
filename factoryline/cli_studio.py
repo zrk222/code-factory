@@ -990,6 +990,7 @@ def _attach_activity(root: Path, directory: Path) -> str:
                         "--background",
                     ],
                     cwd=Path(__file__).resolve().parent.parent,
+                    env=_live_env(None),
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
@@ -1022,6 +1023,21 @@ def _live_action(arguments: list[str]) -> str:
     )
 
 
+def _live_env(operation):
+    """Bind only this invocation, never a parent command's activity."""
+    import os
+
+    env = os.environ.copy()
+    from .live_activity import live_app
+
+    if app := live_app():
+        env["FACTORY_LIVE_APP"] = app
+    env.pop("FACTORY_LIVE_OPERATION", None)
+    if operation:
+        env["FACTORY_LIVE_OPERATION"] = operation.path.name
+    return env
+
+
 def _run_live_operation(
     root: Path, directory: Path | None, command: list[str], host: str
 ) -> int:
@@ -1029,7 +1045,7 @@ def _run_live_operation(
     import shutil
     import subprocess
     import sys
-    from .live_activity import LiveOperation
+    from .live_activity import LiveOperation, live_input_file
 
     brick, *arguments = command
     if brick == "factory" and arguments[:1] == ["appforge"]:
@@ -1052,7 +1068,13 @@ def _run_live_operation(
     operation = None
     if directory is not None:
         try:
-            operation = LiveOperation(directory, brick, action, host)
+            operation = LiveOperation(
+                directory,
+                brick,
+                action,
+                host,
+                input_file=live_input_file(root, brick, arguments),
+            )
         except OSError as error:
             print(f"Factory Live telemetry unavailable: {error}", file=sys.stderr)
 
@@ -1065,7 +1087,7 @@ def _run_live_operation(
             pass
 
     try:
-        child = subprocess.Popen(argv, cwd=root)
+        child = subprocess.Popen(argv, cwd=root, env=_live_env(operation))
     except OSError as error:
         record(status="finished", exit_code=127)
         print(f"Could not start {brick}: {error}", file=sys.stderr)
@@ -1100,6 +1122,9 @@ def _live_options(values: list[str]):
     parser.add_argument("--root", type=Path, default=Path.cwd())
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--host", choices=HOSTS, default="terminal")
+    parser.add_argument(
+        "--app", help="separate activity for this app or workflow inside the workspace"
+    )
     parser.add_argument(
         "--page",
         choices=("activity", "appforge"),
@@ -1150,11 +1175,25 @@ def _live_target(root: Path, directory: Path, options, command: list[str]) -> in
 
 def run_live(values: list[str]) -> int:
     """Launch the read-only pane or wrap a real brick invocation."""
-    import sys
 
-    from .live_activity import live_directory
+    from .live_activity import app_scope, client_app
 
     options, command = _live_options(values)
+    with app_scope(options.app or client_app(options.host)):
+        if options.app and not command and not options.background:
+            options.attach = True
+        return _run_live_scope(options, command)
+
+
+def _run_live_scope(options, command):
+    import sys
+    from .live_activity import live_directory, live_app
+
+    try:
+        live_app()
+    except ValueError as error:
+        print(f"Factory Live: {error}", file=sys.stderr)
+        return 2
     try:
         root = options.root.resolve(strict=True)
         try:

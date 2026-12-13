@@ -3,27 +3,27 @@
   "scripts": [
     {
       "name": "Open current mission",
-      "command": "factory first-proof --root . --current-mission",
+      "command": "factory live --root . -- factory first-proof --root . --current-mission",
       "icon": "play"
     },
     {
       "name": "First Proof on this branch",
-      "command": "factory first-proof --root . --since origin/main",
+      "command": "factory live --root . -- factory first-proof --root . --since origin/main",
       "icon": "test"
     },
     {
       "name": "Scan staged changes",
-      "command": "factory scan --root . --staged",
+      "command": "factory live --root . -- factory scan --root . --staged",
       "icon": "lint"
     },
     {
       "name": "Janitor guard",
-      "command": "factory ops janitor guard --root . --staged",
+      "command": "factory live --root . -- factory ops janitor guard --root . --staged",
       "icon": "lint"
     },
     {
       "name": "Check AppForge delivery",
-      "command": "factory appforge next --root .",
+      "command": "factory live --root . -- factory appforge next --root .",
       "icon": "test"
     },
     {
@@ -33,7 +33,7 @@
     },
     {
       "name": "Open Code Factory activity",
-      "command": "factory studio --activity --no-browser --root .",
+      "command": "factory live --root . --attach",
       "icon": "play",
       "stopOnSettle": false
     }

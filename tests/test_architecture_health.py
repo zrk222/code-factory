@@ -1693,6 +1693,8 @@ def test_read_only_evidence_does_not_import_its_executors():
         "telemetry": {"ops_telemetry", "run_metrics"},
         "runtime_audit_common": {"deep_audit_io", "senior_assurance"},
         "review_integrity": {"change_review", "graph_ops"},
+        "review_audits": {"audit_rule_search", "jev_classifier"},
+        "context_efficiency": {"audit_rule_search", "jev_classifier"},
         "audit_action_refs": {"mission_control_status"},
         "runtime_audit_runner": {"pytest_readiness"},
         "deep_audit_contract": {"deep_audit_attestation", "deep_audit"},

@@ -17,72 +17,10 @@ import re
 from typing import Any, Callable, Mapping
 from array import array
 
-_NATIVE_OBSERVATION_KEYS = ("code", "path", "line", "column", "end_line", "end_column")
-_NATIVE_OBSERVATION_SCHEMA = "factory.native-observation-retention.v3"
-
-
-def retain_native_observations(tree, path, findings):
-    """Index complete producer reports by finding on their source generation."""
-    model = getattr(tree, "_security_source_model", None)
-    raw = model.source_bytes.get(path) if model is not None else None
-    if (
-        isinstance(raw, bytes)
-        and model.snapshots.get(path) is tree
-        and model.validate(path)
-    ):
-        grouped = {}
-        for row in findings:
-            if row.get("facts", {}).get("security_precondition"):
-                identity = tuple(row.get(key) for key in _NATIVE_OBSERVATION_KEYS)
-                grouped.setdefault(identity, []).append(
-                    {
-                        **dict(zip(_NATIVE_OBSERVATION_KEYS, identity)),
-                        "security_precondition": row["facts"]["security_precondition"],
-                    }
-                )
-        entries = {}
-        for identity, rows in grouped.items():
-            encoded = json.dumps(rows, sort_keys=True, ensure_ascii=True)
-            entries[identity] = {
-                "count": len(rows),
-                "sha256": sha256(encoded.encode()).hexdigest(),
-                "chunks": tuple(
-                    encoded[i : i + 64000] for i in range(0, len(encoded), 64000)
-                ),
-            }
-        tree._secondary_native_observations = (
-            raw,
-            {
-                "schema": _NATIVE_OBSERVATION_SCHEMA,
-                "count": sum(entry["count"] for entry in entries.values()),
-                "entries": entries,
-                "index_sha256": _native_observation_index_digest(entries),
-            },
-        )
-
-
-def _native_observation_index_digest(entries):
-    rows = [(key, entry["count"], entry["sha256"]) for key, entry in entries.items()]
-    if any(
-        not isinstance(key, tuple) or len(key) != len(_NATIVE_OBSERVATION_KEYS)
-        for key, _, _ in rows
-    ):
-        raise ValueError("invalid native observation identity key")
-    return sha256(json.dumps(rows, ensure_ascii=True).encode()).hexdigest()
-
-
-def _native_observation_entry(payload, finding):
-    entries = payload["entries"]
-    counts = [entry["count"] for entry in entries.values()]
-    if (
-        payload["schema"] != _NATIVE_OBSERVATION_SCHEMA
-        or type(payload["count"]) is not int
-        or any(type(count) is not int or count < 1 for count in counts)
-        or sum(counts) != payload["count"]
-        or _native_observation_index_digest(entries) != payload["index_sha256"]
-    ):
-        raise ValueError("inconsistent native observation inventory")
-    return entries.get(tuple(finding.get(key) for key in _NATIVE_OBSERVATION_KEYS))
+from .atomic_review_audit import (
+    _native_observation_entry,
+    retain_native_observations as retain_native_observations,
+)
 
 
 def _native_observation_delivery(payload, finding):
@@ -376,11 +314,150 @@ def _unresolved_declaration_context(
     return context
 
 
+def _informed_actionability_artifacts(context, candidate_commit, candidate, location):
+    """Materialize deduplicated source excerpts and the native sink ledger."""
+    artifacts, seen = [], set()
+    for excerpt in context["excerpts"]:
+        identity = tuple(excerpt[key] for key in ("path", "start_line", "end_line"))
+        if identity in seen:
+            continue
+        seen.add(identity)
+        artifacts.append(
+            {
+                "kind": "source_excerpt",
+                "path": excerpt["path"],
+                "content": excerpt["content"],
+                "sha256": sha256(excerpt["content"].encode("utf-8")).hexdigest(),
+                "candidate_commit": candidate_commit,
+                "candidate_sha256": candidate["sha256"],
+                "source_binding": {
+                    key: excerpt[key]
+                    for key in ("path", "sha256", "start_line", "end_line")
+                },
+            }
+        )
+    slots = _actionability_source_refs(context, artifacts, location)
+    context["retrieval"]["trace_sha256"] = _sink_trace_sha256(
+        context, candidate, location, artifacts, slots
+    )
+    ledger = json.dumps(
+        {key: value for key, value in context.items() if key != "excerpts"},
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    artifacts.append(
+        {
+            "kind": "native_sink_evidence",
+            "path": "evidence/native-sink.json",
+            "content": ledger,
+            "sha256": sha256(ledger.encode("utf-8")).hexdigest(),
+            "candidate_commit": candidate_commit,
+            "candidate_sha256": candidate["sha256"],
+        }
+    )
+    return artifacts, slots
+
+
+def _informed_actionability_item(
+    finding,
+    requirement,
+    candidate,
+    context,
+    candidate_commit,
+    digest,
+    classification_error,
+):
+    """Build the bounded review envelope and enforce evidence and size limits."""
+    location = {
+        "path": candidate["path"],
+        "start_line": finding["line"],
+        "end_line": finding.get("end_line", finding["line"]),
+    }
+    artifacts, slots = _informed_actionability_artifacts(
+        context, candidate_commit, candidate, location
+    )
+    item = {
+        "id": "sink-"
+        + digest(
+            {
+                "candidate": candidate,
+                "rule": finding.get("code"),
+                "span": [
+                    finding.get(key)
+                    for key in ("line", "column", "end_line", "end_column")
+                ],
+                "criterion_sha256": sha256(requirement.encode("utf-8")).hexdigest(),
+            }
+        )[:24],
+        "category": "security_actionability",
+        "state": {
+            "requirement": requirement,
+            "candidate": candidate,
+            "evidence": {
+                "location": location,
+                "artifacts": artifacts,
+                "dependencies": context["dependency_sources"],
+                "actionability": {
+                    **slots,
+                    "unknowns": [
+                        "Native source capture does not establish complete callers, authority or opaque object effects."
+                    ],
+                },
+            },
+        },
+    }
+    if not any(
+        row["kind"] == "source_excerpt" and row["path"] == candidate["path"]
+        for row in artifacts
+    ):
+        raise classification_error("SINK_LOCATION_UNRESOLVED")
+    if (
+        len(json.dumps(item, ensure_ascii=False).encode("utf-8")) > 64_000
+        or len(artifacts) > 32
+    ):
+        raise classification_error("SINK_BUDGET_EXHAUSTED")
+    return item
+
+
+def build_informed_actionability_case(
+    finding: Mapping[str, Any],
+    source_index: Any,
+    *,
+    candidate_commit: str,
+    requirement: str,
+    retriever=None,
+) -> dict[str, Any]:
+    """Project captured evidence without granting authority or admission."""
+    from .jev_classifier import JevClassificationError, _digest
+
+    if (
+        not isinstance(candidate_commit, str)
+        or len(candidate_commit) != 40
+        or any(c not in "0123456789abcdef" for c in candidate_commit)
+        or not isinstance(requirement, str)
+        or not requirement.strip()
+        or len(requirement.encode("utf-8")) > 8192
+    ):
+        raise JevClassificationError("invalid informed review criterion or revision")
+    context = build_retrieval_context(finding, source_index, requirement, retriever)
+    candidate = {
+        "commit": candidate_commit,
+        "path": finding["path"],
+        "sha256": source_index.inventory[source_index.root / finding["path"]],
+    }
+    return _informed_actionability_item(
+        finding,
+        requirement,
+        candidate,
+        context,
+        candidate_commit,
+        _digest,
+        JevClassificationError,
+    )
+
+
 def _declaration_transport_budget(context, finding, index, requirement):
     """Use the existing final projector to fit combined optional source context."""
-    from .context_efficiency import (
-        _informed_actionability_item,
-    )
     from .jev_classifier import JevClassificationError, _digest
 
     # Real candidate revisions are fixed-width hex; only their value differs.

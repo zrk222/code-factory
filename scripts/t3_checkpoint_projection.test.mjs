@@ -152,6 +152,7 @@ test("T3 full projection resolves exact linked-worktree checkpoint pair", async 
     const { readFileSync } = require("node:fs");
     const flag = process.argv.indexOf("--t3-checkpoint");
     const cp = JSON.parse(readFileSync(process.argv[flag + 1]));
+    if (process.env.T3CODE_THREAD_ID !== cp.thread_id) throw new Error("mismatched Live tab");
     if (!process.argv.includes("--current-mission")) {
       const native = process.argv.indexOf("--native-manifest");
       const status = native >= 0 && process.argv[native + 1] === "native.json" ? "MISSED" : "CAUGHT";

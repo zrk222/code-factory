@@ -80,7 +80,25 @@ def main(argv=None) -> int:
         from .cli_studio import run_live
 
         return run_live(values[1:])
+    import os
+
+    host = os.environ.get("FACTORY_LIVE_HOST")
+    if host in {"muse", "jetbrains", "junie", "claude", "codex"} and not os.environ.get(
+        "FACTORY_LIVE_OPERATION"
+    ):
+        return _local_client(values, host)
     return _run_command(values)
+
+
+def _local_client(values, host):
+    from .cli_studio import _live_action
+    from .live_activity import app_scope, client_app, observe_client
+
+    brick = "appforge" if values[:1] == ["appforge"] else "factory"
+    with app_scope(client_app(host)):
+        return observe_client(
+            host, brick, _live_action(values), lambda: _run_command(values)
+        )
 
 
 def _run_command(values: list[str]) -> int:

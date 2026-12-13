@@ -315,3 +315,32 @@ client, run the brick through
 activity. Green marks complete work, a green pulse marks running work, amber
 marks idle bricks, and red marks errors. Arrows show observed Assembly handoffs.
 The pane keeps command arguments and output in the terminal.
+
+### One app per tab
+
+Open `factory live --root . --host codex --app storefront --attach` and use the
+printed loopback address. Run `factory live --root . --host codex --app storefront -- factory first-proof --mine --root apps/storefront`.
+Repeat with another app name in another tab. The app label groups activity.
+The command's own root determines the code it processes.
+
+- Codex and Claude Code can use `--host codex` and `--host claude`. Without an
+  app name, Live uses a short hash when the host supplies `CODEX_THREAD_ID` or
+  `CLAUDE_CODE_SESSION_ID`. Otherwise specify a distinct app name per workflow.
+- JetBrains users can open **Code Factory Live** from the Receipts panel.
+  The plugin uses the project's configured executable. For local Muse Code
+  hooks, attach with `factory live --root . --host muse --attach`. Existing
+  local viewers can observe Factory commands. Hosted Muse reads stay separate.
+- Set `FACTORY_LIVE_APP` consistently in the viewer and client environment if
+  several apps share a project. The selected brick shows a sampled basename
+  for supported commands. No command arguments or full file paths are shown.
+
+### Compare token usage
+
+Open **Compare token usage**. Enter exact totals to preview the difference,
+including increased usage. For a reproducible comparison, use two exact
+Assembly or provider usage receipts named `baseline.json` and `factory.json`,
+leave both token counts empty, enter the two elapsed times in milliseconds
+and provide outcome evidence in `comparison.txt`. Review and copy the generated
+command into the workspace terminal. The read-only page never submits it.
+The totals refresh from local receipts and remain workspace-wide. Missing
+usage does not count as zero.

@@ -106,6 +106,13 @@ object FeatureName {
 }
 
 object StudioUrl {
+    fun activity(output: String): String? {
+        val url = output.trim()
+        val port = Regex("http://127[.]0[.]0[.]1:([0-9]{1,5})/activity").matchEntire(url)
+            ?.groupValues?.get(1)?.toIntOrNull() ?: return null
+        return url.takeIf { port in 1..65535 }
+    }
+
     private val pattern = Regex("Factory Studio:\\s+(http://127\\.0\\.0\\.1:\\d+/)")
 
     fun find(output: String): String? = pattern.find(output)?.groupValues?.get(1)
@@ -566,6 +573,10 @@ object ForgeLineExecutable {
 }
 
 object FactoryLineRunner {
+    fun live(project: Project): CommandResult =
+        execute(project, "Open Code Factory Live", listOf("live", "--host", "jetbrains", "--attach"))
+
+
     fun firstProof(project: Project): CommandResult =
         execute(project, "Run First Proof", FactoryLineCommands.firstProof())
 
@@ -1033,6 +1044,7 @@ object FactoryLineRunner {
         val executable = FactoryLineSettings.instance().executable()
         val commandLine = GeneralCommandLine(executable)
             .withParameters(arguments)
+            .withEnvironment("FACTORY_LIVE_HOST", "jetbrains")
             .withWorkDirectory(root.toFile())
         return try {
             val output = withPreparedExternalRead {

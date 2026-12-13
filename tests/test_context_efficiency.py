@@ -1788,6 +1788,43 @@ def _import_manifest(tmp_path, caller, target="def fee(x): return x", **extra):
     )
 
 
+def test_context_call_evidence_and_order_context_candidates_bind_unambiguous_paths():
+    from factoryline.import_context import (
+        context_call_evidence,
+        order_context_candidates,
+    )
+
+    def row(name, code, score=0):
+        path = f"pkg/{name}.py"
+        symbols = context_call_evidence(path, ast.parse(code), name == "use")
+        return {
+            "path": path,
+            "score": score,
+            "matched_terms": [],
+            "sha256": name,
+            "route": {"symbols": symbols},
+        }
+
+    changed, required = {"pkg/use.py"}, {"pkg/spec.py"}
+    rows = [
+        row("price", "def fee(): pass"),
+        row("use", "from .price import fee as cost\ncost()"),
+        row("spec", ""),
+        row("other", "", 100),
+    ]
+    order_context_candidates(rows, changed, required)
+    assert [r["path"] for r in rows] == [
+        "pkg/spec.py",
+        "pkg/use.py",
+        "pkg/price.py",
+        "pkg/other.py",
+    ]
+    assert rows[2]["trace"]["target_sha256"] == "price"
+    rows[1] = row("use", "from .price import fee as cost\ncost = 1\ncost()")
+    order_context_candidates(rows, changed, required)
+    assert rows[-1]["path"] == "pkg/price.py" and "trace" not in rows[-1]
+
+
 def test_selection_trace_survives_order_but_not_source_or_resealed_line_change(
     tmp_path,
 ):
