@@ -1121,7 +1121,12 @@ def test_redteam_workflow_is_pinned_least_privilege_and_skips_forks():
         "checks": "write",
     }
     job = flow["jobs"]["scoreboard"]
-    assert "fork == false" in job["if"]
+    # Same-repository PRs: `head.repo.fork` is false for PRs from forks of a
+    # repository that is itself a fork, so compare the repository names.
+    assert "head.repo.full_name == github.repository" in job["if"]
+    scope = next(s for s in job["steps"] if s.get("name", "").startswith("Scope"))
+    # The scope policy comes from the base revision, never the PR's own copy.
+    assert '--policy-ref "$BASE_SHA"' in scope["run"]
     uses = [step["uses"] for step in job["steps"] if "uses" in step]
     assert uses and all(len(u.split("@", 1)[1]) == 40 for u in uses)
     assert "factory github redteam run" in text and "--publish" in text

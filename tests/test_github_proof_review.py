@@ -82,6 +82,26 @@ def test_native_proof_review_workflow_documents_evaluation():
     assert (ROOT / ".github/workflows/first-proof-pr-comment.yml").is_file()
 
 
+def test_proof_review_workflow_diffs_from_the_fork_point_not_the_base_tip():
+    import yaml
+
+    text = (ROOT / ".github/workflows/factory-pr-proof-review.yml").read_text(
+        encoding="utf-8"
+    )
+    job = yaml.safe_load(text)["jobs"]["advisory-proof-review"]
+    assert "head.repo.full_name == github.repository" in job["if"]
+    runs = "\n".join(step.get("run", "") for step in job["steps"])
+    # rev-list --boundary, since the no-merge guard rejects the merge-base word.
+    assert 'git rev-list --boundary "$BASE_SHA...$HEAD_SHA"' in runs
+    # Two-dot diffs against the moving base tip attribute main's changes to the PR.
+    assert 'os.environ["BASE_SHA"]' not in runs
+    assert 'diff --name-only "$BASE_SHA"' not in runs
+    assert 'diff --name-only "$base_sha"' not in runs
+    assert '--base "$base_sha"' not in runs
+    # The trusted scope policy still comes from the base revision.
+    assert '--policy-ref "$base_sha"' in runs
+
+
 def test_native_proof_review_structural_policy():
     from factoryline.review_audits import audit_code
 
