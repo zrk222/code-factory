@@ -1,8 +1,8 @@
 # FactoryLine for VS Code
 
-## VS Code 1.5.0
+## VS Code 1.5.1
 
-**See the code, the finding, and the evidence together.** FactoryLine 1.5.0
+**See the code, the finding, and the evidence together.** FactoryLine 1.5.1
 pairs with Code Factory core 0.52.10. Install the CLI separately from the
 [signed offline app bundle](https://github.com/zrk222/code-factory/releases/tag/v0.52.10)
 or PyPI, then configure the native workers you need.
@@ -228,7 +228,7 @@ Build a local VSIX from this directory, then install it in VS Code:
 ```powershell
 npm ci
 npm run package
-code --install-extension factoryline-vscode-1.5.0.vsix
+code --install-extension factoryline-vscode-1.5.1.vsix
 ```
 
 Set `factoryline.command` if the `factory` executable is not on VS Code's PATH.

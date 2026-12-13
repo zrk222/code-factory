@@ -479,6 +479,7 @@ def _require_cadence_exceptions_enabled(
         )
     version = identity["version"]
     owner_scopes = {
+        "1.5.1": ["VS Code/Open VSX 1.5.1", "JetBrains 1.5.1"],
         **dict.fromkeys(
             ("0.49.6", "1.3.3", "1.3.4"),
             ["core 0.49.6", "VS Code/Open VSX 1.3.3", "JetBrains 1.3.4"],
@@ -505,6 +506,7 @@ def _require_cadence_exceptions_enabled(
         request = value.get("owner_request_record")
         expected_scope = owner_scopes[version]
         expected_request = {
+            "1.5.1": "Publish 1.5.1 now with a one-time editor cadence exception",
             "0.50.1": "apply to this one",
             "0.51.0": "bypass cadence and publish",
             "0.52.0": "package and release for GH and pypi now",
@@ -539,9 +541,19 @@ def _require_cadence_exceptions_enabled(
                 "one-time cadence exception owner request is missing or not "
                 "candidate-bound"
             )
+    opted_in = value.get("one_time_version_opt_in")
+    if version == "1.5.1":
+        if (
+            not enabled
+            or opted_in != version
+            or os.environ.get("GITHUB_ACTOR") != "zrk222"
+        ):
+            raise ValueError(
+                "editor 1.5.1 requires owner dispatch and enabled exceptions"
+            )
+        return opted_in
     if enabled:
         return None
-    opted_in = value.get("one_time_version_opt_in")
     approved = {
         ("core", "0.52.0", "v0.52.0", "pypi"),
         ("core", "0.52.1", "v0.52.1", "pypi"),
@@ -661,6 +673,16 @@ def _cadence_exception_payload(
         ("jetbrains", "1.1.4", "jetbrains-v1.1.4", "jetbrains-marketplace"),
         ("jetbrains", "1.2.0", "jetbrains-v1.2.0", "jetbrains-marketplace"),
     }
+    if identity["version"] == "1.5.1":
+        allowed = _manifest_allowed(root) & {
+            ("vscode", "1.5.1", "vscode-v1.5.1", "openvsx"),
+            ("vscode", "1.5.1", "vscode-v1.5.1", "vscode-marketplace"),
+            ("jetbrains", "1.5.1", "jetbrains-v1.5.1", "jetbrains-marketplace"),
+        }
+        if (channel, "1.5.1", candidate_tag, value.get("environment")) not in allowed:
+            raise ValueError(
+                "editor cadence exception requires the registered environment"
+            )
     approved = next(
         (
             environment

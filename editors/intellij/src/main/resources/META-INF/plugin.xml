@@ -5,8 +5,8 @@
     <description><![CDATA[
 <h3>Review AI changes with evidence in view</h3>
 <p>FactoryLine connects code changes, audit findings, tests, and repair candidates to local, source-bound receipts.</p>
-<h4>Local evidence in 1.5.0</h4>
-<p>FactoryLine 1.5.0 pairs with Code Factory 0.52.7. Install the CLI from PyPI or the <a href="https://github.com/zrk222/code-factory/releases/tag/v0.52.7">signed offline app bundle</a>. Inspect findings and source-bound evidence beside the diff.</p>
+<h4>Local evidence in 1.5.1</h4>
+<p>FactoryLine 1.5.1 pairs with Code Factory 0.52.10. Install the CLI from PyPI or the <a href="https://github.com/zrk222/code-factory/releases/tag/v0.52.10">signed offline app bundle</a>. Inspect findings and source-bound evidence beside the diff.</p>
 <p><a href="https://github.com/zrk222/code-factory/blob/main/docs/RECALL_PRECISION.md">Review coverage and benchmark evidence</a> for the separately installed CLI.</p>
 <p>Preview the updated Junie manifest before opting in to project-local guidance, MCP configuration and a read-only proof reviewer.</p>
 <h4>RED-TEAM · 25-tool MCP security suite</h4>
@@ -18,7 +18,7 @@
 <p><a href="https://github.com/zrk222/code-factory">Documentation</a> | <a href="https://github.com/zrk222/code-factory/issues">Report an issue</a></p>
     ]]></description>
     <change-notes><![CDATA[
-<p><strong>1.5.0:</strong> Pairs with Code Factory 0.52.7 and keeps the opt-in Junie manifest and local proof review available from the IDE.</p>
+<p><strong>1.5.1</strong> Open Code Factory Live from the tool window to follow local activity and handoffs. The setup guide now points to Code Factory 0.52.10.</p>
 <p><a href="https://github.com/zrk222/code-factory/blob/main/editors/intellij/CHANGELOG.md">Earlier release notes</a></p>
     ]]></change-notes>
 
