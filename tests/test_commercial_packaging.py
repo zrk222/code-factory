@@ -27,6 +27,8 @@ from factoryline import enterprise_enforcement as cp
 from datetime import timedelta
 import multiprocessing
 import os
+import subprocess
+import sys
 import threading
 from factoryline.enterprise_ops import (
     COMPLETED,
@@ -118,6 +120,49 @@ def test_launch_mode_replaces_blank_environment_default(monkeypatch):
         "factoryline.cli_bootstrap.effective_commercial_mode", lambda: "enforce"
     )
     assert apply_launch_default_mode() == "enforce"
+
+
+def test_bootstrap_launch_constants_match_bundled_policy():
+    import factoryline.cli_bootstrap as bootstrap
+
+    assert bootstrap._BUNDLED_LAUNCH == (
+        cp.DEFAULT_POLICY["prelaunch_free_until"],
+        cp.DEFAULT_POLICY["activation"],
+    )
+
+
+@pytest.mark.parametrize(
+    "moment",
+    [
+        datetime(2026, 12, 12, tzinfo=timezone.utc),
+        datetime(2027, 1, 1, 23, 59, tzinfo=timezone.utc),
+        datetime(2027, 1, 2, tzinfo=timezone.utc),
+        datetime(2027, 6, 1),
+    ],
+)
+def test_bootstrap_bundled_mode_matches_full_resolver(monkeypatch, moment):
+    monkeypatch.delenv("FACTORY_COMMERCIAL_POLICY", raising=False)
+    assert effective_commercial_mode(now=moment, env={}) == (
+        cp.effective_commercial_mode(now=moment, env={})
+    )
+
+
+def test_bootstrap_launch_default_skips_enterprise_import():
+    script = (
+        "import os, sys\n"
+        "os.environ.pop('FACTORY_COMMERCIAL_POLICY', None)\n"
+        "os.environ['FACTORY_COMMERCIAL_MODE'] = 'shadow'\n"
+        "from factoryline import cli_bootstrap as b\n"
+        "assert b.apply_launch_default_mode() == 'shadow'\n"
+        "del os.environ['FACTORY_COMMERCIAL_MODE']\n"
+        "assert b.apply_launch_default_mode() in {'off', 'enforce'}\n"
+        "assert 'factoryline.enterprise_enforcement' not in sys.modules\n"
+    )
+    subprocess.run(
+        [sys.executable, "-c", script],
+        check=True,
+        cwd=Path(__file__).resolve().parents[1],
+    )
 
 
 def test_default_home_resolves_explicit_and_default_local_storage(

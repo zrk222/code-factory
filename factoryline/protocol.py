@@ -10,7 +10,6 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from enum import Enum
-from importlib import metadata
 from pathlib import Path
 
 from . import CodedError, __version__
@@ -254,6 +253,9 @@ class Compatibility:
 
 def package_version(package: str) -> str | None:
     """Return an installed package version, or None when the package is unavailable."""
+    # importlib.metadata costs ~0.15 s cold; most protocol users never need it.
+    from importlib import metadata
+
     try:
         return metadata.version(package)
     except metadata.PackageNotFoundError:
@@ -493,6 +495,8 @@ def _build_hash(module_dir: Path) -> str:
 
 def provenance() -> dict:
     """Return package, source-commit, and build-hash provenance for this installation."""
+    from importlib import metadata
+
     module_dir = Path(__file__).resolve().parent
     direct_url = None
     origin = "unknown"

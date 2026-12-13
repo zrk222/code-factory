@@ -1806,6 +1806,21 @@ def test_lightweight_worker_and_pr_import_boundaries():
     )
 
 
+def test_protocol_import_defers_importlib_metadata():
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys, factoryline.protocol as p; "
+            "assert 'importlib.metadata' not in sys.modules; "
+            "assert p.package_version('definitely-not-installed-cf') is None; "
+            "assert p.provenance()['package']",
+        ],
+        check=True,
+        cwd=Path(__file__).resolve().parents[1],
+    )
+
+
 def test_telemetry_inventory_remains_a_read_only_cli_route(tmp_path, capsys):
     from factoryline.cli import main
     from factoryline.telemetry import telemetry_inventory
