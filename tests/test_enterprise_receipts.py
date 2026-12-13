@@ -29,17 +29,22 @@ IDENTITY = (
 ISSUER = "https://token.actions.githubusercontent.com"
 
 
-def test_pinned_trust_root_digest_uses_trimmed_override_and_default(monkeypatch):
-    from factoryline.enterprise_receipts import (
-        PINNED_COMMERCIAL_TRUST_DIGEST,
-        pinned_trust_root_digest,
-    )
+def test_commercial_pin_matches_delivery_and_ignores_environment(monkeypatch):
+    import re
 
-    monkeypatch.setenv("FACTORY_COMMERCIAL_TRUST_PIN", "  operator-pin\n")
-    assert pinned_trust_root_digest() == "operator-pin"
-
-    monkeypatch.delenv("FACTORY_COMMERCIAL_TRUST_PIN")
-    assert pinned_trust_root_digest() == PINNED_COMMERCIAL_TRUST_DIGEST
+    script = (
+        Path(__file__).parents[1] / "deploy/entitlements/public/delivery.js"
+    ).read_text(encoding="utf8")
+    expected = re.search(r'const pin = "([0-9a-f]{64})";', script)[1]
+    assert expected != "0" * 64
+    monkeypatch.delenv("FACTORY_COMMERCIAL_TRUST_PIN", raising=False)
+    monkeypatch.delenv("FACTORY_COMMERCIAL_ALLOW_UNPINNED", raising=False)
+    assert enterprise.pinned_trust_root_digest() == expected
+    monkeypatch.setenv("FACTORY_COMMERCIAL_TRUST_PIN", "1" * 64)
+    monkeypatch.setenv("FACTORY_COMMERCIAL_ALLOW_UNPINNED", "1")
+    assert enterprise.pinned_trust_root_digest() == expected
+    monkeypatch.setattr(enterprise, "PINNED_COMMERCIAL_TRUST_DIGEST", "")
+    assert not enterprise.pinned_trust_root_digest()
 
 
 def _keys(tmp_path: Path) -> dict:

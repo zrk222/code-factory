@@ -2130,6 +2130,48 @@ def _trace_regression_bound():
     }
 
 
+def test_trace_regression_reuses_metrics_and_preserves_cost_boundaries(
+    tmp_path, monkeypatch
+):
+    from factoryline import runtime_audit_performance as perf
+
+    bound = _trace_regression_bound()
+    artifacts = bound["artifacts"]
+    rows = artifacts["baseline"]["body"]["rows"]
+    rows[:] = [dict(rows[0], case_id=str(i)) for i in range(200)]
+    rows.append(dict(rows[0], case_id="extra", category="review", latency_ms=11))
+    candidate = artifacts["candidate_cohort"]["body"]
+    candidate["rows"] = list(reversed(rows))
+    policy = artifacts["regression_policy"]["body"]
+    limits = policy["thresholds"]
+    limits[2]["limit"] = 0.01
+    limits.extend([dict(item, category="review") for item in limits])
+    monkeypatch.setattr(
+        "factoryline.analysis_evidence.validate_evaluation_bindings",
+        lambda root, request: bound,
+    )
+    calls = []
+    metrics = perf._trace_cohort_metrics
+
+    def record(group):
+        calls.append(len(group))
+        return metrics(group)
+
+    monkeypatch.setattr(perf, "_trace_cohort_metrics", record)
+    result = perf.evaluate_trace_regression(tmp_path, {})
+    assert result["state"] == "PASS"
+    assert sorted(calls) == [1, 1, 200, 200]
+    assert [row["paired_cases"] for row in result["observations"]] == [200] * 4 + [
+        1
+    ] * 4
+    assert result["observations"][2]["candidate"] == 0.01
+    assert result["observations"][-1]["candidate"] == 11
+    limits[2]["limit"] = 0.009999
+    assert perf.evaluate_trace_regression(tmp_path, {})["state"] == "FAIL"
+    rows[0]["cost_usd"] = 10**400
+    assert perf.evaluate_trace_regression(tmp_path, {})["state"] == "INCOMPLETE"
+
+
 def test_trace_regression_exact_pairs_and_all_category_metrics(tmp_path, monkeypatch):
     from factoryline.runtime_audit_performance import evaluate_trace_regression
 

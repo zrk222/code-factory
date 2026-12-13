@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+from pathlib import PureWindowsPath
 from typing import Any
+from urllib.parse import unquote
+
+from . import windows_reserved_segment
 
 from .runtime_audit_common import (
     RuntimeAuditError,
@@ -23,6 +27,30 @@ ENGINES = {
     "migration_integrity": {"database_rehearsal", "flyway"},
     "performance_regression": {"k6", "approved_load_runner"},
 }
+
+
+def relative_path(value: object) -> str:
+    """Require a canonical workspace path, rejecting ambiguous URI, Windows and traversal spellings."""
+    text = require_str(value, "path", maximum=512)
+    parts = text.split("/")
+    forbidden = ("\\", ":", "?", "#", '"', "*", "<", ">", "|")
+    if any(char in text for char in forbidden) or unquote(text) != text:
+        raise RuntimeAuditError("E_PATH_ESCAPE", "noncanonical path")
+    if any(
+        ord(char) < 32
+        or 0x7F <= ord(char) <= 0x9F
+        or char
+        in "\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\u200b\u200c\u200d\ufeff"
+        for char in text
+    ):
+        raise RuntimeAuditError("E_PATH_ESCAPE", "control characters in path")
+    if PureWindowsPath(text).drive or any(part in {"", ".", ".."} for part in parts):
+        raise RuntimeAuditError("E_PATH_ESCAPE", "path must be workspace-relative")
+    if any(
+        part.endswith((" ", ".")) or windows_reserved_segment(part) for part in parts
+    ):
+        raise RuntimeAuditError("E_PATH_ESCAPE", "ambiguous Windows path")
+    return text
 
 
 def records(

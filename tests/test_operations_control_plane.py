@@ -1322,3 +1322,22 @@ def test_lifecycle_projection_rejects_unzoned_and_future_timestamp(tmp_path):
     projection = ledger.lifecycle_projection(tmp_path)
     assert projection["invalid_count"] == 2
     assert projection["source_complete"] is False
+
+
+def test_metrics_and_telemetry_share_atomic_writer_and_schema(tmp_path, monkeypatch):
+    from factoryline import telemetry, run_metrics, ops_telemetry
+
+    assert telemetry.RUN_SCHEMA == run_metrics.RUN_SCHEMA == "factory.assembly-run.v1"
+    assert run_metrics._atomic_json is telemetry._atomic_json
+    target = tmp_path / "run.json"
+    run_metrics._atomic_json(target, {"version": 1})
+    before = target.read_bytes()
+
+    def reject(*_args):
+        raise OSError("replace failed")
+
+    monkeypatch.setattr(telemetry.os, "replace", reject)
+    with pytest.raises(OSError, match="replace failed"):
+        ops_telemetry._atomic_json(target, {"version": 2})
+    assert target.read_bytes() == before
+    assert list(tmp_path.iterdir()) == [target]

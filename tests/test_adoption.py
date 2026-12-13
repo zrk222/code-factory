@@ -1177,6 +1177,9 @@ def test_first_proof_catches_the_deliberately_hollow_check_and_writes_a_private_
 
     assert result["activation"]["marker"] == "HOLLOW_TEST_DETECTED"
     assert result["proof"]["marker"] == "HOLLOW_E2E_TEST"
+    manifest = next(tmp_path.rglob("first-proof.manifest.json"))
+    approval = json.loads(manifest.read_text(encoding="utf-8"))["approval"]
+    assert approval["approved_by"] == "factoryline-bundled-sample-policy"
     assert result["proof_card"]["card"]["hollow_test_detected"] is True
     assert result["proof_card"]["card"]["negative_case_rejected"] is False
     commands = result["proof"]["commands"]
@@ -1200,6 +1203,11 @@ def test_first_proof_catches_the_deliberately_hollow_check_and_writes_a_private_
     }
 
     svg = Path(result["proof_card"]["paths"]["svg"]).read_text(encoding="utf-8")
+    markdown = Path(result["proof_card"]["paths"]["markdown"]).read_text(
+        encoding="utf-8"
+    )
+    assert "BUILT-IN SAMPLE, not your code" in svg
+    assert "## BUILT-IN SAMPLE, not your code" in markdown
     assert "HOLLOW_TEST_DETECTED" in svg
     assert str(tmp_path) not in svg
     assert "raise SystemExit" not in svg
@@ -1214,6 +1222,7 @@ def test_proof_card_reuses_only_verified_receipt_facts_and_rejects_tampering(
     result = proof_card_from_receipt(tmp_path, receipt_path, Path("share-again"))
 
     assert result["card"]["source_receipt_sha256"] == first["proof"]["receipt_sha256"]
+    assert result["card"] == first["proof_card"]["card"]
     tampered = dict(result["card"])
     tampered["headline"] = "Everything is production ready"
     with pytest.raises(AdoptionError, match="hash does not match"):
@@ -3272,6 +3281,7 @@ def test_hollow_test_detected_without_touching_caller_files(tmp_path):
         Path(result["proof_card"]["paths"]["json"]).read_text(encoding="utf-8")
     )
     assert card["hollow_test_detected"] is True
+    assert card["headline"] == "The feature broke. The test still passed."
     assert "pricing" not in json.dumps(card)
 
 
@@ -3314,13 +3324,49 @@ def test_cli_mine_text_and_sample_fallback(tmp_path, capsys):
 
     empty = tmp_path / "empty"
     empty.mkdir()
-    assert main(["first-proof", "--mine", "--root", str(empty)]) == 0
+    assert main(["first-proof", "--mine", "--root", str(empty)]) == 2
     out = capsys.readouterr().out
     assert "E_FIRST_PROOF_NO_CANDIDATE" in out
     assert "Showing the built-in sample instead" in out
+    assert "BUILT-IN SAMPLE, not your code" in out
     assert "Looked at 0 pytest tests in 0 Python test files." in out
     assert "A test qualifies when it calls a function defined in this repository" in out
     assert "Try it on one of your own tests: factory first-proof --mine" in out
+
+
+def test_first_proof_uses_one_snapshot_and_only_executed_sites(tmp_path, monkeypatch):
+    from factoryline import adoption
+
+    target = tmp_path / "pricing.py"
+    source = "def eligible(total):\n    if total >= 50:\n        return True\n    return False\n"
+    target.write_text(source, encoding="utf-8")
+    original = Path.read_text
+    reads = []
+
+    def read_once(path, **kwargs):
+        if path == target:
+            reads.append(path)
+            assert len(reads) == 1
+        return original(path, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_once)
+    candidate = dict(module_file=target.name, function="eligible", changed_lines=[4])
+    chosen = adoption._first_proof_choose_site({"original": tmp_path}, candidate, {3})
+    assert reads == [target]
+    assert chosen and chosen[-1] == 3
+    assert "return False" in chosen[2] and "return True" not in chosen[2]
+
+
+def test_cli_mine_failed_baseline_shows_sample_and_exits_2(tmp_path, capsys):
+    broken_baseline = FIRST_PROOF_STRONG.replace("is True", "is False")
+    root = _first_proof_repo(tmp_path / "repo", broken_baseline)
+    assert (
+        main(["first-proof", "--mine", "--root", str(root), "--python", sys.executable])
+        == 2
+    )
+    out = capsys.readouterr().out
+    assert "E_FIRST_PROOF_NOT_RUNNABLE" in out
+    assert "BUILT-IN SAMPLE, not your code" in out
 
 
 def test_cli_mine_json_error_exits_2(tmp_path, capsys):

@@ -11,14 +11,36 @@ from collections import Counter
 from collections import OrderedDict
 from hashlib import sha256
 import json
+import os
+import tempfile
 from pathlib import Path
 from threading import RLock
 from typing import Any
 
-from .run_metrics import RUN_SCHEMA
 from .receipt_index import indexed_receipt_paths
 
 
+def _atomic_json(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle, temporary = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
+    )
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as stream:
+            json.dump(payload, stream, indent=2, sort_keys=True)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
+
+
+RUN_SCHEMA = "factory.assembly-run.v1"
 TELEMETRY_SCHEMA = "factory.telemetry-inventory.v1"
 _PARSED_JSON_CACHE: OrderedDict[str, dict[str, Any]] = OrderedDict()
 _PARSED_JSON_CACHE_LOCK = RLock()

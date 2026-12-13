@@ -22,7 +22,7 @@ from .e2e_proof import (
     validate_e2e_proof_receipt,
     verify_e2e_proof,
 )
-from .intent_quality import IntentQualityError, require_clear
+from .prd_grill import IntentQualityError, require_clear
 from . import compat_sha as _sha
 from . import CodedError
 

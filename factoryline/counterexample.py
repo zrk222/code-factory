@@ -15,7 +15,7 @@ from pathlib import Path
 import re
 from typing import Any
 
-from .intent_quality import IntentQualityError, require_clear
+from .prd_grill import IntentQualityError, require_clear
 from . import compat_sha as _sha
 from . import CodedError
 

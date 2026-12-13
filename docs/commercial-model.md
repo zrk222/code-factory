@@ -217,8 +217,15 @@ link requires operator assistance. Never ask the buyer to pay twice or send
 a key in an issue. Verify the buyer independently before recovery.
 
 The terminal instructions use `factory commercial refresh` with a hidden key
-prompt via the shell and an explicit issuer pin. Compare the public digest
-with the issuer anchor before enabling the link, including after key rotation.
+prompt. The delivery page supplies an explicit issuer pin for older clients
+such as 0.52.8. Updated clients bind the public issuer digest in the wheel.
+Environment variables cannot replace the digest or disable verification.
+Import, cached seats and directly presented seats all require that digest.
+
+Before rotating keys, independently verify the SHA-256 of the canonical public
+trust root, then update the delivery page and wheel together. The release
+smoke test checks their agreement. It cannot verify live fulfilment.
+A different root requires a matching client update before activation.
 
 ## Deployment and launch checks
 

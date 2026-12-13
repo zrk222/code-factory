@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from . import canonical_json_compat_bytes as _canonical
 
+from dataclasses import dataclass
 from importlib.resources import files
 import json
 import math
@@ -41,6 +42,156 @@ UX_STATES = (
 )
 
 
+_PLACEHOLDER_RE = re.compile(
+    r"\b(?:todo|tbd|n/?a|unknown|unspecified|fill\s+in|your\s+choice)\b|\?{2,}", re.I
+)
+_VAGUE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("make_it_better", re.compile(r"\bmake\s+(?:it|this)\s+better\b", re.I)),
+    ("do_something", re.compile(r"\bdo\s+something\b", re.I)),
+    (
+        "as_needed",
+        re.compile(r"\bas\s+needed\b|\bas\s+appropriate\b|\bas\s+necessary\b", re.I),
+    ),
+    ("works", re.compile(r"\b(?:it|this|that)\s+works\b|\bshould\s+work\b", re.I)),
+    ("fix_it", re.compile(r"\bfix\s+(?:it|this|that)\b", re.I)),
+    ("etcetera", re.compile(r"\betc\.?\b|\band\s+so\s+on\b", re.I)),
+    ("whatever", re.compile(r"\bwhatever\b|\banyhow\b", re.I)),
+    ("stuff", re.compile(r"\bstuff\b|\bsomething\s+like\s+that\b", re.I)),
+)
+
+# These are deliberately words, not a parser.  They identify an action or a
+# state transition without claiming that the sentence is semantically true.
+_ACTION_RE = re.compile(
+    r"\b(?:allow|approve|assert|block|build|call|capture|change|check|consume|"
+    r"contain|create|delete|deny|detect|disable|display|emit|enable|equal|"
+    r"fail|fetch|finish|generate|has|have|is|are|keep|list|measure|migrate|"
+    r"must|never|notify|open|pass|prevent|produce|publish|record|reject|"
+    r"release|remove|report|respond|return|run|save|show|start|stop|store|"
+    r"succeed|succeeds|test|tests|update|updates|use|uses|validate|validates|"
+    r"verify|verifies|visible|write|writes|work|works|fail|fails|reject|rejects|"
+    r"record|records|recorded|produce|produces|receive|receives|receiving|"
+    r"duplicate|release|releases|approve|approves|approval|run|runs|can|cannot|shall|will)\b",
+    re.I,
+)
+_OBSERVABLE_RE = re.compile(
+    r"\b(?:accept(?:ed|ance)?|actual|artifact|assert(?:ion)?|bound|check|"
+    r"code|count|digest|error|event|exit|fail(?:ed|ure)?|file|hash|latency|"
+    r"metric|output|pass(?:ed)?|proof|receipt|record(?:ed|ing|s)?|response|result|status|"
+    r"timestamp|url|visible|within|under|over|equals?|contains?|rejected|"
+    r"denied|created|updated|deleted|approved|approve|approval|rejected|visible)\b|sha-?256|given/when/then|\b\d+\b",
+    re.I,
+)
+
+
+@dataclass(frozen=True)
+class IntentFinding:
+    """One deterministic reason a statement should not cross a gate."""
+
+    code: str
+    message: str
+
+    def as_dict(self) -> dict[str, str]:
+        """Return the stable code and human-readable explanation for a receipt."""
+        return {"code": self.code, "message": self.message}
+
+
+class IntentQualityError(ValueError):
+    """Raised when a statement is too vague to bind to a proof gate."""
+
+    def __init__(self, finding: IntentFinding):
+        super().__init__(f"{finding.code}: {finding.message}")
+        self.code = finding.code
+        self.message = finding.message
+
+
+def normalize(value: Any) -> str:
+    """Normalize whitespace without changing the author's words."""
+    return " ".join(value.split()) if isinstance(value, str) else ""
+
+
+def assess(
+    value: Any,
+    *,
+    field: str,
+    require_action: bool = True,
+    require_observable: bool = False,
+) -> tuple[str, list[IntentFinding]]:
+    """Return normalized text and deterministic clarity findings.
+
+    This function intentionally returns findings instead of deciding whether a
+    mission is safe.  Callers map the findings to their own stable error type
+    and retain their existing human/authority boundaries.
+    """
+    text = normalize(value)
+    findings: list[IntentFinding] = []
+    if _PLACEHOLDER_RE.search(text):
+        findings.append(
+            IntentFinding(
+                "INTENT_PLACEHOLDER",
+                f"{field} contains a placeholder or unresolved value",
+            )
+        )
+    for name, pattern in _VAGUE_PATTERNS:
+        if pattern.search(text):
+            findings.append(
+                IntentFinding(
+                    "INTENT_VAGUE_LANGUAGE", f"{field} contains vague phrase: {name}"
+                )
+            )
+            break
+    if require_action and not _ACTION_RE.search(text):
+        findings.append(
+            IntentFinding(
+                "INTENT_NO_ACTION",
+                f"{field} does not state an observable action or state transition",
+            )
+        )
+    if require_observable and not _OBSERVABLE_RE.search(text):
+        findings.append(
+            IntentFinding(
+                "INTENT_NOT_OBSERVABLE",
+                f"{field} does not name observable evidence or an outcome boundary",
+            )
+        )
+    return text, findings
+
+
+def require_clear(
+    value: Any,
+    *,
+    field: str,
+    require_action: bool = True,
+    require_observable: bool = False,
+) -> str:
+    """Normalize and fail closed on the first clarity finding."""
+    text, findings = assess(
+        value,
+        field=field,
+        require_action=require_action,
+        require_observable=require_observable,
+    )
+    if findings:
+        raise IntentQualityError(findings[0])
+    return text
+
+
+def findings_as_dict(
+    value: Any,
+    *,
+    field: str,
+    require_action: bool = True,
+    require_observable: bool = False,
+) -> list[dict[str, str]]:
+    """Expose stable findings for receipts and diagnostics without raising."""
+    _text, findings = assess(
+        value,
+        field=field,
+        require_action=require_action,
+        require_observable=require_observable,
+    )
+    return [finding.as_dict() for finding in findings]
+
+
 class ProductMissionError(ValueError):
     """Closed, machine-readable failure from Product Missions."""
 
@@ -56,18 +207,65 @@ def _slug(value: str, fallback: str = "product") -> str:
     return (result or fallback)[:48]
 
 
-def _headings(text: str) -> dict[int, str]:
-    current = "document"
-    result: dict[int, str] = {}
-    in_fence = False
-    for number, line in enumerate(text.splitlines(), 1):
-        if line.strip().startswith("```"):
-            in_fence = not in_fence
-        match = None if in_fence else re.match(r"^#{1,6}\s+(.+?)\s*$", line)
-        if match:
-            current = match.group(1).strip()
-        result[number] = current
-    return result
+_FENCE = re.compile(r"^(`{3,}|~{3,})(.*)$")
+_Sections = list[tuple[str, list[tuple[int, str]]]]
+
+
+def _prd_lines(text: str) -> Iterable[tuple[str, str | None]]:
+    """Preserve line offsets. Only closed Gherkin fences contribute scenarios."""
+    lines = iter(text.splitlines())
+    for line in lines:
+        marker = _FENCE.match(line.strip())
+        if not marker:
+            yield line, line
+            continue
+        fence, info = marker.groups()
+        scenario = info.strip().lower() in {"gherkin", "feature"}
+        yield "", None
+        block = []
+        for body in lines:
+            close = _FENCE.match(body.strip())
+            if close and close[1].startswith(fence) and not close[2].strip():
+                break
+            block.append(body if scenario else "")
+        else:
+            return
+        for body in block:
+            yield "", body
+        yield "", None
+
+
+_EXCLUDED = re.compile(r"^(?:non[ -]?goals?|out[ -]of[ -]scope|excluded)\b", re.I)
+
+
+@dataclass(frozen=True)
+class _ParsedPrd:
+    prose: str
+    scenarios: list[str | None]
+    sections: _Sections
+    non_goals: list[str]
+
+
+def _parse_prd(text: str) -> _ParsedPrd:
+    sections: _Sections = [("document", [])]
+    excluded: dict[str, None] = {}
+    excluded_depth = 0
+    prose, scenarios = [], []
+    for number, (line, scenario) in enumerate(_prd_lines(text), 1):
+        heading = re.match(r"^(#{1,6})\s+(.+?)\s*$", line)
+        if heading and (not excluded_depth or len(heading[1]) <= excluded_depth):
+            title = heading[2].strip()
+            excluded_depth = len(heading[1]) if _EXCLUDED.match(title) else 0
+            if not excluded_depth:
+                sections.append((title, []))
+        prose.append("" if excluded_depth else line)
+        scenarios.append(None if heading or excluded_depth else scenario)
+        if line and (bullet := _clean_bullet(line)):
+            if excluded_depth:
+                excluded[bullet] = None
+            else:
+                sections[-1][1].append((number, bullet))
+    return _ParsedPrd("\n".join(prose), scenarios, sections, list(excluded))
 
 
 def _clean_bullet(line: str) -> str | None:
@@ -146,19 +344,17 @@ def _reject_duplicate_requirement(identifier: str, strict: bool) -> None:
 def _extract_requirements(
     text: str, *, reject_duplicate_ids: bool = False
 ) -> list[dict[str, Any]]:
-    headings = _headings(text)
+    return _requirements_from_sections(_parse_prd(text).sections, reject_duplicate_ids)
+
+
+def _requirements_from_sections(
+    sections: _Sections, reject_duplicate_ids: bool = False
+) -> list[dict[str, Any]]:
     requirements: list[dict[str, Any]] = []
     seen: set[str] = set()
-    in_fence = False
-    for number, line in enumerate(text.splitlines(), 1):
-        if line.strip().startswith("```"):
-            in_fence = not in_fence
-            continue
-        if in_fence:
-            continue
-        statement = _clean_bullet(line)
-        section = headings[number]
-        if not statement or not _is_requirement(statement, section):
+    bullets = ((heading, n, s) for heading, items in sections for n, s in items)
+    for section, number, statement in bullets:
+        if not _is_requirement(statement, section):
             continue
         normalized = " ".join(statement.split())
         requirement_id = _stable_requirement_id(normalized)
@@ -193,52 +389,53 @@ def _extract_requirements(
     return requirements
 
 
-def _bullets_in_sections(text: str, names: Iterable[str]) -> list[str]:
-    headings = _headings(text)
-    needles = tuple(name.lower() for name in names)
-    values: list[str] = []
-    for number, line in enumerate(text.splitlines(), 1):
-        if not any(name in headings[number].lower() for name in needles):
-            continue
-        bullet = _clean_bullet(line)
-        if bullet and bullet not in values:
-            values.append(bullet)
-    return values
+def _bullets_in_sections(sections: _Sections, names: Iterable[str]) -> list[str]:
+    values: dict[str, None] = {}
+    for heading, items in sections:
+        section = heading.lower()
+        if any(name in section for name in names):
+            for _, bullet in items:
+                values[bullet] = None
+    return list(values)
 
 
-def _extract_actors(text: str) -> list[str]:
-    actors: list[str] = []
-    for item in _bullets_in_sections(text, ("role", "actor", "persona", "user")):
+def _extract_actors(text: str, sections: _Sections) -> list[str]:
+    actors: dict[str, None] = {}
+    for item in _bullets_in_sections(sections, ("role", "actor", "persona", "user")):
         actor = item.split(":", 1)[0].strip()
-        if 1 <= len(actor) <= 80 and actor not in actors:
-            actors.append(actor)
+        if 1 <= len(actor) <= 80:
+            actors[actor] = None
     for match in re.finditer(r"\bAs an?\s+([^,\n]+)", text, re.I):
         actor = match.group(1).strip()
-        if actor and actor not in actors:
-            actors.append(actor)
-    return actors
+        if actor:
+            actors[actor] = None
+    return list(actors)
 
 
-def _extract_product_facts(text: str) -> dict[str, list[str]]:
+def _extract_product_facts(sections: _Sections) -> dict[str, list[str]]:
     """Extract only explicitly declared product facts from named PRD sections."""
     return {
-        "jobs": _bullets_in_sections(text, ("job", "task", "responsibilit")),
-        "pains": _bullets_in_sections(text, ("pain", "problem", "friction")),
+        "jobs": _bullets_in_sections(sections, ("job", "task", "responsibilit")),
+        "pains": _bullets_in_sections(sections, ("pain", "problem", "friction")),
         "desired_outcomes": _bullets_in_sections(
-            text, ("desired outcome", "outcome", "goal")
+            sections, ("desired outcome", "outcome", "goal")
         ),
-        "journeys": _bullets_in_sections(text, ("journey", "workflow", "user flow")),
+        "journeys": _bullets_in_sections(
+            sections, ("journey", "workflow", "user flow")
+        ),
         "business_rules": _bullets_in_sections(
-            text, ("business rule", "policy", "decision rule")
+            sections, ("business rule", "policy", "decision rule")
         ),
         "data_ownership": _bullets_in_sections(
-            text, ("data ownership", "data owner", "retention", "export", "deletion")
+            sections,
+            ("data ownership", "data owner", "retention", "export", "deletion"),
         ),
         "trust_boundaries": _bullets_in_sections(
-            text, ("trust boundary", "trust", "security boundary", "privacy boundary")
+            sections,
+            ("trust boundary", "trust", "security boundary", "privacy boundary"),
         ),
         "external_effects": _bullets_in_sections(
-            text,
+            sections,
             (
                 "external effect",
                 "side effect",
@@ -249,18 +446,21 @@ def _extract_product_facts(text: str) -> dict[str, list[str]]:
             ),
         ),
         "approval_requirements": _bullets_in_sections(
-            text, ("approval", "human review", "authorization")
+            sections, ("approval", "human review", "authorization")
         ),
         "success_events": _bullets_in_sections(
-            text, ("success event", "outcome event", "metric event", "telemetry")
+            sections, ("success event", "outcome event", "metric event", "telemetry")
         ),
     }
 
 
-def _extract_acceptance(text: str) -> list[dict[str, Any]]:
+def _extract_acceptance(lines: Iterable[str | None]) -> list[dict[str, Any]]:
     scenarios: list[dict[str, Any]] = []
     current: dict[str, Any] | None = None
-    for number, line in enumerate(text.splitlines(), 1):
+    for number, line in enumerate(lines, 1):
+        if line is None:
+            current = None
+            continue
         match = re.match(r"^\s*Scenario(?: Outline)?:\s*(.+?)\s*$", line, re.I)
         if match:
             current = {
@@ -271,9 +471,14 @@ def _extract_acceptance(text: str) -> list[dict[str, Any]]:
             }
             scenarios.append(current)
             continue
-        if current and re.match(r"^\s*(?:Given|When|Then|And|But)\b", line):
+        if current and re.match(r"^\s*(?:Given|When|Then|And|But)\s+\S", line, re.I):
             current["steps"].append(line.strip())
-    return scenarios
+    return [item for item in scenarios if _has_acceptance_steps(item["steps"])]
+
+
+def _has_acceptance_steps(steps: list[str]) -> bool:
+    remaining = iter(step.split(None, 1)[0].lower() for step in steps)
+    return all(keyword in remaining for keyword in ("given", "when", "then"))
 
 
 def _ux_audit(text: str, requirements: list[dict[str, Any]]) -> dict[str, str]:
@@ -317,7 +522,7 @@ def _product_gaps(
             not acceptance,
             "ACCEPTANCE_MISSING",
             "blocking",
-            "Add at least one Gherkin Scenario.",
+            "Add a scenario with Given, When and Then steps in order.",
         ),
         (not actors, "ACTORS_MISSING", "advisory", "Name the user or operator roles."),
         (
@@ -381,25 +586,38 @@ def analyze_product_text(
     bindings: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Return deterministic Product Graph facts without writing product artifacts."""
+    return analyze_product_source(text, source_name, project, bindings)[0]
+
+
+def analyze_product_source(
+    text: str,
+    source_name: str,
+    project: str | None = None,
+    bindings: dict[str, str] | None = None,
+    *,
+    reject_duplicate_ids: bool = False,
+) -> tuple[dict[str, Any], str]:
+    """Return the graph and the same prose used to select intake frameworks."""
     source_bytes = text.encode("utf-8")
     if not source_bytes or len(source_bytes) > MAX_PRD_BYTES:
         raise ProductMissionError(
             "PRD_SIZE_INVALID", f"PRD must be 1-{MAX_PRD_BYTES} UTF-8 bytes"
         )
+    parsed = _parse_prd(text)
+    text, sections = parsed.prose, parsed.sections
     project_id = (
         _slug(project) if project else _project_name(text, Path(source_name).stem)
     )
-    requirements = _extract_requirements(text)
-    acceptance = _extract_acceptance(text)
-    actors = _extract_actors(text)
-    facts = _extract_product_facts(text)
-    outcomes = _bullets_in_sections(text, ("outcome", "success", "goal", "metric"))
+    requirements = _requirements_from_sections(sections, reject_duplicate_ids)
+    acceptance = _extract_acceptance(parsed.scenarios)
+    actors = _extract_actors(text, sections)
+    facts = _extract_product_facts(sections)
+    outcomes = _bullets_in_sections(sections, ("outcome", "success", "goal", "metric"))
     constraints = _bullets_in_sections(
-        text, ("constraint", "non-functional", "guardrail", "security", "privacy")
+        sections, ("constraint", "non-functional", "guardrail", "security", "privacy")
     )
-    non_goals = _bullets_in_sections(text, ("non-goal", "out of scope", "excluded"))
-    assumptions = _bullets_in_sections(text, ("assumption",))
-    unknowns = _bullets_in_sections(text, ("unknown", "question", "open issue"))
+    assumptions = _bullets_in_sections(sections, ("assumption",))
+    unknowns = _bullets_in_sections(sections, ("unknown", "question", "open issue"))
     ux_states = _ux_audit(text, requirements)
     gaps = _product_gaps(requirements, acceptance, actors, outcomes, ux_states, facts)
     source_sha = _sha(source_bytes)
@@ -417,7 +635,7 @@ def analyze_product_text(
         "acceptance": acceptance,
         "outcomes": outcomes,
         "constraints": constraints,
-        **({"non_goals": non_goals} if non_goals else {}),
+        **({"non_goals": parsed.non_goals} if parsed.non_goals else {}),
         "assumptions": assumptions,
         "unknowns": unknowns,
         "bindings": dict(sorted((bindings or {}).items())),
@@ -435,7 +653,7 @@ def analyze_product_text(
             "PRODUCT_OUTCOME_EVENTS_BOUND",
         ],
     }
-    return core
+    return core, text
 
 
 PRD_GRILL_SCHEMA = "factory.prd_grill.v1"
@@ -1415,9 +1633,8 @@ def compile_prd_intent(
     prd, assertions_path = (_intent_path(root, path) for path in (prd, assertions_path))
     prd_raw, assertions_raw = (_read_prd(path) for path in (prd, assertions_path))
     text = prd_raw.decode("utf-8")
-    requirements = {
-        row["id"]: row for row in _extract_requirements(text, reject_duplicate_ids=True)
-    }
+    analysis, _ = analyze_product_source(text, prd.name, reject_duplicate_ids=True)
+    requirements = {row["id"]: row for row in analysis["requirements"]}
     if not requirements:
         raise ProductMissionError(
             "INTENT_REQUIREMENTS_MISSING", "declare at least one requirement in the PRD"
@@ -1430,7 +1647,6 @@ def compile_prd_intent(
     spec = _intent_spec(requirements, assertions)
     if not findings:
         findings.extend(_intent_spec_findings(spec))
-    analysis = analyze_product_text(text, source_name=prd.name)
     gaps = analysis["gaps"]
     review = [
         _intent_finding(
