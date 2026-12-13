@@ -77,10 +77,10 @@ def normalize_agent_identity(value: object, field: str = "agent") -> dict[str, s
 
 
 MINIMUM_VERSIONS = {
-    "specline": "0.5.4",
-    "forgeline": "0.10.8",
-    "hsf": "0.5.5",
-    "prestige": "0.7.4",
+    "specline": "0.6.1",
+    "forgeline": "0.10.9",
+    "hsf": "0.6.1",
+    "prestige": "0.9.0",
 }
 
 ASSEMBLY_STAGES: tuple[tuple[str, tuple[str, ...]], ...] = (

@@ -431,8 +431,8 @@ def test_factory_verify_strict_release_accepts_a_current_oracle_bound_contract(
 
 
 def test_protocol_requires_design_md_compatible_prestige():
-    assert MINIMUM_VERSIONS["prestige"] == "0.7.4"
-    assert MINIMUM_VERSIONS["forgeline"] == "0.10.8"
+    assert MINIMUM_VERSIONS["prestige"] == "0.9.0"
+    assert MINIMUM_VERSIONS["forgeline"] == "0.10.9"
 
 
 def test_forgeline_doctor_canary_checks_tsx_and_rejects_nonpassing_json(
