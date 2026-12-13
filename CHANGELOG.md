@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.52.10 (2026-12-13)
+
+- **Build a mobile starter.** Use `factory appforge build` to create an Android debug APK or an Expo project for iOS and Android.
+- **Check what Muse returned.** Run `factory muse prove` to compare signed responses with independently pinned expectations. Missing or conflicting evidence stops the gate.
+- **Follow RED-TEAM reports.** Press **7** in Code Factory Live to see the reporting operation, elapsed time and result alongside the six assembly bricks.
+
+These features ship in the wheel and offline bundle. No separate patch is required. Windows signing fixtures use a shorter search path with the same timeout.
+
 ## 0.52.9 (2026-12-13)
 
 - **See the file under test.** Live lifts the working brick, shows its current filename and keeps separate app tabs in one workspace.

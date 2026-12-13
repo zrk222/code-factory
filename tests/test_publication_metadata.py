@@ -679,9 +679,13 @@ def _workflow_bash():
         ("v0.52.10", "true", True, "", True, True),
         ("v1.0.0", "true", True, "", True, True),
         ("v0.52.9", "true", None, "", False, False),
+        ("v0.52.10", "true", None, "", False, False),
         ("v0.52.9", "true", False, "", False, False),
+        ("v0.52.10", "true", False, "", False, False),
         ("v0.52.9", "true", True, "123", False, False),
+        ("v0.52.10", "true", True, "123", False, False),
         ("v0.52.9", "false", True, "", False, False),
+        ("v0.52.10", "false", True, "", False, False),
         ("v0.052.9", "true", True, "", False, False),
     ],
 )

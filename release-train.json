@@ -278,6 +278,13 @@
         "candidate_tag": "v0.52.9",
         "environment": "pypi",
         "owner_request": "Publish Code Factory 0.52.9 with a one-time cadence exception"
+      },
+      {
+        "version": "0.52.10",
+        "channel": "core",
+        "candidate_tag": "v0.52.10",
+        "environment": "pypi",
+        "owner_request": "Publish 0.52.10 with the integrated fixes and a one-time cadence exception"
       }
     ]
   },
