@@ -336,6 +336,13 @@ def _card_facts(receipt: dict[str, Any]) -> dict[str, Any]:
     else:
         outcome = "PROOF_BLOCKED"
         headline = "The declared proof did not complete"
+    # Recognize the bundled command in older demo receipts as well as new ones.
+    if validated["manifest"]["positive"]["argv"][1:] == [
+        "-I",
+        "-c",
+        _FIRST_PROOF_DEMO_POSITIVE,
+    ]:
+        headline = FIRST_PROOF_DEMO_HEADLINE
     core = {
         "schema": PROOF_CARD_SCHEMA,
         "evidence_schema": validated["schema"],
@@ -2565,6 +2572,11 @@ FIRST_PROOF_ORIGINAL = "    return subtotal >= 50"
 FIRST_PROOF_MUTATION = "    return False"
 FIRST_PROOF_ASSERTION = "assert isinstance(free_shipping(60), bool)"
 FIRST_PROOF_STRONG_ASSERTION = "assert free_shipping(60) is True"
+FIRST_PROOF_DEMO_HEADLINE = "BUILT-IN SAMPLE, not your code"
+_FIRST_PROOF_DEMO_POSITIVE = (
+    f"def free_shipping(subtotal):\n{FIRST_PROOF_ORIGINAL}\n"
+    f"{FIRST_PROOF_ASSERTION}\n{FIRST_PROOF_STRONG_ASSERTION}"
+)
 
 
 def run_first_proof(
@@ -2582,7 +2594,10 @@ def run_first_proof(
     manifest = {
         "schema": "factory.e2e_proof_manifest.v1",
         "id": run_id,
-        "approval": {"state": "approved", "approved_by": "local-first-proof-user"},
+        "approval": {
+            "state": "approved",
+            "approved_by": "factoryline-bundled-sample-policy",
+        },
         "working_directory": ".",
         "timeout_seconds": 30,
         "network_egress": "not_granted",
@@ -2591,10 +2606,7 @@ def run_first_proof(
                 sys.executable,
                 "-I",
                 "-c",
-                (
-                    f"def free_shipping(subtotal):\n{FIRST_PROOF_ORIGINAL}\n"
-                    f"{FIRST_PROOF_ASSERTION}\n{FIRST_PROOF_STRONG_ASSERTION}"
-                ),
+                _FIRST_PROOF_DEMO_POSITIVE,
             ]
         },
         "negative": {
@@ -2969,8 +2981,10 @@ def _first_proof_parse(path: Path, cache: dict[Path, Any]) -> Any:
     return cache[path]
 
 
-def _first_proof_function(module: Path, func_name: str, cache: dict[Path, Any]) -> Any:
-    """The top-level function, if small enough to explain and has a mutable site."""
+def _first_proof_function(
+    module: Path, func_name: str, cache: dict[Path, Any]
+) -> tuple[ast.FunctionDef, list[dict[str, Any]]] | None:
+    """Find a small top-level function and enumerate its mutation sites."""
     parsed = _first_proof_parse(module, cache)
     tree = parsed[1] if parsed else None
     func = next(
@@ -2981,10 +2995,13 @@ def _first_proof_function(module: Path, func_name: str, cache: dict[Path, Any]) 
         ),
         None,
     )
-    if func is None or not first_proof_mutation_sites(func):
+    if func is None:
         return None
     span = (func.end_lineno or func.lineno) - func.lineno
-    return func if span <= FIRST_PROOF_MAX_FUNCTION_LINES else None
+    if span > FIRST_PROOF_MAX_FUNCTION_LINES:
+        return None
+    sites = first_proof_mutation_sites(func)
+    return (func, sites) if sites else None
 
 
 def _first_proof_test_candidates(
@@ -3234,14 +3251,13 @@ def _changed_candidates(root, candidates, changed, cache):
     out = []
     for candidate in candidates:
         touched = changed.get(candidate["module_file"], set())
-        func = _first_proof_function(
+        target = _first_proof_function(
             root / candidate["module_file"], candidate["function"], cache
         )
-        span = (
-            set(range(func.lineno, (func.end_lineno or func.lineno) + 1))
-            if func is not None
-            else set()
-        )
+        if target is None:
+            continue
+        func, _ = target
+        span = set(range(func.lineno, (func.end_lineno or func.lineno) + 1))
         if touched & span:
             out.append({**candidate, "changed_lines": sorted(touched & span)})
     return out
@@ -3408,13 +3424,13 @@ def _first_proof_choose_site(
 ) -> tuple[str, str, str, int] | None:
     """Mutate a site on a line the test executed, preferring lines this change touched."""
     path = setup["original"] / candidate["module_file"]
-    func = _first_proof_function(path, candidate["function"], {})
-    source = path.read_text(encoding="utf-8")
-    sites = [
-        site
-        for site in (first_proof_mutation_sites(func) if func is not None else [])
-        if site["line"] in executed
-    ]
+    cache: dict[Path, Any] = {}
+    target = _first_proof_function(path, candidate["function"], cache)
+    if target is None:
+        return None
+    func, all_sites = target
+    source, _ = cache[path]
+    sites = [site for site in all_sites if site["line"] in executed]
     changed = set(candidate.get("changed_lines", ()))
     sites.sort(key=lambda site: site["line"] not in changed)
     if not sites:

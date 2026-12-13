@@ -911,6 +911,7 @@ def _run_first_proof(args: Any) -> int:
         return _first_proof_checkpoint(args)
     from .adoption import (
         FIRST_PROOF_ASSERTION,
+        FIRST_PROOF_DEMO_HEADLINE,
         FIRST_PROOF_MUTATION,
         FIRST_PROOF_ORIGINAL,
         FIRST_PROOF_STRONG_ASSERTION,
@@ -924,7 +925,7 @@ def _run_first_proof(args: Any) -> int:
         return code
     if not args.json:
         print(
-            "Runs a built-in sample. Your project code is not opened, run, or uploaded.",
+            FIRST_PROOF_DEMO_HEADLINE,
             flush=True,
         )
     try:
@@ -959,10 +960,10 @@ def _run_first_proof(args: Any) -> int:
         print(f"Strong: {FIRST_PROOF_STRONG_ASSERTION}")
         print()
         print(f"Open or share the card: {result['proof_card']['paths']['svg']}")
-        print(f"Local evidence: {result['activation_path']}")
+        print(f"Sample evidence: {result['activation_path']}")
         print("Try it on one of your own tests: factory first-proof --mine")
         print("Scan your code: factory scan --root . --static-only")
-    return 0
+    return 2 if getattr(args, "mine", False) else 0
 
 
 def _run_first_proof_on_repo(args: Any) -> int | None:

@@ -21,7 +21,11 @@ from .runtime_audit_common import (
     reject_secret_material,
     require_digest,
 )
-from . import PrefixedCodedError
+from .run_metrics import (
+    BenchmarkError as BenchmarkError,
+    classification_metrics as _public_metrics,
+    _wilson as _wilson,
+)
 
 
 SCHEMA = "factory.defect-benchmark.v1"
@@ -35,10 +39,6 @@ CATEGORIES = (
     "test_oracle_strength",
 )
 CLEAN_FINDING = "NO_FINDING"
-
-
-class BenchmarkError(PrefixedCodedError):
-    """Stable, fail-closed benchmark contract/result error."""
 
 
 def _nonempty(value: object, field: str, maximum: int = 512) -> str:
@@ -292,18 +292,6 @@ def load_benchmark_json(path: Path) -> dict[str, Any]:
     return value
 
 
-def _wilson(successes: int, trials: int) -> list[float] | None:
-    """Return a two-sided 95% Wilson interval, or None without observations."""
-    if not trials:
-        return None
-    z = 1.96
-    p = successes / trials
-    d = 1 + z * z / trials
-    center = (p + z * z / (2 * trials)) / d
-    radius = z * ((p * (1 - p) / trials + z * z / (4 * trials * trials)) ** 0.5) / d
-    return [round(max(0, center - radius), 6), round(min(1, center + radius), 6)]
-
-
 def _public_cases(corpus: Path, payload: bytes | None = None) -> tuple[dict, list]:
     try:
         raw = payload if payload is not None else corpus.read_bytes()
@@ -345,20 +333,6 @@ def _public_pair(
         )
         sources.append({"case": case["id"], "side": label, "sha256": digest})
     return observed, hashes, sources
-
-
-def _public_metrics(counts: dict[str, int]) -> dict[str, Any]:
-    rden, pden = counts["tp"] + counts["fn"], counts["tp"] + counts["fp"]
-    return {
-        **counts,
-        "n_positive": rden,
-        "n_predicted_positive": pden,
-        "n_negative": counts["tn"] + counts["fp"],
-        "recall": counts["tp"] / rden if rden else None,
-        "recall_ci95_wilson": _wilson(counts["tp"], rden),
-        "precision": counts["tp"] / pden if pden else None,
-        "precision_ci95_wilson": _wilson(counts["tp"], pden),
-    }
 
 
 def _public_observations(cases: list, totals: dict) -> tuple[list, list]:
@@ -483,7 +457,7 @@ def run_public_benchmark(corpus: Path | None = None) -> dict[str, Any]:
                     (Path(__file__).parent / name).read_bytes()
                 ).hexdigest(),
             }
-            for name in ("review_audits.py", "benchmark_lab.py")
+            for name in ("review_audits.py", "benchmark_lab.py", "run_metrics.py")
         ],
         "python": platform.python_version(),
         "platform": platform.platform(),

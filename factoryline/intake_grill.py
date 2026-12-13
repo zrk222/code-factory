@@ -20,8 +20,12 @@ import re
 import tempfile
 from typing import Any
 
-from .prd_grill import ProductMissionError, analyze_product_text
-from .intent_quality import IntentQualityError, require_clear
+from .prd_grill import (
+    IntentQualityError,
+    ProductMissionError,
+    analyze_product_source,
+    require_clear,
+)
 from . import utc_iso as _now
 from . import canonical_json_bytes as _canonical  # noqa: F401 - module encoder contract
 from . import canonical_sha as _sha
@@ -485,12 +489,12 @@ def grill_intake(
     """Write a source-bound framework and intent decision worksheet."""
     workspace = Path(root).resolve()
     path, relative, source = _read_prd(workspace, prd_path)
-    analysis = analyze_product_text(
+    analysis, prose = analyze_product_source(
         source.decode("utf-8"), source_name=path.name, project=project
     )
     project_id = _project_id(analysis["project"])
     source_sha = _sha_bytes(source)
-    shortlist = _frameworks(source.decode("utf-8"))
+    shortlist = _frameworks(prose)
     core = {
         "schema": INTAKE_GRILL_SCHEMA,
         "project": project_id,

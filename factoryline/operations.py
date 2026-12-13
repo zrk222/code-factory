@@ -675,7 +675,7 @@ def _calibration_category_bucket(
     predictions: dict[str, dict[str, Any]],
     references: dict[str, dict[str, Any]],
 ) -> dict[str, Any]:
-    from .benchmark_lab import _public_metrics
+    from .run_metrics import classification_metrics
 
     counts = {key: 0 for key in ("tp", "fp", "fn", "tn")}
     eligible = judged = abstentions = positive_abstentions = negative_abstentions = (
@@ -704,7 +704,7 @@ def _calibration_category_bucket(
             }[(actual, predicted)]
         ] += 1
     return {
-        **_public_metrics(counts),
+        **classification_metrics(counts),
         "eligible": eligible,
         "judged": judged,
         "abstentions": abstentions,

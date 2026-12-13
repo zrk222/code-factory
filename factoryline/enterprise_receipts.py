@@ -19,7 +19,6 @@ from pathlib import Path
 from typing import Any
 from dataclasses import dataclass
 import re
-import shutil
 from typing import NoReturn
 from . import utc_iso as _now
 from . import sha256_hex as _sha256
@@ -1181,7 +1180,7 @@ def sign_entitlement(
 def _commercial_read_json(path: Path) -> Any:
     try:
         return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise CommercialEntitlementError("E_ENTITLEMENT_IO", str(exc)) from exc
 
 
@@ -1199,7 +1198,7 @@ def _commercial_store_home(home: str | Path | None) -> Path:
 #: accepted ONLY when its canonical digest matches this pin. This defeats a
 #: shipped-with-the-entitlement trust root (signature-model bypass).
 PINNED_COMMERCIAL_TRUST_DIGEST = (
-    ""  # release CI writes the issuer-anchor digest here; env can override
+    "82f5cf77ec608b343efe24d1b60fa816516eaae7682b3422cb2a069018312c78"
 )
 
 
@@ -1211,13 +1210,21 @@ def _canonical_root_digest(trust_root: dict[str, Any]) -> str:
 
 
 def pinned_trust_root_digest() -> str:
-    """Return the digest operators must match when supplying a trust root."""
-    import os
+    """The release pins a public issuer independently of the activation response."""
+    return PINNED_COMMERCIAL_TRUST_DIGEST
 
-    return (
-        os.environ.get("FACTORY_COMMERCIAL_TRUST_PIN", "").strip()
-        or PINNED_COMMERCIAL_TRUST_DIGEST
-    )
+
+def require_commercial_issuer(trust_root: dict[str, Any]) -> None:
+    """Reject untrusted roots before any paid access decision."""
+    if (
+        not isinstance(trust_root, dict)
+        or _canonical_root_digest(trust_root) != pinned_trust_root_digest()
+    ):
+        raise CommercialEntitlementError(
+            "E_TRUST_ROOT_UNPINNED",
+            "The commercial issuer does not match this release. "
+            "Verify the service address and install a trusted Code Factory release.",
+        )
 
 
 def import_entitlement(
@@ -1243,25 +1250,7 @@ def import_entitlement(
         raise CommercialEntitlementError(
             "E_TRUST_ROOT_SCHEMA", "trust root must be an object"
         )
-    observed = _canonical_root_digest(trust_root)
-    pinned = pinned_trust_root_digest()
-    if not pinned:
-        import os
-
-        if os.environ.get("FACTORY_COMMERCIAL_ALLOW_UNPINNED", "") != "1":
-            raise CommercialEntitlementError(
-                "E_TRUST_ROOT_UNPINNED",
-                "no commercial trust-root pin configured; set "
-                "FACTORY_COMMERCIAL_TRUST_PIN (issuer anchor digest) or, for "
-                "local development only, FACTORY_COMMERCIAL_ALLOW_UNPINNED=1",
-            )
-    elif observed != pinned:
-        raise CommercialEntitlementError(
-            "E_TRUST_ROOT_UNPINNED",
-            "the supplied commercial trust root does not match the pinned "
-            "issuer anchor; refusing to trust a root shipped with the "
-            "entitlement",
-        )
+    require_commercial_issuer(trust_root)
     entitlement = verify_entitlement_envelope(envelope, trust_root=trust_root)
     base = _commercial_store_home(home)
     entitlements_dir = base / ENTITLEMENTS_DIR
@@ -1276,7 +1265,9 @@ def import_entitlement(
                 "refusing to mix issuers silently",
             )
     else:
-        shutil.copyfile(trust_root_path, stored_root)
+        stored_root.write_text(
+            json.dumps(trust_root, sort_keys=True) + "\n", encoding="utf-8"
+        )
     target = entitlements_dir / f"{entitlement.payload_sha256}.json"
     target.write_text(
         json.dumps(envelope, indent=2, sort_keys=True) + "\n", encoding="utf-8"
@@ -1291,14 +1282,19 @@ def load_entitlements(home: str | Path | None = None) -> list[Entitlement]:
     stored_root = base / TRUST_ROOT_FILENAME
     if not entitlements_dir.is_dir() or not stored_root.exists():
         return []
-    trust_root = _commercial_read_json(stored_root)
+    try:
+        trust_root = _commercial_read_json(stored_root)
+        require_commercial_issuer(trust_root)
+    except CommercialEntitlementError:
+        return []
     valid: list[Entitlement] = []
     for path in sorted(entitlements_dir.glob("*.json")):
-        envelope = _commercial_read_json(path)
-        if not isinstance(envelope, dict):
-            continue
         try:
-            valid.append(verify_entitlement_envelope(envelope, trust_root=trust_root))
+            envelope = _commercial_read_json(path)
+            if isinstance(envelope, dict):
+                valid.append(
+                    verify_entitlement_envelope(envelope, trust_root=trust_root)
+                )
         except CommercialEntitlementError:
             continue
     return valid

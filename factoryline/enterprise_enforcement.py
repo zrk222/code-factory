@@ -36,9 +36,13 @@ from .enterprise_receipts import (
     CommercialEntitlementError,
     covering_entitlement,
     expired_entitlement_for,
+    import_entitlement,
     load_activation_binding,
     load_entitlements,
     mismatched_entitlement_for,
+    require_commercial_issuer,
+    resolve_commercial_subject_info,
+    save_activation_binding,
     verify_entitlement_envelope,
 )
 from .enterprise_ops import RERUN_BINDING_FIELDS
@@ -1321,9 +1325,137 @@ Invariants enforced here and by the wiring in runtime_audit:
 """
 
 
+DEFAULT_ENTITLEMENT_SERVICE_URL = os.environ.get(
+    "FACTORY_ENTITLEMENT_SERVICE_URL", "http://127.0.0.1:8765"
+)
+
+
 MODE_ENV = "FACTORY_COMMERCIAL_MODE"
 POLICY_ENV = "FACTORY_COMMERCIAL_POLICY"
 MODES = frozenset({"off", "shadow", "enforce"})
+
+
+def activate_with_license_key(
+    *, service_url: str, license_key: str, timeout: float = 10.0
+) -> dict[str, Any]:
+    """Fetch an envelope + trust root from the service (client side)."""
+    import httpx
+
+    url = service_url.rstrip("/") + "/activate"
+    response = httpx.post(url, json={"license_key": license_key}, timeout=timeout)
+    response.raise_for_status()
+    payload = response.json()
+    if (
+        not isinstance(payload, dict)
+        or "envelope" not in payload
+        or "trust_root" not in payload
+    ):
+        raise ValueError(
+            "entitlement service returned an unexpected activation payload"
+        )
+    return payload
+
+
+def _import_service_activation_payload(
+    payload: dict[str, Any],
+    *,
+    service_url: str,
+    license_key: str,
+    home: str | Path | None = None,
+    save_binding: bool = True,
+) -> tuple[Any, bool]:
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        envelope_path = Path(tmp) / "entitlement.json"
+        trust_root_path = Path(tmp) / "trust-root.json"
+        envelope_path.write_text(json.dumps(payload["envelope"]), encoding="utf-8")
+        trust_root_path.write_text(json.dumps(payload["trust_root"]), encoding="utf-8")
+        entitlement = import_entitlement(
+            envelope_path, trust_root_path=trust_root_path, home=home
+        )
+    saved = False
+    if save_binding:
+        save_activation_binding(
+            service_url=service_url,
+            license_key=license_key,
+            subject=entitlement.subject,
+            entitlement_id=entitlement.entitlement_id,
+            not_after=entitlement.not_after.isoformat(),
+            home=home,
+        )
+        saved = True
+    return entitlement, saved
+
+
+def _latest_entitlement_not_after(home: str | Path | None = None) -> str | None:
+    items = load_entitlements(home)
+    if not items:
+        return None
+    return max(items, key=lambda item: item.not_after).not_after.isoformat()
+
+
+def _resolve_refresh_credentials(
+    service_url: str | None,
+    license_key: str | None,
+    home: str | Path | None,
+) -> tuple[str, str]:
+    """Resolve activation service URL and license key from args, env, or saved binding."""
+    binding = load_activation_binding(home) or {}
+    url_candidates = (
+        (service_url or "").strip(),
+        os.environ.get("FACTORY_ENTITLEMENT_SERVICE_URL", "").strip(),
+        str(binding.get("service_url") or "").strip(),
+        DEFAULT_ENTITLEMENT_SERVICE_URL,
+    )
+    key_candidates = (
+        (license_key or "").strip(),
+        os.environ.get("FACTORY_LICENSE_KEY", "").strip(),
+        str(binding.get("license_key") or "").strip(),
+    )
+    resolved_url = next(
+        (v for v in url_candidates if v), DEFAULT_ENTITLEMENT_SERVICE_URL
+    )
+    resolved_key = next((v for v in key_candidates if v), "")
+    if not resolved_key:
+        raise ValueError(
+            "no license key configured for refresh; run `factory commercial "
+            "activate --license-key <key> --service-url <url>` first"
+        )
+    return resolved_url, resolved_key
+
+
+def refresh_entitlement_from_service(
+    *,
+    service_url: str | None = None,
+    license_key: str | None = None,
+    home: str | Path | None = None,
+    timeout: float = 10.0,
+) -> dict[str, Any]:
+    """Redeem the saved or supplied license key to import any renewed entitlement."""
+    resolved_url, resolved_key = _resolve_refresh_credentials(
+        service_url, license_key, home
+    )
+    previous_not_after = _latest_entitlement_not_after(home)
+    payload = activate_with_license_key(
+        service_url=resolved_url, license_key=resolved_key, timeout=timeout
+    )
+    entitlement, _ = _import_service_activation_payload(
+        payload,
+        service_url=resolved_url,
+        license_key=resolved_key,
+        home=home,
+        save_binding=True,
+    )
+    new_not_after = entitlement.not_after.isoformat()
+    alignment = resolve_commercial_subject_info(home=home)
+    return {
+        "refreshed": True,
+        "changed": previous_not_after != new_not_after,
+        "previous_not_after": previous_not_after,
+        "entitlement": entitlement.as_dict(),
+        "subject_alignment": alignment,
+    }
 
 
 class CommercialAdmissionError(RuntimeError):
@@ -1475,8 +1607,6 @@ class CommercialGate:
         if load_activation_binding(self.home) is None:
             return False
         try:
-            from .cli_enterprise import refresh_entitlement_from_service
-
             refresh_entitlement_from_service(home=self.home, timeout=3.0)
             return True
         except Exception:  # noqa: BLE001 - offline/network errors never crash gated runs
@@ -1513,6 +1643,7 @@ class CommercialGate:
                     "E_TRUST_ROOT_REQUIRED",
                     "a presented entitlement needs its commercial trust root",
                 )
+            require_commercial_issuer(presented_trust_root)
             presented = verify_entitlement_envelope(
                 presented_envelope, trust_root=presented_trust_root
             )

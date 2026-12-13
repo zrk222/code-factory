@@ -31,7 +31,7 @@ from .e2e_proof import (
     validate_e2e_proof_receipt,
     verify_e2e_proof,
 )
-from .intent_quality import IntentQualityError, require_clear
+from .prd_grill import IntentQualityError, require_clear
 from .reality_check import RealityCheckError, validate_reality_check_manifest
 from . import canonical_sha as _sha
 from . import utc_now as _now

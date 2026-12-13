@@ -493,6 +493,20 @@ jobs:
         run: |
           python -m venv /tmp/factory-wheel
           /tmp/factory-wheel/bin/python -m pip install dist/*.whl
+          /tmp/factory-wheel/bin/python -I - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          for name in ("FACTORY_COMMERCIAL_TRUST_PIN", "FACTORY_COMMERCIAL_ALLOW_UNPINNED"):
+              os.environ.pop(name, None)
+          from factoryline.enterprise_receipts import pinned_trust_root_digest
+
+          delivery = Path("deploy/entitlements/public/delivery.js").read_text(encoding="utf-8")
+          pins = re.findall(r'^const pin = "([0-9a-f]{64})";$', delivery, re.MULTILINE)
+          if len(pins) != 1 or pins[0] == "0" * 64 or pinned_trust_root_digest() != pins[0]:
+              raise SystemExit("Installed wheel lacks the expected commercial issuer pin")
+          PY
           /tmp/factory-wheel/bin/factory --help
           if /tmp/factory-wheel/bin/factory trace empty --root /tmp/empty; then
             echo "empty trace unexpectedly verified" >&2

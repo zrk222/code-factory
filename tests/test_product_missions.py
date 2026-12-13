@@ -79,6 +79,138 @@ Scenario: Review the most important signal
 """
 
 
+@pytest.mark.parametrize("title", ["Non-goals", "Out of scope", "Excluded"])
+def test_intake_exclusions_never_supply_positive_evidence(title):
+    text = f"""# Store
+## {title}
+- The app must export reports
+### User goals
+- Partner: see the dashboard
+Scenario: Export
+  Given a report
+  When downloaded
+  Then the browser opens
+## Requirements
+- REQ-1 Users must be able to sign in.
+"""
+    graph = product_missions.analyze_product_text(text, "scope.md")
+    assert graph["non_goals"] == [
+        "The app must export reports",
+        "Partner: see the dashboard",
+    ]
+    assert [item["id"] for item in graph["requirements"]] == ["REQ-1"]
+    assert (
+        not graph["actors"] and not graph["desired_outcomes"] and not graph["outcomes"]
+    )
+    assert not graph["acceptance"]
+
+
+@pytest.mark.parametrize(
+    "steps",
+    [
+        "",
+        "Given a report\nWhen saved",
+        "Then shown\nWhen saved\nGiven a report",
+        "Given\nWhen\nThen",
+        "Given a report\n## Another section\nWhen saved\nThen shown",
+        "Given a report\n~~~gherkin\nWhen saved\nThen shown\n~~~",
+        "~~~gherkin\nScenario: Unclosed\nGiven data\nWhen saved\nThen shown",
+    ],
+)
+def test_intake_empty_or_disconnected_scenario_cannot_pass(steps):
+    source = (
+        f"## Requirements\n- Save report\n## Acceptance\nScenario: Example\n{steps}"
+    )
+    graph = product_missions.analyze_product_text(source, "scope.md")
+    assert "ACCEPTANCE_MISSING" in {gap["code"] for gap in graph["gaps"]}
+    assert graph["status"] == "needs_input"
+
+
+def test_analyze_product_source_keeps_one_snapshot_for_strict_and_preview_intake():
+    from factoryline.prd_grill import analyze_product_source, ProductMissionError
+
+    text = "## Requirements\r\n- REQ-1 Save a file\r\n~~~text\r\n- REQ-1 Example\r\n~~~\r\n"
+    preview = product_missions.analyze_product_text(text, "scope.md")
+    strict, prose = analyze_product_source(text, "scope.md", reject_duplicate_ids=True)
+    assert strict == preview
+    assert strict["source"]["sha256"] == hashlib.sha256(text.encode()).hexdigest()
+    assert "Example" not in prose and "Save a file" in prose
+    with pytest.raises(ProductMissionError, match="INTENT_REQUIREMENT_DUPLICATE"):
+        analyze_product_source(
+            text + "- REQ-1 Repeated", "scope.md", reject_duplicate_ids=True
+        )
+
+
+def test_intake_examples_cannot_supply_missing_evidence(tmp_path):
+    from factoryline.intake_grill import grill_intake
+
+    source = """# Store
+## Actors
+- Operator
+~~~~python
+- Example account
+# JetBrains plugin example
+As a mock reviewer, I want export
+Scenario: Mock success
+  Then the page shows loading and recovery
+~~~
+- Also hidden
+~~~~
+## Goals
+````text
+- Fake target
+```
+- Still hidden
+````
+## Requirements
+- REQ-1 The user must view the dashboard.
+## Acceptance
+```gherkin
+Scenario: Real acceptance
+  Given an operator
+  When opening the dashboard
+  Then the dashboard is visible
+```
+"""
+    graph = product_missions.analyze_product_text(source, "store.md")
+    path = tmp_path / "store.md"
+    path.write_bytes(source.encode())
+    receipt = grill_intake(path, root=tmp_path)
+    assert "jetbrains-plugin" not in {
+        row["id"] for row in receipt["framework_shortlist"]
+    }
+    assert receipt["source"]["sha256"] == graph["source"]["sha256"]
+    assert graph["actors"] == ["Operator"]
+    assert graph["outcomes"] == []
+    assert graph["ux_states"]["loading"] == "missing"
+    assert graph["requirements"][0]["source_line"] == 20
+    assert [item["title"] for item in graph["acceptance"]] == ["Real acceptance"]
+    assert graph["acceptance"][0]["source_line"] == 23
+    assert len(graph["acceptance"][0]["steps"]) == 3
+    assert graph["source"]["sha256"] == hashlib.sha256(source.encode()).hexdigest()
+
+
+def test_intake_preserves_section_order_and_rejects_unclosed_examples():
+    text = """## User goals
+- [x] A
+- B
+## Outcome
+- B
+- C
+## User goals
+- A
+- D
+~~~text
+## Requirements
+- REQ-9 Must add an ignored example
+Scenario: Hidden
+"""
+    graph = product_missions.analyze_product_text(text, "scope.md")
+    assert graph["outcomes"] == ["A", "B", "C", "D"]
+    assert graph["actors"] == ["A", "B", "D"]
+    assert not graph["requirements"] and not graph["acceptance"]
+
+
 def test_candidate_git_uses_bounded_runner_and_returns_clean_stdout(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):

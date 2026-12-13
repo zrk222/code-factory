@@ -5,17 +5,46 @@ from __future__ import annotations
 from collections import Counter
 from datetime import datetime, timezone
 import json
-import os
 import re
 from pathlib import Path
-import tempfile
 from typing import Any
 
-from . import CodedError, compat_sha
+from . import CodedError, PrefixedCodedError, compat_sha
+from .telemetry import RUN_SCHEMA as RUN_SCHEMA, _atomic_json as _atomic_json
 
 
-RUN_SCHEMA = "factory.assembly-run.v1"
 PUBLIC_SCHEMA = "factory.assembly-metrics.public.v1"
+
+
+class BenchmarkError(PrefixedCodedError):
+    """Stable, fail-closed benchmark contract/result error."""
+
+
+def _wilson(successes: int, trials: int) -> list[float] | None:
+    """Return a two-sided 95% Wilson interval, or None without observations."""
+    if not trials:
+        return None
+    z = 1.96
+    p = successes / trials
+    d = 1 + z * z / trials
+    center = (p + z * z / (2 * trials)) / d
+    radius = z * ((p * (1 - p) / trials + z * z / (4 * trials * trials)) ** 0.5) / d
+    return [round(max(0, center - radius), 6), round(min(1, center + radius), 6)]
+
+
+def classification_metrics(counts: dict[str, int]) -> dict[str, Any]:
+    """Summarize classification counts. Undefined rates and intervals remain unknown."""
+    rden, pden = counts["tp"] + counts["fn"], counts["tp"] + counts["fp"]
+    return {
+        **counts,
+        "n_positive": rden,
+        "n_predicted_positive": pden,
+        "n_negative": counts["tn"] + counts["fp"],
+        "recall": counts["tp"] / rden if rden else None,
+        "recall_ci95_wilson": _wilson(counts["tp"], rden),
+        "precision": counts["tp"] / pden if pden else None,
+        "precision_ci95_wilson": _wilson(counts["tp"], pden),
+    }
 
 
 def _runs_dir(root: Path, *, create: bool = True) -> Path:
@@ -23,26 +52,6 @@ def _runs_dir(root: Path, *, create: bool = True) -> Path:
     if create:
         path.mkdir(parents=True, exist_ok=True)
     return path
-
-
-def _atomic_json(path: Path, payload: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    handle, temporary = tempfile.mkstemp(
-        prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
-    )
-    try:
-        with os.fdopen(handle, "w", encoding="utf-8") as stream:
-            json.dump(payload, stream, indent=2, sort_keys=True)
-            stream.write("\n")
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, path)
-    except BaseException:
-        try:
-            os.unlink(temporary)
-        except OSError:
-            pass
-        raise
 
 
 ADOPTION_EVENT_SCHEMA = "factory.adoption-event.v1"

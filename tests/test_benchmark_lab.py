@@ -639,6 +639,11 @@ def test_public_seeded_corpus_executes_real_scanner_and_declared_tenant_contract
         "recall_ci95_wilson": [0.438494, 1],
     }
     assert receipt["corpus_sha256"] and receipt["scanner_version"]
+    source = Path(__file__).resolve().parents[1] / "factoryline/run_metrics.py"
+    assert {
+        "path": "run_metrics.py",
+        "sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
+    } in receipt["scanner_sources"]
     assert len(receipt["source_bindings"]) == 16
     assert "not independently held out" in receipt["claim_boundary"]
 
@@ -762,6 +767,61 @@ def test_source_bound_recall_preserves_unobserved_and_bounds():
         assert metric["recall_lower_bound"] == 0.0
         assert metric["recall_upper_bound"] == 1.0
         assert metric["recall_ci95_wilson"] is None
+
+
+def test_aggregate_metrics_do_not_load_benchmark_or_deep_audit():
+    script = """
+import sys
+from factoryline.senior_assurance import _recall_binding
+from factoryline.run_metrics import classification_metrics
+assert _recall_binding(dict(path='src/entry.py', source_sha256='a'*64)) == ('src/entry.py', 'a'*64)
+assert classification_metrics(dict(tp=3, fp=1, fn=2, tn=5))['precision'] == .75
+for name in ('benchmark_lab', 'deep_audit_io', 'review_audits'):
+    assert 'factoryline.' + name not in sys.modules, name
+"""
+    subprocess.run(
+        [sys.executable, "-c", script],
+        check=True,
+        cwd=Path(__file__).resolve().parents[1],
+    )
+
+
+def test_shared_metrics_preserve_denominators_and_legacy_api():
+    from factoryline import benchmark_lab, run_metrics, senior_assurance
+
+    assert benchmark_lab.BenchmarkError is senior_assurance.BenchmarkError
+    assert benchmark_lab._public_metrics is run_metrics.classification_metrics
+    counts = dict(tp=3, fp=1, fn=2, tn=5)
+    result = run_metrics.classification_metrics(counts)
+    assert result == {
+        **counts,
+        "n_positive": 5,
+        "n_predicted_positive": 4,
+        "n_negative": 6,
+        "precision": 0.75,
+        "recall": 0.6,
+        "precision_ci95_wilson": [0.300636, 0.954414],
+        "recall_ci95_wilson": [0.23072, 0.882382],
+    }
+    empty = run_metrics.classification_metrics(dict.fromkeys(counts, 0))
+    assert all(
+        empty[k] is None
+        for k in ("precision", "recall", "precision_ci95_wilson", "recall_ci95_wilson")
+    )
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ["../outside", "C:/source", "src/%2f", "src/CON.txt", "src/a\u202eb", "src/name."],
+)
+def test_shared_receipt_path_policy(bad):
+    from factoryline import runtime_audit_common, deep_audit_io
+    from factoryline.runtime_audit_common import RuntimeAuditError
+
+    assert deep_audit_io.relative_path is runtime_audit_common.relative_path
+    with pytest.raises(RuntimeAuditError) as error:
+        deep_audit_io.relative_path(bad)
+    assert error.value.code == "E_PATH_ESCAPE"
 
 
 def test_source_bound_recall_absent_admission_and_wrong_site():

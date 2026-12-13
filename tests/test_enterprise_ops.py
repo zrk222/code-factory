@@ -1038,7 +1038,7 @@ def test_import_entitlement_rejects_unpinned_trust_root(tmp_path, monkeypatch):
     envelope.write_text(json.dumps({"x": 1}), encoding="utf-8")
     root.write_text(json.dumps({"keys": []}), encoding="utf-8")
 
-    # production posture: no pin configured -> fail closed
+    # An unrecognized root must fail even without any environment settings.
     monkeypatch.delenv("FACTORY_COMMERCIAL_ALLOW_UNPINNED", raising=False)
     monkeypatch.delenv("FACTORY_COMMERCIAL_TRUST_PIN", raising=False)
     try:

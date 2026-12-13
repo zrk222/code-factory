@@ -1,7 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- Calibration and recall receipts share one implementation for precision, recall and Wilson intervals. Reading these metrics no longer loads the benchmark runner. Benchmark receipts now include the metrics source hash.
+- Intake and strict intent compilation share a single PRD parse. Fenced examples no longer supply requirements, actors, goals or framework recommendations. Mark fenced acceptance scenarios as `gherkin` or `feature`. Receipts still bind the original bytes and line numbers.
+- Keep non-goals separate from delivery requirements. Acceptance needs a connected Given, When and Then sequence with nonempty steps.
+- Compute trace metrics once per cohort and category. Use accurate cost summation at policy limits and mark unrepresentable measurements incomplete.
+- First Proof reuses the parsed file for mutation selection and application. Entitlement refresh now runs independently of the command-line interface.
+- Bind imported, cached and directly presented seats to the commercial issuer in the installed wheel. Reject missing pins and environment overrides. Release CI checks the installed pin against the delivery page.
+- Return exit code 2 when `first-proof --mine` falls back to the built-in sample. Label sample results in terminal, Markdown and SVG output and attribute the sample to its bundled policy.
+
 ## 0.52.8 (2026-12-12)
 
+- Restored Intel Mac support in the offline application bundle (#685).
+- Added a GitHub first-run walkthrough and RED-TEAM scoreboard (#687).
 - The RED-TEAM bridge refuses nonlocal target arguments before dispatch. First Proof comments now identify mutation testing by name.
 - Full Suite supports annual seats at US$139.95. The US$12.95 monthly promotion runs through April 30, 2027. Each billing interval has its own checkout binding and the same monthly allowance.
 - Code Factory Live now shows job progress for the private RED-TEAM 25-tool MCP security suite and the latest report count and tier. Studio shares the summary. Access requests open email without attaching private project data.

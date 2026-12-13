@@ -840,14 +840,25 @@ def _commercial_entitlement_payload(**overrides):
     return payload
 
 
+def _pin_test_issuer(monkeypatch, root):
+    from factoryline import enterprise_receipts as receipts
+
+    monkeypatch.setattr(
+        receipts,
+        "PINNED_COMMERCIAL_TRUST_DIGEST",
+        receipts._canonical_root_digest(root),
+    )
+
+
 @pytest.fixture()
-def _commercial_entitlement_keys(tmp_path):
+def _commercial_entitlement_keys(tmp_path, monkeypatch):
     material = generate_key_material(
         out_dir=tmp_path / "_commercial_entitlement_keys",
         keyid="commercial-test",
         identity="commercial-issuer",
         issuer="factoryline",
     )
+    _pin_test_issuer(monkeypatch, _commercial_entitlement_trust_root(material))
     return material
 
 
@@ -959,6 +970,53 @@ def test_version_in_range():
     assert not version_in_range("0.48.9", "0.49.0", "0.50.9")
 
 
+def test_commercial_seat_rechecks_issuer_at_every_entry(tmp_path, monkeypatch):
+    from factoryline import enterprise_receipts as receipts
+
+    keys = generate_key_material(
+        out_dir=tmp_path / "keys",
+        keyid="commercial-test",
+        identity="commercial-issuer",
+        issuer="factoryline",
+    )
+    root = _commercial_entitlement_trust_root(keys)
+    digest = receipts._canonical_root_digest(root)
+    envelope = _commercial_entitlement_sign(keys, _commercial_entitlement_payload())
+    source = tmp_path / "payload.json"
+    source.write_text(json.dumps(envelope), encoding="utf8")
+    home = tmp_path / "buyer"
+    with monkeypatch.context() as issuer:
+        issuer.setattr(receipts, "PINNED_COMMERCIAL_TRUST_DIGEST", digest)
+        receipts.import_entitlement(
+            source, trust_root_path=keys["trust_root"], home=home
+        )
+        assert len(receipts.load_entitlements(home)) == 1
+    monkeypatch.setenv("FACTORY_COMMERCIAL_TRUST_PIN", digest)
+    monkeypatch.setenv("FACTORY_COMMERCIAL_ALLOW_UNPINNED", "1")
+    assert receipts.load_entitlements(home) == []
+    with pytest.raises(CommercialEntitlementError) as exc:
+        receipts.import_entitlement(
+            source, trust_root_path=keys["trust_root"], home=tmp_path / "other"
+        )
+    assert exc.value.code == "E_TRUST_ROOT_UNPINNED"
+    assert not (tmp_path / "other").exists()
+    gate = _commercial_gate_gate(tmp_path / "gate")
+    ok, reason = gate._resolve_presented_entitlement(
+        subject="rick",
+        version="0.49.0",
+        presented_envelope=envelope,
+        presented_trust_root=root,
+        effective_now=COMMERCIAL_GATE_T0,
+    )
+    assert not ok and "E_TRUST_ROOT_UNPINNED" in reason
+    monkeypatch.setattr(receipts, "PINNED_COMMERCIAL_TRUST_DIGEST", "")
+    with pytest.raises(CommercialEntitlementError) as missing:
+        receipts.import_entitlement(
+            source, trust_root_path=keys["trust_root"], home=home
+        )
+    assert missing.value.code == "E_TRUST_ROOT_UNPINNED"
+
+
 def test_import_stores_and_reverifies(_commercial_entitlement_keys, tmp_path):
     envelope_path = tmp_path / "ent.json"
     envelope_path.write_text(
@@ -988,7 +1046,11 @@ def test_import_stores_and_reverifies(_commercial_entitlement_keys, tmp_path):
     assert covering is not None
 
 
-def test_tampered_stored_copy_is_dropped(_commercial_entitlement_keys, tmp_path):
+def test_tampered_stored_copy_is_dropped(
+    _commercial_entitlement_keys, tmp_path, monkeypatch
+):
+    from factoryline import enterprise_receipts as receipts
+
     envelope_path = tmp_path / "ent.json"
     envelope_path.write_text(
         json.dumps(
@@ -1005,13 +1067,28 @@ def test_tampered_stored_copy_is_dropped(_commercial_entitlement_keys, tmp_path)
         home=home,
     )
     stored = next((home / "entitlements").glob("*.json"))
+    assert len(load_entitlements(home)) == 1
+    (stored.parent / "bad.json").write_bytes(b"\xff")
+    (stored.parent / "truncated.json").write_text("{", encoding="utf-8")
+    assert len(load_entitlements(home)) == 1
     tampered = json.loads(stored.read_text(encoding="utf-8"))
     tampered["payload_sha256"] = "0" * 64
     stored.write_text(json.dumps(tampered), encoding="utf-8")
     assert load_entitlements(home) == []
 
+    # A partial store must short-circuit before reading any trust material.
+    (home / receipts.TRUST_ROOT_FILENAME).unlink()
+    monkeypatch.setattr(
+        receipts,
+        "_commercial_read_json",
+        lambda path: pytest.fail(f"unexpected read: {path.name}"),
+    )
+    assert load_entitlements(home) == []
 
-def test_conflicting_trust_root_is_refused(_commercial_entitlement_keys, tmp_path):
+
+def test_conflicting_trust_root_is_refused(
+    _commercial_entitlement_keys, tmp_path, monkeypatch
+):
     envelope_path = tmp_path / "ent.json"
     envelope_path.write_text(
         json.dumps(
@@ -1037,6 +1114,7 @@ def test_conflicting_trust_root_is_refused(_commercial_entitlement_keys, tmp_pat
         identity=other["identity"],
         issuer=other["issuer"],
     )
+    _pin_test_issuer(monkeypatch, _commercial_entitlement_trust_root(other))
     other_path = tmp_path / "ent2.json"
     other_path.write_text(json.dumps(other_envelope), encoding="utf-8")
     with pytest.raises(CommercialEntitlementError) as exc:
@@ -1986,6 +2064,7 @@ def test_license_key_activation_round_trip(monkeypatch, tmp_path):
         server.shutdown()
         server.server_close()
 
+    _pin_test_issuer(monkeypatch, config.effective_trust_root())
     # the same key activates through the CLI and imports the entitlement
     monkeypatch.setenv("FACTORY_COMMERCIAL_HOME", str(tmp_path))
     from factoryline.cli_enterprise import run_commercial
@@ -2114,7 +2193,6 @@ def test_activation_saves_binding_and_refresh_updates_expired_entitlement(
     home = tmp_path / "commercial"
     monkeypatch.setenv("FACTORY_COMMERCIAL_HOME", str(home))
     monkeypatch.setenv("FACTORY_COMMERCIAL_SUBJECT", "buyer@example.com")
-    monkeypatch.setenv("FACTORY_COMMERCIAL_ALLOW_UNPINNED", "1")
     priv = Ed25519PrivateKey.generate()
     key_path = tmp_path / "issuer.pem"
     key_path.write_bytes(
@@ -2138,6 +2216,7 @@ def test_activation_saves_binding_and_refresh_updates_expired_entitlement(
         stripe_price_ids=frozenset({"price_monthly"}),
         stripe_payment_link="plink_full",
     )
+    _pin_test_issuer(monkeypatch, cfg.effective_trust_root())
     server = EntitlementHTTPServer(cfg)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -2260,7 +2339,7 @@ def test_auto_refresh_and_subject_alignment_doctor_and_proof_agent(
     home = tmp_path / "commercial"
     monkeypatch.setenv("FACTORY_COMMERCIAL_HOME", str(home))
     monkeypatch.setenv("FACTORY_COMMERCIAL_MODE", "enforce")
-    monkeypatch.setenv("FACTORY_COMMERCIAL_ALLOW_UNPINNED", "1")
+    _pin_test_issuer(monkeypatch, _commercial_entitlement_trust_root(keys))
     monkeypatch.setenv("FACTORY_COMMERCIAL_SUBJECT", "Alice <alice@co.com>")
 
     # 1. Angle-email display format matches canonical email entitlement
@@ -2324,15 +2403,15 @@ def test_auto_refresh_and_subject_alignment_doctor_and_proof_agent(
         identity="iss",
         issuer="iss",
     )
-    import factoryline.cli_enterprise as ce
 
     def fake_refresh(*, service_url=None, license_key=None, home=None, timeout=10.0):
+        assert timeout == 3.0
         fp = tmp_path / "fresh-ent.json"
         fp.write_text(json.dumps(fresh_env), encoding="utf-8")
         ent = import_entitlement(fp, trust_root_path=keys["trust_root"], home=home)
         return {"refreshed": True, "changed": True, "entitlement": ent.as_dict()}
 
-    monkeypatch.setattr(ce, "refresh_entitlement_from_service", fake_refresh)
+    monkeypatch.setattr(cp, "refresh_entitlement_from_service", fake_refresh)
     admitted = gate.admit(
         subject="Alice <alice@co.com>",
         workflow_id="wf-1",

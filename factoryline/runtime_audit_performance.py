@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from hashlib import sha256
-from math import ceil
+from math import ceil, fsum
 from pathlib import Path
 from statistics import median
 from typing import Any
@@ -694,7 +694,7 @@ def _trace_cohort_metrics(rows: list[dict[str, Any]]) -> dict[str, float]:
     return {
         "success_rate": sum(row["outcome"] == "PASS" for row in rows) / count,
         "abstention_rate": sum(row["outcome"] == "ABSTAIN" for row in rows) / count,
-        "cost_usd_mean": sum(row["cost_usd"] for row in rows) / count,
+        "cost_usd_mean": fsum(row["cost_usd"] for row in rows) / count,
         "latency_ms_p95": latency[ceil(0.95 * count) - 1],
     }
 
@@ -731,22 +731,28 @@ def _trace_threshold_key(item: dict[str, Any]) -> tuple[str, str]:
     return item["category"], item["metric"]
 
 
+def _trace_groups(cohort):
+    groups = {}
+    for row in cohort.values():
+        groups.setdefault(row["category"], []).append(row)
+    return groups
+
+
 def _trace_regression_rows(baseline, candidate, thresholds):
-    categories = sorted({row["category"] for row in baseline.values()})
-    expected = {
-        (category, metric) for category in categories for metric in _TRACE_METRICS
-    }
+    groups = _trace_groups(baseline)
+    expected = {(category, metric) for category in groups for metric in _TRACE_METRICS}
     if {_trace_threshold_key(item) for item in thresholds} != expected:
         raise ValueError("policy must cover every category and mandatory metric")
+    base_metrics = {key: _trace_cohort_metrics(rows) for key, rows in groups.items()}
+    candidate_metrics = {
+        key: _trace_cohort_metrics(rows)
+        for key, rows in _trace_groups(candidate).items()
+    }
     observations = []
     for item in thresholds:
         category, metric = item["category"], item["metric"]
-        before = _trace_cohort_metrics(
-            [row for row in baseline.values() if row["category"] == category]
-        )[metric]
-        after = _trace_cohort_metrics(
-            [row for row in candidate.values() if row["category"] == category]
-        )[metric]
+        before = base_metrics[category][metric]
+        after = candidate_metrics[category][metric]
         regression = before - after if item["operator"] == "gte" else after - before
         passed = _comparison(after, item["operator"], item["limit"]) and (
             regression <= item["max_regression"]
@@ -761,9 +767,7 @@ def _trace_regression_rows(baseline, candidate, thresholds):
                 "limit": item["limit"],
                 "max_regression": item["max_regression"],
                 "state": "PASS" if passed else "FAIL",
-                "paired_cases": sum(
-                    row["category"] == category for row in baseline.values()
-                ),
+                "paired_cases": len(groups[category]),
             }
         )
     return observations
@@ -819,7 +823,7 @@ def evaluate_trace_regression(
             if result["state"] == "FAIL"
             else []
         )
-    except (AnalysisEvidenceError, ValueError, TypeError, KeyError):
+    except (AnalysisEvidenceError, ValueError, TypeError, KeyError, OverflowError):
         pass
     result["receipt_sha256"] = sha256(canonical_bytes(result)).hexdigest()
     return result

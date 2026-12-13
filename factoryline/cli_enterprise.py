@@ -393,9 +393,6 @@ checkout happens on Stripe's page.
 
 COMMERCIAL_COMMAND_GROUP = "commercial"
 COMMERCIAL_OWNER = "commercial-model-maintainers"
-DEFAULT_ENTITLEMENT_SERVICE_URL = os.environ.get(
-    "FACTORY_ENTITLEMENT_SERVICE_URL", "http://127.0.0.1:8765"
-)
 
 
 def add_commercial_parser(sub: Any) -> None:
@@ -599,116 +596,6 @@ def _commercial_usage_payload(
     }
 
 
-def _import_service_activation_payload(
-    payload: dict[str, Any],
-    *,
-    service_url: str,
-    license_key: str,
-    home: str | Path | None = None,
-    save_binding: bool = True,
-) -> tuple[Any, bool]:
-    import tempfile
-
-    from .enterprise_receipts import import_entitlement, save_activation_binding
-
-    with tempfile.TemporaryDirectory() as tmp:
-        envelope_path = Path(tmp) / "entitlement.json"
-        trust_root_path = Path(tmp) / "trust-root.json"
-        envelope_path.write_text(json.dumps(payload["envelope"]), encoding="utf-8")
-        trust_root_path.write_text(json.dumps(payload["trust_root"]), encoding="utf-8")
-        entitlement = import_entitlement(
-            envelope_path, trust_root_path=trust_root_path, home=home
-        )
-    saved = False
-    if save_binding:
-        save_activation_binding(
-            service_url=service_url,
-            license_key=license_key,
-            subject=entitlement.subject,
-            entitlement_id=entitlement.entitlement_id,
-            not_after=entitlement.not_after.isoformat(),
-            home=home,
-        )
-        saved = True
-    return entitlement, saved
-
-
-def _latest_entitlement_not_after(home: str | Path | None = None) -> str | None:
-    from .enterprise_receipts import load_entitlements
-
-    items = load_entitlements(home)
-    if not items:
-        return None
-    return max(items, key=lambda item: item.not_after).not_after.isoformat()
-
-
-def _resolve_refresh_credentials(
-    service_url: str | None,
-    license_key: str | None,
-    home: str | Path | None,
-) -> tuple[str, str]:
-    """Resolve activation service URL and license key from args, env, or saved binding."""
-    from .enterprise_receipts import load_activation_binding
-
-    binding = load_activation_binding(home) or {}
-    url_candidates = (
-        (service_url or "").strip(),
-        os.environ.get("FACTORY_ENTITLEMENT_SERVICE_URL", "").strip(),
-        str(binding.get("service_url") or "").strip(),
-        DEFAULT_ENTITLEMENT_SERVICE_URL,
-    )
-    key_candidates = (
-        (license_key or "").strip(),
-        os.environ.get("FACTORY_LICENSE_KEY", "").strip(),
-        str(binding.get("license_key") or "").strip(),
-    )
-    resolved_url = next(
-        (v for v in url_candidates if v), DEFAULT_ENTITLEMENT_SERVICE_URL
-    )
-    resolved_key = next((v for v in key_candidates if v), "")
-    if not resolved_key:
-        raise ValueError(
-            "no license key configured for refresh; run `factory commercial "
-            "activate --license-key <key> --service-url <url>` first"
-        )
-    return resolved_url, resolved_key
-
-
-def refresh_entitlement_from_service(
-    *,
-    service_url: str | None = None,
-    license_key: str | None = None,
-    home: str | Path | None = None,
-    timeout: float = 10.0,
-) -> dict[str, Any]:
-    """Redeem the saved or supplied license key to import any renewed entitlement."""
-    from .enterprise_receipts import resolve_commercial_subject_info
-
-    resolved_url, resolved_key = _resolve_refresh_credentials(
-        service_url, license_key, home
-    )
-    previous_not_after = _latest_entitlement_not_after(home)
-    payload = activate_with_license_key(
-        service_url=resolved_url, license_key=resolved_key, timeout=timeout
-    )
-    entitlement, _ = _import_service_activation_payload(
-        payload,
-        service_url=resolved_url,
-        license_key=resolved_key,
-        home=home,
-        save_binding=True,
-    )
-    new_not_after = entitlement.not_after.isoformat()
-    alignment = resolve_commercial_subject_info(home=home)
-    return {
-        "refreshed": True,
-        "changed": previous_not_after != new_not_after,
-        "previous_not_after": previous_not_after,
-        "entitlement": entitlement.as_dict(),
-        "subject_alignment": alignment,
-    }
-
-
 def _print_activation_service_error(service_url: str, exc: Exception) -> None:
     status = getattr(getattr(exc, "response", None), "status_code", None)
     if status == 404:
@@ -729,6 +616,12 @@ def _print_activation_service_error(service_url: str, exc: Exception) -> None:
 def _commercial_activate(args: Any) -> int:
     """Redeem a license key against the entitlement service and import it."""
     from .enterprise_receipts import resolve_commercial_subject_info
+
+    from .enterprise_enforcement import (
+        DEFAULT_ENTITLEMENT_SERVICE_URL,
+        _import_service_activation_payload,
+        activate_with_license_key,
+    )
 
     service_url = (
         args.service_url
@@ -768,6 +661,11 @@ def _commercial_activate(args: Any) -> int:
 
 def _commercial_refresh(args: Any) -> int:
     """Refresh an imported entitlement using explicit flags or the saved binding."""
+    from .enterprise_enforcement import (
+        DEFAULT_ENTITLEMENT_SERVICE_URL,
+        refresh_entitlement_from_service,
+    )
+
     try:
         result = refresh_entitlement_from_service(
             service_url=args.service_url, license_key=args.license_key
@@ -814,12 +712,12 @@ def _commercial_doctor_payload(now: datetime) -> dict[str, Any]:
         for item in load_entitlements()
     ]
     issues: list[dict[str, str]] = []
-    if not pinned_digest and os.environ.get("FACTORY_COMMERCIAL_ALLOW_UNPINNED") != "1":
+    if not pinned_digest:
         issues.append(
             {
                 "code": "E_TRUST_ROOT_UNPINNED",
                 "message": "No commercial trust-root pin configured; offline imports will fail closed.",
-                "remediation": "Set FACTORY_COMMERCIAL_TRUST_PIN to the operator's trust-root SHA-256.",
+                "remediation": "Install a trusted Code Factory release with a commercial issuer pin.",
             }
         )
     if not alignment["aligned"]:
@@ -1020,27 +918,6 @@ def run_commercial(args: Any) -> int:
         return 2
 
 
-def activate_with_license_key(
-    *, service_url: str, license_key: str, timeout: float = 10.0
-) -> dict[str, Any]:
-    """Fetch an envelope + trust root from the service (client side)."""
-    import httpx
-
-    url = service_url.rstrip("/") + "/activate"
-    response = httpx.post(url, json={"license_key": license_key}, timeout=timeout)
-    response.raise_for_status()
-    payload = response.json()
-    if (
-        not isinstance(payload, dict)
-        or "envelope" not in payload
-        or "trust_root" not in payload
-    ):
-        raise ValueError(
-            "entitlement service returned an unexpected activation payload"
-        )
-    return payload
-
-
 # ---------------------------------------------------------------------------
 # HTTP server (stdlib only)
 # ---------------------------------------------------------------------------
@@ -1055,6 +932,14 @@ def run_service(config: ServiceConfig) -> None:
 
 def __getattr__(name: str):
     """Keep service imports compatible without loading them for CLI startup."""
+    if name in {
+        "DEFAULT_ENTITLEMENT_SERVICE_URL",
+        "activate_with_license_key",
+        "refresh_entitlement_from_service",
+    }:
+        from . import enterprise_enforcement as _enforcement
+
+        return getattr(_enforcement, name)
     if name in {
         "EntitlementHTTPServer",
         "ServiceConfig",

@@ -215,7 +215,7 @@ def _measure_phase(name: str, *, enabled: bool = True):
 
 
 def _atomic_json(path: Path, payload: dict[str, Any]) -> None:
-    from .run_metrics import _atomic_json as write
+    from .telemetry import _atomic_json as write
 
     write(path, payload)
 

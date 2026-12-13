@@ -17,10 +17,8 @@ import tempfile
 import time
 import tokenize  # noqa: F401
 from collections import Counter
-from pathlib import Path, PureWindowsPath
-from urllib.parse import unquote
+from pathlib import Path
 from . import read_bounded
-from . import windows_reserved_segment as _windows_reserved
 from .repository_checkpoint_audit import (
     _full_repository_checkpoint_identity as _full_repository_checkpoint_identity,
     _full_repository_checkpoint_rows as _full_repository_checkpoint_rows,
@@ -35,7 +33,8 @@ from .runtime_audit_common import (
     exact_keys,  # noqa: F401
     require_digest,
     require_int,  # noqa: F401
-    require_str,
+    relative_path as relative_path,
+    require_str as require_str,
     sha256_bytes,
 )
 
@@ -49,28 +48,6 @@ NATIVE_ACCOUNTING_LIMIT = NATIVE_COVERAGE_LIMIT
 def digest(value: object) -> str:
     """Fingerprint normalized JSON using the existing canonical receipt encoding without assigning any authority."""
     return sha256_bytes(canonical_bytes(value))
-
-
-def relative_path(value: object) -> str:
-    """Require a canonical workspace path, rejecting ambiguous URI, Windows and traversal spellings."""
-    text = require_str(value, "path", maximum=512)
-    parts = text.split("/")
-    forbidden = ("\\", ":", "?", "#", '"', "*", "<", ">", "|")
-    if any(char in text for char in forbidden) or unquote(text) != text:
-        raise RuntimeAuditError("E_PATH_ESCAPE", "noncanonical path")
-    if any(
-        ord(char) < 32
-        or 0x7F <= ord(char) <= 0x9F
-        or char
-        in "\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\u200b\u200c\u200d\ufeff"
-        for char in text
-    ):
-        raise RuntimeAuditError("E_PATH_ESCAPE", "control characters in path")
-    if PureWindowsPath(text).drive or any(part in {"", ".", ".."} for part in parts):
-        raise RuntimeAuditError("E_PATH_ESCAPE", "path must be workspace-relative")
-    if any(part.endswith((" ", ".")) or _windows_reserved(part) for part in parts):
-        raise RuntimeAuditError("E_PATH_ESCAPE", "ambiguous Windows path")
-    return text
 
 
 def local_file(root: Path, value: object) -> Path:
