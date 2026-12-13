@@ -3429,6 +3429,24 @@ def test_entry_declined_changes_nothing(tmp_path, capsys):
     assert not (root / ".factory").exists()
 
 
+def test_first_proof_copy_skips_an_out_dir_inside_the_repository(tmp_path):
+    from factoryline import adoption
+
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "mod.py").write_text("x = 1\n", encoding="utf-8")
+    destination = tmp_path / "proofout"
+    (destination / "first_proof_runner.py").parent.mkdir(parents=True)
+    (destination / "first_proof_runner.py").write_text("", encoding="utf-8")
+    setup = {
+        "original": destination / "work" / "original",
+        "broken": destination / "work" / "broken",
+    }
+    assert adoption._first_proof_copy_whole(tmp_path, setup) == {adoption.WHOLE_REPO}
+    assert (setup["original"] / "pkg" / "mod.py").is_file()
+    assert not (setup["original"] / "proofout").exists()
+    assert not (setup["broken"] / "proofout").exists()
+
+
 def test_first_proof_treats_distinct_venv_launchers_as_distinct(tmp_path):
     from factoryline.adoption import _first_proof_can_retry
 
