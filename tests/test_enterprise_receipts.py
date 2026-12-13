@@ -29,6 +29,24 @@ IDENTITY = (
 ISSUER = "https://token.actions.githubusercontent.com"
 
 
+def test_require_commercial_issuer_binds_nested_content_not_key_order(monkeypatch):
+    root = {"issuer": "sample", "keys": [{"id": "a", "public": "fixture"}]}
+    canonical = b'{"issuer":"sample","keys":[{"id":"a","public":"fixture"}]}'
+    monkeypatch.setattr(
+        enterprise,
+        "PINNED_COMMERCIAL_TRUST_DIGEST",
+        hashlib.sha256(canonical).hexdigest(),
+    )
+    enterprise.require_commercial_issuer(
+        {"keys": [{"public": "fixture", "id": "a"}], "issuer": "sample"}
+    )
+    root["keys"][0]["public"] = "different"
+    for invalid in (root, None, [], "sample"):
+        with pytest.raises(enterprise.CommercialEntitlementError) as error:
+            enterprise.require_commercial_issuer(invalid)
+        assert error.value.code == "E_TRUST_ROOT_UNPINNED"
+
+
 def test_commercial_pin_matches_delivery_and_ignores_environment(monkeypatch):
     import re
 

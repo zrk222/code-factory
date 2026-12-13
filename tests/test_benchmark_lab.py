@@ -815,10 +815,10 @@ def test_shared_metrics_preserve_denominators_and_legacy_api():
     ["../outside", "C:/source", "src/%2f", "src/CON.txt", "src/a\u202eb", "src/name."],
 )
 def test_shared_receipt_path_policy(bad):
-    from factoryline import runtime_audit_policy, deep_audit_io
+    from factoryline import runtime_audit_common, deep_audit_io
     from factoryline.runtime_audit_common import RuntimeAuditError
 
-    assert deep_audit_io.relative_path is runtime_audit_policy.relative_path
+    assert deep_audit_io.relative_path is runtime_audit_common.relative_path
     with pytest.raises(RuntimeAuditError) as error:
         deep_audit_io.relative_path(bad)
     assert error.value.code == "E_PATH_ESCAPE"

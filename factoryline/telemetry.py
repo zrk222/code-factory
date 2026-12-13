@@ -17,8 +17,6 @@ from pathlib import Path
 from threading import RLock
 from typing import Any
 
-from .receipt_index import indexed_receipt_paths
-
 
 def _atomic_json(path: Path, payload: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -79,6 +77,8 @@ def _ledger_candidates(
 ) -> tuple[list[Path], bool]:
     workspace, relative_ledger = _ledger_scope(ledger)
     if workspace is not None and relative_ledger is not None:
+        from .receipt_index import indexed_receipt_paths
+
         candidates = indexed_receipt_paths(
             workspace,
             max_files=_LEDGER_FILE_LIMIT,

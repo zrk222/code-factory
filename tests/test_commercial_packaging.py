@@ -1046,7 +1046,11 @@ def test_import_stores_and_reverifies(_commercial_entitlement_keys, tmp_path):
     assert covering is not None
 
 
-def test_tampered_stored_copy_is_dropped(_commercial_entitlement_keys, tmp_path):
+def test_tampered_stored_copy_is_dropped(
+    _commercial_entitlement_keys, tmp_path, monkeypatch
+):
+    from factoryline import enterprise_receipts as receipts
+
     envelope_path = tmp_path / "ent.json"
     envelope_path.write_text(
         json.dumps(
@@ -1063,9 +1067,22 @@ def test_tampered_stored_copy_is_dropped(_commercial_entitlement_keys, tmp_path)
         home=home,
     )
     stored = next((home / "entitlements").glob("*.json"))
+    assert len(load_entitlements(home)) == 1
+    (stored.parent / "bad.json").write_bytes(b"\xff")
+    (stored.parent / "truncated.json").write_text("{", encoding="utf-8")
+    assert len(load_entitlements(home)) == 1
     tampered = json.loads(stored.read_text(encoding="utf-8"))
     tampered["payload_sha256"] = "0" * 64
     stored.write_text(json.dumps(tampered), encoding="utf-8")
+    assert load_entitlements(home) == []
+
+    # A partial store must short-circuit before reading any trust material.
+    (home / receipts.TRUST_ROOT_FILENAME).unlink()
+    monkeypatch.setattr(
+        receipts,
+        "_commercial_read_json",
+        lambda path: pytest.fail(f"unexpected read: {path.name}"),
+    )
     assert load_entitlements(home) == []
 
 

@@ -30,6 +30,7 @@ from .runtime_audit_common import (
     canonical_bytes,
     exact_keys,
     read_stable_json,
+    relative_path,
     reject_secret_material,
     require_digest,
     require_int,
@@ -2060,8 +2061,6 @@ def _recall_site(value):
 
 
 def _recall_binding(row):
-    from .runtime_audit_policy import relative_path
-
     return relative_path(row["path"]), require_digest(row["source_sha256"], "source")
 
 

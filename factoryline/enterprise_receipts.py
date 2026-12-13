@@ -1180,7 +1180,7 @@ def sign_entitlement(
 def _commercial_read_json(path: Path) -> Any:
     try:
         return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise CommercialEntitlementError("E_ENTITLEMENT_IO", str(exc)) from exc
 
 
@@ -1289,11 +1289,12 @@ def load_entitlements(home: str | Path | None = None) -> list[Entitlement]:
         return []
     valid: list[Entitlement] = []
     for path in sorted(entitlements_dir.glob("*.json")):
-        envelope = _commercial_read_json(path)
-        if not isinstance(envelope, dict):
-            continue
         try:
-            valid.append(verify_entitlement_envelope(envelope, trust_root=trust_root))
+            envelope = _commercial_read_json(path)
+            if isinstance(envelope, dict):
+                valid.append(
+                    verify_entitlement_envelope(envelope, trust_root=trust_root)
+                )
         except CommercialEntitlementError:
             continue
     return valid

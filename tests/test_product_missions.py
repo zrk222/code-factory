@@ -126,6 +126,21 @@ def test_intake_empty_or_disconnected_scenario_cannot_pass(steps):
     assert graph["status"] == "needs_input"
 
 
+def test_analyze_product_source_keeps_one_snapshot_for_strict_and_preview_intake():
+    from factoryline.prd_grill import analyze_product_source, ProductMissionError
+
+    text = "## Requirements\r\n- REQ-1 Save a file\r\n~~~text\r\n- REQ-1 Example\r\n~~~\r\n"
+    preview = product_missions.analyze_product_text(text, "scope.md")
+    strict, prose = analyze_product_source(text, "scope.md", reject_duplicate_ids=True)
+    assert strict == preview
+    assert strict["source"]["sha256"] == hashlib.sha256(text.encode()).hexdigest()
+    assert "Example" not in prose and "Save a file" in prose
+    with pytest.raises(ProductMissionError, match="INTENT_REQUIREMENT_DUPLICATE"):
+        analyze_product_source(
+            text + "- REQ-1 Repeated", "scope.md", reject_duplicate_ids=True
+        )
+
+
 def test_intake_examples_cannot_supply_missing_evidence(tmp_path):
     from factoryline.intake_grill import grill_intake
 

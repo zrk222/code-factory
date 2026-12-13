@@ -1688,7 +1688,7 @@ def test_read_only_evidence_does_not_import_its_executors():
         "run_metrics": {"review_audits", "benchmark_lab", "deep_audit_io"},
         "ops_telemetry": {"run_metrics"},
         "telemetry": {"ops_telemetry", "run_metrics"},
-        "runtime_audit_policy": {"deep_audit_io", "senior_assurance"},
+        "runtime_audit_common": {"deep_audit_io", "senior_assurance"},
         "review_integrity": {"change_review", "graph_ops"},
         "audit_action_refs": {"mission_control_status"},
         "runtime_audit_runner": {"pytest_readiness"},

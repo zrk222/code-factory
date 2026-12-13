@@ -11,9 +11,17 @@ import re
 import shutil
 import stat
 from functools import wraps
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
+from urllib.parse import unquote
 from typing import Any, Callable
-from . import PrefixedCodedError
+from . import (
+    PrefixedCodedError,
+    ascii_compat_sha,
+    canonical_ascii_json_compat_bytes,
+    canonical_json_bytes as canonical_bytes,
+    sha256_hex as sha256_bytes,
+    windows_reserved_segment,
+)
 
 MAX_ARTIFACT_BYTES = 1_048_576
 MAX_SECURITY_SOURCE_FILES = 2000
@@ -214,10 +222,7 @@ def _candidate_manifest(capture):
     rows = capture.get("source_manifest")
     if not isinstance(rows, list) or not rows or len(rows) > 4096:
         raise ValueError("source manifest missing")
-    if (
-        len(json.dumps(rows, sort_keys=True, separators=(",", ":")).encode())
-        > MAX_TEST_ORACLE_BYTES
-    ):
+    if len(canonical_ascii_json_compat_bytes(rows)) > MAX_TEST_ORACLE_BYTES:
         raise ValueError("source manifest exceeds size limit")
     entries = [_candidate_manifest_entry(row) for row in rows]
     manifest = dict(entries)
@@ -225,11 +230,7 @@ def _candidate_manifest(capture):
         rows, key=lambda item: item["path"]
     ):
         raise ValueError("source manifest is not canonical")
-    digest = hashlib.sha256(
-        json.dumps(
-            [[p, v] for p, v in manifest.items()], separators=(",", ":")
-        ).encode()
-    ).hexdigest()
+    digest = ascii_compat_sha(entries)
     if digest != capture.get("source_manifest_sha256"):
         raise ValueError("source manifest digest differs")
     return manifest
@@ -310,9 +311,7 @@ def _candidate_configuration_manifest(capture, test_path, source_manifest):
         if (p := "/".join(paths[:i] + ["conftest.py"])) in source_manifest
     ]
     expected.sort(key=lambda row: row["path"])
-    digest = hashlib.sha256(
-        json.dumps(configs, sort_keys=True, separators=(",", ":")).encode()
-    ).hexdigest()
+    digest = ascii_compat_sha(configs)
     if configs != expected or record.get("identity_sha256") != digest:
         raise ValueError(
             "pytest configuration manifest is incomplete, changed, or unbound"
@@ -519,20 +518,24 @@ def validate_production_mutation_origins(observation, root, manifest, production
     return all(found.values())
 
 
-def canonical_bytes(value: object) -> bytes:
-    """Serialize a JSON-compatible value into the single canonical byte representation used for digests."""
-    return json.dumps(
-        value,
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
-        allow_nan=False,
-    ).encode("utf-8")
-
-
-def sha256_bytes(value: bytes) -> str:
-    """Return a lowercase SHA-256 digest for already bounded bytes without assigning any trust authority."""
-    return hashlib.sha256(value).hexdigest()
+def relative_path(value: object) -> str:
+    """Require a canonical workspace path, rejecting ambiguous URI, Windows and traversal spellings."""
+    text = require_str(value, "path", maximum=512)
+    parts = text.split("/")
+    forbidden = ("\\", ":", "?", "#", '"', "*", "<", ">", "|")
+    if any(char in text for char in forbidden) or unquote(text) != text:
+        raise RuntimeAuditError("E_PATH_ESCAPE", "noncanonical path")
+    if re.search(
+        r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\u200b-\u200d\ufeff]", text
+    ):
+        raise RuntimeAuditError("E_PATH_ESCAPE", "control characters in path")
+    if PureWindowsPath(text).drive or any(part in {"", ".", ".."} for part in parts):
+        raise RuntimeAuditError("E_PATH_ESCAPE", "path must be workspace-relative")
+    if any(
+        part.endswith((" ", ".")) or windows_reserved_segment(part) for part in parts
+    ):
+        raise RuntimeAuditError("E_PATH_ESCAPE", "ambiguous Windows path")
+    return text
 
 
 def exact_keys(

@@ -19,7 +19,6 @@ import tokenize  # noqa: F401
 from collections import Counter
 from pathlib import Path
 from . import read_bounded
-from .runtime_audit_policy import relative_path as relative_path
 from .repository_checkpoint_audit import (
     _full_repository_checkpoint_identity as _full_repository_checkpoint_identity,
     _full_repository_checkpoint_rows as _full_repository_checkpoint_rows,
@@ -34,6 +33,7 @@ from .runtime_audit_common import (
     exact_keys,  # noqa: F401
     require_digest,
     require_int,  # noqa: F401
+    relative_path as relative_path,
     require_str as require_str,
     sha256_bytes,
 )
