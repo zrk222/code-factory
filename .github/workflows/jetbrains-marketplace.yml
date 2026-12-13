@@ -21,7 +21,7 @@ on:
         default: ""
         type: string
       cadence_exception_version:
-        description: "Type 1.3.6 for the owner-approved release exception; historical exact-version opt-ins remain supported"
+        description: "Type 1.5.1 for the owner-approved editor cooldown exception; historical exact-version opt-ins remain supported"
         required: false
         default: ""
         type: string
@@ -201,10 +201,13 @@ jobs:
             elif [[ "$EXCEPTION_VERSION" == "1.3.6" ]]; then
               test "$RELEASE_REF" = jetbrains-v1.3.6
               grep -Fx 'version = "1.3.6"' editors/intellij/build.gradle.kts
+            elif [[ "$EXCEPTION_VERSION" == "1.5.1" ]]; then
+              test "$RELEASE_REF" = jetbrains-v1.5.1
+              grep -Fx 'version = "1.5.1"' editors/intellij/build.gradle.kts
             elif [[ -z "$EXCEPTION_VERSION" ]]; then
               test "$RELEASE_REF" = jetbrains-v1.1.4
             else
-              echo "Only versions 1.2.0, 1.3.4, and 1.3.6 may be explicitly opted in." >&2
+              echo "Only versions 1.2.0, 1.3.4, 1.3.6, and 1.5.1 may be explicitly opted in." >&2
               exit 1
             fi
             python - <<'PY'
@@ -216,7 +219,7 @@ jobs:
           contract = json.loads(Path(os.environ["RELEASE_CONTRACT_PATH"]).read_text())
           assert contract["approved_by"] == os.environ["GITHUB_ACTOR"]
           now = datetime.now(timezone.utc)
-          current = os.environ.get("EXCEPTION_VERSION", "") in {"1.2.0", "1.3.4", "1.3.6"}
+          current = os.environ.get("EXCEPTION_VERSION", "") in {"1.2.0", "1.3.4", "1.3.6", "1.5.1"}
           version = os.environ.get("EXCEPTION_VERSION", "") if current else "1.1.4"
           tag = f"jetbrains-v{version}" if current else "jetbrains-v1.1.4"
           value = {
@@ -240,6 +243,13 @@ jobs:
               value["owner_request_record"] = {
                   "request": "published now", "recorded_at": now.isoformat(),
                   "scope": ["core 0.50.0", "VS Code/Open VSX 1.3.6", "JetBrains 1.3.6"],
+                  "candidate_sha": value["source_commit"],
+              }
+          if version == "1.5.1":
+              value["monthly_cap_exception"] = False
+              value["owner_request_record"] = {
+                  "request": "Publish 1.5.1 now with a one-time editor cadence exception", "recorded_at": now.isoformat(),
+                  "scope": ["VS Code/Open VSX 1.5.1", "JetBrains 1.5.1"],
                   "candidate_sha": value["source_commit"],
               }
           Path(".factory/release-cadence-exception.json").write_text(json.dumps(value))
