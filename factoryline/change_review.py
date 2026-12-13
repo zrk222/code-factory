@@ -10,10 +10,9 @@ import re
 import subprocess
 from typing import Any
 
-from .attribution import requirement_coverage
-from .graph_ops import graph_ops_impact
+# attribution, graph_ops (~2 s cold) and review_audits load inside the review
+# functions, so scope-check and proof review do not pay for them on import.
 from .proof import git_changed_paths, risk_for_paths
-from .review_audits import ReviewAuditError, audit_code
 from .release_route_integrity import (
     verify_intent_diff as verify_intent_diff,
     verify_policy_pack as verify_policy_pack,
@@ -666,6 +665,8 @@ def _apply_code_audit(
         "unconfigured_tools": ["patterns", "guard-paths"],
     }
     if audit_policy is not None or (workspace / policy_path).exists():
+        from .review_audits import ReviewAuditError, audit_code
+
         try:
             code_audits = audit_code(workspace, policy_path)
         except ReviewAuditError as exc:
@@ -782,6 +783,9 @@ def review_change(
     audit_policy: str | None = None,
 ) -> dict:
     """Compile a deterministic change review without executing a gate or writing files."""
+    from .attribution import requirement_coverage
+    from .graph_ops import graph_ops_impact
+
     workspace = Path(root).resolve()
     input_source, changed_paths = _resolve_changed_paths(workspace, base, changed)
     impact = graph_ops_impact(workspace, changed_paths)

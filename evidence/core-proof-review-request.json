@@ -474,7 +474,8 @@
         "tests/test_github_proof_review.py::test_core_proof_review_binds_brick_and_auditability_contracts",
         "tests/test_security_sensors_pack.py::test_text_output_lines",
         "tests/test_security_sensors_rules.py::test_findings_deduped_and_sorted_errors_first",
-        "tests/test_github_proof_review.py::test_cryptography_runtime_pins_cover_ci_and_entitlements"
+        "tests/test_github_proof_review.py::test_cryptography_runtime_pins_cover_ci_and_entitlements",
+        "tests/test_library_breach_gate.py::test_discover_skips_build_dirs_only_below_the_scanned_root"
       ],
       "inputs": [
         ".github/workflows/ci.yml",
@@ -513,7 +514,9 @@
         "tests/test_proof_reuse.py",
         "tests/test_receipt_challenge.py",
         "tests/test_security_sensors_pack.py",
-        "tests/test_security_sensors_rules.py"
+        "tests/test_security_sensors_rules.py",
+        "factoryline/security_sensors/library_breaches.py",
+        "tests/test_library_breach_gate.py"
       ],
       "absent_inputs": [
         "factoryline/optimizer.py",
@@ -582,7 +585,8 @@
         "tests/test_runtime_audit_integrity.py::test_provenance_whole_class_replacement_changes_actual_callee_epoch",
         "tests/test_semantic_credential_sensor.py::test_oauth_placeholders_require_complete_captured_setup",
         "tests/test_architecture_health.py::test_legacy_native_provenance_names_remain_discoverable",
-        "tests/test_architecture_health.py::test_modularity_grades_cycle_boundaries_and_incomplete_package"
+        "tests/test_architecture_health.py::test_modularity_grades_cycle_boundaries_and_incomplete_package",
+        "tests/test_github_proof_review.py::test_pr_workflows_cancel_superseded_pr_runs_only"
       ],
       "inputs": [
         "architecture-policy.json",
@@ -620,7 +624,8 @@
         "tests/test_langgraph_assurance.py",
         "tests/test_review_integrity.py",
         "tests/test_runtime_audit_integrity.py",
-        "tests/test_semantic_credential_sensor.py"
+        "tests/test_semantic_credential_sensor.py",
+        ".github/workflows/architecture-health.yml"
       ],
       "absent_inputs": [
         "tests/test_credential_role_receiver_lifetime.py",

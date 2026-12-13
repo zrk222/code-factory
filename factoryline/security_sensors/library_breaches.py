@@ -135,7 +135,9 @@ def discover_manifests(root: Path) -> list[Path]:
     skip = {"node_modules", ".git", ".venv", "venv", "dist", "build", "__pycache__"}
     found = []
     for p in sorted(root.rglob("*")):
-        if not p.is_file() or any(part in skip for part in p.parts[:-1]):
+        # Only folders below root count: a checkout under /build/... is fine.
+        inner = p.relative_to(root).parts[:-1]
+        if not p.is_file() or any(part in skip for part in inner):
             continue
         n = p.name.lower()
         if n in ("package-lock.json", "pipfile.lock") or (

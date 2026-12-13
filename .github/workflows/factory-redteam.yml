@@ -16,7 +16,7 @@ concurrency:
 jobs:
   scoreboard:
     # Same-repository PRs only: the scoreboard posts a comment and check runs.
-    if: github.event.pull_request.head.repo.fork == false && !github.event.pull_request.draft
+    if: github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -41,7 +41,16 @@ jobs:
       - name: Sabotage lane (First Proof breaks one changed line)
         run: timeout 600 factory first-proof --root . --since "$FORK_POINT" --json > "$RUNNER_TEMP/first-proof.json" || true
       - name: Scope lane (repository boundaries)
-        run: python -m factoryline.cli change scope-check --root . --base "$FORK_POINT" --json > "$RUNNER_TEMP/scope.json" || true
+        # Read the scope policy from the base revision, not the PR's own copy.
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          policy_args=()
+          if git cat-file -e "$BASE_SHA:.factory/repository-scope.json" 2>/dev/null; then
+            policy_args+=(--policy-ref "$BASE_SHA")
+          fi
+          python -m factoryline.cli change scope-check --root . --base "$FORK_POINT" \
+            "${policy_args[@]}" --json > "$RUNNER_TEMP/scope.json" || true
       - name: Score, comment and post one check run per lane
         env:
           GH_TOKEN: ${{ github.token }}

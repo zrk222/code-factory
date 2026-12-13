@@ -898,9 +898,14 @@ def gh_json(run: Runner, args: list[str], *, payload: dict | None = None):
 
 
 def list_comments(run: Runner, repo: str, pr: int) -> list[dict]:
-    """Return the PR's issue comments (paginated by gh)."""
-    data = gh_json(run, ["api", "--paginate", f"repos/{repo}/issues/{pr}/comments"])
-    return data if isinstance(data, list) else []
+    """Return the PR's issue comments from every page gh fetches."""
+    # Without --slurp gh prints one JSON array per page, which is not JSON.
+    pages = gh_json(
+        run, ["api", "--paginate", "--slurp", f"repos/{repo}/issues/{pr}/comments"]
+    )
+    if not isinstance(pages, list):
+        return []
+    return [c for page in pages if isinstance(page, list) for c in page]
 
 
 def find_sticky(comments: list[dict], marker: str) -> dict | None:
@@ -1168,10 +1173,11 @@ def lane_scope(payload: object) -> dict:
             "pass",
             "Every changed path is inside the allowed product boundary.",
         )
-    blocked = (
-        ", ".join(md_cell(p) for p in (payload.get("blocked_paths") or [])[:5])
-        or "see the job log"
-    )
+    paths = [
+        p.get("path") if isinstance(p, dict) else p
+        for p in (payload.get("blocked_paths") or [])[:5]
+    ]
+    blocked = ", ".join(md_cell(p) for p in paths if p) or "see the job log"
     return _lane(*args, "fail", "blocked", f"Outside the allowed boundary: {blocked}.")
 
 
@@ -1206,9 +1212,21 @@ def _brief_unavailable(report: object) -> str:
     return f"RED-TEAM MCP {md_cell(state or 'error')}. {detail}".strip()
 
 
-def lane_mcp(report: object) -> tuple[dict, list[dict]]:
-    """Map a RED-TEAM MCP ``job_report`` result (via redteam_bridge) to a lane."""
+def lane_mcp(report: object, *, configured: bool = True) -> tuple[dict, list[dict]]:
+    """Map a RED-TEAM MCP ``job_report`` result (via redteam_bridge) to a lane.
+
+    ``configured=False`` means no MCP target or saved report was given (as on
+    hosted CI): the lane does not apply, so strict mode does not fail on it.
+    """
     args = ("mcp", "red-team mcp", "RED-TEAM MCP")
+    if not configured:
+        return _lane(
+            *args,
+            "skip",
+            "not checked",
+            "No RED-TEAM MCP target or saved report was given.",
+            applicable=False,
+        ), []
     reason = _brief_unavailable(report)
     if reason:
         return _not_checked(*args, reason), []
@@ -1279,7 +1297,9 @@ def build_scoreboard(
     """
     ranked = sorted(findings, key=lambda f: _LEVEL_RANK.get(str(f.get("level")), 1))
     current = [_compact(f) for f in ranked[:MAX_FINDINGS]]
-    keys = {_key(f) for f in current}
+    # Compare against every finding, not just the displayed ones, so a finding
+    # pushed past the cap is not reported as fixed.
+    keys = {_key(_compact(f)) for f in ranked}
     earlier = (previous or {}).get("findings") or []
     ran = {lane["id"] for lane in lanes if lane["verdict"] in {"pass", "fail"}}
     fixed = [
@@ -1289,12 +1309,13 @@ def build_scoreboard(
         and _key(f) not in keys
         and ("mcp" if f.get("source") == "mcp" else "sensors") in ran
     ]
-    verdicts = {lane["verdict"] for lane in lanes}
+    # Lanes that do not apply (no sensor languages, no MCP configured) do not
+    # make the run partial; only lanes that should have run and did not.
     status = (
         "attention"
-        if "fail" in verdicts
+        if any(lane["verdict"] == "fail" for lane in lanes)
         else "partial"
-        if "skip" in verdicts
+        if any(_unchecked(lane) for lane in lanes)
         else "clear"
     )
     return {
@@ -1418,8 +1439,31 @@ def parse_state(body: str) -> dict | None:
     )
 
 
+# GitHub rejects comments over 65,536 characters; keep headroom for the marker.
+COMMENT_LIMIT = 60_000
+
+
 def render_scoreboard(state: dict) -> str:
-    """Render the sticky PR comment (also used as the job summary)."""
+    """Render the sticky PR comment (also used as the job summary).
+
+    Over the comment limit, drop the fixed rows first, then halve the shown
+    findings (counted in ``more_findings``), so the comment always posts.
+    """
+    body = _render_board(state)
+    trimmed = dict(state)
+    while len(body) > COMMENT_LIMIT and (trimmed["fixed"] or trimmed["findings"]):
+        if trimmed["fixed"]:
+            trimmed["fixed"] = []
+        else:
+            keep = len(trimmed["findings"]) // 2
+            dropped = len(trimmed["findings"]) - keep
+            trimmed["more_findings"] = trimmed.get("more_findings", 0) + dropped
+            trimmed["findings"] = trimmed["findings"][:keep]
+        body = _render_board(trimmed)
+    return body
+
+
+def _render_board(state: dict) -> str:
     lines = [MARKER, _headline(state), ""]
     if state.get("strict"):
         lines.append(
@@ -1436,7 +1480,9 @@ def render_scoreboard(state: dict) -> str:
         lines += ["", "### Findings → fix", "", *_finding_rows(state)]
     if state.get("more_findings"):
         lines.append(
-            f"\n…and {state['more_findings']} more in the security sensors check run."
+            # Annotations carry only the shown findings, so do not point there.
+            f"\n…and {state['more_findings']} more not shown here; "
+            "run `factory scan --root .` to list them all."
         )
     lines += [
         "",

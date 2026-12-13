@@ -1806,6 +1806,38 @@ def test_lightweight_worker_and_pr_import_boundaries():
     )
 
 
+def test_change_review_import_defers_graph_and_audit_stacks():
+    # scope-check and GitHub proof review import change_review on every PR;
+    # graph_ops alone pulls ~50 projection modules (~2 s cold).
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys, factoryline.github_proof_review; "
+            "loaded = {'factoryline.graph_ops', 'factoryline.review_audits'} "
+            "& sys.modules.keys(); "
+            "assert not loaded, loaded",
+        ],
+        check=True,
+        cwd=Path(__file__).resolve().parents[1],
+    )
+
+
+def test_protocol_import_defers_importlib_metadata():
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys, factoryline.protocol as p; "
+            "assert 'importlib.metadata' not in sys.modules; "
+            "assert p.package_version('definitely-not-installed-cf') is None; "
+            "assert p.provenance()['package']",
+        ],
+        check=True,
+        cwd=Path(__file__).resolve().parents[1],
+    )
+
+
 def test_telemetry_inventory_remains_a_read_only_cli_route(tmp_path, capsys):
     from factoryline.cli import main
     from factoryline.telemetry import telemetry_inventory
@@ -1880,9 +1912,12 @@ def test_all_scoped_command_schemas_match_full_registry():
         ["architecture", "health", "--strict"],
         ["telemetry", "inventory"],
         ["appforge", "next"],
+        ["redteam", "status", "--json"],
     ):
         _, args = cli._parse_command(argv)
         assert vars(args) == vars(parser.parse_args(argv))
+    # Every routed command owns its parser except scan, which shares the common one.
+    assert set(cli._DIRECT_ROUTES) - set(cli.FAST_GROUP_MODULES) == {"scan"}
     for name in sorted(cli.FAST_GROUP_MODULES):
         group = _parser_subcommands(cli.group_parser(name))
         assert _parser_action_schema(group[name]) == _parser_action_schema(
@@ -2166,6 +2201,68 @@ def test_redteam_run_without_mcp_reports_the_lane_as_not_checked(tmp_path, capsy
     )
     lane = json.loads(capsys.readouterr().out)["lanes"][-1]
     assert (lane["id"], lane["verdict"]) == ("mcp", "skip")
+    # Not configured (hosted CI): the lane does not apply, so --strict passes.
+    assert lane["applicable"] is False
+
+
+def _redteam_repo(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    (repo / "README.md").write_text("x\n", encoding="utf-8")
+    base = _commit(repo, "base")
+    (repo / "README.md").write_text("y\n", encoding="utf-8")
+    head = _commit(repo, "head")
+    return repo, base, head
+
+
+def _redteam_argv(repo, base, head, *extra):
+    return [
+        "github",
+        "redteam",
+        "run",
+        "--root",
+        str(repo),
+        "--base",
+        base,
+        "--head",
+        head,
+        "--repo",
+        "octo/shop",
+        "--pr",
+        "5",
+        "--json",
+        *extra,
+    ]
+
+
+def test_redteam_run_resolves_symbolic_refs_to_commit_shas(tmp_path, capsys):
+    # The Checks API and the finding links need a SHA; `--head HEAD` is documented.
+    repo, base, head = _redteam_repo(tmp_path)
+    assert main(_redteam_argv(repo, "HEAD~1", "HEAD")) == 0
+    assert json.loads(capsys.readouterr().out)["head_sha"] == head
+
+
+def test_advisory_redteam_run_survives_a_github_publish_failure(
+    tmp_path, capsys, monkeypatch
+):
+    from factoryline import redteam_bridge
+
+    real = redteam_bridge.run_command
+
+    def no_github(argv, **kwargs):
+        if argv[0] == "gh":
+            return 1, "", "HTTP 403: Resource not accessible by integration"
+        return real(argv, **kwargs)
+
+    monkeypatch.setattr(redteam_bridge, "run_command", no_github)
+    repo, base, head = _redteam_repo(tmp_path)
+    assert main(_redteam_argv(repo, base, head, "--publish")) == 0
+    captured = capsys.readouterr()
+    assert json.loads(captured.out)["head_sha"] == head
+    assert "403" in captured.err
+    # Blocking mode still reports a publish failure as an error.
+    assert main(_redteam_argv(repo, base, head, "--publish", "--blocking")) == 2
 
 
 def test_redteam_run_ignores_base_branch_changes_after_the_branch_point(

@@ -102,6 +102,34 @@ def _run_command(values: list[str]) -> int:
         return cli_main(values)
 
 
+# Launch date and activation of enterprise_enforcement.DEFAULT_POLICY, kept here
+# so the bundled-policy case never imports the enforcement stack (~0.6 s cold).
+# tests/test_commercial_packaging.py binds these to the bundled policy.
+_BUNDLED_LAUNCH = ("2027-01-02", True)
+
+
+def _bundled_policy_mode(
+    now: datetime | None, env: dict[str, str] | None
+) -> str | None:
+    """Resolve the bundled-policy mode, or None when the full resolver is needed."""
+    import os
+    from datetime import date, datetime, timezone
+
+    selected = os.environ if env is None else env
+    if (selected.get("FACTORY_COMMERCIAL_MODE") or "").strip():
+        return None
+    # The full resolver loads the policy override from the process environment.
+    if os.environ.get("FACTORY_COMMERCIAL_POLICY"):
+        return None
+    moment = now if now is not None else datetime.now(timezone.utc)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    launch, active = _BUNDLED_LAUNCH
+    if active and moment.date() >= date.fromisoformat(launch):
+        return "enforce"
+    return "off"
+
+
 def effective_commercial_mode(
     *,
     policy: Any | None = None,
@@ -109,6 +137,10 @@ def effective_commercial_mode(
     env: dict[str, str] | None = None,
 ) -> str:
     """Compatibility entry point for the enterprise policy resolver."""
+    if policy is None:
+        bundled = _bundled_policy_mode(now, env)
+        if bundled is not None:
+            return bundled
     from .enterprise_enforcement import effective_commercial_mode as resolve
 
     return resolve(policy=policy, now=now, env=env)
@@ -124,6 +156,9 @@ def apply_launch_default_mode() -> str:
     """
     import os
 
+    if os.environ.get("FACTORY_COMMERCIAL_MODE", "").strip():
+        # An explicit operator mode always wins; resolving it changes nothing.
+        return os.environ["FACTORY_COMMERCIAL_MODE"]
     mode = effective_commercial_mode()
     if mode != "off" and not os.environ.get("FACTORY_COMMERCIAL_MODE", "").strip():
         os.environ["FACTORY_COMMERCIAL_MODE"] = mode

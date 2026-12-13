@@ -10,7 +10,6 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from enum import Enum
-from importlib import metadata
 from pathlib import Path
 
 from . import CodedError, __version__
@@ -78,10 +77,10 @@ def normalize_agent_identity(value: object, field: str = "agent") -> dict[str, s
 
 
 MINIMUM_VERSIONS = {
-    "specline": "0.5.4",
-    "forgeline": "0.10.8",
-    "hsf": "0.5.5",
-    "prestige": "0.7.4",
+    "specline": "0.6.1",
+    "forgeline": "0.10.9",
+    "hsf": "0.6.1",
+    "prestige": "0.9.0",
 }
 
 ASSEMBLY_STAGES: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -254,6 +253,9 @@ class Compatibility:
 
 def package_version(package: str) -> str | None:
     """Return an installed package version, or None when the package is unavailable."""
+    # importlib.metadata costs ~0.15 s cold; most protocol users never need it.
+    from importlib import metadata
+
     try:
         return metadata.version(package)
     except metadata.PackageNotFoundError:
@@ -493,6 +495,8 @@ def _build_hash(module_dir: Path) -> str:
 
 def provenance() -> dict:
     """Return package, source-commit, and build-hash provenance for this installation."""
+    from importlib import metadata
+
     module_dir = Path(__file__).resolve().parent
     direct_url = None
     origin = "unknown"

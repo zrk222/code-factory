@@ -673,10 +673,32 @@ def test_change_review_preserves_exact_facts_without_default_writes(
     }
     assert "No command was executed." in review["review_markdown"]
     assert review["mermaid"].startswith("flowchart LR")
+    assert review["repository_scope"]["state"] == "not_configured"
+    assert not any("scope policy" in c for c in review["unproven_claims"])
     assert _files(tmp_path) == before
     assert (
         review_change(tmp_path, changed=["input.txt"])["review_sha256"]
         == review["review_sha256"]
+    )
+
+
+def test_change_review_blocks_and_says_so_when_the_scope_policy_is_unreadable(
+    tmp_path: Path,
+) -> None:
+    _stale_proof_workspace(tmp_path)
+    (tmp_path / ".factory").mkdir(exist_ok=True)
+    (tmp_path / ".factory/repository-scope.json").write_text(
+        "{not json", encoding="utf-8"
+    )
+
+    review = review_change(tmp_path, changed=["input.txt"])
+
+    assert review["repository_scope"]["state"] == "unavailable"
+    assert review["findings"][0]["kind"] == "repository_scope_unavailable"
+    assert review["next_action"]["action"] == "repair_repository_scope_policy"
+    assert (
+        "Repository scope policy is configured but could not be verified."
+        in review["unproven_claims"]
     )
 
 

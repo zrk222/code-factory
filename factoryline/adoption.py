@@ -3360,11 +3360,24 @@ def _first_proof_copy_one(
     return total
 
 
-def _first_proof_copy(root: Path, dest: Path, *, hardlink: bool = False) -> None:
+def _first_proof_copy(
+    root: Path, dest: Path, *, hardlink: bool = False, exclude: Path | None = None
+) -> None:
+    """Copy ``root`` to ``dest``, never descending into ``exclude`` (the run's
+    out dir, which may sit inside the repository) or ``dest`` itself."""
     total = 0
     dest.mkdir(parents=True, exist_ok=True)
+    root = root.resolve()
+    skip = {
+        os.path.normcase(str(p.resolve())) for p in (dest, exclude) if p is not None
+    }
     for current, dirs, files in os.walk(root, topdown=True):
-        dirs[:] = [d for d in dirs if d not in FIRST_PROOF_SKIP_DIRS]
+        dirs[:] = [
+            d
+            for d in dirs
+            if d not in FIRST_PROOF_SKIP_DIRS
+            and os.path.normcase(os.path.join(current, d)) not in skip
+        ]
         rel = os.path.relpath(current, root)
         target_dir = dest if rel == "." else dest / rel
         target_dir.mkdir(parents=True, exist_ok=True)
@@ -3581,8 +3594,9 @@ WHOLE_REPO = "\0whole"
 
 def _first_proof_copy_whole(workspace: Path, setup: dict[str, Any]) -> set[str]:
     """Copy the whole repository when it fits; mirror broken/ via hardlinks when possible."""
+    out_dir = setup["original"].parent.parent
     try:
-        _first_proof_copy(workspace, setup["original"])
+        _first_proof_copy(workspace, setup["original"], exclude=out_dir)
         _first_proof_copy(setup["original"], setup["broken"], hardlink=True)
     except AdoptionError:
         return set()
@@ -3601,7 +3615,11 @@ def _first_proof_try_copied(
     base = candidate["base"]
     if WHOLE_REPO not in copied and base not in copied:
         try:
-            _first_proof_copy(workspace / base, setup["original"] / base)
+            _first_proof_copy(
+                workspace / base,
+                setup["original"] / base,
+                exclude=setup["original"].parent.parent,
+            )
             _first_proof_copy(
                 setup["original"] / base, setup["broken"] / base, hardlink=True
             )

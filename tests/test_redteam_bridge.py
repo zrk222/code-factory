@@ -926,6 +926,75 @@ def test_strict_mode_fails_lanes_that_should_have_run_but_not_ones_that_do_not_a
     assert rt.exit_code(relaxed) == 0
 
 
+def test_scope_lane_names_blocked_paths_from_real_scope_check_output():
+    blocked = rt.lane_scope(
+        {
+            **SCOPE_BLOCKED,
+            "blocked_paths": [{"path": "apps/x.py", "matched_segment": "apps"}],
+        }
+    )
+    assert "apps/x.py" in blocked["detail"]
+    assert "matched_segment" not in blocked["detail"]
+
+
+def test_unconfigured_mcp_lane_does_not_apply_so_strict_ci_can_pass():
+    lane, findings = rt.lane_mcp(None, configured=False)
+    assert (lane["verdict"], lane["applicable"], findings) == ("skip", False, [])
+    lanes = [
+        rt.lane_sabotage(CAUGHT),
+        rt.lane_sensors(_sensors(), ["docs/x.md"])[0],
+        rt.lane_scope(SCOPE_CLEAR),
+        lane,
+    ]
+    state = rt.build_scoreboard(lanes, [], repo=REPO, head_sha=HEAD, pr=1, strict=True)
+    assert state["status"] == "clear"
+    assert rt.exit_code(state) == 0
+    assert "All lanes pass" in rt.render_scoreboard(state)
+    # A configured MCP that produced nothing still counts as unchecked.
+    assert rt.lane_mcp(None)[0]["applicable"] is True
+
+
+def test_finding_still_present_beyond_the_display_cap_is_not_marked_fixed():
+    old = [_finding(uri=f"f{i}.ts", level="note") for i in range(rt.MAX_FINDINGS)]
+    new = [_finding(uri="new.ts", level="error"), *old]
+
+    def board(findings, previous=None):
+        report = {**_sensors(*findings), "files_scanned": len(findings)}
+        lane = rt.lane_sensors(report, [f["uri"] for f in findings])[0]
+        assert lane["verdict"] == "fail"
+        return rt.build_scoreboard(
+            [lane], findings, repo=REPO, head_sha=NEXT, pr=812, previous=previous
+        )
+
+    previous = board(old)
+    assert len(previous["findings"]) == rt.MAX_FINDINGS
+    state = board(new, previous=previous)
+    assert state["more_findings"] == 1
+    assert state["fixed"] == []
+
+
+def test_scoreboard_comment_stays_under_the_github_comment_limit():
+    long = "x" * 400
+
+    def noisy(prefix, count):
+        return [
+            {
+                **_finding(uri=f"{prefix}{i}.ts", level="note"),
+                "snippet": long,
+                "message": long,
+            }
+            for i in range(count)
+        ]
+
+    previous = _board(noisy("old", rt.MAX_FINDINGS))
+    state = _board(noisy("new", rt.MAX_FINDINGS + 20), previous=previous)
+    body = rt.render_scoreboard(state)
+    assert len(body) <= rt.COMMENT_LIMIT < 65536
+    assert body.startswith(rt.MARKER)
+    # The stored state still parses, so the next push can compute "fixed".
+    assert rt.parse_state(body)["head_sha"] == HEAD
+
+
 def test_today_uses_the_scoreboard_to_tell_unchecked_from_findings():
     prs = [
         _pr(
@@ -955,8 +1024,25 @@ class FakeGh:
             and argv[-1].endswith("/comments")
             and "--paginate" in argv
         ):
-            return 0, json.dumps(self.comments), ""
+            # Like gh: --slurp wraps the pages in one outer array.
+            pages = [self.comments]
+            return 0, json.dumps(pages if "--slurp" in argv else self.comments), ""
         return 0, json.dumps({"id": 99, "html_url": "https://example.test/c"}), ""
+
+
+def test_list_comments_reads_every_page_of_a_long_thread():
+    first = [{"id": i, "body": "x"} for i in range(100)]
+    second = [{"id": 100, "body": rt.MARKER, "user": {"login": rt.BOT_LOGIN}}]
+
+    def gh(argv, *, cwd=None, stdin=None):
+        if "--slurp" in argv:
+            return 0, json.dumps([first, second]), ""
+        # Without --slurp gh prints each page as its own JSON array.
+        return 0, json.dumps(first) + json.dumps(second), ""
+
+    comments = rt.list_comments(gh, REPO, 12)
+    assert len(comments) == 101
+    assert rt.find_sticky(comments, rt.MARKER) == second[0]
 
 
 def test_publish_creates_one_sticky_comment_and_check_runs():
@@ -1057,7 +1143,12 @@ def test_redteam_workflow_is_pinned_least_privilege_and_skips_forks():
         "checks": "write",
     }
     job = flow["jobs"]["scoreboard"]
-    assert "fork == false" in job["if"]
+    # Same-repository PRs: `head.repo.fork` is false for PRs from forks of a
+    # repository that is itself a fork, so compare the repository names.
+    assert "head.repo.full_name == github.repository" in job["if"]
+    scope = next(s for s in job["steps"] if s.get("name", "").startswith("Scope"))
+    # The scope policy comes from the base revision, never the PR's own copy.
+    assert '--policy-ref "$BASE_SHA"' in scope["run"]
     uses = [step["uses"] for step in job["steps"] if "uses" in step]
     assert uses and all(len(u.split("@", 1)[1]) == 40 for u in uses)
     assert "factory github redteam run" in text and "--publish" in text

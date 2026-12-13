@@ -82,6 +82,50 @@ def test_native_proof_review_workflow_documents_evaluation():
     assert (ROOT / ".github/workflows/first-proof-pr-comment.yml").is_file()
 
 
+def test_proof_review_workflow_diffs_from_the_fork_point_not_the_base_tip():
+    import yaml
+
+    text = (ROOT / ".github/workflows/factory-pr-proof-review.yml").read_text(
+        encoding="utf-8"
+    )
+    job = yaml.safe_load(text)["jobs"]["advisory-proof-review"]
+    assert "head.repo.full_name == github.repository" in job["if"]
+    runs = "\n".join(step.get("run", "") for step in job["steps"])
+    # rev-list --boundary, since the no-merge guard rejects the merge-base word.
+    assert 'git rev-list --boundary "$BASE_SHA...$HEAD_SHA"' in runs
+    # Two-dot diffs against the moving base tip attribute main's changes to the PR.
+    assert 'os.environ["BASE_SHA"]' not in runs
+    assert 'diff --name-only "$BASE_SHA"' not in runs
+    assert 'diff --name-only "$base_sha"' not in runs
+    assert '--base "$base_sha"' not in runs
+    # The trusted scope policy still comes from the base revision.
+    assert '--policy-ref "$base_sha"' in runs
+
+
+@pytest.mark.parametrize(
+    "filename", ["architecture-health.yml", "security-sensors.yml"]
+)
+def test_pr_workflows_cancel_superseded_pr_runs_only(filename):
+    import yaml
+
+    workflow = yaml.safe_load((ROOT / ".github/workflows" / filename).read_bytes())
+    concurrency = workflow["concurrency"]
+    assert "github.event.pull_request.number" in concurrency["group"]
+    # Pushes to main and releases must finish; only superseded PR runs cancel.
+    assert concurrency["cancel-in-progress"] == (
+        "${{ github.event_name == 'pull_request' }}"
+    )
+
+
+def test_proof_review_job_running_pr_code_has_a_timeout():
+    import yaml
+
+    workflow = yaml.safe_load(
+        (ROOT / ".github/workflows/factory-pr-proof-review.yml").read_bytes()
+    )
+    assert workflow["jobs"]["advisory-proof-review"]["timeout-minutes"] <= 45
+
+
 def test_native_proof_review_structural_policy():
     from factoryline.review_audits import audit_code
 
