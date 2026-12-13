@@ -610,6 +610,19 @@ def test_report_exit_requires_a_structured_brief(
 @pytest.mark.parametrize(
     "arguments",
     [
+        {"asset": "public.example"},
+        {"scope_root": "public.example:443/path"},
+        {"app": "203.0.113.1"},
+        {"extra": [{"custom": ["localhost", "public.example"]}]},
+        {"nested": {"unknown": "public.example."}},
+        {"nested": {"custom": "public\u3002example"}},
+        {"nested": {"unknown": "[2001:db8::1]:443"}},
+        {"nested": {"unknown": "2001:db8::1"}},
+        {"unknown": "localhost@public.example"},
+        {"unknown": " public.example "},
+        {"unknown": "public%2eexample"},
+        {"unknown": "2130706433"},
+        {"unknown": "0x7f000001"},
         {"target": "https://example.com"},
         {"targets": ["127.0.0.1", "203.0.113.1"]},
         {"args": {"base_url": "http://127.0.0.1@example.org/"}},
@@ -648,6 +661,10 @@ def test_explicit_local_scope():
         "fd00::1",
     ):
         assert rb._scope_ok({"target": value})
+        assert rb._scope_ok({"extra": [{"custom": value}]})
+    assert rb._scope_ok(
+        {"job_id": "job-123", "note": "Check the local fixture.", "limit": 12}
+    )
     assert not rb._scope_ok({"target": "172.32.0.1"})
 
 
@@ -1264,3 +1281,57 @@ def test_load_today_ignores_unrelated_checks_and_cancelled_is_not_ready():
     actual = rt.load_today(run)
     assert actual == rt.render_today(rows, login="me")
     assert "not checked" in actual
+
+
+def _offline_brief(req, _auth):
+    """Return synthetic fixture data only. No tool execution or proxying."""
+    params = req.get("params") or {}
+    args = params.get("arguments") or {}
+    if (req.get("method"), params.get("name"), args.get("job_id")) != (
+        "tools/call",
+        "job_report",
+        "offline-demo",
+    ):
+        result = {"error": {"code": -32601, "message": "Offline report fixture only"}}
+    else:
+        brief = {
+            "job_id": "offline-demo",
+            "status": "INCOMPLETE",
+            "synthetic": True,
+            "notice": "Fixture only. No audit ran.",
+            "findings": [],
+        }
+        result = {"result": {"content": [{"type": "text", "text": json.dumps(brief)}]}}
+    return (
+        200,
+        "application/json",
+        json.dumps({"jsonrpc": "2.0", "id": req.get("id"), **result}),
+    )
+
+
+def test_offline_brief_never_claims_a_real_audit(tmp_path):
+    server, url = _serve_rpc(_offline_brief)
+    try:
+        ws = _wired(tmp_path, url)
+        result = rb.fetch_report(ws, "offline-demo")
+        assert result["result"]["synthetic"] is True
+        assert result["result"]["status"] == "INCOMPLETE"
+        assert rb.fetch_report(ws, "other")["state"] != "OK"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+if __name__ == "__main__":
+    demo, address = _serve_rpc(_offline_brief)
+    try:
+        print(
+            f"Offline report fixture only at {address} (job offline-demo)", flush=True
+        )
+        demo_thread = threading.Event()
+        demo_thread.wait()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        demo.shutdown()
+        demo.server_close()

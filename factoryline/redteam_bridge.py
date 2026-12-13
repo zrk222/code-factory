@@ -453,6 +453,19 @@ def _target_host(value: str) -> str:
     return parsed.hostname or ""
 
 
+def _looks_like_destination(value: str) -> bool:
+    """Recognize bare authorities in extension fields without DNS or transport."""
+    if "://" in value or value.lstrip().startswith("//"):
+        return True
+    authority = re.split(r"[/#?]", value.strip(), maxsplit=1)[0]
+    if not authority or any(c.isspace() for c in authority):
+        return False
+    return bool(
+        re.search(r"[.:\[\]@%\\\u3002\uff0e\uff61]", authority)
+        or re.fullmatch(r"(?:[0-9]+|0[xX][0-9a-fA-F]+)", authority)
+    )
+
+
 def _scope_ok(value: Any, destination: bool = False) -> bool:
     """Inspect nested argument values before dispatch, without network access."""
     if isinstance(value, dict):
@@ -466,7 +479,7 @@ def _scope_ok(value: Any, destination: bool = False) -> bool:
     if isinstance(value, str):
         return (
             _local_destination(value)
-            if destination or "://" in value or value.startswith("//")
+            if destination or _looks_like_destination(value)
             else True
         )
     return not destination
