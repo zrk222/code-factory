@@ -912,6 +912,9 @@ def run_cli_detailed(
         return {
             "ok": False,
             "output": launch_error or f"{cli} unavailable or could not be started",
+            # Same keys as a finished run: several callers decode these first.
+            "stdout": b"",
+            "stderr": b"",
             "cleanup_confirmed": False,
             "streams_closed": False,
             "reason": "launch failed",

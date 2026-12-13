@@ -397,6 +397,26 @@ def test_detailed_launch_failure_cannot_claim_cleanup(tmp_path):
     assert result["cleanup_confirmed"] is False
     assert result["streams_closed"] is False
     assert result["reason"] == "launch failed"
+    # Callers decode stdout/stderr before checking ok; the shape must match.
+    assert (result["stdout"], result["stderr"]) == (b"", b"")
+
+
+def test_meter_capture_of_a_missing_command_reports_instead_of_crashing(
+    tmp_path, capsys
+):
+    from factoryline.cli import main
+
+    code = main(
+        [
+            "meter",
+            "--root",
+            str(tmp_path),
+            "--capture",
+            "--",
+            str(tmp_path / "no-such-cmd"),
+        ]
+    )
+    assert code != 0
 
 
 def test_cleanup_accepts_later_confirmed_empty_state_after_terminate_failure(
