@@ -87,8 +87,10 @@ const DEFINITION_RES = Object.freeze([ENCLOSING_DEF_RE,
   /^\s*(?:(?:public|private|protected|internal|static|final|abstract|synchronized|override|virtual|async|open|suspend|inline|unsafe|extern|partial|sealed)\s+)*([A-Za-z_][\w<>[\],.?]*)\s+([A-Za-z_][A-Za-z0-9_]{1,63})\s*\([^;=]*$/,
   /^\s*(?:(?:public|private|protected|static|async|override|readonly)\s+)*([A-Za-z_$][\w$]{1,63})\s*\([^)]*\)\s*(?::\s*[^={;]+)?\{\s*$/,
   /^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]{1,63})\s*=\s*(?:async\s*)?(?:function\b|\([^)]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>)/]);
-const NOT_DEFINED = new Set(['if', 'for', 'foreach', 'while', 'switch', 'catch', 'return', 'new', 'constructor', 'else', 'elif', 'do', 'try', 'with', 'throw', 'await', 'yield',
-  'case', 'echo', 'print', 'typeof', 'sizeof', 'function', 'using', 'lock', 'goto', 'raise', 'assert', 'defer', 'go', 'func', 'def', 'fn', 'when', 'synchronized', 'unless', 'until', 'rescue', 'del', 'import', 'from', 'require', 'include', 'puts', 'println', 'printf', 'not', 'and', 'or', 'in', 'is', 'lambda', 'instanceof']);
+// Statement keywords that look like `name(...)` but define nothing.
+const NOT_DEFINED = new Set(`if for foreach while switch catch return new constructor else elif do try with throw await yield case echo
+  print typeof sizeof function using lock goto raise assert defer go func def fn when synchronized unless until rescue del import
+  from require include puts println printf not and or in is lambda instanceof`.split(/\s+/));
 
 /** The function or method a source line defines, or null for calls, control flow and statements. */
 export function definedSymbol(line) {
@@ -278,8 +280,9 @@ function lineAt(readLine, path, lineNo) {
 
 // Findings on one line merge: the first reason, every family (a new line keeps its own order).
 function mergeLeadEntry(entries, line, fams, reason) {
-  const known = entries.get(line);
-  entries.set(line, { line, families: known ? [...new Set([...known.families, ...fams])].sort() : [...fams], ...(known?.reason || reason ? { reason: known?.reason || reason } : {}) });
+  const known = entries.get(line), kept = known?.reason || reason;
+  const families = known ? [...new Set([...known.families, ...fams])].sort() : [...fams];
+  entries.set(line, { line, families, ...(kept ? { reason: kept } : {}) });
 }
 
 /** Hunter leads of one case as harness findings, deduplicated and capped at `top` per file. */

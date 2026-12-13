@@ -54,7 +54,10 @@ async function treeModes(repo, revision, paths) {
   for (let index = 0; index < paths.length; index += 200) {
     const listed = await git(repo, ['--literal-pathspecs', 'ls-tree', '-z', revision, '--', ...paths.slice(index, index + 200)]);
     if (listed.status !== 0) throw new Error('old tree could not be listed');
-    for (const entry of listed.stdout.split('\0').filter(Boolean)) modes.set(entry.slice(entry.indexOf('\t') + 1), entry.slice(0, entry.indexOf('\t')).split(' ')[0]);
+    for (const entry of listed.stdout.split('\0').filter(Boolean)) {
+      const tab = entry.indexOf('\t');
+      modes.set(entry.slice(tab + 1), entry.slice(0, tab).split(' ')[0]);
+    }
   }
   return modes;
 }
@@ -109,7 +112,8 @@ export function extractDefinedSymbols(text, maxSymbols = CALLER_SYMBOLS.perFile)
   return [...found];
 }
 
-/** Calls of `symbols` in `git grep -n` output outside the fix files and tests: one a file, MAX_CALLERS_PER_SYMBOL a symbol, in path order; never a definition. */
+/** Calls of `symbols` in `git grep -n` output outside the fix files and tests.
+ * One a file and MAX_CALLERS_PER_SYMBOL a symbol, in path order; never a definition. */
 export function parseSymbolCalls(grepOutput, symbols, excludePaths) {
   const calls = symbols.map(symbol => ({ symbol, re: new RegExp(`(?:^|[^A-Za-z0-9_$])${escapeRe(symbol)}\\s*\\(`), hits: [] }));
   const rows = String(grepOutput).split('\n').map(line => line.match(/^[^:]+:([^:]+):(\d+):(.*)$/)).filter(Boolean)
@@ -119,7 +123,8 @@ export function parseSymbolCalls(grepOutput, symbols, excludePaths) {
   for (const { path, line, body } of rows) {
     const defined = definedSymbol(body);
     for (const call of calls) {
-      if (call.hits.length < MAX_CALLERS_PER_SYMBOL && defined !== call.symbol && call.re.test(body) && !call.hits.some(hit => hit.path === path)) call.hits.push({ path, line });
+      const room = call.hits.length < MAX_CALLERS_PER_SYMBOL && !call.hits.some(hit => hit.path === path);
+      if (room && defined !== call.symbol && call.re.test(body)) call.hits.push({ path, line });
     }
   }
   return new Map(calls.filter(call => call.hits.length).map(call => [call.symbol, call.hits]));
@@ -149,7 +154,8 @@ async function grepSymbolCallers(repo, parent, symbols, excludePaths) {
 async function collectCaseCallers(repo, parent, caseDir, oldFiles) {
   const symbols = new Set();
   for (const item of oldFiles) {
-    for (const sym of extractDefinedSymbols(readFileSync(join(caseDir, 'old', ...item.path.split('/')), 'utf8'))) if (symbols.size < CALLER_SYMBOLS.perCase) symbols.add(sym);
+    const text = readFileSync(join(caseDir, 'old', ...item.path.split('/')), 'utf8');
+    for (const sym of extractDefinedSymbols(text)) if (symbols.size < CALLER_SYMBOLS.perCase) symbols.add(sym);
   }
   const found = symbols.size ? await grepSymbolCallers(repo, parent, [...symbols], new Set(oldFiles.map(item => item.path))) : new Map();
   const callers = Object.fromEntries([...found].sort(([a], [b]) => (a < b ? -1 : 1)));

@@ -60,28 +60,15 @@ function huntFor(option, score) {
   if (index.manifest_cases_sha256 !== score.manifest_cases_sha256) throw new HunterUsageError('--hunt-index comes from a different cohort');
   const workdir = need(option('hunt-workdir'), '--hunt-workdir is required with --hunt-index');
   const ready = new Map(index.cases.filter(row => row.status === 'ready').map(row => [row.ghsa, row]));
-  const extra = callerIndexFor(option, index, ready);
   const get = ghsa => {
     const row = ready.get(ghsa);
     if (!row) return null;
     const caseReader = containedReader(workdir);
     const diff = caseReader(join(row.root, 'diff.patch'), row.diff_sha256).toString('utf8');
     const read = containedReader(join(workdir, row.root, 'old'), new Map(row.old.map(item => [normalizeLeadPath(item.path), item.sha256])));
-    const callers = extra ? extra(ghsa) : loadCaseCallers(caseReader, row);
-    return { scope: 'source', diff, read, callers, extensions: SOURCE_EXTENSIONS, paths: row.old.map(item => item.path) };
+    return { scope: 'source', diff, read, callers: loadCaseCallers(caseReader, row), extensions: SOURCE_EXTENSIONS, paths: row.old.map(item => item.path) };
   };
   return { index, sha256: option.digests['hunt-index'], ready, get };
-}
-
-// --callers-index: callers from a later `fetch --with-callers`, only if its diffs and old files match byte for byte.
-function callerIndexFor(option, index, ready) {
-  if (!option('callers-index')) return null;
-  const extra = option.read('callers-index'), workdir = need(option('callers-workdir'), '--callers-workdir is required with --callers-index');
-  const rows = new Map(extra.cases.filter(row => row.status === 'ready').map(row => [row.ghsa, row]));
-  const same = row => rows.get(row.ghsa)?.diff_sha256 === row.diff_sha256 && JSON.stringify(rows.get(row.ghsa).old) === JSON.stringify(row.old);
-  if (extra.schema !== HUNT_SOURCES_SCHEMA || extra.manifest_cases_sha256 !== index.manifest_cases_sha256 || ![...ready.values()].every(same))
-    throw new HunterUsageError('--callers-index sources differ from --hunt-index');
-  return ghsa => loadCaseCallers(containedReader(workdir), rows.get(ghsa));
 }
 
 function loadCaseCallers(caseReader, row) {
@@ -170,7 +157,9 @@ function runMerge({ option }) {
   const findings = {};
   paths.forEach((path, index) => {
     const items = file.items.filter(item => item.batch === index + 1);
-    const answers = (() => { try { return parseHunterAnswer(readJson(path, path), items); } catch (error) { throw new HunterUsageError(`${path}: ${error.message}`); } })();
+    let answers;
+    try { answers = parseHunterAnswer(readJson(path, path), items); }
+    catch (error) { throw new HunterUsageError(`${path}: ${error.message}`); }
     for (const item of items) findings[item.id] = answers.get(item.id);
   });
   const out = { schema: 'factory.lead-hunter-findings.v1', hunter: HUNTER_VERSION, items_sha256: option.digests.items, findings };
@@ -384,7 +373,8 @@ const MAX_PACKET_CALLERS = 5, WIDE_WINDOW = Object.freeze({ before: 120, after: 
 
 // Callers of the enclosing symbol: own file outside the window, other fix files, then the repository index; one a file.
 function leadCallers(sources, caseFiles, lead, symbol, window) {
-  const local = findSiblingCallers(caseFiles, lead.path, symbol, { maxCallers: MAX_PACKET_CALLERS, self: { low: lead.line - window.before, high: lead.line + window.after } });
+  const self = { low: lead.line - window.before, high: lead.line + window.after };
+  const local = findSiblingCallers(caseFiles, lead.path, symbol, { maxCallers: MAX_PACKET_CALLERS, self });
   const seen = new Set(local.map(hit => hit.path));
   return [...local, ...(sources.callers?.[symbol] ?? []).filter(hit => !seen.has(hit.path))].slice(0, MAX_PACKET_CALLERS);
 }

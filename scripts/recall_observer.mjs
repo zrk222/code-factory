@@ -1116,7 +1116,8 @@ function reviewQueue(receipt, result, sourceScoreSha) {
   }
   const items = [...groups.values()].map(({ cases, ...item }) => ({
     ...item, owner_role: roles.get(item.route) ?? 'recall_evidence_reviewer', distinct_unresolved_cases: cases.length,
-    review_ready_cases: cases.filter(entry => entry.review_ready).length, deleted_line_candidate_cases: cases.filter(entry => entry.deleted_line_candidate).length,
+    review_ready_cases: cases.filter(entry => entry.review_ready).length,
+    deleted_line_candidate_cases: cases.filter(entry => entry.deleted_line_candidate).length,
     cases: cases.sort((a, b) => a.advisory.localeCompare(b.advisory, 'en')),
   })).sort((a, b) => REVIEW_RANK_BASIS.reduce((order, key) => order || b[key] - a[key], 0) || a.id.localeCompare(b.id, 'en'));
   const queue = { schema: 'factory.recall-review-queue.v1', authority: 'review_only',

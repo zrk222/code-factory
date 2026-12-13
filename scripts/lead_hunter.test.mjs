@@ -652,21 +652,6 @@ test('verify-packets extracts sibling callees and falsify-packets + confirm --fa
     const wideConfirm = hunterMain(['confirm', '--packets', join(out, 'p.json'), '--elephant', join(out, 'e1.json'),
       '--falsify-packets', join(out, 'pw.json'), '--falsifier', join(out, 'fw.json'), '--out', join(out, 'cw.json'), ...scope]);
     assert.deepEqual([wideConfirm.confirmed, wideConfirm.falsifier_rejected, wideConfirm.disputed], [2, 1, 0]);
-    // A later caller index of the same sources adds repository callers without re-hunting.
-    const callersDir = join(work, 'callers');
-    mkdirSync(join(callersDir, 'cases', 'G'), { recursive: true });
-    const callersJson = JSON.stringify({ schema: 'factory.hunt-callers.v1', callers: { read: [{ path: 'web/views.py', line: 7, context: '>>     7 | read(request.args["f"])' }] } });
-    writeFileSync(join(callersDir, 'cases', 'G', 'callers.json'), callersJson);
-    const registered = JSON.parse(readFileSync(itemsFile, 'utf8'));
-    writeFileSync(join(work, 'callers.json'), JSON.stringify({ ...registered, cases: [{ ...registered.cases[0], callers_sha256: digest(callersJson), caller_symbols: 1 }] }));
-    const withCallers = ['--callers-index', join(work, 'callers.json'), '--callers-workdir', callersDir];
-    hunterMain(['verify-packets', '--items', join(out, 'items.json'), '--findings', join(out, 'f.json'),
-      '--workdir', work, '--score', join(work, 'sink.json'), '--out', join(out, 'pc.json'), ...huntArgs, ...withCallers]);
-    const enriched = JSON.parse(readFileSync(join(out, 'pc.json'), 'utf8')).packets.find(p => p.line === 3);
-    assert.deepEqual(enriched.callers.map(hit => hit.path), ['util.py', 'web/views.py']);
-    writeFileSync(join(work, 'callers.json'), JSON.stringify({ ...registered, cases: [{ ...registered.cases[0], diff_sha256: 'x', callers_sha256: digest(callersJson) }] }));
-    assert.throws(() => hunterMain(['verify-packets', '--items', join(out, 'items.json'), '--findings', join(out, 'f.json'),
-      '--workdir', work, '--score', join(work, 'sink.json'), '--out', join(out, 'pc.json'), ...huntArgs, ...withCallers]), /sources differ/);
     const wrongScope = scope.map(arg => (arg === join(out, 'f.json') ? join(out, 'a1.json') : arg));
     assert.throws(() => hunterMain(['falsify-packets', '--packets', join(out, 'p.json'), '--elephant', join(out, 'e1.json'),
       '--out', join(out, 'px.json'), ...wrongScope]));
