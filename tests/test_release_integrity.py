@@ -332,8 +332,9 @@ def test_publish_core_exception_record_binds_request_and_candidate_sha(
         ("jetbrains-marketplace", "jetbrains", "jetbrains-marketplace"),
     ],
 )
-def test_editor_136_dispatch_receipt_matches_runtime_policy(
-    tmp_path, monkeypatch, workflow_name, channel, environment
+@pytest.mark.parametrize("version", ["1.3.6", "1.5.1"])
+def test_editor_dispatch_receipt_matches_runtime_policy(
+    tmp_path, monkeypatch, workflow_name, channel, environment, version
 ):
     workflow = WORKFLOW.with_name(workflow_name + ".yml")
     marker = "- name: Require the sealed candidate preflight"
@@ -344,9 +345,13 @@ def test_editor_136_dispatch_receipt_matches_runtime_policy(
     Path("release-train.json").write_text(
         json.dumps({"cadence": {"exceptions_enabled": False}})
     )
-    tag = channel + "-v1.3.6"
+    if version == "1.5.1":
+        Path("release-train.json").write_bytes(
+            (WORKFLOW.parents[2] / "release-train.json").read_bytes()
+        )
+    tag = channel + "-v" + version
     for key, value in {
-        "EXCEPTION_VERSION": "1.3.6",
+        "EXCEPTION_VERSION": version,
         "EXCEPTION_REASON": "Exact owner-approved release",
         "RELEASE_REF": tag,
         "RELEASE_CONTRACT_PATH": "contract.json",
@@ -363,7 +368,7 @@ def test_editor_136_dispatch_receipt_matches_runtime_policy(
         Path(".factory/release-cadence-exception.json"),
         {
             "commit": "d" * 40,
-            "platform_versions": {"vscode": "1.3.6", "intellij": "1.3.6"},
+            "platform_versions": {"vscode": version, "intellij": version},
         },
         channel,
         tag,
@@ -371,8 +376,44 @@ def test_editor_136_dispatch_receipt_matches_runtime_policy(
     )
     payload = json.loads(Path(".factory/release-cadence-exception.json").read_text())
     assert payload["environment"] == environment
-    assert result["one_time_version_opt_in"] == "1.3.6"
+    assert result["one_time_version_opt_in"] == version
     assert result["source_commit"] == "d" * 40
+
+    if version == "1.5.1":
+        assert result["monthly_cap_exception"] is False
+        cooldown = dict(
+            release_train_status="valid",
+            available=True,
+            admission=False,
+            state="cooldown",
+            max_releases_30d=4,
+            recent_count=1,
+        )
+        assert candidate._cadence_admission(cooldown, result)[0]
+        assert not candidate._cadence_admission(
+            dict(cooldown, state="rate_limited", recent_count=4), result
+        )[0]
+        for change in (
+            {"monthly_cap_exception": True},
+            {"owner_request_record": {}},
+            {"environment": "pypi"},
+            {"one_time_version_opt_in": "1.5.2"},
+            {"source_commit": "a" * 40},
+        ):
+            path = Path(".factory/release-cadence-exception.json")
+            path.write_text(json.dumps({**payload, **change}))
+            with pytest.raises(ValueError):
+                candidate._cadence_exception_payload(
+                    tmp_path,
+                    path,
+                    {
+                        "commit": "d" * 40,
+                        "platform_versions": {"vscode": version, "intellij": version},
+                    },
+                    channel,
+                    tag,
+                    {"approved_by": "zrk222"},
+                )
 
 
 @pytest.fixture

@@ -479,6 +479,7 @@ def _require_cadence_exceptions_enabled(
         )
     version = identity["version"]
     owner_scopes = {
+        "1.5.1": ["VS Code/Open VSX 1.5.1", "JetBrains 1.5.1"],
         **dict.fromkeys(
             ("0.49.6", "1.3.3", "1.3.4"),
             ["core 0.49.6", "VS Code/Open VSX 1.3.3", "JetBrains 1.3.4"],
@@ -505,6 +506,7 @@ def _require_cadence_exceptions_enabled(
         request = value.get("owner_request_record")
         expected_scope = owner_scopes[version]
         expected_request = {
+            "1.5.1": "Publish 1.5.1 now with a one-time editor cadence exception",
             "0.50.1": "apply to this one",
             "0.51.0": "bypass cadence and publish",
             "0.52.0": "package and release for GH and pypi now",
@@ -539,9 +541,9 @@ def _require_cadence_exceptions_enabled(
                 "one-time cadence exception owner request is missing or not "
                 "candidate-bound"
             )
-    if enabled:
-        return None
     opted_in = value.get("one_time_version_opt_in")
+    if enabled:
+        return opted_in if version == "1.5.1" else None
     approved = {
         ("core", "0.52.0", "v0.52.0", "pypi"),
         ("core", "0.52.1", "v0.52.1", "pypi"),
@@ -588,40 +590,26 @@ def _require_cadence_exceptions_enabled(
     return opted_in
 
 
-def _cadence_exception_payload(
-    root: Path,
-    path: Path | None,
-    source: dict[str, Any],
-    channel: str,
-    candidate_tag: str | None,
-    contract: dict[str, Any] | None,
-) -> dict[str, Any] | None:
-    """Load one exact, expiring release exception without granting authority."""
-    if path is None:
-        return None
-    candidate = _inside(Path(root).resolve(), Path(path), "cadence exception")
-    value = json.loads(candidate.read_text(encoding="utf-8-sig"))
-    if (
-        not isinstance(value, dict)
-        or value.get("schema") != "factory.release-cadence-exception.v1"
-    ):
-        raise ValueError("cadence exception schema is invalid")
-    versions = source.get("platform_versions", {})
-    identity = {
-        "channel": channel,
-        "version": (
-            source.get("version")
-            if channel == "core"
-            else versions.get("vscode")
-            if channel == "vscode"
-            else versions.get("intellij")
-            if channel == "jetbrains"
-            else None
-        ),
-        "candidate_tag": candidate_tag,
-        "source_commit": source.get("commit"),
-        "requesting_actor": (contract or {}).get("approved_by"),
-    }
+def _exception_environments(root: Path, identity: dict, value: dict) -> set[str]:
+    """Restrict each signed-off editor exception to its publisher and immutable tag."""
+    channel, candidate_tag = identity["channel"], identity["candidate_tag"]
+    if identity["version"] == "1.5.1":
+        expected = (channel, "1.5.1", candidate_tag, value.get("environment"))
+        allowed = _manifest_allowed(root) & {
+            ("vscode", "1.5.1", "vscode-v1.5.1", "openvsx"),
+            ("vscode", "1.5.1", "vscode-v1.5.1", "vscode-marketplace"),
+            ("jetbrains", "1.5.1", "jetbrains-v1.5.1", "jetbrains-marketplace"),
+        }
+        if (
+            expected not in allowed
+            or value.get("one_time_version_opt_in") != "1.5.1"
+            or identity["requesting_actor"] != "zrk222"
+            or os.environ.get("GITHUB_ACTOR") != "zrk222"
+        ):
+            raise ValueError(
+                "editor 1.5.1 requires the registered environment and owner dispatch"
+            )
+        return {expected[-1]}
     allowed = {
         ("core", "0.52.0", "v0.52.0", "pypi"),
         ("core", "0.52.1", "v0.52.1", "pypi"),
@@ -674,9 +662,44 @@ def _cadence_exception_payload(
         raise ValueError(
             "this one-time cadence exception is restricted to the exact approved release candidates"
         )
-    expected_environments = (
-        {"openvsx", "vscode-marketplace"} if channel == "vscode" else {approved}
-    )
+    return {"openvsx", "vscode-marketplace"} if channel == "vscode" else {approved}
+
+
+def _cadence_exception_payload(
+    root: Path,
+    path: Path | None,
+    source: dict[str, Any],
+    channel: str,
+    candidate_tag: str | None,
+    contract: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Load one exact, expiring release exception without granting authority."""
+    if path is None:
+        return None
+    candidate = _inside(Path(root).resolve(), Path(path), "cadence exception")
+    value = json.loads(candidate.read_text(encoding="utf-8-sig"))
+    if (
+        not isinstance(value, dict)
+        or value.get("schema") != "factory.release-cadence-exception.v1"
+    ):
+        raise ValueError("cadence exception schema is invalid")
+    versions = source.get("platform_versions", {})
+    identity = {
+        "channel": channel,
+        "version": (
+            source.get("version")
+            if channel == "core"
+            else versions.get("vscode")
+            if channel == "vscode"
+            else versions.get("intellij")
+            if channel == "jetbrains"
+            else None
+        ),
+        "candidate_tag": candidate_tag,
+        "source_commit": source.get("commit"),
+        "requesting_actor": (contract or {}).get("approved_by"),
+    }
+    expected_environments = _exception_environments(root, identity, value)
     if any(value.get(key) != expected for key, expected in identity.items()):
         raise ValueError("cadence exception does not match the candidate identity")
     version_opt_in = _require_cadence_exceptions_enabled(root, value, identity)
