@@ -274,10 +274,13 @@ def test_frontier_shared_writer_preserves_atomic_replace_failure_cleanup(
     import factoryline.proofsearch as search
 
     assert frontier._write is search._write
-    assert not any(
-        isinstance(n, ast.FunctionDef) and n.name == "_write"
-        for n in ast.parse(inspect.getsource(frontier)).body
-    )
+    owners = [
+        module
+        for module in (frontier, search)
+        for n in ast.parse(inspect.getsource(module)).body
+        if isinstance(n, ast.FunctionDef) and n.name == "_write"
+    ]
+    assert owners == [frontier]
     target = tmp_path / "nested" / "receipt.json"
     frontier._write({"z": "é", "a": 1}, target)
     before = target.read_bytes()
@@ -293,3 +296,48 @@ def test_frontier_shared_writer_preserves_atomic_replace_failure_cleanup(
         frontier._write({"new": True}, target)
     assert target.read_bytes() == before
     assert list(target.parent.glob(".*.tmp")) == []
+
+
+def test_frontier_ranks_only_the_bytes_verified(tmp_path, monkeypatch):
+    from factoryline import evidence_frontier as frontier
+
+    path = _evaluation(tmp_path)
+    ref = {"path": path.relative_to(tmp_path).as_posix(), "sha256": _sha(path)}
+    original = frontier.read_bounded
+    reads = 0
+
+    def replace_after_read(handle, limit):
+        nonlocal reads
+        data = original(handle, limit)
+        if Path(handle.name) == path.resolve():
+            reads += 1
+            path.write_bytes(b"{}")
+        return data
+
+    monkeypatch.setattr(frontier, "read_bounded", replace_after_read)
+    value, binding, eligible = frontier._evaluation(tmp_path.resolve(), ref)
+    assert reads == 1
+    assert value["schema"] == frontier.EVALUATION_SCHEMA
+    assert binding == ref
+    assert eligible == ["repair-a", "repair-b", "repair-c"]
+    with pytest.raises(EvidenceFrontierError) as exc:
+        frontier._evaluation(tmp_path.resolve(), ref)
+    assert exc.value.code == "EVIDENCE_FRONTIER_EVIDENCE_HASH_MISMATCH"
+
+
+def test_proof_reads_bound_oversized_files_and_keep_error_contract(tmp_path):
+    from factoryline import proofsearch, evidence_frontier
+
+    path = tmp_path / "large.json"
+    size = proofsearch.MAX_SOURCE_BYTES
+    path.write_bytes(b"{}" + b" " * (size - 2))
+    assert proofsearch._load(path) == evidence_frontier._load(path) == {}
+    with path.open("ab") as handle:
+        handle.write(b" ")
+    for module, err, code in [
+        (proofsearch, proofsearch.ProofSearchError, "PROOFSEARCH"),
+        (evidence_frontier, EvidenceFrontierError, "EVIDENCE_FRONTIER"),
+    ]:
+        with pytest.raises(err) as exc:
+            module._load(path)
+        assert exc.value.code == code + "_SOURCE_UNREADABLE"

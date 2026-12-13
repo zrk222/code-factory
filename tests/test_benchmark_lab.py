@@ -3397,3 +3397,313 @@ def test_recall_paths_accept_git_punctuation_but_never_escape(tmp_path):
     ):
         with pytest.raises(ValueError):
             contained(tmp_path, bad)
+
+
+def test_seeded_benchmark_isolates_every_observation_and_hashes_written_bytes(tmp_path):
+    from factoryline.benchmark_lab import _public_pair
+
+    seen = []
+
+    def observe(workspace):
+        (source,) = workspace.iterdir()
+        data = source.read_bytes()
+        seen.append((source, data))
+        return {"findings": [{"path": source.name, "code": "tag"}]}
+
+    for i in range(3):
+        pair, hashes, bindings = _public_pair(
+            tmp_path,
+            {
+                "id": str(i),
+                "source": "first\nsecond\n",
+                "fixed_source": "single\r\n",
+            },
+            i,
+            observe,
+        )
+        assert pair == [["tag"], ["tag"]]
+        assert hashes == [hashlib.sha256(b).hexdigest() for _, b in seen[-2:]]
+        assert hashes == [row["sha256"] for row in bindings]
+    assert len({source.parent for source, _ in seen}) == 6
+    assert [data for _, data in seen] == [b"first\nsecond\n", b"single\r\n"] * 3
+
+
+def _confirmation_fixture(tmp_path):
+    from factoryline import canonical_sha
+
+    cohort = [{"ghsa": case} for case in ["one", "two", "three", "missing"]]
+    manifest = {"cases": cohort, "cases_sha256": canonical_sha(cohort)}
+    record = {
+        "schema": "factory.q9-local-model-evidence.v1",
+        "registered": 4,
+        "sha256": {},
+    }
+    record["recall"] = {
+        key: {"of": 4, "hits": n}
+        for key, n in [
+            ("union_leads", 3),
+            ("hunter_first_pass", 1),
+            ("hunter_after_caller_pass", 2),
+            ("hunter_consensus", 1),
+            ("router_confirmed", 2),
+        ]
+    }
+    record["precision"] = {
+        "combined_adjudicated": {"hits": 1, "of": 1},
+        "both_labellers_tp": 0,
+        "human_audit_completed": 0,
+        "human_audit_required": 60,
+    }
+    inputs = {
+        k: canonical_sha(k)
+        for k in ("items", "findings", "packets", "score", "falsifier")
+    }
+    common = {
+        "inputs": inputs,
+        "registered": 4,
+        "manifest_cases_sha256": manifest["cases_sha256"],
+    }
+    hunter = dict(
+        common,
+        schema="factory.lead-hunter-evaluation.v1",
+        scope="source",
+        hunter_version="hunter.v5",
+        cases=[
+            {
+                "case": c["ghsa"],
+                "baseline": {"hit": False},
+                "sink": {"hit": i != 1},
+                "hunter": {"hit": i != 2},
+            }
+            for i, c in enumerate(cohort[:3])
+        ],
+        baseline={"hits": 0, "of": 4},
+        sink_coverage={"hits": 2, "of": 4},
+        hunter={"hits": 2, "of": 4},
+        union={"hits": 3, "of": 4},
+    )
+
+    def line(case):
+        return {"case": case, "path": "bound", "line": 1, "fix_hunk": True}
+
+    def stage(*cases, final=False):
+        return dict(
+            common,
+            schema="factory.lead-hunter-confirmed.v1",
+            hunter="hunter.v5",
+            scope="source",
+            verified=3,
+            consensus=final,
+            lines=list(map(line, cases)),
+            confirmed=len(cases),
+            fix_hunk_lines=len(cases),
+            advisories_with_confirmed_fix_hunk=cases,
+            falsifier_rejected=0,
+            disputed=1,
+        )
+
+    router = dict(
+        common,
+        schema="factory.lead-router-evaluation.v2",
+        cases=[{"case": c, "confirmed": [line(c)]} for c in ["one", "three"]],
+        confirmed={
+            "lines": 2,
+            "fix_hunk_lines": 2,
+            "advisories_with_confirmed_fix_hunk": {"hits": 2},
+        },
+    )
+    precision = {
+        "schema": "factory.lead-precision-result.v1",
+        "population": 2,
+        "drawn": 1,
+        "confirmed": {"hits": 1, "of": 1, "unclear": 0},
+    }
+    inputs_by_name = {
+        "q9-hunter-v5-evaluation.json": hunter,
+        "q9-router-evaluation.json": router,
+        "q9-confirm/hunter-confirmed-p1.json": stage("one"),
+        "q9-confirm/hunter-confirmed-single.json": stage("one", "two"),
+        "q9-confirm/hunter-confirmed-consensus.json": stage("one", final=True),
+        "q9-confirm/confirmed-precision-consensus.json": precision,
+    }
+    (tmp_path / "q9-confirm").mkdir()
+    for name, data in inputs_by_name.items():
+        raw = json.dumps(data).encode()
+        (tmp_path / name).write_bytes(raw)
+        record["sha256"][Path(name).name] = hashlib.sha256(raw).hexdigest()
+    for name, data in [("manifest", manifest), ("record", record)]:
+        (tmp_path / name).write_text(json.dumps(data))
+    return [tmp_path / "manifest", tmp_path / "record", tmp_path]
+
+
+def test_confirmation_accounting_preserves_denominators_and_deduplicates(
+    tmp_path, capsys
+):
+    from factoryline import run_metrics as metrics
+
+    paths = _confirmation_fixture(tmp_path)
+    result = metrics.confirmation_accounting(*paths)
+    assert (
+        result["qualification"] == "unverified"
+        and not result["label_identity_verified"]
+    )
+    assert result["both_labellers_tp_share"]["rate"] == 0
+    assert result["human_review"]["human_audit_completed"] == 0
+    assert result["caller_binding_declared"] is None
+    assert result["reviewer_agreement"] is None
+    assert result["outcomes"]["no_evaluation_row"] == 1
+    assert result["outcomes"]["confirmed"] == result["union"]["recall"]["hits"]
+    assert result["caller_added"] == result["consensus_lost"] == 1
+    assert (
+        result["shared_lines"] == result["shared_cases"] == result["router_only"] == 1
+    )
+    assert result["union"]["lines"] == result["union"]["reviewed"] == 2
+    assert result["union"]["recall"]["rate"] == 0.5
+    assert result["union"]["reported_model_precision"]["unlabelled"] == 1
+    from factoryline.cli import main
+    from factoryline import canonical_sha
+
+    argv = [
+        "senior",
+        "benchmark",
+        str(paths[0]),
+        "--observations",
+        str(paths[1]),
+        "--confirmation-dir",
+        str(tmp_path),
+        "--json",
+    ]
+    stored = tmp_path / "summary.json"
+    assert main([*argv, "--out", str(stored)]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert json.loads(stored.read_bytes()) == result == payload
+    assert payload.pop("receipt_sha256") == canonical_sha(payload)
+    assert main([*argv, "--out", str(paths[0])]) == 2
+    assert json.loads(capsys.readouterr().err)["code"] == "E_CONFIRMATION_OUTPUT"
+    assert "bound" not in json.dumps(result)
+    assert metrics._rate(0, 0)["rate"] is None
+    target = tmp_path / "q9-router-evaluation.json"
+    target.write_bytes(target.read_bytes() + b" ")
+    assert main(argv) == 2
+    assert json.loads(capsys.readouterr().err)["code"] == "E_CONFIRMATION_EVIDENCE"
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "manifest",
+        "scope",
+        "packet",
+        "duplicate",
+        "case",
+        "membership",
+        "aggregate",
+        "declaration",
+        "flag",
+        "denominator",
+        "precision",
+        "consensus",
+        "missing",
+    ],
+)
+def test_confirmation_accounting_rejects_inconsistent_pinned_data(tmp_path, fault):
+    from factoryline import run_metrics as metrics
+
+    manifest, record, root = _confirmation_fixture(tmp_path)
+    data = json.loads(record.read_bytes())
+    target = root / "q9-confirm/hunter-confirmed-consensus.json"
+    if fault == "precision":
+        target = target.with_name("confirmed-precision-consensus.json")
+    if fault == "missing":
+        target.unlink()
+        with pytest.raises(metrics.BenchmarkError):
+            metrics.confirmation_accounting(manifest, record, root)
+        return
+    row = json.loads(target.read_bytes())
+    if fault == "manifest":
+        manifest.write_text(manifest.read_text().replace("missing", "extra"))
+    elif fault == "scope":
+        row["scope"] = "other"
+    elif fault == "packet":
+        row["inputs"]["packets"] = "0" * 64
+    elif fault == "duplicate":
+        row["lines"] *= 2
+    elif fault == "case":
+        row["lines"][0]["case"] = "outside"
+    elif fault == "declaration":
+        data["provenance"] = {
+            "second_pass_bound_in_original_confirmation_receipts": "yes"
+        }
+    elif fault == "aggregate":
+        data["recall"]["hunter_consensus"]["hits"] = 2
+    elif fault == "membership":
+        row["lines"][0]["line"] = 5
+    elif fault == "flag":
+        row["lines"][0]["fix_hunk"] = 1
+    elif fault == "denominator":
+        row["registered"] = 3
+    elif fault == "consensus":
+        row["disputed"] = 0
+    else:
+        row["population"] = 1
+    payload = json.dumps(row).encode()
+    target.write_bytes(payload)
+    data["sha256"][target.name] = hashlib.sha256(payload).hexdigest()
+    record.write_text(json.dumps(data))
+    with pytest.raises(metrics.BenchmarkError):
+        metrics.confirmation_accounting(manifest, record, root)
+
+
+def test_confirmation_partitions_every_registered_case_exactly_once(tmp_path):
+    from factoryline import run_metrics as metrics
+    from itertools import product
+
+    # One case has no evidence, one is rescued by the router and one
+    # has only router evidence. Every combination must still partition.
+    for states in product(range(6), repeat=4):
+        sets = [{i for i, x in enumerate(states) if x == j} for j in range(6)]
+        final, lost, lead, missed, partial, absent = sets
+        eligible = lost | lead | missed
+        routed = final | partial | missed
+        observed = metrics._case_flow(
+            set(range(4)), eligible, routed, lost | lead, lost, final
+        )
+        assert list(observed.values()) == list(map(len, sets))
+    rescued = metrics._case_flow({1, 2}, {1}, {1, 2}, {1}, {1}, {1, 2})
+    assert rescued["confirmed"] == 2 and rescued["caller_match_not_retained"] == 0
+    with pytest.raises(metrics.BenchmarkError):
+        metrics._case_flow({1}, {1}, {1}, set(), {1}, set())
+    manifest, record, root = _confirmation_fixture(tmp_path)
+    data = json.loads(record.read_bytes())
+    for declared in (True, False):
+        data["provenance"] = {
+            "second_pass_bound_in_original_confirmation_receipts": declared
+        }
+        record.write_text(json.dumps(data))
+        result = metrics.confirmation_accounting(manifest, record, root)
+        assert result["caller_binding_declared"] is declared
+        assert result["caller_binding_verified"] is False
+
+
+def test_confirmation_concurrent_publication_has_one_writer(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from factoryline.run_metrics import confirmation_accounting, BenchmarkError
+
+    paths = _confirmation_fixture(tmp_path)
+    receipt = tmp_path / "same.json"
+    start = Barrier(2)
+
+    def write(_):
+        start.wait(timeout=10)
+        try:
+            return confirmation_accounting(*paths, out=receipt)["receipt_sha256"]
+        except BenchmarkError as err:
+            return err.code
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        outcomes = list(workers.map(write, range(2)))
+    assert sorted(outcomes) == sorted(
+        [json.loads(receipt.read_bytes())["receipt_sha256"], "E_CONFIRMATION_OUTPUT"]
+    )
+    assert not list(tmp_path.glob(".same.json.*.tmp"))

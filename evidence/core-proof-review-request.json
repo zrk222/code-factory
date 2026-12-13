@@ -1408,6 +1408,52 @@
       ],
       "read_only": true,
       "safe_to_skip": false
+    },
+    {
+      "name": "proof-readers-and-confirmation",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "--junitxml=.factory/github-proof-review/proof-readers-and-confirmation.xml",
+        "tests/test_benchmark_lab.py::test_seeded_benchmark_isolates_every_observation_and_hashes_written_bytes",
+        "tests/test_benchmark_lab.py::test_confirmation_accounting_preserves_denominators_and_deduplicates",
+        "tests/test_benchmark_lab.py::test_confirmation_accounting_rejects_inconsistent_pinned_data",
+        "tests/test_continuous_proof.py::test_session_projection_binds_one_read_and_rechecks_bound_files",
+        "tests/test_evidence_frontier.py",
+        "tests/test_graph_ops.py::test_graph_readers_stay_independent_of_writers_and_execution",
+        "tests/test_github_assurance_dossier.py::test_graph_ops_projects_valid_assurance_dossier_and_recommends_human_drift_resolution",
+        "tests/test_benchmark_lab.py::test_confirmation_partitions_every_registered_case_exactly_once",
+        "tests/test_benchmark_lab.py::test_confirmation_concurrent_publication_has_one_writer"
+      ],
+      "inputs": [
+        "docs/SENIOR_ENGINEERING_INTEGRATION.md",
+        "evidence/core-proof-review-request.json",
+        "factoryline/agent_contract.py",
+        "factoryline/benchmark_lab.py",
+        "factoryline/cli_deep_audit.py",
+        "factoryline/cli_foundations.py",
+        "factoryline/continuous_proof.py",
+        "factoryline/evidence_frontier.py",
+        "factoryline/github_assurance_dossier.py",
+        "factoryline/graph_lineage.py",
+        "factoryline/graph_ops.py",
+        "factoryline/proofsearch.py",
+        "factoryline/run_metrics.py",
+        "factoryline/session_recorder.py",
+        "tests/test_architecture_health.py",
+        "tests/test_benchmark_lab.py",
+        "tests/test_continuous_proof.py",
+        "tests/test_evidence_frontier.py",
+        "tests/test_github_assurance_dossier.py",
+        "tests/test_graph_ops.py"
+      ],
+      "outputs": [
+        ".factory/github-proof-review/proof-readers-and-confirmation.xml"
+      ],
+      "read_only": true,
+      "safe_to_skip": false
     }
   ]
 }

@@ -1985,3 +1985,31 @@ def test_failed_run_consumes_the_single_authorization(tmp_path: Path) -> None:
         run_authorized_reality_check(
             tmp_path, Path(result["path"]), now=now + timedelta(minutes=2)
         )
+
+
+def test_graph_readers_stay_independent_of_writers_and_execution():
+    import inspect
+    from factoryline import (
+        agent_contract,
+        continuous_proof,
+        evidence_frontier,
+        graph_lineage,
+        graph_ops,
+    )
+    from factoryline.architecture_guard import _module_imports_and_locals
+
+    for reader in (
+        agent_contract,
+        continuous_proof,
+        evidence_frontier,
+        graph_lineage,
+        graph_ops,
+    ):
+        imports, _ = _module_imports_and_locals(
+            Path(inspect.getfile(reader)), "factoryline"
+        )
+        assert not imports & {
+            "proofsearch",
+            "session_recorder",
+            "github_assurance_dossier",
+        }, reader.__name__
