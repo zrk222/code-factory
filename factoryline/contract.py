@@ -143,31 +143,6 @@ LAYOUT = {
     "state": ".factory",
 }
 
-# The ordered assembly stages and which module owns each.
-STAGES = [
-    ("specline", "new", "scaffold a spec + plan for the feature"),
-    ("specline", "strict", "reject ambiguity before the coder (input contract)"),
-    (
-        "specline",
-        "verify-validators",
-        "prove strict validators kill requirement mutants",
-    ),
-    ("specline", "gate", "seal the spec/plan gate"),
-    ("specline", "tasks", "emit task packets for agents"),
-    ("forgeline", "architect", "SSAT / architecture-as-code"),
-    ("forgeline", "review", "judge + adversary + QA audit"),
-    ("forgeline", "arch-gate", "architecture CI gate"),
-    (
-        "forgeline",
-        "verify-tests",
-        "prove behavioral smoke checks fail on the SSAT scaffold",
-    ),
-    ("forgeline", "smoke", "runtime behavior verification"),
-    ("prestige", "score", "design-quality gate (only if UI in scope)"),
-    ("hsf", "compile", "compile decision table → deterministic artifact"),
-    ("forgeline", "ship", "final ship with intent traceability"),
-]
-
 MODULES = {
     "specline": {
         "cli": "specline",
