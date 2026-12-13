@@ -3404,11 +3404,22 @@ def test_live_file_tracks_only_work_in_progress(tmp_path, monkeypatch):
             time.sleep(0.03)
         pytest.fail(f"did not see active file {name}")
 
+    publish = live.write_live_record
+    denied = []
+
+    def contend(path, payload):
+        if path.suffix == ".current" and payload["name"] == "orders.py" and not denied:
+            denied.append(True)
+            raise PermissionError("concurrent reader")
+        publish(path, payload)
+
+    monkeypatch.setattr(live, "write_live_record", contend)
     with live.processing_file(tmp_path / "private" / "Résumé.py"):
         see("Résumé.py")
         assert "private" not in first.path.with_suffix(".current").read_text()
         with live.processing_file("orders.py"):
             see("orders.py")
+            assert denied
         see("Résumé.py")
     see(None)
     first.record(status="finished", exit_code=1)
@@ -3418,6 +3429,56 @@ def test_live_file_tracks_only_work_in_progress(tmp_path, monkeypatch):
         "current_file" not in row
         for row in live.live_view_snapshot(tmp_path)["operations"]
     )
+
+
+def test_live_app_and_t3_tabs_isolate_same_workspace(tmp_path, monkeypatch):
+    from factoryline import live_activity as live
+    from factoryline.cli_studio import _live_env, run_live
+
+    monkeypatch.setenv("FACTORY_LIVE_APP", "terminal")
+    assert live.live_app() == "terminal"
+    with live.app_scope("api"):
+        assert live.live_app() == "api"
+    assert live.live_app() == "terminal"
+
+    def start(app, thread, name):
+        monkeypatch.setenv("T3CODE_THREAD_ID", thread)
+        with live.app_scope(app):
+            folder = live.live_directory(tmp_path, create=True)
+            op = live.LiveOperation(folder, "factory", "scan", "codex", input_file=name)
+            assembly = live.LiveActivity(tmp_path, app, name, 2)
+            assembly.start()
+            assembly.stage_started("specline", "strict")
+            assembly.stage_finished("specline", "strict", "ok")
+            assembly.stage_started("hsf", "compile")
+            assert _live_env(op)["FACTORY_LIVE_APP"] == app
+            return op, assembly, live.activity_identity(tmp_path)["workspace_sha256"]
+
+    tabs = [
+        ("store", "private-thread-1", "orders.py"),
+        ("billing", "private-thread-1", "totals.py"),
+        ("store", "private-thread-2", "catalog.py"),
+    ]
+    sessions = [start(*tab) for tab in tabs]
+    assert len({identity for _, _, identity in sessions}) == 3
+    sessions[1][0].record(status="finished", exit_code=1)
+    for i, (app, thread, name) in enumerate(tabs):
+        monkeypatch.setenv("T3CODE_THREAD_ID", thread)
+        with live.app_scope(app):
+            snap = live.live_view_snapshot(tmp_path)
+            assert snap["workflow_label"].startswith(app + " · T3 ")
+            assert thread not in json.dumps(snap)
+            assert len(snap["operations"]) == 1
+            assert snap["assembly"]["feature"] == name
+            assert len(snap["assembly"]["recent_handoffs"]) == 1
+            assert snap["failed_commands"] == int(i == 1)
+            assert snap["operations"][0].get("current_file") == (
+                None if i == 1 else name
+            )
+            if i == 0:
+                live.request_stop(tmp_path)
+    assert [a.cancel_requested() for _, a, _ in sessions] == [True, False, False]
+    assert run_live(["--root", str(tmp_path), "--app", "../private", "--attach"]) == 2
 
 
 def test_live_file_limits_and_stale_history(tmp_path):
@@ -4084,6 +4145,7 @@ def test_t3_actions_open_the_appforge_gallery():
     actions = json.loads(
         (Path(__file__).resolve().parents[1] / "t3.json").read_text(encoding="utf-8")
     )["scripts"]
+    assert all(a["command"].startswith("factory live --root . ") for a in actions)
     gallery = next(a for a in actions if a["name"] == "Open AppForge designs")
     assert gallery["command"] == "factory live --root . --attach --page appforge"
 

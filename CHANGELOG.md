@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Use `factory live --app NAME --attach` for separate app tabs in one workspace. T3 thread IDs select distinct views automatically when provided.
+
 - Code Factory Live shows the current filename inside its working brick during local Python scans, repository First Proof attempts and supported single-file companion commands. Only the basename appears. It clears when work ends.
 
 - Separate native observation storage from optional Jev review. Python callers using the internal `context_efficiency.build_informed_actionability_case` helper should use the existing `factoryline.jev_classifier.build_informed_actionability_case` entry point.

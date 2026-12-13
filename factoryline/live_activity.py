@@ -11,6 +11,8 @@ into zero.
 from __future__ import annotations
 
 from contextlib import contextmanager
+from contextvars import ContextVar
+from hashlib import sha256
 from datetime import datetime, timezone
 import os
 import re
@@ -39,6 +41,46 @@ def _parse_time(value: object) -> datetime | None:
     return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
 
 
+_APP = ContextVar("factory_live_app", default=None)
+
+
+def live_app() -> str:
+    """Return a short, user-selected label, never a workspace path."""
+    name = _APP.get() or os.environ.get("FACTORY_LIVE_APP", "")
+    if name and not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,39}", name):
+        raise ValueError(
+            "Use 1–40 letters, digits, underscores or hyphens for the app name"
+        )
+    return name
+
+
+@contextmanager
+def app_scope(name):
+    """Keep CLI selection local to this invocation."""
+    token = _APP.set(name)
+    try:
+        yield
+    finally:
+        _APP.reset(token)
+
+
+def _scope() -> tuple[str, str]:
+    app = live_app()
+    thread = os.environ.get("T3CODE_THREAD_ID", "")
+    if not (thread or app):
+        return "", ""
+    identity = sha256(json.dumps([app, thread]).encode()).hexdigest()
+    label = " · ".join(filter(None, (app, "T3 " + identity[:8] if thread else "")))
+    return "-" + identity[:24], label
+
+
+def _assembly_path(root: Path) -> Path:
+    suffix, _ = _scope()
+    return root / (
+        f".factory/live-activity{suffix}.json" if suffix else ACTIVITY_RELATIVE_PATH
+    )
+
+
 class LiveActivity:
     """Write one local assembly's activity state atomically.
 
@@ -49,7 +91,7 @@ class LiveActivity:
 
     def __init__(self, root: Path, run_id: str, feature: str, planned_stages: int):
         self.root = Path(root).resolve()
-        self.path = self.root / ACTIVITY_RELATIVE_PATH
+        self.path = _assembly_path(self.root)
         self.run_id = run_id
         self.feature = feature
         self.planned_stages = planned_stages
@@ -230,7 +272,7 @@ def activity_snapshot(
     root: Path, *, stale_after_seconds: float = STALE_AFTER_SECONDS
 ) -> dict[str, Any]:
     """Return one safe, current local activity projection for Studio surfaces."""
-    path = Path(root).resolve() / ACTIVITY_RELATIVE_PATH
+    path = _assembly_path(Path(root).resolve())
     brief = _bridge_report(root)
     unavailable = {
         "redteam_brief": brief,
@@ -279,7 +321,7 @@ def request_stop(root: Path) -> dict[str, Any]:
     It is intentionally not a process-kill API and cannot target arbitrary
     programs.
     """
-    path = Path(root).resolve() / ACTIVITY_RELATIVE_PATH
+    path = _assembly_path(Path(root).resolve())
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -400,7 +442,7 @@ def _local_directory(path: Path, *, create: bool = False) -> Path:
 def live_directory(root: Path, *, create: bool = False) -> Path:
     """Keep ephemeral state in its workspace, including on Windows junctions."""
     state = _local_directory(root.resolve(strict=True) / ".factory", create=create)
-    return _local_directory(state / "live", create=create)
+    return _local_directory(state / ("live" + _scope()[0]), create=create)
 
 
 def live_record(path: Path) -> dict[str, Any]:
@@ -453,24 +495,32 @@ def _display_file(value: object) -> str | None:
 def _sample_files(record: Path, active: dict) -> None:
     """Coalesce fast file switches without writes on the scan's critical path."""
     target = record.with_suffix(".current")
-    previous, refresh = None, 0.0
+    previous, refresh, retries = None, 0.0, 0
     while True:
         time.sleep(0.15)
         current = next(reversed(active.copy().values()), None)
         if current == previous and time.monotonic() < refresh:
             continue
         try:
-            if (
-                live_directory(record.parents[2]) != record.parent
-                or live_record(record).get("status") != "running"
-            ):
+            _local_directory(record.parent.parent)
+            _local_directory(record.parent)
+            state = live_record(record)
+            if not state:
+                raise OSError("Live record temporarily unavailable")
+            if state.get("status") != "running":
                 return
             if current:
                 write_live_record(target, {"name": current, "at": _now()})
             elif previous:
                 target.unlink(missing_ok=True)
-            previous, refresh = current, time.monotonic() + 1
-        except (OSError, ValueError):
+            previous, refresh, retries = current, time.monotonic() + 1, 0
+        except OSError:
+            # Windows readers can briefly deny replacement. Resample instead
+            # of publishing a queued name after the active file has changed.
+            retries += 1
+            if retries >= 8:
+                return
+        except ValueError:
             return
 
 
@@ -530,6 +580,7 @@ def live_input_file(root, brick, args):
         "audit",
         "critique",
         "verify-tokens",
+        "render-audit",
         "challenge",
         "verify",
     }:
@@ -700,7 +751,7 @@ def _stage_outcomes(current: dict) -> dict:
 def _assembly_view(root: Path) -> dict | None:
     try:
         _local_directory(root / ACTIVITY_RELATIVE_PATH.parent)
-        state = live_record(root / ACTIVITY_RELATIVE_PATH)
+        state = live_record(_assembly_path(root))
         if state.get("schema") != ACTIVITY_SCHEMA:
             return None
         current = _project_activity(state, STALE_AFTER_SECONDS)
@@ -869,6 +920,7 @@ def live_view_snapshot(root: Path) -> dict[str, Any]:
     window = int(time.monotonic()) // 5
     workspace = root.resolve()
     return {
+        "workflow_label": _scope()[1],
         "operations": operations[:24],
         "redteam": {
             "latest": next(
@@ -956,7 +1008,5 @@ def workspace_activity(root: Path) -> dict:
 
 def activity_identity(root: Path) -> dict:
     """Identify a local viewer by workspace hash without exposing its path."""
-    import hashlib
-
-    identity = hashlib.sha256(str(root.resolve()).encode("utf-8")).hexdigest()
+    identity = sha256((str(root.resolve()) + _scope()[0]).encode("utf-8")).hexdigest()
     return {"schema": "factory.live-view.v1", "workspace_sha256": identity}

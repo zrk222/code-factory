@@ -990,6 +990,7 @@ def _attach_activity(root: Path, directory: Path) -> str:
                         "--background",
                     ],
                     cwd=Path(__file__).resolve().parent.parent,
+                    env=_live_env(None),
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
@@ -1027,6 +1028,10 @@ def _live_env(operation):
     import os
 
     env = os.environ.copy()
+    from .live_activity import live_app
+
+    if app := live_app():
+        env["FACTORY_LIVE_APP"] = app
     env.pop("FACTORY_LIVE_OPERATION", None)
     if operation:
         env["FACTORY_LIVE_OPERATION"] = operation.path.name
@@ -1118,6 +1123,9 @@ def _live_options(values: list[str]):
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--host", choices=HOSTS, default="terminal")
     parser.add_argument(
+        "--app", help="separate activity for this app or workflow inside the workspace"
+    )
+    parser.add_argument(
         "--page",
         choices=("activity", "appforge"),
         default="activity",
@@ -1167,11 +1175,25 @@ def _live_target(root: Path, directory: Path, options, command: list[str]) -> in
 
 def run_live(values: list[str]) -> int:
     """Launch the read-only pane or wrap a real brick invocation."""
-    import sys
 
-    from .live_activity import live_directory
+    from .live_activity import app_scope
 
     options, command = _live_options(values)
+    with app_scope(options.app):
+        if options.app and not command and not options.background:
+            options.attach = True
+        return _run_live_scope(options, command)
+
+
+def _run_live_scope(options, command):
+    import sys
+    from .live_activity import live_directory, live_app
+
+    try:
+        live_app()
+    except ValueError as error:
+        print(f"Factory Live: {error}", file=sys.stderr)
+        return 2
     try:
         root = options.root.resolve(strict=True)
         try:

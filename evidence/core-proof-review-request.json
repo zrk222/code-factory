@@ -1517,10 +1517,13 @@
         "tests/test_studio.py::test_live_file_tracks_only_work_in_progress",
         "tests/test_studio.py::test_live_file_limits_and_stale_history",
         "tests/test_studio.py::test_live_pane_runs_current_svg_states_and_denies_studio_post",
-        "tests/test_adoption.py::test_repo_scan_phase_telemetry_preserves_source_and_no_source_results"
+        "tests/test_adoption.py::test_repo_scan_phase_telemetry_preserves_source_and_no_source_results",
+        "tests/test_studio.py::test_live_app_and_t3_tabs_isolate_same_workspace",
+        "tests/test_studio.py::test_t3_actions_open_the_appforge_gallery"
       ],
       "inputs": [
         "CHANGELOG.md",
+        "docs/T3_CODE.md",
         "evidence/core-proof-review-request.json",
         "factoryline/adoption.py",
         "factoryline/atomic_review_audit.py",
@@ -1532,6 +1535,9 @@
         "factoryline/review_audits.py",
         "factoryline/studio_live.html",
         "scripts/lead_hunter.test.mjs",
+        "scripts/t3_checkpoint_projection.mjs",
+        "scripts/t3_checkpoint_projection.test.mjs",
+        "t3.json",
         "tests/test_adoption.py",
         "tests/test_architecture_health.py",
         "tests/test_audit_rule_search.py",

@@ -18,6 +18,27 @@ project. Run `factory doctor --strict` there to check the active installation.
    worktree. Each brick shows its observed stage. **Open evidence** opens Graph
    Ops for receipts and gate state.
 
+### Different apps in the same checkout
+
+Live uses a separate local viewer for each T3 thread when the host supplies
+`T3CODE_THREAD_ID`. The title shows a short hash. Reimport the updated project
+actions to wrap the commands. When thread identity is unavailable or two apps
+share one thread, name each app explicitly. Use a short public label, never a secret.
+
+```sh
+factory live --root . --app storefront --attach
+factory live --root . --app billing --attach
+factory live --root . --app storefront -- factory scan --root apps/storefront
+factory live --root . --app billing -- factory first-proof --mine --root apps/billing
+```
+
+Open each printed loopback URL in its own tab. For multiple commands in one
+terminal, set `FACTORY_LIVE_APP` there instead of passing `--app`. This groups
+telemetry only. Keep using the command's own root to select the code to check.
+The active brick shows a sampled basename for supported file operations. Very
+short operations may finish between refreshes. Token totals remain workspace-wide.
+These views share local user permissions and do not isolate credentials.
+
 For a T3 or Claude Code turn, use `factory continue FEATURE --root . --summary-json`.
 Read `status` and `next_action` before continuing. At `waiting_for_human`, surface
 the requested decision and pause. Inspect native receipts in Graph Ops for detail.

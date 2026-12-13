@@ -256,6 +256,7 @@
       padding: 2px 5px; background: rgba(7, 11, 16, 0.72);
     }
     .brick-description { color: var(--muted); font-size: .78rem; overflow-wrap: anywhere; flex: 1; }
+    #workflow-label { color: var(--accent); overflow-wrap: anywhere; font-size: .8em; }
     .brick-description[data-file] {
       display: block; min-width: 0; max-width: 100%; overflow: hidden;
       text-overflow: ellipsis; white-space: nowrap; color: var(--status-ink);
@@ -474,7 +475,7 @@
           <svg viewBox="0 0 24 24"><path d="M12 2 20 6.5v11L12 22 4 17.5v-11L12 2Z M4 6.5 12 11l8-4.5 M12 11v11"/></svg>
         </div>
         <div>
-          <h1>Code Factory Live</h1>
+          <h1>Code Factory Live<span id="workflow-label"></span></h1>
           <p class="subtitle">Follow work, handoffs and retries across six bricks.</p>
         </div>
       </div>
@@ -1149,7 +1150,16 @@
         : "Opens an email to rick@sudhi.app. No project data is attached.";
     }
 
+    function paintWorkflow(label) {
+      const suffix = label ? " · " + label : "";
+      const heading = document.getElementById("workflow-label");
+      if (heading.textContent === suffix) return;
+      heading.textContent = suffix;
+      document.title = label ? label + " · Code Factory Live" : "Code Factory Live";
+      tokenSavings.querySelector(".stat-label span").textContent = label ? "Workspace token savings" : "Token savings";
+    }
     function paint(data) {
+      paintWorkflow(data.workflow_label);
       paintBridge(data.redteam);
       const {operations: rows, assembly: live, token_savings: savings} = data;
       paintTokenSavings(savings, data.token_usage);
