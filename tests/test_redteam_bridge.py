@@ -1139,8 +1139,7 @@ def test_redteam_workflow_is_pinned_least_privilege_and_skips_forks():
     flow = _workflow(text)
     assert flow["permissions"] == {
         "contents": "read",
-        "pull-requests": "write",
-        "checks": "write",
+        "pull-requests": "read",
     }
     job = flow["jobs"]["scoreboard"]
     # Same-repository PRs: `head.repo.fork` is false for PRs from forks of a
@@ -1151,7 +1150,8 @@ def test_redteam_workflow_is_pinned_least_privilege_and_skips_forks():
     assert '--policy-ref "$BASE_SHA"' in scope["run"]
     uses = [step["uses"] for step in job["steps"] if "uses" in step]
     assert uses and all(len(u.split("@", 1)[1]) == 40 for u in uses)
-    assert "factory github redteam run" in text and "--publish" in text
+    assert "factory github redteam run" in text and "--publish" not in text
+    assert "FACTORY_READ_SCOREBOARD" in text and "cf-advisory-" in text
     assert (
         "FACTORY_REDTEAM_BLOCKING == 'true'" in text
     )  # advisory unless the repo opts in

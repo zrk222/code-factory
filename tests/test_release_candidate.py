@@ -1098,6 +1098,7 @@ def test_monthly_cap_receipt_flag_rejects_wrong_tag(
         ),
         ("0.52.7", "Cut 0.52.7 to ship the merged wave"),
         ("0.52.8", "expedite 0.52.8 to get the fixed constraint published"),
+        ("0.52.9", "Publish Code Factory 0.52.9 with a one-time cadence exception"),
     ],
 )
 def test_core_cadence_exception_is_owner_source_and_run_bound(

@@ -64,18 +64,29 @@ def test_publish_reuses_only_matching_signed_python_profile(
 
 
 @pytest.mark.parametrize(
-    "tag,actor,opt_in,accepted",
+    "tag,actor,exception,core_only,accepted",
     [
-        ("v0.49.5", "zrk222", "true", True),
-        ("v0.49.5", "zrk222", "false", False),
-        ("v0.49.5", "other-user", "true", False),
-        ("v0.49.6", "zrk222", "true", False),
-        ("v0.49.4", "zrk222", "true", False),
+        ("v0.49.5", "zrk222", "v0.49.5", "false", True),
+        ("v0.49.5", "zrk222", "", "false", False),
+        ("v0.49.5", "other-user", "v0.49.5", "false", False),
+        ("v0.49.6", "zrk222", "v0.49.5", "false", False),
+        ("v0.49.4", "zrk222", "v0.49.5", "false", False),
+        ("v0.52.8", "zrk222", "v0.52.8", "true", True),
+        ("v0.52.8", "zrk222", "v0.52.8", "false", False),
+        ("v0.52.9", "zrk222", "v0.52.8", "true", False),
+        ("v0.52.9", "zrk222", "v0.52.9", "true", True),
+        ("v0.52.9", "zrk222", "", "true", False),
+        ("v0.52.9", "zrk222", "v0.52.9", "false", False),
+        ("v0.52.9", "other-user", "v0.52.9", "true", False),
+        ("v0.52.10", "zrk222", "v0.52.9", "true", False),
+        ("v0.52.10", "zrk222", "v0.52.10", "true", False),
+        ("v0.52.3", "zrk222", "v0.52.3", "true", False),
+        ("v0.52.4", "zrk222", "v0.52.4", "true", False),
     ],
 )
 @pytest.mark.parametrize("recent_count", [1, 4])
-def test_publish_0495_guard_keeps_cooldown_cap_and_exact_owner(
-    tmp_path, monkeypatch, tag, actor, opt_in, accepted, recent_count
+def test_publish_guard_limits_exact_historical_approvals(
+    tmp_path, monkeypatch, tag, actor, exception, core_only, accepted, recent_count
 ):
     monkeypatch.chdir(tmp_path)
     now = datetime.now(timezone.utc)
@@ -106,11 +117,10 @@ def test_publish_0495_guard_keeps_cooldown_cap_and_exact_owner(
     for key, value in {
         "RUNNER_TEMP": str(tmp_path),
         "RELEASE_TAG": tag,
+        "CADENCE_EXCEPTION_TAG": exception,
+        "CORE_ONLY": core_only,
+        "GITHUB_OUTPUT": str(tmp_path / "output"),
         "GITHUB_ACTOR": actor,
-        "CORE_0481_EXCEPTION": "false",
-        "CORE_0482_EXCEPTION": "false",
-        "CORE_0495_EXCEPTION": opt_in,
-        "CORE_0496_EXCEPTION": "false",
     }.items():
         monkeypatch.setenv(key, value)
     code = _snippet(
@@ -118,6 +128,7 @@ def test_publish_0495_guard_keeps_cooldown_cap_and_exact_owner(
     )
     if accepted:
         exec(compile(code, str(WORKFLOW), "exec"), {})
+        assert (tmp_path / "output").read_text() == f"exception_tag={tag}\n"
     else:
         with pytest.raises(SystemExit):
             exec(compile(code, str(WORKFLOW), "exec"), {})
@@ -135,14 +146,11 @@ def test_publish_0495_protected_exception_round_trips_exact_source_run(
     for key, value in {
         "RELEASE_CONTRACT_PATH": "contract.json",
         "RELEASE_TAG": "v0.49.5",
+        "CADENCE_EXCEPTION_TAG": "v0.49.5",
         "GITHUB_ACTOR": "zrk222",
         "GITHUB_ACTIONS": "true",
         "GITHUB_RUN_ID": "12345",
         "GITHUB_RUN_ATTEMPT": "2",
-        "CORE_0481_EXCEPTION": "false",
-        "CORE_0482_EXCEPTION": "false",
-        "CORE_0495_EXCEPTION": "true",
-        "CORE_0496_EXCEPTION": "false",
     }.items():
         monkeypatch.setenv(key, value)
     monkeypatch.setattr(subprocess, "check_output", lambda *args, **kwargs: "a" * 40)
@@ -150,7 +158,7 @@ def test_publish_0495_protected_exception_round_trips_exact_source_run(
         "- name: Require sealed release candidate preflight before external publication"
     )
     exec(compile(code, str(WORKFLOW), "exec"), {})
-    path = Path(".factory/core-0495-cadence-exception.json")
+    path = Path(".factory/core-cadence-exception.json")
     result = candidate._cadence_exception_payload(
         tmp_path,
         path,
@@ -170,10 +178,7 @@ def test_publish_0495_protected_exception_round_trips_exact_source_run(
     )
     assert "signed_receipts fetch-ci" in text
     assert "environment: pypi" in text
-    assert (
-        "default: false"
-        in text.split("core_0495_cadence_exception:", 1)[1].split("permissions:", 1)[0]
-    )
+    assert "cadence_exception_tag:" in text
 
 
 @pytest.mark.parametrize(
@@ -221,13 +226,9 @@ def test_publish_0496_guard_keeps_cooldown_cap_and_exact_owner(
     for key, value in {
         "RUNNER_TEMP": str(tmp_path),
         "RELEASE_TAG": tag,
+        "CADENCE_EXCEPTION_TAG": "v" + opt_in_version if opt_in == "true" else "",
+        "GITHUB_OUTPUT": str(tmp_path / "output"),
         "GITHUB_ACTOR": actor,
-        "CORE_0481_EXCEPTION": "false",
-        "CORE_0482_EXCEPTION": "false",
-        "CORE_0495_EXCEPTION": "false",
-        "CORE_0496_EXCEPTION": opt_in if opt_in_version == "0.49.6" else "false",
-        "CORE_0500_EXCEPTION": opt_in if opt_in_version == "0.50.0" else "false",
-        "CORE_0501_EXCEPTION": opt_in if opt_in_version == "0.50.1" else "false",
         "CORE_ONLY": "true",
     }.items():
         monkeypatch.setenv(key, value)
@@ -241,7 +242,9 @@ def test_publish_0496_guard_keeps_cooldown_cap_and_exact_owner(
             exec(compile(code, str(WORKFLOW), "exec"), {})
 
 
-@pytest.mark.parametrize("version", ["0.49.6", "0.50.0", "0.50.1", "0.52.5", "0.52.6"])
+@pytest.mark.parametrize(
+    "version", ["0.49.6", "0.50.0", "0.50.1", "0.52.5", "0.52.6", "0.52.8", "0.52.9"]
+)
 def test_publish_core_exception_record_binds_request_and_candidate_sha(
     tmp_path, monkeypatch, version
 ):
@@ -254,19 +257,11 @@ def test_publish_core_exception_record_binds_request_and_candidate_sha(
     for key, value in {
         "RELEASE_CONTRACT_PATH": "contract.json",
         "RELEASE_TAG": "v" + version,
+        "CADENCE_EXCEPTION_TAG": "v" + version,
         "GITHUB_ACTOR": "zrk222",
         "GITHUB_ACTIONS": "true",
         "GITHUB_RUN_ID": "12345",
         "GITHUB_RUN_ATTEMPT": "2",
-        "CORE_0481_EXCEPTION": "false",
-        "CORE_0482_EXCEPTION": "false",
-        "CORE_0495_EXCEPTION": "false",
-        "CORE_0496_EXCEPTION": "true" if version == "0.49.6" else "false",
-        "CORE_0500_EXCEPTION": "true" if version == "0.50.0" else "false",
-        "CORE_0501_EXCEPTION": "true" if version == "0.50.1" else "false",
-        "CORE_0523_EXCEPTION": "false",
-        "CORE_0525_EXCEPTION": "true" if version == "0.52.5" else "false",
-        "CORE_0526_EXCEPTION": "true" if version == "0.52.6" else "false",
         "CORE_ONLY": "true",
     }.items():
         monkeypatch.setenv(key, value)
@@ -275,7 +270,7 @@ def test_publish_core_exception_record_binds_request_and_candidate_sha(
         "- name: Require sealed release candidate preflight before external publication"
     )
     exec(compile(code, str(WORKFLOW), "exec"), {})
-    path = Path(".factory/core-" + version.replace(".", "") + "-cadence-exception.json")
+    path = Path(".factory/core-cadence-exception.json")
     value = json.loads(path.read_text(encoding="utf-8"))
     result = candidate._cadence_exception_payload(
         tmp_path,
@@ -294,13 +289,14 @@ def test_publish_core_exception_record_binds_request_and_candidate_sha(
         monkeypatch.setenv("CORE_ONLY", "false")
         with pytest.raises(SystemExit, match="core-only"):
             exec(compile(code, str(WORKFLOW), "exec"), {})
-    elif version in {"0.52.5", "0.52.6"}:
-        expected_req = (
-            "APPROVE ALL EXCEPTIONS TO 0.52.5 RELEASES"
-            if version == "0.52.5"
-            else "publish the new release 0.52.6 with all upgrades and polish included with optimized held-out recall/precision"
-        )
-        assert record["request"] == expected_req
+    elif version in {"0.52.5", "0.52.6", "0.52.8", "0.52.9"}:
+        expected_requests = {
+            "0.52.5": "APPROVE ALL EXCEPTIONS TO 0.52.5 RELEASES",
+            "0.52.6": "publish the new release 0.52.6 with all upgrades and polish included with optimized held-out recall/precision",
+            "0.52.8": "expedite 0.52.8 to get the fixed constraint published",
+            "0.52.9": "Publish Code Factory 0.52.9 with a one-time cadence exception",
+        }
+        assert record["request"] == expected_requests[version]
         assert record["scope"] == [f"core {version}"]
         text = WORKFLOW.read_text(encoding="utf-8")
         assert text.count(f'"{version}":') == 1
@@ -601,7 +597,10 @@ def test_reuse_wiring_preserves_protected_normal_and_isolated_recovery_paths():
 
     jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
     fresh = "needs.guard.outputs.verified_reuse_run_id == ''"
-    assert jobs["validate_python"]["if"] == f"${{{{ {fresh} }}}}"
+    assert (
+        f"needs.guard.result == 'success' && {fresh} &&"
+        in jobs["validate_python"]["if"]
+    )
     for name in ("validate_vscode", "validate_intellij"):
         assert jobs[name]["if"] == f"${{{{ !inputs.core_only && {fresh} }}}}"
     publisher = jobs["publish"]

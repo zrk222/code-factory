@@ -78,6 +78,21 @@ bound comes from the same labels and is not an independent precision estimate.
 All 26 adjudicated labels were ruled true positives. Cost, the v4 control, the
 model-arm chance controls and the human audit remain missing.
 
+### Retained Q9 evidence check · 2026-12-13
+
+An [offline reconciliation](evidence/q9-independent-accounting-20261213.json)
+matched 24 expected digests and reproduced 52 rate and interval calculations.
+The 88 Hunter lines and 12 router lines share seven IDs, giving 93 unique
+lines. The published adjudicator counted 92 as true positives. On those
+same IDs, a retained alternate adjudication changed 11 to false positives
+and two to unclear. Counting unclear as non-TP gives 79/93 (84.9%, Wilson
+95% interval 76.3–90.8%). The alternate file has no registered digest.
+This sensitivity check does not replace the original result.
+
+Lead recall was 85/102. Dual-confirmed Hunter recall was 24/102.
+The blind human audit remains at 0/60. The checks reproduce accounting
+only and cannot validate real-world accuracy or qualify the model lane.
+
 ### Reproducing Q9 and registering the next run
 
 Both Q9 workflow jobs use the original [source commit](https://github.com/zrk222/code-factory/commit/a68440f5f53d7d58ff96132d3775fe2eef23937e).

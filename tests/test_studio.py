@@ -3585,6 +3585,107 @@ assert.equal(pairCLI.textContent,'');
     subprocess.run([node, str(script)], check=True, timeout=30)
 
 
+@pytest.mark.parametrize("theme", ["dark", "light"])
+def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
+    from factoryline.live_activity import BRICKS, live_view_snapshot
+
+    playwright_api = pytest.importorskip("playwright.sync_api")
+    expect = playwright_api.expect
+    html = (
+        (Path(__file__).parents[1] / "factoryline/studio_live.html")
+        .read_text(encoding="utf8")
+        .replace("__FACTORY_TOKEN__", '"test-token"')
+    )
+    snapshot = live_view_snapshot(tmp_path)
+    offline = False
+
+    def live_response(route):
+        if offline:
+            route.abort()
+        else:
+            route.fulfill(json=snapshot)
+
+    with playwright_api.sync_playwright() as playwright:
+        executable = playwright.chromium.executable_path
+        if not Path(executable).is_file():
+            pytest.skip("Brick depth verification requires Chromium")
+        with playwright.chromium.launch(executable_path=executable) as browser:
+            page = browser.new_page(viewport={"width": 1280, "height": 900})
+            url = f"http://studio.test/?theme={theme}"
+            page.route(
+                url, lambda route: route.fulfill(content_type="text/html", body=html)
+            )
+            page.route("http://studio.test/api/live", live_response)
+            page.goto(url)
+            expect(page.locator("#connection")).to_have_text("Idle")
+
+            cards = [page.locator(f'[data-brick="{brick}"]') for brick in BRICKS]
+            cards[0].hover()
+            for card in cards:
+                expect(card).to_have_css("transform", "none")
+                assert (
+                    card.evaluate("card => getComputedStyle(card, '::before').content")
+                    == "none"
+                )
+
+            snapshot["active_by_brick"] = {
+                brick: {
+                    "brick": brick,
+                    "action": "verify",
+                    "elapsed_ms": 20,
+                    "current_file": f"src/{brick}.py",
+                }
+                for brick in BRICKS
+            }
+            page.evaluate("clearTimeout(timer); poll()")
+            for brick, card in zip(BRICKS, cards):
+                expect(card).to_have_attribute("data-running", "true")
+                expect(card).not_to_have_css("transform", "none")
+                assert (
+                    card.evaluate(
+                        "card => getComputedStyle(card, '::before').boxShadow"
+                    )
+                    != "none"
+                )
+                expect(card.locator(".brick-description")).to_have_text(
+                    f"src/{brick}.py"
+                )
+
+            page.keyboard.press("2")
+            expect(cards[1]).to_have_attribute("aria-pressed", "true")
+            cards[0].focus()
+            page.keyboard.press("Tab")
+            page.keyboard.press("Shift+Tab")
+            expect(cards[0]).to_be_focused()
+            expect(cards[0]).to_have_css("outline-style", "solid")
+            page.emulate_media(reduced_motion="reduce")
+            expect(cards[0]).to_have_css("animation-name", "none")
+            expect(cards[0]).not_to_have_css("transform", "none")
+
+            for index, exit_code in enumerate((0, 1)):
+                brick = BRICKS[index]
+                snapshot["latest_by_brick"][brick] = {
+                    **snapshot["active_by_brick"].pop(brick),
+                    "status": "finished",
+                    "exit_code": exit_code,
+                }
+            page.evaluate("clearTimeout(timer); poll()")
+            for card, state in zip(cards[:2], ("complete", "error")):
+                expect(card).to_have_attribute("data-state", state)
+                expect(card).to_have_css("transform", "none")
+                expect(card.locator(".brick-description[data-file]")).to_have_count(0)
+
+            offline = True
+            page.evaluate("clearTimeout(timer); poll()")
+            expect(page.locator("#connection")).to_have_attribute(
+                "data-state", "offline"
+            )
+            for card in cards:
+                expect(card).to_have_attribute("data-running", "false")
+                expect(card).to_have_css("transform", "none")
+                expect(card.locator(".brick-description[data-file]")).to_have_count(0)
+
+
 def test_live_file_limits_and_stale_history(tmp_path):
     from factoryline import live_activity as live
 

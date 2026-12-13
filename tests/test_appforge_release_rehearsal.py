@@ -464,8 +464,16 @@ def test_core_0481_exception_is_explicit_and_protected() -> None:
 
     workflow = yaml.safe_load((ROOT / ".github/workflows/publish.yml").read_text())
     triggers = workflow.get("on", workflow.get(True))
-    option = triggers["workflow_dispatch"]["inputs"]["core_0481_cadence_exception"]
-    assert option["type"] == "boolean" and option["default"] is False
+    inputs = triggers["workflow_dispatch"]["inputs"]
+    assert set(inputs) == {
+        "release_tag",
+        "approved_source_sha",
+        "validated_run_id",
+        "core_only",
+        "cadence_exception_tag",
+    }
+    option = inputs["cadence_exception_tag"]
+    assert option["type"] == "string" and option["default"] == ""
     publish = workflow["jobs"]["publish"]
     assert publish["environment"] == "pypi"
     guard = next(
@@ -473,8 +481,9 @@ def test_core_0481_exception_is_explicit_and_protected() -> None:
         for step in workflow["jobs"]["guard"]["steps"]
         if step.get("name", "").startswith("Enforce cadence")
     )
-    assert 'os.environ.get("RELEASE_TAG") != "v0.48.1"' in guard["run"]
-    assert 'os.environ.get("GITHUB_ACTOR") != "zrk222"' in guard["run"]
+    assert '"v0.48.1": "cooldown"' in guard["run"]
+    assert 'exception != os.environ["RELEASE_TAG"]' in guard["run"]
+    assert 'os.environ["GITHUB_ACTOR"] != "zrk222"' in guard["run"]
     assert 'len(recent) >= policy["max_releases_30d"]' in guard["run"]
     preflight = next(
         step
@@ -483,8 +492,7 @@ def test_core_0481_exception_is_explicit_and_protected() -> None:
     )
     assert "timedelta(hours=1)" in preflight["run"]
     assert (
-        "--cadence-exception .factory/core-0481-cadence-exception.json"
-        in preflight["run"]
+        "--cadence-exception .factory/core-cadence-exception.json" in preflight["run"]
     )
     assert '"${exception_args[@]}"' in preflight["run"]
 
@@ -519,7 +527,8 @@ def test_actual_cadence_workflow_rejects_unapproved_dispatch(
     monkeypatch.chdir(tmp_path)
     for key, value in {
         "RUNNER_TEMP": str(tmp_path),
-        "CORE_0481_EXCEPTION": enabled,
+        "CADENCE_EXCEPTION_TAG": "v0.48.1" if enabled == "true" else "",
+        "GITHUB_OUTPUT": str(tmp_path / "output"),
         "RELEASE_TAG": tag,
         "GITHUB_ACTOR": actor,
     }.items():
@@ -1015,6 +1024,12 @@ def test_release_integrity_rejects_unverified_python_checkout(tmp_path: Path) ->
             '[[ "$GITHUB_REF" == "refs/heads/main" ]]',
             '[[ "$GITHUB_REF" == "refs/heads/feature" ]]',
         ),
+        ("needs: [guard, intel_dependency]", "needs: [guard]"),
+        (
+            "needs.intel_dependency.result == 'success'",
+            "needs.intel_dependency.result != 'success'",
+        ),
+        ("needs.guard.outputs.release_tag }}", "inputs.release_tag }}"),
         ("--draft=false", "--draft=true"),
         ('== "$EXPECTED_COMMIT"', '!= "$EXPECTED_COMMIT"'),
         ("workflow_dispatch:", "release:\n    types: [published]"),
@@ -1435,7 +1450,7 @@ def test_publication_guard_uses_published_timestamps(tmp_path, ages, draft, admi
     result = subprocess.run(
         [sys.executable, "-c", script],
         cwd=tmp_path,
-        env={**os.environ, "RUNNER_TEMP": str(tmp_path)},
+        env={**os.environ, "RUNNER_TEMP": str(tmp_path), "CADENCE_EXCEPTION_TAG": ""},
         capture_output=True,
         text=True,
     )

@@ -1,6 +1,16 @@
 # Changelog
 
-## Unreleased
+## 0.52.9 (2026-12-13)
+
+- **See the file under test.** Live lifts the working brick, shows its current filename and keeps separate app tabs in one workspace.
+- **Compare token usage.** Preview the difference between two runs, then record a comparison with evidence of the same outcome.
+- **Trace a release.** The offline bundle follows the approved tag. Pull request evaluations use read-only permissions and a separate workflow publishes advisory summaries.
+
+- Code Factory core remains free through January 14, 2027. Basic and Full Suite limits start January 15 UTC. RED-TEAM Pro is a separate paid service available now.
+
+- Live shows raised bricks only while they are working. Idle, completed and disconnected bricks return to a flat view.
+- Run PR evaluations with read-only access. Publish advisory summaries from a separate default-branch workflow.
+- Derive the offline bundle name from the approved release tag and use one exact-tag field for existing cadence exceptions.
 
 - Live adds per-client views, an opt-in JetBrains launcher, a connection indicator and a local token comparison with a receipt command. Counts without outcome evidence remain previews.
 

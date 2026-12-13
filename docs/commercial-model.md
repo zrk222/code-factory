@@ -1,9 +1,16 @@
 # Code Factory commercial model: decision record
 
-December 12, 2026. Stripe has monthly and annual prices. The hosted
-licence service is deployed. A live purchase and redemption remain unverified.
-Keep checkout links private until both delivery paths pass. Code Factory is
-free through January 1, 2027 (`PRELAUNCH_FREE`).
+December 13, 2026. Core use is free through January 14, 2027
+(`PRELAUNCH_FREE`). Allowances begin January 15 at 00:00 UTC. Both
+Full Suite Stripe links are active and the licence service is deployed.
+A live purchase and redemption remain unverified. RED-TEAM Pro is
+available now as a separate paid service.
+
+## Full Suite checkout
+
+[Subscribe monthly · US$12.95](https://buy.stripe.com/6oUaERfadgAldjG54p5Ne01) · [Subscribe annually · US$139.95](https://buy.stripe.com/5kQ5kxgeh3Nzbby0O95Ne02)
+
+Subscriptions bill immediately and renew automatically. You can wait until January 15 to subscribe. Live licence redemption has not yet been verified. If delivery fails, [contact support](mailto:rick@sudhi.app) with your receipt before paying again.
 
 ## Published Python package licenses
 
@@ -28,16 +35,12 @@ superseded by the launch policy (revision `2026-12-12-annual-seat`).
 
 ## Approved model
 
-Approved by the project owner on November 21, 2026 (WhatsApp, model proposal
-accepted with "Yes"; implementation and commit requested with "Resolve and
-commit"), and the launch shape decided by the owner on December 8, 2026
-("Set the monetization with stripe for cf to start Jan 2nd for full suite
-but keep basic free with 2 full security scans inc."):
+The owner moved the start of core metering to January 15, 2027.
 
 - **Basic (free):** 5 complete proof workflows **plus 2 full security
   scans** per person per calendar month (UTC).
 - **Full suite (paid):** 100 proof workflows **and 100 full security
-  scans** per named seat each month from **January 2, 2027**.
+  scans** per named seat each month from **January 15, 2027**.
   The **US$12.95 monthly** promotion runs through April 30, 2027. The rate
   may change afterward. **US$139.95 annually** locks in 12 months at payment,
   US$15.45 less than twelve payments at the promotional rate. Applicable
@@ -77,7 +80,7 @@ A future monthly increase requires a separate pricing decision. No increase is s
 
 The launch branch (revision `2026-12-12-annual-seat` in
 `commercial-policy.v1.json`; `activation: true`,
-`prelaunch_free_until: 2027-01-02`):
+`prelaunch_free_until: 2027-01-15`):
 
 - `commercial-policy.v1.json` — the versioned launch policy document.
 - `factoryline/enterprise_enforcement.py` — policy parsing and pure admission
@@ -166,7 +169,7 @@ The launch branch (revision `2026-12-12-annual-seat` in
   callers that supply the original workflow reference.
 - **The RED-TEAM MCP Pro paywall is separate.** PR #611 tiers a different
   product (RED-TEAM MCP, 2 free full passes, Pro paywall) with its own
-  undecided price. It is not part of this launch and is not folded in.
+  billing arrangement. Neither Full Suite payment link grants Pro access.
 
 ## Isolated PostgreSQL service
 
@@ -256,7 +259,7 @@ A different root requires a matching client update before activation.
 6. Verify the charge, issuance, renewal and cancellation in test mode for
    **each** interval. With separate owner approval, confirm live delivery
    through activation and admission beyond Basic allowances.
-7. Only then distribute verified links and QR codes. Set `FACTORY_CHECKOUT_URL`
+7. The owner authorized public Full Suite links ahead of live redemption verification. Do not represent them as verified delivery. Set `FACTORY_CHECKOUT_URL`
    to the verified checkout or plan selector for `factory commercial plan`.
 8. **Deliver license keys & align subjects** for buyers (the service stores keys in
    its encrypted state file for the CLI server. The hosted adapter uses the checkout return page).

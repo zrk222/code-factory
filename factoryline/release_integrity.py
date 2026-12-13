@@ -152,10 +152,17 @@ def _fan_in_context(workflow: str) -> dict[str, Any]:
     jobs = _mapping(document.get("jobs"))
     validator_names = ("validate_python", "validate_vscode", "validate_intellij")
     validator_jobs = [jobs.get(name, {}) for name in validator_names]
-    artifact_names = (
-        "release-python-${{ inputs.release_tag }}",
-        "release-vscode-${{ inputs.release_tag }}",
-        "release-intellij-${{ inputs.release_tag }}",
+    guard = _mapping(jobs.get("guard"))
+    guard_outputs = _mapping(guard.get("outputs"))
+    guarded_archive = "release_tag" in guard_outputs
+    tag_selector = (
+        "${{ needs.guard.outputs.release_tag }}"
+        if guarded_archive
+        else "${{ inputs.release_tag }}"
+    )
+    artifact_names = tuple(
+        f"release-{channel}-{tag_selector}"
+        for channel in ("python", "vscode", "intellij")
     )
     publish_job = jobs.get("publish", {})
     publish_steps = _sequence(publish_job.get("steps", []))
@@ -164,7 +171,6 @@ def _fan_in_context(workflow: str) -> dict[str, Any]:
         for step in publish_steps
         if isinstance(step, dict)
     ]
-    guard = jobs.get("guard", {})
     guard_steps = guard.get("steps", []) if isinstance(guard, dict) else []
     guard_script = "\n".join(
         step.get("run", "") for step in guard_steps if isinstance(step, dict)
@@ -211,6 +217,7 @@ def _fan_in_context(workflow: str) -> dict[str, Any]:
         "publish_steps": publish_steps,
         "guard": guard,
         "guard_script": guard_script,
+        "guarded_archive": guarded_archive,
         "publish_permissions": publish_permissions,
         "publish_environment": publish_environment,
         "downloaded_artifacts": downloaded_artifacts,
@@ -238,7 +245,12 @@ def _guard_rules_pass(context: dict[str, Any]) -> bool:
     return (
         isinstance(guard, dict)
         and '[[ "$GITHUB_REF" == "refs/heads/main" ]]' in guard_script
-        and r'[[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]' in guard_script
+        and (
+            r'[[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]'
+            if context["guarded_archive"]
+            else r'[[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]'
+        )
+        in guard_script
         and 'gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq \'.isDraft\''
         in guard_script
         and '[[ "$is_draft" == "true" ]]' in guard_script
@@ -254,9 +266,17 @@ def _validator_jobs_pass(context: dict[str, Any]) -> bool:
     jobs = context["jobs"]
     names = context["validator_names"]
     artifacts = context["artifact_names"]
+    guarded_archive = context["guarded_archive"]
+    if guarded_archive and not _archive_dependency_passes(context):
+        return False
     return set(jobs) >= {"guard", *names, "publish"} and all(
         isinstance(job, dict)
-        and job.get("needs") == ["guard"]
+        and job.get("needs")
+        == (
+            ["guard", "intel_dependency"]
+            if guarded_archive and name == "validate_python"
+            else ["guard"]
+        )
         and (
             _checkout_uses_requested_tag(job)
             or (name == "validate_python" and _python_selects_protected_candidate(job))
@@ -264,6 +284,30 @@ def _validator_jobs_pass(context: dict[str, Any]) -> bool:
         and _validator_has_tagged_artifact(job, artifact)
         for name, job, artifact in zip(
             names, context["validator_jobs"], artifacts, strict=True
+        )
+    )
+
+
+def _archive_dependency_passes(context: dict[str, Any]) -> bool:
+    jobs = context["jobs"]
+    intel = _mapping(jobs.get("intel_dependency"))
+    python_job = _mapping(jobs.get("validate_python"))
+    outputs = _mapping(context["guard"].get("outputs"))
+    return (
+        outputs.get("release_tag") == "${{ steps.candidate.outputs.tag }}"
+        and outputs.get("app_archive") == "${{ steps.candidate.outputs.app_archive }}"
+        and intel.get("needs") == ["guard"]
+        and intel.get("if") == "${{ needs.guard.outputs.app_archive != '' }}"
+        and intel.get("permissions") == {}
+        and intel.get("outputs", {}).get("artifact")
+        == "${{ steps.upload.outputs.artifact-id }}"
+        and python_job.get("if")
+        == (
+            "${{ !cancelled() && needs.guard.result == 'success' "
+            "&& needs.guard.outputs.verified_reuse_run_id == '' "
+            "&& ((needs.guard.outputs.app_archive != '' && needs.intel_dependency.result == 'success' "
+            "&& needs.intel_dependency.outputs.artifact != '') "
+            "|| (needs.guard.outputs.app_archive == '' && needs.intel_dependency.result == 'skipped')) }}"
         )
     )
 

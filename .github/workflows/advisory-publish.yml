@@ -1,0 +1,126 @@
+name: Publish PR advisories
+on:
+  workflow_run:
+    workflows: [FactoryLine Proof Review, Red team scoreboard]
+    types: [completed]
+
+permissions: {}
+concurrency:
+  group: advisory-${{ github.event.workflow_run.workflow_id }}-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository.id == github.event.repository.id &&
+      (github.event.workflow_run.conclusion == 'success' || github.event.workflow_run.conclusion == 'failure')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      checks: write
+      pull-requests: write
+    steps:
+      - name: Bind the exact attempt and current pull request
+        id: bind
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+        with:
+          script: |
+            const {workflow_run: run, repository} = context.payload;
+            const {owner, repo} = context.repo;
+            const proof = run.name === 'FactoryLine Proof Review';
+            const file = proof ? 'factory-pr-proof-review.yml' : 'factory-redteam.yml';
+            if (run.path?.split('@')[0] !== '.github/workflows/' + file ||
+                run.repository?.id !== repository.id || run.head_repository?.id !== repository.id ||
+                !/^[0-9a-f]{40}$/.test(run.head_sha) || run.event !== 'pull_request') return;
+            const {data: flow} = await github.rest.actions.getWorkflow({owner,repo,workflow_id:file});
+            if (flow.id !== run.workflow_id) return;
+            const number = Number(/^CF advisory PR #([1-9][0-9]*)$/.exec(run.display_title)?.[1]);
+            if (!Number.isSafeInteger(number)) return;
+            const {data: pr} = await github.rest.pulls.get({owner,repo,pull_number:number});
+            if (pr.state !== 'open' || pr.head.sha !== run.head_sha || pr.head.ref !== run.head_branch ||
+                pr.head.repo?.id !== repository.id || pr.base.repo?.id !== repository.id ||
+                pr.base.ref !== repository.default_branch || (!proof && pr.draft)) return;
+            const name = 'cf-advisory-' + run.run_attempt;
+            const {data} = await github.rest.actions.listWorkflowRunArtifacts({owner,repo,run_id:run.id,name});
+            if (data.total_count !== 1) return;
+            const [artifact] = data.artifacts;
+            if (artifact.name !== name || artifact.expired || artifact.size_in_bytes > 2000000 ||
+                artifact.workflow_run?.head_sha !== run.head_sha || artifact.workflow_run?.id !== run.id)
+              throw Error('Invalid advisory artifact binding');
+            core.setOutput('artifact', String(artifact.id));
+            core.setOutput('pr', String(number));
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: steps.bind.outputs.artifact
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ github.event.workflow_run.id }}
+          artifact-ids: ${{ steps.bind.outputs.artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/cf-input
+      - name: Publish bounded advisory data only
+        if: steps.bind.outputs.artifact
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+        env:
+          PR_NUMBER: ${{ steps.bind.outputs.pr }}
+          BLOCKING: ${{ vars.FACTORY_REDTEAM_BLOCKING }}
+          STRICT: ${{ vars.FACTORY_REDTEAM_STRICT }}
+        with:
+          script: |
+            const {workflow_run: run,repository} = context.payload;
+            const {owner,repo} = context.repo;
+            const number = Number(process.env.PR_NUMBER);
+            const fs = require('node:fs');
+            const path = process.env.RUNNER_TEMP + '/cf-input/advisory.json';
+            const stat = fs.lstatSync(path);
+            if (!stat.isFile() || stat.size > 4000000) throw Error('Invalid advisory input');
+            const data = JSON.parse(fs.readFileSync(path, 'utf8'));
+            if (data.head_sha !== run.head_sha) throw Error('Wrong head');
+            const proof = run.name === 'FactoryLine Proof Review';
+            const marker = proof ? '<!-- factoryline-proof-review -->' : '<!-- factory-redteam -->';
+            const url = process.env.GITHUB_SERVER_URL + '/' + owner + '/' + repo + '/actions/runs/' + run.id + '/attempts/' + run.run_attempt;
+            const checks = [];
+            let body = marker + '\n';
+            if (proof) {
+              if (!Array.isArray(data.findings) || !Array.isArray(data.changed_paths) ||
+                  !Array.isArray(data.unproven_claims) || !/^[a-f0-9]{64}$/.test(data.payload_sha256)) throw Error('Invalid proof');
+              const summary = data.changed_paths.length + ' paths · ' + data.findings.length + ' findings · ' +
+                data.unproven_claims.length + ' unproven claims';
+              body += '**FactoryLine proof review** · ' + summary + '\n\nReceipt `' + data.payload_sha256 + '`';
+              checks.push(['FactoryLine / Proof Review','neutral',summary]);
+            } else {
+              const names = ['sabotage','security sensors','scope','red-team mcp'];
+              if (data.schema !== 'factory.github-redteam.v1' || data.pr !== number || data.repo !== owner + '/' + repo ||
+                  !Array.isArray(data.lanes) || data.lanes.length !== names.length || !Array.isArray(data.findings) ||
+                  !Array.isArray(data.fixed)) throw Error('Invalid scoreboard');
+              body += '**Red team scoreboard**\n';
+              for (const [i, name] of names.entries()) {
+                const lane = data.lanes[i], verdict = lane.verdict;
+                if (lane.check !== name || !['pass','skip','fail'].includes(verdict)) throw Error('Invalid lane');
+                const status = verdict === 'pass' ? 'success' : verdict === 'skip'
+                  ? (lane.applicable === false ? 'skipped' : process.env.STRICT === 'true' ? 'failure' : 'neutral')
+                  : process.env.BLOCKING === 'true' ? 'failure' : 'neutral';
+                body += '\n- ' + name + ' · ' + verdict;
+                checks.push(['Red team / ' + name,status,name + ' · ' + verdict]);
+              }
+              body += '\n\n' + data.fixed.length + ' resolved in this revision';
+              const state = Buffer.from(JSON.stringify(data)).toString('base64');
+              if (state.length > 63000) throw Error('Scoreboard state too large');
+              body += '\n<!-- factory-redteam-state:' + state + ' -->';
+            }
+            body += '\n\nAdvisory for `' + run.head_sha + '` · [Open full report](' + url + ')';
+            const comments = await github.paginate(github.rest.issues.listComments,{owner,repo,issue_number:number,per_page:100});
+            const old = comments.find(c => c.user?.login === 'github-actions[bot]' && c.body?.startsWith(marker + '\n'));
+            const {data: current} = await github.rest.actions.getWorkflowRun({owner,repo,run_id:run.id});
+            const {data: pr} = await github.rest.pulls.get({owner,repo,pull_number:number});
+            if (current.run_attempt !== run.run_attempt || current.status !== 'completed' || pr.state !== 'open' ||
+                pr.head.sha !== run.head_sha || pr.head.ref !== run.head_branch || pr.head.repo?.id !== repository.id ||
+                pr.base.repo?.id !== repository.id || pr.base.ref !== repository.default_branch || (!proof && pr.draft)) return;
+            for (const [name,conclusion,title] of checks) {
+              await github.rest.checks.create({owner,repo,name,head_sha:run.head_sha,status:'completed',conclusion,
+                details_url:url,output:{title,summary:body.split('<!-- factory-redteam-state:')[0] + '\n[Full report](' + url + ')'}});
+            }
+            if (old?.body === body) return;
+            if (old) await github.rest.issues.updateComment({owner,repo,comment_id:old.id,body});
+            else await github.rest.issues.createComment({owner,repo,issue_number:number,body});

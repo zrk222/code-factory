@@ -937,7 +937,7 @@ deterministic admission decisions:
 - Basic (free): 5 complete proof workflows plus 2 full security scans per
   person per calendar month (UTC).
 - Full suite (paid): 100 proof workflows and 100 full security scans per
-  named human seat per month at USD 12.95 per seat, starting 2027-01-02.
+  named human seat per month at USD 12.95 per seat, starting 2027-01-15.
   Everything before that date is PRELAUNCH_FREE.
 - Each workflow includes 2 repair reruns for the same change within 7 days.
   Scans have no reruns: each scan run counts.
@@ -951,7 +951,7 @@ deterministic admission decisions:
   tier is a local ledger and is soft enforcement.
 
 The bundled DEFAULT_POLICY is the launch policy (activation=True), so the
-gate enforces from the launch date. Before 2027-01-02 every run is
+gate enforces from the launch date. Before 2027-01-15 every run is
 PRELAUNCH_FREE. The CLI entry point defaults FACTORY_COMMERCIAL_MODE to
 enforce from the launch date (see factoryline.cli_bootstrap); library
 callers that construct CommercialGate directly keep the old default (off
@@ -1140,12 +1140,12 @@ DEFAULT_POLICY: dict[str, Any] = {
     "schema": COMMERCIAL_POLICY_SCHEMA,
     "revision": "2026-12-12-annual-seat",
     "activation": True,
-    "prelaunch_free_until": "2027-01-02",
+    "prelaunch_free_until": "2027-01-15",
     "pricing": {
         "currency": "USD",
         "seat_monthly": 12.95,
         "seat_annual": 139.95,
-        "effective_from": "2027-01-02",
+        "effective_from": "2027-01-15",
         "payment_provider": "stripe",
         "promotion_end": "2027-04-30",
     },
@@ -1238,7 +1238,10 @@ def decide(
     period = period_for(now)
     if now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc)
-    if not policy.activation or now.date() < policy.prelaunch_free_until:
+    if (
+        not policy.activation
+        or now.astimezone(timezone.utc).date() < policy.prelaunch_free_until
+    ):
         return Decision(
             PRELAUNCH_FREE,
             period,
@@ -1311,7 +1314,7 @@ Modes (FACTORY_COMMERCIAL_MODE):
 
 The `factory` CLI entry point derives the effective mode from the bundled
 policy when FACTORY_COMMERCIAL_MODE is unset: enforce from the launch date
-(2027-01-02), off before it (see factoryline.cli_bootstrap). An explicit
+(2027-01-15), off before it (see factoryline.cli_bootstrap). An explicit
 FACTORY_COMMERCIAL_MODE always wins.
 
 Invariants enforced here and by the wiring in runtime_audit:
@@ -1517,7 +1520,10 @@ def effective_commercial_mode(
     moment = now if now is not None else datetime.now(timezone.utc)
     if moment.tzinfo is None:
         moment = moment.replace(tzinfo=timezone.utc)
-    if policy.activation and moment.date() >= policy.prelaunch_free_until:
+    if (
+        policy.activation
+        and moment.astimezone(timezone.utc).date() >= policy.prelaunch_free_until
+    ):
         return "enforce"
     return "off"
 
