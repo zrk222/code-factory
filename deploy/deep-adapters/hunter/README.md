@@ -28,10 +28,7 @@ altered report with recorded alerts makes the run incomplete.
    Only agreement on TP earns dual confirmation. Never copy first-pass IDs.
    `falsify.md` v2 treats public library API parameters as attacker-controlled
    (as `confirm.md` does) and does not count a setting that only enables a feature
-   as a trust boundary. `confirm.md` v3 and `falsify.md` v3 accept a line that is
-   not the sink when it is a necessary link (flawed or missing guard, or the
-   tainted value) of a flow to a sink visible in the packet: fixes usually change
-   the guard or the value, not the sink line.
+   as a trust boundary.
    Add `--items --findings --score --workdir` (and the hunt index) to
    `falsify-packets` to widen each survivor to the caller pass's evidence:
    ±120 lines and every caller found. The falsifier's main reason for
