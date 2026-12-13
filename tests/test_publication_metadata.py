@@ -1961,6 +1961,21 @@ def test_q9_offline_aggregate_is_derived_from_committed_receipts() -> None:
     assert aggregate["verdict"]["status"] == "unverified"
 
 
+def test_sponsorship_uses_only_the_one_time_tip():
+    import yaml
+
+    tip = "https://buy.stripe.com/4gM00d8LP0Bn2F20O95Ne00"
+    funding = yaml.safe_load((ROOT / ".github/FUNDING.yml").read_text(encoding="utf-8"))
+    extension = json.loads(
+        (ROOT / "editors/vscode/package.json").read_text(encoding="utf-8")
+    )
+    assert funding == {"custom": [tip]}
+    assert extension["sponsor"] == {"url": tip}
+    assert f"[leave a one-time tip on Stripe]({tip})" in (ROOT / "README.md").read_text(
+        encoding="utf-8"
+    )
+
+
 def test_optional_bridge_previews_are_scoped_to_the_separate_service():
     from xml.etree import ElementTree
     from factoryline.redteam_bridge import EXPECTED_TOOLS_V2, FREE_FULL_PASSES

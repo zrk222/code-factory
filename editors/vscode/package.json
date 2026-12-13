@@ -4,6 +4,9 @@
   "description": "Review AI-assisted changes with source-bound findings and evidence from Code Factory.",
   "version": "1.5.0",
   "publisher": "zrk222",
+  "sponsor": {
+    "url": "https://buy.stripe.com/4gM00d8LP0Bn2F20O95Ne00"
+  },
   "license": "MIT OR Apache-2.0",
   "repository": {
     "type": "git",

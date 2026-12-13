@@ -9,6 +9,7 @@
         "pytest",
         "-q",
         "--junitxml=.factory/github-proof-review/bridge-platform-previews.xml",
+        "tests/test_publication_metadata.py::test_sponsorship_uses_only_the_one_time_tip",
         "tests/test_publication_metadata.py::test_optional_bridge_previews_are_scoped_to_the_separate_service",
         "tests/test_analysis_evidence.py::test_diff_reports_deterministic_deltas_and_rejects_cross_test",
         "tests/test_graph_ops.py::test_graph_ops_projects_external_runtime_as_observed_read_only_evidence",
@@ -27,6 +28,7 @@
       ],
       "inputs": [
         ".claude-plugin/marketplace.json",
+        ".github/FUNDING.yml",
         ".zenodo.json",
         "CHANGELOG.md",
         "README.md",
@@ -39,6 +41,7 @@
         "editors/intellij/README.md",
         "editors/intellij/src/main/resources/META-INF/plugin.xml",
         "editors/vscode/README.md",
+        "editors/vscode/package.json",
         "evidence/core-proof-review-request.json",
         "factoryline/cli_studio.py",
         "factoryline/external_evidence.py",
